@@ -15,7 +15,9 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 
 提示位置已定（2026-11-28）：**左下角设置按钮的圆点 + 连接界面顶部的提示条**；下载完成前完全静默；不提供「跳过这个版本」；发布先在 dev 环境验证，成功后再发 prod。
 
-**前置阻塞**：macOS 必须先解决签名与公证（1.1.0 公证失败、官网下载仍 404）。没有公证，更新包装不上，自动升级无从谈起。
+**前置阻塞已解除**（2026-11-28 实测）：macOS 签名与公证链路走通，`Veyl-1.1.0.dmg` 构建、App 与 DMG 两次公证均 Accepted，票据已 staple，`spctl` 判定 `Notarized Developer ID`。此前的「1.1.0 公证失败」在 `notarytool history` 里查不到任何 Veyl 提交记录，判断是提交前就失败，或那一轮没跑到公证步骤。官网下载 404 是网站侧的独立问题，与公证无关。
+
+**新增问题**：包体远超预期，见 §9「整包下载」。
 
 ---
 
@@ -79,7 +81,7 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 - `src-tauri/tauri.conf.json`：
   - `bundle.createUpdaterArtifacts: true`；
   - `plugins.updater = { endpoints: ["https://veyl.dessage.xyz/v1/update/latest"], dialog: false, pubkey: "<公钥>" }`。
-- macOS：`--bundles app,updater` 产出 `Veyl.app.tar.gz` 与 `.sig`；**必须**先 `codesign` + `notarytool` 通过。
+- macOS：更新包**分架构各出一份**——`--target aarch64-apple-darwin` 与 `--target x86_64-apple-darwin` 分别 `--bundles app,updater`，各得 `.app.tar.gz` + `.sig`；官网用的 universal DMG 仍由 `build-dmg.sh` 照常产出。全部**必须**先 `codesign` + `notarytool` 通过。签名与公证链路 2026-11-28 已验证可用（见 §9），现有 `build-dmg.sh` 用的是 `--bundles app`，需加 `updater`。
 - Windows：**新增 NSIS 目标**（updater 官方形态，产物 `Veyl_<ver>_x64-setup.exe` 与 `.sig`）；现有 MSI 保留给手动安装，不参与自动更新。
 - 签名密钥：`npm run tauri signer generate` 生成，私钥放本机 keychain 或 CI secret；公钥写进 `tauri.conf.json` 并入库。
 
@@ -102,8 +104,8 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
   "notes": "本次更新…",
   "pub_date": "2026-11-28T10:00:00Z",
   "platforms": {
-    "darwin-aarch64": { "signature": "…", "url": "https://veyl.dessage.xyz/v1/update/download/Veyl.app.tar.gz" },
-    "darwin-x86_64":  { "signature": "…", "url": "https://veyl.dessage.xyz/v1/update/download/Veyl.app.tar.gz" },
+    "darwin-aarch64": { "signature": "…", "url": "https://veyl.dessage.xyz/v1/update/download/Veyl_1.2.0_aarch64.app.tar.gz" },
+    "darwin-x86_64":  { "signature": "…", "url": "https://veyl.dessage.xyz/v1/update/download/Veyl_1.2.0_x64.app.tar.gz" },
     "windows-x86_64": { "signature": "…", "url": "https://veyl.dessage.xyz/v1/update/download/Veyl_1.2.0_x64-setup.exe" }
   }
 }
@@ -149,9 +151,9 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 扩展现有脚本，不新建平行脚本：
 
 1. `scripts/release/release.sh`
-   - 增加 updater 构建：`npm run tauri -- build --bundles app,updater`（macOS），产出 `.app.tar.gz` + `.sig`；
+   - 增加 updater 构建：macOS 按架构各出一次（`--target aarch64-apple-darwin`、`--target x86_64-apple-darwin`，均 `--bundles app,updater`），得到两份 `.app.tar.gz` + `.sig`；官网用的 universal DMG 仍由 `build-dmg.sh` 产出；
    - 读取 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（本机 keychain 或 CI secret，不进仓库）；
-   - 把 `.app.tar.gz`、`.sig` 一并传到同一草稿 release。
+   - 把两份 `.app.tar.gz`、`.sig` 与 universal DMG 一并传到同一草稿 release。
 2. `scripts/release/release-windows.ps1`
    - 增加 NSIS 构建与签名产物 `.exe` + `.sig`；
    - 现有 MSI 照旧上传，供手动安装。
@@ -168,7 +170,9 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 ## 6. 验收清单
 
 - macOS arm64：旧版本启动 → 约 10 秒后出现「已下载」提示 → 点重启 → 版本号更新；重启后连接需重连（提示里已说明）。
+- macOS x64：同上。
 - Windows x64：同上（NSIS 安装路径）。
+- 分架构下载：arm64 机器只下 aarch64 更新包，Intel 机器只下 x86_64，各自约 65–80 MB；官网 DMG 仍为 universal，单文件可装两种机器。
 - 无更新：启动安静，无提示、无网络请求堆积。
 - 断网启动：不阻塞、不报错；恢复网络后手动检查可正常工作。
 - 篡改签名：拒绝安装，日志有记录，UI 不显示「已就绪」。
@@ -201,6 +205,7 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 2. 不能跳过版本；只有「稍后」，圆点保留。
 3. 先 dev 测试，成功后再 prod。
 4. 更新期间正在连接：只提示「会断开」，不阻止更新。
+5. **自动更新的包分架构出**（arm64 / x86_64 各一份）；**官网手动下载的 DMG 保持 universal**（2026-11-28 定）。理由是静默下载用户不知情、可能按流量计费，最值得省；手动下载的人清楚自己要什么，一份能装的包更省事。
 
 仍待定（非产品口径，实现时处理）：Windows 代码签名是否购买、是否做差分更新（tauri 默认整包，建议先不做）。
 
@@ -208,8 +213,11 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 
 ## 9. 风险与前置
 
-- **macOS 公证**：当前 1.1.0 公证失败；这是自动升级的硬前置，必须先解决。
+- ~~**macOS 公证**：当前 1.1.0 公证失败；这是自动升级的硬前置，必须先解决。~~ **已解除**（2026-11-28）：1.1.0 完成完整公证，App 与 DMG 均 Accepted（`64e8a87a` / `31ed5cd4`），`stapler validate` 与 `spctl` 均通过。证据见 §0。
+- **包体远超预期**（2026-11-28 实测）：DMG **118 MB**，`.app` 解包 **281 MB**，其中随包 `sing-box` 单文件 **166 MB**（universal，arm64 + x86_64）。原文假设的「10–20 MB」偏差 6–10 倍。
+  - 影响：每次版本更新都要静默下 ~110 MB，流量与等待时间都不轻；低速线路上下载窗口会明显拉长，§4.3 的「下次启动重新下载」代价也随之变大。
+  - 对策（**已定**，见 §8.5）：自动更新的包分架构出，各自约 65–80 MB；官网手动下载的 DMG 保持 universal。不做差分更新（见下条）。
 - **Windows 未签名**：SmartScreen 会拦；是否购买代码签名另行决定。
 - **更新会断开连接**：安装后应用重启，VPN 必须重连；文案必须写明。
-- **整包下载**：Tauri 默认整包更新，不做差分；包体约 10–20 MB，需在清单与日志里控制频率。
+- **整包下载**：Tauri 默认整包更新，不做差分；体积见上条实测，需在清单与日志里控制频率。
 - **旧版本兼容**：清单里的 URL 必须长期可用；不要覆盖旧版本资产。
