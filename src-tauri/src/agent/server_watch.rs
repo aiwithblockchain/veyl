@@ -145,6 +145,98 @@ where
     removed
 }
 
+/// 登录态结束时的清理：托管节点（`source = 'owned'`）与其凭据是账号级的，
+/// 登出后立刻删掉，不留给下一个登录的账号，也不等下一次服务器列表。
+///
+/// 只碰 owned；manual / url / seed 一律不动。清理失败只记日志——登出不能被网络
+/// 或运行时问题卡住。
+pub(crate) async fn forget_all_owned_nodes(services: Arc<dyn VpnToolServices>) {
+    let Some(store) = crate::store::global() else {
+        return;
+    };
+    let (nodes, current_is_owned) = owned_nodes_to_forget(store);
+    if nodes.is_empty() {
+        return;
+    }
+    let runtime_live = runtime_state_of(services.as_ref())
+        .await
+        .as_deref()
+        .is_some_and(state_is_live);
+    forget_owned_nodes_with(
+        &nodes,
+        current_is_owned && runtime_live,
+        || {
+            let services = Arc::clone(&services);
+            async move {
+                services
+                    .runtime_stop(false)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
+        },
+        |node| crate::control_plane::servers::forget_gone_owned_node(store, node),
+    )
+    .await;
+}
+
+/// 当前所有 owned 节点，以及「当前活动节点是不是 owned」——决定清理前要不要停隧道。
+fn owned_nodes_to_forget(
+    store: &crate::store::Store,
+) -> (Vec<crate::control_plane::servers::OrphanOwnedNode>, bool) {
+    let conn = store.conn();
+    let nodes: Vec<crate::control_plane::servers::OrphanOwnedNode> =
+        crate::store::configs::list_nodes_by_source(&conn, crate::store::configs::SOURCE_OWNED)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|node| crate::control_plane::servers::OrphanOwnedNode {
+                node_id: node.id,
+                server_id: node.source_key,
+                password_ref: node.password_ref,
+            })
+            .collect();
+    let current_is_owned = crate::store::configs::active(&conn)
+        .ok()
+        .flatten()
+        .and_then(|config| config.current_node_id)
+        .and_then(|node_id| crate::store::configs::get_node(&conn, &node_id).ok().flatten())
+        .is_some_and(|node| node.source == crate::store::configs::SOURCE_OWNED);
+    (nodes, current_is_owned)
+}
+
+/// 清理主体：删除动作与「要不要停」由调用方注入，测试不碰网络、运行时与全局库。
+/// 停隧道失败只 warn，清理照做。
+async fn forget_owned_nodes_with<S, SF, R>(
+    nodes: &[crate::control_plane::servers::OrphanOwnedNode],
+    stop_runtime: bool,
+    stop: S,
+    remove: R,
+) -> usize
+where
+    S: Fn() -> SF,
+    SF: Future<Output = Result<(), String>>,
+    R: Fn(&crate::control_plane::servers::OrphanOwnedNode) -> bool,
+{
+    if nodes.is_empty() {
+        return 0;
+    }
+    if stop_runtime {
+        if let Err(error) = stop().await {
+            log::warn!("登出时停止运行时失败（继续清理）：{error}");
+        }
+    }
+    let mut removed = 0;
+    for node in nodes {
+        // `forget_gone_owned_node` 成功时自己发 `node-list-changed`（`node_deleted`）。
+        if remove(node) {
+            removed += 1;
+        } else {
+            log::warn!("登出清理托管节点失败 node={}", node.node_id);
+        }
+    }
+    removed
+}
+
 /// `starting` / `restarting` 也算在跑：`runtime_stop` 在启动窗口里会 bump epoch
 /// 取代在途启动（`tools/services.rs`），不把这两个算进来，销毁或删节点就会漏掉
 /// 「隧道马上要起来、`current_node_id` 却已是 NULL」的原症状。
@@ -700,5 +792,205 @@ mod reconcile_tests {
         .await;
         assert_eq!(removed, 1);
         assert_eq!(*log.lock().unwrap(), vec!["remove"]);
+    }
+}
+
+#[cfg(test)]
+mod logout_cleanup_tests {
+    use super::{forget_owned_nodes_with, owned_nodes_to_forget};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    fn store_with_nodes(nodes: &[(&str, &str, &str)]) -> crate::store::Store {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        {
+            let conn = store.conn();
+            for &(id, source, source_key) in nodes {
+                let password_ref = format!("node:{id}");
+                crate::store::configs::upsert_node(
+                    &conn,
+                    &crate::store::NewNode {
+                        id,
+                        name: "东京",
+                        server: "203.0.113.10",
+                        port: 20343,
+                        method: "aes-256-gcm",
+                        password_ref: &password_ref,
+                        source,
+                        source_key,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        store
+    }
+
+    fn make_current(conn: &rusqlite::Connection, node_id: &str) {
+        let dns = json!({ "mode": "auto", "local": [], "remote": [] });
+        let excludes = json!([]);
+        crate::store::configs::create(
+            conn,
+            &crate::store::NewConfig {
+                id: "cfg_logout",
+                name: "A",
+                connection_mode: crate::store::configs::CONNECTION_SYSTEM_PROXY,
+                routing_mode: crate::store::configs::ROUTING_PROXY_ALL,
+                listen_port: Some(7890),
+                dns: &dns,
+                tun_excludes: &excludes,
+            },
+        )
+        .unwrap();
+        crate::store::configs::activate(conn, "cfg_logout").unwrap();
+        crate::store::configs::attach_node(conn, "cfg_logout", node_id).unwrap();
+        crate::store::configs::update(
+            conn,
+            "cfg_logout",
+            &crate::store::configs::ConfigPatch {
+                current_node_id: Some(Some(node_id.into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    /// 只清 owned：节点行与凭据都删；manual / url / seed 原样保留。
+    #[tokio::test]
+    async fn logout_removes_only_owned_nodes_and_their_secrets() {
+        let _guard = crate::test_support::AUTH_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        crate::test_support::install_test_secrets();
+        let store = store_with_nodes(&[
+            ("nd_logout_owned", crate::store::configs::SOURCE_OWNED, "srv_1"),
+            (
+                "nd_logout_manual",
+                crate::store::configs::SOURCE_MANUAL,
+                "manual-1",
+            ),
+            ("nd_logout_url", crate::store::configs::SOURCE_URL, "url-1"),
+            ("nd_logout_seed", crate::store::configs::SOURCE_SEED, "veyl_seed"),
+        ]);
+        crate::secrets::set_secret("node:nd_logout_owned", "pw-owned").unwrap();
+        crate::secrets::set_secret("node:nd_logout_manual", "pw-manual").unwrap();
+
+        let (nodes, current_is_owned) = owned_nodes_to_forget(&store);
+        assert_eq!(nodes.len(), 1, "只清 owned");
+        assert_eq!(nodes[0].node_id, "nd_logout_owned");
+        assert!(!current_is_owned);
+
+        let removed = forget_owned_nodes_with(
+            &nodes,
+            false,
+            || async { panic!("没有当前 owned 节点时不该停运行时") },
+            |node| crate::control_plane::servers::forget_gone_owned_node(&store, node),
+        )
+        .await;
+        assert_eq!(removed, 1);
+
+        {
+            let conn = store.conn();
+            assert!(crate::store::configs::get_node(&conn, "nd_logout_owned")
+                .unwrap()
+                .is_none());
+            for id in [
+                "nd_logout_manual",
+                "nd_logout_url",
+                "nd_logout_seed",
+            ] {
+                assert!(
+                    crate::store::configs::get_node(&conn, id).unwrap().is_some(),
+                    "{id} 不能被登出清理"
+                );
+            }
+        }
+        assert!(
+            crate::secrets::get_secret("node:nd_logout_owned")
+                .unwrap()
+                .is_none(),
+            "托管节点的凭据必须删"
+        );
+        assert_eq!(
+            crate::secrets::get_secret("node:nd_logout_manual")
+                .unwrap()
+                .as_deref(),
+            Some("pw-manual")
+        );
+    }
+
+    /// 当前节点就是 owned 且运行时在跑：先停再删；stop 报错也照样删完。
+    #[tokio::test]
+    async fn a_current_owned_node_stops_first_even_when_stop_fails() {
+        let _guard = crate::test_support::AUTH_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        crate::test_support::install_test_secrets();
+        let store = store_with_nodes(&[(
+            "nd_logout_current",
+            crate::store::configs::SOURCE_OWNED,
+            "srv_current",
+        )]);
+        {
+            let conn = store.conn();
+            make_current(&conn, "nd_logout_current");
+        }
+        let (nodes, current_is_owned) = owned_nodes_to_forget(&store);
+        assert!(current_is_owned, "当前节点是 owned");
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let stop_log = Arc::clone(&log);
+        let remove_log = Arc::clone(&log);
+        let store_ref = &store;
+        let removed = forget_owned_nodes_with(
+            &nodes,
+            true,
+            move || {
+                let log = Arc::clone(&stop_log);
+                async move {
+                    log.lock().unwrap().push("stop");
+                    Err("stop failed".to_string())
+                }
+            },
+            move |node| {
+                remove_log.lock().unwrap().push("remove");
+                crate::control_plane::servers::forget_gone_owned_node(store_ref, node)
+            },
+        )
+        .await;
+        assert_eq!(removed, 1, "stop 失败也要完成删除");
+        assert_eq!(*log.lock().unwrap(), vec!["stop", "remove"]);
+        let conn = store.conn();
+        assert!(
+            crate::store::configs::get_node(&conn, "nd_logout_current")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// 没有 owned：不停运行时、不发删除（也就不会有 node-list-changed）。
+    #[tokio::test]
+    async fn a_logout_without_owned_nodes_touches_nothing() {
+        let _guard = crate::test_support::AUTH_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        crate::test_support::install_test_secrets();
+        let store = store_with_nodes(&[(
+            "nd_logout_only_seed",
+            crate::store::configs::SOURCE_SEED,
+            "veyl_seed",
+        )]);
+        let (nodes, current_is_owned) = owned_nodes_to_forget(&store);
+        assert!(nodes.is_empty());
+        assert!(!current_is_owned);
+
+        let removed = forget_owned_nodes_with(
+            &nodes,
+            true,
+            || async { panic!("没有 owned 节点时不能停运行时") },
+            |_node| panic!("没有 owned 节点时不能发删除事件"),
+        )
+        .await;
+        assert_eq!(removed, 0);
     }
 }

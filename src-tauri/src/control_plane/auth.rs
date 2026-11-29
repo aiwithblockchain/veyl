@@ -684,7 +684,7 @@ pub async fn logout() -> Result<AccountState, CpError> {
 /// 403（`device_revoked` / `account_blocked`）必须和 401 一样处理：服务端不让登出时，
 /// 本地更不能被锁死——否则账户被停用后，用户在这台设备上永远退不出去。
 /// 注意 `from_response` 的 `details` 不带 HTTP 状态码，所以这里只看 reason 与映射后的 code。
-fn logout_failure(error: CpError) -> Result<AccountState, CpError> {
+pub(crate) fn logout_failure(error: CpError) -> Result<AccountState, CpError> {
     let rejected = matches!(
         error.reason(),
         Some("token_invalid") | Some("auth_required")

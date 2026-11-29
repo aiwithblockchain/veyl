@@ -723,10 +723,33 @@ pub async fn my_server_account() -> Result<Value, Value> {
 
 /// 服务端登出（仅 UI）：网络/5xx 原样上报；服务端拒绝（401/403）时清本地令牌与账户标记，
 /// 返回未登录态——账户被停用时用户也必须能退出去。
+///
+/// 不管哪种成功路径（含服务端拒绝后清本地），都把账号级的托管节点与凭据一并清掉。
 #[tauri::command]
-pub async fn my_server_logout() -> Result<Value, Value> {
-    match crate::control_plane::auth::logout().await {
-        Ok(account) => Ok(json!(account)),
+pub async fn my_server_logout(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
+    let result = crate::control_plane::auth::logout().await;
+    let services = Arc::clone(&state.services);
+    finish_logout(result, move || async move {
+        crate::agent::server_watch::forget_all_owned_nodes(services).await;
+    })
+    .await
+}
+
+/// 登出结果与清理分开，方便单测「成功路径一定触发清理、失败路径什么都不碰」。
+/// `auth::logout` 对服务端拒绝（401/403）返回 `Ok`，所以它也走清理分支。
+pub(crate) async fn finish_logout<F, Fut>(
+    result: Result<crate::control_plane::auth::AccountState, crate::control_plane::error::CpError>,
+    cleanup: F,
+) -> Result<Value, Value>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    match result {
+        Ok(account) => {
+            cleanup().await;
+            Ok(json!(account))
+        }
         Err(error) => Err(error.envelope()),
     }
 }
@@ -4738,5 +4761,86 @@ mod server_sync_settings_tests {
                 json!(legal)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod logout_tests {
+    use super::finish_logout;
+    use crate::control_plane::auth::logout_failure;
+    use crate::control_plane::error::CpError;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// 成功（含服务端拒绝后清本地态）必须触发清理；网络 / 5xx 不能清。
+    #[tokio::test]
+    async fn a_successful_logout_clears_the_account_scoped_state() {
+        let _guard = crate::test_support::AUTH_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let result = finish_logout(
+            Ok(crate::control_plane::auth::account_state()),
+            move || async move {
+                flag.store(true, Ordering::SeqCst);
+            },
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        assert!(ran.load(Ordering::SeqCst), "登出成功必须清托管节点");
+    }
+
+    #[tokio::test]
+    async fn a_failed_logout_leaves_the_nodes_alone() {
+        let _guard = crate::test_support::AUTH_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let result = finish_logout(
+            Err(CpError::new(
+                "UPSTREAM_ERROR",
+                "连不上控制面",
+                true,
+                serde_json::json!({ "reason": "network_error" }),
+            )),
+            move || async move {
+                flag.store(true, Ordering::SeqCst);
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(!ran.load(Ordering::SeqCst), "登出失败不能清托管节点");
+    }
+
+    /// 服务端拒绝登出（401 / 403）走的是 `Ok`：这也是要清托管节点的那条路径。
+    #[tokio::test]
+    async fn a_server_rejected_logout_still_returns_ok_and_clears() {
+        let _guard = crate::test_support::AUTH_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        crate::test_support::install_test_secrets();
+        for (code, reason) in [
+            ("UNAUTHORIZED", "token_invalid"),
+            ("PERMISSION_DENIED", "device_revoked"),
+            ("FORBIDDEN", "account_blocked"),
+        ] {
+            let result = logout_failure(CpError::new(
+                code,
+                "服务端拒绝",
+                false,
+                serde_json::json!({ "reason": reason }),
+            ));
+            assert!(result.is_ok(), "{code}/{reason} 应当清本地并返回未登录态");
+        }
+
+        let network = logout_failure(CpError::new(
+            "UPSTREAM_ERROR",
+            "断网",
+            true,
+            serde_json::json!({ "reason": "network_error" }),
+        ));
+        assert!(network.is_err(), "网络失败不能当成登出成功");
     }
 }
