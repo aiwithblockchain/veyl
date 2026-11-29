@@ -210,36 +210,55 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
       kv(grid, "计量", { text: "已接入，尚未读取", missing: true });
     } else {
       const m = payload.metering as {
+        counter_last?: unknown;
         last_read_at?: unknown;
         observed?: unknown;
         consecutive_read_failures?: unknown;
         pending_bytes?: unknown;
       };
-      kv(grid, "计量", { text: "已接入", missing: false });
-      kv(grid, "最近读网卡", rel(unixNow, typeof m.last_read_at === "number" ? m.last_read_at : 0));
+      // observed=false：这些数字是上次运行留在状态文件里的，整块降级，别混在本次读数里。
+      // 措辞只限定「计量数字」——health 表是内存态，这一格说的不是它。
+      const stale = m.observed === false;
+      if (stale) {
+        kv(grid, "计量", {
+          text: "已接入，本次进程还没读到（以下计量数字来自上次运行）",
+          missing: true,
+        });
+      } else {
+        kv(grid, "计量", { text: "已接入", missing: false });
+        if (typeof m.observed === "boolean") {
+          kv(grid, "读取状态", { text: "本次进程已读到", missing: false });
+        }
+      }
 
-      if (typeof m.observed === "boolean") {
-        kv(
-          grid,
-          "读取状态",
-          m.observed
-            ? { text: "本次进程已读到", missing: false }
-            : { text: "本次进程还没读到，下面是上次保存的值", missing: false },
-        );
+      // 它记的是最后一次成功读取；读失败时不会前进，所以不能当成「失联时长」。
+      const lastRead = rel(unixNow, typeof m.last_read_at === "number" ? m.last_read_at : 0);
+      kv(grid, "最后一次成功读取", { text: lastRead.text, missing: stale || lastRead.missing });
+
+      if (typeof m.counter_last === "number") {
+        const counter = m.counter_last;
+        kv(grid, "累计读到的字节", {
+          text: `${humanBytes(counter)}（${counter.toLocaleString("en-US")} 字节）`,
+          missing: stale,
+        });
       }
 
       // 连续失败只在真的发生时占一行；0 次是常态。
       const failures =
         typeof m.consecutive_read_failures === "number" ? m.consecutive_read_failures : 0;
       if (failures > 0) {
-        kv(grid, "读网卡失败", { text: `连续 ${failures} 次`, missing: false, tone: "warn" });
+        kv(grid, "读网卡失败", {
+          text: `连续 ${failures} 次`,
+          missing: stale,
+          tone: stale ? undefined : "warn",
+        });
       }
 
       if (typeof m.pending_bytes === "number") {
         const pending = m.pending_bytes;
-        kv(grid, "待上报", {
+        kv(grid, "待上报（含在途批次）", {
           text: `${humanBytes(pending)}（${pending.toLocaleString("en-US")} 字节）`,
-          missing: false,
+          missing: stale,
         });
       }
     }
@@ -248,21 +267,30 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     if (health && typeof health === "object") {
       const entries = health as Record<
         string,
-        { count?: unknown; last_error?: unknown; last_ok_at?: unknown }
+        { count?: unknown; last_at?: unknown; last_error?: unknown; last_ok_at?: unknown }
       >;
       for (const key of Object.keys(entries)) {
         const entry = entries[key] ?? {};
         const count = typeof entry.count === "number" ? entry.count : null;
         const okAt = typeof entry.last_ok_at === "number" ? entry.last_ok_at : 0;
+        const lastAt = typeof entry.last_at === "number" ? entry.last_at : 0;
         const lastError = typeof entry.last_error === "string" ? entry.last_error : "";
         let value: PanelValue;
         if (count === null) {
           value = { text: "—", missing: true };
         } else if (count > 0) {
-          const base = `连续失败 ${count} 次`;
-          value = lastError
-            ? { text: `${base} · 最近错误：${lastError}`, missing: false, tone: "warn" }
-            : { text: base, missing: false, tone: "warn" };
+          const parts = [`连续失败 ${count} 次`];
+          if (key === "nft_read") {
+            // 持续时长 = 最近一次失败 - 最后一次成功；读取周期可配，不能写死。
+            if (okAt > 0 && lastAt > okAt) {
+              parts.push(`持续 ${uptime(lastAt - okAt)}`);
+            } else if (okAt === 0) {
+              parts.push("自启动起");
+            }
+            if (lastAt > 0) parts.push(`最近失败 ${rel(unixNow, lastAt).text}`);
+          }
+          if (lastError) parts.push(`最近错误：${lastError}`);
+          value = { text: parts.join(" · "), missing: false, tone: "warn" };
         } else if (okAt > 0) {
           value = { text: `正常 · ${rel(unixNow, okAt).text}`, missing: false };
         } else {

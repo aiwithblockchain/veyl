@@ -159,7 +159,7 @@ function clientScript(): string {
   return html.slice(html.indexOf(">", open) + 1, html.indexOf("</script>", open));
 }
 
-async function run(fakeFetch: FetchLike): Promise<{ text: string }> {
+async function run(fakeFetch: FetchLike): Promise<{ text: string; table: FakeEl }> {
   const { doc, table, button } = page();
   const install = new Function("document", "fetch", clientScript()) as (
     doc: ClientDocument,
@@ -168,7 +168,14 @@ async function run(fakeFetch: FetchLike): Promise<{ text: string }> {
   install(doc, fakeFetch);
   table.clickOn(button);
   await flush();
-  return { text: table.textContent };
+  return { text: table.textContent, table };
+}
+
+function collectByClass(root: FakeEl, cls: string): FakeEl[] {
+  const out: FakeEl[] = [];
+  if (root.className.split(/\s+/).includes(cls)) out.push(root);
+  for (const child of root.children) out.push(...collectByClass(child, cls));
+  return out;
 }
 
 const STATUS = {
@@ -177,6 +184,7 @@ const STATUS = {
   now: 1_795_000_000,
   metering_attached: true,
   metering: {
+    counter_last: 1_234_567_890,
     last_read_at: 1_794_999_880,
     observed: true,
     consecutive_read_failures: 0,
@@ -185,7 +193,12 @@ const STATUS = {
   cert_state: "current",
   cert: { not_after: 1_795_000_000 + 3 * 86_400 },
   health: {
-    nft_read: { count: 2, last_error: "nft 读计数失败：permission denied", last_ok_at: 1_794_999_880 },
+    nft_read: {
+      count: 2,
+      last_at: 1_794_999_940,
+      last_error: "nft 读计数失败：permission denied",
+      last_ok_at: 1_794_999_880,
+    },
     report: { count: 0, last_ok_at: 1_794_999_982 },
   },
 };
@@ -201,15 +214,19 @@ describe("查看健康面板", () => {
     expect(text).toContain("剩余 3 天");
 
     // 计量区：不出现 observed / pending_bytes 之类的字段名。
-    expect(text).toContain("最近读网卡");
+    expect(text).toContain("最后一次成功读取");
     expect(text).toContain("2 分钟前"); // last_read_at = now - 120
     expect(text).toContain("本次进程已读到");
-    expect(text).toContain("待上报");
+    expect(text).toContain("累计读到的字节");
+    expect(text).toContain("1.1 GB（1,234,567,890 字节）");
+    expect(text).toContain("待上报（含在途批次）");
     expect(text).toContain("4.0 KB（4,096 字节）");
 
-    // 健康行是句子：失败带原文，正常带相对时间。
+    // 健康行是句子：失败带持续时长、最近失败时间与原文，正常带相对时间。
     expect(text).toContain("读网卡");
-    expect(text).toContain("连续失败 2 次 · 最近错误：nft 读计数失败：permission denied");
+    expect(text).toContain(
+      "连续失败 2 次 · 持续 1 分钟 · 最近失败 1 分钟前 · 最近错误：nft 读计数失败：permission denied",
+    );
     expect(text).toContain("上报控制面");
     expect(text).toContain("正常 · 18 秒前");
 
@@ -242,10 +259,40 @@ describe("查看健康面板", () => {
       }),
     );
 
-    expect(text).toContain("连续失败 3 次");
+    // 没有 last_ok_at 就没有可用基线，持续时长按「自启动起」说，不拿固定周期硬猜。
+    expect(text).toContain("连续失败 3 次 · 自启动起");
     expect(text).not.toContain("最近错误");
     expect(text).toContain("尚无成功记录");
     expect(text).not.toContain("正常 ·");
+  });
+
+  it("observed=false：只降级计量数字，本次进程的 health 失败行照常告警", async () => {
+    const { text, table } = await run(
+      installer({ ...STATUS, metering: { ...STATUS.metering, observed: false } }),
+    );
+
+    // 文案只修饰计量块；STATUS 里 health.nft_read.count 仍 > 0，是本次进程的失败。
+    expect(text).toContain("已接入，本次进程还没读到（以下计量数字来自上次运行）");
+    expect(text).not.toContain("本次进程已读到");
+
+    const values = collectByClass(table, "v");
+
+    // 计量块的每个值都降到 .missing，不再和本次读数混在一起。
+    for (const expected of [
+      "2 分钟前",
+      "1.1 GB（1,234,567,890 字节）",
+      "4.0 KB（4,096 字节）",
+    ]) {
+      const node = values.find((value) => value.textContent === expected);
+      expect(node).toBeTruthy();
+      expect(node?.className).toContain("missing");
+    }
+
+    // health 行不跟着降级：它是内存态、属于本次进程，仍是 warn。
+    const health = values.find((value) => value.textContent.startsWith("连续失败 2 次"));
+    expect(health).toBeTruthy();
+    expect(health?.className).toContain("warntext");
+    expect(health?.className).not.toContain("missing");
   });
 
   it("证书状态按人话显示，不再露出 current/legacy/stale/broken", async () => {
