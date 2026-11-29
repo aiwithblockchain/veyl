@@ -3,7 +3,7 @@
 > 日期：2026-11-06
 > 状态：设计定稿，未实现
 >
-> ⚠️ 工具面随批更新：当前批次（`tools.md` 3.32.0）为 **38 个**工具（第 5 组两片：3.31.0 `MyServerWallet`、3.32.0 `LlmProviders`）。已落地的批次是：删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`（同名 Host 命令保留给界面，3.27.0）、节点写入三工具合并为 `NodeImport`（3.28.0）、`CatalogOptions` 改名 `ServerOptions`（3.29.0）、前置批去重删 `RuntimeStart` / `RuntimeStop`（3.30.0，不占组号）。数字以 `docs/contracts/tools.md` §3 为准，本文不再写死终态数量。
+> ⚠️ 工具面随批更新：当前批次（`tools.md` 3.43.0）为 **36 个**工具（3.43.0 删 `DeepseekSetupKey` / `DeepseekSaveKey`，38 → 36）。已落地的批次是：删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`（同名 Host 命令保留给界面，3.27.0）、节点写入三工具合并为 `NodeImport`（3.28.0）、`CatalogOptions` 改名 `ServerOptions`（3.29.0）、前置批去重删 `RuntimeStart` / `RuntimeStop`（3.30.0，不占组号）。数字以 `docs/contracts/tools.md` §3 为准，本文不再写死终态数量。
 >
 > 涉及：`src/components/ToolCallCard.tsx`、`src/state/chatStore.ts`、
 > `src-tauri/src/tools/envelope.rs`、`src-tauri/src/claurst_session/mod.rs`、
@@ -224,7 +224,7 @@ type ToolCallEndPayload = {
 
 | 工具族 | 失败时典型值 | 说明 |
 |---|---|---|
-| 只读 / `None` 级（`RuntimeStatus`、`RuntimeLogs`、`CoreListVersions`、`CatalogSearch`、`ConfigDetail`、`DiagRun`、`DeepseekSetupKey`、`JobGet`、`NetConfigGet`、`DefaultProfileStatus`、`RouteGet`、`OpenSettings`、`MyServers`、`MyServerFailure`、`MyServerWallet`、`LlmProviders`、`ServerOptions`、`HttpCheck`、`read_public_issue_wall`、`AskUserQuestion`） | `none` | 可不填，Host 按 `none` 处理 |
+| 只读 / `None` 级（`RuntimeStatus`、`RuntimeLogs`、`CoreListVersions`、`CatalogSearch`、`ConfigDetail`、`DiagRun`、`JobGet`、`NetConfigGet`、`DefaultProfileStatus`、`RouteGet`、`OpenSettings`、`MyServers`、`MyServerFailure`、`MyServerWallet`、`LlmProviders`、`ServerOptions`、`HttpCheck`、`read_public_issue_wall`、`AskUserQuestion`） | `none` | 可不填，Host 按 `none` 处理 |
 | `NodeProbe` | `none` 或 `unknown` | 探测本身只读；探不通时可能停隧道，停止失败 = `unknown` |
 | `VpnConnect` | `restored` 或 `none` | 启动前失败 = `none`；已改系统设置后失败 = `restored`（工具负责恢复再返回） |
 | `VpnDisconnect` | `restored` 或 `none` | 断开失败时网络可能仍被接管 → 不允许填 `none` 除非确认未改 |
@@ -233,7 +233,6 @@ type ToolCallEndPayload = {
 | `RouteSetMode` / `CatalogRefresh` | `none` 或 `restored` | 同上 |
 | `NetRepair` | `restored` 或 `unknown` | 尽力恢复；恢复不了必须 `unknown`，界面给诊断入口 |
 | `CoreUpgrade` | `none` | 未安装即未改动；临时文件由启动清理，不算改动 |
-| `DeepseekSaveKey` | `none` 或 `unknown` | 写入失败但无法确认落盘 = `unknown` |
 
 规则：
 
@@ -269,13 +268,13 @@ type ToolCallEndPayload = {
 
 ### 6.2 集合相等断言
 
-`docs/contracts/tools.md` §3 的全部模型可见名（当前批次 38 个），与前端 `toolDisplay.ts` 的映射表做
+`docs/contracts/tools.md` §3 的全部模型可见名（当前批次 36 个），与前端 `toolDisplay.ts` 的映射表做
 **集合相等**断言（双向：映射表不能多、不能少），缺一个测试就红。
 
 这是唯一能保证「下次新增工具不再冒出 `FooBar 调用`」的机制。只靠兜底文案会退化成
 「已完成」，用户不知道发生了什么；只有集合断言会逼着新增工具的人补一行。
 
-建议测试形态：从 Rust 侧导出一份工具名列表（当前批次 38 个，或直接在 TS 里抄一份并加注释指向 tools.md），
+建议测试形态：从 Rust 侧导出一份工具名列表（当前批次 36 个，或直接在 TS 里抄一份并加注释指向 tools.md），
 断言 `new Set(names)` 与 `new Set(Object.keys(TOOL_DISPLAY))` 相等。
 
 ---
@@ -353,7 +352,6 @@ UI 卡片是最后一层。模型正文、`ai-status` 文案、工具 descriptio
 | `DiagRun` / `NetConfigGet` / `NetRepair` | 说检查结果；不出现 DNS 地址列表、路由表、字段名。`NetRepair` 失败必须说明是否已恢复。 |
 | `RouteGet` / `RouteSetMode` | 说「哪些软件走 VPN」「直连」，不出现分流、规则集、rule、category id。 |
 | `JobGet` | 说「进度」和阶段白话名；不出现 job id、stage 字段名。 |
-| `DeepseekSaveKey` | 不复述密钥，不说保存路径。 |
 | `AskUserQuestion` | 问题与选项是给人看的，不写工具名、字段名、配置 ID。 |
 
 ### 8.5 边界
@@ -394,32 +392,30 @@ UI 卡片是最后一层。模型正文、`ai-status` 文案、工具 descriptio
 | 12 | `VpnConnect` | 正在连接 | 已连接 | 没连上（+ 有没有改动） | `none` / `restored` |
 | 13 | `VpnDisconnect` | 正在断开 | 已断开，已恢复直连 | 没断开，仍在连接 | `none` / `restored` |
 | 14 | `DiagRun` | 正在做诊断 | 诊断完成：3 项正常，1 项要处理 | 诊断没跑完 | `none` |
-| 15 | `DeepseekSetupKey` | 正在准备开通步骤 | 开通步骤已给出 | — | `none` |
-| 16 | `DeepseekSaveKey` | 正在保存密钥 | 密钥已保存（只在本机） | 没保存：密钥无效或写入失败 | `none` / `unknown` |
-| 17 | `JobGet` | 正在查任务进度 | 任务 60%（正在下载）/ 任务已完成 | 任务找不到 | `none` |
-| 18 | `NetConfigGet` | 正在检查系统网络设置 | 设置正常 / 发现 2 处异常 | 读不到系统设置 | `none` |
-| 19 | `NetRepair` | 正在恢复网络 | 网络已恢复 | 没恢复，可以再试一次（+ 有没有改动） | `restored` / `unknown` |
-| 20 | `CatalogRefresh` | 正在更新默认节点包 | 已更新，新增 30 个节点 | 没更新成功，原来的还在 | `none` / `restored` |
-| 21 | `DefaultProfileStatus` | 正在看内置配置状态 | 内置配置是最新的 | 状态读不到 | `none` |
-| 22 | `RouteGet` | 正在看哪些软件走 VPN | 全部软件自动走 VPN / 部分网站直连 | 读不到 | `none` |
-| 23 | `RouteSetMode` | 正在切换走法 | 已切换：全部软件自动走 VPN（已生效） | 没切成，还是原来的走法 | `none` / `restored` |
-| 24 | `IssueReport` | 正在整理问题报告 | 问题报告已生成，放在桌面上 | 没写成，检查桌面权限 | `none` |
-| 25 | `SetUserRegion` | 正在记下地区 | 地区已记下 | 没能记下地区 | `none` |
-| 26 | `MyServers` | 正在看服务器列表 | 已查看服务器列表 | 服务器列表读不到 | `none` |
-| 27 | `ConfigSetMode` | 正在切换接管方式 | 已切换接管方式 | 没能切换接管方式 | `none` / `restored` |
-| 28 | `OpenSettings` | 正在打开设置 | 已打开设置 | 没能打开设置 | `none` |
-| 29 | `MyServerFailure` | 正在看这次创建卡在哪 | 已查看创建失败详情 | 失败详情读不到 | `none` |
-| 30 | `StageSelect` | 正在选地区和规格 | 已选好地区和规格 | 没能选好地区和规格 | `none` |
-| 31 | `ServerOptions` | 正在读可选地区与规格 | 读到了可选地区与规格 | 可选地区读不到 | `none` |
-| 32 | `HttpCheck` | 正在检查这个网页 | 网页返回 200 | 没访问成功 | `none` |
-| 33 | `NodeRotateCredentials` | 正在更换连接密码 | 连接密码已更换 | 没能更换，节点仍用旧密码 | `none` / `unknown` |
-| 34 | `submit_issue_to_public_wall` | 正在准备发到问题墙 | 已发到问题墙 | 没能发到问题墙 | `none` |
-| 35 | `read_public_issue_wall` | 正在查问题墙 | 已查看问题墙 | 问题墙读不到 | `none` |
-| 36 | `AskUserQuestion` | 不显示工具行 | — | — | `none` |
-| 37 | `MyServerWallet` | 正在查看余额 | 余额还有 12.34 美元（截至今天 10:20） | 余额读不到，稍后再试 | `none` |
-| 38 | `LlmProviders` | 正在查看 AI 服务商 | 当前用的是 OpenAI 兼容服务，共 2 个服务商 | 服务商列表读不到，稍后再试 | `none` |
+| 15 | `JobGet` | 正在查任务进度 | 任务 60%（正在下载）/ 任务已完成 | 任务找不到 | `none` |
+| 16 | `NetConfigGet` | 正在检查系统网络设置 | 设置正常 / 发现 2 处异常 | 读不到系统设置 | `none` |
+| 17 | `NetRepair` | 正在恢复网络 | 网络已恢复 | 没恢复，可以再试一次（+ 有没有改动） | `restored` / `unknown` |
+| 18 | `CatalogRefresh` | 正在更新默认节点包 | 已更新，新增 30 个节点 | 没更新成功，原来的还在 | `none` / `restored` |
+| 19 | `DefaultProfileStatus` | 正在看内置配置状态 | 内置配置是最新的 | 状态读不到 | `none` |
+| 20 | `RouteGet` | 正在看哪些软件走 VPN | 全部软件自动走 VPN / 部分网站直连 | 读不到 | `none` |
+| 21 | `RouteSetMode` | 正在切换走法 | 已切换：全部软件自动走 VPN（已生效） | 没切成，还是原来的走法 | `none` / `restored` |
+| 22 | `IssueReport` | 正在整理问题报告 | 问题报告已生成，放在桌面上 | 没写成，检查桌面权限 | `none` |
+| 23 | `SetUserRegion` | 正在记下地区 | 地区已记下 | 没能记下地区 | `none` |
+| 24 | `MyServers` | 正在看服务器列表 | 已查看服务器列表 | 服务器列表读不到 | `none` |
+| 25 | `ConfigSetMode` | 正在切换接管方式 | 已切换接管方式 | 没能切换接管方式 | `none` / `restored` |
+| 26 | `OpenSettings` | 正在打开设置 | 已打开设置 | 没能打开设置 | `none` |
+| 27 | `MyServerFailure` | 正在看这次创建卡在哪 | 已查看创建失败详情 | 失败详情读不到 | `none` |
+| 28 | `StageSelect` | 正在选地区和规格 | 已选好地区和规格 | 没能选好地区和规格 | `none` |
+| 29 | `ServerOptions` | 正在读可选地区与规格 | 读到了可选地区与规格 | 可选地区读不到 | `none` |
+| 30 | `HttpCheck` | 正在检查这个网页 | 网页返回 200 | 没访问成功 | `none` |
+| 31 | `NodeRotateCredentials` | 正在更换连接密码 | 连接密码已更换 | 没能更换，节点仍用旧密码 | `none` / `unknown` |
+| 32 | `submit_issue_to_public_wall` | 正在准备发到问题墙 | 已发到问题墙 | 没能发到问题墙 | `none` |
+| 33 | `read_public_issue_wall` | 正在查问题墙 | 已查看问题墙 | 问题墙读不到 | `none` |
+| 34 | `AskUserQuestion` | 不显示工具行 | — | — | `none` |
+| 35 | `MyServerWallet` | 正在查看余额 | 余额还有 12.34 美元（截至今天 10:20） | 余额读不到，稍后再试 | `none` |
+| 36 | `LlmProviders` | 正在查看 AI 服务商 | 当前用的是 OpenAI 兼容服务，共 2 个服务商 | 服务商列表读不到，稍后再试 | `none` |
 
-> 编号以 `docs/contracts/tools.md` §3 的 38 行为准；问题墙两个工具按 `issue-report-api.md` §2 使用 snake_case 长名，是 PascalCase 约定的例外。
+> 编号以 `docs/contracts/tools.md` §3 的 36 行为准；问题墙两个工具按 `issue-report-api.md` §2 使用 snake_case 长名，是 PascalCase 约定的例外。
 
 > `changed` 列给的是**失败路径的典型值**；同一工具可能因失败阶段不同取不同值（例如 `VpnConnect`
 > 在校验阶段失败是 `none`，改过系统设置后又撤回是 `restored`）。工具必须按实际执行到哪一步声明。
@@ -464,7 +460,7 @@ UI 卡片是最后一层。模型正文、`ai-status` 文案、工具 descriptio
 | # | 场景 | 期望 |
 |---|---|---|
 | 1 | 未映射的工具 | 显示「正在处理… / 已完成 / 没成功」，**不出现原始工具名** |
-| 2 | 集合断言 | 当前批次 38 个工具名与 `TOOL_DISPLAY` 键集合双向相等 |
+| 2 | 集合断言 | 当前批次 36 个工具名与 `TOOL_DISPLAY` 键集合双向相等 |
 | 3 | 连续 3 次成功 | 合并为「完成 3 步」，展开可见逐条 |
 | 4 | 连续 2 次成功 | 不合并 |
 | 5 | 中间夹一次失败 | 失败单独一行，前后成功段各自合并 |

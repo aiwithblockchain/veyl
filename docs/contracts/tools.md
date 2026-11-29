@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.42.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」，工具数均不变）。**第 5 组完成，工具面 38。**
+> 契约版本：`3.43.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36）。**第 5 组完成；3.43.0 后工具面 36。**
 >
-> ⚠️ 本文件 3.42.0 落地的工具面是 **38 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.43.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -86,8 +86,6 @@ pub struct ToolResult {
 | `RouteGet` | 分流模式、当前生效模式、是否已应用 |
 | `RouteSetMode` | 目标模式、是否热切、连接是否恢复；失败时说明原模式仍是哪一个 |
 | `DiagRun` | 结论 + **每一项检查一行**：名称 \| 状态 \| 实测值或原因 \| 建议动作（`skipped` 明确写「没检查」） |
-| `DeepseekSetupKey` | 取 Key 的地址与 3–5 步操作 |
-| `DeepseekSaveKey` | 是否已保存、Key 是否有效、未验证 / 余额不足等补充原因 |
 | `JobGet` | 状态、阶段、进度、说明；必要时给结果或错误 |
 | `NetConfigGet` | 已设代理的网络服务数与总数、逐服务的代理指向；DNS 能否解析、默认接口、回环监听端口摘要 |
 | `NetRepair` | 执行的动作、结果、复读校验是否一致、直连出口（`restore_direct` 时） |
@@ -112,7 +110,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.42.0";
+  contract_version: "3.43.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -173,7 +171,7 @@ type NextAction = {
 | `ConfigDelete` | ~~直接删除一套配置~~ | **3.18.0 已移出工具集**，见 §4.17 |
 | `RouteSetMode` | 跨家族切换会断开并重连（需显式确认） | 会短暂断网 |
 
-**唯一的约束来自 `PermissionLevel`**：Claurst 用它区分「只读 / 非只读」，只读工具（`RuntimeStatus`、`CatalogSearch`、`ConfigDetail`、`JobGet`、`RuntimeLogs`、`CoreListVersions`、`DiagRun`、`DeepseekSetupKey`、`NetConfigGet`、`DefaultProfileStatus`、`RouteGet`、`OpenSettings`、`MyServers`、`MyServerFailure`、`ServerOptions`、`HttpCheck`、`read_public_issue_wall`）在 `PermissionMode::Default` 下直接允许；其余工具（含 2.45.2 起的 `NodeProbe`：探不通时可能停隧道）由 Host 的 `PermissionHandler` 一律返回 `Allow`。
+**唯一的约束来自 `PermissionLevel`**：Claurst 用它区分「只读 / 非只读」，只读工具（`RuntimeStatus`、`CatalogSearch`、`ConfigDetail`、`JobGet`、`RuntimeLogs`、`CoreListVersions`、`DiagRun`、`NetConfigGet`、`DefaultProfileStatus`、`RouteGet`、`OpenSettings`、`MyServers`、`MyServerFailure`、`ServerOptions`、`HttpCheck`、`read_public_issue_wall`）在 `PermissionMode::Default` 下直接允许；其余工具（含 2.45.2 起的 `NodeProbe`：探不通时可能停隧道）由 Host 的 `PermissionHandler` 一律返回 `Allow`。
 
 不再存在的东西：
 
@@ -250,7 +248,6 @@ type CallSource = "ui" | "agent";
 |---|---|---|
 | `VpnConnect` | `{ "config_id": "cfg_1a2b" }` | `{ "config_id": "cfg_1a2b" }` |
 | `NodeSwitch` | `{ "config_id": "cfg_1a2b", "node_id": "nod_3c4d" }` | `{ "config_id": "cfg_1a2b", "node_id": "nod_3c4d" }` |
-| `DeepseekSaveKey` | `{ "key": "sk-abc…" }` | **省略**（唯一字段被打码） |
 | `CatalogSearch` | `{ "region": "jp", "limit": 10 }` | `{ "region": "jp", "limit": 10 }` |
 | `NodeImport`（`source = "manual"`） | `{ "source": "manual", "name": "洛杉矶", "server": "203.0.113.7", "port": 8388, "method": "aes-256-gcm", "password": "…" }` | 其余字段展示，`password` 显示为 `"***"` |
 
@@ -263,11 +260,10 @@ type CallSource = "ui" | "agent";
 
 | 工具 | 字段 |
 |---|---|
-| `DeepseekSaveKey` | `key` |
 | `NodeImport`（`source = "manual"`） | `password` |
 | 其余工具 | 无 |
 
-只有 `DeepseekSaveKey` 会因为「全是敏感字段」而省略 preview；`NodeImport` 的手动模式只把 `password` 打码，其余字段正常展示。
+目前没有工具会因为「全是敏感字段」而省略 preview；`NodeImport` 的手动模式只把 `password` 打码，其余字段正常展示。
 
 ---
 
@@ -297,16 +293,16 @@ type CallSource = "ui" | "agent";
 
 ```ts
 // src/components/toolDisplay.ts（设计文档里也称 TOOL_DISPLAY）
-export const TOOL_COPY: Record<string, ToolCopy>;   // 键集合必须与 §3 的 38 个工具名完全相等
+export const TOOL_COPY: Record<string, ToolCopy>;   // 键集合必须与 §3 的 36 个工具名完全相等
 ```
 
-进行中 / 兜底的静态文案来自这张表；完成与失败的具体文案、`changed` 来自 `tool-call-end.display`（`events.md` §3.4）。映射表必须**双向**相等：少一个名字，新工具就会露出原始名；多一个名字，说明工具已删除但文案还在。`AskUserQuestion` 是 38 个之一，但**渲染层必须跳过它的工具行**——提问由 `ask-user-question` 的问答浮层承担，两处说同一件事是重复。
+进行中 / 兜底的静态文案来自这张表；完成与失败的具体文案、`changed` 来自 `tool-call-end.display`（`events.md` §3.4）。映射表必须**双向**相等：少一个名字，新工具就会露出原始名；多一个名字，说明工具已删除但文案还在。`AskUserQuestion` 是 36 个之一，但**渲染层必须跳过它的工具行**——提问由 `ask-user-question` 的问答浮层承担，两处说同一件事是重复。
 
 **提示词只降低出错概率，最终闸门在渲染层**：UI 永远不渲染工具名、JSON、错误码；不做输出正则改写（静默替换模型正文比漏一句更难排查）。
 
 边界与落点：
 
-- **映射表以 `docs/design/tool-display.md` 为准**；本契约只锁「38 个名字必须都有」与「`AskUserQuestion` 不占行」。
+- **映射表以 `docs/design/tool-display.md` 为准**；本契约只锁「36 个名字必须都有」与「`AskUserQuestion` 不占行」。
 - **running 状态文案**同样来自映射表（`events.md` §3.5）：不得拼工具名，未知工具固定「正在处理…」。
 - **工具 description**：通用表达约束放末尾。系统提示不再渲染能力清单（`capability_catalog` 已移除），description 全文只作为工具 schema；第一行仍应是该工具的一句话用途，便于模型选工具。
 - **「怎么说话」八条与 `SAFETY_RULES` 新增两条由契约测试防回归**：删任一条即红。
@@ -346,32 +342,30 @@ export const TOOL_COPY: Record<string, ToolCopy>;   // 键集合必须与 §3 �
 | 12 | `VpnConnect` | `VpnConnectTool` | 连接 + 设置系统代理 / TUN | `Execute` | 高 |
 | 13 | `VpnDisconnect` | `VpnDisconnectTool` | 断开 + 恢复系统代理 | `Write` | 中 |
 | 14 | `DiagRun` | `DiagRunTool` | 一键诊断 | `ReadOnly` | 只读 |
-| 15 | `DeepseekSetupKey` | `DeepseekSetupKeyTool` | 给出注册/取 Key 步骤 | `ReadOnly` | 低 |
-| 16 | `DeepseekSaveKey` | `DeepseekSaveKeyTool` | 保存 Key 到本地加密文件 | `Write` | 中 |
-| 17 | `JobGet` | `JobGetTool` | 查询长任务 | `ReadOnly` | 只读 |
-| 18 | `NetConfigGet` | `NetConfigGetTool` | 读取系统代理 / DNS / 路由 / 监听端口 | `ReadOnly` | 只读 |
-| 19 | `NetRepair` | `NetRepairTool` | 受限修复：恢复直连 / 刷 DNS / 只改 Veyl 自己的代理 | `Execute` | 高 |
-| 20 | `CatalogRefresh` | `CatalogRefreshTool` | 拉取并应用默认配置包 | `Write` | 中 |
-| 21 | `DefaultProfileStatus` | `DefaultProfileStatusTool` | 种子版本与状态 | `ReadOnly` | 只读 |
-| 22 | `RouteGet` | `RouteGetTool` | 分流模式与生效状态 | `ReadOnly` | 只读 |
-| 23 | `RouteSetMode` | `RouteSetModeTool` | 切换分流模式（A↔B 热切） | `Execute` | 中 |
-| 24 | `IssueReport` | `IssueReportTool` | 生成问题报告文件夹（两阶段，仅写固定目录） | `Write` | 低（只写桌面报告目录） |
-| 25 | `SetUserRegion` | `SetUserRegionTool` | 记录用户所在地区（AI 唯一写入路径） | `Write` | 低（只写本地设置） |
-| 26 | `MyServers` | `MyServersTool` | 我的服务器列表与状态（只读） | `ReadOnly` | 只读 |
-| 27 | `ConfigSetMode` | `ConfigSetModeTool` | 在线切换接管方式（Tun 模式 ↔ Proxy 模式，**会断开重连**） | `Execute` | 高 |
-| 28 | `OpenSettings` | `OpenSettingsTool` | 打开设置并指向某段/某行（**不改值**） | `ReadOnly` | 只读 |
-| 29 | `MyServerFailure` | `MyServerFailureTool` | 某台服务器创建失败的详情与订单事件 | `ReadOnly` | 只读 |
-| 30 | `StageSelect` | `StageSelectTool` | 把地区/规格选进新建节点舞台（**只改界面选择**） | `Write` | 低（不建机、不扣费） |
-| 31 | `ServerOptions` | `ServerOptionsTool` | 建机目录：地区与套餐的 id / 名称 / 日价（只读） | `ReadOnly` | 只读 |
-| 32 | `HttpCheck` | `HttpCheckTool` | 访问一个网页地址，只读状态码与 Cloudflare 挑战标记 | `ReadOnly` | 只读 |
-| 33 | `NodeRotateCredentials` | `NodeRotateCredentialsTool` | 更换某台服务器的连接密码（**有确认点**，会重启节点） | `Execute` | 高 |
-| 34 | `submit_issue_to_public_wall` | `SubmitIssueToPublicWallTool` | 把问题发到公开问题墙（**有确认点**，提交即公开） | `Write` | 中（公开可见） |
-| 35 | `read_public_issue_wall` | `ReadPublicIssueWallTool` | 搜索 / 读取问题墙与运营答复（**无需登录**） | `ReadOnly` | 只读 |
-| 36 | `AskUserQuestion` | （Claurst 内置；`AskUserQuestionGuard` 包装） | 向用户提问 | `None` | 低 |
-| 37 | `MyServerWallet` | `MyServerWalletTool` | 读账户余额（最近一次快照） | `ReadOnly` | 只读 |
-| 38 | `LlmProviders` | `LlmProvidersTool` | 列出 AI 服务商并可选测试连接（永不返回 Key） | `ReadOnly` | 只读 |
+| 15 | `JobGet` | `JobGetTool` | 查询长任务 | `ReadOnly` | 只读 |
+| 16 | `NetConfigGet` | `NetConfigGetTool` | 读取系统代理 / DNS / 路由 / 监听端口 | `ReadOnly` | 只读 |
+| 17 | `NetRepair` | `NetRepairTool` | 受限修复：恢复直连 / 刷 DNS / 只改 Veyl 自己的代理 | `Execute` | 高 |
+| 18 | `CatalogRefresh` | `CatalogRefreshTool` | 拉取并应用默认配置包 | `Write` | 中 |
+| 19 | `DefaultProfileStatus` | `DefaultProfileStatusTool` | 种子版本与状态 | `ReadOnly` | 只读 |
+| 20 | `RouteGet` | `RouteGetTool` | 分流模式与生效状态 | `ReadOnly` | 只读 |
+| 21 | `RouteSetMode` | `RouteSetModeTool` | 切换分流模式（A↔B 热切） | `Execute` | 中 |
+| 22 | `IssueReport` | `IssueReportTool` | 生成问题报告文件夹（两阶段，仅写固定目录） | `Write` | 低（只写桌面报告目录） |
+| 23 | `SetUserRegion` | `SetUserRegionTool` | 记录用户所在地区（AI 唯一写入路径） | `Write` | 低（只写本地设置） |
+| 24 | `MyServers` | `MyServersTool` | 我的服务器列表与状态（只读） | `ReadOnly` | 只读 |
+| 25 | `ConfigSetMode` | `ConfigSetModeTool` | 在线切换接管方式（Tun 模式 ↔ Proxy 模式，**会断开重连**） | `Execute` | 高 |
+| 26 | `OpenSettings` | `OpenSettingsTool` | 打开设置并指向某段/某行（**不改值**） | `ReadOnly` | 只读 |
+| 27 | `MyServerFailure` | `MyServerFailureTool` | 某台服务器创建失败的详情与订单事件 | `ReadOnly` | 只读 |
+| 28 | `StageSelect` | `StageSelectTool` | 把地区/规格选进新建节点舞台（**只改界面选择**） | `Write` | 低（不建机、不扣费） |
+| 29 | `ServerOptions` | `ServerOptionsTool` | 建机目录：地区与套餐的 id / 名称 / 日价（只读） | `ReadOnly` | 只读 |
+| 30 | `HttpCheck` | `HttpCheckTool` | 访问一个网页地址，只读状态码与 Cloudflare 挑战标记 | `ReadOnly` | 只读 |
+| 31 | `NodeRotateCredentials` | `NodeRotateCredentialsTool` | 更换某台服务器的连接密码（**有确认点**，会重启节点） | `Execute` | 高 |
+| 32 | `submit_issue_to_public_wall` | `SubmitIssueToPublicWallTool` | 把问题发到公开问题墙（**有确认点**，提交即公开） | `Write` | 中（公开可见） |
+| 33 | `read_public_issue_wall` | `ReadPublicIssueWallTool` | 搜索 / 读取问题墙与运营答复（**无需登录**） | `ReadOnly` | 只读 |
+| 34 | `AskUserQuestion` | （Claurst 内置；`AskUserQuestionGuard` 包装） | 向用户提问 | `None` | 低 |
+| 35 | `MyServerWallet` | `MyServerWalletTool` | 读账户余额（最近一次快照） | `ReadOnly` | 只读 |
+| 36 | `LlmProviders` | `LlmProvidersTool` | 列出 AI 服务商并可选测试连接（永不返回 Key） | `ReadOnly` | 只读 |
 
-> 3.32.0 工具总数是 **38**，第 5 组收口：3.31.0 新增 `MyServerWallet`（36 → 37）、3.32.0 新增 `LlmProviders`（37 → 38）。此前 3.30.0 删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`（38 → 36）并让 `ConfigUpdate` 去掉 `routing_mode`（工具数不变）；3.29.0 的 `CatalogOptions` 改名 `ServerOptions`、3.27.0 删三个旧分流工具（43 → 40）、3.28.0 合并节点写入三工具（40 → 38）都仍有效。本节序号只是清单编号，§4 的章节号是稳定引用。
+> 3.43.0 工具总数是 **36**：删掉 `DeepseekSetupKey` / `DeepseekSaveKey`（38 → 36）。更早的总数变化：3.32.0 第 5 组收口（3.31.0 新增 `MyServerWallet` 36 → 37、3.32.0 新增 `LlmProviders` 37 → 38）；3.30.0 删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`（38 → 36）并让 `ConfigUpdate` 去掉 `routing_mode`；3.29.0 的 `CatalogOptions` 改名 `ServerOptions`、3.27.0 删三个旧分流工具（43 → 40）、3.28.0 合并节点写入三工具（40 → 38）都仍有效。本节序号只是清单编号，§4 的章节号是稳定引用。
 
 > `AskUserQuestion` 的 schema 与执行由 `claurst-tools` 提供；Veyl 用 `AskUserQuestionGuard` 包装（description 末尾加一行约束、校验 `options` 为字符串数组并过滤空白项），其余委托内置实现（§4.22）。它不是新工具：`name()` 仍是 `AskUserQuestion`，不占额外工具名额。**3.29.0 更正**：旧文「Veyl 不重写这个工具」与实现不符，实际是「不重写，但包装并补约束」。
 
@@ -407,8 +401,6 @@ let tools: Vec<Box<dyn Tool>> = vec![
     // 问题墙（3.25.0）：提交有确认点，读取无需登录
     Box::new(SubmitIssueToPublicWallTool::new(services.clone())),
     Box::new(ReadPublicIssueWallTool::new(services.clone())),
-    Box::new(DeepseekSetupKeyTool::new()),
-    Box::new(DeepseekSaveKeyTool::new(keychain.clone())),
     Box::new(JobGetTool::new(jobs.clone())),
     Box::new(NetConfigGetTool::new(proxy.clone())),
     Box::new(NetRepairTool::new(proxy.clone(), rt.clone())),
@@ -900,7 +892,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.42.0";
+  contract_version: "3.43.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -1002,90 +994,23 @@ type DiagReport = {
 
 ---
 
-### 4.14 `DeepseekSetupKey`
+### 4.14 `DeepseekSetupKey`（已删除，3.43.0）
 
-```json
-{ "type": "object", "properties": {}, "additionalProperties": false }
-```
+**`DeepseekSetupKey` 从 AI 工具集移除，不保留别名。** 产品决定：**AI 不做任何配置 AI 服务的工具**，只在对话里指导用户去「设置 → AI → 添加 AI 服务」。密钥不经模型，也不在对话里收集或代存。
 
-`data`：
-
-```ts
-type DeepseekSetupKeyData = {
-  url: string;               // 官方注册/取 Key 页
-  steps: string[];           // 3–5 步，面向非技术用户
-  key_prefix: "sk-";
-};
-```
-
-只返回步骤，**不打开浏览器**（打开浏览器是 UI 行为，由用户点击）。
-
-**`content` 必须包含 `url` 与 `steps` 全文（3.41.0）**：首行「打开 {url} 按这几步拿 Key：」，随后按 `1.` `2.` … 逐条列出 `steps`；只写「已给出步骤」时，模型没有可转述的内容。
-
-错误：`UNSUPPORTED`（离线时仍可返回步骤，不报错）。
+- 用户要配置或更换 AI 服务：让用户自己在「设置 → AI → 添加 AI 服务」里填。
+- 读列表 / 测连接仍用只读的 `LlmProviders`（§4.60）。
+- 本节保留空壳章节，避免后续章节编号与旧引用错位。
 
 ---
 
-### 4.15 `DeepseekSaveKey`
+### 4.15 `DeepseekSaveKey`（已删除，3.43.0）
 
-```json
-{
-  "type": "object",
-  "properties": {
-    "key": { "type": "string", "minLength": 20, "maxLength": 200, "sensitive": true }
-  },
-  "required": ["key"],
-  "additionalProperties": false
-}
-```
+**`DeepseekSaveKey` 从 AI 工具集移除，不保留别名。** 与 §4.14 同一决定：密钥不经模型，AI 不接收、不保存、不校验 API Key。用户填写的 Key 由界面经 Host 命令 `deepseek_save_key` 写入系统钥匙串（命令保留，见 `commands.md` §9.5）。
 
-`data`：
-
-```ts
-type KeyValidation = "ok" | "invalid" | "unverified";
-
-type DeepseekSaveKeyData = {
-  saved: true;
-  validation: KeyValidation;          // 只回答「Key 是否有效」
-  validation_detail: "insufficient_balance" | "network" | "timeout" | null;
-};
-```
-
-**「存储成功」与「Key 有效性」是两件事**：
-
-| `ok` | 含义 | `data` |
-|---|---|---|
-| `true` | Key 已写入本地加密文件（无论是否验证通过） | `saved: true` + `validation` |
-| `false` | **只有**加密文件写入失败才为 `false` | 错误码 `SECRET_STORE` |
-
-`validation` 三态（**只回答「Key 本身是否有效」**）：
-
-| 值 | 含义 | Agent 必须做什么 |
-|---|---|---|
-| `ok` | Key 有效。验证请求返回 2xx，**或返回余额不足（Key 有效但没钱）** | 正常汇报已保存；有 `insufficient_balance` 时另行提示充值 |
-| `invalid` | Key 无效：401 / 403 / 格式错误 | **必须把 invalid 作为警告明确告知用户**，不得说「已成功配置」 |
-| `unverified` | 没能验证：网络不可达 / 超时 | 告知「已保存但未验证」，允许用户稍后重试验证 |
-
-`validation_detail` 补充说明，取值与对应关系：
-
-| `validation` | `validation_detail` | 场景 |
-|---|---|---|
-| `ok` | `null` | 正常 |
-| `ok` | `insufficient_balance` | Key 有效，但账户余额不足 |
-| `invalid` | `null` | Key 格式错或鉴权失败 |
-| `unverified` | `network` / `timeout` | 没能发出验证请求 |
-
-判定优先级：先判 Key 是否有效，再判余额；网络问题一律归 `unverified`，不猜 Key 好坏。
-
-铁律：
-
-- 返回的 `data`、`content`、日志、事件**一律不含 Key**。
-- 验证失败**不**导致 `ok: false`，避免 Agent 反复重试导致多次写加密文件。
-- `content` 必须与 `validation` **和** `validation_detail` 同时一致：
-  - `invalid` → 要有「Key 无效」字样
-  - `unverified` → 要有「未验证」字样
-  - `insufficient_balance` → **即使 `validation = "ok"`，也要明确提示余额不足**，不能说「配置成功，可以直接用了」
-- `validation` 与 `validation_detail` 不得自相矛盾：`validation = "invalid"` 时不得出现 `insufficient_balance`（余额问题说明 Key 是有效的）。
+- 用户问「怎么配置 AI」：指向「设置 → AI → 添加 AI 服务」。
+- 需要确认某个服务商是否可用：用只读的 `LlmProviders` 测连接（§4.60）。
+- 本节保留空壳章节，避免后续章节编号与旧引用错位。
 
 ---
 
@@ -1104,7 +1029,7 @@ type DeepseekSaveKeyData = {
 
 ```ts
 type Job = {
-  contract_version: "3.42.0";
+  contract_version: "3.43.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1335,7 +1260,7 @@ type DefaultProfileStatusData = {
 
 工具实现与 schema 由 `claurst-tools` 提供（`crates/tools/src/lib.rs:109-116`）。Veyl 用 `AskUserQuestionGuard` 包一层：在 description 末尾加一行约束、校验 `options` 为字符串数组并过滤空白项，其余全部委托内置实现（`src-tauri/src/tools/mod.rs:51-98`）。**不改内置工具的 schema 与执行逻辑**。
 
-**它不是新工具**：`name()` 仍是 `AskUserQuestion`，与内置工具同名；§3 的 38 个工具名里有且只有 `AskUserQuestion` 这一个名字，包装不占额外名额。
+**它不是新工具**：`name()` 仍是 `AskUserQuestion`，与内置工具同名；§3 的 36 个工具名里有且只有 `AskUserQuestion` 这一个名字，包装不占额外名额。
 
 行为：
 
@@ -2370,7 +2295,7 @@ type LlmProvidersData = {
 - `test_provider_id` 必须是**已保存**的服务商 id：只测这一项、复用 `llm_provider_test` 的判定，不落库、不改任何配置；不存在 → `NOT_FOUND`。**传名称不算命中**（不做名称模糊匹配），返回 `NOT_FOUND`，message 提示先取 id。
 - **永不返回 Key**，也不返回令牌与请求头；`base_url` 去掉 userinfo（`https://sk-xxx@…` 的密钥不进模型上下文）。
 - `last_result.error` 已经过 `llm::redact_secrets`（`llm.rs:608`）：`sk-` 开头且长度 ≥8 的片段替换为 `sk-***`；错误文本本身不含 Key 原文。非 `sk-` 开头的凭据不由这层兜底。
-- **不提供保存 / 删除 / 切换**：写配置与输入密钥只走界面；`DeepseekSetupKey` / `DeepseekSaveKey` 维持现状，只覆盖 DeepSeek，描述里写「换服务商请让用户到设置里改」。
+- **不提供保存 / 删除 / 切换**：写配置与输入密钥只走界面；AI 不提供任何配置 AI 服务的工具（3.43.0 起 `DeepseekSetupKey` / `DeepseekSaveKey` 已删除），换服务商请让用户到「设置 → AI → 添加 AI 服务」自己改。
 - **`content` 必须给**：当前服务商与模型、共有几个服务商；**每个服务商一行，行内必须带 service provider 的 id**（形如 `deepseek` 或 `p_xxx`）——模型只能读 `content`，拿不到 id 就没法传 `test_provider_id`。id 仅供调用，不要念给用户。带 `test_provider_id` 时给该项的成功 / 失败原因（失败原因为脱敏后的结果）。
 - **待回填**：`id` 枚举与内置项的呈现规则以实现的服务商注册表为准。
 
@@ -2460,7 +2385,6 @@ type LlmProvidersData = {
 | 配置 / 节点 / 问题工具的保留 | ~~全部保留~~ → **3.18.0 起配置类工具退出**：`ConfigList` / `ConfigCreate` / `ConfigDelete` 删除，`ConfigDetail` / `ConfigUpdate` / `ConfigSetMode` 保留；节点与问题工具不变 | §3 表 |
 | `ConfigDelete` 是否允许删 active | ~~允许~~ → **3.18.0 起全局配置不可删**（`commands.md` §3.4） | §4.17 |
 | `VpnConnect` 审批粒度 | ~~会话内首次~~ → **已移除审批，直接执行** | §2.1、§3.2 |
-| `DeepseekSaveKey` 的 `ok` 语义 | **存储成功即 `ok: true`**；Key 有效性用 `data.validation` 表达，且 **`validation` 只回答 Key 是否有效**——余额不足归 `validation = "ok"` + `validation_detail = "insufficient_balance"` | §4.15 |
 | `next_actions` 点击语义 | 等价于用户发一条消息给 Agent，**不由 UI 直接执行** | §1.3 |
 | `args_preview` 是否保留 | 保留，**默认展示非敏感字段**；`sensitive` / 黑名单字段打码；脱敏后无可展示字段才省略 | §2.5 |
 | 无 AI 模式的来源校验 | Host 边界注入 `source: "ui" \| "agent"`，不可由参数传入；P1 不因来源不同而改变执行路径 | §2.2 |
@@ -2474,6 +2398,15 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.43.0（未发布，2026-11-29：删除两个 DeepSeek 工具，工具面 38 → 36）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.43.0`；删除 `DeepseekSetupKey` 与 `DeepseekSaveKey`：Rust 工具实现与注册、`VpnToolServices::save_deepseek_key`、英文描述、只读名单、前端工具映射与 12 个 i18n 键、两条错误剧本一并移除；**工具总数 38 → 36** | 工具删除 | 产品决定：**AI 不做任何配置 AI 服务的工具**，只在对话里指导用户去「设置 → AI → 添加 AI 服务」；密钥不经模型，也不在对话里收集或代存 |
+| 2 | §4.14 / §4.15 改为「已删除（3.43.0）」空壳，不保留 schema；§3 清单与 §1.2.1 `content` 验收表删两行，其余编号顺延；`LlmProviders` 保留且行为不变（只读列表 + 测连接） | 章节收缩 | 同上 |
+| 3 | `commands.md`：`deepseek_save_key` 的「AI 工具」映射改为「无（3.43.0 起）」；命令本身保留给界面（§9.5），密钥仍只经 UI → Host → 系统钥匙串 | 映射同步 | 同上 |
+| 4 | 提示词 `product.md`（中 / 英）补一句：不在对话里收 Key、不代存，引导用户到「设置 → AI → 添加 AI 服务」自己填 | 提示词约束 | 同上 |
 
 ### 3.42.0（未发布，2026-11-29：批 2——JobGet / CatalogRefresh content 与描述纠偏）
 

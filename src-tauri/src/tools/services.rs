@@ -396,7 +396,6 @@ pub trait VpnToolServices: Send + Sync {
         crate::control_plane::auth::account_state().logged_in
     }
 
-    async fn save_deepseek_key(&self, key: &str) -> anyhow::Result<Value>;
     async fn job_get(&self, job_id: &str) -> anyhow::Result<Value>;
 }
 
@@ -664,10 +663,6 @@ impl VpnToolServices for NotWiredServices {
 
     async fn diag_run(&self, _include_logs: bool) -> anyhow::Result<Value> {
         not_wired("诊断")
-    }
-
-    async fn save_deepseek_key(&self, _key: &str) -> anyhow::Result<Value> {
-        not_wired("保存 DeepSeek Key")
     }
 
     async fn job_get(&self, _job_id: &str) -> anyhow::Result<Value> {
@@ -9136,24 +9131,6 @@ impl VpnToolServices for WiredServices {
             crate::store::settings::app_language(&conn)
         };
         crate::control_plane::issues::ClientInfo::current(crate::i18n::resolve(selected)).to_json()
-    }
-
-    async fn save_deepseek_key(&self, key: &str) -> anyhow::Result<Value> {
-        let outcome = crate::secrets::save_deepseek_key(key)
-            .await
-            .map_err(|error| {
-                let code = match error.ui_code() {
-                    "INVALID_KEY" => "INVALID_ARGUMENT",
-                    _ => "INTERNAL",
-                };
-                svc_error(code, error.message())
-            })?;
-        crate::agent::refresh_credentials_if_active(crate::llm::PROVIDER_DEEPSEEK);
-        Ok(json!({
-            "saved": true,
-            "validation": outcome.validation,
-            "validation_detail": outcome.validation_detail,
-        }))
     }
 
     async fn job_get(&self, job_id: &str) -> anyhow::Result<Value> {

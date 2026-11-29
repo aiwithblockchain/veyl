@@ -68,6 +68,8 @@
 
 ### 4.1 `DeepseekSaveKey`：存下去了，但 Key 不一定能用
 
+> **已退役（3.43.0）**：`DeepseekSaveKey` / `DeepseekSetupKey` 已从 AI 工具集删除，AI 不接收、不保存、不校验 API Key；保存 Key 只走「设置 → AI → 添加 AI 服务」的界面命令。本节 008–012 不再执行，留作历史记录。
+
 契约 1.0.4 §4.15：`ok: true` 表示 **Key 已写入钥匙串**，能不能用由 `validation` 表达。反过来会诱导 Agent 反复重试、多次写钥匙串。
 
 | 字段 | 取值 |

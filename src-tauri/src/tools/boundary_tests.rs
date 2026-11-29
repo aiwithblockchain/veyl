@@ -473,11 +473,6 @@ impl VpnToolServices for FakeServices {
         self.rec.record(format!("diag_run({include_logs})"));
         Ok(self.data.clone())
     }
-    async fn save_deepseek_key(&self, key: &str) -> anyhow::Result<Value> {
-        self.rec
-            .record(format!("save_deepseek_key({}chars)", key.chars().count()));
-        Ok(self.data.clone())
-    }
     async fn job_get(&self, job_id: &str) -> anyhow::Result<Value> {
         self.rec.record(format!("job_get({job_id})"));
         Ok(self.data.clone())
@@ -601,7 +596,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.42.0",
+                env["contract_version"], "3.43.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -2107,9 +2102,6 @@ async fn service_failure_becomes_a_structured_error_with_next_actions() {
             Err(anyhow::anyhow!("磁盘满了"))
         }
         async fn diag_run(&self, _: bool) -> anyhow::Result<Value> {
-            Err(anyhow::anyhow!("磁盘满了"))
-        }
-        async fn save_deepseek_key(&self, _: &str) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
         async fn job_get(&self, _: &str) -> anyhow::Result<Value> {

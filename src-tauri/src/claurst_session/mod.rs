@@ -2308,7 +2308,6 @@ mod prompt_tests {
             "RouteGet",
             "RouteSetMode",
             "JobGet",
-            "DeepseekSaveKey",
             "AskUserQuestion",
         ];
 

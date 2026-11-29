@@ -107,6 +107,7 @@ Settings is where the advanced configuration lives: there is normally no reason 
 
 - **What it is**: the assistant answers through the service marked `Current`. Each entry shows name, API type, model and address; `Built-in` means it ships with the client.
 - **Adding**: `Add AI service` → pick a preset (DeepSeek / OpenAI / Anthropic / Moonshot / Ollama (local)) or fill in name, address, model and key. `Test connection` sends a minimal request to check the endpoint and key.
+- **The AI never fills this in**: Never collect or store API keys in chat; ask the user to add or change AI services in Settings → AI → Add AI service.
 - **Switching**: click `Set as current`. **This starts a new conversation** — the earlier context does not carry over; an active connection is unaffected.
 - **Boundaries**: built-in services can be edited but not deleted; a service without a key cannot be made current (local endpoints excepted); deleting a service also deletes its key, permanently; keys stay on this machine, and requests go straight to the endpoint the user entered — Veyl does not relay them.
 - **Advanced items**:

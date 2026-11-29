@@ -187,7 +187,7 @@ type ToolCallStartPayload = {
 - 上限：8 个字段，单值 200 字符。
 - 凭据、API Key、完整配置一律不出现。
 
-例：`VpnConnect({ node_id: "seed-jp-01" })` → `{ "node_id": "seed-jp-01" }`；`DeepseekSaveKey({ key: "sk-…" })` → 省略。
+例：`VpnConnect({ node_id: "seed-jp-01" })` → `{ "node_id": "seed-jp-01" }`；参数全部是敏感字段时，整个 `args_preview` 省略。
 
 `source` 规则（见 `tools.md` §2.2）：由 Host 的调用通道决定，UI 不能伪造。UI 点击 `next_actions` 产生的调用其 `source` 仍是 `"agent"`——因为它是经 Agent 转发的。
 

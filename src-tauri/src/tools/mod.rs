@@ -8,7 +8,6 @@ pub mod config_mode;
 pub mod configs;
 pub mod core;
 pub mod core_upgrade;
-pub mod deepseek;
 pub mod description;
 pub mod diag;
 pub mod display;
@@ -184,8 +183,6 @@ pub fn vpn_tools(services: Arc<dyn VpnToolServices>) -> Vec<Box<dyn Tool>> {
         Box::new(issue_report::IssueReportTool::new(Arc::clone(&services))),
         Box::new(issue_wall::SubmitIssueToPublicWallTool::new(Arc::clone(&services))),
         Box::new(issue_wall::ReadPublicIssueWallTool::new(Arc::clone(&services))),
-        Box::new(deepseek::DeepseekSetupKeyTool),
-        Box::new(deepseek::DeepseekSaveKeyTool::new(Arc::clone(&services))),
         Box::new(job::JobGetTool::new(Arc::clone(&services))),
         Box::new(net::NetConfigGetTool::new(Arc::clone(&services))),
         Box::new(net::NetRepairTool::new(Arc::clone(&services))),

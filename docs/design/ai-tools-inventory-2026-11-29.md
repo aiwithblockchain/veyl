@@ -5,7 +5,9 @@
 > 前身：`docs/design/ai-tools-inventory.md`（2026-11-24，`8fbcd77`，43 项快照）。那份的逐工具证据仍有效，但工具面已变，去留以本文为准。
 > 方法：只读代码、契约与提示词；不运行应用、不改代码。
 >
-> **2026-11-29 当天后续：§3.1 的 1–5 与 §3.2 的 6–14 已修，随工具契约 3.41.0 / 3.42.0 落地**——`ConfigDetail` 的 content 补 `config_id` / 来源 / 不可用原因，`HttpCheck` 补 `via`，`NetConfigGet` 补代理指向与 DNS，`DeepseekSetupKey` 补步骤正文，`IssueReport` 收集阶段补目录 / 行号 / 检查项；`JobGet` 补进度、`CatalogRefresh` 补更新状态、`MyServers` 改日价并把 facts 收到 4 行、`RouteGet` 删过时描述、`NodeProbe` 补批量禁令并移出只读名单、三处描述改「后台组件」。剩余只有 §3.3 的 DeepSeek 代存 Key 口径待拍板。
+> **2026-11-29 当天后续：§3.1 的 1–5 与 §3.2 的 6–14 已修，随工具契约 3.41.0 / 3.42.0 落地**——`ConfigDetail` 的 content 补 `config_id` / 来源 / 不可用原因，`HttpCheck` 补 `via`，`NetConfigGet` 补代理指向与 DNS，`DeepseekSetupKey` 补步骤正文，`IssueReport` 收集阶段补目录 / 行号 / 检查项；`JobGet` 补进度、`CatalogRefresh` 补更新状态、`MyServers` 改日价并把 facts 收到 4 行、`RouteGet` 删过时描述、`NodeProbe` 补批量禁令并移出只读名单、三处描述改「后台组件」。
+>
+> **2026-11-29 再后续（3.43.0）：§3.3 已拍板——删除 `DeepseekSetupKey` 与 `DeepseekSaveKey`，AI 不做任何配置 AI 服务的工具，只指导用户到「设置 → AI → 添加 AI 服务」；工具面从 38 降到 36。** 本文 §0 的 38、§1.8 的两行与 §3.3 的记录是决策前快照，当前以 `tools.md` 3.43.0 为准。
 
 ---
 
@@ -13,9 +15,9 @@
 
 | 口径 | 数量 |
 |---|---|
-| 注册表条目 | **38**（37 个产品工具 + `AskUserQuestion` 包装） |
-| 只读 | 19 |
-| 写 | 11 |
+| 注册表条目 | **36**（35 个产品工具 + `AskUserQuestion` 包装；3.43.0 删了两个 DeepSeek 配置工具） |
+| 只读 | 18 |
+| 写 | 10 |
 | 执行（有确认卡/副作用） | 7 |
 | 会话（内置包装） | 1 |
 | 另加基础文件工具 | 6（`Read` / `Edit` / `Write` / `Bash` / `Glob` / `Grep`，来自 claurst，不占名额） |
@@ -86,13 +88,15 @@
 | 24 | `submit_issue_to_public_wall` | Write | 发到公开问题墙（有确认卡） | 0 |
 | 25 | `read_public_issue_wall` | ReadOnly | 搜索 / 读取公开问题墙（无需登录） | 0 |
 
-### 1.8 AI 服务商（3）
+### 1.8 AI 服务商（1）
+
+> 2026-11-29（3.43.0）按产品决定删除 `DeepseekSetupKey` 与 `DeepseekSaveKey`；本节只剩只读的 `LlmProviders`。下面两行保留为决策前快照。
 
 | # | 工具 | 权限 | 一句话职责 | 提示词 |
 |---|---|---|---|---|
-| 26 | `DeepseekSetupKey` | ReadOnly | 给 DeepSeek Key 的获取步骤 | 0 |
-| 27 | `DeepseekSaveKey` | Write | 保存 DeepSeek Key 并尽量验证 | 0 |
-| 28 | `LlmProviders` | ReadOnly | 列出服务商 + 可选测试连接；永不返回 Key | 0 |
+| 26 | `LlmProviders` | ReadOnly | 列出服务商 + 可选测试连接；永不返回 Key | 0 |
+| ~~27~~ | ~~`DeepseekSetupKey`~~ | — | ~~给 DeepSeek Key 的获取步骤~~（已删除） | — |
+| ~~28~~ | ~~`DeepseekSaveKey`~~ | — | ~~保存 DeepSeek Key 并尽量验证~~（已删除） | — |
 
 ### 1.9 我的服务器（4）
 

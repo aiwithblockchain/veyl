@@ -1,6 +1,6 @@
 # 工具错误路径剧本
 
-13 条失败剧本，覆盖 `docs/contracts/tools.md` 3.18.0 里常见的工具失败路径。用途：让 E2E 能稳定复现「工具失败 → Agent 给出可执行建议」这条路径，而不是靠手工制造故障。
+11 条失败剧本，覆盖 `docs/contracts/tools.md` 3.43.0 里常见的工具失败路径。用途：让 E2E 能稳定复现「工具失败 → Agent 给出可执行建议」这条路径，而不是靠手工制造故障。
 
 ## 怎么用
 
@@ -35,10 +35,8 @@ curl -s -X POST http://127.0.0.1:18091/v1/chat/completions \
 | 7 | `VpnConnect` | `PRECONDITION_FAILED` | §4.11 | 未导入配置就连接 |
 | 8 | `VpnDisconnect` | `PRECONDITION_FAILED` | **无** | 未连接时断开 |
 | 9 | `DiagRun` | `INTERNAL` | **无** | 诊断内部失败 |
-| 10 | `DeepseekSetupKey` | **成功**（`expect_ok`） | §4.14 | 离线仍返回步骤，契约明确不报错 |
-| 11 | `DeepseekSaveKey` | `INVALID_ARGUMENT` | §4.15（schema `minLength: 20`） | Key 长度不足 |
-| 12 | `JobGet` | `NOT_FOUND` | §4.16 | 查询不存在或过期的 job |
-| 13 | `AskUserQuestion` | `USER_DISMISSED` | **无**（Claurst 内置） | 用户关闭提问 |
+| 10 | `JobGet` | `NOT_FOUND` | §4.16 | 查询不存在或过期的 job |
+| 11 | `AskUserQuestion` | `USER_DISMISSED` | **无**（Claurst 内置） | 用户关闭提问 |
 
 ## 需要架构师补契约的 6 处
 
@@ -53,4 +51,4 @@ curl -s -X POST http://127.0.0.1:18091/v1/chat/completions \
 | `DiagRun` | 错误码列表（部分检查失败算 `ok:false` 还是 `ok:true` + 明细） |
 | `AskUserQuestion` | 用户忽略提问时的语义（Claurst 内置，需确认其 `ToolResult` 形状） |
 
-> `DeepseekSetupKey` 不是缺口：契约 §4.14 明确「离线时仍可返回步骤，不报错」，所以它没有失败剧本，只有一条「成功」剧本。这是 17 条剧本里唯一的例外，不是漏写。
+> 本目录只收失败剧本：上面 11 条全部期望工具返回错误（`expect_ok: false`）。成功路径由正常 E2E 覆盖。

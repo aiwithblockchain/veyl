@@ -254,7 +254,6 @@ pub fn is_readonly(tool: &str) -> bool {
             | "RouteGet"
             | "DiagRun"
             | "read_public_issue_wall"
-            | "DeepseekSetupKey"
             | "JobGet"
             | "NetConfigGet"
             | "DefaultProfileStatus"

@@ -2900,8 +2900,7 @@ fn apply_saved_deepseek_key(store: &crate::store::Store, validation: &str) -> Re
     Ok(())
 }
 
-/// 设置页保存 DeepSeek Key。与工具路径共用 `secrets::save_deepseek_key`。
-/// 返回值绝不包含明文 Key。
+/// 设置页保存 DeepSeek Key。返回值绝不包含明文 Key。
 #[tauri::command]
 pub async fn deepseek_save_key(
     _state: State<'_, Arc<AppState>>,

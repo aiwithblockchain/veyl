@@ -106,7 +106,7 @@
 | `docs/contracts/events.md` 事件名 | TC-CHAT-010 ~ 012 |
 | `docs/contracts/runtime.md` §11 | TC-SEC-020、TC-SEC-021 |
 | `docs/contracts/tools.md` §2.3 审批 | TC-EXC-030 ~ TC-EXC-043 |
-| `docs/contracts/tools.md` §4.15 `DeepseekSaveKey` | TC-SET-008 ~ 012 |
+| `docs/contracts/tools.md` §4.15 `DeepseekSaveKey` | TC-SET-008 ~ 012（3.43.0 删除工具，已退役） |
 | `docs/contracts/tools.md` §4.17 `ProfileDelete` | TC-EXC-044 ~ 049 |
 | `docs/contracts/catalog.md` | TC-CAT-004、TC-CAT-011、TC-CAT-012 |
 

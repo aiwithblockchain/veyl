@@ -159,8 +159,7 @@ impl Tool for LlmProvidersTool {
          id 不存在回 NOT_FOUND。要测某一项时，先不带参数调用拿到 providers 里的 id，\
          再用这个 id 去测；不要凭名字猜 id。id 形如 deepseek 或 p_xxx，是调用用的，\
          不要念给用户。永远不返回 API Key，只有 has_key。\
-         保存、删除、切换服务商只能由用户在设置里操作，不要替用户改；\
-         DeepseekSaveKey 只覆盖 DeepSeek。\n\
+         保存、删除、切换服务商只能由用户在设置里操作，不要替用户改。\n\
          说服务商名称与模型；不出现 base_url 或任何密钥。"
     }
 

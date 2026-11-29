@@ -1651,7 +1651,6 @@ export class MockAgentBridge implements AgentBridge {
     if (text.includes("安装") || text.includes("版本")) {
       return this.runtimeVersionFlow(requestId, assistantId);
     }
-    if (/key/i.test(text)) return this.saveKeyFlow(requestId, assistantId);
 
     if (!this.status(requestId, assistantId, "正在理解你的意图", "thinking")) return;
     if (
@@ -1822,27 +1821,7 @@ export class MockAgentBridge implements AgentBridge {
     this.finish(requestId, assistantId, "success", reply);
   }
 
-  // 演示「全字段被脱敏 → 整个 args_preview 省略」：卡片上不出现参数行。
-  private async saveKeyFlow(requestId: string, assistantId: string) {
-    this.status(requestId, assistantId, "保存 Key", "preparing_tool");
-    if (
-      !(await this.tool(
-        requestId,
-        assistantId,
-        "DeepseekSaveKey",
-        "保存到本机",
-        520,
-        "Key 已保存到本机，并验证可用。",
-        { permissionLevel: "write", argsPreview: undefined, display: { changed: "none" } },
-      ))
-    ) {
-      return this.finish(requestId, assistantId, "cancelled", null);
-    }
-    const reply = "Key 已经保存在本机了，之后不会再让你输入。";
-    await this.type(requestId, assistantId, reply);
-    this.finish(requestId, assistantId, "success", reply);
-  }
-
+  // 原「保存 Key」演示随 DeepseekSaveKey 工具一起移除（3.43.0）。
   private async statusFlow(requestId: string, assistantId: string) {
     this.status(requestId, assistantId, "读取运行时状态", "preparing_tool");
     const running = this.runtime.state === "running";

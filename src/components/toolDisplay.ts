@@ -182,20 +182,6 @@ export const TOOL_COPY: Record<string, ToolCopyKeys> = {
     "tool.advice.retry",
     true,
   ),
-  DeepseekSetupKey: entry(
-    "tool.DeepseekSetupKey.running",
-    "tool.DeepseekSetupKey.done",
-    "tool.DeepseekSetupKey.failed",
-    "tool.advice.retry",
-    true,
-  ),
-  DeepseekSaveKey: entry(
-    "tool.DeepseekSaveKey.running",
-    "tool.DeepseekSaveKey.done",
-    "tool.DeepseekSaveKey.failed",
-    "tool.advice.keyCheck",
-    false,
-  ),
   JobGet: entry(
     "tool.JobGet.running",
     "tool.JobGet.done",
