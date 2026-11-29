@@ -77,7 +77,8 @@
 
 - 独立 Worker（`cloudflare/admin/`，名 `veyl-admin`），与 `edge` 平级。
 - **入口目前是 `veyl-admin.<account>.workers.dev`**：`dessage.xyz` 的 DNS 托管在 GoDaddy、不是本账号的 zone，Worker 无法通过外部 CNAME 接入自定义主机名（Pages 可以，Worker 不行）。等域名迁入 Cloudflare 后再换成 `admin.dessage.xyz`。
-- 身份由 Cloudflare Access 完成：Access 应用覆盖该 workers.dev 地址（production 与 preview/deployment 都要覆盖），策略只允许管理员邮箱，验证方式用邮箱一次性验证码或 Google 登录（自带 MFA）。**没有登录页、没有密码、没有会话 cookie。**
+- 身份由 Cloudflare Access 完成：Access 应用覆盖该 workers.dev 地址（production 与 preview/deployment 都要覆盖），策略是 **Allow + Email = 管理员邮箱**，验证方式是**邮箱一次性验证码**（2026-11-28 实测登录页确认，未接第三方 IdP）。**不自建登录页、不自建密码与会话。**
+- 非浏览器客户端（将来的运维 App）**不能**用这条邮箱策略：Access 要求「人证明自己拥有这个邮箱」，机器做不到。它需要单独的 **Service Auth** 策略 + Service Token，机制与取舍见 `ops-platform-rollout.md` §10。
 - Worker 只校验 `Cf-Access-Jwt-Assertion`：RS256，用 `${ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs` 的 JWKS 验签，并校验 `aud === ACCESS_AUD`、`exp`、`nbf`、`iss`。
 - **不信** `Cf-Access-Authenticated-User-Email` 头——客户端可以自己塞，必须验 JWT。
 - 缺头或验签失败一律 `401`，不重定向。**不能**把「Access 已在边缘拦住」当前提：官方明确请求可能因网络配置错误绕过 Access 直达 origin，Worker 自验 JWT 是必需而不是冗余。

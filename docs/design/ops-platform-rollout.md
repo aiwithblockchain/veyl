@@ -1,7 +1,7 @@
 # 运维平台与根证书：分阶段与分工
 
 > 日期：2026-11-27
-> 状态：**排期草案，待拍板**
+> 状态：**排期草案，待拍板**。2026-11-28 更新：第一版以 Cloudflare Access 网页形式上线，没有做原生 App；登录与客户端身份的现状与取舍见 §10。
 > 相关：`agent/docs/certificates.md`（证书设计）、`agent/docs/agent-health.md`（双钥匙与 get_status）、`admin-console.md`（旧版看板草案，部分已被本文件取代）
 
 ---
@@ -38,7 +38,7 @@
 | **P1** | 契约冻结（§7 六条） | 我 | 0.5d | — | 文档定稿 + Felix 评审通过 |
 | **P2** | 证书 · 控制面签发 | 会话 A | 1.5d | P1 | `wrangler dev` 用真实 CSR 签出叶证书 |
 | **P3** | 运维 · agent 双钥匙 | 会话 B（第 1 批） | 1d | P1 | 单测覆盖四种票型；两把公钥相等时编译失败 |
-| **P4** | 运维 · worker（登录 / 清单 / 签票） | 会话 C | 1.5d | P1、P3 契约 | 用产品账号拿到一台机器的票 |
+| **P4** | 运维 · worker（登录 / 清单 / 签票） | 会话 C | 1.5d | P1、P3 契约 | 用管理员邮箱登录后拿到一台机器的票 |
 | **P5** | 运维 · 命令行链路验证 | 会话 C | 0.5d | P4、agent 发版 | 对真节点打印 `get_status` |
 | **P6** | 证书 · agent 侧（CSR / 续期 / issuer 判据） | 会话 B（第 2 批） | 1.5d | P1、P2 契约 | 冷启动节点拿到根签发的叶证书 |
 | **P7** | 运维 · App 界面 | 会话 D | 2.5d | P5 | 列表 + 详情 + 「现在查」可用 |
@@ -88,10 +88,12 @@
 ### 会话 C · 运维 worker（P4、P5）
 
 - 改 `cloudflare/admin/src/index.ts`，必要时拆成 `auth.ts` / `tickets.ts` / `servers.ts`
-- 改 `cloudflare/admin/wrangler.jsonc`：新增 `OPS_SIGNING_JWK`、`TOKEN_SIGNING_JWK`、`ADMIN_EMAILS`
+- 改 `cloudflare/admin/wrangler.jsonc`：新增 `OPS_TOKEN_SIGNING_JWK`（secret）、`ACCESS_TEAM_DOMAIN` 与 `ACCESS_AUD`（vars）、`DB_PROD` / `DB_DEV` 两个库绑定
 - 新建命令行验证器（`scripts/ops/status.*`）：拿票 → 连 `IP:32100/mcp` → `get_status`
 
-登录不用新写一套：App 走产品现有的邮箱验证码登录，拿到的 access token 直接带给 worker；worker 用同一个 `TOKEN_SIGNING_JWK` 自验，再查 `accounts` 表拿邮箱、比对白名单。**不自建第三套登录、不复制验证码逻辑。**
+~~登录不用新写一套：App 走产品现有的邮箱验证码登录，拿到的 access token 直接带给 worker；worker 用同一个 `TOKEN_SIGNING_JWK` 自验，再查 `accounts` 表拿邮箱、比对白名单。~~
+
+**已被 §10 取代。** 第一版落地的是 Cloudflare Access 网页，App 没有开始做。若以后要做 App，按 §10.2 在「内嵌登录页」与「Service Token」之间选，不走产品账号体系——那会把「只有我能进」这条规则复制成两份。
 
 ### 会话 D · 运维 App（P7）
 
@@ -154,8 +156,8 @@ Felix 在 P1 契约定稿、以及每一批代码交付后各评一次。按现�
 
 ## 8. 还没定的两件事
 
-- **App 形态**：建议第一版只做桌面端，手机端等 P5 链路验证完再排。手机端多出来的工作是分发（TestFlight / 侧载）和固定证书在 iOS 上的可行路径。
-- **运维票的审计落在哪**：worker 自己写一行 `audit_log` 最简单，但会和控制面的审计混在一起。第一版按简单来，字段里带 `source=ops`。
+- **App 形态**：建议第一版只做桌面端，手机端等 P5 链路验证完再排。手机端多出来的工作是分发（TestFlight / 侧载）和固定证书在 iOS 上的可行路径。第一版实际用网页替代了 App，App 推迟到确需无人值守轮询时再做——登录方式见 §10。
+- ~~**运维票的审计落在哪**~~ **已落地（2026-11-28）**：写业务库 `audit_log`，`action = 'ops.ticket.issued'`，`detail` 带 `{env, jti, actor}`；保留 365 天，每天 UTC 03:17 只清理 `ops.` 开头的行。独立运维库（`veyl-ops`）暂不启用。
 
 ---
 
@@ -199,3 +201,73 @@ Felix 在 P1 契约定稿、以及每一批代码交付后各评一次。按现�
 - **实时**：`get_status` 的 `cert` 块，能连上才有。
 
 **告警依据是「到期日不再前进」，不是「收到失败事件」。** 续期失败时网络往往正是不通的，失败事件送不上来；而到期日停在原处是控制面自己能看见的事实。
+
+---
+
+## 10. 登录与客户端身份（2026-11-28）
+
+### 10.1 现状：只有网页，只有一条门
+
+第一版落地的是 Worker 直出的网页（`veyl-admin.ribencong.workers.dev`），没有原生 App。原因是硬的：Worker 连不到 agent（实测见 §10.5），能直连 `IP:32100` 的是浏览器；网页里签票、浏览器直连，正好绕开这个限制。
+
+所以现在「登录」只有一件东西：**Cloudflare Access**。
+
+| 项 | 值 |
+|---|---|
+| 应用 | `Veyl Admin`，覆盖 production 与 preview/deployment |
+| 策略动作 | **Allow**，Include = **Email = 管理员邮箱** |
+| 登录方式 | **邮箱一次性验证码**（2026-11-28 实测登录页：`Log in to Veyl Admin` → `Email` → `Send login code`） |
+| Worker 自验 | `Cf-Access-Jwt-Assertion`，RS256 + JWKS，校验 `aud`/`exp`/`nbf`/`iss`/`email` |
+
+Worker 侧实现见 `cloudflare/admin/src/index.ts` 的 `verifyAccessJwt`，各项约束的设计理由见 `admin-console.md` §4。
+
+产品账号体系（`accounts` 表）**不参与**运维鉴权。把「只有我能进」写成两边各一份，改一处忘一处就会出现两套策略各说各话——这是 2026-11-28 明确否掉的做法。
+
+### 10.2 App 要拿票，必须先过 Access
+
+App 是「非浏览器客户端」。它不能凭空声明「我是这个邮箱」——Access 要的是**有人证明自己拥有这个邮箱**（收验证码并输入）。所以 App 只有两条路：
+
+| | **A · 内嵌登录页（WebView）** | **B · Service Token** |
+|---|---|---|
+| 凭据 | 走完登录后 Access 下发的会话 | `CF-Access-Client-Id` + `CF-Access-Client-Secret` |
+| 有效期 | Access 会话时长（应用里可设定，到期需重新登录） | 创建时选 duration（可 `8760h`），到期可 Refresh |
+| 无人值守 | 会话过期后**静默停止**——不是报错，是没数据 | 长期有效，适合轮询 |
+| 新增配置 | 无，完全复用现有 Allow 策略 | 同一个 Access 应用里**再加一条 Service Auth 策略** |
+| 泄露后果 | 会话期内可签票 | 可签票，直到 Rotate / 删除 |
+| App 侧工作 | 内嵌 WebView + 从 cookie store 取 `CF_Authorization` | 只加两个请求头 |
+
+结论：人在电脑前顺手看 → A 够；要夜里也在查 → 只有 B 靠得住。
+
+### 10.3 Service Token 的机制（已对官方文档核对）
+
+- 请求头固定为 `CF-Access-Client-Id` / `CF-Access-Client-Secret`；它不是 Cloudflare API Token。
+- **只有 `Service Auth` 动作的策略能授权。** 官方原文：Access 会忽略 Allow 策略，也会忽略请求里带的 `CF_Authorization` cookie。所以邮箱那条 Allow 策略对 App 无效——两条策略并存，各管各的。
+- 过门后 Worker 收到的 JWT **没有 `email`**，只有 `common_name`（值 = 该 Token 的 Client ID）和一个「本次是服务令牌」的标记。
+- 因此 `cloudflare/admin/src/index.ts:163` 现在这句 `email` 非空检查会把服务令牌打成 401。要放宽成：
+  `email === 管理员邮箱` **或** `common_name === OPS_SERVICE_TOKEN_ID`。
+  注意是**只认那一个 Client ID**，不是「任何服务令牌」。
+- 生命周期：创建时选 duration → 可 Refresh（重置到期）→ 可 Rotate（1 小时 ~ 30 天过渡期）→ 删除即吊销。失败的尝试（secret 错、过期、未授权）进 Access 认证日志。
+
+**安全等价**：Token 在 = 登录态在。放 macOS 钥匙串，不进仓库、不进日志；与 `OPS_TOKEN_SIGNING_JWK` 同级对待。
+
+### 10.4 过门之后还缺什么
+
+Service Token 只解决「过门」。进门能做什么由 Worker 决定：
+
+| 能力 | 现状 | App 需要 |
+|---|---|---|
+| `POST /ticket` 签只读票 | 已是 JSON | 直接可用，只需带 Access 凭据 |
+| 节点清单 | 服务端直出 HTML | **缺一个 JSON 接口**（env、id、name、state、ip、control_port、cert_not_after、last_seen_at、provider_gone_at） |
+| 访问 agent | 票签好后直连 `https://<ip>:32100/mcp`，不经过 Cloudflare | 可用；TLS 用 `ca_pem`（`cloudflare/control-plane/src/servers.ts:1385`）做**请求级 pin**，不写系统钥匙串 |
+
+### 10.5 轮询的现实边界
+
+- **网页**：页面开着才能轮询；后台标签页会被浏览器节流（Chrome 约 1 次/分钟，Safari 更严）；关页即停，且不落库、无历史。
+- **App**：常驻即可轮询，但电脑睡眠同样停止；要真正无人值守得做菜单栏形态 + 后台运行。
+- **Worker cron**：**不可用**，已实测（fetch 被 1003 拦、`node:tls` 两种用法都失败）。不要再把「云端定时巡检 agent」当备选。
+
+### 10.6 票的成本决定了轮询很便宜
+
+运维票有效期 `TICKET_TTL_SECONDS = 3600`（`cloudflare/admin/src/ticket.ts:12`），且 `jti` **不消费**（`agent/src/auth.rs:86`）——同一张票一小时内可反复调 `get_status`。
+
+因此轮询不需要每次签票：签一张，一分钟查一次，一小时换一张。审计量 = 节点数 × 24 条/天，而不是节点数 × 1440。
