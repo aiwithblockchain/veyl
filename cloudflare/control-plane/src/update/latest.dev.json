@@ -1,15 +1,15 @@
 {
-  "version": "1.1.1-dev.1",
-  "pub_date": "2026-11-29T09:53:26Z",
-  "notes": "**Full Changelog**: https://github.com/aiwithblockchain/veyl/compare/agent-v0.1.9...update-dev-1.1.1-dev.1",
+  "version": "1.1.1-dev.2",
+  "pub_date": "2026-11-29T11:19:11Z",
+  "notes": "**Full Changelog**: https://github.com/aiwithblockchain/veyl/compare/agent-v0.1.9...update-dev-1.1.1-dev.2",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3B2dzVmVzloVXA4bExubjhvQTdQWWxOa1VMaGpWTFlNYUlyQVp6WWZ5MlZnanNVaWU5SjNRMEN0V0xUL1ErVlRuMk9QU3RrSk52SG91cjlpRFFBdWdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTQ5OTA1CWZpbGU6VmV5bF8xLjEuMS1kZXYuMV9hYXJjaDY0LmFwcC50YXIuZ3oKQkZGY1hSdHFuak1xYU55WG9HVFUrWkk0aUNZMWFmSnM1UlEyQkF3azlvS3FPOHNJd2dJcTFGbkk1YzJqK1p5MnNEcHk3ZzRLd2ZDSUp2UUFwdzRpQ2c9PQo=",
-      "url": "https://dev.veyl.dessage.xyz/v1/update/download/Veyl_1.1.1-dev.1_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3RYMmNKd21mc0J1Uk52VWlTZUhqZEo3eWp3U3lOdnZnYzdVanliSzFvNnNFNm0wL2U2b0JpWjY2bUkwa3dHOERWVWkzYXQwY3pzcFVacFV3RHUvWEFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTUwODE0CWZpbGU6VmV5bF8xLjEuMS1kZXYuMl9hYXJjaDY0LmFwcC50YXIuZ3oKV1hjQkdnWEJ6WFR5c0tLc21wUkV5cmpVb3RHSUdKdlBYM1p0YktLNjN1d1NIVG5BdS9rWVpqUWxoaExaQjVqSVlnT3haeHhxNFB4b0VVL3hJWE9uQ1E9PQo=",
+      "url": "https://dev.veyl.dessage.xyz/v1/update/download/Veyl_1.1.1-dev.2_aarch64.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ2x4MXErQlU1SzhsQnR1SldxL0YrL2tVVUp3NElHRndYS0Vqb3o1dXdxbWJEVGhHWW83U2oyKzIxbk4ydG9ONkUybUk1WG1NWGV3aDU5c0grVjBLaXdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTQ1OTg0CWZpbGU6VmV5bF8xLjEuMS1kZXYuMV94NjQuYXBwLnRhci5negpOeS9TbjV4WG8wVXJ2dE5XSVc2YUduMmxNQ0tCY1lQVjlwUnpJR2NsdXYwNzZBR0RxWWM2MmJuRUpQbk91emVzNkd4UG1GVENhMWNROUpCemRoQ1JBQT09Cg==",
-      "url": "https://dev.veyl.dessage.xyz/v1/update/download/Veyl_1.1.1-dev.1_x64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3E4Z1BpaWJ1akhKa1k4UnFIV0ZLZmc4dTY1Z1pET3RjYTRXK2l5YzNRMVQxb3ZVZWpzQUhRYkQwTStOUThKMksyRllxUFNEMXN5YmFYMmdhVXh5Z3c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTUxMTIyCWZpbGU6VmV5bF8xLjEuMS1kZXYuMl94NjQuYXBwLnRhci5negpzeUdtay9leFF1anNQV3lFZ0ZrN2xBYW12Y1VUbWNhdTZpUkJOOFRjTytuZFp1WGdOWGlubSsreFdKUWJ0L2d5M3NIWE9KelZQUDgwREREdTkrQVpDQT09Cg==",
+      "url": "https://dev.veyl.dessage.xyz/v1/update/download/Veyl_1.1.1-dev.2_x64.app.tar.gz"
     }
   }
 }
