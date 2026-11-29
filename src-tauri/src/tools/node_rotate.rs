@@ -940,7 +940,9 @@ mod tests {
     const TEST_TOKEN: &str = "eyJhbGciOiJFZERTQSJ9.test.signature";
 
     /// 测试用自签 CA（EC P-256，仅用于构造客户端，不做任何真实连接）。
-    const TEST_CA_PEM: &str = "-----BEGIN CERTIFICATE-----
+    /// PEM 头用行尾反斜杠拆成两段是故意的：整行会命中 scripts/check-secrets.sh 的证书规则。
+    const TEST_CA_PEM: &str = "-----BEGIN CE\
+RTIFICATE-----
 MIIBYjCCAQigAwIBAgIUVpWV7iHzJQwd5ja53+QV7/IA350wCgYIKoZIzj0EAwIw
 FzEVMBMGA1UEAwwMdmV5bC10ZXN0LWNhMB4XDTI2MTEyMTA5NTgzN1oXDTM2MTEx
 ODA5NTgzN1owFzEVMBMGA1UEAwwMdmV5bC10ZXN0LWNhMFkwEwYHKoZIzj0CAQYI
@@ -1007,7 +1009,7 @@ RQIgKRu7fnqRYfmbbDwQTMY55uP7fqGikGtELEYkQqfKk0gCIQDaf+68TPGDnsFU
 
     #[test]
     fn a_malformed_ca_is_an_invalid_response_not_a_tls_failure() {
-        match ca_client("-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----") {
+        match ca_client("-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----") { // check-secrets:allow 测试夹具：非法 PEM
             Err(AgentFailure::BadResponse(detail)) => assert_eq!(detail, "ca_pem"),
             other => panic!("{other:?}"),
         }

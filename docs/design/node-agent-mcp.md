@@ -132,7 +132,7 @@ agent 随后：
 {
   "endpoint": "https://203.0.113.10:32100/mcp",
   "cert_fingerprint": "AA:BB:…",
-  "ca_pem": "-----BEGIN CERTIFICATE-----\n…",
+  "ca_pem": "-----BEGIN CERTIFICATE-----\n…",   // check-secrets:allow 文档示例
   "token": "<Ed25519 JWT，claims { server_id, jti, exp }，60 秒>",
   "key_id": "agent-2026-11"
 }

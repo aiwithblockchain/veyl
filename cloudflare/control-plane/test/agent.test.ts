@@ -781,7 +781,7 @@ describe("POST /v1/agent/report · failed 与 CA", () => {
     const env = await envWith(db, await signingJwk());
     seedServer(db, "verifying");
     const serverToken = await seedAgentToken(db);
-    const caPem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+    const caPem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"; // check-secrets:allow 测试夹具：假 PEM 头
 
     const report = await handleServers(
       reportRequest(serverToken, {

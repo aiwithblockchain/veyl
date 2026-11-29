@@ -38,8 +38,8 @@ Content-Type: application/json
   "server_token": "agt_...",
   "desired": { "...": "不变" },
   "token_public_key": "...",
-  "cert_pem": "-----BEGIN CERTIFICATE-----\n...",
-  "ca_pem": "-----BEGIN CERTIFICATE-----\n..."
+  "cert_pem": "-----BEGIN CERTIFICATE-----\n...",   // check-secrets:allow 文档示例
+  "ca_pem": "-----BEGIN CERTIFICATE-----\n..."      // check-secrets:allow 文档示例
 }
 ```
 
@@ -63,8 +63,8 @@ Content-Type: application/json
 ```json
 {
   "ok": true,
-  "cert_pem": "-----BEGIN CERTIFICATE-----\n...",
-  "ca_pem": "-----BEGIN CERTIFICATE-----\n...",
+  "cert_pem": "-----BEGIN CERTIFICATE-----\n...",   // check-secrets:allow 文档示例
+  "ca_pem": "-----BEGIN CERTIFICATE-----\n...",     // check-secrets:allow 文档示例
   "not_after": 1955000000          // unix 秒
 }
 ```

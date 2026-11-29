@@ -692,13 +692,13 @@ mod tests {
             "server_id": "srv_1",
             "server_token": "agt_abc",
             "desired": desired(),
-            "cert_pem": "-----BEGIN CERTIFICATE-----\nleaf\n-----END CERTIFICATE-----",
-            "ca_pem": "-----BEGIN CERTIFICATE-----\nroot\n-----END CERTIFICATE-----"
+            "cert_pem": "-----BEGIN CERTIFICATE-----\nleaf\n-----END CERTIFICATE-----", // check-secrets:allow 测试夹具：假 PEM 头
+            "ca_pem": "-----BEGIN CERTIFICATE-----\nroot\n-----END CERTIFICATE-----" // check-secrets:allow 测试夹具：假 PEM 头
         });
         let enrollment: Enrollment = serde_json::from_value(value).unwrap();
         assert_eq!(
             enrollment.cert_pem.as_deref(),
-            Some("-----BEGIN CERTIFICATE-----\nleaf\n-----END CERTIFICATE-----")
+            Some("-----BEGIN CERTIFICATE-----\nleaf\n-----END CERTIFICATE-----") // check-secrets:allow 测试夹具：假 PEM 头
         );
         assert!(enrollment.ca_pem.as_deref().unwrap().contains("root"));
     }
@@ -818,8 +818,8 @@ mod tests {
             desired: desired(),
             token_public_key: Some(r#"{"kty":"OKP","crv":"Ed25519","x":"abc"}"#.into()),
             ops_token_public_key: Some(r#"{"kty":"OKP","crv":"Ed25519","x":"def"}"#.into()),
-            cert_pem: Some("-----BEGIN CERTIFICATE-----\nleaf\n-----END CERTIFICATE-----".into()),
-            ca_pem: Some("-----BEGIN CERTIFICATE-----\nroot\n-----END CERTIFICATE-----".into()),
+            cert_pem: Some("-----BEGIN CERTIFICATE-----\nleaf\n-----END CERTIFICATE-----".into()), // check-secrets:allow 测试夹具：假 PEM 头
+            ca_pem: Some("-----BEGIN CERTIFICATE-----\nroot\n-----END CERTIFICATE-----".into()), // check-secrets:allow 测试夹具：假 PEM 头
         };
         let e = format!("{e:?}");
         assert!(!e.contains("agt_secret"));

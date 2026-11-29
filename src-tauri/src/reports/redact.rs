@@ -1047,7 +1047,7 @@ mod tests {
 
     #[test]
     fn secrets_are_masked_by_the_shared_helper() {
-        let text = redact_one("api key sk-abcdefghijklmnopqrstuvwxyz0123456789");
+        let text = redact_one("api key sk-abcdefghijklmnopqrstuvwxyz0123456789"); // check-secrets:allow 测试夹具：假令牌
         assert!(text.contains("***"), "{text}");
         assert!(!text.contains("abcdefghijk"), "{text}");
     }

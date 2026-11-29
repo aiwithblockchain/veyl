@@ -1629,8 +1629,8 @@ mod audit_tests {
         assert_eq!(preview.chars().count(), 200, "命令按字符截断");
         assert!(preview.contains("word"), "{preview}");
 
-        let masked = bash_command_preview("curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrst'");
-        assert!(!masked.contains("sk-abcdefghijklmnopqrst"), "{masked}");
+        let masked = bash_command_preview("curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrst'"); // check-secrets:allow 测试夹具：假令牌
+        assert!(!masked.contains("sk-abcdefghijklmnopqrst"), "{masked}"); // check-secrets:allow 测试夹具：假令牌
         assert!(masked.contains("curl"), "普通文本要保留：{masked}");
         assert_eq!(bash_command_preview("ls -la"), "ls -la");
     }

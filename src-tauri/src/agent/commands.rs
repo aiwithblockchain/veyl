@@ -4600,9 +4600,9 @@ mod ui_log_tests {
     #[test]
     fn secret_shaped_fragments_are_masked() {
         let out = ui_log_message(
-            "key sk-abcdefghijklmnopqrst token AbCdEf0123456789AbCdEf0123456789 done",
+            "key sk-abcdefghijklmnopqrst token AbCdEf0123456789AbCdEf0123456789 done", // check-secrets:allow 测试夹具：假令牌
         );
-        assert!(!out.contains("sk-abcdefghijklmnopqrst"), "{out}");
+        assert!(!out.contains("sk-abcdefghijklmnopqrst"), "{out}"); // check-secrets:allow 测试夹具：假令牌
         assert!(!out.contains("AbCdEf0123456789AbCdEf0123456789"), "{out}");
         assert!(out.contains("***"), "{out}");
         assert!(out.contains("done"), "普通文本必须留下：{out}");

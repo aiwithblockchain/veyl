@@ -99,7 +99,7 @@ describe("Onboarding 原生表单与输入法", () => {
     render(<Onboarding bridge={bridge} onDone={onDone} onSkip={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("DeepSeek API Key"), {
-      target: { value: "sk-abcdefghijklmnopqrstuvwxyz" },
+      target: { value: "sk-abcdefghijklmnopqrstuvwxyz" }, // check-secrets:allow 测试夹具：假令牌
     });
     fireEvent.click(screen.getByRole("button", { name: "连接" }));
 
