@@ -28,6 +28,7 @@ pub mod store;
 pub mod tools;
 pub mod trial;
 pub mod tun;
+pub mod update;
 mod tun_identity;
 
 #[cfg(test)]
@@ -156,6 +157,8 @@ pub fn run() {
     let exit_parts = lifecycle_parts.clone();
     let recovery_parts = lifecycle_parts.clone();
     let menu_parts = lifecycle_parts.clone();
+    // 自动升级安装完成后要走同一套退出清理（撤代理、停运行时）再重启。
+    let update_parts = lifecycle_parts.clone();
 
     let services: Arc<dyn VpnToolServices> = wired;
     // 审计表：旧版把工具参数原样落库，NodeImport 的 password 因此留了明文副本。
@@ -222,6 +225,7 @@ pub fn run() {
 
     let setup_store = Arc::clone(&store);
     let rules_data_dir = data_dir.clone();
+    let update_data_dir = data_dir.clone();
 
     let app = tauri::Builder::default()
         // 单实例必须是第一个插件：它的 setup 在 Builder::build 阶段执行，
@@ -231,6 +235,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        // 应用自动升级：插件只负责清单解析、下载与安装，检查时机由 update 模块控制。
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Arc::clone(&state))
         .setup(move |app| {            // 旧 Key 迁移只补元数据，幂等；放在 setup 里，第二实例不会执行。
             crate::llm::ensure_migrated(&setup_store);
@@ -283,6 +289,13 @@ pub fn run() {
 
             // 工具事件（tool-call-start 等）需要全局句柄。
             agent::app_handle::set(app.handle().clone());
+
+            // 自动升级：先处理上一进程留下的待安装标记（命中就直接安装并重启），
+            // 没有标记则 10 秒后静默检查一次；两者都不阻塞启动。
+            let updates =
+                crate::update::UpdateManager::new(app.handle().clone(), update_data_dir, update_parts);
+            app.manage(Arc::clone(&updates));
+            crate::update::spawn_startup(&updates);
 
             // 运行时把状态迁移与健康检查发进内部 broadcast，前端订阅的是 Tauri 事件。
             // 这里只做序列化转发：不查状态、不加锁，否则会与状态迁移脱节。
@@ -489,6 +502,9 @@ pub fn run() {
                 agent::commands::network_force_reset,
                 agent::commands::open_log_dir,
                 agent::commands::ui_log,
+                update::commands::app_update_status,
+                update::commands::app_update_check,
+                update::commands::app_update_install,
                 claurst_session::ai_session_kickoff,
                 agent::commands::open_external,
                 agent::commands::tun_helper_open_settings,
@@ -595,6 +611,9 @@ pub fn run() {
                 agent::commands::network_force_reset,
                 agent::commands::open_log_dir,
                 agent::commands::ui_log,
+                update::commands::app_update_status,
+                update::commands::app_update_check,
+                update::commands::app_update_install,
                 claurst_session::ai_session_kickoff,
                 agent::commands::open_external,
                 agent::commands::tun_helper_open_settings,

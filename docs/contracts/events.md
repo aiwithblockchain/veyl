@@ -66,8 +66,11 @@
 | 32 | `stage-select` | Host → UI | `StageSelectPayload` | **2.16.0 新增**：AI 把地区/规格选进新建节点舞台 |
 | 33 | `my-server-account-cleared` | Host → UI | `MyServerAccountClearedPayload` | **2.18.0 新增**：登出被服务端拒绝后本地已清理 |
 | 34 | `my-server-renamed` | Host → UI | `MyServerRenamedPayload` | **2.19.0 新增**：服务器改名成功 |
+| 35 | `app-update-progress` | Host → UI | `AppUpdateProgressPayload` | **2.26.0 新增**：应用更新包后台下载进度 |
+| 36 | `app-update-ready` | Host → UI | `AppUpdateReadyPayload` | **2.26.0 新增**：更新包已下载完成、可以重启安装 |
+| 37 | `app-update-failed` | Host → UI | `AppUpdateFailedPayload` | **2.26.0 新增**：检查 / 下载 / 安装失败 |
 
-1–8 是 AI 会话事件，9–34 是应用事件。UI 必须同时订阅两组，否则会出现「AI 说已连接，状态面板还是未连接」。
+1–8 是 AI 会话事件，9–37 是应用事件。UI 必须同时订阅两组，否则会出现「AI 说已连接，状态面板还是未连接」。
 
 > **事件与命令成对**：每个改变持久状态的命令都必须有一条对应事件。没有事件的变更只允许发生在「只读命令」上。例外是 `probe_run`——它不改状态，但探测失败的副作用（登记问题）由 `issue-changed` 表达。
 
@@ -1353,6 +1356,58 @@ type MyServerRenamedPayload = {
 - 不改变任何业务状态；`my-server-changed` 仍只表达状态变化。
 - `local_node_id` 为 `null` 时**不要拿 `server_id` 顶替**：以服务器列表页的 `server_id` 定位，连接页没有对应行就跳过。
 
+### 4.29 `app-update-progress`（2.26.0 新增）
+
+应用更新包在后台静默下载时的进度。下载完成之前界面上**不出现任何提示**，本事件只用来喂设置页手动检查时的进度条；其余时间 UI 可以不渲染。
+
+```ts
+type AppUpdateProgressPayload = {
+  contract_version: "2.26.0";
+  percent: number | null;   // 0–100；响应没有 Content-Length 时为 null，UI 用不确定进度
+  downloaded: number;       // 已接收字节
+  total: number | null;     // 总字节；未知时为 null
+  emitted_at: string;
+};
+```
+
+- 约 10 次/秒节流；`downloaded` 单调不减，`percent` 不回落。
+- 只在 `checking` 之后、`app-update-ready` 之前出现；不改变任何业务状态。
+
+### 4.30 `app-update-ready`（2.26.0 新增）
+
+更新包已经下载完成、验签通过并落盘，**此时才允许出现提示**（设置按钮圆点 + 连接界面顶部提示条）。
+
+```ts
+type AppUpdateReadyPayload = {
+  contract_version: "2.26.0";
+  version: string;          // 新版本号
+  notes: string | null;     // 清单里的更新说明
+  size: number;             // 安装包字节数
+  emitted_at: string;
+};
+```
+
+- 每个版本在一次进程内最多发一次；用户点「稍后」只是界面收起，不重发、也不重新下载。
+- 不自动重启：重启只发生在用户点「重启并更新」，或**下次启动**时直接安装（设计 §4.3.1）。
+
+### 4.31 `app-update-failed`（2.26.0 新增）
+
+检查、下载或安装失败。静默检查的失败只写日志，UI 只有收到 `manual = true` 时才向用户展示原因。
+
+```ts
+type AppUpdateFailedPayload = {
+  contract_version: "2.26.0";
+  code: "CHECK_FAILED" | "DOWNLOAD_FAILED" | "SIGNATURE_INVALID" | "INSTALL_FAILED" | "UPDATE_NOT_READY";
+  message: string;          // 诊断原文；只用于手动检查时展示，不落库
+  manual: boolean;          // true = 用户手动检查触发
+  emitted_at: string;
+};
+```
+
+- `SIGNATURE_INVALID` 表示安装包签名校验失败：此时**拒绝安装**，并删掉待安装标记与安装包，不重试；该版本会被记为失败版本，自动检查不再重复下载它（手动检查可重试）。
+- `message` 里不含签名内容，也不含私钥。
+- 下载失败是静默的（下次启动重新检查）；启动时自动安装失败同样写日志后才发。
+
 ---
 
 ## 5. UI → Host 调用（invoke）
@@ -1464,11 +1519,12 @@ PM 已决议：`src/agent/protocol.ts` 的 `AGENT_EVENTS` 是事件名的**唯�
 
 ## 10. 变更记录
 
-### 2.26.0（未发布，2026-11-26：`settings-point` 的 `section` 收窄）
+### 2.26.0（未发布，2026-11-26：`settings-point` 的 `section` 收窄；自动升级三事件）
 
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
 | 1 | `contract_version` 升到 `2.26.0`；全文 34 处字面量同步（`routing.md` 三处副本随本文件）。§4.25 `SettingsPointPayload.section` 枚举由 `ai` / `connection` / `account` / `advanced` 收窄为 `ai` / `connection` / `advanced`：账户已独立成左下角头像打开的弹层，`OpenSettings` 对 `section: "account"` 按 schema 拒绝，本事件不再带 `account` | 元数据 / 枚举收缩 | 账户已独立成弹层（2026-11-26）；`tools.md` 3.36.0 |
+| 2 | 新增自动升级三事件 `app-update-progress`（§4.29）/ `app-update-ready`（§4.30）/ `app-update-failed`（§4.31）：后台静默下载进度、下载完成才提示、失败原因只在手动检查时展示。**本版尚未发布，事件随同一未发布版本上线，不另升版本号** | 新增事件 | `docs/design/app-auto-update.md`（2026-11-28） |
 
 ### 2.25.0（未发布，2026-11-25：节点编辑）
 

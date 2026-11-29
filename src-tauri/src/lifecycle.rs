@@ -873,25 +873,79 @@ fn ask_exit<R: Runtime>(
     });
 }
 
+/// 退出流程的终点：正常退出，还是装完更新后重启。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitIntent {
+    Quit,
+    Restart,
+}
+
+/// 升级重启被取消或调度失败时的回调，让自动升级退回 `ready`。
+pub type CancelHook = Arc<dyn Fn() + Send + Sync>;
+
 /// 进入退出流程（§4.6 第 1 步：从这里开始拒绝新连接）。
 fn start_shutdown<R: Runtime>(
     app: AppHandle<R>,
     parts: Parts,
     applied: Option<crate::proxy::ProxyEndpoint>,
 ) {
+    start_shutdown_with(app, parts, applied, ExitIntent::Quit, None);
+}
+
+/// 自动升级：按正常退出流程撤代理、停运行时，成功后在**主线程**重启进程。
+///
+/// **不要**从后台线程调 `AppHandle::restart()`：Tauri 2.x 在非主线程会先置内部
+/// 的 `restart_on_exit` 再请求退出，而本应用的事件循环会拦下所有
+/// `ExitRequested`（`should_intercept_exit` 只放行自己的 QUITTING），于是重启永远
+/// 不会发生，调用线程永久挂起；`restart_on_exit` 又是私有字段，置位后还会让之后
+/// 每次退出都变成重启。主线程调用走的是 `cleanup_before_exit` + `process::restart`，
+/// 不经过 `ExitRequested`，这也是唯一可靠的路径。
+pub fn restart_for_update<R: Runtime>(app: &AppHandle<R>, parts: Parts, on_cancelled: CancelHook) {
+    if QUITTING.load(Ordering::SeqCst) {
+        // 已经在走退出（或另一次重启）：交给那一轮，这里只把升级状态放开。
+        log::warn!("自动升级：退出流程已在运行，不重复进入");
+        on_cancelled();
+        return;
+    }
+    // 退出确认还开着就关掉：用户已经点了「重启并更新」。
+    quit_prompt().close();
+    EXIT_PROMPT_OPEN.store(false, Ordering::SeqCst);
+    // 前端靠这条事件收起确认框，否则它会一直留到重启。
+    emit_quit_dismissed(app);
+    start_shutdown_with(
+        app.clone(),
+        parts,
+        None,
+        ExitIntent::Restart,
+        Some(on_cancelled),
+    );
+}
+
+fn start_shutdown_with<R: Runtime>(
+    app: AppHandle<R>,
+    parts: Parts,
+    applied: Option<crate::proxy::ProxyEndpoint>,
+    intent: ExitIntent,
+    on_cancelled: Option<CancelHook>,
+) {
     QUITTING.store(true, Ordering::SeqCst);
-    log::info!("进入退出流程：撤代理 → 停运行时 → 清明文配置");
+    log::info!("进入退出流程（{intent:?}）：撤代理 → 停运行时 → 清明文配置");
     // 停运行时与 networksetup 都是同步调用，放到阻塞线程里跑，不占用事件循环。
     tauri::async_runtime::spawn_blocking(move || {
+        let cancel_on_panic = on_cancelled.clone();
+        let panic_app = app.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_shutdown(app.clone(), parts, applied);
+            run_shutdown(app, parts, applied, intent, on_cancelled);
         }));
         if result.is_err() {
             // 绝不带着已经撤了一半的代理直接退出；留后台，让用户可以重试或恢复网络。
             log::error!("退出流程 panic，已中止退出并恢复后台运行");
             QUITTING.store(false, Ordering::SeqCst);
             EXIT_PROMPT_OPEN.store(false, Ordering::SeqCst);
-            hide_main_window(&app);
+            if let Some(hook) = cancel_on_panic {
+                hook();
+            }
+            hide_main_window(&panic_app);
         }
     });
 }
@@ -900,17 +954,22 @@ fn run_shutdown<R: Runtime>(
     app: AppHandle<R>,
     parts: Parts,
     mut applied: Option<crate::proxy::ProxyEndpoint>,
+    intent: ExitIntent,
+    on_cancelled: Option<CancelHook>,
 ) {
     match perform_shutdown(&parts, &mut applied) {
-        Ok(()) => app.exit(0),
+        Ok(()) => finish_shutdown(app, intent, on_cancelled),
         Err(reason) => {
             log::warn!("退出已中止：{reason}");
             let dialog_app = app.clone();
+            let retry_hook = on_cancelled.clone();
             ask_proxy_failure(&app, &reason, move |choice| match choice {
-                ForceChoice::Retry => start_shutdown(dialog_app, parts, applied),
+                ForceChoice::Retry => {
+                    start_shutdown_with(dialog_app, parts, applied, intent, retry_hook)
+                }
                 ForceChoice::Force => {
                     force_cleanup(&parts);
-                    dialog_app.exit(0);
+                    finish_shutdown(dialog_app, intent, on_cancelled);
                 }
                 ForceChoice::Cancel => {
                     // 用户选择留下继续用，退出流程作废。
@@ -921,9 +980,35 @@ fn run_shutdown<R: Runtime>(
                     tauri::async_runtime::block_on(
                         parts.manager.set_system_proxy_enabled(proxy_on),
                     );
+                    if let Some(hook) = on_cancelled {
+                        hook();
+                    }
                     hide_main_window(&dialog_app);
                 }
             });
+        }
+    }
+}
+
+/// 清理成功后的终点。退出走 `app.exit(0)`；升级重启必须回到主线程，
+/// 原因见 `restart_for_update`。
+fn finish_shutdown<R: Runtime>(
+    app: AppHandle<R>,
+    intent: ExitIntent,
+    on_cancelled: Option<CancelHook>,
+) {
+    match intent {
+        ExitIntent::Quit => app.exit(0),
+        ExitIntent::Restart => {
+            let restart_app = app.clone();
+            if let Err(error) = app.run_on_main_thread(move || restart_app.restart()) {
+                log::error!("自动升级：调度主线程重启失败：{error}");
+                QUITTING.store(false, Ordering::SeqCst);
+                EXIT_PROMPT_OPEN.store(false, Ordering::SeqCst);
+                if let Some(hook) = on_cancelled {
+                    hook();
+                }
+            }
         }
     }
 }

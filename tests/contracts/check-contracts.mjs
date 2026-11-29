@@ -349,6 +349,8 @@ const COMMAND_IMPL_FILES = [
   "src-tauri/src/agent/commands.rs",
   "src-tauri/src/claurst_session/mod.rs",
   "src-tauri/src/probe.rs",
+  // 应用自动升级的命令按模块自持，不并进 agent/commands.rs。
+  "src-tauri/src/update/commands.rs",
 ];
 
 function rustCommands() {
