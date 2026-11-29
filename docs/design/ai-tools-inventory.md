@@ -1,5 +1,7 @@
 # AI 工具盘点：现状、证据与问题
 
+> ⚠️ 本文件是 2026-11-24 的 43 项快照。工具面已收敛到 38 项，当前清单与遗留问题见 `docs/design/ai-tools-inventory-2026-11-29.md`。
+>
 > 日期：2026-11-24
 > 基准：`main` @ `8fbcd77`（工作区有 3 个未提交文档改动，与本次审计无关）
 > 范围：`src-tauri/src/tools/mod.rs:157` 的 `vpn_tools()` 全部 43 项（42 个 Veyl 产品工具 + 1 个 `AskUserQuestionGuard` 包装），加 `src-tauri/src/claurst_session/mod.rs:106` 的 6 个基础文件工具。
