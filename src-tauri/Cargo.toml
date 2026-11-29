@@ -16,6 +16,9 @@ default = []
 # 只在本地/CI 的自测二进制里打开：保留旧的联网下载安装路径做回归。
 # 发布构建不启用，避免出现绕过升级验签的旁路。
 runtime-selftest = []
+# 自动升级端点编译期定死（见 src/update/mod.rs）：打开时连 dev 清单，
+# 只允许发布脚本为 dev 验证包启用；正式发行物不启用。
+dev-channel = []
 
 [[bin]]
 name = "veyl-runtime-selftest"
@@ -58,6 +61,9 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
+# App 自动升级（docs/design/app-auto-update.md）：插件负责清单解析、下载与安装。
+# 锁在 2.10.x：restart / configure_client 的行为直接影响升级链路，不吃 minor 升级。
+tauri-plugin-updater = "~2.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -89,6 +95,8 @@ hex = "0.4"
 base64 = "0.22"
 # 更新清单验签（Ed25519）与版本比较。ring 已在 rustls 依赖树里。
 ring = "0.17"
+# 启动时安装磁盘上的更新包前重新验签：插件的 install() 本身不验签。
+minisign-verify = "0.2"
 semver = "1"
 rand = "0.8"
 futures-util = "0.3"

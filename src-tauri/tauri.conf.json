@@ -35,5 +35,12 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://veyl.dessage.xyz/v1/update/latest"],
+      "dialog": false,
+      "pubkey": "PLACEHOLDER_PUBKEY_PM_WILL_PROVIDE"
+    }
   }
 }
