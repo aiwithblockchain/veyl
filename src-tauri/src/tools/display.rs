@@ -251,7 +251,6 @@ pub fn is_readonly(tool: &str) -> bool {
             | "CoreListVersions"
             | "CatalogSearch"
             | "ConfigDetail"
-            | "NodeProbe"
             | "RouteGet"
             | "DiagRun"
             | "read_public_issue_wall"
@@ -298,6 +297,12 @@ mod tests {
                 assert_eq!(fallback(tool, ok).changed, Changed::None, "{tool}");
             }
         }
+    }
+
+    /// `NodeProbe` 是 Write：探不通时可能停运行时，不能算只读。
+    #[test]
+    fn node_probe_is_not_read_only() {
+        assert!(!is_readonly("NodeProbe"));
     }
 
     /// 成功时界面不显示「有没有改动」，工具固定填 none。

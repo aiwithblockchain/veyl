@@ -5,7 +5,7 @@
 > 前身：`docs/design/ai-tools-inventory.md`（2026-11-24，`8fbcd77`，43 项快照）。那份的逐工具证据仍有效，但工具面已变，去留以本文为准。
 > 方法：只读代码、契约与提示词；不运行应用、不改代码。
 >
-> **2026-11-29 当天后续：§3.1 的 1–5 与 §3.2 第 8 条已修，随工具契约 3.41.0 落地**——`ConfigDetail` 的 content 补 `config_id` / 来源 / 不可用原因，`HttpCheck` 补 `via`，`NetConfigGet` 补代理指向与 DNS，`DeepseekSetupKey` 补步骤正文，`IssueReport` 收集阶段补目录 / 行号 / 检查项。其余 P2 项（6、7、9–14）仍待处理。
+> **2026-11-29 当天后续：§3.1 的 1–5 与 §3.2 的 6–14 已修，随工具契约 3.41.0 / 3.42.0 落地**——`ConfigDetail` 的 content 补 `config_id` / 来源 / 不可用原因，`HttpCheck` 补 `via`，`NetConfigGet` 补代理指向与 DNS，`DeepseekSetupKey` 补步骤正文，`IssueReport` 收集阶段补目录 / 行号 / 检查项；`JobGet` 补进度、`CatalogRefresh` 补更新状态、`MyServers` 改日价并把 facts 收到 4 行、`RouteGet` 删过时描述、`NodeProbe` 补批量禁令并移出只读名单、三处描述改「后台组件」。剩余只有 §3.3 的 DeepSeek 代存 Key 口径待拍板。
 
 ---
 

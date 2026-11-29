@@ -256,7 +256,7 @@ impl Tool for RouteGetTool {
     }
 
     fn description(&self) -> &str {
-        "读取一套配置的分流模式、指定服务分类、当前是否已生效。只读，不联网。\n说「哪些软件走 VPN」「直连」，不出现分流、规则集、rule、category id。"
+        "读取一套配置的分流模式与当前是否已生效。只读，不联网。\n说「哪些软件走 VPN」「直连」，不出现分流、规则集、rule、category id。"
     }
 
     fn permission_level(&self) -> PermissionLevel {

@@ -25,7 +25,7 @@ impl Tool for CoreListVersionsTool {
     }
 
     fn description(&self) -> &str {
-        "列出已安装和可安装的 sing-box 运行时版本。"
+        "列出已安装和可安装的后台组件版本。"
     }
 
     fn permission_level(&self) -> PermissionLevel {

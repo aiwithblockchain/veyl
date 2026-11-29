@@ -113,6 +113,17 @@ fn state_param(state: &str) -> &str {
     }
 }
 
+/// 展示层 facts 只保留 4 行：构造时就截断，不要先造 8 行再被 `finish` 丢掉。
+const SERVER_FACTS_LIMIT: usize = 4;
+
+fn server_row_facts(servers: &[Value]) -> Vec<Fact> {
+    servers
+        .iter()
+        .take(SERVER_FACTS_LIMIT)
+        .filter_map(server_row_fact)
+        .collect()
+}
+
 /// 列表一行：只给机器值，句子由 UI 组装（`server.row`）。
 ///
 /// 名称或地区缺失 / 为空时整行不推：前端不会收到空串，也不必拼出「 ()」。
@@ -176,7 +187,7 @@ impl Tool for MyServersTool {
     }
 
     fn description(&self) -> &str {
-        "查看「我的服务器」列表：名称、地区、状态、地址、是否可用、月费、流量。\
+        "查看「我的服务器」列表：名称、地区、状态、地址、是否可用、每天价格、流量。\
          只读；返回地址，不返回端口、密码。用户问这台机器的地址时直接答，不要绕。\
          账号本月流量只看摘要首行，不要把各台相加——列表不含已销毁的机器；\
          流量只说已用与已累计（已累计按月逐日增长，不是整月一次性给满），不推算还能用几天，也不换算成钱。\
@@ -217,7 +228,7 @@ impl Tool for MyServersTool {
                 let facts = if original.is_empty() {
                     vec![Fact::new(FactKey::ServersEmpty)]
                 } else {
-                    original.iter().take(8).filter_map(server_row_fact).collect()
+                    server_row_facts(&original)
                 };
                 // 顶层只放契约里的两个键：服务层多给的内部字段不进界面，也不进模型。
                 let pool = data.get("traffic_pool").and_then(|pool| {
@@ -493,6 +504,21 @@ impl Tool for MyServerWalletTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 卡片最多 4 行：构造时就直接截断，等 `finish` 再截会白造后面的行。
+    #[test]
+    fn the_card_shows_at_most_four_server_rows() {
+        let servers: Vec<Value> = (0..6)
+            .map(|index| {
+                json!({
+                    "name": format!("机器{index}"),
+                    "region": "us",
+                    "state": "active",
+                })
+            })
+            .collect();
+        assert_eq!(server_row_facts(&servers).len(), 4);
+    }
 
     #[tokio::test]
     async fn a_not_wired_registry_fails_instead_of_inventing_servers() {

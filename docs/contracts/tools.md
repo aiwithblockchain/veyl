@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.41.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项，工具数均不变）。**第 5 组完成，工具面 38。**
+> 契约版本：`3.42.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」，工具数均不变）。**第 5 组完成，工具面 38。**
 >
-> ⚠️ 本文件 3.41.0 落地的工具面是 **38 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.42.0 落地的工具面是 **38 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -91,7 +91,7 @@ pub struct ToolResult {
 | `JobGet` | 状态、阶段、进度、说明；必要时给结果或错误 |
 | `NetConfigGet` | 已设代理的网络服务数与总数、逐服务的代理指向；DNS 能否解析、默认接口、回环监听端口摘要 |
 | `NetRepair` | 执行的动作、结果、复读校验是否一致、直连出口（`restore_direct` 时） |
-| `CatalogRefresh` | 是否真的更新、是否离线沿用缓存、当前版本与节点数、何时生效 |
+| `CatalogRefresh` | 是否真的更新（新增 / 移除）、是否沿用缓存及原因、当前节点数、何时生效 |
 | `DefaultProfileStatus` | 免费节点数、版本、最近检查 / 应用时间 |
 | `IssueReport` | 收集阶段：报告目录、每个日志文件的行号区间与总行数、检查项总数与未通过项、是否包含域名；写入阶段：说明报告已写入 |
 | `SetUserRegion` | 记下的地区名 |
@@ -112,7 +112,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.41.0";
+  contract_version: "3.42.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -476,6 +476,7 @@ P1 移除审批后，`VpnConnect` 直接执行：它会修改系统代理，不�
 - 未连接时 `upstream_version` + `runtime_source` 仍报告当前**可用**的运行时（已安装 > 随包）。
 - 返回文案必须区分「未运行」与「未安装」：可用但没连时写「运行状态 idle，运行时 1.14.4（随包），未连接」；只有 `runtime_source = "none"` 时才允许说「运行时不可用」。
 - 运行时安装不由 AI 触发（`CoreInstall` 已移除）：**不得**建议用户「先安装运行时」；需要处理时指向「高级设置 → 运行库」。
+- **描述叫法（3.42.0）**：工具描述一律说「后台组件」，不出现 sing-box、运行时或进程名。
 
 `next_actions`：
 
@@ -533,6 +534,7 @@ type RuntimeRestartData = {
 ```
 
 - `idle` 时只启动后台组件，不设置系统代理；用户要连接请用 `VpnConnect`。
+- **描述叫法（3.42.0）**：工具描述写「重启后台组件」，不出现 sing-box、运行时或进程名。
 - `starting` / `restarting` 时返回 `RUNTIME_BUSY`。
 
 错误：`RUNTIME_BUSY`、`TIMEOUT`（`details.reason = "runtime_busy"`：运行期操作锁等待超时——重建或另一次运行期操作正在跑，这次没排到；不是重启失败，可重试）。
@@ -569,6 +571,8 @@ type RuntimeLogsData = {
 ---
 
 ### 4.6 `CoreListVersions`
+
+**描述叫法（3.42.0）**：工具描述写「列出已安装和可安装的后台组件版本」，不出现 sing-box、运行时或进程名。
 
 ```json
 { "type": "object", "properties": {}, "additionalProperties": false }
@@ -896,7 +900,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.41.0";
+  contract_version: "3.42.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -1100,7 +1104,7 @@ type DeepseekSaveKeyData = {
 
 ```ts
 type Job = {
-  contract_version: "3.41.0";
+  contract_version: "3.42.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1115,7 +1119,13 @@ type Job = {
 };
 ```
 
-**`content` 必须包含 `state`、`stage`、`progress` 与 `message`**；`job_id` 只供工具内部关联，不要念给用户。
+**`content` 是一段可直接转述的话（3.42.0）**：
+
+- `任务{state 白话}` + `（{stage 白话}，进度 N%）`（仅 `running` 且 `progress > 0` 时带进度）+ `：{message}`（`failed` 且有 `error.message` 时用它）+ `。` + `（由 AI 发起）` / `（由用户发起）`。
+- `state`：`queued`→排队中、`running`→进行中、`succeeded`→已完成、`failed`→失败、`cancelled`→已取消，未知原样。
+- `stage`：`queued`→排队、`downloading`→下载中、`verifying`→校验中、`unpacking`→解包中、`installing`→安装中、`done`→完成、`failed`→失败、`cancelled`→已取消，未知原样。阶段名与状态名同义时（`failed` / `cancelled`）不重复写括号；`message` 与状态名相同时也省略。
+- 例：`任务进行中（下载中，进度 42%）：正在下载更新。（由用户发起）`。
+- `job_id` 只供工具内部关联，不要念给用户，也不得出现在 `content`。
 
 错误：`NOT_FOUND`（job 不存在或已过期；job 保留 24 小时）。
 
@@ -1245,21 +1255,27 @@ type NetRepairData = {
 
 ```ts
 type CatalogRefreshData = {
-  changed: boolean;                // 本次是否真的应用了新包
-  offline: boolean;                // true = 拉取失败但沿用了本地缓存
-  package_id: string | null;
-  version: string | null;          // source_updated_at 或 package_hash 前 8 位
+  seed_id: string;
+  source: "network" | "cache";     // 本次节点从哪来
+  changed: boolean;                // 本次是否真的更新了节点池
+  added: number | null;            // 新增节点数；已最新时为 0，沿用缓存时为 null
+  removed: number | null;          // 移除节点数；已最新时为 0，沿用缓存时为 null
+  removed_node_name: string | null;
+  replacement_node_name: string | null;
+  node_count: number;              // 当前免费节点总数
+  reason: string | null;           // source = "cache" 时的原因：offline / invalid_content / local_write
+  version: string | null;          // 免费节点内容版本，仅展示
+  content_sha256: string | null;
   applied_at: string | null;       // ISO 8601
-  node_count: number;
+  checked_at: string | null;       // ISO 8601
   new_version_available: boolean;
-  detail: string;
 };
 ```
 
 语义：
 
-- **不打断在线连接**（需求 §6.5）：新包只写库与加密文件，下一次连接才生效。正在连接时返回 `new_version_available = true`，`detail` 写明「下次连接生效」。
-- **有可用缓存时，拉取失败不算错误**：返回 `ok`、`offline = true`、`changed = false`，`detail` 写成「离线，沿用本地缓存（上次更新 X 天前）」。这是需求 R13「不打扰用户」的落点。
+- **不打断在线连接**（需求 §6.5）：新节点只写库，下一次连接才生效。
+- **有可用缓存时，拉取失败不算错误**：返回 `ok`、`source = "cache"`、`reason = "offline"`、`changed = false`。这是需求 R13「不打扰用户」的落点。
 - **无任何可用缓存且拉取失败** → 返回错误 `UPSTREAM_ERROR`，`retryable = true`，`details.hint` 必须用需求 R20 的话术：**「现在无法访问默认配置源，这在未连接时是正常的。请先导入本地配置文件并连接，再检查更新。」**
 - `force = true` 时跳过「6 小时内不重复拉取」的节流。
 - **试用到期后不再更新（2.91.0）**：`trial_status.state = "expired"` 时本工具返回 `PRECONDITION_FAILED`（`retryable = false`），不联网、不写缓存、不合并节点；`force = true` 不能绕过。工具描述同步补一句「试用到期后不再更新」。
@@ -1267,7 +1283,13 @@ type CatalogRefreshData = {
 - **`package_hash` 不是哈希**，实测是发布方的版本标签（如 `seed-dynamic-tag-test-20260313`）。**不要用它做校验，也不要在日志或返回值里写「哈希校验通过」**。完整性判断用客户端对**原始响应体**算的 `content_sha256`（只用于「与上次是否相同」，不可对外展示）。
 - 结构校验：必填字段齐全；`status != "active"` 的包拒绝应用（需求 §6.4）。
 
-**`content` 必须说明本次是否真的更新（`changed`）、是否离线沿用缓存（`offline`）、当前版本与节点数、何时生效**；只写「已检查（N 个）」时，模型分不清更新与缓存。
+**`content` 按三种结局写（3.42.0）**：
+
+- `source = "network" && changed`：`Veyl 免费节点已更新：新增 N、移除 M，现有 K 个。已并入节点池，下次连接生效。`；`added` / `removed` 为 `null` 时不写对应的「新增 / 移除」短语。
+- `source = "network" && !changed`：`Veyl 免费节点已是最新（K 个）。已并入节点池，下次连接生效。`
+- `source = "cache"`：`这次没有更新免费节点（原因：X），沿用本地缓存，现有 K 个。`（`offline`→网络不可达、`invalid_content`→内容不合法、`local_write`→本地写入失败，未知原样；不写成「没能连上源」——内容不合法时其实连上了）
+
+只写「已检查（N 个）」时，模型分不清更新与缓存。
 
 权限：`Write`（改本地缓存与加密包，不改系统网络）。
 
@@ -1495,6 +1517,7 @@ type DefaultProfileStatusData = {
 - **探不通时顺手检查服务器（2.45.2）**：`status` 不是 `ok`（含超时与工具报错）且节点是当前连接的自建服务器时，Host 会 `GET /v1/servers/{id}` 一次；判定最多等 5 秒，超时不停；控制面说已销毁（或 404）就把 `runtime_stop` 丢到后台任务，工具立即返回。检查自身失败一律吞掉，不影响探测结果返回。**因此本工具会停止运行时，不再算纯只读。**
 - 不登记问题（J1）：单节点手动测试失败不等于用户被阻断。
 - **一次只测一个**：批量测速是 UI 专用（`commands.md` §4.6–§4.8），没有对应工具；不要循环调用本工具模拟批量。
+- **工具描述（3.42.0）**末尾补一句：`批量测速只在界面做，不要循环调用本工具模拟批量。`
 
 - **`content` 必须给出 `ok` / `unreachable` / `untested` 三态之一，并带延迟或原因**；只说「测过了」不够。
 
@@ -1814,6 +1837,8 @@ type CoreUpgradeData = {
   - **账号级流量池（3.37.0）**：顶层 `traffic_pool: { used_bytes, limit_bytes }` 来自控制面 `my_server_list.traffic_pool`，与扣费用同一个聚合，是账号本周期流量的**唯一依据**。**客户端与模型都不许把 `servers[]` 逐台求和当账号总量**——列表不含用户主动销毁与已 dismiss 的机器，但它们的用量仍计扣费，求和会把「账号已超」答成「没超」。
   - **流量不推算**：不给「还能用几天」、不把字节或超额换算成钱；拿不到 `traffic_pool` 时整个字段不出现，**不要补 0**。
   - **云服务商侧已删除（3.39.0）**：`provider_gone = true` 表示机器已在云服务商后台被删掉、应用里还没销毁。它的 `state` 仍是 `active`，但**不再扣费、额度冻结**；模型不得给它报日价或「已付至」。
+- **描述用词（3.42.0）**：工具描述写「每天价格」，不写「月费」；英文描述写 `daily price`。
+- **`display.facts` 上限 4 行（3.42.0）**：构造时就直接只取前 4 台，不要先构造 8 行再被截断；`content` 仍逐台列全部服务器，不受影响。
 - 列表为空是合法结果（`ok: true`，`servers: []`）。
 - **摘要（模型看到的 `content`）必须逐台列出明细**（2026-11-22 修）：`server_id | 名称 | 地区 | 状态 | 地址 | 每天价格`，服务中时追加「已付至 {until}（每天自动续扣；扣不到即停机）」（3.38.0），可用时追加「可建配置」，已销毁时追加人话原因。**云服务商侧已删除的机器（3.39.0）不写日价与「已付至」，改写「云服务商已删除，不再扣费」**——它已经不扣费，报日价就是假话。**不给派生值**：不推算「约可运行 N 天」、不给「下次扣费具体时刻」（产品已拍板）。模型只读 `content`，`data` 只进界面——摘要只写「共 N 台」时，模型看不到任何一台是谁，也拿不到 `server_id` 去调用 `NodeRotateCredentials`。`server_id` 仅供工具调用，不要念给用户；`node_id` 仍不出现。
 - **流量 content（3.37.0；3.38.0 补全；3.40.0 统一用词）**：第一行给账号池「本月流量：已用 X / 已累计 Y」，并补一句「（已累计按月逐日增长，不是整月一次性给满；账号级「上限」另算，这里不列）」（GiB，一位小数）。「已累计」是本周期按天逐日长出来的额度；账号级「上限」是另一个数（在跑机器的月额度之和 + 已冻结部分），这条 content 不给。拿不到 `traffic_pool` 时这一行不写。**逐台仅在 `traffic_limit_bytes > 0` 时写**「本月流量 已用 {used} / 已累计 {limit}（机型月额度 {transfer_gib} GiB，{reset} 清零）」——旧控制面与新机首报前可能是 0 / 空串，不加这个门会产出「已用 0.0 GiB」的假事实；额度按存在天数逐日累计、周期为 UTC 自然月。`traffic_state` 非 `ok` 时追加「流量超支已停机（未付费）」，这条停机标记不受 `traffic_limit_bytes > 0` 限制。**单位一律 GiB**，与界面一致。
@@ -2449,6 +2474,17 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.42.0（未发布，2026-11-29：批 2——JobGet / CatalogRefresh content 与描述纠偏）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.42.0`；§4.16 `JobGet` 的 `content` 改成可直接转述的一段：state / stage 白话、`running` 且 `progress > 0` 时带进度、message（`failed` 且有 `error.message` 时用它）、`（由 AI 发起）` / `（由用户发起）`；不再出现 `job_id` | 内容口径 | 原 content 只有「任务 {job_id} 当前状态 {state}」，模型拿不到阶段、进度与原因 |
+| 2 | §4.20 `CatalogRefresh` 的 `data` 类型改为实际字段（`source` / `changed` / `added` / `removed` / `node_count` / `reason` / `version`），删掉 `offline` / `package_id` / `applied_at` / `new_version_available` / `detail`；`content` 按更新 / 已最新 / 沿用缓存三种结局写 | 字段对齐 / 内容口径 | 文档类型与实现长期不符，模型与 UI 都会按错字段解释结果 |
+| 3 | 描述纠偏：§4.48 `MyServers` 的「月费」改为「每天价格」（英文 `monthly price` → `daily price`）；§4.36 `RouteGet` 删掉过时的「指定服务分类」；§4.28 `NodeProbe` 末尾补「批量测速只在界面做，不要循环调用本工具模拟批量。」 | 描述措辞 | 界面与实现早已改，描述仍在说旧概念 |
+| 4 | §4.48 `MyServers` 的 `display.facts` 构造时直接取前 4 台（原 `take(8)` 再被截断）；`content` 仍列全部服务器 | 实现对齐 | 展示层契约只保留 4 行 facts |
+| 5 | `display::is_readonly` 名单删除 `NodeProbe`：它是 `Write`，探不通时可能停运行时 | 权限元数据 | 只读快速通道不能把会停隧道的工具当只读 |
+| 6 | §4.1 / §4.4 / §4.5 / §4.6 工具描述里的 `sing-box` / 「运行时」统一为「后台组件」，与已有末尾约束一致 | 描述措辞 | 产品叫法统一，描述仍会带出内部实现名 |
 
 ### 3.41.0（未发布，2026-11-29：五个工具的 `content` 补上模型必需的事实）
 

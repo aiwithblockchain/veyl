@@ -41,9 +41,9 @@ impl Tool for RuntimeStatusTool {
     }
 
     fn description(&self) -> &str {
-        "读取 sing-box 运行时的状态快照（进程、版本、来源、健康、出口 IP、流量、连接数）。\
-未连接时也会报告当前可用的运行时版本与来源；只有确实没有可用运行时时才会说不可用。\
-运行时随安装包自带，AI 不需要也不能安装它。只读。\n一律说「后台组件」，不出现 runtime、sing-box、进程名。"
+        "读取后台组件的状态快照（进程、版本、来源、健康、出口 IP、流量、连接数）。\
+未连接时也会报告当前可用的后台组件版本与来源；只有确实没有可用版本时才会说不可用。\
+后台组件随安装包自带，AI 不需要也不能安装它。只读。\n一律说「后台组件」，不出现 runtime、sing-box、进程名。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -187,7 +187,7 @@ macro_rules! lifecycle_tool {
 lifecycle_tool!(
     RuntimeRestartTool,
     "RuntimeRestart",
-    "重启 sing-box 运行时，用于应用新配置或恢复异常状态。\n一律说「后台组件」，不出现 runtime、sing-box、进程名。",
+    "重启后台组件，用于应用新配置或恢复异常状态。\n一律说「后台组件」，不出现 runtime、sing-box、进程名。",
     "运行时已重启。",
     runtime_restart,
     None
@@ -231,7 +231,7 @@ impl Tool for RuntimeLogsTool {
     }
 
     fn description(&self) -> &str {
-        "读取最近若干行已脱敏的运行时日志。用于诊断连接失败。"
+        "读取最近若干行已脱敏的后台组件日志。用于诊断连接失败。"
     }
 
     fn permission_level(&self) -> PermissionLevel {

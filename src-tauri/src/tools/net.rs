@@ -260,6 +260,50 @@ pub struct CatalogRefreshTool {
     services: Arc<dyn VpnToolServices>,
 }
 
+/// 更新 / 已最新 / 沿用缓存三种结局要说清楚：只写「已检查」时模型分不清。
+fn refresh_content(data: &Value) -> String {
+    let node_count = data
+        .get("node_count")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let changed = data.get("changed").and_then(Value::as_bool).unwrap_or(false);
+    match data.get("source").and_then(Value::as_str) {
+        Some("network") if changed => {
+            let mut counts = Vec::new();
+            if let Some(added) = data.get("added").and_then(Value::as_i64) {
+                counts.push(format!("新增 {added}"));
+            }
+            if let Some(removed) = data.get("removed").and_then(Value::as_i64) {
+                counts.push(format!("移除 {removed}"));
+            }
+            let counts = if counts.is_empty() {
+                String::new()
+            } else {
+                format!("：{}", counts.join("、"))
+            };
+            format!(
+                "Veyl 免费节点已更新{counts}，现有 {node_count} 个。已并入节点池，下次连接生效。"
+            )
+        }
+        Some("network") => format!(
+            "Veyl 免费节点已是最新（{node_count} 个）。已并入节点池，下次连接生效。"
+        ),
+        Some("cache") => {
+            let reason = match data.get("reason").and_then(Value::as_str) {
+                Some("offline") => "网络不可达",
+                Some("invalid_content") => "内容不合法",
+                Some("local_write") => "本地写入失败",
+                Some(other) => other,
+                None => "未知",
+            };
+            format!(
+                "这次没有更新免费节点（原因：{reason}），沿用本地缓存，现有 {node_count} 个。"
+            )
+        }
+        _ => format!("Veyl 免费节点已检查（{node_count} 个）"),
+    }
+}
+
 impl CatalogRefreshTool {
     pub fn new(services: Arc<dyn VpnToolServices>) -> Self {
         Self { services }
@@ -299,8 +343,8 @@ impl Tool for CatalogRefreshTool {
                     .get("node_count")
                     .and_then(Value::as_i64)
                     .unwrap_or(0);
-                // 闭集里只有节点数：是不是刚更新、用的是不是缓存，留给模型正文说。
-                ToolOutcome::ok(format!("Veyl 免费节点已检查（{node_count} 个）"), data)
+                // content 由 `refresh_content` 按更新 / 已最新 / 沿用缓存三种结局生成。
+                ToolOutcome::ok(refresh_content(&data), data)
                     .with_display(
                         vec![Fact::with_params(
                             FactKey::NetFreeNodeCount,
@@ -662,5 +706,59 @@ mod tests {
         let text = unreadable_trial_summary(&cache(2, Some(0)));
         assert!(text.contains("试用状态暂时读不到。"), "{text}");
         assert!(text.contains("缓存里 2 个"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod catalog_refresh_tests {
+    use super::*;
+
+    /// 三种结局各自的话术：更新、已最新、沿用缓存。
+    #[test]
+    fn refresh_content_distinguishes_updated_latest_and_cache() {
+        let updated = refresh_content(&json!({
+            "source": "network", "changed": true,
+            "added": 3, "removed": 1, "node_count": 12
+        }));
+        assert_eq!(
+            updated,
+            "Veyl 免费节点已更新：新增 3、移除 1，现有 12 个。已并入节点池，下次连接生效。"
+        );
+
+        let latest = refresh_content(&json!({
+            "source": "network", "changed": false, "node_count": 12
+        }));
+        assert_eq!(
+            latest,
+            "Veyl 免费节点已是最新（12 个）。已并入节点池，下次连接生效。"
+        );
+
+        let cache = refresh_content(&json!({
+            "source": "cache", "changed": false, "reason": "offline", "node_count": 12
+        }));
+        assert_eq!(
+            cache,
+            "这次没有更新免费节点（原因：网络不可达），沿用本地缓存，现有 12 个。"
+        );
+    }
+
+    /// added / removed 为 null 时不写「新增 / 移除」；未知 reason 原样保留。
+    #[test]
+    fn refresh_content_omits_absent_counts_and_keeps_unknown_reasons() {
+        let content = refresh_content(&json!({
+            "source": "network", "changed": true,
+            "added": null, "removed": null, "node_count": 5
+        }));
+        assert_eq!(
+            content,
+            "Veyl 免费节点已更新，现有 5 个。已并入节点池，下次连接生效。"
+        );
+        assert!(!content.contains("新增"), "{content}");
+        assert!(!content.contains("移除"), "{content}");
+
+        let cache = refresh_content(&json!({
+            "source": "cache", "reason": "proxy_down", "node_count": 5
+        }));
+        assert!(cache.contains("原因：proxy_down"), "{cache}");
     }
 }
