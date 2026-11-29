@@ -49,6 +49,83 @@ fn net_config_facts(services: usize, interface: Option<&str>) -> Vec<Fact> {
     facts
 }
 
+/// 一个代理项在 content 里的指向；`enabled` 即算「已设代理」，端口缺失时只写地址。
+fn proxy_pointer(entry: &Value) -> Option<String> {
+    if entry.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let server = entry
+        .get("server")
+        .and_then(Value::as_str)
+        .unwrap_or("127.0.0.1");
+    Some(match entry.get("port").and_then(Value::as_u64) {
+        Some(port) => format!("{server}:{port}"),
+        None => server.to_string(),
+    })
+}
+
+/// 模型只读 content：代理指向、DNS、默认接口与回环监听数都要在这里给全。
+fn net_config_summary(data: &Value) -> String {
+    let proxies: Vec<&Value> = data
+        .get("proxies")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    let mut configured = Vec::new();
+    for proxy in &proxies {
+        let pointer = ["http", "https", "socks"]
+            .iter()
+            .find_map(|key| proxy.get(*key).and_then(proxy_pointer));
+        if let Some(pointer) = pointer {
+            let service = proxy.get("service").and_then(Value::as_str).unwrap_or("-");
+            configured.push(format!("{service} {pointer}"));
+        }
+    }
+    let proxy_line = if configured.is_empty() {
+        format!("代理：{} 个网络服务，都没有设置代理", proxies.len())
+    } else {
+        format!(
+            "代理：{}/{} 个网络服务已设代理（{}）",
+            configured.len(),
+            proxies.len(),
+            configured.join("、")
+        )
+    };
+
+    let dns = data.get("dns");
+    let resolvable = dns
+        .and_then(|dns| dns.get("resolvable"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let probe_domain = dns
+        .and_then(|dns| dns.get("probe_domain"))
+        .and_then(Value::as_str);
+    let server_count = dns
+        .and_then(|dns| dns.get("servers"))
+        .and_then(Value::as_array)
+        .map(|servers| servers.len())
+        .unwrap_or(0);
+    let mut dns_line = format!("DNS：{}", if resolvable { "可解析" } else { "不可解析" });
+    match probe_domain {
+        Some(domain) => dns_line.push_str(&format!("（探测 {domain}，{server_count} 个服务器）")),
+        None => dns_line.push_str(&format!("（{server_count} 个服务器）")),
+    }
+
+    let interface = default_interface(data).unwrap_or("未知");
+    let listeners = data
+        .get("listeners")
+        .and_then(Value::as_array)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    [
+        proxy_line,
+        dns_line,
+        format!("默认接口：{interface}"),
+        format!("回环监听端口：{listeners} 个"),
+    ]
+    .join("\n")
+}
+
 pub struct NetConfigGetTool {
     services: Arc<dyn VpnToolServices>,
 }
@@ -87,12 +164,7 @@ impl Tool for NetConfigGetTool {
                     .map(|items| items.len())
                     .unwrap_or(0);
                 let interface = default_interface(&data);
-                let summary = match interface {
-                    Some(interface) => format!(
-                        "读取到 {services} 个网络服务的代理设置；默认接口 {interface}。"
-                    ),
-                    None => format!("读取到 {services} 个网络服务的代理设置。"),
-                };
+                let summary = net_config_summary(&data);
                 let facts = net_config_facts(services, interface);
                 ToolOutcome::ok(summary, data).with_facts(facts)
             }
@@ -426,6 +498,56 @@ mod tests {
                 Fact::with_params(FactKey::NetDefaultInterface, json!({ "name": "en0" })),
             ]
         );
+    }
+
+    /// content 必须给代理指向、DNS 结论与监听数，不能只说「读取到 N 个服务」。
+    #[test]
+    fn net_config_content_carries_proxy_targets_dns_and_listeners() {
+        let data = json!({
+            "proxies": [
+                { "service": "Wi-Fi",
+                  "http": { "enabled": true, "server": "127.0.0.1", "port": 7890 },
+                  "https": { "enabled": true, "server": "127.0.0.1", "port": 7890 },
+                  "socks": { "enabled": false, "server": null, "port": null } },
+                { "service": "Thunderbolt 网桥",
+                  "http": { "enabled": false, "server": null, "port": null },
+                  "https": { "enabled": false, "server": null, "port": null },
+                  "socks": { "enabled": false, "server": null, "port": null } }
+            ],
+            "dns": {
+                "servers": ["1.1.1.1", "8.8.8.8"],
+                "probe_domain": "platform.deepseek.com",
+                "resolvable": true
+            },
+            "route": { "default_interface": "en0", "default_gateway": "192.168.1.1" },
+            "interfaces": [],
+            "listeners": [
+                { "port": 7890, "loopback_only": true, "process": "sing-box" },
+                { "port": 7891, "loopback_only": true, "process": "sing-box" }
+            ]
+        });
+        let content = net_config_summary(&data);
+        assert!(content.contains("1/2 个网络服务已设代理"), "{content}");
+        assert!(content.contains("Wi-Fi 127.0.0.1:7890"), "{content}");
+        assert!(!content.contains("Thunderbolt"), "{content}");
+        assert!(
+            content.contains("DNS：可解析（探测 platform.deepseek.com，2 个服务器）"),
+            "{content}"
+        );
+        assert!(content.contains("默认接口：en0"), "{content}");
+        assert!(content.contains("回环监听端口：2 个"), "{content}");
+    }
+
+    #[test]
+    fn net_config_content_handles_empty_network_data() {
+        let content = net_config_summary(&json!({ "proxies": [], "listeners": [] }));
+        assert!(
+            content.contains("代理：0 个网络服务，都没有设置代理"),
+            "{content}"
+        );
+        assert!(content.contains("DNS：不可解析（0 个服务器）"), "{content}");
+        assert!(content.contains("默认接口：未知"), "{content}");
+        assert!(content.contains("回环监听端口：0 个"), "{content}");
     }
 
     fn cache(count: i64, checked_at: Option<i64>) -> Value {

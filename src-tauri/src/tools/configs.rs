@@ -38,22 +38,55 @@ fn config_name_fact(data: &Value) -> Option<Fact> {
         .map(|name| Fact::with_params(FactKey::ConfigName, json!({ "name": name })))
 }
 
+/// 节点来源给模型看的中文名；未知值原样保留，缺省不补。
+fn source_text(source: Option<&str>) -> Option<String> {
+    let source = source.filter(|value| !value.is_empty())?;
+    Some(
+        match source {
+            "owned" => "托管",
+            "manual" => "手动",
+            "url" => "订阅",
+            "seed" => "试用",
+            other => other,
+        }
+        .to_string(),
+    )
+}
+
 fn summarise_detail(data: &Value) -> String {
     let name = data.get("name").and_then(Value::as_str).unwrap_or("(未命名)");
+    let config_id = data.get("config_id").and_then(Value::as_str).unwrap_or("-");
     let nodes: Vec<&Value> = data
         .get("nodes")
         .and_then(Value::as_array)
         .map(|items| items.iter().collect())
         .unwrap_or_default();
     let current = data.get("current_node_id").and_then(Value::as_str);
-    let mut lines = vec![format!("配置「{name}」：{} 个节点", nodes.len())];
+    // 首行带 config_id：模型要用它调 ConfigUpdate / NodeSwitch，description 已交代别提给用户。
+    let mut lines = vec![format!(
+        "配置「{name}」（{config_id}）：{} 个节点",
+        nodes.len()
+    )];
     for node in nodes {
         let id = node.get("node_id").and_then(Value::as_str).unwrap_or("-");
         let node_name = node.get("name").and_then(Value::as_str).unwrap_or("-");
         let server = node.get("server").and_then(Value::as_str).unwrap_or("-");
         let port = node.get("port").and_then(Value::as_u64).unwrap_or(0);
+        let mut notes: Vec<String> = source_text(node.get("source").and_then(Value::as_str))
+            .into_iter()
+            .collect();
+        if node.get("unavailable_reason").and_then(Value::as_str) == Some("server_destroyed") {
+            notes.push("服务器已销毁".to_string());
+        }
+        let note = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("（{}）", notes.join("，"))
+        };
         let mark = if current == Some(id) { " | 当前" } else { "" };
-        lines.push(format!("- {id} | {node_name} | {server}:{port}{mark}"));
+        lines.push(format!(
+            "- {id} | {node_name}{note} | {server}:{port}{mark}"
+        ));
     }
     lines.join("\n")
 }
@@ -810,6 +843,32 @@ mod tests {
                 json!({ "name": "东京" })
             ))
         );
+    }
+
+    /// content 是模型唯一看得到的部分：id、来源与不可用原因都必须在正文里。
+    #[test]
+    fn detail_content_carries_config_id_sources_and_unavailable_reason() {
+        let data = json!({
+            "config_id": "cfg_1",
+            "name": "东京",
+            "current_node_id": "n1",
+            "nodes": [
+                { "node_id": "n1", "name": "东京 01", "server": "1.2.3.4", "port": 443, "source": "owned" },
+                { "node_id": "n2", "name": "东京 02", "server": "5.6.7.8", "port": 443,
+                  "source": "manual", "unavailable_reason": "server_destroyed" },
+                { "node_id": "n3", "name": "试用节点", "server": "9.9.9.9", "port": 443, "source": "seed" },
+                { "node_id": "n4", "name": "订阅节点", "server": "8.8.8.8", "port": 443, "source": "url" },
+                { "node_id": "n5", "name": "未知来源", "server": "7.7.7.7", "port": 443, "source": "other" }
+            ]
+        });
+        let content = summarise_detail(&data);
+        assert!(content.starts_with("配置「东京」（cfg_1）：5 个节点"), "{content}");
+        assert!(content.contains("东京 01（托管）"), "{content}");
+        assert!(content.contains("东京 02（手动，服务器已销毁）"), "{content}");
+        assert!(content.contains("试用节点（试用）"), "{content}");
+        assert!(content.contains("订阅节点（订阅）"), "{content}");
+        assert!(content.contains("未知来源（other）"), "{content}");
+        assert!(content.contains("1.2.3.4:443 | 当前"), "{content}");
     }
 
     fn context() -> ToolContext {

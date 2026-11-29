@@ -10,6 +10,22 @@ use super::services::VpnToolServices;
 
 const DEEPSEEK_KEY_URL: &str = "https://platform.deepseek.com/api_keys";
 
+const DEEPSEEK_KEY_STEPS: [&str; 4] = [
+    "打开 DeepSeek 开放平台并登录",
+    "进入 API Keys 页面，创建一个新的 Key",
+    "复制以 sk- 开头的字符串",
+    "粘贴到 Veyl 的输入框发送，我会帮你存进系统钥匙串",
+];
+
+/// content 必须自带 url 与步骤正文：模型只读得到 content，`data` 只给 UI。
+fn setup_content() -> String {
+    let mut lines = vec![format!("打开 {DEEPSEEK_KEY_URL} 按这几步拿 Key：")];
+    for (index, step) in DEEPSEEK_KEY_STEPS.iter().enumerate() {
+        lines.push(format!("{}. {step}", index + 1));
+    }
+    lines.join("\n")
+}
+
 pub struct DeepseekSetupKeyTool;
 
 #[async_trait]
@@ -35,15 +51,10 @@ impl Tool for DeepseekSetupKeyTool {
             ctx,
             "DeepseekSetupKey",
             ToolOutcome::ok(
-                "已给出获取 Key 的步骤，拿到后直接粘贴到输入框即可。",
+                setup_content(),
                 json!({
                     "url": DEEPSEEK_KEY_URL,
-                    "steps": [
-                        "打开 DeepSeek 开放平台并登录",
-                        "进入 API Keys 页面，创建一个新的 Key",
-                        "复制以 sk- 开头的字符串",
-                        "粘贴到 Veyl 的输入框发送，我会帮你存进系统钥匙串"
-                    ],
+                    "steps": DEEPSEEK_KEY_STEPS,
                     "key_prefix": "sk-"
                 }),
             ),
@@ -142,5 +153,24 @@ impl Tool for DeepseekSaveKeyTool {
                 .with_changed(Changed::Unknown),
         };
         envelope::finish(ctx, "DeepseekSaveKey", outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 模型只读 content：url 与每一步正文都必须直接在正文里。
+    #[test]
+    fn setup_content_includes_the_url_and_every_step() {
+        let content = setup_content();
+        assert!(content.starts_with(&format!("打开 {DEEPSEEK_KEY_URL}")), "{content}");
+        for (index, step) in DEEPSEEK_KEY_STEPS.iter().enumerate() {
+            assert!(
+                content.contains(&format!("{}. {step}", index + 1)),
+                "缺少第 {} 步：{content}",
+                index + 1
+            );
+        }
     }
 }

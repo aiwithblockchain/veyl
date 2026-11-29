@@ -23,6 +23,85 @@ pub struct IssueReportTool {
     services: Arc<dyn VpnToolServices>,
 }
 
+/// 收集阶段的 content：模型看不到 `data`，报告目录、日志行号、检查项与域名范围都要写全。
+fn collection_content(data: &Value) -> String {
+    let dir = data
+        .get("report_dir")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let materials = data.get("materials");
+    let logs: Vec<&Value> = materials
+        .and_then(|materials| materials.get("logs"))
+        .and_then(Value::as_array)
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    let checks: Vec<&Value> = materials
+        .and_then(|materials| materials.get("checks"))
+        .and_then(Value::as_array)
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    let domains = materials
+        .and_then(|materials| materials.get("domains_included"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut lines = vec![format!("报告目录：{dir}")];
+    if logs.is_empty() {
+        lines.push("没有可用的日志".to_string());
+    } else {
+        // 只给行号区间，不贴日志正文：第二阶段按 日志/<文件>:<行号> 引用。
+        for log in &logs {
+            let name = log.get("name").and_then(Value::as_str).unwrap_or("-");
+            let start = log.get("start_line").and_then(Value::as_u64).unwrap_or(1);
+            let count = log
+                .get("lines")
+                .and_then(Value::as_array)
+                .map(|lines| lines.len() as u64)
+                .unwrap_or(0);
+            let total = log
+                .get("total_lines")
+                .and_then(Value::as_u64)
+                .unwrap_or(count);
+            let end = start.saturating_add(count.saturating_sub(1));
+            if count == 0 {
+                lines.push(format!("日志/{name}: 没有可用行（共 {total} 行）"));
+            } else {
+                lines.push(format!(
+                    "日志/{name}: 第 {start}–{end} 行（共 {total} 行）"
+                ));
+            }
+        }
+    }
+
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|check| check.get("status").and_then(Value::as_str) == Some("failed"))
+        .filter_map(|check| check.get("name").and_then(Value::as_str))
+        .collect();
+    if checks.is_empty() {
+        lines.push("没有检查结果".to_string());
+    } else if failed.is_empty() {
+        lines.push(format!("检查项全部通过（共 {} 项）", checks.len()));
+    } else {
+        let shown: Vec<&str> = failed.iter().take(5).copied().collect();
+        let mut names = shown.join("、");
+        if failed.len() > 5 {
+            names.push_str(&format!(" 等 {} 项", failed.len() - 5));
+        }
+        lines.push(format!(
+            "检查项 {}/{} 未通过：{names}",
+            failed.len(),
+            checks.len()
+        ));
+    }
+
+    lines.push(format!(
+        "报告{}访问过的域名",
+        if domains { "包含" } else { "不包含" }
+    ));
+    lines.join("\n")
+}
+
 impl IssueReportTool {
     pub fn new(services: Arc<dyn VpnToolServices>) -> Self {
         Self { services }
@@ -122,9 +201,9 @@ impl Tool for IssueReportTool {
                     .unwrap_or(0);
                 let mut outcome = ToolOutcome::ok(
                     if written {
-                        "问题报告已生成。"
+                        "问题报告已生成。".to_string()
                     } else {
-                        "现场材料已收集，接下来把报告写进同一个文件夹。"
+                        collection_content(&data)
                     },
                     data,
                 )
@@ -177,5 +256,100 @@ mod tests {
         );
         // 不在主目录下的绝对路径：折叠不了就不显示，绝不再暴露绝对路径。
         assert!(display_location("/definitely/not/home/x").is_none());
+    }
+
+    fn collected_data() -> Value {
+        json!({
+            "report_id": "rpt-1",
+            "report_dir": "~/Desktop/Veyl 问题报告/2026-11-29-1000",
+            "phase": "collected",
+            "files": [
+                { "name": "日志/sing-box.log", "bytes": 10, "lines": 5,
+                  "truncated": false, "missing": false }
+            ],
+            "materials": {
+                "runtime": {},
+                "checks": [
+                    { "name": "app.process_alive", "status": "ok" },
+                    { "name": "network.exit_ip", "status": "failed" },
+                    { "name": "system.proxy_services", "status": "skipped" }
+                ],
+                "logs": [
+                    { "name": "sing-box.log", "start_line": 10,
+                      "lines": ["a", "b", "c", "d", "e"], "total_lines": 200 }
+                ],
+                "domains_included": false
+            }
+        })
+    }
+
+    /// 模型只读 content：第二阶段要写日志行号与检查项，都必须在收集阶段给出。
+    #[test]
+    fn collection_content_carries_the_facts_needed_for_the_report() {
+        let content = collection_content(&collected_data());
+        assert!(
+            content.starts_with("报告目录：~/Desktop/Veyl 问题报告/2026-11-29-1000"),
+            "{content}"
+        );
+        assert!(
+            content.contains("日志/sing-box.log: 第 10–14 行（共 200 行）"),
+            "{content}"
+        );
+        assert!(
+            content.contains("检查项 1/3 未通过：network.exit_ip"),
+            "{content}"
+        );
+        assert!(content.contains("报告不包含访问过的域名"), "{content}");
+        assert!(!content.contains("\na\n"), "日志正文不能进 content：{content}");
+    }
+
+    #[test]
+    fn collection_content_says_when_nothing_failed_and_no_logs() {
+        let data = json!({
+            "report_dir": "2026-11-29-1000",
+            "materials": {
+                "checks": [{ "name": "app.process_alive", "status": "ok" }],
+                "logs": [],
+                "domains_included": true
+            }
+        });
+        let content = collection_content(&data);
+        assert!(content.contains("没有可用的日志"), "{content}");
+        assert!(content.contains("检查项全部通过（共 1 项）"), "{content}");
+        assert!(content.contains("报告包含访问过的域名"), "{content}");
+    }
+
+    #[test]
+    fn collection_content_handles_an_empty_log_and_no_checks() {
+        let data = json!({
+            "report_dir": "rpt",
+            "materials": {
+                "checks": [],
+                "logs": [{ "name": "sing-box.log", "start_line": 1, "lines": [], "total_lines": 0 }],
+                "domains_included": false
+            }
+        });
+        let content = collection_content(&data);
+        assert!(
+            content.contains("日志/sing-box.log: 没有可用行（共 0 行）"),
+            "{content}"
+        );
+        assert!(content.contains("没有检查结果"), "{content}");
+    }
+
+    #[test]
+    fn collection_content_lists_at_most_five_failed_checks() {
+        let checks: Vec<Value> = (0..7)
+            .map(|index| json!({ "name": format!("check{index}"), "status": "failed" }))
+            .collect();
+        let data = json!({
+            "report_dir": "rpt",
+            "materials": { "checks": checks, "logs": [], "domains_included": false }
+        });
+        let content = collection_content(&data);
+        assert!(
+            content.contains("检查项 7/7 未通过：check0、check1、check2、check3、check4 等 2 项"),
+            "{content}"
+        );
     }
 }

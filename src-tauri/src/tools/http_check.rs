@@ -92,6 +92,22 @@ fn route_from_status(status: &Value) -> (Route, &'static str) {
     (Route::Direct, "tunnel")
 }
 
+/// `via` 给模型看的中文：同一状态码在两条路上的含义相反，必须写在正文里。
+fn via_text(via: Option<&str>) -> &'static str {
+    match via {
+        Some("tunnel") => "走 VPN",
+        _ => "直连",
+    }
+}
+
+fn success_content(status: u64, via: Option<&str>) -> String {
+    format!("网页返回 {status}（{}）", via_text(via))
+}
+
+fn failure_content(via: Option<&str>) -> String {
+    format!("没访问成功（{}）", via_text(via))
+}
+
 /// 可注入的探测口：默认实现联网，测试用假实现，保证单测不联网。
 #[async_trait]
 pub trait HttpProbe: Send + Sync {
@@ -663,11 +679,14 @@ impl Tool for HttpCheckTool {
         let outcome = match parse_input(&input) {
             Ok(request) => match self.check(&request.url, request.timeout).await {
                 Ok((data, failure)) => {
+                    let via = data.get("via").and_then(Value::as_str);
                     if failure != HttpFailure::None {
-                        ToolOutcome::ok("没访问成功", data).with_facts(vec![Fact::with_params(
-                            FactKey::HttpError,
-                            json!({ "reason": failure.reason() }),
-                        )])
+                        ToolOutcome::ok(failure_content(via), data).with_facts(vec![
+                            Fact::with_params(
+                                FactKey::HttpError,
+                                json!({ "reason": failure.reason() }),
+                            ),
+                        ])
                     } else {
                         let status = data["status"].as_u64().unwrap_or(0);
                         let mut facts = vec![
@@ -691,7 +710,7 @@ impl Tool for HttpCheckTool {
                             facts.push(Fact::new(FactKey::HttpCaptchaRequired));
                         }
                         // 挑战只转述：不得据此判断 VPN 有没有生效。
-                        ToolOutcome::ok(format!("网页返回 {status}"), data).with_facts(facts)
+                        ToolOutcome::ok(success_content(status, via), data).with_facts(facts)
                     }
                 }
                 Err(error) => ToolOutcome::fail(error).with_changed(Changed::None),
@@ -1056,6 +1075,20 @@ mod tests {
         assert_eq!(target.host, "example.com");
         assert_eq!(target.url, "https://example.com/a?b=1");
         assert_eq!(host_of(&target.url).unwrap(), target.host);
+    }
+
+    /// 同一状态码在两条路上含义相反：content 必须把测量路径说出来。
+    #[test]
+    fn the_content_says_which_path_was_measured() {
+        assert_eq!(
+            success_content(200, Some("tunnel")),
+            "网页返回 200（走 VPN）"
+        );
+        assert_eq!(success_content(200, Some("direct")), "网页返回 200（直连）");
+        assert_eq!(failure_content(Some("tunnel")), "没访问成功（走 VPN）");
+        assert_eq!(failure_content(Some("direct")), "没访问成功（直连）");
+        // `via` 缺失时保守按直连报，不假装走了隧道。
+        assert_eq!(via_text(None), "直连");
     }
 
     #[test]

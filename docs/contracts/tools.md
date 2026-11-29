@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.40.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」，工具数均不变）。**第 5 组完成，工具面 38。**
+> 契约版本：`3.41.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项，工具数均不变）。**第 5 组完成，工具面 38。**
 >
-> ⚠️ 本文件 3.40.0 落地的工具面是 **38 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.41.0 落地的工具面是 **38 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -77,7 +77,7 @@ pub struct ToolResult {
 | `CoreListVersions` | 当前生效版本、已安装版本、可安装版本 |
 | `CoreUpgrade` | 当前版本、目标版本、是否已开始、何时生效 |
 | `CatalogSearch` | 每个节点一行：id \| 名称 \| 地点 \| 协议 \| 延迟 \| 健康；没有结果时说明 |
-| `ConfigDetail` | 配置名；每个节点一行：id \| 名称 \| `server:port` \| 来源 \| 不可用原因 \| 是否当前 |
+| `ConfigDetail` | 配置名与 `config_id`；每个节点一行：id \| 名称 \| 来源 \| 不可用原因 \| `server:port` \| 是否当前 |
 | `ConfigUpdate` | 改了哪些字段、值是什么、何时生效 |
 | `NodeImport` | 新增 / 跳过计数；每个新节点一行：名称 \| `server:port` \| 加密方式（不含密码）；跳过原因汇总 |
 | `NodeSwitch` | 节点名称、当前连接状态、是否热切换 |
@@ -89,11 +89,11 @@ pub struct ToolResult {
 | `DeepseekSetupKey` | 取 Key 的地址与 3–5 步操作 |
 | `DeepseekSaveKey` | 是否已保存、Key 是否有效、未验证 / 余额不足等补充原因 |
 | `JobGet` | 状态、阶段、进度、说明；必要时给结果或错误 |
-| `NetConfigGet` | 每个网络服务的代理指向、DNS 能否解析、默认接口、回环监听端口摘要 |
+| `NetConfigGet` | 已设代理的网络服务数与总数、逐服务的代理指向；DNS 能否解析、默认接口、回环监听端口摘要 |
 | `NetRepair` | 执行的动作、结果、复读校验是否一致、直连出口（`restore_direct` 时） |
 | `CatalogRefresh` | 是否真的更新、是否离线沿用缓存、当前版本与节点数、何时生效 |
 | `DefaultProfileStatus` | 免费节点数、版本、最近检查 / 应用时间 |
-| `IssueReport` | 阶段、报告目录、文件清单；收集阶段给材料摘要与日志文件 / 行号 |
+| `IssueReport` | 收集阶段：报告目录、每个日志文件的行号区间与总行数、检查项总数与未通过项、是否包含域名；写入阶段：说明报告已写入 |
 | `SetUserRegion` | 记下的地区名 |
 | `MyServers` | 逐台明细（见 §4.48） |
 | `MyServerWallet` | 余额金额、币种、读取时间（Host 本地取；余额是快照，可能旧） |
@@ -103,7 +103,7 @@ pub struct ToolResult {
 | `MyServerFailure` | 阶段、原因、是否可重试、订单事件摘要 |
 | `StageSelect` | 本次选中的地区 / 规格 |
 | `ServerOptions` | 全部地区与规格的可用清单（见 §4.53） |
-| `HttpCheck` | `via`、状态码或失败分类、耗时、`server`、`cf_mitigated`、TLS 是否成功 |
+| `HttpCheck` | `via`（测量路径：直连 / 走 VPN）与状态码或失败分类 |
 | `NodeRotateCredentials` | 新端口、本机凭据是否刷新、需要断开重连（见 §4.55） |
 | `submit_issue_to_public_wall` / `read_public_issue_wall` | 见 §4.56 / §4.57 |
 | `AskUserQuestion` | 由 claurst 内置实现决定，不适用本表 |
@@ -112,7 +112,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.40.0";
+  contract_version: "3.41.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -896,7 +896,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.40.0";
+  contract_version: "3.41.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -1016,7 +1016,7 @@ type DeepseekSetupKeyData = {
 
 只返回步骤，**不打开浏览器**（打开浏览器是 UI 行为，由用户点击）。
 
-**`content` 必须包含 `url` 与 `steps` 全文**；只写「已给出步骤」时，模型没有可转述的内容。
+**`content` 必须包含 `url` 与 `steps` 全文（3.41.0）**：首行「打开 {url} 按这几步拿 Key：」，随后按 `1.` `2.` … 逐条列出 `steps`；只写「已给出步骤」时，模型没有可转述的内容。
 
 错误：`UNSUPPORTED`（离线时仍可返回步骤，不报错）。
 
@@ -1100,7 +1100,7 @@ type DeepseekSaveKeyData = {
 
 ```ts
 type Job = {
-  contract_version: "3.40.0";
+  contract_version: "3.41.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1171,7 +1171,7 @@ type NetConfigData = {
 - `interfaces` 只给名称、地址与 up 状态，**不给 MAC、不给 DHCP 租约、不给 Wi-Fi SSID**。
 - 所有地址可以原样返回——它们是本机地址，不是凭据；但不得写入日志。
 
-**`content` 必须包含**逐网络服务的代理指向、DNS 是否能解析、默认接口与回环监听端口摘要；只写服务数量不够。
+**`content` 必须包含（3.41.0）**：已设代理的网络服务数与总数（http / https / socks 任一 `enabled` 即算已设），并逐一列出已设代理的服务名与指向（`服务名 127.0.0.1:端口`）；DNS 能否解析、探测域名与服务器个数（不逐个列地址）；默认接口；本机回环监听端口数。每类一行、总共 3–4 行；只写服务数量不够，也不得贴原始 JSON、DNS 地址列表或路由表。
 
 错误：`UNSUPPORTED`（平台后端不支持时）、`INTERNAL`。
 
@@ -1351,7 +1351,7 @@ type DefaultProfileStatusData = {
 - 节点按配置内顺序返回，**不重排**。
 - **`current_node_id` 可能为 `null`**：`source = "seed"` 的新建配置在用户点「连接」之前、或节点全部被删之后。这不等于「没有节点」——`nodes` 照实返回，`node_count` 照样准确；**不要把它说成「还没有节点」**，也不要替用户补一次 `NodeSwitch`。
 - **不含密码**；要判断连通性用 `NodeProbe`，不要试图从详情里推断。
-- **`content` 每个节点必须带 `source` 与 `unavailable_reason`（若有）**，并给出配置名；只列名称与地址无法回答「哪个节点不能用、为什么」。
+- **`content` 必须自足（3.41.0）**：首行 `配置「{name}」（{config_id}）：N 个节点`（`config_id` 供模型调 `ConfigUpdate` / `NodeSwitch`，description 已交代不要念给用户）；每个节点一行 `- {node_id} | {名称}（来源[，不可用原因]） | server:port[ | 当前]`。`source` 映射为中文：`owned`→托管、`manual`→手动、`url`→订阅、`seed`→试用，未知值原样保留；`unavailable_reason = "server_destroyed"` 补「服务器已销毁」，`null` 不补。只列名称与地址无法回答「哪个节点不能用、为什么」。
 - **节点问题的唯一口径（2.45.5）**：`nodes[].source` 区分 `seed` / `url` / `manual` / `owned`；`unavailable_reason = "server_destroyed"` 表示这条对应的服务器已停机销毁。回答「有几个节点 / 哪个节点能不能用」以本工具为准，`DefaultProfileStatus` 只代表免费节点缓存。
 - **`unavailable_reason` 的口径边界（3.21.3）**：它来自本地镜像，只能确定「服务器已销毁」，**分不清停机删除与用户自己销毁**——要说是哪一种，去看 `MyServers` 的 `destroyed_reason`。不要在这里猜。
 - 配置不存在 → `NOT_FOUND`。
@@ -1731,7 +1731,7 @@ type CoreUpgradeData = {
 - `report_markdown` 是**报告正文**：Host 写盘前校验一级标题、三行声明与五个二级小节（现象 / 环境 / 时间线 / 可疑点 / 下一步建议）。缺什么补什么——补标题与声明、缺的小节插 `## <名>` + 一行「模型未提供这一节。」；**不替模型编内容**，`ai_report` 仍为 `true`。
 - `PermissionLevel::Write`：它会写盘。**不是 `ReadOnly`**——那会让未来的只读快速通道绕过检查。它不改配置、不碰网络，`display.changed = "none"`。
 
-**`content` 必须自足**：收集阶段给出 `report_dir`、写出的文件清单与 `materials` 摘要（含日志文件与行号）；写入阶段说明报告已写入。不得只说「材料已收集」——模型看不到 `data`。
+**`content` 必须自足（3.41.0）**：收集阶段逐行给出——`报告目录：{report_dir}`；每个日志文件一行 `日志/{name}: 第 {start_line}–{end} 行（共 {total_lines} 行）`（`end = start_line + lines.len() - 1`），没有日志时写「没有可用的日志」，某个日志可用行为 0 时写「没有可用行（共 {total_lines} 行）」；检查项总数与未通过项名称（最多列 5 个，超出写「等 N 项」，全部通过时写「检查项全部通过」，没有任何检查结果时写「没有检查结果」）；`报告包含访问过的域名` / `报告不包含访问过的域名`。日志正文不进 `content`，只给行号。写入阶段保持「问题报告已生成。」。不得只说「材料已收集」——模型看不到 `data`。
 
 `data`（完整形状见设计文档 §3.2）：
 
@@ -2102,7 +2102,7 @@ type HttpCheckData = {
 
 - `PermissionLevel::ReadOnly`；工具描述：「访问一个网页地址，只读状态码与 Cloudflare 挑战标记。仅用于验证某个站点当前能不能打开。」
 - **`via` 必须如实报告测量路径**：本机代理模式连接中 → 显式指向本地混合端口，报 `tunnel`；全部接管模式连接中 → 进程直连、但流量由系统层捕获，**同样报 `tunnel`**；未连接 → 直连，报 `direct`；**本机代理连接中但拿不到混合端口 → 退回直连并如实报 `direct`，不假装走了隧道**。模型**先看 `via` 再解释结果**：`direct` 下的 200 只代表本机能打开，不代表用户经 VPN 的体验，不能拿它反驳用户「打不开」的反馈。
-- **`content` 必须带 `via`、状态码或失败分类、耗时、`server`、`cf_mitigated`、TLS 是否成功**；只写状态码时，模型无法判断测量路径。
+- **`content` 必须带 `via` 与状态码或失败分类（3.41.0）**：成功写「网页返回 {status}（直连 / 走 VPN）」，失败写「没访问成功（直连 / 走 VPN）」；`via` 用「直连」「走 VPN」两个中文词（`direct`→直连、`tunnel`→走 VPN）。只写状态码时，同一状态码在两条路上的含义会被读反。
 - **网络 / TLS / DNS 解析失败都是工具成功返回**：`status: null`、`error.code = "HTTP_CHECK_FAILED"`，`message` 可直接转述；`tls_ok` 说明握手是否成功。**DNS 解析失败（域名不存在、解析超时）属于这一类**；只有「解析成功但地址落在私网」才是 `INVALID_ARGUMENT / private_address`。
 - 参数非法、非 `https`、非 443、解析到私网 → `INVALID_ARGUMENT`（`details.reason` 取 `invalid_url` / `insecure_scheme` / `unsupported_port` / `private_address`）。
 - **SSRF 约束（必须实现）**：只允许 `https://` 且端口 443；解析全部 A/AAAA，任一落在 loopback / 私网 / 链路本地 / ULA / 组播 / unspecified 即拒绝；跟随重定向最多 5 次，**每一跳重新解析并重新校验**（代理路径同样拒绝首跳私网解析）；不发 Cookie / Authorization / 请求体，只发 `User-Agent: Veyl-Check/1.0`；**只读响应头，正文根本不读**（64 KiB 上限只用于响应头）；直连路径（未连接 / TUN）把已校验地址 pin 给连接层并显式 `no_proxy`，rebinding 无效。
@@ -2449,6 +2449,16 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.41.0（未发布，2026-11-29：五个工具的 `content` 补上模型必需的事实）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.41.0`；§4.23 `ConfigDetail` 的 `content` 首行带 `config_id`（`配置「{name}」（{config_id}）：N 个节点`），每个节点行在名称后补来源中文（`owned` / `manual` / `url` / `seed` → 托管 / 手动 / 订阅 / 试用，未知原样）与 `unavailable_reason = "server_destroyed"` 的「服务器已销毁」；`data` 与工具总数（38）不变 | 内容口径 | 审计发现 `config_id` 与节点来源只在 `data` 里，模型调 `ConfigUpdate` / `NodeSwitch` 时拿不到 id，也无法回答「哪个节点不能用」 |
+| 2 | §4.54 `HttpCheck` 的 `content` 带 `via`：成功「网页返回 {status}（直连 / 走 VPN）」、失败「没访问成功（直连 / 走 VPN）」；同时把 §1.2 与 §4.54 的旧要求收窄为实现口径——耗时 / `server` / `cf_mitigated` 与 TLS 结果在 `data` 里，其中 `server` / `cf_mitigated` 也进界面 facts，`tls_ok` 只在 `data`，都不进 `content` | 内容口径 | 同一状态码在直连与隧道下含义相反；模型看不到 `via` 会给出相反结论 |
+| 3 | §4.18 `NetConfigGet` 的 `content` 给已设代理的服务数 / 总数与逐服务指向、DNS 能否解析 / 探测域名 / 服务器个数、默认接口、回环监听端口数（3–4 行）；不贴原始 JSON、DNS 地址列表或路由表 | 内容口径 | 原 `content` 只报服务数量，模型无法判断代理指向与 DNS 状态 |
+| 4 | §4.14 `DeepseekSetupKey` 的 `content` 直接包含 `url` 与 `steps` 全文（首行「打开 {url} 按这几步拿 Key：」，随后 `1.` `2.` …），不再只说「已给出步骤」 | 内容口径 | 模型没有可转述的步骤正文 |
+| 5 | §4.46 `IssueReport` 收集阶段的 `content` 给出 `报告目录`、每个日志文件的行号区间与总行数、检查项总数与未通过项（最多 5 个，超出写「等 N 项」）、是否包含域名；写入阶段保持「问题报告已生成。」，日志正文不进 `content` | 内容口径 | 第二阶段要求模型按 `日志/<文件>:<行号>` 引用证据，原 `content` 只说「材料已收集」 |
 
 ### 3.40.0（未发布，2026-11-27：`MyServers` 流量用词统一；试用到期停更）
 
