@@ -1,11 +1,15 @@
 {
-  "version": "0.0.1-dev.0",
-  "notes": "dev 占位清单：由发布脚本生成。版本低于当前客户端，只用于验证路由本身。",
-  "pub_date": "2026-11-28T00:00:00Z",
+  "version": "1.1.1-dev.1",
+  "pub_date": "2026-11-29T09:53:26Z",
+  "notes": "**Full Changelog**: https://github.com/aiwithblockchain/veyl/compare/agent-v0.1.9...update-dev-1.1.1-dev.1",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "unreleased",
-      "url": "https://dev.veyl.dessage.xyz/v1/update/download/Veyl_0.0.1-dev.0_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ245VzhHUjR0K0J0eStZRkd1QzhsUk5kanlrU04yd1VpRnlSb0ZEckhMYzRTb2wzOUVzc0pxd3RqNXdvK2lVakx0bnoydFkwbEVReFIzSW92K1JkL3dNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTQ1NTgwCWZpbGU6VmV5bF8xLjEuMS1kZXYuMV9hYXJjaDY0LmFwcC50YXIuZ3oKbkRrU1RpRjdBY1Q4RDZhSmdMZVZXaWU2VWdZTHJoV3ZLWnVyQWhTa3JJTzkxVHUyckNyM2pkNGd5Ukw3a0lhR240MStQV3kzWXFjN3JXWWhFend1REE9PQo=",
+      "url": "https://dev.veyl.dessage.xyz/v1/update/download/Veyl_1.1.1-dev.1_aarch64.app.tar.gz"
+    },
+    "darwin-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ2x4MXErQlU1SzhsQnR1SldxL0YrL2tVVUp3NElHRndYS0Vqb3o1dXdxbWJEVGhHWW83U2oyKzIxbk4ydG9ONkUybUk1WG1NWGV3aDU5c0grVjBLaXdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTQ1OTg0CWZpbGU6VmV5bF8xLjEuMS1kZXYuMV94NjQuYXBwLnRhci5negpOeS9TbjV4WG8wVXJ2dE5XSVc2YUduMmxNQ0tCY1lQVjlwUnpJR2NsdXYwNzZBR0RxWWM2MmJuRUpQbk91emVzNkd4UG1GVENhMWNROUpCemRoQ1JBQT09Cg==",
+      "url": "https://dev.veyl.dessage.xyz/v1/update/download/Veyl_1.1.1-dev.1_x64.app.tar.gz"
     }
   }
 }
