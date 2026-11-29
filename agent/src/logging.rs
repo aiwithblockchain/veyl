@@ -581,7 +581,7 @@ mod tests {
         let mut w = writer;
         // Split a record across writes to prove redaction is per line.
         w.write_all(b"rotate ok ").unwrap();
-        w.write_all(br#"{"password":"deadbeef","server_token":"#).unwrap();
+        w.write_all(br#"{"password":"deadbeef","server_token":"#).unwrap(); // secret-scan:allow 测试夹具
         w.write_all(b"\"secret\"}\n").unwrap();
         w.write_all(b"req header Authorization: Bearer tok-123\n")
             .unwrap();

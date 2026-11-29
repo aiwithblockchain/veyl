@@ -249,7 +249,7 @@ describe("DO 资源命名", () => {
 describe("建机失败退款", () => {  it("enroll 超时自动销毁时，扣过的月费退回余额", async () => {
     const db = new FakeD1();
     const env = await envWith(db, await signingJwk());
-    const token = "enr_abandoned000000";
+    const token = "enr_abandoned000000"; // secret-scan:allow 测试夹具
     seedServer(db, "booting");
     Object.assign(db.rows("servers")[0], {
       enrollment_hash: await sha256B64u(token),
@@ -332,7 +332,7 @@ describe("就绪后结算（2.39.0）", () => {
     });
   }
 
-  function enrollRequest(password = "secret-password") {
+  function enrollRequest(password = "secret-password") { // secret-scan:allow 测试夹具
     return new Request(`https://example.com/v1/enroll/${TOKEN}`, {
       method: "POST",
       body: JSON.stringify({ port: 20443, password, active: true, version: "1.14.0" }),
@@ -586,7 +586,7 @@ describe("enroll 激活守卫", () => {
       method: "POST",
       body: JSON.stringify({
         port: 20443,
-        password: "secret-password",
+        password: "secret-password", // secret-scan:allow 测试夹具
         active: true,
         version: "1.14.0",
       }),
@@ -837,7 +837,7 @@ describe("enroll 激活守卫", () => {
       stageRequest({
         stage: "active",
         port: 20443,
-        password: "secret-password",
+        password: "secret-password", // secret-scan:allow 测试夹具
         active: true,
         version: "1.14.0",
       }),
@@ -908,7 +908,7 @@ describe("enroll 激活守卫", () => {
         stageRequest({
           stage: "active",
           port: 20443,
-          password: "secret-password",
+          password: "secret-password", // secret-scan:allow 测试夹具
           active: true,
           version: "1.14.0",
         }),
@@ -930,7 +930,7 @@ describe("enroll 激活守卫", () => {
       stageRequest({
         stage: "active",
         port: 20443,
-        password: "secret-password",
+        password: "secret-password", // secret-scan:allow 测试夹具
         active: true,
         version: "1.14.0",
       }),

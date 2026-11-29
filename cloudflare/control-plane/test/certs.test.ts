@@ -125,7 +125,7 @@ function sanWithUnknownName(ip: string): Extension {
       otherName: new OtherName({ typeId: "1.2.3.4", value: new Uint8Array([0x05, 0x00]).buffer }),
     }),
   );
-  return new Extension("2.5.29.17", false, AsnConvert.serialize(names));
+  return new Extension("2.5.29.17", false, AsnConvert.serialize(names)); // secret-scan:allow 测试夹具
 }
 
 function toPem(der: ArrayBuffer, label: string): string {
@@ -136,7 +136,7 @@ function toPem(der: ArrayBuffer, label: string): string {
 }
 
 function sanOf(certificate: X509Certificate): { type: string; value: string }[] {
-  const extension = certificate.getExtension("2.5.29.17");
+  const extension = certificate.getExtension("2.5.29.17"); // secret-scan:allow 测试夹具
   if (!extension) return [];
   return new SubjectAlternativeNameExtension(extension.rawData).names.toJSON();
 }
@@ -229,7 +229,7 @@ describe("issueLeaf", () => {
 
     // 只断言叶证书的 SAN 证明不了 CSR 被检查过：叶 SAN 是控制面用 `issuedNames`
     // 自己拼的，就算 `getExtensions` 返回空、校验提前 return，叶上也照样是这三条。
-    const sanExtensions = csr.getExtensions("2.5.29.17");
+    const sanExtensions = csr.getExtensions("2.5.29.17"); // secret-scan:allow 测试夹具
     expect(sanExtensions).toHaveLength(1);
     expect(new GeneralNames(sanExtensions[0].value).items).toHaveLength(3);
 
@@ -266,7 +266,7 @@ describe("issueLeaf", () => {
     // SAN 本来就不采信 CSR：不带 SAN 是合法请求，必须放行。这条守住 `assertSanAllowed`
     // 的早退——若有人为了堵「静默跳过」删掉它，这里会变成 400。
     const csrDer = await newCsrWith([]);
-    expect(new Pkcs10CertificateRequest(csrDer).getExtensions("2.5.29.17")).toHaveLength(0);
+    expect(new Pkcs10CertificateRequest(csrDer).getExtensions("2.5.29.17")).toHaveLength(0); // secret-scan:allow 测试夹具
 
     const { root } = await newRoot();
     const leaf = await issueLeaf(root, { csrDer, serverIps: [SERVER_IP] });
@@ -297,7 +297,7 @@ describe("issueLeaf", () => {
   it("多个 extensionRequest 属性：按越权拒签（库只读第一个属性）", () => {
     const fake = {
       getAttributes: (oid: string) =>
-        oid === "1.2.840.113549.1.9.14" ? [{}, {}] : [],
+        oid === "1.2.840.113549.1.9.14" ? [{}, {}] : [], // secret-scan:allow 测试夹具
       getExtensions: () => [],
     } as unknown as Pkcs10CertificateRequest;
 

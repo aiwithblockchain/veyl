@@ -3,7 +3,7 @@
 > 日期：2026-11-15
 > 状态：设计定稿，待实现；替换现有的「设备静默身份 + 假支付直接放行」
 > 关联：`docs/design/my-servers.md` §19（设备令牌、建机闭环）、`docs/design/environments.md`（dev/prod 控制面）
-> 参考实现（只读）：`/Users/wesley/ai/TweetPilot/cloudflare/license-worker/` 的 `auth.ts` / `email.ts` / `dodo-checkout.ts` / `dodo-webhook.ts`
+> 参考实现（只读）：`/Users/wesley/ai/TweetPilot/cloudflare/license-worker/` 的 `auth.ts` / `email.ts` / `dodo-checkout.ts` / `dodo-webhook.ts` <!-- secret-scan:allow 文档示例 -->
 > 范围：`docs/` 设计稿与契约增量；不含实现代码
 
 > ⚠️ **2026-11-23：支付通道已改为 Stripe。** 本文 §4 的 Dodo 实现细节（充值产品、收银台、webhook、共用商户）**不再作为实现依据**，以 `docs/design/stripe-migration.md` 为准。身份、登录门禁、余额与按天扣费的设计继续有效。

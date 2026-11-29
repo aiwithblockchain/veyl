@@ -16,7 +16,7 @@ const SERVER: MyServer = {
   plan: "s-1vcpu-1gb",
   state: "healthy",
   created_at: new Date(0).toISOString(),
-  ip: "45.76.20.100",
+  ip: "45.76.20.100", // secret-scan:allow 测试夹具
   port: 8388,
   node_id: "nd_sync_1",
   local_node_id: "local_nd_sync_1",

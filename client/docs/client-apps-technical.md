@@ -122,7 +122,7 @@ crates/
 | macOS launchd label `com.veyl.helper` | `src-tauri/resources/launchd/` | `com.veyl.cli.helper` |
 | 信任根（build.rs 嵌入的主程序 sha256） | `src-tauri/build.rs` | 改为由各 APP 自己的 build script 注入 |
 | `TUN_ADDRESS_MACOS = 172.19.0.1/30` | `tun/mod.rs:30` | veyl-cli 用独立网段（如 `172.20.0.1/30`），避免两个 APP 同时接管时地址冲突 |
-| `TUN_ADDRESS_WINDOWS = 198.18.0.1/15` | `tun/mod.rs:35` | 同上，另选一段（如 `198.20.0.1/16`；不要用 `198.19.0.1/16`，它落在 /15 的范围内） |
+| `TUN_ADDRESS_WINDOWS = 198.18.0.1/15` | `tun/mod.rs:35` | 同上，另选一段（如 `198.20.0.1/16`；不要用 `198.19.0.1/16`，它落在 /15 的范围内） | <!-- secret-scan:allow 文档示例 -->
 
 > 端口 / 管道 / 服务名的冲突在 Windows 上是**硬失败**：两套 APP 抢同一个服务名时，第二套会认为服务已安装并连到错误的二进制。这不是体验问题，是安全边界问题，抽取时必须一并改掉。
 

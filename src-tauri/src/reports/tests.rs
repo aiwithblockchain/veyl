@@ -596,7 +596,7 @@ fn fold_home_handles_both_platforms_and_boundaries() {
         fold_home_with("C:\\Users\\Alice\\Desktop\\x", "C:\\Users\\alice").as_deref(),
         Some("~\\Desktop\\x")
     );
-    assert_eq!(fold_home_with("/Users/alice2/x", "/Users/alice"), None);
+    assert_eq!(fold_home_with("/Users/alice2/x", "/Users/alice"), None); // secret-scan:allow 测试夹具
     assert_eq!(fold_home_with("/Volumes/Data/x", "/Users/alice"), None);
 }
 

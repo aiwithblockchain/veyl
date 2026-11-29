@@ -257,7 +257,7 @@ mod tests {
             agent_ops_token_public_key: Some(r#"{"kty":"OKP","crv":"Ed25519","x":"ops"}"#.into()),
             last_desired: Some(StoredDesired {
                 port: 30412,
-                password: "secret-password".into(),
+                password: "secret-password".into(), // secret-scan:allow 测试夹具
                 control_port: 32100,
                 singbox_version: "1.14.4".into(),
                 singbox_sha256: "sha".into(),

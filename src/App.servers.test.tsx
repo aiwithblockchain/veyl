@@ -30,7 +30,7 @@ const SERVER: MyServer = {
   plan: "vc2-1c-1gb",
   state: "healthy",
   created_at: new Date(0).toISOString(),
-  ip: "45.76.20.100",
+  ip: "45.76.20.100", // secret-scan:allow 测试夹具
   port: 8388,
   node_id: "node_srv_1",
   local_node_id: "local_node_srv_1",
@@ -165,7 +165,7 @@ function prepare(servers: MyServer[] = []) {
       server_id: SERVER.server_id,
       node_id: "local_node_srv_1",
       name: "新加坡 1 01",
-      host: "45.76.20.100",
+      host: "45.76.20.100", // secret-scan:allow 测试夹具
       port: 8388,
       method: "aes-256-gcm",
     });
@@ -1239,7 +1239,7 @@ describe("节点诊断入口（连接页）", () => {
         {
           node_id: "local_node_srv_1",
           name: "新加坡 1 01",
-          server: "45.76.20.100",
+          server: "45.76.20.100", // secret-scan:allow 测试夹具
           port: localPort,
           method: "aes-256-gcm",
           protocol: "shadowsocks",
@@ -1300,7 +1300,7 @@ describe("节点诊断入口（连接页）", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "开始分析" }));
     await waitFor(() =>
-      expect(reachability).toHaveBeenCalledWith("45.76.20.100", 32100),
+      expect(reachability).toHaveBeenCalledWith("45.76.20.100", 32100), // secret-scan:allow 测试夹具
     );
     expect(await screen.findByText(/ICMP 通/)).toBeTruthy();
   });

@@ -13,7 +13,7 @@ function server(over: Partial<MyServer> = {}): MyServer {
     plan: "vc2-1c-1gb",
     state: "active",
     created_at: new Date(0).toISOString(),
-    ip: "45.76.20.100",
+    ip: "45.76.20.100", // secret-scan:allow 测试夹具
     port: 8388,
     node_id: null,
     local_node_id: null,
@@ -38,7 +38,7 @@ function credentialNode(nodeId = "local_node_srv_1"): MyServerCredentialNode {
     server_id: "srv_1",
     node_id: nodeId,
     name: "新加坡 1 01",
-    host: "45.76.20.100",
+    host: "45.76.20.100", // secret-scan:allow 测试夹具
     port: 8388,
     method: "aes-256-gcm",
   };

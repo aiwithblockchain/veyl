@@ -293,7 +293,7 @@ mod tests {
                 "has_key": true,
                 "is_active": true,
                 "is_builtin": true,
-                "api_key": "sk-secret",
+                "api_key": "sk-secret", // secret-scan:allow 测试夹具
                 "masked": "sk-***",
             }],
         });

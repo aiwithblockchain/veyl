@@ -59,7 +59,7 @@ describe("sing-box 运行期语义", () => {
     if (!existsSync(SING_BOX)) return context.skip();
 
     const config = singboxConfig(
-      [{ tag: "香港 01", host: "198.51.100.10", port: 8388, password: "node-password" }],
+      [{ tag: "香港 01", host: "198.51.100.10", port: 8388, password: "node-password" }], // secret-scan:allow 测试夹具
       "https://cp.example.com",
     ) as {
       inbounds?: unknown;

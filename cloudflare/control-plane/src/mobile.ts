@@ -696,12 +696,12 @@ export function singboxConfig(nodes: ExportedNode[], origin: string): unknown {
       {
         type: "tun",
         tag: "tun-in",
-        address: ["172.18.0.1/30", "fdfe:dcba:9876::1/126"],
+        address: ["172.18.0.1/30", "fdfe:dcba:9876::1/126"], // secret-scan:allow 测试夹具
         // stack 不能省：默认值下 Apple 平台的 TCP 走内核 NAT，握手不完成（桌面端同源结论）。
         stack: "gvisor",
         mtu: 9000,
         dns_mode: "hijack",
-        dns_address: ["172.18.0.2", "fdfe:dcba:9876::2"],
+        dns_address: ["172.18.0.2", "fdfe:dcba:9876::2"], // secret-scan:allow 测试夹具
         auto_route: true,
       },
     ],

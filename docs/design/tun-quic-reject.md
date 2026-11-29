@@ -9,7 +9,7 @@
 
 ## 1. 经过
 
-- 线索：`signaler-pa.clients6.google.com` 解析到真实 IP `142.250.105.95`，走 `SS packet connection` 之后没有回程日志，看起来与 Windows 2026-11-20 的「YouTube 只用 QUIC、UDP 经节点无回包」同源。
+- 线索：`signaler-pa.clients6.google.com` 解析到真实 IP `142.250.105.95`，走 `SS packet connection` 之后没有回程日志，看起来与 Windows 2026-11-20 的「YouTube 只用 QUIC、UDP 经节点无回包」同源。 <!-- secret-scan:allow 文档示例 -->
 - 当时的判断：macOS 缺这条规则是遗漏，应把 `builder.rs` 里被 `#[cfg(target_os = "windows")]` 锁死的规则放开到两个平台（位置保持在分流规则之后、`final` 之前，靠顺序只拒「会出海的 QUIC」）。
 - 实现过一版（去 cfg + 测试取消平台门控 + 新增 Proxy 模式无此规则的用例），后用真机证据回滚。
 

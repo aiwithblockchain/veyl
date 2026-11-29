@@ -192,7 +192,7 @@ table inet veyl_meter
 
 ```
 $ ip route show default
-default via 146.190.144.1 dev eth0 proto static
+default via 146.190.144.1 dev eth0 proto static <!-- secret-scan:allow 文档示例 -->
 
 $ nft -j list table inet veyl_meter
 {"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "Old Doc Yak #3", "json_schema_version": 1}}, {"table": {"family": "inet", "name": "veyl_meter", "handle": 1}}, {"chain": {"family": "inet", "table": "veyl_meter", "name": "out", "handle": 1, "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}}, {"rule": {"family": "inet", "table": "veyl_meter", "chain": "out", "handle": 2, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "eth0"}}, {"counter": {"packets": 3083298, "bytes": 2935574562}}]}}]}

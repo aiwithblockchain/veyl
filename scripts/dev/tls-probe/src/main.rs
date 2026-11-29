@@ -91,7 +91,7 @@ impl ServerHandler for ProbeServer {
         let body = serde_json::json!({
             "server_id": server_id,
             "new_port": 28443,
-            "new_password": "probe-secret",
+            "new_password": "probe-secret", // secret-scan:allow 测试夹具
         });
         Ok(CallToolResult::success(vec![Content::text(
             body.to_string(),

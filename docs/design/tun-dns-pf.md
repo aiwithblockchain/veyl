@@ -12,7 +12,7 @@
 - 症状：TUN 模式下 YouTube / Google / Dropbox / Instagram 稳定打不开，未被污染的站点正常，看起来像「部分网站不通」。
 - 已证实（2026-11-26 实测，VPN 连接中）：
   - `dig @223.5.5.5 www.google.com` → 真实 `142.251.x`（包进 TUN，被 `hijack-dns` 接管，走 DoH over proxy）；
-  - `dig -b <en0地址> @223.5.5.5 www.google.com` → `69.171.235.22`（Facebook 段，污染）；
+  - `dig -b <en0地址> @223.5.5.5 www.google.com` → `69.171.235.22`（Facebook 段，污染）； <!-- secret-scan:allow 文档示例 -->
   - `dscacheutil -q host -a name www.google.com` 与绑定 en0 的结果一致；`dscacheutil -flushcache; killall -HUP mDNSResponder` 后仍污染 → 不是缓存；
   - 运行中配置 `"/Library/Application Support/Veyl/tun/active.json"`：`dns_mode: hijack`、`dns.final = dns-remote-1`（DoH 1.1.1.1，detour proxy）都对；
   - 代码里没有任何 pf 层 53 端口重定向。

@@ -1291,7 +1291,7 @@ mod tests {
     fn desired(port: u16, version: &str) -> DesiredState {
         DesiredState {
             port,
-            password: "from-control-plane".into(),
+            password: "from-control-plane".into(), // secret-scan:allow 测试夹具
             control_port: 32100,
             singbox: SingBoxDesired {
                 version: version.into(),
@@ -1560,7 +1560,7 @@ mod tests {
             last_desired: Some(StoredDesired::from_desired(&desired(30412, "1.14.4"), 0)),
             pending_rotation_report: Some(PendingRotationReport {
                 port: 30555,
-                password: "frozen-but-not-served".into(),
+                password: "frozen-but-not-served".into(), // secret-scan:allow 测试夹具
                 control_port: 32100,
                 singbox_version: "1.14.4".into(),
                 at_unix: 0,
@@ -2103,7 +2103,7 @@ mod tests {
         *engine.state_handle().lock().unwrap() = AgentState {
             last_desired: Some(StoredDesired::from_desired(
                 &DesiredState {
-                    password: "current-password".into(),
+                    password: "current-password".into(), // secret-scan:allow 测试夹具
                     ..desired(30412, "1.14.4")
                 },
                 0,

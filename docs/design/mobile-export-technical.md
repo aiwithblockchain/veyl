@@ -266,11 +266,11 @@ ORDER BY s.created_at ASC, s.id ASC
     {
       "type": "tun",
       "tag": "tun-in",
-      "address": ["172.18.0.1/30", "fdfe:dcba:9876::1/126"],
+      "address": ["172.18.0.1/30", "fdfe:dcba:9876::1/126"], <!-- secret-scan:allow 文档示例 -->
       "stack": "gvisor",
       "mtu": 9000,
       "dns_mode": "hijack",
-      "dns_address": ["172.18.0.2", "fdfe:dcba:9876::2"],
+      "dns_address": ["172.18.0.2", "fdfe:dcba:9876::2"], <!-- secret-scan:allow 文档示例 -->
       "auto_route": true
     }
   ],
@@ -307,7 +307,7 @@ ORDER BY s.created_at ASC, s.id ASC
   - 官方客户端**不会**替 profile 注入 TUN。sing-box-for-apple 的 `ExtensionPlatformInterface.openTun` 与 SFA 的 `VPNService.openTun` 都只在配置里存在 TUN 入站时才创建系统隧道；没有 `inbounds` 时客户端仍显示「已连接」，但流量计数为 0、任何地址都打不开。
   - `auto_route: true` 是让客户端设置 NetworkExtension / VpnService 路由与 MTU 的前提；缺了它同样会出现「连上但不接管流量」。
   - `dns_mode: "hijack"` + `dns_address` 成组出现：`dns_address` 声明隧道内使用的 DNS 地址，hijack 让 sing-box 在 TUN 上接管发往这些地址的查询，交给上方的 `dns` 模块处理。
-  - `address` 用 IPv4 + IPv6 各一段（`172.18.0.1/30`、`fdfe:dcba:9876::1/126`），`mtu` 9000。
+  - `address` 用 IPv4 + IPv6 各一段（`172.18.0.1/30`、`fdfe:dcba:9876::1/126`），`mtu` 9000。 <!-- secret-scan:allow 文档示例 -->
   - **`stack: "gvisor"` 必须显式写**：不写时 Apple 平台 TCP 走内核 NAT、握手不完成（桌面端 2026-11-09 同源实测）。这是 2026-11-20 真机修复的三项之一。
   - **不导出 `strict_route`**：桌面只在 Windows 上打开它（WFP 挡泄漏）；Apple 平台上它可能把代理自身的出站连接也纳入隧道，形成「有流量、出不去」。手机模板不再带这个字段。
   - 这里导出的是**最小移动端 TUN**；桌面的 TUN 参数（`route_exclude_address`、`interface_name`、平台专属字段）不导出（见下表）。
@@ -447,7 +447,7 @@ proxies:
     server: "203.0.113.10"
     port: 20343
     cipher: aes-256-gcm
-    password: "s3cret-password"
+    password: "s3cret-password" <!-- secret-scan:allow 文档示例 -->
     udp: true
 proxy-groups:
   - name: "Veyl"

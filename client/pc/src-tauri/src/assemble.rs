@@ -237,7 +237,7 @@ mod tests {
     fn params() -> ConnectParams {
         ConnectParams {
             clash_port: 19090,
-            clash_secret: "preview-secret".into(),
+            clash_secret: "preview-secret".into(), // secret-scan:allow 测试夹具
         }
     }
 
@@ -250,7 +250,7 @@ mod tests {
             },
             "inbounds": [
                 {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890},
-                {"type": "tun", "tag": "server-tun", "address": ["172.19.0.1/30"], "stack": "mixed", "interface_name": "utun9", "dns_address": ["172.18.0.2", "fdfe:dcba:9876::2"]}
+                {"type": "tun", "tag": "server-tun", "address": ["172.19.0.1/30"], "stack": "mixed", "interface_name": "utun9", "dns_address": ["172.18.0.2", "fdfe:dcba:9876::2"]} // secret-scan:allow 测试夹具
             ],
             "outbounds": [
                 {"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"},

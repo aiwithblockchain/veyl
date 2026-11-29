@@ -172,14 +172,14 @@ describe("首发正文与旧常量逐字节一致", () => {
         server: "64.177.43.69",
         port: 30322,
         method: "aes-256-gcm",
-        password: "bGEnoY0DJGkqI0SG",
+        password: "bGEnoY0DJGkqI0SG", // secret-scan:allow 测试夹具
       },
       {
         name: "meshflux10 [美国2]",
         server: "64.177.57.184",
         port: 34517,
         method: "aes-256-gcm",
-        password: "3MnI7ncpkRug7KAJ",
+        password: "3MnI7ncpkRug7KAJ", // secret-scan:allow 测试夹具
       },
     ],
   };

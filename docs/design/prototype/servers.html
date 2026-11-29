@@ -713,7 +713,7 @@
           <div class="fact">
             <dt class="fact__label">IP</dt>
             <dd class="fact__value fact__value--mono">
-              143.198.52.11
+              143.198.52.11 <!-- secret-scan:allow 文档示例 -->
               <button class="text" id="copy-ip" type="button">复制</button>
             </dd>
           </div>
@@ -863,7 +863,7 @@
   const copyIp = document.getElementById("copy-ip");
   copyIp.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText("143.198.52.11");
+      await navigator.clipboard.writeText("143.198.52.11"); // secret-scan:allow 文档示例
     } catch {
       // simulated：剪贴板不可用时不给反馈。
     }

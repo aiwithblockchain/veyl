@@ -97,8 +97,8 @@
 **实测（2026-11-15，用户本机，未开 VPN）**
 
 ```
-dig veyl-control-plane-dev.ribencong.workers.dev  → 128.242.240.59   （NTT America，不是 Cloudflare 段）
-dig veyl.dev                                      → 104.21.66.107    （Cloudflare 真实边缘）
+dig veyl-control-plane-dev.ribencong.workers.dev  → 128.242.240.59   （NTT America，不是 Cloudflare 段） <!-- secret-scan:allow 文档示例 -->
+dig veyl.dev                                      → 104.21.66.107    （Cloudflare 真实边缘） <!-- secret-scan:allow 文档示例 -->
 curl https://veyl-control-plane-dev.ribencong.workers.dev/v1/catalog
   → curl: (7) Failed to connect ... 000 1.633s
 ```
@@ -110,11 +110,11 @@ curl https://veyl-control-plane-dev.ribencong.workers.dev/v1/catalog
 ```
 baidu.com                         200  0.07s   （国内基准，通）
 google.com                        000  8.00s   （境外基准，断）  → 确认是直连国内网络
-veyl-control-plane-dev...workers.dev → 69.171.247.71（Facebook 段）000 10.00s
-veyl-edge-dev.pages.dev            → 172.66.47.47（Cloudflare）  200  0.74s
+veyl-control-plane-dev...workers.dev → 69.171.247.71（Facebook 段）000 10.00s <!-- secret-scan:allow 文档示例 -->
+veyl-edge-dev.pages.dev            → 172.66.47.47（Cloudflare）  200  0.74s <!-- secret-scan:allow 文档示例 -->
 ```
 
-污染 IP 每次都不一样（前一次是 `128.242.240.59`，NTT America），是典型 DNS 污染；`*.pages.dev` 在同样条件下 0.74 秒可用。**结论：控制面入口走 Pages 域名可行，`workers.dev` 彻底不用。**
+污染 IP 每次都不一样（前一次是 `128.242.240.59`，NTT America），是典型 DNS 污染；`*.pages.dev` 在同样条件下 0.74 秒可用。**结论：控制面入口走 Pages 域名可行，`workers.dev` 彻底不用。** <!-- secret-scan:allow 文档示例 -->
 
 **延迟（2026-11-15 实测）**：`cf-ray` 落地机房是 `SEA`（西雅图），入口耗时 0.75–1.8 秒；同机对照一个 Cloudflare 托管的普通站点是 1.4–1.5 秒。**成本在跨境线路，不在我们的实现**。界面上的读列表 / 下单要有等待态；健康探测超时不能按局域网标准设（§2.3 的 2s 是下限，不是余量）。
 
@@ -287,7 +287,7 @@ class FakePaymentProvider implements PaymentProvider {
 
 ### 4.1 复用 TweetPilot 的现成实现
 
-参考工程 `/Users/wesley/ai/TweetPilot/cloudflare/license-worker` 已有一整套 Cloudflare Workers 邮箱验证码逻辑，可直接复用其**行为与常量**（存储建议照搬 KV，不要为统一而迁移）：
+参考工程 `/Users/wesley/ai/TweetPilot/cloudflare/license-worker` 已有一整套 Cloudflare Workers 邮箱验证码逻辑，可直接复用其**行为与常量**（存储建议照搬 KV，不要为统一而迁移）： <!-- secret-scan:allow 文档示例 -->
 
 | 能力 | TweetPilot 现状 | 本期怎么做 |
 |---|---|---|
@@ -1216,7 +1216,7 @@ CREATE TABLE my_servers (
 | 2 | 销毁后多久从 `GET /v2/droplets` 消失（返回码已知是 204） | “已销毁”能不能说 |
 | 3 | 计费粒度、关机是否仍收 IP / 存储费、账单周期 | “销毁即停”的说明口径（本期只写文档） |
 | 4 | 云厂商回收 / 欠费 / 滥用的通知机制（邮件 / API） | 实例消失的发现路径 |
-| 5 | ~~**我们自己的控制面在中国大陆的可达性**~~ | **已定性（2026-11-15，见 §2.3）**：`*.workers.dev` 被 DNS 污染到 `128.242.240.59`（NTT America），TCP 连接失败；Cloudflare 托管的普通域名解析正常。方案=Pages 边缘承接域名（dev `dev.veyl.dessage.xyz`，prod `veyl.dessage.xyz`）。剩余待做：DNS 生效后在国内网络实测延迟 |
+| 5 | ~~**我们自己的控制面在中国大陆的可达性**~~ | **已定性（2026-11-15，见 §2.3）**：`*.workers.dev` 被 DNS 污染到 `128.242.240.59`（NTT America），TCP 连接失败；Cloudflare 托管的普通域名解析正常。方案=Pages 边缘承接域名（dev `dev.veyl.dessage.xyz`，prod `veyl.dessage.xyz`）。剩余待做：DNS 生效后在国内网络实测延迟 | <!-- secret-scan:allow 文档示例 -->
 | 6 | DO 是否返回 / 邮件发送 root 密码 | 仅记录；本设计不使用 root 密码（节点凭据由 cloud-init 生成） |
 
 补充：从中国大陆到各地区的实际延迟仍待实测，只影响默认地区排序，不阻塞实现。
@@ -1491,7 +1491,7 @@ POST /v1/auth/device
 ```json
 { "account_id": "acct_...", "device_id": "dev_...",
   "access_token": "eyJ...", "access_expires_at": "2026-11-14T08:15:00Z",
-  "refresh_token": "b64u-32B", "refresh_expires_at": "2026-12-14T08:00:00Z" }
+  "refresh_token": "b64u-32B", "refresh_expires_at": "2026-12-14T08:00:00Z" } <!-- secret-scan:allow 文档示例 -->
 ```
 
 - 只发**哈希**：请求被日志截获也拿不到可用的秘密。

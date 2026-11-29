@@ -112,7 +112,7 @@ async function seedEnrollment(db: FakeD1) {
 }
 
 /** 直接给服务器塞一把已知 server_token，省掉 enroll 流程。 */
-async function seedAgentToken(db: FakeD1, token = "agt_known"): Promise<string> {
+async function seedAgentToken(db: FakeD1, token = "agt_known"): Promise<string> { // secret-scan:allow 测试夹具
   db.rows("servers")[0].server_token_hash = await sha256B64u(token);
   return token;
 }

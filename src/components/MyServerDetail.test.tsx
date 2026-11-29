@@ -14,7 +14,7 @@ function server(over: Partial<MyServer> = {}): MyServer {
     plan: "s-1vcpu-1gb",
     state: "healthy",
     created_at: new Date(0).toISOString(),
-    ip: "45.76.20.100",
+    ip: "45.76.20.100", // secret-scan:allow 测试夹具
     port: 8388,
     node_id: "nd_control_1",
     local_node_id: "local_node_1",
@@ -819,7 +819,7 @@ describe("服务器详情", () => {
     expect(onAiLocate).toHaveBeenCalledWith("srv_1");
     // 设计：详情不显示规格与 IP。
     expect(screen.queryByText("1 核 · 1 GB")).toBeNull();
-    expect(screen.queryByText("45.76.20.100")).toBeNull();
+    expect(screen.queryByText("45.76.20.100")).toBeNull(); // secret-scan:allow 测试夹具
     expect(screen.getByRole("button", { name: "重新建一台" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "销毁" }));
@@ -1080,7 +1080,7 @@ describe("事实区的 IP", () => {
     renderDetail();
 
     expect(screen.getByText("IP")).toBeTruthy();
-    expect(screen.getByText("45.76.20.100")).toBeTruthy();
+    expect(screen.getByText("45.76.20.100")).toBeTruthy(); // secret-scan:allow 测试夹具
     expect(screen.queryByText(/8388/)).toBeNull();
     expect(screen.getByRole("button", { name: "复制 IP" })).toBeTruthy();
 
@@ -1120,7 +1120,7 @@ describe("事实区的 IP", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "复制 IP" }));
     await act(async () => {});
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("45.76.20.100");
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("45.76.20.100"); // secret-scan:allow 测试夹具
     expect(
       screen.getByRole("button", { name: "复制 IP" }).textContent,
     ).toBe("已复制");
@@ -1188,7 +1188,7 @@ describe("IP 复制在途时切服务器", () => {
 
     const view = render(detailElement({}));
     fireEvent.click(screen.getByRole("button", { name: "复制 IP" }));
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("45.76.20.100");
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("45.76.20.100"); // secret-scan:allow 测试夹具
 
     // 复制还没回来就换了一台。
     view.rerender(

@@ -1405,7 +1405,7 @@ async fn llm_providers_schema_and_projection_keep_keys_out() {
                 "provider_id": "deepseek", "name": "DeepSeek", "protocol": "openai",
                 "model": "deepseek-flash", "base_url": "https://sk-xxx@api.deepseek.com",
                 "has_key": true, "is_active": true, "is_builtin": true,
-                "api_key": "sk-secret", "masked": "sk-***",
+                "api_key": "sk-secret", "masked": "sk-***", // secret-scan:allow 测试夹具
             },
             {
                 "provider_id": "p2", "name": "本地 Ollama", "protocol": "openai",

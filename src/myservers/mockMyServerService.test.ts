@@ -235,7 +235,7 @@ describe("首次取凭据才落本地节点行", () => {
             plan: "s-1vcpu-1gb",
             state: "creating",
             created_at: new Date(started).toISOString(),
-            ip: "45.76.10.20",
+            ip: "45.76.10.20", // secret-scan:allow 测试夹具
             port: null,
             node_id: null,
             local_node_id: null,

@@ -12,7 +12,7 @@ function server(over: Partial<MyServer> = {}): MyServer {
     plan: "s-1vcpu-1gb",
     state: "active",
     created_at: new Date(0).toISOString(),
-    ip: "45.76.20.11",
+    ip: "45.76.20.11", // secret-scan:allow 测试夹具
     port: 8388,
     node_id: "nd_1",
     local_node_id: "local_1",

@@ -417,7 +417,7 @@ describe("问题墙提交", () => {
     ["agt_", "令牌", { summary: "错误码里出现了 agt_abcdef1234567890，请帮我看一下这个问题。" }],
     ["ss://", "节点链接", { summary: "我导入的是 ss://YWVzLTI1Ni1nY206cGFzcw== 这个链接，连接失败。" }],
     ["完整 IP", "IP", { summary: "服务器地址是 203.0.113.7，端口也连不上，重置也没用。" }],
-    ["路径", "路径", { summary: "日志在 /Users/wesley/Library/Logs/veyl 下面，麻烦看一下。" }],
+    ["路径", "路径", { summary: "日志在 /Users/wesley/Library/Logs/veyl 下面，麻烦看一下。" }], // secret-scan:allow 测试夹具
   ])("含 %s 的载荷被整份拒收（%s）", async (_label, _kind, issue) => {
     const { env, token } = await setup();
     const response = await route(submitRequest(token, validPayload({ issue })), env);
@@ -592,7 +592,7 @@ describe("问题墙提交", () => {
   it("版本号形状的 build 不会被当 IP 拒收", async () => {
     const { env, token } = await setup();
     const response = await route(
-      submitRequest(token, validPayload({ client: { build: "2026.11.22.1234" } })),
+      submitRequest(token, validPayload({ client: { build: "2026.11.22.1234" } })), // secret-scan:allow 测试夹具
       env,
     );
     expect(response.status).toBe(201);
@@ -633,7 +633,7 @@ describe("网段前缀", () => {
   it("压缩 IPv6 先展开再取 /48", () => {
     expect(ipPrefix("2001:db8::5")).toBe("2001:db8:0::/48");
     expect(ipPrefix("2001:db8:1:2::5")).toBe("2001:db8:1::/48");
-    expect(ipPrefix("2001:0DB8:0001:2::1")).toBe("2001:db8:1::/48");
+    expect(ipPrefix("2001:0DB8:0001:2::1")).toBe("2001:db8:1::/48"); // secret-scan:allow 测试夹具
     expect(ipPrefix("::1")).toBe("0:0:0::/48");
     expect(ipPrefix("203.0.113.7")).toBe("203.0.113.0/24");
     expect(ipPrefix("not-an-ip")).toBeNull();

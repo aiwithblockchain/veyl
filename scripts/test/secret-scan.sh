@@ -38,7 +38,9 @@ IP_ALLOW_EXACT_RE='^(1\.2\.3\.4|1\.1\.1\.1|8\.8\.8\.8|9\.9\.9\.9|1\.0\.0\.1|0\.0
 
 PLACEHOLDER_USER_RE='^(x|X|test|user|username|alice|bob|foo|bar|example|demo|me|you|name|\.\.\.|<.+>)$'
 
-EXCLUDE_RE='(^|/)(\.git|node_modules|target)/|^src-tauri/claurst/|^scripts/test/secret-scan\.sh$|^docs/acceptance-p1\.md$'
+# 夹具文件的整份内容都是假凭据（golden 样例 / 配置样例），JSON 又写不了行注释，
+# 只能按精确路径排除。新增条目请核实：只排除「整个文件都是占位值」的夹具。
+EXCLUDE_RE='(^|/)(\.git|node_modules|target)/|^src-tauri/claurst/|^scripts/test/secret-scan\.sh$|^docs/acceptance-p1\.md$|^seed/fixtures/seed\.golden\.json$|^agent/config\.example\.json$'
 
 # 值以 < 开头的一律视为占位（如 "<ciphertext>"、"<启动时随机生成>"）。
 PASSWORD_RE="(password|passwd|secret|token|api[_-]?key|access[_-]?key)[[:space:]]*[\"']?[[:space:]]*[:=][[:space:]]*[\"'][^\"'<][^\"']{7,}[\"']"

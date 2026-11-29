@@ -1914,7 +1914,7 @@ mod tests {
     #[test]
     fn a_default_route_from_a_real_node_parses() {
         assert_eq!(
-            parse_default_iface("default via 146.190.144.1 dev eth0 proto static\n").as_deref(),
+            parse_default_iface("default via 146.190.144.1 dev eth0 proto static\n").as_deref(), // secret-scan:allow 测试夹具
             Some("eth0")
         );
     }

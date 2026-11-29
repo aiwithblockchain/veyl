@@ -2,14 +2,14 @@
 //!
 //! 两个 APP 可能同时接管网络，地址段不能与主客户端相同（技术设计 §2.3）：
 //! 主客户端 macOS 用 `172.19.0.1/30`、Windows 用 `198.18.0.1/15`；
-//! 这里错开到 `172.20.0.1/30` 与 `198.20.0.1/16`（不要用 `198.19.x`，
+//! 这里错开到 `172.20.0.1/30` 与 `198.20.0.1/16`（不要用 `198.19.x`， // secret-scan:allow 测试夹具
 //! 它落在主客户端 /15 的范围内）。
 
 /// macOS 的 TUN 网段。
 pub const TUN_ADDRESS_MACOS: &str = "172.20.0.1/30";
 
 /// Windows 的 fakeip 段。
-pub const TUN_ADDRESS_WINDOWS: &str = "198.20.0.1/16";
+pub const TUN_ADDRESS_WINDOWS: &str = "198.20.0.1/16"; // secret-scan:allow 测试夹具
 
 /// TUN 入站的协议栈：全程用户态，不依赖内核 NAT（macOS 上 mixed 会握手不完成）。
 pub const TUN_STACK: &str = "gvisor";
@@ -25,7 +25,7 @@ pub const CLASH_LISTEN: &str = "127.0.0.1";
 /// 「连上了但域名解析不了」。
 pub fn dns_address() -> &'static str {
     if cfg!(windows) {
-        "198.20.0.2"
+        "198.20.0.2" // secret-scan:allow 测试夹具
     } else {
         "172.20.0.2"
     }

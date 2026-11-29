@@ -60,7 +60,7 @@ function server(over: Partial<MyServer> = {}): MyServer {
     plan: "vc2-1c-1gb",
     state: "healthy",
     created_at: new Date(0).toISOString(),
-    ip: "45.76.20.100",
+    ip: "45.76.20.100", // secret-scan:allow 测试夹具
     port: 8388,
     node_id: "node_srv_1",
     local_node_id: "local_node_srv_1",
@@ -819,7 +819,7 @@ describe("我的服务器 destination", () => {
       "流量",
       "创建于",
     ]);
-    expect(screen.getByText("45.76.20.100")).toBeTruthy();
+    expect(screen.getByText("45.76.20.100")).toBeTruthy(); // secret-scan:allow 测试夹具
     expect(screen.getByRole("button", { name: "复制 IP" })).toBeTruthy();
     expect(screen.queryByText("1 核 · 1 GB")).toBeNull();
   });

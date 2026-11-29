@@ -137,7 +137,7 @@ const READY_SERVER: MyServer = {
   plan: "s-1vcpu-1gb",
   state: "active",
   created_at: new Date(0).toISOString(),
-  ip: "45.76.20.11",
+  ip: "45.76.20.11", // secret-scan:allow 测试夹具
   port: 8388,
   node_id: "nd_1",
   local_node_id: "local_1",
@@ -529,7 +529,7 @@ describe("未配置 AI 的动作入口", () => {
       plan: "s-1vcpu-1gb",
       state: "error",
       created_at: new Date(0).toISOString(),
-      ip: "45.76.20.100",
+      ip: "45.76.20.100", // secret-scan:allow 测试夹具
       port: 8388,
       node_id: null,
       local_node_id: null,
@@ -767,7 +767,7 @@ const FAILED_SERVER: MyServer = {
   plan: "s-1vcpu-1gb",
   state: "error",
   created_at: new Date(0).toISOString(),
-  ip: "45.76.20.100",
+  ip: "45.76.20.100", // secret-scan:allow 测试夹具
   port: 8388,
   node_id: null,
   local_node_id: null,

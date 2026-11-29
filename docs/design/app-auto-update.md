@@ -51,23 +51,23 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 
 | 文件 | 复用什么 | 注意 |
 |---|---|---|
-| `/Users/wesley/ai/TweetPilot/scripts/release.sh` | 版本号读取、`TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)` 读取、`tauri build --bundles app,updater`、上传 GitHub Release、staging/prod 分流 | 它只上传资产；清单由另一个脚本组装 |
-| `/Users/wesley/ai/TweetPilot/scripts/release-windows.ps1` | Windows 侧同样的签名与上传；NSIS 产物优先 | 私钥密码只在内存，退出时清理 |
-| `/Users/wesley/ai/TweetPilot/scripts/assemble-update-manifest.py` | **双平台资产齐全才允许发 prod**；从 GitHub Release 读真实签名组装清单；部署 Worker | 这是防「占位签名上线」的关键规则 |
-| `/Users/wesley/ai/TweetPilot/src-tauri/src/commands/updater.rs` | 启动 10 秒后检查、`app-update-available` / 进度事件、按 feature/环境切换端点 | **交互不同**：它 `download_and_install` 后立刻 `app.restart()`；我们要拆成「先下载、后安装」 |
-| `/Users/wesley/ai/TweetPilot/src-tauri/tauri.conf.json` | `plugins.updater`：`endpoints`、`dialog: false`、`pubkey` | 公钥入库，私钥只在本机 keychain / CI secret |
+| `~/ai/TweetPilot/scripts/release.sh` | 版本号读取、`TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)` 读取、`tauri build --bundles app,updater`、上传 GitHub Release、staging/prod 分流 | 它只上传资产；清单由另一个脚本组装 |
+| `~/ai/TweetPilot/scripts/release-windows.ps1` | Windows 侧同样的签名与上传；NSIS 产物优先 | 私钥密码只在内存，退出时清理 |
+| `~/ai/TweetPilot/scripts/assemble-update-manifest.py` | **双平台资产齐全才允许发 prod**；从 GitHub Release 读真实签名组装清单；部署 Worker | 这是防「占位签名上线」的关键规则 |
+| `~/ai/TweetPilot/src-tauri/src/commands/updater.rs` | 启动 10 秒后检查、`app-update-available` / 进度事件、按 feature/环境切换端点 | **交互不同**：它 `download_and_install` 后立刻 `app.restart()`；我们要拆成「先下载、后安装」 |
+| `~/ai/TweetPilot/src-tauri/tauri.conf.json` | `plugins.updater`：`endpoints`、`dialog: false`、`pubkey` | 公钥入库，私钥只在本机 keychain / CI secret |
 | TweetPilot 的 license-worker updater 路由 | `/v1/update/latest` 返回清单、下载走 Worker 代理 | Veyl 用控制面 Worker，域名用自己的 |
 
-**参考文件绝对路径与看哪里**（实现时逐个打开对照）：
+**参考文件与看哪里**（实现时逐个打开对照）：
 
 | 绝对路径 | 看什么 |
 |---|---|
-| `/Users/wesley/ai/TweetPilot/scripts/release.sh` | `[1/3]` 构建签名包（`--bundles app,updater`）、`[3/3]` 上传 `.tar.gz` + `.sig` |
-| `/Users/wesley/ai/TweetPilot/scripts/release-windows.ps1` | 同样的签名环境变量处理；NSIS 产物优先 |
-| `/Users/wesley/ai/TweetPilot/scripts/assemble-update-manifest.py` | `--env prod` 时双平台资产缺一即中止；从 Release 读 `.sig` 组装清单 |
-| `/Users/wesley/ai/TweetPilot/src-tauri/src/commands/updater.rs` | `start_update_check`（10 秒后检查）、`check_for_update`（事件）、`install_update`（下载+安装+重启，**我们要拆开**）、`update_endpoint()`（staging/prod 切换） |
-| `/Users/wesley/ai/TweetPilot/src-tauri/tauri.conf.json` | `plugins.updater`：`endpoints` / `dialog: false` / `pubkey` |
-| `/Users/wesley/ai/TweetPilot/cloudflare/license-worker/src/routes/updater.ts` | `latest.json` 的字段形状与下载路由；Veyl 照此在控制面 Worker 实现 |
+| `~/ai/TweetPilot/scripts/release.sh` | `[1/3]` 构建签名包（`--bundles app,updater`）、`[3/3]` 上传 `.tar.gz` + `.sig` |
+| `~/ai/TweetPilot/scripts/release-windows.ps1` | 同样的签名环境变量处理；NSIS 产物优先 |
+| `~/ai/TweetPilot/scripts/assemble-update-manifest.py` | `--env prod` 时双平台资产缺一即中止；从 Release 读 `.sig` 组装清单 |
+| `~/ai/TweetPilot/src-tauri/src/commands/updater.rs` | `start_update_check`（10 秒后检查）、`check_for_update`（事件）、`install_update`（下载+安装+重启，**我们要拆开**）、`update_endpoint()`（staging/prod 切换） |
+| `~/ai/TweetPilot/src-tauri/tauri.conf.json` | `plugins.updater`：`endpoints` / `dialog: false` / `pubkey` |
+| `~/ai/TweetPilot/cloudflare/license-worker/src/routes/updater.ts` | `latest.json` 的字段形状与下载路由；Veyl 照此在控制面 Worker 实现 |
 
 **不复用**：TweetPilot 的 license / 会话类型 / 定时器体系；Veyl 只需要「启动检查 + 手动检查」两个触发点，不要引入整套 license 轮询。
 

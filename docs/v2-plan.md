@@ -41,7 +41,7 @@ V1 的目标是「能用、能卖」：自建服务器、按天计费、AI 能�
 
 ### 参考实现
 
-`/Users/wesley/ai/TweetPilot/` 已经跑通同一套：
+`/Users/wesley/ai/TweetPilot/` 已经跑通同一套： <!-- secret-scan:allow 文档示例 -->
 
 - `src-tauri/tauri.conf.json` 的 `plugins.updater`：`endpoints` 指向自建接口 `https://license.tweetpilot.dessage.xyz/v1/update/latest`，`dialog: false`（弹窗自己做），`pubkey` 为 minisign 公钥。
 - 升级包由 Tauri 的 `createUpdaterArtifacts` 产出（macOS 为 `.app.tar.gz` + `.sig`，Windows 为安装包 + `.sig`）。

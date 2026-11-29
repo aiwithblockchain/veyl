@@ -26,7 +26,7 @@ function registerRequest(body: unknown): Request {
 }
 
 async function registerBody() {
-  const secret = "device-secret-plain";
+  const secret = "device-secret-plain"; // secret-scan:allow 测试夹具
   return {
     device_id: "dev_abcdefghijklmnopqrstuv",
     secret_hash: await sha256B64u(secret),

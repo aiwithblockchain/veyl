@@ -973,7 +973,7 @@ mod tests {
     /// `key=` 里的路径值也要折叠主目录，包括没有前导 `/` 的写法。
     #[test]
     fn path_values_in_key_pairs_are_folded() {
-        assert_eq!(redact_one("data_dir=/Users/wesley/.veyl"), "data_dir=~/.veyl");
+        assert_eq!(redact_one("data_dir=/Users/wesley/.veyl"), "data_dir=~/.veyl"); // secret-scan:allow 测试夹具
         assert_eq!(redact_one("data_dir=Users/wesley/.veyl"), "data_dir=~/.veyl");
         assert_eq!(redact_one("data_dir=home/wesley/.veyl"), "data_dir=~/.veyl");
         // 主目录 basename 同样能折（这里显式给 home 的最后一段）。
@@ -987,7 +987,7 @@ mod tests {
         assert_eq!(redact_one("Users/wesley/.veyl"), "~/.veyl");
         // 折叠的唯一目的就是隐藏账户名：结果里不得出现主目录 basename。
         for text in [
-            "data_dir=/Users/wesley/.veyl",
+            "data_dir=/Users/wesley/.veyl", // secret-scan:allow 测试夹具
             "data_dir=Users/wesley/.veyl",
             "data_dir=home/wesley/.veyl",
         ] {

@@ -13769,7 +13769,7 @@ mod config_service_tests {
                         "type": "shadowsocks",
                         "server": "203.0.113.10",
                         "server_port": 30482,
-                        "password": "old-secret"
+                        "password": "old-secret" // secret-scan:allow 测试夹具
                     },
                     { "tag": "direct", "type": "direct" }
                 ]
@@ -13826,7 +13826,7 @@ mod config_service_tests {
                 "type": "shadowsocks",
                 "server": "203.0.113.20",
                 "server_port": 30482,
-                "password": "old-secret"
+                "password": "old-secret" // secret-scan:allow 测试夹具
             }]
         });
         services.remember_running_credentials(Some(config_id.clone()), &rendered);
@@ -13864,7 +13864,7 @@ mod config_service_tests {
                 name: "纽约".into(),
                 server: "203.0.113.21".into(),
                 port: 30902,
-                password: "same-secret".into(),
+                password: "same-secret".into(), // secret-scan:allow 测试夹具
                 method: "aes-256-gcm".into(),
             })
             .await
@@ -13877,7 +13877,7 @@ mod config_service_tests {
                 "type": "shadowsocks",
                 "server": "203.0.113.21",
                 "server_port": 30902,
-                "password": "same-secret"
+                "password": "same-secret" // secret-scan:allow 测试夹具
             }]
         });
         services.remember_running_credentials(Some(config_id.clone()), &rendered);
@@ -13926,7 +13926,7 @@ mod config_service_tests {
             "outbounds": [{
                 "tag": format!("node-{node_id}"),
                 "server_port": 30482,
-                "password": "old-secret"
+                "password": "old-secret" // secret-scan:allow 测试夹具
             }]
         });
         services.remember_running_credentials(Some(config_id.clone()), &rendered);

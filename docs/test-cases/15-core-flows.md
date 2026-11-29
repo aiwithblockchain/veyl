@@ -359,7 +359,7 @@ npx wrangler d1 execute veyl-control-plane --remote --command "update servers se
 
 ### 6.2 本地线路不通（节点本身正常）
 
-**构造**：上一台境外探测正常、但本地连不上的节点（历史案例：旧金山 164.92.70.134）。
+**构造**：上一台境外探测正常、但本地连不上的节点（历史案例：旧金山 164.92.70.134）。 <!-- secret-scan:allow 文档示例 -->
 
 **问 AI**：「这台机器状态是可用，为什么我连不上？」
 

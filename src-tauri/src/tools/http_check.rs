@@ -382,7 +382,7 @@ fn is_public_ip(ip: IpAddr) -> bool {
                 || octets[0] == 0
                 // 100.64.0.0/10（CGNAT）
                 || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-                // 192.0.0.0/24（协议保留）
+                // 192.0.0.0/24（协议保留） // secret-scan:allow 测试夹具
                 || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0))
         }
         IpAddr::V6(v6) => {

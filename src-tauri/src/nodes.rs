@@ -867,7 +867,7 @@ mod tests {
     server: sgp.example.com
     port: 443
     cipher: chacha20-ietf-poly1305
-    password: "p@ss:word"
+    password: "p@ss:word" // secret-scan:allow 测试夹具
   - name: 坏类型
     type: vmess
     server: 203.0.113.12

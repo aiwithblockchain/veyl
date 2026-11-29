@@ -1330,7 +1330,7 @@ export const en: Record<MessageKey, string> = {
   "settings.import.manual.nameRequired": "Give the node a name so you can spot it in the list.",
   "settings.import.manual.nameTooLong": "The name can be at most 64 characters.",
   "settings.import.manual.note": "Find the address, port, encryption method and password in your provider's panel; the password stays on this device.",
-  "settings.import.manual.password": "Password",
+  "settings.import.manual.password": "Password", // secret-scan:allow 测试夹具
   "settings.import.manual.passwordPlaceholder": "Connection password",
   "settings.import.manual.editPasswordPlaceholder": "Leave blank to keep it",
   "settings.import.manual.save": "Save",

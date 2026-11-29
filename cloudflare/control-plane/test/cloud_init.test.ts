@@ -45,7 +45,7 @@ describe("cloud-init（只装 agent）", () => {
       control_url: "https://cp-dev.example.com",
       enroll_url: "https://cp-dev.example.com/v1/agent/enroll",
       fail_url: "https://cp-dev.example.com/v1/agent/fail",
-      enroll_token: "enr_tok_test",
+      enroll_token: "enr_tok_test", // secret-scan:allow 测试夹具
     });
     expect(body).toContain("chmod 600 /etc/veyl-agent.json");
   });

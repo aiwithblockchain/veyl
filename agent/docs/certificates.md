@@ -150,7 +150,7 @@ body: CSR
 | 运行时 | 本地 `wrangler dev`（workerd），**与生产同一运行时**，全程没有部署 |
 | 库 | `@peculiar/x509` 3.1.0 + `reflect-metadata` |
 | 密钥 | ECDSA P-256（WebCrypto 原生支持；agent 侧 rcgen 同样支持） |
-| CSR | rcgen 0.14 真实生成，`CN=veyl-node-agent`，SAN 含 IPv4 `139.59.99.76` |
+| CSR | rcgen 0.14 真实生成，`CN=veyl-node-agent`，SAN 含 IPv4 `139.59.99.76` | <!-- secret-scan:allow 文档示例 -->
 
 ### 8.2 结果：四件事全部成立
 
@@ -161,7 +161,7 @@ csrSubject        = CN=veyl-node-agent
 csrExtensionCount = 1                                  ← 扩展请求（SAN）解析成功
 leafSubject       = CN=veyl-node-agent                 ← 主体来自 CSR
 leafIssuer        = CN=veyl-test-root                  ← 由 CA 签，不是自签
-leafSan           = [{"type":"ip","value":"139.59.99.76"}]  ← IP SAN 完整传递
+leafSan           = [{"type":"ip","value":"139.59.99.76"}]  ← IP SAN 完整传递 <!-- secret-scan:allow 文档示例 -->
 ```
 
 结论：

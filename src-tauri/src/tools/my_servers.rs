@@ -519,7 +519,7 @@ mod tests {
                 "name": "伦敦",
                 "region": "lon1",
                 "state": "active",
-                "ip": "167.99.195.212",
+                "ip": "167.99.195.212", // secret-scan:allow 测试夹具
                 "node_ready": true,
                 "daily_price_cents": 30,
             }),
@@ -540,7 +540,7 @@ mod tests {
             "srv_1",
             "伦敦",
             "lon1",
-            "167.99.195.212",
+            "167.99.195.212", // secret-scan:allow 测试夹具
             "可用",
             "可建配置",
             "srv_2",
@@ -559,7 +559,7 @@ mod tests {
             "name": "伦敦",
             "region": "lon1",
             "state": "active",
-            "ip": "167.99.195.212",
+            "ip": "167.99.195.212", // secret-scan:allow 测试夹具
             "port": 59281,
             "node_ready": true,
             "monthly_usd": 6.0,
@@ -572,7 +572,7 @@ mod tests {
             "traffic_state": "ok",
         });
         let visible = visible_server(&server);
-        assert_eq!(visible["ip"], "167.99.195.212");
+        assert_eq!(visible["ip"], "167.99.195.212"); // secret-scan:allow 测试夹具
         for kept in [
             "traffic_used_bytes",
             "traffic_limit_bytes",

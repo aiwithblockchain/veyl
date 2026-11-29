@@ -1058,7 +1058,7 @@ export class MockMyServerService {
       port: 22,
       username: "veyl",
       auth_type: "password",
-      password: "veyl-demo-2026",
+      password: "veyl-demo-2026", // secret-scan:allow 测试夹具
       public_key: null,
       updated_at: new Date().toISOString(),
     };

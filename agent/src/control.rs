@@ -635,7 +635,7 @@ mod tests {
     fn desired() -> DesiredState {
         DesiredState {
             port: 30412,
-            password: "secret-password".into(),
+            password: "secret-password".into(), // secret-scan:allow 测试夹具
             control_port: 32100,
             singbox: SingBoxDesired {
                 version: "1.14.4".into(),
@@ -814,7 +814,7 @@ mod tests {
 
         let e = Enrollment {
             server_id: "srv_1".into(),
-            server_token: "agt_secret".into(),
+            server_token: "agt_secret".into(), // secret-scan:allow 测试夹具
             desired: desired(),
             token_public_key: Some(r#"{"kty":"OKP","crv":"Ed25519","x":"abc"}"#.into()),
             ops_token_public_key: Some(r#"{"kty":"OKP","crv":"Ed25519","x":"def"}"#.into()),

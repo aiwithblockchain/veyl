@@ -132,11 +132,11 @@ async function customCsr(
 
 /** 一个不是 GeneralNames 的 SAN 扩展值（DER OCTET STRING）。 */
 function malformedSan(): Extension {
-  return new Extension("2.5.29.17", false, new Uint8Array([0x04, 0x01, 0xff]).buffer);
+  return new Extension("2.5.29.17", false, new Uint8Array([0x04, 0x01, 0xff]).buffer); // secret-scan:allow 测试夹具
 }
 
 function sanOf(certificate: X509Certificate): { type: string; value: string }[] {
-  const extension = certificate.getExtension("2.5.29.17");
+  const extension = certificate.getExtension("2.5.29.17"); // secret-scan:allow 测试夹具
   if (!extension) return [];
   return new SubjectAlternativeNameExtension(extension.rawData).names.toJSON();
 }

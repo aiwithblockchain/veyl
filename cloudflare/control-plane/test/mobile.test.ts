@@ -670,7 +670,7 @@ describe("GET /v1/mobile/profile", () => {
     expect(config.inbounds![0]).toMatchObject({
       type: "tun",
       tag: "tun-in",
-      address: ["172.18.0.1/30", "fdfe:dcba:9876::1/126"],
+      address: ["172.18.0.1/30", "fdfe:dcba:9876::1/126"], // secret-scan:allow 测试夹具
       stack: "gvisor",
       dns_mode: "hijack",
       auto_route: true,
@@ -735,7 +735,7 @@ describe("GET /v1/mobile/profile", () => {
       createdAt: 1,
       host: "203.0.113.10",
       port: 20343,
-      password: "s3cret-password",
+      password: "s3cret-password", // secret-scan:allow 测试夹具
     });
     const token = await createToken(env, accessToken);
 
@@ -751,7 +751,7 @@ describe("GET /v1/mobile/profile", () => {
         '    server: "203.0.113.10"\n' +
         "    port: 20343\n" +
         "    cipher: aes-256-gcm\n" +
-        '    password: "s3cret-password"\n' +
+        '    password: "s3cret-password"\n' + // secret-scan:allow 测试夹具
         "    udp: true\n" +
         "proxy-groups:\n" +
         '  - name: "Veyl"\n' +
@@ -864,7 +864,7 @@ describe("GET /v1/mobile/profile", () => {
       createdAt: 1,
       host: "203.0.113.10",
       port: 20343,
-      password: "s3cret-password",
+      password: "s3cret-password", // secret-scan:allow 测试夹具
     });
     const token = await createToken(env, accessToken);
 
@@ -900,7 +900,7 @@ describe("GET /v1/mobile/profile", () => {
 
   it("ss：password 含冒号与非 ASCII 时按 UTF-8 参与 base64url", async () => {
     const { db, env, accessToken } = await setup();
-    const password = "p:密码 🔑";
+    const password = "p:密码 🔑"; // secret-scan:allow 测试夹具
     await seedServer(db, {
       id: "srv_ss_password",
       name: "特殊密码",
@@ -950,7 +950,7 @@ describe("GET /v1/mobile/profile", () => {
       createdAt: 1,
       host: "203.0.113.10",
       port: 20343,
-      password: "s3cret-password",
+      password: "s3cret-password", // secret-scan:allow 测试夹具
     });
     const token = await createToken(env, accessToken);
 
@@ -968,7 +968,7 @@ describe("GET /v1/mobile/profile", () => {
         '    server: "203.0.113.10"\n' +
         "    port: 20343\n" +
         "    cipher: aes-256-gcm\n" +
-        '    password: "s3cret-password"\n' +
+        '    password: "s3cret-password"\n' + // secret-scan:allow 测试夹具
         "    udp: true\n" +
         "proxy-groups:\n" +
         '  - name: "Veyl"\n' +
@@ -990,7 +990,7 @@ describe("GET /v1/mobile/profile", () => {
       createdAt: 1,
       host: "203.0.113.10",
       port: 20343,
-      password: "s3cret-password",
+      password: "s3cret-password", // secret-scan:allow 测试夹具
     });
     const token = await createToken(env, accessToken);
 
