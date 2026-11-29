@@ -1628,8 +1628,8 @@ mod session_epoch_tests {
         let after_login = session_epoch();
 
         let mut refreshed = tokens_for("acct_refresh");
-        refreshed.access_token = "access-2".into();
-        refreshed.refresh_token = "refresh-2".into();
+        refreshed.access_token = "access-2".into(); // secret-scan:allow 测试夹具
+        refreshed.refresh_token = "refresh-2".into(); // secret-scan:allow 测试夹具
         store_tokens(&refreshed).unwrap();
         assert_eq!(
             session_epoch(),
