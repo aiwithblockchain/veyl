@@ -85,6 +85,7 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
   - **`--bundles updater` 在 Tauri 2.12 是空操作**（2026-11-29 实现时确认）。真实机制是 `bundle.createUpdaterArtifacts: true`，写在 `tauri.updater.conf.json` 里用 `--config` 叠加，所以是 `--bundles app --config src-tauri/tauri.updater.conf.json`。
   - **bundle 阶段产出的 `.app.tar.gz` 不能用**：它是组装 `veyl-helper`、LaunchDaemon plist、随包运行时并签名**之前**的 app，装上去 TUN 起不来。必须删掉，按最终 `.app` 用 `tar -czf` 重打，再用 `tauri signer sign` 签名；并断言 tar 顶层恰好是 `Veyl.app/`（更新器解包时 `entry.path().iter().skip(1)`）。
   - 分架构构建落在独立的 `scripts/release/build-macos-updater.sh`，**不改 `build-dmg.sh`**，保证在用的官网 DMG 路径零风险。
+  - **必须 `tar --no-mac-metadata`（2026-11-29 真机踩到）**：本机 bsdtar（libarchive 3.7）默认把扩展属性写成 AppleDouble 条目（`._Veyl.app`、`Veyl.app/Contents/._MacOS` …）。`tauri-plugin-updater` 用 `tar-rs` 逐条 `unpack`，第一条 `._Veyl.app` 就 `INSTALL_FAILED: failed to unpack`。更坑的是 bsdtar 自己的 `-t` **会隐藏**这些条目，所以「顶层必须是 `Veyl.app/`」的旧检查看不出来。校验改用 `python3 -c 'tarfile.getnames()'` 读原始条目名：断言无 `._` 条目且首条是 `Veyl.app`。
 - Windows：**新增 NSIS 目标**（updater 官方形态，产物 `Veyl_<ver>_x64-setup.exe` 与 `.sig`）；现有 MSI 保留给手动安装，不参与自动更新。
 - 签名密钥：`npm run tauri signer generate` 生成，私钥放本机 keychain 或 CI secret；公钥写进 `tauri.conf.json` 并入库。
 
@@ -226,6 +227,12 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 - 点「稍后」：提示条收起、圆点保留；界面里没有「跳过这个版本」。
 - 发布流程：dev 清单升级验证通过后才允许发 prod（清单脚本对 prod 校验**三个平台键**齐全）。
 
+**验收记录（2026-11-29 · macOS arm64 真机 · dev 清单）**
+
+已通过：启动后 +10 秒自动检查 → 发现 `1.1.1-dev.1` → 静默下载 84,403,862 字节 → 提示条出现 → 「重启并更新」→ 自动重启 → `/Applications/Veyl.app` 版本变为 `1.1.1-dev.1`、启动时清理待安装标记、TUN 自动重连。首次尝试因 AppleDouble 解包失败（见 §4.1），修好后同一版本重新下载重装成功。
+
+未测：x64 真机、Windows NSIS、篡改签名拒绝、「稍后」→ 下次启动自动安装、断网启动。
+
 ---
 
 ## 7. 分阶段实施（建议按序，每段独立验收）
@@ -264,3 +271,4 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 - **更新会断开连接**：点「重启并更新」时若正在连接，VPN 会断，提示条必须写明。启动时自动安装那一刻还没有连接，不涉及此代价——这也是允许启动自动安装的前提。
 - **整包下载**：Tauri 默认整包更新，不做差分；体积见上条实测，需在清单与日志里控制频率。
 - **旧版本兼容**：清单里的 URL 必须长期可用；不要覆盖旧版本资产。
+  - 例外只在 dev 验收：2026-11-29 用 `gh release upload --clobber` 覆盖过同一个 dev 版本（该版本只装在验收机上，坏包从未被他人下载）。**prod 不得这么做**——覆盖后签名与清单会和用户已下载的包不一致。
