@@ -339,18 +339,28 @@ BUNDLE_DIR="$(dirname "$APP_PATH")"
 rm -f "$BUNDLE_DIR/$PRODUCT.app.tar.gz" "$BUNDLE_DIR/$PRODUCT.app.tar.gz.sig"
 
 rm -f "$OUT" "$OUT.sig"
-tar -czf "$OUT" -C "$BUNDLE_DIR" "$PRODUCT.app"
+# 必须 --no-mac-metadata：本机 bsdtar 默认把扩展属性写成 AppleDouble（._Veyl.app 等），
+# 而 tauri-plugin-updater 用 tar-rs 逐条 unpack，第一条 ._Veyl.app 就会失败
+# （INSTALL_FAILED: failed to unpack `._Veyl.app`）。bsdtar 自己的 -t 又会隐藏这些条目，
+# 所以下面的校验用 python 读原始条目名。
+COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$OUT" -C "$BUNDLE_DIR" "$PRODUCT.app"
 
 # 更新器解包时丢掉第一层路径（tauri-plugin-updater：entry.path().iter().skip(1)），
 # 所以 tar 的顶层必须恰好是 $PRODUCT.app。
-ENTRY_LIST="$(mktemp "${TMPDIR:-/tmp}/veyl-tar-list.XXXXXX")"
-tar -tzf "$OUT" >"$ENTRY_LIST"
-FIRST_ENTRY="$(head -1 "$ENTRY_LIST")"
-rm -f "$ENTRY_LIST"
-case "$FIRST_ENTRY" in
-  "$PRODUCT.app/"*) ;;
-  *) die "更新包顶层不是 $PRODUCT.app：${FIRST_ENTRY:-<空>}" ;;
-esac
+python3 - "$OUT" "$PRODUCT.app" <<'PY'
+import sys, tarfile
+out, product = sys.argv[1], sys.argv[2]
+names = tarfile.open(out).getnames()
+if not names:
+    sys.exit(f"更新包是空的：{out}")
+apples = [n for n in names if n.startswith("._") or "/._" in n]
+if apples:
+    sys.exit(f"更新包含 AppleDouble 条目（{len(apples)} 个，首个 {apples[0]}）；"
+             "tauri-plugin-updater 解包会失败，需用 --no-mac-metadata 重新打包")
+first = names[0].rstrip("/")
+if first != product:
+    sys.exit(f"更新包顶层不是 {product}，而是 {first or '<空>'}")
+PY
 
 (cd "$ROOT" && npm run tauri -- signer sign "$OUT")
 [ -s "$OUT.sig" ] || die "没有产出签名：$OUT.sig"
