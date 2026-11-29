@@ -161,7 +161,7 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 
 补充规则：
 
-- 端点选择：**release 构建只连 prod**，沿用现有 `control_plane/env.rs` 的硬约束（release 里环境变量骗不动端点）。连 dev 清单需要**编译期** feature `dev-channel`，在构建时把 updater 端点定死为 dev；dev-channel 构建只允许由发布脚本产出，不允许出现在正式发行物里。**dev 构建默认不连生产。**
+- 端点选择：**release 构建只连 prod**，沿用现有 `control_plane/env.rs` 的硬约束（release 里环境变量骗不动端点）。连 dev 需要**编译期** feature `dev-channel`，构建时同时把 **updater 端点**与**控制面默认环境**都定为 dev——只切更新端点会让测试包连生产后端，用 dev 账号登不进去，也就看不到连接页上的更新横幅（2026-11-29 真机验收发现）。dev-channel 构建只允许由发布脚本产出，不允许出现在正式发行物里。**dev 构建默认不连生产。**
 - 失败：检查失败静默；下载失败静默（下次启动重试）；**签名校验失败**记录错误码并拒绝安装，UI 只在手动检查时显示失败原因。
 - 不引入周期轮询：一次启动一次检查即可；手动检查复用同一函数。
 - 命令名建议：`app_update_check`、`app_update_install`、`app_update_status`；事件：`app-update-progress`、`app-update-ready`、`app-update-failed`。

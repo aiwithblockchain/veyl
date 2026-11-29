@@ -11,11 +11,11 @@
 | # | 问题 | 结论 |
 |---|---|---|
 | 1 | 谁是环境判定的唯一来源 | **Rust 侧 `cfg!(debug_assertions)`**。前端 `import.meta.env.DEV` 不可用——Tauri 的 debug 构建也会用生产模式打包前端，`import.meta.env.DEV` 在 dev 包里同样是 `false` |
-| 2 | 环境 ↔ 构建的映射 | debug 构建（`tauri dev`、`scripts/dev/tun-dev.sh` 的 `tauri build --debug`）→ **dev 控制面**；release 构建 / 安装包 → **prod 控制面** |
-| 3 | 覆盖优先级 | `VEYL_CONTROL_PLANE_URL` → `VEYL_CONTROL_PLANE_ENV` → `cfg!(debug_assertions)` |
-| 4 | release 下能不能覆盖 | **都不能**。release 忽略 `VEYL_CONTROL_PLANE_ENV=dev`，也忽略 `VEYL_CONTROL_PLANE_URL`。**M1 不提供 QA 覆盖特性**；release 只认 Prod |
+| 2 | 环境 ↔ 构建的映射 | debug 构建（`tauri dev`、`scripts/dev/tun-dev.sh` 的 `tauri build --debug`）→ **dev 控制面**；release 构建 / 安装包 → **prod 控制面**。唯一例外：编译期 feature `dev-channel`（只有发布脚本的 `--env dev` 会开启，用于 dev 环境完整升级验证）→ **dev 控制面** |
+| 3 | 覆盖优先级 | `VEYL_CONTROL_PLANE_URL` → `VEYL_CONTROL_PLANE_ENV` → 编译期默认值：debug 标志或 `dev-channel` feature 任一为真即 Dev |
+| 4 | release 下能不能覆盖 | **都不能**。release 忽略 `VEYL_CONTROL_PLANE_ENV=dev`，也忽略 `VEYL_CONTROL_PLANE_URL`。**M1 不提供运行时 QA 覆盖**；release 默认只认 Prod，唯一例外是编译期 `dev-channel`——它改的是默认值，不是覆盖门槛（2026-11-29 新增） |
 | 5 | 环境对用户可见吗 | 只在**启动日志**与**设置 › 关于/诊断**出现；界面不做切换，也不暴露给 AI 工具 |
-| 6 | 测试怎么做 | 判定抽成纯函数 `resolve(debug, env_override, url_override)`，单测覆盖优先级与 release 忽略；不靠构建 release 包来测 |
+| 6 | 测试怎么做 | 判定抽成纯函数 `resolve(debug, dev_channel, env_override, url_override)`，单测覆盖优先级、release 忽略与 dev-channel 默认值；不靠构建 release 包来测 |
 
 一句话：**环境是构建属性，不是运行时状态。** 用户不能切、AI 不能读、release 不能被环境变量骗到测试端点。
 
@@ -51,6 +51,7 @@ pub struct Resolved {
 
 pub fn resolve(
     debug: bool,
+    dev_channel: bool,
     env_override: Option<&str>,
     url_override: Option<&str>,
 ) -> Resolved;
@@ -58,6 +59,7 @@ pub fn resolve(
 pub fn current() -> Resolved {
     resolve(
         cfg!(debug_assertions),
+        cfg!(feature = "dev-channel"),
         std::env::var("VEYL_CONTROL_PLANE_ENV").ok().as_deref(),
         std::env::var("VEYL_CONTROL_PLANE_URL").ok().as_deref(),
     )
@@ -178,7 +180,7 @@ pub fn current() -> Resolved {
 |---|---|
 | 运行时切换环境 | 环境是构建属性；能切就会被当成产品功能，也会让「这个包连哪」不可预测 |
 | 多环境并行（同时连 dev 与 prod） | 账户与订单属于单一控制面；并行会让服务器归属无法解释 |
-| QA 构建标志 / release 下的任何环境变量后门 | M1 不提供；正式包只认 Prod，避免凭据外流 |
+| QA 构建标志 / release 下的任何**运行时**环境变量后门 | M1 不提供；正式包只认 Prod，避免凭据外流。编译期 `dev-channel` 不属于此类：它由发布脚本 `--env dev` 产出、不进入正式发行物，且只改默认值、不放宽覆盖门槛（2026-11-29） |
 | 把环境名暴露给 AI 工具 | 模型不需要它；暴露会诱导模型在回答里说「你在测试环境」 |
 | 用前端 `import.meta.env.DEV` 判定 | Tauri debug 构建的前端也是生产模式，判不出来 |
 | 第三个编译期端点常量或预发布域名 | M1 两个环境足够；需要时再单独设计 |

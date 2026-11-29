@@ -92,7 +92,7 @@ sing-box://import-remote-profile?url=<urlEncodedURL>#<urlEncodedName>
 
 - **一律使用自有域名，不使用 `*.workers.dev`**。Cloudflare 默认域名会暴露供应商与 Worker 名，且大陆实测 TLS 中断（`environments.md` §1）。
 - **不为导出功能另写域名常量**：URL 的 origin 必须取自控制面环境解析结果（`src-tauri/src/control_plane/env.rs` 的 `DEV_URL` / `PROD_URL`）。写第二处常量，就会在两个构建里指向不同环境。
-- 环境是构建属性：release 包忽略 `VEYL_CONTROL_PLANE_ENV` / `VEYL_CONTROL_PLANE_URL`（`environments.md` §2.3）。因此 **release 生成的二维码永远是 `veyl.dessage.xyz`，debug 包生成的是 `dev.veyl.dessage.xyz`**，这条不需要用户理解，也不出现在界面文案里。
+- 环境是构建属性：release 包忽略 `VEYL_CONTROL_PLANE_ENV` / `VEYL_CONTROL_PLANE_URL`（`environments.md` §2.3）。因此 **普通 release 生成的二维码永远是 `veyl.dessage.xyz`，debug 包与 `dev-channel` 构建生成的是 `dev.veyl.dessage.xyz`**（`dev-channel` 是 2026-11-29 为升级验收新增的编译期 feature，只有发布脚本 `--env dev` 产出，不进正式发行物），这条不需要用户理解，也不出现在界面文案里。
 - 二维码 / 链接内容里**不出现** `workers.dev`、账户邮箱、设备号；只出现自有域名 + 路径 + 令牌。
 - 2026-11-19 实测：两个域名均返回 200。
 
