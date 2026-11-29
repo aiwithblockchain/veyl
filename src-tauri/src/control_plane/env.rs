@@ -1,7 +1,9 @@
 //! 控制面环境判定：dev / prod 两个 Worker，解析顺序固定且不依赖网络。
 //!
-//! 优先级：URL 覆盖 > 环境覆盖 > 编译期 debug 标志。
-//! **release 构建只认 Prod**：环境变量不能把它骗到测试端点。
+//! 优先级：URL 覆盖 > 环境覆盖 > 编译期默认值（debug 或 `dev-channel`）。
+//! **release 构建只认 Prod**：环境变量不能把它骗到测试端点。唯一例外是编译期
+//! feature `dev-channel`——它由发布脚本产出（见 `scripts/release/release.sh --env dev`），
+//! 只用来在 dev 环境跑完整升级验证，默认就连 dev；否则测试包用 dev 账号登不进生产后端。
 
 pub const DEV_URL: &str = "https://dev.veyl.dessage.xyz";
 pub const PROD_URL: &str = "https://veyl.dessage.xyz";
@@ -62,15 +64,18 @@ fn valid_https(value: &str) -> Option<&str> {
 
 /// 纯函数：输入编译期标志与两个覆盖值，返回最终环境。
 ///
-/// - `debug == false` 时，`env_override = "dev"` 被忽略；
-/// - `url_override` 只在 debug 构建生效；
+/// - `debug` 或 `dev_channel` 任一为真，默认环境就是 Dev；
+/// - `dev_channel` **只改默认值，不放宽覆盖门槛**：`env_override = "dev"` 仍要求
+///   `debug`，`url_override` 仍只在 `debug` 生效。非 dev-channel 的 release 构建
+///   依旧骗不动；dev-channel 构建本来就默认在 dev，不需要再被覆盖过去；
 /// - URL 必须是 `https://` 开头且非空，否则忽略。
 pub fn resolve(
     debug: bool,
+    dev_channel: bool,
     env_override: Option<&str>,
     url_override: Option<&str>,
 ) -> Resolved {
-    let default_env = if debug {
+    let default_env = if debug || dev_channel {
         ControlPlaneEnv::Dev
     } else {
         ControlPlaneEnv::Prod
@@ -103,7 +108,12 @@ pub fn resolve(
 pub fn current() -> Resolved {
     let env = std::env::var(ENV_VAR).ok();
     let url = std::env::var(URL_VAR).ok();
-    resolve(cfg!(debug_assertions), env.as_deref(), url.as_deref())
+    resolve(
+        cfg!(debug_assertions),
+        cfg!(feature = "dev-channel"),
+        env.as_deref(),
+        url.as_deref(),
+    )
 }
 
 /// App 自己的控制通道（控制面 + 种子源）必须直连的域名后缀。
@@ -139,7 +149,7 @@ mod tests {
 
     #[test]
     fn debug_defaults_to_dev() {
-        let resolved = resolve(true, None, None);
+        let resolved = resolve(true, false, None, None);
         assert_eq!(resolved.env, ControlPlaneEnv::Dev);
         assert_eq!(resolved.base_url, DEV_URL);
         assert_eq!(resolved.source, Sources::Default);
@@ -147,15 +157,43 @@ mod tests {
 
     #[test]
     fn release_defaults_to_prod() {
-        let resolved = resolve(false, None, None);
+        let resolved = resolve(false, false, None, None);
         assert_eq!(resolved.env, ControlPlaneEnv::Prod);
         assert_eq!(resolved.base_url, PROD_URL);
         assert_eq!(resolved.source, Sources::Default);
     }
 
+    /// dev-channel 包是 release 构建（发布脚本 `--features dev-channel`），
+    /// 它必须默认连 dev：否则测试包连生产后端，dev 账号登不进去，看不到连接页。
+    #[test]
+    fn a_dev_channel_release_build_defaults_to_dev() {
+        let resolved = resolve(false, true, None, None);
+        assert_eq!(resolved.env, ControlPlaneEnv::Dev);
+        assert_eq!(resolved.base_url, DEV_URL);
+        assert_eq!(resolved.source, Sources::Default);
+    }
+
+    /// dev-channel 只改默认值，不放宽覆盖门槛：URL 覆盖仍只认 debug。
+    #[test]
+    fn dev_channel_does_not_widen_the_override_gate() {
+        let resolved = resolve(
+            false,
+            true,
+            Some("production"),
+            Some("https://example.test"),
+        );
+        assert_eq!(resolved.env, ControlPlaneEnv::Prod);
+        assert_eq!(resolved.base_url, PROD_URL, "release 下 env 覆盖照旧生效");
+        assert_eq!(resolved.source, Sources::EnvOverride);
+
+        let resolved = resolve(false, true, Some("dev"), Some("https://example.test"));
+        assert_eq!(resolved.base_url, DEV_URL, "命中的是默认值，不是覆盖");
+        assert_eq!(resolved.source, Sources::Default);
+    }
+
     #[test]
     fn debug_can_switch_to_production() {
-        let resolved = resolve(true, Some("production"), None);
+        let resolved = resolve(true, false, Some("production"), None);
         assert_eq!(resolved.env, ControlPlaneEnv::Prod);
         assert_eq!(resolved.base_url, PROD_URL);
         assert_eq!(resolved.source, Sources::EnvOverride);
@@ -163,7 +201,7 @@ mod tests {
 
     #[test]
     fn release_ignores_a_dev_override() {
-        let resolved = resolve(false, Some("dev"), None);
+        let resolved = resolve(false, false, Some("dev"), None);
         assert_eq!(resolved.env, ControlPlaneEnv::Prod, "release 不能被骗到测试端点");
         assert_eq!(resolved.base_url, PROD_URL);
         assert_eq!(resolved.source, Sources::Default);
@@ -171,7 +209,7 @@ mod tests {
 
     #[test]
     fn release_accepts_a_redundant_production_override() {
-        let resolved = resolve(false, Some("PRODUCTION"), None);
+        let resolved = resolve(false, false, Some("PRODUCTION"), None);
         assert_eq!(resolved.env, ControlPlaneEnv::Prod);
         assert_eq!(resolved.source, Sources::EnvOverride);
     }
@@ -179,15 +217,15 @@ mod tests {
     #[test]
     fn env_values_are_case_insensitive_and_trimmed() {
         assert_eq!(
-            resolve(true, Some("  DeV  "), None).env,
+            resolve(true, false, Some("  DeV  "), None).env,
             ControlPlaneEnv::Dev
         );
         assert_eq!(
-            resolve(true, Some("Production\n"), None).env,
+            resolve(true, false, Some("Production\n"), None).env,
             ControlPlaneEnv::Prod
         );
         assert_eq!(
-            resolve(true, Some("PRODUCTION"), None).env,
+            resolve(true, false, Some("PRODUCTION"), None).env,
             ControlPlaneEnv::Prod
         );
     }
@@ -195,7 +233,7 @@ mod tests {
     #[test]
     fn invalid_env_values_are_ignored() {
         for value in ["", "staging", "devops", "1", "prod", "production-ish"] {
-            let resolved = resolve(true, Some(value), None);
+            let resolved = resolve(true, false, Some(value), None);
             assert_eq!(resolved.env, ControlPlaneEnv::Dev, "{value:?}");
             assert_eq!(resolved.source, Sources::Default, "{value:?}");
         }
@@ -203,13 +241,18 @@ mod tests {
 
     #[test]
     fn a_debug_url_override_wins_over_everything() {
-        let resolved = resolve(true, Some("production"), Some("https://example.test/api"));
+        let resolved = resolve(
+            true,
+            false,
+            Some("production"),
+            Some("https://example.test/api"),
+        );
         assert_eq!(resolved.env, ControlPlaneEnv::Prod, "env 覆盖仍然生效");
         assert_eq!(resolved.base_url, "https://example.test/api");
         assert_eq!(resolved.source, Sources::UrlOverride);
 
         // 没有 env 覆盖时，env 保持 debug 默认的 Dev。
-        let resolved = resolve(true, None, Some("https://example.test"));
+        let resolved = resolve(true, false, None, Some("https://example.test"));
         assert_eq!(resolved.env, ControlPlaneEnv::Dev);
         assert_eq!(resolved.base_url, "https://example.test");
         assert_eq!(resolved.source, Sources::UrlOverride);
@@ -217,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_release_url_override_is_ignored() {
-        let resolved = resolve(false, None, Some("https://example.test"));
+        let resolved = resolve(false, false, None, Some("https://example.test"));
         assert_eq!(resolved.env, ControlPlaneEnv::Prod);
         assert_eq!(resolved.base_url, PROD_URL);
         assert_eq!(resolved.source, Sources::Default);
@@ -233,7 +276,7 @@ mod tests {
             "https://exa mple.test",
             "example.test",
         ] {
-            let resolved = resolve(true, None, Some(value));
+            let resolved = resolve(true, false, None, Some(value));
             assert_eq!(resolved.base_url, DEV_URL, "{value:?}");
             assert_eq!(resolved.source, Sources::Default, "{value:?}");
         }
