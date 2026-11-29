@@ -4708,6 +4708,29 @@ mod deepseek_save_key_tests {
         apply_saved_deepseek_key(&store, "ok").unwrap();
         assert_eq!(crate::llm::active_id(&store).as_deref(), Some(id.as_str()));
     }
+
+    /// 首启保存 Key 后，设置页读到的列表里应能看到内置 DeepSeek 且 has_key = true。
+    #[test]
+    fn a_saved_key_shows_up_in_the_settings_list() {
+        let store = store();
+        crate::llm::ensure_migrated(&store);
+        crate::secrets::set_secret(
+            &crate::llm::secret_key(crate::llm::PROVIDER_DEEPSEEK),
+            "sk-test-abcdefghijklmnopqrstuvwxyz",
+        )
+        .unwrap();
+        apply_saved_deepseek_key(&store, "ok").unwrap();
+
+        let list = crate::llm::list_json(&store);
+        let providers = list["providers"].as_array().unwrap();
+        let deepseek = providers
+            .iter()
+            .find(|provider| provider["provider_id"] == "deepseek")
+            .expect("内置 DeepSeek 应在列表里");
+        assert_eq!(deepseek["has_key"], true);
+        assert_eq!(deepseek["is_active"], true);
+        assert_eq!(list["active_provider_id"], "deepseek");
+    }
 }
 
 #[cfg(test)]
