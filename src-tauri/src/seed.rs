@@ -1683,9 +1683,9 @@ mod tests {
               {stamp}
               "nodes": [
                 {{ "name": "{tag}-a", "server": "203.0.113.51", "port": 8388,
-                  "method": "aes-256-gcm", "password": "pw-{tag}-a" }},
+                  "method": "aes-256-gcm", "password": "p{tag}a" }},
                 {{ "name": "{tag}-b", "server": "203.0.113.52", "port": 8389,
-                  "method": "aes-256-gcm", "password": "pw-{tag}-b" }}
+                  "method": "aes-256-gcm", "password": "p{tag}b" }}
               ]
             }}"#
         )
