@@ -7534,9 +7534,17 @@ impl VpnToolServices for WiredServices {
         };
 
         if previous.as_deref() == Some(node_id) {
+            let node_name = {
+                let conn = self.store.conn();
+                configs::list_nodes(&conn, config_id)
+                    .ok()
+                    .and_then(|nodes| nodes.into_iter().find(|node| node.id == node_id))
+                    .map(|node| node.name)
+            };
             return Ok(json!({
                 "config_id": config_id,
                 "node_id": node_id,
+                "node_name": node_name,
                 "previous_node_id": previous,
                 "connected": connected,
                 "runtime": if live {
@@ -7567,6 +7575,10 @@ impl VpnToolServices for WiredServices {
                 json!({ "reason": "node_not_in_config" }),
             ));
         }
+        let node_name = members
+            .iter()
+            .find(|node| node.id == node_id)
+            .map(|node| node.name.clone());
 
         // 有任何启动在途都拒绝：隧道正按启动那一刻捕获的节点起来，replace 之后
         // 库里记的节点和实际在跑的会再次分叉。等它连上或断开再改。
@@ -7626,6 +7638,7 @@ impl VpnToolServices for WiredServices {
             return Ok(json!({
                 "config_id": config_id,
                 "node_id": node_id,
+                "node_name": node_name,
                 "previous_node_id": previous,
                 "connected": false,
                 "runtime": Value::Null,
@@ -7726,17 +7739,13 @@ impl VpnToolServices for WiredServices {
             ));
         }
 
-        let node_name = members
-            .iter()
-            .find(|node| node.id == node_id)
-            .map(|node| node.name.clone())
-            .unwrap_or_default();
+        let node_name = node_name.unwrap_or_default();
         // TUN 的 meta 不在 manager 里，单独同步，界面刷新后才显示新节点。
         if connection.tun {
             self.tun.set_current_node(node_id, &node_name);
         } else {
             self.manager
-                .set_plan_node(node_id.to_string(), node_name)
+                .set_plan_node(node_id.to_string(), node_name.clone())
                 .await;
         }
         {
@@ -7769,6 +7778,7 @@ impl VpnToolServices for WiredServices {
         Ok(json!({
             "config_id": config_id,
             "node_id": node_id,
+            "node_name": node_name,
             "previous_node_id": previous,
             "connected": true,
             "runtime": runtime,
@@ -13439,6 +13449,11 @@ mod config_service_tests {
         let switched = services.node_switch(&config_id, &node_id).await.unwrap();
         assert_eq!(switched["connected"], false);
         assert!(switched["runtime"].is_null());
+        assert_eq!(switched["node_name"], "东京");
+
+        // 幂等路径也带名称：content 要说「当前节点「X」没有变化」。
+        let again = services.node_switch(&config_id, &node_id).await.unwrap();
+        assert_eq!(again["node_name"], "东京");
 
         let detail = services
             .config_detail(Some(config_id.clone()))

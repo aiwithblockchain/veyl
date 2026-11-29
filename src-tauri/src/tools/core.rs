@@ -134,10 +134,10 @@ fn summarise_versions(data: &Value) -> String {
             lines.push(format!("- {version} ({channel})"));
         }
         // 升级只能在用户明确要求时发起：可以用 CoreUpgrade（会弹确认卡），
-        // 也可以让用户到「高级设置 → 运行库」手动操作。
+        // 也可以让用户到「设置 › 高级 › 更新与诊断 › 连接程序」手动操作。
         lines.push(
-            "用户明确要求更新运行库时，可用 CoreUpgrade（会先弹确认卡并等待用户选「升级」）；\
-也可以提示用户到「高级设置 → 运行库」手动操作。"
+            "用户明确要求更新后台组件时，可用 CoreUpgrade（会先弹确认卡并等待用户选「升级」）；\
+也可以提示用户到「设置 › 高级 › 更新与诊断 › 连接程序」手动操作。"
                 .to_string(),
         );
     }
@@ -206,8 +206,12 @@ mod version_summary_tests {
         assert!(text.contains("- 1.14.4 (stable)"), "{text}");
         assert!(text.contains("- 1.13.0 (stable)"), "{text}");
         // 升级只能在用户明确要求时发起，且必须经过确认卡。
-        assert!(text.contains("高级设置"), "{text}");
+        assert!(
+            text.contains("设置 › 高级 › 更新与诊断 › 连接程序"),
+            "{text}"
+        );
         assert!(text.contains("CoreUpgrade"), "{text}");
+        assert!(!text.contains("运行库"), "{text}");
         assert!(!text.contains("CoreInstall"), "{text}");
     }
 
@@ -219,7 +223,11 @@ mod version_summary_tests {
         });
         let text = summarise_versions(&data);
         assert!(text.contains("已安装：1.14.4"), "{text}");
-        assert!(text.contains("高级设置"), "{text}");
+        assert!(
+            text.contains("设置 › 高级 › 更新与诊断 › 连接程序"),
+            "{text}"
+        );
+        assert!(!text.contains("运行库"), "{text}");
         assert!(!text.contains("CoreInstall"), "{text}");
     }
 

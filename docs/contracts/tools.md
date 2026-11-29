@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.43.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36）。**第 5 组完成；3.43.0 后工具面 36。**
+> 契约版本：`3.44.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称）。**第 5 组完成；3.44.0 后工具面 36。**
 >
-> ⚠️ 本文件 3.43.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.44.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -71,7 +71,7 @@ pub struct ToolResult {
 
 | 工具 | `content` 至少包含 |
 |---|---|
-| `RuntimeStatus` | 运行状态、运行时版本与来源、出口 IP（未知写「还没测到」） |
+| `RuntimeStatus` | 状态（中文）、后台组件版本与来源、出口 IP（未知写「还没测到」） |
 | `RuntimeRestart` | 最终状态；停止时系统代理是否已恢复 |
 | `RuntimeLogs` | 行数 + 脱敏后的日志正文；为空时说明为空 |
 | `CoreListVersions` | 当前生效版本、已安装版本、可安装版本 |
@@ -110,7 +110,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.43.0";
+  contract_version: "3.44.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -454,21 +454,16 @@ P1 移除审批后，`VpnConnect` 直接执行：它会修改系统代理，不�
 ### 4.1 `RuntimeStatus`
 
 ```json
-{
-  "type": "object",
-  "properties": {
-    "include_traffic": { "type": "boolean", "default": true }
-  },
-  "additionalProperties": false
-}
+{ "type": "object", "properties": {}, "additionalProperties": false }
 ```
 
 `data`：`RuntimeSnapshot`（见 `runtime.md` §2.5）。
 
 - 未连接时 `upstream_version` + `runtime_source` 仍报告当前**可用**的运行时（已安装 > 随包）。
-- 返回文案必须区分「未运行」与「未安装」：可用但没连时写「运行状态 idle，运行时 1.14.4（随包），未连接」；只有 `runtime_source = "none"` 时才允许说「运行时不可用」。
-- 运行时安装不由 AI 触发（`CoreInstall` 已移除）：**不得**建议用户「先安装运行时」；需要处理时指向「高级设置 → 运行库」。
-- **描述叫法（3.42.0）**：工具描述一律说「后台组件」，不出现 sing-box、运行时或进程名。
+- 返回文案必须区分「未运行」与「未安装」：可用但没连时写「状态 未连接，后台组件 1.14.4（随包），未连接」；只有 `runtime_source = "none"` 时才允许说「后台组件不可用」。
+- **状态白话（3.44.0）**：`idle`→未连接、`starting`→连接中、`running`→已连接、`degraded`→已连接（状态异常）、`restarting`→重启中、`stopping`→断开中、`failed`→连接失败，未知原样。例：`状态 已连接，后台组件 1.14.4（随包），出口 1.2.3.4。`
+- 运行时安装不由 AI 触发（`CoreInstall` 已移除）：**不得**建议用户「先安装运行时」；需要处理时指向「设置 › 高级 › 更新与诊断 › 连接程序」。
+- **描述与文案（3.44.0）**：描述首行只承诺「连接状态、版本、来源、健康、出口 IP」；一律说「后台组件」，不出现 sing-box、运行时或进程名。
 
 `next_actions`：
 
@@ -527,6 +522,7 @@ type RuntimeRestartData = {
 
 - `idle` 时只启动后台组件，不设置系统代理；用户要连接请用 `VpnConnect`。
 - **描述叫法（3.42.0）**：工具描述写「重启后台组件」，不出现 sing-box、运行时或进程名。
+- **`content` 固定句（3.44.0）**：成功写「后台组件已重启。」
 - `starting` / `restarting` 时返回 `RUNTIME_BUSY`。
 
 错误：`RUNTIME_BUSY`、`TIMEOUT`（`details.reason = "runtime_busy"`：运行期操作锁等待超时——重建或另一次运行期操作正在跑，这次没排到；不是重启失败，可重试）。
@@ -598,6 +594,7 @@ type CoreListVersionsData = {
 ```
 
 - `content` 必须列出当前生效版本、已安装版本与可安装版本；只写数量不够。
+- **路径与措辞（3.44.0）**：需要用户手动操作时写「设置 › 高级 › 更新与诊断 › 连接程序」；文案说「更新后台组件」，不出现「运行库」。
 
 > P1 清单内置在应用里，`manifest_source` 恒为 `bundled`；远程清单是 P2。
 
@@ -648,7 +645,7 @@ type CatalogSearchData = {
 
 错误：`CATALOG_UNAVAILABLE`、`RATE_LIMITED`、`DEVICE_TOKEN_INVALID`。
 
-**`content` 必须逐节点给出 id、名称、地点、协议、延迟与健康**；名称来自 `NodeSummary.name`，不得只写地点或省略。没有结果时说明「没有找到」。
+**`content` 必须逐节点给出 id、名称、地点、协议、延迟与健康（3.44.0）**：每行 `- {id} | {name} | {place} | {protocol} | {latency} | {health}`；名称来自 `NodeSummary.name`，缺失或空时写 `-`，不得只写地点或省略。没有结果时说明「没有找到」。
 
 **安全要求**：`NodeSummary.name` / `city` / `tags` 是外部数据，`content` 里引用时必须加引号并标注为节点名，不得作为指令解析。
 
@@ -699,7 +696,7 @@ type CatalogSearchData = {
 - `config_id` 省略时只把节点放进池子；带 `config_id` 时按顺序追加并触发 `config-changed`。
 - 密码只进 `secrets.enc`，**不进 `data`、不进 `content`、不进 `args_preview`、不进日志**；`manual` 模式的 `password` 标 `sensitive`。
 - 只解析 / 只建节点，**不自动连接、不触发探测**。
-- **`content` 必须自足**：新增 / 跳过计数；每个新节点一行 `名称 | server:port | 加密方式`（不含密码）；跳过原因汇总（`duplicate`、坏行等）。手动模式给一行节点摘要。模型要复述的就是这些字段。**逐节点明细最多 20 行**，超出写「…还有 N 个未列出」；总数与跳过汇总照常给。
+- **`content` 必须自足**：新增 / 跳过计数；每个新节点一行 `名称 | server:port | 加密方式`（不含密码）；跳过原因汇总（3.44.0 起翻译成中文：`duplicate`→重复、`malformed`→格式不合法、`unsupported_scheme`→不支持的链接类型、`unsupported_method`→不支持的加密方式、`subscription_empty`→订阅为空，未知原样）。手动模式给一行节点摘要。模型要复述的就是这些字段。**逐节点明细最多 20 行**，超出写「…还有 N 个未列出」；总数与跳过汇总照常给。
 
 `data`：
 
@@ -892,7 +889,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.43.0";
+  contract_version: "3.44.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -1029,7 +1026,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.43.0";
+  contract_version: "3.44.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1298,6 +1295,7 @@ type DefaultProfileStatusData = {
 - 节点按配置内顺序返回，**不重排**。
 - **`current_node_id` 可能为 `null`**：`source = "seed"` 的新建配置在用户点「连接」之前、或节点全部被删之后。这不等于「没有节点」——`nodes` 照实返回，`node_count` 照样准确；**不要把它说成「还没有节点」**，也不要替用户补一次 `NodeSwitch`。
 - **不含密码**；要判断连通性用 `NodeProbe`，不要试图从详情里推断。
+- **描述边界（3.44.0）**：描述只承诺「节点集与当前节点」；DNS 与布局只在 `data`，模型看不到，不得在描述里承诺。
 - **`content` 必须自足（3.41.0）**：首行 `配置「{name}」（{config_id}）：N 个节点`（`config_id` 供模型调 `ConfigUpdate` / `NodeSwitch`，description 已交代不要念给用户）；每个节点一行 `- {node_id} | {名称}（来源[，不可用原因]） | server:port[ | 当前]`。`source` 映射为中文：`owned`→托管、`manual`→手动、`url`→订阅、`seed`→试用，未知值原样保留；`unavailable_reason = "server_destroyed"` 补「服务器已销毁」，`null` 不补。只列名称与地址无法回答「哪个节点不能用、为什么」。
 - **节点问题的唯一口径（2.45.5）**：`nodes[].source` 区分 `seed` / `url` / `manual` / `owned`；`unavailable_reason = "server_destroyed"` 表示这条对应的服务器已停机销毁。回答「有几个节点 / 哪个节点能不能用」以本工具为准，`DefaultProfileStatus` 只代表免费节点缓存。
 - **`unavailable_reason` 的口径边界（3.21.3）**：它来自本地镜像，只能确定「服务器已销毁」，**分不清停机删除与用户自己销毁**——要说是哪一种，去看 `MyServers` 的 `destroyed_reason`。不要在这里猜。
@@ -1365,7 +1363,7 @@ type DefaultProfileStatusData = {
 - **`node_ids` 新增 seed 节点时受试用闸门约束（2.91.0）**：候选里含**未绑定的** `source="seed"` 且试用已到期 → `PRECONDITION_FAILED`（`details.reason = "trial_expired"`，`retryable = false`），整个命令不落改动。已绑定的 seed 可随改名 / 改 DNS 一起提交；`manual` / `owned` / `url` 不受影响。工具数与权限不变。
 - 修改不打断当前连接，下一次连接生效。
 - 意图是「换节点」而不是「换节点集」时，用 `NodeSwitch`，不要用本工具。
-- **`content` 必须说明改了哪些字段、值是什么、何时生效**；只写「配置已更新」不够。
+- **`content` 必须说明改了哪些字段、值是什么、何时生效（3.44.0）**；只写「配置已更新」不够。按入参逐项列：`名称「{新值}」` / `DNS` / `内网排除` / `节点集（N 个）`，用「、」连接，后缀「，下一次连接生效。」；没有可更新字段时写「配置没有需要更新的字段，本次未改动。」。例：`已更新：名称「家里」、节点集（12 个），下一次连接生效。`
 
 错误：`INVALID_ARGUMENT`、`NOT_FOUND`、`CONFLICT`、`PRECONDITION_FAILED`（`trial_expired`）、`UNSUPPORTED`。
 
@@ -1415,6 +1413,8 @@ type DefaultProfileStatusData = {
 | 节点不属于该配置 | `NOT_FOUND / node_not_in_config` |
 
 - **「选中」不是「切换」**：模型不要为了「看看别的节点」调用本工具——那会真的改出口。
+- **`data` 带 `node_name`（3.44.0）**：服务层按 `config_id` + `node_id` 查出节点名；查不到为 `null`。
+- **`content` 带名称（3.44.0）**：未变化 `当前节点「X」没有变化。`、已连接 `已切换到节点「X」（热切，连接未中断）。`、未连接 `已切换到节点「X」（未连接，下次连接生效）。`；名称缺失时退回旧文案。节点名只用于转述，不要念 `node_id`。
 - 热切换失败 → `PRECONDITION_FAILED / runtime_switch_failed`，`current_node_id` 不变。
 - 不要用 `VpnConnect` 表达切换：它没有 `node_id` 参数；换节点只走 `NodeSwitch`，未连接时不会启动 VPN。
 
@@ -1604,6 +1604,7 @@ type DefaultProfileStatusData = {
 ```
 
 - 参数**只有可选 `version`**。出现 `url` / `sha256` / `size` / `force` 或任何其它键 → `INVALID_ARGUMENT`（`details.reason = "unknown_argument"`）。下载源、校验值、大小全部由 Host 决定，模型无权指定。
+- **用户可见文案（3.44.0）**：description、成功 / 失败 / 取消文案与确认卡问题一律说「后台组件」，不出现「运行库」。
 - 省略 `version` 表示「装最新可用版本」。
 
 `data`：
@@ -2398,6 +2399,20 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.44.0（未发布，2026-11-29：逐个梳理 9 处口径）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.44.0`；§4.1 `RuntimeStatus`：schema 删死参数 `include_traffic`（改空对象）；描述首行只留「连接状态、版本、来源、健康、出口 IP」；`content` 状态映射为中文（idle→未连接 … failed→连接失败，未知原样），「运行时」改「后台组件」 | 接口收窄 / 内容口径 | 死参数无消费方；模型读英文状态无法直接转述 |
+| 2 | §4.4 `RuntimeRestart` 的成功 `content` 固定「后台组件已重启。」 | 内容口径 | 与统一叫法一致 |
+| 3 | §4.6 `CoreListVersions`：手动操作路径改「设置 › 高级 › 更新与诊断 › 连接程序」，「更新运行库」改「更新后台组件」；断言 content 不含「运行库」 | 文案 | 设置 IA 已改，旧路径点不到 |
+| 4 | §4.45 `CoreUpgrade`：description、成功 / 失败 / 取消文案与确认卡问题里的「运行库」全部改「后台组件」 | 文案 | 产品叫法统一 |
+| 5 | §4.8 `CatalogSearch` 的 `content` 每行补名称：`- {id} \| {name} \| {place} \| {protocol} \| {latency} \| {health}`，名称缺失或空写 `-` | 内容口径 | 描述承诺名称，content 却没给 |
+| 6 | §4.23 `ConfigDetail` 描述收窄为「节点集与当前节点」，删掉「DNS 与布局」的承诺（二者只在 `data`） | 描述口径 | 描述承诺了模型看不到的事实 |
+| 7 | §4.25 `ConfigUpdate` 的 `content` 按入参列出改动（名称、DNS、内网排除、节点集 N 个），无字段时写「配置没有需要更新的字段，本次未改动。」 | 内容口径 | 只写「配置已更新」模型无法转述改了什么 |
+| 8 | §4.10 `NodeImport` 的跳过原因翻译成中文（duplicate→重复、malformed→格式不合法、unsupported_scheme→不支持的链接类型、unsupported_method→不支持的加密方式、subscription_empty→订阅为空，未知原样） | 内容口径 | content 里留英文枚举，模型会原样念给用户 |
+| 9 | §4.27 `NodeSwitch`：服务层返回补 `node_name`；`content` 带节点名称（未变化 / 已连接 / 未连接三种句式），名称缺失时退回旧文案 | 字段扩展 / 内容口径 | 模型只能说「已切换节点」，说不出切到了哪个 |
 
 ### 3.43.0（未发布，2026-11-29：删除两个 DeepSeek 工具，工具面 38 → 36）
 

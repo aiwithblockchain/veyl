@@ -108,6 +108,11 @@ fn summarise_nodes(data: &Value) -> String {
     let mut lines = vec![format!("找到 {} 个节点：", nodes.len())];
     for node in &nodes {
         let id = node.get("id").and_then(Value::as_str).unwrap_or("-");
+        let name = node
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("-");
         let city = node.get("city").and_then(Value::as_str).unwrap_or("");
         let region = node.get("region").and_then(Value::as_str).unwrap_or("");
         let place = if city.is_empty() { region } else { city };
@@ -126,7 +131,7 @@ fn summarise_nodes(data: &Value) -> String {
             .unwrap_or_else(|| "健康未知".to_string());
 
         lines.push(format!(
-            "- {id} | {place} | {protocol} | {latency} | {health}"
+            "- {id} | {name} | {place} | {protocol} | {latency} | {health}"
         ));
     }
     lines.push("目录节点只作参考；本阶段连接使用本地配置里的节点。".to_string());
@@ -158,6 +163,8 @@ mod summarise_tests {
         assert!(text.contains("42ms"));
         assert!(text.contains("健康 98"));
         assert!(text.contains("延迟未知"), "缺延迟时要显式说明");
+        assert!(text.contains("- jp-1 | 东京 01 | 东京 |"), "缺少节点名称：{text}");
+        assert!(text.contains("- sg-1 | 新加坡 01 | 新加坡 |"), "{text}");
     }
 
     #[test]
@@ -176,6 +183,8 @@ mod summarise_tests {
         for forbidden in ["203.0.113.10", "secret-uuid", "credentials", "uuid", "tls"] {
             assert!(!text.contains(forbidden), "content 泄露了 {forbidden}：{text}");
         }
+        // 名称缺失时用 `-` 占位，不能把行结构破坏成少一列。
+        assert!(text.contains("- jp-1 | - | 东京 |"), "{text}");
     }
 
     #[test]

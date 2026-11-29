@@ -596,7 +596,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.43.0",
+                env["contract_version"], "3.44.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -1624,7 +1624,7 @@ async fn node_import_text_reports_imported_and_skipped() {
         "content 缺逐节点行：{content}"
     );
     assert!(
-        content.contains("跳过原因：malformed × 1、unsupported_method × 1。"),
+        content.contains("跳过原因：不支持的加密方式 × 1、格式不合法 × 1。"),
         "content 缺跳过原因汇总：{content}"
     );
     assert_eq!(

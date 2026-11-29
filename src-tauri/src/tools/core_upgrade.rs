@@ -1,4 +1,4 @@
-//! `CoreUpgrade`：AI 代劳运行库升级，必须经过 Host 确认卡。
+//! `CoreUpgrade`：AI 代劳后台组件升级，必须经过 Host 确认卡。
 //!
 //! 结构性约束：工具自己**没有**直接下载的入口。它只能先查更新、再弹
 //! `core_upgrade_confirm`，用户逐字选「升级」后才调用同一个 `core_upgrade`。
@@ -42,7 +42,7 @@ impl Tool for CoreUpgradeTool {
     }
 
     fn description(&self) -> &str {
-        "仅在用户明确要求更新运行库时使用：检查官方更新并弹确认卡，用户逐字选「升级」后才会下载安装。\
+        "仅在用户明确要求更新后台组件时使用：检查官方更新并弹确认卡，用户逐字选「升级」后才会下载安装。\
 询问版本、排查连接、给安装建议都不得调用本工具。\n说「新版本」「下次连接生效」，不出现清单、sha256、URL。"
     }
 
@@ -104,10 +104,10 @@ impl CoreUpgradeTool {
 
         // ---- 先查网络，再比较版本。本机信息不联网，失败时也能带上当前版本 ----
         let info = self.services.core_info().await.map_err(|error| {
-            AivpnError::new("INTERNAL", format!("读取运行库信息失败：{error}"))
+            AivpnError::new("INTERNAL", format!("读取后台组件信息失败：{error}"))
         })?;
         let current = current_version(&info).ok_or_else(|| {
-            AivpnError::new("NOT_FOUND", "读不到当前运行库版本，升级没有发起")
+            AivpnError::new("NOT_FOUND", "读不到当前后台组件版本，升级没有发起")
         })?;
         let restart_required = info
             .get("restart_required")
@@ -117,7 +117,7 @@ impl CoreUpgradeTool {
 
         let Some(target) = pick_target(&check, &current, requested.as_deref())? else {
             return Ok(ToolOutcome::ok(
-                format!("运行库 {current} 已是最新版本，没有需要下载的内容。"),
+                format!("后台组件 {current} 已是最新版本，没有需要下载的内容。"),
                 json!({
                     "job_id": null,
                     "current_version": current,
@@ -314,7 +314,7 @@ impl CoreUpgradeTool {
             "大小未知".to_string()
         };
         let question = format!(
-            "运行库当前 {current}，可升级到 {}。下载 {size}，来源：官方更新。{}。\n是否升级？",
+            "后台组件当前 {current}，可升级到 {}。下载 {size}，来源：官方更新。{}。\n是否升级？",
             target.version,
             effective_text(restart_required, connected)
         );
@@ -434,7 +434,7 @@ fn pick_target(
 ) -> Result<Option<Target>, AivpnError> {
     let current_text = current.to_string();
     let current = semver::Version::parse(&current_text)
-        .map_err(|_| AivpnError::new("INTERNAL", "当前运行库版本号不是 semver，无法比较"))?;
+        .map_err(|_| AivpnError::new("INTERNAL", "当前后台组件版本号不是 semver，无法比较"))?;
     let mut candidates: Vec<(semver::Version, Target)> = check
         .get("candidates")
         .and_then(Value::as_array)

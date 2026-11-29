@@ -41,7 +41,7 @@ impl Tool for RuntimeStatusTool {
     }
 
     fn description(&self) -> &str {
-        "读取后台组件的状态快照（进程、版本、来源、健康、出口 IP、流量、连接数）。\
+        "读取后台组件的状态快照（连接状态、版本、来源、健康、出口 IP）。\
 未连接时也会报告当前可用的后台组件版本与来源；只有确实没有可用版本时才会说不可用。\
 后台组件随安装包自带，AI 不需要也不能安装它。只读。\n一律说「后台组件」，不出现 runtime、sing-box、进程名。"
     }
@@ -51,13 +51,7 @@ impl Tool for RuntimeStatusTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "include_traffic": { "type": "boolean", "default": true }
-            },
-            "additionalProperties": false
-        })
+        json!({ "type": "object", "properties": {}, "additionalProperties": false })
     }
 
     async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
@@ -110,6 +104,19 @@ fn source_label(source: &str) -> &'static str {
     }
 }
 
+fn state_label(state: &str) -> &str {
+    match state {
+        "idle" => "未连接",
+        "starting" => "连接中",
+        "running" => "已连接",
+        "degraded" => "已连接（状态异常）",
+        "restarting" => "重启中",
+        "stopping" => "断开中",
+        "failed" => "连接失败",
+        other => other,
+    }
+}
+
 /// 「未运行」与「未安装」是两件事：前者只说明没有连接，后者才代表运行时不可用。
 fn summary(snapshot: &Value) -> String {
     let state = snapshot
@@ -125,10 +132,10 @@ fn summary(snapshot: &Value) -> String {
 
     let runtime = match version {
         Some(version) if source != "none" => {
-            format!("运行时 {version}（{}）", source_label(source))
+            format!("后台组件 {version}（{}）", source_label(source))
         }
-        Some(version) => format!("运行时 {version}"),
-        None => "运行时不可用".to_string(),
+        Some(version) => format!("后台组件 {version}"),
+        None => "后台组件不可用".to_string(),
     };
 
     if connected {
@@ -137,9 +144,9 @@ fn summary(snapshot: &Value) -> String {
             .and_then(|health| health.get("exit_ip"))
             .and_then(Value::as_str)
             .unwrap_or("未知");
-        format!("运行状态 {state}，{runtime}，出口 {exit_ip}。")
+        format!("状态 {}，{runtime}，出口 {exit_ip}。", state_label(state))
     } else {
-        format!("运行状态 {state}，{runtime}，未连接。")
+        format!("状态 {}，{runtime}。", state_label(state))
     }
 }
 
@@ -188,7 +195,7 @@ lifecycle_tool!(
     RuntimeRestartTool,
     "RuntimeRestart",
     "重启后台组件，用于应用新配置或恢复异常状态。\n一律说「后台组件」，不出现 runtime、sing-box、进程名。",
-    "运行时已重启。",
+    "后台组件已重启。",
     runtime_restart,
     None
 );
@@ -320,7 +327,7 @@ mod status_summary_tests {
             "runtime_source": "bundled",
             "health": { "exit_ip": null }
         }));
-        assert_eq!(text, "运行状态 idle，运行时 1.14.4（随包），未连接。");
+        assert_eq!(text, "状态 未连接，后台组件 1.14.4（随包）。");
         assert!(!text.contains("未安装"), "{text}");
         assert!(!text.contains("不可用"), "{text}");
     }
@@ -333,7 +340,7 @@ mod status_summary_tests {
             "runtime_source": "installed",
             "health": { "exit_ip": null }
         }));
-        assert_eq!(text, "运行状态 failed，运行时 1.15.0（已安装），未连接。");
+        assert_eq!(text, "状态 连接失败，后台组件 1.15.0（已安装）。");
     }
 
     /// 只有确实没有可用运行时（`runtime_source = none`）才可以说不可用。
@@ -345,7 +352,7 @@ mod status_summary_tests {
             "runtime_source": "none",
             "health": { "exit_ip": null }
         }));
-        assert_eq!(text, "运行状态 idle，运行时不可用，未连接。");
+        assert_eq!(text, "状态 未连接，后台组件不可用。");
         assert!(!text.contains("未安装"), "{text}");
     }
 
@@ -359,7 +366,7 @@ mod status_summary_tests {
         }));
         assert_eq!(
             text,
-            "运行状态 running，运行时 1.14.4（随包），出口 203.0.113.9。"
+            "状态 已连接，后台组件 1.14.4（随包），出口 203.0.113.9。"
         );
     }
 }

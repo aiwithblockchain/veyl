@@ -91,6 +91,31 @@ fn summarise_detail(data: &Value) -> String {
     lines.join("\n")
 }
 
+/// 模型只读 content：改了哪些字段必须在这里列出来，不能只说「已更新」。
+fn config_update_content(input: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(name) = input.get("name").and_then(Value::as_str) {
+        parts.push(format!("名称「{name}」"));
+    }
+    if input.get("dns").is_some_and(|value| !value.is_null()) {
+        parts.push("DNS".to_string());
+    }
+    if input
+        .get("tun_excludes")
+        .is_some_and(|value| !value.is_null())
+    {
+        parts.push("内网排除".to_string());
+    }
+    if let Some(node_ids) = input.get("node_ids").and_then(Value::as_array) {
+        parts.push(format!("节点集（{} 个）", node_ids.len()));
+    }
+    if parts.is_empty() {
+        "配置没有需要更新的字段，本次未改动。".to_string()
+    } else {
+        format!("已更新：{}，下一次连接生效。", parts.join("、"))
+    }
+}
+
 pub struct ConfigDetailTool {
     services: Arc<dyn VpnToolServices>,
 }
@@ -108,7 +133,7 @@ impl Tool for ConfigDetailTool {
     }
 
     fn description(&self) -> &str {
-        "读取一套配置的节点集、DNS 与布局；不传 config_id 就是当前配置。\n\
+        "读取一套配置的节点集与当前节点；不传 config_id 就是当前配置。\n\
          回答「我有几个节点」「当前用的是哪个」时直接不带 id 调用；要测连通性用 NodeProbe。\n\
          配置 ID 只用于你自己匹配，不要念给用户。"
     }
@@ -272,7 +297,7 @@ impl Tool for ConfigUpdateTool {
         {
             Ok(data) => {
                 let facts: Vec<Fact> = config_name_fact(&data).into_iter().collect();
-                ToolOutcome::ok("配置已更新，下一次连接生效。", data).with_facts(facts)
+                ToolOutcome::ok(config_update_content(&input), data).with_facts(facts)
             }
             Err(error) => ToolOutcome::fail(failure(error)).with_changed(Changed::Unknown),
         };
@@ -282,6 +307,34 @@ impl Tool for ConfigUpdateTool {
 
 pub struct NodeSwitchTool {
     services: Arc<dyn VpnToolServices>,
+}
+
+/// 模型只读 content：切换到了哪个节点要说名称；名称缺失时退回旧文案。
+fn node_switch_content(data: &Value) -> String {
+    let connected = data.get("connected").and_then(Value::as_bool).unwrap_or(false);
+    let node = data.get("node_id").and_then(Value::as_str);
+    let unchanged = node.is_some()
+        && node == data.get("previous_node_id").and_then(Value::as_str);
+    let name = data
+        .get("node_name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty());
+    if unchanged {
+        match name {
+            Some(name) => format!("当前节点「{name}」没有变化。"),
+            None => "当前节点没有变化。".to_string(),
+        }
+    } else if connected {
+        match name {
+            Some(name) => format!("已切换到节点「{name}」（热切，连接未中断）。"),
+            None => "已切换节点（热切，连接未中断）。".to_string(),
+        }
+    } else {
+        match name {
+            Some(name) => format!("已切换到节点「{name}」（未连接，下次连接生效）。"),
+            None => "已切换当前节点（未连接，未启动 VPN）。".to_string(),
+        }
+    }
 }
 
 impl NodeSwitchTool {
@@ -340,29 +393,20 @@ impl Tool for NodeSwitchTool {
                 let node = data.get("node_id").and_then(Value::as_str);
                 let unchanged = node.is_some()
                     && node == data.get("previous_node_id").and_then(Value::as_str);
-                let (summary, facts) = if unchanged {
-                    (
-                        "当前节点没有变化。",
-                        vec![Fact::with_params(
-                            FactKey::ConnectionState,
-                            json!({ "state": "unchanged" }),
-                        )],
-                    )
+                let facts = if unchanged {
+                    vec![Fact::with_params(
+                        FactKey::ConnectionState,
+                        json!({ "state": "unchanged" }),
+                    )]
                 } else if connected {
-                    (
-                        "已切换节点（热切，连接未中断）。",
-                        vec![Fact::with_params(
-                            FactKey::ConnectionState,
-                            json!({ "state": "intact" }),
-                        )],
-                    )
+                    vec![Fact::with_params(
+                        FactKey::ConnectionState,
+                        json!({ "state": "intact" }),
+                    )]
                 } else {
-                    (
-                        "已切换当前节点（未连接，未启动 VPN）。",
-                        vec![Fact::new(FactKey::EffectNextConnect)],
-                    )
+                    vec![Fact::new(FactKey::EffectNextConnect)]
                 };
-                ToolOutcome::ok(summary, data).with_display(facts, Changed::None)
+                ToolOutcome::ok(node_switch_content(&data), data).with_display(facts, Changed::None)
             }
             Err(error) => ToolOutcome::fail(failure(error)).with_changed(Changed::Unknown),
         };
@@ -486,6 +530,18 @@ impl Tool for NodeProbeTool {
 /// content 里逐节点明细的上限：订阅可达 1 MB，不能把模型上下文吃满。
 const IMPORT_CONTENT_MAX_NODES: usize = 20;
 
+/// 跳过原因给模型看的中文；未知值原样保留。
+fn skip_reason_text(reason: &str) -> &str {
+    match reason {
+        "duplicate" => "重复",
+        "malformed" => "格式不合法",
+        "unsupported_scheme" => "不支持的链接类型",
+        "unsupported_method" => "不支持的加密方式",
+        "subscription_empty" => "订阅为空",
+        other => other,
+    }
+}
+
 /// 逐节点一行 + 跳过原因汇总 + 末尾计数：模型只看得到 content（`tools.md` §4.10）。
 fn import_outcome(data: Value) -> ToolOutcome {
     let imported = data.get("imported").and_then(Value::as_i64).unwrap_or(0);
@@ -526,10 +582,9 @@ fn import_outcome(data: Value) -> ToolOutcome {
         let mut counts: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         for item in &skipped_items {
-            let reason = item
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
+            let reason = skip_reason_text(
+                item.get("reason").and_then(Value::as_str).unwrap_or("unknown"),
+            );
             *counts.entry(reason.to_string()).or_default() += 1;
         }
         let summary = counts
@@ -870,6 +925,87 @@ mod tests {
         assert!(content.contains("订阅节点（订阅）"), "{content}");
         assert!(content.contains("未知来源（other）"), "{content}");
         assert!(content.contains("1.2.3.4:443 | 当前"), "{content}");
+    }
+
+    /// ConfigUpdate 的 content 要列出改了什么，不能只说「已更新」。
+    #[test]
+    fn config_update_content_lists_the_fields_that_changed() {
+        assert_eq!(
+            config_update_content(&json!({
+                "config_id": "cfg_1", "name": "家里", "node_ids": ["a", "b"]
+            })),
+            "已更新：名称「家里」、节点集（2 个），下一次连接生效。"
+        );
+        assert_eq!(
+            config_update_content(&json!({
+                "config_id": "cfg_1", "dns": {}, "tun_excludes": []
+            })),
+            "已更新：DNS、内网排除，下一次连接生效。"
+        );
+        assert_eq!(
+            config_update_content(&json!({ "config_id": "cfg_1" })),
+            "配置没有需要更新的字段，本次未改动。"
+        );
+    }
+
+    /// NodeSwitch 的 content 带节点名称；名称缺失时退回旧文案。
+    #[test]
+    fn node_switch_content_names_the_target_node() {
+        assert_eq!(
+            node_switch_content(&json!({
+                "node_id": "n1", "node_name": "东京 01",
+                "previous_node_id": "n0", "connected": true
+            })),
+            "已切换到节点「东京 01」（热切，连接未中断）。"
+        );
+        assert_eq!(
+            node_switch_content(&json!({
+                "node_id": "n1", "node_name": "东京 01",
+                "previous_node_id": "n1", "connected": false
+            })),
+            "当前节点「东京 01」没有变化。"
+        );
+        assert_eq!(
+            node_switch_content(&json!({
+                "node_id": "n1", "node_name": "东京 01",
+                "previous_node_id": "n0", "connected": false
+            })),
+            "已切换到节点「东京 01」（未连接，下次连接生效）。"
+        );
+        assert_eq!(
+            node_switch_content(&json!({
+                "node_id": "n1", "previous_node_id": "n0", "connected": true
+            })),
+            "已切换节点（热切，连接未中断）。"
+        );
+    }
+
+    /// 跳过原因进 content 前要翻译成中文；未知值原样保留。
+    #[test]
+    fn import_skip_reasons_are_translated_for_the_model() {
+        let outcome = import_outcome(json!({
+            "imported": 0,
+            "skipped": [
+                { "reason": "duplicate" },
+                { "reason": "malformed" },
+                { "reason": "unsupported_scheme" },
+                { "reason": "unsupported_method" },
+                { "reason": "subscription_empty" },
+                { "reason": "weird" }
+            ],
+            "nodes": []
+        }));
+        let content = outcome.summary;
+        for expected in [
+            "重复 × 1",
+            "格式不合法 × 1",
+            "不支持的链接类型 × 1",
+            "不支持的加密方式 × 1",
+            "订阅为空 × 1",
+            "weird × 1",
+        ] {
+            assert!(content.contains(expected), "缺少 {expected}：{content}");
+        }
     }
 
     fn context() -> ToolContext {
