@@ -722,6 +722,14 @@ export const zh = {
   "scope.suffix.afterConnect": "连接后生效。",
   "scope.suffix.regionChanged": "地区已改，下次连接生效。",
 
+  // 应用自动升级（与运行库升级分开：那是 sing-box，这是 App 本身）
+  "update.readyTitle": "新版本 v{version} 已就绪",
+  "update.readyTitleNoVersion": "新版本已就绪",
+  "update.restartNote": "重启会断开当前连接。",
+  "update.install": "重启并更新",
+  "update.later": "稍后",
+  "update.installing": "正在完成更新…",
+
   // 运行库升级
   "upgrade.row.label": "连接程序",
   "upgrade.row.help": "真正建立连接的程序。",
@@ -1197,6 +1205,13 @@ export const zh = {
   "settings.advanced.resetTitle": "重置网络",
   "settings.advanced.restartOnboarding": "重新运行引导",
   "settings.advanced.version": "版本",
+  "settings.update.check": "检查更新",
+  "settings.update.checking": "检查中…",
+  "settings.update.downloading": "正在下载更新 {percent}%",
+  "settings.update.downloadingAria": "正在下载更新…",
+  "settings.update.failed": "没能检查更新。",
+  "settings.update.failedWithReason": "没能检查更新：{reason}",
+  "settings.update.ready": "新版本已就绪",
   "settings.ai.builtin": "内置",
   "settings.ai.current": "当前",
   "settings.ai.empty": "还没有服务。可以从下面的预设一键添加。",

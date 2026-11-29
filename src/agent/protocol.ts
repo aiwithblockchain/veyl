@@ -43,6 +43,9 @@ export const AGENT_EVENTS = {
   trialExpired: "trial-expired",
   settingsPoint: "settings-point",
   stageSelect: "stage-select",
+  appUpdateProgress: "app-update-progress",
+  appUpdateReady: "app-update-ready",
+  appUpdateFailed: "app-update-failed",
 } as const;
 
 export type AgentEventName = (typeof AGENT_EVENTS)[keyof typeof AGENT_EVENTS];
@@ -86,6 +89,9 @@ export const APP_EVENT_NAMES = [
   AGENT_EVENTS.trialExpired,
   AGENT_EVENTS.settingsPoint,
   AGENT_EVENTS.stageSelect,
+  AGENT_EVENTS.appUpdateProgress,
+  AGENT_EVENTS.appUpdateReady,
+  AGENT_EVENTS.appUpdateFailed,
 ] as const;
 
 /* ------------------------------------------------------------------ */
@@ -379,6 +385,39 @@ export interface CoreUpgradeFinishedPayload {
   version?: string | null;
   /** 任务发起方；agent 表示由对话发起，ui 表示设置页。 */
   origin?: "ui" | "agent" | null;
+  emitted_at?: string;
+}
+
+/** 应用更新包后台下载进度（events.md §4.29）；下载完成前界面上不出现任何提示。 */
+export interface AppUpdateProgressPayload {
+  contract_version?: typeof CONTRACT_VERSION;
+  /** 0–100；响应没有 Content-Length 时为 null。 */
+  percent: number | null;
+  downloaded: number;
+  total: number | null;
+  emitted_at?: string;
+}
+
+/** 更新包已下载完成、验签通过并落盘（events.md §4.30）。 */
+export interface AppUpdateReadyPayload {
+  contract_version?: typeof CONTRACT_VERSION;
+  version: string;
+  notes: string | null;
+  size: number;
+  emitted_at?: string;
+}
+
+/** 检查 / 下载 / 安装失败（events.md §4.31）；只有 manual 时才向用户展示原因。 */
+export interface AppUpdateFailedPayload {
+  contract_version?: typeof CONTRACT_VERSION;
+  code:
+    | "CHECK_FAILED"
+    | "DOWNLOAD_FAILED"
+    | "SIGNATURE_INVALID"
+    | "INSTALL_FAILED"
+    | "UPDATE_NOT_READY";
+  message: string;
+  manual: boolean;
   emitted_at?: string;
 }
 
@@ -939,6 +978,9 @@ export interface AgentEventMap {
   [AGENT_EVENTS.trialExpired]: TrialExpiredPayload;
   [AGENT_EVENTS.settingsPoint]: SettingsPointPayload;
   [AGENT_EVENTS.stageSelect]: StageSelectPayload;
+  [AGENT_EVENTS.appUpdateProgress]: AppUpdateProgressPayload;
+  [AGENT_EVENTS.appUpdateReady]: AppUpdateReadyPayload;
+  [AGENT_EVENTS.appUpdateFailed]: AppUpdateFailedPayload;
 }
 
 export type AgentEvent = {

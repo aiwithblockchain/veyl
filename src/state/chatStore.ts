@@ -854,6 +854,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         case AGENT_EVENTS.trialExpired:
         case AGENT_EVENTS.settingsPoint:
         case AGENT_EVENTS.stageSelect:
+        // 应用更新事件由 src/update/client.ts 自己订阅；这里保持无副作用。
+        case AGENT_EVENTS.appUpdateProgress:
+        case AGENT_EVENTS.appUpdateReady:
+        case AGENT_EVENTS.appUpdateFailed:
           return state;
 
         default:

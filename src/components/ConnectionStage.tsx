@@ -29,6 +29,8 @@ import { nodeUnreachableAsk } from "../ui/assistantPrompts";
 import type { ActionCard } from "../ui/actionCard";
 import { useT } from "../i18n";
 import { errorText } from "../i18n/errorText";
+import type { AppUpdateController } from "../update/types";
+import { UpdateBanner } from "../update/UpdateBanner";
 import { StageQuickToggles, type ModeSwitchResult } from "./StageQuickToggles";
 
 interface Props {
@@ -77,6 +79,8 @@ interface Props {
     /** 只有试用流程测过速、标「最快」是实话；其它来路默认不标。 */
     markFastest?: boolean;
   } | null;
+  /** 自动升级：只在下载完成（ready）且用户没点「稍后」时出现提示条。 */
+  update?: AppUpdateController | null;
   /** 预选应用后通知 Host 消费掉，避免切走再回来二次应用。 */
   onPreselectApplied?: (nonce: number) => void;
   /** 测速当前分组里的这些节点（只读，不改选中）。 */
@@ -215,6 +219,7 @@ export function ConnectionStage({
   pendingServerNodes = [],
   balanceRunway = null,
   onOpenAccount,
+  update = null,
 }: Props) {
   const t = useT();
   const [now, setNow] = useState(() => Date.now());
@@ -1303,6 +1308,7 @@ export function ConnectionStage({
   return (
     <main className="connection-stage" aria-label={t("console.aria.main")}>
       <div className="connection-stage__col">
+        <div className="stage-top">
         <div className="stage-hero">
           <section className="stage-band" aria-live="polite">
             <p className="sr-only" role="status">
@@ -1448,6 +1454,15 @@ export function ConnectionStage({
                 : t("console.balanceRunwayEmpty")}
             </button>
           ) : null}
+        </div>
+
+        {update && update.snapshot.status === "ready" && !update.dismissed ? (
+          <UpdateBanner
+            version={update.snapshot.version}
+            onInstall={update.install}
+            onLater={update.dismiss}
+          />
+        ) : null}
         </div>
 
         <div className="stage-content">

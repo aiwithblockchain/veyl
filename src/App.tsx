@@ -90,6 +90,7 @@ import { ASSISTANT_MIN, RAIL_MIN } from "./ui/layout";
 import { IconConsole, IconServer, IconSliders } from "./components/icons";
 import { AccountAvatar } from "./components/AccountAvatar";
 import { usePaneLayout } from "./ui/usePaneLayout";
+import { useAppUpdate } from "./update/useAppUpdate";
 import { activeSession, chatReducer, createInitialState, createSession, nextId } from "./state/chatStore";
 import { t as translate, useT } from "./i18n";
 import type { MessageKey } from "./i18n";
@@ -360,6 +361,8 @@ function readInitialPanelOpen(): boolean {
 export default function App() {
   const t = useT();
   const bridge = useMemo(() => getAgentBridge(), []);
+  /** 自动升级：下载完成前完全静默，状态在这里统一持有。 */
+  const appUpdate = useAppUpdate();
   const [state, dispatch] = useReducer(chatReducer, undefined, createInitialState);
   // 输入框草稿存在 App：咨询模式切换会让助手搬进弹层并重挂载，草稿不能跟着丢。
   // 只存一份，和改动前单实例 Composer 的行为一致（切会话也保留）。
@@ -2923,6 +2926,20 @@ export default function App() {
     />
   );
 
+  // 升级状态没读回来之前不渲染主界面：启动自动安装时窗口会闪一下重启，别让人以为崩溃。
+  if (!appUpdate.loaded) {
+    return <div className="app-boot" aria-hidden />;
+  }
+
+  // 启动时后端正在安装上次留下的更新包：先给一句话，避免窗口闪一下被当成崩溃。
+  if (appUpdate.snapshot.status === "installing") {
+    return (
+      <div className="app-boot app-boot--update" role="status">
+        {t("update.installing")}
+      </div>
+    );
+  }
+
   if (!onboardingLoaded) {
     return <div className="app-boot" aria-hidden />;
   }
@@ -2987,6 +3004,9 @@ export default function App() {
             onClick={() => openSettings()}
           >
             <IconSliders size={18} />
+            {appUpdate.snapshot.status === "ready" ? (
+              <span className="activity__dot" aria-hidden="true" />
+            ) : null}
           </button>
           <button
             type="button"
@@ -3233,6 +3253,7 @@ export default function App() {
               : null
           }
           onOpenAccount={() => openAccount()}
+          update={appUpdate}
         />
       ) : (
         <StartChoice
@@ -3374,6 +3395,7 @@ export default function App() {
         }}
         onReportProblem={handleReportProblem}
         reportBusy={reportOpening}
+        update={appUpdate}
         onAskAi={(text, section) => {
           if (!requireAi()) return;
           setSettingsSection(section);

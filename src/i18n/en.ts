@@ -756,6 +756,14 @@ export const en: Record<MessageKey, string> = {
   "scope.suffix.afterConnect": "Takes effect after connecting.",
   "scope.suffix.regionChanged": "Region changed. Takes effect on the next connection.",
 
+  // App auto-update (separate from the runtime upgrade below: that one is sing-box)
+  "update.readyTitle": "Version {version} is ready",
+  "update.readyTitleNoVersion": "A new version is ready",
+  "update.restartNote": "Restarting will disconnect your current connection.",
+  "update.install": "Restart and update",
+  "update.later": "Later",
+  "update.installing": "Finishing update…",
+
   // Runtime upgrade
   "upgrade.row.label": "Runtime",
   "upgrade.row.help": "The program that actually makes the connection.",
@@ -1275,6 +1283,13 @@ export const en: Record<MessageKey, string> = {
   "settings.advanced.resetTitle": "Reset network",
   "settings.advanced.restartOnboarding": "Run onboarding again",
   "settings.advanced.version": "Version",
+  "settings.update.check": "Check for updates",
+  "settings.update.checking": "Checking…",
+  "settings.update.downloading": "Downloading update {percent}%",
+  "settings.update.downloadingAria": "Downloading update…",
+  "settings.update.failed": "Couldn't check for updates.",
+  "settings.update.failedWithReason": "Couldn't check for updates: {reason}",
+  "settings.update.ready": "New version ready",
   "settings.ai.builtin": "Built-in",
   "settings.ai.current": "Current",
   "settings.ai.empty": "No services yet. Add one from a preset below.",

@@ -34,6 +34,8 @@ import { IconClose } from "./icons";
 import { RuntimeUpgradeRow, useRuntimeUpgrade } from "./RuntimeUpgrade";
 import { TunDiagnosticsRow } from "./TunDiagnostics";
 import { TunHelperRow, useTunHelper } from "./TunHelper";
+import type { AppUpdateController } from "../update/types";
+import { UpdateSettingsRow } from "../update/UpdateSettingsRow";
 
 interface Props {
   open: boolean;
@@ -98,6 +100,8 @@ interface Props {
   lastSyncedAt?: number | null;
   /** 试用状态；null = 尚未读到或旧后端，按未过期处理。 */
   trial?: TrialStatusData | null;
+  /** 应用自动升级：版本行的手动检查与「重启并更新」。 */
+  update?: AppUpdateController | null;
 }
 
 type SectionId = "ai" | "network" | "advanced";
@@ -711,6 +715,7 @@ export function Settings({
   syncIntervalUnsaved = false,
   lastSyncedAt = null,
   trial = null,
+  update = null,
 }: Props) {
   const t = useT();
   const connected = runtime.state === "running" || runtime.state === "degraded";
@@ -2653,7 +2658,21 @@ export function Settings({
               <div>
                 <div className="settings-row__label">{t("settings.advanced.version")}</div>
                 <div className="settings-row__value num">v{appVersion ?? "—"}</div>
+                {update?.snapshot.status === "error" ? (
+                  <p className="settings-note settings-feedback settings-feedback--error">
+                    {update.snapshot.error
+                      ? t("settings.update.failedWithReason", {
+                          reason: update.snapshot.error,
+                        })
+                      : t("settings.update.failed")}
+                  </p>
+                ) : null}
               </div>
+              {update ? (
+                <div className="settings-row__aside">
+                  <UpdateSettingsRow update={update} />
+                </div>
+              ) : null}
             </div>
 
             <p className="settings-note">
