@@ -1309,6 +1309,13 @@ export function ConnectionStage({
     <main className="connection-stage" aria-label={t("console.aria.main")}>
       <div className="connection-stage__col">
         <div className="stage-top">
+        {update && update.snapshot.status === "ready" && !update.dismissed ? (
+          <UpdateBanner
+            version={update.snapshot.version}
+            onInstall={update.install}
+            onLater={update.dismiss}
+          />
+        ) : null}
         <div className="stage-hero">
           <section className="stage-band" aria-live="polite">
             <p className="sr-only" role="status">
@@ -1455,14 +1462,6 @@ export function ConnectionStage({
             </button>
           ) : null}
         </div>
-
-        {update && update.snapshot.status === "ready" && !update.dismissed ? (
-          <UpdateBanner
-            version={update.snapshot.version}
-            onInstall={update.install}
-            onLater={update.dismiss}
-          />
-        ) : null}
         </div>
 
         <div className="stage-content">

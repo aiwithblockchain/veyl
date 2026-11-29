@@ -1673,6 +1673,8 @@ body[data-resizing] {
 .settings-feedback {
   margin: 0;
   font-size: 13px;
+  /* 失败原因里常有临时目录这类无空格长串，不折行会把右侧动作区挤出可视范围。 */
+  overflow-wrap: anywhere;
 }
 
 .settings-feedback--ok {
@@ -1712,6 +1714,11 @@ body[data-resizing] {
 /* 行右侧的按钮不被说明压缩：长文案折行，按钮保持单行。 */
 .settings-row > .btn {
   flex: 0 0 auto;
+}
+
+/* 左侧说明要能收缩，否则无空格长串（路径、错误码）会把右侧动作区顶出可视范围。 */
+.settings-row > div {
+  min-width: 0;
 }
 
 .settings-row__btn--wide {
