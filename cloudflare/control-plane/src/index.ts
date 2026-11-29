@@ -11,6 +11,7 @@ import { handleMobile } from "./mobile";
 import { handleIssues, siteBase } from "./issues";
 import { handleRules } from "./rules";
 import { handleSeed } from "./seed";
+import { handleUpdate } from "./update";
 import { handleStripeWebhook } from "./webhooks/stripe";
 import { retrieveCheckoutSession } from "./payments/stripe";
 
@@ -460,6 +461,10 @@ ${check}
   // 国内分流规则集：公开只读，随 Worker 打包；sing-box profile 的 rule_set 从这里拉。
   const rulesResponse = handleRules(request);
   if (rulesResponse) return rulesResponse;
+
+  // 应用自动升级：清单与下载跳转，公开只读，绝不能套登录/设备校验（app-auto-update.md §4.2）。
+  const updateResponse = await handleUpdate(request, env);
+  if (updateResponse) return updateResponse;
 
   // 免费节点种子：匿名只读，正文来自 D1 `seed_payload`（seed-publishing.md §2）。
   const seedResponse = await handleSeed(request, env);
