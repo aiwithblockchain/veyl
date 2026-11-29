@@ -183,7 +183,7 @@ const MOCK_MOBILE_QR =
 
 /** 演示数据：示例串不是令牌，界面也不会把它渲染成文本。 */
 function mockMobileExport(nodeCount: number): MobileExportData {
-  const token = "demo-token";
+  const token = "demo-token"; // secret-scan:allow 测试夹具
   return {
     state: "ok",
     node_count: nodeCount,
@@ -815,6 +815,10 @@ export class MockAgentBridge implements AgentBridge {
 
   async myServerLogout() {
     return this.myServers.logout();
+  }
+
+  async myServersForgetOwned() {
+    return { ok: true };
   }
 
   async myServerWallet() {

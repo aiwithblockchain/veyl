@@ -1992,6 +1992,11 @@ export class TauriAgentBridge implements AgentBridge {
     return account;
   }
 
+  async myServersForgetOwned(): Promise<{ ok: boolean }> {
+    const reply = await call<unknown>("my_servers_forget_owned");
+    return { ok: Boolean((reply as { ok?: unknown } | null)?.ok) };
+  }
+
   async myServerWallet(): Promise<MyServerWallet> {
     const wallet = normalizeMyServerWallet(
       await call<unknown>("my_server_wallet"),

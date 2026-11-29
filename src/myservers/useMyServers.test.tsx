@@ -61,6 +61,7 @@ function makeBridge(listRef: { current: MyServer[] }) {
       account_kind: "device",
       session_expires_at: null,
     })),
+    myServersForgetOwned: vi.fn(async () => ({ ok: true })),
     myServerLoginVerify: vi.fn(async (email: string) => ({
       logged_in: true,
       email,
@@ -1797,5 +1798,116 @@ describe("进入服务器页的静默重读", () => {
     });
     expect(view.result.current.catalog).not.toBeNull();
     expect(view.result.current.catalogError).toBe(false);
+  });
+});
+
+describe("未登录时清理托管节点", () => {
+  const LOGGED_OUT: MyServerAccount = {
+    logged_in: false,
+    email: null,
+    account_id: null,
+    device_id: null,
+    account_kind: null,
+    session_expires_at: null,
+  };
+
+  it("初始加载就是未登录：清一次上一会话残留", async () => {
+    const list = { current: [] as MyServer[] };
+    const bridge = makeBridge(list);
+    vi.mocked(bridge.myServerAccount).mockResolvedValue(LOGGED_OUT);
+
+    const view = renderHook(() =>
+      useMyServers(bridge, { active: true, rootSignal: 0 }),
+    );
+    await waitFor(() => expect(view.result.current.accountLoaded).toBe(true));
+    await waitFor(() =>
+      expect(bridge.myServersForgetOwned).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("变成未登录时只发一次，重渲染不重复", async () => {
+    const list = { current: [] as MyServer[] };
+    const bridge = makeBridge(list);
+    const view = renderHook(() =>
+      useMyServers(bridge, { active: true, rootSignal: 0 }),
+    );
+    await waitFor(() => expect(view.result.current.loggedIn).toBe(true));
+    expect(bridge.myServersForgetOwned).not.toHaveBeenCalled();
+
+    vi.mocked(bridge.myServerAccount).mockResolvedValue(LOGGED_OUT);
+    await act(async () => {
+      await view.result.current.refreshAccount();
+    });
+    await waitFor(() =>
+      expect(bridge.myServersForgetOwned).toHaveBeenCalledTimes(1),
+    );
+
+    view.rerender();
+    view.rerender();
+    expect(bridge.myServersForgetOwned).toHaveBeenCalledTimes(1);
+  });
+
+  it("登录态下不调用", async () => {
+    const list = { current: [] as MyServer[] };
+    const { bridge } = await mount(list);
+    expect(bridge.myServersForgetOwned).not.toHaveBeenCalled();
+  });
+});
+
+describe("读账户失败与 account-cleared 事件的清理边界", () => {
+  it("已登录时读账户失败（网络错误）不算未登录，不清托管节点", async () => {
+    const list = { current: [] as MyServer[] };
+    const bridge = makeBridge(list);
+    const view = renderHook(() =>
+      useMyServers(bridge, { active: true, rootSignal: 0 }),
+    );
+    await waitFor(() => expect(view.result.current.loggedIn).toBe(true));
+
+    vi.mocked(bridge.myServerAccount).mockRejectedValue({
+      code: "UPSTREAM_ERROR",
+      details: { reason: "network" },
+    });
+    await act(async () => {
+      await view.result.current.refreshAccount();
+    });
+    await waitFor(() => expect(view.result.current.accountError).toBe(true));
+    expect(bridge.myServersForgetOwned).not.toHaveBeenCalled();
+  });
+
+  it("收到 my-server-account-cleared 事件时清一次", async () => {
+    const list = { current: [] as MyServer[] };
+    const bridge = makeBridge(list);
+    const listeners = new Set<(event: AgentEvent) => void>();
+    (
+      bridge as unknown as {
+        subscribe: (fn: (event: AgentEvent) => void) => () => void;
+      }
+    ).subscribe = (fn) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    };
+
+    const view = renderHook(() =>
+      useMyServers(bridge, { active: true, rootSignal: 0 }),
+    );
+    await waitFor(() => expect(view.result.current.loggedIn).toBe(true));
+
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          name: AGENT_EVENTS.myServerAccountCleared,
+          payload: {
+            contract_version: "x",
+            reason: "device_revoked",
+            emitted_at: "",
+          },
+        } as AgentEvent);
+      }
+    });
+    await waitFor(() =>
+      expect(bridge.myServersForgetOwned).toHaveBeenCalledTimes(1),
+    );
   });
 });

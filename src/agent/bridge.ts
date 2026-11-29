@@ -1264,6 +1264,8 @@ export interface AgentBridge {
   myServerAccount(): Promise<MyServerAccount>;
   /** 服务端登出；失败原样上报，界面不假装已退出。 */
   myServerLogout(): Promise<MyServerAccount>;
+  /** 本地登录态已结束（登出 / 会话过期）：清账号级托管节点与凭据。幂等。 */
+  myServersForgetOwned?(): Promise<{ ok: boolean }>;
   /** 余额与充值档位（2.28.1）；前端不做金额运算。 */
   myServerWallet(): Promise<MyServerWallet>;
   /** 近 N 天账单流水（2.76.0，仅 UI）；`days` 缺省 30，越界由控制面回落。 */

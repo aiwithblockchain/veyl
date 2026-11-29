@@ -158,13 +158,11 @@ pub(crate) async fn forget_all_owned_nodes(services: Arc<dyn VpnToolServices>) {
     if nodes.is_empty() {
         return;
     }
-    let runtime_live = runtime_state_of(services.as_ref())
-        .await
-        .as_deref()
-        .is_some_and(state_is_live);
+    // 只要当前节点是 owned 就停一次（对空闲运行时幂等）：状态读不到时不能跳过，
+    // 否则隧道会挂在一个即将被删掉的节点上。
     forget_owned_nodes_with(
         &nodes,
-        current_is_owned && runtime_live,
+        current_is_owned,
         || {
             let services = Arc::clone(&services);
             async move {
@@ -960,12 +958,27 @@ mod logout_cleanup_tests {
         .await;
         assert_eq!(removed, 1, "stop 失败也要完成删除");
         assert_eq!(*log.lock().unwrap(), vec!["stop", "remove"]);
-        let conn = store.conn();
-        assert!(
-            crate::store::configs::get_node(&conn, "nd_logout_current")
+        {
+            let conn = store.conn();
+            assert!(
+                crate::store::configs::get_node(&conn, "nd_logout_current")
+                    .unwrap()
+                    .is_none()
+            );
+            // 删节点要连当前节点与配置绑定一起收干净（外键 + 显式清理）。
+            let active = crate::store::configs::active(&conn)
                 .unwrap()
-                .is_none()
-        );
+                .expect("配置本身还在");
+            assert_eq!(active.current_node_id, None, "current_node_id 要清空");
+            let bindings: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM config_nodes WHERE config_id = 'cfg_logout'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(bindings, 0, "config_nodes 绑定行要清掉");
+        }
     }
 
     /// 没有 owned：不停运行时、不发删除（也就不会有 node-list-changed）。

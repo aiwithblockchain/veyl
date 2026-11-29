@@ -200,7 +200,7 @@ pub(crate) fn clear_tokens_for_test() {
 pub(crate) fn store_device_for_test(device_id: &str) {
     store_device(&StoredDevice {
         device_id: device_id.to_string(),
-        device_secret: "test-device-secret".to_string(),
+        device_secret: "test-device-secret".to_string(), // secret-scan:allow 测试夹具
         account_id: String::new(),
     })
     .expect("测试里写设备身份不该失败");
@@ -820,6 +820,16 @@ pub async fn ensure_access(
                             error.reason().unwrap_or("-"),
                             account_label(&tokens)
                         );
+                        // 事件 reason 按这次失效的真实原因取值；认不出的（例如
+                        // refresh_unknown）回落 auth_required，保证与命令侧错误码一致。
+                        let reason = match error.reason() {
+                            Some(
+                                reason @ ("token_invalid" | "auth_required" | "device_revoked"
+                                | "account_blocked" | "server_rejected"),
+                            ) => reason,
+                            _ => "auth_required",
+                        };
+                        super::events::emit_account_cleared(reason);
                         return Err(email_refresh_error(error));
                     }
                     if error.code != "PERMISSION_DENIED" {
@@ -1177,7 +1187,7 @@ mod tests {
     fn the_registration_body_sends_only_the_hash() {
         let device = StoredDevice {
             device_id: "dev_abc".into(),
-            device_secret: "super-secret".into(),
+            device_secret: "super-secret".into(), // secret-scan:allow 测试夹具
             account_id: String::new(),
         };
         let body = registration_body(&device);
@@ -1381,7 +1391,7 @@ mod tests {
     }
 
     /// 刷新成功响应里的新令牌；`refresh_with_retry` 必须把它落盘。
-    const REFRESHED_TOKENS: &str = r#"{"account_id":"acct_1","device_id":"dev_1","access_token":"access-2","access_expires_at":"2099-01-01T00:00:00Z","refresh_token":"refresh-2","refresh_expires_at":"2099-01-01T00:00:00Z","account_kind":"device"}"#;
+    const REFRESHED_TOKENS: &str = r#"{"account_id":"acct_1","device_id":"dev_1","access_token":"access-2","access_expires_at":"2099-01-01T00:00:00Z","refresh_token":"refresh-2","refresh_expires_at":"2099-01-01T00:00:00Z","account_kind":"device"}"#; // secret-scan:allow 测试夹具
 
     fn expired_tokens() -> TokenSet {
         // access 已过期，`ensure_access` 才会走刷新分支。

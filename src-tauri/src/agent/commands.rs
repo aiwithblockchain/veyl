@@ -754,6 +754,14 @@ where
     }
 }
 
+/// UI 专用：本地登录态已经结束（会话过期 / 被拒）时，清掉账号级的托管节点与凭据。
+/// 幂等；没有 owned 节点时什么都不做。清理失败不影响返回值（内部只记日志）。
+#[tauri::command]
+pub async fn my_servers_forget_owned(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
+    crate::agent::server_watch::forget_all_owned_nodes(Arc::clone(&state.services)).await;
+    Ok(json!({ "ok": true }))
+}
+
 #[tauri::command]
 pub async fn my_server_rename(server_id: String, name: String) -> Result<Value, Value> {
     match crate::control_plane::servers::rename(&server_id, &name).await {
@@ -4814,7 +4822,8 @@ mod logout_tests {
         assert!(!ran.load(Ordering::SeqCst), "登出失败不能清托管节点");
     }
 
-    /// 服务端拒绝登出（401 / 403）走的是 `Ok`：这也是要清托管节点的那条路径。
+    /// 服务端拒绝登出（401 / 403）走的是 `Ok`：端到端跑一次 `finish_logout`，
+    /// 把「拒绝路径一定清托管节点」锁住。
     #[tokio::test]
     async fn a_server_rejected_logout_still_returns_ok_and_clears() {
         let _guard = crate::test_support::AUTH_STATE_LOCK
@@ -4832,15 +4841,34 @@ mod logout_tests {
                 false,
                 serde_json::json!({ "reason": reason }),
             ));
-            assert!(result.is_ok(), "{code}/{reason} 应当清本地并返回未登录态");
+            let ran = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&ran);
+            let reply = finish_logout(result, move || async move {
+                flag.store(true, Ordering::SeqCst);
+            })
+            .await;
+            assert!(reply.is_ok(), "{code}/{reason} 应当清本地并返回未登录态");
+            assert!(
+                ran.load(Ordering::SeqCst),
+                "{code}/{reason} 拒绝路径也必须清托管节点"
+            );
         }
 
-        let network = logout_failure(CpError::new(
-            "UPSTREAM_ERROR",
-            "断网",
-            true,
-            serde_json::json!({ "reason": "network_error" }),
-        ));
-        assert!(network.is_err(), "网络失败不能当成登出成功");
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let reply = finish_logout(
+            logout_failure(CpError::new(
+                "UPSTREAM_ERROR",
+                "断网",
+                true,
+                serde_json::json!({ "reason": "network_error" }),
+            )),
+            move || async move {
+                flag.store(true, Ordering::SeqCst);
+            },
+        )
+        .await;
+        assert!(reply.is_err(), "网络失败不能当成登出成功");
+        assert!(!ran.load(Ordering::SeqCst), "网络失败不能清托管节点");
     }
 }

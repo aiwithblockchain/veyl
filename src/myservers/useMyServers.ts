@@ -130,6 +130,7 @@ type AccountCapable = AgentBridge & {
   myServerLoginStart?: (email: string) => Promise<MyServerLoginTicket>;
   myServerLoginVerify?: (email: string, code: string) => Promise<MyServerAccount>;
   myServerLogout?: () => Promise<MyServerAccount>;
+  myServersForgetOwned?: () => Promise<{ ok: boolean }>;
   myServerWallet?: () => Promise<MyServerWallet>;
   myServerTopup?: (denominationCents: number) => Promise<MyServerTopup>;
 };
@@ -217,6 +218,8 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
   accountIdRef.current = account?.account_id ?? null;
   /** 进入服务器页的静默重读：并发进入只发一轮。 */
   const recheckInFlightRef = useRef(false);
+  /** 一次未登录状态只清一次托管节点；重新登录后重置。 */
+  const forgetOwnedSentRef = useRef(false);
   /** 目录请求序号：只采信最新一次的结果，迟到的响应不能翻转已到手的目录。 */
   const catalogSeqRef = useRef(0);
 
@@ -232,6 +235,15 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     setWalletFailed(false);
     setWalletInFlight(false);
   }, []);
+
+  /** 本地登录态结束时清账号级托管节点：fire-and-forget，失败不弹错、不阻塞界面。 */
+  const forgetOwnedOnce = useCallback(() => {
+    if (forgetOwnedSentRef.current) return;
+    forgetOwnedSentRef.current = true;
+    const forget = (bridge as AccountCapable).myServersForgetOwned;
+    if (!forget) return;
+    void forget.call(bridge).catch(() => {});
+  }, [bridge]);
 
   const markLoggedOut = useCallback(() => {
     loggedInRef.current = false;
@@ -252,7 +264,19 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     setAccountError(false);
     setCatalogError(false);
     setLoading(false);
-  }, [resetWallet]);
+    forgetOwnedOnce();
+  }, [resetWallet, forgetOwnedOnce]);
+
+  // 初始加载就是未登录、或账户被切走：也清一次上一会话的残留。
+  // 重新登录后重置标记，下一次未登录再清。
+  useEffect(() => {
+    if (!accountLoaded || account === null) return;
+    if (isSignedIn(account)) {
+      forgetOwnedSentRef.current = false;
+      return;
+    }
+    forgetOwnedOnce();
+  }, [accountLoaded, account, forgetOwnedOnce]);
 
   const refreshWallet = useCallback(
     async (options: { force?: boolean; trigger?: WalletTrigger } = {}): Promise<WalletRefreshResult> => {

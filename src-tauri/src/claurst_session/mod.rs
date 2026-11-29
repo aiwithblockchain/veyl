@@ -1339,7 +1339,7 @@ mod audit_tests {
                 "server": "203.0.113.9",
                 "port": 8388,
                 "method": "aes-256-gcm",
-                "password": "s3cret-pw",
+                "password": "s3cret-pw", // secret-scan:allow 测试夹具
             })),
             schema.as_ref(),
         );
@@ -1931,10 +1931,10 @@ mod prompt_tests {
     /// Windows 路径统一成正斜杠：`C:\…` 写进工具 JSON 时漏转义就是 Invalid input。
     #[test]
     fn the_prompt_dir_is_rendered_with_forward_slashes() {
-        let windows = PathBuf::from(r"C:\Users\veyl\.veyl\prompts\zh");
+        let windows = PathBuf::from(r"C:\Users\veyl\.veyl\prompts\zh"); // secret-scan:allow 测试夹具
         let text = render_system_prompt(&windows, "zh");
         assert!(
-            text.contains("C:/Users/veyl/.veyl/prompts/zh/product.md"),
+            text.contains("C:/Users/veyl/.veyl/prompts/zh/product.md"), // secret-scan:allow 测试夹具
             "{text}"
         );
         assert!(!text.contains('\\'), "提示词里不能留反斜杠");
@@ -2428,8 +2428,8 @@ mod prompt_tests {
     /// 状态事件与命令信封共用同一个契约版本。
     #[test]
     fn the_status_contract_versions_match() {
-        assert_eq!(events::CONTRACT_VERSION, "2.26.0");
-        assert_eq!(crate::runtime::EVENT_CONTRACT_VERSION, "2.26.0");
+        assert_eq!(events::CONTRACT_VERSION, "2.27.0");
+        assert_eq!(crate::runtime::EVENT_CONTRACT_VERSION, "2.27.0");
     }
 
     /// 安全底线只留三条；多一条少一条都要在这里显形。
