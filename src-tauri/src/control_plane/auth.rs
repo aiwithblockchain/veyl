@@ -13,7 +13,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::time::Duration;
 
 use super::error::{self, CpError};
@@ -168,6 +168,18 @@ fn store_device(device: &StoredDevice) -> Result<(), CpError> {
         .map_err(|_| CpError::internal("保存设备身份失败"))
 }
 
+/// 登录态代次：登录、登出、会话失效各加一。取凭据这类「先请求、回来再落库」的
+/// 流程用它判断中途有没有换过账号，避免把上一账号的节点写进新会话。
+static SESSION_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn session_epoch() -> u64 {
+    SESSION_EPOCH.load(Ordering::SeqCst)
+}
+
+fn bump_session_epoch() {
+    SESSION_EPOCH.fetch_add(1, Ordering::SeqCst);
+}
+
 fn load_tokens() -> Option<TokenSet> {
     crate::secrets::get_secret(TOKENS_KEY)
         .ok()
@@ -176,9 +188,17 @@ fn load_tokens() -> Option<TokenSet> {
 }
 
 fn store_tokens(tokens: &TokenSet) -> Result<(), CpError> {
+    // 刷新 access token 也走这里：只有账号身份真的变了才换代次，
+    // 否则运行中每隔一段时间就会把在途的取凭据请求误判成「换过账号」。
+    let account_changed = load_tokens()
+        .map(|old| old.account_id != tokens.account_id)
+        .unwrap_or(true);
     let raw = serde_json::to_string(tokens).map_err(|_| CpError::internal("序列化令牌失败"))?;
     crate::secrets::set_secret(TOKENS_KEY, &raw).map_err(|_| CpError::internal("保存令牌失败"))?;
     remember_account(&tokens.account_id);
+    if account_changed {
+        bump_session_epoch();
+    }
     Ok(())
 }
 
@@ -228,10 +248,12 @@ fn remember_account(account_id: &str) {
 
 fn clear_tokens() {
     let _ = crate::secrets::delete_secret(TOKENS_KEY);
+    bump_session_epoch();
 }
 
 /// 账户标记只是本机镜像，清令牌时必须一起清掉，否则界面还会拿它当「登录过」。
 fn forget_account() {
+    bump_session_epoch();
     let Some(store) = crate::store::global() else {
         return;
     };
@@ -1543,5 +1565,106 @@ mod tests {
         assert_eq!(error.reason(), Some("device_revoked"));
         assert_eq!(hits.load(Ordering::SeqCst), 1, "设备停用不能重试");
         clean_up_auth_state();
+    }
+}
+
+#[cfg(test)]
+mod session_epoch_tests {
+    use super::*;
+
+    /// 登录、登出、清账户标记都会让代次前进：凭据请求据此判断中途有没有换账号。
+    #[test]
+    fn every_login_state_change_moves_the_epoch() {
+        let _guard = crate::test_support::AUTH_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        crate::test_support::install_test_secrets();
+
+        let start = session_epoch();
+        clear_tokens();
+        assert!(session_epoch() > start, "登出要换代次");
+
+        let after_clear = session_epoch();
+        forget_account();
+        assert!(session_epoch() > after_clear, "清账户标记要换代次");
+
+        let before_login = session_epoch();
+        store_tokens(&TokenSet {
+            account_id: "acct_epoch".into(),
+            device_id: "dev_epoch".into(),
+            access_token: "access".into(),
+            access_expires_at: "2099-01-01T00:00:00Z".into(),
+            refresh_token: "refresh".into(),
+            refresh_expires_at: "2099-01-01T00:00:00Z".into(),
+            account_kind: "email".into(),
+            email: Some("a@example.com".into()),
+        })
+        .unwrap();
+        assert!(session_epoch() > before_login, "登录要换代次");
+    }
+
+    fn tokens_for(account_id: &str) -> TokenSet {
+        TokenSet {
+            account_id: account_id.into(),
+            device_id: "dev_epoch".into(),
+            access_token: "access".into(),
+            access_expires_at: "2099-01-01T00:00:00Z".into(),
+            refresh_token: "refresh".into(),
+            refresh_expires_at: "2099-01-01T00:00:00Z".into(),
+            account_kind: "email".into(),
+            email: Some("a@example.com".into()),
+        }
+    }
+
+    /// 同一账号刷新 access token：代次不动，在途的取凭据请求不会被误弃。
+    #[test]
+    fn refreshing_the_same_account_keeps_the_epoch() {
+        let _guard = crate::test_support::AUTH_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        crate::test_support::install_test_secrets();
+
+        store_tokens(&tokens_for("acct_refresh")).unwrap();
+        let after_login = session_epoch();
+
+        let mut refreshed = tokens_for("acct_refresh");
+        refreshed.access_token = "access-2".into();
+        refreshed.refresh_token = "refresh-2".into();
+        store_tokens(&refreshed).unwrap();
+        assert_eq!(
+            session_epoch(),
+            after_login,
+            "同一账号的令牌刷新不能换代次"
+        );
+    }
+
+    /// 账号身份变化（A → B、B → A）要换代次；同一 id 只改 kind 不算。
+    #[test]
+    fn switching_the_account_moves_the_epoch() {
+        let _guard = crate::test_support::AUTH_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        crate::test_support::install_test_secrets();
+
+        store_tokens(&tokens_for("acct_a")).unwrap();
+        let after_a = session_epoch();
+
+        store_tokens(&tokens_for("acct_b")).unwrap();
+        assert!(session_epoch() > after_a, "A → B 要换代次");
+
+        let after_b = session_epoch();
+        let mut anonymous = tokens_for("acct_b");
+        anonymous.account_kind = "device".into();
+        anonymous.email = None;
+        store_tokens(&anonymous).unwrap();
+        assert_eq!(
+            session_epoch(),
+            after_b,
+            "同一 account_id 改 kind 不算换账号"
+        );
+
+        let after_anonymous = session_epoch();
+        store_tokens(&tokens_for("acct_a")).unwrap();
+        assert!(session_epoch() > after_anonymous, "B → A 要换代次");
     }
 }

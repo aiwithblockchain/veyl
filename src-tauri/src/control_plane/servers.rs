@@ -1252,6 +1252,24 @@ pub async fn rebuild(server_id: &str, confirm: bool) -> Result<Value, CpError> {
     Ok(json!({ "newServerId": new_id, "state": state }))
 }
 
+/// 代次一致才执行落库：请求期间换过账号 / 登出，就把这次凭据结果整个丢掉。
+/// 用 `account_changed` 而不是 `auth_required`：前者只是这次结果作废，
+/// 界面不会把刚登录的新账号误判成未登录。
+fn with_same_account<T, F>(requested: u64, current: u64, persist: F) -> Result<T, CpError>
+where
+    F: FnOnce() -> Result<T, CpError>,
+{
+    if requested != current {
+        return Err(CpError::new(
+            "PRECONDITION_FAILED",
+            "",
+            false,
+            json!({ "reason": "account_changed" }),
+        ));
+    }
+    persist()
+}
+
 pub async fn credentials(server_id: &str) -> Result<Value, CpError> {
     let linked_before = local_server(server_id).and_then(|server| server.node_id);
     let port_before = local_node_snapshot(server_id).map(|(_, port, _)| port);
@@ -1259,17 +1277,21 @@ pub async fn credentials(server_id: &str) -> Result<Value, CpError> {
     // 锁只包「取回 → 验签 → 落库」：控制面慢时轮换与同步会排队，这是有意的代价，
     // 换来的是同一台不会被两路并发覆盖。发事件等后续逻辑放在锁外。
     let node = match super::credentials::with_credential_lock(async {
+        let epoch = crate::control_plane::auth::session_epoch();
         let client = ControlPlane::new()?;
         let raw = client
             .post(&format!("/v1/servers/{server_id}/credentials"), None, None)
             .await?;
         let response = credential_response(&raw)?;
-        super::credentials::verify_and_store(
-            server_id,
-            response.payload,
-            response.signature,
-            response.key_id,
-        )
+        // 请求期间登出 / 换号：上一账号的节点绝不能落进本地库。
+        with_same_account(epoch, crate::control_plane::auth::session_epoch(), || {
+            super::credentials::verify_and_store(
+                server_id,
+                response.payload,
+                response.signature,
+                response.key_id,
+            )
+        })
     })
     .await
     {
@@ -2956,5 +2978,63 @@ mod orphan_tests {
         };
         let again = sync_with(&empty, &fetch, &events).await;
         assert!(again.is_ok(), "{:?}", again.err().map(|error| error.code));
+    }
+}
+
+#[cfg(test)]
+mod account_epoch_tests {
+    use super::with_same_account;
+    use crate::store::NewNode;
+
+    fn write_node(conn: &rusqlite::Connection, id: &str) {
+        crate::store::configs::upsert_node(
+            conn,
+            &NewNode {
+                id,
+                name: "epoch",
+                server: "203.0.113.9",
+                port: 1080,
+                method: "aes-256-gcm",
+                password_ref: "node:epoch",
+                source: crate::store::configs::SOURCE_OWNED,
+                source_key: "srv_epoch",
+            },
+        )
+        .unwrap();
+    }
+
+    /// 代次没变：凭据结果照常落库。
+    #[test]
+    fn the_same_account_writes_the_credential_node() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let result = with_same_account(7, 7, || {
+            write_node(&conn, "nd_epoch_same");
+            Ok(())
+        });
+        assert!(result.is_ok());
+        assert!(crate::store::configs::get_node(&conn, "nd_epoch_same")
+            .unwrap()
+            .is_some());
+    }
+
+    /// 代次变了（登出 / 换号）：不落库，报可自恢复的 `account_changed`。
+    #[test]
+    fn an_account_change_drops_the_credential_write() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let error = with_same_account(7, 8, || {
+            write_node(&conn, "nd_epoch_changed");
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "PRECONDITION_FAILED");
+        assert_eq!(error.reason(), Some("account_changed"));
+        assert!(
+            crate::store::configs::get_node(&conn, "nd_epoch_changed")
+                .unwrap()
+                .is_none(),
+            "换号后的旧凭据结果不能写进本地库"
+        );
     }
 }
