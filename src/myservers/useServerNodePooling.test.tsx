@@ -48,26 +48,33 @@ function setup({
   servers,
   connection,
   configuredNodeIds,
+  accountKey = null,
 }: {
   servers: MyServer[];
   connection: VpnConnectionState;
   configuredNodeIds?: ReadonlySet<string>;
+  accountKey?: string | null;
 }) {
   const credentials = vi.fn(async () => credentialNode());
   const attach = vi.fn(async (): Promise<ActionResult> => ({ ok: true }));
-  const view = renderHook(
-    (props: {
+  const view = renderHook<
+    void,
+    {
       servers: MyServer[];
       connection: VpnConnectionState;
-    }) =>
+      accountKey?: string | null;
+    }
+  >(
+    (props) =>
       useServerNodePooling({
         servers: props.servers,
         connection: props.connection,
+        accountKey: props.accountKey,
         configuredNodeIds,
         credentials,
         attach,
       }),
-    { initialProps: { servers, connection } },
+    { initialProps: { servers, connection, accountKey } },
   );
   return { credentials, attach, ...view };
 }
@@ -552,5 +559,147 @@ describe("useServerNodePooling", () => {
     });
     await act(async () => {});
     expect(attach).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("账号变化后重新入池", () => {
+  it("同一账号：只取一次凭据、只 attach 一次", async () => {
+    const { credentials, attach, rerender } = setup({
+      servers: [server()],
+      connection: "idle",
+      accountKey: "acct_a",
+    });
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(1);
+    expect(attach).toHaveBeenCalledTimes(1);
+
+    rerender({ servers: [server()], connection: "idle", accountKey: "acct_a" });
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(1);
+    expect(attach).toHaveBeenCalledTimes(1);
+  });
+
+  it("A → B → A：每次换号都重新取凭据并重新 attach", async () => {
+    const { credentials, attach, rerender } = setup({
+      servers: [server()],
+      connection: "idle",
+      accountKey: "acct_a",
+    });
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(1);
+    expect(attach).toHaveBeenCalledTimes(1);
+
+    rerender({ servers: [server()], connection: "idle", accountKey: "acct_b" });
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(2);
+    expect(attach).toHaveBeenCalledTimes(2);
+
+    rerender({ servers: [server()], connection: "idle", accountKey: "acct_a" });
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(3);
+    expect(attach).toHaveBeenCalledTimes(3);
+  });
+
+  it("登出（null）再登录同一账号：同样重新取凭据", async () => {
+    const { credentials, attach, rerender } = setup({
+      servers: [server()],
+      connection: "idle",
+      accountKey: "acct_a",
+    });
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(1);
+
+    rerender({ servers: [], connection: "idle", accountKey: null });
+    await act(async () => {});
+
+    rerender({ servers: [server()], connection: "idle", accountKey: "acct_a" });
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(2);
+    expect(attach).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("登录态结束与在途请求代次", () => {
+  it("会话失效（key → null）后重登同一账号：仍要重新取凭据", async () => {
+    const { credentials, attach, rerender } = setup({
+      servers: [server()],
+      connection: "idle",
+      accountKey: "acct_a",
+    });
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(1);
+
+    // 会话过期：account_id 还留在 account 上，但登录态已 false，App 传下来的 key 变 null。
+    rerender({ servers: [server()], connection: "idle", accountKey: null });
+    await act(async () => {});
+    const before = credentials.mock.calls.length;
+
+    rerender({ servers: [server()], connection: "idle", accountKey: "acct_a" });
+    await act(async () => {});
+    expect(credentials.mock.calls.length).toBe(before + 1);
+    expect(credentials).toHaveBeenLastCalledWith("srv_1");
+    expect(attach.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("切号后旧凭据请求才回来：不写缓存、不入队、不 attach", async () => {
+    let resolveFirst: (node: MyServerCredentialNode) => void = () => {};
+    const first = new Promise<MyServerCredentialNode>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const credentials = vi
+      .fn<() => Promise<MyServerCredentialNode>>()
+      .mockImplementationOnce(() => first)
+      .mockImplementation(async () => credentialNode());
+    const attach = vi.fn<
+      (nodeIds: string[]) => Promise<ActionResult>
+    >(async () => ({ ok: true }));
+    const view = renderHook<
+      void,
+      {
+        servers: MyServer[];
+        connection: VpnConnectionState;
+        accountKey?: string | null;
+      }
+    >(
+      (props) =>
+        useServerNodePooling({
+          servers: props.servers,
+          connection: props.connection,
+          accountKey: props.accountKey,
+          credentials,
+          attach,
+        }),
+      {
+        initialProps: {
+          servers: [server()],
+          connection: "idle",
+          accountKey: "acct_a",
+        },
+      },
+    );
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(1);
+
+    // 换号：新会话自己取回凭据并 attach 一次。
+    view.rerender({
+      servers: [server()],
+      connection: "idle",
+      accountKey: "acct_b",
+    });
+    await act(async () => {});
+    expect(credentials).toHaveBeenCalledTimes(2);
+    expect(attach).toHaveBeenCalledTimes(1);
+
+    const before = attach.mock.calls.length;
+    await act(async () => {
+      resolveFirst(credentialNode("stale_node"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(attach.mock.calls.length).toBe(before);
+    for (const [ids] of attach.mock.calls) {
+      expect(ids).not.toContain("stale_node");
+    }
   });
 });

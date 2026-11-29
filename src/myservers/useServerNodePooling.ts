@@ -5,6 +5,8 @@ import type { ActionResult, VpnConnectionState } from "../config/useVpnSession";
 interface Args {
   servers: MyServer[];
   connection: VpnConnectionState;
+  /** 当前账号：变了（含登出 → null）就把会话级去重全部作废，重新取凭据、重新 attach。 */
+  accountKey?: string | null;
   /** 当前配置里已有的节点 id：已在池里的不再入队，避免无谓 attach 与残留队列。 */
   configuredNodeIds?: ReadonlySet<string>;
   credentials: (serverId: string) => Promise<MyServerCredentialNode>;
@@ -43,6 +45,7 @@ function isReady(state: MyServer["state"]): boolean {
 export function useServerNodePooling({
   servers,
   connection,
+  accountKey = null,
   configuredNodeIds = EMPTY_IDS,
   credentials,
   attach,
@@ -197,9 +200,12 @@ export function useServerNodePooling({
     pruneQueue();
     if (queued.current.size === 0) return;
     const nodeIds = [...queued.current];
+    const epoch = epochRef.current;
     flushing.current = true;
     void Promise.resolve(attachRef.current(nodeIds))
       .then((result) => {
+        // 换号了：旧账号的批次不能改新账号的队列/已绑状态。
+        if (epoch !== epochRef.current) return;
         if (!result.ok) {
           if (result.reason === "node_not_found") {
             // 队列里混进了已删除的节点：整批 attach 会一直 NOT_FOUND，
@@ -234,11 +240,13 @@ export function useServerNodePooling({
         }
       })
       .catch((error) => {
+        if (epoch !== epochRef.current) return;
         warnOnce(`attach:${nodeIds.join(",")}`, "节点进池失败，稍后重试", nodeIds, error);
         waitingToFlush.current = true;
         scheduleFlush();
       })
       .finally(() => {
+        if (epoch !== epochRef.current) return;
         flushing.current = false;
         // 冲刷期间新入队的节点（例如另一台服务器此刻才取回凭据）不能被晾在队列里。
         if (queued.current.size > 0) flushRef.current();
@@ -287,9 +295,12 @@ export function useServerNodePooling({
         scheduleScan();
         continue;
       }
+      const epoch = epochRef.current;
       inFlight.current.add(server.server_id);
       void Promise.resolve(credentialsRef.current(server.server_id))
         .then((node) => {
+          // 换号了：旧账号的节点 id 绝不能写进新会话的缓存或队列。
+          if (epoch !== epochRef.current) return;
           credentialedThisSession.current.add(server.server_id);
           cooldownUntil.current.delete(server.server_id);
           if (node.node_id) {
@@ -306,6 +317,7 @@ export function useServerNodePooling({
           flushRef.current();
         })
         .catch((error) => {
+          if (epoch !== epochRef.current) return;
           // 静默重试：冷却期内不再打这条失败请求；冷却到期由定时器自己扫回来。
           cooldownUntil.current.set(
             server.server_id,
@@ -320,6 +332,8 @@ export function useServerNodePooling({
           scheduleScan();
         })
         .finally(() => {
+          // 旧代次的收尾不能清理新代次同名服务器正在飞的在途标记。
+          if (epoch !== epochRef.current) return;
           inFlight.current.delete(server.server_id);
         });
     }
@@ -332,6 +346,29 @@ export function useServerNodePooling({
   flushRef.current = flush;
   /** 上一次 effect 时是否在 idle：只有「刚回到 idle」才重置重试状态，冷却期内不抢跑。 */
   const wasIdle = useRef(connection === "idle");
+
+  const accountKeyRef = useRef(accountKey);
+  /** 请求代次：换号后旧账号的在途请求回来时，任何写入都要作废。 */
+  const epochRef = useRef(0);
+  // 换号 / 登出后再切回来：owned 节点行已被登出清理删掉，列表的 local_node_id 也会变回 null，
+  // 会话级去重若不清，scan 会一直跳过这台服务器，连接页永远停在「重新连接后可用」。
+  useEffect(() => {
+    if (accountKeyRef.current === accountKey) return;
+    accountKeyRef.current = accountKey;
+    epochRef.current += 1;
+    credentialedThisSession.current.clear();
+    fetchedNodeId.current.clear();
+    inFlight.current.clear();
+    queued.current.clear();
+    attached.current.clear();
+    sentThisSession.current.clear();
+    cooldownUntil.current.clear();
+    waitingToFlush.current = false;
+    flushing.current = false;
+    clearAttachTimer();
+    clearScanTimer();
+    scanRef.current();
+  }, [accountKey]);
 
   useEffect(() => {
     const idle = connection === "idle";

@@ -682,6 +682,9 @@ export default function App() {
   useServerNodePooling({
     servers: myServers.servers,
     connection: vpn.connection,
+    accountKey: myServers.loggedIn
+      ? (myServers.account?.account_id ?? null)
+      : null,
     configuredNodeIds: new Set(
       vpn.activeConfig?.nodes.map((node) => node.node_id) ?? [],
     ),
