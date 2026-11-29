@@ -81,7 +81,10 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 - `src-tauri/tauri.conf.json`：
   - `bundle.createUpdaterArtifacts: true`；
   - `plugins.updater = { endpoints: ["https://veyl.dessage.xyz/v1/update/latest"], dialog: false, pubkey: "<公钥>" }`。
-- macOS：更新包**分架构各出一份**——`--target aarch64-apple-darwin` 与 `--target x86_64-apple-darwin` 分别 `--bundles app,updater`，各得 `.app.tar.gz` + `.sig`；官网用的 universal DMG 仍由 `build-dmg.sh` 照常产出。全部**必须**先 `codesign` + `notarytool` 通过。签名与公证链路 2026-11-28 已验证可用（见 §9），现有 `build-dmg.sh` 用的是 `--bundles app`，需加 `updater`。
+- macOS：更新包**分架构各出一份**——`--target aarch64-apple-darwin` 与 `--target x86_64-apple-darwin`，各得 `.app.tar.gz` + `.sig`；官网用的 universal DMG 仍由 `build-dmg.sh` 照常产出（该文件不改）。全部**必须**先 `codesign` + `notarytool` 通过。签名与公证链路 2026-11-28 已验证可用（见 §9）。
+  - **`--bundles updater` 在 Tauri 2.12 是空操作**（2026-11-29 实现时确认）。真实机制是 `bundle.createUpdaterArtifacts: true`，写在 `tauri.updater.conf.json` 里用 `--config` 叠加，所以是 `--bundles app --config src-tauri/tauri.updater.conf.json`。
+  - **bundle 阶段产出的 `.app.tar.gz` 不能用**：它是组装 `veyl-helper`、LaunchDaemon plist、随包运行时并签名**之前**的 app，装上去 TUN 起不来。必须删掉，按最终 `.app` 用 `tar -czf` 重打，再用 `tauri signer sign` 签名；并断言 tar 顶层恰好是 `Veyl.app/`（更新器解包时 `entry.path().iter().skip(1)`）。
+  - 分架构构建落在独立的 `scripts/release/build-macos-updater.sh`，**不改 `build-dmg.sh`**，保证在用的官网 DMG 路径零风险。
 - Windows：**新增 NSIS 目标**（updater 官方形态，产物 `Veyl_<ver>_x64-setup.exe` 与 `.sig`）；现有 MSI 保留给手动安装，不参与自动更新。
 - 签名密钥：`npm run tauri signer generate` 生成，私钥放本机 keychain 或 CI secret；公钥写进 `tauri.conf.json` 并入库。
 
@@ -183,7 +186,7 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
 扩展现有脚本，不新建平行脚本：
 
 1. `scripts/release/release.sh`
-   - 增加 updater 构建：macOS 按架构各出一次（`--target aarch64-apple-darwin`、`--target x86_64-apple-darwin`，均 `--bundles app,updater`），得到两份 `.app.tar.gz` + `.sig`；官网用的 universal DMG 仍由 `build-dmg.sh` 产出；
+   - 增加 updater 构建：macOS 按架构各出一次（`--target aarch64-apple-darwin`、`--target x86_64-apple-darwin`，均 `--bundles app --config src-tauri/tauri.updater.conf.json` 并重打 `tar.gz`），得到两份 `.app.tar.gz` + `.sig`；官网用的 universal DMG 仍由 `build-dmg.sh` 产出；
    - 读取 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（本机 keychain 或 CI secret，不进仓库）；
    - 把两份 `.app.tar.gz`、`.sig` 与 universal DMG 一并传到同一草稿 release。
 2. `scripts/release/release-windows.ps1`
@@ -200,6 +203,8 @@ TweetPilot 的管线可以直接复用：更新包签名 → 上传到 GitHub Re
    - **dev 包必须发成已发布的 pre-release，不能是草稿**——GitHub 草稿 release 的资产匿名不可下载，客户端会拿到 401。正式 release 仍按现有规则留草稿由 PM 手动点发布。
    - **先传资产、再发清单**。302 路由不校验 GitHub 侧资产是否存在，顺序颠倒会让客户端跳到一个 404。
    - Windows：自动更新只认 NSIS 包。历史上用 MSI 安装的用户会被下发 NSIS 安装器，是否停止发布 MSI 待定（见 §8）。
+   - **清单是仓库文件，写完必须提交**：`--deploy` 部署的是工作区里那份，忘了 commit，下次从干净树部署就会把它回退成 `0.0.0`，客户端静默收不到更新。assemble 应拒绝部署一个相对 HEAD 未改动的清单。
+   - **必须校验私钥与公钥配对**：从 `.sig` 取出 key id，与 `tauri.conf.json` 里公钥解出的 key id 比对，不一致就非零退出。否则钥匙串放错私钥时会构建全绿、上传全绿，而所有已发客户端静默验签失败。
 
 ---
 
