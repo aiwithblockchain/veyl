@@ -4,7 +4,7 @@
   "notes": "**Full Changelog**: https://github.com/aiwithblockchain/veyl/compare/agent-v0.1.9...update-dev-1.1.1-dev.1",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ245VzhHUjR0K0J0eStZRkd1QzhsUk5kanlrU04yd1VpRnlSb0ZEckhMYzRTb2wzOUVzc0pxd3RqNXdvK2lVakx0bnoydFkwbEVReFIzSW92K1JkL3dNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTQ1NTgwCWZpbGU6VmV5bF8xLjEuMS1kZXYuMV9hYXJjaDY0LmFwcC50YXIuZ3oKbkRrU1RpRjdBY1Q4RDZhSmdMZVZXaWU2VWdZTHJoV3ZLWnVyQWhTa3JJTzkxVHUyckNyM2pkNGd5Ukw3a0lhR240MStQV3kzWXFjN3JXWWhFend1REE9PQo=",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3B2dzVmVzloVXA4bExubjhvQTdQWWxOa1VMaGpWTFlNYUlyQVp6WWZ5MlZnanNVaWU5SjNRMEN0V0xUL1ErVlRuMk9QU3RrSk52SG91cjlpRFFBdWdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTQ5OTA1CWZpbGU6VmV5bF8xLjEuMS1kZXYuMV9hYXJjaDY0LmFwcC50YXIuZ3oKQkZGY1hSdHFuak1xYU55WG9HVFUrWkk0aUNZMWFmSnM1UlEyQkF3azlvS3FPOHNJd2dJcTFGbkk1YzJqK1p5MnNEcHk3ZzRLd2ZDSUp2UUFwdzRpQ2c9PQo=",
       "url": "https://dev.veyl.dessage.xyz/v1/update/download/Veyl_1.1.1-dev.1_aarch64.app.tar.gz"
     },
     "darwin-x86_64": {
