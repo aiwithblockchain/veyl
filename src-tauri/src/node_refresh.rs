@@ -218,6 +218,16 @@ pub(crate) fn set_switch(store: &Store, key: &str, on: bool) -> crate::store::St
     settings::set(&conn, key, if on { "1" } else { "0" })
 }
 
+/// 托管类上次尝试时间（Unix 毫秒）；从未尝试 = None。
+pub(crate) fn servers_checked_at(store: &Store) -> Option<i64> {
+    let conn = store.conn();
+    settings::get(&conn, SERVERS_CHECKED_AT_KEY)
+        .ok()
+        .flatten()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|millis| *millis > 0)
+}
+
 fn enabled(conn: &Connection, key: &str) -> bool {
     match settings::get(conn, key) {
         Ok(Some(value)) => value.trim() != "0",
@@ -787,8 +797,8 @@ async fn seed_class(
 
     emit_progress(run_id, trigger, source, "started", None);
     let outcome = match trigger {
-        // 手动与 `default_profile_refresh` 一样强制检查一次。
-        Trigger::Manual => crate::seed::refresh(store, running, true).await,
+        // 手动与 `default_profile_refresh` 一样强制检查一次；聚合层撞锁回 Busy 不排队。
+        Trigger::Manual => crate::seed::refresh_try(store, running, true).await,
         Trigger::Scheduled => {
             let cadence = Duration::from_secs(u64::from(settings.minutes.max(1)) * 60);
             crate::seed::refresh_with_interval(store, running, false, cadence).await
@@ -884,7 +894,8 @@ async fn community_class(
     }
 
     emit_progress(run_id, trigger, source, "started", None);
-    let outcome = crate::community_nodes::refresh(store).await;
+    // 聚合层撞锁回 Busy、不排队；单类命令走排队的 community_nodes::refresh。
+    let outcome = crate::community_nodes::refresh_try(store).await;
     if !matches!(outcome, crate::community_nodes::Outcome::Busy) {
         mark_attempt(source);
     }

@@ -4,7 +4,7 @@
 > 状态：待评审（Mira）
 > 上游：`docs/design/subscription-and-node-refresh-plan.md`、`docs/design/free-node-sources.md`、`docs/design/node-rotation-and-sync.md`、`docs/design/subscriptions-1a-contract.md`
 > 契约落点：`commands.md` 2.101.0（§7.29、§7.40）、`events.md` 2.30.0（§4.33）、`data-model.md` 12（设置键登记）
-> 实现现状：种子 / 公开免费 / 订阅三类已在后端常驻循环里（`src-tauri/src/lib.rs`）；托管服务器仍由前端 `src/myservers/useServerSync.ts` 定时与手动触发。本设计把四类收进同一条循环与同一个手动入口。
+> 实现现状：种子 / 公开免费 / 订阅三类已在后端常驻循环里（`src-tauri/src/lib.rs`）；我的服务器仍由前端 `src/myservers/useServerSync.ts` 定时与手动触发。本设计把四类收进同一条循环与同一个手动入口。
 
 ---
 
@@ -17,7 +17,7 @@
 不变量：
 
 1. **统一的是调度与入口，不是刷新实现**：每一类仍调用自己的服务层（§8），不写第二套刷新逻辑。
-2. **顺序固定** 托管 → 试用 → 公共免费 → 订阅；**类间串行**（前一类结束才开始下一类），**类内独立**（一类的失败不阻断后续类；订阅类内每个订阅独立失败）。
+2. **顺序固定** 托管 → 试用 → 公开免费 → 订阅；**类间串行**（前一类结束才开始下一类），**类内独立**（一类的失败不阻断后续类；订阅类内每个订阅独立失败）。
 3. **`0` 档 = 只手动**：四类都不自动跑，**含启动检查**。这一条同时改掉 §7.29 从 2.98.0 起「0 时只保留启动检查」的旧措辞。
 4. **手动遵守每类开关与硬前置**：未登录、试用已结束、未同意公开免费、类开关关闭、正在同步，一律记为 `skipped`，不是失败、不回错误信封。
 5. **刷新只写库，不重建运行配置**：沿用四类既有语义，下一次连接生效。
@@ -34,29 +34,29 @@
 | 元素 | 说明 |
 |---|---|
 | `刷新间隔` | 沿用 §7.29 的六档 `0 / 120 / 240 / 360 / 600 / 1440`，默认 `360`；存 `server_sync_interval_minutes`，不新增间隔键 |
-| 三个开关 | `托管服务器` / `试用节点` / `订阅`；读写用 `node_refresh_settings_get` / `node_refresh_settings_set`（§4.6） |
-| 公共免费节点 | **只读状态行**：`已开启` / `未开启（去控制台开启）`；不提供开关、不新增键，状态只由 `community_nodes_consent` 决定 |
+| 三个开关 | `我的服务器` / `试用节点` / `订阅`；读写用 `node_refresh_settings_get` / `node_refresh_settings_set`（§4.6） |
+| 公开免费节点 | **只读状态行**：`已开启` / `未开启（去控制台开启）`；不提供开关、不新增键，状态只由 `community_nodes_consent` 决定 |
 | `立即同步` | 手动聚合入口，调 `node_refresh_all` |
 
 开关存储：
 
 | 开关 | 设置键 | 默认 | 读回规则 |
 |---|---|---|---|
-| 托管服务器 | `node_refresh_servers_enabled` | `1` | 缺失 / 非法按 `1`（开），读不写库 |
+| 我的服务器 | `node_refresh_servers_enabled` | `1` | 缺失 / 非法按 `1`（开），读不写库 |
 | 试用节点 | `node_refresh_seed_enabled` | `1` | 同上 |
 | 订阅 | `node_refresh_subscriptions_enabled` | `1` | 同上 |
 
-公共免费节点没有自己的键：同意状态仍由 `community_nodes_consent` 决定，撤销同意会删节点与凭据（现有「关闭公开免费节点」流程），设置页这一行只展示、不操作。
+公开免费节点没有自己的键：同意状态仍由 `community_nodes_consent` 决定，撤销同意会删节点与凭据（现有「关闭公开免费节点」流程），设置页这一行只展示、不操作。
 
 ### 2.2 开关置灰
 
 | 开关 | 置灰条件 |
 |---|---|
-| 托管服务器 | 不置灰。未登录时本轮自动跳过，原因显示「未登录」；登录后下一轮生效 |
+| 我的服务器 | 不置灰。未登录时本轮自动跳过，原因显示「未登录」；登录后下一轮生效 |
 | 试用节点 | `trial_status.state = "expired"`（到期清理已删节点，开关没有可开关的对象） |
 | 订阅 | 订阅列表为空时置灰；列表增减由 `subscription-changed` 事件驱动重读，不轮询 |
 
-公共免费节点不是开关，没有置灰概念：只展示同意状态；未开启时文案带入口「去控制台开启」。
+公开免费节点不是开关，没有置灰概念：只展示同意状态；未开启时文案带入口「去控制台开启」。
 
 ### 2.3 `0` 档的后果（已拍板，明确记录）
 
@@ -75,11 +75,11 @@
 |---|---|---|
 | `settings.sync.now`（改文案） | `立即同步` | `Sync now` |
 | `settings.sync.manualHint` | `仅手动（启动时也不刷新）` | `Manual only (nothing refreshes at startup either)` |
-| `settings.sync.enable.servers` | `托管服务器` | `Server nodes` |
+| `settings.sync.enable.servers` | `我的服务器` | `Server nodes` |
 | `settings.sync.enable.seed` | `试用节点` | `Trial nodes` |
 | `settings.sync.enable.subscriptions` | `订阅` | `Subscriptions` |
-| `settings.sync.community.on` | `公共免费节点：已开启` | `Public nodes: on` |
-| `settings.sync.community.off` | `公共免费节点：未开启（去控制台开启）` | `Public nodes: off (turn on in the console)` |
+| `settings.sync.community.on` | `公开免费节点：已开启` | `Public nodes: on` |
+| `settings.sync.community.off` | `公开免费节点：未开启（去控制台开启）` | `Public nodes: off (turn on in the console)` |
 
 逐类状态行：
 
@@ -127,9 +127,9 @@
 
 | 类 | 判据 | 持久化 |
 |---|---|---|
-| 托管服务器 | `node_refresh_servers_checked_at` 为 0、超过间隔，**或** `node_refresh_servers_epoch` ≠ 当前 `auth::session_epoch()` | 两个**新增键**：每次真正尝试后同时写时间戳与代次。登出 / 换号后代次变化即到期；重启后也能判断 |
+| 我的服务器 | `node_refresh_servers_checked_at` 为 0、超过间隔，**或** `node_refresh_servers_epoch` ≠ 当前 `auth::session_epoch()` | 两个**新增键**：每次真正尝试后同时写时间戳与代次。登出 / 换号后代次变化即到期；重启后也能判断 |
 | 试用节点 | `seed_cache.checked_at` 为 0 或 `now - checked_at >= interval` | 沿用 `seed_cache.checked_at` |
-| 公共免费 | 缓存 `checked_at` 为 0 或已过期 | 沿用 `community_nodes_cache.checked_at` |
+| 公开免费 | 缓存 `checked_at` 为 0 或已过期 | 沿用 `community_nodes_cache.checked_at` |
 | 订阅 | 沿用 1c：每个启用的订阅按 `last_checked_at` 判到期，从未尝试（0）视为到期 | `subscriptions.last_checked_at` |
 
 - 除持久化判据外，进程内还有一份「本进程上次尝试时间」：失败也记，避免同一进程里失败后每 60 秒重试；手动路径不受它限制（手动即强制）。
@@ -138,10 +138,10 @@
 
 ### 3.3 顺序与并发
 
-1. 托管 → 试用 → 公共免费 → 订阅。
+1. 托管 → 试用 → 公开免费 → 订阅。
 2. 类间串行：托管跑完（含失败）才进入试用，依此类推。
 3. 类内：
-   - 托管、试用、公共免费各是一次调用，天然独立；
+   - 托管、试用、公开免费各是一次调用，天然独立；
    - 订阅类对**每个到期且启用的订阅**各起一个独立任务并发执行（沿用 1c 的按 id spawn），类结束时汇总；单条失败不影响其他条。
 4. 定时运行里，**开关关闭的类不参与**：不跑、不发事件（避免每分钟噪声）。手动运行里四类都参与，关闭的类返回 `skipped / disabled`。
 
@@ -179,12 +179,12 @@
 
 | 类 | 前置不满足 → `skipped` | 执行 | 结果映射 |
 |---|---|---|---|
-| 托管服务器 | 开关关 → `disabled`；未登录 → `signed_out` | 调用 `control_plane::servers::sync_all`（与 `my_server_sync` 同一实现） | `data.changed` 非空 → `updated`；无变化且 `data.failed` 空 → `unchanged`；无变化且 `data.failed` 非空 → `error`；并发 `BUSY` → `skipped / in_flight`；**返回后仍登录但会话代次变了 → `skipped / account_changed`（结果丢弃）**；其余错误按 §4.4.1 映射。`data` 原样带回（`updated` / `unchanged` / `error` 时非空，其余为 `null`） |
+| 我的服务器 | 开关关 → `disabled`；未登录 → `signed_out` | 调用 `control_plane::servers::sync_all`（与 `my_server_sync` 同一实现） | `data.changed` 非空 → `updated`；无变化且 `data.failed` 空 → `unchanged`；无变化且 `data.failed` 非空 → `error`；并发 `BUSY` → `skipped / in_flight`；**返回后仍登录但会话代次变了 → `skipped / account_changed`（结果丢弃）**；其余错误按 §4.4.1 映射。`data` 原样带回（`updated` / `unchanged` / `error` 时非空，其余为 `null`） |
 | 试用节点 | 开关关 → `disabled`；`trial_status.state = "expired"` → `trial_expired` | 调用 `seed::refresh`（与 `default_profile_refresh` 同一实现，强制检查） | `changed = true` → `updated`；`reason = null` 且未变化 → `unchanged`；`reason = offline` → `offline`；`invalid_content` → `invalid`；`local_write` → `error`（`reason = local_write`）；撞上另一条刷新（`Busy`）→ `skipped / in_flight` |
-| 公共免费 | 开关关 → `disabled`；未同意 → `not_consented` | 调用 `community_nodes::refresh`（与 `community_nodes_refresh` 同一实现） | `updated` / `unchanged` 直传；`offline` 且 `reason = offline` → `offline`；`invalid_content` → `invalid`；`local_write` → `error`（`reason = local_write`）；`not_consented` → `skipped / not_consented`；撞上另一条刷新（`Busy`）→ `skipped / in_flight` |
+| 公开免费 | 开关关 → `disabled`；未同意 → `not_consented` | 调用 `community_nodes::refresh`（与 `community_nodes_refresh` 同一实现） | `updated` / `unchanged` 直传；`offline` 且 `reason = offline` → `offline`；`invalid_content` → `invalid`；`local_write` → `error`（`reason = local_write`）；`not_consented` → `skipped / not_consented`；撞上另一条刷新（`Busy`）→ `skipped / in_flight` |
 | 订阅 | 开关关 → 类级 `disabled`；**手动轮里没有任何启用的订阅** → `skipped / no_subscriptions`、`items: []`；定时轮里没有到期的订阅 → 不参与、也不产生该项 | 对每个启用的订阅调用 `subscriptions::refresh`（与 `subscription_refresh` 同一实现）；停用的订阅跳过 | 逐条：`updated` / `unchanged` / `offline` / `invalid` 直传；停用 → `skipped / disabled`；并发 `refresh_in_progress` → `skipped / in_flight`；不存在（并发删除）或写库失败 → `error` |
 
-- **单类命令沿用各自既有错误码，聚合入口统一 `skipped / in_flight`**：种子撞锁是 `PRECONDITION_FAILED / refresh_in_progress`，公共免费与订阅撞锁是 `CONFLICT / refresh_in_progress`；`node_refresh_all` 不改写底层错误码，一律记 `skipped / in_flight`。
+- **单类命令并发时阻塞排队，聚合入口统一 `skipped / in_flight`**：`default_profile_refresh`、`community_nodes_refresh`、`CatalogRefresh` 的 community 分支在另一条刷新进行中时等待，不返回 `refresh_in_progress`；订阅 `subscription_refresh` 的 per-id 并发仍返回 `CONFLICT / refresh_in_progress`（不变）；`node_refresh_all` 遇到运行中一律记 `skipped / in_flight`。
 
 #### 4.4.1 托管类的控制面错误口径
 
@@ -232,7 +232,7 @@ type NodeRefreshSettings = {
 | `node_refresh_settings_get` | `{}` | `NodeRefreshSettings` | 只读、不写库。间隔与 `server_sync_interval_get` 同一读法（缺失 / 非法回 `360`）；三个开关缺失 / 非法按 `true` |
 | `node_refresh_settings_set` | `{ servers_enabled?, seed_enabled?, subscriptions_enabled? }` | `NodeRefreshSettings` | 部分更新：只写传了的字段，其余不动；全部省略是合法 no-op。非布尔 → `INVALID_ARGUMENT / invalid_value`；写库失败 → `INTERNAL`。不写间隔、不发事件、不触发刷新（下一轮循环生效） |
 
-- 值存 `settings` 表，`"1"` / `"0"`；公共免费节点不在这条命令里（沿用 `community_nodes_consent`）。
+- 值存 `settings` 表，`"1"` / `"0"`；公开免费节点不在这条命令里（沿用 `community_nodes_consent`）。
 - 设置页打开时用 `get` 拉一次；切开关时逐项 `set`，返回形状即最新值，不再二次读。
 
 ### 4.7 已知缺口：托管结果校验发生在提交之后
@@ -260,7 +260,7 @@ type NodeRefreshSkipReason =
   | "signed_out"        // 托管：未登录
   | "account_changed"   // 托管：返回后仍登录但会话代次变了（结果丢弃）
   | "trial_expired"     // 试用：已结束
-  | "not_consented"     // 公共免费：未同意
+  | "not_consented"     // 公开免费：未同意
   | "disabled"          // 类开关关闭，或该订阅已停用
   | "no_subscriptions"  // 订阅：没有任何启用的订阅
   | "in_flight";        // 同类已在同步（手动 / 定时撞车）
@@ -363,7 +363,7 @@ type NodeRefreshProgressPayload = {
 | 试用 | `seed::refresh` / `default_profile_refresh` | 保留命令；聚合入口调同一实现 |
 | 公开免费 | `community_nodes::refresh` | 同上 |
 | 订阅 | `subscriptions::refresh` / `refresh_scheduled`、`due_subscription_ids` | 保留；聚合入口逐条调用 `subscriptions::refresh` |
-| 前端定时 | `src/myservers/useServerSync.ts` 有启动同步与 `setInterval` | **撤掉定时与启动触发**，只保留手动入口与「最近同步时间」展示；否则会与后端循环双跑 |
+| 前端定时 | `src/myservers/useServerSync.ts` 有启动同步与 `setInterval` | **撤掉定时与启动触发**，只保留手动入口与「上次尝试同步时间」展示；否则会与后端循环双跑 |
 | 事件常量 | `runtime/manager.rs` 的 `EVENT_CONTRACT_VERSION`（Rust）、`src/agent/protocol.ts` 的 `AGENT_EVENTS` / `AgentEventMap`（前端） | 同步到 `2.30.0` 并新增事件（Evan / Ivo） |
 
 ---
@@ -404,11 +404,11 @@ type NodeRefreshProgressPayload = {
 | 16 | store 不可用 | 命令返回 `INTERNAL / internal`；不返回半份报告 |
 | 17 | 登出 / 换号 | 托管类代次不一致，下一轮立即到期；未登录不写代次与时间戳 |
 | 18 | 定时轮的托管完成 | `finished` 带 `changed` / `failed`（与 `ServerSyncData` 同形；无变化 / 跳过为 `[]`）；`started` 与其它类不带这两个字段 |
-| 22 | 托管同步超过 60 秒 | 按 `offline` 收尾，后三类照常执行；整轮不被拖住 |
-| 23 | 同步返回前换号（仍登录） | 托管类 `skipped / account_changed`，结果与变化事件都不落地，`checked_at` / `epoch` 不推进 |
-| 19 | 公共免费未开启 | 设置页显示只读状态行「未开启（去控制台开启）」，没有开关 |
+| 19 | 公开免费未开启 | 设置页显示只读状态行「未开启（去控制台开启）」，没有开关 |
 | 20 | 定时轮进行中打开设置页 | 行内原地更新并标 `scheduled`；页面关掉不中断，回来看到最近一轮 |
 | 21 | 种子 / 公开本地写入失败（`local_write`） | `error / local_write`，文案「失败（保存失败）」，不显示「内容无法解析」 |
+| 22 | 托管同步超过 60 秒 | 按 `offline` 收尾，后三类照常执行；整轮不被拖住 |
+| 23 | 同步返回前换号（仍登录） | 托管类 `skipped / account_changed`，结果与变化事件都不落地，`checked_at` / `epoch` 不推进 |
 
 ---
 
@@ -416,3 +416,33 @@ type NodeRefreshProgressPayload = {
 
 1. **按钮文案** `立即同步` vs 现有 `立即刷新`：本设计按 PMC 口径写「立即同步」，落地需同步 i18n 与两份产品提示词（§2.4 注）。若保留旧文案，语义不变。
 2. **托管类未登录时是否置灰**：本设计不置灰（登录后自动生效，跳过原因显示「未登录」）；若产品希望置灰，只需改 UI，不改契约。
+
+---
+
+## 12. 阶段 3：AI 入口（`tools.md` 3.49.0）
+
+本阶段只动 AI 工具面，不改刷新实现。
+
+### 12.1 `CatalogRefresh` 增加 `source`
+
+- `source: "veyl" | "community"`，默认 `"veyl"`。
+- `veyl`：行为与 3.48.0 逐字一致（试用到期 → `PRECONDITION_FAILED / trial_expired`）。
+- `community`：刷新公开免费节点。**用户已同意后允许 AI 触发**（2026-11-30 产品拍板）；同意是硬前置——`community_nodes_consent` 为假时立即 `PRECONDITION_FAILED / consent_required`，不联网、不写库、不改同意状态；已同意后的失败与 `commands.md` §7.38 同语义（`state = offline` 以 `data` 返回，有缓存沿用旧节点）；刷新进行中**阻塞排队等待**。
+- 两种来源都**不碰订阅与我的服务器**。
+
+### 12.2 `DefaultProfileStatus` 扩为只读状态汇总
+
+- 保留 `DefaultProfileResult` 的顶层种子字段（含顶层 `node_count`）不动；追加顶层 `seed_enabled` 与两个分组：
+  - `public_free`：`consented` / `node_count` / `last_checked_at`（ISO 8601，从未为 `null`）；
+  - `servers`：`checked_at`（`node_refresh_servers_checked_at`，ISO 8601，从未为 `null`，`enabled = false` 时也保留）/ `enabled`（`node_refresh_servers_enabled`）/ `logged_in`。
+- `content` 必须包含四类事实（模型只看 `content`）：试用、种子、公开免费节点、我的服务器；时间一律说「上次尝试同步于」，未同意 / 未登录如实说明，不报错。
+- **不含订阅**。
+
+### 12.3 两条边界
+
+- **开启只能由用户点「已知晓」；已同意后允许 AI 刷新**（2026-11-30 产品拍板）：未同意只报 `consent_required`；已同意时 AI 可经 `CatalogRefresh(source=community)` 触发刷新；任何情况下 AI 不代开、不改变同意状态（同意 / 撤销也没有 AI 工具）。
+- **订阅不开放**：任何工具都不返回订阅信息；用户问订阅时引导到控制台的订阅分组。
+
+### 12.4 版本同步
+
+`tools.md` 升 **3.49.0**，工具数仍 36。四处同步：`tools.md` 头（本次）、`commands.md` §15.5 矩阵与 §16（本次）、`tools/envelope.rs` 的 `CONTRACT_VERSION`、`tools/boundary_tests.rs` 字面量（后两处由 Evan 改，本会话不动 Rust）。

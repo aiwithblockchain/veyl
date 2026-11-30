@@ -155,7 +155,7 @@ describe("设置 › 节点刷新", () => {
       "10 小时",
       "24 小时",
     ]);
-    expect(screen.getByRole("switch", { name: "托管服务器" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "我的服务器" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "试用节点" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "订阅" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "立即同步" })).toBeTruthy();
@@ -192,7 +192,7 @@ describe("设置 › 节点刷新", () => {
     const setEnabled = vi.fn(async () => {});
     renderSettings({ nodeRefresh: makeController({ setEnabled }) });
 
-    fireEvent.click(screen.getByRole("switch", { name: "托管服务器" }));
+    fireEvent.click(screen.getByRole("switch", { name: "我的服务器" }));
     expect(setEnabled).toHaveBeenCalledWith("servers_enabled", false);
   });
 
@@ -324,15 +324,15 @@ describe("设置 › 节点刷新", () => {
     expect(subs.disabled).toBe(true);
   });
 
-  it("公共免费节点只读：已开启没有开关，未开启给「去控制台开启」", () => {
+  it("公开免费节点只读：已开启没有开关，未开启给「去控制台开启」", () => {
     const onGoConsole = vi.fn();
     renderSettings({ communityConsented: false, onGoConsole });
 
     const row = refreshRow();
-    expect(row.textContent).toContain("公共免费节点：未开启");
+    expect(row.textContent).toContain("公开免费节点：未开启");
     fireEvent.click(screen.getByRole("button", { name: "去控制台开启" }));
     expect(onGoConsole).toHaveBeenCalledTimes(1);
-    // 公共免费没有开关：开关只有三个。
+    // 公开免费没有开关：开关只有三个。
     expect(screen.getAllByRole("switch")).toHaveLength(3);
   });
 

@@ -1474,7 +1474,7 @@ type NodeRefreshProgressPayload = {
 | `finished` | `state` 非 `null`；`reason` 的分域与 `commands.md` §7.40 一致：`skipped` 只取 `signed_out` / `account_changed` / `trial_expired` / `not_consented` / `disabled` / `no_subscriptions` / `in_flight`，`updated` / `unchanged` 为 `null`，其余取该类既有细分码 |
 | 变化事实 | `source = "servers"` 的 `finished` 带 `changed`（`ServerSyncChanged[]`，端口 / 密码变化的节点）与 `failed`（`ServerSyncFailure[]`，逐台失败），形状沿用 `commands.md` §7.28；出现时恒为数组，无变化 / 跳过 / 离线为 `[]`；**`started` 与其它类不带这两个字段**。定时轮没有命令返回，界面靠这两个字段做提示 |
 | 参与范围 | 定时轮里开关关闭或不满足前置的类**不参与、不发事件**；手动轮四类都在结果里，跳过的类发一条 `finished`（`skipped / disabled` 等） |
-| 顺序 | `started` 在该类开始前、`finished` 在该类结束后发出；事件顺序即执行顺序 托管 → 试用 → 公共免费 → 订阅 |
+| 顺序 | `started` 在该类开始前、`finished` 在该类结束后发出；事件顺序即执行顺序 托管 → 试用 → 公开免费 → 订阅 |
 | 消费方式 | 前端可以只订阅 `finished`。设置页关闭期间收到 `finished` 时，用它更新「最近一次结果」的类级状态 |
 | 安全 | 不带订阅名称 / URL、节点密码、服务器 IP；订阅只有类级聚合，逐条结果只在 `node_refresh_all` 返回值里 |
 | 与既有事件的关系 | 订阅类里每个订阅的 `subscription-changed`（§4.32）仍照常发；本事件只是类级进度，不替代也不合并它 |

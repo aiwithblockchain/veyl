@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::display::{remaining_days_text, Changed, Fact, FactKey};
 use super::envelope::{self, AivpnError, ToolOutcome};
-use super::services::VpnToolServices;
+use super::services::{ServiceError, VpnToolServices};
 
 fn tool_error(error: anyhow::Error) -> AivpnError {
     let text = error.to_string();
@@ -25,6 +25,20 @@ fn tool_error(error: anyhow::Error) -> AivpnError {
         }
         _ => AivpnError::new("INTERNAL", text),
     }
+}
+
+/// 只有 community 分支透出 details / retryable（consent_required、CONFLICT）；
+/// veyl 与 NetConfigGet / NetRepair 保持 3.48.0 的信封形状。
+fn service_error(error: anyhow::Error) -> AivpnError {
+    if let Some(service) = error.downcast_ref::<ServiceError>() {
+        let mut mapped = AivpnError::new(&service.code, &service.message);
+        mapped.retryable = service.retryable;
+        if let Some(details) = service.details.clone() {
+            mapped = mapped.with_details(details);
+        }
+        return mapped;
+    }
+    tool_error(error)
 }
 
 /// 默认接口缺失或为空时不推 fact：不填中文兜底，句子由前端按语言组装。
@@ -304,6 +318,53 @@ fn refresh_content(data: &Value) -> String {
     }
 }
 
+/// 公开免费节点（`community_nodes`）的三种结局；措辞与 veyl 对齐，避免模型分不清。
+fn community_refresh_content(data: &Value) -> String {
+    let node_count = data
+        .get("node_count")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    match data.get("state").and_then(Value::as_str) {
+        Some("updated") => {
+            let mut counts = Vec::new();
+            if let Some(added) = data.get("added").and_then(Value::as_i64) {
+                counts.push(format!("新增 {added}"));
+            }
+            if let Some(removed) = data.get("removed").and_then(Value::as_i64) {
+                counts.push(format!("移除 {removed}"));
+            }
+            let counts = if counts.is_empty() {
+                String::new()
+            } else {
+                format!("：{}", counts.join("、"))
+            };
+            format!(
+                "公开免费节点已更新{counts}，现有 {node_count} 个。已并入节点池，下次连接生效。"
+            )
+        }
+        Some("unchanged") => format!(
+            "公开免费节点已是最新（{node_count} 个）。已并入节点池，下次连接生效。"
+        ),
+        Some("offline") => {
+            let reason = match data.get("reason").and_then(Value::as_str) {
+                Some("offline") => "网络不可达",
+                Some("invalid_content") => "内容不合法",
+                Some("local_write") => "本地写入失败",
+                Some(other) => other,
+                None => "未知",
+            };
+            let cached = data.get("cached").and_then(Value::as_bool).unwrap_or(false);
+            if cached {
+                format!("这次没有更新公开免费节点（原因：{reason}），沿用本地缓存。")
+            } else {
+                format!("这次没有更新公开免费节点（原因：{reason}），本地也没有可用缓存。")
+            }
+        }
+        Some("not_consented") => "公开免费节点：还没有同意使用，未刷新。".into(),
+        _ => "公开免费节点状态未知。".into(),
+    }
+}
+
 impl CatalogRefreshTool {
     pub fn new(services: Arc<dyn VpnToolServices>) -> Self {
         Self { services }
@@ -317,10 +378,14 @@ impl Tool for CatalogRefreshTool {
     }
 
     fn description(&self) -> &str {
-        "拉取并应用 Veyl 免费节点（veyl_seed.json）。有本地缓存时离线不算错误；\
-         按内容哈希判断是否变化，不依赖 version 字段。\n\
+        "拉取并应用免费节点，`source` 选来源（默认 veyl）：\
+         veyl = 官方试用节点（veyl_seed.json），有本地缓存时离线不算错误，\
+         按内容哈希判断是否变化，不依赖 version 字段；\
+         community = 公开免费节点，需要用户先在界面确认同意，未同意返回 PRECONDITION_FAILED，\
+         本工具不会代开同意。\
          用户明确选过节点来源之前，不得凭本工具拉取并应用免费节点；没问过就先问。\
-         试用到期后不再更新：返回 PRECONDITION_FAILED，换用用户自己的节点。"
+         两种来源都不触碰我的服务器与订阅。\
+         试用到期后不再更新 veyl 节点：返回 PRECONDITION_FAILED，换用用户自己的节点。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -330,30 +395,66 @@ impl Tool for CatalogRefreshTool {
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
-            "properties": { "force": { "type": "boolean", "default": false } },
+            "properties": {
+                "force": { "type": "boolean", "default": false },
+                "source": { "type": "string", "enum": ["veyl", "community"], "default": "veyl" }
+            },
             "additionalProperties": false
         })
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         let force = input.get("force").and_then(Value::as_bool).unwrap_or(false);
-        let outcome = match self.services.default_profile_refresh(force).await {
-            Ok(data) => {
-                let node_count = data
-                    .get("node_count")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
-                // content 由 `refresh_content` 按更新 / 已最新 / 沿用缓存三种结局生成。
-                ToolOutcome::ok(refresh_content(&data), data)
-                    .with_display(
-                        vec![Fact::with_params(
+        let source = match input.get("source") {
+            None => "veyl",
+            Some(Value::String(source)) if source == "veyl" || source == "community" => {
+                source.as_str()
+            }
+            Some(_) => {
+                let error = AivpnError::new("INVALID_ARGUMENT", "source 只能是 veyl 或 community")
+                    .with_details(json!({ "reason": "invalid_source" }));
+                return envelope::finish(ctx, "CatalogRefresh", ToolOutcome::fail(error));
+            }
+        };
+        let outcome = if source == "community" {
+            match self.services.community_nodes_refresh().await {
+                Ok(data) => {
+                    let node_count = data
+                        .get("node_count")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    // 离线时 data 里没有节点数，推 0 会让卡片谎报「0 个」。
+                    let facts = match data.get("state").and_then(Value::as_str) {
+                        Some("updated") | Some("unchanged") => vec![Fact::with_params(
                             FactKey::NetFreeNodeCount,
                             json!({ "count": node_count }),
                         )],
-                        Changed::None,
-                    )
+                        _ => Vec::new(),
+                    };
+                    ToolOutcome::ok(community_refresh_content(&data), data)
+                        .with_display(facts, Changed::None)
+                }
+                Err(error) => ToolOutcome::fail(service_error(error)),
             }
-            Err(error) => ToolOutcome::fail(tool_error(error)),
+        } else {
+            match self.services.default_profile_refresh(force).await {
+                Ok(data) => {
+                    let node_count = data
+                        .get("node_count")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    // content 由 `refresh_content` 按更新 / 已最新 / 沿用缓存三种结局生成。
+                    ToolOutcome::ok(refresh_content(&data), data)
+                        .with_display(
+                            vec![Fact::with_params(
+                                FactKey::NetFreeNodeCount,
+                                json!({ "count": node_count }),
+                            )],
+                            Changed::None,
+                        )
+                }
+                Err(error) => ToolOutcome::fail(tool_error(error)),
+            }
         };
         envelope::finish(ctx, "CatalogRefresh", outcome)
     }
@@ -408,6 +509,59 @@ fn trial_sentence(trial: Option<&Value>) -> Option<String> {
     })
 }
 
+/// 公开免费的只读摘要：是否启用（同意）、节点数、最近检查。字段缺失（旧服务）时整句省略。
+fn public_free_sentence(data: &Value) -> Option<String> {
+    let block = data.get("public_free")?;
+    let consented = block.get("consented").and_then(Value::as_bool)?;
+    if !consented {
+        return Some("公开免费节点：还没有同意使用，未刷新。".into());
+    }
+    let count = block.get("node_count").and_then(Value::as_i64).unwrap_or(0);
+    Some(
+        match iso_date(block.get("last_checked_at").and_then(Value::as_str)) {
+            Some(date) => format!("公开免费节点：已启用，池内 {count} 个，最近检查于 {date}。"),
+            None => format!("公开免费节点：已启用，池内 {count} 个，还没有检查记录。"),
+        },
+    )
+}
+
+/// 我的服务器的只读摘要：开关、登录、上次尝试同步。字段缺失（旧服务）时整句省略。
+fn managed_sentence(data: &Value) -> Option<String> {
+    let block = data.get("servers")?;
+    let enabled = block.get("enabled").and_then(Value::as_bool)?;
+    let logged_in = block.get("logged_in").and_then(Value::as_bool);
+    let date = iso_date(block.get("checked_at").and_then(Value::as_str));
+    if !enabled {
+        return Some(match date {
+            Some(date) => format!("我的服务器：自动同步已关闭；上次尝试同步于 {date}。"),
+            None => "我的服务器：自动同步已关闭。".into(),
+        });
+    }
+    if logged_in == Some(false) {
+        return Some(match date {
+            Some(date) => {
+                format!("我的服务器：还没有登录，自动同步不会运行；上次尝试同步于 {date}。")
+            }
+            None => "我的服务器：还没有登录，自动同步不会运行。".into(),
+        });
+    }
+    // 时间戳在尝试后就会推进，失败时也是——不能写成「同步成功」。
+    Some(match date {
+        Some(date) => format!("我的服务器：上次尝试同步于 {date}。"),
+        None => "我的服务器：还没有同步记录。".into(),
+    })
+}
+
+/// 试用节点是否会自动更新。字段缺失（旧服务）时整句省略。
+fn seed_switch_sentence(data: &Value) -> Option<String> {
+    let enabled = data.get("seed_enabled").and_then(Value::as_bool)?;
+    Some(if enabled {
+        "试用节点：自动更新已开启。".into()
+    } else {
+        "试用节点：自动更新已关闭。".into()
+    })
+}
+
 /// 试用状态 + 缓存状态两句话。模型只看得到 `content`，两份事实都要落在这里。
 fn default_profile_summary(data: &Value, trial: Option<&Value>) -> String {
     let expired = trial
@@ -430,10 +584,21 @@ fn default_profile_summary(data: &Value, trial: Option<&Value>) -> String {
         "还没有 Veyl 免费节点缓存；要用免费节点时，先确认用户选择了这个来源，再运行 CatalogRefresh。"
             .into()
     };
-    match trial_sentence(trial) {
-        Some(sentence) => format!("{sentence}\n{cache}"),
-        None => cache,
+    let mut lines = Vec::new();
+    if let Some(sentence) = trial_sentence(trial) {
+        lines.push(sentence);
     }
+    lines.push(cache);
+    if let Some(sentence) = public_free_sentence(data) {
+        lines.push(sentence);
+    }
+    if let Some(sentence) = seed_switch_sentence(data) {
+        lines.push(sentence);
+    }
+    if let Some(sentence) = managed_sentence(data) {
+        lines.push(sentence);
+    }
+    lines.join("\n")
 }
 
 /// 试用状态读不到时的摘要：缓存句照常给，末尾说明试用这句缺失，不能静默。
@@ -455,6 +620,9 @@ impl Tool for DefaultProfileStatusTool {
          （阶段、剩余天数、池内免费节点数）。回答「试用还剩几天 / 是不是到期了」用它；\
          试用到期后仍可读（缓存已在到期时清空），它不触发刷新；\
          缓存里的节点数不等于池内节点数，也不是用户的节点总量——「我有几个节点」要用 ConfigDetail。\
+         同时汇总公开免费节点的同意状态、节点数与最近检查时间、试用节点是否自动更新，\
+         以及我的服务器是否登录、自动同步开关与上次尝试同步时间；\
+         未登录或从未同步时如实说明，不报错。不返回订阅信息。\
          只回答免费节点缓存与试用状态；不要用它回答分流规则是否最新——规则随应用预置，读不到版本。"
     }
 

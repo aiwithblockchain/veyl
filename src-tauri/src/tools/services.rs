@@ -283,6 +283,10 @@ pub trait VpnToolServices: Send + Sync {
 
     async fn default_profile_status(&self) -> anyhow::Result<Value>;
     async fn default_profile_refresh(&self, force: bool) -> anyhow::Result<Value>;
+    /// 公开免费节点刷新；未同意返回 `PRECONDITION_FAILED / consent_required`，不代开同意。
+    async fn community_nodes_refresh(&self) -> anyhow::Result<Value> {
+        not_wired("刷新公开节点")
+    }
 
     async fn rules_status(&self) -> anyhow::Result<Value>;
     async fn category_list(
@@ -8005,7 +8009,25 @@ impl VpnToolServices for WiredServices {
     }
 
     async fn default_profile_status(&self) -> anyhow::Result<Value> {
-        Ok(self.seed_status_json("cache", false, None, None, None, None, None))
+        let mut status = self.seed_status_json("cache", false, None, None, None, None, None);
+        // 只读汇总：公开免费的同意/节点数/最近检查，与我的服务器的开关/登录/最近尝试；
+        // 订阅不读、不返回。
+        let community = crate::community_nodes::status(&self.store);
+        status["public_free"] = json!({
+            "consented": community["consented"],
+            "node_count": community["node_count"],
+            "last_checked_at": community["checked_at"],
+        });
+        // 时间戳在尝试后就会推进，失败时也是——不要说成「同步成功」。
+        let (servers_enabled, seed_enabled, _) = crate::node_refresh::switches(&self.store);
+        status["servers"] = json!({
+            "checked_at": crate::node_refresh::servers_checked_at(&self.store)
+                .map(crate::store::db::iso_from_ms),
+            "enabled": servers_enabled,
+            "logged_in": crate::control_plane::auth::account_state().logged_in,
+        });
+        status["seed_enabled"] = json!(seed_enabled);
+        Ok(status)
     }
 
     async fn default_profile_refresh(&self, force: bool) -> anyhow::Result<Value> {
@@ -8073,6 +8095,24 @@ impl VpnToolServices for WiredServices {
                     json!({ "reason": reason.as_str(), "detail": { "reason": reason.as_str() } }),
                 ))
             }
+        }
+    }
+
+    async fn community_nodes_refresh(&self) -> anyhow::Result<Value> {
+        use crate::community_nodes::Outcome;
+        match crate::community_nodes::refresh(&self.store).await {
+            // 未同意时不联网、不写任何东西；工具只如实报告，不代开同意。
+            Outcome::NotConsented => Err(svc_error_with_details(
+                "PRECONDITION_FAILED",
+                "还没有同意使用公开免费节点，需要用户先在界面确认同意",
+                json!({ "reason": "consent_required" }),
+            )),
+            Outcome::Busy => Err(svc_error_with_details(
+                "CONFLICT",
+                "公开节点正在刷新",
+                json!({ "reason": "refresh_in_progress" }),
+            )),
+            outcome => Ok(crate::community_nodes::outcome_json(&outcome)),
         }
     }
 
@@ -15131,7 +15171,83 @@ mod config_service_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// #11 到期清理已跑过：刷新仍然是同一个错误，不是网络失败。
+    /// 只读汇总：托管开关与上次尝试时间进 data，且一个订阅字段都不返回。
+    #[tokio::test]
+    async fn default_profile_status_summarises_managed_sync_without_subscriptions() {
+        let dir = temp_dir();
+        let services = services(&dir);
+        {
+            let conn = services.store.conn();
+            crate::store::settings::set(&conn, crate::node_refresh::SERVERS_ENABLED_KEY, "0").unwrap();
+            crate::store::settings::set(
+                &conn,
+                crate::node_refresh::SERVERS_CHECKED_AT_KEY,
+                "1764500000000",
+            )
+            .unwrap();
+        }
+
+        let status = services.default_profile_status().await.unwrap();
+        assert_eq!(status["servers"]["enabled"], false);
+        assert_eq!(
+            status["servers"]["checked_at"],
+            crate::store::db::iso_from_ms(1764500000000),
+            "开关关掉也要保留上次尝试时间"
+        );
+        assert!(
+            status["servers"]["logged_in"].is_boolean(),
+            "servers 必须带 logged_in：{status}"
+        );
+        assert_eq!(status["seed_enabled"], true, "缺失按开");
+        assert_eq!(status["public_free"]["consented"], false);
+        assert_eq!(status["public_free"]["node_count"], 0);
+        assert!(status["public_free"]["last_checked_at"].is_null());
+        let keys: Vec<&String> = status
+            .as_object()
+            .expect("data 是对象")
+            .keys()
+            .collect();
+        assert!(
+            keys.iter().all(|key| !key.contains("subscription")),
+            "不该返回订阅字段：{keys:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 公开免费节点未同意：结构化映射成 PRECONDITION_FAILED / consent_required，不联网。
+    #[tokio::test]
+    async fn community_refresh_without_consent_maps_to_consent_required() {
+        let dir = temp_dir();
+        let services = services(&dir);
+
+        let error = services.community_nodes_refresh().await.unwrap_err();
+        let service = error
+            .downcast_ref::<ServiceError>()
+            .expect("需要结构化的 ServiceError");
+        assert_eq!(service.code, "PRECONDITION_FAILED");
+        assert_eq!(
+            service.details.as_ref().expect("要带 details")["reason"],
+            "consent_required"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 已有刷新在跑：聚合入口不排队、立刻回 Busy；单类路径改为排队，
+    /// 所以这里不再可达 CONFLICT（聚合层由 node_refresh 的 in_flight 覆盖）。
+    #[tokio::test]
+    async fn community_refresh_queues_behind_another_refresh() {
+        let dir = temp_dir();
+        let services = services(&dir);
+        let _guard = crate::community_nodes::lock_refresh_for_test().await;
+        let task = tokio::spawn(async move { services.community_nodes_refresh().await });
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "单类刷新应当排队，而不是立刻返回");
+        drop(_guard);
+        let _ = task.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[tokio::test]
     async fn a_cleaned_up_trial_still_rejects_refresh_with_trial_expired() {
         crate::test_support::install_test_secrets();

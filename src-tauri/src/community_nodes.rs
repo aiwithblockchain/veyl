@@ -148,11 +148,22 @@ fn cached_available(store: &Store) -> bool {
 }
 
 /// 拉取并整组替换。前提：用户已同意。由调度器决定调用节奏，这里不做时间门槛。
+///
+/// 单类命令与测试**排队等锁**；只有聚合入口（[`refresh_try`]）会撞锁回 `Busy`。
 pub async fn refresh(store: &Store) -> Outcome {
-    // 不排队等锁：撞上另一条刷新就立刻回 Busy，由调用方记「正在同步」。
+    let _guard = REFRESH_LOCK.lock().await;
+    refresh_with_public(store).await
+}
+
+/// 聚合入口用：撞上已有刷新立刻回 [`Outcome::Busy`]，不排队。
+pub(crate) async fn refresh_try(store: &Store) -> Outcome {
     let Ok(_guard) = REFRESH_LOCK.try_lock() else {
         return Outcome::Busy;
     };
+    refresh_with_public(store).await
+}
+
+async fn refresh_with_public(store: &Store) -> Outcome {
     refresh_locked(store, |etag| async move {
         match public_http::get(COMMUNITY_URL, etag.as_deref(), MAX_BYTES).await {
             Ok(response) => Ok(response),
@@ -162,8 +173,13 @@ pub async fn refresh(store: &Store) -> Outcome {
     .await
 }
 
+/// 测试入口：占住刷新锁，验证单类 `refresh` 会排队、`refresh_try` 会立刻回 `Busy`。
+#[cfg(test)]
+pub(crate) async fn lock_refresh_for_test() -> tokio::sync::MutexGuard<'static, ()> {
+    REFRESH_LOCK.lock().await
+}
+
 /// 测试入口：把「发请求」抽出来，其余逻辑与 [`refresh`] 完全一致。
-///
 /// **不加 `REFRESH_LOCK`**：测试已由 `TEST_LOCK` 串行，而每个测试的 runtime 互相独立，
 /// 跨 runtime 抢 tokio 锁会丢唤醒（见 `REFRESH_LOCK` 的注释）。
 #[cfg(test)]

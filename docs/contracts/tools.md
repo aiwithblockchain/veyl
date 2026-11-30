@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.48.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**
+> 契约版本：`3.49.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。**
 >
-> ⚠️ 本文件 3.48.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.49.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -89,8 +89,8 @@ pub struct ToolResult {
 | `JobGet` | 状态、阶段、进度、说明；必要时给结果或错误 |
 | `NetConfigGet` | 已设代理的网络服务数与总数、逐服务的代理指向；DNS 能否解析、默认接口、回环监听端口摘要 |
 | `NetRepair` | 执行的动作、结果、复读校验是否一致、直连出口（`restore_direct` 时） |
-| `CatalogRefresh` | 是否真的更新（新增 / 移除）、是否沿用缓存及原因、当前节点数、何时生效 |
-| `DefaultProfileStatus` | 免费节点数、版本、最近检查 / 应用时间 |
+| `CatalogRefresh` | 是否真的更新（新增 / 移除）、是否沿用缓存及原因、当前节点数、何时生效；`source = community` 时只说公开免费节点 |
+| `DefaultProfileStatus` | 免费节点数、版本、最近检查 / 应用时间；公开免费节点是否已开启、节点数、上次检查；我的服务器自动刷新开关与上次同步时间 |
 | `IssueReport` | 收集阶段：报告目录、每个日志文件的行号区间与总行数、检查项总数与未通过项、是否包含域名；写入阶段：说明报告已写入 |
 | `SetUserRegion` | 记下的地区名 |
 | `MyServers` | 逐台明细（见 §4.48） |
@@ -110,7 +110,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.48.0";
+  contract_version: "3.49.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -345,8 +345,8 @@ export const TOOL_COPY: Record<string, ToolCopy>;   // 键集合必须与 §3 �
 | 15 | `JobGet` | `JobGetTool` | 查询长任务 | `ReadOnly` | 只读 |
 | 16 | `NetConfigGet` | `NetConfigGetTool` | 读取系统代理 / DNS / 路由 / 监听端口 | `ReadOnly` | 只读 |
 | 17 | `NetRepair` | `NetRepairTool` | 受限修复：恢复直连 / 刷 DNS / 只改 Veyl 自己的代理 | `Execute` | 高 |
-| 18 | `CatalogRefresh` | `CatalogRefreshTool` | 拉取并应用默认配置包 | `Write` | 中 |
-| 19 | `DefaultProfileStatus` | `DefaultProfileStatusTool` | 种子版本与状态 | `ReadOnly` | 只读 |
+| 18 | `CatalogRefresh` | `CatalogRefreshTool` | 刷新免费节点（`veyl` 种子或 `community` 公开免费） | `Write` | 中 |
+| 19 | `DefaultProfileStatus` | `DefaultProfileStatusTool` | 免费节点、公开免费与我的服务器刷新的只读状态 | `ReadOnly` | 只读 |
 | 20 | `RouteGet` | `RouteGetTool` | 分流模式与生效状态 | `ReadOnly` | 只读 |
 | 21 | `RouteSetMode` | `RouteSetModeTool` | 切换分流模式（A↔B 热切） | `Execute` | 中 |
 | 22 | `IssueReport` | `IssueReportTool` | 生成问题报告文件夹（两阶段，仅写固定目录） | `Write` | 低（只写桌面报告目录） |
@@ -885,7 +885,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.48.0";
+  contract_version: "3.49.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -1022,7 +1022,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.48.0";
+  contract_version: "3.49.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1159,20 +1159,23 @@ type NetRepairData = {
 
 ### 4.20 `CatalogRefresh`（1.1.0 新增）
 
-拉取并应用默认配置包（需求 §6.2）。
+刷新免费节点（需求 §6.2）。3.49.0 起用入参 `source` 选来源：`veyl`（官方试用种子，默认）或 `community`（公开免费节点）。两种来源互不影响，**都不刷新订阅与我的服务器**。
 
 ```json
 {
   "type": "object",
-  "properties": { "force": { "type": "boolean", "default": false } },
+  "properties": {
+    "force": { "type": "boolean", "default": false },
+    "source": { "type": "string", "enum": ["veyl", "community"], "default": "veyl" }
+  },
   "additionalProperties": false
 }
 ```
 
-`data`：
+`data` 按 `source` 分两种形状（`seed_id` 只在 `veyl` 出现，据此区分）。**注意两个 `source` 不是一回事**：入参 `source` 选来源（`veyl` / `community`），`VeylCatalogRefreshData.source` 表示本次节点来自网络还是缓存：
 
 ```ts
-type CatalogRefreshData = {
+type VeylCatalogRefreshData = {
   seed_id: string;
   source: "network" | "cache";     // 本次节点从哪来
   changed: boolean;                // 本次是否真的更新了节点池
@@ -1188,9 +1191,14 @@ type CatalogRefreshData = {
   checked_at: string | null;       // ISO 8601
   new_version_available: boolean;
 };
+
+// community：**与 `commands.md` §7.38 的 `CommunityNodesRefreshData` 同形，不另立类型**
+type CatalogRefreshData = VeylCatalogRefreshData | CommunityNodesRefreshData;
 ```
 
-语义：
+community 的 `data` 只有 `updated` / `unchanged` / `offline` 三种 `state`：内容不合法与本地写入失败都落在 `offline`，用 `reason`（`offline` / `invalid_content` / `local_write`）区分；**没有 `invalid` 这个 state**。`not_consented` 不会出现在 `data` 里——未同意在服务层就直接返回错误（见下）。
+
+语义（`source = "veyl"`，默认；与 3.48.0 逐字一致）：
 
 - **不打断在线连接**（需求 §6.5）：新节点只写库，下一次连接才生效。
 - **有可用缓存时，拉取失败不算错误**：返回 `ok`、`source = "cache"`、`reason = "offline"`、`changed = false`。这是需求 R13「不打扰用户」的落点。
@@ -1201,48 +1209,88 @@ type CatalogRefreshData = {
 - **`package_hash` 不是哈希**，实测是发布方的版本标签（如 `seed-dynamic-tag-test-20260313`）。**不要用它做校验，也不要在日志或返回值里写「哈希校验通过」**。完整性判断用客户端对**原始响应体**算的 `content_sha256`（只用于「与上次是否相同」，不可对外展示）。
 - 结构校验：必填字段齐全；`status != "active"` 的包拒绝应用（需求 §6.4）。
 
-**`content` 按三种结局写（3.42.0）**：
+语义（`source = "community"`）：
+
+- **同意是硬前置**：`community_nodes_consent` 为假时立即返回 `PRECONDITION_FAILED`（`details.reason = "consent_required"`、`retryable = false`），不联网、不写库。固定 `message` 与实现一致：**「还没有同意使用公开免费节点，需要用户先在界面确认同意」**。
+- **已同意后允许刷新**（2026-11-30 产品拍板）：用户点过「已知晓」之后，AI 可以触发；同意状态本身只由用户在界面改。
+- 已同意后的失败语义与 `community_nodes_refresh`（`commands.md` §7.38）一致：拉取 / 内容 / 写库失败**不报错**，返回 `state = "offline"`、`cached`、`reason` 与 `message`，有缓存时沿用旧节点。
+- 并发：刷新进行中时**阻塞排队等待**，不返回冲突错误；`Busy / in_flight` 只出现在聚合入口 `node_refresh_all`。
+- 只走公开免费节点的整组替换；`force` 对这条无意义，传了也忽略。
+
+**两条边界（必须写进工具描述）**：
+
+- **AI 不代开公开免费**：未同意时只报 `consent_required` 并让用户自己去控制台开启；AI 不得调用同意 / 撤销命令（它们本来也没有 AI 工具），也不得把 `community_nodes_consent` 改成已同意。
+- **订阅不开放**：无论 `source` 为何，本工具都不刷新、不读取、不返回任何订阅信息；订阅的增删改查只走界面。
+
+**`content` 按 `source` 与结局写**：
+
+`source = "veyl"`（3.42.0）：
 
 - `source = "network" && changed`：`Veyl 免费节点已更新：新增 N、移除 M，现有 K 个。已并入节点池，下次连接生效。`；`added` / `removed` 为 `null` 时不写对应的「新增 / 移除」短语。
 - `source = "network" && !changed`：`Veyl 免费节点已是最新（K 个）。已并入节点池，下次连接生效。`
 - `source = "cache"`：`这次没有更新免费节点（原因：X），沿用本地缓存，现有 K 个。`（`offline`→网络不可达、`invalid_content`→内容不合法、`local_write`→本地写入失败，未知原样；不写成「没能连上源」——内容不合法时其实连上了）
 
+`source = "community"`（3.49.0）：
+
+- `state = "updated"`：`公开免费节点已更新：新增 N、移除 M，现有 K 个。已并入节点池，下次连接生效。`
+- `state = "unchanged"`：`公开免费节点已是最新（K 个）。已并入节点池，下次连接生效。`
+- `state = "offline"` 且有缓存：`这次没有更新公开免费节点（原因：X），沿用本地缓存。`
+- `state = "offline"` 且无缓存：`这次没有更新公开免费节点（原因：X），本地也没有可用缓存。`
+
 只写「已检查（N 个）」时，模型分不清更新与缓存。
 
 权限：`Write`（改本地缓存与加密包，不改系统网络）。
 
-错误：`UPSTREAM_ERROR`、`INVALID_ARGUMENT`（包结构不符，`details.reason = "package_invalid"`）、`PRECONDITION_FAILED`（`details.reason = "trial_expired"`；工具信封只透出 `code` 与固定 `message`）、`SECRET_STORE`。
+错误：`UPSTREAM_ERROR`、`INVALID_ARGUMENT`（`source` 非 `veyl` / `community` → `details.reason = "invalid_source"`；`veyl` 的包结构不符 → `package_invalid`）、`PRECONDITION_FAILED`（`veyl`：`trial_expired`；`community`：`consent_required`）、`SECRET_STORE`。
+
+错误信封：`community` 分支保留 `details.reason = "consent_required"`，模型据此区分「没同意」；`veyl` 分支只透出 `code` 与固定 `message`（`trial_expired` 看 `code` 即可）。刷新进行中是排队等待，**不会**以 `refresh_in_progress` 出现在本工具的错误里。两句必须与实现一致。
 
 ---
 
 ### 4.21 `DefaultProfileStatus`
 
-纯只读，**不联网**。2.0 起数据源是 `veyl_seed.json`。
+纯只读，**不联网**。2.0 起数据源是 `veyl_seed.json`。3.49.0 起扩为**只读状态汇总**：试用 / 种子 + 公开免费节点 + 我的服务器刷新；**不含订阅**。
 
 ```json
 { "type": "object", "properties": {}, "additionalProperties": false }
 ```
 
-`data`：`DefaultProfileResult`（`commands.md` §8.1）。要点：
+`data`：在 `DefaultProfileResult`（`commands.md` §8.1）之上追加两个**分组**对象；顶层种子字段（含顶层 `node_count`）保持原样不动：
 
 ```ts
-type DefaultProfileStatusData = {
-  seed_id: "veyl_seed";
-  version: string | null;          // 文件里的 version，仅展示
-  content_sha256: string | null;   // 判断是否变化的唯一依据
-  node_count: number;
-  applied_at: number | null;       // Unix 毫秒
-  checked_at: number | null;       // Unix 毫秒
-  new_version_available: boolean;
+type DefaultProfileStatusData = DefaultProfileResult & {
+  seed_enabled: boolean;             // 试用类开关 node_refresh_seed_enabled，缺失按开
+  public_free: {
+    consented: boolean;              // community_nodes_consent
+    node_count: number;              // 公开免费节点数；不与顶层 node_count 撞名
+    last_checked_at: string | null;  // ISO 8601；从未成功为 null
+  };
+  servers: {
+    checked_at: string | null;       // 上次尝试同步（node_refresh_servers_checked_at），ISO 8601；从未为 null；enabled = false 时也保留
+    enabled: boolean;                // node_refresh_servers_enabled，缺失按开
+    logged_in: boolean;              // 当前是否已登录；未登录时 checked_at 仍如实返回
+  };
 };
 ```
 
+**`content` 必须包含四类事实（模型只看 `content`，不读 `data`）**：
+
+1. 试用状态：沿用现有句子（含「试用已到期、不再更新」）。
+2. Veyl 免费节点（种子）：沿用现有句子，数量取顶层 `node_count`；再写一句 `试用节点：自动更新已开启。` / `试用节点：自动更新已关闭。`（取 `seed_enabled`），供回答「试用节点会自动更新吗」。
+3. 公开免费节点：`公开免费节点：已启用，池内 N 个，最近检查于 X。`（没有记录写 `还没有检查记录`）；未同意时 `公开免费节点：还没有同意使用，未刷新。`
+4. 我的服务器：`我的服务器：上次尝试同步于 X。`；开关关闭时 `我的服务器：自动同步已关闭；上次尝试同步于 X。`（无记录写 `我的服务器：自动同步已关闭。`）；未登录时 `我的服务器：还没有登录，自动同步不会运行；上次尝试同步于 X。`（无记录去掉后半句）；从未同步写 `我的服务器：还没有同步记录。`
+
+`X` 用日期；没有可信时间就按上面的「没有记录」句写，不得编造。时间戳是**尝试**时间（失败也推进），所以一律说「上次尝试同步于」，不说「最近同步于」。
+
+- 未同意、未登录时**如实返回状态，不报错**：`public_free.consented = false`、`servers.logged_in = false`、`servers.checked_at` 可以是 `null`，`content` 按上面的句子说明。
+- `servers.enabled = false` 时 **`checked_at` 仍保留**（不因关闭而清空），content 也照实说「已关闭；上次尝试同步于 X」。
+- **不含订阅**：`data` 与 `content` 都不出现订阅的数量、名称、地址或状态；订阅对 AI 不开放（用户问订阅时引导到控制台的订阅分组，AI 不代查）。
 - `version` 是**给人看的**；变化判定永远看 `content_sha256`——`version` 要人手动改，「改了文件忘了改版本号」正是 TweetPilot 那次事故的根因。
 - `stale` 概念取消：是否该刷新由 Host 的定时器与「连接失败且当前用种子节点」两条规则决定，不需要模型判断。
 - `applied_at` 是「最近一次被用于建立配置的时刻」，不是拉取时刻；拉取时刻在 `checked_at`。
 - 若 `version` 为 `null`（文件没写），照常工作。
 - **只是免费节点缓存，不是用户的节点总量**：回答「我有几个节点 / 当前用哪个」必须用 `ConfigDetail`（2.45.5 起节点的 `source` 与 `unavailable_reason` 都在那里）。
-- **只回答免费节点缓存与试用状态**：不要用它回答「分流规则是否最新」——规则随应用预置，读不到版本。
+- **只回答三类刷新状态**：试用 / 种子、公开免费节点、我的服务器自动刷新。不要用它回答「分流规则是否最新」——规则随应用预置，读不到版本；也不要用它回答订阅问题。
 - **试用过期后仍可读（2.91.0）**：本工具不触发刷新。到期清理会删掉种子节点与缓存，所以过期后返回空的缓存形状（`node_count = 0`、`content_sha256 = null`）；`content` 固定先说「试用已到期、不再更新」，**不得提示去运行 `CatalogRefresh`**（那条会被闸门拒绝）。
 
 权限：`ReadOnly`。
@@ -2398,6 +2446,13 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.49.0（未发布，2026-11-30：免费节点刷新的 AI 入口扩展）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | `CatalogRefresh` 增加 `source` 入参（`veyl` 默认 / `community`）：`veyl` 行为不变；`community` 刷新公开免费节点（用户已同意后允许 AI 触发；未同意 → `PRECONDITION_FAILED / consent_required`，不联网、不改同意状态；刷新进行中阻塞排队等待，不返回冲突错误），失败沿用 `commands.md` §7.38 语义以 `data` 返回；`source` 非法 → `INVALID_ARGUMENT / invalid_source`。两种来源都不碰订阅与我的服务器；community 的 `data` 与 `CommunityNodesRefreshData` 同形；`content` 按来源与结局分别写。工具数仍 36 | 接口扩展 | 阶段 3；`design/node-refresh-unified.md` §12；PMC 2026-11-30 |
+| 2 | `DefaultProfileStatus` 扩为只读状态汇总：在 `DefaultProfileResult` 上追加顶层 `seed_enabled` 与分组 `public_free`（`consented` / `node_count` / `last_checked_at`，ISO 8601）、`servers`（`checked_at`，ISO 8601 / `enabled` / `logged_in`）；`servers.enabled = false` 时仍保留上次尝试时间；`content` 必须包含四类事实（试用、种子、公开免费、我的服务器），时间一律说「上次尝试同步于」；未同意 / 未登录如实返回、不报错；**不含任何订阅信息** | 字段扩展 | 同上 |
 
 ### 3.48.0（未发布，2026-11-30：`NodeImport` 审计打码）
 

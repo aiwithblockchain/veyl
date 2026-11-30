@@ -1257,7 +1257,7 @@ export interface AgentBridge {
   serverSyncIntervalSet(
     minutes: SyncIntervalMinutes,
   ): Promise<{ minutes: SyncIntervalMinutes }>;
-  /** 立即同步四类节点（托管 → 试用 → 公共免费 → 订阅）；类级失败以返回值表达。 */
+  /** 立即同步四类节点（托管 → 试用 → 公开免费 → 订阅）；类级失败以返回值表达。 */
   nodeRefreshAll(): Promise<NodeRefreshReport>;
   /** 读取三个类开关与当前间隔；只读、不联网。 */
   nodeRefreshSettingsGet(): Promise<NodeRefreshSettings>;

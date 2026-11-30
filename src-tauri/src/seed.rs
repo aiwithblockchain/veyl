@@ -28,6 +28,21 @@ const MAX_SEED_BYTES: usize = 1024 * 1024;
 /// 同一时刻只允许一个刷新请求在飞，避免并发写坏缓存。
 static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// 锁策略：单类命令与测试排队等锁；聚合入口（`node_refresh`）用 `Try`，
+/// 撞上已有的刷新立刻回 `Busy`，由聚合层记「正在同步」——`Busy` 只从那里产生。
+#[derive(Clone, Copy)]
+pub(crate) enum LockMode {
+    Wait,
+    Try,
+}
+
+async fn acquire_refresh_lock(mode: LockMode) -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    match mode {
+        LockMode::Wait => Some(REFRESH_LOCK.lock().await),
+        LockMode::Try => REFRESH_LOCK.try_lock().ok(),
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SeedNode {
     pub name: String,
@@ -228,6 +243,7 @@ pub fn load_nodes_with(conn: &Connection) -> Option<Vec<SeedNode>> {
 }
 
 /// 拉取并应用种子。`running` 为真且内容变化时只标记「有新版本」，不碰在线连接。
+/// 单类命令与测试**排队等锁**；聚合入口用 [`refresh_try`]，`Busy` 只从那里产生。
 ///
 /// **只有主源**：失败或内容不合法且本地无缓存才 `Offline`，**绝不清理已有缓存**。
 pub async fn refresh(store: &Store, running: bool, force: bool) -> RefreshOutcome {
@@ -239,10 +255,29 @@ pub async fn refresh(store: &Store, running: bool, force: bool) -> RefreshOutcom
     .await
 }
 
+/// 同 [`refresh`]，但撞上已在飞的刷新立刻回 [`RefreshOutcome::Busy`]，不排队。
+/// 只给聚合刷新（`node_refresh`）用；单类命令与测试走排队的 [`refresh`]。
+pub(crate) async fn refresh_try(store: &Store, running: bool, force: bool) -> RefreshOutcome {
+    let sources = vec![source_url()];
+    refresh_with_cadence(
+        store,
+        running,
+        force,
+        REFRESH_INTERVAL,
+        sources,
+        |url, etag| {
+            let url = url.to_string();
+            async move { public_http::get(&url, etag.as_deref(), MAX_SEED_BYTES).await }
+        },
+        LockMode::Try,
+    )
+    .await
+}
+
 /// 同 [`refresh`]，但刷新节奏由调用方给（设置里的「节点刷新」间隔）。
 ///
 /// 间隔只影响「多久算到期」这一个门槛；`force` 仍然跳过它。手动与启动路径
-/// 继续走 [`refresh`] / [`refresh_with`]，语义不变。
+/// 继续走 [`refresh`] / [`refresh_with`]，语义不变。**定时聚合**入口用 `Try`。
 pub async fn refresh_with_interval(
     store: &Store,
     running: bool,
@@ -250,10 +285,18 @@ pub async fn refresh_with_interval(
     interval: Duration,
 ) -> RefreshOutcome {
     let sources = vec![source_url()];
-    refresh_with_cadence(store, running, force, interval, sources, |url, etag| {
-        let url = url.to_string();
-        async move { public_http::get(&url, etag.as_deref(), MAX_SEED_BYTES).await }
-    })
+    refresh_with_cadence(
+        store,
+        running,
+        force,
+        interval,
+        sources,
+        |url, etag| {
+            let url = url.to_string();
+            async move { public_http::get(&url, etag.as_deref(), MAX_SEED_BYTES).await }
+        },
+        LockMode::Try,
+    )
     .await
 }
 
@@ -269,10 +312,20 @@ where
     F: Fn(&str, Option<String>) -> Fut,
     Fut: std::future::Future<Output = Result<crate::public_http::PublicResponse, String>>,
 {
-    refresh_with_cadence(store, running, force, REFRESH_INTERVAL, sources, fetch).await
+    refresh_with_cadence(
+        store,
+        running,
+        force,
+        REFRESH_INTERVAL,
+        sources,
+        fetch,
+        LockMode::Wait,
+    )
+    .await
 }
 
 /// 带显式节奏的刷新实现。`cadence` 取代固定的 `REFRESH_INTERVAL` 参与到期判断。
+/// 锁策略见 [`LockMode`]：单类与测试排队，聚合入口 `Try`。
 pub(crate) async fn refresh_with_cadence<F, Fut>(
     store: &Store,
     running: bool,
@@ -280,13 +333,13 @@ pub(crate) async fn refresh_with_cadence<F, Fut>(
     cadence: Duration,
     sources: Vec<String>,
     fetch: F,
+    mode: LockMode,
 ) -> RefreshOutcome
 where
     F: Fn(&str, Option<String>) -> Fut,
     Fut: std::future::Future<Output = Result<crate::public_http::PublicResponse, String>>,
 {
-    // 不排队等锁：撞上另一条刷新就立刻回 Busy，由调用方记「正在同步」。
-    let Ok(_guard) = REFRESH_LOCK.try_lock() else {
+    let Some(_guard) = acquire_refresh_lock(mode).await else {
         return RefreshOutcome::Busy;
     };
 

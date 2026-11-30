@@ -105,6 +105,8 @@ struct FakeServices {
     text_error: Option<&'static str>,
     /// `llm_providers` 专用：模拟指定服务商不存在等结构化错误。
     llm_error: Option<&'static str>,
+    /// `community_nodes_refresh` 专用：`Ok` 返回 data，`Err` 模拟 (code, reason)。
+    community: Option<Result<Value, (&'static str, &'static str)>>,
 }
 
 impl FakeServices {
@@ -120,6 +122,7 @@ impl FakeServices {
             trial: None,
             text_error: None,
             llm_error: None,
+            community: None,
         });
         (services, rec)
     }
@@ -132,6 +135,7 @@ impl FakeServices {
             trial: Some(trial),
             text_error: None,
             llm_error: None,
+            community: None,
         });
         (services, rec)
     }
@@ -145,6 +149,7 @@ impl FakeServices {
             trial: None,
             text_error: Some(code),
             llm_error: None,
+            community: None,
         });
         (services, rec)
     }
@@ -158,6 +163,23 @@ impl FakeServices {
             trial: None,
             text_error: None,
             llm_error: Some(code),
+            community: None,
+        });
+        (services, rec)
+    }
+
+    /// 模拟公开免费节点刷新：`Err` 走 (code, details.reason)。
+    fn with_community(
+        community: Result<Value, (&'static str, &'static str)>,
+    ) -> (Arc<Self>, Arc<Recorder>) {
+        let rec = Arc::new(Recorder::default());
+        let services = Arc::new(Self {
+            rec: Arc::clone(&rec),
+            data: json!({}),
+            trial: None,
+            text_error: None,
+            llm_error: None,
+            community: Some(community),
         });
         (services, rec)
     }
@@ -361,6 +383,21 @@ impl VpnToolServices for FakeServices {
     async fn default_profile_refresh(&self, force: bool) -> anyhow::Result<Value> {
         self.rec.record(format!("default_profile_refresh({force})"));
         Ok(self.data.clone())
+    }
+    async fn community_nodes_refresh(&self) -> anyhow::Result<Value> {
+        self.rec.record("community_nodes_refresh");
+        match self.community.clone() {
+            Some(Ok(data)) => Ok(data),
+            Some(Err((code, reason))) => Err(anyhow::Error::new(
+                crate::tools::services::ServiceError {
+                    code: code.to_string(),
+                    message: "测试错误".to_string(),
+                    retryable: false,
+                    details: Some(json!({ "reason": reason })),
+                },
+            )),
+            None => Ok(self.data.clone()),
+        }
     }
     async fn rules_status(&self) -> anyhow::Result<Value> {
         self.rec.record("rules_status");
@@ -602,7 +639,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.48.0",
+                env["contract_version"], "3.49.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -860,6 +897,8 @@ fn base_input(name: &str) -> Option<Value> {
         "StageSelect" => json!({ "region": "tyo" }),
         "RouteSetMode" => json!({ "mode": "proxy_all" }),
         "NodeImport" => json!({ "source": "url", "url": "https://example.com/sub" }),
+        // source 可选但给了错类型必须拒绝：最小输入是 veyl。
+        "CatalogRefresh" => json!({ "source": "veyl" }),
         "ConfigUpdate" => json!({}),
         "ConfigDetail" => json!({}),
         // test_provider_id 可选：最小输入就是空对象。
@@ -2478,4 +2517,252 @@ fn node_import_marks_url_and_text_sensitive() {
             "{field} 不是凭据，不该标 sensitive：{schema}"
         );
     }
+}
+
+/// `CatalogRefresh.source` 只认 veyl / community：其它值结构化拒绝，且不调用任何服务。
+#[tokio::test]
+async fn catalog_refresh_rejects_an_unknown_source() {
+    for input in [
+        json!({ "source": "bogus" }),
+        json!({ "source": 1 }),
+        json!({ "source": null }),
+        json!({ "source": ["veyl"] }),
+    ] {
+        let (svc, rec) = FakeServices::new();
+        let all = tools(svc);
+        let (is_error, env) = run(tool(&all, "CatalogRefresh"), input.clone()).await;
+        assert!(is_error, "{input} 应被拒绝：{env}");
+        assert_eq!(env["error"]["code"], "INVALID_ARGUMENT", "{input}");
+        assert_eq!(env["error"]["details"]["reason"], "invalid_source", "{input}");
+        assert!(rec.take().is_empty(), "{input} 不该调用服务：{input}");
+    }
+}
+
+/// 公开免费节点未同意：只报告，不代开同意、不调用 veyl 刷新。
+#[tokio::test]
+async fn catalog_refresh_community_requires_consent() {
+    let (svc, rec) = FakeServices::with_community(Err(("PRECONDITION_FAILED", "consent_required")));
+    let all = tools(svc);
+    let (is_error, env) = run(
+        tool(&all, "CatalogRefresh"),
+        json!({ "source": "community" }),
+    )
+    .await;
+    assert!(is_error, "{env}");
+    assert_eq!(env["error"]["code"], "PRECONDITION_FAILED", "{env}");
+    assert_eq!(env["error"]["details"]["reason"], "consent_required", "{env}");
+    assert!(env["data"].is_null(), "失败不能带 data：{env}");
+    assert_eq!(rec.take(), vec!["community_nodes_refresh"]);
+}
+
+/// 不传 source 时走 veyl，语义与 3.48.0 相同；content 仍按已最新写。
+#[tokio::test]
+async fn catalog_refresh_defaults_to_veyl() {
+    let (svc, rec) = FakeServices::with_data(json!({
+        "seed_id": "veyl_seed",
+        "source": "network",
+        "changed": false,
+        "added": 0,
+        "removed": 0,
+        "node_count": 3,
+    }));
+    let all = tools(svc);
+    let (is_error, env) = run(tool(&all, "CatalogRefresh"), json!({})).await;
+    assert!(!is_error, "{env}");
+    assert_eq!(env["data"]["source"], "network");
+    assert_eq!(rec.take(), vec!["default_profile_refresh(false)"]);
+    let summary = env["summary"].as_str().unwrap_or_default();
+    assert!(summary.contains("已是最新（3 个）"), "{summary}");
+}
+
+/// community 的三种结局：更新 / 已最新 / 沿用缓存，措辞要能区分。
+#[tokio::test]
+async fn catalog_refresh_community_content_reports_the_outcome() {
+    let cases = [
+        (
+            json!({ "state": "updated", "node_count": 5, "added": 2, "removed": 1 }),
+            "公开免费节点已更新：新增 2、移除 1，现有 5 个",
+        ),
+        (
+            json!({ "state": "unchanged", "node_count": 5 }),
+            "公开免费节点已是最新（5 个）",
+        ),
+        (
+            json!({ "state": "offline", "cached": true, "reason": "offline" }),
+            "这次没有更新公开免费节点（原因：网络不可达），沿用本地缓存",
+        ),
+        (
+            json!({ "state": "offline", "cached": false, "reason": "invalid_content" }),
+            "这次没有更新公开免费节点（原因：内容不合法），本地也没有可用缓存",
+        ),
+    ];
+    for (data, expected) in cases {
+        let (svc, rec) = FakeServices::with_community(Ok(data));
+        let all = tools(svc);
+        let (is_error, env) = run(
+            tool(&all, "CatalogRefresh"),
+            json!({ "source": "community" }),
+        )
+        .await;
+        assert!(!is_error, "{env}");
+        let summary = env["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains(expected), "{summary} 应含 {expected}");
+        assert_eq!(rec.take(), vec!["community_nodes_refresh"]);
+    }
+}
+
+/// `DefaultProfileStatus` 的托管摘要：开关与最近同步时间要进 content，读不到就说没有记录。
+#[tokio::test]
+async fn default_profile_status_reports_managed_sync_state() {
+    let cases = [
+        (
+            json!({ "servers": { "enabled": true, "logged_in": true, "checked_at": "2026-11-30T10:00:00Z" } }),
+            "我的服务器：上次尝试同步于 2026-11-30。",
+        ),
+        (
+            json!({ "servers": { "enabled": true, "logged_in": true, "checked_at": null } }),
+            "我的服务器：还没有同步记录。",
+        ),
+        // 关掉开关也要交代上次尝试时间，不能把它藏起来。
+        (
+            json!({ "servers": { "enabled": false, "logged_in": true, "checked_at": "2026-11-30T10:00:00Z" } }),
+            "我的服务器：自动同步已关闭；上次尝试同步于 2026-11-30。",
+        ),
+        // 未登录且从未同步：要说「未登录」，不能只说「还没有同步记录」。
+        (
+            json!({ "servers": { "enabled": true, "logged_in": false, "checked_at": null } }),
+            "我的服务器：还没有登录，自动同步不会运行。",
+        ),
+        (
+            json!({ "servers": { "enabled": true, "logged_in": false, "checked_at": "2026-11-30T10:00:00Z" } }),
+            "我的服务器：还没有登录，自动同步不会运行；上次尝试同步于 2026-11-30。",
+        ),
+    ];
+    for (extra, expected) in cases {
+        let mut data = json!({ "content_sha256": "abc", "node_count": 2, "checked_at": 0 });
+        data.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (svc, _rec) = FakeServices::with_trial(
+            data,
+            json!({ "state": "active", "remaining_ms": 86400000, "seed_node_count": 2 }),
+        );
+        let all = tools(svc);
+        let (is_error, env) = run(tool(&all, "DefaultProfileStatus"), json!({})).await;
+        assert!(!is_error, "{env}");
+        let summary = env["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains(expected), "{summary} 应含 {expected}");
+    }
+}
+
+/// `seed_enabled` 要说清试用节点会不会自动更新。
+#[tokio::test]
+async fn default_profile_status_reports_seed_switch() {
+    for (enabled, expected) in [
+        (true, "试用节点：自动更新已开启。"),
+        (false, "试用节点：自动更新已关闭。"),
+    ] {
+        let (svc, _rec) = FakeServices::with_trial(
+            json!({
+                "content_sha256": "abc",
+                "node_count": 2,
+                "checked_at": 0,
+                "seed_enabled": enabled,
+            }),
+            json!({ "state": "active", "remaining_ms": 86400000, "seed_node_count": 2 }),
+        );
+        let all = tools(svc);
+        let (is_error, env) = run(tool(&all, "DefaultProfileStatus"), json!({})).await;
+        assert!(!is_error, "{env}");
+        let summary = env["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains(expected), "{summary} 应含 {expected}");
+    }
+}
+
+/// `DefaultProfileStatus` 的公开免费摘要：未同意 / 已启用有记录 / 已启用无记录三种都要说清楚。
+#[tokio::test]
+async fn default_profile_status_reports_public_free_state() {
+    let cases = [
+        (
+            json!({ "consented": false, "node_count": 0, "last_checked_at": null }),
+            "公开免费节点：还没有同意使用，未刷新。",
+        ),
+        (
+            json!({ "consented": true, "node_count": 4, "last_checked_at": "2026-11-30T09:00:00Z" }),
+            "公开免费节点：已启用，池内 4 个，最近检查于 2026-11-30。",
+        ),
+        (
+            json!({ "consented": true, "node_count": 4, "last_checked_at": null }),
+            "公开免费节点：已启用，池内 4 个，还没有检查记录。",
+        ),
+    ];
+    for (public_free, expected) in cases {
+        let data = json!({
+            "content_sha256": "abc",
+            "node_count": 2,
+            "checked_at": 0,
+            "public_free": public_free,
+        });
+        let (svc, _rec) = FakeServices::with_trial(
+            data,
+            json!({ "state": "active", "remaining_ms": 86400000, "seed_node_count": 2 }),
+        );
+        let all = tools(svc);
+        let (is_error, env) = run(tool(&all, "DefaultProfileStatus"), json!({})).await;
+        assert!(!is_error, "{env}");
+        let summary = env["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains(expected), "{summary} 应含 {expected}");
+    }
+}
+
+/// community 离线时 data 里没有节点数：推 `NetFreeNodeCount` 会让卡片谎报「0 个」。
+#[tokio::test]
+async fn catalog_refresh_community_offline_pushes_no_count_fact() {
+    const OFFLINE: &str = "boundary-catalog-offline";
+    let (svc, _rec) = FakeServices::with_community(Ok(json!({
+        "state": "offline",
+        "cached": true,
+        "reason": "offline",
+    })));
+    let all = tools(svc);
+    let (is_error, env) = run_in_session(
+        tool(&all, "CatalogRefresh"),
+        json!({ "source": "community" }),
+        OFFLINE,
+    )
+    .await;
+    assert!(!is_error, "{env}");
+    let outcome = crate::tools::envelope::take_outcome(OFFLINE, "CatalogRefresh")
+        .expect("工具结果应当已登记");
+    assert!(
+        outcome.display.facts.is_empty(),
+        "离线不推节点数 fact：{:?}",
+        outcome.display.facts
+    );
+
+    // 更新成功才推，数量来自 data。
+    const UPDATED: &str = "boundary-catalog-updated";
+    let (svc, _rec) = FakeServices::with_community(Ok(json!({
+        "state": "updated",
+        "node_count": 5,
+        "added": 2,
+        "removed": 1,
+    })));
+    let all = tools(svc);
+    let (is_error, env) = run_in_session(
+        tool(&all, "CatalogRefresh"),
+        json!({ "source": "community" }),
+        UPDATED,
+    )
+    .await;
+    assert!(!is_error, "{env}");
+    let outcome = crate::tools::envelope::take_outcome(UPDATED, "CatalogRefresh")
+        .expect("工具结果应当已登记");
+    assert_eq!(
+        outcome.display.facts,
+        vec![crate::tools::Fact::with_params(
+            crate::tools::FactKey::NetFreeNodeCount,
+            json!({ "count": 5 })
+        )]
+    );
 }
