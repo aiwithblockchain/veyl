@@ -429,6 +429,7 @@ type NodeRefreshProgressPayload = {
 - `veyl`：行为与 3.48.0 逐字一致（试用到期 → `PRECONDITION_FAILED / trial_expired`）。
 - `community`：刷新公开免费节点。**用户已同意后允许 AI 触发**（2026-11-30 产品拍板）；同意是硬前置——`community_nodes_consent` 为假时立即 `PRECONDITION_FAILED / consent_required`，不联网、不写库、不改同意状态；已同意后的失败与 `commands.md` §7.38 同语义（`state = offline` 以 `data` 返回，有缓存沿用旧节点）；刷新进行中**阻塞排队等待**。
 - 两种来源都**不碰订阅与我的服务器**。
+- **重建差异**：用户在控制台点「已知晓」触发的 `community_nodes_refresh` 在已连接且有变化时会重建一次运行配置（短暂断连），让公开节点立即可测 / 可切；AI 经 `CatalogRefresh(source=community)` 触发的刷新**只写库、不重建**，节点在下次连接后生效。
 
 ### 12.2 `DefaultProfileStatus` 扩为只读状态汇总
 

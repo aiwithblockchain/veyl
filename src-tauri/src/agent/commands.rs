@@ -1222,7 +1222,9 @@ fn should_stop_for_runtime_node(node: Option<&crate::store::configs::Node>) -> b
 
 /// 立即刷新公开节点（仅 UI，契约 §7.38）。未同意时不联网，返回 `not_consented`。
 #[tauri::command]
-pub async fn community_nodes_refresh() -> Result<Value, Value> {
+pub async fn community_nodes_refresh(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Value, Value> {
     let Some(store) = crate::store::global() else {
         log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
         return Err(command_error("INTERNAL", "", Value::Null));
@@ -1266,7 +1268,36 @@ pub async fn community_nodes_refresh() -> Result<Value, Value> {
         // 上面已经转成 CONFLICT 返回，这里只保证穷尽。
         crate::community_nodes::Outcome::Busy => {}
     }
-    Ok(crate::community_nodes::outcome_json(&outcome))
+    // 契约 §7.38：只有 updated / unchanged 两个结局带 `runtime_rebuild`；
+    // offline / not_consented 不出现该键。
+    let mut data = crate::community_nodes::outcome_json(&outcome);
+    if matches!(
+        &outcome,
+        crate::community_nodes::Outcome::Updated { .. }
+            | crate::community_nodes::Outcome::Unchanged { .. }
+    ) {
+        // 节点集合变了才重建一次运行配置，让新节点立刻可测、可切（会短暂断连）。
+        // 重建失败不影响刷新结果，原因写在 `runtime_rebuild` 里（与 `node_attach` 同形）。
+        let runtime_rebuild = if crate::community_nodes::needs_runtime_rebuild(&outcome) {
+            let added_ids = match &outcome {
+                crate::community_nodes::Outcome::Updated { added_ids, .. } => added_ids.clone(),
+                _ => Vec::new(),
+            };
+            log::info!(
+                "公开节点刷新触发运行配置重建：source=community_refresh added={}",
+                added_ids.len()
+            );
+            state
+                .inner()
+                .services
+                .rebuild_runtime_after_community_refresh(&added_ids)
+                .await
+        } else {
+            Value::Null
+        };
+        data["runtime_rebuild"] = runtime_rebuild;
+    }
+    Ok(data)
 }
 
 /// 界面「智能修复」：与 AI 工具 `NodeRotateCredentials` 共用同一个执行入口

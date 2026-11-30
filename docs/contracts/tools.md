@@ -1192,7 +1192,7 @@ type VeylCatalogRefreshData = {
   new_version_available: boolean;
 };
 
-// community：**与 `commands.md` §7.38 的 `CommunityNodesRefreshData` 同形，不另立类型**
+// community：与 `commands.md` §7.38 的 `CommunityNodesRefreshData` 同形，唯 AI 分支的 `data` **不含 `runtime_rebuild` 字段**（AI 不重建）
 type CatalogRefreshData = VeylCatalogRefreshData | CommunityNodesRefreshData;
 ```
 
@@ -1216,6 +1216,7 @@ community 的 `data` 只有 `updated` / `unchanged` / `offline` 三种 `state`�
 - 已同意后的失败语义与 `community_nodes_refresh`（`commands.md` §7.38）一致：拉取 / 内容 / 写库失败**不报错**，返回 `state = "offline"`、`cached`、`reason` 与 `message`，有缓存时沿用旧节点。
 - 并发：刷新进行中时**阻塞排队等待**，不返回冲突错误；`Busy / in_flight` 只出现在聚合入口 `node_refresh_all`。
 - 只走公开免费节点的整组替换；`force` 对这条无意义，传了也忽略。
+- **不重建运行配置**：AI 触发的刷新只写节点池与配置库，不打断用户连接；新节点在**下次连接**（或用户手动同步触发重建）后生效。AI 分支的 `data` **不含 `runtime_rebuild` 字段**（与 UI 命令的 `offline` / `not_consented` 结局一致）。
 
 **两条边界（必须写进工具描述）**：
 
@@ -2451,7 +2452,7 @@ type LlmProvidersData = {
 
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
-| 1 | `CatalogRefresh` 增加 `source` 入参（`veyl` 默认 / `community`）：`veyl` 行为不变；`community` 刷新公开免费节点（用户已同意后允许 AI 触发；未同意 → `PRECONDITION_FAILED / consent_required`，不联网、不改同意状态；刷新进行中阻塞排队等待，不返回冲突错误），失败沿用 `commands.md` §7.38 语义以 `data` 返回；`source` 非法 → `INVALID_ARGUMENT / invalid_source`。两种来源都不碰订阅与我的服务器；community 的 `data` 与 `CommunityNodesRefreshData` 同形；`content` 按来源与结局分别写。工具数仍 36 | 接口扩展 | 阶段 3；`design/node-refresh-unified.md` §12；PMC 2026-11-30 |
+| 1 | `CatalogRefresh` 增加 `source` 入参（`veyl` 默认 / `community`）：`veyl` 行为不变；`community` 刷新公开免费节点（用户已同意后允许 AI 触发；未同意 → `PRECONDITION_FAILED / consent_required`，不联网、不改同意状态；刷新进行中阻塞排队等待，不返回冲突错误），失败沿用 `commands.md` §7.38 语义以 `data` 返回；`source` 非法 → `INVALID_ARGUMENT / invalid_source`。两种来源都不碰订阅与我的服务器；community 的 `data` 与 `CommunityNodesRefreshData` 同形（AI 分支不含 `runtime_rebuild`）；AI 触发**不重建运行配置**；`content` 按来源与结局分别写。工具数仍 36 | 接口扩展 | 阶段 3；`design/node-refresh-unified.md` §12；PMC 2026-11-30 |
 | 2 | `DefaultProfileStatus` 扩为只读状态汇总：在 `DefaultProfileResult` 上追加顶层 `seed_enabled` 与分组 `public_free`（`consented` / `node_count` / `last_checked_at`，ISO 8601）、`servers`（`checked_at`，ISO 8601 / `enabled` / `logged_in`）；`servers.enabled = false` 时仍保留上次尝试时间；`content` 必须包含四类事实（试用、种子、公开免费、我的服务器），时间一律说「上次尝试同步于」；未同意 / 未登录如实返回、不报错；**不含任何订阅信息** | 字段扩展 | 同上 |
 
 ### 3.48.0（未发布，2026-11-30：`NodeImport` 审计打码）

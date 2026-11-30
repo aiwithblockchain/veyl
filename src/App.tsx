@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import type {
   AgentEvent,
   CommunityNodesStatus,
+  CommunityRuntimeRebuild,
   ConfigConnectMode,
   ConfigRouteMode,
   NextAction,
@@ -93,7 +94,7 @@ import { AccountAvatar } from "./components/AccountAvatar";
 import { usePaneLayout } from "./ui/usePaneLayout";
 import { useAppUpdate } from "./update/useAppUpdate";
 import { activeSession, chatReducer, createInitialState, createSession, nextId } from "./state/chatStore";
-import { t as translate, useT } from "./i18n";
+import { getLanguage, t as translate, useT } from "./i18n";
 import type { MessageKey } from "./i18n";
 import { errorText } from "./i18n/errorText";
 import "./styles/app.css";
@@ -2143,6 +2144,26 @@ export default function App() {
     });
   };
 
+  /** 刷新成功但重建失败、且实际已断开：同一条提示后面补一句断线提醒。
+   *  restored === false 有多种含义（用户自己断开 / 被接管但连接还在 / 无法确认），
+   *  所以以运行状态为准，不据 restored 推断原因；读不到状态就不说。 */
+  const appendReconnectNotice = async (
+    notice: string,
+    rebuild: CommunityRuntimeRebuild | null | undefined,
+  ): Promise<string> => {
+    if (rebuild?.status !== "failed" || rebuild.restored !== false) return notice;
+    let running: boolean;
+    try {
+      const snapshot = await bridge.getRuntimeSnapshot();
+      running = snapshot?.state === "running" || snapshot?.state === "starting";
+    } catch {
+      return notice;
+    }
+    if (running) return notice;
+    const separator = getLanguage() === "zh" ? "。" : ". ";
+    return `${notice}${separator}${translate("console.community.noticeReconnect")}`;
+  };
+
   /** 公开免费节点：同意 = 写设置 + 立即刷新一次；成败各自反馈。 */
   const handleCommunityConsent = async () => {
     if (communityPending !== null) return;
@@ -2154,7 +2175,12 @@ export default function App() {
       setCommunity(await bridge.communityNodesConsentSet(true));
       const result = await bridge.communityNodesRefresh();
       if (result.state === "updated") {
-        setCommunityNotice(communityUpdatedNotice(result));
+        setCommunityNotice(
+          await appendReconnectNotice(
+            communityUpdatedNotice(result),
+            result.runtime_rebuild,
+          ),
+        );
       } else if (result.state === "offline") {
         setCommunityError(result.reason);
       }
@@ -2182,7 +2208,12 @@ export default function App() {
     try {
       const result = await bridge.communityNodesRefresh();
       if (result.state === "updated") {
-        setCommunityNotice(communityUpdatedNotice(result));
+        setCommunityNotice(
+          await appendReconnectNotice(
+            communityUpdatedNotice(result),
+            result.runtime_rebuild,
+          ),
+        );
       } else if (result.state === "offline") {
         setCommunityError(result.reason);
       }

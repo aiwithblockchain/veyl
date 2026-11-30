@@ -746,6 +746,7 @@ export const zh = {
   "console.community.noticeReplaced": "原来的 {from} 已不在列表里，已切换到 {to}",
   "console.community.noticeRemoved": "原来的 {from} 已不在列表里",
   "console.community.noticeRevoked": "已关闭公开节点",
+  "console.community.noticeReconnect": "VPN 现在是断开状态，重新连接后才能使用这些节点。",
   "console.community.revokeFailed": "关闭失败，公开节点仍在。可以再试一次。",
   "console.group.empty.owned": "还没有服务器节点",
   "console.group.empty.custom": "还没有添加自己的节点",

@@ -263,6 +263,12 @@ pub trait VpnToolServices: Send + Sync {
     async fn node_switch(&self, config_id: Option<&str>, node_id: &str) -> anyhow::Result<Value>;
     async fn node_probe(&self, node_id: &str) -> anyhow::Result<Value>;
 
+    /// UI 路径：公开节点刷新后让运行配置重建一次（会短暂断连，返回 `runtime_rebuild`）。
+    /// AI 路径（`CatalogRefresh`）**不调用**：AI 刷新不打断用户连接。
+    async fn rebuild_runtime_after_community_refresh(&self, _added_ids: &[String]) -> Value {
+        json!({ "status": "skipped", "reason": "unsupported" })
+    }
+
     /// UI 专用：启动一批节点测速。默认未接入，测试替身不必实现。
     /// 探针 runtime 路径由 `WiredServices` 实现；未连接时先起临时运行时。
     async fn node_probe_all(
@@ -8098,7 +8104,22 @@ impl VpnToolServices for WiredServices {
         }
     }
 
+    async fn rebuild_runtime_after_community_refresh(&self, added_ids: &[String]) -> Value {
+        let config = match self.resolve_config(None) {
+            Ok(config) => config,
+            Err(_) => return json!({ "status": "skipped", "reason": "config_missing" }),
+        };
+        // 与切换接管方式互斥（commands.md §4.0.1）：撞上就跳过，守卫活到重建结束。
+        let _guard = match self.mode_switches.try_begin(&config.id) {
+            Some(guard) => guard,
+            None => return json!({ "status": "skipped", "reason": "switch_in_progress" }),
+        };
+        self.rebuild_running_config(&config, RebuildCause::CommunityRefreshed(added_ids))
+            .await
+    }
+
     async fn community_nodes_refresh(&self) -> anyhow::Result<Value> {
+        // AI 路径只刷新，不重建运行配置：AI 触发的刷新不应打断用户连接。
         use crate::community_nodes::Outcome;
         match crate::community_nodes::refresh(&self.store).await {
             // 未同意时不联网、不写任何东西；工具只如实报告，不代开同意。
@@ -9218,53 +9239,55 @@ enum RebuildCause<'a> {
     /// 节点参数被编辑：不排除任何节点，库里已经是新值。
     #[allow(dead_code)]
     NodeEdited,
+    /// 公开节点刷新后重建：与「新增节点」同一套回滚排除逻辑。
+    CommunityRefreshed(&'a [String]),
 }
 
 impl<'a> RebuildCause<'a> {
     /// 回滚时要排除的节点；只有「新增」才有。
     fn excluded_on_rollback(&self) -> &'a [String] {
         match self {
-            Self::AddedNodes(ids) => ids,
+            Self::AddedNodes(ids) | Self::CommunityRefreshed(ids) => ids,
             Self::NodeEdited => &[],
         }
     }
 
     fn is_added_nodes(&self) -> bool {
-        matches!(self, Self::AddedNodes(_))
+        matches!(self, Self::AddedNodes(_) | Self::CommunityRefreshed(_))
     }
 
     /// 返回里「下次连接可用」那个字段名：新增说节点，编辑说设置。
     fn available_key(&self) -> &'static str {
         match self {
-            Self::AddedNodes(_) => "new_nodes_available_next_connect",
+            Self::AddedNodes(_) | Self::CommunityRefreshed(_) => "new_nodes_available_next_connect",
             Self::NodeEdited => "new_settings_available_next_connect",
         }
     }
 
     fn stop_failed_message(&self) -> &'static str {
         match self {
-            Self::AddedNodes(_) => "新节点这次没能应用，当前连接也没停掉；重新连接后就能用它。",
+            Self::AddedNodes(_) | Self::CommunityRefreshed(_) => "新节点这次没能应用，当前连接也没停掉；重新连接后就能用它。",
             Self::NodeEdited => "新设置这次没能应用，当前连接也没停掉；重新连接后就会用它。",
         }
     }
 
     fn user_disconnected_message(&self) -> &'static str {
         match self {
-            Self::AddedNodes(_) => "已按你的操作断开；新增节点会在下次连接时生效。",
+            Self::AddedNodes(_) | Self::CommunityRefreshed(_) => "已按你的操作断开；新增节点会在下次连接时生效。",
             Self::NodeEdited => "已按你的操作断开；新设置会在下次连接时生效。",
         }
     }
 
     fn unknown_message(&self) -> &'static str {
         match self {
-            Self::AddedNodes(_) => "没能确认当前连接状态；新节点已进池，下次连接生效。",
+            Self::AddedNodes(_) | Self::CommunityRefreshed(_) => "没能确认当前连接状态；新节点已进池，下次连接生效。",
             Self::NodeEdited => "没能确认当前连接状态；新设置已保存，下次连接生效。",
         }
     }
 
     fn replaced_message(&self) -> &'static str {
         match self {
-            Self::AddedNodes(_) => {
+            Self::AddedNodes(_) | Self::CommunityRefreshed(_) => {
                 "新节点这次没能应用；当前连接已由新的操作接管，重新连接后就能用它。"
             }
             Self::NodeEdited => {
@@ -9275,14 +9298,14 @@ impl<'a> RebuildCause<'a> {
 
     fn failed_restored_message(&self) -> &'static str {
         match self {
-            Self::AddedNodes(_) => "新节点这次没能应用，已回到原来的连接；重新连接后就能用它。",
+            Self::AddedNodes(_) | Self::CommunityRefreshed(_) => "新节点这次没能应用，已回到原来的连接；重新连接后就能用它。",
             Self::NodeEdited => "新设置这次没能应用，已回到原来的连接；重新连接后就会用它。",
         }
     }
 
     fn failed_not_restored_message(&self) -> &'static str {
         match self {
-            Self::AddedNodes(_) => "新节点这次没能应用，连接也没能恢复；重新连接会带上它。",
+            Self::AddedNodes(_) | Self::CommunityRefreshed(_) => "新节点这次没能应用，连接也没能恢复；重新连接会带上它。",
             Self::NodeEdited => "新设置这次没能应用，连接也没能恢复；重新连接会带上它。",
         }
     }
@@ -9703,10 +9726,12 @@ impl WiredServices {
 
             log::info!(
                 "{}，重建运行配置 config={}",
-                if cause.is_added_nodes() {
-                    format!("连接中新增 {} 个节点", excluded.len())
-                } else {
-                    "节点设置已更新".to_string()
+                match &cause {
+                    RebuildCause::AddedNodes(_) => format!("连接中新增 {} 个节点", excluded.len()),
+                    RebuildCause::CommunityRefreshed(_) => {
+                        format!("公开节点刷新后重建（新增 {} 个）", excluded.len())
+                    }
+                    RebuildCause::NodeEdited => "节点设置已更新".to_string(),
                 },
                 config.id
             );
@@ -15108,6 +15133,42 @@ mod config_service_tests {
         hash
     }
 
+    /// 同 `cache_two_seed_nodes`，但名称带 `tag`、地址走 198.18.0.x：
+    /// 并行用例共享进程级 secrets，共用名称/地址会让 `password_ref` 与 `seed:{hash}` 互相写回。
+    /// 返回 (内容哈希, 第一个节点 id)。
+    fn cache_seed_nodes_named(services: &WiredServices, tag: &str) -> (String, String) {
+        let body = format!(
+            r#"{{
+          "version": 1,
+          "updated_at": "2026-11-17T00:00:00Z",
+          "nodes": [
+            {{ "name": "免费 A-{tag}", "server": "198.18.0.10", "port": 8388,
+              "method": "aes-256-gcm", "password": "pw-a-{tag}" }},
+            {{ "name": "免费 B-{tag}", "server": "198.18.0.11", "port": 8388,
+              "method": "aes-256-gcm", "password": "pw-b-{tag}" }}
+          ]
+        }}"#
+        );
+        let hash = crate::seed::content_sha256(body.as_bytes());
+        crate::secrets::set_secret(&format!("seed:{hash}"), &body).unwrap();
+        let conn = services.store.conn();
+        crate::store::seed_cache::save(
+            &conn,
+            &crate::store::seed_cache::SeedCacheRow {
+                content_sha256: hash.clone(),
+                etag: None,
+                etag_source: None,
+                source_version: Some("1".into()),
+                source_updated_at: None,
+                node_count: 2,
+                fetched_at: 0,
+                checked_at: 0,
+            },
+        )
+        .unwrap();
+        (hash, seed_node_id(&format!("免费 A-{tag}"), "198.18.0.10"))
+    }
+
     fn seed_node_id(name: &str, server: &str) -> String {
         let key = crate::nodes::source_key(name, server, 8388, "aes-256-gcm");
         crate::nodes::node_id(configs::SOURCE_SEED, &key)
@@ -15633,9 +15694,8 @@ mod config_service_tests {
         crate::test_support::install_test_secrets();
         let dir = temp_dir();
         let services = services(&dir);
-        let hash = cache_two_seed_nodes(&services);
+        let (hash, seed_id) = cache_seed_nodes_named(&services, "清理");
         services.merge_seed_into_global().unwrap();
-        let seed_id = seed_node_id("免费 A", "203.0.113.10");
         assert!(
             crate::secrets::get_secret(&crate::nodes::password_ref(&seed_id))
                 .unwrap()
@@ -18660,6 +18720,99 @@ mod main_flow_tests {
         let status = h.services.runtime_status().await.unwrap();
         assert_eq!(status["state"], "idle");
         watcher.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 公开节点刷新后的重建：没连接时跳过，不试探。
+    #[tokio::test]
+    async fn community_refresh_rebuild_is_skipped_when_not_connected() {
+        let h = harness();
+        let created = h
+            .services
+            .config_create(auto_port_input("公开节点未连接"))
+            .await
+            .unwrap();
+        let _config_id = created["config_id"].as_str().unwrap().to_string();
+
+        let result = h
+            .services
+            .rebuild_runtime_after_community_refresh(&["nod_x".to_string()])
+            .await;
+        assert_eq!(result["status"], "skipped", "{result}");
+        assert_eq!(result["reason"], "not_connected", "{result}");
+    }
+
+    /// 公开节点刷新后的重建：连接中按新增节点重建，返回与 `node_attach` 同形。
+    #[tokio::test]
+    async fn community_refresh_rebuild_applies_while_connected() {
+        let _serial = REBUILD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (h, _config_id, _a_id, spare, watcher) =
+            connected_with_spare_node("公开节点重建", "198.51.100.83").await;
+
+        let result = h
+            .services
+            .rebuild_runtime_after_community_refresh(&[spare.clone()])
+            .await;
+        assert_eq!(result["status"], "applied", "{result}");
+        assert!(result["new_nodes"].is_array(), "{result}");
+        let status = h.services.runtime_status().await.unwrap();
+        assert_eq!(status["state"], "running", "重建后连接要回来");
+        watcher.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 重建失败只写进 `runtime_rebuild`，不影响刷新结果本身。
+    #[tokio::test]
+    async fn community_refresh_rebuild_failure_is_reported_not_raised() {
+        let _serial = REBUILD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (h, _config_id, _a_id, spare, watcher) =
+            connected_with_spare_node("公开节点重建失败", "198.51.100.84").await;
+
+        h.services.fail_next_rebuild_for_test(1);
+        let result = h
+            .services
+            .rebuild_runtime_after_community_refresh(&[spare.clone()])
+            .await;
+        assert_eq!(result["status"], "failed", "{result}");
+        assert!(
+            result["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("新节点"),
+            "{result}"
+        );
+        watcher.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 闸被「切换接管方式」占着：跳过重建，且不走到重建入口。
+    #[tokio::test]
+    async fn community_refresh_rebuild_is_skipped_while_a_mode_switch_is_in_progress() {
+        let h = harness();
+        let created = h
+            .services
+            .config_create(auto_port_input("公开节点闸"))
+            .await
+            .unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        let held = h.services.mode_switches.try_begin(&config_id).unwrap();
+
+        let result = h
+            .services
+            .rebuild_runtime_after_community_refresh(&["nod_x".to_string()])
+            .await;
+        assert_eq!(result["status"], "skipped", "{result}");
+        assert_eq!(result["reason"], "switch_in_progress", "{result}");
+        assert_eq!(
+            h.services
+                .rebuild_lock_attempts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "闸被占时不该走到重建"
+        );
+
+        drop(held);
     }
 
     /// 等锁期间用户已经断开：重建拿到锁后要复查，不能拿旧结论把连接接回来。

@@ -324,7 +324,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 120 | `community_nodes_status` | `{}` | `CommunityNodesStatus`（`{ consented, node_count, checked_at, source }`） | **2.98.0 新增（仅 UI）**；公开免费节点的同意状态与节点数；只读、不联网（§7.38） |
 | 121 | `community_nodes_consent_set` | `{ consent }` | `CommunityNodesStatus` | **2.98.0 新增（仅 UI）**；只写同意设置，不联网；非布尔 → `INVALID_ARGUMENT / invalid_consent`（§7.38） |
 | 122 | `community_nodes_revoke` | `{}` | `CommunityNodesRevokeData`（`{ removed, removed_node_name, replacement_node_name }`） | **2.98.0 新增（仅 UI）**；撤销同意：删节点、关联与凭据，停止刷新；有变化发 `node-list-changed`（`community_revoked`）（§7.38） |
-| 123 | `community_nodes_refresh` | `{}` | `CommunityNodesRefreshData` | **2.98.0 新增（仅 UI）**；未同意不联网；整组替换并入全局配置；有变化发 `node-list-changed`（`community_refreshed`）（§7.38）；**不新增工具，但可由 `CatalogRefresh(source=community)` 触发（同意前置不变，AI 不得代开）**；**2.101.0 起并发刷新阻塞排队等待，不返回冲突错误** |
+| 123 | `community_nodes_refresh` | `{}` | `CommunityNodesRefreshData` | **2.98.0 新增（仅 UI）**；未同意不联网；整组替换并入全局配置；有变化发 `node-list-changed`（`community_refreshed`）（§7.38）；**不新增工具，但可由 `CatalogRefresh(source=community)` 触发（同意前置不变，AI 不得代开）**；**2.101.0 起并发刷新阻塞排队等待，不返回冲突错误；已连接且有变化时重建运行配置，返回 `runtime_rebuild`，重建失败不影响刷新结果** |
 | 124 | `subscription_list` | `{}` | `{ subscriptions: SubscriptionSummary[] }` | **2.100.0 新增（仅 UI）**；按 `created_at` 升序；只读、不联网（§7.39） |
 | 125 | `subscription_get` | `{ subscriptionId }` | `SubscriptionDetail` | **2.100.0 新增（仅 UI）**；订阅详情与节点清单，不返回密码；不存在 → `NOT_FOUND / subscription_not_found`（§7.39） |
 | 126 | `subscription_create` | `{ url, name? }` | `SubscriptionDetail` | **2.100.0 新增（仅 UI）**；只收 `https`、拒绝 userinfo；拉取解析失败不落库；节点并入全局配置、不自动选当前节点（§7.39） |
@@ -2632,8 +2632,9 @@ type CommunityNodesStatus = {
 
 type CommunityNodesRefreshData =
   | { state: "updated"; node_count: number; added: number; removed: number;
-      removed_node_name: string | null; replacement_node_name: string | null }
-  | { state: "unchanged"; node_count: number }
+      removed_node_name: string | null; replacement_node_name: string | null;
+      runtime_rebuild: RuntimeRebuild | null }
+  | { state: "unchanged"; node_count: number; runtime_rebuild: RuntimeRebuild | null }
   | { state: "offline"; cached: boolean; message: string;
       reason: "offline" | "invalid_content" | "local_write" }
   | { state: "not_consented" };
@@ -2656,6 +2657,8 @@ type CommunityNodesRevokeData = {
 - 去重键 `sha256(server \x1f port \x1f method \x1f password)`：不含名称（列表改名是常态），密码只参与哈希。名称随刷新更新。
 - 缓存元数据存 `settings` 键 `community_nodes_cache`（JSON：`etag` / `checked_at` / `node_count` / `content_sha256`）；带 ETag，304 或内容哈希不变时不写节点表。
 - 失败（离线 / 内容不合法 / 本地写入失败）保留旧集合，结局与种子刷新同构。
+- **已连接且有变化时重建运行配置（2.101.0）**：节点集合有变化且当前在连接（含 TUN）时，刷新成功后按 §4.0.1 重建一次运行配置（stop → start，短暂断连），让公开节点立即可测 / 可切；返回 `runtime_rebuild`（**只在 `updated` / `unchanged` 携带**，`offline` / `not_consented` 不带这个键）。**重建失败或跳过不影响刷新结果**：节点已写库，`state` 仍按刷新结局给，下次连接一定带上。没有变化时 `runtime_rebuild = null`；未连接但节点有变化时返回 `skipped / not_connected`（节点下次连接生效）。
+- **只有界面命令 `community_nodes_refresh` 会重建**（含同意后的首次导入与手动重试）：聚合入口 `node_refresh_all`（含后台定时）刷新公开节点**不重建**运行配置，只写库，节点下次连接生效——定时刷新不能自动断开用户，这是刻意取舍。AI 经 `CatalogRefresh(source=community)` 触发同样不重建。
 - 与试用无关：试用过期后仍可刷新；撤销后回到未同意态，再次开启需要重新点「已知晓」。
 - 不注册新工具；**已同意后允许 AI 经 `CatalogRefresh(source=community)` 触发刷新**，未同意时该工具返回 `PRECONDITION_FAILED / consent_required`，任何情况下 AI 不得代开或改变同意状态（2026-11-30 产品拍板）。**并发（2.101.0）**：单类命令**阻塞排队等待**，不返回 `refresh_in_progress` 冲突错误；`Busy` 只可能出现在聚合入口 `node_refresh_all`（记 `skipped / in_flight`，§7.40）。
 
@@ -2801,6 +2804,7 @@ type NodeRefreshReport = {
 
 - **托管类的控制面错误映射**（沿用 `control_plane/error.rs`，不另造一套）：5xx 与网络错误 → `UPSTREAM_ERROR / provider_unavailable`（`retryable = true`，`error.rs:327-333`），归 `offline`；请求超时 → `TIMEOUT / timeout`，归 `offline`；401 → `PRECONDITION_FAILED / auth_required`，归 `error`；403 → `PERMISSION_DENIED / device_revoked | account_blocked`，归 `error`；上游信封自身 `code = INTERNAL` → `INTERNAL / internal`，归 `error`；其它上游错误码归 `error`。**5xx 不等于 `INTERNAL`**：`UPSTREAM_ERROR / provider_unavailable` 是「服务端暂时不可用、可重试」，只有上游信封自己回 `INTERNAL` 才是 `INTERNAL`。
 
+- **不重建运行配置**：聚合入口（含后台定时）刷新公开节点只写库，节点下次连接生效；已连接时不会因定时刷新断开用户。重建只发生在界面命令 `community_nodes_refresh`（含同意后的首次导入与手动重试，§7.38）。
 - **顺序固定** 托管 → 试用 → 公开免费 → 订阅；**类间串行**，**类内独立**。一类的失败、跳过、离线都不阻断后续类；订阅类内每订阅独立任务，单条失败不影响其他条。
 - **四个字段恒定存在**，不出现「不参与的类」；手动轮里开关关闭的类也返回 `skipped / disabled`。前端据此永远能画四行。
 - **跳过不是失败**：`skipped` 不写错误信封、不写日志的 warn、不发 `node-list-changed`。代价是「没登录时点立即同步」不会弹错，界面按 `reason` 显示「已跳过（未登录）」。
@@ -3587,6 +3591,7 @@ type RulesStatus = {
 | 7 | 新增 skip reason `account_changed`：托管同步返回后仍登录、但会话代次变了 → `skipped / account_changed`（结果丢弃、不推进 `checked_at` / `epoch`、不发变化事件）；`signed_out` 只表示未登录。§7.40 同时记录已知限制：`sync_all` 内部的镜像 / 凭据写入无法事后回滚，本次只保证调度状态、事件与返回值不落地，拆分「拉取 / 提交」列为后续待办 | 语义补全 | Mira 评审 2026-11-30；Evan 实现 2026-11-30 |
 | 8 | §15.5 矩阵同步 `tools.md` 3.49.0（`CatalogRefresh` 的 `source`、`DefaultProfileStatus` 扩为只读状态汇总），工具数仍 36；公开免费节点在用户已同意后允许 AI 经 `CatalogRefresh(source=community)` 刷新，AI 仍不得代开或改同意状态（2026-11-30 产品拍板） | 映射同步 | `design/node-refresh-unified.md` §12；PMC 2026-11-30 |
 | 9 | 锁语义调整：单类命令 `default_profile_refresh` / `community_nodes_refresh` / `CatalogRefresh` 的 community 分支**阻塞排队等待**，不再返回 `refresh_in_progress`；`Busy` 只可能出现在聚合入口 `node_refresh_all`（记 `skipped / in_flight`）。**订阅 `subscription_refresh` 的 per-id 并发不变**，仍返回 `CONFLICT / refresh_in_progress` | 语义变更 | Raul 评审 2026-11-30；Evan 实现 |
+| 10 | `community_nodes_refresh` 已连接且节点集合有变化时重建一次运行配置（§4.0.1），返回 `runtime_rebuild`；重建失败 / 跳过不影响刷新结果，节点下次连接生效。AI 经 `CatalogRefresh(source=community)` 触发的刷新**不重建**（不打断用户连接） | 语义新增 | 产品拍板 2026-11-30 |
 
 ### 2.100.1（未发布，2026-11-30：订阅契约与实现对齐）
 

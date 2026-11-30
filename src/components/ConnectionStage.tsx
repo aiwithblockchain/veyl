@@ -2375,6 +2375,57 @@ export function ConnectionStage({
                         </button>
                       ) : null}
                     </header>
+                    {revokeConfirm ? (
+                      <div
+                        className="stage-node-confirm"
+                        role="alertdialog"
+                        aria-labelledby="stage-community-close-title"
+                        aria-describedby="stage-community-close-body"
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Escape") return;
+                          event.preventDefault();
+                          setRevokeConfirm(false);
+                        }}
+                      >
+                        <p
+                          id="stage-community-close-title"
+                          className="stage-node-confirm__title"
+                        >
+                          {t("console.community.closeTitle")}
+                        </p>
+                        <p
+                          id="stage-community-close-body"
+                          className="stage-node-confirm__body"
+                        >
+                          {t("console.community.closeBody")}
+                        </p>
+                        <div className="stage-node-confirm__actions">
+                          <button
+                            type="button"
+                            className="btn btn--ghost"
+                            autoFocus
+                            disabled={community?.pending === "revoke"}
+                            onClick={() => setRevokeConfirm(false)}
+                          >
+                            {t("common.cancel")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--danger-ghost"
+                            disabled={community?.pending === "revoke"}
+                            onClick={() => {
+                              setRevokeConfirm(false);
+                              onCommunityRevoke?.();
+                            }}
+                          >
+                            {community?.pending === "revoke"
+                              ? t("console.community.closing")
+                              : t("console.community.closeConfirm")}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                     {communityConsented && communityRevokeFailed ? (
                       <p className="stage-group-empty" role="alert">
                         {t("console.community.revokeFailed")}
@@ -2509,57 +2560,6 @@ export function ConnectionStage({
                     {removeBusy
                       ? t("console.node.removing")
                       : t("console.node.removeConfirm")}
-                  </button>
-                </div>
-              </div>
-            ) : null}
-            {revokeConfirm ? (
-              <div
-                className="stage-node-confirm"
-                role="alertdialog"
-                aria-labelledby="stage-community-close-title"
-                aria-describedby="stage-community-close-body"
-                onMouseDown={(event) => event.stopPropagation()}
-                onKeyDown={(event) => {
-                  if (event.key !== "Escape") return;
-                  event.preventDefault();
-                  setRevokeConfirm(false);
-                }}
-              >
-                <p
-                  id="stage-community-close-title"
-                  className="stage-node-confirm__title"
-                >
-                  {t("console.community.closeTitle")}
-                </p>
-                <p
-                  id="stage-community-close-body"
-                  className="stage-node-confirm__body"
-                >
-                  {t("console.community.closeBody")}
-                </p>
-                <div className="stage-node-confirm__actions">
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    autoFocus
-                    disabled={community?.pending === "revoke"}
-                    onClick={() => setRevokeConfirm(false)}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--danger-ghost"
-                    disabled={community?.pending === "revoke"}
-                    onClick={() => {
-                      setRevokeConfirm(false);
-                      onCommunityRevoke?.();
-                    }}
-                  >
-                    {community?.pending === "revoke"
-                      ? t("console.community.closing")
-                      : t("console.community.closeConfirm")}
                   </button>
                 </div>
               </div>

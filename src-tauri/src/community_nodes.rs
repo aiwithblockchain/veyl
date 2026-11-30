@@ -47,6 +47,8 @@ pub enum Outcome {
         removed: i64,
         removed_node_name: Option<String>,
         replacement_node_name: Option<String>,
+        /// 本次新增的节点 id：刷新后重建运行配置时，回滚要把它们排除掉。
+        added_ids: Vec<String>,
     },
     /// 304 或内容哈希未变。
     Unchanged {
@@ -341,12 +343,14 @@ where
         removed: sync.removed,
         removed_node_name: sync.removed_node_name,
         replacement_node_name: sync.replacement_node_name,
+        added_ids: sync.added_ids,
     }
 }
 
 struct Sync {
     added: i64,
     removed: i64,
+    added_ids: Vec<String>,
     changed_ids: Vec<String>,
     removed_node_name: Option<String>,
     replacement_node_name: Option<String>,
@@ -420,6 +424,7 @@ fn sync_nodes(
 
     let applied = (|| -> Result<Applied, String> {
         let mut added = 0i64;
+        let mut added_ids = Vec::new();
         let mut changed = Vec::new();
         let mut keep = HashSet::new();
         for node in parsed {
@@ -451,6 +456,7 @@ fn sync_nodes(
             // 整批改名推进去会误报「配置已变更」。
             if !existing_by_id.contains_key(&id) {
                 added += 1;
+                added_ids.push(id.clone());
                 changed.push(id.clone());
             }
         }
@@ -479,6 +485,7 @@ fn sync_nodes(
         Ok(Applied {
             added,
             removed,
+            added_ids,
             changed,
             removed_refs,
             removed_node_name,
@@ -518,6 +525,7 @@ fn sync_nodes(
     Ok(Sync {
         added: applied.added,
         removed: applied.removed,
+        added_ids: applied.added_ids,
         changed_ids: applied.changed,
         removed_node_name: applied.removed_node_name,
         replacement_node_name: applied.replacement_node_name,
@@ -528,6 +536,7 @@ fn sync_nodes(
 struct Applied {
     added: i64,
     removed: i64,
+    added_ids: Vec<String>,
     changed: Vec<String>,
     removed_refs: Vec<String>,
     removed_node_name: Option<String>,
@@ -659,6 +668,11 @@ pub fn revoke(store: &Store) -> StoreResult<Value> {
     }))
 }
 
+/// 刷新后是否要让运行配置重建一次：只有节点集合真的变了（新增或移除）才值得断连。
+pub fn needs_runtime_rebuild(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Updated { added, removed, .. } if added + removed > 0)
+}
+
 /// 只读状态（不联网）：同意与否、节点数、最近一次成功检查时间。
 pub fn status(store: &Store) -> Value {
     let conn = store.conn();
@@ -684,6 +698,7 @@ pub fn outcome_json(outcome: &Outcome) -> Value {
             removed,
             removed_node_name,
             replacement_node_name,
+            ..
         } => json!({
             "state": "updated",
             "node_count": node_count,
@@ -817,6 +832,30 @@ mod tests {
             .into_iter()
             .map(|node| node.id)
             .collect()
+    }
+
+    /// 只有节点集合真的变了才值得为一次断连重建运行配置。
+    #[test]
+    fn only_a_changed_node_set_needs_a_runtime_rebuild() {
+        let updated = |added: i64, removed: i64| Outcome::Updated {
+            node_count: 3,
+            added,
+            removed,
+            removed_node_name: None,
+            replacement_node_name: None,
+            added_ids: Vec::new(),
+        };
+        assert!(needs_runtime_rebuild(&updated(2, 0)));
+        assert!(needs_runtime_rebuild(&updated(0, 1)));
+        assert!(!needs_runtime_rebuild(&updated(0, 0)));
+        assert!(!needs_runtime_rebuild(&Outcome::Unchanged { node_count: 3 }));
+        assert!(!needs_runtime_rebuild(&Outcome::NotConsented));
+        assert!(!needs_runtime_rebuild(&Outcome::Busy));
+        assert!(!needs_runtime_rebuild(&Outcome::Offline {
+            cached: true,
+            error: String::new(),
+            reason: crate::seed::OfflineReason::Offline,
+        }));
     }
 
     #[tokio::test]

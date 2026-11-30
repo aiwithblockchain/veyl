@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import { getAgentBridge } from "./agent";
+import { emptyRuntimeView, getAgentBridge } from "./agent";
 import type { LlmProvider, NodeRefreshReport } from "./agent/bridge";
 import { AGENT_EVENTS, CONTRACT_VERSION } from "./agent/protocol";
 import type {
@@ -755,5 +755,81 @@ describe("节点刷新（App 接线，统一入口）", () => {
     );
     await act(async () => {});
     expect(refresh).not.toHaveBeenCalled();
+  }, 15_000);
+});
+
+describe("公开免费节点（App 接线）", () => {
+  const notConsented = {
+    consented: false,
+    node_count: 0,
+    checked_at: null,
+    source: "",
+  };
+  const consented = {
+    consented: true,
+    node_count: 3,
+    checked_at: new Date(0).toISOString(),
+    source: "list",
+  };
+
+  function mockConsentRefresh() {
+    vi.spyOn(bridge, "communityNodesStatus")
+      .mockResolvedValueOnce(notConsented)
+      .mockResolvedValue(consented);
+    const consentSet = vi
+      .spyOn(bridge, "communityNodesConsentSet")
+      .mockResolvedValue(consented);
+    vi.spyOn(bridge, "communityNodesRefresh").mockResolvedValue({
+      state: "updated",
+      node_count: 3,
+      added: 3,
+      removed: 0,
+      removed_node_name: null,
+      replacement_node_name: null,
+      runtime_rebuild: { status: "failed", restored: false },
+    });
+    return consentSet;
+  }
+
+  async function consentAndRefresh(): Promise<void> {
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
+    fireEvent.click(await screen.findByRole("tab", { name: /免费节点/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "已知晓" }));
+  }
+
+  it("同意后刷新成功且确实断开：更新提示后追加断线提醒", async () => {
+    const consentSet = mockConsentRefresh();
+
+    await consentAndRefresh();
+
+    expect(consentSet).toHaveBeenCalledWith(true);
+    expect(
+      await screen.findByText(
+        "公开节点已更新，共 3 个。VPN 现在是断开状态，重新连接后才能使用这些节点。",
+      ),
+    ).toBeTruthy();
+  }, 15_000);
+
+  it("连接其实还在（重建被接管）：不追加断线提示", async () => {
+    mockConsentRefresh();
+    vi.spyOn(bridge, "getRuntimeSnapshot").mockResolvedValue({
+      ...emptyRuntimeView(),
+      contract_version: "2.0.0",
+      state: "running",
+      mode: "tun",
+      pid: 123,
+      config_id: CONFIG_ID,
+      config_name: DETAIL.name,
+      node_id: DETAIL.nodes[0].node_id,
+      node_name: DETAIL.nodes[0].name,
+      connected_since: new Date(Date.now() - 5000).toISOString(),
+      last_transition_at: "",
+    });
+
+    await consentAndRefresh();
+
+    expect(await screen.findByText("公开节点已更新，共 3 个")).toBeTruthy();
+    expect(screen.queryByText(/VPN 现在是断开状态/)).toBeNull();
   }, 15_000);
 });

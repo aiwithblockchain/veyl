@@ -775,6 +775,8 @@ export const en: Record<MessageKey, string> = {
   "console.community.noticeReplaced": "{from} is no longer in the list; switched to {to}",
   "console.community.noticeRemoved": "{from} is no longer in the list",
   "console.community.noticeRevoked": "Public nodes turned off",
+  "console.community.noticeReconnect":
+    "The VPN is currently disconnected — reconnect to use these nodes.",
   "console.community.revokeFailed": "Couldn't turn off public nodes. They're still on; try again.",
   "console.group.empty.owned": "No server nodes yet",
   "console.group.empty.custom": "No custom nodes added yet",

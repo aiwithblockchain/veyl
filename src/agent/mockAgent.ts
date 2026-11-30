@@ -826,7 +826,7 @@ export class MockAgentBridge implements AgentBridge {
   async communityNodesRefresh(): Promise<CommunityNodesRefreshData> {
     if (!this.communityConsented) return { state: "not_consented" };
     this.communityCheckedAt = new Date().toISOString();
-    return { state: "unchanged", node_count: 0 };
+    return { state: "unchanged", node_count: 0, runtime_rebuild: null };
   }
 
   async subscriptionList(): Promise<{ subscriptions: SubscriptionSummary[] }> {

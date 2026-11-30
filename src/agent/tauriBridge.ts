@@ -107,6 +107,7 @@ import type {
   CommunityNodesRefreshData,
   CommunityNodesRevokeData,
   CommunityNodesStatus,
+  CommunityRuntimeRebuild,
   NodeCreateInput,
   NodeAttachInput,
   NodeAttachResult,
@@ -906,6 +907,25 @@ function normalizeCommunityStatus(value: unknown): CommunityNodesStatus {
   };
 }
 
+/** 缺省与 null 都按「没有重建」处理；有值时按 status 分支校验。 */
+function normalizeCommunityRuntimeRebuild(
+  value: unknown,
+): CommunityRuntimeRebuild | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object") serverDataError();
+  const raw = value as Record<string, unknown>;
+  if (raw.status === "applied") return { status: "applied" };
+  if (raw.status === "skipped") {
+    if (typeof raw.reason !== "string") serverDataError();
+    return { status: "skipped", reason: raw.reason };
+  }
+  if (raw.status === "failed") {
+    if (typeof raw.restored !== "boolean") serverDataError();
+    return { status: "failed", restored: raw.restored };
+  }
+  serverDataError();
+}
+
 function normalizeCommunityRefresh(value: unknown): CommunityNodesRefreshData {
   if (!value || typeof value !== "object") serverDataError();
   const raw = value as Record<string, unknown>;
@@ -933,12 +953,17 @@ function normalizeCommunityRefresh(value: unknown): CommunityNodesRefreshData {
         removed,
         removed_node_name: text("removed_node_name") ?? null,
         replacement_node_name: text("replacement_node_name") ?? null,
+        runtime_rebuild: normalizeCommunityRuntimeRebuild(raw.runtime_rebuild),
       };
     }
     case "unchanged": {
       const nodeCount = number("node_count");
       if (nodeCount === undefined) serverDataError();
-      return { state: "unchanged", node_count: nodeCount };
+      return {
+        state: "unchanged",
+        node_count: nodeCount,
+        runtime_rebuild: normalizeCommunityRuntimeRebuild(raw.runtime_rebuild),
+      };
     }
     case "offline": {
       const reason = raw.reason;

@@ -822,6 +822,12 @@ export type CommunityNodesRefreshState =
   | "offline"
   | "not_consented";
 
+/** 刷新后重建运行配置的结局（commands.md §7.38）；只在 updated / unchanged 出现。 */
+export type CommunityRuntimeRebuild =
+  | { status: "applied" }
+  | { status: "skipped"; reason: string }
+  | { status: "failed"; restored: boolean };
+
 /** 立即刷新的结局；与种子刷新同构，UI 可走同一套分支。 */
 export type CommunityNodesRefreshData =
   | {
@@ -831,8 +837,13 @@ export type CommunityNodesRefreshData =
       removed: number;
       removed_node_name: string | null;
       replacement_node_name: string | null;
+      runtime_rebuild: CommunityRuntimeRebuild | null;
     }
-  | { state: "unchanged"; node_count: number }
+  | {
+      state: "unchanged";
+      node_count: number;
+      runtime_rebuild: CommunityRuntimeRebuild | null;
+    }
   | {
       state: "offline";
       cached: boolean;
