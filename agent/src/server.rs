@@ -1304,6 +1304,11 @@ mod tests {
             "a key that never failed reports zero"
         );
         assert_eq!(body["health"]["report"]["last_failure_at"], 0);
+        // Both state-file rows are wired, so both are present even at zero.
+        assert_eq!(body["health"]["state_read"]["count"], 0);
+        assert_eq!(body["health"]["state_read"]["total"], 0);
+        assert_eq!(body["health"]["state_write"]["count"], 0);
+        assert_eq!(body["health"]["state_write"]["total"], 0);
         std::fs::remove_dir_all(&status_dir).ok();
     }
 

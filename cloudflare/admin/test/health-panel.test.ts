@@ -399,12 +399,13 @@ describe("查看健康面板", () => {
     }
   });
 
-  it("新增 health 键用中文标签：状态文件 / 上报被去重", async () => {
+  it("新增 health 键用中文标签：状态文件读取 / 写入 / 上报被去重", async () => {
     const { text } = await run(
       installer({
         ...STATUS,
         health: {
-          state_file: { count: 0, last_ok_at: 1_794_999_982 },
+          state_read: { count: 0, last_ok_at: 1_794_999_982 },
+          state_write: { count: 0, last_ok_at: 1_794_999_982 },
           traffic_deduped: {
             count: 1,
             last_at: 1_794_999_940,
@@ -415,12 +416,14 @@ describe("查看健康面板", () => {
       }),
     );
 
-    expect(text).toContain("状态文件");
+    expect(text).toContain("状态文件读取");
+    expect(text).toContain("状态文件写入");
     expect(text).toContain("正常 · 18 秒前");
     expect(text).toContain("上报被去重");
     expect(text).toContain("连续失败 1 次 · 最近错误：seq 1 已入账");
-    // 这两个键都有中文名，不该再走「未知键显示原文」的兜底。
-    expect(text).not.toContain("state_file");
+    // 这些键都有中文名，不该再走「未知键显示原文」的兜底。
+    expect(text).not.toContain("state_read");
+    expect(text).not.toContain("state_write");
     expect(text).not.toContain("traffic_deduped");
   });
 

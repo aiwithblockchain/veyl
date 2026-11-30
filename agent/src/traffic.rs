@@ -706,6 +706,7 @@ impl TrafficMeter {
             StateLoad::Loaded(state) => {
                 self.set_state_error(None);
                 self.note_state_read_ok();
+                self.health.record_success(HealthKey::StateRead, now);
                 Some(state)
             }
             StateLoad::Missing => {
@@ -714,6 +715,7 @@ impl TrafficMeter {
                     counter,
                     "traffic: no state file; using the current counter as the new baseline"
                 );
+                self.health.record_success(HealthKey::StateRead, now);
                 let (state, saved) = self.new_baseline(now, counter);
                 if saved {
                     self.set_state_error(None);
@@ -750,6 +752,8 @@ impl TrafficMeter {
                             .lost_bytes
                             .saturating_add(pending_bytes.unwrap_or(0));
                     }
+                    // 读操作本身成功了，坏的只是文件内容（隔离计数另有记录）。
+                    self.health.record_success(HealthKey::StateRead, now);
                     // 先建基线再看它有没有落盘：写失败时页面不能同时说「没有错误」。
                     let (state, saved) = self.new_baseline(now, counter);
                     if saved {
@@ -769,7 +773,7 @@ impl TrafficMeter {
                     let reason =
                         format!("读取失败：corrupt state file could not be moved aside: {e}");
                     self.health.record(
-                        HealthKey::StateFile,
+                        HealthKey::StateRead,
                         now,
                         &format!("read failed: {reason}"),
                     );
@@ -781,7 +785,7 @@ impl TrafficMeter {
             StateLoad::Unreadable(error) => {
                 let reason = format!("读取失败：{error}");
                 self.health
-                    .record(HealthKey::StateFile, now, &format!("read failed: {reason}"));
+                    .record(HealthKey::StateRead, now, &format!("read failed: {reason}"));
                 self.set_state_error(Some(reason.clone()));
                 self.note_state_read_failure(counter, &reason);
                 None
@@ -848,7 +852,7 @@ impl TrafficMeter {
         };
         match self.store.save(&state) {
             Ok(()) => {
-                self.health.record_success(HealthKey::StateFile, now);
+                self.health.record_success(HealthKey::StateWrite, now);
                 (state, true)
             }
             Err(e) => {
@@ -856,7 +860,7 @@ impl TrafficMeter {
                 // than think it just saved.
                 state.last_saved_at = 0;
                 self.health
-                    .record(HealthKey::StateFile, now, &format!("write failed: {e}"));
+                    .record(HealthKey::StateWrite, now, &format!("write failed: {e}"));
                 tracing::warn!(error = %e, "traffic: could not write the initial state");
                 (state, false)
             }
@@ -875,7 +879,7 @@ impl TrafficMeter {
         match self.store.save(state) {
             // Frequent by design, so success is only recorded, never logged.
             Ok(()) => {
-                self.health.record_success(HealthKey::StateFile, now);
+                self.health.record_success(HealthKey::StateWrite, now);
                 let failures = self.save_failures.swap(0, Ordering::Relaxed);
                 if failures > 0 {
                     tracing::info!(
@@ -888,7 +892,7 @@ impl TrafficMeter {
             Err(e) => {
                 state.last_saved_at = previous;
                 self.health
-                    .record(HealthKey::StateFile, now, &format!("write failed: {e}"));
+                    .record(HealthKey::StateWrite, now, &format!("write failed: {e}"));
                 let failures = self.save_failures.fetch_add(1, Ordering::Relaxed) + 1;
                 match save_failure_log(failures) {
                     FailureLog::First => {
@@ -2932,20 +2936,26 @@ mod tests {
             params(1_000),
         );
         meter.tick(1_000).await;
-        let entry = health_entry(&meter, HealthKey::StateFile);
+        let entry = health_entry(&meter, HealthKey::StateWrite);
         assert_eq!(entry.count, 0);
         assert_eq!(
             entry.last_ok_at, 1_000,
             "a successful write records a success and logs nothing"
+        );
+        assert_eq!(
+            health_entry(&meter, HealthKey::StateRead).count,
+            0,
+            "a write failure must not colour the read row"
         );
 
         // Turn the directory into a regular file: the next write cannot land.
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::write(&dir, b"x").unwrap();
         assert!(!meter.save(1_030));
-        let entry = health_entry(&meter, HealthKey::StateFile);
+        let entry = health_entry(&meter, HealthKey::StateWrite);
         assert_eq!(entry.count, 1);
         assert!(entry.last_error.contains("write failed"));
+        assert_eq!(health_entry(&meter, HealthKey::StateRead).count, 0);
 
         let _ = std::fs::remove_file(&dir);
     }
@@ -2971,9 +2981,14 @@ mod tests {
             "no baseline, so nothing may be reported"
         );
         assert!(meter.snapshot().is_none(), "no baseline was adopted");
-        let entry = health_entry(&meter, HealthKey::StateFile);
+        let entry = health_entry(&meter, HealthKey::StateRead);
         assert_eq!(entry.count, 1);
         assert!(entry.last_error.contains("read failed"));
+        assert_eq!(
+            health_entry(&meter, HealthKey::StateWrite).count,
+            0,
+            "an unreadable file is a read-side problem"
+        );
         assert!(meter.state_error().is_some());
         assert!(meter.status().is_none());
 
@@ -3056,7 +3071,7 @@ mod tests {
         let state = meter.snapshot().unwrap();
         assert_eq!(state.pending_bytes, 200);
         assert!(state.pending_attempt.is_none());
-        assert_eq!(health_entry(&meter, HealthKey::StateFile).count, 2);
+        assert_eq!(health_entry(&meter, HealthKey::StateWrite).count, 2);
 
         // Once the write can land again, the whole pending batch goes out.
         std::fs::remove_file(&dir).unwrap();
@@ -3185,7 +3200,7 @@ mod tests {
         let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1_000));
         meter.tick(1_000).await;
 
-        let entry = health_entry(&meter, HealthKey::StateFile);
+        let entry = health_entry(&meter, HealthKey::StateWrite);
         assert!(entry.last_error.contains("write failed"));
         assert!(
             meter.state_error().is_some(),
@@ -3542,6 +3557,37 @@ mod tests {
         assert_eq!(tracker.lost_bytes, 0);
         drop(tracker);
         assert!(path.exists(), "the corrupt file stays where it was");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_read_failure_clears_when_the_file_becomes_readable() {
+        let (dir, host, control) = setup("state-read-recovery");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+            ],
+        );
+        let path = dir.join("traffic.json");
+        // A directory in the file's place: reading fails with an IO error.
+        std::fs::create_dir_all(&path).unwrap();
+        let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1_000));
+
+        meter.tick(1_000).await;
+        let entry = health_entry(&meter, HealthKey::StateRead);
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+
+        // The path becomes a valid state file; the next read succeeds.
+        std::fs::remove_dir_all(&path).unwrap();
+        std::fs::write(&path, br#"{"counter_last":1000,"seq":1000}"#).unwrap();
+        meter.tick(1_030).await;
+        let entry = health_entry(&meter, HealthKey::StateRead);
+        assert_eq!(entry.count, 0, "a successful read clears the row");
+        assert_eq!(entry.last_ok_at, 1_030);
+        assert_eq!(entry.total, 1, "the history survives the recovery");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -23,10 +23,13 @@ pub enum HealthKey {
     NftRead,
     /// A traffic report the control plane rejected or never received.
     Report,
-    /// The metering state file could not be read or written (permissions,
-    /// disk full). The meter keeps running, so without this the table stays
-    /// green while a restart loses up to `save_secs` of traffic.
-    StateFile,
+    /// The metering state file could not be read (permissions, IO). It may be
+    /// perfectly good, so the meter neither overwrites nor replaces it.
+    StateRead,
+    /// The metering state file could not be written (disk full, permissions).
+    /// The meter keeps running on memory, so without this the table stays green
+    /// while a restart loses up to `save_secs` of traffic.
+    StateWrite,
     /// A report the control plane acknowledged but did not bill (`deduped`):
     /// its `last_seq` was already at least ours. Kept apart from `Report` —
     /// "not delivered" and "delivered, not billed" are different incidents.
@@ -44,10 +47,11 @@ pub enum HealthKey {
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 7] = [
+    pub const ALL: [HealthKey; 8] = [
         Self::NftRead,
         Self::Report,
-        Self::StateFile,
+        Self::StateRead,
+        Self::StateWrite,
         Self::TrafficDeduped,
         Self::AgentAuth,
         Self::SingboxApply,
@@ -61,7 +65,8 @@ impl HealthKey {
     pub const WIRED: &'static [HealthKey] = &[
         Self::NftRead,
         Self::Report,
-        Self::StateFile,
+        Self::StateRead,
+        Self::StateWrite,
         Self::TrafficDeduped,
         Self::AgentAuth,
     ];
@@ -70,7 +75,8 @@ impl HealthKey {
         match self {
             Self::NftRead => "nft_read",
             Self::Report => "report",
-            Self::StateFile => "state_file",
+            Self::StateRead => "state_read",
+            Self::StateWrite => "state_write",
             Self::TrafficDeduped => "traffic_deduped",
             Self::AgentAuth => "agent_auth",
             Self::SingboxApply => "singbox_apply",
@@ -239,11 +245,13 @@ mod tests {
     fn the_metering_keys_use_the_names_the_ops_page_labels() {
         // The ops page maps these exact strings to Chinese labels; a rename
         // here silently shows the raw key instead.
-        assert_eq!(HealthKey::StateFile.as_str(), "state_file");
+        assert_eq!(HealthKey::StateRead.as_str(), "state_read");
+        assert_eq!(HealthKey::StateWrite.as_str(), "state_write");
         assert_eq!(HealthKey::TrafficDeduped.as_str(), "traffic_deduped");
         assert_eq!(HealthKey::AgentAuth.as_str(), "agent_auth");
         assert!(HealthKey::WIRED.contains(&HealthKey::AgentAuth));
-        assert!(HealthKey::WIRED.contains(&HealthKey::StateFile));
+        assert!(HealthKey::WIRED.contains(&HealthKey::StateRead));
+        assert!(HealthKey::WIRED.contains(&HealthKey::StateWrite));
         assert!(HealthKey::WIRED.contains(&HealthKey::TrafficDeduped));
     }
 
