@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use tracing_subscriber::EnvFilter;
 
+use crate::health::{Health, HealthKey};
+
 /// Default location, size cap and backup count for the on-disk log.
 #[derive(Debug, Clone)]
 pub struct FileLogConfig {
@@ -26,7 +28,11 @@ pub struct FileLogConfig {
 
 /// Install the tracing subscriber. `file` enables the rotating file sink; the
 /// return value is the path actually opened (None when only stdout is used).
-pub fn init(level: &str, file: Option<FileLogConfig>) -> Option<PathBuf> {
+pub fn init(
+    level: &str,
+    file: Option<FileLogConfig>,
+    health: Option<Arc<Health>>,
+) -> Option<PathBuf> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(format!(
             "veyl_agent={level},rmcp=warn,reqwest=warn,hyper=warn,hyper_util=warn"
@@ -39,8 +45,18 @@ pub fn init(level: &str, file: Option<FileLogConfig>) -> Option<PathBuf> {
     };
 
     let sink = match FileSink::open(&cfg.path, cfg.max_bytes, cfg.keep_files) {
-        Ok(sink) => Arc::new(Mutex::new(sink)),
+        Ok(mut sink) => {
+            sink.health = health;
+            Arc::new(Mutex::new(sink))
+        }
         Err(e) => {
+            if let Some(health) = &health {
+                health.record(
+                    HealthKey::Logging,
+                    crate::auth::now_unix(),
+                    &format!("open {}: {e}", cfg.path.display()),
+                );
+            }
             // Never fail startup because the log file is unavailable (a dev run
             // as a normal user cannot create /var/log/veyl-agent).
             eprintln!(
@@ -142,6 +158,10 @@ struct FileSink {
     keep_files: usize,
     file: File,
     size: u64,
+    /// Set by `init`; None in tests that exercise the sink directly.
+    health: Option<Arc<Health>>,
+    /// Last write outcome, so a run of failures records once, not per line.
+    failing: bool,
 }
 
 impl FileSink {
@@ -164,10 +184,18 @@ impl FileSink {
             keep_files: keep_files.max(1),
             file,
             size,
+            health: None,
+            failing: false,
         })
     }
 
     fn write_line(&mut self, line: &str) -> io::Result<()> {
+        let result = self.write_line_inner(line);
+        note_write(self.health.as_deref(), &mut self.failing, &result);
+        result
+    }
+
+    fn write_line_inner(&mut self, line: &str) -> io::Result<()> {
         let mut bytes = line.as_bytes().to_vec();
         bytes.push(b'\n');
         if self.size > 0 && self.size + bytes.len() as u64 > self.max_bytes {
@@ -228,6 +256,15 @@ impl FileSink {
                 path.display()
             );
         }
+        if let (Some(health), Some((path, e))) = (&self.health, problems.first()) {
+            // One record per rotation attempt, never a log line (that would
+            // recurse into this very sink).
+            health.record(
+                HealthKey::Logging,
+                crate::auth::now_unix(),
+                &format!("rotate: {}: {e}", path.display()),
+            );
+        }
         // Take the size from the file that actually exists. If the rename above
         // failed the old contents are still here; hard-setting 0 would make the
         // rotator believe it had replaced them, and the file would grow to about
@@ -244,6 +281,27 @@ impl FileSink {
             }
         };
         Ok(())
+    }
+}
+
+/// Record only the transition: this runs once per log line, so the normal case
+/// must cost nothing. `record` on the first failure of a run, `record_success`
+/// when a write lands after a failing run.
+fn note_write(health: Option<&Health>, failing: &mut bool, result: &io::Result<()>) {
+    let Some(health) = health else {
+        return;
+    };
+    let now = crate::auth::now_unix();
+    match result {
+        Ok(()) if *failing => {
+            *failing = false;
+            health.record_success(HealthKey::Logging, now);
+        }
+        Err(e) if !*failing => {
+            *failing = true;
+            health.record(HealthKey::Logging, now, &format!("write: {e}"));
+        }
+        _ => {}
     }
 }
 
@@ -654,6 +712,73 @@ mod tests {
         let on_disk = fs::metadata(&path).unwrap().len();
         assert!(on_disk > 50, "old contents were not rotated away");
         assert_eq!(sink.size, on_disk, "size must follow the file that survived");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn logging_row(health: &Health) -> crate::health::HealthEntry {
+        health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == HealthKey::Logging)
+            .map(|(_, entry)| entry)
+            .expect("logging is a wired key")
+    }
+
+    #[test]
+    fn a_run_of_log_write_failures_is_recorded_once() {
+        let health = Health::new();
+        let mut failing = false;
+        let down = || Err(io::Error::other("disk full"));
+        let up: io::Result<()> = Ok(());
+
+        note_write(Some(&health), &mut failing, &up);
+        assert_eq!(
+            logging_row(&health).last_ok_at,
+            0,
+            "a healthy write is not a row stamp"
+        );
+
+        note_write(Some(&health), &mut failing, &down());
+        note_write(Some(&health), &mut failing, &down());
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 1, "a run of failures records once");
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_error.contains("disk full"));
+        assert!(failing);
+
+        note_write(Some(&health), &mut failing, &up);
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.total, 1, "the history survives the recovery");
+        assert!(!failing);
+
+        // Without a health table nothing is touched and nothing panics.
+        let mut lonely = false;
+        note_write(None, &mut lonely, &down());
+        assert!(!lonely, "no table, no transition to track");
+    }
+
+    #[test]
+    fn a_log_file_that_cannot_be_opened_is_recorded() {
+        let dir = tmpdir("open-fail");
+        let blocker = dir.join("not-a-dir");
+        fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("agent.log");
+        let health = Arc::new(Health::new());
+        let opened = init(
+            "info",
+            Some(FileLogConfig {
+                path: path.clone(),
+                max_bytes: 4096,
+                keep_files: 1,
+            }),
+            Some(health.clone()),
+        );
+        assert!(opened.is_none(), "falls back to stdout only");
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_error.contains("agent.log"));
         fs::remove_dir_all(&dir).ok();
     }
 }

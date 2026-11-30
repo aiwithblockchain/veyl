@@ -79,6 +79,7 @@ impl HealthKey {
         Self::IdentityWrite,
         Self::TrafficDeduped,
         Self::AgentAuth,
+        Self::Logging,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -250,7 +251,8 @@ mod tests {
         }
         assert!(HealthKey::WIRED.len() < HealthKey::ALL.len());
         assert!(!HealthKey::WIRED.contains(&HealthKey::SingboxApply));
-        assert!(!HealthKey::WIRED.contains(&HealthKey::Logging));
+        assert!(HealthKey::WIRED.contains(&HealthKey::Logging));
+        assert_eq!(HealthKey::Logging.as_str(), "logging");
     }
 
     #[test]

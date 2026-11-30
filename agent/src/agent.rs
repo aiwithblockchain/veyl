@@ -187,6 +187,9 @@ async fn load_state_or_wait(store: &StateStore, retry: Duration, health: &Health
 
 pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Result<()> {
     let mut cfg = AgentConfig::load(config_path)?;
+    // Created before the logger: a log file that cannot be opened or written is
+    // exactly what this table has to show.
+    let health = Arc::new(Health::new());
     let log_file = logging::init(
         log_level_override
             .as_deref()
@@ -196,15 +199,13 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
             max_bytes: cfg.log.max_bytes,
             keep_files: cfg.log.keep_files,
         }),
+        Some(health.clone()),
     );
 
     // Load the persisted state first: the startup banner must say whether this
     // process is enrolling for the first time or resuming an existing node
     // (after a console password reset / reboot, that is the first thing to
     // check).
-    // Created before the first state read so the identity rows are visible in
-    // `get_status` alongside the meter's.
-    let health = Arc::new(Health::new());
     // The same store goes to the rotation engine, which is why the write health
     // is recorded inside `StateStore::save` rather than at each call site.
     let store = StateStore::new(cfg.state_path()).with_health(health.clone());
