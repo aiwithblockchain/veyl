@@ -107,21 +107,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("veyl-cli: failed to build app");
 
-    app.run(|handle, event| {
-        // macOS 上点 Dock 图标唤回：窗口被关掉（其实是隐藏）时重新显示。
+    app.run(|handle, event| match event {
+        // macOS 上点 Dock 图标唤回：窗口还在、只是被隐藏时重新显示。
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen {
-            has_visible_windows,
+        tauri::RunEvent::Reopen {
+            has_visible_windows: false,
             ..
-        } = event
-        {
-            if !has_visible_windows {
-                lifecycle::show_main_window(handle);
-            }
-        }
+        } => lifecycle::show_main_window(handle),
 
-        // 显式退出/关窗退出前先拆隧道：关掉进程却留着隧道是最坏的一种「已断开」。
-        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+        // 有窗口的生命周期路径会发这个（关窗被我们改成隐藏，所以实际只有
+        // `app.exit` 这类程序化退出）。能阻止就阻止，异步把隧道收干净再退。
+        tauri::RunEvent::ExitRequested { api, .. } => {
             let already = handle
                 .state::<state::AppState>()
                 .shutdown_started
@@ -129,8 +125,19 @@ pub fn run() {
             if already {
                 return;
             }
+            // 注意：Tauri 在回调返回后立刻 try_recv 取 Prevent，异步清理来不及；
+            // 这条路径只用于「先拦住退出」，真正的收尾在下面的 Exit 里同步做。
             api.prevent_exit();
             lifecycle::begin_shutdown(handle);
         }
+
+        // 所有退出路径最后都会走到这里（tao 的 LoopDestroyed）。Cmd-Q 不会先发
+        // ExitRequested，所以这里是唯一可靠的位置——必须同步收尾。
+        tauri::RunEvent::Exit => {
+            eprintln!("veyl-cli: 退出，同步停隧道");
+            lifecycle::shutdown_blocking(handle);
+        }
+
+        _ => {}
     });
 }

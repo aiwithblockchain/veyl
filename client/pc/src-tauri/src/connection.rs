@@ -141,6 +141,19 @@ impl ConnectionManager {
         }
     }
 
+    /// 同步收尾，给退出路径用：Tauri 在 `RunEvent::Exit` 里不会再给异步清理的机会。
+    ///
+    /// 只做「停隧道 + 还原 DNS」。正在飞的 start 由 `stop_with_deadline` 里的
+    /// `cancel_launch` 作废；helper 若仍把那次 start 跑完，presence 租约会在
+    /// 宽限期后兜底。
+    pub fn disconnect_blocking(&self) {
+        self.begin_shutdown();
+        let _ = self.session.stop_with_deadline(STOP_DEADLINE);
+        let _ = self.session.restore_dns();
+        let _ = self.session.flush_dns();
+        self.set_state(ConnectionState::Idle);
+    }
+
     /// 正在进行的连接数。退出流程用它判断「有没有还没落地的 connect」。
     pub fn inflight_connections(&self) -> usize {
         self.inflight.load(std::sync::atomic::Ordering::SeqCst)
@@ -1123,6 +1136,28 @@ mod tests {
             other => panic!("期望已连接，拿到 {other:?}"),
         }
         assert_eq!(clash.puts.load(Ordering::SeqCst), 1);
+    }
+
+    /// 退出路径的同步收尾：不依赖 tokio，也必须真的停掉后端。
+    #[test]
+    fn blocking_disconnect_stops_the_backend() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        let manager = manager(backend.clone(), &clash);
+        manager.inner.lock().unwrap().state = ConnectionState::Connected {
+            config_id: "p1".into(),
+            pid: 4242,
+            since: String::new(),
+            node: None,
+        };
+
+        manager.disconnect_blocking();
+
+        assert_eq!(backend.stops.load(Ordering::SeqCst), 1, "同步收尾要停隧道");
+        assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
+        assert!(manager.closing.load(Ordering::SeqCst), "同步收尾也要拒新连接");
     }
 
     /// 本地状态还是 Idle，但后端已经在跑（刚点连接/接手的隧道）：断开必须真的停。

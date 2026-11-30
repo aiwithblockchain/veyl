@@ -163,6 +163,14 @@ pub fn request_quit(app: &AppHandle) {
     begin_shutdown(app);
 }
 
+/// `RunEvent::Exit` 的最后一步：**同步**把隧道停掉。
+///
+/// Cmd-Q 走 macOS 的应用终止路径，Tauri 不会先送 `ExitRequested`（真机实测：
+/// 应用 stderr 里一条回调日志都没有），所以这里不能 spawn，必须同步做完。
+pub fn shutdown_blocking(app: &AppHandle) {
+    app.state::<AppState>().connection.disconnect_blocking();
+}
+
 /// 退出前清理：拒绝新连接、等在飞的连接落地、断开隧道，最后退出进程。
 ///
 /// 只由 `request_quit` 或 `ExitRequested`（首次）触发；`shutdown_started`
