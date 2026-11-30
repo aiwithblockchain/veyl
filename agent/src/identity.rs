@@ -98,7 +98,19 @@ impl Identity {
         };
         let cert_hosts = cert::canonical_hosts(&extras);
         let certs = cert::paths(dir);
-        let ca_pem = std::fs::read_to_string(&certs.ca_cert).unwrap_or_default();
+        let ca_pem = match std::fs::read_to_string(&certs.ca_cert) {
+            Ok(pem) => pem,
+            Err(e) => {
+                // The control plane treats an empty CA as "unchanged", so the
+                // node keeps serving; but this reading failed silently before.
+                tracing::warn!(
+                    path = %certs.ca_cert.display(),
+                    error = %e,
+                    "cannot read the CA certificate; reporting an empty CA"
+                );
+                String::new()
+            }
+        };
         let leaf_fingerprint = cert::leaf_fingerprint(&certs.leaf_cert).unwrap_or_default();
         let allowed_hosts = build_allowed_hosts(static_hosts, public_host.as_deref());
         Ok(Self {

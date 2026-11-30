@@ -120,6 +120,7 @@ Type=exec
 ExecStart=/usr/local/bin/veyl-agent --config /etc/veyl-agent.json
 Restart=on-failure
 RestartSec=10s
+LimitNOFILE=infinity
 
 [Install]
 WantedBy=multi-user.target

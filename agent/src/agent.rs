@@ -15,12 +15,14 @@ use crate::auth;
 use crate::cert;
 use crate::config::AgentConfig;
 use crate::control::{
-    ControlApi, ControlError, ControlPlane, ControlSession, DesiredState, ReportRequest, Stage,
+    ControlApi, ControlError, ControlPlane, ControlSession, DesiredState, Enrollment,
+    ReportRequest, Stage,
 };
+use crate::health::{Health, HealthKey};
 use crate::host::{Host, RealHost};
 use crate::identity::Identity;
 use crate::logging::{self, redact_sensitive, FileLogConfig};
-use crate::rotation::{RotationEngine, Rotator};
+use crate::rotation::{RotateError, RotationEngine, Rotator};
 use crate::singbox::SingBox;
 use crate::state::{AgentState, StateStore, StoredDesired};
 use crate::traffic::{self, TrafficMeter};
@@ -56,6 +58,29 @@ const ENROLL_BACKOFF_MAX: Duration = Duration::from_secs(4 * 60);
 /// renewal or a restart's first attempt in the same window would get a 429.
 /// At 180s this uses two slots and leaves one for everything else.
 const IP_CERT_RETRY_INTERVAL: Duration = Duration::from_secs(180);
+
+/// A state file that exists but cannot be read (permissions / IO) may become
+/// readable again. Retry in-process instead of exiting: systemd would restart
+/// us into the same error every 10 seconds, and the file may be perfectly fine.
+const STATE_READ_RETRY: Duration = Duration::from_secs(30);
+
+/// How the n-th consecutive state-file read failure is logged. Same shape as
+/// traffic's state-error limiter: the first says what broke, then one line per
+/// ~30 minutes (60 retries); everything in between stays silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateReadLog {
+    Error,
+    Periodic,
+    Quiet,
+}
+
+fn state_read_log(failures: u32) -> StateReadLog {
+    match failures {
+        1 => StateReadLog::Error,
+        n if n.is_multiple_of(60) => StateReadLog::Periodic,
+        _ => StateReadLog::Quiet,
+    }
+}
 
 /// Readiness signal for cloud-init. With `Type=exec` the unit is "active" at
 /// `execve`, before the metering probe has run, so cloud-init waits for this
@@ -110,8 +135,61 @@ fn terminal_reason(err: &ControlError) -> String {
     }
 }
 
+/// Load persisted state, keeping the process alive until the file is readable.
+/// Only corruption (a parse error) resets the state and triggers a fresh
+/// enrollment; a permissions/IO error never backs the file up or re-enrolls.
+async fn load_state_or_wait(store: &StateStore, retry: Duration, health: &Health) -> AgentState {
+    let mut failures: u32 = 0;
+    loop {
+        match store.load_or_recover() {
+            Ok(recovered) => {
+                if failures > 0 {
+                    tracing::info!(
+                        attempts = failures,
+                        "state file is readable again; continuing startup"
+                    );
+                }
+                // The read succeeded even when the content was corrupt: the
+                // corruption gets its own record first, then the success
+                // clears only the consecutive count.
+                if let Some(reason) = recovered.corrupt {
+                    health.record(
+                        HealthKey::IdentityRead,
+                        auth::now_unix(),
+                        &format!("state file was corrupt; backed up and starting over: {reason}"),
+                    );
+                }
+                health.record_success(HealthKey::IdentityRead, auth::now_unix());
+                return recovered.state;
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                // 最近一次的错误原文，用来让周期性那条 warn 自带线索。
+                let message = format!("{error:#}");
+                health.record(HealthKey::IdentityRead, auth::now_unix(), &message);
+                match state_read_log(failures) {
+                    StateReadLog::Error => tracing::error!(
+                        error = %message,
+                        "state file cannot be read; waiting for it to become readable (not re-enrolling, not writing)"
+                    ),
+                    StateReadLog::Periodic => tracing::warn!(
+                        attempts = failures,
+                        error = %message,
+                        "state file is still unreadable; still waiting (not re-enrolling, not writing)"
+                    ),
+                    StateReadLog::Quiet => {}
+                }
+                tokio::time::sleep(retry).await;
+            }
+        }
+    }
+}
+
 pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Result<()> {
     let mut cfg = AgentConfig::load(config_path)?;
+    // Created before the logger: a log file that cannot be opened or written is
+    // exactly what this table has to show.
+    let health = Arc::new(Health::new());
     let log_file = logging::init(
         log_level_override
             .as_deref()
@@ -121,14 +199,17 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
             max_bytes: cfg.log.max_bytes,
             keep_files: cfg.log.keep_files,
         }),
+        Some(health.clone()),
     );
 
     // Load the persisted state first: the startup banner must say whether this
     // process is enrolling for the first time or resuming an existing node
     // (after a console password reset / reboot, that is the first thing to
     // check).
-    let store = StateStore::new(cfg.state_path());
-    let mut state = store.load_or_recover();
+    // The same store goes to the rotation engine, which is why the write health
+    // is recorded inside `StateStore::save` rather than at each call site.
+    let store = StateStore::new(cfg.state_path()).with_health(health.clone());
+    let mut state = load_state_or_wait(&store, STATE_READ_RETRY, health.as_ref()).await;
     let restored = state.server_id.is_some() && state.server_token.is_some();
     // Only builds an HTTP client; the metering probe needs it before enrollment.
     let host: Arc<dyn Host> = Arc::new(RealHost::new()?);
@@ -264,10 +345,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // keeps serving while the replacement is retried every 6 hours.
     leaf_installed |= ensure_leaf(&identity, &plane, &server_token).await;
     let leaf_fp = identity.leaf_fingerprint();
-    if !leaf_fp.is_empty() && state.cert_fingerprint.as_deref() != Some(leaf_fp.as_str()) {
-        state.cert_fingerprint = Some(leaf_fp);
-        store.save(&state)?;
-    }
+    remember_leaf_fingerprint(&mut state, &store, &leaf_fp);
 
     // The sing-box apply between here and `reannounce_active` can take minutes,
     // and until this report lands clients are handed the old root/fingerprint.
@@ -348,7 +426,8 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         "control port"
     );
 
-    let singbox = Arc::new(SingBox::new(cfg.singbox.clone(), host.clone()));
+    let singbox =
+        Arc::new(SingBox::new(cfg.singbox.clone(), host.clone()).with_health(health.clone()));
     // Outbound metering is independent of everything below: it logs its own
     // errors and never delays sing-box, credentials or the MCP endpoint.
     let meter = Arc::new(TrafficMeter::new(
@@ -356,6 +435,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         control.clone(),
         cfg.state_dir.join("traffic.json"),
         cfg.traffic.clone(),
+        health.clone(),
     ));
     let engine = Arc::new(RotationEngine::new(
         Arc::new(cfg.clone()),
@@ -409,7 +489,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
             singbox_sha256 = %short_sha(&desired.singbox.sha256),
             "checking desired state on startup"
         );
-        if let Err(e) = engine.apply_if_needed(desired).await {
+        if let Err(e) = apply_startup_desired(&engine, desired, health.as_ref()).await {
             // Keep running: the control endpoint must stay reachable, and an
             // upgrade / rebuild can still fix the node from the desktop.
             tracing::error!(kind = ?e.kind, error = %e.public_message(), "startup apply failed");
@@ -446,10 +526,33 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // which is already set by the time the first attempt happens.
     let mut ip_cert_retry_at: Option<tokio::time::Instant> = None;
 
+    // Create the signal streams once, before the loop: tokio never restores the
+    // default action once a handler is installed, and a signal that arrives
+    // with no live stream is dropped. A stream owned here survives every
+    // `select!`, so a SIGTERM landing inside a slow branch (a report, a leaf
+    // request) is buffered and handled on the next iteration instead of lost.
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut sigterm = signal(SignalKind::terminate()).ok();
+    let mut sigint = signal(SignalKind::interrupt()).ok();
+    if sigterm.is_none() {
+        tracing::warn!("cannot listen for SIGTERM; only Ctrl-C will flush and exit");
+    }
+
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = shutdown_signal(&mut sigterm, &mut sigint) => {
                 tracing::info!("shutting down");
+                // systemd sends SIGTERM and then kills the process, so the
+                // last window gets one bounded attempt to reach the disk and a
+                // failing disk must not hold the shutdown open.
+                if tokio::time::timeout(Duration::from_secs(10), meter.shutdown_flush())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(
+                        "traffic: final flush timed out; exiting without the last window"
+                    );
+                }
                 break;
             }
             // If the MCP task dies the process must die too, or the unit stays
@@ -614,6 +717,38 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     Ok(())
 }
 
+/// Resolve when SIGTERM (what `systemctl stop`/`restart`/`reboot` sends) or
+/// SIGINT (Ctrl-C in a console) is delivered. The streams are borrowed, never
+/// created here: recreating them per iteration dropped any signal that arrived
+/// during a slow branch body, and tokio would not fall back to the default
+/// action either, so the systemd stop got swallowed instead of flushing.
+async fn shutdown_signal(
+    terminate: &mut Option<tokio::signal::unix::Signal>,
+    interrupt: &mut Option<tokio::signal::unix::Signal>,
+) {
+    // Both streams could not be installed (practically never): the Ctrl-C
+    // handler is the only remaining way to notice a stop at all.
+    if terminate.is_none() && interrupt.is_none() {
+        let _ = tokio::signal::ctrl_c().await;
+        return;
+    }
+    tokio::select! {
+        _ = recv(terminate) => {}
+        _ = recv(interrupt) => {}
+    }
+}
+
+/// Await one delivery on a stream that may not exist; a missing stream never
+/// resolves, which leaves the other branch in charge.
+async fn recv(stream: &mut Option<tokio::signal::unix::Signal>) {
+    match stream {
+        Some(stream) => {
+            stream.recv().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// Drop any readiness file left by a previous boot: `/run` is a tmpfs that
 /// survives `systemctl restart`, and cloud-init must not read last boot's
 /// signal for this one.
@@ -708,6 +843,93 @@ async fn detect_public_ip(metadata_url: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
+/// Apply the desired state at startup and record the outcome.
+/// `apply_if_needed` returns without calling `SingBox::apply` when the config
+/// already matches, so this is also where a healthy node gets its
+/// `singbox_apply` success stamp (a second stamp after a real apply only
+/// refreshes `last_ok_at`).
+pub(crate) async fn apply_startup_desired(
+    engine: &RotationEngine,
+    desired: &DesiredState,
+    health: &Health,
+) -> std::result::Result<(), RotateError> {
+    let outcome = engine.apply_if_needed(desired).await;
+    if outcome.is_ok() {
+        health.record_success(HealthKey::SingboxApply, auth::now_unix());
+    }
+    outcome
+}
+
+/// Best-effort persistence of the identity state. A failed write must not end
+/// the process: the systemd unit restarts it 10 seconds later into the same
+/// failure, so the node would never come up while journald fills up. The
+/// in-memory values stay authoritative for this run.
+fn persist_identity_state(store: &StateStore, state: &AgentState, what: &'static str) -> bool {
+    // The health table is recorded inside `StateStore::save`, so the rotation
+    // engine's writes show up in the same row as this one.
+    match store.save(state) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::error!(
+                what,
+                path = %store.path().display(),
+                error = %e,
+                "identity state could not be written; continuing with the in-memory values"
+            );
+            false
+        }
+    }
+}
+
+/// Remember the fingerprint of the leaf in use. A failed write only costs one
+/// duplicate leaf report after the next restart; it is not worth exiting over.
+fn remember_leaf_fingerprint(state: &mut AgentState, store: &StateStore, fingerprint: &str) {
+    if fingerprint.is_empty() || state.cert_fingerprint.as_deref() == Some(fingerprint) {
+        return;
+    }
+    state.cert_fingerprint = Some(fingerprint.to_string());
+    persist_identity_state(store, state, "certificate fingerprint");
+}
+
+/// Apply a successful enrollment to the in-memory state and persist it. The
+/// write is best effort: enrollment has already succeeded, and exiting here
+/// would kill a node that could otherwise serve until its next restart.
+fn apply_enrollment(state: &mut AgentState, store: &StateStore, enrollment: &Enrollment) -> bool {
+    state.server_id = Some(enrollment.server_id.clone());
+    state.server_token = Some(enrollment.server_token.clone());
+    if let Some(jwk) = &enrollment.token_public_key {
+        state.agent_token_public_key = Some(jwk.clone());
+    }
+    // Mirror the response exactly: a re-enroll without an ops key must not keep
+    // trusting an older one.
+    state.agent_ops_token_public_key = enrollment.ops_token_public_key.clone();
+    // The password is only guaranteed to be in this response; keep it so a
+    // restart survives a control-plane outage.
+    state.last_desired = Some(StoredDesired::from_desired(
+        &enrollment.desired,
+        auth::now_unix(),
+    ));
+    persist_identity_state(store, state, "enrollment")
+}
+
+/// Turn a successful enrollment into [`Enrolled`]. Deliberately infallible:
+/// the state write already happened (or failed with a log line), and the
+/// caller must keep running either way.
+fn finish_enrollment(enrollment: Enrollment) -> Enrolled {
+    let cert = match (enrollment.cert_pem, enrollment.ca_pem) {
+        (Some(cert_pem), Some(ca_pem)) => Some((cert_pem, ca_pem)),
+        _ => None,
+    };
+    Enrolled {
+        server_id: enrollment.server_id,
+        server_token: enrollment.server_token,
+        desired: Some(enrollment.desired),
+        token_public_key: enrollment.token_public_key,
+        ops_token_public_key: enrollment.ops_token_public_key,
+        cert,
+    }
+}
+
 async fn ensure_identity(
     cfg: &AgentConfig,
     plane: &ControlPlane,
@@ -750,33 +972,8 @@ async fn ensure_identity(
                         certificate = enrollment.cert_pem.is_some(),
                         "enrolled with the control plane"
                     );
-                    state.server_id = Some(enrollment.server_id.clone());
-                    state.server_token = Some(enrollment.server_token.clone());
-                    if let Some(jwk) = &enrollment.token_public_key {
-                        state.agent_token_public_key = Some(jwk.clone());
-                    }
-                    // Mirror the response exactly: a re-enroll without an ops
-                    // key must not keep trusting an older one.
-                    state.agent_ops_token_public_key = enrollment.ops_token_public_key.clone();
-                    // The password is only guaranteed to be in this response; keep
-                    // it so a restart survives a control-plane outage.
-                    state.last_desired = Some(StoredDesired::from_desired(
-                        &enrollment.desired,
-                        auth::now_unix(),
-                    ));
-                    store.save(state)?;
-                    let cert = match (enrollment.cert_pem, enrollment.ca_pem) {
-                        (Some(cert_pem), Some(ca_pem)) => Some((cert_pem, ca_pem)),
-                        _ => None,
-                    };
-                    return Ok(Enrolled {
-                        server_id: enrollment.server_id,
-                        server_token: enrollment.server_token,
-                        desired: Some(enrollment.desired),
-                        token_public_key: enrollment.token_public_key,
-                        ops_token_public_key: enrollment.ops_token_public_key,
-                        cert,
-                    });
+                    apply_enrollment(state, store, &enrollment);
+                    return Ok(finish_enrollment(enrollment));
                 }
                 Err(e) if is_terminal_control_error(&e) => {
                     tracing::error!(
@@ -996,6 +1193,71 @@ async fn fetch_desired_with_retries(control: &dyn ControlApi) -> DesiredFetch {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn an_unreadable_state_file_is_awaited_not_reset() {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-agent-wait-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        // 目录当文件读必然报 IO 错误：权限/IO 这条路径可以稳定复现。
+        std::fs::create_dir(&path).unwrap();
+        let store = StateStore::new(&path);
+        let retry = Duration::from_millis(5);
+
+        let still_waiting = tokio::time::timeout(
+            Duration::from_millis(60),
+            load_state_or_wait(&store, retry, &Health::new()),
+        )
+        .await;
+        assert!(
+            still_waiting.is_err(),
+            "an IO error must keep waiting, not return a default state"
+        );
+        assert!(path.exists(), "an unreadable file must not be moved aside");
+
+        // 文件恢复可读后继续启动，用的是盘上的状态。
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"server_id":"srv_1","server_token":"agt_x"}"#, // secret-scan:allow 测试夹具
+        )
+        .unwrap();
+        let state = tokio::time::timeout(
+            Duration::from_secs(2),
+            load_state_or_wait(&store, retry, &Health::new()),
+        )
+        .await
+        .expect("continues once the file is readable");
+        assert_eq!(state.server_id.as_deref(), Some("srv_1"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unreadable_state_logging_is_visible_but_not_noisy() {
+        let levels: Vec<_> = (1..=61).map(state_read_log).collect();
+        assert_eq!(
+            levels[0],
+            StateReadLog::Error,
+            "the first failure explains itself"
+        );
+        // 第 1 次 error，第 60 次 warn，其余静默：61 次里只有这两条。
+        assert_eq!(levels[59], StateReadLog::Periodic);
+        assert_eq!(levels[60], StateReadLog::Quiet);
+        assert!(levels[1..59].iter().all(|l| *l == StateReadLog::Quiet));
+        assert_eq!(
+            levels
+                .iter()
+                .filter(|l| **l == StateReadLog::Periodic)
+                .count(),
+            1
+        );
+    }
     #[test]
     fn terminal_reason_keeps_the_control_plane_body() {
         let destroyed = ControlError::Status {
@@ -1114,5 +1376,160 @@ mod tests {
             Some(b"ok\n".as_slice()),
             "cloud-init waits for exactly this file"
         );
+    }
+
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-agent-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A regular file where the state directory should be: every write fails
+    /// with ENOTDIR. Deterministic even when the tests run as root, unlike a
+    /// chmod-ed directory (root ignores permissions).
+    fn unwritable_state(dir: &Path) -> StateStore {
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        StateStore::new(blocker.join("state.json"))
+    }
+
+    fn enrollment() -> Enrollment {
+        Enrollment {
+            server_id: "srv_1".into(),
+            server_token: "agt_secret".into(),
+            desired: DesiredState {
+                port: 30412,
+                password: "secret-password".into(), // secret-scan:allow 测试夹具
+                control_port: 32100,
+                singbox: crate::control::SingBoxDesired {
+                    version: "1.14.4".into(),
+                    sha256: "abc".into(),
+                    url: "https://example.com/sb.tar.gz".into(),
+                },
+            },
+            token_public_key: Some(r#"{"kty":"OKP","crv":"Ed25519","x":"abc"}"#.into()),
+            ops_token_public_key: Some(r#"{"kty":"OKP","crv":"Ed25519","x":"def"}"#.into()),
+            cert_pem: None,
+            ca_pem: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_fingerprint_save_does_not_abort_startup() {
+        let dir = test_dir("fingerprint-save");
+        let store = unwritable_state(&dir);
+        let mut state = AgentState::default();
+        remember_leaf_fingerprint(&mut state, &store, "ab12");
+        assert_eq!(
+            state.cert_fingerprint.as_deref(),
+            Some("ab12"),
+            "the run continues with the in-memory value"
+        );
+        assert!(
+            !store.path().exists(),
+            "the failed write left nothing behind"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_enrollment_save_still_yields_a_complete_identity() {
+        let dir = test_dir("enroll-save");
+        let store = unwritable_state(&dir);
+        let mut state = AgentState::default();
+        let enrollment = enrollment();
+        assert!(
+            !apply_enrollment(&mut state, &store, &enrollment),
+            "the save did fail"
+        );
+        assert_eq!(state.server_id.as_deref(), Some("srv_1"));
+        assert_eq!(state.server_token.as_deref(), Some("agt_secret"));
+        assert_eq!(
+            state.agent_ops_token_public_key.as_deref(),
+            Some(r#"{"kty":"OKP","crv":"Ed25519","x":"def"}"#)
+        );
+        assert_eq!(
+            state.last_desired.as_ref().map(|d| d.port),
+            Some(30412),
+            "the password-bearing desired state is in memory"
+        );
+
+        // Enrollment still produces the handle the caller runs with.
+        let enrolled = finish_enrollment(enrollment);
+        assert_eq!(enrolled.server_id, "srv_1");
+        assert_eq!(enrolled.server_token, "agt_secret");
+        assert!(enrolled.desired.is_some());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn health_row(health: &Health, key: HealthKey) -> crate::health::HealthEntry {
+        health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, entry)| entry)
+            .unwrap_or_else(|| panic!("{key:?} is a wired key"))
+    }
+
+    #[test]
+    fn an_identity_write_failure_is_visible_without_touching_the_read_row() {
+        let dir = test_dir("identity-write-fail");
+        let health = Arc::new(Health::new());
+        let store = unwritable_state(&dir).with_health(health.clone());
+        let mut state = AgentState::default();
+        let enrollment = enrollment();
+        assert!(!apply_enrollment(&mut state, &store, &enrollment));
+
+        let write = health_row(&health, HealthKey::IdentityWrite);
+        assert_eq!(write.count, 1);
+        assert_eq!(write.total, 1);
+        assert!(write.last_error.contains("state.json"));
+        let read = health_row(&health, HealthKey::IdentityRead);
+        assert_eq!(read.count, 0, "a write failure is not a read failure");
+        assert_eq!(read.total, 0);
+        assert_eq!(read.last_ok_at, 0);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_identity_file_is_recorded_as_a_recovered_read() {
+        let dir = test_dir("identity-corrupt");
+        let path = dir.join("state.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let store = StateStore::new(&path);
+        let health = Health::new();
+
+        let state = load_state_or_wait(&store, Duration::from_millis(10), &health).await;
+        assert_eq!(state, AgentState::default(), "a corrupt file starts over");
+
+        let read = health_row(&health, HealthKey::IdentityRead);
+        assert_eq!(read.total, 1, "the corruption is remembered");
+        assert_eq!(read.count, 0, "and the read recovered in the same pass");
+        assert!(read.last_failure_at > 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_healthy_identity_file_records_no_failure() {
+        let dir = test_dir("identity-healthy");
+        let path = dir.join("state.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let store = StateStore::new(&path);
+        let health = Health::new();
+
+        let _ = load_state_or_wait(&store, Duration::from_millis(10), &health).await;
+        let read = health_row(&health, HealthKey::IdentityRead);
+        assert_eq!(read.count, 0);
+        assert_eq!(read.total, 0);
+        assert!(read.last_ok_at > 0, "the successful read is stamped");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

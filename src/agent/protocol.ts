@@ -6,7 +6,7 @@
  * `AGENT_EVENTS.*`，不得出现事件名字符串字面量（契约 §9.1）。
  */
 
-export const CONTRACT_VERSION = "2.27.0" as const;
+export const CONTRACT_VERSION = "2.30.0" as const;
 
 export const AGENT_EVENTS = {
   messageChunk: "message-chunk",
@@ -46,6 +46,8 @@ export const AGENT_EVENTS = {
   appUpdateProgress: "app-update-progress",
   appUpdateReady: "app-update-ready",
   appUpdateFailed: "app-update-failed",
+  subscriptionChanged: "subscription-changed",
+  nodeRefreshProgress: "node-refresh-progress",
 } as const;
 
 export type AgentEventName = (typeof AGENT_EVENTS)[keyof typeof AGENT_EVENTS];
@@ -92,6 +94,8 @@ export const APP_EVENT_NAMES = [
   AGENT_EVENTS.appUpdateProgress,
   AGENT_EVENTS.appUpdateReady,
   AGENT_EVENTS.appUpdateFailed,
+  AGENT_EVENTS.subscriptionChanged,
+  AGENT_EVENTS.nodeRefreshProgress,
 ] as const;
 
 /* ------------------------------------------------------------------ */
@@ -421,6 +425,89 @@ export interface AppUpdateFailedPayload {
   emitted_at?: string;
 }
 
+/** 订阅实体变化（events.md §4.32）；载荷不含 URL 与密码。 */
+export interface SubscriptionChangedPayload {
+  contract_version?: typeof CONTRACT_VERSION;
+  id: string;
+  change: "created" | "updated" | "enabled" | "refreshed" | "deleted";
+  /** 变更后的订阅节点数；deleted 为 0。 */
+  node_count: number;
+  emitted_at?: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* 节点刷新统一调度（commands.md §7.40 / events.md §4.33）              */
+/* ------------------------------------------------------------------ */
+
+export type NodeRefreshSource =
+  | "servers"
+  | "seed"
+  | "community"
+  | "subscriptions";
+
+export type NodeRefreshState =
+  | "updated"
+  | "unchanged"
+  | "offline"
+  | "invalid"
+  | "skipped"
+  | "error";
+
+export type NodeRefreshSkipReason =
+  | "signed_out"
+  | "trial_expired"
+  | "not_consented"
+  | "disabled"
+  | "no_subscriptions"
+  | "in_flight"
+  /** 托管：返回后仍登录但会话代次变了，结果丢弃。 */
+  | "account_changed";
+
+/** 一类刷新的结果；四个字段 + 状态与原因，四类恒定存在。 */
+export interface NodeRefreshClassResult {
+  state: NodeRefreshState;
+  reason: string | null;
+  node_count: number;
+  added: number;
+  removed: number;
+}
+
+/** 托管类 `finished` 与 `node_refresh_all` 里附带的逐台变化 / 失败。 */
+export interface ServerSyncChanged {
+  server_id: string;
+  /** 本地节点行 id（不是控制面 node_id）。 */
+  node_id: string;
+  /** 服务器名，直接用于提示文案。 */
+  name: string;
+  port_changed: boolean;
+  password_changed: boolean;
+}
+
+export interface ServerSyncFailure {
+  server_id: string;
+  code: string;
+}
+
+/** `node-refresh-progress`（events.md §4.33）：逐类开始 / 结束。 */
+export interface NodeRefreshProgressPayload {
+  contract_version?: typeof CONTRACT_VERSION;
+  run_id: string;
+  trigger: "manual" | "scheduled";
+  source: NodeRefreshSource;
+  phase: "started" | "finished";
+  /** started 恒为 null。 */
+  state: NodeRefreshState | null;
+  /** started 恒为 null。 */
+  reason: string | null;
+  node_count: number;
+  added: number;
+  removed: number;
+  /** 仅 source = "servers" 的 finished 才有；其余事件缺省。 */
+  changed?: ServerSyncChanged[] | null;
+  failed?: ServerSyncFailure[] | null;
+  emitted_at: string;
+}
+
 /** 单节点探测结论：ok 可用；unreachable 连不上；untested 没测成（不是失败）。 */
 export type NodeProbeStatus = "ok" | "unreachable" | "untested";
 
@@ -587,7 +674,7 @@ export interface NodeSummary {
   port: number;
   method: string;
   protocol: "shadowsocks";
-  source: "seed" | "url" | "manual" | "owned";
+  source: "seed" | "url" | "manual" | "owned" | "community";
   created_at: number;
 }
 
@@ -720,8 +807,113 @@ export interface ConfigChangedPayload {
   emitted_at: string;
 }
 
+/** 公开免费节点的同意与状态（`community_nodes_status`）。 */
+export interface CommunityNodesStatus {
+  consented: boolean;
+  node_count: number;
+  /** 最近一次成功检查的 ISO 时间；从没成功过为 null。 */
+  checked_at: string | null;
+  source: string;
+}
+
+export type CommunityNodesRefreshState =
+  | "updated"
+  | "unchanged"
+  | "offline"
+  | "not_consented";
+
+/** 立即刷新的结局；与种子刷新同构，UI 可走同一套分支。 */
+export type CommunityNodesRefreshData =
+  | {
+      state: "updated";
+      node_count: number;
+      added: number;
+      removed: number;
+      removed_node_name: string | null;
+      replacement_node_name: string | null;
+    }
+  | { state: "unchanged"; node_count: number }
+  | {
+      state: "offline";
+      cached: boolean;
+      message: string;
+      reason: "offline" | "invalid_content" | "local_write";
+    }
+  | { state: "not_consented" };
+
+/** 撤销同意：删掉的节点数与被换掉的当前节点。 */
+export interface CommunityNodesRevokeData {
+  removed: number;
+  removed_node_name: string | null;
+  replacement_node_name: string | null;
+}
+
+/* ------------------------------------------------------------------ */
+/* 订阅（commands.md §7.39）                                           */
+/* ------------------------------------------------------------------ */
+
+export type SubscriptionResult =
+  | "never"
+  | "updated"
+  | "unchanged"
+  | "offline"
+  | "invalid";
+
+/** 订阅列表行；不含完整 URL，只给 host。 */
+export interface SubscriptionSummary {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** 本订阅关联的节点数，不是节点池总量。 */
+  node_count: number;
+  url_host: string;
+  last_checked_at: string | null;
+  last_success_at: string | null;
+  last_result: SubscriptionResult;
+  last_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 订阅下的一个节点；不含密码。 */
+export interface SubscriptionNode {
+  node_id: string;
+  name: string;
+  server: string;
+  port: number;
+  method: string;
+  /** 是否为全局配置的当前节点。 */
+  current: boolean;
+}
+
+export interface SubscriptionDetail extends SubscriptionSummary {
+  nodes: SubscriptionNode[];
+}
+
+export type SubscriptionRefreshState = "updated" | "unchanged" | "offline" | "invalid";
+
+export interface SubscriptionRefreshData {
+  state: SubscriptionRefreshState;
+  node_count: number;
+  added: number;
+  removed: number;
+  renamed: number;
+  current_node_changed: boolean;
+  replacement_node_name: string | null;
+  reason: string | null;
+}
+
+export interface SubscriptionDeleteData {
+  removed_nodes: number;
+  kept_nodes: number;
+  current_node_changed: boolean;
+  replacement_node_name: string | null;
+}
+
 export type NodeListChangedReason =
   | "seed_refreshed"
+  | "community_refreshed"
+  | "community_revoked"
   | "url_import"
   | "manual_create"
   | "node_deleted"
@@ -731,7 +923,11 @@ export type NodeListChangedReason =
   /** my_server_sync 拉到新端口 / 新密码。 */
   | "node_synced"
   /** node_update 改了名称或连接参数。 */
-  | "node_updated";
+  | "node_updated"
+  /** 订阅创建 / 刷新 / 删除导致节点集合变化。 */
+  | "subscription_created"
+  | "subscription_refreshed"
+  | "subscription_deleted";
 
 export interface NodeListChangedPayload {
   contract_version: typeof CONTRACT_VERSION;
@@ -981,6 +1177,8 @@ export interface AgentEventMap {
   [AGENT_EVENTS.appUpdateProgress]: AppUpdateProgressPayload;
   [AGENT_EVENTS.appUpdateReady]: AppUpdateReadyPayload;
   [AGENT_EVENTS.appUpdateFailed]: AppUpdateFailedPayload;
+  [AGENT_EVENTS.subscriptionChanged]: SubscriptionChangedPayload;
+  [AGENT_EVENTS.nodeRefreshProgress]: NodeRefreshProgressPayload;
 }
 
 export type AgentEvent = {

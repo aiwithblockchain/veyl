@@ -167,11 +167,24 @@ impl AppliedConfig {
 pub struct SingBox {
     cfg: SingBoxConfig,
     host: Arc<dyn Host>,
+    /// Set by the daemon; None in tests that drive `apply` directly.
+    health: Option<Arc<crate::health::Health>>,
 }
 
 impl SingBox {
     pub fn new(cfg: SingBoxConfig, host: Arc<dyn Host>) -> Self {
-        Self { cfg, host }
+        Self {
+            cfg,
+            host,
+            health: None,
+        }
+    }
+
+    /// Record apply outcomes in the shared health table. Low frequency (startup
+    /// and each rotation), so every attempt is recorded, no throttling.
+    pub fn with_health(mut self, health: Arc<crate::health::Health>) -> Self {
+        self.health = Some(health);
+        self
     }
 
     pub fn config(&self) -> &SingBoxConfig {
@@ -544,6 +557,24 @@ impl SingBox {
     /// Write config (checked first), install the unit, enable + restart, wait
     /// for `systemctl is-active`. Any failure rolls back the previous config.
     pub async fn apply(&self, port: u16, password: &str) -> Result<(), ApplyError> {
+        let result = self.apply_inner(port, password).await;
+        if let Some(health) = &self.health {
+            let now = crate::auth::now_unix();
+            match &result {
+                Ok(()) => {
+                    health.record_success(crate::health::HealthKey::SingboxApply, now)
+                }
+                Err(e) => health.record(
+                    crate::health::HealthKey::SingboxApply,
+                    now,
+                    &format!("apply: {e}"),
+                ),
+            }
+        }
+        result
+    }
+
+    async fn apply_inner(&self, port: u16, password: &str) -> Result<(), ApplyError> {
         let old_config = self
             .host
             .read(&self.cfg.config_path)
@@ -858,6 +889,10 @@ mod tests {
         let unit = render_unit(&cfg());
         assert!(unit.contains("ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json"));
         assert!(unit.contains("WantedBy=multi-user.target"));
+        // Every proxied connection is an FD; the default 1024 makes a busy
+        // node unusable. `infinity` lets systemd use the kernel limit instead
+        // of a number that would have to be maintained here.
+        assert!(unit.contains("LimitNOFILE=infinity"));
     }
 
     #[test]
@@ -1012,5 +1047,51 @@ mod tests {
         let applied = sb.applied().await.unwrap().unwrap();
         assert_eq!(applied.port, 30555);
         assert_eq!(applied.password, "pw");
+    }
+
+    fn apply_row(health: &crate::health::Health) -> crate::health::HealthEntry {
+        health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == crate::health::HealthKey::SingboxApply)
+            .map(|(_, entry)| entry)
+            .expect("singbox_apply is a wired key")
+    }
+
+    #[tokio::test]
+    async fn a_failed_apply_is_recorded_and_a_plain_one_still_errors() {
+        let host = Arc::new(FakeHost::new());
+        host.set_command_output("/usr/local/bin/sing-box", 1, "", "bad config");
+        let health = Arc::new(crate::health::Health::new());
+        let sb = SingBox::new(cfg(), host).with_health(health.clone());
+        assert!(sb.apply(30412, "secret").await.is_err());
+        let entry = apply_row(&health);
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_error.contains("apply:"));
+
+        // No health attached: the failure is still reported, nothing panics.
+        let host = Arc::new(FakeHost::new());
+        host.set_command_output("/usr/local/bin/sing-box", 1, "", "bad config");
+        let plain = SingBox::new(cfg(), host);
+        assert!(plain.apply(30412, "secret").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_successful_apply_stamps_the_success() {
+        let host = Arc::new(FakeHost::new());
+        host.put_file(
+            Path::new("/etc/sing-box/config.json"),
+            render_config(30412, "old", "aes-256-gcm").into_bytes(),
+        );
+        host.set_command_output("/usr/local/bin/sing-box", 0, "", "");
+        host.set_command_output("systemctl", 0, "active\n", "");
+        let health = Arc::new(crate::health::Health::new());
+        let sb = SingBox::new(cfg(), host).with_health(health.clone());
+
+        sb.apply(30413, "newpw").await.unwrap();
+        let entry = apply_row(&health);
+        assert_eq!(entry.count, 0);
+        assert!(entry.last_ok_at > 0);
     }
 }

@@ -1,35 +1,20 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentBridge, MyServerAccount, SyncIntervalMinutes } from "../agent/bridge";
+import type { AgentBridge, SyncIntervalMinutes } from "../agent/bridge";
 import { emptyRuntimeView } from "../agent/bridge";
+import type { NodeRefreshClassResult, NodeRefreshSource } from "../agent/protocol";
+import type { NodeRefreshController } from "../config/useNodeRefresh";
 import { setLanguage } from "../i18n";
 import { Settings } from "./Settings";
 
 afterEach(cleanup);
 
-const signedInAccount: MyServerAccount = {
-  logged_in: true,
-  email: "me@example.com",
-  account_id: "acc_1",
-  device_id: "dev_1",
-  account_kind: "email",
-  session_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-};
-
-const deviceAccount: MyServerAccount = {
-  logged_in: false,
-  email: null,
-  account_id: null,
-  device_id: "dev_1",
-  account_kind: "device",
-  session_expires_at: null,
-};
-
 function makeBridge(): AgentBridge {
   return {
     mode: "mock",
     subscribe: vi.fn(() => () => {}),
+    subscriptionList: vi.fn(async () => ({ subscriptions: [] })),
     coreInfo: vi.fn(async () => ({
       bundledVersion: "1.14.4",
       activeVersion: "1.14.4",
@@ -52,33 +37,78 @@ function makeBridge(): AgentBridge {
   } as unknown as AgentBridge;
 }
 
+function classResult(
+  state: NodeRefreshClassResult["state"],
+  over: Partial<NodeRefreshClassResult> = {},
+): NodeRefreshClassResult {
+  return { state, reason: null, node_count: 0, added: 0, removed: 0, ...over };
+}
+
+type Rows = Record<NodeRefreshSource, { phase: "waiting" | "running" | "done"; result: NodeRefreshClassResult | null }>;
+
+function waitingRows(): Rows {
+  return {
+    servers: { phase: "waiting", result: null },
+    seed: { phase: "waiting", result: null },
+    community: { phase: "waiting", result: null },
+    subscriptions: { phase: "waiting", result: null },
+  };
+}
+
+function makeController(
+  over: Partial<NodeRefreshController> = {},
+): NodeRefreshController {
+  return {
+    settings: {
+      interval_minutes: 360,
+      servers_enabled: true,
+      seed_enabled: true,
+      subscriptions_enabled: true,
+    },
+    settingsError: null,
+    report: null,
+    rows: waitingRows(),
+    hasRound: false,
+    active: false,
+    background: false,
+    busy: false,
+    summary: null,
+    error: null,
+    pendingSwitch: null,
+    reloadSettings: vi.fn(async () => {}),
+    setEnabled: vi.fn(async () => {}),
+    sync: vi.fn(async () => {}),
+    ...over,
+  };
+}
+
 interface SyncProps {
   syncInterval?: SyncIntervalMinutes;
   onSyncIntervalChange?: (minutes: SyncIntervalMinutes) => void;
-  onSyncNow?: () => void;
-  syncBusy?: boolean;
-  syncResult?: "ok" | "error" | null;
-  syncResultAt?: number | null;
   syncIntervalUnsaved?: boolean;
   lastSyncedAt?: number | null;
-  account?: MyServerAccount | null;
+  nodeRefresh?: NodeRefreshController | null;
+  trialExpired?: boolean;
+  communityConsented?: boolean;
+  onGoConsole?: () => void;
+  bridge?: AgentBridge;
 }
 
 function settingsElement({
-  syncInterval = 240 as SyncIntervalMinutes,
+  syncInterval = 360 as SyncIntervalMinutes,
   onSyncIntervalChange,
-  onSyncNow,
-  syncBusy = false,
-  syncResult = null,
-  syncResultAt = null,
   syncIntervalUnsaved = false,
   lastSyncedAt = null,
-  account = signedInAccount,
+  nodeRefresh = makeController(),
+  trialExpired = false,
+  communityConsented = true,
+  onGoConsole,
+  bridge = makeBridge(),
 }: SyncProps = {}) {
   return (
     <Settings
       open
-      bridge={makeBridge()}
+      bridge={bridge}
       runtime={emptyRuntimeView()}
       defaultProfile={null}
       configId="cfg_1"
@@ -88,15 +118,14 @@ function settingsElement({
       onRestoreNetwork={() => {}}
       onAskAi={() => {}}
       initialSection="network"
-      account={account}
       syncInterval={syncInterval}
       onSyncIntervalChange={onSyncIntervalChange}
-      onSyncNow={onSyncNow}
-      syncBusy={syncBusy}
-      syncResult={syncResult}
-      syncResultAt={syncResultAt}
       syncIntervalUnsaved={syncIntervalUnsaved}
       lastSyncedAt={lastSyncedAt}
+      nodeRefresh={nodeRefresh}
+      trialExpired={trialExpired}
+      communityConsented={communityConsented}
+      onGoConsole={onGoConsole}
     />
   );
 }
@@ -105,212 +134,216 @@ function renderSettings(props: SyncProps = {}) {
   return render(settingsElement(props));
 }
 
-/** 同步行的状态文字：与「未保存」等左栏说明区分，只取右侧那一格。 */
-function syncStatus(): string {
-  const row = screen.getByText("节点配置同步").closest(".settings-row");
-  return row
-    ? (row.querySelector(".settings-row__aside .settings-row__value")?.textContent ??
-        "")
-    : "";
+function refreshRow(): HTMLElement {
+  return screen.getByText("节点刷新").closest(".settings-row") as HTMLElement;
 }
 
-describe("设置 › 节点配置同步", () => {
-  it("渲染行、六个间隔档位与立即同步按钮", () => {
-    renderSettings({ onSyncIntervalChange: () => {}, onSyncNow: () => {} });
+describe("设置 › 节点刷新", () => {
+  it("渲染间隔档位、三个开关与立即同步按钮", () => {
+    renderSettings({ onSyncIntervalChange: () => {} });
 
-    expect(screen.getByText("节点配置同步")).toBeTruthy();
-    const select = screen.getByLabelText("同步间隔") as HTMLSelectElement;
-    expect(select.value).toBe("240");
+    expect(screen.getByText("节点刷新")).toBeTruthy();
+    const select = screen.getByLabelText("刷新间隔") as HTMLSelectElement;
+    expect(select.value).toBe("360");
     expect(
       Array.from(select.options).map((option) => option.textContent),
-    ).toEqual(["手动", "30 分钟", "1 小时", "4 小时", "8 小时", "24 小时"]);
+    ).toEqual([
+      "仅手动（启动时也不刷新）",
+      "2 小时",
+      "4 小时",
+      "6 小时",
+      "10 小时",
+      "24 小时",
+    ]);
+    expect(screen.getByRole("switch", { name: "托管服务器" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "试用节点" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "订阅" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "立即同步" })).toBeTruthy();
   });
 
   it("切换间隔只回调新值", () => {
     const onSyncIntervalChange = vi.fn();
-    renderSettings({ onSyncIntervalChange, onSyncNow: () => {} });
+    renderSettings({ onSyncIntervalChange });
 
-    fireEvent.change(screen.getByLabelText("同步间隔"), {
-      target: { value: "60" },
+    fireEvent.change(screen.getByLabelText("刷新间隔"), {
+      target: { value: "120" },
     });
 
     expect(onSyncIntervalChange).toHaveBeenCalledTimes(1);
-    expect(onSyncIntervalChange).toHaveBeenCalledWith(60);
+    expect(onSyncIntervalChange).toHaveBeenCalledWith(120);
   });
 
-  it("同步中只按钮写「同步中…」，值槽保留上一次的时间", () => {
-    renderSettings({
-      onSyncIntervalChange: () => {},
-      onSyncNow: () => {},
-      syncBusy: true,
-    });
-
-    expect(syncStatus()).toBe("尚未同步");
-    expect(
-      (screen.getByRole("button", { name: "同步中…" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
-  });
-
-  it("同步中不覆盖已有的成功时间", () => {
-    renderSettings({
-      onSyncIntervalChange: () => {},
-      onSyncNow: () => {},
-      syncBusy: true,
-      lastSyncedAt: Date.now(),
-    });
-
-    expect(syncStatus()).toBe("刚刚同步");
-    expect(
-      (screen.getByRole("button", { name: "同步中…" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
-  });
-
-  it("点「立即同步」触发 onSyncNow", () => {
-    const onSyncNow = vi.fn();
-    renderSettings({ onSyncIntervalChange: () => {}, onSyncNow });
+  it("点「立即同步」触发 sync；忙碌时按钮禁用", () => {
+    const sync = vi.fn(async () => {});
+    renderSettings({ nodeRefresh: makeController({ sync }) });
 
     fireEvent.click(screen.getByRole("button", { name: "立即同步" }));
+    expect(sync).toHaveBeenCalledTimes(1);
 
-    expect(onSyncNow).toHaveBeenCalledTimes(1);
-  });
-
-  it("账户还没读回来：按钮禁用，值槽保持「尚未同步」", () => {
-    const onSyncNow = vi.fn();
+    cleanup();
     renderSettings({
-      account: null,
-      onSyncIntervalChange: () => {},
-      onSyncNow,
+      nodeRefresh: makeController({ busy: true, sync }),
     });
-
-    expect(syncStatus()).toBe("尚未同步");
-    const button = screen.getByRole("button", {
-      name: "立即同步",
-    }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    fireEvent.click(button);
-    expect(onSyncNow).not.toHaveBeenCalled();
+    const busy = screen.getByRole("button", { name: "同步中…" }) as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
   });
 
-  it("未登录：行内说明登录后才会同步，点按钮不发请求", () => {
-    const onSyncNow = vi.fn();
+  it("切换类开关走 setEnabled，并带上新值", () => {
+    const setEnabled = vi.fn(async () => {});
+    renderSettings({ nodeRefresh: makeController({ setEnabled }) });
+
+    fireEvent.click(screen.getByRole("switch", { name: "托管服务器" }));
+    expect(setEnabled).toHaveBeenCalledWith("servers_enabled", false);
+  });
+
+  it("四类状态：等待 / 同步中 / 结果与总结", () => {
+    const rows: Rows = {
+      servers: {
+        phase: "done",
+        result: classResult("updated", { node_count: 2, added: 2 }),
+      },
+      seed: { phase: "running", result: null },
+      community: {
+        phase: "done",
+        result: classResult("skipped", { reason: "not_consented" }),
+      },
+      subscriptions: {
+        phase: "done",
+        result: classResult("offline", { reason: "offline" }),
+      },
+    };
     renderSettings({
-      account: deviceAccount,
-      onSyncIntervalChange: () => {},
-      onSyncNow,
+      nodeRefresh: makeController({
+        rows,
+        hasRound: true,
+        summary: { kind: "updated", added: 2, removed: 0 },
+      }),
     });
 
-    expect(syncStatus()).toBe("登录后才会同步");
-    const button = screen.getByRole("button", {
-      name: "立即同步",
-    }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    fireEvent.click(button);
-    expect(onSyncNow).not.toHaveBeenCalled();
+    const row = refreshRow();
+    expect(row.textContent).toContain("已更新 2 个节点");
+    expect(row.textContent).toContain("同步中…");
+    expect(row.textContent).toContain("已跳过（未开启公开免费节点）");
+    expect(row.textContent).toContain("失败（暂时连不上）");
+    expect(row.textContent).toContain("本轮更新了 2 个节点");
   });
 
-  it("同步成功：结果 ok 且时间推进后显示「刚刚同步」", () => {
-    const onSyncNow = vi.fn();
-    const { rerender } = renderSettings({
-      onSyncIntervalChange: () => {},
-      onSyncNow,
+  it("订阅更新用本轮增删，不用去重总量", () => {
+    const rows: Rows = {
+      servers: { phase: "done", result: classResult("unchanged") },
+      seed: { phase: "done", result: classResult("unchanged") },
+      community: {
+        phase: "done",
+        result: classResult("skipped", { reason: "not_consented" }),
+      },
+      subscriptions: {
+        phase: "done",
+        result: classResult("updated", {
+          node_count: 40,
+          added: 2,
+          removed: 1,
+        }),
+      },
+    };
+    renderSettings({
+      nodeRefresh: makeController({
+        rows,
+        hasRound: true,
+        summary: { kind: "updated", added: 2, removed: 1 },
+      }),
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "立即同步" }));
-    rerender(
-      settingsElement({ onSyncIntervalChange: () => {}, onSyncNow, syncBusy: true }),
+    expect(refreshRow().textContent).toContain("新增 2、移除 1");
+    expect(refreshRow().textContent).toContain(
+      "本轮新增 2 个、移除 1 个节点",
     );
-    expect(syncStatus()).toBe("尚未同步");
-
-    rerender(
-      settingsElement({
-        onSyncIntervalChange: () => {},
-        onSyncNow,
-        lastSyncedAt: Date.now(),
-        syncResult: "ok",
-        syncResultAt: Date.now(),
-      }),
-    );
-    expect(syncStatus()).toBe("刚刚同步");
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(refreshRow().textContent).not.toContain("已更新 40 个节点");
   });
 
-  it("同步失败：结果 error 时给一行可读错误，成功后清掉", () => {
-    const onSyncNow = vi.fn();
-    const { rerender } = renderSettings({
-      onSyncIntervalChange: () => {},
-      onSyncNow,
+  it("全部跳过：总结写「已跳过，没有可同步的内容」", () => {
+    const rows: Rows = {
+      servers: {
+        phase: "done",
+        result: classResult("skipped", { reason: "signed_out" }),
+      },
+      seed: {
+        phase: "done",
+        result: classResult("skipped", { reason: "trial_expired" }),
+      },
+      community: {
+        phase: "done",
+        result: classResult("skipped", { reason: "not_consented" }),
+      },
+      subscriptions: {
+        phase: "done",
+        result: classResult("skipped", { reason: "no_subscriptions" }),
+      },
+    };
+    renderSettings({
+      nodeRefresh: makeController({
+        rows,
+        hasRound: true,
+        summary: { kind: "skipped" },
+      }),
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "立即同步" }));
-    rerender(
-      settingsElement({ onSyncIntervalChange: () => {}, onSyncNow, syncBusy: true }),
-    );
-    rerender(
-      settingsElement({
-        onSyncIntervalChange: () => {},
-        onSyncNow,
-        syncResult: "error",
-        syncResultAt: Date.now(),
-      }),
-    );
+    expect(refreshRow().textContent).toContain("已跳过，没有可同步的内容");
+    expect(refreshRow().textContent).not.toContain("已是最新");
+  });
 
-    expect(screen.getByRole("alert").textContent).toBe("同步失败，稍后再试");
-    expect(syncStatus()).toBe("尚未同步");
-
-    rerender(
-      settingsElement({
-        onSyncIntervalChange: () => {},
-        onSyncNow,
-        lastSyncedAt: Date.now(),
-        syncResult: "ok",
-        syncResultAt: Date.now(),
+  it("撞上后台轮：总结写「后台同步中…」", () => {
+    renderSettings({
+      nodeRefresh: makeController({
+        rows: waitingRows(),
+        hasRound: true,
+        active: true,
+        background: true,
+        busy: true,
+        summary: { kind: "background" },
       }),
-    );
-    expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    expect(refreshRow().textContent).toContain("后台同步中…");
+  });
+
+  it("试用已结束：试用开关置灰并说明", () => {
+    renderSettings({ trialExpired: true });
+
+    const seed = screen.getByRole("switch", { name: "试用节点" }) as HTMLButtonElement;
+    expect(seed.disabled).toBe(true);
+    expect(screen.getByText("试用已结束")).toBeTruthy();
+  });
+
+  it("没有订阅：订阅开关置灰并说明", async () => {
+    renderSettings();
+
+    const subs = (await screen.findByRole("switch", {
+      name: "订阅",
+    })) as HTMLButtonElement;
+    await screen.findByText("还没有订阅");
+    expect(subs.disabled).toBe(true);
+  });
+
+  it("公共免费节点只读：已开启没有开关，未开启给「去控制台开启」", () => {
+    const onGoConsole = vi.fn();
+    renderSettings({ communityConsented: false, onGoConsole });
+
+    const row = refreshRow();
+    expect(row.textContent).toContain("公共免费节点：未开启");
+    fireEvent.click(screen.getByRole("button", { name: "去控制台开启" }));
+    expect(onGoConsole).toHaveBeenCalledTimes(1);
+    // 公共免费没有开关：开关只有三个。
+    expect(screen.getAllByRole("switch")).toHaveLength(3);
   });
 
   it("间隔写库失败时行内标「未保存」", () => {
-    renderSettings({
-      onSyncIntervalChange: () => {},
-      onSyncNow: () => {},
-      syncIntervalUnsaved: true,
-    });
-
+    renderSettings({ syncIntervalUnsaved: true });
     expect(screen.getByText("未保存")).toBeTruthy();
   });
 
-  it("没有失败标记时不显示「未保存」", () => {
-    renderSettings({ onSyncIntervalChange: () => {}, onSyncNow: () => {} });
-
-    expect(screen.queryByText("未保存")).toBeNull();
-  });
-
-  it("从未同步时显示「尚未同步」", () => {
-    renderSettings({
-      onSyncIntervalChange: () => {},
-      onSyncNow: () => {},
-      lastSyncedAt: null,
-    });
-
-    expect(screen.getByText("尚未同步")).toBeTruthy();
-  });
-
-  it("有过成功同步时显示两位时分（跟随应用语言）", () => {
+  it("最近一次同步显示在行内", () => {
     setLanguage("zh");
-    const at = new Date(2026, 10, 22, 9, 5).getTime();
-    renderSettings({
-      onSyncIntervalChange: () => {},
-      onSyncNow: () => {},
-      lastSyncedAt: at,
-    });
-
-    const expected = new Date(at).toLocaleTimeString("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    expect(screen.getByText(`最近同步 ${expected}`)).toBeTruthy();
+    renderSettings({ lastSyncedAt: Date.now() });
+    expect(screen.getByText("刚刚同步")).toBeTruthy();
   });
 });

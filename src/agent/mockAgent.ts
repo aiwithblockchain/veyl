@@ -24,6 +24,9 @@ import type {
   ProxyPortSettings,
   ProxyRecovery,
   ProxyRecoveryReportData,
+  CommunityNodesRefreshData,
+  CommunityNodesRevokeData,
+  CommunityNodesStatus,
   LlmProvider,
   LlmProviderInput,
   LlmProviderTestResult,
@@ -36,6 +39,8 @@ import type {
   NetRepairAction,
   NetRepairResult,
   NetworkForceResetResult,
+  NodeRefreshReport,
+  NodeRefreshSettings,
   RenamedSession,
   ReportActionData,
   RuntimeStartResult,
@@ -49,6 +54,7 @@ import type {
   TunProbeData,
 } from "./bridge";
 import { DEFAULT_PROXY_PORT, isLocalEndpoint, maskKey } from "./bridge";
+import { BridgeError } from "./errors";
 import { MockMyServerService } from "../myservers/mockMyServerService";
 import { MOCK_CONFIG_STORAGE_KEY, rememberMockNode } from "../config/model";
 import { AGENT_EVENTS, CONTRACT_VERSION } from "./protocol";
@@ -72,9 +78,17 @@ import type {
   NodeImportResult,
   NodeProbeMethod,
   NodeProbePhase,
+  NodeRefreshClassResult,
+  NodeRefreshSource,
   NodeSummary,
   RouteSetModeData,
   RouteState,
+  SubscriptionDeleteData,
+  SubscriptionDetail,
+  SubscriptionNode,
+  SubscriptionRefreshData,
+  SubscriptionResult,
+  SubscriptionSummary,
   RuntimeSnapshot,
   RuntimeState,
   SystemRegion,
@@ -118,7 +132,7 @@ const MOCK_STATUS_KEYS: Record<AiStatusPhase, AiStatusTextKey> = {
   completed: "ai.status.completed",
 };
 const MOCK_SYNC_INTERVAL_KEY = "veyl.mock.serverSyncInterval";
-const SYNC_INTERVALS = new Set<number>([0, 30, 60, 240, 480, 1440]);
+const SYNC_INTERVALS = new Set<number>([0, 120, 240, 360, 600, 1440]);
 
 /** 直连出口：与代理出口不同，面板才能看出代理真的生效。 */
 export const MOCK_DIRECT_IP = "198.51.100.9";
@@ -261,6 +275,23 @@ const MOCK_CLIENT_URLS: Record<
 let mockRotatePort = 8443;
 /** 预览里已经点过检查升级的服务器：第一次报有新版，之后报已是最新。 */
 const mockUpgradedServers = new Set<string>();
+
+/** mock 的订阅地址校验：与 §7.39 的 create 失败口径一致（https、无 userinfo）。 */
+function mockSubscriptionUrl(raw: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    throw new BridgeError("INVALID_ARGUMENT", "", { reason: "invalid_url" });
+  }
+  if (parsed.protocol !== "https:") {
+    throw new BridgeError("INVALID_ARGUMENT", "", { reason: "insecure_url" });
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new BridgeError("INVALID_ARGUMENT", "", { reason: "invalid_url" });
+  }
+  return parsed;
+}
 
 export class MockAgentBridge implements AgentBridge {
   readonly mode = "mock" as const;
@@ -747,7 +778,274 @@ export class MockAgentBridge implements AgentBridge {
     return this.myServers.list();
   }
 
-  private syncIntervalMinutes: SyncIntervalMinutes = 240;
+  private syncIntervalMinutes: SyncIntervalMinutes = 360;
+  /** 三个类开关；mock 只存在内存里，读回口径与后端一致（缺失按开）。 */
+  private nodeRefreshEnabled = {
+    servers_enabled: true,
+    seed_enabled: true,
+    subscriptions_enabled: true,
+  };
+  private nodeRefreshRunSeq = 0;
+  private communityConsented = false;
+  private communityCheckedAt: string | null = null;
+  /** mock 的订阅与订阅节点：只存在内存里；测试与演示用 seedSubscription 造状态。 */
+  private subscriptions: Array<{
+    summary: SubscriptionSummary;
+    nodes: SubscriptionNode[];
+  }> = [];
+  private subscriptionSeq = 0;
+
+  private communityStatus(): CommunityNodesStatus {
+    return {
+      consented: this.communityConsented,
+      node_count: 0,
+      checked_at: this.communityCheckedAt,
+      source: "https://radarhub.top/sing-box.json",
+    };
+  }
+
+  async communityNodesStatus(): Promise<CommunityNodesStatus> {
+    return this.communityStatus();
+  }
+
+  async communityNodesConsentSet(consent: boolean): Promise<CommunityNodesStatus> {
+    this.communityConsented = consent;
+    return this.communityStatus();
+  }
+
+  async communityNodesRevoke(): Promise<CommunityNodesRevokeData> {
+    this.communityConsented = false;
+    this.communityCheckedAt = null;
+    return {
+      removed: 0,
+      removed_node_name: null,
+      replacement_node_name: null,
+    };
+  }
+
+  async communityNodesRefresh(): Promise<CommunityNodesRefreshData> {
+    if (!this.communityConsented) return { state: "not_consented" };
+    this.communityCheckedAt = new Date().toISOString();
+    return { state: "unchanged", node_count: 0 };
+  }
+
+  async subscriptionList(): Promise<{ subscriptions: SubscriptionSummary[] }> {
+    const subscriptions = this.subscriptions
+      .map((entry) => ({ ...entry.summary }))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    return { subscriptions };
+  }
+
+  async subscriptionGet(subscriptionId: string): Promise<SubscriptionDetail> {
+    const entry = this.subscriptionById(subscriptionId);
+    return { ...entry.summary, nodes: entry.nodes.map((node) => ({ ...node })) };
+  }
+
+  async subscriptionCreate(
+    url: string,
+    name?: string,
+  ): Promise<SubscriptionDetail> {
+    const parsed = mockSubscriptionUrl(url);
+    const host = parsed.host;
+    if (/fail|offline/i.test(host)) {
+      throw new BridgeError("UPSTREAM_ERROR", "", { reason: "fetch_failed" });
+    }
+    const id = `sub_${(++this.subscriptionSeq).toString(16).padStart(16, "0")}`;
+    const at = new Date().toISOString();
+    const displayName = name?.trim() || host;
+    const nodes: SubscriptionNode[] = [1, 2].map((index) => ({
+      node_id: `nod_${id.slice(4)}_${index}`,
+      name: `${displayName} ${index}`,
+      server: `203.0.113.${index}`,
+      port: 8388,
+      method: "aes-256-gcm",
+      current: false,
+    }));
+    const summary: SubscriptionSummary = {
+      id,
+      name: displayName,
+      enabled: true,
+      node_count: nodes.length,
+      url_host: host,
+      last_checked_at: at,
+      last_success_at: at,
+      last_result: "updated",
+      last_reason: null,
+      created_at: at,
+      updated_at: at,
+    };
+    this.subscriptions.push({ summary, nodes });
+    this.emitSubscriptionChanged(summary, "created");
+    return { ...summary, nodes: nodes.map((node) => ({ ...node })) };
+  }
+
+  async subscriptionUpdate(
+    subscriptionId: string,
+    name: string,
+  ): Promise<SubscriptionSummary> {
+    const entry = this.subscriptionById(subscriptionId);
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      throw new BridgeError("INVALID_ARGUMENT", "", { reason: "invalid_name" });
+    }
+    entry.summary = {
+      ...entry.summary,
+      name: trimmed,
+      updated_at: new Date().toISOString(),
+    };
+    this.emitSubscriptionChanged(entry.summary, "updated");
+    return { ...entry.summary };
+  }
+
+  async subscriptionSetEnabled(
+    subscriptionId: string,
+    enabled: boolean,
+  ): Promise<SubscriptionSummary> {
+    const entry = this.subscriptionById(subscriptionId);
+    entry.summary = {
+      ...entry.summary,
+      enabled,
+      updated_at: new Date().toISOString(),
+    };
+    this.emitSubscriptionChanged(entry.summary, "enabled");
+    return { ...entry.summary };
+  }
+
+  async subscriptionRefresh(
+    subscriptionId: string,
+  ): Promise<SubscriptionRefreshData> {
+    const entry = this.subscriptionById(subscriptionId);
+    // 播种成失败态的订阅（测试 / 演示）刷新后仍然失败，别把状态洗成成功。
+    if (
+      entry.summary.last_result === "offline" ||
+      entry.summary.last_result === "invalid"
+    ) {
+      const state: SubscriptionRefreshData["state"] =
+        entry.summary.last_result === "offline" ? "offline" : "invalid";
+      entry.summary = {
+        ...entry.summary,
+        last_checked_at: new Date().toISOString(),
+      };
+      this.emitSubscriptionChanged(entry.summary, "refreshed");
+      return {
+        state,
+        node_count: entry.nodes.length,
+        added: 0,
+        removed: 0,
+        renamed: 0,
+        current_node_changed: false,
+        replacement_node_name: null,
+        reason: entry.summary.last_reason,
+      };
+    }
+    const at = new Date().toISOString();
+    entry.summary = {
+      ...entry.summary,
+      last_checked_at: at,
+      last_success_at: at,
+      last_result: "unchanged",
+      last_reason: null,
+    };
+    this.emitSubscriptionChanged(entry.summary, "refreshed");
+    return {
+      state: "unchanged",
+      node_count: entry.nodes.length,
+      added: 0,
+      removed: 0,
+      renamed: 0,
+      current_node_changed: false,
+      replacement_node_name: null,
+      reason: null,
+    };
+  }
+
+  async subscriptionDelete(
+    subscriptionId: string,
+  ): Promise<SubscriptionDeleteData> {
+    const entry = this.subscriptionById(subscriptionId);
+    const removed = entry.nodes.length;
+    this.subscriptions = this.subscriptions.filter(
+      (item) => item.summary.id !== subscriptionId,
+    );
+    this.emitSubscriptionChanged(
+      { ...entry.summary, node_count: 0 },
+      "deleted",
+    );
+    return {
+      removed_nodes: removed,
+      kept_nodes: 0,
+      current_node_changed: false,
+      replacement_node_name: null,
+    };
+  }
+
+  /**
+   * mock 专用：造一条订阅（含失败态与节点行），供组件测试与演示使用。
+   * 不在 `AgentBridge` 接口里，测试拿到 MockAgentBridge 后直接调用。
+   */
+  seedSubscription(input: {
+    name: string;
+    enabled?: boolean;
+    last_result?: SubscriptionResult;
+    last_reason?: string | null;
+    node_count?: number;
+  }): SubscriptionSummary {
+    const id = `sub_${(++this.subscriptionSeq).toString(16).padStart(16, "0")}`;
+    const at = new Date().toISOString();
+    const count = input.node_count ?? 2;
+    const nodes: SubscriptionNode[] = Array.from({ length: count }, (_, index) => ({
+      node_id: `nod_${id.slice(4)}_${index + 1}`,
+      name: `${input.name} ${index + 1}`,
+      server: `203.0.113.${index + 1}`,
+      port: 8388,
+      method: "aes-256-gcm",
+      current: false,
+    }));
+    const result = input.last_result ?? "updated";
+    const summary: SubscriptionSummary = {
+      id,
+      name: input.name,
+      enabled: input.enabled ?? true,
+      node_count: nodes.length,
+      url_host: "example.com",
+      last_checked_at: at,
+      last_success_at: result === "offline" || result === "invalid" ? null : at,
+      last_result: result,
+      last_reason: input.last_reason ?? null,
+      created_at: at,
+      updated_at: at,
+    };
+    this.subscriptions.push({ summary, nodes });
+    return { ...summary };
+  }
+
+  private subscriptionById(subscriptionId: string) {
+    const entry = this.subscriptions.find(
+      (item) => item.summary.id === subscriptionId,
+    );
+    if (!entry) {
+      throw new BridgeError("NOT_FOUND", "", {
+        reason: "subscription_not_found",
+      });
+    }
+    return entry;
+  }
+
+  private emitSubscriptionChanged(
+    summary: SubscriptionSummary,
+    change: "created" | "updated" | "enabled" | "refreshed" | "deleted",
+  ) {
+    this.emit({
+      name: AGENT_EVENTS.subscriptionChanged,
+      payload: {
+        contract_version: CONTRACT_VERSION,
+        id: summary.id,
+        change,
+        node_count: summary.node_count,
+        emitted_at: now(),
+      },
+    });
+  }
 
   async myServerSync(): Promise<ServerSyncData> {
     return { ...this.myServers.list(), changed: [], failed: [] };
@@ -760,7 +1058,7 @@ export class MockAgentBridge implements AgentBridge {
         this.syncIntervalMinutes = stored as SyncIntervalMinutes;
       }
     } catch {
-      // 读不到就用默认 240。
+      // 读不到就用默认 360。
     }
     return { minutes: this.syncIntervalMinutes };
   }
@@ -775,6 +1073,194 @@ export class MockAgentBridge implements AgentBridge {
       // 存不了就只在本会话生效。
     }
     return { minutes };
+  }
+
+  async nodeRefreshSettingsGet(): Promise<NodeRefreshSettings> {
+    return {
+      interval_minutes: this.syncIntervalMinutes,
+      ...this.nodeRefreshEnabled,
+    };
+  }
+
+  async nodeRefreshSettingsSet(patch: {
+    servers_enabled?: boolean;
+    seed_enabled?: boolean;
+    subscriptions_enabled?: boolean;
+  }): Promise<NodeRefreshSettings> {
+    if (patch.servers_enabled !== undefined) {
+      this.nodeRefreshEnabled.servers_enabled = patch.servers_enabled;
+    }
+    if (patch.seed_enabled !== undefined) {
+      this.nodeRefreshEnabled.seed_enabled = patch.seed_enabled;
+    }
+    if (patch.subscriptions_enabled !== undefined) {
+      this.nodeRefreshEnabled.subscriptions_enabled =
+        patch.subscriptions_enabled;
+    }
+    return this.nodeRefreshSettingsGet();
+  }
+
+  /** mock 版统一刷新：按真实前置生成四类结果，并按契约发 started / finished。 */
+  async nodeRefreshAll(): Promise<NodeRefreshReport> {
+    const runId = `nrf_${(++this.nodeRefreshRunSeq)
+      .toString(16)
+      .padStart(16, "0")}`;
+    const startedAt = now();
+    const settle = async (
+      source: NodeRefreshSource,
+      result: NodeRefreshClassResult,
+    ): Promise<NodeRefreshClassResult> => {
+      const ran = result.state !== "skipped";
+      if (ran) {
+        this.emitNodeRefreshProgress(runId, source, "started", null);
+        await sleep(16);
+      }
+      this.emitNodeRefreshProgress(runId, source, "finished", result);
+      return result;
+    };
+
+    const skipped = (
+      reason: string,
+      nodeCount = 0,
+    ): NodeRefreshClassResult => ({
+      state: "skipped",
+      reason,
+      node_count: nodeCount,
+      added: 0,
+      removed: 0,
+    });
+
+    let servers: NodeRefreshReport["servers"];
+    if (!this.nodeRefreshEnabled.servers_enabled) {
+      servers = { ...skipped("disabled"), data: null };
+    } else {
+      const account = await this.myServerAccount();
+      if (!account.logged_in) {
+        servers = { ...skipped("signed_out"), data: null };
+      } else {
+        const list = await this.myServerList();
+        servers = {
+          state: "unchanged",
+          reason: null,
+          node_count: list.servers.length,
+          added: 0,
+          removed: 0,
+          data: { servers: list.servers, changed: [], failed: [] },
+        };
+      }
+    }
+    await settle("servers", servers);
+
+    let seed: NodeRefreshClassResult;
+    if (!this.nodeRefreshEnabled.seed_enabled) {
+      seed = skipped("disabled");
+    } else {
+      const trial = await this.trialStatus();
+      seed =
+        trial.state === "expired"
+          ? skipped("trial_expired", trial.seed_node_count)
+          : {
+              state: "unchanged",
+              reason: null,
+              node_count: trial.seed_node_count,
+              added: 0,
+              removed: 0,
+            };
+    }
+    await settle("seed", seed);
+
+    let community: NodeRefreshClassResult;
+    if (!this.communityConsented) {
+      community = skipped("not_consented");
+    } else {
+      this.communityCheckedAt = now();
+      community = {
+        state: "unchanged",
+        reason: null,
+        node_count: 0,
+        added: 0,
+        removed: 0,
+      };
+    }
+    await settle("community", community);
+
+    let subscriptions: NodeRefreshReport["subscriptions"];
+    if (!this.nodeRefreshEnabled.subscriptions_enabled) {
+      subscriptions = { ...skipped("disabled"), items: [] };
+    } else {
+      const items = this.subscriptions.map((entry) =>
+        entry.summary.enabled
+          ? {
+              state: "unchanged" as const,
+              reason: null,
+              node_count: entry.summary.node_count,
+              added: 0,
+              removed: 0,
+              subscription_id: entry.summary.id,
+            }
+          : {
+              state: "skipped" as const,
+              reason: "disabled",
+              node_count: entry.summary.node_count,
+              added: 0,
+              removed: 0,
+              subscription_id: entry.summary.id,
+            },
+      );
+      const enabled = items.filter((item) => item.state === "unchanged");
+      subscriptions =
+        enabled.length === 0
+          ? { ...skipped("no_subscriptions"), items }
+          : {
+              state: "unchanged",
+              reason: null,
+              node_count: enabled.reduce(
+                (sum, item) => sum + item.node_count,
+                0,
+              ),
+              added: 0,
+              removed: 0,
+              items,
+            };
+    }
+    await settle("subscriptions", subscriptions);
+
+    return {
+      run_id: runId,
+      trigger: "manual",
+      started_at: startedAt,
+      finished_at: now(),
+      servers,
+      seed,
+      community,
+      subscriptions,
+    };
+  }
+
+  private emitNodeRefreshProgress(
+    runId: string,
+    source: NodeRefreshSource,
+    phase: "started" | "finished",
+    result: NodeRefreshClassResult | null,
+  ) {
+    this.emit({
+      name: AGENT_EVENTS.nodeRefreshProgress,
+      payload: {
+        contract_version: CONTRACT_VERSION,
+        run_id: runId,
+        trigger: "manual",
+        source,
+        phase,
+        state: result?.state ?? null,
+        reason: result?.reason ?? null,
+        node_count: result?.node_count ?? 0,
+        added: result?.added ?? 0,
+        removed: result?.removed ?? 0,
+        changed: source === "servers" && phase === "finished" ? [] : null,
+        failed: source === "servers" && phase === "finished" ? [] : null,
+        emitted_at: now(),
+      },
+    });
   }
 
   async myServerGet(serverId: string) {

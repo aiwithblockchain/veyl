@@ -1410,7 +1410,16 @@ async function agentEnroll(request: Request, env: ServersEnv): Promise<Response>
     console.warn(`[servers] agent_enroll_rejected server=${row.id} reason=destroyed`);
     return agentJson({ ok: false, reason: "destroyed" }, 409);
   }
-  if (row.enrollment_expires_at !== null && row.enrollment_expires_at < Date.now()) {
+  // 已激活（used_at 非空）的机器，入网令牌就是它的恢复凭据：state.json 丢了以后
+  // agent 会带着同一个 token 重新入网。enrollment_expires_at 只在建机时写一次、
+  // 激活后从不清空，所以绝不能拿它判死——机器还在跑，删掉用户的线上机器不可接受。
+  // 未激活的过期清理由这里的即时销毁与 sweepExpiredEnrollments 负责。
+  const activated = row.enrollment_used_at !== null;
+  if (
+    !activated &&
+    row.enrollment_expires_at !== null &&
+    row.enrollment_expires_at < Date.now()
+  ) {
     console.warn(`[servers] agent_enroll_rejected server=${row.id} reason=expired`);
     await destroyInstance(env, row, "enrollment_expired");
     return agentJson({ ok: false, reason: "expired" }, 409);
@@ -1434,7 +1443,17 @@ async function agentEnroll(request: Request, env: ServersEnv): Promise<Response>
 
   // TTL 内重放（agent 丢了 state.json / 首次 enroll 响应丢失）：换发新 server_token，
   // 复用上一次下发的凭据；不做「一次性」拒绝，否则这台机器永久失管。
-  if (row.enrollment_used_at !== null) {
+  if (activated) {
+    // 已激活机器的入网令牌是永久恢复凭据：拿到它就能换发 server_token、拉端口密码、
+    // 冒充节点上报。校验来源 IP 降低令牌被复制滥用的风险；缺任何一侧就放行，
+    // 不能因为本地 dev / 测试环境没有真实来源 IP 把机器锁死。
+    const originIp = (request.headers.get("cf-connecting-ip") ?? "").trim();
+    if (row.ip && originIp && originIp !== row.ip) {
+      console.warn(
+        `[servers] agent_enroll_rejected server=${row.id} reason=origin_ip_mismatch origin=${originIp} expected=${row.ip}`,
+      );
+      return agentJson({ ok: false, reason: "origin_ip_mismatch" }, 403);
+    }
     return reEnroll(env, row, singbox, csr);
   }
 

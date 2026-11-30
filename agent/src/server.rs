@@ -28,6 +28,7 @@ use rmcp::{RoleServer, ServerHandler};
 use rustls::pki_types::CertificateDer;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
@@ -239,6 +240,14 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
             // false = restored from the state file because no read succeeded
             // since this process started; the numbers are the last known ones.
             "observed": status.observed,
+            // Rebuilds reset the counter, so a rising `rebuilds` is a metering
+            // hole that the health table (which stays green) cannot show.
+            "rebuilds": status.rebuilds,
+            "last_rebuild_at": status.last_rebuild_at,
+            // Corrupt state files moved aside: their pending bytes are gone.
+            "quarantines": status.quarantines,
+            "last_quarantine_at": status.last_quarantine_at,
+            "quarantine_lost_bytes": status.quarantine_lost_bytes,
         }),
         None => Value::Null,
     };
@@ -252,6 +261,10 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
                     "last_at": entry.last_at,
                     "last_error": entry.last_error,
                     "last_ok_at": entry.last_ok_at,
+                    // Process-lifetime evidence: a success clears `count` but
+                    // these two say it once failed and when.
+                    "total": entry.total,
+                    "last_failure_at": entry.last_failure_at,
                 }),
             );
         }
@@ -274,6 +287,9 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
         // but nothing read yet" (a cold node). Both have `metering: null`, and
         // without this flag the first would read as an all-green dashboard.
         "metering_attached": metering.is_some(),
+        // Why the state file could not be read, when it could not. `null` after
+        // any successful read or a fresh baseline.
+        "metering_error": metering.and_then(|view| view.state_error()),
         "metering": metering_json,
         // current / legacy / broken: `cert: null` alone cannot say which.
         "cert_state": cert_state.as_str(),
@@ -621,13 +637,47 @@ pub async fn serve(
     let mut acceptors = TlsAcceptorCache::new(state.identity.clone())?;
     let addr = listener.local_addr()?;
     let router = mcp_router(state);
+    // One slot per served connection, so an unauthenticated flood of half-open
+    // sockets cannot exhaust the process's FDs and restart it.
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut shed: u64 = 0;
+    let mut accept_failures: u64 = 0;
 
     tracing::info!(addr = %addr, "TLS MCP server listening");
     loop {
         tokio::select! {
             _ = ct.cancelled() => break,
             accepted = listener.accept() => {
-                let (tcp, _peer) = accepted?;
+                let (tcp, peer) = match accepted {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        accept_failures += 1;
+                        // A sustained EMFILE retries every 100ms; unthrottled
+                        // that is ten lines a second per failing accept.
+                        if flood_log(accept_failures) {
+                            tracing::warn!(
+                                error = %e,
+                                failures = accept_failures,
+                                "accept failed; retrying"
+                            );
+                        }
+                        tokio::time::sleep(accept_retry_delay(&e)).await;
+                        continue;
+                    }
+                };
+                // Never wait for a slot: a flood that fills the ceiling would
+                // otherwise stall the accept loop itself.
+                let Some(permit) = try_slot(&slots) else {
+                    shed += 1;
+                    if flood_log(shed) {
+                        tracing::warn!(
+                            %peer,
+                            dropped = shed,
+                            "connection shed: the connection limit is reached"
+                        );
+                    }
+                    continue;
+                };
                 // The poll loop can re-sign the leaf (public IP discovered
                 // later). Pick up the new certificate before the next
                 // handshake instead of serving the old one until restart.
@@ -640,8 +690,13 @@ pub async fn serve(
                 };
                 let router = router.clone();
                 tokio::spawn(async move {
-                    match acceptor.accept(tcp).await {
-                        Ok(stream) => {
+                    // Holding the permit in the task releases the slot however
+                    // this ends, a handshake timeout included.
+                    let _permit = permit;
+                    let handshake =
+                        tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await;
+                    match handshake {
+                        Ok(Ok(stream)) => {
                             let io = TokioIo::new(stream);
                             let svc = TowerToHyperService::new(router);
                             if let Err(e) = auto::Builder::new(TokioExecutor::new())
@@ -651,13 +706,47 @@ pub async fn serve(
                                 tracing::warn!(error = %e, "connection error");
                             }
                         }
-                        Err(e) => tracing::warn!(error = %e, "TLS accept error"),
+                        Ok(Err(e)) => tracing::warn!(error = %e, "TLS accept error"),
+                        Err(_) => tracing::warn!(
+                            %peer,
+                            "TLS handshake timed out; dropping the connection"
+                        ),
                     }
                 });
             }
         }
     }
     Ok(())
+}
+
+/// Ceiling on simultaneously served connections. Far above real use (the
+/// control plane opens a handful) and low enough that a flood costs at most
+/// this many FDs instead of the process.
+const MAX_CONNECTIONS: usize = 256;
+
+/// A client that connects and then says nothing holds a slot; 10 seconds is
+/// orders of magnitude longer than a real control-plane handshake and short
+/// enough that a half-open flood cannot park slots for long.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Pause after a failed `accept`. EMFILE/ENFILE is exactly the flood this loop
+/// must survive, and every other accept error is transient too, so none of
+/// them may end the loop — returning Err would restart the process and drop
+/// every live connection. Only `ct.cancelled()` breaks it (a separate arm).
+fn accept_retry_delay(_error: &std::io::Error) -> Duration {
+    Duration::from_millis(100)
+}
+
+/// Take a slot if one is free; `None` means this connection is shed.
+fn try_slot(slots: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
+    slots.clone().try_acquire_owned().ok()
+}
+
+/// Rate limit for flood warnings (shed connections, failed accepts): the first
+/// occurrence and every 100th after it, so a storm produces a trickle of lines
+/// instead of one per event. Each reason keeps its own counter.
+fn flood_log(count: u64) -> bool {
+    count == 1 || count.is_multiple_of(100)
 }
 
 /// Rebuilds the rustls acceptor when the identity's leaf fingerprint changes.
@@ -1164,7 +1253,7 @@ mod tests {
     #[tokio::test]
     async fn get_status_reports_metering_and_the_health_table() {
         use crate::config::TrafficConfig;
-        use crate::control::{ControlApi, ControlError, DesiredState, ReportRequest};
+        use crate::control::{ControlApi, ControlError, DesiredState, ReportRequest, TrafficAck};
         use crate::test_support::FakeHost;
         use crate::traffic::{MeteringView, TrafficMeter};
         use async_trait::async_trait;
@@ -1181,8 +1270,12 @@ mod tests {
                 Err(ControlError::Transport("not used in this test".into()))
             }
 
-            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<(), ControlError> {
-                Ok(())
+            async fn traffic(
+                &self,
+                _seq: u64,
+                _delta_bytes: u64,
+            ) -> Result<TrafficAck, ControlError> {
+                Ok(TrafficAck::default())
             }
         }
 
@@ -1216,6 +1309,7 @@ mod tests {
             Arc::new(SilentControl),
             std::env::temp_dir().join(format!("veyl-agent-status-{}.json", std::process::id())),
             TrafficConfig::default(),
+            Arc::new(crate::health::Health::new()),
         ));
         let view: Arc<dyn MeteringView> = meter.clone();
         let (status_dir, identity) = identity_for_status("metering");
@@ -1232,6 +1326,8 @@ mod tests {
         );
         assert!(body["metering"].is_null(), "nothing was read yet");
         assert_eq!(body["health"]["nft_read"]["count"], 1);
+        assert_eq!(body["health"]["nft_read"]["total"], 1);
+        assert_eq!(body["health"]["nft_read"]["last_failure_at"], 1_000);
         assert_eq!(body["health"]["nft_read"]["last_at"], 1_000);
         assert!(body["health"]["nft_read"]["last_error"]
             .as_str()
@@ -1241,9 +1337,9 @@ mod tests {
             body["health"]["report"]["count"], 0,
             "a wired key is reported with count 0 when it has not failed"
         );
-        assert!(
-            body["health"].get("singbox_apply").is_none(),
-            "an unwired key must be absent: a zeroed entry would be a false green light"
+        assert_eq!(
+            body["health"]["singbox_apply"]["count"], 0,
+            "singbox_apply is wired, reported at zero until an apply fails"
         );
 
         // The next window reads fine: the metering block appears and the run of
@@ -1257,11 +1353,37 @@ mod tests {
         assert_eq!(body["metering"]["last_ok_at"], 1_030);
         assert_eq!(body["metering"]["observed"], true);
         assert_eq!(body["metering"]["consecutive_read_failures"], 0);
+        // No rebuild happened in this run; the counters are present at zero so
+        // a rising value is unambiguous.
+        assert_eq!(body["metering"]["rebuilds"], 0);
+        assert_eq!(body["metering"]["last_rebuild_at"], 0);
+        assert_eq!(body["metering"]["quarantines"], 0);
+        assert_eq!(body["metering"]["last_quarantine_at"], 0);
+        assert_eq!(body["metering"]["quarantine_lost_bytes"], 0);
+        assert!(
+            body["metering_error"].is_null(),
+            "a readable state file reports no error"
+        );
         // The recovery clears the failure evidence for that key.
         assert_eq!(body["health"]["nft_read"]["count"], 0);
         assert_eq!(body["health"]["nft_read"]["last_at"], 0);
         assert_eq!(body["health"]["nft_read"]["last_error"], "");
         assert_eq!(body["health"]["nft_read"]["last_ok_at"], 1_030);
+        assert_eq!(
+            body["health"]["nft_read"]["total"], 1,
+            "the total survives the recovery"
+        );
+        assert_eq!(body["health"]["nft_read"]["last_failure_at"], 1_000);
+        assert_eq!(
+            body["health"]["report"]["total"], 0,
+            "a key that never failed reports zero"
+        );
+        assert_eq!(body["health"]["report"]["last_failure_at"], 0);
+        // Both state-file rows are wired, so both are present even at zero.
+        assert_eq!(body["health"]["state_read"]["count"], 0);
+        assert_eq!(body["health"]["state_read"]["total"], 0);
+        assert_eq!(body["health"]["state_write"]["count"], 0);
+        assert_eq!(body["health"]["state_write"]["total"], 0);
         std::fs::remove_dir_all(&status_dir).ok();
     }
 
@@ -1337,6 +1459,40 @@ mod tests {
     }
 
     #[test]
+    fn get_status_reports_an_unreadable_state_file() {
+        struct FailingStateView;
+
+        impl crate::traffic::MeteringView for FailingStateView {
+            fn status(&self) -> Option<crate::traffic::MeteringStatus> {
+                None
+            }
+
+            fn health(&self) -> Arc<crate::health::Health> {
+                Arc::new(crate::health::Health::new())
+            }
+
+            fn state_error(&self) -> Option<String> {
+                Some("read failed: permission denied".into())
+            }
+        }
+
+        let (dir, identity) = identity_for_status("metering-error");
+        let body = status_payload(Some(&FailingStateView), &identity);
+        assert_eq!(body["metering_error"], "read failed: permission denied");
+        assert!(
+            body["metering"].is_null(),
+            "there are no trusted numbers while the file is unreadable"
+        );
+        assert_eq!(body["metering_attached"], true);
+
+        // Not attached: the field is null, not an error string.
+        let body = status_payload(None, &identity);
+        assert!(body["metering_error"].is_null());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn get_status_carries_the_node_clock() {
         let (dir, _) = identity_for_status("clock");
         let identity = Identity::load(&dir, &[], None).unwrap();
@@ -1350,5 +1506,50 @@ mod tests {
             "absolute times must come with the clock that produced them"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn accept_failures_are_retried_after_a_short_pause() {
+        // EMFILE arrives when the FD table is exhausted — the flood the loop
+        // must survive — and it gets the same retry as anything else: an accept
+        // error must never end `serve`.
+        let exhausted = std::io::Error::from_raw_os_error(24);
+        assert_eq!(accept_retry_delay(&exhausted), Duration::from_millis(100));
+        let other = std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "boom");
+        assert_eq!(accept_retry_delay(&other), Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_full_connection_table_sheds_without_waiting() {
+        let slots = Arc::new(Semaphore::new(1));
+        let held = try_slot(&slots).expect("the first slot is free");
+        assert!(
+            try_slot(&slots).is_none(),
+            "the second connection is shed, not queued"
+        );
+        drop(held);
+        assert!(
+            try_slot(&slots).is_some(),
+            "the slot returns when the first task ends"
+        );
+    }
+
+    #[test]
+    fn shed_warnings_are_rate_limited() {
+        assert!(flood_log(1));
+        assert!(!flood_log(2));
+        assert!(!flood_log(99));
+        assert!(flood_log(100));
+        assert!(!flood_log(101));
+    }
+
+    #[test]
+    fn accept_failure_warnings_use_the_same_rate_limit() {
+        assert!(flood_log(1));
+        assert!(!flood_log(2));
+        assert!(!flood_log(99));
+        assert!(flood_log(100));
+        assert!(!flood_log(199));
+        assert!(flood_log(200));
     }
 }

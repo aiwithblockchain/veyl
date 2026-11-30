@@ -25,6 +25,8 @@ pub const SOURCE_URL: &str = "url";
 pub const SOURCE_MANUAL: &str = "manual";
 /// 「我的服务器」下发的节点（云服务器代购）；凭据仍只存 secrets.enc。
 pub const SOURCE_OWNED: &str = "owned";
+/// 用户明示同意后由产品拉取的公开免费节点列表；整组由刷新维护，不可编辑、不可单行删除。
+pub const SOURCE_COMMUNITY: &str = "community";
 
 pub const MAX_NAME_CHARS: usize = 40;
 pub const MAX_NODE_NAME_CHARS: usize = 64;
@@ -671,16 +673,24 @@ pub fn delete_node(conn: &Connection, id: &str) -> StoreResult<bool> {
     Ok(changed > 0)
 }
 
+/// 删除节点及其全部配置关联，**不自带事务**：调用方已在事务里时用它。
+///
+/// `config_nodes` 有 `ON DELETE CASCADE`，但外键开关是连接级设置；项目约定是
+/// 显式清关联，不依赖调用方是否打开了外键。
+pub fn delete_node_with_bindings(conn: &Connection, id: &str) -> StoreResult<bool> {
+    conn.execute("DELETE FROM config_nodes WHERE node_id = ?1", params![id])?;
+    delete_node(conn, id)
+}
+
 /// 删除本地节点及其全部配置关联（一个事务）。
 ///
 /// `config_nodes` 有 `ON DELETE CASCADE`，但外键开关是连接级设置；这里显式清关联，
 /// 让「不会留下悬空绑定」不依赖调用方是否打开了外键。
 pub fn remove_node(conn: &Connection, id: &str) -> StoreResult<bool> {
     let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM config_nodes WHERE node_id = ?1", params![id])?;
-    let changed = tx.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
+    let changed = delete_node_with_bindings(&tx, id)?;
     tx.commit()?;
-    Ok(changed > 0)
+    Ok(changed)
 }
 
 /// 把本地节点行的显示名同步成服务器名（`my_server_rename` 后调用）。
@@ -746,13 +756,18 @@ pub fn list_nodes_by_source(conn: &Connection, source: &str) -> StoreResult<Vec<
 
 /// 引用过种子节点的配置：种子刷新新增节点时自动绑到这些配置上。
 pub fn config_ids_with_seed_nodes(conn: &Connection) -> StoreResult<Vec<String>> {
+    config_ids_with_source(conn, SOURCE_SEED)
+}
+
+/// 引用了某个来源节点的全部配置。按来源一刀切，供刷新对齐当前节点用。
+pub fn config_ids_with_source(conn: &Connection, source: &str) -> StoreResult<Vec<String>> {
     let mut statement = conn.prepare(
         "SELECT DISTINCT cn.config_id
            FROM config_nodes cn
            JOIN nodes n ON n.id = cn.node_id
           WHERE n.source = ?1",
     )?;
-    let rows = statement.query_map(params![SOURCE_SEED], |row| row.get::<_, String>(0))?;
+    let rows = statement.query_map(params![source], |row| row.get::<_, String>(0))?;
     rows.collect::<Result<Vec<_>, _>>().map_err(StoreError::from)
 }
 
@@ -962,7 +977,10 @@ fn validate_listen_port(connection_mode: &str, port: Option<u16>) -> StoreResult
 }
 
 fn validate_source(value: &str) -> StoreResult<()> {
-    if matches!(value, SOURCE_SEED | SOURCE_URL | SOURCE_MANUAL | SOURCE_OWNED) {
+    if matches!(
+        value,
+        SOURCE_SEED | SOURCE_URL | SOURCE_MANUAL | SOURCE_OWNED | SOURCE_COMMUNITY
+    ) {
         Ok(())
     } else {
         Err(StoreError::Invalid(format!("不支持的节点来源：{value}")))
@@ -1325,6 +1343,21 @@ mod tests {
         let mut second = node("node_2", "203.0.113.10");
         second.source_key = "node_1";
         assert!(upsert_node(&conn, &second).is_err());
+    }
+
+    #[test]
+    fn community_source_is_accepted_and_unknown_sources_are_rejected() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let mut community = node("node_1", "203.0.113.10");
+        community.source = SOURCE_COMMUNITY;
+        let saved = upsert_node(&conn, &community).unwrap();
+        assert_eq!(saved.source, SOURCE_COMMUNITY);
+
+        let mut unknown = node("node_2", "203.0.113.11");
+        unknown.source = "opensource";
+        let error = upsert_node(&conn, &unknown).unwrap_err();
+        assert!(matches!(error, StoreError::Invalid(_)));
     }
 
     #[test]

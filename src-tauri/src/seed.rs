@@ -102,6 +102,8 @@ pub enum RefreshOutcome {
     },
     /// 试用已到期：没有联网，也没有改动任何缓存（`trial-seed-expiry.md` §3.2）。
     TrialExpired,
+    /// 已有刷新在跑：不排队等锁，调用方按「正在同步」处理。
+    Busy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +239,24 @@ pub async fn refresh(store: &Store, running: bool, force: bool) -> RefreshOutcom
     .await
 }
 
+/// 同 [`refresh`]，但刷新节奏由调用方给（设置里的「节点刷新」间隔）。
+///
+/// 间隔只影响「多久算到期」这一个门槛；`force` 仍然跳过它。手动与启动路径
+/// 继续走 [`refresh`] / [`refresh_with`]，语义不变。
+pub async fn refresh_with_interval(
+    store: &Store,
+    running: bool,
+    force: bool,
+    interval: Duration,
+) -> RefreshOutcome {
+    let sources = vec![source_url()];
+    refresh_with_cadence(store, running, force, interval, sources, |url, etag| {
+        let url = url.to_string();
+        async move { public_http::get(&url, etag.as_deref(), MAX_SEED_BYTES).await }
+    })
+    .await
+}
+
 /// 同 [`refresh`]，但把「源列表」与「发请求」抽出来，测试可以注入假的响应。
 async fn refresh_with<F, Fut>(
     store: &Store,
@@ -249,7 +269,26 @@ where
     F: Fn(&str, Option<String>) -> Fut,
     Fut: std::future::Future<Output = Result<crate::public_http::PublicResponse, String>>,
 {
-    let _guard = REFRESH_LOCK.lock().await;
+    refresh_with_cadence(store, running, force, REFRESH_INTERVAL, sources, fetch).await
+}
+
+/// 带显式节奏的刷新实现。`cadence` 取代固定的 `REFRESH_INTERVAL` 参与到期判断。
+pub(crate) async fn refresh_with_cadence<F, Fut>(
+    store: &Store,
+    running: bool,
+    force: bool,
+    cadence: Duration,
+    sources: Vec<String>,
+    fetch: F,
+) -> RefreshOutcome
+where
+    F: Fn(&str, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<crate::public_http::PublicResponse, String>>,
+{
+    // 不排队等锁：撞上另一条刷新就立刻回 Busy，由调用方记「正在同步」。
+    let Ok(_guard) = REFRESH_LOCK.try_lock() else {
+        return RefreshOutcome::Busy;
+    };
 
     // 判定点 1：入口。读过缓存、发过请求之前就挡住，不联网也不写库。
     {
@@ -273,7 +312,7 @@ where
 
     if !force && content_ok {
         if let Some(row) = &current {
-            if now.saturating_sub(row.checked_at) < REFRESH_INTERVAL.as_millis() as i64 {
+            if now.saturating_sub(row.checked_at) < cadence.as_millis() as i64 {
                 return RefreshOutcome::Unchanged {
                     node_count: row.node_count,
                 };
@@ -707,7 +746,7 @@ fn sync_seed_nodes(store: &Store, seed_nodes: &[SeedNode]) -> Result<SeedSync, S
 }
 
 /// 当前节点被种子刷新换掉后，通知 UI 更新这套配置的摘要。
-fn emit_config_updated(store: &Store, config_id: &str) {
+pub(crate) fn emit_config_updated(store: &Store, config_id: &str) {
     let (config, node_count, active_id) = {
         let conn = store.conn();
         (
@@ -745,6 +784,121 @@ fn emit_config_updated(store: &Store, config_id: &str) {
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         }),
     );
+}
+
+/// 种子并入全局配置时的失败：试用到期要原样上报，其余按存储错误处理。
+#[derive(Debug)]
+pub(crate) enum MergeError {
+    TrialExpired,
+    Store(store::StoreError),
+    Secret(crate::secrets::SecretError),
+}
+
+impl std::fmt::Display for MergeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TrialExpired => formatter.write_str(crate::trial::SEED_TRIAL_EXPIRED_MESSAGE),
+            Self::Store(error) => write!(formatter, "{error}"),
+            Self::Secret(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+/// 把种子缓存里的节点写进池子并并入全局配置（排除项不参与）。
+///
+/// 与 `default_profile_refresh` 刷新后的并入是同一实现：凭据先进 `secrets.enc`，
+/// 再用一个事务建行 + 绑节点；**不改 `current_node_id`**（attach 只追加关联）。
+pub(crate) fn merge_into_global(store: &Store) -> Result<(String, Vec<String>), MergeError> {
+    // 先查试用再写凭据：过期时不该往 `secrets.enc` 里打进任何新密码。
+    {
+        let conn = store.conn();
+        crate::trial::ensure_seed_trial_active(&conn).map_err(|_| MergeError::TrialExpired)?;
+    }
+    let parsed = {
+        let conn = store.conn();
+        // 内容取不到（`secrets.enc` 丢失等）仍继续：池里已有的种子节点照样并入全局配置。
+        let nodes = load_nodes_with(&conn).unwrap_or_default();
+        let exclusions = configs::seed_exclusions(&conn).map_err(MergeError::Store)?;
+        nodes
+            .into_iter()
+            .filter(|node| {
+                let key = nodes::source_key(&node.name, &node.server, node.port, &node.method);
+                !exclusions.contains(&key)
+            })
+            .map(|node| nodes::ParsedNode {
+                name: node.name,
+                server: node.server,
+                port: node.port,
+                method: node.method,
+                password: node.password,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for node in &parsed {
+        let key = nodes::source_key(&node.name, &node.server, node.port, &node.method);
+        let id = nodes::node_id(configs::SOURCE_SEED, &key);
+        crate::secrets::set_secret(&nodes::password_ref(&id), &node.password)
+            .map_err(MergeError::Secret)?;
+    }
+
+    let (global_id, attached) = {
+        let conn = store.conn();
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|error| MergeError::Store(store::StoreError::from(error)))?;
+        // 写事务内复查：刷新成功与并入之间可能已经到期，拒绝时不落任何节点行。
+        crate::trial::ensure_seed_trial_active(&tx).map_err(|_| MergeError::TrialExpired)?;
+        let (global, _) = configs::ensure_global(&tx).map_err(MergeError::Store)?;
+        for node in &parsed {
+            let key = nodes::source_key(&node.name, &node.server, node.port, &node.method);
+            let id = nodes::node_id(configs::SOURCE_SEED, &key);
+            configs::upsert_node(
+                &tx,
+                &configs::NewNode {
+                    id: &id,
+                    name: &node.name,
+                    server: &node.server,
+                    port: node.port,
+                    method: &node.method,
+                    password_ref: &nodes::password_ref(&id),
+                    source: configs::SOURCE_SEED,
+                    source_key: &key,
+                },
+            )
+            .map_err(MergeError::Store)?;
+        }
+        let exclusions = configs::seed_exclusions(&tx).map_err(MergeError::Store)?;
+        let ids = configs::list_nodes_by_source(&tx, configs::SOURCE_SEED)
+            .map_err(MergeError::Store)?
+            .into_iter()
+            .filter(|node| !exclusions.contains(&node.source_key))
+            .map(|node| node.id)
+            .collect::<Vec<_>>();
+        let (attached, _) = configs::attach_nodes(&tx, &global.id, &ids).map_err(MergeError::Store)?;
+        tx.commit()
+            .map_err(|error| MergeError::Store(store::StoreError::from(error)))?;
+        (global.id, attached)
+    };
+
+    // 先释放连接再发事件：事件读取同一把 store 锁，持有连接会死锁。
+    if !attached.is_empty() {
+        emit_node_list_changed(store, "bindings_changed", Some(&global_id), &attached);
+        emit_config_updated(store, &global_id);
+    }
+    Ok((global_id, attached))
+}
+
+/// 刷新成功后的并入：试用到期原样上报，其他失败只记日志（下一次刷新会补上）。
+pub(crate) fn merge_after_refresh(store: &Store) -> Result<(), MergeError> {
+    match merge_into_global(store) {
+        Ok(_) => Ok(()),
+        Err(error @ MergeError::TrialExpired) => Err(error),
+        Err(error) => {
+            log::warn!("刷新后把种子节点并入全局配置失败（下次刷新会重试）：{error}");
+            Ok(())
+        }
+    }
 }
 
 /// 只读状态，不联网。形状见 `commands.md` §8.1。

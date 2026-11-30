@@ -19,6 +19,7 @@ pub mod rules_state;
 pub mod seed_cache;
 pub mod servers;
 pub mod settings;
+pub mod subscriptions;
 pub mod tool_calls;
 
 pub use db::{iso_from_ms, now_ms, Store};

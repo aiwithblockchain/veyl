@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.44.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称）。**第 5 组完成；3.44.0 后工具面 36。**
+> 契约版本：`3.48.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**
 >
-> ⚠️ 本文件 3.44.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.48.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -19,7 +19,7 @@
 
 1. Agent 只能通过本文列出的工具操作应用，**不注册 shell、文件、网络抓取类工具**。
 2. 模型看不到凭据。所有含 `uuid` / `password` / `private_key` / `token` 的字段不得出现在工具返回值里。
-3. 工具入参一律按 JSON Schema 严格校验（`additionalProperties: false`），Host 在 `execute` 内再做一次业务校验。
+3. 工具入参一律按 JSON Schema 严格校验（`additionalProperties: false`），Host 在 `execute` 内再做一次业务校验。claurst 本身不执行 schema 校验，所以 schema 外的键由各工具在 `execute` 内处理：`ConfigUpdate` / `NodeImport` / `ConfigSetMode` 拒绝并返回 `INVALID_ARGUMENT / unknown_argument`，其余工具忽略多余键、只读已知字段。
 
 统一约定：字段 **snake_case**、时间 **ISO 8601 UTC + `Z`**（落库实体的时间字段为 Unix 毫秒，见 `commands.md` §1.5）、错误码 **大写下划线**。本文件里所有 `contract_version` 的字面量恒等于本文件头部版本；实现侧只允许有一个常量对应本文件。
 
@@ -77,7 +77,7 @@ pub struct ToolResult {
 | `CoreListVersions` | 当前生效版本、已安装版本、可安装版本 |
 | `CoreUpgrade` | 当前版本、目标版本、是否已开始、何时生效 |
 | `CatalogSearch` | 每个节点一行：id \| 名称 \| 地点 \| 协议 \| 延迟 \| 健康；没有结果时说明 |
-| `ConfigDetail` | 配置名与 `config_id`；每个节点一行：id \| 名称 \| 来源 \| 不可用原因 \| `server:port` \| 是否当前 |
+| `ConfigDetail` | 配置名；每个节点一行：id \| 名称 \| 来源 \| 不可用原因 \| `server:port` \| 是否当前 |
 | `ConfigUpdate` | 改了哪些字段、值是什么、何时生效 |
 | `NodeImport` | 新增 / 跳过计数；每个新节点一行：名称 \| `server:port` \| 加密方式（不含密码）；跳过原因汇总 |
 | `NodeSwitch` | 节点名称、当前连接状态、是否热切换 |
@@ -110,7 +110,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.44.0";
+  contract_version: "3.48.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -188,7 +188,7 @@ type NextAction = {
 去掉拦截点后，以下情况没有任何保护：
 
 1. **模型误判**：Agent 把「看看现在什么状态」理解成「连上节点」，`VpnConnect` 会直接改系统代理，用户来不及阻止。
-2. **参数误传**：模型构造的 `node_id` / `config_id` 有误时，动作可能落到错误的节点上。`ConfigDelete` 这条路径已在 3.18.0 随工具一起移除。
+2. **参数误传**：模型构造的 `node_id` 有误时，动作可能落到错误的节点上。`ConfigDelete` 这条路径已在 3.18.0 随工具一起移除；`config_id` 已于 3.45.0 退出全部工具入参。
 3. **误触**：UI 上的删除按钮点错，立即生效，没有「确定要删除吗」。
 4. **下载执行**：`CoreInstall` 直接下载并运行一个来自网络的二进制。虽然有 SHA256 校验与签名清单，但那防的是「内容被篡改」，不防「Agent 决定装了一个用户没想要的版本」。
    - **3.4.0 已消解**：`CoreInstall` 移出工具集，下载/升级/回滚只能由用户在设置页显式触发（`commands.md` §7.10）。模型不再有这条路径。
@@ -246,8 +246,8 @@ type CallSource = "ui" | "agent";
 
 | 工具 | input | `args_preview` |
 |---|---|---|
-| `VpnConnect` | `{ "config_id": "cfg_1a2b" }` | `{ "config_id": "cfg_1a2b" }` |
-| `NodeSwitch` | `{ "config_id": "cfg_1a2b", "node_id": "nod_3c4d" }` | `{ "config_id": "cfg_1a2b", "node_id": "nod_3c4d" }` |
+| `VpnConnect` | `{}` | `{}` |
+| `NodeSwitch` | `{ "node_id": "nod_3c4d" }` | `{ "node_id": "nod_3c4d" }` |
 | `CatalogSearch` | `{ "region": "jp", "limit": 10 }` | `{ "region": "jp", "limit": 10 }` |
 | `NodeImport`（`source = "manual"`） | `{ "source": "manual", "name": "洛杉矶", "server": "203.0.113.7", "port": 8388, "method": "aes-256-gcm", "password": "…" }` | 其余字段展示，`password` 显示为 `"***"` |
 
@@ -670,14 +670,13 @@ type CatalogSearchData = {
   "type": "object",
   "properties": {
     "source": { "type": "string", "enum": ["url", "text", "manual"] },
-    "url": { "type": "string", "format": "uri" },
-    "text": { "type": "string", "maxLength": 65536 },
+    "url": { "type": "string", "format": "uri", "sensitive": true },
+    "text": { "type": "string", "maxLength": 65536, "sensitive": true },
     "name": { "type": "string", "maxLength": 64 },
     "server": { "type": "string" },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "method": { "type": "string" },
-    "password": { "type": "string", "sensitive": true, "maxLength": 256 },
-    "config_id": { "type": "string" }
+    "password": { "type": "string", "sensitive": true, "maxLength": 256 }
   },
   "required": ["source"],
   "additionalProperties": false
@@ -688,13 +687,16 @@ type CatalogSearchData = {
 
 | `source` | 必填 | 行为 |
 |---|---|---|
-| `url` | `url` | 仅 `https`；抓取并解析 base64 编码的 `ss://` 多节点列表（原 `NodeImportUrl`） |
-| `text` | `text` | 不发网络请求，解析粘贴的 `ss://`（原 `NodeImportText`，规则见 §4.10.1） |
+| `url` | `url` | 仅 `https`；抓取并解析 base64 `ss://` 多节点列表、Clash 配置的 `proxies:` 子集，或 sing-box 配置的 `outbounds` 数组（原 `NodeImportUrl`） |
+| `text` | `text` | 不发网络请求，解析粘贴的 `ss://` 列表、Clash 或 sing-box 配置（原 `NodeImportText`，规则见 §4.10.1） |
 | `manual` | `name` / `server` / `port` / `method` / `password` | 手动创建一个 Shadowsocks 节点（原 `NodeCreate`，规则见 §4.26） |
 
+- 配置文件（3.46.0）：`url` 与 `text` 除 base64 `ss://` 与 Clash 根级 `proxies:` 外，也接受 sing-box 配置的 `outbounds` 数组——只取 `type: "shadowsocks"`；`urltest` / `selector` / `direct` / `block` / `dns` 是组或内建出站，静默忽略、不计入 `skipped`；其它协议记 `unsupported_scheme`。解析只读节点数据，不执行配置里的 `inbounds` / `route` / `dns`。
+- 这里的「sing-box」只是**用户导入的配置文件格式名**，不是运行组件；工具描述与 `content` 里仍不得出现运行时、进程、组件名（既有禁用词规则不变）。
+
 - 缺少该来源的必填字段 → `INVALID_ARGUMENT / missing_source_field`，`details` 带 `source` 与缺失字段名；其它来源专属字段出现（例如 `source = "url"` 带 `password`）→ `INVALID_ARGUMENT / unknown_argument`。
-- `config_id` 省略时只把节点放进池子；带 `config_id` 时按顺序追加并触发 `config-changed`。
-- 密码只进 `secrets.enc`，**不进 `data`、不进 `content`、不进 `args_preview`、不进日志**；`manual` 模式的 `password` 标 `sensitive`。
+- `config_id` 已退出入参（3.45.0）：节点一律加入唯一的节点池；传入 → `INVALID_ARGUMENT / unknown_argument`。
+- 密码只进 `secrets.enc`，**不进 `data`、不进 `content`、不进 `args_preview`、不进日志**；`manual` 模式的 `password` 标 `sensitive`。**3.48.0**：`url` 与 `text` 同样标 `sensitive`——订阅地址与整段 `ss://` 文本常含密码，`args_preview` 与 `tool_calls.args_json` 里显示 `***`。
 - 只解析 / 只建节点，**不自动连接、不触发探测**。
 - **`content` 必须自足**：新增 / 跳过计数；每个新节点一行 `名称 | server:port | 加密方式`（不含密码）；跳过原因汇总（3.44.0 起翻译成中文：`duplicate`→重复、`malformed`→格式不合法、`unsupported_scheme`→不支持的链接类型、`unsupported_method`→不支持的加密方式、`subscription_empty`→订阅为空，未知原样）。手动模式给一行节点摘要。模型要复述的就是这些字段。**逐节点明细最多 20 行**，超出写「…还有 N 个未列出」；总数与跳过汇总照常给。
 
@@ -711,12 +713,13 @@ type CatalogSearchData = {
 
 `NodeImportText` 不再是独立工具；文本导入由 §4.10 的 `source = "text"` 表达，下列规则仍是该来源的行为定义：
 
-用户**直接粘贴**的 `ss://` 分享链接（一行或多行）。与 UI 的 `node_import_text`（`commands.md` §4.1.1）**共用同一个服务层实现**，区别只在通道：一条是模型调用，一条是界面调用。
+用户**直接粘贴**的节点内容：`ss://` 分享链接（一行或多行），或 Clash / sing-box 配置文件。与 UI 的 `node_import_text`（`commands.md` §4.1.1）**共用同一个服务层实现**，区别只在通道：一条是模型调用，一条是界面调用。
 
 - **不发任何网络请求**；只解析文本。链接里的字段由解析器读，模型不得自己解码或编造。
 - 逐条解析：坏行只进 `skipped`，不影响其余；去重沿用 `source_key`，重复计 `skipped.duplicate`，**不报错**；落库 `source = "manual"`。
-- 整段都解析不出节点 → `INVALID_ARGUMENT / not_node_text`，`content` 说明「粘贴的内容里没有可用的节点」。
-- `config_id` 省略时只进节点池；带 `config_id` 时按顺序追加并触发 `config-changed`。
+- 配置文件与 `url` 来源同口径：Clash 取根级 `proxies:`；sing-box 取 `outbounds`（只取 `type: "shadowsocks"`）；`urltest` / `selector` / `direct` / `block` / `dns` 静默忽略、不计入 `skipped`，其它协议记 `unsupported_scheme`。
+- 整段都解析不出节点：压根不是节点列表 → `INVALID_ARGUMENT / not_node_text`；是配置文件（Clash 或 sing-box）但没有可用的 ss → `INVALID_ARGUMENT / not_subscription`，`content` 说明「配置文件里没有可用的 Shadowsocks 节点」。
+- `config_id` 已退出入参（3.45.0）：节点一律加入唯一的节点池；传入按未知参数拒绝。
 - 密码只进 `secrets.enc`；返回值与日志永不含密码，也不回显粘贴内容。
 - **写操作**：`PermissionLevel::Write`，必须走工具调用与展示链路，不能静默建节点。
 
@@ -729,16 +732,14 @@ type CatalogSearchData = {
 ```json
 {
   "type": "object",
-  "properties": {
-    "config_id": { "type": "string" }
-  },
+  "properties": {},
   "additionalProperties": false
 }
 ```
 
 约束：
 
-- `config_id` 省略 → 用 active 配置；没有任何配置 → `PRECONDITION_FAILED / no_config`。
+- **没有 `config_id`**（3.45.0）：连接当前配置；传入被忽略。没有任何配置 → `PRECONDITION_FAILED / no_config`。
 - **没有 `node_id` 参数**：用该配置的 `current_node_id`，为空时用节点集第一个。要指定节点先调 `NodeSwitch`（未连接时只改选择，连接中则热切），再调本工具。
 - 节点集为空 → `PRECONDITION_FAILED / no_nodes`。
 - **连接前自动停旧连接**：已有连接在跑（已连接或正在启动）、目标为另一套配置时，先停干净再连；不要求调用方先断开，也不报 `other_config_running`。
@@ -826,17 +827,11 @@ type TunConnectData = {
 { "type": "object", "properties": {}, "additionalProperties": false }
 ```
 
-`data`：
+`data`：`RuntimeStatus`（`runtime.md` §2.5）原样透传。断开成功后 `state = "idle"`，关键是 `system_proxy_enabled = false`；没有 `system_proxy_restored` / `disconnected_at` 这类工具层字段。
 
-```ts
-type VpnDisconnectData = {
-  state: "idle";
-  system_proxy_restored: boolean;
-  disconnected_at: string;
-};
-```
-
-已是 `idle` 时为幂等成功。
+- 已是 `idle` 时为幂等成功。
+- 成功 `content` 固定「已断开，网络恢复直连。」（TUN 下也成立）。
+- 失败保留服务层原码与 `details`；`details.reason = "proxy_restore_failed"` 时（通常 `PRECONDITION_FAILED`）文案固定「没能断开：系统代理没有恢复，当前连接可能仍在运行」，并附 `next_actions` 的 `NetRepair`（`{ "action": "restore_direct" }`）。撤销系统代理失败时隧道可能仍在运行，**不得说「已断开」**。
 
 ---
 
@@ -875,11 +870,12 @@ type DiagCheck = {
     // system
     | "system.proxy_services" | "system.dns" | "system.default_route"
     // network
-    | "network.exit_ip" | "network.reachable_default_source"
-    | "network.reachable_github" | "network.reachable_deepseek"
+    | "network.exit_ip" | "network.reachable_seed_source"
+    | "network.reachable_github"
     | "network.coverage"
     // config
-    | "config.current_config" | "config.seed" | "config.seed_stale";
+    | "config.current_config" | "config.trial_state" | "config.seed_available"
+    | "config.seed_stale";
   group: DiagGroup;
   status: "ok" | "failed" | "skipped";  // 该项的结论；skipped = 当前状态不适用，不是失败
   ok: boolean;              // 兼容字段：语义恒等于 status == "ok"
@@ -889,7 +885,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.44.0";
+  contract_version: "3.48.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -931,7 +927,7 @@ type DiagReport = {
 | 新增 `group` / `remediation` / `action` | 需求 §8.3 要求「每项都有 ok / detail / remediation」 |
 | 新增 `summary` | UI 直接渲染结论，不必自己数 |
 | 新增 `groups` | 按分组渲染；`checks` 保留扁平版给模型 |
-| **移除** `proxy` / `catalog` 两个子对象 | 它们的字段已并入 `system.proxy_services` / `network.reachable_default_source` 与 `config.*` 的 check 里。保两份会互相打架 |
+| **移除** `proxy` / `catalog` 两个子对象 | 它们的字段已并入 `system.proxy_services` / `network.reachable_seed_source` 与 `config.*` 的 check 里。保两份会互相打架 |
 
 旧名 → 新名映射：
 
@@ -942,7 +938,7 @@ type DiagReport = {
 | `clash_api` | `app.clash_api` |
 | `config_valid` | `app.config_valid` |
 | `system_proxy` | `system.proxy_services` |
-| `catalog_reachable` | `network.reachable_default_source` |
+| `catalog_reachable` | `network.reachable_seed_source` |
 | `exit_ip` | `network.exit_ip` |
 
 **`remediation` 的写法约束**：
@@ -1026,7 +1022,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.44.0";
+  contract_version: "3.48.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1283,20 +1279,20 @@ type DefaultProfileStatusData = {
 ```json
 {
   "type": "object",
-  "properties": { "config_id": { "type": "string" } },
+  "properties": {},
   "additionalProperties": false
 }
 ```
 
 `data`：`ConfigDetail`（`commands.md` §3.0），含 `nodes` / `dns` / `tun_excludes` / `layout`。
 
-- **`config_id` 可选（3.21.4）**：不传就是当前激活配置。AI 手里没有配置 id（`ConfigList` 已退出工具集），「我有几个节点」必须走这个入口。返回值里的 `config_id` 保留供后续工具使用，但仍不要念给用户。
+- **没有 `config_id`**（3.45.0）：读取当前激活配置；传入被忽略。「我有几个节点」必须走这个入口；返回值里的 `config_id` 仍保留供内部使用，但不要念给用户。
 
 - 节点按配置内顺序返回，**不重排**。
 - **`current_node_id` 可能为 `null`**：`source = "seed"` 的新建配置在用户点「连接」之前、或节点全部被删之后。这不等于「没有节点」——`nodes` 照实返回，`node_count` 照样准确；**不要把它说成「还没有节点」**，也不要替用户补一次 `NodeSwitch`。
 - **不含密码**；要判断连通性用 `NodeProbe`，不要试图从详情里推断。
 - **描述边界（3.44.0）**：描述只承诺「节点集与当前节点」；DNS 与布局只在 `data`，模型看不到，不得在描述里承诺。
-- **`content` 必须自足（3.41.0）**：首行 `配置「{name}」（{config_id}）：N 个节点`（`config_id` 供模型调 `ConfigUpdate` / `NodeSwitch`，description 已交代不要念给用户）；每个节点一行 `- {node_id} | {名称}（来源[，不可用原因]） | server:port[ | 当前]`。`source` 映射为中文：`owned`→托管、`manual`→手动、`url`→订阅、`seed`→试用，未知值原样保留；`unavailable_reason = "server_destroyed"` 补「服务器已销毁」，`null` 不补。只列名称与地址无法回答「哪个节点不能用、为什么」。
+- **`content` 必须自足（3.41.0 / 3.45.0）**：首行 `配置「{name}」：N 个节点`；每个节点一行 `- {node_id} | {名称}（来源[，不可用原因]） | server:port[ | 当前]`。`source` 映射为中文：`owned`→托管、`manual`→手动、`url`→订阅、`seed`→试用，未知值原样保留；`unavailable_reason = "server_destroyed"` 补「服务器已销毁」，`null` 不补。只列名称与地址无法回答「哪个节点不能用、为什么」。
 - **节点问题的唯一口径（2.45.5）**：`nodes[].source` 区分 `seed` / `url` / `manual` / `owned`；`unavailable_reason = "server_destroyed"` 表示这条对应的服务器已停机销毁。回答「有几个节点 / 哪个节点能不能用」以本工具为准，`DefaultProfileStatus` 只代表免费节点缓存。
 - **`unavailable_reason` 的口径边界（3.21.3）**：它来自本地镜像，只能确定「服务器已销毁」，**分不清停机删除与用户自己销毁**——要说是哪一种，去看 `MyServers` 的 `destroyed_reason`。不要在这里猜。
 - 配置不存在 → `NOT_FOUND`。
@@ -1309,7 +1305,7 @@ type DefaultProfileStatusData = {
 
 **已删除（3.18.0）。** `ConfigCreate` 从 AI 工具集移除，**不保留别名**。全局只有一套配置，由服务层懒创建（`commands.md` §3.1 / §4.0）；模型不再有新建配置的路径。
 
-- 加节点：`NodeImport`（`source = "url" / "text" / "manual"`），省略 `config_id` 即绑定全局配置（`commands.md` §4.0–§4.2）。
+- 加节点：`NodeImport`（`source = "url" / "text" / "manual"`），自动绑定全局配置（`commands.md` §4.0–§4.2）。
 - 改连接参数：`ConfigUpdate`；改接管方式：`ConfigSetMode`。
 - 旧规则随之移到命令层：`source = "seed"` 的新建 **`current_node_id` 留空**、界面预选不写库，连接时先 `NodeSwitch` 再 `VpnConnect`（`commands.md` §3.2；`NodeAttach` 永不改当前节点）。
 - 历史 schema（仅供回滚对照，**模型不可见**）：
@@ -1343,19 +1339,18 @@ type DefaultProfileStatusData = {
 {
   "type": "object",
   "properties": {
-    "config_id": { "type": "string" },
     "name": { "type": "string", "maxLength": 40 },
     "dns": { "type": "object" },
     "tun_excludes": { "type": "array", "items": { "type": "string" } },
     "node_ids": { "type": "array", "items": { "type": "string" } }
   },
-  "required": ["config_id"],
   "additionalProperties": false
 }
 ```
 
 `data`：`ConfigDetail`。
 
+- **没有 `config_id`**（3.45.0）：编辑当前激活配置；传入 → `INVALID_ARGUMENT / unknown_argument`。
 - **没有 `connect_mode`**：传入 `connect_mode` → `INVALID_ARGUMENT / connect_mode_immutable`（`configs.rs` 的 `unknown_update_argument` 直接拒绝，单测 `connect_mode_is_rejected_as_immutable` 覆盖）；接管方式用 `ConfigSetMode` 在线切换。
 - **`routing_mode` 已删除（3.30.0）**：schema 不再接受；传入 → `INVALID_ARGUMENT / unknown_argument`。分流只留 `RouteSetMode` 一个写入口（`proxy_selected` 已下线，旧值仍可按 `RouteGet` 读取）。
 - `targets` **已删除（3.27.0）**：schema 不再接受；传入 → `INVALID_ARGUMENT / unknown_argument`。数据库列 `route_targets_json` 保留，供旧数据读取。
@@ -1377,7 +1372,7 @@ type DefaultProfileStatusData = {
 
 - `password` 标 `sensitive`，`args_preview` 里打码；返回值与 `content` 永不含密码。
 - 手动模式允许私网地址（用户可能连自己的内网服务器）。
-- `config_id` 指定时追加到该配置；不指定只进节点池。
+- 节点直接进唯一的节点池；3.45.0 起不再有 `config_id` 入参。
 - 不自动连接、不触发探测。
 
 错误：`INVALID_ARGUMENT`（`invalid_argument` / `unsupported_method`）、`NOT_FOUND`、`SECRET_STORE`。
@@ -1393,10 +1388,9 @@ type DefaultProfileStatusData = {
 {
   "type": "object",
   "properties": {
-    "config_id": { "type": "string" },
     "node_id": { "type": "string" }
   },
-  "required": ["config_id", "node_id"],
+  "required": ["node_id"],
   "additionalProperties": false
 }
 ```
@@ -1412,8 +1406,9 @@ type DefaultProfileStatusData = {
 | 已连接（接手上次运行的 TUN） | 单配置下视为连的就是全局配置：目标即本配置时正常热切换；只有连全局配置也复原不出配置 id（防御分支）才报 `PRECONDITION_FAILED / config_unknown`，提示先断开再切，**不要重试** |
 | 节点不属于该配置 | `NOT_FOUND / node_not_in_config` |
 
+- **没有 `config_id`**（3.45.0）：切换当前激活配置的节点；传入的 `config_id` 被忽略。
 - **「选中」不是「切换」**：模型不要为了「看看别的节点」调用本工具——那会真的改出口。
-- **`data` 带 `node_name`（3.44.0）**：服务层按 `config_id` + `node_id` 查出节点名；查不到为 `null`。
+- **`data` 带 `node_name`（3.44.0）**：服务层按当前配置 + `node_id` 查出节点名；查不到为 `null`。
 - **`content` 带名称（3.44.0）**：未变化 `当前节点「X」没有变化。`、已连接 `已切换到节点「X」（热切，连接未中断）。`、未连接 `已切换到节点「X」（未连接，下次连接生效）。`；名称缺失时退回旧文案。节点名只用于转述，不要念 `node_id`。
 - 热切换失败 → `PRECONDITION_FAILED / runtime_switch_failed`，`current_node_id` 不变。
 - 不要用 `VpnConnect` 表达切换：它没有 `node_id` 参数；换节点只走 `NodeSwitch`，未连接时不会启动 VPN。
@@ -1495,10 +1490,12 @@ type DefaultProfileStatusData = {
 ### 4.36 `RouteGet`（G1）
 
 ```json
-{ "type": "object", "properties": { "config_id": { "type": "string" } }, "additionalProperties": false }
+{ "type": "object", "properties": {}, "additionalProperties": false }
 ```
 
 `data`：`RouteState`（`commands.md` §10.0）。
+
+- **没有 `config_id`**（3.45.0）：读取当前激活配置；传入的 `config_id` 被忽略。
 
 - `applied_mode` / `applied_revision` 取自 `RuntimeSnapshot`，不是从库里推。
 - 只读，不联网。用户问「我现在怎么分的」时用它，不要从 `ConfigDetail` 猜。
@@ -1515,7 +1512,6 @@ type DefaultProfileStatusData = {
 {
   "type": "object",
   "properties": {
-    "config_id": { "type": "string" },
     "mode": { "type": "string", "enum": ["direct", "proxy_all"] },
     "confirm_reconnect": { "type": "boolean", "default": false }
   },
@@ -1525,6 +1521,8 @@ type DefaultProfileStatusData = {
 ```
 
 `data`：`RouteSetModeData`（`commands.md` §10.0）。
+
+- **没有 `config_id`**（3.45.0）：改当前激活配置；传入的 `config_id` 被忽略。
 
 - **`mode` 只有 `direct` / `proxy_all` 两档**：`"proxy_selected"` → `INVALID_ARGUMENT / routing_mode_not_supported`；未知值 → `invalid_routing_mode`。
 - `direct` ↔ `proxy_all` 且已连接 → selector 热切，不断流。
@@ -1782,7 +1780,6 @@ type CoreUpgradeData = {
 {
   "type": "object",
   "properties": {
-    "config_id": { "type": "string" },
     "mode": { "type": "string", "enum": ["system_proxy", "tun"] }
   },
   "required": ["mode"],
@@ -1791,7 +1788,8 @@ type CoreUpgradeData = {
 ```
 
 - **没有 `confirm` 参数**：确认由 Host 生成的卡片完成（§下），模型既不能传、也不能代答。多传任何键 → `INVALID_ARGUMENT / unknown_argument`。
-- `config_id` 省略 = 当前 active 配置；连接在跑（含接手 TUN，单配置下按全局配置认定）→ `PRECONDITION_FAILED / confirmation_required`，走确认卡在线切换；只有连全局配置也复原不出配置 id（防御分支）才按 `RouteSetMode` 先例报 `config_unknown`，不写库、不停起、不换参数绕过。
+- **没有 `config_id`**（3.45.0）：改当前激活配置；传入 → `INVALID_ARGUMENT / unknown_argument`。首次调用由服务层解析当前配置；确认卡返回后第二次调用用卡里绑定的配置，避免确认期间 active 漂移。
+- 连接在跑（含接手 TUN，单配置下按全局配置认定）→ `PRECONDITION_FAILED / confirmation_required`，走确认卡在线切换；只有连全局配置也复原不出配置 id（防御分支）才按 `RouteSetMode` 先例报 `config_unknown`，不写库、不停起、不换参数绕过。
 - **调用前提（写进工具描述，模型必须遵守）**：**只在用户明确要求更换接管方式时调用**（例如「让所有软件都走 VPN」「改回只让设了代理的软件走」）。**不得为了"优化"网络、不得在排障时顺手切换、不得在用户没提这件事时主动建议后自行执行**。
 
 `data`：
@@ -1904,8 +1902,8 @@ type OpenSettingsData = {
 ```json
 {
   "type": "object",
-  "properties": { "serverId": { "type": "string", "minLength": 1 } },
-  "required": ["serverId"],
+  "properties": { "server_id": { "type": "string", "minLength": 1 } },
+  "required": ["server_id"],
   "additionalProperties": false
 }
 ```
@@ -1934,6 +1932,7 @@ type MyServerFailureData = {
 - **没有建机原始日志**：控制面不保存构建日志（Worker / 实例侧日志已过期且不落库），`log_available` **恒为 `false`**。模型**不得声称读过日志**，不得让用户「上传日志」；能说的只有 `failure.stage` / `code` / `message` / `retryable` 与事件序列。
 - `message` 是控制面生成的中文短句，**不要改写事实**；模型可以解释，不许编造更具体的原因（如「端口被封」）。
 - 不返回 IP、端口、节点 id、密码、令牌。
+- **入参是 `server_id`（3.47.0）**：与全仓 snake_case 一致；传 `serverId` 按 `unknown_argument` 拒绝。
 - 服务器不存在 → `NOT_FOUND / server_not_found`。
 - **`display`**：成功「读到了这次失败的记录」+ `facts` 放「阶段 · 原因 · 能不能重试」；失败「没读到失败详情，稍后再试」。
 
@@ -2309,7 +2308,7 @@ type LlmProvidersData = {
 ### 5.1 标准连接链路
 
 ```
-用 Veyl 免费节点：DefaultProfileStatus（空时 CatalogRefresh）→ NodeImport（`source = "url"` 或 `"text"`，省略 config_id，自动绑进全局配置）→ VpnConnect
+用 Veyl 免费节点：DefaultProfileStatus（空时 CatalogRefresh）→ NodeImport（`source = "url"` 或 `"text"`，自动绑进全局配置）→ VpnConnect
 其它节点：      NodeImport（`source = "url" / "text" / "manual"`，自动绑定）→ VpnConnect
 换节点：        NodeSwitch
 ```
@@ -2382,7 +2381,7 @@ type LlmProvidersData = {
 |---|---|---|
 | 结构化信封放哪 | `metadata.aivpn`；模型只读 `content` | §1 |
 | `CoreInstall` 是否需要审批 | ~~恒需审批~~ → **已移除审批，直接执行**（2026-11-02 用户决定）；**3.4.0 起该工具本身已移除**，改为 UI 专用 `core_*` 命令 | §2.1、§4.7 |
-| `VpnConnect` 入参 | 只有 `config_id`（省略用 active）；节点由 `NodeSwitch` 决定 | §4.11 |
+| `VpnConnect` 入参 | 无入参（连当前配置）；节点由 `NodeSwitch` 决定（3.45.0 起 `config_id` 退出工具面） | §4.11 |
 | 配置 / 节点 / 问题工具的保留 | ~~全部保留~~ → **3.18.0 起配置类工具退出**：`ConfigList` / `ConfigCreate` / `ConfigDelete` 删除，`ConfigDetail` / `ConfigUpdate` / `ConfigSetMode` 保留；节点与问题工具不变 | §3 表 |
 | `ConfigDelete` 是否允许删 active | ~~允许~~ → **3.18.0 起全局配置不可删**（`commands.md` §3.4） | §4.17 |
 | `VpnConnect` 审批粒度 | ~~会话内首次~~ → **已移除审批，直接执行** | §2.1、§3.2 |
@@ -2399,6 +2398,39 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.48.0（未发布，2026-11-30：`NodeImport` 审计打码）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | `NodeImport` 的 `url` 与 `text` 加 `"sensitive": true`：`args_preview` 与 `tool_calls.args_json` 显示 `***`，不再保留含密码的订阅地址或整段 `ss://` 文本。工具行为、返回与描述不变；工具面仍为 36 | 安全修复 | `docs/design/subscriptions-1a-contract.md` §7；订阅实体化会放大该明文泄露 |
+
+### 3.47.0（未发布，2026-11-30：剩余工具梳理）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.47.0`；§4.12 `VpnDisconnect` 的 `data` 改为实际 `RuntimeStatus`（删 `system_proxy_restored` / `disconnected_at`），成功 content 固定「已断开，网络恢复直连。」；失败按 `ServiceError` 透传原码，`proxy_restore_failed` 时文案「没能断开：系统代理没有恢复，当前连接可能仍在运行」并附 `NetRepair` 动作 | 契约对齐 / 内容口径 | 服务从不返回旧字段；撤销代理失败时隧道可能仍在跑，不能说「已断开」 |
+| 2 | §4.51 `MyServerFailure` 入参 `serverId` → `server_id`（拒绝 `serverId`）；description 里的 `state` / `failure` / `log_available` 改成中文描述 | 接口命名 | 全仓 snake_case，不再留字段命名例外 |
+| 3 | §4.21 `DefaultProfileStatus` 的无缓存句改为「还没有 Veyl 免费节点缓存；要用免费节点时，先确认用户选择了这个来源，再运行 CatalogRefresh。」 | 内容口径 | 原句让模型绕过「用户先选来源」的闸门 |
+| 4 | §4.13 `DiagRun`：`app.runtime_installed` / `app.version` 的 label 改「后台组件」/「后台组件版本」；描述首行「运行时」改「后台组件」，可达性列表删 DeepSeek；`app.runtime_installed` 的 detail/remediation 与路径同步。check 名 `network.reachable_default_source` → `network.reachable_seed_source`，删 `network.reachable_deepseek`，旧名映射同步 | 文案 / 检查名单 | DeepSeek 可达性检查已不存在；设置 IA 与产品叫法已改 |
+| 5 | 词汇残留：§4.37 `RouteSetMode` 的失败文案把 `runtime_state` 原始值换成中文状态，§4.36 `RouteGet` 的 `effective` 换中文（当前连接已生效 / 下次连接生效）；`NetRepair`、`NodeProbe`、`JobGet` 描述与测速未测原因里的「运行时 / 运行库」统一「后台组件」，`runtime_busy_error` 与 `switch_in_progress` 两条错误文案同步 | 词汇统一 | 模型会原样念出 `state=running` 这类内部值 |
+
+### 3.46.0（未发布，2026-11-30：`NodeImport` 接受 sing-box 配置）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.46.0`；§4.10 的 `url` / `text` 两种来源除 base64 `ss://` 与 Clash `proxies:` 外，也接受 sing-box 配置的 `outbounds` 数组：只取 `type: "shadowsocks"`；`urltest` / `selector` / `direct` / `block` / `dns` 是组或内建出站，静默忽略、不计入 `skipped`；其它协议记 `unsupported_scheme`。顶层 JSON 数组不认 | 能力扩展 | 用户要求自定义节点导入认 sing-box 配置，公开免费节点也用同一格式 |
+| 2 | §4.10.1 的格式与「整段都解析不出节点」口径同步：是配置文件但没有可用的 ss → `not_subscription`，消息「配置文件里没有可用的 Shadowsocks 节点」；压根不是节点列表仍是 `not_node_text` | 内容口径 | 同上 |
+| 3 | 口径说明：「sing-box」在此仅指配置文件格式名，不是运行组件；描述与 `content` 的禁用词规则不变 | 口径说明 | 既有「不出现运行时 / 进程 / 组件名」规则 |
+| 4 | 工具面仍为 36；`data` 形状、去重键、密码处理、`manual` 来源均不变 | 无行为变化 | 同上 |
+
+### 3.45.0（未发布，2026-11-30：`config_id` 从 8 个工具入参中移除）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.45.0`；`ConfigDetail` / `ConfigUpdate` / `NodeSwitch` / `NodeImport` / `VpnConnect` / `RouteGet` / `RouteSetMode` / `ConfigSetMode` 八个工具删掉 `config_id`：`ConfigDetail`、`VpnConnect`、`RouteGet` 改空对象 schema 并传 `None`；`NodeSwitch` 只留 `node_id`；`ConfigUpdate` / `NodeImport` / `ConfigSetMode` 传入 `config_id` 按 `unknown_argument` 拒绝，`ConfigDetail` / `VpnConnect` / `RouteGet` / `NodeSwitch` / `RouteSetMode` 忽略多余键；服务层 `config_update` / `node_switch` 改收 `Option<&str>`，`None` 解析当前激活配置 | 接口收窄 | 产品已收敛为全局单配置；模型为了改配置要先读一次 id，既多一次调用，也把 id 带进用户可见文本 |
+| 2 | `ConfigDetail` 的 `content` 首行改为 `配置「{name}」：N 个节点`，不再带 `config_id`；描述与英文描述同步删掉「不传 config_id 就是当前配置」「配置 ID 只用于匹配」。`ConfigUpdate` / `NodeImport` 描述删掉 id 相关句子；`VpnConnect` 首句改「连接当前配置并设置系统代理。」 | 内容 / 描述口径 | 同上 |
+| 3 | `ConfigSetMode` 确认卡后仍用卡里绑定的 `config_id` 调第二次，避免确认期间 active 漂移；`next_actions` 的重新连接不再带 `config_id`（`VpnConnect` 已无此参数） | 行为保持 | 同上 |
 
 ### 3.44.0（未发布，2026-11-29：逐个梳理 9 处口径）
 

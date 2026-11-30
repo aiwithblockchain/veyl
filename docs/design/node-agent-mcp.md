@@ -68,6 +68,8 @@ agent 随后：
 
 `/v1/agent/*` 的响应一律带 `Cache-Control: no-store`；除 enroll/fail 外，令牌与凭据都不进日志。
 
+**重入网的额外约束（2026-11-30）**：已激活的服务器（`enrollment_used_at` 非空）**不受 enrollment TTL 限制**——`state.json` 丢失后，重入网是它唯一的恢复路径，过期即销毁会让用户机器消失（曾是一个 P0）。为避免入网令牌被复制到别处使用，已激活机器的重入网要求 **`CF-Connecting-IP` 与 `servers.ip` 一致**，不一致回 `403 origin_ip_mismatch`，**不轮换令牌、不销毁**；`servers.ip` 为空或请求缺该头时放行并记 warn（本地 dev 没有真实来源 IP）。首次入网不做此校验。
+
 `POST /v1/agent/enroll` 响应示例：
 
 ```json
@@ -88,7 +90,7 @@ agent 随后：
 - `token_public_key` 是**字符串**形式的 Ed25519 公钥 JWK（只含 `kty` / `crv` / `x`），agent 用它离线验证桌面端的令牌，不需要再回调控制面。
 - `server_token` 只在 enroll 响应里出现；控制面只存哈希（`servers.server_token_hash`）。
 - **重放语义（2026-11-22 定）**：enrollment token 已消费、仍在 `enrollment_expires_at` 内、服务器未销毁时，再次 enroll 会换发新的 `server_token`（旧 token 立即失效）、按旧凭据重封（同一 host / 端口 / 密码，不重新生成），并写 `agent.re_enrolled` 审计；同一服务器 5 分钟内最多 3 次，超出 `429 rate_limited`。这是 agent 丢 `state.json` 或首次 enroll 响应丢失后的恢复路径。
-- 已销毁返回 `409 destroyed`；已过期返回 `409 expired`（并销毁服务器）。这两个是终态，agent 应写明确日志并长退避，不要短时间内反复重试。
+- 已销毁返回 `409 destroyed`；**未激活且已过期**返回 `409 expired`（并销毁服务器——这是"建机没成功"的清理）。这两个是终态，agent 应写明确日志并长退避，不要短时间内反复重试。**已激活的服务器不会因过期被销毁**：它走重入网换发新令牌（见上文重入网约束）。
 - 密码 32 位十六进制（16 字节随机），端口取 `servers.node_port`，host 取 `servers.ip`；三者封存进 `credentials`，也是 `desired-state` 的真源。
 - `node_id` 在 enroll 时由控制面生成并写回 `servers.node_id`；`report active` 只沿用它，不再另外生成。
 
@@ -170,6 +172,18 @@ MCP 远端传输用 Streamable HTTP。节点没有域名、也拿不到 Let's En
   - 首版建议信任**自签 CA 文件**而不是整张证书指纹：轮换 leaf 证书时不用改桌面端信任；CA 轮换才需要控制面重新下发。
 - 明文 HTTP + 令牌**不接受**：令牌是 root 级操作的凭据，必须走 TLS；`danger_accept_invalid_certs` 同样不接受（等于放弃校验）。
 
+### 7.1 监听端点的资源边界（2026-11-30）
+
+审计确认过一条**未鉴权、远端可重复**的可用性风险：`accept()` 的一次瞬时错误（EMFILE 等）曾让 `serve()` 返回 Err，被监督逻辑当作致命、触发 10 秒重启循环；而连接是每连接一个 spawn、握手无超时、并发无上限。现在：
+
+- `accept` 错误只 warn + 100 ms 退避 + 继续，只有取消才退出（启动期错误仍然致命）
+- TLS 握手 10 秒超时，慢连接丢弃
+- 并发上限 256，拿不到槽位直接 shed（不 spawn、不阻塞 accept）；槽位随连接结束释放
+
+**已知残余**：256 个槽位从握手成功一直占到连接结束，所以一个能完成 TLS、然后不发请求的对端，仍可占满槽位造成短时不可用。这是公网端点的固有性质——**它降级服务，不会让 agent 崩溃或重启**。若要进一步收紧，需要给 HTTP 层加读超时；当前判断是不值得，记录在此。
+
+节点上的 `LimitNOFILE` 在 systemd unit 里设为 `infinity`（sing-box 与 veyl-agent 都是），所以 FD 上限不再是 1024。
+
 ## 8. 工具
 
 只暴露两个，都不接受版本号 / URL / 哈希：
@@ -221,7 +235,7 @@ sequenceDiagram
     else TTL 内重放（reEnroll，servers.ts:945）
         CP-->>AG: 200 新 server_token（旧立即失效），复用旧凭据；5 分钟超过 3 次 → 429
     else 已销毁 / 已过期
-        CP-->>AG: 409 destroyed / expired（expired 同时销毁机器）
+        CP-->>AG: 409 destroyed / expired（仅未激活机器因 expired 被销毁）
     end
 
     Note over AG: MCP 控制端口在首次 apply 之前就已监听（agent/src/agent.rs:210）
@@ -265,8 +279,8 @@ flowchart TD
     E["agent 启动 enroll<br/>agent/src/agent.rs:393"] --> R{"enroll 响应"}
     R -->|200| OK["持有 server_token"]
     R -->|409 destroyed| T1["终态：重建；退避 10 分钟"]
-    R -->|409 expired| T2["控制面已销毁：重建；退避 10 分钟"]
-    R -->|"TTL 内重放 200"| RE["换发 server_token，复用凭据<br/>5 分钟最多 3 次"]
+    R -->|409 expired（未激活）| T2["控制面已销毁：重建；退避 10 分钟"]
+    R -->|"已激活，或 TTL 内重放 200"| RE["换发 server_token，复用凭据<br/>5 分钟最多 3 次"]
     R -->|429| RL["rate_limited：退避后重试"]
     R -->|404 unknown_token| N["3 次退避后退出 → systemd 重启"]
 
@@ -292,9 +306,9 @@ flowchart TD
     H --> H4["桌面取 agent-token 失败 → agent_token_unavailable"]
 
     S["state.json 丢失 / 损坏<br/>agent/src/state.rs:155"] --> S1["备份损坏文件 → 冷启动"]
-    S1 --> S2{"enrollment token 仍在 TTL 内?"}
+    S1 --> S2{"服务器已激活，或 token 仍在 TTL 内?"}
     S2 -->|是| S3["re-enroll 换发新 server_token"]
-    S2 -->|否| S4["409 expired → 销毁 → 重建"]
+    S2 -->|否| S4["409 expired → 销毁 → 重建（仅未激活机器）"]
 ```
 
 ## 10. 桌面端接入（路线 B，已由调研确认）

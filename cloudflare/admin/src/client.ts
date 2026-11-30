@@ -20,6 +20,7 @@ export interface ClientElement {
   appendChild(node: ClientElement): unknown;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
+  removeAttribute(name: string): void;
   addEventListener(type: string, listener: (event: ClientEvent) => void): void;
   after(node: ClientElement): void;
   remove(): void;
@@ -124,6 +125,16 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   function healthLabel(key: string): string {
     if (key === "nft_read") return "读网卡";
     if (key === "report") return "上报控制面";
+    if (key === "state_read") return "状态文件读取";
+    if (key === "state_write") return "状态文件写入";
+    if (key === "identity_read") return "身份文件读取";
+    if (key === "identity_write") return "身份文件写入";
+    if (key === "logging") return "日志文件";
+    if (key === "singbox_apply") return "配置应用";
+    if (key === "jti_read") return "重放集读取";
+    if (key === "jti_write") return "重放集写入";
+    if (key === "traffic_deduped") return "上报被去重";
+    if (key === "agent_auth") return "控制面认证";
     return key;
   }
 
@@ -175,6 +186,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     now?: unknown;
     metering_attached?: unknown;
     metering?: unknown;
+    metering_error?: unknown;
     cert_state?: unknown;
     cert?: unknown;
     health?: unknown;
@@ -204,10 +216,23 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     const notAfter = cert && typeof cert.not_after === "number" ? cert.not_after : null;
     kv(grid, "证书到期", certLine(unixNow, notAfter));
 
+    // 最近一次读/写状态文件失败的原因，方向由 agent 在原文里写明（读取失败/写入失败）；
+    // 恢复后 agent 会把它变回 null。
+    const meteringError =
+      typeof payload.metering_error === "string" ? payload.metering_error.trim() : "";
+    if (meteringError) {
+      kv(grid, "状态文件", {
+        text: meteringError,
+        missing: false,
+        tone: "danger",
+      });
+    }
+
     if (!payload.metering_attached) {
       kv(grid, "计量", { text: "未接入", missing: true });
     } else if (!payload.metering || typeof payload.metering !== "object") {
-      kv(grid, "计量", { text: "已接入，尚未读取", missing: true });
+      // 读失败与「尚未读取」是两回事：上一行已经写了原因，就不能再说成还没读。
+      if (!meteringError) kv(grid, "计量", { text: "已接入，尚未读取", missing: true });
     } else {
       const m = payload.metering as {
         counter_last?: unknown;
@@ -215,6 +240,11 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
         observed?: unknown;
         consecutive_read_failures?: unknown;
         pending_bytes?: unknown;
+        rebuilds?: unknown;
+        last_rebuild_at?: unknown;
+        quarantines?: unknown;
+        last_quarantine_at?: unknown;
+        quarantine_lost_bytes?: unknown;
       };
       // observed=false：这些数字是上次运行留在状态文件里的，整块降级，别混在本次读数里。
       // 措辞只限定「计量数字」——health 表是内存态，这一格说的不是它。
@@ -243,6 +273,28 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
         });
       }
 
+      // 重建次数为 0 是常态，不占一行；发生时才显示次数与最近一次的时间。
+      const rebuilds = typeof m.rebuilds === "number" ? m.rebuilds : 0;
+      if (rebuilds > 0) {
+        const rebuiltAt = typeof m.last_rebuild_at === "number" ? m.last_rebuild_at : 0;
+        const when = rebuiltAt > 0 ? `（最近 ${rel(unixNow, rebuiltAt).text}）` : "";
+        kv(grid, "规则重建", { text: `${rebuilds} 次${when}`, missing: stale });
+      }
+
+      // 隔离计数是本进程发生的事实，不走 stale 降级。
+      const quarantines = typeof m.quarantines === "number" ? m.quarantines : 0;
+      if (quarantines > 0) {
+        const quarantinedAt =
+          typeof m.last_quarantine_at === "number" ? m.last_quarantine_at : 0;
+        const lost =
+          typeof m.quarantine_lost_bytes === "number" ? m.quarantine_lost_bytes : 0;
+        const facts: string[] = [];
+        if (quarantinedAt > 0) facts.push(`最近 ${rel(unixNow, quarantinedAt).text}`);
+        if (lost > 0) facts.push(`累计丢弃 ${humanBytes(lost)}`);
+        const detail = facts.length > 0 ? `（${facts.join("，")}）` : "";
+        kv(grid, "状态文件隔离", { text: `${quarantines} 次${detail}`, missing: false });
+      }
+
       // 连续失败只在真的发生时占一行；0 次是常态。
       const failures =
         typeof m.consecutive_read_failures === "number" ? m.consecutive_read_failures : 0;
@@ -267,13 +319,23 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     if (health && typeof health === "object") {
       const entries = health as Record<
         string,
-        { count?: unknown; last_at?: unknown; last_error?: unknown; last_ok_at?: unknown }
+        {
+          count?: unknown;
+          last_at?: unknown;
+          last_error?: unknown;
+          last_ok_at?: unknown;
+          total?: unknown;
+          last_failure_at?: unknown;
+        }
       >;
       for (const key of Object.keys(entries)) {
         const entry = entries[key] ?? {};
         const count = typeof entry.count === "number" ? entry.count : null;
         const okAt = typeof entry.last_ok_at === "number" ? entry.last_ok_at : 0;
         const lastAt = typeof entry.last_at === "number" ? entry.last_at : 0;
+        const total = typeof entry.total === "number" ? entry.total : null;
+        const lastFailureAt =
+          typeof entry.last_failure_at === "number" ? entry.last_failure_at : 0;
         const lastError = typeof entry.last_error === "string" ? entry.last_error : "";
         let value: PanelValue;
         if (count === null) {
@@ -287,12 +349,26 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
             } else if (okAt === 0) {
               parts.push("自启动起");
             }
-            if (lastAt > 0) parts.push(`最近失败 ${rel(unixNow, lastAt).text}`);
           }
+          if (total !== null) parts.push(`累计 ${total} 次`);
+          // 新字段缺失时沿用旧口径：nft_read 用 last_at 当最近失败时间。
+          const failureAt = lastFailureAt > 0 ? lastFailureAt : key === "nft_read" ? lastAt : 0;
+          if (failureAt > 0) parts.push(`最近失败 ${rel(unixNow, failureAt).text}`);
           if (lastError) parts.push(`最近错误：${lastError}`);
           value = { text: parts.join(" · "), missing: false, tone: "warn" };
         } else if (okAt > 0) {
-          value = { text: `正常 · ${rel(unixNow, okAt).text}`, missing: false };
+          const at = rel(unixNow, okAt).text;
+          // 曾经失败过、现在恢复：说清楚总数，别让人以为一直干净。
+          if (total !== null && total > 0) {
+            const recent =
+              lastFailureAt > 0 ? `，最近一次 ${rel(unixNow, lastFailureAt).text}` : "";
+            value = {
+              text: `正常 · ${at}（累计失败 ${total} 次${recent}）`,
+              missing: false,
+            };
+          } else {
+            value = { text: `正常 · ${at}`, missing: false };
+          }
         } else {
           value = { text: "尚无成功记录", missing: true };
         }
@@ -449,5 +525,135 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     const target = button.getAttribute("data-url") ?? "";
     if (!env || !id || !target) return;
     load(owner, button, env, id, target);
+  });
+
+  // ---- 云上对账：库内台数常驻，核对按钮点了才调 DO ----
+  const cloudCheck = doc.getElementById("cloud-check");
+  const cloudStatus = doc.getElementById("cloud-status");
+  const cloudDiff = doc.getElementById("cloud-diff");
+  const cloudList = doc.getElementById("cloud-list");
+  const cloudLib = doc.getElementById("cloud-lib");
+  if (!cloudCheck || !cloudStatus || !cloudDiff || !cloudList || !cloudLib) return;
+
+  // 别名：TS 的窄化不会带进下面声明的函数里。
+  const statusLink: ClientElement = cloudStatus;
+  const diffButton: ClientElement = cloudDiff;
+  const listBox: ClientElement = cloudList;
+  const libraryTotal = Number(cloudLib.getAttribute("data-total") ?? "0") || 0;
+
+  function say(text: string, cls: string): void {
+    statusLink.textContent = text;
+    statusLink.className = cls;
+  }
+
+  function showDiff(show: boolean): void {
+    if (show) diffButton.removeAttribute("hidden");
+    else diffButton.setAttribute("hidden", "");
+  }
+
+  function cloudError(code: string): string {
+    if (code === "timeout") return "连接云上接口超时，稍后重试";
+    if (code === "bad_response") return "云上接口返回格式异常";
+    if (code === "not_configured") return "未配置 DO 只读密钥";
+    if (code === "db_unavailable") return "读取库内节点失败，稍后重试";
+    return "云上接口返回错误，稍后重试";
+  }
+
+  function cloudGet(path: string): Promise<{ status: number; body: unknown } | null> {
+    return fetchImpl(path, { method: "GET" }).then(
+      (response) =>
+        response.json().then(
+          (body: unknown) => ({ status: response.status, body }),
+          () => ({ status: response.status, body: null }),
+        ),
+      () => null,
+    );
+  }
+
+  function replyCode(status: number, body: unknown): string {
+    const code = body && typeof (body as { code?: unknown }).code === "string"
+      ? (body as { code: string }).code
+      : "";
+    return code || `HTTP ${status}`;
+  }
+
+  function textOf(value: unknown): string {
+    return typeof value === "string" ? value : "";
+  }
+
+  function orphanLine(entry: Record<string, unknown>): string {
+    const created = textOf(entry.created_at);
+    return [
+      textOf(entry.server_id) || textOf(entry.provider_id) || "—",
+      textOf(entry.ip) || "—",
+      `账号 ${textOf(entry.account_id) || "—"}`,
+      textOf(entry.env) || "—",
+      `创建于 ${created.length >= 10 ? created.slice(0, 10) : "—"}`,
+    ].join(" · ");
+  }
+
+  cloudCheck.addEventListener("click", () => {
+    cloudCheck.disabled = true;
+    say("核对中…", "dim");
+    cloudGet("/cloud/count").then((reply) => {
+      if (!reply) {
+        say("云上接口没有响应，稍后重试", "dangertext");
+        cloudCheck.disabled = false;
+        return;
+      }
+      const body = reply.body as { total?: unknown } | null;
+      if (reply.status !== 200 || !body || typeof body.total !== "number") {
+        const code = replyCode(reply.status, reply.body);
+        say(cloudError(code), "dangertext");
+        // 没配密钥时再点也没用，按钮保持禁用。
+        if (code !== "not_configured") cloudCheck.disabled = false;
+        return;
+      }
+      const same = body.total === libraryTotal;
+      say(`云上 ${body.total} 台 · 库内 ${libraryTotal} 台`, same ? "dim" : "warntext");
+      // 库内台数是页面渲染那一刻的快照：数量相等也可能两边各有一台异常，
+      // 所以只要核对成功就给「找差异」。
+      showDiff(true);
+      cloudCheck.disabled = false;
+    });
+  });
+
+  cloudDiff.addEventListener("click", () => {
+    cloudDiff.disabled = true;
+    say("正在拉取云上列表…", "dim");
+    cloudGet("/cloud/diff").then((reply) => {
+      if (!reply) {
+        say("云上接口没有响应，稍后重试", "dangertext");
+        cloudDiff.disabled = false;
+        return;
+      }
+      const body = reply.body as { orphans?: unknown; truncated?: unknown } | null;
+      if (reply.status !== 200 || !body || !Array.isArray(body.orphans)) {
+        say(cloudError(replyCode(reply.status, reply.body)), "dangertext");
+        cloudDiff.disabled = false;
+        return;
+      }
+      const truncated = body.truncated === true;
+      const incomplete = "云上机器超过已读取范围，结果可能不全，请重试或调大上限";
+      const orphans = body.orphans as Array<Record<string, unknown>>;
+      listBox.textContent = "";
+      if (orphans.length === 0) {
+        listBox.setAttribute("hidden", "");
+        say(
+          truncated ? incomplete : "未找到差异，可能是有机器正在销毁，稍后重试",
+          "warntext",
+        );
+        cloudDiff.disabled = false;
+        return;
+      }
+      for (const entry of orphans) {
+        const line = make("div", "mono");
+        line.textContent = orphanLine(entry ?? {});
+        listBox.appendChild(line);
+      }
+      listBox.removeAttribute("hidden");
+      say(truncated ? incomplete : `云上多出 ${orphans.length} 台`, "warntext");
+      cloudDiff.disabled = false;
+    });
   });
 }

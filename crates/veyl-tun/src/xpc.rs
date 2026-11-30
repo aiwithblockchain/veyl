@@ -254,10 +254,19 @@ pub fn call_with_timeout_peer(
     use std::sync::mpsc::{channel, RecvTimeoutError};
 
     let service = cstring(service);
-    log::debug!(
-        "xpc call method={method} service={}",
-        service.to_string_lossy()
-    );
+    // status 是连接态下的高频轮询（每 6 秒一次），留在 debug 会把日志刷满；
+    // 降到 trace，低频的 start / stop / enroll 仍留在 debug。
+    if method == "status" {
+        log::trace!(
+            "xpc call method={method} service={}",
+            service.to_string_lossy()
+        );
+    } else {
+        log::debug!(
+            "xpc call method={method} service={}",
+            service.to_string_lossy()
+        );
+    }
     // SAFETY: 连接句柄的生命周期由本函数管理；消息与回复都是 libxpc 对象，
     // 出错路径上也会 release。
     unsafe {

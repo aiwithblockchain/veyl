@@ -31,9 +31,9 @@ fn coverage_next_action(coverage_failed: bool) -> Option<NextAction> {
 /// 宁可露英文 id 也不编一个听起来像真的中文名。
 fn check_label(name: &str) -> &str {
     match name {
-        "app.runtime_installed" => "运行库",
+        "app.runtime_installed" => "后台组件",
         "app.process_alive" => "后台进程",
-        "app.version" => "运行时版本",
+        "app.version" => "后台组件版本",
         "app.config_valid" => "配置",
         "app.clash_api" => "控制面",
         "app.data_plane" => "数据面",
@@ -276,8 +276,8 @@ impl Tool for DiagRunTool {
     }
 
     fn description(&self) -> &str {
-        "跑一次网络诊断：运行时/进程/控制面/数据面、系统代理逐服务、DNS、默认路由、\
-         出口 IP、Veyl 免费节点源/GitHub/DeepSeek 可达性、当前配置与 Veyl 免费节点版本。\
+        "跑一次网络诊断：后台组件/进程/控制面/数据面、系统代理逐服务、DNS、默认路由、\
+         出口 IP、Veyl 免费节点源/GitHub 可达性、当前配置与 Veyl 免费节点版本。\
          同时给出当前接管方式覆盖哪些流量。\
          每项带 status（ok / failed / skipped）、detail、remediation 与可点击 action。\
          skipped 表示当前状态不适用、这一项没有检查，不是故障。连接失败时用它定位原因。\n说检查结果；不出现 DNS 地址列表、路由表、字段名。"

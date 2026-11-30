@@ -6,6 +6,9 @@ import type {
   ConfigDetail,
   ConfigRouteMode,
   ConfigSummary,
+  CommunityNodesRefreshData,
+  CommunityNodesRevokeData,
+  CommunityNodesStatus,
   NodeCreateInput,
   NodeAttachInput,
   NodeAttachResult,
@@ -19,16 +22,31 @@ import type {
   NodeProbeData,
   NodeProbeMethod,
   NodeProbePhase,
+  NodeRefreshClassResult,
+  ServerSyncChanged,
+  ServerSyncFailure,
   NodeSummary,
   RuntimeSnapshot,
   RuntimeView,
   RouteSetModeData,
   RouteState,
+  SubscriptionDeleteData,
+  SubscriptionDetail,
+  SubscriptionRefreshData,
+  SubscriptionSummary,
   SystemRegion,
   TrialStatusData,
 } from "./protocol";
 
 export type { NodeAttachInput, NodeAttachResult, NodeForgetInput, NodeForgetResult, NodeRemoveInput, NodeRemoveResult, NodeUpdateInput, NodeUpdateResult, TrialStatusData } from "./protocol";
+export type {
+  CommunityNodesRefreshData,
+  CommunityNodesRevokeData,
+  CommunityNodesStatus,
+  NodeRefreshClassResult,
+  ServerSyncChanged,
+  ServerSyncFailure,
+} from "./protocol";
 
 export type BridgeMode = "tauri" | "mock";
 
@@ -764,29 +782,45 @@ export interface MyServer {
 }
 
 /** 节点配置同步间隔；0 = 手动，不跑定时任务。 */
-export type SyncIntervalMinutes = 0 | 30 | 60 | 240 | 480 | 1440;
-
-/** 一次同步中端口或密码发生变化的节点；只给事实，不给值。 */
-export interface ServerSyncChanged {
-  server_id: string;
-  /** 本地节点行 id（不是控制面 node_id）。 */
-  node_id: string;
-  /** 服务器名，直接用于提示文案。 */
-  name: string;
-  port_changed: boolean;
-  password_changed: boolean;
-}
-
-/** 单台凭据拉取失败；整批不因它失败。 */
-export interface ServerSyncFailure {
-  server_id: string;
-  code: string;
-}
+export type SyncIntervalMinutes = 0 | 120 | 240 | 360 | 600 | 1440;
 
 export interface ServerSyncData {
   servers: MyServer[];
   changed: ServerSyncChanged[];
   failed: ServerSyncFailure[];
+}
+
+/** 节点刷新的三个类开关与当前间隔（commands.md §7.41）。 */
+export interface NodeRefreshSettings {
+  interval_minutes: SyncIntervalMinutes;
+  servers_enabled: boolean;
+  seed_enabled: boolean;
+  subscriptions_enabled: boolean;
+}
+
+export interface NodeRefreshServersResult extends NodeRefreshClassResult {
+  /** 与 my_server_sync 同形；skipped / offline 时为 null。 */
+  data: ServerSyncData | null;
+}
+
+export interface NodeRefreshSubscriptionResult extends NodeRefreshClassResult {
+  subscription_id: string;
+}
+
+export interface NodeRefreshSubscriptionsResult extends NodeRefreshClassResult {
+  items: NodeRefreshSubscriptionResult[];
+}
+
+/** `node_refresh_all` 的完整报告（commands.md §7.40）：四类恒定存在。 */
+export interface NodeRefreshReport {
+  run_id: string;
+  trigger: "manual" | "scheduled";
+  started_at: string;
+  finished_at: string;
+  servers: NodeRefreshServersResult;
+  seed: NodeRefreshClassResult;
+  community: NodeRefreshClassResult;
+  subscriptions: NodeRefreshSubscriptionsResult;
 }
 
 /** 桥 / 封装的统一结果：Host 的 `node_rotate_credentials` 原样返回。 */
@@ -1217,12 +1251,50 @@ export interface AgentBridge {
   myServerList(): Promise<MyServerList>;
   /** 批量同步节点配置：拉列表 + 逐台取凭据落库；单台失败不影响整批。 */
   myServerSync(): Promise<ServerSyncData>;
-  /** 读取同步间隔；缺失或非法时 Host 按 30 返回。 */
+  /** 读取同步间隔；缺失或非法时 Host 按 360（6 小时）返回。 */
   serverSyncIntervalGet(): Promise<{ minutes: SyncIntervalMinutes }>;
-  /** 保存同步间隔；只接受 0 / 5 / 15 / 30 / 60。 */
+  /** 保存同步间隔；只接受 0 / 120 / 240 / 360 / 600 / 1440。 */
   serverSyncIntervalSet(
     minutes: SyncIntervalMinutes,
   ): Promise<{ minutes: SyncIntervalMinutes }>;
+  /** 立即同步四类节点（托管 → 试用 → 公共免费 → 订阅）；类级失败以返回值表达。 */
+  nodeRefreshAll(): Promise<NodeRefreshReport>;
+  /** 读取三个类开关与当前间隔；只读、不联网。 */
+  nodeRefreshSettingsGet(): Promise<NodeRefreshSettings>;
+  /** 部分更新类开关；只写传了的字段，返回最新值。 */
+  nodeRefreshSettingsSet(patch: {
+    servers_enabled?: boolean;
+    seed_enabled?: boolean;
+    subscriptions_enabled?: boolean;
+  }): Promise<NodeRefreshSettings>;
+  /** 公开免费节点：同意状态、节点数与最近一次检查时间（只读，不联网）。 */
+  communityNodesStatus(): Promise<CommunityNodesStatus>;
+  /** 写入同意状态；只写设置，不联网。首次导入由 `communityNodesRefresh` 完成。 */
+  communityNodesConsentSet(consent: boolean): Promise<CommunityNodesStatus>;
+  /** 撤销同意：删除全部公开节点、关联与凭据，并停止刷新。 */
+  communityNodesRevoke(): Promise<CommunityNodesRevokeData>;
+  /** 立即刷新公开节点；未同意时不联网，返回 `not_consented`。 */
+  communityNodesRefresh(): Promise<CommunityNodesRefreshData>;
+  /** 订阅列表：按创建时间升序；只读、不联网、不刷新。 */
+  subscriptionList(): Promise<{ subscriptions: SubscriptionSummary[] }>;
+  /** 订阅详情：含节点清单，不含密码。 */
+  subscriptionGet(subscriptionId: string): Promise<SubscriptionDetail>;
+  /** 新建订阅：拉取并解析成功才落库，失败不写任何数据。 */
+  subscriptionCreate(url: string, name?: string): Promise<SubscriptionDetail>;
+  /** 只改订阅名。 */
+  subscriptionUpdate(
+    subscriptionId: string,
+    name: string,
+  ): Promise<SubscriptionSummary>;
+  /** 只改启用状态：不删节点、不刷新。 */
+  subscriptionSetEnabled(
+    subscriptionId: string,
+    enabled: boolean,
+  ): Promise<SubscriptionSummary>;
+  /** 立即刷新：失败以返回值表达，节点保持原样。 */
+  subscriptionRefresh(subscriptionId: string): Promise<SubscriptionRefreshData>;
+  /** 删除订阅：独有节点连带删除，共用的只解除关联。 */
+  subscriptionDelete(subscriptionId: string): Promise<SubscriptionDeleteData>;
   myServerGet(serverId: string): Promise<MyServer>;
   /** 创建记录时间线（2.63.0）：只读历史，不落本地库、不注册 AI 工具。 */
   myServerEvents(serverId: string): Promise<MyServerEvents>;

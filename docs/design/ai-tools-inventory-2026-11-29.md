@@ -8,6 +8,8 @@
 > **2026-11-29 当天后续：§3.1 的 1–5 与 §3.2 的 6–14 已修，随工具契约 3.41.0 / 3.42.0 落地**——`ConfigDetail` 的 content 补 `config_id` / 来源 / 不可用原因，`HttpCheck` 补 `via`，`NetConfigGet` 补代理指向与 DNS，`DeepseekSetupKey` 补步骤正文，`IssueReport` 收集阶段补目录 / 行号 / 检查项；`JobGet` 补进度、`CatalogRefresh` 补更新状态、`MyServers` 改日价并把 facts 收到 4 行、`RouteGet` 删过时描述、`NodeProbe` 补批量禁令并移出只读名单、三处描述改「后台组件」。
 >
 > **2026-11-29 再后续（3.43.0）：§3.3 已拍板——删除 `DeepseekSetupKey` 与 `DeepseekSaveKey`，AI 不做任何配置 AI 服务的工具，只指导用户到「设置 → AI → 添加 AI 服务」；工具面从 38 降到 36。** 本文 §0 的 38、§1.8 的两行与 §3.3 的记录是决策前快照，当前以 `tools.md` 3.43.0 为准。
+>
+> **2026-11-30（3.45.0）：§3.1 第 1 条已落——`config_id` 从 8 个工具入参中全部移除（`ConfigDetail` / `ConfigUpdate` / `NodeSwitch` / `NodeImport` / `VpnConnect` / `RouteGet` / `RouteSetMode` / `ConfigSetMode`），服务层在 `None` 时解析当前激活配置；`ConfigDetail` 的 content 首行也不再带 id。** 本文 §3.1 第 1 条与 §4 第 1 条保留为决策前快照。
 
 ---
 
@@ -153,7 +155,9 @@
 
 ### 3.1 P1：会让模型调不动或答反
 
-**1. `config_id` 没有模型可见的来源，但两个工具要求必填**
+**1. `config_id` 没有模型可见的来源，但两个工具要求必填（已解决，3.45.0）**
+- **3.45.0 落地方案**：`config_id` 从全部 8 个工具入参移除，服务层 `None` 时解析当前激活配置；不再需要模型持有 id。
+- 以下为决策前证据，保留备查：
 - `ConfigDetail` 的 content 只有配置名与节点行，没有 `config_id`（`configs.rs:40-62`）。
 - `ConfigUpdate` 与 `NodeSwitch` 的 schema 把 `config_id` 列为必填（`configs.rs:174`、`configs.rs` 的 `NodeSwitchTool` schema）。
 - 其余工具（`ConfigDetail` / `VpnConnect` / `RouteGet` / `RouteSetMode` / `ConfigSetMode`）都接受省略并默认当前配置。
@@ -213,7 +217,7 @@
 
 | 优先 | 动作 | 类型 |
 |---|---|---|
-| 1 | 定 `config_id` 去留：推荐 `ConfigUpdate` / `NodeSwitch` 改为可选、省略即当前配置，与其余工具一致 | 决策 + 契约 |
+| 1 | ~~定 `config_id` 去留~~ **已完成（3.45.0）**：8 个工具移除了 `config_id`，改由服务层用当前配置 | 决策 + 契约 |
 | 2 | 补 `IssueReport` 一阶段 content（材料摘要 + 日志行号 + 报告目录） | 工具层 |
 | 3 | 补 `HttpCheck` content 的 `via` | 工具层 |
 | 4 | 补 `NetConfigGet` content（逐服务代理 / DNS / 路由的一句话摘要） | 工具层 |

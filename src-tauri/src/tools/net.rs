@@ -191,7 +191,7 @@ impl Tool for NetRepairTool {
     }
 
     fn description(&self) -> &str {
-        "有限的网络修复：restore_direct（撤销 Veyl 的代理并停运行时）、flush_dns（刷新 DNS 缓存）、\
+        "有限的网络修复：restore_direct（撤销 Veyl 的代理并停后台组件）、flush_dns（刷新 DNS 缓存）、\
          set_proxy / clear_proxy（只改 Veyl 自己的代理端口）。\
          不要用本工具修改与 Veyl 无关的网络配置。\n说检查结果；不出现 DNS 地址列表、路由表、字段名。失败必须说明是否已恢复。"
     }
@@ -427,7 +427,8 @@ fn default_profile_summary(data: &Value, trial: Option<&Value>) -> String {
         // 到期清理会连缓存一起删；这时不能提示去刷新——刷新已经被闸门拒绝。
         "种子缓存已在到期时清空，不再更新。".into()
     } else {
-        "还没有 Veyl 免费节点缓存，先运行 CatalogRefresh。".into()
+        "还没有 Veyl 免费节点缓存；要用免费节点时，先确认用户选择了这个来源，再运行 CatalogRefresh。"
+            .into()
     };
     match trial_sentence(trial) {
         Some(sentence) => format!("{sentence}\n{cache}"),
@@ -697,7 +698,10 @@ mod tests {
         assert!(!text.contains('\n'), "{text}");
         assert!(text.starts_with("缓存里 2 个"), "{text}");
         let missing = default_profile_summary(&json!({}), None);
-        assert_eq!(missing, "还没有 Veyl 免费节点缓存，先运行 CatalogRefresh。");
+        assert_eq!(
+            missing,
+            "还没有 Veyl 免费节点缓存；要用免费节点时，先确认用户选择了这个来源，再运行 CatalogRefresh。"
+        );
     }
 
     /// S6：读不到试用时不能静默，摘要末尾必须说明。

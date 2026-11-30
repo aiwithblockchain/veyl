@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentBridge } from "../agent/bridge";
 import type { NodeSummary } from "../agent/protocol";
@@ -21,10 +21,6 @@ function makeBridge() {
       source: "manual" as const,
       created_at: 0,
     })),
-    nodeImportText: vi.fn(async () => ({ imported: 1, skipped: [], nodes: [] })),
-    nodeImportUrl: vi.fn(async () => ({ imported: 2, skipped: [], nodes: [] })),
-    nodeImportFile: vi.fn(async () => ({ imported: 1, skipped: [], nodes: [] })),
-    pickNodeFile: vi.fn(async () => null),
     nodeUpdate: vi.fn(async () => ({
       updated: true,
       wasCurrent: false,
@@ -35,24 +31,10 @@ function makeBridge() {
   } as unknown as AgentBridge;
 }
 
-function importedNode(name: string): NodeSummary {
-  return {
-    node_id: `nd_${name}`,
-    name,
-    server: "203.0.113.9",
-    port: 8388,
-    method: "aes-256-gcm",
-    protocol: "shadowsocks",
-    source: "url",
-    created_at: 0,
-  };
-}
-
 function renderDialog(
   over: {
     bridge?: AgentBridge;
     editing?: NodeSummary | null;
-    connected?: boolean;
   } = {},
 ) {
   const bridge = over.bridge ?? makeBridge();
@@ -63,7 +45,6 @@ function renderDialog(
     <NodeImportDialog
       open={open}
       bridge={bridge}
-      connected={over.connected ?? false}
       editing={over.editing ?? null}
       onSaved={onSaved}
       onClose={onClose}
@@ -82,7 +63,7 @@ function renderDialog(
 }
 
 function openManual() {
-  fireEvent.click(screen.getByRole("button", { name: "手动填写" }));
+  // 手动填写是唯一形态：字段一直可见，保留函数让调用点不必大改。
 }
 
 function fillManual(
@@ -106,261 +87,6 @@ function fillManual(
     target: { value: password },
   });
 }
-
-describe("链接 / 订阅段", () => {
-  it("空输入时「添加」禁用，文件入口在弹层里", () => {
-    renderDialog();
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-
-    expect(
-      within(dialog).getByText(
-        "支持 ss:// 链接、Clash 配置或 https 订阅地址；文件里的节点密码不要外传。",
-      ),
-    ).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: "从文件导入" })).toBeTruthy();
-    expect(
-      (within(dialog).getByRole("button", { name: "添加" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
-  });
-
-  it("ss:// 文本走 node_import_text，成功提示走 toast，跳过原因用中文", async () => {
-    const bridge = makeBridge();
-    (bridge as unknown as { nodeImportText: ReturnType<typeof vi.fn> }).nodeImportText =
-      vi.fn(async () => ({
-        imported: 1,
-        skipped: [{ name: "旧节点", reason: "duplicate" }],
-        nodes: [],
-      }));
-    const { onNotice } = renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    const field = within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" });
-
-    fireEvent.change(field, { target: { value: "ss://abc\nss://def" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-
-    await waitFor(() =>
-      expect(bridge.nodeImportText).toHaveBeenCalledWith("ss://abc\nss://def"),
-    );
-    await waitFor(() =>
-      expect(onNotice).toHaveBeenCalledWith({
-        level: "info",
-        text: "已添加 1 个节点",
-      }),
-    );
-    expect(within(dialog).getByText("旧节点：已有同名节点")).toBeTruthy();
-    expect(within(dialog).queryByText("duplicate")).toBeNull();
-  });
-
-  it("导入成功后弹层里列出已添加的节点，不只报跳过的", async () => {
-    const bridge = makeBridge();
-    (bridge as unknown as { nodeImportUrl: ReturnType<typeof vi.fn> }).nodeImportUrl =
-      vi.fn(async () => ({
-        imported: 2,
-        skipped: [],
-        nodes: [importedNode("东京 01"), importedNode("新加坡 01")],
-      }));
-    renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "https://sub.example/nodes" } },
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-
-    expect(await within(dialog).findByText("已添加 2 个节点")).toBeTruthy();
-    expect(within(dialog).getByText("东京 01")).toBeTruthy();
-    expect(within(dialog).getByText("新加坡 01")).toBeTruthy();
-  });
-
-  it("重复导入同一订阅：说清都在节点池里，不再铺一屏重复行", async () => {
-    const bridge = makeBridge();
-    (bridge as unknown as { nodeImportUrl: ReturnType<typeof vi.fn> }).nodeImportUrl =
-      vi.fn(async () => ({
-        imported: 0,
-        skipped: [
-          { name: "东京 01", reason: "duplicate" },
-          { name: "新加坡 01", reason: "duplicate" },
-        ],
-        nodes: [],
-      }));
-    renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "https://sub.example/nodes" } },
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-
-    expect(
-      await within(dialog).findByText("这些节点都已经在节点池里了。"),
-    ).toBeTruthy();
-    expect(within(dialog).queryByText("东京 01：已有同名节点")).toBeNull();
-  });
-
-  it("重复导入 Clash 订阅：跳过里混着非 ss 与不支持的 cipher，仍说清都在节点池里", async () => {
-    const bridge = makeBridge();
-    (bridge as unknown as { nodeImportUrl: ReturnType<typeof vi.fn> }).nodeImportUrl =
-      vi.fn(async () => ({
-        imported: 0,
-        skipped: [
-          { name: "东京 01", reason: "duplicate" },
-          { name: null, reason: "unsupported_scheme" },
-          { name: null, reason: "unsupported_scheme" },
-          { name: "Old", reason: "unsupported_method" },
-        ],
-        nodes: [],
-      }));
-    renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "https://sub.example/clash.yaml" } },
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-
-    expect(
-      await within(dialog).findByText("这些节点都已经在节点池里了。"),
-    ).toBeTruthy();
-    expect(within(dialog).queryByText("没有添加节点")).toBeNull();
-    expect(within(dialog).queryByText(/^跳过 4 个/)).toBeNull();
-  });
-
-  it("混合结果：列出已添加的，跳过按原因汇总并可展开明细", async () => {
-    const bridge = makeBridge();
-    (bridge as unknown as { nodeImportUrl: ReturnType<typeof vi.fn> }).nodeImportUrl =
-      vi.fn(async () => ({
-        imported: 1,
-        skipped: [
-          { name: "France 01", reason: "unsupported_scheme" },
-          { name: "France 02", reason: "unsupported_scheme" },
-          { name: "Old", reason: "unsupported_method" },
-        ],
-        nodes: [importedNode("东京 01")],
-      }));
-    renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "https://sub.example/nodes" } },
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-
-    expect(await within(dialog).findByText("已添加 1 个节点")).toBeTruthy();
-    expect(within(dialog).getByText("东京 01")).toBeTruthy();
-    expect(
-      within(dialog).getByText(
-        "跳过 3 个：不是 ss:// 链接 2、加密方式或密钥不支持 1",
-      ),
-    ).toBeTruthy();
-    expect(within(dialog).getByText("France 01：不是 ss:// 链接")).toBeTruthy();
-  });
-
-  it("已连接时导入提示要重新连接后才能测速", async () => {
-    const bridge = makeBridge();
-    const { onNotice } = renderDialog({ bridge, connected: true });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "ss://abc" } },
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-
-    await waitFor(() =>
-      expect(onNotice).toHaveBeenCalledWith({
-        level: "info",
-        text: "已添加 1 个节点；重新连接后才能测速",
-      }),
-    );
-  });
-
-  it("https 订阅走 node_import_url", async () => {
-    const bridge = makeBridge();
-    const { onNotice } = renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "https://sub.example/nodes" } },
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-
-    await waitFor(() =>
-      expect(bridge.nodeImportUrl).toHaveBeenCalledWith(
-        "https://sub.example/nodes",
-      ),
-    );
-    await waitFor(() =>
-      expect(onNotice).toHaveBeenCalledWith({
-        level: "info",
-        text: "已添加 2 个节点",
-      }),
-    );
-  });
-
-  it("从文件导入：先显示文件名确认，再调 node_import_file", async () => {
-    const bridge = makeBridge();
-    (bridge as unknown as { pickNodeFile: ReturnType<typeof vi.fn> }).pickNodeFile =
-      vi.fn(async () => "/Users/me/nodes.txt");
-    const { onNotice } = renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "从文件导入" }));
-
-    expect(await within(dialog).findByText("nodes.txt")).toBeTruthy();
-    expect(bridge.nodeImportFile).not.toHaveBeenCalled();
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "导入" }));
-    await waitFor(() =>
-      expect(bridge.nodeImportFile).toHaveBeenCalledWith("/Users/me/nodes.txt"),
-    );
-    await waitFor(() =>
-      expect(onNotice).toHaveBeenCalledWith({
-        level: "info",
-        text: "已添加 1 个节点",
-      }),
-    );
-  });
-
-  it("文件导入失败按错误码给三段文案", async () => {
-    const bridge = makeBridge();
-    (bridge as unknown as { pickNodeFile: ReturnType<typeof vi.fn> }).pickNodeFile =
-      vi.fn(async () => "/Users/me/big.txt");
-    (bridge as unknown as { nodeImportFile: ReturnType<typeof vi.fn> }).nodeImportFile =
-      vi.fn(async () => {
-        throw {
-          code: "INVALID_ARGUMENT",
-          message: "file too large",
-          details: { reason: "file_too_large", max_bytes: 1048576 },
-        };
-      });
-
-    renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "从文件导入" }));
-    await within(dialog).findByText("big.txt");
-    fireEvent.click(within(dialog).getByRole("button", { name: "导入" }));
-
-    expect(
-      await within(dialog).findByText("文件太大了，最大 1 MB。换一个小一点的文件。"),
-    ).toBeTruthy();
-  });
-
-  it("http 订阅直接拒绝，不发请求", async () => {
-    const bridge = makeBridge();
-    renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "http://sub.example/nodes" } },
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-
-    expect(
-      await within(dialog).findByText("订阅地址要用 https，不能是 http。"),
-    ).toBeTruthy();
-    expect(bridge.nodeImportText).not.toHaveBeenCalled();
-    expect(bridge.nodeImportUrl).not.toHaveBeenCalled();
-  });
-});
 
 describe("手动填写段", () => {
   it("四项信息齐全后调 node_create，省略 configId，成功后关闭并提示进池", async () => {
@@ -508,18 +234,6 @@ describe("手动填写段", () => {
     ).toBeTruthy();
   });
 
-  it("切换分段不丢已填内容", () => {
-    renderDialog();
-    openManual();
-    fillManual({ name: "保留我" });
-
-    fireEvent.click(screen.getByRole("button", { name: "链接 / 订阅" }));
-    fireEvent.click(screen.getByRole("button", { name: "手动填写" }));
-
-    expect(
-      (screen.getByPlaceholderText("东京 01") as HTMLInputElement).value,
-    ).toBe("保留我");
-  });
 });
 
 describe("弹层关闭、提交态与重开", () => {
@@ -577,18 +291,13 @@ describe("弹层关闭、提交态与重开", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(4));
   });
 
-  it("重新打开回到链接段并清空表单", () => {
+  it("重新打开清空表单", () => {
     const { rerenderOpen } = renderDialog();
-    openManual();
     fillManual({ name: "保留我" });
 
     rerenderOpen(false);
     rerenderOpen(true);
 
-    expect(
-      screen.getByRole("button", { name: "链接 / 订阅" }).getAttribute("aria-pressed"),
-    ).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "手动填写" }));
     expect(
       (screen.getByPlaceholderText("东京 01") as HTMLInputElement).value,
     ).toBe("");
@@ -657,60 +366,7 @@ describe("弹层关闭、提交态与重开", () => {
   });
 });
 
-describe("切段与改输入：旧结果不残留", () => {
-  it("改链接文本会清掉上一次的跳过原因", async () => {
-    const bridge = makeBridge();
-    (bridge as unknown as { nodeImportText: ReturnType<typeof vi.fn> }).nodeImportText =
-      vi.fn(async () => ({
-        imported: 0,
-        skipped: [{ name: "旧节点", reason: "duplicate" }],
-        nodes: [],
-      }));
-    renderDialog({ bridge });
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    const field = within(dialog).getByRole("textbox", {
-      name: "节点链接或订阅地址",
-    });
-
-    fireEvent.change(field, { target: { value: "ss://a" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-    expect(await within(dialog).findByText("这些节点都已经在节点池里了。")).toBeTruthy();
-
-    fireEvent.change(field, { target: { value: "ss://b" } });
-    expect(within(dialog).queryByText("这些节点都已经在节点池里了。")).toBeNull();
-  });
-
-  it("切换分段清掉两边的错误与结果", () => {
-    const bridge = makeBridge();
-    renderDialog({ bridge });
-
-    // 链接段：http 地址报错
-    const dialog = screen.getByRole("dialog", { name: "添加节点" });
-    fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "http://sub.example/nodes" } },
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-    expect(
-      within(dialog).getByText("订阅地址要用 https，不能是 http。"),
-    ).toBeTruthy();
-
-    // 手动段：空提交报错
-    fireEvent.click(screen.getByRole("button", { name: "手动填写" }));
-    expect(
-      screen.queryByText("订阅地址要用 https，不能是 http。"),
-    ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "添加节点" }));
-    expect(screen.getByText("填一个节点名，方便在列表里认出它。")).toBeTruthy();
-
-    // 切回链接段：手动错误也清掉
-    fireEvent.click(screen.getByRole("button", { name: "链接 / 订阅" }));
-    fireEvent.click(screen.getByRole("button", { name: "手动填写" }));
-    expect(
-      screen.queryByText("填一个节点名，方便在列表里认出它。"),
-    ).toBeNull();
-  });
-
+describe("手动输入", () => {
   it("加密方式下拉与 Host 的 SUPPORTED_METHODS 逐项一致", () => {
     renderDialog();
     openManual();

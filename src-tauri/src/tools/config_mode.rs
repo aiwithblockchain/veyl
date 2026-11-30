@@ -99,7 +99,7 @@ impl Tool for ConfigSetModeTool {
         "只在用户明确要求更换接管方式时调用（例如「让所有软件都走 VPN」「改回只让设了代理的软件走」）。\
          不得为了优化网络、不得在排障时顺手切换、不得在用户没提这件事时主动建议后自行执行。\
          会把接管方式在「Tun 模式」与「Proxy 模式」之间切换，可能短暂断开当前连接，Host 会弹确认卡。\n\
-         说「Tun 模式」「Proxy 模式」；不出现 system_proxy、config id。"
+         说「Tun 模式」「Proxy 模式」；不出现 system_proxy。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -110,7 +110,6 @@ impl Tool for ConfigSetModeTool {
         json!({
             "type": "object",
             "properties": {
-                "config_id": { "type": "string" },
                 "mode": { "type": "string", "enum": ["system_proxy", "tun"] }
             },
             "required": ["mode"],
@@ -138,13 +137,13 @@ impl Tool for ConfigSetModeTool {
 
 impl ConfigSetModeTool {
     async fn run(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutcome, AivpnError> {
-        let (config_id, mode) = parse_input(&input)?;
+        let mode = parse_input(&input)?;
 
         // 第一次不带确认：未连接时服务层直接执行，正在连（含启动窗口）时回
         // `confirmation_required`。门禁与「会不会断线」的判断都在服务层，工具不先查状态。
         match self
             .services
-            .config_set_mode(config_id, &mode, false)
+            .config_set_mode(None, &mode, false)
             .await
         {
             Ok(data) => Ok(self.success_outcome(&data)),
@@ -330,7 +329,8 @@ fn mode_fact(mode: &str) -> Vec<Fact> {
     }
 }
 
-fn relink_action(error: &AivpnError) -> Option<NextAction> {    let restored = error
+fn relink_action(error: &AivpnError) -> Option<NextAction> {
+    let restored = error
         .details
         .as_ref()
         .and_then(|details| details.get("restored"))
@@ -338,27 +338,20 @@ fn relink_action(error: &AivpnError) -> Option<NextAction> {    let restored = e
     if restored != Some(false) {
         return None;
     }
-    let config_id = error
-        .details
-        .as_ref()
-        .and_then(|details| details.get("config_id"))
-        .and_then(Value::as_str);
     Some(NextAction {
         label: "重新连接".to_string(),
         tool: "VpnConnect".to_string(),
-        args: config_id
-            .map(|id| json!({ "config_id": id }))
-            .unwrap_or_else(|| json!({})),
+        args: json!({}),
     })
 }
 
-fn parse_input(input: &Value) -> Result<(Option<String>, String), AivpnError> {
+fn parse_input(input: &Value) -> Result<String, AivpnError> {
     let Some(object) = input.as_object() else {
         return Err(invalid("invalid_payload", "参数必须是一个对象"));
     };
     // 没有 confirm：确认只能由 Host 的卡片完成（tools.md §4.49）。
     for key in object.keys() {
-        if key != "config_id" && key != "mode" {
+        if key != "mode" {
             return Err(invalid(
                 "unknown_argument",
                 &format!("不支持的参数 {key}；确认由界面卡片完成"),
@@ -373,15 +366,7 @@ fn parse_input(input: &Value) -> Result<(Option<String>, String), AivpnError> {
     if !matches!(mode.as_str(), "system_proxy" | "tun") {
         return Err(invalid("invalid_connect_mode", "只支持「Tun 模式」与「Proxy 模式」两种方式"));
     }
-    let config_id = match object.get("config_id") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(value)) if !value.trim().is_empty() => {
-            Some(value.trim().to_string())
-        }
-        Some(Value::String(_)) => None,
-        Some(_) => return Err(invalid("invalid_config_id", "config_id 必须是字符串")),
-    };
-    Ok((config_id, mode))
+    Ok(mode)
 }
 
 #[cfg(test)]
@@ -406,7 +391,7 @@ mod tests {
         }
         assert_eq!(
             parse_input(&json!({ "mode": "tun" })).unwrap(),
-            (None, "tun".to_string())
+            "tun".to_string()
         );
     }
 

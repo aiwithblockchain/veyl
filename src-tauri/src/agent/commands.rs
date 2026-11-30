@@ -902,17 +902,35 @@ pub async fn my_server_sync() -> Result<Value, Value> {
 }
 
 const SERVER_SYNC_INTERVAL_KEY: &str = "server_sync_interval_minutes";
-const SERVER_SYNC_INTERVAL_DEFAULT: u16 = 240;
-const SERVER_SYNC_INTERVALS: [u16; 6] = [0, 30, 60, 240, 480, 1440];
+pub(crate) const SERVER_SYNC_INTERVAL_DEFAULT: u16 = 360;
+pub(crate) const SERVER_SYNC_INTERVALS: [u16; 6] = [0, 120, 240, 360, 600, 1440];
 
-fn parse_sync_interval(minutes: Option<&str>) -> u16 {
+pub(crate) fn parse_sync_interval(minutes: Option<&str>) -> u16 {
     minutes
         .and_then(|value| value.trim().parse::<u16>().ok())
         .filter(|value| SERVER_SYNC_INTERVALS.contains(value))
         .unwrap_or(SERVER_SYNC_INTERVAL_DEFAULT)
 }
 
-/// 节点配置同步间隔（仅 UI，契约 §7.29）。读不写库：缺失或存库值非法都按 240。
+/// 供后端刷新循环使用：直接读设置，不经过 Tauri 命令。
+pub(crate) fn sync_interval_minutes(store: &crate::store::Store) -> u16 {
+    let stored = {
+        let conn = store.conn();
+        crate::store::settings::get(&conn, SERVER_SYNC_INTERVAL_KEY)
+    };
+    let raw = match stored {
+        Ok(value) => value,
+        Err(error) => {
+            log::warn!(
+                "读取节点刷新间隔失败，按默认 {SERVER_SYNC_INTERVAL_DEFAULT} 分钟处理：{error}"
+            );
+            None
+        }
+    };
+    parse_sync_interval(raw.as_deref())
+}
+
+/// 节点配置同步间隔（仅 UI，契约 §7.29）。读不写库：缺失或存库值非法都按 360。
 #[tauri::command]
 pub async fn server_sync_interval_get() -> Result<Value, Value> {
     let Some(store) = crate::store::global() else {
@@ -932,7 +950,7 @@ pub async fn server_sync_interval_get() -> Result<Value, Value> {
     Ok(json!({ "minutes": parse_sync_interval(raw.as_deref()) }))
 }
 
-/// 节点配置同步间隔（仅 UI，契约 §7.29）。只认 0/30/60/240/480/1440，先写库成功再返回。
+/// 节点配置同步间隔（仅 UI，契约 §7.29）。只认 0/120/240/360/600/1440，先写库成功再返回。
 #[tauri::command]
 pub async fn server_sync_interval_set(minutes: Value) -> Result<Value, Value> {
     let minutes = minutes
@@ -960,6 +978,275 @@ pub async fn server_sync_interval_set(minutes: Value) -> Result<Value, Value> {
         return Err(command_error("INTERNAL", "", Value::Null));
     }
     Ok(json!({ "minutes": minutes }))
+}
+
+/// 四类节点来源的统一刷新（仅 UI，契约 §7.xx）：托管 → 试用种子 → 公开免费 → 订阅。
+///
+/// 与后台定时循环共用 `node_refresh::run_all`；类级失败进返回结果，不抛错误。
+#[tauri::command]
+pub async fn node_refresh_all(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[node_refresh_all] code=INTERNAL reason=store_unavailable");
+        // 契约 §7.40：store 不可用时 INTERNAL / internal 且 retryable = true。
+        return Err(json!({
+            "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
+            "code": "INTERNAL",
+            "message": "",
+            "retryable": true,
+            "details": { "reason": "internal" },
+            "request_id": "",
+        }));
+    };
+    // 种子刷新在已连接时只标记「有新版本」，不碰在线连接；运行态取既有状态命令。
+    let running = state
+        .services
+        .runtime_status()
+        .await
+        .ok()
+        .and_then(|value| value["state"].as_str().map(str::to_string))
+        .map(|state| state == "running" || state == "degraded")
+        .unwrap_or(false);
+    let report = crate::node_refresh::run_all(
+        store.as_ref(),
+        crate::node_refresh::Trigger::Manual,
+        running,
+    )
+    .await;
+    Ok(report.to_json())
+}
+
+/// 节点刷新的三个类开关（仅 UI，契约 §7.xx）。只读设置，不联网。
+#[tauri::command]
+pub async fn node_refresh_settings_get() -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[node_refresh_settings] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    // 两次读各自取一次连接，先间隔再开关，避免同线程重入。
+    let interval = sync_interval_minutes(store.as_ref());
+    let (servers, seed, subscriptions) = crate::node_refresh::switches(store.as_ref());
+    Ok(json!({
+        "servers_enabled": servers,
+        "seed_enabled": seed,
+        "subscriptions_enabled": subscriptions,
+        "interval_minutes": interval,
+    }))
+}
+
+/// 部分更新类开关；未提供的字段保持原值。非法值 → `INVALID_ARGUMENT / invalid_value`。
+///
+/// 先校验全部字段再写库：一个非法值不会留下半套更新。公共免费节点不在这里，
+/// 它的开关就是同意状态（`community_nodes_consent`）。
+#[tauri::command]
+pub async fn node_refresh_settings_set(
+    servers_enabled: Option<Value>,
+    seed_enabled: Option<Value>,
+    subscriptions_enabled: Option<Value>,
+) -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[node_refresh_settings] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    let updates = [
+        (
+            crate::node_refresh::SERVERS_ENABLED_KEY,
+            servers_enabled,
+        ),
+        (crate::node_refresh::SEED_ENABLED_KEY, seed_enabled),
+        (
+            crate::node_refresh::SUBSCRIPTIONS_ENABLED_KEY,
+            subscriptions_enabled,
+        ),
+    ];
+    let mut writes = Vec::new();
+    for (key, value) in updates {
+        let Some(value) = value else { continue };
+        let Some(on) = value.as_bool() else {
+            log::warn!("[node_refresh_settings] code=INVALID_ARGUMENT reason=invalid_value key={key}");
+            return Err(command_error(
+                "INVALID_ARGUMENT",
+                "",
+                json!({ "reason": "invalid_value" }),
+            ));
+        };
+        writes.push((key, on));
+    }
+    for (key, on) in writes {
+        if crate::node_refresh::set_switch(store.as_ref(), key, on).is_err() {
+            log::warn!("[node_refresh_settings] code=INTERNAL reason=store_error key={key}");
+            return Err(command_error("INTERNAL", "", Value::Null));
+        }
+    }
+    let (servers, seed, subscriptions) = crate::node_refresh::switches(store.as_ref());
+    let interval = sync_interval_minutes(store.as_ref());
+    log::info!("节点刷新开关已更新：servers={servers} seed={seed} subscriptions={subscriptions}");
+    Ok(json!({
+        "servers_enabled": servers,
+        "seed_enabled": seed,
+        "subscriptions_enabled": subscriptions,
+        "interval_minutes": interval,
+    }))
+}
+
+/// 公开免费节点状态（仅 UI，契约 §7.38）。只读：不联网、不写库。
+#[tauri::command]
+pub async fn community_nodes_status() -> Result<Value, Value> {    let Some(store) = crate::store::global() else {
+        log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    Ok(crate::community_nodes::status(&store))
+}
+
+/// 写入同意状态（仅 UI，契约 §7.38）。只写设置，不联网；导入由 `community_nodes_refresh` 完成。
+#[tauri::command]
+pub async fn community_nodes_consent_set(consent: Value) -> Result<Value, Value> {
+    let Some(consent) = consent.as_bool() else {
+        return Err(command_error(
+            "INVALID_ARGUMENT",
+            "",
+            json!({ "reason": "invalid_consent" }),
+        ));
+    };
+    let Some(store) = crate::store::global() else {
+        log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    {
+        let conn = store.conn();
+        if crate::community_nodes::set_consent(&conn, consent).is_err() {
+            log::warn!("[community_nodes] code=INTERNAL reason=store_error");
+            return Err(command_error("INTERNAL", "", Value::Null));
+        }
+    }
+    let status = crate::community_nodes::status(&store);
+    log::info!(
+        "公开节点同意状态已更新：consent={consent} node_count={}",
+        status["node_count"].as_i64().unwrap_or(0)
+    );
+    Ok(status)
+}
+
+/// 撤销同意（仅 UI，契约 §7.38）：删除全部公开节点、配置关联与凭据，停止刷新。
+///
+/// 当前节点属于公开节点、且运行时在跑时先停隧道：节点行马上要被删掉，
+/// 不停会让 sing-box 继续把流量发给一个不存在的节点。停失败只记日志，不阻断撤销。
+#[tauri::command]
+pub async fn community_nodes_revoke(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    let state = state.inner().clone();
+    if super::server_watch::runtime_is_live(&state).await
+        && running_node_is_community(&state, &store).await
+    {
+        if let Err(error) = state.services.runtime_stop(false).await {
+            log::warn!("撤销公开节点前停止运行时失败：{error}");
+        }
+    }
+    let result = crate::community_nodes::revoke(&store).map_err(|error| {
+        log::warn!("[community_nodes] code=INTERNAL reason=revoke_failed error={error}");
+        command_error("INTERNAL", &error.to_string(), json!({ "reason": "revoke_failed" }))
+    })?;
+    log::info!(
+        "公开节点已撤销：removed={}",
+        result["removed"].as_i64().unwrap_or(0)
+    );
+    Ok(result)
+}
+
+/// 运行时实际在用的节点是不是公开节点。
+///
+/// 先看运行时快照里的 `node_id`：后台刷新可能已把 `current_node_id` 回落到自有节点，
+/// 而运行配置仍停在旧公开节点上；快照里没有 `node_id` 时才回落到当前配置的选择。
+/// 读库失败按「否」处理：宁可漏停一次（撤销后连接会自然失效），也不误断用户自己的节点。
+async fn running_node_is_community(state: &AppState, store: &crate::store::Store) -> bool {
+    let runtime_node = match state.services.runtime_status().await {
+        Ok(status) => status
+            .get("node_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        Err(error) => {
+            log::warn!("撤销公开节点前读取运行时状态失败，回落到当前节点判断：{error}");
+            None
+        }
+    };
+    let conn = store.conn();
+    let node_id = match runtime_node {
+        Some(node_id) => node_id,
+        None => {
+            let current = match crate::store::configs::active(&conn) {
+                Ok(config) => config.and_then(|config| config.current_node_id),
+                Err(error) => {
+                    log::warn!("撤销公开节点前读取当前配置失败：{error}");
+                    return false;
+                }
+            };
+            match current {
+                Some(node_id) => node_id,
+                None => return false,
+            }
+        }
+    };
+    match crate::store::configs::get_node(&conn, &node_id) {
+        Ok(Some(node)) => node.source == crate::store::configs::SOURCE_COMMUNITY,
+        Ok(None) => false,
+        Err(error) => {
+            log::warn!("撤销公开节点前读取当前节点失败：{error}");
+            false
+        }
+    }
+}
+
+/// 立即刷新公开节点（仅 UI，契约 §7.38）。未同意时不联网，返回 `not_consented`。
+#[tauri::command]
+pub async fn community_nodes_refresh() -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    let minutes = sync_interval_minutes(&store);
+    log::info!("公开节点手动刷新开始：interval_minutes={minutes}");
+    let started = std::time::Instant::now();
+    let outcome = crate::community_nodes::refresh(&store).await;
+    let elapsed_ms = started.elapsed().as_millis();
+    if matches!(outcome, crate::community_nodes::Outcome::Busy) {
+        log::debug!("公开节点手动刷新跳过：reason=refresh_in_progress elapsed_ms={elapsed_ms}");
+        return Err(command_error(
+            "CONFLICT",
+            "",
+            json!({ "reason": "refresh_in_progress" }),
+        ));
+    }
+    match &outcome {
+        crate::community_nodes::Outcome::Updated {
+            node_count,
+            added,
+            removed,
+            ..
+        } => log::info!(
+            "公开节点手动刷新结束：state=updated node_count={node_count} added={added} removed={removed} elapsed_ms={elapsed_ms}"
+        ),
+        crate::community_nodes::Outcome::Unchanged { node_count } => log::info!(
+            "公开节点手动刷新结束：state=unchanged node_count={node_count} elapsed_ms={elapsed_ms}"
+        ),
+        crate::community_nodes::Outcome::Offline {
+            cached,
+            error,
+            reason,
+        } => log::warn!(
+            "公开节点手动刷新失败：state=offline cached={cached} reason={} error={error} elapsed_ms={elapsed_ms}",
+            reason.as_str()
+        ),
+        crate::community_nodes::Outcome::NotConsented => log::info!(
+            "公开节点手动刷新结束：state=not_consented elapsed_ms={elapsed_ms}"
+        ),
+        // 上面已经转成 CONFLICT 返回，这里只保证穷尽。
+        crate::community_nodes::Outcome::Busy => {}
+    }
+    Ok(crate::community_nodes::outcome_json(&outcome))
 }
 
 /// 界面「智能修复」：与 AI 工具 `NodeRotateCredentials` 共用同一个执行入口
@@ -1066,6 +1353,39 @@ pub async fn node_remove(
     .await
 }
 
+/// 节点当前是否归某个订阅管理；读库失败按 INTERNAL / store_error 返回。
+fn subscription_owner(
+    store: &crate::store::Store,
+    node_id: &str,
+) -> Result<Option<String>, Value> {
+    let conn = store.conn();
+    match crate::store::subscriptions::subscription_for_node(&conn, node_id) {
+        Ok(found) => Ok(found),
+        Err(error) => {
+            log::warn!("读取节点订阅归属失败 node={node_id}：{error}");
+            Err(json!({
+                "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
+                "code": "INTERNAL",
+                "message": "",
+                "retryable": true,
+                "details": { "reason": "store_error" },
+                "request_id": "",
+            }))
+        }
+    }
+}
+
+fn node_in_subscription_error(subscription_id: String) -> Value {
+    json!({
+        "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
+        "code": "PRECONDITION_FAILED",
+        "message": "",
+        "retryable": false,
+        "details": { "reason": "node_in_subscription", "subscription_id": subscription_id },
+        "request_id": "",
+    })
+}
+
 /// `node_remove` 的可测主体：`pause` 由调用方注入，测试不碰运行时。
 pub(crate) async fn remove_custom_node<P, PF>(
     store: &crate::store::Store,
@@ -1120,6 +1440,11 @@ where
         (node.source, node.password_ref, current.as_deref() == Some(node_id))
     };
 
+    // 订阅管理的节点整组归订阅所有：不能逐个删，只能删订阅。
+    if let Some(subscription_id) = subscription_owner(store, node_id)? {
+        return Err(node_in_subscription_error(subscription_id));
+    }
+
     if source != crate::store::configs::SOURCE_URL
         && source != crate::store::configs::SOURCE_MANUAL
     {
@@ -1136,6 +1461,12 @@ where
     // 当前节点先停隧道：删除后 current_node_id 会被置空，不能留一条指向不存在节点的连接。
     if was_current {
         pause().await;
+    }
+
+    // pause 期间订阅刷新可能刚采纳这个孤儿节点：删之前再查一次，有订阅归属就拒绝，
+    // 否则会在级联里被静默解绑。
+    if let Some(subscription_id) = subscription_owner(store, node_id)? {
+        return Err(node_in_subscription_error(subscription_id));
     }
 
     let removed = {
@@ -1542,6 +1873,91 @@ fn error_value(error: anyhow::Error) -> Value {
     }
 }
 
+// ---------- 订阅（阶段 1a，仅 UI） ----------
+
+fn subscription_store() -> Option<&'static std::sync::Arc<crate::store::Store>> {
+    crate::store::global()
+}
+
+fn subscription_store_missing() -> Value {
+    command_error("INTERNAL", "", json!({ "reason": "store_unavailable" }))
+}
+
+#[tauri::command]
+pub async fn subscription_list() -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::list_json(store).map_err(|error| {
+        command_error("INTERNAL", error, json!({ "reason": "store_error" }))
+    })
+}
+
+#[tauri::command]
+pub async fn subscription_get(subscription_id: String) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::get_json(store, &subscription_id)
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_create(
+    url: String,
+    name: Option<String>,
+) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::create(store, url, name)
+        .await
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_update(
+    subscription_id: String,
+    name: String,
+) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::rename(store, &subscription_id, &name)
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_set_enabled(
+    subscription_id: String,
+    enabled: bool,
+) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::set_enabled(store, &subscription_id, enabled)
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_refresh(subscription_id: String) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::refresh(store, &subscription_id)
+        .await
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_delete(subscription_id: String) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::delete(store, &subscription_id)
+        .map_err(|error| error.to_value())
+}
+
 /// 面板主按钮：连接。`configId` 省略时用当前激活配置。
 #[tauri::command]
 pub async fn runtime_start(
@@ -1774,7 +2190,7 @@ pub async fn config_update(
     state
         .services
         .config_update(
-            &config_id,
+            Some(&config_id),
             crate::tools::ConfigUpdateInput {
                 name,
                 routing_mode,
@@ -2111,7 +2527,7 @@ pub async fn node_switch(
 ) -> Result<Value, Value> {
     state
         .services
-        .node_switch(&config_id, &node_id)
+        .node_switch(Some(&config_id), &node_id)
         .await
         .map_err(error_value)
 }
@@ -4249,6 +4665,61 @@ mod node_remove_tests {
         assert_eq!(error["code"], "NOT_FOUND");
         assert_eq!(error["details"]["reason"], "node_not_found");
     }
+
+    /// 订阅管理的节点整组归订阅所有：逐个删被拒，带 subscription_id。
+    #[tokio::test]
+    async fn a_node_inside_a_subscription_cannot_be_removed_one_by_one() {
+        let store = seeded(SOURCE_URL, false);
+        {
+            let conn = store.conn();
+            crate::store::subscriptions::insert(
+                &conn,
+                &crate::store::subscriptions::NewSubscription {
+                    id: "sub_1",
+                    name: "A",
+                    url_ref: &crate::store::subscriptions::url_ref("sub_1"),
+                },
+            )
+            .unwrap();
+            crate::store::subscriptions::add_link(
+                &conn,
+                "sub_1",
+                &crate::store::subscriptions::Link {
+                    node_id: "nd_1".into(),
+                    remote_key: "key_1".into(),
+                    remote_name: None,
+                    position: 0,
+                },
+            )
+            .unwrap();
+        }
+
+        let error = remove_custom_node(&store, "nd_1", || async {})
+            .await
+            .unwrap_err();
+        assert_eq!(error["code"], "PRECONDITION_FAILED");
+        assert_eq!(error["details"]["reason"], "node_in_subscription");
+        assert_eq!(error["details"]["subscription_id"], "sub_1");
+        let conn = store.conn();
+        assert!(
+            configs::get_node(&conn, "nd_1").unwrap().is_some(),
+            "被拒后节点还在"
+        );
+    }
+
+    /// 没有订阅关联的历史孤儿 url 节点与 manual 节点仍可逐个删除。
+    #[tokio::test]
+    async fn an_orphan_url_node_or_a_manual_node_can_still_be_removed() {
+        for source in [SOURCE_URL, SOURCE_MANUAL] {
+            let store = seeded(source, false);
+            let value = remove_custom_node(&store, "nd_1", || async {})
+                .await
+                .unwrap();
+            assert_eq!(value["removed"], true, "source={source}");
+            let conn = store.conn();
+            assert!(configs::get_node(&conn, "nd_1").unwrap().is_none());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4744,7 +5215,7 @@ mod server_sync_settings_tests {
         }
     }
 
-    /// 缺失/非法都读 240；只认六个合法值，写入后可再读出。
+    /// 缺失/非法都读 360（6 小时）；只认六个合法值，写入后可再读出。
     #[tokio::test]
     async fn interval_defaults_validates_and_persists() {
         install_store();
@@ -4756,8 +5227,8 @@ mod server_sync_settings_tests {
         }
         assert_eq!(
             server_sync_interval_get().await.unwrap()["minutes"],
-            json!(240),
-            "缺失按 240"
+            json!(360),
+            "缺失按 360"
         );
 
         {
@@ -4766,22 +5237,23 @@ mod server_sync_settings_tests {
         }
         assert_eq!(
             server_sync_interval_get().await.unwrap()["minutes"],
-            json!(240),
-            "存库非法值按 240"
+            json!(360),
+            "存库非法值按 360"
         );
 
-        for invalid in [json!(7), json!(5), json!(15)] {
+        // 30 / 60 / 480 是旧档位，现在按非法处理、读回落默认。
+        for invalid in [json!(7), json!(5), json!(15), json!(30), json!(60), json!(480)] {
             let error = server_sync_interval_set(invalid.clone()).await.unwrap_err();
             assert_eq!(error["code"], "INVALID_ARGUMENT");
             assert_eq!(error["details"]["reason"], "invalid_interval");
             assert_eq!(
                 server_sync_interval_get().await.unwrap()["minutes"],
-                json!(240),
+                json!(360),
                 "非法入参不能改库：{invalid}"
             );
         }
 
-        for legal in [0u16, 30, 60, 240, 480, 1440] {
+        for legal in [0u16, 120, 240, 360, 600, 1440] {
             assert_eq!(
                 server_sync_interval_set(json!(legal)).await.unwrap()["minutes"],
                 json!(legal)

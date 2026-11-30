@@ -78,15 +78,16 @@ fn summarise_route_change(data: &Value) -> String {
                 match state {
                     "running" | "degraded" | "starting" | "restarting" => format!(
                         "分流模式已保存为 {mode}{targets}，但自动重连时报错；\
-                         运行时当前 state={state}，是否生效要用 RuntimeStatus 确认。"
+                         后台组件当前状态：{}，是否生效要用 RuntimeStatus 确认。",
+                        backend_state_label(state)
                     ),
                     "idle" | "stopping" => format!(
                         "分流模式已保存为 {mode}{targets}，自动重连失败，\
-                         运行时已停止（state={state}），当前没有连上。"
+                         后台组件已停止，当前没有连上。"
                     ),
                     "failed" => format!(
                         "分流模式已保存为 {mode}{targets}，自动重连失败，\
-                         运行时已失败（state=failed），当前没有连上。"
+                         后台组件启动失败，当前没有连上。"
                     ),
                     // helper 接受了启动请求，但 TUN 设备没起来：接管可能根本没发生。
                     "tun_unconfirmed" => format!(
@@ -95,7 +96,7 @@ fn summarise_route_change(data: &Value) -> String {
                     ),
                     _ => format!(
                         "分流模式已保存为 {mode}{targets}，自动重连失败，\
-                         运行时状态未知，是否生效要用 RuntimeStatus 确认。"
+                         后台组件状态未知，是否生效要用 RuntimeStatus 确认。"
                     ),
                 }
             }
@@ -203,6 +204,18 @@ fn mode_with_label(mode: &str) -> String {
     }
 }
 
+/// 后台组件四个「还活着」的状态各有含义，不能压成一句「连接中」：
+/// degraded 已连接但状态异常，starting / restarting 还没连上。
+fn backend_state_label(state: &str) -> &str {
+    match state {
+        "running" => "已连接",
+        "degraded" => "已连接（状态异常）",
+        "starting" => "连接中",
+        "restarting" => "重启中",
+        other => other,
+    }
+}
+
 fn summarise_route(data: &Value) -> String {
     let mode = data
         .get("routing_mode")
@@ -227,6 +240,11 @@ fn summarise_route(data: &Value) -> String {
         .get("effective")
         .and_then(Value::as_str)
         .unwrap_or("next_connection");
+    let effective = match effective {
+        "current_connection" => "当前连接已生效",
+        "next_connection" => "下次连接生效",
+        other => other,
+    };
     format!(
         "分流模式 {}，当前生效 {}{}。生效状态：{effective}。",
         mode_with_label(mode),
@@ -256,7 +274,7 @@ impl Tool for RouteGetTool {
     }
 
     fn description(&self) -> &str {
-        "读取一套配置的分流模式与当前是否已生效。只读，不联网。\n说「哪些软件走 VPN」「直连」，不出现分流、规则集、rule、category id。"
+        "读取当前配置的分流模式与当前是否已生效。只读，不联网。\n说「哪些软件走 VPN」「直连」，不出现分流、规则集、rule、category id。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -266,17 +284,13 @@ impl Tool for RouteGetTool {
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
-            "properties": { "config_id": { "type": "string" } },
+            "properties": {},
             "additionalProperties": false
         })
     }
 
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let config_id = match super::optional_string(&input, "config_id") {
-            Ok(value) => value,
-            Err(error) => return envelope::finish(ctx, "RouteGet", ToolOutcome::fail(error)),
-        };
-        let outcome = match self.services.route_get(config_id).await {
+    async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
+        let outcome = match self.services.route_get(None).await {
             Ok(data) => {
                 // 分流模式用机器值，界面按 mode 查本地表。
                 let mut facts = Vec::new();
@@ -341,7 +355,6 @@ impl Tool for RouteSetModeTool {
         json!({
             "type": "object",
             "properties": {
-                "config_id": { "type": "string" },
                 "mode": { "type": "string", "enum": ["direct", "proxy_all"] },
                 "confirm_reconnect": { "type": "boolean", "default": false }
             },
@@ -359,23 +372,13 @@ impl Tool for RouteSetModeTool {
                     .with_changed(Changed::None),
             );
         };
-        let config_id = match super::optional_string(&input, "config_id") {
-            Ok(value) => value,
-            Err(error) => {
-                return envelope::finish(
-                    ctx,
-                    "RouteSetMode",
-                    ToolOutcome::fail(error).with_changed(Changed::None),
-                )
-            }
-        };
         let confirm = input
             .get("confirm_reconnect")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let outcome = match self
             .services
-            .route_set_mode(config_id, mode, confirm)
+            .route_set_mode(None, mode, confirm)
             .await
         {
             Ok(data) => route_set_mode_outcome(data),
@@ -448,6 +451,7 @@ mod tests {
             text.contains("当前生效 direct（界面上的「智能」/ Smart）"),
             "{text}"
         );
+        assert!(text.contains("生效状态：当前连接已生效"), "{text}");
     }
 
     #[test]
@@ -463,37 +467,50 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("当前生效 未生效"), "{text}");
+        assert!(text.contains("生效状态：下次连接生效"), "{text}");
     }
 
     /// 重连失败时 `abort_connection` 只撤代理、不停 runtime：
-    /// 引擎还在 running 就不能说「没有连上」。
+    /// 引擎还活着就不能说「没有连上」，且四个状态各说各的。
     #[test]
-    fn a_failed_reconnect_does_not_invent_a_disconnection() {
-        let text = changed(json!({
-            "reconnect": "reconnect_failed",
-            "runtime_state": "running",
-        }));
-        assert!(!text.contains("没有连上"), "{text}");
-        assert!(text.contains("state=running"), "{text}");
-        assert!(text.contains("RuntimeStatus"), "要给出确认途径：{text}");
+    fn a_failed_reconnect_keeps_the_live_state_label() {
+        for (state, label) in [
+            ("running", "已连接"),
+            ("degraded", "已连接（状态异常）"),
+            ("starting", "连接中"),
+            ("restarting", "重启中"),
+        ] {
+            let text = changed(json!({
+                "reconnect": "reconnect_failed",
+                "runtime_state": state,
+            }));
+            assert!(!text.contains("没有连上"), "{state}: {text}");
+            assert!(
+                text.contains(&format!("后台组件当前状态：{label}")),
+                "{state}: {text}"
+            );
+            assert!(!text.contains("state="), "{state}: 不出现原始状态名：{text}");
+            assert!(text.contains("RuntimeStatus"), "{state}: 要给出确认途径：{text}");
+        }
     }
 
     #[test]
     fn a_failed_reconnect_with_a_dead_runtime_says_so() {
-        for state in ["idle", "failed"] {
+        for (state, label) in [("idle", "后台组件已停止"), ("failed", "后台组件启动失败")] {
             let text = changed(json!({
                 "reconnect": "reconnect_failed",
                 "runtime_state": state,
             }));
             assert!(text.contains("没有连上"), "{state}: {text}");
-            assert!(text.contains(&format!("state={state}")), "{state}: {text}");
+            assert!(text.contains(label), "{state}: {text}");
+            assert!(!text.contains("state="), "{state}: {text}");
         }
     }
 
     #[test]
     fn an_unknown_runtime_state_is_reported_as_unknown() {
         let text = changed(json!({ "reconnect": "reconnect_failed" }));
-        assert!(text.contains("状态未知"), "{text}");
+        assert!(text.contains("后台组件状态未知"), "{text}");
         assert!(!text.contains("没有连上"), "{text}");
     }
 

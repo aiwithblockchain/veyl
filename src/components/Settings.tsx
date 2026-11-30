@@ -9,23 +9,27 @@ import type {
   LlmProtocol,
   LlmProvider,
   LlmProviderInput,
-  MyServerAccount,
   NetworkForceResetResult,
   NetworkForceResetStep,
   SyncIntervalMinutes,
-  TrialStatusData,
 } from "../agent/bridge";
 import { DEFAULT_PROXY_PORT, isHttpUrl, isLocalEndpoint } from "../agent/bridge";
 import type {
   ConfigConnectMode,
   ConfigRouteMode,
+  NodeRefreshClassResult,
+  NodeRefreshSource,
   RuntimeView,
 } from "../agent/protocol";
+import { AGENT_EVENTS } from "../agent/protocol";
+import {
+  NODE_REFRESH_SOURCES,
+  type NodeRefreshController,
+} from "../config/useNodeRefresh";
 import { toBridgeError } from "../agent/errors";
 import { getLanguage, setLanguage, t as translate, useT } from "../i18n";
 import { errorText } from "../i18n/errorText";
 import type { MessageKey } from "../i18n";
-import { isSignedIn } from "../myservers/useMyServers";
 import { settingsConsultPrompt } from "../ai/settingsConsult";
 import { useFocusTrap } from "../ui/focus";
 import { isComposingEvent } from "../ui/ime";
@@ -82,24 +86,23 @@ interface Props {
   onSectionChange?: (section: SectionId) => void;
   /** AI 指路：section 内的 row 高亮 2 秒；row=null 只切段。 */
   point?: { section: SectionId; row: string | null; nonce: number } | null;
-  /** 只用于「连接」里的配置同步：未登录 / 账号未读回时不发账户命令。 */
-  account?: MyServerAccount | null;
   /** 更上层的全局弹层（如 AI 告警）开着：设置让出焦点陷阱，免得两层互抢 Tab。 */
   trapPaused?: boolean;
-  /** 节点配置同步：间隔档位与手动触发都由 App 持有并落库。 */
+  /** 节点刷新：间隔档位仍由 App 持有并落库。 */
   syncInterval?: SyncIntervalMinutes;
   onSyncIntervalChange?: (minutes: SyncIntervalMinutes) => void;
-  onSyncNow?: () => void;
-  syncBusy?: boolean;
-  /** 最近一次真正跑完的同步结果；换号后 App 会清空。 */
-  syncResult?: "ok" | "error" | null;
-  syncResultAt?: number | null;
   /** 间隔写库失败：在行内标一句「未保存」，不拦交互。 */
   syncIntervalUnsaved?: boolean;
-  /** 最近一次成功同步的时刻（Unix 毫秒）；null = 尚未同步。 */
+  /** 最近一次成功刷新的时刻（Unix 毫秒）；null = 从未成功。 */
   lastSyncedAt?: number | null;
-  /** 试用状态；null = 尚未读到或旧后端，按未过期处理。 */
-  trial?: TrialStatusData | null;
+  /** 统一刷新控制器：三个类开关、逐类状态与手动同步都由它提供。 */
+  nodeRefresh?: NodeRefreshController | null;
+  /** 试用已结束：「试用节点」开关置灰。 */
+  trialExpired?: boolean;
+  /** 公开免费节点是否已开启；只读展示，不给开关。 */
+  communityConsented?: boolean;
+  /** 「去控制台开启」：关闭设置并回到连接页。 */
+  onGoConsole?: () => void;
   /** 应用自动升级：版本行的手动检查与「重启并更新」。 */
   update?: AppUpdateController | null;
 }
@@ -314,16 +317,6 @@ type SeedRefreshInfo = DefaultProfileStatus & {
   replacementNodeName?: string | null;
 };
 
-type SeedPhase =
-  | { kind: "idle" }
-  | { kind: "checking" }
-  | { kind: "latest" }
-  | { kind: "updated"; added: number | null; total: number }
-  | { kind: "offline"; at: number | null }
-  | { kind: "invalid"; reason: string | null; message: string | null }
-  | { kind: "local_write" }
-  | { kind: "expired" }
-  | { kind: "failed"; message: string };
 
 export function seedTimestamp(value: string | number | null | undefined): number | null {
   if (value === null || value === undefined) return null;
@@ -373,225 +366,6 @@ export function seedSummary(info: SeedRefreshInfo | null): string {
   return `${head} · ${checked}`;
 }
 
-function seedChanged(before: SeedRefreshInfo | null, next: SeedRefreshInfo): boolean {
-  if (typeof next.changed === "boolean") return next.changed;
-  if (!before) return next.nodeCount > 0 || next.version !== null;
-  return (
-    before.version !== next.version ||
-    before.nodeCount !== next.nodeCount ||
-    before.appliedAt !== next.appliedAt
-  );
-}
-
-function seedStatusText(phase: SeedPhase, connected: boolean, nodeCount: number): string | null {
-  switch (phase.kind) {
-    case "checking":
-      return translate("settings.seed.checking");
-    case "latest":
-      return translate("settings.seed.latest");
-    case "updated": {
-      const text =
-        phase.added !== null && phase.added > 0
-          ? translate("settings.seed.updatedAdded", {
-              added: phase.added,
-              total: phase.total,
-            })
-          : translate("settings.seed.updated", { total: phase.total });
-      return connected ? `${text}${translate("settings.seed.nextConnect")}` : text;
-    }
-    case "offline":
-      return nodeCount > 0
-        ? translate("settings.seed.offlineCount", { count: nodeCount })
-        : translate("settings.seed.offline");
-    case "invalid":
-      return translate("settings.seed.invalid");
-    case "local_write":
-      return translate("settings.seed.localWrite");
-    case "expired":
-      return null;
-    case "failed":
-      return translate("settings.seed.failed");
-    default:
-      return null;
-  }
-}
-
-function seedStatusTone(phase: SeedPhase): string {
-  switch (phase.kind) {
-    case "checking":
-      return "is-muted";
-    case "latest":
-    case "updated":
-      return "is-ok";
-    case "offline":
-      return "is-warn";
-    case "invalid":
-    case "local_write":
-    case "failed":
-      return "is-error";
-    case "expired":
-      return "";
-    default:
-      return "";
-  }
-}
-
-function SeedRefreshRow({
-  bridge,
-  info,
-  onInfo,
-  connected,
-  open,
-  trial,
-}: {
-  bridge: AgentBridge;
-  info: SeedRefreshInfo | null;
-  onInfo: (next: SeedRefreshInfo) => void;
-  connected: boolean;
-  open: boolean;
-  trial: TrialStatusData | null;
-}) {
-  const t = useT();
-  const [phase, setPhase] = useState<SeedPhase>({ kind: "idle" });
-  const [removedNotice, setRemovedNotice] = useState<{
-    from: string;
-    to: string | null;
-  } | null>(null);
-  const [copyState, setCopyState] = useState<"idle" | "ok" | "error">("idle");
-  const copyTimer = useRef<number | null>(null);
-  const busy = useRef(false);
-
-  useEffect(() => {
-    if (open) return;
-    setPhase({ kind: "idle" });
-    setRemovedNotice(null);
-    setCopyState("idle");
-  }, [open]);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-    };
-  }, []);
-
-  const refresh = async () => {
-    if (busy.current) return;
-    busy.current = true;
-    const before = info;
-    setPhase({ kind: "checking" });
-    setRemovedNotice(null);
-    setCopyState("idle");
-    try {
-      const next = (await bridge.defaultProfileRefresh()) as SeedRefreshInfo;
-      onInfo(next);
-      if (next.removedNodeName) {
-        setRemovedNotice({
-          from: next.removedNodeName,
-          to: next.replacementNodeName ?? null,
-        });
-      }
-      if (next.reason === "invalid_content") {
-        setPhase({ kind: "invalid", reason: next.reason, message: null });
-      } else if (next.reason === "local_write") {
-        setPhase({ kind: "local_write" });
-      } else if (next.source === "cache" || next.reason === "offline") {
-        setPhase({ kind: "offline", at: seedCheckedAt(next) });
-      } else if (seedChanged(before, next)) {
-        setPhase({ kind: "updated", added: next.added ?? null, total: next.nodeCount });
-      } else {
-        setPhase({ kind: "latest" });
-      }
-    } catch (failure) {
-      // 试用到期不是网络失败：后端硬拦后进入本地过期态，隐藏按钮。
-      if (toBridgeError(failure).details?.reason === "trial_expired") {
-        setPhase({ kind: "expired" });
-      } else {
-        setPhase({ kind: "failed", message: toBridgeError(failure).message });
-      }
-    } finally {
-      busy.current = false;
-    }
-  };
-
-  const copyDiagnostics = async (phase: Extract<SeedPhase, { kind: "invalid" }>) => {
-    const text = JSON.stringify(
-      {
-        at: new Date().toISOString(),
-        version: info?.version ?? null,
-        node_count: info?.nodeCount ?? 0,
-        reason: phase.reason,
-        message: phase.message,
-      },
-      null,
-      2,
-    );
-    const ok = await copyText(text);
-    setCopyState(ok ? "ok" : "error");
-    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopyState("idle"), 2000);
-  };
-
-  const status = seedStatusText(phase, connected, info?.nodeCount ?? 0);
-  const checking = phase.kind === "checking";
-  const expired = trial?.state === "expired" || phase.kind === "expired";
-
-  return (
-    <div className="settings-row seed-refresh">
-      <div className="seed-refresh__main">
-        <div className="settings-row__label">{t("settings.seed.rowLabel")}</div>
-        <div className="settings-row__value">
-          {expired ? t("settings.seed.expired") : withMonoDigits(seedSummary(info))}
-        </div>
-        {!expired && status ? (
-          <p
-            className={`seed-refresh__status ${seedStatusTone(phase)}`}
-            role="status"
-            aria-live="polite"
-            title={phase.kind === "failed" ? phase.message : undefined}
-          >
-            {status}
-          </p>
-        ) : null}
-        {!expired && removedNotice ? (
-          <p className="seed-refresh__note">
-            {removedNotice.to
-              ? `${t("settings.seed.replaced", {
-                  from: removedNotice.from,
-                  to: removedNotice.to,
-                })}${connected ? t("settings.seed.replacedNext") : ""}`
-              : t("settings.seed.removedNoNodes", { from: removedNotice.from })}
-          </p>
-        ) : null}
-        {!expired && phase.kind === "invalid" ? (
-          <button
-            type="button"
-            className="seed-refresh__copy"
-            onClick={() => void copyDiagnostics(phase)}
-          >
-            {copyState === "ok"
-              ? t("chat.copy.copied")
-              : copyState === "error"
-                ? t("chat.copy.failed")
-                : t("settings.advanced.copyDiagnostics")}
-          </button>
-        ) : null}
-      </div>
-
-      {expired ? null : (
-        <div className="settings-row__aside seed-refresh__actions">
-          <button
-            type="button"
-            className="btn btn--ghost"
-            disabled={checking}
-            onClick={() => void refresh()}
-          >
-            {checking ? t("settings.seed.checkingShort") : t("settings.seed.check")}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
 
 const SECTIONS: Array<{ id: SectionId; label: MessageKey }> = [
   { id: "ai", label: "controls.ai" },
@@ -657,24 +431,6 @@ function protocolLabel(protocol: LlmProtocol): string {
   );
 }
 
-
-
-/** 只把数字送进 mono；中文和单位保持正文。 */
-function withMonoDigits(text: string) {
-  return text
-    .split(/(\d+)/)
-    .filter(Boolean)
-    .map((part, index) =>
-      /^\d+$/.test(part) ? (
-        <span key={index} className="num">
-          {part}
-        </span>
-      ) : (
-        <span key={index}>{part}</span>
-      ),
-    );
-}
-
 function emptyForm(): ProviderForm {
   return { name: "", protocol: "openai", baseUrl: "", model: "", apiKey: "", hasKey: false };
 }
@@ -704,17 +460,15 @@ export function Settings({
   onConsultAi,
   onSectionChange,
   point = null,
-  account = null,
   trapPaused = false,
-  syncInterval = 30,
+  syncInterval = 360,
   onSyncIntervalChange,
-  onSyncNow,
-  syncBusy = false,
-  syncResult = null,
-  syncResultAt = null,
   syncIntervalUnsaved = false,
   lastSyncedAt = null,
-  trial = null,
+  nodeRefresh = null,
+  trialExpired = false,
+  communityConsented = false,
+  onGoConsole,
   update = null,
 }: Props) {
   const t = useT();
@@ -738,11 +492,7 @@ export function Settings({
   const [modeBusy, setModeBusy] = useState(false);
   const [modeError, setModeError] = useState<string | null>(null);
   const [scopeError, setScopeError] = useState<string | null>(null);
-  // 节点配置同步：未登录不发账户命令（§11）；手动同步的失败要留在行内。
-  // 账户还没读回来（null）不算未登录：按钮禁用、状态保持「尚未同步」。
-  const syncSignedOut = account !== null && !isSignedIn(account);
-  const syncAccountUnknown = account === null;
-  // 「刚刚同步」满一分钟后要自己变回时间：成功后按拍重算，分钟过了就不再排。
+  // 「刚刚刷新」满一分钟后要自己变回时间：成功后按拍重算，分钟过了就不再排。
   const [syncClock, setSyncClock] = useState(() => Date.now());
   const [seedInfo, setSeedInfo] = useState<SeedRefreshInfo | null>(defaultProfile);
   const coreUpgrade = useRuntimeUpgrade({
@@ -1077,7 +827,7 @@ export function Settings({
         translate("settings.consult.fact.sync", {
           interval:
             syncInterval === 0
-              ? translate("settings.sync.manual")
+              ? translate("settings.sync.manualHint")
               : syncInterval < 60
                 ? translate("settings.sync.minutes", { count: syncInterval })
                 : translate("settings.sync.hours", { count: syncInterval / 60 }),
@@ -1732,17 +1482,199 @@ export function Settings({
       })
     : null;
 
-  const startServerSync = () => {
-    if (!onSyncNow || syncSignedOut || syncAccountUnknown) return;
-    onSyncNow();
+  const startNodeRefresh = () => {
+    if (!nodeRefresh || nodeRefresh.busy) return;
+    void nodeRefresh.sync();
   };
 
+  // 订阅开关的置灰依据：列表增减由 subscription-changed 驱动重读，不轮询。
+  const [subscriptionCount, setSubscriptionCount] = useState<number | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!open) return;
+    // 轻量测试桩可能不带订阅命令：拿不到列表就不做置灰判断。
+    if (
+      typeof bridge.subscriptionList !== "function" ||
+      typeof bridge.subscribe !== "function"
+    ) {
+      setSubscriptionCount(null);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      void bridge
+        .subscriptionList()
+        .then((data) => {
+          if (!cancelled) setSubscriptionCount(data.subscriptions.length);
+        })
+        .catch(() => {
+          if (!cancelled) setSubscriptionCount(null);
+        });
+    };
+    load();
+    const unsubscribe = bridge.subscribe((event) => {
+      if (event.name === AGENT_EVENTS.subscriptionChanged) load();
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [open, bridge]);
+
+  const skipText = (reason: string | null): MessageKey => {
+    switch (reason) {
+      case "signed_out":
+        return "settings.sync.skip.signedOut";
+      case "trial_expired":
+        return "settings.sync.skip.trialExpired";
+      case "not_consented":
+        return "settings.sync.skip.notConsented";
+      case "disabled":
+        return "settings.sync.skip.disabled";
+      case "no_subscriptions":
+        return "settings.sync.skip.noSubscriptions";
+      case "in_flight":
+        return "settings.sync.skip.inFlight";
+      case "account_changed":
+        return "settings.sync.skip.accountChanged";
+      default:
+        return "settings.sync.state.skipped";
+    }
+  };
+
+  const classValue = (result: NodeRefreshClassResult): string => {
+    switch (result.state) {
+      case "updated":
+        // 用本轮增删；node_count 对订阅是去重总量，不能拿来当变化数。
+        if (result.added > 0 && result.removed > 0) {
+          return t("settings.sync.state.addedRemoved", {
+            added: result.added,
+            removed: result.removed,
+          });
+        }
+        if (result.added > 0) {
+          return t("settings.sync.state.updated", { count: result.added });
+        }
+        if (result.removed > 0) {
+          return t("settings.sync.state.removed", { count: result.removed });
+        }
+        // 状态是 updated 但节点数没变（如只换了端口 / 密码）：仍是「有更新」。
+        return t("settings.sync.state.updatedGeneric");
+      case "unchanged":
+        return t("settings.sync.state.unchanged");
+      case "skipped":
+        return t(skipText(result.reason));
+      case "offline":
+        return t("settings.sync.state.offline");
+      case "invalid":
+        return t("settings.sync.state.invalid");
+      case "error":
+        return result.reason === "local_write"
+          ? t("settings.sync.state.localWrite")
+          : t("settings.sync.state.error");
+    }
+  };
+
+  const refreshRowText = (source: NodeRefreshSource): string => {
+    const row = nodeRefresh?.rows[source];
+    if (!row || row.phase === "waiting") return t("settings.sync.state.waiting");
+    if (row.phase === "running") return t("settings.sync.state.syncing");
+    return row.result
+      ? classValue(row.result)
+      : t("settings.sync.state.skipped");
+  };
+
+  const refreshRowTone = (source: NodeRefreshSource): string => {
+    const result = nodeRefresh?.rows[source].result;
+    if (!result) return "";
+    if (result.state === "updated") return "is-ok";
+    if (
+      result.state === "offline" ||
+      result.state === "invalid" ||
+      result.state === "error"
+    ) {
+      return "is-error";
+    }
+    return "";
+  };
+
+  const refreshSummary: string | null = (() => {
+    const summary = nodeRefresh?.summary;
+    if (!summary) return null;
+    switch (summary.kind) {
+      case "background":
+        return t("settings.sync.summary.background");
+      case "updated":
+        if (summary.added > 0 && summary.removed > 0) {
+          return t("settings.sync.summary.updatedRemoved", {
+            added: summary.added,
+            removed: summary.removed,
+          });
+        }
+        if (summary.added > 0) {
+          return t("settings.sync.summary.updated", { count: summary.added });
+        }
+        if (summary.removed > 0) {
+          return t("settings.sync.summary.removed", {
+            count: summary.removed,
+          });
+        }
+        return t("settings.sync.summary.updatedGeneric");
+      case "failed":
+        return t("settings.sync.summary.failed", { count: summary.count });
+      case "skipped":
+        return t("settings.sync.summary.skipped");
+      case "unchanged":
+        return t("settings.sync.summary.unchanged");
+    }
+  })();
+
+  const refreshLabels: Record<NodeRefreshSource, MessageKey> = {
+    servers: "settings.sync.enable.servers",
+    seed: "settings.sync.enable.seed",
+    community: "settings.sync.enable.community",
+    subscriptions: "settings.sync.enable.subscriptions",
+  };
+  const refreshSettings = nodeRefresh?.settings ?? null;
+  const refreshBusy = nodeRefresh?.busy ?? false;
+  const switchPending = (nodeRefresh?.pendingSwitch ?? null) !== null;
+  const serversEnabled = refreshSettings?.servers_enabled ?? true;
+  const seedEnabled = refreshSettings?.seed_enabled ?? true;
+  const subscriptionsEnabled = refreshSettings?.subscriptions_enabled ?? true;
+  const noSubscriptions = subscriptionCount === 0;
+
+  const renderSwitch = (
+    key: "servers_enabled" | "seed_enabled" | "subscriptions_enabled",
+    label: MessageKey,
+    checked: boolean,
+    disabled: boolean,
+    hint: MessageKey | null,
+  ) => (
+    <div className="settings-sync__switch-row">
+      <span className="settings-sync__switch-label">{t(label)}</span>
+      <span className="settings-sync__switch-side">
+        {hint ? <span className="settings-sync__hint">{t(hint)}</span> : null}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          aria-label={t(label)}
+          className={`settings-switch ${checked ? "is-on" : ""}`}
+          disabled={switchPending || disabled || !nodeRefresh}
+          onClick={() => void nodeRefresh?.setEnabled(key, !checked)}
+        >
+          <span className="settings-switch__knob" aria-hidden="true" />
+        </button>
+      </span>
+    </div>
+  );
+
   const syncFresh = lastSyncedAt !== null && syncClock - lastSyncedAt < 60_000;
-  // 进行中不改值槽：只有按钮写「同步中…」，值槽仍显示上一次成功的时间。
-  const syncStatusText = syncSignedOut
-    ? t("settings.sync.needLogin")
-    : lastSyncedAt === null
-      ? t("settings.sync.never")
+  // 没有任何一类成功过就不显示时间；进行中也不改值槽。
+  const syncStatusText =
+    lastSyncedAt === null
+      ? ""
       : syncFresh
         ? t("settings.sync.justNow")
         : t("settings.sync.lastSynced", {
@@ -2233,57 +2165,149 @@ export function Settings({
               <p className="settings-note">{t("settings.connection.noConfig")}</p>
             ) : null}
 
-            <div className="settings-row" {...pointAttrs("connection.sync")}>
-              <div>
-                <div className="settings-row__label">{t("settings.sync.rowLabel")}</div>
-                {syncIntervalUnsaved ? (
-                  <div className="settings-row__value">
-                    {t("settings.sync.unsaved")}
+            <div
+              className="settings-row settings-row--stack settings-sync__row"
+              {...pointAttrs("connection.sync")}
+            >
+              <div className="settings-sync__head">
+                <div>
+                  <div className="settings-row__label">
+                    {t("settings.sync.rowLabel")}
                   </div>
+                  {syncIntervalUnsaved ? (
+                    <div className="settings-row__value">
+                      {t("settings.sync.unsaved")}
+                    </div>
+                  ) : null}
+                  {syncStatusText ? (
+                    <div className="settings-row__value" aria-live="polite">
+                      {syncStatusText}
+                    </div>
+                  ) : null}
+                </div>
+                <div className="settings-row__aside">
+                  <select
+                    className="settings-sync__select"
+                    aria-label={t("settings.sync.interval")}
+                    value={syncInterval}
+                    disabled={!onSyncIntervalChange}
+                    onChange={(event) =>
+                      onSyncIntervalChange?.(
+                        Number(event.target.value) as SyncIntervalMinutes,
+                      )
+                    }
+                  >
+                    <option value={0}>{t("settings.sync.manualHint")}</option>
+                    {([2, 4, 6, 10, 24] as const).map((hours) => (
+                      <option key={hours} value={hours * 60}>
+                        {t("settings.sync.hours", { count: hours })}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    disabled={refreshBusy || !nodeRefresh}
+                    aria-busy={refreshBusy || undefined}
+                    onClick={startNodeRefresh}
+                  >
+                    {refreshBusy
+                      ? t("settings.sync.busy")
+                      : t("settings.sync.now")}
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-sync__body">
+                {renderSwitch(
+                  "servers_enabled",
+                  "settings.sync.enable.servers",
+                  serversEnabled,
+                  false,
+                  null,
+                )}
+                {renderSwitch(
+                  "seed_enabled",
+                  "settings.sync.enable.seed",
+                  seedEnabled,
+                  trialExpired,
+                  trialExpired ? "settings.sync.enable.seedOff" : null,
+                )}
+                {renderSwitch(
+                  "subscriptions_enabled",
+                  "settings.sync.enable.subscriptions",
+                  subscriptionsEnabled,
+                  noSubscriptions,
+                  noSubscriptions ? "settings.sync.enable.subsOff" : null,
+                )}
+
+                <div className="settings-sync__community">
+                  {communityConsented ? (
+                    <span>{t("settings.sync.community.on")}</span>
+                  ) : (
+                    <>
+                      <span>{t("settings.sync.community.off")}</span>
+                      {onGoConsole ? (
+                        <button
+                          type="button"
+                          className="settings-sync__link"
+                          onClick={onGoConsole}
+                        >
+                          {t("settings.sync.community.go")}
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+
+                {nodeRefresh?.hasRound ? (
+                  <ul className="settings-sync__classes" aria-live="polite">
+                    {NODE_REFRESH_SOURCES.map((source) => (
+                      <li key={source} className="settings-sync__class">
+                        <span className="settings-sync__class-label">
+                          {t(refreshLabels[source])}
+                        </span>
+                        <span
+                          className={`settings-sync__class-value ${refreshRowTone(
+                            source,
+                          )}`.trim()}
+                        >
+                          {refreshRowText(source)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 ) : null}
-                {syncResult === "error" &&
-                syncResultAt !== null &&
-                !syncSignedOut &&
-                !syncBusy ? (
-                  <p className="settings-feedback settings-feedback--error" role="alert">
+
+                {refreshSummary ? (
+                  <p
+                    className={`settings-feedback ${
+                      nodeRefresh?.summary?.kind === "failed"
+                        ? "settings-feedback--error"
+                        : "settings-feedback--ok"
+                    }`}
+                    role="status"
+                  >
+                    {refreshSummary}
+                  </p>
+                ) : null}
+
+                {nodeRefresh?.error ? (
+                  <p
+                    className="settings-feedback settings-feedback--error"
+                    role="alert"
+                  >
                     {t("settings.sync.failed")}
                   </p>
                 ) : null}
-              </div>
-              <div className="settings-row__aside">
-                <span className="settings-row__value" aria-live="polite">
-                  {syncStatusText}
-                </span>
-                <select
-                  className="settings-sync__select"
-                  aria-label={t("settings.sync.interval")}
-                  value={syncInterval}
-                  disabled={!onSyncIntervalChange}
-                  onChange={(event) =>
-                    onSyncIntervalChange?.(
-                      Number(event.target.value) as SyncIntervalMinutes,
-                    )
-                  }
-                >
-                  <option value={0}>{t("settings.sync.manual")}</option>
-                  <option value={30}>
-                    {t("settings.sync.minutes", { count: 30 })}
-                  </option>
-                  {([1, 4, 8, 24] as const).map((hours) => (
-                    <option key={hours} value={hours * 60}>
-                      {t("settings.sync.hours", { count: hours })}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn btn--ghost"
-                  disabled={syncBusy || !onSyncNow || syncSignedOut || syncAccountUnknown}
-                  aria-busy={syncBusy || undefined}
-                  onClick={startServerSync}
-                >
-                  {syncBusy ? t("settings.sync.busy") : t("settings.sync.now")}
-                </button>
+                {nodeRefresh?.settingsError ? (
+                  <p
+                    className="settings-feedback settings-feedback--error"
+                    role="alert"
+                  >
+                    {t("settings.sync.settingsFailed")}
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -2416,17 +2440,6 @@ export function Settings({
                 </div>
               </div>
               )
-            ) : null}
-
-            {connectMode ? (
-              <SeedRefreshRow
-                bridge={bridge}
-                info={seedInfo}
-                onInfo={setSeedInfo}
-                connected={connected}
-                open={open}
-                trial={trial}
-              />
             ) : null}
 
           </section>

@@ -450,7 +450,7 @@ describe("咨询 AI 的提示词", () => {
     expect(prompt).toContain("接管方式：Proxy 模式");
     expect(prompt).toContain("流量范围：全局");
     expect(prompt).toContain("本地代理端口：7891");
-    expect(prompt).toContain("节点配置同步间隔：30 分钟");
+    expect(prompt).toContain("节点刷新间隔：6 小时");
     // 不再反问模块，也不留占位符。
     expect(prompt).not.toContain("想咨询哪个模块");
     expect(prompt).not.toMatch(/\{\w+\}/);

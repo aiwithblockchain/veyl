@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -160,6 +160,14 @@ pub struct AuthState {
     /// Optional 0600 file so a restart cannot reopen the 60-second replay
     /// window. None in the demo/serve helpers.
     replay_path: Option<PathBuf>,
+    /// Outcome of `with_store`'s load, held until `with_health` attaches the
+    /// table: the load happens first, but the read failure must still reach
+    /// `get_status`. `None` when nothing was loaded (`new`, or no store).
+    replay_load: Option<Result<(), String>>,
+    /// Set by the daemon so a replay-set write failure is visible in
+    /// `get_status` (a silent failure means old tickets can be replayed after
+    /// a restart).
+    health: Option<Arc<crate::health::Health>>,
 }
 
 impl AuthState {
@@ -170,6 +178,8 @@ impl AuthState {
             server_id: server_id.into(),
             executed: Mutex::new(HashMap::new()),
             replay_path: None,
+            replay_load: None,
+            health: None,
         }
     }
 
@@ -180,14 +190,38 @@ impl AuthState {
         server_id: impl Into<String>,
         replay_path: PathBuf,
     ) -> Self {
-        let executed = load_replay(&replay_path);
+        let (executed, load_outcome) = load_replay(&replay_path);
         Self {
             verifying_key,
             ops_verifying_key: None,
             server_id: server_id.into(),
             executed: Mutex::new(executed),
             replay_path: Some(replay_path),
+            replay_load: Some(load_outcome),
+            health: None,
         }
+    }
+
+    /// Record replay-set read/persist outcomes in the shared health table.
+    /// The load ran in `with_store`, before this table existed, so its outcome
+    /// is replayed here.
+    pub fn with_health(mut self, health: Arc<crate::health::Health>) -> Self {
+        if let Some(outcome) = self.replay_load.take() {
+            let now = now_unix();
+            if let Err(e) = outcome {
+                // The load finished — the set was reset, which is the designed
+                // behaviour, not a hang — so the row goes green afterwards and
+                // keeps the failure in `total`/`last_failure_at`.
+                health.record(
+                    crate::health::HealthKey::JtiRead,
+                    now,
+                    &format!("load jti: {e}"),
+                );
+            }
+            health.record_success(crate::health::HealthKey::JtiRead, now);
+        }
+        self.health = Some(health);
+        self
     }
 
     /// Trust a second key for read-only ops tickets. If the control plane hands
@@ -288,8 +322,22 @@ impl AuthState {
         executed.insert(payload.jti.clone(), payload.exp);
         cap_replay(&mut executed);
         if let Some(path) = &self.replay_path {
-            if let Err(e) = persist_replay(path, &executed) {
-                tracing::error!(error = %e, "failed to persist the jti replay set");
+            match persist_replay(path, &executed) {
+                Ok(()) => {
+                    if let Some(health) = &self.health {
+                        health.record_success(crate::health::HealthKey::JtiWrite, now);
+                    }
+                }
+                Err(e) => {
+                    if let Some(health) = &self.health {
+                        health.record(
+                            crate::health::HealthKey::JtiWrite,
+                            now,
+                            &format!("persist jti: {e}"),
+                        );
+                    }
+                    tracing::error!(error = %e, "failed to persist the jti replay set");
+                }
             }
         }
         Ok(())
@@ -300,11 +348,14 @@ impl AuthState {
     }
 }
 
-fn load_replay(path: &Path) -> HashMap<String, u64> {
+/// Load the replay set, reporting the outcome alongside the map so the caller
+/// can put a load failure into the health table once it has one. A missing
+/// file is the normal first run, not a failure.
+fn load_replay(path: &Path) -> (HashMap<String, u64>, Result<(), String>) {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         // No file yet: the normal first-run path.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (HashMap::new(), Ok(())),
         // Anything else means the replay set could not be loaded. Say so — an
         // empty set that nobody noticed lets recent jtis be replayed after a
         // restart.
@@ -314,18 +365,18 @@ fn load_replay(path: &Path) -> HashMap<String, u64> {
                 path = %path.display(),
                 "could not load the jti replay set; starting empty"
             );
-            return HashMap::new();
+            return (HashMap::new(), Err(e.to_string()));
         }
     };
     match serde_json::from_str::<HashMap<String, u64>>(&text) {
         Ok(mut map) => {
             let now = now_unix();
             map.retain(|_, exp| *exp > now);
-            map
+            (map, Ok(()))
         }
         Err(e) => {
             tracing::warn!(error = %e, path = %path.display(), "ignoring unreadable jti replay file");
-            HashMap::new()
+            (HashMap::new(), Err(e.to_string()))
         }
     }
 }
@@ -361,6 +412,10 @@ fn persist_replay(path: &Path, map: &HashMap<String, u64>) -> anyhow::Result<()>
         }
         let mut file = options.open(&tmp)?;
         file.write_all(text.as_bytes())?;
+        // Same reason as `StateStore::save`: a rename can land while the tmp
+        // file is still truncated on disk after a power cut.
+        file.sync_all()
+            .with_context(|| format!("fsync {}", tmp.display()))?;
     }
     #[cfg(unix)]
     {
@@ -368,6 +423,10 @@ fn persist_replay(path: &Path, map: &HashMap<String, u64>) -> anyhow::Result<()>
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     }
     std::fs::rename(&tmp, path)?;
+    // Best effort: without it the rename itself can be lost.
+    if let Some(parent) = path.parent() {
+        crate::state::sync_dir(parent);
+    }
     Ok(())
 }
 
@@ -543,14 +602,17 @@ mod tests {
         let dir = tmpdir("replay-load");
 
         // Missing: the normal first-run path, no file at all.
-        assert!(load_replay(&dir.join("absent.json")).is_empty());
+        let (map, outcome) = load_replay(&dir.join("absent.json"));
+        assert!(map.is_empty() && outcome.is_ok());
 
         // Unreadable for another reason: a path under a regular file. It still
         // yields an empty set — there is nothing else to do — but the failure
         // is logged instead of passing as "no replay entries yet".
         let blocker = dir.join("blocker");
         std::fs::write(&blocker, b"x").unwrap();
-        assert!(load_replay(&blocker.join("jti.json")).is_empty());
+        let (map, outcome) = load_replay(&blocker.join("jti.json"));
+        assert!(map.is_empty());
+        assert!(outcome.is_err(), "an unreadable set must be reported");
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -698,5 +760,99 @@ mod tests {
                 .unwrap_err(),
             AuthError::BadSignature
         );
+    }
+
+    #[test]
+    fn jti_write_outcomes_are_recorded() {
+        let sk = key();
+        let dir = tmpdir("jti-health");
+        let path = dir.join("jtis.json");
+        let health = Arc::new(crate::health::Health::new());
+        let auth = AuthState::with_store(sk.verifying_key(), "srv_1", path.clone())
+            .with_health(health.clone());
+        let row = || {
+            health
+                .entries()
+                .into_iter()
+                .find(|(k, _)| *k == crate::health::HealthKey::JtiWrite)
+                .map(|(_, entry)| entry)
+                .expect("jti_write is wired")
+        };
+
+        let p = auth
+            .verify(&mint_token(&sk, "srv_1", "j1", now_unix() + 60))
+            .unwrap()
+            .payload;
+        auth.consume_jti(&p).unwrap();
+        assert_eq!(row().count, 0);
+        assert!(row().last_ok_at > 0, "a written replay set is a success");
+
+        // The replay path becomes a directory: the write fails, the tool call
+        // still goes through, and the failure is visible.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        let p2 = auth
+            .verify(&mint_token(&sk, "srv_1", "j2", now_unix() + 60))
+            .unwrap()
+            .payload;
+        auth.consume_jti(&p2).unwrap();
+        assert_eq!(row().count, 1);
+        assert_eq!(row().total, 1);
+        assert!(row().last_error.contains("persist jti"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn entry(
+        health: &crate::health::Health,
+        key: crate::health::HealthKey,
+    ) -> crate::health::HealthEntry {
+        health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, entry)| entry)
+            .expect("key is wired")
+    }
+
+    #[test]
+    fn a_loaded_replay_set_stamps_a_read_success() {
+        let dir = tmpdir("jti-read-ok");
+        let path = dir.join("jtis.json");
+        std::fs::write(&path, format!(r#"{{"live":{}}}"#, now_unix() + 60)).unwrap();
+        let health = Arc::new(crate::health::Health::new());
+
+        let auth =
+            AuthState::with_store(key().verifying_key(), "srv_1", path).with_health(health.clone());
+
+        assert_eq!(auth.executed_count(), 1);
+        let row = entry(&health, crate::health::HealthKey::JtiRead);
+        assert_eq!(row.count, 0);
+        assert_eq!(row.total, 0);
+        assert!(row.last_ok_at > 0);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_corrupt_replay_file_keeps_the_failure_after_the_load_finishes() {
+        let dir = tmpdir("jti-read-bad");
+        let path = dir.join("jtis.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let health = Arc::new(crate::health::Health::new());
+
+        let auth =
+            AuthState::with_store(key().verifying_key(), "srv_1", path).with_health(health.clone());
+
+        // The reset is the designed behaviour: the process carries on with an
+        // empty set, so the row is green — but the failure stays in the totals.
+        assert_eq!(auth.executed_count(), 0);
+        let row = entry(&health, crate::health::HealthKey::JtiRead);
+        assert_eq!(row.count, 0, "the load finished; the row is not stuck red");
+        assert_eq!(row.total, 1);
+        assert!(row.last_failure_at > 0);
+        assert!(row.last_ok_at > 0);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

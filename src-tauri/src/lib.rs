@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod catalog;
 pub mod claurst_session;
+pub mod community_nodes;
 pub mod config;
 pub mod control_plane;
 pub mod i18n;
@@ -15,6 +16,7 @@ pub mod log_paths;
 pub mod veyl_paths;
 pub mod net_reset;
 pub mod netcfg;
+pub mod node_refresh;
 pub mod nodes;
 pub mod probe;
 pub mod proxy;
@@ -25,6 +27,7 @@ pub mod rules;
 pub mod secrets;
 pub mod seed;
 pub mod store;
+pub mod subscriptions;
 pub mod tools;
 pub mod trial;
 pub mod tun;
@@ -359,35 +362,25 @@ pub fn run() {
                 Err(error) => log::warn!("规则数据未就绪：{error}"),
             }
 
-            // 默认节点刷新：首次没有缓存时立即拉取；有缓存时启动 5 分钟后
-            // 再检查，之后每 6 小时一次。失败保留缓存，不阻塞启动。
+            // 节点刷新：四类来源（托管 / 试用种子 / 公开免费 / 订阅）由同一编排调度。
+            // 「手动」档（0）完全不自动跑；非 0 档每类按各自的持久时间戳判到期，
+            // 重启不会重复拉取。循环仍每分钟醒来一次，让设置改动下一轮生效。
             let refresh_store = Arc::clone(&setup_store);
             let refresh_manager = Arc::clone(&recovery_parts.manager);
             tauri::async_runtime::spawn(async move {
-                // 判「内容能不能用」，不是「行在不在」：
-                // `secrets.enc` 丢过之后元数据还在，只看行会误判成「有缓存」，
-                // 于是白等 5 分钟才去修。和 `seed::refresh` 里那三处是同一个判据。
-                let has_cache = crate::seed::load_nodes(&refresh_store).is_some();
-                if has_cache {
-                    tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
-                }
                 loop {
                     let running = matches!(
                         refresh_manager.status().await.state,
                         crate::runtime::RuntimeState::Running
                             | crate::runtime::RuntimeState::Degraded
                     );
-                    match crate::seed::refresh(&refresh_store, running, false).await {
-                        crate::seed::RefreshOutcome::Offline { cached, error, .. } => {
-                            log::warn!("默认节点刷新失败（cached={cached}）：{error}")
-                        }
-                        // 到期只停更新，不永久退出循环：本地重置试用后无需重启即可恢复。
-                        crate::seed::RefreshOutcome::TrialExpired => {
-                            log::info!("试用已过期，种子刷新暂停")
-                        }
-                        outcome => log::info!("默认节点刷新：{outcome:?}"),
-                    }
-                    tokio::time::sleep(crate::seed::REFRESH_INTERVAL).await;
+                    let _ = crate::node_refresh::run_all(
+                        refresh_store.as_ref(),
+                        crate::node_refresh::Trigger::Scheduled,
+                        running,
+                    )
+                    .await;
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 }
             });
 
@@ -440,6 +433,13 @@ pub fn run() {
                 agent::commands::my_server_sync,
                 agent::commands::server_sync_interval_get,
                 agent::commands::server_sync_interval_set,
+                agent::commands::node_refresh_all,
+                agent::commands::node_refresh_settings_get,
+                agent::commands::node_refresh_settings_set,
+                agent::commands::community_nodes_status,
+                agent::commands::community_nodes_consent_set,
+                agent::commands::community_nodes_revoke,
+                agent::commands::community_nodes_refresh,
                 agent::commands::node_rotate_credentials,
                 agent::commands::node_upgrade_singbox,
                 probe::node_probe_reachability,
@@ -461,6 +461,13 @@ pub fn run() {
                 agent::commands::my_server_wallet,
                 agent::commands::my_server_billing_ledger,
                 agent::commands::my_server_topup,
+                agent::commands::subscription_list,
+                agent::commands::subscription_get,
+                agent::commands::subscription_create,
+                agent::commands::subscription_update,
+                agent::commands::subscription_set_enabled,
+                agent::commands::subscription_refresh,
+                agent::commands::subscription_delete,
                 agent::commands::runtime_start,
                 agent::commands::runtime_stop,
                 agent::commands::core_info,
@@ -550,6 +557,13 @@ pub fn run() {
                 agent::commands::my_server_sync,
                 agent::commands::server_sync_interval_get,
                 agent::commands::server_sync_interval_set,
+                agent::commands::node_refresh_all,
+                agent::commands::node_refresh_settings_get,
+                agent::commands::node_refresh_settings_set,
+                agent::commands::community_nodes_status,
+                agent::commands::community_nodes_consent_set,
+                agent::commands::community_nodes_revoke,
+                agent::commands::community_nodes_refresh,
                 agent::commands::node_rotate_credentials,
                 agent::commands::node_upgrade_singbox,
                 probe::node_probe_reachability,
@@ -571,6 +585,13 @@ pub fn run() {
                 agent::commands::my_server_wallet,
                 agent::commands::my_server_billing_ledger,
                 agent::commands::my_server_topup,
+                agent::commands::subscription_list,
+                agent::commands::subscription_get,
+                agent::commands::subscription_create,
+                agent::commands::subscription_update,
+                agent::commands::subscription_set_enabled,
+                agent::commands::subscription_refresh,
+                agent::commands::subscription_delete,
                 agent::commands::runtime_start,
                 agent::commands::runtime_stop,
                 agent::commands::core_info,
@@ -643,7 +664,13 @@ pub fn run() {
                 let handled = handler(invoke);
                 let elapsed = started.elapsed().as_millis();
                 if handled {
-                    log::debug!("命令 {command} {elapsed}ms args={args}");
+                    // runtime_status 是前端每 10 秒一次的轮询，降到 trace 免得刷满；
+                    // 其它命令保持 debug。
+                    if command == "runtime_status" {
+                        log::trace!("命令 {command} {elapsed}ms args={args}");
+                    } else {
+                        log::debug!("命令 {command} {elapsed}ms args={args}");
+                    }
                 } else {
                     log::warn!("命令 {command} 没有对应的处理函数");
                 }

@@ -3,12 +3,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { getAgentBridge } from "./agent";
-import type { LlmProvider } from "./agent/bridge";
+import type { LlmProvider, NodeRefreshReport } from "./agent/bridge";
 import { AGENT_EVENTS, CONTRACT_VERSION } from "./agent/protocol";
 import type {
   AgentEvent,
   ConfigDetail,
   ConfigSummary,
+  NodeRefreshClassResult,
+  NodeRefreshSource,
+  NodeRefreshState,
   NodeSummary,
 } from "./agent/protocol";
 
@@ -249,11 +252,10 @@ describe("设置 → 咨询 AI", () => {
 });
 
 describe("节点卡 → 添加节点", () => {
-  it("导入落到当前配置，主界面节点数随之变化", async () => {
+  it("手动添加落到当前配置，主界面节点数随之变化", async () => {
     let detail: ConfigDetail = DETAIL;
     vi.spyOn(bridge, "configDetail").mockImplementation(async () => detail);
-    vi.spyOn(bridge, "nodeImportText").mockImplementation(async (text) => {
-      expect(text).toBe("ss://new");
+    vi.spyOn(bridge, "nodeCreate").mockImplementation(async (input) => {
       detail = {
         ...detail,
         node_count: 2,
@@ -264,7 +266,7 @@ describe("节点卡 → 添加节点", () => {
           name: AGENT_EVENTS.nodeListChanged,
           payload: {
             contract_version: CONTRACT_VERSION,
-            reason: "url_import",
+            reason: "manual_create",
             config_id: CONFIG_ID,
             node_count_total: 2,
             changed_node_ids: [NODE2.node_id],
@@ -272,7 +274,13 @@ describe("节点卡 → 添加节点", () => {
           },
         });
       });
-      return { imported: 1, skipped: [], nodes: [NODE2] };
+      return {
+        ...NODE2,
+        name: input.name,
+        server: input.server,
+        port: input.port,
+        method: input.method,
+      };
     });
 
     render(<App />);
@@ -282,24 +290,40 @@ describe("节点卡 → 添加节点", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "添加节点" });
     fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "ss://new" } },
+      within(dialog).getByRole("textbox", { name: "节点名" }),
+      { target: { value: "大阪 02" } },
     );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+    fireEvent.change(
+      within(dialog).getByPlaceholderText("example.com 或 1.2.3.4"),
+      { target: { value: "203.0.113.2" } },
+    );
+    fireEvent.change(within(dialog).getByPlaceholderText("8388"), {
+      target: { value: "8388" },
+    });
+    fireEvent.change(within(dialog).getByPlaceholderText("连接密码"), {
+      target: { value: "secret" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加节点" }));
 
     await waitFor(() =>
-      expect(bridge.nodeImportText).toHaveBeenCalledWith("ss://new"),
+      expect(bridge.nodeCreate).toHaveBeenCalledWith({
+        name: "大阪 02",
+        server: "203.0.113.2",
+        port: 8388,
+        method: "aes-256-gcm",
+        password: "secret",
+      }),
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
 
     await waitFor(() => {
       expect(screen.getByText("大阪 02")).toBeTruthy();
       const nodeCard = document.querySelector(
-        ".stage-card:not(.stage-card--free)",
+        ".stage-card",
       );
       expect(
         nodeCard?.querySelector(".stage-card__sub")?.textContent,
-      ).toContain("1 个节点");
+      ).toContain("2 个节点");
     });
   }, 15_000);
 });
@@ -392,7 +416,7 @@ describe("settings-point（AI 指路）", () => {
   }, 15_000);
 });
 
-describe("设置页试用节点到期", () => {
+describe("设置页不再单列试用节点", () => {
   const EXPIRED = {
     state: "expired" as const,
     started_at: new Date(0).toISOString(),
@@ -400,66 +424,19 @@ describe("设置页试用节点到期", () => {
     remaining_ms: 0,
     seed_node_count: 0,
   };
-  const ACTIVE = {
-    state: "active" as const,
-    started_at: new Date(0).toISOString(),
-    expires_at: new Date(7 * 86_400_000).toISOString(),
-    remaining_ms: 7 * 86_400_000,
-    seed_node_count: 1,
-  };
 
-  function trialRow(): HTMLElement {
-    return screen
-      .getByText("更新试用节点", { selector: ".settings-row__label" })
-      .closest(".settings-row") as HTMLElement;
-  }
-
-  it("读到 expired 后打开设置：该行只有过期文案，没有按钮", async () => {
+  it("连接页只留「节点刷新」一行，没有「更新试用节点」", async () => {
     vi.spyOn(bridge, "trialStatus").mockResolvedValue(EXPIRED);
     render(<App />);
     await waitFor(() => expect(bridge.trialStatus).toHaveBeenCalled());
 
     fireEvent.click(await screen.findByRole("button", { name: "设置" }));
     fireEvent.click(await screen.findByRole("tab", { name: "连接" }));
-    await screen.findByText("更新试用节点");
+    await screen.findByText("节点刷新");
 
-    expect(
-      trialRow().querySelector(".settings-row__value")?.textContent,
-    ).toBe("试用节点已过期");
-    expect(within(trialRow()).queryByRole("button", { name: "检查更新" })).toBeNull();
-  }, 15_000);
-
-  it("设置页已打开时收到 trial-expired 事件：行立即转过期态", async () => {
-    vi.spyOn(bridge, "trialStatus")
-      .mockResolvedValueOnce(ACTIVE)
-      .mockResolvedValue(EXPIRED);
-    render(<App />);
-    await waitFor(() => expect(bridge.trialStatus).toHaveBeenCalled());
-
-    fireEvent.click(await screen.findByRole("button", { name: "设置" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "连接" }));
-    await screen.findByText("更新试用节点");
-    expect(within(trialRow()).getByRole("button", { name: "检查更新" })).toBeTruthy();
-
-    act(() => {
-      emit({
-        name: AGENT_EVENTS.trialExpired,
-        payload: {
-          contract_version: CONTRACT_VERSION,
-          ended_at: new Date().toISOString(),
-          removed_node_count: 0,
-          disconnected: false,
-          emitted_at: "",
-        },
-      });
-    });
-
-    await waitFor(() =>
-      expect(
-        trialRow().querySelector(".settings-row__value")?.textContent,
-      ).toBe("试用节点已过期"),
-    );
-    expect(within(trialRow()).queryByRole("button", { name: "检查更新" })).toBeNull();
+    expect(screen.queryByText("更新试用节点")).toBeNull();
+    expect(screen.queryByText("试用节点已过期")).toBeNull();
+    expect(screen.getByRole("button", { name: "立即同步" })).toBeTruthy();
   }, 15_000);
 });
 
@@ -555,4 +532,226 @@ describe("余额刷新的门禁（App 接线）", () => {
     expect(wallet.mock.calls.length).toBe(before + 1);
   });
 
+});
+
+describe("节点刷新（App 接线，统一入口）", () => {
+  const ACCOUNT = {
+    logged_in: true,
+    email: "me@example.com",
+    account_id: "acc_1",
+    device_id: "dev_1",
+    account_kind: "email" as const,
+    session_expires_at: null,
+  };
+
+  function classResult(
+    state: NodeRefreshState,
+    over: Partial<NodeRefreshClassResult> = {},
+  ): NodeRefreshClassResult {
+    return {
+      state,
+      reason: null,
+      node_count: 0,
+      added: 0,
+      removed: 0,
+      ...over,
+    };
+  }
+
+  function report(over: Partial<NodeRefreshReport> = {}): NodeRefreshReport {
+    return {
+      run_id: "nrf_0000000000000001",
+      trigger: "manual",
+      started_at: new Date(0).toISOString(),
+      finished_at: new Date().toISOString(),
+      servers: {
+        ...classResult("updated", { node_count: 2, added: 2 }),
+        data: { servers: [], changed: [], failed: [] },
+      },
+      seed: classResult("unchanged"),
+      community: classResult("skipped", { reason: "not_consented" }),
+      subscriptions: {
+        ...classResult("skipped", { reason: "no_subscriptions" }),
+        items: [],
+      },
+      ...over,
+    };
+  }
+
+  function inFlightReport(runId: string): NodeRefreshReport {
+    const skipped = classResult("skipped", { reason: "in_flight" });
+    return {
+      run_id: runId,
+      trigger: "manual",
+      started_at: "",
+      finished_at: "",
+      servers: { ...skipped, data: null },
+      seed: skipped,
+      community: skipped,
+      subscriptions: { ...skipped, items: [] },
+    };
+  }
+
+  function progressEvent(
+    runId: string,
+    source: NodeRefreshSource,
+    phase: "started" | "finished",
+    result?: NodeRefreshClassResult,
+  ): AgentEvent {
+    return {
+      name: AGENT_EVENTS.nodeRefreshProgress,
+      payload: {
+        contract_version: CONTRACT_VERSION,
+        run_id: runId,
+        trigger: "scheduled",
+        source,
+        phase,
+        state: result?.state ?? null,
+        reason: result?.reason ?? null,
+        node_count: result?.node_count ?? 0,
+        added: result?.added ?? 0,
+        removed: result?.removed ?? 0,
+        changed: null,
+        failed: null,
+        emitted_at: "",
+      },
+    };
+  }
+
+  function mockRefresh() {
+    vi.spyOn(bridge, "myServerAccount").mockResolvedValue(ACCOUNT);
+    // 登录态要和账户命令链路自洽：钱包 / 列表都不能回 auth 错误，否则 hook 会自行登出。
+    vi.spyOn(bridge, "myServerWallet").mockResolvedValue({
+      balance_cents: 5000,
+      currency: "usd",
+      denominations_cents: [1200, 2400, 3600, 4800],
+      updated_at: new Date().toISOString(),
+    });
+    vi.spyOn(bridge, "myServerList").mockResolvedValue({ servers: [] });
+    vi.spyOn(bridge, "serverSyncIntervalGet").mockResolvedValue({ minutes: 0 });
+    vi.spyOn(bridge, "nodeRefreshSettingsGet").mockResolvedValue({
+      interval_minutes: 0,
+      servers_enabled: true,
+      seed_enabled: true,
+      subscriptions_enabled: true,
+    });
+    vi.spyOn(bridge, "subscriptionList").mockResolvedValue({
+      subscriptions: [],
+    });
+    return vi.spyOn(bridge, "nodeRefreshAll").mockResolvedValue(report());
+  }
+
+  async function openRefresh(): Promise<HTMLButtonElement> {
+    // 等登录态真正落到 myServers 状态里，再点同步。
+    await screen.findByRole("button", { name: /me@example\.com/ });
+    fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "连接" }));
+    return (await screen.findByRole("button", {
+      name: "立即同步",
+    })) as HTMLButtonElement;
+  }
+
+  function refreshRow(): HTMLElement {
+    return screen.getByText("节点刷新").closest(".settings-row") as HTMLElement;
+  }
+
+  it("手动同步：只调一次 node_refresh_all，逐类行与总结句", async () => {
+    const refresh = mockRefresh();
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(
+      await within(refreshRow()).findByText("已更新 2 个节点"),
+    ).toBeTruthy();
+    expect(within(refreshRow()).getByText("已是最新")).toBeTruthy();
+    expect(
+      within(refreshRow()).getByText("已跳过（未开启公开免费节点）"),
+    ).toBeTruthy();
+    expect(
+      within(refreshRow()).getByText("已跳过（还没有启用的订阅）"),
+    ).toBeTruthy();
+    expect(within(refreshRow()).getByText("本轮更新了 2 个节点")).toBeTruthy();
+  }, 15_000);
+
+  it("全部跳过：总结不能落成「已是最新」", async () => {
+    const refresh = mockRefresh();
+    refresh.mockResolvedValue(
+      report({
+        servers: {
+          ...classResult("skipped", { reason: "signed_out" }),
+          data: null,
+        },
+        seed: classResult("skipped", { reason: "trial_expired" }),
+        community: classResult("skipped", { reason: "not_consented" }),
+        subscriptions: {
+          ...classResult("skipped", { reason: "no_subscriptions" }),
+          items: [],
+        },
+      }),
+    );
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+
+    expect(
+      await within(refreshRow()).findByText("已跳过，没有可同步的内容"),
+    ).toBeTruthy();
+    expect(
+      within(refreshRow()).queryByText("已是最新"),
+    ).toBeNull();
+  }, 15_000);
+
+  it("撞上后台轮：挂到那一轮事件上，总结显示后台同步中", async () => {
+    const refresh = mockRefresh();
+    refresh.mockResolvedValue(inFlightReport("nrf_00000000000000ff"));
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(
+      await within(refreshRow()).findByText("后台同步中…"),
+    ).toBeTruthy();
+
+    act(() => {
+      emit(
+        progressEvent(
+          "nrf_00000000000000ff",
+          "servers",
+          "finished",
+          classResult("updated", { node_count: 1, added: 1 }),
+        ),
+      );
+    });
+    expect(
+      await within(refreshRow()).findByText("已更新 1 个节点"),
+    ).toBeTruthy();
+
+    act(() => {
+      emit(
+        progressEvent(
+          "nrf_00000000000000ff",
+          "subscriptions",
+          "finished",
+          classResult("skipped", { reason: "no_subscriptions" }),
+        ),
+      );
+    });
+    await waitFor(() =>
+      expect(within(refreshRow()).queryByText("后台同步中…")).toBeNull(),
+    );
+  }, 15_000);
+
+  it("挂载后不自动同步：后端常驻循环是唯一调度器", async () => {
+    const refresh = mockRefresh();
+
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "设置" })).toBeTruthy(),
+    );
+    await act(async () => {});
+    expect(refresh).not.toHaveBeenCalled();
+  }, 15_000);
 });

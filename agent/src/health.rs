@@ -23,18 +23,56 @@ pub enum HealthKey {
     NftRead,
     /// A traffic report the control plane rejected or never received.
     Report,
-    /// Declared, not wired yet: applying the desired state (rotation.rs).
+    /// The metering state file could not be read (permissions, IO). It may be
+    /// perfectly good, so the meter neither overwrites nor replaces it.
+    StateRead,
+    /// `state.json` (identity: server id, token, leaf fingerprint) could not be
+    /// read. Startup waits on this file, so a failure here blocks the node.
+    IdentityRead,
+    /// `state.json` could not be written. The run continues on memory, but a
+    /// restart loses the identity and may have to re-enroll.
+    IdentityWrite,
+    /// `jtis.json` (the consumed business-ticket replay set) could not be
+    /// loaded: the file is corrupt or unreadable. The set starts empty, so the
+    /// 60-second replay window reopens silently unless this row shows it.
+    JtiRead,
+    /// `jtis.json` could not be written. After a restart the old tickets could
+    /// be replayed.
+    JtiWrite,
+    /// The metering state file could not be written (disk full, permissions).
+    /// The meter keeps running on memory, so without this the table stays green
+    /// while a restart loses up to `save_secs` of traffic.
+    StateWrite,
+    /// A report the control plane acknowledged but did not bill (`deduped`):
+    /// its `last_seq` was already at least ours. Kept apart from `Report` —
+    /// "not delivered" and "delivered, not billed" are different incidents.
+    TrafficDeduped,
+    /// The control plane did not accept the node's `server_token` (HTTP 401).
+    /// The node still serves users but is no longer metering, which the report
+    /// row's raw body does not make obvious.
+    AgentAuth,
+    /// Applying the desired sing-box config (rotation.rs) did not take: the
+    /// config check, restart, or liveness probe failed.
     SingboxApply,
-    /// Declared, not wired yet: log rotation failures (logging.rs).
+    /// A log file write failed, or rotation could not move the old file out of
+    /// the way (logging.rs).
     Logging,
 }
 
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 4] = [
+    pub const ALL: [HealthKey; 12] = [
         Self::NftRead,
         Self::Report,
+        Self::StateRead,
+        Self::StateWrite,
+        Self::IdentityRead,
+        Self::IdentityWrite,
+        Self::JtiRead,
+        Self::JtiWrite,
+        Self::TrafficDeduped,
+        Self::AgentAuth,
         Self::SingboxApply,
         Self::Logging,
     ];
@@ -43,12 +81,33 @@ impl HealthKey {
     /// wired must be absent from the report, never a zeroed entry: "not
     /// measured" and "measured, no failures" are different answers, and a
     /// zeroed entry would draw a false green light.
-    pub const WIRED: &'static [HealthKey] = &[Self::NftRead, Self::Report];
+    pub const WIRED: &'static [HealthKey] = &[
+        Self::NftRead,
+        Self::Report,
+        Self::StateRead,
+        Self::StateWrite,
+        Self::IdentityRead,
+        Self::IdentityWrite,
+        Self::JtiRead,
+        Self::JtiWrite,
+        Self::TrafficDeduped,
+        Self::AgentAuth,
+        Self::Logging,
+        Self::SingboxApply,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NftRead => "nft_read",
             Self::Report => "report",
+            Self::StateRead => "state_read",
+            Self::StateWrite => "state_write",
+            Self::IdentityRead => "identity_read",
+            Self::IdentityWrite => "identity_write",
+            Self::JtiRead => "jti_read",
+            Self::JtiWrite => "jti_write",
+            Self::TrafficDeduped => "traffic_deduped",
+            Self::AgentAuth => "agent_auth",
             Self::SingboxApply => "singbox_apply",
             Self::Logging => "logging",
         }
@@ -67,6 +126,13 @@ pub struct HealthEntry {
     /// seen one. Kept across a `count` reset so "never ran" stays
     /// distinguishable from "ran fine".
     pub last_ok_at: u64,
+    /// Failures since this process started, never cleared by a success: `count`
+    /// answers "is it failing now", this answers "has it ever failed". Like the
+    /// rest of the table it is process lifetime only and is not persisted.
+    pub total: u64,
+    /// Unix seconds of the most recent failure, kept across a success for the
+    /// same reason as `total`.
+    pub last_failure_at: u64,
 }
 
 #[derive(Debug, Default)]
@@ -85,7 +151,9 @@ impl Health {
         let mut entries = self.entries.lock().unwrap();
         let entry = entries.entry(key).or_default();
         entry.count = entry.count.saturating_add(1);
+        entry.total = entry.total.saturating_add(1);
         entry.last_at = now;
+        entry.last_failure_at = now;
         entry.last_error = message;
     }
 
@@ -150,8 +218,14 @@ mod tests {
         assert_eq!(entry.last_at, 0, "no failure time is left to colour on");
         assert!(entry.last_error.is_empty());
         assert_eq!(entry.last_ok_at, 1_060);
+        assert_eq!(entry.total, 2, "a success does not erase the history");
+        assert_eq!(
+            entry.last_failure_at, 1_030,
+            "the last failure time survives a success"
+        );
 
-        // A later failure starts a fresh run but keeps the last success.
+        // A later failure starts a fresh run, keeps the last success, and adds
+        // to the process-wide total.
         health.record(HealthKey::NftRead, 1_100, "down again");
         let entry = health
             .entries()
@@ -160,6 +234,8 @@ mod tests {
             .map(|(_, entry)| entry)
             .unwrap();
         assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 3);
+        assert_eq!(entry.last_failure_at, 1_100);
         assert_eq!(entry.last_ok_at, 1_060, "the last good run is still known");
     }
 
@@ -173,19 +249,51 @@ mod tests {
             "a wired key reports count 0; an unwired one must not appear at all"
         );
         assert!(entries.iter().all(|(_, entry)| entry.count == 0));
+        assert!(
+            entries
+                .iter()
+                .all(|(_, entry)| entry.total == 0 && entry.last_failure_at == 0),
+            "a key that never failed reports zero, not a blank"
+        );
     }
 
     #[test]
-    fn the_wired_keys_are_a_strict_subset_of_all() {
+    fn every_declared_key_is_wired() {
         for key in HealthKey::WIRED {
             assert!(
                 HealthKey::ALL.contains(key),
                 "{key:?} is wired but not declared"
             );
         }
-        assert!(HealthKey::WIRED.len() < HealthKey::ALL.len());
-        assert!(!HealthKey::WIRED.contains(&HealthKey::SingboxApply));
-        assert!(!HealthKey::WIRED.contains(&HealthKey::Logging));
+        assert_eq!(
+            HealthKey::WIRED.len(),
+            HealthKey::ALL.len(),
+            "every declared key has a recorder; a key added without one would show up here"
+        );
+        assert_eq!(HealthKey::SingboxApply.as_str(), "singbox_apply");
+        assert_eq!(HealthKey::Logging.as_str(), "logging");
+    }
+
+    #[test]
+    fn the_metering_keys_use_the_names_the_ops_page_labels() {
+        // The ops page maps these exact strings to Chinese labels; a rename
+        // here silently shows the raw key instead.
+        assert_eq!(HealthKey::StateRead.as_str(), "state_read");
+        assert_eq!(HealthKey::IdentityRead.as_str(), "identity_read");
+        assert_eq!(HealthKey::IdentityWrite.as_str(), "identity_write");
+        assert_eq!(HealthKey::JtiRead.as_str(), "jti_read");
+        assert_eq!(HealthKey::JtiWrite.as_str(), "jti_write");
+        assert!(HealthKey::WIRED.contains(&HealthKey::JtiRead));
+        assert!(HealthKey::WIRED.contains(&HealthKey::JtiWrite));
+        assert_eq!(HealthKey::StateWrite.as_str(), "state_write");
+        assert_eq!(HealthKey::TrafficDeduped.as_str(), "traffic_deduped");
+        assert_eq!(HealthKey::AgentAuth.as_str(), "agent_auth");
+        assert!(HealthKey::WIRED.contains(&HealthKey::AgentAuth));
+        assert!(HealthKey::WIRED.contains(&HealthKey::StateRead));
+        assert!(HealthKey::WIRED.contains(&HealthKey::IdentityRead));
+        assert!(HealthKey::WIRED.contains(&HealthKey::IdentityWrite));
+        assert!(HealthKey::WIRED.contains(&HealthKey::StateWrite));
+        assert!(HealthKey::WIRED.contains(&HealthKey::TrafficDeduped));
     }
 
     #[test]

@@ -11,7 +11,12 @@ import type {
   ConfigRouteMode,
   NodeSummary,
   RuntimeView,
+  SubscriptionNode,
+  SubscriptionSummary,
 } from "../agent/protocol";
+import type { AgentBridge } from "../agent/bridge";
+import { BridgeError } from "../agent/errors";
+import { useSubscriptions } from "../config/useSubscriptions";
 import type { VpnConnectionState } from "../config/useVpnSession";
 import type { NodeProbesController } from "../config/useNodeProbes";
 import { dataPlaneDown } from "../ui/dataPlane";
@@ -87,8 +92,10 @@ interface Props {
   onProbe?: (nodeIds: string[]) => void;
   /** 批次在跑时把入口换成「停止测速」：点了就取消这一批。 */
   onProbeCancel?: () => void;
-  /** 节点卡「添加节点」：打开导入 / 手动填写弹层。 */
+  /** 节点卡「添加节点」：打开手动填写弹层。 */
   onAddNode?: () => void;
+  /** 试用还没开始时的入口；不传就不渲染「开始试用」按钮。 */
+  onTrialStart?: () => void;
   /** 本会话已手动测过速：收尾句去掉数字。 */
   manualProbed?: boolean;
   /** 测速入口是否可点；Host 据此决定 context 里是否列 client.probe。 */
@@ -120,6 +127,32 @@ interface Props {
   balanceRunway?: { dailyCents: number; remainingDays: number | null } | null;
   /** 点「余额预估」打开账号弹层。 */
   onOpenAccount: () => void;
+  /** 公开免费节点：状态由 App 持有（含请求中与最近失败），组件只渲染。 */
+  community?: CommunityNodesPanelState | null;
+  /** 点「已知晓」：App 写同意并立即刷新一次。 */
+  onCommunityConsent?: () => void;
+  /** 刷新失败时组内「重试」。 */
+  onCommunityRefresh?: () => void;
+  /** 关闭公开节点组（二次确认后调用）。 */
+  onCommunityRevoke?: () => void;
+  /** App 给的「已更新 / 已换成 X」提示；只显示，不在这里持久化。 */
+  communityNotice?: string | null;
+  /** 上一次关闭公开节点失败：节点还在，组内要看得见。 */
+  communityRevokeFailed?: boolean;
+  /** 订阅管理：不传 bridge 时自定义组只显示手动节点（旧行为）。 */
+  bridge?: AgentBridge | null;
+}
+
+/** 公开免费节点的面板状态：App 持有，组件只读。 */
+export interface CommunityNodesPanelState {
+  consented: boolean;
+  nodeCount: number;
+  /** 最近一次成功拉取的 ISO 时间；从没成功过为 null。 */
+  checkedAt: string | null;
+  /** 正在执行的动作；非 null 时按钮禁用。 */
+  pending: "consent" | "refresh" | "revoke" | null;
+  /** 最近一次刷新失败；有旧集合时只做提示。 */
+  lastError: "offline" | "invalid_content" | "local_write" | null;
 }
 
 /** 待接入节点类型对外导出：调用方与测试都从这里取。 */
@@ -127,11 +160,8 @@ export type { PendingServerNode };
 
 /** 节点来源三分：我的服务器 / 自定义节点 / 免费节点。 */
 type NodeSourceGroup = "owned" | "custom" | "free";
-/** 标签只覆盖前两类；免费试用是独立卡片，不参与切换。 */
-type TabSource = "owned" | "custom";
-
-/** 到期提醒点过「知道了」就记住，避免每次启动都再弹一次。 */
-const TRIAL_EXPIRED_DISMISSED_KEY = "veyl.ui.trialExpiredDismissed.v1";
+/** 三个标签都参与切换；免费标签由试用状态与公开节点同意状态决定是否出现。 */
+type TabSource = NodeSourceGroup;
 
 /** 余额预估只在快用完时出现：剩余天数小于 7 才提醒，正常余额不常驻一行。 */
 const BALANCE_RUNWAY_WARN_DAYS = 7;
@@ -205,6 +235,7 @@ export function ConnectionStage({
   onProbe,
   onProbeCancel,
   onAddNode,
+  onTrialStart,
   manualProbed = false,
   onProbeAvailabilityChange,
   routingMode = null,
@@ -219,7 +250,14 @@ export function ConnectionStage({
   pendingServerNodes = [],
   balanceRunway = null,
   onOpenAccount,
+  community = null,
+  onCommunityConsent,
+  onCommunityRefresh,
+  onCommunityRevoke,
+  communityNotice = null,
+  communityRevokeFailed = false,
   update = null,
+  bridge = null,
 }: Props) {
   const t = useT();
   const [now, setNow] = useState(() => Date.now());
@@ -238,16 +276,27 @@ export function ConnectionStage({
   const [pickedSource, setPickedSource] = useState<TabSource | null>(null);
   const [nodeQuery, setNodeQuery] = useState("");
   /** 最近一次手动测速来自哪个栏目：反馈只落在发起的那一栏。 */
-  const [probeScope, setProbeScope] = useState<TabSource | "free" | null>(null);
-  const [trialExpiredDismissed, setTrialExpiredDismissed] = useState(() => {
-    try {
-      return localStorage.getItem(TRIAL_EXPIRED_DISMISSED_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [probeScope, setProbeScope] = useState<TabSource | null>(null);
+  /** 关闭公开节点组的二次确认。 */
+  const [revokeConfirm, setRevokeConfirm] = useState(false);
+  const subscriptions = useSubscriptions(bridge);
+  /** 订阅节点分组默认展开；折叠状态只存在本次界面里。 */
+  const [collapsedSubs, setCollapsedSubs] = useState<Set<string>>(new Set());
+  /** 订阅弹层：新建 / 改名 / 删除二次确认。 */
+  const [subDialog, setSubDialog] = useState<
+    | { kind: "create" }
+    | { kind: "rename"; id: string; name: string }
+    | { kind: "delete"; id: string; name: string; count: number }
+    | null
+  >(null);
+  const [subUrl, setSubUrl] = useState("");
+  const [subName, setSubName] = useState("");
+  const [subBusy, setSubBusy] = useState(false);
+  const [subError, setSubError] = useState<string | null>(null);
+  const [subNotice, setSubNotice] = useState<string | null>(null);
+  /** 订阅组头的「更多」菜单：同一时刻只开一条。 */
+  const [subMenuFor, setSubMenuFor] = useState<string | null>(null);
   const nodeListRef = useRef<HTMLDivElement | null>(null);
-  const freeListRef = useRef<HTMLDivElement | null>(null);
   const menuWrapRef = useRef<HTMLSpanElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const removedTimerRef = useRef<number | null>(null);
@@ -262,6 +311,15 @@ export function ConnectionStage({
     setProbeScope(null);
     setNodeQuery("");
   }, [config?.config_id]);
+
+  /** 节点改名走 NodeUpdate（不发订阅事件）：配置里的节点名一变就刷新订阅详情。 */
+  const configNodeNamesKey = (config?.nodes ?? [])
+    .map((node) => `${node.node_id}:${node.name}`)
+    .join("|");
+  useEffect(() => {
+    if (bridge === null) return;
+    void subscriptions.reload();
+  }, [bridge, configNodeNamesKey, subscriptions.reload]);
 
   useEffect(() => {
     if (menuFor === null) return;
@@ -543,7 +601,8 @@ export function ConnectionStage({
   };
 
   /** 自定义节点的「⋯ → 编辑 / 移除」。托管 / 免费节点不给入口。 */
-  const renderMore = (node: NodeSummary, name: string) => {
+  const renderMore = (node: NodeSummary, name: string, managed = false) => {
+    if (managed) return null;
     if (onEditNode === undefined && onRemoveNode === undefined) return null;
     if (node.source !== "url" && node.source !== "manual") return null;
     const open = menuFor === node.node_id;
@@ -769,9 +828,37 @@ export function ConnectionStage({
         : "is-ok";
 
   const nodeEntries = nodes.map((node, index) => ({ node, index }));
-  const freeEntries = nodeEntries.filter(({ node }) => node.source === "seed");
+  const seedEntries = nodeEntries.filter(({ node }) => node.source === "seed");
+  const communityEntries = nodeEntries.filter(
+    ({ node }) => node.source === "community",
+  );
+  const freeEntries = [...seedEntries, ...communityEntries];
   const customEntries = nodeEntries.filter(
     ({ node }) => node.source === "url" || node.source === "manual",
+  );
+  /** 订阅下的节点按订阅分组渲染，不再出现在手动分组里。 */
+  const managedNodeIds = useMemo(
+    () =>
+      new Set(
+        subscriptions.details.flatMap((detail) =>
+          detail.nodes.map((node) => node.node_id),
+        ),
+      ),
+    [subscriptions.details],
+  );
+  /** 首载守卫：列表与详情都还没到、也没报错时，url 节点先不进手动分组，避免闪一份。 */
+  const subsFirstLoad =
+    bridge !== null &&
+    subscriptions.loading &&
+    subscriptions.list.length === 0 &&
+    subscriptions.details.length === 0 &&
+    subscriptions.loadError === null;
+  const manualEntries = customEntries.filter(
+    ({ node }) =>
+      node.source === "manual" ||
+      // 首载中先不把 url 节点放进手动组，避免订阅节点闪一份带删除入口的行。
+      (!managedNodeIds.has(node.node_id) &&
+        !(subsFirstLoad && node.source === "url")),
   );
   const ownedEntries = nodeEntries.filter(({ node }) => node.source === "owned");
   /**
@@ -831,11 +918,47 @@ export function ConnectionStage({
   const sourceOfNode = (node: { source: string }): NodeSourceGroup =>
     node.source === "owned"
       ? "owned"
-      : node.source === "seed"
+      : node.source === "seed" || node.source === "community"
         ? "free"
         : "custom";
 
-  /** 节点卡只装「我的服务器 / 自定义节点」；免费试用是下面一张独立卡片。 */
+  /**
+   * 用户刚导入的节点必须看得见：配置里冒出新的 url / manual 行时切到它所在的标签。
+   * 基线以「该配置第一次可用」为准（空池也算），同一配置内只判新增；
+   * 换配置重新取基线。种子与公开节点的批量刷新不抢标签。
+   */
+  const seenNodesRef = useRef<{ configId: string; ids: Set<string> } | null>(
+    null,
+  );
+  useEffect(() => {
+    const configId = config?.config_id ?? null;
+    const ids = new Set(nodes.map((node) => node.node_id));
+    if (configId === null) {
+      seenNodesRef.current = null;
+      return;
+    }
+    const seen = seenNodesRef.current;
+    if (seen === null || seen.configId !== configId) {
+      seenNodesRef.current = { configId, ids };
+      return;
+    }
+    const added = nodes.filter(
+      (node) =>
+        !seen.ids.has(node.node_id) &&
+        (node.source === "url" || node.source === "manual"),
+    );
+    seenNodesRef.current = { configId, ids };
+    if (added.length === 0) return;
+    const last = added[added.length - 1];
+    setPickedSource(sourceOfNode(last));
+    setNodeQuery("");
+  }, [config?.config_id, nodes]);
+
+  /** 试用是否已经开始：active / expired 算；状态没读回但时间已过也算（旧后端）。
+      `unknown`（没时间可判）仍然不算已开始。 */
+  const communityConsented = community?.consented === true;
+
+  /** 三个来源并存；免费标签常驻，标签里再按「官方试用 / 公开免费节点」分两组。 */
   const sourceGroups = [
     {
       key: "owned" as const,
@@ -846,49 +969,77 @@ export function ConnectionStage({
     {
       key: "custom" as const,
       label: groupLabel("custom"),
-      nodes: customEntries,
+      nodes: manualEntries,
+      pending: [] as PendingServerNode[],
+    },
+    {
+      key: "free" as const,
+      label: groupLabel("free"),
+      nodes: freeEntries,
       pending: [] as PendingServerNode[],
     },
   ];
 
   const selectedSource = selectedNode ? sourceOfNode(selectedNode) : null;
-  /** 当前节点在免费试用卡里时，标签仍停在上一张卡（不跟着跳）。 */
-  const selectedTabSource: TabSource | null =
+  /** 当前节点在哪个标签：只用来打「使用中」点；默认标签不跟随免费组（免得藏起自有行）。 */
+  const selectedTabSource: TabSource | null = selectedSource;
+  /**
+   * 默认标签：当前节点在自有 / 自定义组就停在那组；否则落在第一个非空标签。
+   * 免费标签只有「没有别的来源」时才成为默认。
+   */
+  const followedTabSource: TabSource | null =
     selectedSource === "owned" || selectedSource === "custom"
       ? selectedSource
       : null;
+  /** 没有任何行时：池里没有其它来源就落到免费（官方试用 / 公开入口都在那里）。 */
   const firstNonEmpty =
     sourceGroups.find(
       (group) => group.nodes.length + group.pending.length > 0,
-    )?.key ?? "owned";
+    )?.key ?? "free";
+  /** 用户选过的标签可能因撤销 / 到期而消失：失效时回落到跟随。 */
+  const pickedValid =
+    pickedSource !== null &&
+    sourceGroups.some((group) => group.key === pickedSource)
+      ? pickedSource
+      : null;
   const activeSource: TabSource =
-    pickedSource ?? selectedTabSource ?? firstNonEmpty;
+    pickedValid ?? followedTabSource ?? firstNonEmpty;
   const activeGroup =
     sourceGroups.find((group) => group.key === activeSource) ?? sourceGroups[0];
-  /** 测速只覆盖当前标签里的节点：看到什么就测什么。 */
-  const activeNodeIds = (activeGroup?.nodes ?? []).map(
-    (entry) => entry.node.node_id,
+  /** 测速只覆盖当前标签里的节点：看到什么就测什么。
+      自定义标签的节点来自手动组 + 订阅详情（按当前搜索过滤）。 */
+  const subscriptionQuery = nodeQuery.trim().toLocaleLowerCase();
+  const subscriptionVisibleIds =
+    activeSource === "custom"
+      ? subscriptions.details.flatMap((detail) =>
+          detail.nodes
+            .filter(
+              (node) =>
+                subscriptionQuery === "" ||
+                node.name.toLocaleLowerCase().includes(subscriptionQuery),
+            )
+            .map((node) => node.node_id),
+        )
+      : [];
+  const activeNodeIds = Array.from(
+    new Set([
+      ...(activeGroup?.nodes ?? []).map((entry) => entry.node.node_id),
+      ...subscriptionVisibleIds,
+    ]),
   );
-  const freeNodeIds = freeEntries.map((entry) => entry.node.node_id);
-  /** 到期后即使 Host 已清空免费节点，也留一张提醒卡，确认后再消失。 */
-  const showFreeCard = trialEnded
-    ? !trialExpiredDismissed
-    : freeEntries.length > 0;
 
   /** 当前组超过 12 个节点才值得给搜索；否则搜索框只是噪音。 */
+  const subscriptionNodeTotal = subscriptions.details.reduce(
+    (sum, detail) => sum + detail.nodes.length,
+    0,
+  );
   const activeRowCount =
-    (activeGroup?.nodes.length ?? 0) + (activeGroup?.pending.length ?? 0);
-  /**
-   * 测速反馈归属：手动测速落在发起的那一栏；自动测速没有栏目，
-   * 落在有可见行的卡片上（标签优先，其次免费卡）。
-   */
-  const noteHome: TabSource | "free" | null =
-    probeScope ??
-    (activeRowCount > 0
-      ? activeSource
-      : freeEntries.length > 0
-        ? "free"
-        : null);
+    (activeGroup?.nodes.length ?? 0) +
+    (activeGroup?.pending.length ?? 0) +
+    (activeSource === "custom" ? subscriptionNodeTotal : 0);
+  /** 测速反馈归属：手动测速落在发起的那一栏；自动测速落在有可见行的卡片上。 */
+  const noteHome: TabSource | null =
+    probeScope ?? (activeRowCount > 0 ? activeSource : null);
   /**
    * 没测成的原因是「运行配置里还没有它 / 还是旧凭据」：不是测速故障，
    * 单独说清楚要重新连接，别只写「N 个没测成」。原因由行内 title 给。
@@ -932,10 +1083,6 @@ export function ConnectionStage({
     noteHome === activeSource
       ? reconnectNote(activeNodeIds) ?? probeBatchNote
       : null;
-  const freeProbeNote =
-    noteHome === "free"
-      ? reconnectNote(freeNodeIds) ?? probeBatchNote
-      : null;
   const searchable = activeRowCount > 12;
   const normalizedQuery = nodeQuery.trim().toLocaleLowerCase();
   const matchesQuery = (name: string) =>
@@ -952,15 +1099,57 @@ export function ConnectionStage({
     normalizedQuery !== "" && activeGroup
       ? activeGroup.pending.filter((pending) => matchesQuery(pending.name))
       : (activeGroup?.pending ?? []);
+  /** 免费标签内两组各自的可见行：搜索同时过滤官方试用与公开节点。 */
+  const matchesEntry = ({ node, index }: (typeof nodeEntries)[number]) =>
+    normalizedQuery === "" ||
+    matchesQuery(displayNames[index] ?? node.name) ||
+    matchesQuery(node.name);
+  const visibleSeed = seedEntries.filter(matchesEntry);
+  const visibleCommunity = communityEntries.filter(matchesEntry);
+  /** 「X 前更新」：分钟 / 小时 / 天，向下取整；拿不到时间就不写。 */
+  const agoText = (iso: string | null): string | null => {
+    if (iso === null) return null;
+    const at = Date.parse(iso);
+    if (!Number.isFinite(at)) return null;
+    const minutes = Math.max(0, Math.floor((now - at) / 60_000));
+    if (minutes < 60) {
+      return t("console.community.agoMinutes", { count: Math.max(1, minutes) });
+    }
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return t("console.community.agoHours", { count: hours });
+    return t("console.community.agoDays", { count: Math.floor(hours / 24) });
+  };
+  const communityCount = Math.max(community?.nodeCount ?? 0, communityEntries.length);
+  const communityUpdated = agoText(community?.checkedAt ?? null);
+  const communityMeta: string | null = !communityConsented
+    ? null
+    : community?.lastError !== null && community?.lastError !== undefined
+      ? communityUpdated !== null
+        ? t("console.community.metaStale", {
+            count: communityCount,
+            ago: communityUpdated,
+          })
+        : t("console.nodes.count", { count: communityCount })
+      : communityUpdated !== null
+        ? t("console.community.meta", {
+            count: communityCount,
+            ago: communityUpdated,
+          })
+        : t("console.nodes.count", { count: communityCount });
   const noMatches =
     normalizedQuery !== "" &&
     visibleNodes.length === 0 &&
-    visiblePending.length === 0;
+    visiblePending.length === 0 &&
+    subscriptionVisibleIds.length === 0;
   const hasAnyNode = nodes.length > 0 || pendingEntries.length > 0;
-  /** 空组：标签仍显示（让两个来源的边界稳定），列表里给一句空态。 */
+  /** 空组：标签仍显示（让来源边界稳定），列表里给一句空态；免费栏自己处理空态。 */
   const emptyGroup =
-    hasAnyNode && activeRowCount === 0 && normalizedQuery === "";
-  const emptyGroupText = (key: TabSource): string =>
+    hasAnyNode &&
+    activeSource !== "free" &&
+    activeRowCount === 0 &&
+    normalizedQuery === "" &&
+    !(activeSource === "custom" && bridge !== null);
+  const emptyGroupText = (key: "owned" | "custom"): string =>
     key === "owned"
       ? t("console.group.empty.owned")
       : t("console.group.empty.custom");
@@ -978,37 +1167,17 @@ export function ConnectionStage({
     setNodeQuery("");
   };
 
-  const dismissTrialExpired = () => {
-    setTrialExpiredDismissed(true);
-    try {
-      localStorage.setItem(TRIAL_EXPIRED_DISMISSED_KEY, "1");
-    } catch {
-      // 存不了就只在本次会话里隐藏。
-    }
-  };
-
-  /** 当前节点：切回它所在的标签，或滚到免费试用卡，把那一行带进视野。 */
+  /** 当前节点：切回它所在的标签，把那一行带进视野。 */
   const locateCurrent = () => {
     if (selectedNode === null) return;
     const source = sourceOfNode(selectedNode);
-    const scrollToRow = () => {
-      window.requestAnimationFrame(() => {
-        const root =
-          source === "free" ? freeListRef.current : nodeListRef.current;
-        root
-          ?.querySelector<HTMLElement>(
-            `[data-node-id="${selectedNode.node_id}"]`,
-          )
-          ?.scrollIntoView?.({ block: "nearest" });
-      });
-    };
-    if (source === "free") {
-      scrollToRow();
-      return;
-    }
     if (source !== activeSource) selectSource(source);
     else setNodeQuery("");
-    scrollToRow();
+    window.requestAnimationFrame(() => {
+      nodeListRef.current
+        ?.querySelector<HTMLElement>(`[data-node-id="${selectedNode.node_id}"]`)
+        ?.scrollIntoView?.({ block: "nearest" });
+    });
   };
 
   /** 当前节点名跟着状态词显示；点它回到所在分组。 */
@@ -1111,7 +1280,10 @@ export function ConnectionStage({
     ? t("console.primary.reconnect")
     : primaryLabel;
 
-  const renderNode = ({ node, index }: (typeof nodeEntries)[number]) => {
+  const renderNode = (
+    { node, index }: (typeof nodeEntries)[number],
+    managed = false,
+  ) => {
     const latency = latencies[index];
     const active = node.node_id === selectedId;
     const expired = isExpiredSeed(node);
@@ -1198,7 +1370,7 @@ export function ConnectionStage({
           <span className="stage-node__name-text">
             {displayNames[index] ?? node.name}
           </span>
-          {node.source === "url" || node.source === "manual" ? (
+          {!managed && (node.source === "url" || node.source === "manual") ? (
             <span className="stage-node__custom">{t("console.node.custom")}</span>
           ) : null}
           {fastestMarkId === node.node_id ? (
@@ -1237,7 +1409,7 @@ export function ConnectionStage({
             >
               {t("diagnosis.entry")}
             </button>
-            {renderMore(node, displayNames[index] ?? node.name)}
+            {renderMore(node, displayNames[index] ?? node.name, managed)}
           </span>
         ) : canAskInRow ? (
           <span className="stage-node__actions">
@@ -1261,7 +1433,7 @@ export function ConnectionStage({
             >
               {t("console.node.askAi")}
             </button>
-            {renderMore(node, displayNames[index] ?? node.name)}
+            {renderMore(node, displayNames[index] ?? node.name, managed)}
             <span
               className="stage-node__ms is-muted is-bad"
               aria-label={probeBad ? t("console.node.probeFailedAria") : undefined}
@@ -1272,7 +1444,7 @@ export function ConnectionStage({
           </span>
         ) : dangling ? null : (
           <span className="stage-node__tail">
-            {renderMore(node, displayNames[index] ?? node.name)}
+            {renderMore(node, displayNames[index] ?? node.name, managed)}
             <span
               className={`stage-node__ms${msMuted ? " is-muted" : ""}${
                 msState === "bad" ? " is-bad" : ""
@@ -1304,6 +1476,503 @@ export function ConnectionStage({
       <span className="stage-node__note">{t("console.node.pendingNote")}</span>
     </div>
   );
+
+  /** 订阅组的元信息：节点数 + 上次成功更新时间；失败态把原因放 title。 */
+  /** 失败 reason → 人话：状态点 title 与刷新提示共用同一套。 */
+  const subscriptionReasonText = (reason: string | null | undefined): string => {
+    switch (reason) {
+      case "timeout":
+      case "offline":
+      case "fetch_failed":
+        return t("console.subscription.reason.network");
+      case "secret_unavailable":
+        return t("console.subscription.reason.secret");
+      case "invalid_url":
+        return t("console.subscription.reason.invalidUrl");
+      case "not_subscription":
+      case "not_node_text":
+        return t("console.subscription.reason.content");
+      default:
+        return t("console.subscription.reason.unknown");
+    }
+  };
+
+  const subscriptionMeta = (
+    sub: SubscriptionSummary,
+  ): { text: string; title?: string; tone: "ok" | "warn" | "idle" } => {
+    if (sub.last_result === "never") {
+      return { text: t("console.subscription.metaNever"), tone: "idle" };
+    }
+    if (sub.last_result === "offline" || sub.last_result === "invalid") {
+      return {
+        text: t("console.subscription.metaFailed"),
+        title: subscriptionReasonText(sub.last_reason),
+        tone: "warn",
+      };
+    }
+    const ago = agoText(sub.last_success_at ?? sub.last_checked_at);
+    return {
+      text:
+        ago !== null
+          ? t("console.subscription.meta", { count: sub.node_count, ago })
+          : t("console.subscription.metaCount", { count: sub.node_count }),
+      tone: sub.enabled ? "ok" : "idle",
+    };
+  };
+
+  /** create 的失败原因：契约给了稳定 reason，逐条翻成人话。 */
+  const subscriptionErrorMessage = (error: unknown): string => {
+    const reason =
+      error instanceof BridgeError
+        ? (error.details?.reason as string | undefined)
+        : undefined;
+    switch (reason) {
+      case "insecure_url":
+        return t("console.subscription.error.insecureUrl");
+      case "invalid_url":
+        return t("console.subscription.error.invalidUrl");
+      case "not_subscription":
+        return t("console.subscription.error.notSubscription");
+      case "not_node_text":
+        return t("console.subscription.error.notNodeText");
+      case "fetch_failed":
+        return t("console.subscription.error.fetchFailed");
+      case "timeout":
+        return t("console.subscription.error.timeout");
+      case "invalid_name":
+        return t("console.subscription.error.invalidName");
+      default:
+        return errorText(
+          error,
+          t("console.subscription.error.generic"),
+        );
+    }
+  };
+
+  const openCreateSubscription = () => {
+    setSubUrl("");
+    setSubName("");
+    setSubError(null);
+    setSubMenuFor(null);
+    setSubDialog({ kind: "create" });
+  };
+
+  const closeSubscriptionDialog = () => {
+    if (subBusy) return;
+    setSubDialog(null);
+    setSubError(null);
+  };
+
+  const submitCreateSubscription = async () => {
+    if (subBusy) return;
+    setSubBusy(true);
+    setSubError(null);
+    try {
+      await subscriptions.create(subUrl, subName.trim() || undefined);
+      setSubDialog(null);
+      setSubUrl("");
+      setSubName("");
+    } catch (error) {
+      setSubError(subscriptionErrorMessage(error));
+    } finally {
+      setSubBusy(false);
+    }
+  };
+
+  const submitRenameSubscription = async (id: string) => {
+    if (subBusy) return;
+    setSubBusy(true);
+    setSubError(null);
+    try {
+      await subscriptions.rename(id, subName);
+      setSubDialog(null);
+      setSubName("");
+    } catch (error) {
+      setSubError(subscriptionErrorMessage(error));
+    } finally {
+      setSubBusy(false);
+    }
+  };
+
+  const confirmDeleteSubscription = async (id: string) => {
+    if (subBusy) return;
+    setSubBusy(true);
+    setSubError(null);
+    try {
+      const data = await subscriptions.remove(id);
+      setSubDialog(null);
+      const parts = [
+        t("console.subscription.deleted", {
+          removed: data.removed_nodes,
+          kept: data.kept_nodes,
+        }),
+      ];
+      if (data.current_node_changed) {
+        parts.push(
+          data.replacement_node_name !== null
+            ? t("console.subscription.currentSwitched", {
+                name: data.replacement_node_name,
+              })
+            : t("console.subscription.currentCleared"),
+        );
+      }
+      setSubNotice(parts.join(" "));
+    } catch (error) {
+      setSubError(subscriptionErrorMessage(error));
+    } finally {
+      setSubBusy(false);
+    }
+  };
+
+  const refreshSubscription = async (id: string) => {
+    setSubMenuFor(null);
+    setSubNotice(null);
+    try {
+      const data = await subscriptions.refresh(id);
+      if (data === null) {
+        // CONFLICT / refresh_in_progress：已经在更新，行内会显示「更新中」；
+        // 事件回来后列表会重拉，不再留一条永远不消失的提示。
+        return;
+      }
+      const parts: string[] = [];
+      if (data.state === "updated") {
+        parts.push(
+          t("console.subscription.updated", {
+            added: data.added,
+            removed: data.removed,
+          }),
+        );
+      } else if (data.state === "unchanged") {
+        parts.push(t("console.subscription.unchanged"));
+      } else {
+        parts.push(
+          t("console.subscription.updateFailed", {
+            reason: subscriptionReasonText(data.reason),
+          }),
+        );
+      }
+      if (data.current_node_changed) {
+        parts.push(
+          data.replacement_node_name !== null
+            ? t("console.subscription.currentSwitched", {
+                name: data.replacement_node_name,
+              })
+            : t("console.subscription.currentCleared"),
+        );
+      }
+      setSubNotice(parts.join(" "));
+    } catch (error) {
+      setSubNotice(subscriptionErrorMessage(error));
+    }
+  };
+
+  const toggleSubscription = (id: string) => {
+    setCollapsedSubs((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  /** 订阅节点行：只给改名（连接参数锁定），不给逐节点编辑参数 / 删除入口。 */
+  const renderSubscriptionNode = (node: SubscriptionNode) => {
+    const active = node.node_id === selectedId;
+    const probe = nodeProbes.results[node.node_id];
+    const latency = probe?.latency_ms ?? null;
+    const locked = switching !== null;
+    const configNode =
+      nodes.find((item) => item.node_id === node.node_id) ?? null;
+    const canRename = configNode !== null && onEditNode !== undefined;
+    const msText =
+      latency !== null
+        ? formatLatency(latency)
+        : switching === node.node_id
+          ? t("console.node.switching")
+          : t("console.node.untested");
+    return (
+      <div
+        key={node.node_id}
+        data-node-id={node.node_id}
+        role="option"
+        aria-selected={active}
+        aria-disabled={locked || undefined}
+        tabIndex={locked ? -1 : 0}
+        className={`stage-node ${active ? "is-selected" : ""}`}
+        onClick={() => {
+          if (!locked) void switchTo(node.node_id);
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          if (!locked) void switchTo(node.node_id);
+        }}
+      >
+        <span className="stage-node__name" title={node.name}>
+          <span className="stage-node__name-text">{node.name}</span>
+        </span>
+        <span className="stage-node__tail">
+          {canRename && configNode !== null ? (
+            <button
+              type="button"
+              className="stage-node__rename"
+              onClick={(event) => {
+                event.stopPropagation();
+                onEditNode?.(configNode);
+              }}
+            >
+              {t("console.subscription.rename")}
+            </button>
+          ) : null}
+          <span
+            className={`stage-node__ms${latency === null ? " is-muted" : ""}`}
+            title={probe?.error?.message ?? undefined}
+          >
+            {msText}
+          </span>
+        </span>
+      </div>
+    );
+  };
+
+  /**
+   * 自定义节点标签的内容：订阅子分组在上、手动节点在下。
+   * 没有订阅时不出现订阅子分组，只在手动分组标题右侧给「添加订阅」。
+   */
+  const renderCustomGroups = () => {
+    const query = normalizedQuery;
+    const matches = (name: string) =>
+      query === "" || name.toLocaleLowerCase().includes(query);
+    const visibleManual = manualEntries.filter(matchesEntry);
+    return (
+      <>
+        {subscriptions.loadError !== null &&
+        subscriptions.list.length === 0 ? (
+          <p className="stage-subgroup__notice" role="alert">
+            <span>{t("console.subscription.loadFailed")}</span>{" "}
+            <button
+              type="button"
+              className="stage-note__link"
+              onClick={() => void subscriptions.reload()}
+            >
+              {t("console.subscription.retry")}
+            </button>
+          </p>
+        ) : null}
+        {subNotice !== null ? (
+          <p className="stage-subgroup__notice" role="status">
+            {subNotice}
+          </p>
+        ) : null}
+        {subscriptions.list.length > 0 ? (
+          <section
+            className="stage-subgroup"
+            aria-label={t("console.subscription.group")}
+          >
+            <header className="stage-subgroup__head">
+              <h3 className="stage-subgroup__title">
+                {t("console.subscription.group")}
+              </h3>
+              <button
+                type="button"
+                className="stage-group-head__action"
+                onClick={openCreateSubscription}
+              >
+                {t("console.subscription.add")}
+              </button>
+            </header>
+            {subscriptions.details.map((sub) => {
+              const meta = subscriptionMeta(sub);
+              const open = !collapsedSubs.has(sub.id);
+              const busy = subscriptions.pending === sub.id;
+              const detailFailed = subscriptions.failedDetails.has(sub.id);
+              const nodes = detailFailed
+                ? []
+                : sub.nodes.filter((node) => matches(node.name));
+              return (
+                <div className="stage-sub" key={sub.id}>
+                  <div className="stage-sub__head">
+                    <button
+                      type="button"
+                      className="stage-sub__toggle"
+                      aria-expanded={open}
+                      onClick={() => toggleSubscription(sub.id)}
+                    >
+                      <span
+                        className={`stage-sub__chevron${open ? " is-open" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className={`stage-sub__dot is-${meta.tone}`}
+                        aria-hidden="true"
+                      />
+                      <span className="stage-sub__name">{sub.name}</span>
+                    </button>
+                    <span className="stage-sub__meta" title={meta.title}>
+                      {busy ? t("console.subscription.refreshing") : meta.text}
+                    </span>
+                    <span className="stage-sub__actions">
+                      <button
+                        type="button"
+                        className="stage-group-head__action"
+                        disabled={busy}
+                        onClick={() => void refreshSubscription(sub.id)}
+                      >
+                        {busy
+                          ? t("console.subscription.refreshing")
+                          : t("console.subscription.refresh")}
+                      </button>
+                      <span className="stage-sub__more-wrap">
+                        <button
+                          type="button"
+                          className="stage-sub__more"
+                          aria-label={t("console.subscription.more", {
+                            name: sub.name,
+                          })}
+                          aria-haspopup="menu"
+                          aria-expanded={subMenuFor === sub.id}
+                          onClick={() =>
+                            setSubMenuFor((current) =>
+                              current === sub.id ? null : sub.id,
+                            )
+                          }
+                        >
+                          ⋯
+                        </button>
+                        {subMenuFor === sub.id ? (
+                          <span className="stage-sub__menu" role="menu">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="stage-node__menu-item"
+                              onClick={() => {
+                                setSubMenuFor(null);
+                                setSubName(sub.name);
+                                setSubError(null);
+                                setSubDialog({
+                                  kind: "rename",
+                                  id: sub.id,
+                                  name: sub.name,
+                                });
+                              }}
+                            >
+                              {t("console.subscription.rename")}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="stage-node__menu-item"
+                              disabled={busy}
+                              onClick={() => {
+                                setSubMenuFor(null);
+                                setSubNotice(null);
+                                void subscriptions
+                                  .setEnabled(sub.id, !sub.enabled)
+                                  .catch((error) =>
+                                    setSubNotice(
+                                      subscriptionErrorMessage(error),
+                                    ),
+                                  );
+                              }}
+                            >
+                              {sub.enabled
+                                ? t("console.subscription.disable")
+                                : t("console.subscription.enable")}
+                            </button>
+                            <span
+                              className="stage-node__menu-sep"
+                              role="separator"
+                            />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="stage-node__menu-item stage-node__menu-item--danger"
+                              onClick={() => {
+                                setSubMenuFor(null);
+                                setSubError(null);
+                                setSubDialog({
+                                  kind: "delete",
+                                  id: sub.id,
+                                  name: sub.name,
+                                  count: sub.node_count,
+                                });
+                              }}
+                            >
+                              {t("console.subscription.delete")}
+                            </button>
+                          </span>
+                        ) : null}
+                      </span>
+                    </span>
+                  </div>
+                  {open ? (
+                    detailFailed ? (
+                      <p className="stage-group-empty">
+                        {t("console.subscription.detailFailed")}
+                      </p>
+                    ) : nodes.length > 0 ? (
+                      <div
+                        className="stage-sub__nodes"
+                        role="listbox"
+                        aria-label={sub.name}
+                      >
+                        {nodes.map(renderSubscriptionNode)}
+                      </div>
+                    ) : (
+                      <p className="stage-group-empty">
+                        {query !== ""
+                          ? t("console.search.empty")
+                          : t("console.subscription.empty")}
+                      </p>
+                    )
+                  ) : null}
+                </div>
+              );
+            })}
+          </section>
+        ) : null}
+
+        <section
+          className="stage-subgroup"
+          aria-label={t("console.group.manual")}
+        >
+          <header className="stage-subgroup__head">
+            <h3 className="stage-subgroup__title">
+              {t("console.group.manual")}
+            </h3>
+            <span className="stage-subgroup__actions">
+              {subscriptions.list.length === 0 ? (
+                <button
+                  type="button"
+                  className="stage-group-head__action"
+                  onClick={openCreateSubscription}
+                >
+                  {t("console.subscription.add")}
+                </button>
+              ) : null}
+            </span>
+          </header>
+          {visibleManual.length > 0 ? (
+            <div role="listbox" aria-label={t("console.group.manual")}>
+              {visibleManual.map((entry) =>
+                renderNode(
+                  entry,
+                  // 详情失败时 url 节点可能归错组：先不给删除入口，孤儿节点也仍可见。
+                  entry.node.source === "url" &&
+                    subscriptions.failedDetails.size > 0,
+                ),
+              )}
+            </div>
+          ) : query === "" ? (
+            <p className="stage-group-empty">
+              {t("console.group.empty.custom")}
+            </p>
+          ) : null}
+        </section>
+      </>
+    );
+  };
 
   return (
     <main className="connection-stage" aria-label={t("console.aria.main")}>
@@ -1493,68 +2162,10 @@ export function ConnectionStage({
             </p>
           ) : null}
 
-          {showFreeCard ? (
-            <section
-              className="stage-card stage-card--free"
-              aria-label={t("console.trial.title")}
-            >
-              {trialEnded ? (
-                <div className="stage-trial-expired">
-                  <div className="stage-trial-expired__text">
-                    <h2 className="stage-trial-expired__title">
-                      {t("trial.expired.title")}
-                    </h2>
-                    <p className="stage-trial-expired__note">
-                      {t("console.trial.expiredNote")}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    onClick={dismissTrialExpired}
-                  >
-                    {t("console.trial.expiredConfirm")}
-                  </button>
-                </div>
-              ) : (
-                <>
-              <header className="stage-card__head">
-                <div className="stage-card__titlerow">
-                  <h2 className="stage-card__title">
-                    {t("console.trial.title")}
-                  </h2>
-                  <p className="stage-card__sub">
-                    {t("console.nodes.count", { count: freeEntries.length })}
-                  </p>
-                  <div className="stage-card__actions">
-                    {renderProbeControl(freeNodeIds, "free")}
-                  </div>
-                </div>
-                <p className="stage-trial-note">
-                  <span>{t("console.trial.note")}</span>
-                  <span className="stage-trial-note__hint">{trialHint}</span>
-                </p>
-              </header>
-              {freeProbeNote ? (
-                <div className="stage-card__probe-row">{freeProbeNote}</div>
-              ) : null}
-              <div
-                className="stage-card__nodes stage-card__nodes--free"
-                role="listbox"
-                aria-label={t("console.trial.title")}
-                ref={freeListRef}
-              >
-                <div
-                  className="stage-node-group"
-                  role="group"
-                  aria-label={t("console.group.free")}
-                >
-                  {freeEntries.map(renderNode)}
-                </div>
-              </div>
-                </>
-              )}
-            </section>
+          {communityNotice ? (
+            <p className="stage-note" role="status">
+              {communityNotice}
+            </p>
           ) : null}
 
           <section className="stage-card" aria-label={t("console.aria.nodes")}>
@@ -1562,9 +2173,7 @@ export function ConnectionStage({
               <div className="stage-card__titlerow">
                 <h2 className="stage-card__title">{t("console.title.nodes")}</h2>
                 <p className="stage-card__sub">
-                  {t("console.nodes.count", {
-                    count: ownedEntries.length + customEntries.length,
-                  })}
+                  {t("console.nodes.count", { count: nodes.length })}
                 </p>
                 <div className="stage-card__actions">
                   {renderProbeControl(activeNodeIds, activeSource)}
@@ -1598,46 +2207,44 @@ export function ConnectionStage({
               </div>
             </header>
 
-            {hasAnyNode ? (
-              <div
-                className="stage-tabs"
-                role="tablist"
-                aria-label={t("console.sources.aria")}
-                onKeyDown={onSourceKeyDown}
-              >
-                {sourceGroups.map((group) => (
-                  <button
-                    key={group.key}
-                    type="button"
-                    role="tab"
-                    id={`stage-tab-${group.key}`}
-                    aria-selected={group.key === activeSource}
-                    aria-controls="stage-node-list"
-                    tabIndex={group.key === activeSource ? 0 : -1}
-                    className={`stage-tabs__tab ${
-                      group.key === activeSource ? "is-selected" : ""
-                    }`}
-                    onClick={() => selectSource(group.key)}
-                  >
-                    {group.key === selectedTabSource ? (
-                      <span
-                        className="stage-tabs__inuse"
-                        role="img"
-                        aria-label={
-                          connected
-                            ? t("console.inUse")
-                            : t("console.current.label")
-                        }
-                      />
-                    ) : null}
-                    <span className="stage-tabs__label">{group.label}</span>
-                    <span className="stage-tabs__count num">
-                      {group.nodes.length + group.pending.length}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
+            <div
+              className="stage-tabs"
+              role="tablist"
+              aria-label={t("console.sources.aria")}
+              onKeyDown={onSourceKeyDown}
+            >
+              {sourceGroups.map((group) => (
+                <button
+                  key={group.key}
+                  type="button"
+                  role="tab"
+                  id={`stage-tab-${group.key}`}
+                  aria-selected={group.key === activeSource}
+                  aria-controls="stage-node-list"
+                  tabIndex={group.key === activeSource ? 0 : -1}
+                  className={`stage-tabs__tab ${
+                    group.key === activeSource ? "is-selected" : ""
+                  }`}
+                  onClick={() => selectSource(group.key)}
+                >
+                  {group.key === selectedTabSource ? (
+                    <span
+                      className="stage-tabs__inuse"
+                      role="img"
+                      aria-label={
+                        connected
+                          ? t("console.inUse")
+                          : t("console.current.label")
+                      }
+                    />
+                  ) : null}
+                  <span className="stage-tabs__label">{group.label}</span>
+                  <span className="stage-tabs__count num">
+                    {group.nodes.length + group.pending.length}
+                  </span>
+                </button>
+              ))}
+            </div>
 
             {searchable ? (
               <div className="stage-search">
@@ -1667,30 +2274,166 @@ export function ConnectionStage({
             <div
               className="stage-card__nodes"
               id="stage-node-list"
-              role="listbox"
-              aria-label={t("console.aria.nodes")}
+              role={
+                activeSource === "free" ||
+                (activeSource === "custom" && bridge !== null)
+                  ? undefined
+                  : "listbox"
+              }
+              aria-label={
+                activeSource === "free" ||
+                (activeSource === "custom" && bridge !== null)
+                  ? undefined
+                  : t("console.aria.nodes")
+              }
               ref={nodeListRef}
             >
-              {activeGroup && activeRowCount > 0 ? (
+              {activeSource === "custom" && bridge !== null
+                ? renderCustomGroups()
+                : null}
+
+              {activeSource !== "free" &&
+              !(activeSource === "custom" && bridge !== null) &&
+              activeGroup &&
+              activeRowCount > 0 ? (
                 <div
                   className="stage-node-group"
                   role="group"
                   aria-label={activeGroup.label}
                 >
-                  {visibleNodes.map(renderNode)}
+                  {visibleNodes.map((entry) => renderNode(entry))}
                   {visiblePending.map(renderPendingNode)}
                 </div>
+              ) : null}
+
+              {activeSource === "free" ? (
+                <>
+                  <div
+                    className="stage-node-group"
+                    role="group"
+                    aria-label={t("console.group.official")}
+                  >
+                    <header className="stage-group-head">
+                      <h3 className="stage-group-head__title">
+                        {t("console.group.official")}
+                      </h3>
+                      {trialState !== "available" && !trialEnded && trialHint ? (
+                        <span className="stage-group-head__meta">
+                          {trialHint}
+                        </span>
+                      ) : null}
+                    </header>
+                    {/* 顺序有意义：到期按时间判（trialEnded），不能只看 state 字符串。 */}
+                    {trialState === "available" && seedEntries.length === 0 ? (
+                      <p className="stage-group-empty">
+                        <span>{t("console.trial.startNote")}</span>
+                        {onTrialStart ? (
+                          <button
+                            type="button"
+                            className="stage-note__link"
+                            onClick={onTrialStart}
+                          >
+                            {t("console.trial.start")}
+                          </button>
+                        ) : null}
+                      </p>
+                    ) : trialEnded ? (
+                      <p className="stage-group-empty">
+                        {t("console.trial.expiredInline")}
+                      </p>
+                    ) : trialState === "active" && seedEntries.length === 0 ? (
+                      <p className="stage-group-empty">
+                        {t("console.trial.preparing")}
+                      </p>
+                    ) : (
+                      <div role="listbox" aria-label={t("console.group.official")}>
+                        {visibleSeed.map((entry) => renderNode(entry))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    className="stage-node-group"
+                    role="group"
+                    aria-label={t("console.group.community")}
+                  >
+                    <header className="stage-group-head">
+                      <h3 className="stage-group-head__title">
+                        {t("console.group.community")}
+                      </h3>
+                      {communityMeta ? (
+                        <span className="stage-group-head__meta">
+                          {communityMeta}
+                        </span>
+                      ) : null}
+                      {communityConsented && onCommunityRevoke ? (
+                        <button
+                          type="button"
+                          className="stage-group-head__action"
+                          disabled={community?.pending != null}
+                          onClick={() => setRevokeConfirm(true)}
+                        >
+                          {t("console.community.close")}
+                        </button>
+                      ) : null}
+                    </header>
+                    {communityConsented && communityRevokeFailed ? (
+                      <p className="stage-group-empty" role="alert">
+                        {t("console.community.revokeFailed")}
+                      </p>
+                    ) : null}
+                    {!communityConsented ? (
+                      <div className="stage-community-gate">
+                        <p className="stage-community-gate__text">
+                          {t("console.community.warning")}
+                        </p>
+                        <button
+                          type="button"
+                          className="btn btn--ghost"
+                          disabled={
+                            community?.pending === "consent" ||
+                            !onCommunityConsent
+                          }
+                          onClick={onCommunityConsent}
+                        >
+                          {community?.pending === "consent"
+                            ? t("console.community.consenting")
+                            : t("console.community.ack")}
+                        </button>
+                      </div>
+                    ) : community?.lastError != null &&
+                      visibleCommunity.length === 0 ? (
+                      <p className="stage-group-empty">
+                        <span>{t("console.community.offline")}</span>
+                        {onCommunityRefresh ? (
+                          <button
+                            type="button"
+                            className="stage-note__link"
+                            disabled={community?.pending != null}
+                            onClick={onCommunityRefresh}
+                          >
+                            {t("console.community.retry")}
+                          </button>
+                        ) : null}
+                      </p>
+                    ) : (
+                      <div
+                        role="listbox"
+                        aria-label={t("console.group.community")}
+                      >
+                        {visibleCommunity.map((entry) => renderNode(entry))}
+                      </div>
+                    )}
+                  </div>
+                </>
               ) : null}
             </div>
 
             {emptyGroup ? (
               <p className="stage-group-empty">
-                <span>{emptyGroupText(activeSource)}</span>
-                {activeSource === "custom" && onAddNode ? (
-                  <button type="button" className="stage-add" onClick={onAddNode}>
-                    {t("settings.import.title")}
-                  </button>
-                ) : null}
+                <span>
+                  {emptyGroupText(activeSource === "owned" ? "owned" : "custom")}
+                </span>
               </p>
             ) : null}
 
@@ -1709,7 +2452,8 @@ export function ConnectionStage({
 
             {config !== null &&
             nodes.length === 0 &&
-            pendingEntries.length === 0 ? (
+            pendingEntries.length === 0 &&
+            activeSource !== "free" ? (
               <p className="stage-note stage-card__empty">{t("console.empty")}</p>
             ) : null}
 
@@ -1768,6 +2512,214 @@ export function ConnectionStage({
                       ? t("console.node.removing")
                       : t("console.node.removeConfirm")}
                   </button>
+                </div>
+              </div>
+            ) : null}
+            {revokeConfirm ? (
+              <div
+                className="stage-node-confirm"
+                role="alertdialog"
+                aria-labelledby="stage-community-close-title"
+                aria-describedby="stage-community-close-body"
+                onMouseDown={(event) => event.stopPropagation()}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  setRevokeConfirm(false);
+                }}
+              >
+                <p
+                  id="stage-community-close-title"
+                  className="stage-node-confirm__title"
+                >
+                  {t("console.community.closeTitle")}
+                </p>
+                <p
+                  id="stage-community-close-body"
+                  className="stage-node-confirm__body"
+                >
+                  {t("console.community.closeBody")}
+                </p>
+                <div className="stage-node-confirm__actions">
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    autoFocus
+                    disabled={community?.pending === "revoke"}
+                    onClick={() => setRevokeConfirm(false)}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--danger-ghost"
+                    disabled={community?.pending === "revoke"}
+                    onClick={() => {
+                      setRevokeConfirm(false);
+                      onCommunityRevoke?.();
+                    }}
+                  >
+                    {community?.pending === "revoke"
+                      ? t("console.community.closing")
+                      : t("console.community.closeConfirm")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {subDialog !== null ? (
+              <div
+                className="modal-backdrop modal-backdrop--top"
+                onMouseDown={closeSubscriptionDialog}
+              >
+                <div
+                  className="modal modal--confirm"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="stage-sub-dialog-title"
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") return;
+                    event.preventDefault();
+                    closeSubscriptionDialog();
+                  }}
+                >
+                  <header className="modal__head">
+                    <h2 id="stage-sub-dialog-title" className="modal__title">
+                      {subDialog.kind === "create"
+                        ? t("console.subscription.createTitle")
+                        : subDialog.kind === "rename"
+                          ? t("console.subscription.renameTitle")
+                          : t("console.subscription.deleteTitle", {
+                              name: subDialog.name,
+                            })}
+                    </h2>
+                    <button
+                      type="button"
+                      className="modal__close"
+                      aria-label={t("common.close")}
+                      disabled={subBusy}
+                      onClick={closeSubscriptionDialog}
+                    >
+                      ×
+                    </button>
+                  </header>
+
+                  {subDialog.kind === "delete" ? (
+                    <p className="confirm__text">
+                      {t("console.subscription.deleteBody", {
+                        count: subDialog.count,
+                      })}
+                    </p>
+                  ) : (
+                    <form
+                      className="sub-form"
+                      noValidate
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        if (subDialog.kind === "create") {
+                          void submitCreateSubscription();
+                        } else {
+                          void submitRenameSubscription(subDialog.id);
+                        }
+                      }}
+                    >
+                      {subDialog.kind === "create" ? (
+                        <div className="sub-form__field">
+                          <label htmlFor="stage-sub-url">
+                            {t("console.subscription.urlLabel")}
+                          </label>
+                          <input
+                            id="stage-sub-url"
+                            type="url"
+                            value={subUrl}
+                            disabled={subBusy}
+                            autoCapitalize="off"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            placeholder={t("console.subscription.urlPlaceholder")}
+                            onChange={(event) => setSubUrl(event.target.value)}
+                          />
+                        </div>
+                      ) : null}
+                      <div className="sub-form__field">
+                        <label htmlFor="stage-sub-name">
+                          {subDialog.kind === "create"
+                            ? t("console.subscription.nameLabel")
+                            : t("console.subscription.renameLabel")}
+                        </label>
+                        <input
+                          id="stage-sub-name"
+                          value={subName}
+                          disabled={subBusy}
+                          autoCapitalize="off"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          placeholder={
+                            subDialog.kind === "create"
+                              ? t("console.subscription.namePlaceholder")
+                              : undefined
+                          }
+                          onChange={(event) => setSubName(event.target.value)}
+                        />
+                      </div>
+                    </form>
+                  )}
+
+                  {subError !== null ? (
+                    <p className="sub-form__error" role="alert">
+                      {subError}
+                    </p>
+                  ) : null}
+
+                  <div className="confirm__actions">
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      autoFocus={subDialog.kind !== "create"}
+                      disabled={subBusy}
+                      onClick={closeSubscriptionDialog}
+                    >
+                      {t("common.cancel")}
+                    </button>
+                    {subDialog.kind === "delete" ? (
+                      <button
+                        type="button"
+                        className="btn btn--danger-ghost"
+                        disabled={subBusy}
+                        onClick={() =>
+                          void confirmDeleteSubscription(subDialog.id)
+                        }
+                      >
+                        {subBusy
+                          ? t("console.subscription.deleting")
+                          : t("console.subscription.deleteConfirm")}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn--primary"
+                        disabled={
+                          subBusy ||
+                          (subDialog.kind === "create" &&
+                            subUrl.trim() === "")
+                        }
+                        autoFocus={subDialog.kind === "create"}
+                        onClick={() =>
+                          subDialog.kind === "create"
+                            ? void submitCreateSubscription()
+                            : void submitRenameSubscription(subDialog.id)
+                        }
+                      >
+                        {subBusy
+                          ? subDialog.kind === "create"
+                            ? t("console.subscription.creating")
+                            : t("console.subscription.saving")
+                          : subDialog.kind === "create"
+                            ? t("console.subscription.createConfirm")
+                            : t("console.subscription.renameConfirm")}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : null}

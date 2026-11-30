@@ -57,8 +57,10 @@ CREATE TABLE IF NOT EXISTS nodes (
     method        TEXT NOT NULL,
     -- secrets.enc 里的键；明文密码永不落库。
     password_ref  TEXT NOT NULL,
-    source        TEXT NOT NULL CHECK (source IN ('seed', 'url', 'manual', 'owned')),
-    -- 去重键：sha256(name \x1f server \x1f port \x1f method) 的十六进制。
+    source        TEXT NOT NULL CHECK (source IN ('seed', 'url', 'manual', 'owned', 'community')),
+    -- 去重键：seed / manual / owned 用 sha256(name \x1f server \x1f port \x1f method)；
+    -- url（订阅 / URL 导入）不含 name，改为 sha256(server \x1f port \x1f method)；
+    -- community（公开免费节点）同样不含 name，改为 sha256(server \x1f port \x1f method \x1f password)。
     source_key    TEXT NOT NULL,
     created_at    INTEGER NOT NULL,
     updated_at    INTEGER NOT NULL
@@ -250,3 +252,36 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 
 CREATE INDEX IF NOT EXISTS idx_tool_calls_session
     ON tool_calls (session_id, created_at);
+
+-- 订阅（阶段 1a）：一个订阅地址一个实体；URL 明文只在 secrets.enc 的
+-- `subscription:<id>:url`，这里只存引用与状态。
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    url_ref         TEXT NOT NULL,
+    enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    etag            TEXT,
+    last_checked_at INTEGER NOT NULL DEFAULT 0,
+    last_success_at INTEGER NOT NULL DEFAULT 0,
+    last_result     TEXT NOT NULL DEFAULT 'never'
+                    CHECK (last_result IN ('never', 'updated', 'unchanged', 'offline', 'invalid')),
+    last_reason     TEXT,
+    content_hash    TEXT,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+
+-- 一个节点可以属于多个订阅，但 nodes 里仍只有一行（(source, source_key) 唯一）。
+-- remote_key = sha256(server \x1f port \x1f method)：远端改名不换节点。
+CREATE TABLE IF NOT EXISTS subscription_nodes (
+    subscription_id TEXT NOT NULL REFERENCES subscriptions (id) ON DELETE CASCADE,
+    node_id         TEXT NOT NULL REFERENCES nodes (id) ON DELETE CASCADE,
+    remote_key      TEXT NOT NULL,
+    remote_name     TEXT,
+    position        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (subscription_id, node_id),
+    UNIQUE (subscription_id, remote_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_subscription_nodes_node
+    ON subscription_nodes (node_id);

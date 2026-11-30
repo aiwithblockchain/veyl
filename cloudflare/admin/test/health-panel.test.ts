@@ -154,6 +154,7 @@ function clientScript(): string {
     now: Date.now(),
     nonce: "test-nonce",
     notes: [],
+    library: { prod: 1, dev: 0 },
   });
   const open = html.indexOf("<script nonce=");
   return html.slice(html.indexOf(">", open) + 1, html.indexOf("</script>", open));
@@ -189,6 +190,8 @@ const STATUS = {
     observed: true,
     consecutive_read_failures: 0,
     pending_bytes: 4096,
+    rebuilds: 0,
+    last_rebuild_at: 0,
   },
   cert_state: "current",
   cert: { not_after: 1_795_000_000 + 3 * 86_400 },
@@ -198,8 +201,15 @@ const STATUS = {
       last_at: 1_794_999_940,
       last_error: "nft 读计数失败：permission denied",
       last_ok_at: 1_794_999_880,
+      total: 5,
+      last_failure_at: 1_794_999_940,
     },
-    report: { count: 0, last_ok_at: 1_794_999_982 },
+    report: {
+      count: 0,
+      last_ok_at: 1_794_999_982,
+      total: 4,
+      last_failure_at: 1_794_996_400,
+    },
   },
 };
 
@@ -221,14 +231,16 @@ describe("查看健康面板", () => {
     expect(text).toContain("1.1 GB（1,234,567,890 字节）");
     expect(text).toContain("待上报（含在途批次）");
     expect(text).toContain("4.0 KB（4,096 字节）");
+    // 重建次数为 0 时不占一行。
+    expect(text).not.toContain("规则重建");
 
-    // 健康行是句子：失败带持续时长、最近失败时间与原文，正常带相对时间。
+    // 健康行是句子：失败行带累计与最近失败时间、恢复行说明曾经失败过。
     expect(text).toContain("读网卡");
     expect(text).toContain(
-      "连续失败 2 次 · 持续 1 分钟 · 最近失败 1 分钟前 · 最近错误：nft 读计数失败：permission denied",
+      "连续失败 2 次 · 持续 1 分钟 · 累计 5 次 · 最近失败 1 分钟前 · 最近错误：nft 读计数失败：permission denied",
     );
     expect(text).toContain("上报控制面");
-    expect(text).toContain("正常 · 18 秒前");
+    expect(text).toContain("正常 · 18 秒前（累计失败 4 次，最近一次 1 小时前）");
 
     // 面板里不再有任何手动执行的命令或复制入口。
     expect(text).not.toContain("复制");
@@ -262,13 +274,46 @@ describe("查看健康面板", () => {
     // 没有 last_ok_at 就没有可用基线，持续时长按「自启动起」说，不拿固定周期硬猜。
     expect(text).toContain("连续失败 3 次 · 自启动起");
     expect(text).not.toContain("最近错误");
+    // 新字段缺失时退回旧外观：不出现累计/最近失败。
+    expect(text).not.toContain("累计失败");
+    expect(text).not.toContain("最近失败");
     expect(text).toContain("尚无成功记录");
     expect(text).not.toContain("正常 ·");
   });
 
+  it("total / last_failure_at 缺失时退回旧外观", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        health: {
+          nft_read: {
+            count: 2,
+            last_at: 1_794_999_940,
+            last_error: "boom",
+            last_ok_at: 1_794_999_880,
+          },
+          report: { count: 0, last_ok_at: 1_794_999_982 },
+        },
+      }),
+    );
+
+    expect(text).toContain("连续失败 2 次 · 持续 1 分钟 · 最近失败 1 分钟前 · 最近错误：boom");
+    expect(text).toContain("正常 · 18 秒前");
+    expect(text).not.toContain("累计失败");
+  });
+
   it("observed=false：只降级计量数字，本次进程的 health 失败行照常告警", async () => {
     const { text, table } = await run(
-      installer({ ...STATUS, metering: { ...STATUS.metering, observed: false } }),
+      installer({
+        ...STATUS,
+        metering: {
+          ...STATUS.metering,
+          observed: false,
+          quarantines: 1,
+          last_quarantine_at: 1_794_827_200,
+          quarantine_lost_bytes: 0,
+        },
+      }),
     );
 
     // 文案只修饰计量块；STATUS 里 health.nft_read.count 仍 > 0，是本次进程的失败。
@@ -293,6 +338,127 @@ describe("查看健康面板", () => {
     expect(health).toBeTruthy();
     expect(health?.className).toContain("warntext");
     expect(health?.className).not.toContain("missing");
+
+    // 隔离计数同样是本进程的事实，不跟随 stale 降级。
+    const quarantine = values.find((value) => value.textContent.startsWith("1 次（最近"));
+    expect(quarantine).toBeTruthy();
+    expect(quarantine?.className).not.toContain("missing");
+  });
+
+  it("规则重建：非 0 时显示次数与最近时间", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        metering: {
+          ...STATUS.metering,
+          rebuilds: 3,
+          last_rebuild_at: 1_794_999_880,
+          last_rebuild_reason: "config_changed",
+        },
+      }),
+    );
+
+    expect(text).toContain("规则重建");
+    expect(text).toContain("3 次（最近 2 分钟前）");
+  });
+
+  it("状态文件隔离：次数、最近时间与丢弃量；丢弃为 0 时省略", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        metering: {
+          ...STATUS.metering,
+          quarantines: 1,
+          last_quarantine_at: 1_794_827_200, // now - 2 天
+          quarantine_lost_bytes: 4 * 1024 * 1024,
+        },
+      }),
+    );
+    expect(text).toContain("状态文件隔离");
+    expect(text).toContain("1 次（最近 2 天前，累计丢弃 4.0 MB）");
+
+    const zero = await run(
+      installer({
+        ...STATUS,
+        metering: {
+          ...STATUS.metering,
+          quarantines: 1,
+          last_quarantine_at: 1_794_827_200,
+          quarantine_lost_bytes: 0,
+        },
+      }),
+    );
+    expect(zero.text).toContain("1 次（最近 2 天前）");
+    expect(zero.text).not.toContain("累计丢弃");
+  });
+
+  it("quarantines 缺失或为 0：不出现隔离行", async () => {
+    for (const metering of [STATUS.metering, { ...STATUS.metering, quarantines: 0 }]) {
+      const { text } = await run(installer({ ...STATUS, metering }));
+      expect(text).not.toContain("状态文件隔离");
+    }
+  });
+
+  it("新增 health 键用中文标签：状态文件读取 / 写入 / 上报被去重", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        health: {
+          state_read: { count: 0, last_ok_at: 1_794_999_982 },
+          state_write: { count: 0, last_ok_at: 1_794_999_982 },
+          identity_read: { count: 0, last_ok_at: 1_794_999_982 },
+          identity_write: { count: 0, last_ok_at: 1_794_999_982 },
+          traffic_deduped: {
+            count: 1,
+            last_at: 1_794_999_940,
+            last_error: "seq 1 已入账",
+            last_ok_at: 0,
+          },
+        },
+      }),
+    );
+
+    expect(text).toContain("状态文件读取");
+    expect(text).toContain("状态文件写入");
+    expect(text).toContain("身份文件读取");
+    expect(text).toContain("身份文件写入");
+    expect(text).toContain("正常 · 18 秒前");
+    expect(text).toContain("上报被去重");
+    expect(text).toContain("连续失败 1 次 · 最近错误：seq 1 已入账");
+    // 这些键都有中文名，不该再走「未知键显示原文」的兜底。
+    expect(text).not.toContain("state_read");
+    expect(text).not.toContain("state_write");
+    expect(text).not.toContain("identity_read");
+    expect(text).not.toContain("identity_write");
+    expect(text).not.toContain("traffic_deduped");
+  });
+
+  it("metering_error：计量块最上面一行 danger，原文原样显示", async () => {
+    const reason = "读取失败：permission denied";
+    const { text, table } = await run(installer({ ...STATUS, metering_error: reason }));
+
+    // 方向由 agent 写进原文，页面只加「状态文件」这个标签。
+    expect(text).toContain(reason);
+    // 在计量块最上面：先于「计量：已接入」。
+    expect(text.indexOf(reason)).toBeLessThan(text.indexOf("已接入"));
+
+    const node = collectByClass(table, "v").find((value) => value.textContent === reason);
+    expect(node).toBeTruthy();
+    expect(node?.className).toContain("dangertext");
+
+    // 读失败不是「尚未读取」：metering 为空时只留上面的原因行。
+    const empty = await run(
+      installer({ ...STATUS, metering: null, metering_error: reason }),
+    );
+    expect(empty.text).toContain(reason);
+    expect(empty.text).not.toContain("尚未读取");
+  });
+
+  it("metering_error 为空或缺失：不出现状态文件行", async () => {
+    for (const value of [null, "", undefined]) {
+      const { text } = await run(installer({ ...STATUS, metering_error: value }));
+      expect(text).not.toContain("状态文件");
+    }
   });
 
   it("证书状态按人话显示，不再露出 current/legacy/stale/broken", async () => {

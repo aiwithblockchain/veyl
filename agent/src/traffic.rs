@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::auth::now_unix;
 use crate::config::TrafficConfig;
-use crate::control::ControlApi;
+use crate::control::{ControlApi, ControlError};
 use crate::health::{Health, HealthKey};
 use crate::host::Host;
 
@@ -33,6 +33,14 @@ pub const CHAIN: &str = "out";
 /// Report at least this often even on an idle machine. Only the byte threshold
 /// is configurable; this is the design doc's fixed window.
 pub const REPORT_IDLE_SECS: u64 = 30 * 60;
+
+/// Cap for `metering_error`, which is rendered on the ops page. Same idea as
+/// the health table's limit, just shorter: one line, not a paragraph.
+const MAX_STATE_ERROR_CHARS: usize = 200;
+
+/// How long the shutdown's final tick may spend on its report. The caller caps
+/// the whole flush as a backstop; this shorter cap leaves room for the save.
+const SHUTDOWN_TICK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One report that has been handed to the network but not acknowledged. It is
 /// persisted before the request goes out: if the response is lost, the retry
@@ -47,7 +55,7 @@ pub struct PendingAttempt {
 /// Persisted accumulator. `seq` is per server, monotonic and never reset.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrafficState {
-    #[serde(default)]
+    /// Required: a file without it cannot be trusted to be a counter baseline.
     pub counter_last: u64,
     #[serde(default)]
     pub pending_bytes: u64,
@@ -69,14 +77,33 @@ pub struct TrafficState {
     /// would describe a process that no longer exists. Loading starts at 0.
     #[serde(skip)]
     pub consecutive_read_failures: u32,
-    #[serde(default)]
+    /// Required: a report without a seq cannot be deduped by the control plane.
     pub seq: u64,
     /// In-flight report; `pending_bytes` may grow past it while it is sent.
     #[serde(default)]
     pub pending_attempt: Option<PendingAttempt>,
 }
 
-/// Atomic state file (temp file + rename, 0600).
+/// Outcome of reading the persisted state. The three failure modes get
+/// different treatment: a parse failure is gone and starts over, an IO failure
+/// may just be transient and must not destroy the file.
+pub enum StateLoad {
+    /// No file yet: the normal first run.
+    Missing,
+    Loaded(TrafficState),
+    /// The file exists but cannot be parsed. `pending_bytes` / `seq` are a
+    /// best-effort salvage from the raw JSON, for the log only.
+    Corrupt {
+        error: anyhow::Error,
+        pending_bytes: Option<u64>,
+        seq: Option<u64>,
+    },
+    /// The file exists but could not be read (permissions, IO). It may be
+    /// perfectly good, so it is neither overwritten nor replaced.
+    Unreadable(anyhow::Error),
+}
+
+/// Atomic state file (temp file + rename + fsync, 0600).
 #[derive(Debug, Clone)]
 pub struct TrafficStore {
     path: PathBuf,
@@ -103,6 +130,42 @@ impl TrafficStore {
         }
     }
 
+    /// Distinguishes "corrupt, safe to replace" from "unreadable, keep it".
+    pub fn load_state(&self) -> StateLoad {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return StateLoad::Missing,
+            Err(e) => {
+                return StateLoad::Unreadable(
+                    anyhow::Error::from(e).context(format!("read {}", self.path.display())),
+                )
+            }
+        };
+        match serde_json::from_str(&text) {
+            Ok(state) => StateLoad::Loaded(state),
+            Err(e) => {
+                // The realistic corruption is a valid JSON object missing (or
+                // mistyping) a required field, so the two numbers can often
+                // still be read for the log line.
+                let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                StateLoad::Corrupt {
+                    error: anyhow::Error::from(e).context(format!("parse {}", self.path.display())),
+                    pending_bytes: value.get("pending_bytes").and_then(Value::as_u64),
+                    seq: value.get("seq").and_then(Value::as_u64),
+                }
+            }
+        }
+    }
+
+    /// Move a corrupt file out of the way as `traffic.json.corrupt-<unix>`.
+    /// Returns the backup path so the caller can log it.
+    pub fn quarantine_corrupt(&self, at: u64) -> Result<PathBuf> {
+        let backup = self.path.with_extension(format!("json.corrupt-{at}"));
+        std::fs::rename(&self.path, &backup)
+            .with_context(|| format!("move {} to {}", self.path.display(), backup.display()))?;
+        Ok(backup)
+    }
+
     pub fn save(&self, state: &TrafficState) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
@@ -124,10 +187,24 @@ impl TrafficStore {
                 .with_context(|| format!("create {}", tmp.display()))?;
             file.write_all(text.as_bytes())
                 .with_context(|| format!("write {}", tmp.display()))?;
+            file.sync_all()
+                .with_context(|| format!("fsync {}", tmp.display()))?;
         }
         std::fs::rename(&tmp, &self.path)
             .with_context(|| format!("rename {} -> {}", tmp.display(), self.path.display()))?;
+        // Best effort: without it the rename can be lost by a power cut, and a
+        // directory fsync that fails is not worth failing the save over.
+        if let Some(parent) = self.path.parent() {
+            sync_dir(parent);
+        }
         Ok(())
+    }
+}
+
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = std::fs::File::open(dir) {
+        let _ = handle.sync_all();
     }
 }
 
@@ -141,8 +218,176 @@ pub struct TrafficMeter {
     /// line when reporting recovers; without it the log simply goes quiet and
     /// a healed outage looks the same as a wedged one.
     report_failures: AtomicU32,
+    /// Consecutive deduped acks, reset by the next ordinary one. Only used to
+    /// throttle the log line: a dedupe storm would otherwise print every
+    /// window.
+    dedupe_acks: AtomicU32,
+    /// Process-lifetime rebuild bookkeeping for `get_status`. Rebuilds are a
+    /// repair, not a read failure, so they stay out of the health table; a
+    /// loop that rebuilds every window still has to be visible somewhere.
+    rebuilds: Mutex<RebuildTracker>,
+    /// State files moved aside as corrupt. Each one dropped whatever
+    /// `pending_bytes` it held, which no counter can recover.
+    quarantines: Mutex<QuarantineTracker>,
+    /// Why the last read of the state file failed, until a read or a baseline
+    /// succeeds. A file that is present but unreadable is invisible in the
+    /// numbers, so `get_status` reports this separately.
+    state_error: Mutex<Option<String>>,
+    /// Consecutive windows whose state file could not be read. Same idea as
+    /// `report_failures`: one line when it starts, then every ~30 minutes, and
+    /// one line when it heals.
+    state_read_failures: AtomicU32,
+    /// Consecutive failed state saves, reset by the next successful one. Same
+    /// shape as `report_failures`: the first failure and every ~30 minutes are
+    /// logged, recovery gets one info line.
+    save_failures: AtomicU32,
+    /// Consecutive failed counter reads, reset by the next successful one. It
+    /// cannot come from `state.consecutive_read_failures`: before a baseline
+    /// exists there is no state at all, so that counter stays 0 and every
+    /// window would look like the first failure.
+    read_failures: AtomicU32,
     /// In-memory failure table, shared with `get_status`. Never persisted.
     health: Arc<Health>,
+}
+
+#[derive(Debug, Default)]
+struct RebuildTracker {
+    count: u64,
+    last_at: u64,
+}
+
+#[derive(Debug, Default)]
+struct QuarantineTracker {
+    count: u64,
+    last_at: u64,
+    lost_bytes: u64,
+}
+
+impl RebuildTracker {
+    /// Record one rebuild and return the running count. The caller decides
+    /// what to log from it.
+    fn note(&mut self, now: u64) -> u64 {
+        self.count = self.count.saturating_add(1);
+        self.last_at = now;
+        self.count
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RebuildLog {
+    Warn,
+    /// The third rebuild: warn and raise one error.
+    WarnAndError,
+    /// From the fourth on the line would only repeat itself.
+    Quiet,
+}
+
+fn rebuild_log(count: u64) -> RebuildLog {
+    match count {
+        1..=2 => RebuildLog::Warn,
+        3 => RebuildLog::WarnAndError,
+        _ => RebuildLog::Quiet,
+    }
+}
+
+/// How the n-th consecutive report failure is logged. Logging every failure
+/// was 120 lines an hour for a permanent 401; journald is the last channel
+/// left when the log file itself cannot be written, so it must not fill up
+/// with the same line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureLog {
+    /// The first failure of a run: warn with the details.
+    First,
+    /// The tenth: escalate to error, and say the batch is still safe.
+    Escalated,
+    /// Every 60th after that (~30 minutes at the default window).
+    Periodic,
+    /// Stay quiet; the counter moved but the line would just repeat.
+    Quiet,
+}
+
+/// The health-table text for a 401 from the control plane: its `reason` when
+/// the body is the usual JSON, a fixed line otherwise. `None` for every other
+/// error — this row is about the token being refused, not about the network.
+fn agent_auth_error(error: &ControlError) -> Option<String> {
+    let ControlError::Status { status: 401, body } = error else {
+        return None;
+    };
+    let reason = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .filter(|reason| !reason.is_empty());
+    Some(match reason {
+        Some(reason) => format!("令牌不被控制面认可（{reason}）"),
+        None => "令牌不被控制面认可（HTTP 401）".to_string(),
+    })
+}
+
+fn report_failure_log(failures: u32) -> FailureLog {
+    match failures {
+        1 => FailureLog::First,
+        10 => FailureLog::Escalated,
+        n if n > 10 && n % 60 == 0 => FailureLog::Periodic,
+        _ => FailureLog::Quiet,
+    }
+}
+
+/// Same shape for deduped acks: the first in a run is worth its own line, then
+/// one per ~30 minutes. Everything between goes to debug.
+fn dedupe_log(dedupes: u32) -> bool {
+    dedupes == 1 || (dedupes > 1 && dedupes.is_multiple_of(60))
+}
+
+/// How the n-th consecutive state-file read failure is logged. Same shape as
+/// the report limiter: the first says what broke, then one line per ~30
+/// minutes; a window that reads gets its own line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateErrorLog {
+    Error,
+    Periodic,
+    Quiet,
+}
+
+fn state_error_log(failures: u32) -> StateErrorLog {
+    match failures {
+        1 => StateErrorLog::Error,
+        n if n.is_multiple_of(60) => StateErrorLog::Periodic,
+        _ => StateErrorLog::Quiet,
+    }
+}
+
+/// How the n-th consecutive counter-read failure is logged. Same shape as the
+/// other limiters: the first says what broke, then one line per ~30 minutes.
+/// The input is the process-wide `read_failures`, not the state field: a node
+/// without a baseline has no state to count in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadFailureLog {
+    First,
+    Periodic,
+    Quiet,
+}
+
+fn read_failure_log(failures: u32) -> ReadFailureLog {
+    match failures {
+        1 => ReadFailureLog::First,
+        n if n.is_multiple_of(60) => ReadFailureLog::Periodic,
+        _ => ReadFailureLog::Quiet,
+    }
+}
+
+/// How the n-th consecutive state-save failure is logged: the first and every
+/// 60th (~30 minutes at the default window). Everything between is silent.
+fn save_failure_log(failures: u32) -> FailureLog {
+    match failures {
+        1 => FailureLog::First,
+        n if n.is_multiple_of(60) => FailureLog::Periodic,
+        _ => FailureLog::Quiet,
+    }
 }
 
 impl TrafficMeter {
@@ -151,6 +396,7 @@ impl TrafficMeter {
         control: Arc<dyn ControlApi>,
         state_path: impl Into<PathBuf>,
         params: TrafficConfig,
+        health: Arc<Health>,
     ) -> Self {
         Self {
             host,
@@ -159,12 +405,39 @@ impl TrafficMeter {
             params,
             state: Mutex::new(None),
             report_failures: AtomicU32::new(0),
-            health: Arc::new(Health::new()),
+            dedupe_acks: AtomicU32::new(0),
+            rebuilds: Mutex::new(RebuildTracker::default()),
+            quarantines: Mutex::new(QuarantineTracker::default()),
+            state_error: Mutex::new(None),
+            state_read_failures: AtomicU32::new(0),
+            save_failures: AtomicU32::new(0),
+            read_failures: AtomicU32::new(0),
+            health,
         }
     }
 
     pub async fn tick_now(&self) {
         self.tick(now_unix()).await;
+    }
+
+    /// One last window plus an unconditional save, for an orderly shutdown
+    /// (systemd sends SIGTERM before it kills the process). `tick` also reads
+    /// the counter, so the window that was still open gets counted, and it may
+    /// send a report — acceptable just before exit.
+    ///
+    /// The report is the only step that can hang (the control plane may be
+    /// slow or unreachable, exactly when a last window matters most). Its
+    /// timeout is therefore inside this function: cancelling `tick` may lose
+    /// the report, but never the save that follows it.
+    pub async fn shutdown_flush(&self) {
+        self.shutdown_flush_with(SHUTDOWN_TICK_TIMEOUT).await;
+    }
+
+    async fn shutdown_flush_with(&self, tick_timeout: Duration) {
+        let now = now_unix();
+        let _ = tokio::time::timeout(tick_timeout, self.tick(now)).await;
+        // `save` logs its own failure; a broken disk must not block the exit.
+        self.save(now);
     }
 
     /// One 30-second window: read the counter, accumulate, then save and/or
@@ -173,36 +446,86 @@ impl TrafficMeter {
         let counter = match read_counter(self.host.as_ref()).await {
             Ok(CounterRead::Read(counter)) => counter,
             Ok(CounterRead::Repaired(reason)) => {
-                tracing::info!(
-                    reason,
-                    "traffic: counter table repaired; skipping this window"
-                );
+                // A table created before this process ever read a counter is a
+                // first install, not a rebuild: nothing was counted yet, so
+                // nothing can be lost. Once a read succeeded, any repair means
+                // a counter we were using was reset.
+                let established = self.state.lock().unwrap().is_some();
+                if established {
+                    let count = self.rebuilds.lock().unwrap().note(now);
+                    match rebuild_log(count) {
+                        RebuildLog::Warn => tracing::warn!(
+                            reason,
+                            rebuilds = count,
+                            "traffic: counter table rebuilt; the counter starts over"
+                        ),
+                        RebuildLog::WarnAndError => {
+                            tracing::warn!(
+                                reason,
+                                rebuilds = count,
+                                "traffic: counter table rebuilt; the counter starts over"
+                            );
+                            tracing::error!(
+                                reason,
+                                rebuilds = count,
+                                "traffic: the counter table was rebuilt 3 times in this process; each rebuild loses the bytes counted so far"
+                            );
+                        }
+                        RebuildLog::Quiet => {}
+                    }
+                } else {
+                    tracing::info!(
+                        reason,
+                        "traffic: counter table created; skipping this window"
+                    );
+                }
                 return;
             }
             Err(e) => {
                 self.health.record(HealthKey::NftRead, now, &e.to_string());
                 {
                     let mut guard = self.state.lock().unwrap();
-                    // A cold node that fails its very first read has no state
-                    // to bump yet; the health table above still records it.
+                    // 展示用：有基线时累加，页面上能看到连续失败次数。
+                    // 日志用的是下面的进程级计数——没有基线时这里根本没有 state。
                     if let Some(state) = guard.as_mut() {
                         state.consecutive_read_failures =
                             state.consecutive_read_failures.saturating_add(1);
                     }
                 }
-                tracing::warn!(error = %e, "traffic: counter read failed; skipping this window");
+                let failures = self.read_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                match read_failure_log(failures) {
+                    ReadFailureLog::First => tracing::warn!(
+                        error = %e,
+                        failures,
+                        "traffic: counter read failed; skipping this window"
+                    ),
+                    ReadFailureLog::Periodic => tracing::warn!(
+                        error = %e,
+                        failures,
+                        "traffic: counter read is still failing; skipping this window"
+                    ),
+                    ReadFailureLog::Quiet => {}
+                }
                 return;
             }
         };
         self.health.record_success(HealthKey::NftRead, now);
+        // 进程级失败计数在这一刻清零；它覆盖「还没有基线」的那些窗口。
+        let process_failures = self.read_failures.swap(0, Ordering::Relaxed);
 
-        let (save_due, new_attempt, report) = {
+        let (save_due, new_attempt, report, recovered) = {
             let mut guard = self.state.lock().unwrap();
             if guard.is_none() {
-                *guard = Some(self.seed(now, counter));
+                // An unreadable state file yields no baseline: leave everything
+                // alone and try again next window instead of overwriting it.
+                match self.seed(now, counter) {
+                    Some(state) => *guard = Some(state),
+                    None => return,
+                }
             }
             let state = guard.as_mut().expect("seeded above");
             state.last_read_at = now;
+            let recovered = state.consecutive_read_failures;
             state.consecutive_read_failures = 0;
             // A smaller reading means the table was recreated: everything the
             // new counter holds is new traffic. This branch is the *only* thing
@@ -236,21 +559,57 @@ impl TrafficMeter {
                 .pending_attempt
                 .as_ref()
                 .map(|attempt| (attempt.seq, attempt.bytes));
-            (save_due, new_attempt, report)
+            (save_due, new_attempt, report, recovered)
         };
+
+        let recovered = recovered.max(process_failures);
+        if recovered > 0 {
+            tracing::info!(
+                failures = recovered,
+                "traffic: counter read recovered; the earlier failures are cleared"
+            );
+        }
 
         // The attempt is on disk before the network can see it; a retry after a
         // crash resends the same batch instead of a larger, unacknowledged one.
-        if save_due || new_attempt {
-            self.save(now);
+        // If that write fails, sending anyway would leave the disk asking for a
+        // bigger batch after a restart, which the control plane would dedupe.
+        if (save_due || new_attempt) && !self.save(now) {
+            if new_attempt {
+                // This attempt has never left the process and is not on disk.
+                // Drop the freeze: the next window re-freezes the (now larger)
+                // batch and tries the write again, instead of sending something
+                // the disk does not know about.
+                if let Some(state) = self.state.lock().unwrap().as_mut() {
+                    state.pending_attempt = None;
+                }
+                if let Some((seq, delta_bytes)) = report {
+                    tracing::warn!(
+                        seq,
+                        delta_bytes,
+                        "traffic: state was not written to disk; not reporting this window, the batch is not frozen"
+                    );
+                }
+                return;
+            }
+            // A resend: this attempt was persisted when it was created, so the
+            // failed write only concerns newer bytes. Send it anyway.
+            if let Some((seq, delta_bytes)) = report {
+                tracing::warn!(
+                    seq,
+                    delta_bytes,
+                    "traffic: state was not written to disk; still sending the batch that is already on disk"
+                );
+            }
         }
         let Some((seq, delta_bytes)) = report else {
             return;
         };
 
         match self.control.traffic(seq, delta_bytes).await {
-            Ok(()) => {
+            Ok(ack) => {
                 self.health.record_success(HealthKey::Report, now);
+                self.health.record_success(HealthKey::AgentAuth, now);
                 let failures = self.report_failures.swap(0, Ordering::Relaxed);
                 {
                     let mut guard = self.state.lock().unwrap();
@@ -263,6 +622,52 @@ impl TrafficMeter {
                     }
                 }
                 self.save(now);
+                // A deduped 200 means the control plane already held a `seq` at
+                // least this high and billed none of these bytes. Whether that
+                // is an incident depends on why we sent it:
+                // - a batch we froze *this* window (and never failed) being
+                //   deduped means the control plane was already past our seq:
+                //   the bytes were not billed — alarm;
+                // - a resend of an earlier attempt being deduped is the normal
+                //   "response was lost" path: the first send did bill it.
+                if ack.deduped {
+                    let first_send = new_attempt && failures == 0;
+                    if first_send {
+                        self.health.record(
+                            HealthKey::TrafficDeduped,
+                            now,
+                            "the control plane already had a newer seq; this batch was not billed",
+                        );
+                    } else {
+                        // The bytes were billed by the first send; nothing to
+                        // colour red for.
+                        self.health.record_success(HealthKey::TrafficDeduped, now);
+                    }
+                    let dedupes = self.dedupe_acks.fetch_add(1, Ordering::Relaxed) + 1;
+                    if dedupe_log(dedupes) {
+                        if first_send {
+                            tracing::warn!(
+                                seq,
+                                delta_bytes,
+                                dedupes,
+                                "traffic: report deduplicated on its first send; these bytes were not billed"
+                            );
+                        } else {
+                            tracing::info!(
+                                seq,
+                                delta_bytes,
+                                failures,
+                                dedupes,
+                                "traffic: retried report deduplicated; the first send already billed it"
+                            );
+                        }
+                    } else {
+                        tracing::debug!(seq, delta_bytes, dedupes, "traffic: report deduplicated");
+                    }
+                } else {
+                    self.dedupe_acks.store(0, Ordering::Relaxed);
+                    self.health.record_success(HealthKey::TrafficDeduped, now);
+                }
                 if failures > 0 {
                     tracing::info!(
                         failures,
@@ -275,6 +680,12 @@ impl TrafficMeter {
             Err(e) => {
                 let failures = self.report_failures.fetch_add(1, Ordering::Relaxed) + 1;
                 self.health.record(HealthKey::Report, now, &e.to_string());
+                // A 401 is not a transport problem: the node keeps serving but
+                // has stopped metering. Say so in its own row so it does not
+                // hide inside the report error's JSON.
+                if let Some(reason) = agent_auth_error(&e) {
+                    self.health.record(HealthKey::AgentAuth, now, &reason);
+                }
                 // 409 `server_destroyed` is deliberately not special-cased. The
                 // control plane only sets `destroyed_at` after the droplet is
                 // gone, so a live agent should never see it; when it does, our
@@ -285,49 +696,176 @@ impl TrafficMeter {
                 // resends exactly this batch, so a report the control plane did
                 // record (but whose response was lost) is deduped instead of
                 // blocking the bytes that arrived after it.
-                tracing::warn!(
-                    seq,
-                    delta_bytes,
-                    failures,
-                    error = %e,
-                    "traffic: report failed; retrying the same batch next window"
-                );
+                match report_failure_log(failures) {
+                    FailureLog::First => tracing::warn!(
+                        seq,
+                        delta_bytes,
+                        error = %e,
+                        "traffic: report failed; retrying the same batch next window"
+                    ),
+                    FailureLog::Escalated => tracing::error!(
+                        seq,
+                        delta_bytes,
+                        failures,
+                        error = %e,
+                        "traffic: the report has failed 10 consecutive times; still retrying, the batch is not lost"
+                    ),
+                    FailureLog::Periodic => tracing::warn!(
+                        seq,
+                        delta_bytes,
+                        failures,
+                        error = %e,
+                        "traffic: the report is still failing; retrying the same batch"
+                    ),
+                    FailureLog::Quiet => {}
+                }
             }
         }
     }
 
     /// Load the persisted state, or establish a fresh baseline from the current
-    /// counter. Only the missing/unreadable branch knows that the current
-    /// reading must *not* be treated as delta (that would bill traffic twice).
-    fn seed(&self, now: u64, counter: u64) -> TrafficState {
-        match self.store.load() {
-            Ok(Some(state)) => state,
-            Ok(None) => {
+    /// counter. `None` means this window has no usable state and must not
+    /// update anything: an unreadable file is kept and retried next window.
+    fn seed(&self, now: u64, counter: u64) -> Option<TrafficState> {
+        match self.store.load_state() {
+            StateLoad::Loaded(state) => {
+                self.set_state_error(None);
+                self.note_state_read_ok();
+                self.health.record_success(HealthKey::StateRead, now);
+                Some(state)
+            }
+            StateLoad::Missing => {
                 tracing::warn!(
                     event = "metering_state_lost",
                     counter,
                     "traffic: no state file; using the current counter as the new baseline"
                 );
-                self.new_baseline(now, counter)
+                self.health.record_success(HealthKey::StateRead, now);
+                let (state, saved) = self.new_baseline(now, counter);
+                if saved {
+                    self.set_state_error(None);
+                    self.note_state_read_ok();
+                } else {
+                    // 与 Corrupt 分支同一口径：没落盘的基线必须让页面看见。
+                    self.set_state_error(Some(
+                        "写入失败：no state file, and the new baseline could not be saved".into(),
+                    ));
+                }
+                Some(state)
             }
-            Err(e) => {
-                tracing::error!(
-                    event = "metering_state_lost",
-                    counter,
-                    error = %e,
-                    "traffic: state file is unreadable; using the current counter as the new baseline"
-                );
-                self.new_baseline(now, counter)
+            StateLoad::Corrupt {
+                error,
+                pending_bytes,
+                seq,
+            } => match self.store.quarantine_corrupt(now) {
+                Ok(backup) => {
+                    // The numbers are salvage only; the baseline discards them.
+                    tracing::error!(
+                        event = "metering_state_lost",
+                        counter,
+                        pending_bytes = pending_bytes.unwrap_or_default(),
+                        seq = seq.unwrap_or_default(),
+                        backup = %backup.display(),
+                        error = %error,
+                        "traffic: state file is corrupt; moved it aside and starting from the current counter (the bytes it held are lost)"
+                    );
+                    {
+                        let mut tracker = self.quarantines.lock().unwrap();
+                        tracker.count = tracker.count.saturating_add(1);
+                        tracker.last_at = now;
+                        tracker.lost_bytes = tracker
+                            .lost_bytes
+                            .saturating_add(pending_bytes.unwrap_or(0));
+                    }
+                    // 读操作本身成功了，坏的只是文件内容（隔离计数另有记录）。
+                    self.health.record_success(HealthKey::StateRead, now);
+                    // 先建基线再看它有没有落盘：写失败时页面不能同时说「没有错误」。
+                    let (state, saved) = self.new_baseline(now, counter);
+                    if saved {
+                        self.set_state_error(None);
+                        self.note_state_read_ok();
+                    } else {
+                        self.set_state_error(Some(
+                            "写入失败：corrupt state file was replaced, but the new baseline could not be saved"
+                                .into(),
+                        ));
+                    }
+                    Some(state)
+                }
+                Err(e) => {
+                    // Could not move it aside, so overwriting could destroy a
+                    // file that is merely misparsed by this build.
+                    let reason =
+                        format!("读取失败：corrupt state file could not be moved aside: {e}");
+                    self.health.record(
+                        HealthKey::StateRead,
+                        now,
+                        &format!("read failed: {reason}"),
+                    );
+                    self.set_state_error(Some(reason.clone()));
+                    self.note_state_read_failure(counter, &reason);
+                    None
+                }
+            },
+            StateLoad::Unreadable(error) => {
+                let reason = format!("读取失败：{error}");
+                self.health
+                    .record(HealthKey::StateRead, now, &format!("read failed: {reason}"));
+                self.set_state_error(Some(reason.clone()));
+                self.note_state_read_failure(counter, &reason);
+                None
             }
         }
     }
 
-    fn new_baseline(&self, now: u64, counter: u64) -> TrafficState {
+    fn note_state_read_failure(&self, counter: u64, error: &str) {
+        let failures = self.state_read_failures.fetch_add(1, Ordering::Relaxed) + 1;
+        match state_error_log(failures) {
+            StateErrorLog::Error => tracing::error!(
+                counter,
+                failures,
+                error,
+                "traffic: state file is unusable; keeping it and retrying next window"
+            ),
+            StateErrorLog::Periodic => tracing::warn!(
+                counter,
+                failures,
+                error,
+                "traffic: state file still cannot be read; retrying next window"
+            ),
+            StateErrorLog::Quiet => {}
+        }
+    }
+
+    fn note_state_read_ok(&self) {
+        let failures = self.state_read_failures.swap(0, Ordering::Relaxed);
+        if failures > 0 {
+            tracing::info!(
+                failures,
+                "traffic: state file is readable again; the earlier failures are cleared"
+            );
+        }
+    }
+
+    fn set_state_error(&self, reason: Option<String>) {
+        *self.state_error.lock().unwrap() = reason.map(|reason| {
+            // Shown on the ops page; a raw OS error can be long.
+            crate::logging::truncate(
+                &crate::logging::redact_sensitive(&reason),
+                MAX_STATE_ERROR_CHARS,
+            )
+        });
+    }
+
+    /// Fresh baseline from the current counter. The bool says whether it reached
+    /// disk; the health table is recorded here either way, so callers only use
+    /// the flag to decide what `metering_error` should say.
+    fn new_baseline(&self, now: u64, counter: u64) -> (TrafficState, bool) {
         // `seq` starts from the clock instead of 0: the control plane discards
         // `seq <= last_seq`, so a reset to 0 after a lost state file would look
         // like a duplicate and silently drop every report until the counter
         // caught up with the old sequence.
-        let state = TrafficState {
+        let mut state = TrafficState {
             counter_last: counter,
             pending_bytes: 0,
             last_saved_at: now,
@@ -337,21 +875,70 @@ impl TrafficMeter {
             seq: now.max(1),
             pending_attempt: None,
         };
-        if let Err(e) = self.store.save(&state) {
-            tracing::warn!(error = %e, "traffic: could not write the initial state");
+        match self.store.save(&state) {
+            Ok(()) => {
+                self.health.record_success(HealthKey::StateWrite, now);
+                (state, true)
+            }
+            Err(e) => {
+                // No file on disk means the next window must try again rather
+                // than think it just saved.
+                state.last_saved_at = 0;
+                self.health
+                    .record(HealthKey::StateWrite, now, &format!("write failed: {e}"));
+                tracing::warn!(error = %e, "traffic: could not write the initial state");
+                (state, false)
+            }
         }
-        state
     }
 
-    fn save(&self, now: u64) {
+    /// Persist the in-memory state. Returns false when the file was not
+    /// written; `last_saved_at` only moves on success.
+    fn save(&self, now: u64) -> bool {
         let mut guard = self.state.lock().unwrap();
         let Some(state) = guard.as_mut() else {
-            return;
+            return false;
         };
+        let previous = state.last_saved_at;
         state.last_saved_at = now;
-        if let Err(e) = self.store.save(state) {
-            tracing::warn!(error = %e, "traffic: state save failed");
+        match self.store.save(state) {
+            // Frequent by design, so success is only recorded, never logged.
+            Ok(()) => {
+                self.health.record_success(HealthKey::StateWrite, now);
+                let failures = self.save_failures.swap(0, Ordering::Relaxed);
+                if failures > 0 {
+                    tracing::info!(
+                        failures,
+                        "traffic: state save recovered; the earlier failures are cleared"
+                    );
+                }
+                true
+            }
+            Err(e) => {
+                state.last_saved_at = previous;
+                self.health
+                    .record(HealthKey::StateWrite, now, &format!("write failed: {e}"));
+                let failures = self.save_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                match save_failure_log(failures) {
+                    FailureLog::First => {
+                        tracing::warn!(error = %e, failures, "traffic: state save failed")
+                    }
+                    FailureLog::Periodic => tracing::warn!(
+                        error = %e,
+                        failures,
+                        "traffic: state save is still failing; the window is kept in memory"
+                    ),
+                    _ => {}
+                }
+                false
+            }
         }
+    }
+
+    /// Rebuild counters for `get_status`: process lifetime, never persisted.
+    fn rebuild_info(&self) -> (u64, u64) {
+        let tracker = self.rebuilds.lock().unwrap();
+        (tracker.count, tracker.last_at)
     }
 
     #[cfg(test)]
@@ -363,6 +950,16 @@ impl TrafficMeter {
     fn report_failures(&self) -> u32 {
         self.report_failures.load(Ordering::Relaxed)
     }
+
+    #[cfg(test)]
+    fn state_read_failures(&self) -> u32 {
+        self.state_read_failures.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn read_failures(&self) -> u32 {
+        self.read_failures.load(Ordering::Relaxed)
+    }
 }
 
 /// Read-only view of the meter for the MCP `get_status` tool. Deliberately
@@ -371,6 +968,10 @@ impl TrafficMeter {
 pub trait MeteringView: Send + Sync {
     fn status(&self) -> Option<MeteringStatus>;
     fn health(&self) -> Arc<Health>;
+    /// Why the last read of the state file failed, until a read or a baseline
+    /// succeeds. The numbers cannot show this: an unreadable file simply looks
+    /// like a node that has not read yet.
+    fn state_error(&self) -> Option<String>;
 }
 
 /// What `get_status` shows for metering.
@@ -382,14 +983,34 @@ pub struct MeteringStatus {
     /// (restart during an outage): `last_read_at` is still the honest answer,
     /// but the meter has not adopted these numbers as a baseline.
     pub observed: bool,
+    /// Table rebuilds since this process started. Every rebuild resets the
+    /// counter, so a number that keeps climbing is a metering hole even while
+    /// the health table is green.
+    pub rebuilds: u64,
+    pub last_rebuild_at: u64,
+    /// Corrupt state files moved aside in this process; their `pending_bytes`
+    /// was lost with them.
+    pub quarantines: u64,
+    pub last_quarantine_at: u64,
+    pub quarantine_lost_bytes: u64,
 }
 
 impl MeteringView for TrafficMeter {
     fn status(&self) -> Option<MeteringStatus> {
+        let (rebuilds, last_rebuild_at) = self.rebuild_info();
+        let (quarantines, last_quarantine_at, quarantine_lost_bytes) = {
+            let tracker = self.quarantines.lock().unwrap();
+            (tracker.count, tracker.last_at, tracker.lost_bytes)
+        };
         if let Some(state) = self.state.lock().unwrap().clone() {
             return Some(MeteringStatus {
                 state,
                 observed: true,
+                rebuilds,
+                last_rebuild_at,
+                quarantines,
+                last_quarantine_at,
+                quarantine_lost_bytes,
             });
         }
         // Read-only fallback: a restart whose first windows all fail must not
@@ -403,11 +1024,20 @@ impl MeteringView for TrafficMeter {
             .map(|state| MeteringStatus {
                 state,
                 observed: false,
+                rebuilds,
+                last_rebuild_at,
+                quarantines,
+                last_quarantine_at,
+                quarantine_lost_bytes,
             })
     }
 
     fn health(&self) -> Arc<Health> {
         self.health.clone()
+    }
+
+    fn state_error(&self) -> Option<String> {
+        self.state_error.lock().unwrap().clone()
     }
 }
 
@@ -822,7 +1452,7 @@ pub fn parse_counter(json: &str) -> Option<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{ControlError, DesiredState, ReportRequest};
+    use crate::control::{ControlError, DesiredState, ReportRequest, TrafficAck};
     use crate::test_support::FakeHost;
     use async_trait::async_trait;
 
@@ -835,6 +1465,13 @@ mod tests {
         lose_response: Mutex<bool>,
         /// The control plane says the server row is destroyed (409).
         destroyed: Mutex<bool>,
+        /// Acknowledge with `deduped: true`: the bytes were not billed.
+        deduped: Mutex<bool>,
+        /// Answer with this HTTP status and body instead of a normal ack.
+        pending_status: Mutex<Option<(u16, String)>>,
+        /// Never answer: models a control plane that is slow, or reachable but
+        /// hung, while the node is trying to shut down.
+        hang: Mutex<bool>,
     }
 
     #[async_trait]
@@ -847,12 +1484,18 @@ mod tests {
             Err(ControlError::Transport("not used in this test".into()))
         }
 
-        async fn traffic(&self, seq: u64, delta_bytes: u64) -> Result<(), ControlError> {
+        async fn traffic(&self, seq: u64, delta_bytes: u64) -> Result<TrafficAck, ControlError> {
+            if *self.hang.lock().unwrap() {
+                std::future::pending::<()>().await;
+            }
             if *self.destroyed.lock().unwrap() {
                 return Err(ControlError::Status {
                     status: 409,
                     body: r#"{"ok":false,"reason":"server_destroyed"}"#.into(),
                 });
+            }
+            if let Some((status, body)) = self.pending_status.lock().unwrap().clone() {
+                return Err(ControlError::Status { status, body });
             }
             if *self.lose_response.lock().unwrap() {
                 self.reports.lock().unwrap().push((seq, delta_bytes));
@@ -862,7 +1505,9 @@ mod tests {
                 return Err(ControlError::Transport("offline".into()));
             }
             self.reports.lock().unwrap().push((seq, delta_bytes));
-            Ok(())
+            Ok(TrafficAck {
+                deduped: *self.deduped.lock().unwrap(),
+            })
         }
     }
 
@@ -972,6 +1617,7 @@ mod tests {
             control.clone(),
             store.path().to_path_buf(),
             params(100),
+            Arc::new(Health::new()),
         );
 
         // First tick seeds the baseline: the counter is not a delta.
@@ -1015,6 +1661,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline 5000
@@ -1048,6 +1695,7 @@ mod tests {
             control.clone(),
             store.path().to_path_buf(),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1092,6 +1740,7 @@ mod tests {
             control.clone(),
             store.path().to_path_buf(),
             params(100),
+            Arc::new(Health::new()),
         );
         *control.fail.lock().unwrap() = true;
 
@@ -1144,6 +1793,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline
@@ -1189,6 +1839,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1221,6 +1872,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline 1_000
@@ -1257,6 +1909,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1299,6 +1952,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         // The window that creates the table is a failed read, not a zero one.
@@ -1338,6 +1992,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1371,6 +2026,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1409,6 +2065,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1435,6 +2092,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1471,6 +2129,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1510,6 +2169,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1537,6 +2197,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1592,6 +2253,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline 1_000 on ens3
@@ -1631,6 +2293,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         *control.fail.lock().unwrap() = true;
@@ -1666,6 +2329,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline 1_000
@@ -1698,6 +2362,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         *control.destroyed.lock().unwrap() = true;
@@ -1744,6 +2409,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // incomplete → recreate → failed window
@@ -1776,6 +2442,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1796,6 +2463,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1936,6 +2604,7 @@ mod tests {
             control,
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2006,6 +2675,7 @@ mod tests {
             control,
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
         meter.tick(1_000).await;
 
@@ -2046,6 +2716,7 @@ mod tests {
             control,
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2059,6 +2730,11 @@ mod tests {
         let entry = nft_health(&meter);
         assert_eq!(entry.count, 0);
         assert_eq!(entry.last_ok_at, 1_030, "the first real read is stamped");
+        assert_eq!(
+            meter.status().expect("the read seeded the state").rebuilds,
+            0,
+            "creating the table on a cold node is an install, not a rebuild"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2070,6 +2746,12 @@ mod tests {
         assert_eq!(state.counter_last, 5);
         assert_eq!(state.last_read_at, 0, "serde(default) covers an old file");
         assert_eq!(state.consecutive_read_failures, 0);
+
+        let dir = tmpdir("state-old");
+        let store = TrafficStore::new(dir.join("traffic.json"));
+        std::fs::write(store.path(), json).unwrap();
+        assert!(matches!(store.load_state(), StateLoad::Loaded(_)));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -2152,6 +2834,968 @@ mod tests {
             nft_calls(&host).len(),
             1,
             "no retry after a successful read"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn health_entry(meter: &TrafficMeter, key: HealthKey) -> crate::health::HealthEntry {
+        meter
+            .health()
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, entry)| entry)
+            .unwrap_or_else(|| panic!("{key:?} is a wired key"))
+    }
+
+    #[test]
+    fn report_failure_logging_is_rate_limited() {
+        // First failure says what broke; then the log goes quiet until the
+        // tenth, which escalates once; after that one line per ~30 minutes.
+        assert_eq!(report_failure_log(1), FailureLog::First);
+        for n in 2..10 {
+            assert_eq!(report_failure_log(n), FailureLog::Quiet, "failure {n}");
+        }
+        assert_eq!(report_failure_log(10), FailureLog::Escalated);
+        for n in 11..60 {
+            assert_eq!(report_failure_log(n), FailureLog::Quiet, "failure {n}");
+        }
+        assert_eq!(report_failure_log(60), FailureLog::Periodic);
+        assert_eq!(report_failure_log(61), FailureLog::Quiet);
+        assert_eq!(report_failure_log(120), FailureLog::Periodic);
+    }
+
+    #[tokio::test]
+    async fn a_dedupe_on_the_first_send_is_an_incident() {
+        let (dir, host, control) = setup("deduped-first-send");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_060), ""),
+                (0, &nft_json("ens3", 1_160), ""),
+                (0, &nft_json("ens3", 1_260), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            params(100),
+            Arc::new(Health::new()),
+        );
+
+        meter.tick(1_000).await;
+        meter.tick(1_030).await;
+        // This batch is sent for the first time and the control plane says it
+        // did not bill it: it already held a higher seq.
+        *control.deduped.lock().unwrap() = true;
+        meter.tick(1_060).await;
+
+        assert_eq!(
+            *control.reports.lock().unwrap(),
+            vec![(1_000, 160)],
+            "the batch is sent once"
+        );
+        assert_eq!(
+            meter.snapshot().unwrap().pending_bytes,
+            0,
+            "a deduped ack is still acknowledged: the batch leaves pending"
+        );
+        assert_eq!(
+            health_entry(&meter, HealthKey::Report).count,
+            0,
+            "delivery succeeded; only billing did not"
+        );
+        let deduped = health_entry(&meter, HealthKey::TrafficDeduped);
+        assert_eq!(deduped.count, 1, "unbilled bytes must be visible");
+        assert!(deduped.last_error.contains("not billed"));
+
+        // A later ordinary ack clears the evidence.
+        *control.deduped.lock().unwrap() = false;
+        meter.tick(1_090).await;
+        let deduped = health_entry(&meter, HealthKey::TrafficDeduped);
+        assert_eq!(deduped.count, 0);
+        assert_eq!(deduped.last_ok_at, 1_090);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_dedupe_on_a_retry_is_normal() {
+        let (dir, host, control) = setup("deduped-retry");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_060), ""),
+                (0, &nft_json("ens3", 1_160), ""),
+                (0, &nft_json("ens3", 1_260), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            params(100),
+            Arc::new(Health::new()),
+        );
+
+        meter.tick(1_000).await;
+        meter.tick(1_030).await;
+        // The first send lands but its response is lost.
+        *control.lose_response.lock().unwrap() = true;
+        meter.tick(1_060).await;
+        // The retry of that same batch is deduped: the first send did bill it.
+        *control.lose_response.lock().unwrap() = false;
+        *control.deduped.lock().unwrap() = true;
+        meter.tick(1_090).await;
+
+        assert_eq!(
+            *control.reports.lock().unwrap(),
+            vec![(1_000, 160), (1_000, 160)],
+            "the retry carries the same frozen batch"
+        );
+        let state = meter.snapshot().unwrap();
+        assert_eq!(
+            state.pending_bytes, 100,
+            "only the frozen batch is subtracted; bytes read while the retry was pending wait for the next one"
+        );
+        assert_eq!(state.seq, 1_001);
+        assert_eq!(
+            health_entry(&meter, HealthKey::Report).count,
+            0,
+            "a delivered (deduped) retry is a success"
+        );
+        let deduped = health_entry(&meter, HealthKey::TrafficDeduped);
+        assert_eq!(deduped.count, 0, "the bytes were billed by the first send");
+        assert_eq!(deduped.last_ok_at, 1_090);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn dedupe_logging_is_rate_limited() {
+        assert!(dedupe_log(1));
+        for n in 2..60 {
+            assert!(!dedupe_log(n), "dedupe {n}");
+        }
+        assert!(dedupe_log(60));
+        assert!(!dedupe_log(61));
+        assert!(dedupe_log(120));
+    }
+
+    #[tokio::test]
+    async fn a_state_file_write_failure_is_visible_in_health() {
+        let (dir, host, control) = setup("state-save-fail");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            dir.join("traffic.json"),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
+        meter.tick(1_000).await;
+        let entry = health_entry(&meter, HealthKey::StateWrite);
+        assert_eq!(entry.count, 0);
+        assert_eq!(
+            entry.last_ok_at, 1_000,
+            "a successful write records a success and logs nothing"
+        );
+        assert_eq!(
+            health_entry(&meter, HealthKey::StateRead).count,
+            0,
+            "a write failure must not colour the read row"
+        );
+
+        // Turn the directory into a regular file: the next write cannot land.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"x").unwrap();
+        assert!(!meter.save(1_030));
+        let entry = health_entry(&meter, HealthKey::StateWrite);
+        assert_eq!(entry.count, 1);
+        assert!(entry.last_error.contains("write failed"));
+        assert_eq!(health_entry(&meter, HealthKey::StateRead).count, 0);
+
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_state_file_is_neither_replaced_nor_reported() {
+        let (dir, host, control) = setup("state-unreadable");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        // A directory where the file should be: reading fails with an IO error,
+        // which is not the same as "no file yet".
+        let path = dir.join("traffic.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let marker = path.join("marker");
+        std::fs::write(&marker, b"keep").unwrap();
+
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            path.clone(),
+            params(1),
+            Arc::new(Health::new()),
+        );
+        meter.tick(1_000).await;
+
+        assert!(marker.exists(), "an unreadable path must not be touched");
+        assert!(!dir.join("traffic.json.tmp").exists());
+        assert!(
+            control.reports.lock().unwrap().is_empty(),
+            "no baseline, so nothing may be reported"
+        );
+        assert!(meter.snapshot().is_none(), "no baseline was adopted");
+        let entry = health_entry(&meter, HealthKey::StateRead);
+        assert_eq!(entry.count, 1);
+        assert!(entry.last_error.contains("read failed"));
+        assert_eq!(
+            health_entry(&meter, HealthKey::StateWrite).count,
+            0,
+            "an unreadable file is a read-side problem"
+        );
+        assert!(meter.state_error().is_some());
+        assert!(meter.status().is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_state_file_is_backed_up_and_replaced() {
+        let (dir, host, control) = setup("state-corrupt");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let path = dir.join("traffic.json");
+        // Valid JSON missing the required `seq`: not usable, but the numbers
+        // can be salvaged for the log.
+        std::fs::write(&path, br#"{"counter_last":900,"pending_bytes":77}"#).unwrap();
+
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
+        meter.tick(1_000).await;
+
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("corrupt"))
+            .collect();
+        assert_eq!(backups.len(), 1, "the file is moved aside, not overwritten");
+        let state = TrafficStore::new(&path).load().unwrap().unwrap();
+        assert_eq!(state.counter_last, 1_000);
+        assert_eq!(state.seq, 1_000, "a fresh baseline from the clock");
+        assert!(
+            meter.state_error().is_none(),
+            "a fresh baseline clears the last read error"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_stops_the_report_until_the_write_lands() {
+        let (dir, host, control) = setup("save-blocks-report");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+                (0, &nft_json("ens3", 1_200), ""),
+                (0, &nft_json("ens3", 1_300), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            params(1),
+            Arc::new(Health::new()),
+        );
+
+        meter.tick(1_000).await;
+        // The directory becomes a regular file: the next save cannot land.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"x").unwrap();
+
+        // The batch is frozen, but the attempt cannot be persisted. It must be
+        // unfrozen: a restart would otherwise resend a larger batch than the
+        // disk knows, and the control plane would dedupe the whole thing.
+        meter.tick(1_030).await;
+        assert!(control.reports.lock().unwrap().is_empty());
+        let state = meter.snapshot().unwrap();
+        assert_eq!(state.pending_bytes, 100);
+        assert!(
+            state.pending_attempt.is_none(),
+            "an unpersisted freeze is dropped"
+        );
+        assert_eq!(
+            state.last_saved_at, 1_000,
+            "a failed save must not move the save timer"
+        );
+
+        // The next window is not due for a periodic save, but a fresh freeze
+        // still has to be written before it may be sent.
+        meter.tick(1_060).await;
+        assert!(control.reports.lock().unwrap().is_empty());
+        let state = meter.snapshot().unwrap();
+        assert_eq!(state.pending_bytes, 200);
+        assert!(state.pending_attempt.is_none());
+        assert_eq!(health_entry(&meter, HealthKey::StateWrite).count, 2);
+
+        // Once the write can land again, the whole pending batch goes out.
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        meter.tick(1_090).await;
+        assert_eq!(*control.reports.lock().unwrap(), vec![(1_000, 300)]);
+        let state = meter.snapshot().unwrap();
+        assert_eq!(state.pending_bytes, 0);
+        assert_eq!(state.seq, 1_001);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_resend_is_sent_even_when_a_periodic_save_fails() {
+        let (dir, host, control) = setup("save-fails-resend");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+                (0, &nft_json("ens3", 1_200), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            // A 30-second save cadence so the resend window is also a save window.
+            TrafficConfig {
+                read_secs: 30,
+                save_secs: 30,
+                report_bytes: 1,
+            },
+            Arc::new(Health::new()),
+        );
+
+        meter.tick(1_000).await;
+        // The first send lands on the control plane but its response is lost.
+        *control.fail.lock().unwrap() = true;
+        meter.tick(1_030).await;
+        assert!(
+            control.reports.lock().unwrap().is_empty(),
+            "the send was not acknowledged"
+        );
+
+        // Newer bytes cannot be saved, but the frozen batch is already on disk.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"x").unwrap();
+        *control.fail.lock().unwrap() = false;
+        meter.tick(1_060).await;
+
+        assert_eq!(
+            *control.reports.lock().unwrap(),
+            vec![(1_000, 100)],
+            "a persisted batch is resent even though the periodic save failed"
+        );
+        let state = meter.snapshot().unwrap();
+        assert_eq!(
+            state.pending_bytes, 100,
+            "only the frozen batch was subtracted"
+        );
+        assert_eq!(state.seq, 1_001);
+
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_keeps_the_previous_save_time() {
+        let (dir, host, control) = setup("save-time");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            dir.join("traffic.json"),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
+        meter.tick(1_000).await;
+        assert_eq!(meter.snapshot().unwrap().last_saved_at, 1_000);
+
+        // The directory becomes a regular file, so no save can succeed.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"x").unwrap();
+        assert!(!meter.save(1_030));
+        assert_eq!(
+            meter.snapshot().unwrap().last_saved_at,
+            1_000,
+            "only a successful write moves the timer"
+        );
+
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn a_state_file_missing_required_fields_is_corrupt() {
+        let dir = tmpdir("state-required");
+        let path = dir.join("traffic.json");
+        let store = TrafficStore::new(&path);
+
+        // Missing `seq`: cannot be deduped by the control plane.
+        std::fs::write(&path, br#"{"counter_last":5,"pending_bytes":9}"#).unwrap();
+        match store.load_state() {
+            StateLoad::Corrupt {
+                pending_bytes, seq, ..
+            } => {
+                assert_eq!(pending_bytes, Some(9), "salvaged for the log");
+                assert_eq!(seq, None);
+            }
+            _ => panic!("a file without seq must be corrupt"),
+        }
+
+        // Missing `counter_last`: no trustworthy baseline.
+        std::fs::write(&path, br#"{"seq":3}"#).unwrap();
+        assert!(matches!(store.load_state(), StateLoad::Corrupt { .. }));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_state_that_cannot_be_replaced_keeps_the_write_error() {
+        let (dir, host, control) = setup("state-corrupt-unwritable");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let path = dir.join("traffic.json");
+        std::fs::write(&path, br#"{"counter_last":900,"pending_bytes":77}"#).unwrap();
+        // The tmp path is a directory, so writing the new baseline must fail.
+        std::fs::create_dir(dir.join("traffic.json.tmp")).unwrap();
+
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
+        meter.tick(1_000).await;
+
+        let entry = health_entry(&meter, HealthKey::StateWrite);
+        assert!(entry.last_error.contains("write failed"));
+        assert!(
+            meter.state_error().is_some(),
+            "a baseline that never reached disk must not look recovered"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn counter_read_failures_are_logged_but_rate_limited() {
+        assert_eq!(read_failure_log(1), ReadFailureLog::First);
+        assert_eq!(read_failure_log(2), ReadFailureLog::Quiet);
+        assert_eq!(read_failure_log(60), ReadFailureLog::Periodic);
+        assert_eq!(read_failure_log(61), ReadFailureLog::Quiet);
+    }
+
+    #[tokio::test]
+    async fn read_failures_are_counted_even_without_a_baseline() {
+        let (dir, host, control) = setup("read-failures-no-state");
+        // 没有基线也照样累计：否则 state 一直是 None，日志会永远停在「首次」。
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (1, "", "Operation not permitted"),
+                (0, &nft_tables_json(), ""),
+                (1, "", "Operation not permitted"),
+                (0, &nft_tables_json(), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host,
+            control,
+            dir.join("traffic.json"),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
+
+        meter.tick(1_000).await;
+        meter.tick(1_030).await;
+
+        assert!(meter.snapshot().is_none(), "no baseline was ever adopted");
+        assert_eq!(meter.read_failures(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_failures_are_logged_but_rate_limited() {
+        assert_eq!(save_failure_log(1), FailureLog::First);
+        assert_eq!(save_failure_log(2), FailureLog::Quiet);
+        assert_eq!(save_failure_log(60), FailureLog::Periodic);
+        assert_eq!(save_failure_log(61), FailureLog::Quiet);
+    }
+
+    #[test]
+    fn the_metering_error_is_short_enough_for_the_page() {
+        let (dir, host, control) = setup("state-error-limit");
+        let meter = TrafficMeter::new(
+            host,
+            control,
+            dir.join("traffic.json"),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
+        meter.set_state_error(Some("x".repeat(500)));
+        let shown = meter.state_error().unwrap();
+        assert!(
+            shown.chars().count() <= MAX_STATE_ERROR_CHARS + 1,
+            "the ellipsis adds one character"
+        );
+        assert!(shown.ends_with('…'));
+        // Nothing set means nothing reported, not an empty string.
+        meter.set_state_error(None);
+        assert!(meter.state_error().is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn state_read_failure_logging_is_rate_limited() {
+        let logged: Vec<u32> = (1..=61)
+            .filter(|n| state_error_log(*n) != StateErrorLog::Quiet)
+            .collect();
+        assert_eq!(
+            logged,
+            vec![1, 60],
+            "the first failure, then one line every 60 windows (~30 minutes)"
+        );
+        assert_eq!(state_error_log(1), StateErrorLog::Error);
+        assert_eq!(state_error_log(60), StateErrorLog::Periodic);
+        assert_eq!(state_error_log(61), StateErrorLog::Quiet);
+        assert_eq!(state_error_log(120), StateErrorLog::Periodic);
+    }
+
+    #[test]
+    fn a_readable_state_file_clears_the_failure_count() {
+        let (dir, host, control) = setup("state-readable-again");
+        let meter = TrafficMeter::new(
+            host,
+            control,
+            dir.join("traffic.json"),
+            params(1),
+            Arc::new(Health::new()),
+        );
+        meter.note_state_read_failure(1_000, "boom");
+        meter.note_state_read_failure(1_030, "boom");
+        assert_eq!(meter.state_read_failures(), 2);
+        meter.note_state_read_ok();
+        assert_eq!(meter.state_read_failures(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_rebuild_tracker_counts_and_stamps() {
+        let mut tracker = RebuildTracker::default();
+        assert_eq!(tracker.note(1_000), 1);
+        assert_eq!(tracker.note(1_100), 2);
+        assert_eq!(tracker.note(1_200), 3);
+        assert_eq!(tracker.note(4_000), 4, "no window: the count keeps going");
+        assert_eq!(tracker.count, 4);
+        assert_eq!(tracker.last_at, 4_000);
+    }
+
+    #[test]
+    fn the_first_three_rebuilds_are_logged_and_the_rest_are_quiet() {
+        assert_eq!(rebuild_log(1), RebuildLog::Warn);
+        assert_eq!(rebuild_log(2), RebuildLog::Warn);
+        assert_eq!(rebuild_log(3), RebuildLog::WarnAndError);
+        for n in 4..100 {
+            assert_eq!(rebuild_log(n), RebuildLog::Quiet, "rebuild {n}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_status_view_carries_the_rebuild_counters() {
+        let (dir, host, control) = setup("rebuild-status");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                // A normal read first, so the table is established and a later
+                // repair really does reset a counter we were using.
+                (0, &nft_json("ens3", 1_000), ""),
+                (1, "", "No such file or directory"),
+                (0, r#"{"nftables":[{"metainfo":{"version":"1.0.9"}}]}"#, ""),
+                (0, "table inet filter\n", ""),
+                (0, "", ""),
+                (0, "", ""),
+                (0, "", ""),
+                (0, "", ""),
+                (0, &nft_json("ens3", 500), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            dir.join("traffic.json"),
+            params(1_000_000),
+            Arc::new(Health::new()),
+        );
+
+        meter.tick(1_000).await;
+        // The table vanished after we were reading it: this is a rebuild.
+        meter.tick(1_030).await;
+        meter.tick(1_060).await;
+        let status = meter.status().expect("the counter was read");
+        assert_eq!(status.rebuilds, 1);
+        assert_eq!(status.last_rebuild_at, 1_030);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The design's whole reason for freezing `(seq, bytes)`: a crash between
+    /// "attempt saved" and "ack processed" must resend exactly that batch, and
+    /// only subtract it, even though the counter kept growing meanwhile.
+    #[tokio::test]
+    async fn a_restored_meter_resends_the_frozen_batch_unchanged() {
+        let (dir, host, control) = setup("crash-resend");
+        let path = dir.join("traffic.json");
+        let saved = TrafficState {
+            counter_last: 1_000,
+            pending_bytes: 500,
+            last_saved_at: 1_000,
+            last_ok_at: 900,
+            last_read_at: 1_000,
+            consecutive_read_failures: 0,
+            seq: 42,
+            pending_attempt: Some(PendingAttempt {
+                seq: 42,
+                bytes: 500,
+            }),
+        };
+        TrafficStore::new(&path).save(&saved).unwrap();
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_100), "")]);
+
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            path.clone(),
+            params(1_000_000),
+            Arc::new(Health::new()),
+        );
+        meter.tick(1_030).await;
+
+        assert_eq!(
+            *control.reports.lock().unwrap(),
+            vec![(42, 500)],
+            "the frozen seq and bytes are resent, not the grown pending total"
+        );
+        let state = meter.snapshot().unwrap();
+        assert_eq!(
+            state.pending_bytes, 100,
+            "only the frozen batch is subtracted; bytes read during the retry wait for the next batch"
+        );
+        assert_eq!(state.seq, 43);
+        assert_eq!(state.pending_attempt, None);
+
+        let on_disk = TrafficStore::new(&path).load().unwrap().unwrap();
+        assert_eq!(on_disk.pending_bytes, 100);
+        assert_eq!(on_disk.seq, 43);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_auth_row_prefers_the_control_plane_reason() {
+        let with_reason = ControlError::Status {
+            status: 401,
+            body: r#"{"ok":false,"reason":"unknown_token"}"#.into(),
+        };
+        assert_eq!(
+            agent_auth_error(&with_reason).unwrap(),
+            "令牌不被控制面认可（unknown_token）"
+        );
+        let without = ControlError::Status {
+            status: 401,
+            body: "not json".into(),
+        };
+        assert_eq!(
+            agent_auth_error(&without).unwrap(),
+            "令牌不被控制面认可（HTTP 401）"
+        );
+        // Only a refused token counts, never a transport or server error.
+        assert!(agent_auth_error(&ControlError::Transport("offline".into())).is_none());
+        let server = ControlError::Status {
+            status: 503,
+            body: String::new(),
+        };
+        assert!(agent_auth_error(&server).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_401_is_recorded_as_an_auth_failure_too() {
+        let (dir, host, control) = setup("agent-auth-401");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+                (0, &nft_json("ens3", 1_200), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            params(1),
+            Arc::new(Health::new()),
+        );
+        meter.tick(1_000).await;
+
+        *control.pending_status.lock().unwrap() =
+            Some((401, r#"{"ok":false,"reason":"unknown_token"}"#.into()));
+        meter.tick(1_030).await;
+
+        assert_eq!(health_entry(&meter, HealthKey::Report).count, 1);
+        let auth = health_entry(&meter, HealthKey::AgentAuth);
+        assert_eq!(auth.count, 1);
+        assert!(auth.last_error.contains("unknown_token"));
+
+        // The retry succeeds: the auth row goes green with it.
+        *control.pending_status.lock().unwrap() = None;
+        meter.tick(1_060).await;
+        let auth = health_entry(&meter, HealthKey::AgentAuth);
+        assert_eq!(auth.count, 0);
+        assert_eq!(auth.last_ok_at, 1_060);
+        assert_eq!(health_entry(&meter, HealthKey::Report).count, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_5xx_does_not_touch_the_auth_row() {
+        let (dir, host, control) = setup("agent-auth-503");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            params(1),
+            Arc::new(Health::new()),
+        );
+        meter.tick(1_000).await;
+        *control.pending_status.lock().unwrap() = Some((503, r#"{"ok":false}"#.into()));
+        meter.tick(1_030).await;
+
+        assert_eq!(health_entry(&meter, HealthKey::Report).count, 1);
+        let auth = health_entry(&meter, HealthKey::AgentAuth);
+        assert_eq!(auth.count, 0, "a server error is not an auth problem");
+        assert_eq!(auth.last_ok_at, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_state_file_counts_its_lost_bytes() {
+        let (dir, host, control) = setup("quarantine-count");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let path = dir.join("traffic.json");
+        // Valid JSON, missing the required `seq`: quarantined, and the pending
+        // bytes it held are the loss this counts.
+        std::fs::write(&path, br#"{"counter_last":900,"pending_bytes":1234}"#).unwrap();
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000_000),
+            Arc::new(Health::new()),
+        );
+
+        meter.tick(1_000).await;
+        let status = meter.status().expect("the baseline was written");
+        assert_eq!(status.quarantines, 1);
+        assert_eq!(status.last_quarantine_at, 1_000);
+        assert_eq!(status.quarantine_lost_bytes, 1_234);
+
+        // A later window keeps the values; only a new quarantine adds.
+        meter.tick(1_030).await;
+        let status = meter.status().unwrap();
+        assert_eq!(status.quarantines, 1);
+        assert_eq!(status.last_quarantine_at, 1_000);
+        assert_eq!(status.quarantine_lost_bytes, 1_234);
+
+        // A fresh process loading a healthy file counts nothing.
+        let (host2, control2) = (
+            Arc::new(FakeHost::new()),
+            Arc::new(RecordingControl::default()),
+        );
+        host2.set_command_output(
+            "ip",
+            0,
+            "default via 10.0.0.1 dev ens3 proto dhcp src 10.0.0.5 metric 100\n",
+            "",
+        );
+        host2.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_100), "")]);
+        let meter2 = TrafficMeter::new(
+            host2,
+            control2,
+            path.clone(),
+            params(1_000_000),
+            Arc::new(Health::new()),
+        );
+        meter2.tick(1_100).await;
+        let status = meter2.status().expect("the persisted baseline loaded");
+        assert_eq!(status.quarantines, 0);
+        assert_eq!(status.last_quarantine_at, 0);
+        assert_eq!(status.quarantine_lost_bytes, 0);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_quarantine_that_cannot_move_the_file_is_not_counted() {
+        let (dir, host, control) = setup("quarantine-blocked");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let path = dir.join("traffic.json");
+        std::fs::write(&path, br#"{"counter_last":5,"pending_bytes":9}"#).unwrap();
+        // Occupy the backup name with a non-empty directory: the rename fails.
+        let backup = path.with_extension("json.corrupt-1000");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("keep"), b"x").unwrap();
+
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1),
+            Arc::new(Health::new()),
+        );
+        meter.tick(1_000).await;
+
+        let tracker = meter.quarantines.lock().unwrap();
+        assert_eq!(tracker.count, 0, "nothing was moved, nothing was lost");
+        assert_eq!(tracker.last_at, 0);
+        assert_eq!(tracker.lost_bytes, 0);
+        drop(tracker);
+        assert!(path.exists(), "the corrupt file stays where it was");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_read_failure_clears_when_the_file_becomes_readable() {
+        let (dir, host, control) = setup("state-read-recovery");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+            ],
+        );
+        let path = dir.join("traffic.json");
+        // A directory in the file's place: reading fails with an IO error.
+        std::fs::create_dir_all(&path).unwrap();
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
+
+        meter.tick(1_000).await;
+        let entry = health_entry(&meter, HealthKey::StateRead);
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+
+        // The path becomes a valid state file; the next read succeeds.
+        std::fs::remove_dir_all(&path).unwrap();
+        std::fs::write(&path, br#"{"counter_last":1000,"seq":1000}"#).unwrap();
+        meter.tick(1_030).await;
+        let entry = health_entry(&meter, HealthKey::StateRead);
+        assert_eq!(entry.count, 0, "a successful read clears the row");
+        assert_eq!(entry.last_ok_at, 1_030);
+        assert_eq!(entry.total, 1, "the history survives the recovery");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn shutdown_flush_writes_the_last_window() {
+        let (dir, host, control) = setup("shutdown-flush");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+            ],
+        );
+        let path = dir.join("traffic.json");
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
+
+        // The first tick only seeds the baseline; the 100 bytes read by the
+        // next one are still in the open window when the shutdown arrives, and
+        // `save_secs` has not come due.
+        meter.tick_now().await;
+        meter.shutdown_flush().await;
+
+        let saved: TrafficState =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.counter_last, 1_100);
+        assert_eq!(
+            saved.pending_bytes, 100,
+            "the open window is counted before the forced save"
+        );
+        assert_eq!(
+            saved.pending_bytes,
+            meter.snapshot().unwrap().pending_bytes,
+            "the file matches memory"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn shutdown_flush_saves_even_when_the_report_hangs() {
+        let (dir, host, control) = setup("shutdown-flush-hang");
+        *control.hang.lock().unwrap() = true;
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+            ],
+        );
+        let path = dir.join("traffic.json");
+        // 100 pending meets the threshold, so the final tick does try to report
+        // and blocks on the control plane.
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            path.clone(),
+            params(100),
+            Arc::new(Health::new()),
+        );
+
+        meter.tick_now().await;
+        // A short timeout instead of the real five seconds: the report hangs
+        // and is cancelled, the save afterwards still runs.
+        meter.shutdown_flush_with(Duration::from_millis(50)).await;
+
+        let saved: TrafficState =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.counter_last, 1_100);
+        assert_eq!(
+            saved.pending_bytes, 100,
+            "a hung report must not cost the last window"
+        );
+        assert!(
+            saved.pending_attempt.is_some(),
+            "the frozen batch stays on disk for the next run to resend"
         );
 
         std::fs::remove_dir_all(&dir).ok();

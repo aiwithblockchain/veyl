@@ -1081,6 +1081,8 @@ grep -E '连接开始|连接完成|stop|start' "$APP_LOG" | tail -10
 
 本章验证三条入口：订阅导入、粘贴导入、手动填写，以及测速与切换。前三条都在**控制台节点卡 ›「添加节点」**弹层里（链接 / 订阅 与 手动填写 两段）；零节点时入口在启动页底部的 `已有自己的节点？手动添加`，打开同一个弹层。测速在控制台节点卡里。
 
+> **1b（2.100.0）起**：「添加节点」弹层只剩手动填写；订阅改为「自定义节点」标签里的独立子分组。E2-01、E2-02 的「链接 / 订阅」分段已删除，订阅验收改看 E2-07、E2-08。
+
 ### E2-01 订阅导入
 
 - **目的**：验证订阅地址只接受 `https://`，导入后节点落库并绑定到**当前配置**。
@@ -1244,6 +1246,500 @@ grep -E '连接开始|连接完成|stop|start' "$APP_LOG" | tail -10
   - [ ] 通过
   - [ ] 失败
 - **失败时收集**：编辑前后截图、SQL 输出（密码打码）、日志尾。
+
+---
+
+> **1b（2.100.0）订阅管理补测**：订阅已从「添加节点」弹层移出，改为「自定义节点」标签里的独立子分组；「添加节点」弹层只剩手动填写。所以 E2-01、E2-02 里「链接 / 订阅」分段的步骤已不存在，订阅相关验收以下面的 E2-07、E2-08 为准（原文保留作历史记录）；E2-04、E2-05、E2-06 的入口不变。下面 E2-07–E2-16 按 §8.2 的 AI 执行格式（前置 / 步骤 / 预期）：M1 用例都先切到「自定义节点」标签（`[role="tab"]` 名称含「自定义节点」），M1 用浏览器预览的 DOM 断言，M2 只补真实落库与真实订阅。
+
+### E2-07 没有订阅时的自定义标签
+
+**前置**：M1；清空 `veyl.*` 后刷新；默认 mock（免费池有节点）。
+
+**步骤**：
+
+1. 点 `[role="tab"]` 里名称含「自定义节点」的那个。
+2. 执行：
+
+```js
+(() => {
+  const subs = document.querySelector('section.stage-subgroup[aria-label="订阅"]');
+  const manual = document.querySelector('section.stage-subgroup[aria-label="手动节点"]');
+  const head = manual?.querySelector(".stage-subgroup__head");
+  return {
+    hasSubscriptionSection: subs !== null,
+    hasSubscriptionHeading: [...document.querySelectorAll(".stage-subgroup__title")]
+      .some((h) => h.textContent.trim() === "订阅"),
+    manualHeadings: [...document.querySelectorAll(".stage-subgroup__title")]
+      .map((h) => h.textContent.trim()),
+    manualAdd: [...(head?.querySelectorAll("button") ?? [])]
+      .map((b) => b.textContent.trim()),
+    manualEmpty: manual?.textContent.includes("还没有添加自己的节点") ?? null,
+  };
+})()
+```
+
+**预期**：
+
+1. `hasSubscriptionSection` 为 `false`、`hasSubscriptionHeading` 为 `false`：没有订阅时不出「订阅」标题，也不出订阅子分组。
+2. `manualHeadings` 只有 `["手动节点"]`。
+3. `manualAdd` 为 `["添加订阅"]`——「添加订阅」挂在手动分组标题右侧。
+4. `manualEmpty` 为 `true`（手动分组里还没有节点时给「还没有添加自己的节点」）。
+
+**不合格时记录什么**：返回的 JSON、自定义标签全图。
+
+### E2-08 添加订阅：http 被拒、https 落库
+
+**前置**：M1；干净状态（先做 E2-07）；不需要真实订阅地址（mock 不联网）。
+
+**步骤**：
+
+1. 点手动分组头的「添加订阅」，先读弹层结构：
+
+```js
+(() => {
+  const dlg = document.querySelector('[role="dialog"]');
+  return {
+    title: dlg?.querySelector(".modal__title")?.textContent.trim() ?? null,
+    hasUrl: dlg?.querySelector("#stage-sub-url") !== null,
+    hasName: dlg?.querySelector("#stage-sub-name") !== null,
+    confirm: dlg?.querySelector(".btn--primary")?.textContent.trim() ?? null,
+  };
+})()
+```
+
+2. 填 `http://example.com/sub` 提交，等 300 毫秒：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  const setValue = (el, value) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const dlg = document.querySelector('[role="dialog"]');
+  setValue(dlg.querySelector("#stage-sub-url"), "http://example.com/sub");
+  dlg.querySelector(".btn--primary").click();
+  await new Promise((r) => setTimeout(r, 300));
+  return {
+    error: dlg.querySelector('[role="alert"]')?.textContent.trim() ?? null,
+    stillOpen: document.querySelector('[role="dialog"]') !== null,
+    count: (await b.subscriptionList()).subscriptions.length,
+  };
+})()
+```
+
+3. 同一弹层里改成 `https://demo.example/sub`（名称留空）提交，等 500 毫秒：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  const setValue = (el, value) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const dlg = document.querySelector('[role="dialog"]');
+  setValue(dlg.querySelector("#stage-sub-url"), "https://demo.example/sub");
+  dlg.querySelector(".btn--primary").click();
+  await new Promise((r) => setTimeout(r, 500));
+  const sub = document.querySelector('section.stage-subgroup[aria-label="订阅"]');
+  const head = [...document.querySelectorAll(".stage-sub__name")].map((x) => x.textContent.trim());
+  return {
+    dialogGone: document.querySelector('[role="dialog"]') === null,
+    hasGroup: sub !== null,
+    names: head,
+    meta: document.querySelector(".stage-sub__meta")?.textContent.trim() ?? null,
+    rows: [...document.querySelectorAll(".stage-sub__nodes .stage-node__name-text")]
+      .map((x) => x.textContent.trim()),
+    count: (await b.subscriptionList()).subscriptions.length,
+  };
+})()
+```
+
+**预期**：
+
+1. 弹层标题为「添加订阅」，有 `#stage-sub-url`、`#stage-sub-name`（标签「名称（可选）」），确认按钮是「添加」。
+2. `http://` 时返回 `error = "地址必须是 https"`、`stillOpen = true`、`count = 0`——就地报错、弹层不关、不落库。
+3. `https://` 成功后 `dialogGone = true`、`hasGroup = true`、`names = ["demo.example"]`（名称留空取域名）、`meta` 形如 `2 个节点 · 1 分钟前更新`（正则 `/^2 个节点 · \d+ 分钟前更新$/`）、`rows = ["demo.example 1", "demo.example 2"]`、`count = 1`。
+4. 组头没有出现「刚刚更新」这种说法；空白订阅时给「尚未更新」。
+
+**不合格时记录什么**：三段 JSON、弹层错误态截图、订阅组全图。
+
+### E2-09 组头「立即更新」的进行中与失败态
+
+**前置**：M1；已完成 E2-08（有一条 `demo.example` 订阅）。mock 的刷新是即时的，步骤 1 先人为拉长 1500 毫秒，否则「更新中」一闪而过抓不到。
+
+**步骤**：
+
+1. 给刷新加延迟，然后点组头「立即更新」，300 毫秒后重新查询并读：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  window.__origRefresh = b.subscriptionRefresh.bind(b);
+  b.subscriptionRefresh = (id) =>
+    new Promise((resolve) => setTimeout(async () => resolve(await window.__origRefresh(id)), 1500));
+  document.querySelector(".stage-sub__actions .stage-group-head__action").click();
+  await new Promise((r) => setTimeout(r, 300));
+  const btn = document.querySelector(".stage-sub__actions .stage-group-head__action");
+  return {
+    meta: document.querySelector(".stage-sub__meta").textContent.trim(),
+    button: btn.textContent.trim(),
+    disabled: btn.disabled,
+  };
+})()
+```
+
+2. 等 2500 毫秒后读完成态：
+
+```js
+(() => ({
+  meta: document.querySelector(".stage-sub__meta")?.textContent.trim() ?? null,
+  button: [...document.querySelectorAll(".stage-sub__head button")]
+    .map((x) => x.textContent.trim()).find((x) => /立即更新|更新中/.test(x)) ?? null,
+  notice: document.querySelector(".stage-subgroup__notice")?.textContent.trim() ?? null,
+}))()
+```
+
+3. 造一条失败态订阅（mock 专用 `seedSubscription`），再建一条正常订阅触发页面重拉，等 500 毫秒：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  b.seedSubscription({ name: "失败订阅", last_result: "offline", last_reason: "timeout" });
+  await b.subscriptionCreate("https://demo.example/ok");
+  await new Promise((r) => setTimeout(r, 500));
+  const row = [...document.querySelectorAll(".stage-sub")]
+    .find((x) => x.querySelector(".stage-sub__name")?.textContent.trim() === "失败订阅");
+  const meta = row?.querySelector(".stage-sub__meta");
+  return { meta: meta?.textContent.trim() ?? null, title: meta?.getAttribute("title") ?? null };
+})()
+```
+
+4. 点「失败订阅」这一行的「立即更新」（延迟仍在，等 2000 毫秒），读提示：
+
+```js
+(async () => {
+  const row = [...document.querySelectorAll(".stage-sub")]
+    .find((x) => x.querySelector(".stage-sub__name")?.textContent.trim() === "失败订阅");
+  row.querySelector(".stage-sub__actions .stage-group-head__action").click();
+  await new Promise((r) => setTimeout(r, 2000));
+  return document.querySelector(".stage-subgroup__notice")?.textContent.trim() ?? null;
+})()
+```
+
+**预期**：
+
+1. 刷新中：组头元信息与按钮都变成「更新中」，按钮 `disabled = true`。
+2. 刷新完成：元信息回到 `2 个节点 · 1 分钟前更新`，按钮回到「立即更新」且可点；提示为「已是最新」。
+3. 失败行元信息为「上次更新失败」，`title` 是原始原因码 `timeout`（不是人话文案）。
+4. 刷新失败后提示为「更新失败：网络不可达，沿用本地节点」，节点行不变。
+
+**不合格时记录什么**：三次读数的 JSON、刷新中截图、失败行 title。
+
+### E2-10 订阅节点行只有「重命名」（M2）
+
+**前置**：M2；已登录，且「我的服务器」有就绪服务器或有一条真实订阅；自定义标签里能看到订阅节点（订阅节点会自动并入全局配置）。
+
+**步骤（人做）**：
+
+1. 悬停订阅节点行：尾部只有「重命名」按钮与延迟读数，**没有** `⋯`（更多操作），也没有删除入口。
+2. 点「重命名」：弹层标题为「编辑节点」，提示语是「这些节点来自订阅，只能在这里改名；连接参数由订阅管理，要改请在服务商那边改，之后更新订阅。」；地址、端口、加密方式灰显不可编辑；密码栏存在但同样灰显、不回读原密码。
+3. 只改名称并保存：行内名称立即变化，提示「已保存」；订阅组头的「N 个节点」不变。
+4. 重启应用：订阅分组里仍是新名字。
+
+**AI 取证**：
+
+```bash
+sqlite3 -readonly "$HOME/.veyl/veyl.db" "select n.id, n.name, n.source, sn.remote_name from nodes n join subscription_nodes sn on sn.node_id = n.id order by n.updated_at desc limit 5;"
+sqlite3 -readonly "$HOME/.veyl/veyl.db" "select count(*) from config_nodes where node_id not in (select id from nodes);"
+tail -n 200 "$APP_LOG" | grep -E 'node_update|node_updated|node_in_subscription|error|warn' | tail -10
+```
+
+看什么：改名前后 `name` 变化，`id` 不变，`sn.remote_name` 保持订阅里的原名（说明「用户改过名」被记住）；悬空 `config_nodes` 为 0；日志有 `node_updated`，没有 `node_in_subscription`。
+
+**预期**：
+
+1. 订阅行除「重命名」外没有逐节点菜单；手动行的 `⋯` 不受影响（见 E2-11）。
+2. 连接参数只读；密码不回读。
+3. 改名保留用户输入，远端下次刷新不会把名字改回去（`remote_name` 与本地名不同即视为用户改过）。
+
+**不合格时记录什么**：行内入口截图、编辑弹层截图、SQL 前后值、日志尾。
+
+### E2-11 手动节点行入口不变（M2）
+
+**前置**：M2；自定义标签里同时有一个手动节点与一条订阅。
+
+**步骤（人做）**：
+
+1. 悬停手动节点行：点 `⋯`，菜单应有「编辑节点」「移除节点」两项，中间有分隔线。
+2. 点「移除节点」：就地确认框标题为「移除「<节点名>」？」，正文为「只从这台电脑的节点池移除，不会影响你的服务商或订阅。订阅导入的节点下次刷新订阅还会出现。」；应用未连接时不出现「当前正在使用，会先断开连接。」。
+3. 确认移除：该行消失；订阅分组与订阅节点不受影响，订阅行仍然没有 `⋯`。
+4. 对订阅节点行重复悬停：没有「移除节点」。
+
+**AI 取证**：
+
+```bash
+sqlite3 -readonly "$HOME/.veyl/veyl.db" "select id, name, source from nodes where source = 'manual';"
+sqlite3 -readonly "$HOME/.veyl/veyl.db" "select count(*) from config_nodes where node_id not in (select id from nodes);"
+tail -n 200 "$APP_LOG" | grep -E 'node_removed|node_deleted|node_in_subscription|error|warn' | tail -10
+```
+
+看什么：被移除的手动节点行消失；订阅节点行仍在；悬空关联 0；日志有 `node_deleted`，没有 `node_in_subscription`。
+
+**预期**：手动节点的编辑 / 移除流程与 1b 之前一致（E2-05、E2-06 仍适用）；订阅节点不提供逐个删除。
+
+**不合格时记录什么**：菜单截图、确认框截图、SQL 前后值。
+
+### E2-12 删除订阅的确认与结果
+
+**前置**：M1；干净状态，造两条订阅（同一条订阅的组头「N 个节点」用于核对文案）：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  await b.subscriptionCreate("https://a.example/sub");
+  await b.subscriptionCreate("https://b.example/sub");
+  await new Promise((r) => setTimeout(r, 500));
+  return [...document.querySelectorAll(".stage-sub__name")].map((x) => x.textContent.trim());
+})()
+```
+
+**步骤**：
+
+1. 点 `a.example` 行的「更多（a.example）」→「删除订阅」，读确认框：
+
+```js
+(async () => {
+  const row = [...document.querySelectorAll(".stage-sub")]
+    .find((x) => x.querySelector(".stage-sub__name")?.textContent.trim() === "a.example");
+  row.querySelector(".stage-sub__more").click();
+  await new Promise((r) => setTimeout(r, 50));
+  [...document.querySelectorAll('[role="menuitem"]')]
+    .find((x) => x.textContent.trim() === "删除订阅").click();
+  await new Promise((r) => setTimeout(r, 50));
+  const dlg = document.querySelector('[role="dialog"]');
+  const confirm = dlg.querySelector(".btn--danger-ghost");
+  const style = getComputedStyle(confirm);
+  return {
+    title: dlg.querySelector(".modal__title").textContent.trim(),
+    body: dlg.querySelector(".confirm__text").textContent.trim(),
+    className: confirm.className,
+    background: style.backgroundColor,
+    borderWidth: style.borderTopWidth,
+    borderStyle: style.borderTopStyle,
+    color: style.color,
+  };
+})()
+```
+
+2. 点确认，等 500 毫秒后读残留与提示：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  document.querySelector('.modal .btn--danger-ghost').click();
+  await new Promise((r) => setTimeout(r, 500));
+  return {
+    names: [...document.querySelectorAll(".stage-sub__name")].map((x) => x.textContent.trim()),
+    notice: document.querySelector(".stage-subgroup__notice")?.textContent.trim() ?? null,
+    removedRows: [...document.querySelectorAll(".stage-sub__nodes .stage-node__name-text")]
+      .some((x) => x.textContent.trim().startsWith("a.example")),
+    count: (await b.subscriptionList()).subscriptions.length,
+  };
+})()
+```
+
+**预期**：
+
+1. 确认框标题为「删除订阅「a.example」？」，正文为「这 2 个节点会一起移除；仍被其他订阅使用的节点会保留；正在连接不会中断。」。
+2. 最终按钮类名含 `btn--danger-ghost`，计算样式：背景透明（`rgba(0, 0, 0, 0)`）、`borderTopStyle = "solid"`、`borderTopWidth = "1px"`、文字颜色是危险色（不是主按钮的实心底色）。
+3. 确认后 `names = ["b.example"]`、`a.example` 的节点行全部消失、`count = 1`；提示为「已删除订阅：移除 2 个节点，保留 0 个共用节点」。
+4. 只删到剩 0 条订阅时整组消失，成功提示不再展示（`subscriptions.list.length > 0` 才渲染订阅分组）；这是当前实现，不作为失败。
+
+**不合格时记录什么**：确认框全图（含三句正文）、计算样式 JSON、删除前后 JSON。
+
+### E2-13 搜索命中订阅节点
+
+**前置**：M1；干净状态；搜索框只在当前标签超过 12 行时出现，所以先造 13 个订阅节点，再用界面添加一条 2 节点的订阅（共 15 行）。
+
+**步骤**：
+
+1. 造数据：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  b.seedSubscription({ name: "机场 F", node_count: 13 });
+  await b.subscriptionCreate("https://demo.example/sub");
+  await new Promise((r) => setTimeout(r, 500));
+  return {
+    hasSearch: document.querySelector(".stage-search__input") !== null,
+    rows: document.querySelectorAll(".stage-sub__nodes [role='option']").length,
+  };
+})()
+```
+
+2. 输入订阅节点名：
+
+```js
+(async () => {
+  const input = document.querySelector(".stage-search__input");
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  setter.call(input, "demo.example 1");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 150));
+  return {
+    pageEmpty: document.querySelector(".stage-search__empty") !== null,
+    names: [...document.querySelectorAll(".stage-node__name-text")]
+      .map((x) => x.textContent.trim())
+      .filter((x) => x.includes("demo.example")),
+  };
+})()
+```
+
+3. 改成不存在的名字：
+
+```js
+(async () => {
+  const input = document.querySelector(".stage-search__input");
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  setter.call(input, "zzz-not-found");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 150));
+  const empty = document.querySelector(".stage-search__empty");
+  return {
+    pageEmpty: empty !== null,
+    text: empty?.textContent.trim() ?? null,
+    hasClear: [...(empty?.querySelectorAll("button") ?? [])]
+      .some((b) => b.textContent.trim() === "清除搜索"),
+  };
+})()
+```
+
+**预期**：
+
+1. `hasSearch = true`、`rows = 15`（搜索框出现，订阅节点都算行数）。
+2. 输入 `demo.example 1`：订阅分组里只剩命中的行（`names` 只含 `demo.example 1`），**不出现**页面级「没有匹配的节点」（`pageEmpty = false`）。
+3. 输入 `zzz-not-found`：`pageEmpty = true`，文案含「没有匹配的节点」与「清除搜索」。
+
+**不合格时记录什么**：三次 JSON、两个订阅分组的截图。
+
+### E2-14 自定义标签测速覆盖订阅节点
+
+**前置**：M1；自定义标签里恰好只有一条订阅的节点（无手动行），已完成 E2-08 即可。mock 不把订阅节点放进运行配置，所以本条只断言**请求参数**覆盖了订阅节点，不断言延迟数字。
+
+**步骤**：
+
+1. 给 `nodeProbeAll` 打点，点卡片头的测速按钮，等 400 毫秒：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  window.__probeIds = [];
+  const orig = b.nodeProbeAll.bind(b);
+  b.nodeProbeAll = async (configId, ids) => {
+    window.__probeIds.push({ configId: configId ?? null, ids: ids ?? [] });
+    return orig(configId, ids);
+  };
+  document.querySelector(".stage-probe").click();
+  await new Promise((r) => setTimeout(r, 400));
+  const subs = (await b.subscriptionList()).subscriptions;
+  const expected = [];
+  for (const sub of subs) {
+    for (const node of (await b.subscriptionGet(sub.id)).nodes) expected.push(node.node_id);
+  }
+  return { calls: window.__probeIds, expected: expected.sort() };
+})()
+```
+
+**预期**：
+
+1. `calls.length = 1`（只发一批）。
+2. `calls[0].ids` 排序后**等于** `expected`（该订阅全部节点的 id），说明「看到什么就测什么」覆盖了订阅节点。
+3. 按钮在测速结束后恢复可点；没有因订阅节点而报「这套配置还没有节点」。
+
+**不合格时记录什么**：`calls` 与 `expected` 两份数组、测速前后截图。
+
+### E2-15 订阅列表加载失败与重试
+
+**前置**：M1；干净状态（没有订阅、没有手动节点）。mock 没有内建失败开关，用桥打补丁造错。
+
+**步骤**：
+
+1. 让 `subscriptionList` 抛错，再建一条订阅触发重拉，等 400 毫秒：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  window.__origList = b.subscriptionList.bind(b);
+  b.subscriptionList = async () => { throw new Error("mock: subscriptionList failed"); };
+  await b.subscriptionCreate("https://demo.example/late");
+  await new Promise((r) => setTimeout(r, 400));
+  const banner = document.querySelector('p.stage-subgroup__notice[role="alert"]');
+  return {
+    text: banner?.textContent.trim() ?? null,
+    retry: banner?.querySelector("button")?.textContent.trim() ?? null,
+    subsShown: document.querySelectorAll(".stage-sub").length,
+  };
+})()
+```
+
+2. 恢复正常并点「重试」，等 400 毫秒：
+
+```js
+(async () => {
+  const b = (await import("/src/agent/index.ts")).getAgentBridge();
+  b.subscriptionList = window.__origList;
+  document.querySelector('p.stage-subgroup__notice[role="alert"] button').click();
+  await new Promise((r) => setTimeout(r, 400));
+  return {
+    bannerGone: document.querySelector('p.stage-subgroup__notice[role="alert"]') === null,
+    names: [...document.querySelectorAll(".stage-sub__name")].map((x) => x.textContent.trim()),
+  };
+})()
+```
+
+**预期**：
+
+1. 失败时自定义标签顶部出现一条提示：文案含「订阅列表加载失败」与按钮「重试」；此时 `subsShown = 0`（列表没加载出来就不渲染半截订阅）。
+2. 点「重试」后提示消失（`bannerGone = true`），`names = ["demo.example"]`。
+3. 不是整页错误态：手动节点分组仍在，添加订阅、添加节点都还能用。
+
+**不合格时记录什么**：失败态截图、两次 JSON、Console 报错。
+
+### E2-16 「添加节点」弹层只剩手动填写
+
+**前置**：M1；默认 mock。
+
+**步骤**：
+
+1. 点节点卡头部的「添加节点」（`.stage-card__head .stage-add`，读屏名「添加节点」），执行：
+
+```js
+(() => {
+  const dlg = document.querySelector('[role="dialog"]');
+  return {
+    title: dlg?.querySelector(".modal__title")?.textContent.trim() ?? null,
+    tabs: dlg?.querySelectorAll('[role="tab"]').length ?? null,
+    hasLinkSegment: /链接|订阅/.test(dlg?.textContent ?? ""),
+    fields: ["#node-import-name", "#node-import-server", "#node-import-port", "#node-import-method", "#node-import-password"]
+      .map((s) => dlg?.querySelector(s) !== null),
+    buttons: [...(dlg?.querySelectorAll(".node-import__actions button") ?? [])]
+      .map((b) => b.textContent.trim()),
+  };
+})()
+```
+
+**预期**：
+
+1. `title = "添加节点"`；`tabs = 0`，`hasLinkSegment = false`——没有「链接 / 订阅」分段，也没有分段 tab。
+2. `fields` 全为 `true`：名称、地址、端口、加密方式、密码五个控件都在。
+3. `buttons = ["取消", "添加节点"]`。
+4. 添加订阅的入口只在自定义标签（E2-07 / E2-08），弹层里不再提供订阅地址输入。
+
+**不合格时记录什么**：弹层全图、返回 JSON。
 
 ---
 

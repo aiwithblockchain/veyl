@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import type { CSSProperties } from "react";
 import type {
   AgentEvent,
+  CommunityNodesStatus,
   ConfigConnectMode,
   ConfigRouteMode,
   NextAction,
@@ -45,7 +46,7 @@ import { useServerNodePooling } from "./myservers/useServerNodePooling";
 import { isProvisioning, trialAvailableHint } from "./myservers/labels";
 import { collectPendingServerNodes } from "./myservers/pendingServerNodes";
 import { collectDanglingNodeIds } from "./myservers/tombstones";
-import { useServerSync } from "./myservers/useServerSync";
+import { useNodeRefresh } from "./config/useNodeRefresh";
 import { uiLog } from "./log/uiLog";
 import { rotateFailureReason, rotateNodeCredentials } from "./myservers/rotateCredentials";
 import { staleConfigNodeId } from "./myservers/staleConfig";
@@ -239,7 +240,7 @@ function StartChoice({
   busy: boolean;
   onUseFree: () => void;
   onNewNode: () => void;
-  /** 手里已有自建节点：打开手动添加 / 导入弹层。 */
+  /** 手里已有自建节点：打开手动添加弹层。 */
   onAddNode: () => void;
   trial: TrialFlow | null;
   onRetryTrial: () => void;
@@ -374,7 +375,7 @@ export default function App() {
   const walletRefocusCleanupRef = useRef<(() => void) | null>(null);
   /** 「在其它设备上使用」弹层：设置行与左栏行共用这一份开关。 */
   const [mobileExportOpen, setMobileExportOpen] = useState(false);
-  /** 节点导入 / 手动填写弹层：入口在控制台节点卡。 */
+  /** 手动填写节点弹层：入口在控制台节点卡。 */
   const [nodeImportOpen, setNodeImportOpen] = useState(false);
   /** 编辑态的节点；为空时弹层是「添加节点」。 */
   const [editingNode, setEditingNode] = useState<NodeSummary | null>(null);
@@ -420,10 +421,8 @@ export default function App() {
   const [syncInterval, setSyncInterval] = useState<SyncIntervalMinutes | null>(null);
   const [syncIntervalUnsaved, setSyncIntervalUnsaved] = useState(false);
   // 成功确认的当前档位 / 最后一次用户意图：迟到写入据此补发，保证最终落库是最新值。
-  const syncIntervalConfirmedRef = useRef<SyncIntervalMinutes>(240);
-  const syncIntervalTargetRef = useRef<SyncIntervalMinutes>(240);
-  // 账户代次：登出/登录/换号时递增；同步的迟到结果据此丢弃。
-  const [accountEpoch, setAccountEpoch] = useState(0);
+  const syncIntervalConfirmedRef = useRef<SyncIntervalMinutes>(360);
+  const syncIntervalTargetRef = useRef<SyncIntervalMinutes>(360);
   // 读/写的迟到响应不能覆盖用户刚选的档位：只认最新一次写入。
   const syncIntervalTouchedRef = useRef(false);
   const syncIntervalWriteSeqRef = useRef(0);
@@ -495,13 +494,11 @@ export default function App() {
     if (destination === "servers") refreshServersOnce();
   }, [destination, refreshServersOnce]);
 
-  const serverSync = useServerSync({
-    bridge,
-    intervalMinutes: syncInterval,
-    enabled: myServers.loggedIn,
-    accountEpoch,
-    applyServers: (servers) => myServers.applyServers(servers),
-    onChanged: (changed) => {
+  const nodeRefresh = useNodeRefresh(bridge, {
+    onServersSynced: ({ data, changed }) => {
+      // 手动同步带回完整列表；定时轮 / 撞车只有变化事实，重拉一次。
+      if (data) myServers.applyServers(data.servers);
+      else void myServers.refresh();
       if (changed.length === 1) {
         setAppNotice({
           level: "info",
@@ -519,31 +516,6 @@ export default function App() {
   const userLogoutRef = useRef(false);
   const wasLoggedInRef = useRef(false);
 
-  // 登出 / 登录 / 换号都推进账户代次，让在途同步的迟到结果作废。
-  const accountIdentityRef = useRef<{
-    loggedIn: boolean;
-    id: string | null;
-  } | null>(null);
-  useEffect(() => {
-    // 账户还没读回时不建立基线：首次读回不是「登录事件」，不该推进 epoch。
-    if (!myServers.accountLoaded) return;
-    const next = {
-      loggedIn: myServers.loggedIn,
-      id: myServers.account?.account_id ?? null,
-    };
-    const prev = accountIdentityRef.current;
-    accountIdentityRef.current = next;
-    if (
-      prev &&
-      (prev.loggedIn !== next.loggedIn || prev.id !== next.id)
-    ) {
-      setAccountEpoch((value) => value + 1);
-    }
-  }, [
-    myServers.accountLoaded,
-    myServers.loggedIn,
-    myServers.account?.account_id,
-  ]);
   // 登录过期：用户主动退出时不提示，其余掉线给一次 toast。
   useEffect(() => {
     const was = wasLoggedInRef.current;
@@ -621,6 +593,17 @@ export default function App() {
   /** 免费节点试用状态；过期后只留「新建节点」。 */
   const [trial, setTrial] = useState<TrialStatusData | null>(null);
   const [trialLoaded, setTrialLoaded] = useState(false);
+  // 公开免费节点：状态、在飞动作、最近失败与一次性提示都由 App 持有。
+  const [community, setCommunity] = useState<CommunityNodesStatus | null>(null);
+  const [communityPending, setCommunityPending] = useState<
+    "consent" | "refresh" | "revoke" | null
+  >(null);
+  const [communityError, setCommunityError] = useState<
+    "offline" | "invalid_content" | "local_write" | null
+  >(null);
+  const [communityNotice, setCommunityNotice] = useState<string | null>(null);
+  /** 关闭公开节点失败：与刷新失败分开，组内要明确说「节点还在」。 */
+  const [communityRevokeFailed, setCommunityRevokeFailed] = useState(false);
   /** 从两选一 / 到期屏进入「新建节点」舞台。 */
   const [newNodeOpen, setNewNodeOpen] = useState(false);
   /** 创建在途：导航禁用、Esc 与返回都不可用。 */
@@ -1121,6 +1104,19 @@ export default function App() {
         // 两边都用本地节点 id（nd_…）；拿 server_id 比会永远不命中。
         const stale = staleConfigNodeId(event.payload, runtimeRef.current);
         if (stale !== null) setStaleConfigNode(stale);
+        // 后台定时刷新 / 撤销：开销很小，直接重读一次公开节点状态。
+        if (
+          event.payload.reason === "community_refreshed" ||
+          event.payload.reason === "community_revoked"
+        ) {
+          setCommunityError(null);
+          setCommunityRevokeFailed(false);
+          void bridge
+            .communityNodesStatus()
+            .then(setCommunity)
+            .catch(() => {});
+        }
+        // 「最近刷新」由统一刷新报告与种子 / 公开节点状态各自的 checked_at 决定。
       }
       if (event.name === AGENT_EVENTS.askUserQuestion) {
         const payload = event.payload;
@@ -1210,7 +1206,7 @@ export default function App() {
     };
   }, [refreshDefaultProfile, refreshAiStatus]);
 
-  // 节点配置同步间隔：启动读一次；读失败重试一次，仍失败按 240（不写库）。
+  // 节点配置同步间隔：启动读一次；读失败重试一次，仍失败按 360（不写库）。
   useEffect(() => {
     let cancelled = false;
     const load = (attempt: number): void => {
@@ -1228,9 +1224,9 @@ export default function App() {
             load(1);
             return;
           }
-          syncIntervalConfirmedRef.current = 240;
-          syncIntervalTargetRef.current = 240;
-          setSyncInterval(240);
+          syncIntervalConfirmedRef.current = 360;
+          syncIntervalTargetRef.current = 360;
+          setSyncInterval(360);
         });
     };
     load(0);
@@ -1260,6 +1256,29 @@ export default function App() {
       cancelled = true;
     };
   }, [bridge, onboardingLoaded, showOnboarding, trialNonce, vpn.reload]);
+
+  // 公开免费节点：启动读一次状态；旧后端没有命令时按未同意处理，不挡界面。
+  useEffect(() => {
+    let cancelled = false;
+    void bridge
+      .communityNodesStatus()
+      .then((status) => {
+        if (!cancelled) setCommunity(status);
+      })
+      .catch(() => {
+        if (!cancelled) setCommunity(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge]);
+
+  // 「已更新 / 已关闭」只留 8 秒，不堆通知。
+  useEffect(() => {
+    if (communityNotice === null) return;
+    const timer = window.setTimeout(() => setCommunityNotice(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [communityNotice]);
 
   // 首屏只等一次：之后的 reload 不把已经显示的舞台藏起来。
   useEffect(() => {
@@ -1398,8 +1417,8 @@ export default function App() {
       })
       .catch(() => {
         if (seq !== syncIntervalWriteSeqRef.current) return;
-        // 写库失败：回退到上一个有效值；首次设置失败则按 240。
-        const fallback = previous ?? syncIntervalConfirmedRef.current ?? 240;
+        // 写库失败：回退到上一个有效值；首次设置失败则按 360。
+        const fallback = previous ?? syncIntervalConfirmedRef.current ?? 360;
         syncIntervalTargetRef.current = fallback;
         setSyncInterval(fallback);
         setSyncIntervalUnsaved(true);
@@ -2099,6 +2118,103 @@ export default function App() {
         ok: false,
         message: errorText(error, translate("console.node.removeFailed")),
       };
+    }
+  };
+
+  /** 刷新成功后的提示：当前节点被换掉优先说换了谁，其次说更新了多少。 */
+  const communityUpdatedNotice = (result: {
+    node_count: number;
+    removed_node_name: string | null;
+    replacement_node_name: string | null;
+  }): string => {
+    if (result.removed_node_name !== null && result.replacement_node_name !== null) {
+      return translate("console.community.noticeReplaced", {
+        from: result.removed_node_name,
+        to: result.replacement_node_name,
+      });
+    }
+    if (result.removed_node_name !== null) {
+      return translate("console.community.noticeRemoved", {
+        from: result.removed_node_name,
+      });
+    }
+    return translate("console.community.noticeUpdated", {
+      count: result.node_count,
+    });
+  };
+
+  /** 公开免费节点：同意 = 写设置 + 立即刷新一次；成败各自反馈。 */
+  const handleCommunityConsent = async () => {
+    if (communityPending !== null) return;
+    setCommunityPending("consent");
+    setCommunityError(null);
+    setCommunityRevokeFailed(false);
+    setCommunityNotice(null);
+    try {
+      setCommunity(await bridge.communityNodesConsentSet(true));
+      const result = await bridge.communityNodesRefresh();
+      if (result.state === "updated") {
+        setCommunityNotice(communityUpdatedNotice(result));
+      } else if (result.state === "offline") {
+        setCommunityError(result.reason);
+      }
+      setCommunity(await bridge.communityNodesStatus());
+    } catch {
+      setCommunityError("offline");
+      // 抛错也要把状态读回来：同意已写入 / 节点可能已变化，不能停在旧值。
+      try {
+        setCommunity(await bridge.communityNodesStatus());
+      } catch {
+        // 读不到就维持现状。
+      }
+    } finally {
+      setCommunityPending(null);
+    }
+  };
+
+  /** 刷新失败后的手动重试。 */
+  const handleCommunityRefresh = async () => {
+    if (communityPending !== null) return;
+    setCommunityPending("refresh");
+    setCommunityError(null);
+    setCommunityRevokeFailed(false);
+    setCommunityNotice(null);
+    try {
+      const result = await bridge.communityNodesRefresh();
+      if (result.state === "updated") {
+        setCommunityNotice(communityUpdatedNotice(result));
+      } else if (result.state === "offline") {
+        setCommunityError(result.reason);
+      }
+      setCommunity(await bridge.communityNodesStatus());
+    } catch {
+      setCommunityError("offline");
+      // 抛错也要把状态读回来：同意已写入 / 节点可能已变化，不能停在旧值。
+      try {
+        setCommunity(await bridge.communityNodesStatus());
+      } catch {
+        // 读不到就维持现状。
+      }
+    } finally {
+      setCommunityPending(null);
+    }
+  };
+
+  /** 关闭公开节点组：删节点、停止刷新，回到「已知晓」空态。 */
+  const handleCommunityRevoke = async () => {
+    if (communityPending !== null) return;
+    setCommunityPending("revoke");
+    setCommunityError(null);
+    setCommunityRevokeFailed(false);
+    try {
+      await bridge.communityNodesRevoke();
+      setCommunity(await bridge.communityNodesStatus());
+      setCommunityNotice(translate("console.community.noticeRevoked"));
+    } catch {
+      // 关闭失败与刷新失败不是一回事：节点还在，组内单独说。
+      setCommunityRevokeFailed(true);
+    } finally {
+      setCommunityPending(null);
     }
   };
 
@@ -2958,6 +3074,17 @@ export default function App() {
     return <div className="app-boot" aria-hidden />;
   }
 
+  // 最近刷新取三者最大：最近一轮统一刷新、种子检查、公开节点检查。
+  const refreshCandidates = [
+    nodeRefresh.report?.finished_at
+      ? Date.parse(nodeRefresh.report.finished_at)
+      : Number.NaN,
+    defaultProfile?.checkedAt ? Date.parse(defaultProfile.checkedAt) : Number.NaN,
+    community?.checked_at ? Date.parse(community.checked_at) : Number.NaN,
+  ].filter((value): value is number => Number.isFinite(value));
+  const lastRefreshAt =
+    refreshCandidates.length > 0 ? Math.max(...refreshCandidates) : null;
+
   return (
     <div style={appStyle} className={`app ${destination === "servers" ? "" : "app--solo"}`.trim()}>
       <nav className="activity" aria-label={t("activity.navAria")}>
@@ -3085,8 +3212,8 @@ export default function App() {
           onMobile={openMobileExport}
           onSelect={myServers.select}
           onNew={() => openNewNode("servers")}
-          onSync={() => void serverSync.syncNow()}
-          syncBusy={serverSync.busy}
+          onSync={() => void nodeRefresh.sync()}
+          syncBusy={nodeRefresh.busy}
         />
       ) : null}
       {destination === "servers" && panes.canDragRail ? (
@@ -3193,6 +3320,7 @@ export default function App() {
           config={vpn.activeConfig}
           connection={vpn.connection}
           runtime={runtime}
+          bridge={bridge}
           onStart={handleVpnStart}
           onStop={() => void handleVpnStop()}
           onReconnect={handleVpnReconnect}
@@ -3212,6 +3340,22 @@ export default function App() {
           trialSummary={trialFlow?.summary ?? null}
           trialExpiresAt={trial?.expires_at ?? null}
           trialState={trial?.state ?? null}
+          community={
+            community === null
+              ? null
+              : {
+                  consented: community.consented,
+                  nodeCount: community.node_count,
+                  checkedAt: community.checked_at,
+                  pending: communityPending,
+                  lastError: communityError,
+                }
+          }
+          onCommunityConsent={() => void handleCommunityConsent()}
+          onCommunityRefresh={() => void handleCommunityRefresh()}
+          onCommunityRevoke={() => void handleCommunityRevoke()}
+          communityNotice={communityNotice}
+          communityRevokeFailed={communityRevokeFailed}
           pendingServerNodes={pendingServerNodes}
           preselect={trialPreselect}
           onPreselectApplied={(nonce) =>
@@ -3408,7 +3552,6 @@ export default function App() {
         routingMode={activeRoutingMode}
         onSetRoutingMode={handleSetRoutingMode}
         onConnectModeChanged={() => vpn.reload()}
-        trial={trial}
         assistant={aiPanel}
         onConsultingChange={setSettingsConsulting}
         onConsultAi={askAiInPanel}
@@ -3421,16 +3564,18 @@ export default function App() {
           };
         }}
         point={settingsPoint}
-        account={myServers.account}
         trapPaused={aiRequiredOpen}
-        syncInterval={syncInterval ?? 240}
+        syncInterval={syncInterval ?? 360}
         syncIntervalUnsaved={syncIntervalUnsaved}
         onSyncIntervalChange={changeSyncInterval}
-        onSyncNow={() => void serverSync.syncNow()}
-        syncBusy={serverSync.busy}
-        lastSyncedAt={serverSync.lastSyncedAt}
-        syncResult={serverSync.lastResult}
-        syncResultAt={serverSync.lastResultAt}
+        lastSyncedAt={lastRefreshAt}
+        nodeRefresh={nodeRefresh}
+        trialExpired={trial?.state === "expired"}
+        communityConsented={community?.consented === true}
+        onGoConsole={() => {
+          closeSettings();
+          changeDestination("client");
+        }}
       />
 
       {mobileExportOpen ? (
@@ -3481,9 +3626,6 @@ export default function App() {
       <NodeImportDialog
         open={nodeImportOpen}
         bridge={bridge}
-        connected={
-          vpn.connection === "connected" || vpn.connection === "starting"
-        }
         editing={editingNode}
         onSaved={(result) => {
           if (result.paramsChanged && editingNode) {

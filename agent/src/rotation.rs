@@ -1251,8 +1251,8 @@ mod tests {
             Ok(self.desired.lock().unwrap().clone())
         }
 
-        async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<(), ControlError> {
-            Ok(())
+        async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<crate::control::TrafficAck, ControlError> {
+            Ok(crate::control::TrafficAck::default())
         }
     }
 
@@ -1308,6 +1308,33 @@ mod tests {
     ) -> (RotationEngine, Arc<AgentConfig>) {
         let cfg = config(dir);
         engine_with(dir, host, control, cfg)
+    }
+
+    /// Like `engine`, but the state store reports writes into `health` — the
+    /// wiring `run()` uses, so a rotation-side write failure is visible.
+    fn engine_watching_health(
+        dir: &Path,
+        host: Arc<FakeHost>,
+        control: Arc<FakeControl>,
+        health: Arc<crate::health::Health>,
+    ) -> (RotationEngine, Arc<AgentConfig>) {
+        let cfg = config(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        host.put_file(&cfg.singbox.binary_path, b"elf".to_vec());
+        host.set_command_output(
+            &cfg.singbox.binary_path.to_string_lossy(),
+            0,
+            "sing-box version 1.14.4\n",
+            "",
+        );
+        let singbox = Arc::new(SingBox::new(cfg.singbox.clone(), host.clone()));
+        let store = StateStore::new(cfg.state_path()).with_health(health);
+        let state = Arc::new(Mutex::new(AgentState::default()));
+        crate::cert::ensure_dev_certs(&dir.join("certs"), &[]).unwrap();
+        let identity =
+            Arc::new(crate::identity::Identity::load(&dir.join("certs"), &[], None).unwrap());
+        let engine = RotationEngine::new(cfg.clone(), singbox, control, state, store, identity);
+        (engine, cfg)
     }
 
     fn engine_with(
@@ -1867,8 +1894,8 @@ mod tests {
                 })
             }
 
-            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<(), ControlError> {
-                Ok(())
+            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<crate::control::TrafficAck, ControlError> {
+                Ok(crate::control::TrafficAck::default())
             }
         }
 
@@ -2241,8 +2268,8 @@ mod tests {
                 Ok(self.desired.clone())
             }
 
-            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<(), ControlError> {
-                Ok(())
+            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<crate::control::TrafficAck, ControlError> {
+                Ok(crate::control::TrafficAck::default())
             }
         }
 
@@ -2451,6 +2478,77 @@ mod tests {
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].stage, Stage::Active);
         assert_eq!(reports[0].singbox_version, "1.14.4");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_rotation_side_write_failure_reaches_the_identity_write_row() {
+        let dir = tmpdir("health-write");
+        let host = Arc::new(FakeHost::new());
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(desired(30412, "1.14.4")),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let health = Arc::new(crate::health::Health::new());
+        let (engine, _cfg) =
+            engine_watching_health(&dir, host.clone(), control.clone(), health.clone());
+
+        // The state directory becomes a regular file, so every save fails.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"x").unwrap();
+        engine.record_cert_fingerprint("ab12");
+
+        let entry = health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == crate::health::HealthKey::IdentityWrite)
+            .map(|(_, entry)| entry)
+            .expect("identity_write is wired");
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_matching_config_stamps_a_singbox_apply_success() {
+        let dir = tmpdir("apply-health-match");
+        let host = Arc::new(FakeHost::new());
+        let d = desired(30412, "1.14.4");
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(d.clone()),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let health = Arc::new(crate::health::Health::new());
+        let (engine, cfg) = engine_watching_health(&dir, host.clone(), control, health.clone());
+        // The config already matches: `apply_if_needed` takes the early return,
+        // so the success stamp has to come from the startup wrapper.
+        host.put_file(
+            &cfg.singbox.config_path,
+            crate::singbox::render_config(30412, &d.password, "aes-256-gcm").into_bytes(),
+        );
+
+        crate::agent::apply_startup_desired(&engine, &d, &health)
+            .await
+            .unwrap();
+
+        let entry = health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == crate::health::HealthKey::SingboxApply)
+            .map(|(_, entry)| entry)
+            .expect("singbox_apply is wired");
+        assert_eq!(entry.count, 0);
+        assert!(
+            entry.last_ok_at > 0,
+            "a node whose config already matched must still show a success"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }
