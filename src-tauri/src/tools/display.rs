@@ -1,6 +1,6 @@
 //! 工具结果的用户可见事实（`docs/contracts/events.md` §3.4 / §3.4.1）。
 //!
-//! `ToolResult.content` 是写给模型的，里面会混入「先用本工具匹配出 config_id」
+//! `ToolResult.content` 是写给模型的，里面会混入「先用本工具匹配出 node_id」
 //! 这类指令，不能直接渲染。这里只给结构化事实：`FactKey` 闭集 + 语言无关的
 //! 参数，句子由前端按界面语言查表组装（2.24.0 起 `display` 里没有自由文本）。
 //!

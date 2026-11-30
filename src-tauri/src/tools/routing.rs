@@ -256,7 +256,7 @@ impl Tool for RouteGetTool {
     }
 
     fn description(&self) -> &str {
-        "读取一套配置的分流模式与当前是否已生效。只读，不联网。\n说「哪些软件走 VPN」「直连」，不出现分流、规则集、rule、category id。"
+        "读取当前配置的分流模式与当前是否已生效。只读，不联网。\n说「哪些软件走 VPN」「直连」，不出现分流、规则集、rule、category id。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -266,17 +266,13 @@ impl Tool for RouteGetTool {
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
-            "properties": { "config_id": { "type": "string" } },
+            "properties": {},
             "additionalProperties": false
         })
     }
 
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let config_id = match super::optional_string(&input, "config_id") {
-            Ok(value) => value,
-            Err(error) => return envelope::finish(ctx, "RouteGet", ToolOutcome::fail(error)),
-        };
-        let outcome = match self.services.route_get(config_id).await {
+    async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
+        let outcome = match self.services.route_get(None).await {
             Ok(data) => {
                 // 分流模式用机器值，界面按 mode 查本地表。
                 let mut facts = Vec::new();
@@ -341,7 +337,6 @@ impl Tool for RouteSetModeTool {
         json!({
             "type": "object",
             "properties": {
-                "config_id": { "type": "string" },
                 "mode": { "type": "string", "enum": ["direct", "proxy_all"] },
                 "confirm_reconnect": { "type": "boolean", "default": false }
             },
@@ -359,23 +354,13 @@ impl Tool for RouteSetModeTool {
                     .with_changed(Changed::None),
             );
         };
-        let config_id = match super::optional_string(&input, "config_id") {
-            Ok(value) => value,
-            Err(error) => {
-                return envelope::finish(
-                    ctx,
-                    "RouteSetMode",
-                    ToolOutcome::fail(error).with_changed(Changed::None),
-                )
-            }
-        };
         let confirm = input
             .get("confirm_reconnect")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let outcome = match self
             .services
-            .route_set_mode(config_id, mode, confirm)
+            .route_set_mode(None, mode, confirm)
             .await
         {
             Ok(data) => route_set_mode_outcome(data),

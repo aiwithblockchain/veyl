@@ -14,9 +14,7 @@
       "tool_calls": [
         {
           "name": "ConfigDetail",
-          "arguments": {
-            "config_id": "cfg_seed"
-          }
+          "arguments": {}
         }
       ]
     },
@@ -24,9 +22,7 @@
       "tool_calls": [
         {
           "name": "VpnConnect",
-          "arguments": {
-            "config_id": "cfg_seed"
-          }
+          "arguments": {}
         }
       ]
     },

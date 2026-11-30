@@ -17,15 +17,12 @@
         {
           "name": "NodeSwitch",
           "arguments": {
-            "config_id": "cfg_seed",
             "node_id": "seed-dead-01"
           }
         },
         {
           "name": "VpnConnect",
-          "arguments": {
-            "config_id": "cfg_seed"
-          }
+          "arguments": {}
         }
       ]
     },
@@ -34,15 +31,12 @@
         {
           "name": "NodeSwitch",
           "arguments": {
-            "config_id": "cfg_seed",
             "node_id": "seed-jp-02"
           }
         },
         {
           "name": "VpnConnect",
-          "arguments": {
-            "config_id": "cfg_seed"
-          }
+          "arguments": {}
         }
       ]
     },

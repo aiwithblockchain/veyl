@@ -55,18 +55,13 @@ fn source_text(source: Option<&str>) -> Option<String> {
 
 fn summarise_detail(data: &Value) -> String {
     let name = data.get("name").and_then(Value::as_str).unwrap_or("(未命名)");
-    let config_id = data.get("config_id").and_then(Value::as_str).unwrap_or("-");
     let nodes: Vec<&Value> = data
         .get("nodes")
         .and_then(Value::as_array)
         .map(|items| items.iter().collect())
         .unwrap_or_default();
     let current = data.get("current_node_id").and_then(Value::as_str);
-    // 首行带 config_id：模型要用它调 ConfigUpdate / NodeSwitch，description 已交代别提给用户。
-    let mut lines = vec![format!(
-        "配置「{name}」（{config_id}）：{} 个节点",
-        nodes.len()
-    )];
+    let mut lines = vec![format!("配置「{name}」：{} 个节点", nodes.len())];
     for node in nodes {
         let id = node.get("node_id").and_then(Value::as_str).unwrap_or("-");
         let node_name = node.get("name").and_then(Value::as_str).unwrap_or("-");
@@ -133,9 +128,9 @@ impl Tool for ConfigDetailTool {
     }
 
     fn description(&self) -> &str {
-        "读取一套配置的节点集与当前节点；不传 config_id 就是当前配置。\n\
-         回答「我有几个节点」「当前用的是哪个」时直接不带 id 调用；要测连通性用 NodeProbe。\n\
-         配置 ID 只用于你自己匹配，不要念给用户。"
+        "读取当前配置的节点集与当前节点。\n\
+         回答「我有几个节点」「当前用的是哪个」时直接调用；要测连通性用 NodeProbe。\n\
+         说节点名称与来源，不要念 node_id。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -145,17 +140,13 @@ impl Tool for ConfigDetailTool {
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
-            "properties": { "config_id": { "type": "string" } },
+            "properties": {},
             "additionalProperties": false
         })
     }
 
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let config_id = match super::optional_string(&input, "config_id") {
-            Ok(value) => value,
-            Err(error) => return envelope::finish(ctx, "ConfigDetail", ToolOutcome::fail(error)),
-        };
-        let outcome = match self.services.config_detail(config_id).await {
+    async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
+        let outcome = match self.services.config_detail(None).await {
             Ok(data) => {
                 let nodes = data
                     .get("nodes")
@@ -210,9 +201,9 @@ impl Tool for ConfigUpdateTool {
     }
 
     fn description(&self) -> &str {
-        "编辑一套配置（名称 / DNS / 节点集）。\
+        "编辑当前配置（名称 / DNS / 节点集）。\
          没有 connect_mode：改接管方式用 ConfigSetMode。node_ids 是整体替换。\
-         分流模式不在这里改，用 RouteSetMode。\n配置 ID 只用于你自己匹配，不要念给用户。"
+         分流模式不在这里改，用 RouteSetMode。\n说改了哪些内容、什么时候生效；不要念 node_ids 这类内部字段名。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -223,13 +214,11 @@ impl Tool for ConfigUpdateTool {
         json!({
             "type": "object",
             "properties": {
-                "config_id": { "type": "string" },
                 "name": { "type": "string", "maxLength": 40 },
                 "dns": { "type": "object" },
                 "tun_excludes": { "type": "array", "items": { "type": "string" } },
                 "node_ids": { "type": "array", "items": { "type": "string" } }
             },
-            "required": ["config_id"],
             "additionalProperties": false
         })
     }
@@ -244,14 +233,6 @@ impl Tool for ConfigUpdateTool {
                 ToolOutcome::fail(error).with_changed(Changed::None),
             );
         }
-        let Some(config_id) = input.get("config_id").and_then(Value::as_str) else {
-            return envelope::finish(
-                ctx,
-                "ConfigUpdate",
-                ToolOutcome::fail(AivpnError::new("INVALID_ARGUMENT", "缺少 config_id"))
-                    .with_changed(Changed::None),
-            );
-        };
         let node_ids = input.get("node_ids").and_then(Value::as_array).map(|items| {
             items
                 .iter()
@@ -262,7 +243,7 @@ impl Tool for ConfigUpdateTool {
         let outcome = match self
             .services
             .config_update(
-                config_id,
+                None,
                 ConfigUpdateInput {
                     name: match super::optional_string(&input, "name") {
                         Ok(value) => value,
@@ -350,7 +331,7 @@ impl Tool for NodeSwitchTool {
     }
 
     fn description(&self) -> &str {
-        "切换一套配置的当前节点。未连接只改选择，不启动 VPN；\
+        "切换当前配置的当前节点。未连接只改选择，不启动 VPN；\
          已连接走 selector 热切，进程不重启、不断流。\n说节点名称，不说节点 ID。"
     }
 
@@ -362,30 +343,23 @@ impl Tool for NodeSwitchTool {
         json!({
             "type": "object",
             "properties": {
-                "config_id": { "type": "string" },
                 "node_id": { "type": "string" }
             },
-            "required": ["config_id", "node_id"],
+            "required": ["node_id"],
             "additionalProperties": false
         })
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let (Some(config_id), Some(node_id)) = (
-            input.get("config_id").and_then(Value::as_str),
-            input.get("node_id").and_then(Value::as_str),
-        ) else {
+        let Some(node_id) = input.get("node_id").and_then(Value::as_str) else {
             return envelope::finish(
                 ctx,
                 "NodeSwitch",
-                ToolOutcome::fail(AivpnError::new(
-                    "INVALID_ARGUMENT",
-                    "缺少 config_id 或 node_id",
-                ))
-                .with_changed(Changed::None),
+                ToolOutcome::fail(AivpnError::new("INVALID_ARGUMENT", "缺少 node_id"))
+                    .with_changed(Changed::None),
             );
         };
-        let outcome = match self.services.node_switch(config_id, node_id).await {
+        let outcome = match self.services.node_switch(None, node_id).await {
             Ok(data) => {
                 let connected = data.get("connected").and_then(Value::as_bool).unwrap_or(false);
                 // 幂等：点的就是当前节点，什么都没变。重建窗口里这一刻可能恰好没有连接，
@@ -629,14 +603,8 @@ fn invalid(reason: &str, message: &str) -> AivpnError {
     AivpnError::new("INVALID_ARGUMENT", message).with_details(json!({ "reason": reason }))
 }
 
-/// `ConfigUpdate` 的白名单：只认 schema 里的五个键。
-const CONFIG_UPDATE_KEYS: [&str; 5] = [
-    "config_id",
-    "name",
-    "dns",
-    "tun_excludes",
-    "node_ids",
-];
+/// `ConfigUpdate` 的白名单：只认 schema 里的四个键。
+const CONFIG_UPDATE_KEYS: [&str; 4] = ["name", "dns", "tun_excludes", "node_ids"];
 
 /// 返回第一个 schema 之外的键；不是对象也算无效参数。
 fn unknown_update_argument(input: &Value) -> Option<AivpnError> {
@@ -687,7 +655,7 @@ impl Tool for NodeImportTool {
          url = HTTPS 订阅（base64 的 ss:// 列表，必填 url）；\
          text = 粘贴的 ss:// 多行文本（必填 text，最多 64 KiB），坏行只跳过、不影响其余，重复节点会标出来；\
          manual = 逐项填写一个节点（必填 name / server / port / method / password），密码只进本地加密文件。\
-         只解析、不连接；config_id 省略时只进节点池。返回值不含密码；\
+         只解析、不连接；返回值不含密码；\
          导入成功后要复述节点名、地址、端口与加密方式。"
     }
 
@@ -706,8 +674,7 @@ impl Tool for NodeImportTool {
                 "server": { "type": "string" },
                 "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
                 "method": { "type": "string" },
-                "password": { "type": "string", "sensitive": true, "maxLength": 256 },
-                "config_id": { "type": "string" }
+                "password": { "type": "string", "sensitive": true, "maxLength": 256 }
             },
             "required": ["source"],
             "additionalProperties": false
@@ -748,17 +715,9 @@ impl Tool for NodeImportTool {
         // schema 里这些字段都是合法属性，additionalProperties 管不到：
         // 按来源白名单拒绝不属于当前来源的字段（`tools.md` §4.10）。
         let allowed: &[&str] = match source.as_str() {
-            "url" => &["source", "url", "config_id"],
-            "text" => &["source", "text", "config_id"],
-            _ => &[
-                "source",
-                "name",
-                "server",
-                "port",
-                "method",
-                "password",
-                "config_id",
-            ],
+            "url" => &["source", "url"],
+            "text" => &["source", "text"],
+            _ => &["source", "name", "server", "port", "method", "password"],
         };
         for key in object.keys() {
             if !allowed.contains(&key.as_str()) {
@@ -767,26 +726,24 @@ impl Tool for NodeImportTool {
         }
 
         // 错类型不能被当成「没给」：本来源的字符串字段先做一次类型校验。
-        for field in allowed.iter().copied().filter(|field| {
-            *field != "source" && *field != "config_id" && *field != "port"
-        }) {
+        for field in allowed
+            .iter()
+            .copied()
+            .filter(|field| *field != "source" && *field != "port")
+        {
             if object.get(field).is_some() {
                 if let Err(error) = super::optional_string(&input, field) {
                     return reject(error);
                 }
             }
         }
-        let config_id = match super::optional_string(&input, "config_id") {
-            Ok(value) => value,
-            Err(error) => return reject(error),
-        };
 
         let outcome = match source.as_str() {
             "url" => {
                 let Some(url) = input.get("url").and_then(Value::as_str) else {
                     return reject(missing_source_field(Some("url"), "url"));
                 };
-                match self.services.node_import_url(config_id, url).await {
+                match self.services.node_import_url(None, url).await {
                     Ok(data) => import_outcome(data),
                     Err(error) => ToolOutcome::fail(failure(error)).with_changed(Changed::Unknown),
                 }
@@ -795,7 +752,7 @@ impl Tool for NodeImportTool {
                 let Some(text) = input.get("text").and_then(Value::as_str) else {
                     return reject(missing_source_field(Some("text"), "text"));
                 };
-                match self.services.node_import_text(config_id, text).await {
+                match self.services.node_import_text(None, text).await {
                     Ok(data) => import_outcome(data),
                     Err(error) => ToolOutcome::fail(failure(error)).with_changed(Changed::Unknown),
                 }
@@ -823,7 +780,7 @@ impl Tool for NodeImportTool {
                 match self
                     .services
                     .node_create(NodeCreateInput {
-                        config_id,
+                        config_id: None,
                         name: name.clone(),
                         server: server.clone(),
                         port,
@@ -901,9 +858,9 @@ mod tests {
         );
     }
 
-    /// content 是模型唯一看得到的部分：id、来源与不可用原因都必须在正文里。
+    /// content 是模型唯一看得到的部分：来源与不可用原因都必须在正文里。
     #[test]
-    fn detail_content_carries_config_id_sources_and_unavailable_reason() {
+    fn detail_content_carries_sources_and_unavailable_reason() {
         let data = json!({
             "config_id": "cfg_1",
             "name": "东京",
@@ -918,7 +875,8 @@ mod tests {
             ]
         });
         let content = summarise_detail(&data);
-        assert!(content.starts_with("配置「东京」（cfg_1）：5 个节点"), "{content}");
+        assert!(content.starts_with("配置「东京」：5 个节点"), "{content}");
+        assert!(!content.contains("cfg_1"), "content 不应再带 config_id：{content}");
         assert!(content.contains("东京 01（托管）"), "{content}");
         assert!(content.contains("东京 02（手动，服务器已销毁）"), "{content}");
         assert!(content.contains("试用节点（试用）"), "{content}");
@@ -932,18 +890,18 @@ mod tests {
     fn config_update_content_lists_the_fields_that_changed() {
         assert_eq!(
             config_update_content(&json!({
-                "config_id": "cfg_1", "name": "家里", "node_ids": ["a", "b"]
+                "name": "家里", "node_ids": ["a", "b"]
             })),
             "已更新：名称「家里」、节点集（2 个），下一次连接生效。"
         );
         assert_eq!(
             config_update_content(&json!({
-                "config_id": "cfg_1", "dns": {}, "tun_excludes": []
+                "dns": {}, "tun_excludes": []
             })),
             "已更新：DNS、内网排除，下一次连接生效。"
         );
         assert_eq!(
-            config_update_content(&json!({ "config_id": "cfg_1" })),
+            config_update_content(&json!({})),
             "配置没有需要更新的字段，本次未改动。"
         );
     }
@@ -1050,10 +1008,7 @@ mod tests {
     #[tokio::test]
     async fn targets_is_rejected_as_an_unknown_argument() {
         let result = not_wired_update()
-            .execute(
-                json!({ "config_id": "cfg_1", "targets": ["ai"] }),
-                &context(),
-            )
+            .execute(json!({ "targets": ["ai"] }), &context())
             .await;
         assert!(result.is_error);
         let env = envelope_of(&result);
@@ -1068,10 +1023,7 @@ mod tests {
     #[tokio::test]
     async fn connect_mode_is_rejected_as_immutable() {
         let result = not_wired_update()
-            .execute(
-                json!({ "config_id": "cfg_1", "connect_mode": "tun" }),
-                &context(),
-            )
+            .execute(json!({ "connect_mode": "tun" }), &context())
             .await;
         assert!(result.is_error);
         let env = envelope_of(&result);
@@ -1086,19 +1038,22 @@ mod tests {
     #[test]
     fn schema_keys_pass_the_key_check() {
         assert!(unknown_update_argument(&json!({
-            "config_id": "cfg_1",
             "name": "新名字",
             "dns": {},
             "tun_excludes": [],
             "node_ids": []
         }))
         .is_none());
+        // config_id 已退出工具面：多传要按未知参数拒绝，不能静默忽略。
+        let error = unknown_update_argument(&json!({ "config_id": "cfg_1" }))
+            .expect("config_id 必须被拒绝");
+        assert_eq!(
+            error.details.as_ref().unwrap()["reason"],
+            "unknown_argument"
+        );
         // 分流只走 RouteSetMode：这个键必须按未知参数拒绝，不能静默忽略。
-        let error = unknown_update_argument(&json!({
-            "config_id": "cfg_1",
-            "routing_mode": "proxy_all"
-        }))
-        .expect("routing_mode 必须被拒绝");
+        let error = unknown_update_argument(&json!({ "routing_mode": "proxy_all" }))
+            .expect("routing_mode 必须被拒绝");
         assert_eq!(
             error.details.as_ref().unwrap()["reason"],
             "unknown_argument"
@@ -1109,10 +1064,7 @@ mod tests {
     async fn a_known_argument_is_not_rejected_by_the_key_check() {
         // 服务层未接线：这里只证明键校验没有误伤合法输入。
         let result = not_wired_update()
-            .execute(
-                json!({ "config_id": "cfg_1", "name": "新名字" }),
-                &context(),
-            )
+            .execute(json!({ "name": "新名字" }), &context())
             .await;
         let env = envelope_of(&result);
         assert_ne!(env["error"]["code"], "INVALID_ARGUMENT", "{env}");

@@ -1774,7 +1774,7 @@ pub async fn config_update(
     state
         .services
         .config_update(
-            &config_id,
+            Some(&config_id),
             crate::tools::ConfigUpdateInput {
                 name,
                 routing_mode,
@@ -2111,7 +2111,7 @@ pub async fn node_switch(
 ) -> Result<Value, Value> {
     state
         .services
-        .node_switch(&config_id, &node_id)
+        .node_switch(Some(&config_id), &node_id)
         .await
         .map_err(error_value)
 }

@@ -229,9 +229,10 @@ pub trait VpnToolServices: Send + Sync {
     /// 不传 `config_id` 时读当前激活配置（与 `NodeImportUrl` 等一致）。
     async fn config_detail(&self, config_id: Option<String>) -> anyhow::Result<Value>;
     async fn config_create(&self, input: ConfigCreateInput) -> anyhow::Result<Value>;
+    /// `config_id` 为 `None` 时改当前激活配置（3.45.0）。
     async fn config_update(
         &self,
-        config_id: &str,
+        config_id: Option<&str>,
         input: ConfigUpdateInput,
     ) -> anyhow::Result<Value>;
     async fn config_delete(&self, config_id: &str) -> anyhow::Result<Value>;
@@ -258,7 +259,8 @@ pub trait VpnToolServices: Send + Sync {
     ) -> anyhow::Result<Value> {
         not_wired("绑定节点")
     }
-    async fn node_switch(&self, config_id: &str, node_id: &str) -> anyhow::Result<Value>;
+    /// `config_id` 为 `None` 时切当前激活配置的节点（3.45.0）。
+    async fn node_switch(&self, config_id: Option<&str>, node_id: &str) -> anyhow::Result<Value>;
     async fn node_probe(&self, node_id: &str) -> anyhow::Result<Value>;
 
     /// UI 专用：启动一批节点测速。默认未接入，测试替身不必实现。
@@ -554,7 +556,7 @@ impl VpnToolServices for NotWiredServices {
 
     async fn config_update(
         &self,
-        _config_id: &str,
+        _config_id: Option<&str>,
         _input: ConfigUpdateInput,
     ) -> anyhow::Result<Value> {
         not_wired("更新配置")
@@ -592,7 +594,7 @@ impl VpnToolServices for NotWiredServices {
         not_wired("编辑节点")
     }
 
-    async fn node_switch(&self, _config_id: &str, _node_id: &str) -> anyhow::Result<Value> {
+    async fn node_switch(&self, _config_id: Option<&str>, _node_id: &str) -> anyhow::Result<Value> {
         not_wired("切换节点")
     }
 
@@ -6655,7 +6657,7 @@ impl VpnToolServices for WiredServices {
 
     async fn config_update(
         &self,
-        config_id: &str,
+        config_id: Option<&str>,
         input: ConfigUpdateInput,
     ) -> anyhow::Result<Value> {
         if input.connect_mode.is_some() {
@@ -6665,7 +6667,8 @@ impl VpnToolServices for WiredServices {
                 json!({ "reason": "connect_mode_immutable" }),
             ));
         }
-        let current = self.require_config(config_id)?;
+        let current = self.resolve_config(config_id.map(str::to_string))?;
+        let config_id = current.id.as_str();
         if let Some(routing_mode) = input.routing_mode.as_deref() {
             validate_routing_mode(routing_mode)?;
         }
@@ -7517,11 +7520,12 @@ impl VpnToolServices for WiredServices {
         }))
     }
 
-    async fn node_switch(&self, config_id: &str, node_id: &str) -> anyhow::Result<Value> {
+    async fn node_switch(&self, config_id: Option<&str>, node_id: &str) -> anyhow::Result<Value> {
         // 幂等判断在闸之前：重建或接管切换期间点「当前节点」不改任何东西，
         // 不该被 `switch_in_progress` 拦掉——重建中点一下正在用的节点很常见。
-        let config = self.require_config(config_id)?;
+        let config = self.resolve_config(config_id.map(str::to_string))?;
         let previous = config.current_node_id.clone();
+        let config_id = config.id.as_str();
         let connection = self.connection_state().await;
         let connected = connection.connected;
         // 启动窗口里也要算「有连接」：隧道还没起来，selector 不存在，
@@ -11872,6 +11876,32 @@ mod config_service_tests {
         }
     }
 
+    /// 3.45.0：工具不再传 id；空库时编辑 / 切节点必须明确回 `no_config`。
+    #[tokio::test]
+    async fn editing_without_a_config_reports_no_config() {
+        let dir = temp_dir();
+        let services = services(&dir);
+
+        let error = services
+            .config_update(
+                None,
+                ConfigUpdateInput {
+                    name: Some("新名字".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert_eq!(service.code, "PRECONDITION_FAILED");
+        assert_eq!(service.details.as_ref().unwrap()["reason"], "no_config");
+
+        let error = services.node_switch(None, "nod_1").await.unwrap_err();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert_eq!(service.code, "PRECONDITION_FAILED");
+        assert_eq!(service.details.as_ref().unwrap()["reason"], "no_config");
+    }
+
     #[tokio::test]
     async fn config_detail_carries_the_layout_revision() {
         crate::test_support::install_test_secrets();
@@ -12307,7 +12337,7 @@ mod config_service_tests {
         assert!(!detail.to_string().contains("pw-secret"));
 
         let node_id = detail["nodes"][0]["node_id"].as_str().unwrap().to_string();
-        services.node_switch(&config_id, &node_id).await.unwrap();
+        services.node_switch(Some(&config_id), &node_id).await.unwrap();
         let detail = services
             .config_detail(Some(config_id.clone()))
             .await
@@ -12325,7 +12355,7 @@ mod config_service_tests {
         let id = created["config_id"].as_str().unwrap();
         let error = services
             .config_update(
-                id,
+                Some(id),
                 ConfigUpdateInput {
                     connect_mode: Some(configs::CONNECTION_TUN.into()),
                     ..Default::default()
@@ -12462,7 +12492,7 @@ mod config_service_tests {
 
         let updated = services
             .config_update(
-                id,
+                Some(id),
                 ConfigUpdateInput {
                     listen_port: Some(None),
                     ..Default::default()
@@ -12785,12 +12815,12 @@ mod config_service_tests {
             .iter()
             .map(|node| node["node_id"].as_str().unwrap().to_string())
             .collect::<Vec<_>>();
-        services.node_switch(&config_id, &ids[0]).await.unwrap();
+        services.node_switch(Some(&config_id), &ids[0]).await.unwrap();
         let current = ids[0].clone();
         let other = ids[1].clone();
 
         services.tun.force_launching_for_test(&config_id);
-        let error = services.node_switch(&config_id, &other).await.unwrap_err();
+        let error = services.node_switch(Some(&config_id), &other).await.unwrap_err();
         let service = error.downcast_ref::<ServiceError>().unwrap();
         assert_eq!(service.code, "PRECONDITION_FAILED");
         assert_eq!(
@@ -13446,13 +13476,13 @@ mod config_service_tests {
             .unwrap();
         let node_id = node["node_id"].as_str().unwrap().to_string();
 
-        let switched = services.node_switch(&config_id, &node_id).await.unwrap();
+        let switched = services.node_switch(Some(&config_id), &node_id).await.unwrap();
         assert_eq!(switched["connected"], false);
         assert!(switched["runtime"].is_null());
         assert_eq!(switched["node_name"], "东京");
 
         // 幂等路径也带名称：content 要说「当前节点「X」没有变化」。
-        let again = services.node_switch(&config_id, &node_id).await.unwrap();
+        let again = services.node_switch(Some(&config_id), &node_id).await.unwrap();
         assert_eq!(again["node_name"], "东京");
 
         let detail = services
@@ -13536,7 +13566,7 @@ mod config_service_tests {
             .as_str()
             .unwrap()
             .to_string();
-        services.node_switch(&config_id, &old_id).await.unwrap();
+        services.node_switch(Some(&config_id), &old_id).await.unwrap();
 
         let addr = spawn_selector_api(vec![format!("node-{old_id}")], format!("node-{old_id}"));
         services.tun.force_running_with_clash_for_test(
@@ -13548,7 +13578,7 @@ mod config_service_tests {
         );
 
         let error = services
-            .node_switch(&config_id, &added_id)
+            .node_switch(Some(&config_id), &added_id)
             .await
             .unwrap_err();
         let service = error.downcast_ref::<ServiceError>().unwrap();
@@ -14229,7 +14259,7 @@ mod config_service_tests {
         let created = services.config_create(create_input("A")).await.unwrap();
         let config_id = created["config_id"].as_str().unwrap();
         let error = services
-            .node_switch(config_id, "nod_missing")
+            .node_switch(Some(config_id), "nod_missing")
             .await
             .unwrap_err();
         let service = error.downcast_ref::<ServiceError>().unwrap();
@@ -14260,7 +14290,7 @@ mod config_service_tests {
         let config_id = created["config_id"].as_str().unwrap().to_string();
         let error = services
             .config_update(
-                &config_id,
+                Some(&config_id),
                 ConfigUpdateInput {
                     routing_mode: Some(configs::ROUTING_PROXY_SELECTED.into()),
                     ..Default::default()
@@ -14634,7 +14664,7 @@ mod config_service_tests {
             .await
             .unwrap();
         let owned_id = node["node_id"].as_str().unwrap().to_string();
-        services.node_switch(&config_id, &owned_id).await.unwrap();
+        services.node_switch(Some(&config_id), &owned_id).await.unwrap();
 
         {
             let body = r#"{
@@ -15208,7 +15238,7 @@ mod config_service_tests {
 
         let detail = services
             .config_update(
-                &config_id,
+                Some(&config_id),
                 ConfigUpdateInput {
                     node_ids: Some(vec!["nod_manual".into()]),
                     ..Default::default()
@@ -15283,7 +15313,7 @@ mod config_service_tests {
 
         let error = services
             .config_update(
-                &config_id,
+                Some(&config_id),
                 ConfigUpdateInput {
                     name: Some("改名".into()),
                     node_ids: Some(vec![seed_id]),
@@ -15359,7 +15389,7 @@ mod config_service_tests {
 
         let detail = services
             .config_update(
-                &config_id,
+                Some(&config_id),
                 ConfigUpdateInput {
                     node_ids: Some(vec![seed_id]),
                     ..Default::default()
@@ -15412,7 +15442,7 @@ mod config_service_tests {
 
         let detail = services
             .config_update(
-                &config_id,
+                Some(&config_id),
                 ConfigUpdateInput {
                     name: Some("改名".into()),
                     node_ids: Some(vec![seed_id.clone()]),
@@ -15961,7 +15991,7 @@ mod main_flow_tests {
         let node_id = node["node_id"].as_str().unwrap().to_string();
 
         // 导入 / 新建节点只进池子；用户点选或连接时才写当前节点。
-        h.services.node_switch(&config_id, &node_id).await.unwrap();
+        h.services.node_switch(Some(&config_id), &node_id).await.unwrap();
 
         let list = h.services.config_list().await.unwrap();
         let configs = list["configs"].as_array().unwrap();
@@ -16165,7 +16195,7 @@ mod main_flow_tests {
         let node_id = nodes[1]["node_id"].as_str().unwrap().to_string();
 
         // 用户点「连接」前先落库当前节点：previous 为 null 也要成功。
-        let switched = h.services.node_switch(&config_id, &node_id).await.unwrap();
+        let switched = h.services.node_switch(Some(&config_id), &node_id).await.unwrap();
         assert!(switched["previous_node_id"].is_null());
         assert_eq!(switched["node_id"], node_id.as_str());
 
@@ -17335,7 +17365,7 @@ mod main_flow_tests {
         );
         stop_runtime(&h).await;
 
-        h.services.node_switch(&config_id, &legacy).await.unwrap();
+        h.services.node_switch(Some(&config_id), &legacy).await.unwrap();
         let error = h
             .services
             .runtime_start(Some(config_id))
@@ -17415,7 +17445,7 @@ mod main_flow_tests {
                 .clone()
         };
         h.services
-            .node_switch(&config_id, &manual_node_id)
+            .node_switch(Some(&config_id), &manual_node_id)
             .await
             .unwrap();
         attach_seed_node(&h.services, &config_id, "manual-case");
@@ -17672,7 +17702,7 @@ mod main_flow_tests {
             .await
             .unwrap();
         let a_id = node_a["node_id"].as_str().unwrap().to_string();
-        h.services.node_switch(&config_id, &a_id).await.unwrap();
+        h.services.node_switch(Some(&config_id), &a_id).await.unwrap();
         h.services
             .runtime_start(Some(config_id.clone()))
             .await
@@ -17744,7 +17774,7 @@ mod main_flow_tests {
             .await
             .unwrap();
         let a_id = node_a["node_id"].as_str().unwrap().to_string();
-        h.services.node_switch(&config_id, &a_id).await.unwrap();
+        h.services.node_switch(Some(&config_id), &a_id).await.unwrap();
         h.services
             .runtime_start(Some(config_id.clone()))
             .await
@@ -17811,7 +17841,7 @@ mod main_flow_tests {
             .await
             .unwrap();
         let id = node["node_id"].as_str().unwrap().to_string();
-        h.services.node_switch(&config_id, &id).await.unwrap();
+        h.services.node_switch(Some(&config_id), &id).await.unwrap();
         h.services
             .runtime_start(Some(config_id.clone()))
             .await
@@ -17871,7 +17901,7 @@ mod main_flow_tests {
             .await
             .unwrap();
         let id = node["node_id"].as_str().unwrap().to_string();
-        h.services.node_switch(&config_id, &id).await.unwrap();
+        h.services.node_switch(Some(&config_id), &id).await.unwrap();
         h.services
             .runtime_start(Some(config_id.clone()))
             .await
@@ -17944,7 +17974,7 @@ mod main_flow_tests {
             .await
             .unwrap();
         let b_id = node_b["node_id"].as_str().unwrap().to_string();
-        h.services.node_switch(&config_id, &a_id).await.unwrap();
+        h.services.node_switch(Some(&config_id), &a_id).await.unwrap();
         h.services
             .runtime_start(Some(config_id.clone()))
             .await
@@ -18057,7 +18087,7 @@ mod main_flow_tests {
             .await
             .unwrap();
         let a_id = node["node_id"].as_str().unwrap().to_string();
-        h.services.node_switch(&config_id, &a_id).await.unwrap();
+        h.services.node_switch(Some(&config_id), &a_id).await.unwrap();
         h.services
             .runtime_start(Some(config_id.clone()))
             .await
@@ -18313,7 +18343,7 @@ mod main_flow_tests {
                 .node_attach(None, Some(vec![spare.clone()]), Some(config_id.clone())),
             async {
                 wait_for_rebuild_window(&h.services).await;
-                h.services.node_switch(&config_id, &spare).await
+                h.services.node_switch(Some(&config_id), &spare).await
             }
         );
         let error = switched.unwrap_err();
@@ -18354,7 +18384,7 @@ mod main_flow_tests {
                 .node_attach(None, Some(vec![spare.clone()]), Some(config_id.clone())),
             async {
                 wait_for_rebuild_window(&h.services).await;
-                h.services.node_switch(&config_id, &a_id).await
+                h.services.node_switch(Some(&config_id), &a_id).await
             }
         );
 
@@ -18478,7 +18508,7 @@ mod main_flow_tests {
             )
             .unwrap();
         }
-        h.services.node_switch(&config_id, &node_id).await.unwrap();
+        h.services.node_switch(Some(&config_id), &node_id).await.unwrap();
 
         let started = tokio::time::timeout(
             std::time::Duration::from_secs(30),

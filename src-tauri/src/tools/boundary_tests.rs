@@ -280,11 +280,14 @@ impl VpnToolServices for FakeServices {
     }
     async fn config_update(
         &self,
-        config_id: &str,
+        config_id: Option<&str>,
         input: ConfigUpdateInput,
     ) -> anyhow::Result<Value> {
-        self.rec
-            .record(format!("config_update({config_id},{:?})", input.name));
+        self.rec.record(format!(
+            "config_update({},{:?})",
+            config_id.unwrap_or("active"),
+            input.name
+        ));
         Ok(self.data.clone())
     }
     async fn config_delete(&self, config_id: &str) -> anyhow::Result<Value> {
@@ -334,9 +337,11 @@ impl VpnToolServices for FakeServices {
             .record(format!("node_update({},name={})", input.node_id, input.name));
         Ok(self.data.clone())
     }
-    async fn node_switch(&self, config_id: &str, node_id: &str) -> anyhow::Result<Value> {
-        self.rec
-            .record(format!("node_switch({config_id},{node_id})"));
+    async fn node_switch(&self, config_id: Option<&str>, node_id: &str) -> anyhow::Result<Value> {
+        self.rec.record(format!(
+            "node_switch({},{node_id})",
+            config_id.unwrap_or("active")
+        ));
         Ok(self.data.clone())
     }
     async fn node_probe(&self, node_id: &str) -> anyhow::Result<Value> {
@@ -399,7 +404,8 @@ impl VpnToolServices for FakeServices {
             Some("running" | "degraded" | "starting" | "restarting")
         );
         if live && !confirmed {
-            let id = config_id.unwrap_or_default();
+            // 工具传 None 时由服务层解析出当前激活配置；这里用 cfg_1 模拟。
+            let id = config_id.unwrap_or_else(|| "cfg_1".to_string());
             return Err(anyhow::Error::new(
                 crate::tools::services::ServiceError {
                     code: "PRECONDITION_FAILED".into(),
@@ -596,7 +602,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.44.0",
+                env["contract_version"], "3.45.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -616,8 +622,7 @@ async fn required_fields_must_be_present_and_strings() {
 
     // (工具名, 必填字段, 一份「只有其他字段」的合法底稿)
     let cases: &[(&str, &str, Value)] = &[
-        ("ConfigUpdate", "config_id", json!({})),
-        ("NodeSwitch", "config_id", json!({ "node_id": "nod_1" })),
+        ("NodeSwitch", "node_id", json!({})),
         ("NodeProbe", "node_id", json!({})),
         ("NodeImport", "source", json!({})),
         ("JobGet", "job_id", json!({})),
@@ -720,11 +725,9 @@ async fn oversized_strings_do_not_break_the_envelope() {
     let all = tools(svc);
 
     let cases: &[(&str, Value)] = &[
-        ("ConfigDetail", json!({ "config_id": huge })),
-        ("ConfigUpdate", json!({ "config_id": huge })),
+        ("ConfigUpdate", json!({ "name": huge })),
         ("NodeImport", json!({ "source": "url", "url": huge })),
         ("JobGet", json!({ "job_id": huge })),
-        ("RouteGet", json!({ "config_id": huge })),
     ];
 
     for (name, input) in cases {
@@ -857,8 +860,7 @@ fn base_input(name: &str) -> Option<Value> {
         "StageSelect" => json!({ "region": "tyo" }),
         "RouteSetMode" => json!({ "mode": "proxy_all" }),
         "NodeImport" => json!({ "source": "url", "url": "https://example.com/sub" }),
-        "ConfigUpdate" => json!({ "config_id": "cfg_1" }),
-        // config_id 可选（3.21.4）：最小输入就是空对象。
+        "ConfigUpdate" => json!({}),
         "ConfigDetail" => json!({}),
         // test_provider_id 可选：最小输入就是空对象。
         "LlmProviders" => json!({}),
@@ -876,13 +878,12 @@ async fn valid_input_reaches_the_service_and_succeeds() {
     let all = tools(svc);
 
     let cases: &[(&str, Value, &str)] = &[
-        ("ConfigDetail", json!({ "config_id": "cfg_1" }), "config_detail(cfg_1)"),
         ("ConfigDetail", json!({}), "config_detail(active)"),
-        ("NodeSwitch", json!({ "config_id": "cfg_1", "node_id": "nod_1" }), "node_switch(cfg_1,nod_1)"),
+        ("NodeSwitch", json!({ "node_id": "nod_1" }), "node_switch(active,nod_1)"),
         ("NodeProbe", json!({ "node_id": "nod_1" }), "node_probe(nod_1)"),
         ("NodeImport", json!({ "source": "url", "url": "https://example.com/sub" }), "node_import_url(None,23chars)"),
         ("JobGet", json!({ "job_id": "job_1" }), "job_get(job_1)"),
-        ("VpnConnect", json!({ "config_id": "cfg_1" }), "vpn_connect(Some(\"cfg_1\"))"),
+        ("VpnConnect", json!({}), "vpn_connect(None)"),
     ];
 
     for (name, input, expected_call) in cases {
@@ -979,7 +980,7 @@ async fn config_set_mode_cancelled_never_reaches_the_service() {
     let mut ctx = context();
     ctx.session_id = SESSION.to_string();
     let (result, ()) = tokio::join!(
-        tool(&all, "ConfigSetMode").execute(json!({ "config_id": "cfg_1", "mode": "tun" }), &ctx),
+        tool(&all, "ConfigSetMode").execute(json!({ "mode": "tun" }), &ctx),
         answer_when_asked(SESSION, "取消"),
     );
     let env = envelope(&result);
@@ -1013,7 +1014,7 @@ async fn config_set_mode_confirmed_reaches_the_service() {
     let mut ctx = context();
     ctx.session_id = SESSION.to_string();
     let (result, ()) = tokio::join!(
-        tool(&all, "ConfigSetMode").execute(json!({ "config_id": "cfg_1", "mode": "tun" }), &ctx),
+        tool(&all, "ConfigSetMode").execute(json!({ "mode": "tun" }), &ctx),
         answer_when_asked(SESSION, "切换"),
     );
     let env = envelope(&result);
@@ -1042,7 +1043,7 @@ async fn config_set_mode_asks_while_the_connection_is_starting() {
     let mut ctx = context();
     ctx.session_id = SESSION.to_string();
     let (result, ()) = tokio::join!(
-        tool(&all, "ConfigSetMode").execute(json!({ "config_id": "cfg_1", "mode": "tun" }), &ctx),
+        tool(&all, "ConfigSetMode").execute(json!({ "mode": "tun" }), &ctx),
         answer_when_asked(SESSION, "取消"),
     );
     let env = envelope(&result);
@@ -1068,13 +1069,13 @@ async fn config_set_mode_does_not_ask_when_disconnected() {
 
     let (is_error, env) = run(
         tool(&all, "ConfigSetMode"),
-        json!({ "config_id": "cfg_1", "mode": "system_proxy" }),
+        json!({ "mode": "system_proxy" }),
     )
     .await;
     assert!(!is_error, "{env}");
     assert_eq!(
         rec.take().last().map(String::as_str),
-        Some("config_set_mode(Some(\"cfg_1\"),system_proxy,false)"),
+        Some("config_set_mode(None,system_proxy,false)"),
         "{env}"
     );
 }
@@ -1106,7 +1107,7 @@ async fn config_update_rejects_routing_mode_as_unknown_argument() {
     let all = tools(svc);
     let env = expect_rejected(
         tool(&all, "ConfigUpdate"),
-        json!({ "config_id": "cfg_1", "routing_mode": "proxy_all" }),
+        json!({ "routing_mode": "proxy_all" }),
         "ConfigUpdate 不再接受 routing_mode",
     )
     .await;
@@ -1912,22 +1913,22 @@ async fn node_import_manual_summary_uses_service_values() {
     );
 }
 
-/// `config_id` 在三种来源下都要透传给服务层。
+/// 3.45.0：`config_id` 已退出工具面，三种来源都只往节点池里加（服务层收 `None`）。
 #[tokio::test]
-async fn node_import_passes_config_id_for_every_source() {
+async fn node_import_passes_no_config_id_for_every_source() {
     let (svc, rec) = FakeServices::new();
     let all = tools(svc);
     let text = "ss://aes-256-gcm:pw@203.0.113.10:8388#A";
 
     let cases: &[(Value, String)] = &[
         (
-            json!({ "source": "url", "url": "https://example.com/sub", "config_id": "cfg_1" }),
-            "node_import_url(Some(\"cfg_1\"),23chars)".to_string(),
+            json!({ "source": "url", "url": "https://example.com/sub" }),
+            "node_import_url(None,23chars)".to_string(),
         ),
         (
-            json!({ "source": "text", "text": text, "config_id": "cfg_1" }),
+            json!({ "source": "text", "text": text }),
             format!(
-                "node_import_text(Some(\"cfg_1\"),{}chars)",
+                "node_import_text(None,{}chars)",
                 text.chars().count()
             ),
         ),
@@ -1935,9 +1936,9 @@ async fn node_import_passes_config_id_for_every_source() {
             json!({
                 "source": "manual",
                 "name": "东京", "server": "198.51.100.20", "port": 8388,
-                "password": "pw", "method": "aes-256-gcm", "config_id": "cfg_1"
+                "password": "pw", "method": "aes-256-gcm"
             }),
-            "node_create(Some(\"cfg_1\"),name=东京,server=198.51.100.20,port=8388)".to_string(),
+            "node_create(None,name=东京,server=198.51.100.20,port=8388)".to_string(),
         ),
     ];
     for (input, expected) in cases {
@@ -1947,7 +1948,60 @@ async fn node_import_passes_config_id_for_every_source() {
         assert_eq!(
             rec.take(),
             vec![expected.clone()],
-            "{input} 没有把 config_id 透传给服务层"
+            "{input} 应当把 None 交给服务层"
+        );
+    }
+}
+
+/// 3.45.0：八个工具不再接受 `config_id`。
+/// 带白名单的按 `unknown_argument` 拒绝；没有白名单的忽略它，动作仍落到当前配置。
+#[tokio::test]
+async fn config_id_is_no_longer_a_tool_argument() {
+    let (svc, rec) = FakeServices::new();
+    let all = tools(svc);
+
+    // 白名单拒绝：不落服务层。
+    for (name, input) in [
+        ("ConfigUpdate", json!({ "config_id": "cfg_1", "name": "新名字" })),
+        (
+            "NodeImport",
+            json!({ "source": "url", "url": "https://example.com/sub", "config_id": "cfg_1" }),
+        ),
+        ("ConfigSetMode", json!({ "config_id": "cfg_1", "mode": "tun" })),
+    ] {
+        rec.take();
+        let env = expect_rejected(tool(&all, name), input, &format!("{name} 不再接受 config_id")).await;
+        assert_eq!(
+            env["error"]["details"]["reason"], "unknown_argument",
+            "{name}：{env}"
+        );
+        assert!(rec.take().is_empty(), "{name} 拒绝后不应调用服务层");
+    }
+
+    // 没有白名单：忽略 id，动作仍走当前配置。
+    let cases: &[(&str, Value, &str)] = &[
+        ("ConfigDetail", json!({ "config_id": "cfg_1" }), "config_detail(active)"),
+        ("RouteGet", json!({ "config_id": "cfg_1" }), "route_get(None)"),
+        (
+            "RouteSetMode",
+            json!({ "config_id": "cfg_1", "mode": "direct" }),
+            "route_set_mode(None,direct,false)",
+        ),
+        ("VpnConnect", json!({ "config_id": "cfg_1" }), "vpn_connect(None)"),
+        (
+            "NodeSwitch",
+            json!({ "config_id": "cfg_1", "node_id": "nod_1" }),
+            "node_switch(active,nod_1)",
+        ),
+    ];
+    for (name, input, expected_call) in cases {
+        rec.take();
+        let (is_error, env) = run(tool(&all, name), input.clone()).await;
+        assert!(!is_error, "{name} 应当忽略 config_id 并成功，实际 {env}");
+        assert_eq!(
+            rec.take(),
+            vec![expected_call.to_string()],
+            "{name} 没有把 config_id 忽略掉"
         );
     }
 }
@@ -2033,7 +2087,7 @@ async fn service_failure_becomes_a_structured_error_with_next_actions() {
         async fn config_create(&self, _: ConfigCreateInput) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
-        async fn config_update(&self, _: &str, _: ConfigUpdateInput) -> anyhow::Result<Value> {
+        async fn config_update(&self, _: Option<&str>, _: ConfigUpdateInput) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
         async fn config_delete(&self, _: &str) -> anyhow::Result<Value> {
@@ -2054,7 +2108,7 @@ async fn service_failure_becomes_a_structured_error_with_next_actions() {
         async fn node_update(&self, _: NodeUpdateInput) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
-        async fn node_switch(&self, _: &str, _: &str) -> anyhow::Result<Value> {
+        async fn node_switch(&self, _: Option<&str>, _: &str) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
         async fn node_probe(&self, _: &str) -> anyhow::Result<Value> {
@@ -2266,7 +2320,7 @@ async fn node_switch_to_the_current_node_reads_as_unchanged() {
     const SESSION: &str = "boundary-node-switch-same";
     let (is_error, env) = run_in_session(
         tool(&all, "NodeSwitch"),
-        json!({ "config_id": "cfg_1", "node_id": "nod_1" }),
+        json!({ "node_id": "nod_1" }),
         SESSION,
     )
     .await;
@@ -2282,7 +2336,7 @@ async fn node_switch_to_the_current_node_reads_as_unchanged() {
             json!({ "state": "unchanged" })
         )]
     );
-    assert_eq!(rec.take(), vec!["node_switch(cfg_1,nod_1)"]);
+    assert_eq!(rec.take(), vec!["node_switch(active,nod_1)"]);
 
     // 真切换（节点不同）保持原文案不变。
     let (svc, _rec) = FakeServices::with_data(json!({
@@ -2295,7 +2349,7 @@ async fn node_switch_to_the_current_node_reads_as_unchanged() {
     const SESSION2: &str = "boundary-node-switch-diff";
     let (is_error, env) = run_in_session(
         tool(&all, "NodeSwitch"),
-        json!({ "config_id": "cfg_1", "node_id": "nod_2" }),
+        json!({ "node_id": "nod_2" }),
         SESSION2,
     )
     .await;
