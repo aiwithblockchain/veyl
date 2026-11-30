@@ -146,6 +146,27 @@ else
   CLI_SIGN_ID=""
 fi
 
+printf '\n[构建] 特权 helper\n'
+# 必须先于 .app：Tauri 的打包阶段要求 crate 里每个 [[bin]] 已经在目标目录里，
+# 否则会报 `... veyl-cli-helper does not exist`。universal 时只需 lipo 出
+# universal 目录里那份，打包阶段只检查这个路径。
+if [ "$TARGET" = "universal-apple-darwin" ]; then
+  for arch in aarch64-apple-darwin x86_64-apple-darwin; do
+    (cd "$ROOT/src-tauri" && cargo build --release --target "$arch" --bin veyl-cli-helper) \
+      || die "构建 $arch helper 失败"
+  done
+  mkdir -p "$ROOT/src-tauri/target/universal-apple-darwin/release"
+  lipo -create -output "$ROOT/src-tauri/target/universal-apple-darwin/release/veyl-cli-helper" \
+    "$ROOT/src-tauri/target/aarch64-apple-darwin/release/veyl-cli-helper" \
+    "$ROOT/src-tauri/target/x86_64-apple-darwin/release/veyl-cli-helper" \
+    || die "lipo helper 失败"
+  HELPER_BIN="$ROOT/src-tauri/target/universal-apple-darwin/release/veyl-cli-helper"
+else
+  (cd "$ROOT/src-tauri" && cargo build --release --target "$TARGET" --bin veyl-cli-helper) \
+    || die "构建 helper 失败"
+  HELPER_BIN="$ROOT/src-tauri/target/$TARGET/release/veyl-cli-helper"
+fi
+
 printf '\n[1/6] 构建前端与 .app\n'
 (cd "$ROOT" && npm run tauri -- build --target "$TARGET" --bundles app)
 
@@ -164,22 +185,7 @@ if [ "$TARGET" = "universal-apple-darwin" ]; then
 fi
 
 printf '\n[构建] 特权 helper\n'
-if [ "$TARGET" = "universal-apple-darwin" ]; then
-  for arch in aarch64-apple-darwin x86_64-apple-darwin; do
-    (cd "$ROOT/src-tauri" && cargo build --release --target "$arch" --bin veyl-cli-helper) \
-      || die "构建 $arch helper 失败"
-  done
-  mkdir -p "$ROOT/src-tauri/target/universal-apple-darwin/release"
-  lipo -create -output "$ROOT/src-tauri/target/universal-apple-darwin/release/veyl-cli-helper" \
-    "$ROOT/src-tauri/target/aarch64-apple-darwin/release/veyl-cli-helper" \
-    "$ROOT/src-tauri/target/x86_64-apple-darwin/release/veyl-cli-helper" \
-    || die "lipo helper 失败"
-  HELPER_BIN="$ROOT/src-tauri/target/universal-apple-darwin/release/veyl-cli-helper"
-else
-  (cd "$ROOT/src-tauri" && cargo build --release --target "$TARGET" --bin veyl-cli-helper) \
-    || die "构建 helper 失败"
-  HELPER_BIN="$ROOT/src-tauri/target/$TARGET/release/veyl-cli-helper"
-fi
+# 已在 [1/6] 之前构建好（打包阶段要求它存在）。
 assemble_tun_bundle "$APP_PATH" "$HELPER_BIN" || die "组装 .app 失败"
 
 printf '\n[2/6] 签名 App\n'
