@@ -97,18 +97,26 @@ pub fn apply(port: u16) -> WireResult<()> {
     Ok(())
 }
 
-/// 把所有网络服务上的代理清空并关掉。
+/// 只清掉指向本机代理端口段（veyl-cli 的 17890–17899）的那些设置，返回清掉的条数。
 ///
-/// 只用于「指向我们自己端口段、又没有租约」的残留：有租约时必须走 `restore`，
-/// 否则会把用户原来的代理设置丢掉。
-pub fn disable_all() -> WireResult<()> {
+/// 别的服务一律原样不动：用户的公司代理、别的客户端写进去的值，不能因为清理
+/// 我们自己的残留而被抹掉。没有租约时才用得上（有租约必须走 `restore`）。
+pub fn clear_stale_endpoints(range: std::ops::RangeInclusive<u16>) -> WireResult<usize> {
+    let mut cleared = 0;
     for service in list_services()? {
         for kind in KINDS {
-            set_endpoint(&service, kind, "", 0)?;
-            set_state(&service, kind, false)?;
+            let setting = read(&service, kind)?;
+            let ours = setting.enabled
+                && (setting.server == "127.0.0.1" || setting.server == "localhost")
+                && range.contains(&setting.port);
+            if ours {
+                set_endpoint(&service, kind, "", 0)?;
+                set_state(&service, kind, false)?;
+                cleared += 1;
+            }
         }
     }
-    Ok(())
+    Ok(cleared)
 }
 
 pub fn restore(payload: &serde_json::Value) -> WireResult<()> {

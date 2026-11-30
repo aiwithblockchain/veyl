@@ -33,8 +33,8 @@ pub trait ProxyBackend: Send + Sync {
     fn current(&self) -> Result<Option<String>, String>;
     fn active_endpoints(&self) -> Result<Vec<String>, String>;
     fn original_endpoint(&self, payload: &Value) -> Option<String>;
-    /// 清空并关闭所有系统代理（只用于没有租约的残留清理，不碰用户原来的设置）。
-    fn disable_all(&self) -> Result<(), String>;
+    /// 清掉指向本机代理端口段的残留设置，返回清掉的条数（只在没有租约时用）。
+    fn clear_stale_endpoints(&self) -> Result<usize, String>;
 }
 
 impl ProxyBackend for MacProxy {
@@ -62,8 +62,8 @@ impl ProxyBackend for MacProxy {
         MacProxy::original_endpoint(self, payload)
     }
 
-    fn disable_all(&self) -> Result<(), String> {
-        macos_wire::disable_all()
+    fn clear_stale_endpoints(&self) -> Result<usize, String> {
+        macos_wire::clear_stale_endpoints(crate::proxy_ports::MIXED_PORT_RANGE)
     }
 }
 
@@ -180,22 +180,13 @@ impl ProxyController {
     ///
     /// 不清掉的话，`conflicting_owner()` 会把它当成「另一个 Veyl 客户端」，
     /// 用户会卡在一个永远连不上、也解释不通的状态里。
+    /// 只动指向我们端口段的那几项，别的服务（公司代理等）原样保留。
     fn clear_own_stale_endpoint(&self) -> Result<(), String> {
-        let Some(current) = self.backend.current().ok().flatten() else {
-            return Ok(());
-        };
-        let Some(port) = current
-            .rsplit_once(':')
-            .and_then(|(_, port)| port.parse::<u16>().ok())
-        else {
-            return Ok(());
-        };
-        let loopback = current.starts_with("127.0.0.1:") || current.starts_with("localhost:");
-        if !(loopback && crate::proxy_ports::MIXED_PORT_RANGE.contains(&port)) {
-            return Ok(());
+        let cleared = self.backend.clear_stale_endpoints()?;
+        if cleared > 0 {
+            log::warn!("清掉 {cleared} 项指向本机代理端口的残留设置（没有对应的租约）");
         }
-        log::warn!("清掉上次残留的系统代理 {current}（没有对应的租约）");
-        self.backend.disable_all()
+        Ok(())
     }
 
     /// `lock_held` 表示调用方（disable）正持有租约锁。
@@ -317,9 +308,19 @@ mod tests {
             payload.get("original").and_then(Value::as_str).map(str::to_string)
         }
 
-        fn disable_all(&self) -> Result<(), String> {
-            self.set_current(None);
-            Ok(())
+        fn clear_stale_endpoints(&self) -> Result<usize, String> {
+            let mut current = self.current.lock().unwrap();
+            let ours = current
+                .as_deref()
+                .and_then(|value| value.rsplit_once(':'))
+                .and_then(|(_, port)| port.parse::<u16>().ok())
+                .map(|port| crate::proxy_ports::MIXED_PORT_RANGE.contains(&port))
+                .unwrap_or(false);
+            if ours {
+                *current = None;
+                return Ok(1);
+            }
+            Ok(0)
         }
     }
 
@@ -345,8 +346,8 @@ mod tests {
         fn original_endpoint(&self, payload: &Value) -> Option<String> {
             self.0.original_endpoint(payload)
         }
-        fn disable_all(&self) -> Result<(), String> {
-            self.0.disable_all()
+        fn clear_stale_endpoints(&self) -> Result<usize, String> {
+            self.0.clear_stale_endpoints()
         }
     }
 
@@ -370,6 +371,20 @@ mod tests {
         controller.recover_on_startup();
 
         assert_eq!(ProxyBackend::current(&*fake).unwrap(), None);
+    }
+
+    /// 清理只认我们自己的端口段：别人的代理原样留着。
+    #[test]
+    fn clearing_stale_endpoints_leaves_other_proxies_alone() {
+        let (_dir, controller, fake) = controller(Some("corp-proxy:8080"));
+        fake.set_current(Some("corp-proxy:8080"));
+
+        controller.recover_on_startup();
+
+        assert_eq!(
+            ProxyBackend::current(&*fake).unwrap(),
+            Some("corp-proxy:8080".to_string())
+        );
     }
 
     #[test]

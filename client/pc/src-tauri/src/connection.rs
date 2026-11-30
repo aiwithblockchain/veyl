@@ -1536,7 +1536,7 @@ impl crate::proxy::ProxyBackend for NoopProxyBackend {
         None
     }
 
-    fn disable_all(&self) -> Result<(), String> {
+    fn clear_stale_endpoints(&self) -> Result<usize, String> {
         Err("测试不碰系统代理".into())
     }
 }
@@ -2309,10 +2309,14 @@ mod tests {
             None
         }
 
-        fn disable_all(&self) -> Result<(), String> {
-            self.events.lock().unwrap().push("disable_all");
-            *self.current.lock().unwrap() = None;
-            Ok(())
+        fn clear_stale_endpoints(&self) -> Result<usize, String> {
+            self.events.lock().unwrap().push("clear_stale");
+            let mut current = self.current.lock().unwrap();
+            if current.is_some() {
+                *current = None;
+                return Ok(1);
+            }
+            Ok(0)
         }
     }
 
@@ -2366,7 +2370,11 @@ mod tests {
             .as_deref()
             .unwrap()
             .starts_with("127.0.0.1:"));
-        assert_eq!(*events.lock().unwrap(), vec!["start", "enable"]);
+        // 启动时与启用前各扫一次本机端口段的残留；测试后端每次被调用都记一条。
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["clear_stale", "start", "clear_stale", "enable"]
+        );
 
         manager.disconnect().await.unwrap();
         let log = events.lock().unwrap().clone();
