@@ -54,6 +54,9 @@ fn preview_params() -> ConnectParams {
     ConnectParams {
         clash_port: port,
         clash_secret: secret,
+        mode: crate::models::ConnectMode::Tun,
+        scope: crate::models::TrafficScope::Smart,
+        mixed_port: None,
     }
 }
 
@@ -167,6 +170,8 @@ fn commit(
         sync_error,
         created_at: now_millis(),
         kernel_check: prepared.kernel,
+        connect_mode: crate::models::ConnectMode::Tun,
+        traffic_scope: crate::models::TrafficScope::Smart,
     };
     store.upsert(&profile)?;
     Ok(profile)
@@ -461,7 +466,7 @@ pub fn detail(state: &AppState, id: &str) -> AppResult<ProfileDetail> {
         .store
         .get(id)?
         .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
-    let nodes = match state.store.read_raw(id)? {
+    let (nodes, scope_supported) = match state.store.read_raw(id)? {
         Some(text) => {
             // 配置坏了要明确报错，不能显示成「0 个节点」——那会被当成真的没有节点。
             let config = assemble::parse(&text).map_err(|error| {
@@ -469,14 +474,18 @@ pub fn detail(state: &AppState, id: &str) -> AppResult<ProfileDetail> {
                     .with_reason(error.message)
                     .with_hint("重新导入这份配置。")
             })?;
-            assemble::nodes_of(&config)
+            (
+                assemble::nodes_of(&config),
+                assemble::scope_support(&config),
+            )
         }
-        None => Vec::new(),
+        None => (Vec::new(), false),
     };
     Ok(ProfileDetail {
         source_label: source_label(&profile),
         profile,
         nodes,
+        scope_supported,
     })
 }
 
@@ -592,6 +601,37 @@ pub fn profile_rename(
     let profile = rename(state.inner(), &id, &name)?;
     emit_profiles(&app, state.inner());
     Ok(profile)
+}
+
+/// 切换智能/全局。已连接这套配置时先热切选择器，成功才落盘。
+#[tauri::command]
+pub async fn profile_set_traffic_scope(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    scope: crate::models::TrafficScope,
+) -> AppResult<ConnectionSnapshot> {
+    let mut profile = state
+        .store
+        .get(&id)?
+        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
+    if profile.traffic_scope == scope {
+        return Ok(state.connection.snapshot());
+    }
+
+    let connected_here = matches!(
+        state.connection.snapshot().state,
+        crate::connection::ConnectionState::Connected { config_id, .. } if config_id == id
+    );
+    if connected_here {
+        state.connection.switch_scope(scope).await?;
+    }
+
+    profile.traffic_scope = scope;
+    state.store.upsert(&profile)?;
+    emit_profiles(&app, state.inner());
+    log::info!("流量范围 profile={} -> {scope:?}", profile.id);
+    Ok(state.connection.snapshot())
 }
 
 #[tauri::command]
@@ -1074,6 +1114,8 @@ mod tests {
             sync_error: None,
             created_at: 0,
             kernel_check: KernelCheck::Passed,
+            connect_mode: crate::models::ConnectMode::Tun,
+            traffic_scope: crate::models::TrafficScope::Smart,
         };
         state.store.upsert(&profile).unwrap();
 

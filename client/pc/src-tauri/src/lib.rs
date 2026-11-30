@@ -150,6 +150,7 @@ pub fn run() {
             commands::profile_import_file,
             commands::profile_refresh,
             commands::profile_rename,
+            commands::profile_set_traffic_scope,
             commands::profile_remove,
             commands::profile_detail,
             commands::connect,

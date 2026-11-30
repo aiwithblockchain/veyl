@@ -14,6 +14,8 @@ const profile: Profile = {
   sync_error: null,
   created_at: 1_763_000_000_000,
   kernel_check: "passed",
+  connect_mode: "tun",
+  traffic_scope: "smart",
 };
 
 const link = `https://veyl:mp_${"a".repeat(43)}@vpn.example.com/v1/mobile/profile`;

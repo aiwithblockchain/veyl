@@ -43,6 +43,24 @@ pub enum KernelCheck {
     Unavailable,
 }
 
+/// 接管方式。`Tun` 走特权 helper；`SystemProxy` 以当前用户跑 sing-box 并设置系统代理。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectMode {
+    #[default]
+    Tun,
+    SystemProxy,
+}
+
+/// 流量范围。智能用服务端分流；全局把所有流量交给当前节点。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrafficScope {
+    #[default]
+    Smart,
+    Global,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
@@ -54,6 +72,11 @@ pub struct Profile {
     pub sync_error: Option<String>,
     pub created_at: i64,
     pub kernel_check: KernelCheck,
+    /// 旧版 `profiles.json` 没有这两项：缺失时按 Tun / Smart 读。
+    #[serde(default)]
+    pub connect_mode: ConnectMode,
+    #[serde(default)]
+    pub traffic_scope: TrafficScope,
 }
 
 /// 详情页要展示的一个节点。只给名字与类型，不给地址与密码。
@@ -69,6 +92,8 @@ pub struct ProfileDetail {
     pub nodes: Vec<NodeBrief>,
     /// 界面上展示的来源：订阅是打码后的主机，文件是文件名。
     pub source_label: String,
+    /// 这套配置是否支持切换智能/全局（没有可改的分流规则时为 false）。
+    pub scope_supported: bool,
 }
 
 #[cfg(test)]
@@ -100,10 +125,31 @@ mod tests {
             sync_error: None,
             created_at: 1_763_000_000_000,
             kernel_check: KernelCheck::Unavailable,
+            connect_mode: ConnectMode::Tun,
+            traffic_scope: TrafficScope::Smart,
         };
         let text = serde_json::to_string(&profile).unwrap();
         let back: Profile = serde_json::from_str(&text).unwrap();
         assert_eq!(back.name, profile.name);
         assert_eq!(back.node_count, 3);
+    }
+
+    /// 旧版 profiles.json 没有两个新字段，必须按 Tun / Smart 读进来。
+    #[test]
+    fn old_profiles_default_to_tun_and_smart() {
+        let value = serde_json::json!({
+            "id": "p1",
+            "name": "旧配置",
+            "source": {"kind": "file", "path": "/tmp/x.json", "name": "x.json"},
+            "node_count": 1,
+            "last_synced_at": null,
+            "sync_state": "never",
+            "sync_error": null,
+            "created_at": 0,
+            "kernel_check": "passed"
+        });
+        let profile: Profile = serde_json::from_value(value).unwrap();
+        assert_eq!(profile.connect_mode, ConnectMode::Tun);
+        assert_eq!(profile.traffic_scope, TrafficScope::Smart);
     }
 }

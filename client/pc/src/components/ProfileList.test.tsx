@@ -15,6 +15,8 @@ function profile(overrides: Partial<Profile>): Profile {
     sync_error: null,
     created_at: 1_763_000_000_000,
     kernel_check: "passed",
+    connect_mode: "tun",
+    traffic_scope: "smart",
     ...overrides,
   };
 }

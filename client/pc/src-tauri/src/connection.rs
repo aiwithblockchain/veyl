@@ -57,6 +57,8 @@ struct Inner {
     state: ConnectionState,
     /// 连接时用的 selector tag（`route.final` 指向的 selector）。
     selector: Option<String>,
+    /// 本次装配的流量范围选择器；未连接或配置不支持时为空。
+    scope: Option<assemble::ScopePlan>,
     /// 用户选过的节点；未连接时只记在内存里（持久化留到下一轮）。
     selected_node: Option<String>,
 }
@@ -106,6 +108,7 @@ impl ConnectionManager {
             inner: Mutex::new(Inner {
                 state: ConnectionState::Idle,
                 selector: None,
+                scope: None,
                 selected_node: None,
             }),
             op: tokio::sync::Mutex::new(()),
@@ -130,6 +133,7 @@ impl ConnectionManager {
             inner: Mutex::new(Inner {
                 state: ConnectionState::Idle,
                 selector: None,
+                scope: None,
                 selected_node: None,
             }),
             op: tokio::sync::Mutex::new(()),
@@ -351,17 +355,28 @@ impl ConnectionManager {
         }
 
         // 装配 + 预检；任何一步失败都不去碰 helper。
-        let prepared = (|| -> AppResult<(String, Option<String>)> {
+        let prepared = (|| -> AppResult<(String, Option<String>, assemble::ScopePlan)> {
             let config = assemble::parse(raw)?;
-            let helper_config = assemble::for_helper(&config)?;
+            let assembled = assemble::assemble(
+                &config,
+                &assemble::ConnectParams {
+                    clash_port: 0,
+                    clash_secret: String::new(),
+                    mode: crate::models::ConnectMode::Tun,
+                    scope: profile.traffic_scope,
+                    mixed_port: None,
+                },
+            )?;
+            let scope = assembled.scope.clone();
+            let helper_config = assemble::sanitize_for_helper(assembled)?;
             self.preflight(&helper_config)?;
             let selector = selector_of(&config);
             let text = serde_json::to_string(&helper_config)
                 .map_err(|error| AppError::internal(format!("序列化配置失败：{error}")))?;
-            Ok((text, selector))
+            Ok((text, selector, scope))
         })();
 
-        let (config_json, selector) = match prepared {
+        let (config_json, selector, scope) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.fail_with(
@@ -378,6 +393,7 @@ impl ConnectionManager {
         {
             let mut inner = self.inner.lock().unwrap();
             inner.selector = selector;
+            inner.scope = Some(scope);
             inner.state = ConnectionState::Connecting {
                 config_id: profile.id.clone(),
             };
@@ -608,6 +624,74 @@ impl ConnectionManager {
             }
         }
         self.emit();
+        Ok(self.snapshot())
+    }
+
+    /// 热切流量范围：只改注入的本地选择器，不重启、不断流。
+    pub async fn switch_scope(
+        &self,
+        scope: crate::models::TrafficScope,
+    ) -> AppResult<ConnectionSnapshot> {
+        use crate::models::TrafficScope;
+
+        let _guard = self.op.lock().await;
+        let connected = matches!(
+            self.inner.lock().unwrap().state,
+            ConnectionState::Connected { .. }
+        );
+        if !connected {
+            return Ok(self.snapshot());
+        }
+
+        let plan = {
+            let inner = self.inner.lock().unwrap();
+            inner.scope.clone()
+        }
+        .filter(|plan| plan.supported())
+        .ok_or_else(|| {
+            AppError::new("SCOPE_UNSUPPORTED", "这套配置不能切换流量范围")
+                .with_hint("保持智能模式即可。")
+        })?;
+        let selector = plan.selector.clone().unwrap();
+        let target = match scope {
+            TrafficScope::Smart => plan.direct.clone().unwrap(),
+            TrafficScope::Global => plan.proxy.clone().unwrap(),
+        };
+
+        let api = self
+            .session
+            .clash_api()
+            .ok_or_else(|| AppError::new("NOT_RUNNING", "隧道没有在运行，无法切换流量范围"))?;
+        let previous = clash_get_selector(&self.http, &api.addr, &api.secret, &selector)
+            .await
+            .ok()
+            .flatten();
+        clash_put_selector(&self.http, &api.addr, &api.secret, &selector, &target)
+            .await
+            .map_err(|reason| {
+                AppError::new("SWITCH_FAILED", format!("切换流量范围失败：{reason}"))
+                    .with_hint("重试一次；仍然不行就断开重连。")
+            })?;
+        let current = clash_get_selector(&self.http, &api.addr, &api.secret, &selector)
+            .await
+            .map_err(|reason| {
+                AppError::new("SWITCH_FAILED", format!("切换后读不回来：{reason}"))
+            })?;
+        if current.as_deref() != Some(target.as_str()) {
+            if let Some(previous) = previous {
+                let _ = clash_put_selector(
+                    &self.http,
+                    &api.addr,
+                    &api.secret,
+                    &selector,
+                    &previous,
+                )
+                .await;
+            }
+            return Err(AppError::new("SWITCH_FAILED", "切换流量范围没有生效")
+                .with_hint("重试一次；仍然不行就断开重连。"));
+        }
+        log::info!("切换流量范围 -> {scope:?}");
         Ok(self.snapshot())
     }
 
@@ -950,6 +1034,10 @@ mod tests {
     struct FakeClash {
         addr: SocketAddr,
         now: Arc<std::sync::Mutex<String>>,
+        /// 流量范围选择器的当前值（初始 direct）。
+        scope_now: Arc<std::sync::Mutex<String>>,
+        /// PUT 之后是否忽略写入（模拟「没生效」）。
+        scope_stuck: Arc<AtomicBool>,
         puts: Arc<AtomicUsize>,
     }
 
@@ -958,8 +1046,16 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let healthy = Arc::new(AtomicBool::new(healthy));
         let now = Arc::new(std::sync::Mutex::new("悉尼".to_string()));
+        let scope_now = Arc::new(std::sync::Mutex::new("direct".to_string()));
+        let scope_stuck = Arc::new(AtomicBool::new(false));
         let puts = Arc::new(AtomicUsize::new(0));
-        let (h, n, p) = (healthy.clone(), now.clone(), puts.clone());
+        let (h, n, s, stuck, p) = (
+            healthy.clone(),
+            now.clone(),
+            scope_now.clone(),
+            scope_stuck.clone(),
+            puts.clone(),
+        );
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -971,6 +1067,21 @@ mod tests {
                     } else {
                         http_response("500 Internal Server Error", "")
                     }
+                } else if first.starts_with("GET /proxies/veyl-cli-local") {
+                    let current = s.lock().unwrap().clone();
+                    http_response("200 OK", &format!("{{\"now\":\"{current}\"}}"))
+                } else if first.starts_with("PUT /proxies/veyl-cli-local") {
+                    p.fetch_add(1, Ordering::SeqCst);
+                    if !stuck.load(Ordering::SeqCst) {
+                        if let Some(body) = request.split("\r\n\r\n").nth(1) {
+                            if let Ok(value) = serde_json::from_str::<Value>(body) {
+                                if let Some(name) = value.get("name").and_then(Value::as_str) {
+                                    *s.lock().unwrap() = name.to_string();
+                                }
+                            }
+                        }
+                    }
+                    http_response("204 No Content", "")
                 } else if first.starts_with("GET /proxies/proxy") {
                     http_response("200 OK", &format!("{{\"now\":\"{}\"}}", n.lock().unwrap()))
                 } else if first.starts_with("GET /proxies") {
@@ -998,7 +1109,13 @@ mod tests {
                 let _ = stream.flush();
             }
         });
-        FakeClash { addr, now, puts }
+        FakeClash {
+            addr,
+            now,
+            scope_now,
+            scope_stuck,
+            puts,
+        }
     }
 
     fn read_request(stream: &mut TcpStream) -> String {
@@ -1049,6 +1166,8 @@ mod tests {
             sync_error: None,
             created_at: 0,
             kernel_check: crate::models::KernelCheck::Unavailable,
+            connect_mode: crate::models::ConnectMode::Tun,
+            traffic_scope: crate::models::TrafficScope::Smart,
         }
     }
 
@@ -1092,6 +1211,69 @@ mod tests {
         assert!(matches!(snapshot.state, ConnectionState::Connected { pid: 4242, .. }));
         assert!(snapshot.uptime_seconds.is_some());
         assert_eq!(backend.stops.load(Ordering::SeqCst), 0);
+    }
+
+    /// 带分流规则的配置：让智能/全局有东西可切。
+    fn scoped_config() -> String {
+        serde_json::json!({
+            "outbounds": [
+                {"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"},
+                {"type": "vless", "tag": "node-a", "server": "a.example.com", "server_port": 443},
+                {"type": "direct", "tag": "direct"}
+            ],
+            "route": {
+                "final": "proxy",
+                "rule_set": [{"type": "remote", "tag": "geosite-cn", "url": "https://example.com/g.srs"}],
+                "rules": [{"action": "route", "rule_set": ["geosite-cn"], "outbound": "direct"}]
+            }
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn switching_scope_hot_updates_the_local_selector() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend.clone(), &clash);
+        manager.connect(&profile(), &scoped_config()).await.unwrap();
+
+        manager
+            .switch_scope(crate::models::TrafficScope::Global)
+            .await
+            .unwrap();
+        assert_eq!(*clash.scope_now.lock().unwrap(), "proxy");
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.stops.load(Ordering::SeqCst), 0, "热切不能重启进程");
+    }
+
+    #[tokio::test]
+    async fn a_stuck_scope_switch_rolls_back_and_fails() {
+        let clash = fake_clash(true);
+        clash.scope_stuck.store(true, Ordering::SeqCst);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend.clone(), &clash);
+        manager.connect(&profile(), &scoped_config()).await.unwrap();
+
+        let error = manager
+            .switch_scope(crate::models::TrafficScope::Global)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SWITCH_FAILED");
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 2, "失败后要尝试回滚");
+    }
+
+    #[tokio::test]
+    async fn scope_is_unsupported_without_split_rules() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+
+        let error = manager
+            .switch_scope(crate::models::TrafficScope::Global)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SCOPE_UNSUPPORTED");
     }
 
     /// 上一次 App 没拆干净时，新实例启动要如实报告「隧道在跑」。

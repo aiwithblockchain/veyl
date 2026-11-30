@@ -2,6 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type SyncState = "ok" | "failed" | "unauthorized" | "never";
 export type KernelCheck = "passed" | "unavailable";
+/** 接管方式。system_proxy 走系统代理；tun 走特权 helper。 */
+export type ConnectMode = "tun" | "system_proxy";
+/** 流量范围。smart 用服务端分流；global 全部走当前节点。 */
+export type TrafficScope = "smart" | "global";
 
 export type ProfileSource =
   | { kind: "subscription"; host: string }
@@ -17,6 +21,8 @@ export type Profile = {
   sync_error: string | null;
   created_at: number;
   kernel_check: KernelCheck;
+  connect_mode: ConnectMode;
+  traffic_scope: TrafficScope;
 };
 
 export type NodeBrief = {
@@ -28,6 +34,8 @@ export type ProfileDetail = {
   profile: Profile;
   nodes: NodeBrief[];
   source_label: string;
+  /** 这套配置是否支持切换智能/全局。 */
+  scope_supported: boolean;
 };
 
 /** Rust 侧的 AppError 形状：发生了什么 / 为什么 / 现在做什么。 */
@@ -62,6 +70,8 @@ export const api = {
     invoke<Profile>("profile_rename", { id, name }),
   remove: (id: string) => invoke<void>("profile_remove", { id }),
   detail: (id: string) => invoke<ProfileDetail>("profile_detail", { id }),
+  setTrafficScope: (id: string, scope: TrafficScope) =>
+    invoke<ConnectionSnapshot>("profile_set_traffic_scope", { id, scope }),
 };
 
 export type ConnectionState =

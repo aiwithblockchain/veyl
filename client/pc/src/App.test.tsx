@@ -22,6 +22,8 @@ const profile = {
   sync_error: null,
   created_at: 1_763_000_000_000,
   kernel_check: "passed" as const,
+  connect_mode: "tun" as const,
+  traffic_scope: "smart" as const,
 };
 
 describe("主界面", () => {
@@ -38,6 +40,7 @@ describe("主界面", () => {
             profile,
             source_label: profile.source.host,
             nodes: [{ tag: "东京 01", kind: "shadowsocks" }],
+            scope_supported: true,
           };
         case "connection_status":
           return { state: "idle", uptime_seconds: null, selected_node: null };
@@ -69,7 +72,12 @@ describe("主界面", () => {
           return imported ? profile.id : null;
         case "profile_detail":
           return imported
-            ? { profile, source_label: profile.source.host, nodes: [] }
+            ? {
+                profile,
+                source_label: profile.source.host,
+                nodes: [],
+                scope_supported: true,
+              }
             : null;
         case "profile_import_url":
           imported = true;
@@ -98,5 +106,17 @@ describe("主界面", () => {
     );
     const active = document.activeElement as HTMLElement;
     expect(active.closest(".rail__head")).toBeTruthy();
+  });
+
+  it("切换流量范围把选择交给后端", async () => {
+    render(<App />);
+    const global = await screen.findByRole("button", { name: "全局" });
+    fireEvent.click(global);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("profile_set_traffic_scope", {
+        id: "p1",
+        scope: "global",
+      }),
+    );
   });
 });

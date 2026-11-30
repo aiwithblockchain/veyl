@@ -1,10 +1,14 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ConnectionSnapshot, ProfileDetail as ProfileDetailData } from "../api";
+import type {
+  ConnectionSnapshot,
+  ProfileDetail as ProfileDetailData,
+  TrafficScope,
+} from "../api";
 import { ProfileDetail } from "./ProfileDetail";
 
-function detail(nodeCount = 2): ProfileDetailData {
+function detail(nodeCount = 2, scopeSupported = true): ProfileDetailData {
   return {
     profile: {
       id: "p1",
@@ -16,8 +20,11 @@ function detail(nodeCount = 2): ProfileDetailData {
       sync_error: null,
       created_at: 1_763_000_000_000,
       kernel_check: "passed",
+      connect_mode: "tun",
+      traffic_scope: "smart",
     },
     source_label: "vpn.example.com",
+    scope_supported: scopeSupported,
     nodes: nodeCount
       ? [
           { tag: "悉尼", kind: "shadowsocks" },
@@ -41,14 +48,16 @@ const connected: ConnectionSnapshot = {
 function renderDetail(overrides: {
   connection?: ConnectionSnapshot | null;
   nodeCount?: number;
+  scopeSupported?: boolean;
   onConnect?: () => void;
   onDisconnect?: () => void;
   onSwitchNode?: (tag: string) => void;
   onShowLogs?: () => void;
+  onSetScope?: (scope: TrafficScope) => void;
 }) {
   return render(
     <ProfileDetail
-      detail={detail(overrides.nodeCount)}
+      detail={detail(overrides.nodeCount, overrides.scopeSupported ?? true)}
       busy={false}
       connection={overrides.connection ?? idle}
       onRefresh={() => {}}
@@ -58,6 +67,7 @@ function renderDetail(overrides: {
       onDisconnect={overrides.onDisconnect ?? (() => {})}
       onSwitchNode={overrides.onSwitchNode ?? (() => {})}
       onShowLogs={overrides.onShowLogs ?? (() => {})}
+      onSetScope={overrides.onSetScope ?? (() => {})}
     />,
   );
 }
@@ -135,5 +145,34 @@ describe("配置详情的连接入口", () => {
     });
     expect(container.querySelector(".dot--connecting")).toBeTruthy();
     expect(container.querySelector(".dot--never")).toBeNull();
+  });
+
+  it("流量范围跟随配置并可选", () => {
+    const onSetScope = vi.fn();
+    renderDetail({ onSetScope });
+    expect(
+      screen.getByRole("button", { name: "智能" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "全局" }));
+    expect(onSetScope).toHaveBeenCalledWith("global");
+  });
+
+  it("没有可切换的分流规则时禁用并说明", () => {
+    renderDetail({ scopeSupported: false });
+    const global = screen.getByRole("button", {
+      name: "全局",
+    }) as HTMLButtonElement;
+    expect(global.disabled).toBe(true);
+    expect(screen.getByText(/没有可切换的分流规则/)).toBeTruthy();
+  });
+
+  it("连接过程中不能再切流量范围", () => {
+    renderDetail({
+      connection: { state: "connecting", config_id: "p1", uptime_seconds: null },
+    });
+    const smart = screen.getByRole("button", {
+      name: "智能",
+    }) as HTMLButtonElement;
+    expect(smart.disabled).toBe(true);
   });
 });

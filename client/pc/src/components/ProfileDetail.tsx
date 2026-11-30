@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { ConnectionSnapshot, ProfileDetail as Detail } from "../api";
+import type {
+  ConnectionSnapshot,
+  ProfileDetail as Detail,
+  TrafficScope,
+} from "../api";
 import { syncLabel } from "./ProfileList";
 
 type Props = {
@@ -14,6 +18,7 @@ type Props = {
   onDisconnect: () => void;
   onSwitchNode: (tag: string) => void;
   onShowLogs: () => void;
+  onSetScope: (scope: TrafficScope) => void;
 };
 
 function formatTime(millis: number | null): string {
@@ -63,8 +68,9 @@ export function ProfileDetail({
   onDisconnect,
   onSwitchNode,
   onShowLogs,
+  onSetScope,
 }: Props) {
-  const { profile, nodes, source_label } = detail;
+  const { profile, nodes, source_label, scope_supported } = detail;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(profile.name);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -139,35 +145,60 @@ export function ProfileDetail({
   return (
     <section aria-label="配置详情">
       <div className="hero">
-        <div
-          className={`hero__status${connected ? " hero__status--timer" : ""}`}
-        >
-          {connected ? (
-            <>
-              <span className="hero__label">
+        <div className="hero__body">
+          <div
+            className={`hero__status${connected ? " hero__status--timer" : ""}`}
+          >
+            {connected ? (
+              <>
+                <span className="hero__label">
+                  <span className={`dot dot--${dotTone}`} aria-hidden />
+                  {statusWord}
+                </span>
+                <span className="hero__timer num">{formatUptime(uptime)}</span>
+                {currentNode ? (
+                  <span className="hero__node">{currentNode}</span>
+                ) : null}
+              </>
+            ) : (
+              <span className="hero__word">
                 <span className={`dot dot--${dotTone}`} aria-hidden />
                 {statusWord}
               </span>
-              <span className="hero__timer num">{formatUptime(uptime)}</span>
-              {currentNode ? (
-                <span className="hero__node">{currentNode}</span>
-              ) : null}
-            </>
-          ) : (
-            <span className="hero__word">
-              <span className={`dot dot--${dotTone}`} aria-hidden />
-              {statusWord}
-            </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={primary.run}
+            disabled={primary.disabled}
+          >
+            {primary.label}
+          </button>
+        </div>
+
+        <div className="hero__controls">
+          <span className="seg__label">流量范围</span>
+          <div className="seg" role="group" aria-label="流量范围">
+            {(["smart", "global"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                className="seg__btn"
+                aria-pressed={profile.traffic_scope === value}
+                disabled={
+                  busy || connecting || disconnecting || !scope_supported
+                }
+                onClick={() => onSetScope(value)}
+              >
+                {value === "smart" ? "智能" : "全局"}
+              </button>
+            ))}
+          </div>
+          {scope_supported ? null : (
+            <span className="hero__hint">这套配置没有可切换的分流规则</span>
           )}
         </div>
-        <button
-          type="button"
-          className="btn btn--primary"
-          onClick={primary.run}
-          disabled={primary.disabled}
-        >
-          {primary.label}
-        </button>
       </div>
 
       {state === "failed" && connection?.state === "failed" ? (

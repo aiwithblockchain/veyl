@@ -99,6 +99,8 @@ mod tests {
             sync_error: None,
             created_at: 0,
             kernel_check: KernelCheck::Passed,
+            connect_mode: crate::models::ConnectMode::Tun,
+            traffic_scope: crate::models::TrafficScope::Smart,
         }
     }
 

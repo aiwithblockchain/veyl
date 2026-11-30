@@ -10,6 +10,7 @@ import {
   type ConnectionSnapshot,
   type Profile,
   type ProfileDetail,
+  type TrafficScope,
 } from "./api";
 import { ErrorNote } from "./components/ErrorNote";
 import { ImportDialog } from "./components/ImportDialog";
@@ -211,6 +212,20 @@ export default function App() {
     }
   };
 
+  const setScope = async (scope: TrafficScope) => {
+    if (!activeId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setConnection(await api.setTrafficScope(activeId, scope));
+      await reload(activeId);
+    } catch (failure) {
+      setError(await toCommandError(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pickFile = async (): Promise<string | null> => {
     const chosen = await open({
       multiple: false,
@@ -280,6 +295,7 @@ export default function App() {
                 onDisconnect={() => void disconnect()}
                 onSwitchNode={(tag) => void switchNode(tag)}
                 onShowLogs={showLogs}
+                onSetScope={(scope) => void setScope(scope)}
               />
             )}
           </>
