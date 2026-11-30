@@ -1,7 +1,7 @@
 # 订阅实体化与节点更新计划
 
 > 日期：2026-11-30
-> 状态：阶段 1、阶段 2 已完成（阶段 2 提交 4be05e5 / 7e85bea）；阶段 3 待启动
+> 状态：阶段 1、2、3 均已完成（阶段 2 提交 4be05e5 / 7e85bea；阶段 3 提交 7fd2ada）
 > 决策：先做订阅实体化；`CatalogRefresh` / `DefaultProfileStatus` 的改造延后到阶段 3
 
 ---
@@ -16,6 +16,7 @@
 - **订阅 1b（管理 UI）**：自定义节点内的订阅 / 手动分组、编辑与删除、去掉一次性链接导入、测速与搜索并入订阅节点；提交 `b6a6a91`；e2e 用例 E2-07–E2-16 于 `9e0bece`。
 - **订阅 1c（定时刷新）**：接进后台刷新循环，独立任务、0 档只手动、与手动刷新共用 in-flight；提交 `819eef0`。
 - **阶段 2（四类统一刷新 + 托管迁后端 + 逐类进度）**：`node_refresh` 编排、`node_refresh_all` 与设置命令、`node-refresh-progress` 事件、0 档统一只手动、托管绑会话代次与换号丢弃、try_lock 与 60 秒预算；契约 commands 2.101.0 / events 2.30.0 / data-model 12；前端设置页重做并移除 useServerSync 定时器。提交 `4be05e5`（后端+契约）、`7e85bea`（前端）。
+- **阶段 3（AI 工具扩面）**：`CatalogRefresh` 增加 `source`（veyl / community，已同意才可刷新、未同意 `consent_required`、不代开同意）；`DefaultProfileStatus` 扩只读汇总（公开免费、我的服务器含 logged_in、seed_enabled）；单类刷新改排队、Busy 只属聚合入口；用词统一「公开免费节点 / 我的服务器」；tools.md 3.49.0。提交 `7fd2ada`。
 - 过滤 `community_nodes` 后 `cargo test --lib`：1458 通过、0 失败（1c 落地后）；此前 1b 的 `npm test` 1712 全过、typecheck 干净。
 
 ### 未完成 / 待办
