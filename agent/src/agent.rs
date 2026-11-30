@@ -63,6 +63,24 @@ const IP_CERT_RETRY_INTERVAL: Duration = Duration::from_secs(180);
 /// us into the same error every 10 seconds, and the file may be perfectly fine.
 const STATE_READ_RETRY: Duration = Duration::from_secs(30);
 
+/// How the n-th consecutive state-file read failure is logged. Same shape as
+/// traffic's state-error limiter: the first says what broke, then one line per
+/// ~30 minutes (60 retries); everything in between stays silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateReadLog {
+    Error,
+    Periodic,
+    Quiet,
+}
+
+fn state_read_log(failures: u32) -> StateReadLog {
+    match failures {
+        1 => StateReadLog::Error,
+        n if n.is_multiple_of(60) => StateReadLog::Periodic,
+        _ => StateReadLog::Quiet,
+    }
+}
+
 /// Readiness signal for cloud-init. With `Type=exec` the unit is "active" at
 /// `execve`, before the metering probe has run, so cloud-init waits for this
 /// file instead (see `cloud_init.ts`).
@@ -120,24 +138,33 @@ fn terminal_reason(err: &ControlError) -> String {
 /// Only corruption (a parse error) resets the state and triggers a fresh
 /// enrollment; a permissions/IO error never backs the file up or re-enrolls.
 async fn load_state_or_wait(store: &StateStore, retry: Duration) -> AgentState {
-    let mut reported = false;
+    let mut failures: u32 = 0;
     loop {
         match store.load_or_recover() {
             Ok(state) => {
-                if reported {
-                    tracing::info!("state file is readable again; continuing startup");
+                if failures > 0 {
+                    tracing::info!(
+                        attempts = failures,
+                        "state file is readable again; continuing startup"
+                    );
                 }
                 return state;
             }
             Err(error) => {
-                if reported {
-                    tracing::debug!(error = %error, "state file is still unreadable");
-                } else {
-                    tracing::error!(
-                        error = %error,
+                failures = failures.saturating_add(1);
+                // 最近一次的错误原文，用来让周期性那条 warn 自带线索。
+                let message = format!("{error:#}");
+                match state_read_log(failures) {
+                    StateReadLog::Error => tracing::error!(
+                        error = %message,
                         "state file cannot be read; waiting for it to become readable (not re-enrolling, not writing)"
-                    );
-                    reported = true;
+                    ),
+                    StateReadLog::Periodic => tracing::warn!(
+                        attempts = failures,
+                        error = %message,
+                        "state file is still unreadable; still waiting (not re-enrolling, not writing)"
+                    ),
+                    StateReadLog::Quiet => {}
                 }
                 tokio::time::sleep(retry).await;
             }
@@ -1109,6 +1136,27 @@ mod tests {
             .expect("continues once the file is readable");
         assert_eq!(state.server_id.as_deref(), Some("srv_1"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unreadable_state_logging_is_visible_but_not_noisy() {
+        let levels: Vec<_> = (1..=61).map(state_read_log).collect();
+        assert_eq!(
+            levels[0],
+            StateReadLog::Error,
+            "the first failure explains itself"
+        );
+        // 第 1 次 error，第 60 次 warn，其余静默：61 次里只有这两条。
+        assert_eq!(levels[59], StateReadLog::Periodic);
+        assert_eq!(levels[60], StateReadLog::Quiet);
+        assert!(levels[1..59].iter().all(|l| *l == StateReadLog::Quiet));
+        assert_eq!(
+            levels
+                .iter()
+                .filter(|l| **l == StateReadLog::Periodic)
+                .count(),
+            1
+        );
     }
     #[test]
     fn terminal_reason_keeps_the_control_plane_body() {
