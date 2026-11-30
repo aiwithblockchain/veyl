@@ -119,4 +119,16 @@ describe("主界面", () => {
       }),
     );
   });
+
+  it("切换接管方式把选择交给后端", async () => {
+    render(<App />);
+    const proxy = await screen.findByRole("button", { name: "Proxy 模式" });
+    fireEvent.click(proxy);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("profile_set_connect_mode", {
+        id: "p1",
+        mode: "system_proxy",
+      }),
+    );
+  });
 });

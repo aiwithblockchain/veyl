@@ -4942,6 +4942,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "keyring",
+ "libc",
  "log",
  "pbkdf2",
  "rand 0.8.8",

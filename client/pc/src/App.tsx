@@ -8,6 +8,7 @@ import {
   toCommandError,
   type CommandError,
   type ConnectionSnapshot,
+  type ConnectMode,
   type Profile,
   type ProfileDetail,
   type TrafficScope,
@@ -226,6 +227,20 @@ export default function App() {
     }
   };
 
+  const setMode = async (mode: ConnectMode) => {
+    if (!activeId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setConnection(await api.setConnectMode(activeId, mode));
+      await reload(activeId);
+    } catch (failure) {
+      setError(await toCommandError(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pickFile = async (): Promise<string | null> => {
     const chosen = await open({
       multiple: false,
@@ -296,6 +311,7 @@ export default function App() {
                 onSwitchNode={(tag) => void switchNode(tag)}
                 onShowLogs={showLogs}
                 onSetScope={(scope) => void setScope(scope)}
+                onSetMode={(mode) => void setMode(mode)}
               />
             )}
           </>

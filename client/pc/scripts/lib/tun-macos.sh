@@ -13,6 +13,7 @@
 
 CLI_TEAM_ID="${VEYL_TEAM_ID:-2XYK8RBB6M}"
 CLI_HELPER_NAME="veyl-cli-helper"
+CLI_GUARD_NAME="veyl-cli-proxy-guard"
 CLI_PLIST_NAME="com.veyl.cli.helper.plist"
 CLI_REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 CLI_RESOURCES="$ROOT/src-tauri/resources"
@@ -105,11 +106,15 @@ prepare_tun_artifacts() {
   }
 }
 
-# 2) 把 helper、LaunchDaemon plist 与 runtime 放进 .app。
+# 2) 把 helper、代理看门狗、LaunchDaemon plist 与 runtime 放进 .app。
 assemble_tun_bundle() {
-  local app="$1" helper="$2"
+  local app="$1" helper="$2" guard="$3"
   [ -x "$helper" ] || {
     tun_note "错误：找不到 helper 二进制：$helper"
+    return 1
+  }
+  [ -x "$guard" ] || {
+    tun_note "错误：找不到代理看门狗二进制：$guard"
     return 1
   }
   [ -f "$CLI_RESOURCES/launchd/$CLI_PLIST_NAME" ] || {
@@ -119,6 +124,7 @@ assemble_tun_bundle() {
 
   mkdir -p "$app/Contents/Library/LaunchDaemons" "$app/Contents/Resources/runtime"
   install -m 755 "$helper" "$app/Contents/MacOS/$CLI_HELPER_NAME" || return 1
+  install -m 755 "$guard" "$app/Contents/MacOS/$CLI_GUARD_NAME" || return 1
   install -m 644 "$CLI_RESOURCES/launchd/$CLI_PLIST_NAME" \
     "$app/Contents/Library/LaunchDaemons/$CLI_PLIST_NAME" || return 1
   install -m 755 "$CLI_RUNTIME" "$app/Contents/Resources/runtime/sing-box" || return 1
@@ -131,7 +137,7 @@ assemble_tun_bundle() {
     tun_note "错误：包里没有规则归档（检查 tauri.conf.json 的 bundle.resources）"
     return 1
   }
-  tun_note "已装入 helper、LaunchDaemon 与随包运行时"
+  tun_note "已装入 helper、代理看门狗、LaunchDaemon 与随包运行时"
 }
 
 # 3) 先签嵌套 Mach-O、再签 .app，不用 --deep（--deep 会重签 runtime、废掉哈希）。

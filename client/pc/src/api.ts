@@ -72,6 +72,8 @@ export const api = {
   detail: (id: string) => invoke<ProfileDetail>("profile_detail", { id }),
   setTrafficScope: (id: string, scope: TrafficScope) =>
     invoke<ConnectionSnapshot>("profile_set_traffic_scope", { id, scope }),
+  setConnectMode: (id: string, mode: ConnectMode) =>
+    invoke<ConnectionSnapshot>("profile_set_connect_mode", { id, mode }),
 };
 
 export type ConnectionState =
@@ -85,6 +87,8 @@ export type ConnectionSnapshot = ConnectionState & {
   uptime_seconds: number | null;
   /** 用户选中的节点；未连接时也有，界面据此高亮。 */
   selected_node?: string | null;
+  /** system proxy 模式下的本机代理地址。 */
+  proxy_endpoint?: string | null;
 };
 
 export const connectionApi = {

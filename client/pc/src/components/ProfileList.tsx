@@ -173,7 +173,10 @@ export function ProfileList({
                   )}
                   <span className="profile-row__meta">
                     {profile.node_count} 个节点 · {sourceLabel(profile)} ·{" "}
-                    {syncLabel(profile.sync_state)}
+                    {profile.connect_mode === "system_proxy"
+                      ? "Proxy 模式"
+                      : "Tun 模式"}{" "}
+                    · {syncLabel(profile.sync_state)}
                   </span>
                 </span>
                 <span className="profile-row__actions">

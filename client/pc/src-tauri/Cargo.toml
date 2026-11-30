@@ -19,6 +19,12 @@ sha2 = "0.10"
 name = "veyl-cli-helper"
 path = "src/bin/veyl-cli-helper/main.rs"
 
+# 代理看门狗：App 异常退出后还原系统代理（用户级 LaunchAgent 拉起）。
+# 不依赖 Tauri：源码用 #[path] 与 App 共用 proxy/{lease,recovery,guard,macos_wire}.rs。
+[[bin]]
+name = "veyl-cli-proxy-guard"
+path = "src/bin/veyl-cli-proxy-guard/main.rs"
+
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
@@ -47,6 +53,10 @@ base64 = "0.22"
 
 # TUN 接管与提权协议层：与主客户端共用同一份实现。
 veyl-tun = { path = "../../../crates/veyl-tun" }
+
+# 代理租约与看门狗的 flock / getuid。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # 系统钥匙串：只在发布构建默认启用，debug 走本地加密文件（见 secrets.rs）。
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

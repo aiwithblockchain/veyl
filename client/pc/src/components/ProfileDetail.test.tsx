@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
+  ConnectMode,
   ConnectionSnapshot,
   ProfileDetail as ProfileDetailData,
   TrafficScope,
@@ -54,6 +55,7 @@ function renderDetail(overrides: {
   onSwitchNode?: (tag: string) => void;
   onShowLogs?: () => void;
   onSetScope?: (scope: TrafficScope) => void;
+  onSetMode?: (mode: ConnectMode) => void;
 }) {
   return render(
     <ProfileDetail
@@ -68,6 +70,7 @@ function renderDetail(overrides: {
       onSwitchNode={overrides.onSwitchNode ?? (() => {})}
       onShowLogs={overrides.onShowLogs ?? (() => {})}
       onSetScope={overrides.onSetScope ?? (() => {})}
+      onSetMode={overrides.onSetMode ?? (() => {})}
     />,
   );
 }
@@ -174,5 +177,41 @@ describe("配置详情的连接入口", () => {
       name: "智能",
     }) as HTMLButtonElement;
     expect(smart.disabled).toBe(true);
+  });
+
+  it("接管方式可选，默认 Tun 模式", () => {
+    const onSetMode = vi.fn();
+    renderDetail({ onSetMode });
+    expect(
+      screen
+        .getByRole("button", { name: "Tun 模式" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Proxy 模式" }));
+    expect(onSetMode).toHaveBeenCalledWith("system_proxy");
+  });
+
+  it("Proxy 模式连接后显示本机代理地址", () => {
+    renderDetail({
+      connection: {
+        state: "connected",
+        config_id: "p1",
+        pid: 42,
+        node: null,
+        uptime_seconds: 5,
+        proxy_endpoint: "127.0.0.1:17890",
+      },
+    });
+    expect(screen.getByText(/127\.0\.0\.1:17890/)).toBeTruthy();
+  });
+
+  it("连接过程中不能切接管方式", () => {
+    renderDetail({
+      connection: { state: "connecting", config_id: "p1", uptime_seconds: null },
+    });
+    const proxy = screen.getByRole("button", {
+      name: "Proxy 模式",
+    }) as HTMLButtonElement;
+    expect(proxy.disabled).toBe(true);
   });
 });

@@ -14,12 +14,19 @@ pub mod lifecycle;
 pub mod logging;
 pub mod models;
 pub mod platform;
+pub mod proxy;
+pub mod proxy_ports;
+pub mod proxy_runtime;
 pub mod secrets;
 pub mod settings;
 pub mod state;
 pub mod store;
 pub mod subscription_url;
 mod tun_identity;
+
+// 看门狗二进制与 App 共用同一份源码；`guard.rs` 里写的是 `crate::lease` /
+// `crate::recovery`（bin 里它们就在 crate 根），这里保持一致。
+pub use proxy::{lease, macos_wire, recovery};
 
 #[derive(serde::Serialize)]
 struct AppInfo {
@@ -63,7 +70,13 @@ pub fn run() {
             // 上次开着自启、APP 又被移动过：把登录项指向当前位置。
             autostart::repair(app.handle());
             let service = app.config().identifier.clone();
-            let state = state::AppState::new(data_dir, &service)?;
+            // 代理模式以当前用户身份跑随包内核；路径在 .app 的 Resources 下。
+            let resource_dir = app
+                .path()
+                .resource_dir()
+                .map_err(|error| format!("无法定位资源目录：{error}"))?;
+            let sing_box = resource_dir.join("runtime").join("sing-box");
+            let state = state::AppState::new(data_dir, &service, sing_box)?;
             {
                 // 连接状态一变就推给界面；命令层不再各自发事件。
                 let handle = app.handle().clone();
@@ -95,6 +108,14 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<state::AppState>();
+                // 先收尾上次崩溃留下的系统代理与孤儿内核，再接手隧道。
+                {
+                    let connection = state.connection.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        connection.recover_proxy_on_startup();
+                    })
+                    .await;
+                }
                 // 先挂上 presence 租约：即便进程被强杀，helper 也会在宽限期后
                 // 停掉隧道；再去接手可能已经在跑的隧道。
                 {
@@ -151,6 +172,7 @@ pub fn run() {
             commands::profile_refresh,
             commands::profile_rename,
             commands::profile_set_traffic_scope,
+            commands::profile_set_connect_mode,
             commands::profile_remove,
             commands::profile_detail,
             commands::connect,

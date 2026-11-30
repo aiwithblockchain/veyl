@@ -634,6 +634,67 @@ pub async fn profile_set_traffic_scope(
     Ok(state.connection.snapshot())
 }
 
+/// 切换接管方式。已连接这套配置时断开再按新模式重连；失败回滚持久化值。
+#[tauri::command]
+pub async fn profile_set_connect_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    mode: crate::models::ConnectMode,
+) -> AppResult<ConnectionSnapshot> {
+    let mut profile = state
+        .store
+        .get(&id)?
+        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
+    if profile.connect_mode == mode {
+        return Ok(state.connection.snapshot());
+    }
+
+    let snapshot = state.connection.snapshot();
+    let busy = matches!(
+        snapshot.state,
+        crate::connection::ConnectionState::Connecting { .. }
+            | crate::connection::ConnectionState::Disconnecting
+    );
+    if busy {
+        return Err(AppError::new("BUSY", "上一次连接还没结束")
+            .with_hint("等它完成，或者先断开。"));
+    }
+    let was_connected_here = matches!(
+        &snapshot.state,
+        crate::connection::ConnectionState::Connected { config_id, .. } if config_id == &id
+    );
+
+    let previous = profile.connect_mode;
+    profile.connect_mode = mode;
+    state.store.upsert(&profile)?;
+    emit_profiles(&app, state.inner());
+    log::info!("接管方式 profile={} -> {mode:?}", profile.id);
+
+    if !was_connected_here {
+        return Ok(state.connection.snapshot());
+    }
+
+    let rollback = |state: &AppState, profile: &mut Profile| {
+        profile.connect_mode = previous;
+        let _ = state.store.upsert(profile);
+    };
+
+    if let Err(error) = state.connection.disconnect().await {
+        rollback(state.inner(), &mut profile);
+        emit_profiles(&app, state.inner());
+        return Err(error);
+    }
+    match connect_profile(state.inner(), &id).await {
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => {
+            rollback(state.inner(), &mut profile);
+            emit_profiles(&app, state.inner());
+            Err(error)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn profile_remove(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
     remove(state.inner(), &id).await?;
@@ -1016,7 +1077,7 @@ mod tests {
             data_dir: data.path().to_path_buf(),
             store: Store::new(data.path()).unwrap(),
             secrets: Arc::new(FailingStore),
-            connection: Arc::new(crate::connection::ConnectionManager::new(
+            connection: Arc::new(crate::connection::ConnectionManager::for_tests(
                 Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select())),
                 http.clone(),
             )),

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type {
+  ConnectMode,
   ConnectionSnapshot,
   ProfileDetail as Detail,
   TrafficScope,
@@ -19,6 +20,7 @@ type Props = {
   onSwitchNode: (tag: string) => void;
   onShowLogs: () => void;
   onSetScope: (scope: TrafficScope) => void;
+  onSetMode: (mode: ConnectMode) => void;
 };
 
 function formatTime(millis: number | null): string {
@@ -69,6 +71,7 @@ export function ProfileDetail({
   onSwitchNode,
   onShowLogs,
   onSetScope,
+  onSetMode,
 }: Props) {
   const { profile, nodes, source_label, scope_supported } = detail;
   const [editing, setEditing] = useState(false);
@@ -178,6 +181,27 @@ export function ProfileDetail({
         </div>
 
         <div className="hero__controls">
+          <span className="seg__label">接管方式</span>
+          <div className="seg" role="group" aria-label="接管方式">
+            {(
+              [
+                ["tun", "Tun 模式"],
+                ["system_proxy", "Proxy 模式"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className="seg__btn"
+                aria-pressed={profile.connect_mode === value}
+                disabled={busy || connecting || disconnecting}
+                onClick={() => onSetMode(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           <span className="seg__label">流量范围</span>
           <div className="seg" role="group" aria-label="流量范围">
             {(["smart", "global"] as const).map((value) => (
@@ -198,6 +222,11 @@ export function ProfileDetail({
           {scope_supported ? null : (
             <span className="hero__hint">这套配置没有可切换的分流规则</span>
           )}
+          {connection?.proxy_endpoint ? (
+            <span className="hero__hint num">
+              本机代理 {connection.proxy_endpoint}
+            </span>
+          ) : null}
         </div>
       </div>
 
