@@ -330,11 +330,14 @@ pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
     }
 
     let Some(raw_url) = secret_get(state.secrets.clone(), id).await? else {
+        // 本地读不到链接，不等于「令牌失效」：密钥后端换了、数据目录被动过都会这样。
+        // 标 Failed（而不是 Unauthorized）让自动刷新下一轮再试，凭据恢复后能自愈；
+        // 真的 401 走下面的 FetchOutcome::Unauthorized，那条才停自动刷新。
         return mark_sync(
             state,
             profile,
-            SyncState::Unauthorized,
-            Some("这台机器上没有这条订阅的链接，请重新粘贴导入".to_string()),
+            SyncState::Failed,
+            Some("这台机器上读不到这条订阅的链接；重新粘贴一次可恢复".to_string()),
         );
     };
 
@@ -698,6 +701,27 @@ mod tests {
 
         let error = refresh(&state, &profile.id).await.unwrap_err();
         assert!(error.message.contains("不参与同步"));
+    }
+
+    /// 本地读不到凭据只是「这次读不到」，不该把自动刷新永久关掉。
+    #[tokio::test]
+    async fn a_missing_local_link_keeps_auto_sync_alive() {
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_url(&state, &url_for(addr)).await.unwrap();
+
+        // 模拟换了密钥后端 / 数据目录被动过：凭据读不到了。
+        state.secrets.delete(&profile.id).unwrap();
+
+        let updated = refresh(&state, &profile.id).await.unwrap();
+        assert_eq!(updated.sync_state, SyncState::Failed);
+        assert!(
+            crate::autosync::should_auto_sync(&updated),
+            "下一轮自动刷新还要继续试，凭据恢复后能自愈"
+        );
+        assert!(!state.store.list().unwrap().is_empty(), "配置不能被删掉");
     }
 
     /// 拉取期间用户改了名：同步结果只覆盖同步字段，名字不能被旧快照盖回去。
