@@ -243,7 +243,6 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
             // hole that the health table (which stays green) cannot show.
             "rebuilds": status.rebuilds,
             "last_rebuild_at": status.last_rebuild_at,
-            "last_rebuild_reason": status.last_rebuild_reason,
         }),
         None => Value::Null,
     };
@@ -279,6 +278,9 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
         // but nothing read yet" (a cold node). Both have `metering: null`, and
         // without this flag the first would read as an all-green dashboard.
         "metering_attached": metering.is_some(),
+        // Why the state file could not be read, when it could not. `null` after
+        // any successful read or a fresh baseline.
+        "metering_error": metering.and_then(|view| view.state_error()),
         "metering": metering_json,
         // current / legacy / broken: `cert: null` alone cannot say which.
         "cert_state": cert_state.as_str(),
@@ -1270,7 +1272,10 @@ mod tests {
         // a rising value is unambiguous.
         assert_eq!(body["metering"]["rebuilds"], 0);
         assert_eq!(body["metering"]["last_rebuild_at"], 0);
-        assert_eq!(body["metering"]["last_rebuild_reason"], "");
+        assert!(
+            body["metering_error"].is_null(),
+            "a readable state file reports no error"
+        );
         // The recovery clears the failure evidence for that key.
         assert_eq!(body["health"]["nft_read"]["count"], 0);
         assert_eq!(body["health"]["nft_read"]["last_at"], 0);
@@ -1347,6 +1352,40 @@ mod tests {
             "a node without a current marker has no cert block"
         );
         assert_eq!(status_payload(None, &identity)["cert_state"], "stale");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn get_status_reports_an_unreadable_state_file() {
+        struct FailingStateView;
+
+        impl crate::traffic::MeteringView for FailingStateView {
+            fn status(&self) -> Option<crate::traffic::MeteringStatus> {
+                None
+            }
+
+            fn health(&self) -> Arc<crate::health::Health> {
+                Arc::new(crate::health::Health::new())
+            }
+
+            fn state_error(&self) -> Option<String> {
+                Some("read failed: permission denied".into())
+            }
+        }
+
+        let (dir, identity) = identity_for_status("metering-error");
+        let body = status_payload(Some(&FailingStateView), &identity);
+        assert_eq!(body["metering_error"], "read failed: permission denied");
+        assert!(
+            body["metering"].is_null(),
+            "there are no trusted numbers while the file is unreadable"
+        );
+        assert_eq!(body["metering_attached"], true);
+
+        // Not attached: the field is null, not an error string.
+        let body = status_payload(None, &identity);
+        assert!(body["metering_error"].is_null());
+
         std::fs::remove_dir_all(&dir).ok();
     }
 

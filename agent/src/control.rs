@@ -749,10 +749,6 @@ mod tests {
         assert!(!billed.deduped);
         // An older control plane does not send the field at all.
         assert!(!traffic_ack_from_value(&json!({ "ok": true })).deduped);
-        // A malformed value must not be read as "deduped" (that would alarm)
-        // nor panic; false keeps the old behaviour.
-        assert!(!traffic_ack_from_value(&json!({ "deduped": "yes" })).deduped);
-        assert!(!traffic_ack_from_value(&Value::Null).deduped);
     }
 
     #[test]

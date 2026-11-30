@@ -23,10 +23,10 @@ pub enum HealthKey {
     NftRead,
     /// A traffic report the control plane rejected or never received.
     Report,
-    /// Writing the metering state file failed (disk full, permissions). The
-    /// meter keeps running on memory, so without this the table stays green
-    /// while the next restart loses up to `save_secs` of traffic.
-    StateSave,
+    /// The metering state file could not be read or written (permissions,
+    /// disk full). The meter keeps running, so without this the table stays
+    /// green while a restart loses up to `save_secs` of traffic.
+    StateFile,
     /// A report the control plane acknowledged but did not bill (`deduped`):
     /// its `last_seq` was already at least ours. Kept apart from `Report` —
     /// "not delivered" and "delivered, not billed" are different incidents.
@@ -43,7 +43,7 @@ impl HealthKey {
     pub const ALL: [HealthKey; 6] = [
         Self::NftRead,
         Self::Report,
-        Self::StateSave,
+        Self::StateFile,
         Self::TrafficDeduped,
         Self::SingboxApply,
         Self::Logging,
@@ -56,7 +56,7 @@ impl HealthKey {
     pub const WIRED: &'static [HealthKey] = &[
         Self::NftRead,
         Self::Report,
-        Self::StateSave,
+        Self::StateFile,
         Self::TrafficDeduped,
     ];
 
@@ -64,7 +64,7 @@ impl HealthKey {
         match self {
             Self::NftRead => "nft_read",
             Self::Report => "report",
-            Self::StateSave => "state_save",
+            Self::StateFile => "state_file",
             Self::TrafficDeduped => "traffic_deduped",
             Self::SingboxApply => "singbox_apply",
             Self::Logging => "logging",
@@ -209,9 +209,9 @@ mod tests {
     fn the_metering_keys_use_the_names_the_ops_page_labels() {
         // The ops page maps these exact strings to Chinese labels; a rename
         // here silently shows the raw key instead.
-        assert_eq!(HealthKey::StateSave.as_str(), "state_save");
+        assert_eq!(HealthKey::StateFile.as_str(), "state_file");
         assert_eq!(HealthKey::TrafficDeduped.as_str(), "traffic_deduped");
-        assert!(HealthKey::WIRED.contains(&HealthKey::StateSave));
+        assert!(HealthKey::WIRED.contains(&HealthKey::StateFile));
         assert!(HealthKey::WIRED.contains(&HealthKey::TrafficDeduped));
     }
 

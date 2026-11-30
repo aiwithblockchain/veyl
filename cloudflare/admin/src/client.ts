@@ -124,7 +124,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   function healthLabel(key: string): string {
     if (key === "nft_read") return "读网卡";
     if (key === "report") return "上报控制面";
-    if (key === "state_save") return "状态落盘";
+    if (key === "state_file") return "状态文件";
     if (key === "traffic_deduped") return "上报被去重";
     return key;
   }
@@ -177,6 +177,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     now?: unknown;
     metering_attached?: unknown;
     metering?: unknown;
+    metering_error?: unknown;
     cert_state?: unknown;
     cert?: unknown;
     health?: unknown;
@@ -206,10 +207,22 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     const notAfter = cert && typeof cert.not_after === "number" ? cert.not_after : null;
     kv(grid, "证书到期", certLine(unixNow, notAfter));
 
+    // 最近一次读状态文件失败的原因；恢复后 agent 会把它变回 null。
+    const meteringError =
+      typeof payload.metering_error === "string" ? payload.metering_error.trim() : "";
+    if (meteringError) {
+      kv(grid, "状态文件", {
+        text: `读取失败：${meteringError}`,
+        missing: false,
+        tone: "danger",
+      });
+    }
+
     if (!payload.metering_attached) {
       kv(grid, "计量", { text: "未接入", missing: true });
     } else if (!payload.metering || typeof payload.metering !== "object") {
-      kv(grid, "计量", { text: "已接入，尚未读取", missing: true });
+      // 读失败与「尚未读取」是两回事：上一行已经写了原因，就不能再说成还没读。
+      if (!meteringError) kv(grid, "计量", { text: "已接入，尚未读取", missing: true });
     } else {
       const m = payload.metering as {
         counter_last?: unknown;
@@ -219,7 +232,6 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
         pending_bytes?: unknown;
         rebuilds?: unknown;
         last_rebuild_at?: unknown;
-        last_rebuild_reason?: unknown;
       };
       // observed=false：这些数字是上次运行留在状态文件里的，整块降级，别混在本次读数里。
       // 措辞只限定「计量数字」——health 表是内存态，这一格说的不是它。
