@@ -96,15 +96,15 @@ describe("my_server_sync", () => {
 
 describe("server_sync_interval_get / set", () => {
   it("读取命令名与返回值", async () => {
-    invoke.mockResolvedValueOnce({ minutes: 30 });
+    invoke.mockResolvedValueOnce({ minutes: 360 });
 
     const data = await new TauriAgentBridge().serverSyncIntervalGet();
 
     expect(invoke).toHaveBeenCalledWith("server_sync_interval_get", undefined);
-    expect(data).toEqual({ minutes: 30 });
+    expect(data).toEqual({ minutes: 360 });
   });
 
-  it("读取值非法时报错，不兜默认 30", async () => {
+  it("读取值非法时报错，不兜默认值", async () => {
     invoke.mockResolvedValueOnce({ minutes: 7 });
 
     await expect(
@@ -113,21 +113,21 @@ describe("server_sync_interval_get / set", () => {
   });
 
   it("保存传 minutes，并返回 Host 写入后的值", async () => {
-    invoke.mockResolvedValueOnce({ minutes: 60 });
+    invoke.mockResolvedValueOnce({ minutes: 120 });
 
-    const data = await new TauriAgentBridge().serverSyncIntervalSet(60);
+    const data = await new TauriAgentBridge().serverSyncIntervalSet(120);
 
     expect(invoke).toHaveBeenCalledWith("server_sync_interval_set", {
-      minutes: 60,
+      minutes: 120,
     });
-    expect(data).toEqual({ minutes: 60 });
+    expect(data).toEqual({ minutes: 120 });
   });
 
   it("保存返回非法值时报错", async () => {
     invoke.mockResolvedValueOnce({ minutes: 12 });
 
     await expect(
-      new TauriAgentBridge().serverSyncIntervalSet(60),
+      new TauriAgentBridge().serverSyncIntervalSet(120),
     ).rejects.toMatchObject({ code: "UPSTREAM_ERROR" });
   });
 });

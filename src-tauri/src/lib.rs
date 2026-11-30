@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod catalog;
 pub mod claurst_session;
+pub mod community_nodes;
 pub mod config;
 pub mod control_plane;
 pub mod i18n;
@@ -359,8 +360,9 @@ pub fn run() {
                 Err(error) => log::warn!("规则数据未就绪：{error}"),
             }
 
-            // 默认节点刷新：首次没有缓存时立即拉取；有缓存时启动 5 分钟后
-            // 再检查，之后每 6 小时一次。失败保留缓存，不阻塞启动。
+            // 节点刷新：启动时各做一次检查（有缓存时等 5 分钟），之后按设置里的
+            // 「节点刷新」间隔跑。种子受试用闸门约束；公开节点受同意状态约束。
+            // 「手动」档只保留启动检查，但循环仍每分钟醒来一次，让设置改动下一轮生效。
             let refresh_store = Arc::clone(&setup_store);
             let refresh_manager = Arc::clone(&recovery_parts.manager);
             tauri::async_runtime::spawn(async move {
@@ -371,23 +373,64 @@ pub fn run() {
                 if has_cache {
                     tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
                 }
+                let mut first = true;
+                let mut last_seed = std::time::Instant::now();
+                let mut last_community = std::time::Instant::now();
                 loop {
+                    let minutes = crate::agent::commands::sync_interval_minutes(&refresh_store);
+                    let cadence = if minutes == 0 {
+                        crate::seed::REFRESH_INTERVAL
+                    } else {
+                        std::time::Duration::from_secs(u64::from(minutes) * 60)
+                    };
                     let running = matches!(
                         refresh_manager.status().await.state,
                         crate::runtime::RuntimeState::Running
                             | crate::runtime::RuntimeState::Degraded
                     );
-                    match crate::seed::refresh(&refresh_store, running, false).await {
-                        crate::seed::RefreshOutcome::Offline { cached, error, .. } => {
-                            log::warn!("默认节点刷新失败（cached={cached}）：{error}")
+
+                    // 种子：启动必查一次；之后只在设置了间隔时按时刷新。
+                    let seed_due = first || (minutes > 0 && last_seed.elapsed() >= cadence);
+                    if seed_due {
+                        match crate::seed::refresh_with_interval(
+                            &refresh_store,
+                            running,
+                            false,
+                            cadence,
+                        )
+                        .await
+                        {
+                            crate::seed::RefreshOutcome::Offline { cached, error, .. } => {
+                                log::warn!("默认节点刷新失败（cached={cached}）：{error}")
+                            }
+                            // 到期只停更新，不永久退出循环：本地重置试用后无需重启即可恢复。
+                            crate::seed::RefreshOutcome::TrialExpired => {
+                                log::info!("试用已过期，种子刷新暂停")
+                            }
+                            outcome => log::info!("默认节点刷新：{outcome:?}"),
                         }
-                        // 到期只停更新，不永久退出循环：本地重置试用后无需重启即可恢复。
-                        crate::seed::RefreshOutcome::TrialExpired => {
-                            log::info!("试用已过期，种子刷新暂停")
-                        }
-                        outcome => log::info!("默认节点刷新：{outcome:?}"),
+                        last_seed = std::time::Instant::now();
                     }
-                    tokio::time::sleep(crate::seed::REFRESH_INTERVAL).await;
+
+                    // 公开节点：同意过才刷新；撤销后这里自然停。
+                    let community_consented =
+                        crate::community_nodes::consent(&refresh_store.conn());
+                    let community_due =
+                        first || (minutes > 0 && last_community.elapsed() >= cadence);
+                    if community_consented && community_due {
+                        let outcome = crate::community_nodes::refresh(&refresh_store).await;
+                        match &outcome {
+                            crate::community_nodes::Outcome::Offline { cached, error, .. } => {
+                                log::warn!("公开节点刷新失败（cached={cached}）：{error}")
+                            }
+                            crate::community_nodes::Outcome::NotConsented => {}
+                            other => log::info!("公开节点刷新：{other:?}"),
+                        }
+                        last_community = std::time::Instant::now();
+                    }
+
+                    first = false;
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 }
             });
 
@@ -440,6 +483,10 @@ pub fn run() {
                 agent::commands::my_server_sync,
                 agent::commands::server_sync_interval_get,
                 agent::commands::server_sync_interval_set,
+                agent::commands::community_nodes_status,
+                agent::commands::community_nodes_consent_set,
+                agent::commands::community_nodes_revoke,
+                agent::commands::community_nodes_refresh,
                 agent::commands::node_rotate_credentials,
                 agent::commands::node_upgrade_singbox,
                 probe::node_probe_reachability,
@@ -550,6 +597,10 @@ pub fn run() {
                 agent::commands::my_server_sync,
                 agent::commands::server_sync_interval_get,
                 agent::commands::server_sync_interval_set,
+                agent::commands::community_nodes_status,
+                agent::commands::community_nodes_consent_set,
+                agent::commands::community_nodes_revoke,
+                agent::commands::community_nodes_refresh,
                 agent::commands::node_rotate_credentials,
                 agent::commands::node_upgrade_singbox,
                 probe::node_probe_reachability,

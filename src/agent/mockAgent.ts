@@ -24,6 +24,9 @@ import type {
   ProxyPortSettings,
   ProxyRecovery,
   ProxyRecoveryReportData,
+  CommunityNodesRefreshData,
+  CommunityNodesRevokeData,
+  CommunityNodesStatus,
   LlmProvider,
   LlmProviderInput,
   LlmProviderTestResult,
@@ -118,7 +121,7 @@ const MOCK_STATUS_KEYS: Record<AiStatusPhase, AiStatusTextKey> = {
   completed: "ai.status.completed",
 };
 const MOCK_SYNC_INTERVAL_KEY = "veyl.mock.serverSyncInterval";
-const SYNC_INTERVALS = new Set<number>([0, 30, 60, 240, 480, 1440]);
+const SYNC_INTERVALS = new Set<number>([0, 120, 240, 360, 600, 1440]);
 
 /** 直连出口：与代理出口不同，面板才能看出代理真的生效。 */
 export const MOCK_DIRECT_IP = "198.51.100.9";
@@ -747,7 +750,43 @@ export class MockAgentBridge implements AgentBridge {
     return this.myServers.list();
   }
 
-  private syncIntervalMinutes: SyncIntervalMinutes = 240;
+  private syncIntervalMinutes: SyncIntervalMinutes = 360;
+  private communityConsented = false;
+  private communityCheckedAt: string | null = null;
+
+  private communityStatus(): CommunityNodesStatus {
+    return {
+      consented: this.communityConsented,
+      node_count: 0,
+      checked_at: this.communityCheckedAt,
+      source: "https://radarhub.top/sing-box.json",
+    };
+  }
+
+  async communityNodesStatus(): Promise<CommunityNodesStatus> {
+    return this.communityStatus();
+  }
+
+  async communityNodesConsentSet(consent: boolean): Promise<CommunityNodesStatus> {
+    this.communityConsented = consent;
+    return this.communityStatus();
+  }
+
+  async communityNodesRevoke(): Promise<CommunityNodesRevokeData> {
+    this.communityConsented = false;
+    this.communityCheckedAt = null;
+    return {
+      removed: 0,
+      removed_node_name: null,
+      replacement_node_name: null,
+    };
+  }
+
+  async communityNodesRefresh(): Promise<CommunityNodesRefreshData> {
+    if (!this.communityConsented) return { state: "not_consented" };
+    this.communityCheckedAt = new Date().toISOString();
+    return { state: "unchanged", node_count: 0 };
+  }
 
   async myServerSync(): Promise<ServerSyncData> {
     return { ...this.myServers.list(), changed: [], failed: [] };
@@ -760,7 +799,7 @@ export class MockAgentBridge implements AgentBridge {
         this.syncIntervalMinutes = stored as SyncIntervalMinutes;
       }
     } catch {
-      // 读不到就用默认 240。
+      // 读不到就用默认 360。
     }
     return { minutes: this.syncIntervalMinutes };
   }

@@ -65,7 +65,7 @@ interface SyncProps {
 }
 
 function settingsElement({
-  syncInterval = 240 as SyncIntervalMinutes,
+  syncInterval = 360 as SyncIntervalMinutes,
   onSyncIntervalChange,
   onSyncNow,
   syncBusy = false,
@@ -120,10 +120,10 @@ describe("设置 › 节点配置同步", () => {
 
     expect(screen.getByText("节点配置同步")).toBeTruthy();
     const select = screen.getByLabelText("同步间隔") as HTMLSelectElement;
-    expect(select.value).toBe("240");
+    expect(select.value).toBe("360");
     expect(
       Array.from(select.options).map((option) => option.textContent),
-    ).toEqual(["手动", "30 分钟", "1 小时", "4 小时", "8 小时", "24 小时"]);
+    ).toEqual(["手动", "2 小时", "4 小时", "6 小时", "10 小时", "24 小时"]);
     expect(screen.getByRole("button", { name: "立即同步" })).toBeTruthy();
   });
 
@@ -132,11 +132,11 @@ describe("设置 › 节点配置同步", () => {
     renderSettings({ onSyncIntervalChange, onSyncNow: () => {} });
 
     fireEvent.change(screen.getByLabelText("同步间隔"), {
-      target: { value: "60" },
+      target: { value: "120" },
     });
 
     expect(onSyncIntervalChange).toHaveBeenCalledTimes(1);
-    expect(onSyncIntervalChange).toHaveBeenCalledWith(60);
+    expect(onSyncIntervalChange).toHaveBeenCalledWith(120);
   });
 
   it("同步中只按钮写「同步中…」，值槽保留上一次的时间", () => {

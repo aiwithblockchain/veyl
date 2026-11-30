@@ -74,7 +74,7 @@ beforeEach(() => {
   Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
   Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
   localStorage.setItem(SKIP_KEY, "1");
-  intervalMinutes = 30;
+  intervalMinutes = 120;
   syncImpl = async () => ({ servers: [SERVER], changed: [], failed: [] });
   defineMethod("myServerSync", vi.fn(() => syncImpl()));
   defineMethod("serverSyncIntervalGet", vi.fn(async () => ({ minutes: intervalMinutes })));
@@ -310,7 +310,7 @@ describe("节点配置同步", () => {
   }, 15_000);
 
   it("启动先同步一次：间隔非手动时挂载即跑", async () => {
-    intervalMinutes = 30;
+    intervalMinutes = 120;
     render(<App />);
     await waitForShell();
     await waitFor(() => expect(bridge.myServerAccount).toHaveBeenCalled());
@@ -323,7 +323,7 @@ describe("节点配置同步", () => {
 
   it("未登录：不启动同步、也不排定时", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    intervalMinutes = 30;
+    intervalMinutes = 120;
     vi.mocked(bridge.myServerAccount).mockResolvedValue({
       logged_in: false,
       email: null,
@@ -335,7 +335,7 @@ describe("节点配置同步", () => {
     render(<App />);
     await waitForShell();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await vi.advanceTimersByTimeAsync(120 * 60_000);
     });
     expect(bridge.myServerSync).not.toHaveBeenCalled();
   }, 15_000);
@@ -346,7 +346,7 @@ describe("节点配置同步", () => {
       ({ enabled }: { enabled: boolean }) =>
         useServerSync({
           bridge,
-          intervalMinutes: 30,
+          intervalMinutes: 120,
           enabled,
           accountEpoch: 0,
           onChanged,
@@ -368,12 +368,12 @@ describe("节点配置同步", () => {
   }, 15_000);
 
   it("迟到的间隔读取不覆盖用户刚选的档位", async () => {
-    let resolveGet!: (value: { minutes: 30 | 240 }) => void;
+    let resolveGet!: (value: { minutes: 120 | 360 }) => void;
     defineMethod(
       "serverSyncIntervalGet",
       vi.fn(
         () =>
-          new Promise<{ minutes: 30 | 240 }>((done) => {
+          new Promise<{ minutes: 120 | 360 }>((done) => {
             resolveGet = done;
           }),
       ),
@@ -390,29 +390,29 @@ describe("节点配置同步", () => {
     const select = (await within(settings).findByRole("combobox", {
       name: "同步间隔",
     })) as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: "30" } });
+    fireEvent.change(select, { target: { value: "120" } });
     await waitFor(() =>
       expect(
         (
           document.querySelector(".settings-sync__select") as HTMLSelectElement
         ).value,
-      ).toBe("30"),
+      ).toBe("120"),
     );
 
-    // 迟到的读取（240）落地，档位仍是用户选的 30。
+    // 迟到的读取（360）落地，档位仍是用户选的 120。
     await act(async () => {
-      resolveGet({ minutes: 240 });
+      resolveGet({ minutes: 360 });
     });
     await act(async () => {});
     expect(
       (document.querySelector(".settings-sync__select") as HTMLSelectElement)
         .value,
-    ).toBe("30");
+    ).toBe("120");
   }, 15_000);
 
   it("改间隔只重建定时器，不立即触发同步", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    intervalMinutes = 30;
+    intervalMinutes = 120;
     render(<App />);
     await waitForShell();
     await waitFor(() =>
@@ -425,16 +425,16 @@ describe("节点配置同步", () => {
     const select = (await within(settings).findByRole("combobox", {
       name: "同步间隔",
     })) as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: "60" } });
+    fireEvent.change(select, { target: { value: "240" } });
     await waitFor(() =>
-      expect(bridge.serverSyncIntervalSet).toHaveBeenCalledWith(60),
+      expect(bridge.serverSyncIntervalSet).toHaveBeenCalledWith(240),
     );
     await act(async () => {});
     expect(bridge.myServerSync).toHaveBeenCalledTimes(1);
 
-    // 新的 60 分钟周期到点才跑。
+    // 新的 4 小时周期到点才跑。
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      await vi.advanceTimersByTimeAsync(240 * 60_000);
     });
     await waitFor(() =>
       expect(bridge.myServerSync).toHaveBeenCalledTimes(2),
@@ -593,43 +593,43 @@ describe("节点配置同步", () => {
     fireEvent.click(within(settings).getByRole("tab", { name: "连接" }));
     const select = await openSyncSelect();
 
-    fireEvent.change(select, { target: { value: "60" } });
+    fireEvent.change(select, { target: { value: "240" } });
     await waitFor(() => expect(toastText()).toBe("同步间隔保存失败"));
     // 回退到读取到的旧档位，并标未保存。
-    expect(select.value).toBe("30");
+    expect(select.value).toBe("120");
     expect(screen.getByText("未保存")).toBeTruthy();
 
     // 下一次写入成功：档位更新、未保存清除。
     defineMethod(
       "serverSyncIntervalSet",
-      vi.fn(async () => ({ minutes: 60 })),
+      vi.fn(async () => ({ minutes: 240 })),
     );
-    fireEvent.change(select, { target: { value: "60" } });
-    await waitFor(() => expect(select.value).toBe("60"));
+    fireEvent.change(select, { target: { value: "240" } });
+    await waitFor(() => expect(select.value).toBe("240"));
     expect(screen.queryByText("未保存")).toBeNull();
   }, 15_000);
 
   it("首次读取间隔失败会重试一次", async () => {
-    intervalMinutes = 30;
+    intervalMinutes = 120;
     defineMethod(
       "serverSyncIntervalGet",
       vi
         .fn()
         .mockRejectedValueOnce({ code: "INTERNAL", message: "" })
-        .mockResolvedValueOnce({ minutes: 30 }),
+        .mockResolvedValueOnce({ minutes: 120 }),
     );
     render(<App />);
     await waitForShell();
     await waitFor(() =>
       expect(bridge.serverSyncIntervalGet).toHaveBeenCalledTimes(2),
     );
-    // 30 分钟档生效后启动首轮同步。
+    // 2 小时档生效后启动首轮同步。
     await waitFor(() =>
       expect(bridge.myServerSync).toHaveBeenCalledTimes(1),
     );
   }, 15_000);
 
-  it("读取间隔连续失败按 240，不写库", async () => {
+  it("读取间隔连续失败按 360，不写库", async () => {
     defineMethod(
       "serverSyncIntervalGet",
       vi.fn(async () => {
@@ -647,21 +647,21 @@ describe("节点配置同步", () => {
     const settings = screen.getByRole("dialog", { name: "设置" });
     fireEvent.click(within(settings).getByRole("tab", { name: "连接" }));
     const select = await openSyncSelect();
-    expect(select.value).toBe("240");
+    expect(select.value).toBe("360");
     expect(screen.queryByText("未保存")).toBeNull();
   }, 15_000);
 
   it("旧 set 的迟到成功不回写、迟到失败不弹提示", async () => {
-    intervalMinutes = 30;
-    let resolveFirst!: (value: { minutes: 30 | 60 }) => void;
+    intervalMinutes = 120;
+    let resolveFirst!: (value: { minutes: 120 | 240 }) => void;
     const setMock = vi.fn();
     setMock.mockImplementationOnce(
       () =>
-        new Promise<{ minutes: 30 | 60 }>((done) => {
+        new Promise<{ minutes: 120 | 240 }>((done) => {
           resolveFirst = done;
         }),
     );
-    setMock.mockImplementationOnce(async () => ({ minutes: 30 }));
+    setMock.mockImplementationOnce(async () => ({ minutes: 120 }));
     defineMethod("serverSyncIntervalSet", setMock);
     render(<App />);
     await waitForShell();
@@ -671,20 +671,20 @@ describe("节点配置同步", () => {
     fireEvent.click(within(settings).getByRole("tab", { name: "连接" }));
     const select = await openSyncSelect();
 
-    fireEvent.change(select, { target: { value: "60" } });
-    fireEvent.change(select, { target: { value: "30" } });
-    await waitFor(() => expect(select.value).toBe("30"));
+    fireEvent.change(select, { target: { value: "240" } });
+    fireEvent.change(select, { target: { value: "120" } });
+    await waitFor(() => expect(select.value).toBe("120"));
 
     // 第一次写入的迟到结果不应覆盖第二次。
     await act(async () => {
-      resolveFirst({ minutes: 60 });
+      resolveFirst({ minutes: 240 });
     });
     await act(async () => {});
-    expect(select.value).toBe("30");
+    expect(select.value).toBe("120");
     expect(toastText()).toBeNull();
     // 迟到的旧写入之后补发一次最新意图，保证最终落库是新档。
     expect(setMock).toHaveBeenCalledTimes(3);
-    expect(setMock.mock.calls[2][0]).toBe(30);
+    expect(setMock.mock.calls[2][0]).toBe(120);
   }, 15_000);
 
   it("成功同步记录 lastSyncedAt，失败不更新", async () => {
@@ -721,7 +721,7 @@ describe("节点配置同步", () => {
       (props: { accountEpoch: number; enabled: boolean }) =>
         useServerSync({
           bridge,
-          intervalMinutes: 30,
+          intervalMinutes: 120,
           enabled: props.enabled,
           accountEpoch: props.accountEpoch,
           onChanged,
@@ -747,7 +747,7 @@ describe("节点配置同步", () => {
   }, 15_000);
 
   it("旧 set 的迟到失败不弹提示", async () => {
-    intervalMinutes = 30;
+    intervalMinutes = 120;
     let rejectFirst!: (reason: unknown) => void;
     const setMock = vi.fn();
     setMock.mockImplementationOnce(
@@ -756,7 +756,7 @@ describe("节点配置同步", () => {
           rejectFirst = reject;
         }),
     );
-    setMock.mockImplementationOnce(async () => ({ minutes: 30 }));
+    setMock.mockImplementationOnce(async () => ({ minutes: 120 }));
     defineMethod("serverSyncIntervalSet", setMock);
     render(<App />);
     await waitForShell();
@@ -766,16 +766,16 @@ describe("节点配置同步", () => {
     fireEvent.click(within(settings).getByRole("tab", { name: "连接" }));
     const select = await openSyncSelect();
 
-    fireEvent.change(select, { target: { value: "60" } });
-    fireEvent.change(select, { target: { value: "30" } });
-    await waitFor(() => expect(select.value).toBe("30"));
+    fireEvent.change(select, { target: { value: "240" } });
+    fireEvent.change(select, { target: { value: "120" } });
+    await waitFor(() => expect(select.value).toBe("120"));
 
     await act(async () => {
       rejectFirst({ code: "INTERNAL", message: "" });
     });
     await act(async () => {});
     expect(toastText()).toBeNull();
-    expect(select.value).toBe("30");
+    expect(select.value).toBe("120");
   }, 15_000);
 
   it("初始列表失败后同步成功：列表恢复且可交互", async () => {
@@ -806,9 +806,9 @@ describe("节点配置同步", () => {
     expect(row.hasAttribute("disabled")).toBe(false);
   }, 15_000);
 
-  it("间隔 30 分钟：启动跑一次，到点再跑一次", async () => {
+  it("间隔 2 小时：启动跑一次，到点再跑一次", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    intervalMinutes = 30;
+    intervalMinutes = 120;
     render(<App />);
     await waitForShell();
     await waitFor(() =>
@@ -816,7 +816,7 @@ describe("节点配置同步", () => {
     );
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await vi.advanceTimersByTimeAsync(120 * 60_000);
     });
     await waitFor(() =>
       expect(bridge.myServerSync).toHaveBeenCalledTimes(2),
@@ -825,7 +825,7 @@ describe("节点配置同步", () => {
 
   it("后台超过间隔后回到前台补跑一次", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    intervalMinutes = 30;
+    intervalMinutes = 120;
     render(<App />);
     await waitForShell();
     // 启动首轮。
@@ -833,9 +833,9 @@ describe("节点配置同步", () => {
       expect(bridge.myServerSync).toHaveBeenCalledTimes(1),
     );
 
-    // 时间前移 31 分钟，但不推进定时器（模拟休眠）。
+    // 时间前移 121 分钟，但不推进定时器（模拟休眠）。
     await act(async () => {
-      vi.setSystemTime(Date.now() + 31 * 60_000);
+      vi.setSystemTime(Date.now() + 121 * 60_000);
     });
     Object.defineProperty(document, "visibilityState", {
       value: "visible",

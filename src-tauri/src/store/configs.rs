@@ -748,13 +748,18 @@ pub fn list_nodes_by_source(conn: &Connection, source: &str) -> StoreResult<Vec<
 
 /// 引用过种子节点的配置：种子刷新新增节点时自动绑到这些配置上。
 pub fn config_ids_with_seed_nodes(conn: &Connection) -> StoreResult<Vec<String>> {
+    config_ids_with_source(conn, SOURCE_SEED)
+}
+
+/// 引用了某个来源节点的全部配置。按来源一刀切，供刷新对齐当前节点用。
+pub fn config_ids_with_source(conn: &Connection, source: &str) -> StoreResult<Vec<String>> {
     let mut statement = conn.prepare(
         "SELECT DISTINCT cn.config_id
            FROM config_nodes cn
            JOIN nodes n ON n.id = cn.node_id
           WHERE n.source = ?1",
     )?;
-    let rows = statement.query_map(params![SOURCE_SEED], |row| row.get::<_, String>(0))?;
+    let rows = statement.query_map(params![source], |row| row.get::<_, String>(0))?;
     rows.collect::<Result<Vec<_>, _>>().map_err(StoreError::from)
 }
 

@@ -902,17 +902,28 @@ pub async fn my_server_sync() -> Result<Value, Value> {
 }
 
 const SERVER_SYNC_INTERVAL_KEY: &str = "server_sync_interval_minutes";
-const SERVER_SYNC_INTERVAL_DEFAULT: u16 = 240;
-const SERVER_SYNC_INTERVALS: [u16; 6] = [0, 30, 60, 240, 480, 1440];
+pub(crate) const SERVER_SYNC_INTERVAL_DEFAULT: u16 = 360;
+pub(crate) const SERVER_SYNC_INTERVALS: [u16; 6] = [0, 120, 240, 360, 600, 1440];
 
-fn parse_sync_interval(minutes: Option<&str>) -> u16 {
+pub(crate) fn parse_sync_interval(minutes: Option<&str>) -> u16 {
     minutes
         .and_then(|value| value.trim().parse::<u16>().ok())
         .filter(|value| SERVER_SYNC_INTERVALS.contains(value))
         .unwrap_or(SERVER_SYNC_INTERVAL_DEFAULT)
 }
 
-/// 节点配置同步间隔（仅 UI，契约 §7.29）。读不写库：缺失或存库值非法都按 240。
+/// 供后端刷新循环使用：直接读设置，不经过 Tauri 命令。
+pub(crate) fn sync_interval_minutes(store: &crate::store::Store) -> u16 {
+    let raw = {
+        let conn = store.conn();
+        crate::store::settings::get(&conn, SERVER_SYNC_INTERVAL_KEY)
+            .ok()
+            .flatten()
+    };
+    parse_sync_interval(raw.as_deref())
+}
+
+/// 节点配置同步间隔（仅 UI，契约 §7.29）。读不写库：缺失或存库值非法都按 360。
 #[tauri::command]
 pub async fn server_sync_interval_get() -> Result<Value, Value> {
     let Some(store) = crate::store::global() else {
@@ -932,7 +943,7 @@ pub async fn server_sync_interval_get() -> Result<Value, Value> {
     Ok(json!({ "minutes": parse_sync_interval(raw.as_deref()) }))
 }
 
-/// 节点配置同步间隔（仅 UI，契约 §7.29）。只认 0/30/60/240/480/1440，先写库成功再返回。
+/// 节点配置同步间隔（仅 UI，契约 §7.29）。只认 0/120/240/360/600/1440，先写库成功再返回。
 #[tauri::command]
 pub async fn server_sync_interval_set(minutes: Value) -> Result<Value, Value> {
     let minutes = minutes
@@ -960,6 +971,64 @@ pub async fn server_sync_interval_set(minutes: Value) -> Result<Value, Value> {
         return Err(command_error("INTERNAL", "", Value::Null));
     }
     Ok(json!({ "minutes": minutes }))
+}
+
+/// 公开免费节点状态（仅 UI，契约 §7.38）。只读：不联网、不写库。
+#[tauri::command]
+pub async fn community_nodes_status() -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    Ok(crate::community_nodes::status(&store))
+}
+
+/// 写入同意状态（仅 UI，契约 §7.38）。只写设置，不联网；导入由 `community_nodes_refresh` 完成。
+#[tauri::command]
+pub async fn community_nodes_consent_set(consent: Value) -> Result<Value, Value> {
+    let Some(consent) = consent.as_bool() else {
+        return Err(command_error(
+            "INVALID_ARGUMENT",
+            "",
+            json!({ "reason": "invalid_consent" }),
+        ));
+    };
+    let Some(store) = crate::store::global() else {
+        log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    {
+        let conn = store.conn();
+        if crate::community_nodes::set_consent(&conn, consent).is_err() {
+            log::warn!("[community_nodes] code=INTERNAL reason=store_error");
+            return Err(command_error("INTERNAL", "", Value::Null));
+        }
+    }
+    Ok(crate::community_nodes::status(&store))
+}
+
+/// 撤销同意（仅 UI，契约 §7.38）：删除全部公开节点、配置关联与凭据，停止刷新。
+#[tauri::command]
+pub async fn community_nodes_revoke() -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    crate::community_nodes::revoke(&store).map_err(|error| {
+        log::warn!("[community_nodes] code=INTERNAL reason=revoke_failed");
+        command_error("INTERNAL", &error.to_string(), json!({ "reason": "revoke_failed" }))
+    })
+}
+
+/// 立即刷新公开节点（仅 UI，契约 §7.38）。未同意时不联网，返回 `not_consented`。
+#[tauri::command]
+pub async fn community_nodes_refresh() -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    let outcome = crate::community_nodes::refresh(&store).await;
+    Ok(crate::community_nodes::outcome_json(&outcome))
 }
 
 /// 界面「智能修复」：与 AI 工具 `NodeRotateCredentials` 共用同一个执行入口
@@ -4744,7 +4813,7 @@ mod server_sync_settings_tests {
         }
     }
 
-    /// 缺失/非法都读 240；只认六个合法值，写入后可再读出。
+    /// 缺失/非法都读 360（6 小时）；只认六个合法值，写入后可再读出。
     #[tokio::test]
     async fn interval_defaults_validates_and_persists() {
         install_store();
@@ -4756,8 +4825,8 @@ mod server_sync_settings_tests {
         }
         assert_eq!(
             server_sync_interval_get().await.unwrap()["minutes"],
-            json!(240),
-            "缺失按 240"
+            json!(360),
+            "缺失按 360"
         );
 
         {
@@ -4766,22 +4835,23 @@ mod server_sync_settings_tests {
         }
         assert_eq!(
             server_sync_interval_get().await.unwrap()["minutes"],
-            json!(240),
-            "存库非法值按 240"
+            json!(360),
+            "存库非法值按 360"
         );
 
-        for invalid in [json!(7), json!(5), json!(15)] {
+        // 30 / 60 / 480 是旧档位，现在按非法处理、读回落默认。
+        for invalid in [json!(7), json!(5), json!(15), json!(30), json!(60), json!(480)] {
             let error = server_sync_interval_set(invalid.clone()).await.unwrap_err();
             assert_eq!(error["code"], "INVALID_ARGUMENT");
             assert_eq!(error["details"]["reason"], "invalid_interval");
             assert_eq!(
                 server_sync_interval_get().await.unwrap()["minutes"],
-                json!(240),
+                json!(360),
                 "非法入参不能改库：{invalid}"
             );
         }
 
-        for legal in [0u16, 30, 60, 240, 480, 1440] {
+        for legal in [0u16, 120, 240, 360, 600, 1440] {
             assert_eq!(
                 server_sync_interval_set(json!(legal)).await.unwrap()["minutes"],
                 json!(legal)

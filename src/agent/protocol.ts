@@ -6,7 +6,7 @@
  * `AGENT_EVENTS.*`，不得出现事件名字符串字面量（契约 §9.1）。
  */
 
-export const CONTRACT_VERSION = "2.27.0" as const;
+export const CONTRACT_VERSION = "2.28.0" as const;
 
 export const AGENT_EVENTS = {
   messageChunk: "message-chunk",
@@ -587,7 +587,7 @@ export interface NodeSummary {
   port: number;
   method: string;
   protocol: "shadowsocks";
-  source: "seed" | "url" | "manual" | "owned";
+  source: "seed" | "url" | "manual" | "owned" | "community";
   created_at: number;
 }
 
@@ -720,8 +720,51 @@ export interface ConfigChangedPayload {
   emitted_at: string;
 }
 
+/** 公开免费节点的同意与状态（`community_nodes_status`）。 */
+export interface CommunityNodesStatus {
+  consented: boolean;
+  node_count: number;
+  /** 最近一次成功检查的 ISO 时间；从没成功过为 null。 */
+  checked_at: string | null;
+  source: string;
+}
+
+export type CommunityNodesRefreshState =
+  | "updated"
+  | "unchanged"
+  | "offline"
+  | "not_consented";
+
+/** 立即刷新的结局；与种子刷新同构，UI 可走同一套分支。 */
+export type CommunityNodesRefreshData =
+  | {
+      state: "updated";
+      node_count: number;
+      added: number;
+      removed: number;
+      removed_node_name: string | null;
+      replacement_node_name: string | null;
+    }
+  | { state: "unchanged"; node_count: number }
+  | {
+      state: "offline";
+      cached: boolean;
+      message: string;
+      reason: "offline" | "invalid_content" | "local_write";
+    }
+  | { state: "not_consented" };
+
+/** 撤销同意：删掉的节点数与被换掉的当前节点。 */
+export interface CommunityNodesRevokeData {
+  removed: number;
+  removed_node_name: string | null;
+  replacement_node_name: string | null;
+}
+
 export type NodeListChangedReason =
   | "seed_refreshed"
+  | "community_refreshed"
+  | "community_revoked"
   | "url_import"
   | "manual_create"
   | "node_deleted"

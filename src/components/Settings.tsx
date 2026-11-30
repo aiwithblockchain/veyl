@@ -706,7 +706,7 @@ export function Settings({
   point = null,
   account = null,
   trapPaused = false,
-  syncInterval = 30,
+  syncInterval = 360,
   onSyncIntervalChange,
   onSyncNow,
   syncBusy = false,
@@ -2266,10 +2266,7 @@ export function Settings({
                   }
                 >
                   <option value={0}>{t("settings.sync.manual")}</option>
-                  <option value={30}>
-                    {t("settings.sync.minutes", { count: 30 })}
-                  </option>
-                  {([1, 4, 8, 24] as const).map((hours) => (
+                  {([2, 4, 6, 10, 24] as const).map((hours) => (
                     <option key={hours} value={hours * 60}>
                       {t("settings.sync.hours", { count: hours })}
                     </option>

@@ -237,11 +237,45 @@ pub async fn refresh(store: &Store, running: bool, force: bool) -> RefreshOutcom
     .await
 }
 
+/// 同 [`refresh`]，但刷新节奏由调用方给（设置里的「节点刷新」间隔）。
+///
+/// 间隔只影响「多久算到期」这一个门槛；`force` 仍然跳过它。手动与启动路径
+/// 继续走 [`refresh`] / [`refresh_with`]，语义不变。
+pub async fn refresh_with_interval(
+    store: &Store,
+    running: bool,
+    force: bool,
+    interval: Duration,
+) -> RefreshOutcome {
+    let sources = vec![source_url()];
+    refresh_with_cadence(store, running, force, interval, sources, |url, etag| {
+        let url = url.to_string();
+        async move { public_http::get(&url, etag.as_deref(), MAX_SEED_BYTES).await }
+    })
+    .await
+}
+
 /// 同 [`refresh`]，但把「源列表」与「发请求」抽出来，测试可以注入假的响应。
 async fn refresh_with<F, Fut>(
     store: &Store,
     running: bool,
     force: bool,
+    sources: Vec<String>,
+    fetch: F,
+) -> RefreshOutcome
+where
+    F: Fn(&str, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<crate::public_http::PublicResponse, String>>,
+{
+    refresh_with_cadence(store, running, force, REFRESH_INTERVAL, sources, fetch).await
+}
+
+/// 带显式节奏的刷新实现。`cadence` 取代固定的 `REFRESH_INTERVAL` 参与到期判断。
+pub(crate) async fn refresh_with_cadence<F, Fut>(
+    store: &Store,
+    running: bool,
+    force: bool,
+    cadence: Duration,
     sources: Vec<String>,
     fetch: F,
 ) -> RefreshOutcome
@@ -273,7 +307,7 @@ where
 
     if !force && content_ok {
         if let Some(row) = &current {
-            if now.saturating_sub(row.checked_at) < REFRESH_INTERVAL.as_millis() as i64 {
+            if now.saturating_sub(row.checked_at) < cadence.as_millis() as i64 {
                 return RefreshOutcome::Unchanged {
                     node_count: row.node_count,
                 };
@@ -707,7 +741,7 @@ fn sync_seed_nodes(store: &Store, seed_nodes: &[SeedNode]) -> Result<SeedSync, S
 }
 
 /// 当前节点被种子刷新换掉后，通知 UI 更新这套配置的摘要。
-fn emit_config_updated(store: &Store, config_id: &str) {
+pub(crate) fn emit_config_updated(store: &Store, config_id: &str) {
     let (config, node_count, active_id) = {
         let conn = store.conn();
         (

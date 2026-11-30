@@ -101,6 +101,9 @@ import type {
   Category,
   ConfigDetail,
   ConfigRouteMode,
+  CommunityNodesRefreshData,
+  CommunityNodesRevokeData,
+  CommunityNodesStatus,
   NodeCreateInput,
   NodeAttachInput,
   NodeAttachResult,
@@ -813,7 +816,7 @@ function normalizeMyServerFailure(value: unknown): MyServerFailure | null {
   };
 }
 
-const SYNC_INTERVALS = new Set<number>([0, 30, 60, 240, 480, 1440]);
+const SYNC_INTERVALS = new Set<number>([0, 120, 240, 360, 600, 1440]);
 
 const MY_SERVER_EVENT_CODES = new Set<MyServerEventCode>([
   "order.confirmed",
@@ -871,6 +874,99 @@ function normalizeSyncInterval(value: unknown): SyncIntervalMinutes | null {
   return typeof value === "number" && SYNC_INTERVALS.has(value)
     ? (value as SyncIntervalMinutes)
     : null;
+}
+
+const COMMUNITY_REFRESH_STATES = new Set([
+  "updated",
+  "unchanged",
+  "offline",
+  "not_consented",
+]);
+
+function normalizeCommunityStatus(value: unknown): CommunityNodesStatus {
+  if (!value || typeof value !== "object") serverDataError();
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.consented !== "boolean" || typeof raw.node_count !== "number") {
+    serverDataError();
+  }
+  const checked = raw.checked_at;
+  if (checked !== null && typeof checked !== "string") serverDataError();
+  return {
+    consented: raw.consented,
+    node_count: raw.node_count,
+    checked_at: checked ?? null,
+    source: typeof raw.source === "string" ? raw.source : "",
+  };
+}
+
+function normalizeCommunityRefresh(value: unknown): CommunityNodesRefreshData {
+  if (!value || typeof value !== "object") serverDataError();
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.state !== "string" || !COMMUNITY_REFRESH_STATES.has(raw.state)) {
+    serverDataError();
+  }
+  const number = (key: string): number | undefined =>
+    typeof raw[key] === "number" ? (raw[key] as number) : undefined;
+  const text = (key: string): string | null | undefined => {
+    const item = raw[key];
+    return item === null || typeof item === "string" ? item : undefined;
+  };
+  switch (raw.state) {
+    case "updated": {
+      const nodeCount = number("node_count");
+      const added = number("added");
+      const removed = number("removed");
+      if (nodeCount === undefined || added === undefined || removed === undefined) {
+        serverDataError();
+      }
+      return {
+        state: "updated",
+        node_count: nodeCount,
+        added,
+        removed,
+        removed_node_name: text("removed_node_name") ?? null,
+        replacement_node_name: text("replacement_node_name") ?? null,
+      };
+    }
+    case "unchanged": {
+      const nodeCount = number("node_count");
+      if (nodeCount === undefined) serverDataError();
+      return { state: "unchanged", node_count: nodeCount };
+    }
+    case "offline": {
+      const reason = raw.reason;
+      if (
+        reason !== "offline" &&
+        reason !== "invalid_content" &&
+        reason !== "local_write"
+      ) {
+        serverDataError();
+      }
+      return {
+        state: "offline",
+        cached: raw.cached === true,
+        message: typeof raw.message === "string" ? raw.message : "",
+        reason,
+      };
+    }
+    default:
+      return { state: "not_consented" };
+  }
+}
+
+function normalizeCommunityRevoke(value: unknown): CommunityNodesRevokeData {
+  if (!value || typeof value !== "object") serverDataError();
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.removed !== "number") serverDataError();
+  return {
+    removed: raw.removed,
+    removed_node_name:
+      typeof raw.removed_node_name === "string" ? raw.removed_node_name : null,
+    replacement_node_name:
+      typeof raw.replacement_node_name === "string"
+        ? raw.replacement_node_name
+        : null,
+  };
 }
 
 /** 变化条目逐字段校验；形状不对的条目丢弃，不猜默认值。 */
@@ -1779,6 +1875,24 @@ export class TauriAgentBridge implements AgentBridge {
     const saved = normalizeSyncInterval(raw?.minutes);
     if (saved === null) serverDataError();
     return { minutes: saved };
+  }
+
+  async communityNodesStatus(): Promise<CommunityNodesStatus> {
+    return normalizeCommunityStatus(await call<unknown>("community_nodes_status"));
+  }
+
+  async communityNodesConsentSet(consent: boolean): Promise<CommunityNodesStatus> {
+    return normalizeCommunityStatus(
+      await call<unknown>("community_nodes_consent_set", { consent }),
+    );
+  }
+
+  async communityNodesRevoke(): Promise<CommunityNodesRevokeData> {
+    return normalizeCommunityRevoke(await call<unknown>("community_nodes_revoke"));
+  }
+
+  async communityNodesRefresh(): Promise<CommunityNodesRefreshData> {
+    return normalizeCommunityRefresh(await call<unknown>("community_nodes_refresh"));
   }
 
   async myServerGet(serverId: string): Promise<MyServer> {

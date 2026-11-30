@@ -6,6 +6,9 @@ import type {
   ConfigDetail,
   ConfigRouteMode,
   ConfigSummary,
+  CommunityNodesRefreshData,
+  CommunityNodesRevokeData,
+  CommunityNodesStatus,
   NodeCreateInput,
   NodeAttachInput,
   NodeAttachResult,
@@ -29,6 +32,11 @@ import type {
 } from "./protocol";
 
 export type { NodeAttachInput, NodeAttachResult, NodeForgetInput, NodeForgetResult, NodeRemoveInput, NodeRemoveResult, NodeUpdateInput, NodeUpdateResult, TrialStatusData } from "./protocol";
+export type {
+  CommunityNodesRefreshData,
+  CommunityNodesRevokeData,
+  CommunityNodesStatus,
+} from "./protocol";
 
 export type BridgeMode = "tauri" | "mock";
 
@@ -764,7 +772,7 @@ export interface MyServer {
 }
 
 /** 节点配置同步间隔；0 = 手动，不跑定时任务。 */
-export type SyncIntervalMinutes = 0 | 30 | 60 | 240 | 480 | 1440;
+export type SyncIntervalMinutes = 0 | 120 | 240 | 360 | 600 | 1440;
 
 /** 一次同步中端口或密码发生变化的节点；只给事实，不给值。 */
 export interface ServerSyncChanged {
@@ -1217,12 +1225,20 @@ export interface AgentBridge {
   myServerList(): Promise<MyServerList>;
   /** 批量同步节点配置：拉列表 + 逐台取凭据落库；单台失败不影响整批。 */
   myServerSync(): Promise<ServerSyncData>;
-  /** 读取同步间隔；缺失或非法时 Host 按 30 返回。 */
+  /** 读取同步间隔；缺失或非法时 Host 按 360（6 小时）返回。 */
   serverSyncIntervalGet(): Promise<{ minutes: SyncIntervalMinutes }>;
-  /** 保存同步间隔；只接受 0 / 5 / 15 / 30 / 60。 */
+  /** 保存同步间隔；只接受 0 / 120 / 240 / 360 / 600 / 1440。 */
   serverSyncIntervalSet(
     minutes: SyncIntervalMinutes,
   ): Promise<{ minutes: SyncIntervalMinutes }>;
+  /** 公开免费节点：同意状态、节点数与最近一次检查时间（只读，不联网）。 */
+  communityNodesStatus(): Promise<CommunityNodesStatus>;
+  /** 写入同意状态；只写设置，不联网。首次导入由 `communityNodesRefresh` 完成。 */
+  communityNodesConsentSet(consent: boolean): Promise<CommunityNodesStatus>;
+  /** 撤销同意：删除全部公开节点、关联与凭据，并停止刷新。 */
+  communityNodesRevoke(): Promise<CommunityNodesRevokeData>;
+  /** 立即刷新公开节点；未同意时不联网，返回 `not_consented`。 */
+  communityNodesRefresh(): Promise<CommunityNodesRefreshData>;
   myServerGet(serverId: string): Promise<MyServer>;
   /** 创建记录时间线（2.63.0）：只读历史，不落本地库、不注册 AI 工具。 */
   myServerEvents(serverId: string): Promise<MyServerEvents>;
