@@ -5,13 +5,13 @@
 
 ## 0. 准备
 
-**启动（Proxy 模式即可覆盖除 TUN 外的全部步骤）**
+**启动（统一用这条；它会先结束旧实例）**
 
 ```bash
-npm run app:dev
+bash scripts/dev/tun-dev.sh --kill-existing
 ```
 
-日志随输出落到 `build/logs/dev-<时间戳>.log`；下文「日志证据」都在这个文件里搜。TUN 相关可另用 `bash scripts/dev/tun-dev.sh`，本验收不强制。
+构建 → 签名 → 装进 `/Applications` → 前台启动；日志在 `build/logs/tun-dev-<时间戳>.log`，下文「日志证据」都在这个文件里搜。
 
 **数据库**：`~/.veyl/veyl.db`（改动前先备份）
 
