@@ -1,7 +1,7 @@
 # 订阅实体化与节点更新计划
 
 > 日期：2026-11-30
-> 状态：阶段 1（1a / 1b / 1c）已完成；阶段 2 方案已定，**暂停在用户监督点**（见 §0.1）
+> 状态：阶段 1（1a / 1b / 1c）已完成；阶段 2 进行中（用户恢复监督后继续，Mira 设计评审已回收并按结论修订）
 > 决策：先做订阅实体化；`CatalogRefresh` / `DefaultProfileStatus` 的改造延后到阶段 3
 
 ---
@@ -48,7 +48,7 @@
 | Mira | 设计评审：0 档语义、开关×前置组合矩阵、进度事件是否够、重复点击/与定时撞车 | 只评审 |
 | Raul | 实现评审：契约/实现一致、并发闸门、日志无敏感信息 | 实现完成后 |
 
-**当前进度（暂停点，2026-11-30）**：工作区里已有**未提交**的阶段 2 产物，用户要求暂停监督、暂不评审/测试/提交。
+**当前进度（2026-11-30，用户恢复监督后继续）**：Mira 设计评审已回收（详见下），PM 已按结论定稿全部口径；Wen 正在改设计文档与契约（commands 2.101.0 / events 2.30.0），Evan 同步按结论修订实现；Ivo 待契约更新后开工。工作区产物仍**未提交**，测试未跑。
 
 - Wen：已写 `docs/design/node-refresh-unified.md`（新，未跟踪），并改了 `docs/contracts/commands.md`（2.101.0）、`events.md`（2.30.0）、`routing.md`、`data-model.md` 与契约检查器。
 - Evan：已实现 `src-tauri/src/node_refresh.rs`（新，未跟踪）、`agent/commands.rs` 的 `node_refresh_all`、`lib.rs` 循环收敛（删除 `first` 与 5 分钟启动延迟）、`community_nodes::last_checked_at`、`store/subscriptions::distinct_node_count`。
