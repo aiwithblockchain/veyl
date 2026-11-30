@@ -1444,6 +1444,16 @@ async function agentEnroll(request: Request, env: ServersEnv): Promise<Response>
   // TTL 内重放（agent 丢了 state.json / 首次 enroll 响应丢失）：换发新 server_token，
   // 复用上一次下发的凭据；不做「一次性」拒绝，否则这台机器永久失管。
   if (activated) {
+    // 已激活机器的入网令牌是永久恢复凭据：拿到它就能换发 server_token、拉端口密码、
+    // 冒充节点上报。校验来源 IP 降低令牌被复制滥用的风险；缺任何一侧就放行，
+    // 不能因为本地 dev / 测试环境没有真实来源 IP 把机器锁死。
+    const originIp = (request.headers.get("cf-connecting-ip") ?? "").trim();
+    if (row.ip && originIp && originIp !== row.ip) {
+      console.warn(
+        `[servers] agent_enroll_rejected server=${row.id} reason=origin_ip_mismatch origin=${originIp} expected=${row.ip}`,
+      );
+      return agentJson({ ok: false, reason: "origin_ip_mismatch" }, 403);
+    }
     return reEnroll(env, row, singbox, csr);
   }
 

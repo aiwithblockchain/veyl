@@ -8,6 +8,7 @@ import { FakeD1 } from "./helpers/fakeD1";
 const ACCOUNT = "acct_agent000000000000000";
 const DEVICE = "dev_agent000000000000000";
 const SERVER = "srv_agent00000000000000";
+const SERVER_IP = "203.0.113.10";
 const ENROLL_TOKEN = "enr_agent000000000000";
 const ENC_KEY = "A".repeat(43);
 
@@ -44,7 +45,7 @@ function seedServer(db: FakeD1, state = "booting") {
     monthly_usd: 6,
     state,
     node_port: 30412,
-    ip: "203.0.113.10",
+    ip: SERVER_IP,
     node_id: null,
     enrollment_hash: null,
     enrollment_expires_at: null,
@@ -117,10 +118,13 @@ async function seedAgentToken(db: FakeD1, token = "agt_known"): Promise<string> 
   return token;
 }
 
-function enrollRequest() {
+/** 默认带上与 servers.ip 一致的来源 IP；传 null 模拟本地/测试环境缺头。 */
+function enrollRequest(token = ENROLL_TOKEN, ip: string | null = SERVER_IP) {
+  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  if (ip !== null) headers["cf-connecting-ip"] = ip;
   return new Request("https://example.com/v1/agent/enroll", {
     method: "POST",
-    headers: { authorization: `Bearer ${ENROLL_TOKEN}` },
+    headers,
   });
 }
 
@@ -288,6 +292,60 @@ describe("POST /v1/agent/enroll", () => {
     expect(typeof body.server_token).toBe("string");
     expect(db.rows("servers")[0].state).not.toBe("destroyed");
     expect(db.rows("servers")[0].destroyed_at).toBeNull();
+  });
+
+  it("已激活机器换 IP 重入网：403 origin_ip_mismatch，令牌与机器都不动", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    const before = db.rows("servers")[0].server_token_hash;
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handleServers(enrollRequest(ENROLL_TOKEN, "198.51.100.9"), env as never);
+      expect(res?.status).toBe(403);
+      const body = (await res!.json()) as { ok: boolean; reason: string };
+      expect(body).toEqual({ ok: false, reason: "origin_ip_mismatch" });
+      // 响应体不回显期望 IP。
+      expect(JSON.stringify(body)).not.toContain(SERVER_IP);
+
+      expect(db.rows("servers")[0].server_token_hash).toBe(before);
+      expect(db.rows("servers")[0].destroyed_at).toBeNull();
+
+      const logged = warn.mock.calls.map(([line]) => String(line)).join("\n");
+      expect(logged).toContain("reason=origin_ip_mismatch");
+      expect(logged).toContain(`server=${SERVER}`);
+      expect(logged).toContain("198.51.100.9");
+      expect(logged).toContain(`expected=${SERVER_IP}`);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("servers.ip 为空时放行重入网，不锁死机器", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].ip = null;
+
+    const res = await handleServers(enrollRequest(ENROLL_TOKEN, "198.51.100.9"), env as never);
+    expect(res?.status).toBe(200);
+  });
+
+  it("缺少 CF-Connecting-IP 时放行（本地/测试环境）", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+
+    const res = await handleServers(enrollRequest(ENROLL_TOKEN, null), env as never);
+    expect(res?.status).toBe(200);
   });
 
   it("未激活且 enrollment 过期：409 expired 并销毁（建机没成功的即时清理）", async () => {
