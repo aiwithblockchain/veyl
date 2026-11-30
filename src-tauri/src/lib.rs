@@ -76,10 +76,11 @@ fn catalog_base_url(store: &Store) -> String {
 /// 缓存的键与结构由 `community_nodes` 拥有（`{ checked_at }`），这里只读一行设置，
 /// 不重复实现它的缓存逻辑。
 fn community_checked_at(store: &Store) -> Option<i64> {
-    const CACHE_KEY: &str = "community_nodes_cache";
     let raw = {
         let conn = store.conn();
-        crate::store::settings::get(&conn, CACHE_KEY).ok().flatten()
+        crate::store::settings::get(&conn, crate::community_nodes::CACHE_SETTINGS_KEY)
+            .ok()
+            .flatten()
     };
     let Some(raw) = raw else {
         return None;

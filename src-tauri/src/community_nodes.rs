@@ -24,7 +24,9 @@ pub const COMMUNITY_URL: &str = "https://radarhub.top/sing-box.json";
 /// 同意状态；`"1"` = 已同意。缺失或其它值一律视为未同意。
 pub const CONSENT_KEY: &str = "community_nodes_consent";
 /// 缓存元数据（一条 JSON）：`{ etag, checked_at, node_count, content_sha256 }`。
-const CACHE_KEY: &str = "community_nodes_cache";
+///
+/// `lib.rs` 的刷新调度也要读它判到期，键只在这里定义一处。
+pub(crate) const CACHE_SETTINGS_KEY: &str = "community_nodes_cache";
 const MAX_BYTES: usize = 1024 * 1024;
 /// `sync_nodes` 的内部哨兵：刷新途中用户撤销了同意，本次内容必须丢弃。
 const CONSENT_REVOKED: &str = "consent_revoked";
@@ -102,7 +104,7 @@ fn content_sha256(bytes: &[u8]) -> String {
 }
 
 fn load_meta(conn: &rusqlite::Connection) -> CacheMeta {
-    settings::get(conn, CACHE_KEY)
+    settings::get(conn, CACHE_SETTINGS_KEY)
         .ok()
         .flatten()
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -112,30 +114,30 @@ fn load_meta(conn: &rusqlite::Connection) -> CacheMeta {
 fn save_meta(conn: &rusqlite::Connection, meta: &CacheMeta) -> StoreResult<()> {
     let text = serde_json::to_string(meta)
         .map_err(|error| StoreError::Invalid(format!("缓存元数据不是合法 JSON：{error}")))?;
-    settings::set(conn, CACHE_KEY, &text)
+    settings::set(conn, CACHE_SETTINGS_KEY, &text)
 }
 
-/// 本地是否还有可用的收集结果：有行、且密码还能取到。
+/// 本地是否还有可用的收集结果：有行、且**每一条**密码都还能取到。
 ///
-/// 只看行会在 `secrets.enc` 丢失时误判成「有缓存」，从此不再重写密码。
+/// 只抽查第一条会在部分密钥丢失时误判成「有缓存」，带 ETag 拿到 304，
+/// 缺的那几条密码就永远不重写。逐条检查的成本与刷新频率相比可以接受。
 fn cached_available(store: &Store) -> bool {
-    let (rows, first_ref) = {
+    let references: Vec<String> = {
         let conn = store.conn();
         match configs::list_nodes_by_source(&conn, configs::SOURCE_COMMUNITY) {
-            Ok(rows) => (
-                rows.len(),
-                rows.first().map(|node| node.password_ref.clone()),
-            ),
-            Err(_) => (0, None),
+            Ok(rows) => rows.into_iter().map(|node| node.password_ref).collect(),
+            Err(error) => {
+                log::warn!("读取公开节点失败，按没有缓存处理：{error}");
+                return false;
+            }
         }
     };
-    if rows == 0 {
+    if references.is_empty() {
         return false;
     }
-    match first_ref {
-        Some(reference) => matches!(crate::secrets::get_secret(&reference), Ok(Some(_))),
-        None => false,
-    }
+    references
+        .iter()
+        .all(|reference| matches!(crate::secrets::get_secret(reference), Ok(Some(_))))
 }
 
 /// 拉取并整组替换。前提：用户已同意。由调度器决定调用节奏，这里不做时间门槛。
@@ -215,6 +217,10 @@ where
                 log::warn!("公开节点缓存时间写入失败：{error}");
             }
         }
+        log::debug!(
+            "公开节点刷新：state=unchanged source=304 node_count={}",
+            meta.node_count
+        );
         return Outcome::Unchanged {
             node_count: meta.node_count,
         };
@@ -234,6 +240,21 @@ where
         }
     };
     let node_count = subscription.nodes.len() as i64;
+    // 跳过汇总只记原因与数量：不含名称、地址或任何凭据。
+    let mut skip_counts: std::collections::BTreeMap<&'static str, usize> =
+        std::collections::BTreeMap::new();
+    for skip in &subscription.skipped {
+        *skip_counts.entry(skip.reason.as_str()).or_insert(0) += 1;
+    }
+    let skip_summary = skip_counts
+        .iter()
+        .map(|(reason, count)| format!("{reason}={count}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    log::info!(
+        "公开节点解析完成：nodes={node_count} skipped={} {skip_summary}",
+        subscription.skipped.len()
+    );
 
     if meta.content_sha256.as_deref() == Some(hash.as_str()) && cached {
         let now = crate::store::now_ms();
@@ -246,10 +267,11 @@ where
                 log::warn!("公开节点缓存时间写入失败：{error}");
             }
         }
+        log::debug!("公开节点刷新：state=unchanged source=hash node_count={node_count}");
         return Outcome::Unchanged { node_count };
     }
 
-    let sync = match sync_nodes(store, &subscription.nodes) {
+    let sync = match sync_nodes(store, &subscription.nodes, !cached) {
         Ok(sync) => sync,
         Err(error) if error == CONSENT_REVOKED => {
             log::info!("刷新期间用户撤销了同意，本次内容不落库");
@@ -282,9 +304,9 @@ where
     for config_id in &sync.updated_configs {
         crate::seed::emit_config_updated(store, config_id);
     }
-    if !changed_ids.is_empty() {
-        crate::seed::emit_node_list_changed(store, "community_refreshed", None, &changed_ids);
-    }
+    // 无条件发：改名不会进 `changed`，但名称已经变了，前端要靠这条事件重载列表。
+    // 内容没变的两条早退分支（304 / 哈希相同）在更早处返回，不会走到这里。
+    crate::seed::emit_node_list_changed(store, "community_refreshed", None, &changed_ids);
     log::info!("公开免费节点已更新：{node_count} 个");
 
     Outcome::Updated {
@@ -305,7 +327,13 @@ struct Sync {
     updated_configs: Vec<String>,
 }
 
-fn sync_nodes(store: &Store, parsed: &[ParsedNode]) -> Result<Sync, String> {
+/// `rewrite_existing`：本地凭据不全（`cached` 为假）时连已存在节点的密文也重写一遍；
+/// 正常刷新只给新增节点写，避免每次刷新多写几百条。
+fn sync_nodes(
+    store: &Store,
+    parsed: &[ParsedNode],
+    rewrite_existing: bool,
+) -> Result<Sync, String> {
     let conn = store.conn();
     let existing = configs::list_nodes_by_source(&conn, configs::SOURCE_COMMUNITY)
         .map_err(|error| error.to_string())?;
@@ -323,7 +351,8 @@ fn sync_nodes(store: &Store, parsed: &[ParsedNode]) -> Result<Sync, String> {
         .map(|node| (node.id.clone(), node))
         .collect();
 
-    let previous_current = previous_current(&conn, &targets);
+    let previous_current =
+        previous_current(&conn, &targets).map_err(|error| error.to_string())?;
     let active_id = configs::active(&conn)
         .ok()
         .flatten()
@@ -331,7 +360,8 @@ fn sync_nodes(store: &Store, parsed: &[ParsedNode]) -> Result<Sync, String> {
 
     // 凭据先于事务落盘。节点行只记 `password_ref`，不要求密文在写入时就存在；
     // 事务失败时必须能清理本次**新增**的条目，否则会留下没有引用的孤儿密钥。
-    // 已存在的 id 也重写一次密文（幂等，键含密码所以内容不变），但失败清理只针对新增项。
+    // 已存在的 id 正常刷新跳过密文（键含密码，内容必然相同）；只有本地凭据不全时
+    // （`rewrite_existing`）才重写，且失败清理只针对本次新增的条目。
     let mut new_refs: Vec<String> = Vec::new();
     let mut keys = HashSet::new();
     for node in parsed {
@@ -340,12 +370,16 @@ fn sync_nodes(store: &Store, parsed: &[ParsedNode]) -> Result<Sync, String> {
             continue;
         }
         let id = crate::nodes::node_id(configs::SOURCE_COMMUNITY, &key);
+        let known = existing_by_id.contains_key(&id);
+        if known && !rewrite_existing {
+            continue;
+        }
         let reference = crate::nodes::password_ref(&id);
         if let Err(error) = crate::secrets::set_secret(&reference, &node.password) {
             delete_secrets(&new_refs);
             return Err(format!("保存公开节点凭据失败：{error}"));
         }
-        if !existing_by_id.contains_key(&id) {
+        if !known {
             new_refs.push(reference);
         }
     }
@@ -386,15 +420,10 @@ fn sync_nodes(store: &Store, parsed: &[ParsedNode]) -> Result<Sync, String> {
             for config_id in &targets {
                 configs::attach_node(&tx, config_id, &id).map_err(|error| error.to_string())?;
             }
-            if existing_by_id.contains_key(&id) {
-                // 名称跟随列表；只改名不算「新增」。
-                if existing_by_id
-                    .get(&id)
-                    .is_some_and(|previous| previous.name != node.name)
-                {
-                    changed.push(id.clone());
-                }
-            } else {
+            // 名称跟随列表更新，但**改名不算节点集合变化**：`changed` 只喂
+            // `node-list-changed.changed_node_ids`，前端拿它判「正在用的节点没了」，
+            // 整批改名推进去会误报「配置已变更」。
+            if !existing_by_id.contains_key(&id) {
                 added += 1;
                 changed.push(id.clone());
             }
@@ -450,6 +479,7 @@ fn sync_nodes(store: &Store, parsed: &[ParsedNode]) -> Result<Sync, String> {
 
     if let Err(error) = tx.commit() {
         // 提交失败：节点行没写进去，本次新增的密文同样不能留。
+        log::warn!("公开节点写入提交失败，整批回滚：{error}");
         delete_secrets(&new_refs);
         return Err(error.to_string());
     }
@@ -479,27 +509,27 @@ struct Applied {
     updated_configs: Vec<String>,
 }
 
-/// 只删凭据，失败只记日志：孤儿密钥没有引用、不可用。
+/// 只删凭据，失败只记日志：孤儿密钥没有引用、不可用。引用名不是凭据。
 fn delete_secrets(refs: &[String]) {
     for reference in refs {
-        let _ = crate::secrets::delete_secret(reference);
+        if let Err(error) = crate::secrets::delete_secret(reference) {
+            log::warn!("删除节点凭据失败 ref={reference}：{error}");
+        }
     }
 }
 
 fn previous_current(
     conn: &rusqlite::Connection,
     config_ids: &[String],
-) -> HashMap<String, String> {
-    config_ids
-        .iter()
-        .filter_map(|config_id| {
-            configs::get(conn, config_id)
-                .ok()
-                .flatten()
-                .and_then(|config| config.current_node_id)
-                .map(|node_id| (config_id.clone(), node_id))
-        })
-        .collect()
+) -> StoreResult<HashMap<String, String>> {
+    let mut map = HashMap::new();
+    for config_id in config_ids {
+        if let Some(node_id) = configs::get(conn, config_id)?.and_then(|config| config.current_node_id)
+        {
+            map.insert(config_id.clone(), node_id);
+        }
+    }
+    Ok(map)
 }
 
 /// 当前节点被移除时回落到剩余列表第一个，并回报「原来的是谁、换成了谁」。
@@ -519,7 +549,7 @@ pub(crate) fn reconcile_current(
     let (mut removed_name, mut replacement_name) = (None, None);
     let mut updated = Vec::new();
     for config_id in &ordered {
-        let nodes = configs::list_nodes(conn, config_id).unwrap_or_default();
+        let nodes = configs::list_nodes(conn, config_id)?;
         let Some(current) = previous.get(config_id).cloned() else {
             continue;
         };
@@ -552,7 +582,7 @@ pub fn revoke(store: &Store) -> StoreResult<Value> {
     let existing = configs::list_nodes_by_source(&conn, configs::SOURCE_COMMUNITY)?;
     if existing.is_empty() {
         set_consent(&conn, false)?;
-        let _ = settings::delete(&conn, CACHE_KEY);
+        let _ = settings::delete(&conn, CACHE_SETTINGS_KEY);
         return Ok(json!({
             "removed": 0,
             "removed_node_name": Value::Null,
@@ -566,7 +596,7 @@ pub fn revoke(store: &Store) -> StoreResult<Value> {
         .iter()
         .map(|node| (node.id.clone(), node.name.clone()))
         .collect();
-    let previous = previous_current(&conn, &targets);
+    let previous = previous_current(&conn, &targets)?;
     let active_id = configs::active(&conn).ok().flatten().map(|config| config.id);
 
     let tx = conn.unchecked_transaction()?;
@@ -580,7 +610,7 @@ pub fn revoke(store: &Store) -> StoreResult<Value> {
     let (removed_name, replacement_name, updated_configs) =
         reconcile_current(&tx, &targets, &previous, &existing_names, active_id.as_ref())?;
     set_consent(&tx, false)?;
-    settings::delete(&tx, CACHE_KEY)?;
+    settings::delete(&tx, CACHE_SETTINGS_KEY)?;
     tx.commit()?;
     drop(conn);
 
@@ -818,6 +848,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_partially_lost_secret_forces_a_rewrite() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let store = store_with_config();
+        refresh_with(&store, |_etag| async { Ok(response(&sample())) }).await;
+        let rows = node_rows(&store);
+        let missing = rows
+            .iter()
+            .find(|node| node.name == "🇳🇱 Netherlands 02")
+            .expect("样例里应有 Netherlands 02")
+            .password_ref
+            .clone();
+        crate::secrets::delete_secret(&missing).unwrap();
+
+        let outcome = refresh_with(&store, |_etag| async { Ok(response(&sample())) }).await;
+        // 任何一条密钥丢了都算「本地不可用」：不带 ETag 重拉并重写全部凭据。
+        assert!(matches!(
+            outcome,
+            Outcome::Updated {
+                added: 0,
+                removed: 0,
+                ..
+            }
+        ));
+        assert!(
+            matches!(crate::secrets::get_secret(&missing), Ok(Some(_))),
+            "丢失的凭据必须被补写"
+        );
+    }
+
+    #[tokio::test]
     async fn a_second_identical_fetch_is_unchanged() {
         let _guard = TEST_LOCK
             .lock()
@@ -859,6 +921,15 @@ mod tests {
             .find(|node| node.id == target_id)
             .expect("改名不应换 id");
         assert_eq!(renamed_row.name, "🇳🇱 荷兰 01");
+
+        // 事件没有可注入的捕获钩子：这里断言喂给事件的那份 changed_node_ids 为空；
+        // 上面的 refresh_with 已覆盖「只改名也返回 Updated、库里名称已更新」，
+        // 事件在写入成功后无条件发出（空数组也发），前端据此重载列表。
+        let parsed = crate::nodes::parse_subscription(&renamed).unwrap();
+        let sync = sync_nodes(&store, &parsed.nodes, false).unwrap();
+        assert!(sync.changed_ids.is_empty(), "改名不应出现在 changed_node_ids");
+        assert_eq!(sync.added, 0);
+        assert_eq!(sync.removed, 0);
     }
 
     #[tokio::test]
@@ -1135,7 +1206,7 @@ mod tests {
         assert!(config_node_ids(&store).is_empty());
         let conn = store.conn();
         assert!(!consent(&conn));
-        assert!(settings::get(&conn, CACHE_KEY).unwrap().is_none());
+        assert!(settings::get(&conn, CACHE_SETTINGS_KEY).unwrap().is_none());
     }
 
     #[tokio::test]
