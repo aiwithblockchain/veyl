@@ -15,7 +15,8 @@ use crate::auth;
 use crate::cert;
 use crate::config::AgentConfig;
 use crate::control::{
-    ControlApi, ControlError, ControlPlane, ControlSession, DesiredState, ReportRequest, Stage,
+    ControlApi, ControlError, ControlPlane, ControlSession, DesiredState, Enrollment,
+    ReportRequest, Stage,
 };
 use crate::host::{Host, RealHost};
 use crate::identity::Identity;
@@ -264,10 +265,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // keeps serving while the replacement is retried every 6 hours.
     leaf_installed |= ensure_leaf(&identity, &plane, &server_token).await;
     let leaf_fp = identity.leaf_fingerprint();
-    if !leaf_fp.is_empty() && state.cert_fingerprint.as_deref() != Some(leaf_fp.as_str()) {
-        state.cert_fingerprint = Some(leaf_fp);
-        store.save(&state)?;
-    }
+    remember_leaf_fingerprint(&mut state, &store, &leaf_fp);
 
     // The sing-box apply between here and `reannounce_active` can take minutes,
     // and until this report lands clients are handed the old root/fingerprint.
@@ -708,6 +706,74 @@ async fn detect_public_ip(metadata_url: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
+/// Best-effort persistence of the identity state. A failed write must not end
+/// the process: the systemd unit restarts it 10 seconds later into the same
+/// failure, so the node would never come up while journald fills up. The
+/// in-memory values stay authoritative for this run.
+fn persist_identity_state(store: &StateStore, state: &AgentState, what: &'static str) -> bool {
+    match store.save(state) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::error!(
+                what,
+                path = %store.path().display(),
+                error = %e,
+                "identity state could not be written; continuing with the in-memory values"
+            );
+            false
+        }
+    }
+}
+
+/// Remember the fingerprint of the leaf in use. A failed write only costs one
+/// duplicate leaf report after the next restart; it is not worth exiting over.
+fn remember_leaf_fingerprint(state: &mut AgentState, store: &StateStore, fingerprint: &str) {
+    if fingerprint.is_empty() || state.cert_fingerprint.as_deref() == Some(fingerprint) {
+        return;
+    }
+    state.cert_fingerprint = Some(fingerprint.to_string());
+    persist_identity_state(store, state, "certificate fingerprint");
+}
+
+/// Apply a successful enrollment to the in-memory state and persist it. The
+/// write is best effort: enrollment has already succeeded, and exiting here
+/// would kill a node that could otherwise serve until its next restart.
+fn apply_enrollment(state: &mut AgentState, store: &StateStore, enrollment: &Enrollment) -> bool {
+    state.server_id = Some(enrollment.server_id.clone());
+    state.server_token = Some(enrollment.server_token.clone());
+    if let Some(jwk) = &enrollment.token_public_key {
+        state.agent_token_public_key = Some(jwk.clone());
+    }
+    // Mirror the response exactly: a re-enroll without an ops key must not keep
+    // trusting an older one.
+    state.agent_ops_token_public_key = enrollment.ops_token_public_key.clone();
+    // The password is only guaranteed to be in this response; keep it so a
+    // restart survives a control-plane outage.
+    state.last_desired = Some(StoredDesired::from_desired(
+        &enrollment.desired,
+        auth::now_unix(),
+    ));
+    persist_identity_state(store, state, "enrollment")
+}
+
+/// Turn a successful enrollment into [`Enrolled`]. Deliberately infallible:
+/// the state write already happened (or failed with a log line), and the
+/// caller must keep running either way.
+fn finish_enrollment(enrollment: Enrollment) -> Enrolled {
+    let cert = match (enrollment.cert_pem, enrollment.ca_pem) {
+        (Some(cert_pem), Some(ca_pem)) => Some((cert_pem, ca_pem)),
+        _ => None,
+    };
+    Enrolled {
+        server_id: enrollment.server_id,
+        server_token: enrollment.server_token,
+        desired: Some(enrollment.desired),
+        token_public_key: enrollment.token_public_key,
+        ops_token_public_key: enrollment.ops_token_public_key,
+        cert,
+    }
+}
+
 async fn ensure_identity(
     cfg: &AgentConfig,
     plane: &ControlPlane,
@@ -750,33 +816,8 @@ async fn ensure_identity(
                         certificate = enrollment.cert_pem.is_some(),
                         "enrolled with the control plane"
                     );
-                    state.server_id = Some(enrollment.server_id.clone());
-                    state.server_token = Some(enrollment.server_token.clone());
-                    if let Some(jwk) = &enrollment.token_public_key {
-                        state.agent_token_public_key = Some(jwk.clone());
-                    }
-                    // Mirror the response exactly: a re-enroll without an ops
-                    // key must not keep trusting an older one.
-                    state.agent_ops_token_public_key = enrollment.ops_token_public_key.clone();
-                    // The password is only guaranteed to be in this response; keep
-                    // it so a restart survives a control-plane outage.
-                    state.last_desired = Some(StoredDesired::from_desired(
-                        &enrollment.desired,
-                        auth::now_unix(),
-                    ));
-                    store.save(state)?;
-                    let cert = match (enrollment.cert_pem, enrollment.ca_pem) {
-                        (Some(cert_pem), Some(ca_pem)) => Some((cert_pem, ca_pem)),
-                        _ => None,
-                    };
-                    return Ok(Enrolled {
-                        server_id: enrollment.server_id,
-                        server_token: enrollment.server_token,
-                        desired: Some(enrollment.desired),
-                        token_public_key: enrollment.token_public_key,
-                        ops_token_public_key: enrollment.ops_token_public_key,
-                        cert,
-                    });
+                    apply_enrollment(state, store, &enrollment);
+                    return Ok(finish_enrollment(enrollment));
                 }
                 Err(e) if is_terminal_control_error(&e) => {
                     tracing::error!(
@@ -1114,5 +1155,96 @@ mod tests {
             Some(b"ok\n".as_slice()),
             "cloud-init waits for exactly this file"
         );
+    }
+
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-agent-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A regular file where the state directory should be: every write fails
+    /// with ENOTDIR. Deterministic even when the tests run as root, unlike a
+    /// chmod-ed directory (root ignores permissions).
+    fn unwritable_state(dir: &Path) -> StateStore {
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        StateStore::new(blocker.join("state.json"))
+    }
+
+    fn enrollment() -> Enrollment {
+        Enrollment {
+            server_id: "srv_1".into(),
+            server_token: "agt_secret".into(),
+            desired: DesiredState {
+                port: 30412,
+                password: "secret-password".into(), // secret-scan:allow 测试夹具
+                control_port: 32100,
+                singbox: crate::control::SingBoxDesired {
+                    version: "1.14.4".into(),
+                    sha256: "abc".into(),
+                    url: "https://example.com/sb.tar.gz".into(),
+                },
+            },
+            token_public_key: Some(r#"{"kty":"OKP","crv":"Ed25519","x":"abc"}"#.into()),
+            ops_token_public_key: Some(r#"{"kty":"OKP","crv":"Ed25519","x":"def"}"#.into()),
+            cert_pem: None,
+            ca_pem: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_fingerprint_save_does_not_abort_startup() {
+        let dir = test_dir("fingerprint-save");
+        let store = unwritable_state(&dir);
+        let mut state = AgentState::default();
+        remember_leaf_fingerprint(&mut state, &store, "ab12");
+        assert_eq!(
+            state.cert_fingerprint.as_deref(),
+            Some("ab12"),
+            "the run continues with the in-memory value"
+        );
+        assert!(
+            !store.path().exists(),
+            "the failed write left nothing behind"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_enrollment_save_still_yields_a_complete_identity() {
+        let dir = test_dir("enroll-save");
+        let store = unwritable_state(&dir);
+        let mut state = AgentState::default();
+        let enrollment = enrollment();
+        assert!(
+            !apply_enrollment(&mut state, &store, &enrollment),
+            "the save did fail"
+        );
+        assert_eq!(state.server_id.as_deref(), Some("srv_1"));
+        assert_eq!(state.server_token.as_deref(), Some("agt_secret"));
+        assert_eq!(
+            state.agent_ops_token_public_key.as_deref(),
+            Some(r#"{"kty":"OKP","crv":"Ed25519","x":"def"}"#)
+        );
+        assert_eq!(
+            state.last_desired.as_ref().map(|d| d.port),
+            Some(30412),
+            "the password-bearing desired state is in memory"
+        );
+
+        // Enrollment still produces the handle the caller runs with.
+        let enrolled = finish_enrollment(enrollment);
+        assert_eq!(enrolled.server_id, "srv_1");
+        assert_eq!(enrolled.server_token, "agt_secret");
+        assert!(enrolled.desired.is_some());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
