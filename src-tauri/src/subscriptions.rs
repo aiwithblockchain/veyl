@@ -894,6 +894,49 @@ fn node_count(store: &Store, id: &str) -> i64 {
     subs::node_count(&conn, id).unwrap_or(0)
 }
 
+// ---------- 定时 ----------
+
+/// 定时刷新是否到期。`interval_minutes = 0` 表示只手动刷新，永不自动。
+///
+/// 判据用持久化的 `last_checked_at`（失败也会推进），所以失败不会每分钟重试；
+/// 从未尝试（0）视为到期。
+pub(crate) fn is_due(last_checked_at: i64, now: i64, interval_minutes: u16) -> bool {
+    if interval_minutes == 0 {
+        return false;
+    }
+    if last_checked_at <= 0 {
+        return true;
+    }
+    now.saturating_sub(last_checked_at) >= i64::from(interval_minutes) * 60_000
+}
+
+/// 定时任务起跑前再确认一次：从「列出到期」到任务真正开始之间，用户可能刚停用。
+pub fn is_enabled(store: &Store, id: &str) -> bool {
+    let conn = store.conn();
+    matches!(subs::get(&conn, id), Ok(Some(sub)) if sub.enabled)
+}
+
+/// 这一轮该刷新的订阅 id。只读库、读完立刻释放连接，供后台循环每分钟调用。
+pub fn due_subscription_ids(store: &Store, now: i64, interval_minutes: u16) -> Vec<String> {
+    if interval_minutes == 0 {
+        return Vec::new();
+    }
+    let rows = {
+        let conn = store.conn();
+        match subs::list_enabled(&conn) {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!("[subscriptions] 读启用订阅失败：{error}");
+                return Vec::new();
+            }
+        }
+    };
+    rows.iter()
+        .filter(|sub| is_due(sub.last_checked_at, now, interval_minutes))
+        .map(|sub| sub.id.clone())
+        .collect()
+}
+
 fn parse_body(body: &[u8]) -> Result<Vec<crate::nodes::ParsedNode>, &'static str> {
     let text = String::from_utf8_lossy(body);
     let parsed = crate::nodes::parse_subscription(&text).map_err(|error| error.reason())?;
@@ -1680,4 +1723,50 @@ mod tests {
         assert_eq!(error.details["reason"], "refresh_in_progress");
     }
 
+    #[test]
+    fn the_periodic_gate_never_runs_when_the_interval_is_zero() {
+        assert!(!is_due(0, 10_000_000, 0), "0 档只手动，从未尝试也不自动跑");
+        assert!(!is_due(1_000, 10_000_000, 0));
+    }
+
+    #[test]
+    fn a_subscription_never_checked_is_due() {
+        assert!(is_due(0, 1_000, 30));
+    }
+
+    #[test]
+    fn the_periodic_gate_waits_until_the_interval_has_passed() {
+        let checked = 1_000_000;
+        let cadence = 30 * 60_000;
+        assert!(!is_due(checked, checked + cadence - 1, 30), "未到间隔不跑");
+        assert!(is_due(checked, checked + cadence, 30), "到间隔就跑");
+    }
+
+    #[test]
+    fn a_failed_check_that_advanced_the_timestamp_delays_the_retry() {
+        let now = 5_000_000;
+        // 失败也写 last_checked_at：一分钟前刚试过，30 分钟档不该立刻重试。
+        assert!(!is_due(now - 60_000, now, 30));
+    }
+
+    #[test]
+    fn the_periodic_gate_skips_a_disabled_subscription() {
+        let store = store();
+        {
+            let conn = store.conn();
+            subs::insert(
+                &conn,
+                &subs::NewSubscription {
+                    id: "sub_a",
+                    name: "A",
+                    url_ref: &subs::url_ref("sub_a"),
+                },
+            )
+            .unwrap();
+        }
+        assert!(is_enabled(&store, "sub_a"));
+        set_enabled(&store, "sub_a", false).unwrap();
+        assert!(!is_enabled(&store, "sub_a"));
+        assert!(!is_enabled(&store, "sub_missing"));
+    }
 }

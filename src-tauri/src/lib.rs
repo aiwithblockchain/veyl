@@ -514,6 +514,68 @@ pub fn run() {
                         }
                     }
 
+                    // 订阅：与种子/公开节点不同，0 档**完全不自动刷新**（只手动）。
+                    // 每个到期订阅独立任务：并发起跑、独立失败，一个慢的订阅不拖住
+                    // 其他订阅，也不拖住本循环。刷新内部的 10 秒 HTTP 超时与 per-id
+                    // in-flight 闸门负责限流；手动刷新占着闸门时这里拿到
+                    // CONFLICT/refresh_in_progress，按「跳过」处理。
+                    let now = crate::store::now_ms();
+                    for id in crate::subscriptions::due_subscription_ids(
+                        &refresh_store,
+                        now,
+                        minutes,
+                    ) {
+                        let store = Arc::clone(&refresh_store);
+                        tauri::async_runtime::spawn(async move {
+                            if !crate::subscriptions::is_enabled(&store, &id) {
+                                log::debug!("订阅定时刷新跳过：id={id} reason=disabled");
+                                return;
+                            }
+                            match crate::subscriptions::refresh(&store, &id).await {
+                                Ok(value) => {
+                                    let state = value["state"].as_str().unwrap_or("unknown");
+                                    match state {
+                                        "updated" => log::info!(
+                                            "订阅定时刷新：id={id} state=updated node_count={}",
+                                            value["node_count"]
+                                        ),
+                                        "unchanged" => log::debug!(
+                                            "订阅定时刷新：id={id} state=unchanged"
+                                        ),
+                                        _ => log::warn!(
+                                            "订阅定时刷新：id={id} state={state} reason={}",
+                                            value["reason"].as_str().unwrap_or("-")
+                                        ),
+                                    }
+                                }
+                                // 手动刷新正在跑：定时这次跳过，不记失败。
+                                Err(error)
+                                    if error
+                                        .details
+                                        .get("reason")
+                                        .and_then(|reason| reason.as_str())
+                                        == Some("refresh_in_progress") =>
+                                {
+                                    log::debug!(
+                                        "订阅定时刷新跳过：id={id} reason=refresh_in_progress"
+                                    );
+                                }
+                                // 只带 id 与 code/reason：订阅 URL 绝不进日志。
+                                Err(error) => {
+                                    let reason = error
+                                        .details
+                                        .get("reason")
+                                        .and_then(|reason| reason.as_str())
+                                        .unwrap_or("-");
+                                    log::warn!(
+                                        "订阅定时刷新失败：id={id} code={} reason={reason}",
+                                        error.code
+                                    );
+                                }
+                            }
+                        });
+                    }
+
                     first = false;
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 }

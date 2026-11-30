@@ -97,6 +97,15 @@ pub fn list(conn: &Connection) -> StoreResult<Vec<Subscription>> {
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// 启用的订阅：定时刷新只调这些（手动刷新不看 enabled）。
+pub fn list_enabled(conn: &Connection) -> StoreResult<Vec<Subscription>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM subscriptions WHERE enabled = 1 ORDER BY created_at ASC, id ASC"
+    ))?;
+    let rows = statement.query_map([], row_to_subscription)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 pub fn get(conn: &Connection, id: &str) -> StoreResult<Option<Subscription>> {
     Ok(conn
         .query_row(
