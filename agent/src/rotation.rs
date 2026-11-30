@@ -1310,6 +1310,33 @@ mod tests {
         engine_with(dir, host, control, cfg)
     }
 
+    /// Like `engine`, but the state store reports writes into `health` — the
+    /// wiring `run()` uses, so a rotation-side write failure is visible.
+    fn engine_watching_health(
+        dir: &Path,
+        host: Arc<FakeHost>,
+        control: Arc<FakeControl>,
+        health: Arc<crate::health::Health>,
+    ) -> (RotationEngine, Arc<AgentConfig>) {
+        let cfg = config(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        host.put_file(&cfg.singbox.binary_path, b"elf".to_vec());
+        host.set_command_output(
+            &cfg.singbox.binary_path.to_string_lossy(),
+            0,
+            "sing-box version 1.14.4\n",
+            "",
+        );
+        let singbox = Arc::new(SingBox::new(cfg.singbox.clone(), host.clone()));
+        let store = StateStore::new(cfg.state_path()).with_health(health);
+        let state = Arc::new(Mutex::new(AgentState::default()));
+        crate::cert::ensure_dev_certs(&dir.join("certs"), &[]).unwrap();
+        let identity =
+            Arc::new(crate::identity::Identity::load(&dir.join("certs"), &[], None).unwrap());
+        let engine = RotationEngine::new(cfg.clone(), singbox, control, state, store, identity);
+        (engine, cfg)
+    }
+
     fn engine_with(
         dir: &Path,
         host: Arc<FakeHost>,
@@ -2452,5 +2479,37 @@ mod tests {
         assert_eq!(reports[0].stage, Stage::Active);
         assert_eq!(reports[0].singbox_version, "1.14.4");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_rotation_side_write_failure_reaches_the_identity_write_row() {
+        let dir = tmpdir("health-write");
+        let host = Arc::new(FakeHost::new());
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(desired(30412, "1.14.4")),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let health = Arc::new(crate::health::Health::new());
+        let (engine, _cfg) =
+            engine_watching_health(&dir, host.clone(), control.clone(), health.clone());
+
+        // The state directory becomes a regular file, so every save fails.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"x").unwrap();
+        engine.record_cert_fingerprint("ab12");
+
+        let entry = health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == crate::health::HealthKey::IdentityWrite)
+            .map(|(_, entry)| entry)
+            .expect("identity_write is wired");
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+
+        let _ = std::fs::remove_file(&dir);
     }
 }

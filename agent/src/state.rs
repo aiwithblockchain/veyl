@@ -161,6 +161,10 @@ pub struct RecoveredState {
 #[derive(Debug, Clone)]
 pub struct StateStore {
     path: PathBuf,
+    /// When set, every `save` is recorded in the health table. The engine and
+    /// the startup path share one store, so this is the only place that sees
+    /// all of the writers.
+    health: Option<std::sync::Arc<crate::health::Health>>,
 }
 
 /// How to log the attempt to move a corrupt state file aside.
@@ -181,7 +185,17 @@ fn backup_log_kind(result: &std::io::Result<()>) -> BackupLog {
 
 impl StateStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            health: None,
+        }
+    }
+
+    /// Record write outcomes in the shared health table. Tests keep the plain
+    /// `new` and record nothing.
+    pub fn with_health(mut self, health: std::sync::Arc<crate::health::Health>) -> Self {
+        self.health = Some(health);
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -256,6 +270,22 @@ impl StateStore {
     }
 
     pub fn save(&self, state: &AgentState) -> Result<()> {
+        let result = self.save_inner(state);
+        if let Some(health) = &self.health {
+            let now = crate::auth::now_unix();
+            match &result {
+                Ok(()) => health.record_success(crate::health::HealthKey::IdentityWrite, now),
+                Err(e) => health.record(
+                    crate::health::HealthKey::IdentityWrite,
+                    now,
+                    &format!("{}: {e}", self.path.display()),
+                ),
+            }
+        }
+        result
+    }
+
+    fn save_inner(&self, state: &AgentState) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create state dir {}", parent.display()))?;
@@ -500,5 +530,51 @@ mod tests {
         let json = serde_json::to_string(&state).unwrap();
         let back: AgentState = serde_json::from_str(&json).unwrap();
         assert_eq!(back.pending_rotation_report, Some(report));
+    }
+
+    fn identity_rw_row(
+        health: &crate::health::Health,
+        key: crate::health::HealthKey,
+    ) -> crate::health::HealthEntry {
+        health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, entry)| entry)
+            .expect("a wired key")
+    }
+
+    #[test]
+    fn a_watched_store_records_write_outcomes() {
+        let dir = tmpdir("health-write");
+        let health = std::sync::Arc::new(crate::health::Health::new());
+        let store = StateStore::new(dir.join("state.json")).with_health(health.clone());
+
+        store.save(&AgentState::default()).unwrap();
+        let entry = identity_rw_row(&health, crate::health::HealthKey::IdentityWrite);
+        assert_eq!(entry.count, 0);
+        assert!(entry.last_ok_at > 0, "a successful write is stamped");
+
+        // The directory becomes a regular file: the next write fails.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"x").unwrap();
+        assert!(store.save(&AgentState::default()).is_err());
+        let entry = identity_rw_row(&health, crate::health::HealthKey::IdentityWrite);
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_error.contains("state.json"));
+
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn an_unwatched_store_still_returns_the_error() {
+        let dir = tmpdir("plain-write");
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        let store = StateStore::new(blocker.join("state.json"));
+        // No health attached: the failure is still reported, nothing panics.
+        assert!(store.save(&AgentState::default()).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

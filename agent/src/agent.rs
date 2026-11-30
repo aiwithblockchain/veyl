@@ -202,10 +202,12 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // process is enrolling for the first time or resuming an existing node
     // (after a console password reset / reboot, that is the first thing to
     // check).
-    let store = StateStore::new(cfg.state_path());
     // Created before the first state read so the identity rows are visible in
     // `get_status` alongside the meter's.
     let health = Arc::new(Health::new());
+    // The same store goes to the rotation engine, which is why the write health
+    // is recorded inside `StateStore::save` rather than at each call site.
+    let store = StateStore::new(cfg.state_path()).with_health(health.clone());
     let mut state = load_state_or_wait(&store, STATE_READ_RETRY, health.as_ref()).await;
     let restored = state.server_id.is_some() && state.server_token.is_some();
     // Only builds an HTTP client; the metering probe needs it before enrollment.
@@ -302,7 +304,6 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         &plane,
         &mut state,
         &store,
-        health.as_ref(),
         enroll_request.as_ref().map(|req| req.csr_b64()),
     )
     .await?;
@@ -343,7 +344,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // keeps serving while the replacement is retried every 6 hours.
     leaf_installed |= ensure_leaf(&identity, &plane, &server_token).await;
     let leaf_fp = identity.leaf_fingerprint();
-    remember_leaf_fingerprint(&mut state, &store, health.as_ref(), &leaf_fp);
+    remember_leaf_fingerprint(&mut state, &store, &leaf_fp);
 
     // The sing-box apply between here and `reannounce_active` can take minutes,
     // and until this report lands clients are handed the old root/fingerprint.
@@ -789,23 +790,12 @@ async fn detect_public_ip(metadata_url: &str) -> Option<String> {
 /// the process: the systemd unit restarts it 10 seconds later into the same
 /// failure, so the node would never come up while journald fills up. The
 /// in-memory values stay authoritative for this run.
-fn persist_identity_state(
-    store: &StateStore,
-    state: &AgentState,
-    health: &Health,
-    what: &'static str,
-) -> bool {
+fn persist_identity_state(store: &StateStore, state: &AgentState, what: &'static str) -> bool {
+    // The health table is recorded inside `StateStore::save`, so the rotation
+    // engine's writes show up in the same row as this one.
     match store.save(state) {
-        Ok(()) => {
-            health.record_success(HealthKey::IdentityWrite, auth::now_unix());
-            true
-        }
+        Ok(()) => true,
         Err(e) => {
-            health.record(
-                HealthKey::IdentityWrite,
-                auth::now_unix(),
-                &format!("{what}: {}: {e}", store.path().display()),
-            );
             tracing::error!(
                 what,
                 path = %store.path().display(),
@@ -819,28 +809,18 @@ fn persist_identity_state(
 
 /// Remember the fingerprint of the leaf in use. A failed write only costs one
 /// duplicate leaf report after the next restart; it is not worth exiting over.
-fn remember_leaf_fingerprint(
-    state: &mut AgentState,
-    store: &StateStore,
-    health: &Health,
-    fingerprint: &str,
-) {
+fn remember_leaf_fingerprint(state: &mut AgentState, store: &StateStore, fingerprint: &str) {
     if fingerprint.is_empty() || state.cert_fingerprint.as_deref() == Some(fingerprint) {
         return;
     }
     state.cert_fingerprint = Some(fingerprint.to_string());
-    persist_identity_state(store, state, health, "certificate fingerprint");
+    persist_identity_state(store, state, "certificate fingerprint");
 }
 
 /// Apply a successful enrollment to the in-memory state and persist it. The
 /// write is best effort: enrollment has already succeeded, and exiting here
 /// would kill a node that could otherwise serve until its next restart.
-fn apply_enrollment(
-    state: &mut AgentState,
-    store: &StateStore,
-    health: &Health,
-    enrollment: &Enrollment,
-) -> bool {
+fn apply_enrollment(state: &mut AgentState, store: &StateStore, enrollment: &Enrollment) -> bool {
     state.server_id = Some(enrollment.server_id.clone());
     state.server_token = Some(enrollment.server_token.clone());
     if let Some(jwk) = &enrollment.token_public_key {
@@ -855,7 +835,7 @@ fn apply_enrollment(
         &enrollment.desired,
         auth::now_unix(),
     ));
-    persist_identity_state(store, state, health, "enrollment")
+    persist_identity_state(store, state, "enrollment")
 }
 
 /// Turn a successful enrollment into [`Enrolled`]. Deliberately infallible:
@@ -881,7 +861,6 @@ async fn ensure_identity(
     plane: &ControlPlane,
     state: &mut AgentState,
     store: &StateStore,
-    health: &Health,
     csr_b64: Option<&str>,
 ) -> Result<Enrolled> {
     if let (Some(id), Some(token)) = (&state.server_id, &state.server_token) {
@@ -919,7 +898,7 @@ async fn ensure_identity(
                         certificate = enrollment.cert_pem.is_some(),
                         "enrolled with the control plane"
                     );
-                    apply_enrollment(state, store, health, &enrollment);
+                    apply_enrollment(state, store, &enrollment);
                     return Ok(finish_enrollment(enrollment));
                 }
                 Err(e) if is_terminal_control_error(&e) => {
@@ -1373,7 +1352,7 @@ mod tests {
         let dir = test_dir("fingerprint-save");
         let store = unwritable_state(&dir);
         let mut state = AgentState::default();
-        remember_leaf_fingerprint(&mut state, &store, &Health::new(), "ab12");
+        remember_leaf_fingerprint(&mut state, &store, "ab12");
         assert_eq!(
             state.cert_fingerprint.as_deref(),
             Some("ab12"),
@@ -1393,7 +1372,7 @@ mod tests {
         let mut state = AgentState::default();
         let enrollment = enrollment();
         assert!(
-            !apply_enrollment(&mut state, &store, &Health::new(), &enrollment),
+            !apply_enrollment(&mut state, &store, &enrollment),
             "the save did fail"
         );
         assert_eq!(state.server_id.as_deref(), Some("srv_1"));
@@ -1428,16 +1407,16 @@ mod tests {
     #[test]
     fn an_identity_write_failure_is_visible_without_touching_the_read_row() {
         let dir = test_dir("identity-write-fail");
-        let store = unwritable_state(&dir);
-        let health = Health::new();
+        let health = Arc::new(Health::new());
+        let store = unwritable_state(&dir).with_health(health.clone());
         let mut state = AgentState::default();
         let enrollment = enrollment();
-        assert!(!apply_enrollment(&mut state, &store, &health, &enrollment));
+        assert!(!apply_enrollment(&mut state, &store, &enrollment));
 
         let write = health_row(&health, HealthKey::IdentityWrite);
         assert_eq!(write.count, 1);
         assert_eq!(write.total, 1);
-        assert!(write.last_error.contains("enrollment"));
+        assert!(write.last_error.contains("state.json"));
         let read = health_row(&health, HealthKey::IdentityRead);
         assert_eq!(read.count, 0, "a write failure is not a read failure");
         assert_eq!(read.total, 0);
