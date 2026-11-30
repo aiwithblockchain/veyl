@@ -243,6 +243,10 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
             // hole that the health table (which stays green) cannot show.
             "rebuilds": status.rebuilds,
             "last_rebuild_at": status.last_rebuild_at,
+            // Corrupt state files moved aside: their pending bytes are gone.
+            "quarantines": status.quarantines,
+            "last_quarantine_at": status.last_quarantine_at,
+            "quarantine_lost_bytes": status.quarantine_lost_bytes,
         }),
         None => Value::Null,
     };
@@ -1278,6 +1282,9 @@ mod tests {
         // a rising value is unambiguous.
         assert_eq!(body["metering"]["rebuilds"], 0);
         assert_eq!(body["metering"]["last_rebuild_at"], 0);
+        assert_eq!(body["metering"]["quarantines"], 0);
+        assert_eq!(body["metering"]["last_quarantine_at"], 0);
+        assert_eq!(body["metering"]["quarantine_lost_bytes"], 0);
         assert!(
             body["metering_error"].is_null(),
             "a readable state file reports no error"

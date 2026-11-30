@@ -222,6 +222,9 @@ pub struct TrafficMeter {
     /// repair, not a read failure, so they stay out of the health table; a
     /// loop that rebuilds every window still has to be visible somewhere.
     rebuilds: Mutex<RebuildTracker>,
+    /// State files moved aside as corrupt. Each one dropped whatever
+    /// `pending_bytes` it held, which no counter can recover.
+    quarantines: Mutex<QuarantineTracker>,
     /// Why the last read of the state file failed, until a read or a baseline
     /// succeeds. A file that is present but unreadable is invisible in the
     /// numbers, so `get_status` reports this separately.
@@ -247,6 +250,13 @@ pub struct TrafficMeter {
 struct RebuildTracker {
     count: u64,
     last_at: u64,
+}
+
+#[derive(Debug, Default)]
+struct QuarantineTracker {
+    count: u64,
+    last_at: u64,
+    lost_bytes: u64,
 }
 
 impl RebuildTracker {
@@ -392,6 +402,7 @@ impl TrafficMeter {
             report_failures: AtomicU32::new(0),
             dedupe_acks: AtomicU32::new(0),
             rebuilds: Mutex::new(RebuildTracker::default()),
+            quarantines: Mutex::new(QuarantineTracker::default()),
             state_error: Mutex::new(None),
             state_read_failures: AtomicU32::new(0),
             save_failures: AtomicU32::new(0),
@@ -731,6 +742,14 @@ impl TrafficMeter {
                         error = %error,
                         "traffic: state file is corrupt; moved it aside and starting from the current counter (the bytes it held are lost)"
                     );
+                    {
+                        let mut tracker = self.quarantines.lock().unwrap();
+                        tracker.count = tracker.count.saturating_add(1);
+                        tracker.last_at = now;
+                        tracker.lost_bytes = tracker
+                            .lost_bytes
+                            .saturating_add(pending_bytes.unwrap_or(0));
+                    }
                     // 先建基线再看它有没有落盘：写失败时页面不能同时说「没有错误」。
                     let (state, saved) = self.new_baseline(now, counter);
                     if saved {
@@ -940,17 +959,29 @@ pub struct MeteringStatus {
     /// the health table is green.
     pub rebuilds: u64,
     pub last_rebuild_at: u64,
+    /// Corrupt state files moved aside in this process; their `pending_bytes`
+    /// was lost with them.
+    pub quarantines: u64,
+    pub last_quarantine_at: u64,
+    pub quarantine_lost_bytes: u64,
 }
 
 impl MeteringView for TrafficMeter {
     fn status(&self) -> Option<MeteringStatus> {
         let (rebuilds, last_rebuild_at) = self.rebuild_info();
+        let (quarantines, last_quarantine_at, quarantine_lost_bytes) = {
+            let tracker = self.quarantines.lock().unwrap();
+            (tracker.count, tracker.last_at, tracker.lost_bytes)
+        };
         if let Some(state) = self.state.lock().unwrap().clone() {
             return Some(MeteringStatus {
                 state,
                 observed: true,
                 rebuilds,
                 last_rebuild_at,
+                quarantines,
+                last_quarantine_at,
+                quarantine_lost_bytes,
             });
         }
         // Read-only fallback: a restart whose first windows all fail must not
@@ -966,6 +997,9 @@ impl MeteringView for TrafficMeter {
                 observed: false,
                 rebuilds,
                 last_rebuild_at,
+                quarantines,
+                last_quarantine_at,
+                quarantine_lost_bytes,
             })
     }
 
@@ -3440,6 +3474,74 @@ mod tests {
         let auth = health_entry(&meter, HealthKey::AgentAuth);
         assert_eq!(auth.count, 0, "a server error is not an auth problem");
         assert_eq!(auth.last_ok_at, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_state_file_counts_its_lost_bytes() {
+        let (dir, host, control) = setup("quarantine-count");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let path = dir.join("traffic.json");
+        // Valid JSON, missing the required `seq`: quarantined, and the pending
+        // bytes it held are the loss this counts.
+        std::fs::write(&path, br#"{"counter_last":900,"pending_bytes":1234}"#).unwrap();
+        let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1_000_000));
+
+        meter.tick(1_000).await;
+        let status = meter.status().expect("the baseline was written");
+        assert_eq!(status.quarantines, 1);
+        assert_eq!(status.last_quarantine_at, 1_000);
+        assert_eq!(status.quarantine_lost_bytes, 1_234);
+
+        // A later window keeps the values; only a new quarantine adds.
+        meter.tick(1_030).await;
+        let status = meter.status().unwrap();
+        assert_eq!(status.quarantines, 1);
+        assert_eq!(status.last_quarantine_at, 1_000);
+        assert_eq!(status.quarantine_lost_bytes, 1_234);
+
+        // A fresh process loading a healthy file counts nothing.
+        let (host2, control2) = (
+            Arc::new(FakeHost::new()),
+            Arc::new(RecordingControl::default()),
+        );
+        host2.set_command_output(
+            "ip",
+            0,
+            "default via 10.0.0.1 dev ens3 proto dhcp src 10.0.0.5 metric 100\n",
+            "",
+        );
+        host2.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_100), "")]);
+        let meter2 = TrafficMeter::new(host2, control2, path.clone(), params(1_000_000));
+        meter2.tick(1_100).await;
+        let status = meter2.status().expect("the persisted baseline loaded");
+        assert_eq!(status.quarantines, 0);
+        assert_eq!(status.last_quarantine_at, 0);
+        assert_eq!(status.quarantine_lost_bytes, 0);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_quarantine_that_cannot_move_the_file_is_not_counted() {
+        let (dir, host, control) = setup("quarantine-blocked");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let path = dir.join("traffic.json");
+        std::fs::write(&path, br#"{"counter_last":5,"pending_bytes":9}"#).unwrap();
+        // Occupy the backup name with a non-empty directory: the rename fails.
+        let backup = path.with_extension("json.corrupt-1000");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("keep"), b"x").unwrap();
+
+        let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1));
+        meter.tick(1_000).await;
+
+        let tracker = meter.quarantines.lock().unwrap();
+        assert_eq!(tracker.count, 0, "nothing was moved, nothing was lost");
+        assert_eq!(tracker.last_at, 0);
+        assert_eq!(tracker.lost_bytes, 0);
+        drop(tracker);
+        assert!(path.exists(), "the corrupt file stays where it was");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

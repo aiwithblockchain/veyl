@@ -235,6 +235,9 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
         pending_bytes?: unknown;
         rebuilds?: unknown;
         last_rebuild_at?: unknown;
+        quarantines?: unknown;
+        last_quarantine_at?: unknown;
+        quarantine_lost_bytes?: unknown;
       };
       // observed=false：这些数字是上次运行留在状态文件里的，整块降级，别混在本次读数里。
       // 措辞只限定「计量数字」——health 表是内存态，这一格说的不是它。
@@ -269,6 +272,20 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
         const rebuiltAt = typeof m.last_rebuild_at === "number" ? m.last_rebuild_at : 0;
         const when = rebuiltAt > 0 ? `（最近 ${rel(unixNow, rebuiltAt).text}）` : "";
         kv(grid, "规则重建", { text: `${rebuilds} 次${when}`, missing: stale });
+      }
+
+      // 隔离计数是本进程发生的事实，不走 stale 降级。
+      const quarantines = typeof m.quarantines === "number" ? m.quarantines : 0;
+      if (quarantines > 0) {
+        const quarantinedAt =
+          typeof m.last_quarantine_at === "number" ? m.last_quarantine_at : 0;
+        const lost =
+          typeof m.quarantine_lost_bytes === "number" ? m.quarantine_lost_bytes : 0;
+        const facts: string[] = [];
+        if (quarantinedAt > 0) facts.push(`最近 ${rel(unixNow, quarantinedAt).text}`);
+        if (lost > 0) facts.push(`累计丢弃 ${humanBytes(lost)}`);
+        const detail = facts.length > 0 ? `（${facts.join("，")}）` : "";
+        kv(grid, "状态文件隔离", { text: `${quarantines} 次${detail}`, missing: false });
       }
 
       // 连续失败只在真的发生时占一行；0 次是常态。

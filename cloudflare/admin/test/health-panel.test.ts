@@ -304,7 +304,16 @@ describe("查看健康面板", () => {
 
   it("observed=false：只降级计量数字，本次进程的 health 失败行照常告警", async () => {
     const { text, table } = await run(
-      installer({ ...STATUS, metering: { ...STATUS.metering, observed: false } }),
+      installer({
+        ...STATUS,
+        metering: {
+          ...STATUS.metering,
+          observed: false,
+          quarantines: 1,
+          last_quarantine_at: 1_794_827_200,
+          quarantine_lost_bytes: 0,
+        },
+      }),
     );
 
     // 文案只修饰计量块；STATUS 里 health.nft_read.count 仍 > 0，是本次进程的失败。
@@ -329,6 +338,11 @@ describe("查看健康面板", () => {
     expect(health).toBeTruthy();
     expect(health?.className).toContain("warntext");
     expect(health?.className).not.toContain("missing");
+
+    // 隔离计数同样是本进程的事实，不跟随 stale 降级。
+    const quarantine = values.find((value) => value.textContent.startsWith("1 次（最近"));
+    expect(quarantine).toBeTruthy();
+    expect(quarantine?.className).not.toContain("missing");
   });
 
   it("规则重建：非 0 时显示次数与最近时间", async () => {
@@ -346,6 +360,43 @@ describe("查看健康面板", () => {
 
     expect(text).toContain("规则重建");
     expect(text).toContain("3 次（最近 2 分钟前）");
+  });
+
+  it("状态文件隔离：次数、最近时间与丢弃量；丢弃为 0 时省略", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        metering: {
+          ...STATUS.metering,
+          quarantines: 1,
+          last_quarantine_at: 1_794_827_200, // now - 2 天
+          quarantine_lost_bytes: 4 * 1024 * 1024,
+        },
+      }),
+    );
+    expect(text).toContain("状态文件隔离");
+    expect(text).toContain("1 次（最近 2 天前，累计丢弃 4.0 MB）");
+
+    const zero = await run(
+      installer({
+        ...STATUS,
+        metering: {
+          ...STATUS.metering,
+          quarantines: 1,
+          last_quarantine_at: 1_794_827_200,
+          quarantine_lost_bytes: 0,
+        },
+      }),
+    );
+    expect(zero.text).toContain("1 次（最近 2 天前）");
+    expect(zero.text).not.toContain("累计丢弃");
+  });
+
+  it("quarantines 缺失或为 0：不出现隔离行", async () => {
+    for (const metering of [STATUS.metering, { ...STATUS.metering, quarantines: 0 }]) {
+      const { text } = await run(installer({ ...STATUS, metering }));
+      expect(text).not.toContain("状态文件隔离");
+    }
   });
 
   it("新增 health 键用中文标签：状态文件 / 上报被去重", async () => {
