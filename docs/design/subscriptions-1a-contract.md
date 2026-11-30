@@ -92,7 +92,7 @@ CREATE INDEX idx_subscription_nodes_node ON subscription_nodes(node_id);
 | `updated` | 刷新成功且有变化 | `null` |
 | `unchanged` | 刷新成功但内容没变（ETag 或内容哈希一致） | `null` |
 | `offline` | 拉取失败，沿用旧节点 | `offline` / `timeout` / `fetch_failed` |
-| `invalid` | 地址不可用或内容不可解析，沿用旧节点 | `secret_unavailable` / `not_subscription` / `not_node_text` |
+| `invalid` | 地址不可用或内容不可解析，沿用旧节点 | `secret_unavailable` / `not_subscription` / `not_node_text` / `local_write` |
 
 `last_checked_at` 每次尝试都更新；`last_success_at` 只在 `updated` / `unchanged` 时更新。
 
@@ -160,7 +160,10 @@ type SubscriptionDetail = SubscriptionSummary & {
 1. 只接受 `https`，否则 `INVALID_ARGUMENT / insecure_url`；
 2. 拉取并解析；失败**不落库**，返回 `UPSTREAM_ERROR / fetch_failed`、`TIMEOUT` 或 `INVALID_ARGUMENT / not_subscription | not_node_text`；
 3. 创建订阅、节点与关联，全部在一个事务里；节点并入全局配置；
+   **首次导入不自动选择当前节点**：当前节点为空时保持为空，由用户选择（与 `NodeImport` 的 URL 路径一致）；
 4. 返回 `SubscriptionDetail`。
+
+URL 校验：除 `https` 外，拒绝带 userinfo 的地址（`https://user:pass@host/...`）→ `INVALID_ARGUMENT / invalid_url`，避免把账号密码当订阅地址保存。
 
 审计：`url` 不落日志、不进事件；命令参数在 `ui_log` 里也只记 host。
 
@@ -258,6 +261,8 @@ type SubscriptionDeleteData = {
 
 返回 `current_node_changed = true` 与 `replacement_node_name`；没有剩余节点时为 `null`。
 
+**不停运行时**：删除/刷新导致的当前节点变化只写库；正在连接的后台组件继续用启动时的配置，下一次连接生效。与 community 现有行为一致；与 UI `node_remove`「先停隧道」不同，这是刻意取舍（订阅刷新可能批量删节点，不应因一次刷新断线）。
+
 ### 4.5 节点删除与共享
 
 远端消失的节点：删除本订阅关联；若该节点仍被其他订阅引用，保留节点行；否则删除节点行与其 `secrets.enc` 条目。删除节点时一并清理所有配置的 `config_nodes` 关联。
@@ -266,6 +271,7 @@ type SubscriptionDeleteData = {
 
 - **数据事务**：解析结果确定后，节点新增/更新/删除/关联与 `subscriptions` 的成功字段（`last_*`、`etag`、`content_hash`）在同一事务提交；任何一步失败整体回滚，节点不变。
 - **失败记录在数据事务之外**：拉取失败、解析失败或数据事务回滚后，另开一个小事务只写 `last_checked_at` / `last_result` / `last_reason`。这是为了让「失败也留痕」不被回滚掉；两者不能放在同一个事务里。
+- **凭据不随事务回滚**：`secrets.enc` 不是 SQLite 事务的一部分。实现必须收集本次**新写**的节点密码 ref，失败时逐个删除（与 `add_parsed_nodes` 的做法一致）；已有节点被覆盖的密码无法回滚，接受这个窗口——远端密码已是新的，下一次刷新会重新对齐哈希，连接使用新密码。这一限制写进实现注释。
 - 失败记录写不进去只记日志，不阻断返回。
 
 ### 4.7 历史孤儿
@@ -322,6 +328,8 @@ type SubscriptionChangedPayload = {
 - 效果：`args_preview` 与 `tool_calls.args_json` 里显示 `***`，不再保留含密码的订阅地址或整段 ss:// 文本；
 - 工具行为、返回与描述不变；契约 `tools.md` 版本 +1 并记录。
 
+**已知缺口（不在 1a 修）**：契约要求 Host 在把 schema 交给模型前剥离 `sensitive` 关键字，但当前实现没有剥离（`password` 字段一直如此，provider 实际接受）。1a 只新增标注意义，不改变这个链路；另开任务处理「模型 schema 与审计 schema 分离」，避免破坏现有打码。
+
 ---
 
 ## 8. 契约落点清单
@@ -343,7 +351,7 @@ type SubscriptionChangedPayload = {
 
 | # | 场景 | 期望 |
 |---|---|---|
-| 1 | 新建订阅，首次导入 12 个节点 | 订阅详情 12 个；节点来源 url；并入全局配置 |
+| 1 | 新建订阅，首次导入 12 个节点 | 订阅详情 12 个；节点来源 url；并入全局配置；当前节点保持为空（不自动选择） |
 | 2 | 非 HTTPS 地址 | `INVALID_ARGUMENT / insecure_url`，不落库 |
 | 3 | 订阅地址 404 / 离线 | 创建失败不落库；已有订阅刷新返回 `offline`，节点不变 |
 | 4 | 远端删 1 个、加 1 个 | `added=1, removed=1`，节点集合同步 |
@@ -366,6 +374,11 @@ type SubscriptionChangedPayload = {
 | 21 | 启停订阅 | 只改 `enabled`，节点与当前节点不变 |
 | 22 | 刷新后节点顺序 | 订阅内按 `position` 保存并返回 |
 | 23 | 同一订阅内重复 endpoint | 首个胜出，其余跳过并记 warn，`added` 不重复计数 |
+| 24 | 订阅地址含 userinfo | `INVALID_ARGUMENT / invalid_url`，不落库 |
+| 25 | 仅调整节点顺序，内容不变 | `state=unchanged`（哈希按规范化排序，不受顺序影响） |
+| 26 | 只改密码 | `state=updated`，node_id 不变，密码更新 |
+| 27 | 刷新删掉当前节点且正在连接 | 不停运行时，回落到剩余第一个，下一次连接生效 |
+| 28 | 数据事务失败 | 新写节点密码被清理，失败记录为 `invalid / local_write` |
 
 ---
 
