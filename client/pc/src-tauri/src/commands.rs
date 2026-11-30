@@ -994,12 +994,26 @@ pub async fn connect(
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<ConnectionSnapshot> {
-    let app_state = state.inner();
+    connect_profile(state.inner(), &id).await
+}
+
+/// 连当前选中的配置。菜单栏「连接」与主界面命令共用这一条路径。
+pub async fn connect_active(state: &AppState) -> AppResult<ConnectionSnapshot> {
+    let id = state.store.active_id()?.ok_or_else(|| {
+        AppError::not_found("还没有选中配置").with_hint("打开主界面，选一套配置再连接。")
+    })?;
+    connect_profile(state, &id).await
+}
+
+pub async fn connect_profile(
+    app_state: &AppState,
+    id: &str,
+) -> AppResult<ConnectionSnapshot> {
     let profile = app_state
         .store
-        .get(&id)?
+        .get(id)?
         .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
-    let raw = app_state.store.read_raw(&id)?.ok_or_else(|| {
+    let raw = app_state.store.read_raw(id)?.ok_or_else(|| {
         AppError::new("CONFIG_MISSING", "找不到这套配置的内容")
             .with_hint("重新导入一次。")
     })?;

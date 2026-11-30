@@ -1,0 +1,244 @@
+//! 菜单栏常驻与窗口生命周期（技术设计 §3.4）。
+//!
+//! 只保留 veyl-cli 需要的部分：托盘图标与菜单、关窗隐藏、唤回窗口、退出前拆隧道。
+//! 形态照主客户端 `src-tauri/src/lifecycle.rs` 已验证的做法：
+//! - 图标用 `include_bytes!` 内嵌，`set_icon_with_as_template` 更新（单独 `set_icon`
+//!   在 macOS 上会丢 template、显示成黑块）；
+//! - 托盘更新会阻塞主线程，一律 `spawn_blocking` + 超时；
+//! - macOS 隐藏窗口时把激活策略切到 `Accessory`，显示时切回 `Regular`。
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Manager};
+
+use crate::connection::ConnectionState;
+use crate::state::AppState;
+
+pub const TRAY_ID: &str = "veyl-cli-tray";
+pub const MAIN_WINDOW: &str = "main";
+const ICON_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayState {
+    Idle,
+    Connected,
+    Error,
+}
+
+/// 托盘图标只看三种状态：已连接 / 出错 / 其余（含连接中、断开中）。
+pub fn tray_state_of(state: &ConnectionState) -> TrayState {
+    match state {
+        ConnectionState::Connected { .. } => TrayState::Connected,
+        ConnectionState::Failed { .. } => TrayState::Error,
+        _ => TrayState::Idle,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    Show,
+    Connect,
+    Disconnect,
+    Quit,
+}
+
+pub fn action_for(id: &str) -> Option<TrayAction> {
+    match id {
+        "tray-show" => Some(TrayAction::Show),
+        "tray-connect" => Some(TrayAction::Connect),
+        "tray-disconnect" => Some(TrayAction::Disconnect),
+        "tray-quit" => Some(TrayAction::Quit),
+        _ => None,
+    }
+}
+
+/// 建托盘。菜单四项固定，不随状态禁用——命令层本身是幂等的。
+pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "tray-show", "显示主界面", true, None::<&str>)?;
+    let connect = MenuItem::with_id(app, "tray-connect", "连接", true, None::<&str>)?;
+    let disconnect = MenuItem::with_id(app, "tray-disconnect", "断开", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &connect, &disconnect, &quit])?;
+
+    let handle = app.clone();
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(tray_icon(TrayState::Idle)?)
+        .icon_as_template(cfg!(target_os = "macos"))
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(move |_tray, event| on_menu_event(&handle, event.id().as_ref()))
+        .build(app)?;
+    Ok(())
+}
+
+fn on_menu_event(app: &AppHandle, id: &str) {
+    match action_for(id) {
+        Some(TrayAction::Show) => show_main_window(app),
+        Some(TrayAction::Connect) => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                let _ = crate::commands::connect_active(&state).await;
+            });
+        }
+        Some(TrayAction::Disconnect) => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                let _ = state.connection.disconnect().await;
+            });
+        }
+        Some(TrayAction::Quit) => request_quit(app),
+        None => {}
+    }
+}
+
+fn tray_icon(state: TrayState) -> tauri::Result<Image<'static>> {
+    #[cfg(target_os = "windows")]
+    let bytes: &'static [u8] = match state {
+        TrayState::Idle => include_bytes!("../icons/tray-idle-win-32.png"),
+        TrayState::Connected => include_bytes!("../icons/tray-connected-win-32.png"),
+        TrayState::Error => include_bytes!("../icons/tray-error-win-32.png"),
+    };
+    #[cfg(not(target_os = "windows"))]
+    let bytes: &'static [u8] = match state {
+        TrayState::Idle => include_bytes!("../icons/tray-idle-mac.png"),
+        TrayState::Connected => include_bytes!("../icons/tray-connected-mac.png"),
+        TrayState::Error => include_bytes!("../icons/tray-error-mac.png"),
+    };
+    Image::from_bytes(bytes)
+}
+
+/// 换图标。Tauri 的 setter 会阻塞主线程，放到阻塞线程并限时。
+pub fn apply_tray_state(app: &AppHandle, state: TrayState) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let task = tauri::async_runtime::spawn_blocking(move || {
+            if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                if let Ok(icon) = tray_icon(state) {
+                    let _ = tray.set_icon_with_as_template(Some(icon), cfg!(target_os = "macos"));
+                }
+            }
+        });
+        let _ = tokio::time::timeout(ICON_TIMEOUT, task).await;
+    });
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        // 隐藏时切到了 Accessory，这里切回来，菜单栏与 Dock 才正常。
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+pub fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.hide();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+}
+
+/// 菜单「退出」：与 Cmd-Q 走同一条清理路径。
+pub fn request_quit(app: &AppHandle) {
+    if app
+        .state::<AppState>()
+        .shutdown_started
+        .swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    begin_shutdown(app);
+}
+
+/// 退出前清理：拒绝新连接、等在飞的连接落地、断开隧道，最后退出进程。
+///
+/// 只由 `request_quit` 或 `ExitRequested`（首次）触发；`shutdown_started`
+/// 保证重入时直接放行退出。
+pub fn begin_shutdown(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        {
+            let state = app.state::<AppState>();
+            state.connection.begin_shutdown();
+
+            // 只等 3 秒：helper 的 start 上限远大于它，剩下的交给 presence 租约兜底。
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while state.connection.inflight_connections() > 0
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+
+            // 清理最多等 15 秒；helper 的停止预算本身是 10 秒。
+            let _ = tokio::time::timeout(
+                Duration::from_secs(15),
+                state.connection.disconnect(),
+            )
+            .await;
+        }
+        app.exit(0);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_state_follows_the_connection_state() {
+        assert_eq!(
+            tray_state_of(&ConnectionState::Idle),
+            TrayState::Idle
+        );
+        assert_eq!(
+            tray_state_of(&ConnectionState::Connecting {
+                config_id: "p1".into()
+            }),
+            TrayState::Idle
+        );
+        assert_eq!(
+            tray_state_of(&ConnectionState::Disconnecting),
+            TrayState::Idle
+        );
+        assert_eq!(
+            tray_state_of(&ConnectionState::Connected {
+                config_id: "p1".into(),
+                pid: 1,
+                since: String::new(),
+                node: None,
+            }),
+            TrayState::Connected
+        );
+        assert_eq!(
+            tray_state_of(&ConnectionState::Failed {
+                code: "TUN_DENIED".into(),
+                message: "x".into(),
+                reason: String::new(),
+                hint: String::new(),
+            }),
+            TrayState::Error
+        );
+    }
+
+    #[test]
+    fn menu_ids_map_to_actions() {
+        assert_eq!(action_for("tray-show"), Some(TrayAction::Show));
+        assert_eq!(action_for("tray-connect"), Some(TrayAction::Connect));
+        assert_eq!(action_for("tray-disconnect"), Some(TrayAction::Disconnect));
+        assert_eq!(action_for("tray-quit"), Some(TrayAction::Quit));
+        assert_eq!(action_for("tray-unknown"), None);
+    }
+}

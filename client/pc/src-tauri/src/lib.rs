@@ -7,6 +7,7 @@ pub mod error;
 pub mod fetch;
 pub mod fsutil;
 pub mod kernel_check;
+pub mod lifecycle;
 pub mod models;
 pub mod platform;
 pub mod secrets;
@@ -31,6 +32,11 @@ fn app_info() -> AppInfo {
 
 pub fn run() {
     let app = tauri::Builder::default()
+        // 单实例插件必须第一个注册：它的 setup 在 build 阶段跑，第二个实例
+        // 要在用户代码之前就退出去。
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            lifecycle::show_main_window(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // 身份最先注入：连接路径一碰 TUN 就会读它。
@@ -46,9 +52,13 @@ pub fn run() {
                 let handle = app.handle().clone();
                 state.connection.set_observer(std::sync::Arc::new(move |snapshot| {
                     let _ = handle.emit("connection-changed", snapshot.clone());
+                    // 菜单栏图标与界面同源：同一个快照推两处。
+                    lifecycle::apply_tray_state(&handle, lifecycle::tray_state_of(&snapshot.state));
                 }));
             }
             app.manage(state);
+
+            lifecycle::setup_tray(app.handle())?;
 
             // 上一次 App 没拆干净时，helper 可能还在跑隧道：启动就把状态接过来，
             // 否则界面会显示「未连接」而流量还在隧道里。
@@ -84,10 +94,32 @@ pub fn run() {
             commands::connection_status,
             commands::switch_node,
         ])
+        .on_window_event(|window, event| {
+            // 关窗只隐藏：隧道与进程继续跑，菜单栏还在（技术设计 §3.4）。
+            if window.label() != lifecycle::MAIN_WINDOW {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                lifecycle::hide_main_window(window.app_handle());
+            }
+        })
         .build(tauri::generate_context!())
         .expect("veyl-cli: failed to build app");
 
     app.run(|handle, event| {
+        // macOS 上点 Dock 图标唤回：窗口被关掉（其实是隐藏）时重新显示。
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+        {
+            if !has_visible_windows {
+                lifecycle::show_main_window(handle);
+            }
+        }
+
         // 显式退出/关窗退出前先拆隧道：关掉进程却留着隧道是最坏的一种「已断开」。
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
             let already = handle
@@ -98,33 +130,7 @@ pub fn run() {
                 return;
             }
             api.prevent_exit();
-            eprintln!("veyl-cli: 收到退出请求，先断开隧道");
-            let handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                let state = handle.state::<state::AppState>();
-                // 先拒绝新的连接：退出过程中刚点下的那次 connect 也不能再拉起隧道。
-                state.connection.begin_shutdown();
-
-                // 等已经在飞的 connect 落地（它会看到 closing 并自行收尾）。
-                // 只等 3 秒：helper 的 start 上限远大于这个数，剩下的交给
-                // presence 租约兜底，不能让用户按了退出还卡着。
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-                while state.connection.inflight_connections() > 0
-                    && tokio::time::Instant::now() < deadline
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-
-                // 清理最多等 15 秒；helper 的停止预算本身是 10 秒。
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(15),
-                    state.connection.disconnect(),
-                )
-                .await;
-                eprintln!("veyl-cli: 退出前的清理结束");
-                drop(state);
-                handle.exit(0);
-            });
+            lifecycle::begin_shutdown(handle);
         }
     });
 }
