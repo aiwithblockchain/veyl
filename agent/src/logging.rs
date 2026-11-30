@@ -47,6 +47,10 @@ pub fn init(
     let sink = match FileSink::open(&cfg.path, cfg.max_bytes, cfg.keep_files) {
         Ok(mut sink) => {
             sink.health = health;
+            if let Some(health) = &sink.health {
+                // A healthy node must show "last ok", not "never succeeded".
+                health.record_success(HealthKey::Logging, crate::auth::now_unix());
+            }
             Arc::new(Mutex::new(sink))
         }
         Err(e) => {
@@ -162,6 +166,9 @@ struct FileSink {
     health: Option<Arc<Health>>,
     /// Last write outcome, so a run of failures records once, not per line.
     failing: bool,
+    /// Same for rotation: a full file retries the rotation on every line, and
+    /// one record per attempt would climb with the line count.
+    rotate_failing: bool,
 }
 
 impl FileSink {
@@ -186,6 +193,7 @@ impl FileSink {
             size,
             health: None,
             failing: false,
+            rotate_failing: false,
         })
     }
 
@@ -256,14 +264,24 @@ impl FileSink {
                 path.display()
             );
         }
-        if let (Some(health), Some((path, e))) = (&self.health, problems.first()) {
-            // One record per rotation attempt, never a log line (that would
-            // recurse into this very sink).
-            health.record(
-                HealthKey::Logging,
-                crate::auth::now_unix(),
-                &format!("rotate: {}: {e}", path.display()),
-            );
+        if let Some(health) = self.health.clone() {
+            let now = crate::auth::now_unix();
+            match (self.rotate_failing, problems.is_empty()) {
+                (false, false) => {
+                    self.rotate_failing = true;
+                    let (path, e) = &problems[0];
+                    health.record(
+                        HealthKey::Logging,
+                        now,
+                        &format!("rotate: {}: {e}", path.display()),
+                    );
+                }
+                (true, true) => {
+                    self.rotate_failing = false;
+                    health.record_success(HealthKey::Logging, now);
+                }
+                _ => {}
+            }
         }
         // Take the size from the file that actually exists. If the rename above
         // failed the old contents are still here; hard-setting 0 would make the
@@ -779,6 +797,61 @@ mod tests {
         assert_eq!(entry.count, 1);
         assert_eq!(entry.total, 1);
         assert!(entry.last_error.contains("agent.log"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rotation_failures_are_recorded_once_and_clear_on_recovery() {
+        let dir = tmpdir("rotate-health");
+        let path = dir.join("agent.log");
+        let health = Arc::new(Health::new());
+        let mut sink = FileSink::open(&path, 50, 1).unwrap();
+        sink.health = Some(health.clone());
+        sink.write_line(&"a".repeat(40)).unwrap();
+
+        // `.1` is a non-empty directory: every subsequent line retries a
+        // rotation that cannot rename, and must record only once.
+        let blocker = backup_path(&path, 1);
+        fs::create_dir_all(&blocker).unwrap();
+        fs::write(blocker.join("keep"), b"x").unwrap();
+        for _ in 0..3 {
+            sink.write_line(&"b".repeat(40)).unwrap();
+        }
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 1, "a run of rotation failures records once");
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_error.contains("rotate:"));
+
+        // The blocker goes away: the next rotation succeeds and clears the row.
+        fs::remove_dir_all(&blocker).unwrap();
+        sink.write_line(&"c".repeat(40)).unwrap();
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.total, 1, "the history survives");
+        assert!(!sink.rotate_failing);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn opening_a_log_file_stamps_a_success() {
+        let dir = tmpdir("open-health");
+        let health = Arc::new(Health::new());
+        let opened = init(
+            "info",
+            Some(FileLogConfig {
+                path: dir.join("agent.log"),
+                max_bytes: 1 << 20,
+                keep_files: 1,
+            }),
+            Some(health.clone()),
+        );
+        assert!(opened.is_some());
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 0);
+        assert!(
+            entry.last_ok_at > 0,
+            "a healthy node must show a last success, not 'never'"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 }
