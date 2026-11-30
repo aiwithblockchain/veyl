@@ -416,6 +416,18 @@ impl TrafficMeter {
         self.tick(now_unix()).await;
     }
 
+    /// One last window plus an unconditional save, for an orderly shutdown
+    /// (systemd sends SIGTERM before it kills the process). `tick` also reads
+    /// the counter, so the window that was still open gets counted, and it may
+    /// send a report — acceptable just before exit. The save ignores
+    /// `save_secs`: without it up to that much traffic is lost.
+    pub async fn shutdown_flush(&self) {
+        let now = now_unix();
+        self.tick(now).await;
+        // `save` logs its own failure; a broken disk must not block the exit.
+        self.save(now);
+    }
+
     /// One 30-second window: read the counter, accumulate, then save and/or
     /// report if due. Never returns an error; every failure is a log line.
     pub async fn tick(&self, now: u64) {
@@ -3685,6 +3697,47 @@ mod tests {
         assert_eq!(entry.count, 0, "a successful read clears the row");
         assert_eq!(entry.last_ok_at, 1_030);
         assert_eq!(entry.total, 1, "the history survives the recovery");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn shutdown_flush_writes_the_last_window() {
+        let (dir, host, control) = setup("shutdown-flush");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+            ],
+        );
+        let path = dir.join("traffic.json");
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
+
+        // The first tick only seeds the baseline; the 100 bytes read by the
+        // next one are still in the open window when the shutdown arrives, and
+        // `save_secs` has not come due.
+        meter.tick_now().await;
+        meter.shutdown_flush().await;
+
+        let saved: TrafficState =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.counter_last, 1_100);
+        assert_eq!(
+            saved.pending_bytes, 100,
+            "the open window is counted before the forced save"
+        );
+        assert_eq!(
+            saved.pending_bytes,
+            meter.snapshot().unwrap().pending_bytes,
+            "the file matches memory"
+        );
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -528,8 +528,19 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
 
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = shutdown_signal() => {
                 tracing::info!("shutting down");
+                // systemd sends SIGTERM and then kills the process, so the
+                // last window gets one bounded attempt to reach the disk and a
+                // failing disk must not hold the shutdown open.
+                if tokio::time::timeout(Duration::from_secs(10), meter.shutdown_flush())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(
+                        "traffic: final flush timed out; exiting without the last window"
+                    );
+                }
                 break;
             }
             // If the MCP task dies the process must die too, or the unit stays
@@ -692,6 +703,26 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
 
     handle.shutdown().await;
     Ok(())
+}
+
+/// Wait for SIGTERM (what `systemctl stop`/`restart`/`reboot` sends) or SIGINT
+/// (Ctrl-C in a console). Waiting on `ctrl_c` alone let systemd kill the
+/// process before the last metering window was written.
+async fn shutdown_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    match signal(SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+        }
+        // The handler could not be installed; Ctrl-C alone still works.
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot listen for SIGTERM; waiting for Ctrl-C only");
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
 }
 
 /// Drop any readiness file left by a previous boot: `/run` is a tmpfs that
