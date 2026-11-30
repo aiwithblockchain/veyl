@@ -213,7 +213,7 @@ type SubscriptionRefreshData = {
 ### 3.7 `subscription_delete`
 
 ```json
-{ "subscriptionId": "sub_...", "removeNodes": true }
+{ "subscriptionId": "sub_..." }
 ```
 
 ```ts
@@ -225,13 +225,22 @@ type SubscriptionDeleteData = {
 };
 ```
 
-- `removeNodes` **必填**，不设默认值，避免误删；
-- `removeNodes = false`：只删订阅与关联；节点留在节点池（保持 `source = "url"`，无订阅归属）；
-- `removeNodes = true`：删除只属于该订阅的节点；仍被其他订阅引用的节点只解除关联；
+- **删除订阅一律连带删除它独有的节点**：没有 `removeNodes` 选项，避免留下无归属的 url 节点；
+- 仍被其他订阅引用的节点只解除关联，不删行；
 - 删除节点时**显式清理 `subscription_nodes` 与 `config_nodes`**，再删 `nodes` 行与 `secrets.enc` 里的节点密码（不依赖级联，沿用 `configs::delete` 的先例）；
 - 删订阅时同时删除 `subscription:<id>:url` 密钥；
 - 当前节点被删时按 §4.4 替换；
 - 返回后发事件（§6）。
+
+### 3.8 `node_remove` 的订阅节点守卫
+
+既有的 UI 命令 `node_remove` 允许删除 url / manual 节点；1a 起增加一条：
+
+- 若该节点在 `subscription_nodes` 里有任何关联 → `PRECONDITION_FAILED / node_in_subscription`，`details` 带 `subscription_id`；必须先更新或删除订阅；
+- 没有订阅关联的历史孤儿 url 节点仍允许逐个删除（新库不会再有，见 §4.7）；
+- manual 节点行为不变。
+
+订阅节点**没有逐个删除入口**：UI 隐藏按钮（1b），Host 在这里拒绝。
 
 ---
 
@@ -277,6 +286,10 @@ type SubscriptionDeleteData = {
 ### 4.7 历史孤儿
 
 没有订阅关联的 `source = "url"` 节点保持现状；新建订阅时若 `remote_key` 命中，则建立关联并纳入管理。
+
+- 现库在 schema 6 → 7 时按既定策略整库重建，**历史孤儿不会进入 1a 的新库**；不需要一次性清理脚本，也不提供 AI 批量删除入口。
+- 孤儿 url 节点仍允许 `node_remove` 逐个删除；一旦被订阅关联，就走 §3.8 的守卫。
+- 发布后若还有跨版本遗留，必须用数据迁移处理，不能依赖重建。
 
 ---
 
@@ -359,8 +372,9 @@ type SubscriptionChangedPayload = {
 | 6 | 远端改名，用户改过 | 本地名保留 |
 | 7 | 同一节点属于两个订阅 | 只一行节点；A 刷新不删 B 的节点 |
 | 8 | 当前节点被远端删除 | 回落并返回 `current_node_changed`，发 `config-changed(updated)` |
-| 9 | 删除订阅，`removeNodes=false` | 节点保留、关联删除 |
-| 10 | 删除订阅，`removeNodes=true` | 只删独有节点；共享节点保留 |
+| 9 | 删除订阅 | 独有节点删除、关联删除、`subscription:<id>:url` 密钥删除 |
+| 10 | 同一节点属于两个订阅，删其中一个 | 节点保留，只解除被删订阅的关联 |
+| 10a | 对订阅关联节点调用 `node_remove` | `PRECONDITION_FAILED / node_in_subscription`，不删节点 |
 | 11 | 并发刷新同一订阅 | 第二个 `CONFLICT / refresh_in_progress` |
 | 12 | `secrets.enc` 丢失 | `invalid / secret_unavailable`，节点不变 |
 | 13 | AI 调 `NodeImport` 带订阅 URL | `args_json` 与预览为 `***` |
