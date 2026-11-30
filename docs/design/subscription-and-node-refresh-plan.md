@@ -1,7 +1,7 @@
 # 订阅实体化与节点更新计划
 
 > 日期：2026-11-30
-> 状态：阶段 0（记录与拆分）完成，阶段 1 待启动
+> 状态：阶段 1（1a / 1b / 1c）已完成，阶段 2 待启动
 > 决策：先做订阅实体化；`CatalogRefresh` / `DefaultProfileStatus` 的改造延后到阶段 3
 
 ---
@@ -12,13 +12,16 @@
 
 - **AI 工具去 `config_id`**：8 个工具入参移除，契约 `tools.md` 3.45.0；已提交 `a5cc119`。
 - **剩余工具梳理**：VpnDisconnect、MyServerFailure、DefaultProfileStatus、DiagRun、RouteSetMode、RouteGet、NetRepair、NodeProbe、JobGet 的口径修复；契约 `tools.md` 3.47.0；已提交 `e4d7a28` / `31d7aff`，并推送（main 到 `465c55b`）。
-- 过滤 `community_nodes` 后 `cargo test --lib`：1417 通过、0 失败。
+- **订阅 1a（数据 / 引擎 / 命令 / 契约）**：`subscriptions` / `subscription_nodes`、刷新引擎与 `node_remove` 守卫、7 条命令、事件 2.29.0、tools 3.48.0；提交 `6b6c535`，修复 `1e66452`；契约 `commands.md` 2.100.0 于 `b7e2998`。
+- **订阅 1b（管理 UI）**：自定义节点内的订阅 / 手动分组、编辑与删除、去掉一次性链接导入、测速与搜索并入订阅节点；提交 `b6a6a91`；e2e 用例 E2-07–E2-16 于 `9e0bece`。
+- **订阅 1c（定时刷新）**：接进后台刷新循环，独立任务、0 档只手动、与手动刷新共用 in-flight；提交 `819eef0`。
+- 过滤 `community_nodes` 后 `cargo test --lib`：1458 通过、0 失败（1c 落地后）；此前 1b 的 `npm test` 1712 全过、typecheck 干净。
 
 ### 未完成 / 待办
 
-- `docs/contracts/commands.md` 的 2.99.0 矩阵同步：等并行批次把 2.98.0（公开免费节点）落库后补。
 - 全量 `cargo test --lib` 仍会被并行批次的 `community_nodes` 两个用例死锁卡住（互相等 `Store::conn` 的锁），与本线改动无关。
-- 本计划阶段 1–3。
+- 契约检查剩 1 项与订阅无关的不通过：设置批次提示词引用的「更新试用节点」在 `src/i18n` 里还没有对应用案。
+- 本计划阶段 2–3。
 
 ### 当前已定的产品方向
 
