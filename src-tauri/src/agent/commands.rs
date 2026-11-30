@@ -914,11 +914,18 @@ pub(crate) fn parse_sync_interval(minutes: Option<&str>) -> u16 {
 
 /// 供后端刷新循环使用：直接读设置，不经过 Tauri 命令。
 pub(crate) fn sync_interval_minutes(store: &crate::store::Store) -> u16 {
-    let raw = {
+    let stored = {
         let conn = store.conn();
         crate::store::settings::get(&conn, SERVER_SYNC_INTERVAL_KEY)
-            .ok()
-            .flatten()
+    };
+    let raw = match stored {
+        Ok(value) => value,
+        Err(error) => {
+            log::warn!(
+                "读取节点刷新间隔失败，按默认 {SERVER_SYNC_INTERVAL_DEFAULT} 分钟处理：{error}"
+            );
+            None
+        }
     };
     parse_sync_interval(raw.as_deref())
 }
@@ -1004,20 +1011,86 @@ pub async fn community_nodes_consent_set(consent: Value) -> Result<Value, Value>
             return Err(command_error("INTERNAL", "", Value::Null));
         }
     }
-    Ok(crate::community_nodes::status(&store))
+    let status = crate::community_nodes::status(&store);
+    log::info!(
+        "公开节点同意状态已更新：consent={consent} node_count={}",
+        status["node_count"].as_i64().unwrap_or(0)
+    );
+    Ok(status)
 }
 
 /// 撤销同意（仅 UI，契约 §7.38）：删除全部公开节点、配置关联与凭据，停止刷新。
+///
+/// 当前节点属于公开节点、且运行时在跑时先停隧道：节点行马上要被删掉，
+/// 不停会让 sing-box 继续把流量发给一个不存在的节点。停失败只记日志，不阻断撤销。
 #[tauri::command]
-pub async fn community_nodes_revoke() -> Result<Value, Value> {
+pub async fn community_nodes_revoke(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Value, Value> {
     let Some(store) = crate::store::global() else {
         log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
         return Err(command_error("INTERNAL", "", Value::Null));
     };
-    crate::community_nodes::revoke(&store).map_err(|error| {
-        log::warn!("[community_nodes] code=INTERNAL reason=revoke_failed");
+    let state = state.inner().clone();
+    if super::server_watch::runtime_is_live(&state).await
+        && running_node_is_community(&state, &store).await
+    {
+        if let Err(error) = state.services.runtime_stop(false).await {
+            log::warn!("撤销公开节点前停止运行时失败：{error}");
+        }
+    }
+    let result = crate::community_nodes::revoke(&store).map_err(|error| {
+        log::warn!("[community_nodes] code=INTERNAL reason=revoke_failed error={error}");
         command_error("INTERNAL", &error.to_string(), json!({ "reason": "revoke_failed" }))
-    })
+    })?;
+    log::info!(
+        "公开节点已撤销：removed={}",
+        result["removed"].as_i64().unwrap_or(0)
+    );
+    Ok(result)
+}
+
+/// 运行时实际在用的节点是不是公开节点。
+///
+/// 先看运行时快照里的 `node_id`：后台刷新可能已把 `current_node_id` 回落到自有节点，
+/// 而运行配置仍停在旧公开节点上；快照里没有 `node_id` 时才回落到当前配置的选择。
+/// 读库失败按「否」处理：宁可漏停一次（撤销后连接会自然失效），也不误断用户自己的节点。
+async fn running_node_is_community(state: &AppState, store: &crate::store::Store) -> bool {
+    let runtime_node = match state.services.runtime_status().await {
+        Ok(status) => status
+            .get("node_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        Err(error) => {
+            log::warn!("撤销公开节点前读取运行时状态失败，回落到当前节点判断：{error}");
+            None
+        }
+    };
+    let conn = store.conn();
+    let node_id = match runtime_node {
+        Some(node_id) => node_id,
+        None => {
+            let current = match crate::store::configs::active(&conn) {
+                Ok(config) => config.and_then(|config| config.current_node_id),
+                Err(error) => {
+                    log::warn!("撤销公开节点前读取当前配置失败：{error}");
+                    return false;
+                }
+            };
+            match current {
+                Some(node_id) => node_id,
+                None => return false,
+            }
+        }
+    };
+    match crate::store::configs::get_node(&conn, &node_id) {
+        Ok(Some(node)) => node.source == crate::store::configs::SOURCE_COMMUNITY,
+        Ok(None) => false,
+        Err(error) => {
+            log::warn!("撤销公开节点前读取当前节点失败：{error}");
+            false
+        }
+    }
 }
 
 /// 立即刷新公开节点（仅 UI，契约 §7.38）。未同意时不联网，返回 `not_consented`。
@@ -1027,7 +1100,35 @@ pub async fn community_nodes_refresh() -> Result<Value, Value> {
         log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
         return Err(command_error("INTERNAL", "", Value::Null));
     };
+    let minutes = sync_interval_minutes(&store);
+    log::info!("公开节点手动刷新开始：interval_minutes={minutes}");
+    let started = std::time::Instant::now();
     let outcome = crate::community_nodes::refresh(&store).await;
+    let elapsed_ms = started.elapsed().as_millis();
+    match &outcome {
+        crate::community_nodes::Outcome::Updated {
+            node_count,
+            added,
+            removed,
+            ..
+        } => log::info!(
+            "公开节点手动刷新结束：state=updated node_count={node_count} added={added} removed={removed} elapsed_ms={elapsed_ms}"
+        ),
+        crate::community_nodes::Outcome::Unchanged { node_count } => log::info!(
+            "公开节点手动刷新结束：state=unchanged node_count={node_count} elapsed_ms={elapsed_ms}"
+        ),
+        crate::community_nodes::Outcome::Offline {
+            cached,
+            error,
+            reason,
+        } => log::warn!(
+            "公开节点手动刷新失败：state=offline cached={cached} reason={} error={error} elapsed_ms={elapsed_ms}",
+            reason.as_str()
+        ),
+        crate::community_nodes::Outcome::NotConsented => log::info!(
+            "公开节点手动刷新结束：state=not_consented elapsed_ms={elapsed_ms}"
+        ),
+    }
     Ok(crate::community_nodes::outcome_json(&outcome))
 }
 

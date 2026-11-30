@@ -582,10 +582,8 @@ fn push_ss_node(
         );
         return;
     }
-    let name = name
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| format!("{server}:{port}"));
+    // 名称统一收口：去空白、空名回落到 server:port、按字符截断到数据库上限。
+    let name = normalize_node_name(name, &server, port);
     subscription.nodes.push(ParsedNode {
         name,
         server,
@@ -593,6 +591,25 @@ fn push_ss_node(
         method,
         password,
     });
+}
+
+/// 节点名称的唯一收口：去空白、空名回落到 `server:port`、按字符截断到数据库上限。
+///
+/// `ss://`、Clash 与 sing-box 三条导入路径都走这里——名称超长时 `upsert_node`
+/// 会整条拒绝，用户看到的是「导入失败」而不是「名字被截短」。
+fn normalize_node_name(name: Option<String>, server: &str, port: u16) -> String {
+    let name = name
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{server}:{port}"));
+    let mut name: String = name
+        .chars()
+        .take(crate::store::configs::MAX_NODE_NAME_CHARS)
+        .collect();
+    if name.is_empty() {
+        name = format!("{server}:{port}");
+    }
+    name
 }
 
 fn server_is_valid(server: &str) -> bool {
@@ -762,6 +779,7 @@ pub fn parse_ss_uri(uri: &str) -> Result<ParsedNode, SkippedNode> {
     } else {
         fragment.trim().to_string()
     };
+    let name = normalize_node_name(Some(name), &server, port);
 
     Ok(ParsedNode {
         name,
@@ -1314,6 +1332,53 @@ mod tests {
         assert_eq!(subscription.nodes[0].method, "aes-256-gcm");
         assert_eq!(subscription.nodes[0].password, "pw-tokyo");
         assert!(subscription.skipped.is_empty(), "组条目不应被计入跳过");
+    }
+
+    #[test]
+    fn long_node_names_are_truncated_to_the_database_limit() {
+        let long = "节".repeat(80);
+        let text = singbox(&format!(
+            r#"[{{"type":"shadowsocks","tag":"{long}","server":"198.51.100.8","server_port":8388,"method":"aes-256-gcm","password":"pw"}}]"#
+        ));
+        let subscription = parse_subscription(&text).unwrap();
+        let name = &subscription.nodes[0].name;
+        assert_eq!(
+            name.chars().count(),
+            crate::store::configs::MAX_NODE_NAME_CHARS,
+            "名称必须按字符截断到数据库上限"
+        );
+        assert!(name.starts_with('节'));
+
+        // ss:// 的 tag 走同一个收口，同样要截断。
+        let tag = "%E8%8A%82".repeat(80);
+        let uri = format!(
+            "ss://{}@198.51.100.9:8388#{tag}",
+            encode("aes-256-gcm:pw-long")
+        );
+        let node = parse_ss_uri(&uri).unwrap();
+        assert_eq!(
+            node.name.chars().count(),
+            crate::store::configs::MAX_NODE_NAME_CHARS,
+            "ss:// 的 tag 也要截断"
+        );
+
+        // 截断后的名称必须能落库：数据库按字符校验 1..=64。
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        crate::store::configs::upsert_node(
+            &conn,
+            &crate::store::configs::NewNode {
+                id: "nod_long_name",
+                name,
+                server: "198.51.100.8",
+                port: 8388,
+                method: "aes-256-gcm",
+                password_ref: "node:nod_long_name",
+                source: crate::store::configs::SOURCE_MANUAL,
+                source_key: "long-name",
+            },
+        )
+        .unwrap();
     }
 
     #[test]

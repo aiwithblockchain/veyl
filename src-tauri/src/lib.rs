@@ -71,6 +71,29 @@ fn catalog_base_url(store: &Store) -> String {
         .unwrap_or_else(|| DEFAULT_CATALOG_URL.to_string())
 }
 
+/// 公开节点上次检查时间（Unix 毫秒）。读不到或格式不对时按「没有记录」处理。
+///
+/// 缓存的键与结构由 `community_nodes` 拥有（`{ checked_at }`），这里只读一行设置，
+/// 不重复实现它的缓存逻辑。
+fn community_checked_at(store: &Store) -> Option<i64> {
+    const CACHE_KEY: &str = "community_nodes_cache";
+    let raw = {
+        let conn = store.conn();
+        crate::store::settings::get(&conn, CACHE_KEY).ok().flatten()
+    };
+    let Some(raw) = raw else {
+        return None;
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(value) => value,
+        Err(error) => {
+            log::debug!("公开节点缓存元数据不是合法 JSON，按没有记录处理：{error}");
+            return None;
+        }
+    };
+    parsed.get("checked_at").and_then(serde_json::Value::as_i64)
+}
+
 pub fn run() {
     // 身份最先注入：后面任何一步都可能碰到 TUN 层，未注入会直接 panic。
     crate::tun_identity::install();
@@ -376,7 +399,9 @@ pub fn run() {
                 }
                 let mut first = true;
                 let mut last_seed = std::time::Instant::now();
-                let mut last_community = std::time::Instant::now();
+                let mut last_community_attempt = std::time::Instant::now();
+                let mut seed_expired_logged = false;
+                let mut last_community_consented: Option<bool> = None;
                 loop {
                     let minutes = crate::agent::commands::sync_interval_minutes(&refresh_store);
                     let cadence = if minutes == 0 {
@@ -392,6 +417,32 @@ pub fn run() {
 
                     // 种子：启动必查一次；之后只在设置了间隔时按时刷新。
                     let seed_due = first || (minutes > 0 && last_seed.elapsed() >= cadence);
+                    // 公开节点：按最近一次成功检查的时间判「过期」，不做「每次启动都拉」。
+                    // 手动档只保留启动时的一次检查；非手动档还要满足「距上次尝试 >= 间隔」，
+                    // 否则失败时 checked_at 不推进，会每分钟重试一次。
+                    let community_consented =
+                        crate::community_nodes::consent(&refresh_store.conn());
+                    let community_stale = match community_checked_at(&refresh_store) {
+                        Some(checked_at) => {
+                            crate::store::now_ms().saturating_sub(checked_at)
+                                >= cadence.as_millis() as i64
+                        }
+                        None => true,
+                    };
+                    let community_due = community_stale
+                        && if minutes == 0 {
+                            first
+                        } else {
+                            first || last_community_attempt.elapsed() >= cadence
+                        };
+                    log::debug!(
+                        "节点刷新本轮：interval_minutes={minutes} seed_due={seed_due} community_due={community_due} community_consented={community_consented}"
+                    );
+                    if last_community_consented == Some(true) && !community_consented {
+                        log::info!("公开节点刷新暂停：用户已撤销同意");
+                    }
+                    last_community_consented = Some(community_consented);
+
                     if seed_due {
                         match crate::seed::refresh_with_interval(
                             &refresh_store,
@@ -402,32 +453,65 @@ pub fn run() {
                         .await
                         {
                             crate::seed::RefreshOutcome::Offline { cached, error, .. } => {
+                                seed_expired_logged = false;
                                 log::warn!("默认节点刷新失败（cached={cached}）：{error}")
                             }
                             // 到期只停更新，不永久退出循环：本地重置试用后无需重启即可恢复。
                             crate::seed::RefreshOutcome::TrialExpired => {
-                                log::info!("试用已过期，种子刷新暂停")
+                                if !seed_expired_logged {
+                                    log::info!("试用已过期，种子刷新暂停");
+                                    seed_expired_logged = true;
+                                }
                             }
-                            outcome => log::info!("默认节点刷新：{outcome:?}"),
+                            crate::seed::RefreshOutcome::Updated {
+                                node_count,
+                                added,
+                                removed,
+                                ..
+                            } => {
+                                seed_expired_logged = false;
+                                log::info!(
+                                    "默认节点刷新：state=updated node_count={node_count} added={added:?} removed={removed:?}"
+                                );
+                            }
+                            crate::seed::RefreshOutcome::Unchanged { node_count } => {
+                                seed_expired_logged = false;
+                                log::debug!(
+                                    "默认节点刷新：state=unchanged node_count={node_count}"
+                                );
+                            }
                         }
                         last_seed = std::time::Instant::now();
                     }
 
                     // 公开节点：同意过才刷新；撤销后这里自然停。
-                    let community_consented =
-                        crate::community_nodes::consent(&refresh_store.conn());
-                    let community_due =
-                        first || (minutes > 0 && last_community.elapsed() >= cadence);
                     if community_consented && community_due {
                         let outcome = crate::community_nodes::refresh(&refresh_store).await;
+                        last_community_attempt = std::time::Instant::now();
                         match &outcome {
-                            crate::community_nodes::Outcome::Offline { cached, error, .. } => {
-                                log::warn!("公开节点刷新失败（cached={cached}）：{error}")
+                            crate::community_nodes::Outcome::Updated {
+                                node_count,
+                                added,
+                                removed,
+                                ..
+                            } => log::info!(
+                                "公开节点刷新：state=updated node_count={node_count} added={added} removed={removed}"
+                            ),
+                            crate::community_nodes::Outcome::Unchanged { node_count } => log::debug!(
+                                "公开节点刷新：state=unchanged node_count={node_count}"
+                            ),
+                            crate::community_nodes::Outcome::Offline {
+                                cached,
+                                error,
+                                reason,
+                            } => log::warn!(
+                                "公开节点刷新失败（cached={cached}）：reason={} error={error}",
+                                reason.as_str()
+                            ),
+                            crate::community_nodes::Outcome::NotConsented => {
+                                log::debug!("公开节点刷新跳过：state=not_consented")
                             }
-                            crate::community_nodes::Outcome::NotConsented => {}
-                            other => log::info!("公开节点刷新：{other:?}"),
                         }
-                        last_community = std::time::Instant::now();
                     }
 
                     first = false;
