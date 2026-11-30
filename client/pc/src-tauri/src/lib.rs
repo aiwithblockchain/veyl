@@ -60,6 +60,9 @@ pub fn run() {
             app.manage(state);
 
             lifecycle::setup_tray(app.handle())?;
+            // 冷启动时还没有连接快照，先把菜单摆成「未连接」：否则「断开」会
+            // 一直可点，直到第一次状态变化。
+            lifecycle::apply_menu_state(app.handle(), &connection::ConnectionState::Idle);
 
             // 上一次 App 没拆干净时，helper 可能还在跑隧道：启动就把状态接过来，
             // 否则界面会显示「未连接」而流量还在隧道里。
