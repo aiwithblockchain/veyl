@@ -80,6 +80,7 @@ impl HealthKey {
         Self::TrafficDeduped,
         Self::AgentAuth,
         Self::Logging,
+        Self::SingboxApply,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -242,16 +243,19 @@ mod tests {
     }
 
     #[test]
-    fn the_wired_keys_are_a_strict_subset_of_all() {
+    fn every_declared_key_is_wired() {
         for key in HealthKey::WIRED {
             assert!(
                 HealthKey::ALL.contains(key),
                 "{key:?} is wired but not declared"
             );
         }
-        assert!(HealthKey::WIRED.len() < HealthKey::ALL.len());
-        assert!(!HealthKey::WIRED.contains(&HealthKey::SingboxApply));
-        assert!(HealthKey::WIRED.contains(&HealthKey::Logging));
+        assert_eq!(
+            HealthKey::WIRED.len(),
+            HealthKey::ALL.len(),
+            "every declared key has a recorder; a key added without one would show up here"
+        );
+        assert_eq!(HealthKey::SingboxApply.as_str(), "singbox_apply");
         assert_eq!(HealthKey::Logging.as_str(), "logging");
     }
 

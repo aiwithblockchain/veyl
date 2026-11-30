@@ -426,7 +426,8 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         "control port"
     );
 
-    let singbox = Arc::new(SingBox::new(cfg.singbox.clone(), host.clone()));
+    let singbox =
+        Arc::new(SingBox::new(cfg.singbox.clone(), host.clone()).with_health(health.clone()));
     // Outbound metering is independent of everything below: it logs its own
     // errors and never delays sing-box, credentials or the MCP endpoint.
     let meter = Arc::new(TrafficMeter::new(

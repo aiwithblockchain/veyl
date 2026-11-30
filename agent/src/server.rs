@@ -1263,9 +1263,9 @@ mod tests {
             body["health"]["report"]["count"], 0,
             "a wired key is reported with count 0 when it has not failed"
         );
-        assert!(
-            body["health"].get("singbox_apply").is_none(),
-            "an unwired key must be absent: a zeroed entry would be a false green light"
+        assert_eq!(
+            body["health"]["singbox_apply"]["count"], 0,
+            "singbox_apply is wired, reported at zero until an apply fails"
         );
 
         // The next window reads fine: the metering block appears and the run of
