@@ -1184,6 +1184,9 @@ async fn running_node_is_community(state: &AppState, store: &crate::store::Store
                     return false;
                 }
             };
+            // 回落分支：`current_node_id` 有 `ON DELETE SET NULL`，且每个连接都开了
+            // 外键（`store/db.rs:73`），它不会指向缺失行。所以下面 `None → 停`
+            // 对这条分支实际不可达，保留只是防御。
             match current {
                 Some(node_id) => node_id,
                 None => return false,
@@ -1191,12 +1194,29 @@ async fn running_node_is_community(state: &AppState, store: &crate::store::Store
         }
     };
     match crate::store::configs::get_node(&conn, &node_id) {
-        Ok(Some(node)) => node.source == crate::store::configs::SOURCE_COMMUNITY,
-        Ok(None) => false,
+        Ok(node) => should_stop_for_runtime_node(node.as_ref()),
         Err(error) => {
             log::warn!("撤销公开节点前读取当前节点失败：{error}");
             false
         }
+    }
+}
+
+/// 运行时指向的节点要不要在撤销前停隧道。
+///
+/// - `Some(community)` → 停；
+/// - `Some(自有 / 其它来源)` → 不停；
+/// - `None`（节点行已经不在库里）→ **停**：后台刷新可能刚把当前公开节点删掉，
+///   运行配置仍指向它，不停会让 sing-box 继续走一条已经不存在的线路。
+///
+/// 取舍：runtime `node_id` 指向的用户节点若是被 `node_remove` 之外的路径删掉的，
+/// 运行配置本身已经陈旧；这时撤销公开节点顺手停隧道是可接受的——它本来也不该继续跑。
+///
+/// 读库失败不走这里（调用方按「不停」处理），避免误断用户自己的节点。
+fn should_stop_for_runtime_node(node: Option<&crate::store::configs::Node>) -> bool {
+    match node {
+        Some(node) => node.source == crate::store::configs::SOURCE_COMMUNITY,
+        None => true,
     }
 }
 
@@ -5364,5 +5384,45 @@ mod logout_tests {
         .await;
         assert!(reply.is_err(), "网络失败不能当成登出成功");
         assert!(!ran.load(Ordering::SeqCst), "网络失败不能清托管节点");
+    }
+}
+
+
+#[cfg(test)]
+mod revoke_guard_tests {
+    use super::should_stop_for_runtime_node;
+    use crate::store::configs;
+
+    fn runtime_node(source: &str) -> configs::Node {
+        configs::Node {
+            id: "nod_runtime".into(),
+            name: "运行时节点".into(),
+            server: "203.0.113.9".into(),
+            port: 8388,
+            method: "aes-256-gcm".into(),
+            password_ref: "node:nod_runtime".into(),
+            source: source.into(),
+            source_key: "runtime-key".into(),
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn runtime_community_node_stops_the_tunnel() {
+        let node = runtime_node(configs::SOURCE_COMMUNITY);
+        assert!(should_stop_for_runtime_node(Some(&node)));
+    }
+
+    #[test]
+    fn runtime_owned_node_does_not_stop_the_tunnel() {
+        let node = runtime_node(configs::SOURCE_OWNED);
+        assert!(!should_stop_for_runtime_node(Some(&node)));
+    }
+
+    #[test]
+    fn a_runtime_node_missing_from_the_store_still_stops_the_tunnel() {
+        // 后台刷新刚把公开节点删掉：运行配置仍指向它，必须停。
+        assert!(should_stop_for_runtime_node(None));
     }
 }
