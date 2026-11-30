@@ -58,6 +58,11 @@ const ENROLL_BACKOFF_MAX: Duration = Duration::from_secs(4 * 60);
 /// At 180s this uses two slots and leaves one for everything else.
 const IP_CERT_RETRY_INTERVAL: Duration = Duration::from_secs(180);
 
+/// A state file that exists but cannot be read (permissions / IO) may become
+/// readable again. Retry in-process instead of exiting: systemd would restart
+/// us into the same error every 10 seconds, and the file may be perfectly fine.
+const STATE_READ_RETRY: Duration = Duration::from_secs(30);
+
 /// Readiness signal for cloud-init. With `Type=exec` the unit is "active" at
 /// `execve`, before the metering probe has run, so cloud-init waits for this
 /// file instead (see `cloud_init.ts`).
@@ -111,6 +116,35 @@ fn terminal_reason(err: &ControlError) -> String {
     }
 }
 
+/// Load persisted state, keeping the process alive until the file is readable.
+/// Only corruption (a parse error) resets the state and triggers a fresh
+/// enrollment; a permissions/IO error never backs the file up or re-enrolls.
+async fn load_state_or_wait(store: &StateStore, retry: Duration) -> AgentState {
+    let mut reported = false;
+    loop {
+        match store.load_or_recover() {
+            Ok(state) => {
+                if reported {
+                    tracing::info!("state file is readable again; continuing startup");
+                }
+                return state;
+            }
+            Err(error) => {
+                if reported {
+                    tracing::debug!(error = %error, "state file is still unreadable");
+                } else {
+                    tracing::error!(
+                        error = %error,
+                        "state file cannot be read; waiting for it to become readable (not re-enrolling, not writing)"
+                    );
+                    reported = true;
+                }
+                tokio::time::sleep(retry).await;
+            }
+        }
+    }
+}
+
 pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Result<()> {
     let mut cfg = AgentConfig::load(config_path)?;
     let log_file = logging::init(
@@ -129,7 +163,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // (after a console password reset / reboot, that is the first thing to
     // check).
     let store = StateStore::new(cfg.state_path());
-    let mut state = store.load_or_recover();
+    let mut state = load_state_or_wait(&store, STATE_READ_RETRY).await;
     let restored = state.server_id.is_some() && state.server_token.is_some();
     // Only builds an HTTP client; the metering probe needs it before enrollment.
     let host: Arc<dyn Host> = Arc::new(RealHost::new()?);
@@ -1037,6 +1071,45 @@ async fn fetch_desired_with_retries(control: &dyn ControlApi) -> DesiredFetch {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn an_unreadable_state_file_is_awaited_not_reset() {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-agent-wait-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        // 目录当文件读必然报 IO 错误：权限/IO 这条路径可以稳定复现。
+        std::fs::create_dir(&path).unwrap();
+        let store = StateStore::new(&path);
+        let retry = Duration::from_millis(5);
+
+        let still_waiting =
+            tokio::time::timeout(Duration::from_millis(60), load_state_or_wait(&store, retry))
+                .await;
+        assert!(
+            still_waiting.is_err(),
+            "an IO error must keep waiting, not return a default state"
+        );
+        assert!(path.exists(), "an unreadable file must not be moved aside");
+
+        // 文件恢复可读后继续启动，用的是盘上的状态。
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"server_id":"srv_1","server_token":"agt_x"}"#, // secret-scan:allow 测试夹具
+        )
+        .unwrap();
+        let state = tokio::time::timeout(Duration::from_secs(2), load_state_or_wait(&store, retry))
+            .await
+            .expect("continues once the file is readable");
+        assert_eq!(state.server_id.as_deref(), Some("srv_1"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
     #[test]
     fn terminal_reason_keeps_the_control_plane_body() {
         let destroyed = ControlError::Status {

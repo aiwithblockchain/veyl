@@ -172,23 +172,29 @@ impl StateStore {
     }
 
     /// Load, and on a corrupt file back it up and start over (which makes the
-    /// agent re-enroll). Exiting here would put systemd into a 10-second
-    /// restart loop that never logs a new cause.
-    pub fn load_or_recover(&self) -> AgentState {
-        match self.load() {
-            Ok(state) => state,
+    /// agent re-enroll). A file that exists but cannot be read (permissions /
+    /// IO) is *not* corrupt: return the error so the caller can wait and retry
+    /// without moving the file aside or re-enrolling. Exiting would put systemd
+    /// into a 10-second restart loop that never logs a new cause.
+    pub fn load_or_recover(&self) -> Result<AgentState> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AgentState::default()),
+            Err(e) => return Err(e).with_context(|| format!("read state {}", self.path.display())),
+        };
+        match serde_json::from_str(&text) {
+            Ok(state) => Ok(state),
             Err(e) => {
-                let backup = self.path.with_extension(format!(
-                    "json.corrupt.{}",
-                    crate::auth::now_unix()
-                ));
+                let backup = self
+                    .path
+                    .with_extension(format!("json.corrupt.{}", crate::auth::now_unix()));
                 tracing::error!(
                     error = %e,
                     backup = %backup.display(),
-                    "state file is unreadable; backing it up and starting over"
+                    "state file is corrupt; backing it up and starting over"
                 );
                 let _ = std::fs::rename(&self.path, &backup);
-                AgentState::default()
+                Ok(AgentState::default())
             }
         }
     }
@@ -214,6 +220,9 @@ impl StateStore {
                 .with_context(|| format!("create {}", tmp.display()))?;
             file.write_all(text.as_bytes())
                 .with_context(|| format!("write {}", tmp.display()))?;
+            // 不 fsync 可能留下被截断的文件，那就正好会走上面「解析失败→重入网」。
+            file.sync_all()
+                .with_context(|| format!("fsync {}", tmp.display()))?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -223,7 +232,19 @@ impl StateStore {
         }
         std::fs::rename(&tmp, &self.path)
             .with_context(|| format!("rename {} -> {}", tmp.display(), self.path.display()))?;
+        // Best effort: without it the rename can be lost by a power cut, and a
+        // directory fsync that fails is not worth failing the save over.
+        if let Some(parent) = self.path.parent() {
+            sync_dir(parent);
+        }
         Ok(())
+    }
+}
+
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = std::fs::File::open(dir) {
+        let _ = handle.sync_all();
     }
 }
 
@@ -287,7 +308,7 @@ mod tests {
         let path = dir.join("state.json");
         std::fs::write(&path, b"{not json").unwrap();
         let store = StateStore::new(&path);
-        let state = store.load_or_recover();
+        let state = store.load_or_recover().unwrap();
         assert_eq!(state, AgentState::default());
         assert!(!path.exists(), "the corrupt file should be moved aside");
         let backups: Vec<_> = std::fs::read_dir(&dir)
@@ -296,6 +317,29 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains("corrupt"))
             .collect();
         assert_eq!(backups.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unreadable_state_is_an_error_and_is_left_alone() {
+        let dir = tmpdir("io-error");
+        let path = dir.join("state.json");
+        // 用目录当状态文件：read_to_string 必然报 IO 错误，权限/IO 路径可复现。
+        std::fs::create_dir(&path).unwrap();
+        let store = StateStore::new(&path);
+
+        let error = store.load_or_recover();
+        assert!(
+            error.is_err(),
+            "IO errors must not be treated as corruption"
+        );
+        assert!(path.exists(), "an unreadable file must not be moved aside");
+        let backups = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("corrupt"))
+            .count();
+        assert_eq!(backups, 0);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -267,7 +267,7 @@ describe("POST /v1/agent/enroll", () => {
     expect(((await limited!.json()) as { reason: string }).reason).toBe("rate_limited");
   });
 
-  it("enrollment 过期：409 expired 并销毁；期望状态构建信息不合规：503 invalid", async () => {
+  it("已激活的机器超过 enrollment 有效期：仍走 reEnroll，绝不销毁", async () => {
     const db = new FakeD1();
     const env = await envWith(db, await signingJwk());
     seedServer(db);
@@ -277,7 +277,24 @@ describe("POST /v1/agent/enroll", () => {
     db.rows("servers")[0].enrollment_expires_at = Date.now() + 60_000;
     expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
 
-    // 超过 20 分钟（expires_at 已过）：409 expired 并销毁。
+    // 已激活机器丢掉 state.json 重新入网时，入网令牌早已「过期」——但机器还在跑，
+    // 只能换发凭据，绝不能走销毁。
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+
+    const again = await handleServers(enrollRequest(), env as never);
+    expect(again?.status).toBe(200);
+    const body = (await again!.json()) as { server_token?: string };
+    expect(typeof body.server_token).toBe("string");
+    expect(db.rows("servers")[0].state).not.toBe("destroyed");
+    expect(db.rows("servers")[0].destroyed_at).toBeNull();
+  });
+
+  it("未激活且 enrollment 过期：409 expired 并销毁（建机没成功的即时清理）", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
     db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
 
@@ -285,8 +302,9 @@ describe("POST /v1/agent/enroll", () => {
     expect(expired?.status).toBe(409);
     expect(((await expired!.json()) as { reason: string }).reason).toBe("expired");
     expect(db.rows("servers")[0].state).toBe("destroyed");
+  });
 
-    // 构建信息校验：sha 不是 64 位 hex，拒绝下发。
+  it("期望状态构建信息不合规：503 invalid", async () => {
     const db2 = new FakeD1();
     const env2 = await envWith(db2, await signingJwk());
     seedServer(db2);
