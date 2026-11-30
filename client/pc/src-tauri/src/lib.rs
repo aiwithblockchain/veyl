@@ -127,7 +127,11 @@ pub fn run() {
                             .unwrap_or(false);
                         if usable {
                             log::info!("启动时自动连接 profile={id}");
-                            let _ = commands::connect_active(&state).await;
+                            // 登录拉起时窗口是隐藏的，失败只剩托盘图标一个信号；
+                            // 日志里补上错误码，排障时才看得出这次连接发生过。
+                            if let Err(error) = commands::connect_active(&state).await {
+                                log::warn!("启动自动连接失败 code={}", error.code);
+                            }
                         }
                     }
                 }
