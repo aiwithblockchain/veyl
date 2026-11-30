@@ -1,7 +1,7 @@
 # 订阅实体化与节点更新计划
 
 > 日期：2026-11-30
-> 状态：阶段 1（1a / 1b / 1c）已完成；阶段 2 进行中（用户恢复监督后继续，Mira 设计评审已回收并按结论修订）
+> 状态：阶段 1、阶段 2 已完成（阶段 2 提交 4be05e5 / 7e85bea）；阶段 3 待启动
 > 决策：先做订阅实体化；`CatalogRefresh` / `DefaultProfileStatus` 的改造延后到阶段 3
 
 ---
@@ -15,6 +15,7 @@
 - **订阅 1a（数据 / 引擎 / 命令 / 契约）**：`subscriptions` / `subscription_nodes`、刷新引擎与 `node_remove` 守卫、7 条命令、事件 2.29.0、tools 3.48.0；提交 `6b6c535`，修复 `1e66452`；契约 `commands.md` 2.100.0 于 `b7e2998`。
 - **订阅 1b（管理 UI）**：自定义节点内的订阅 / 手动分组、编辑与删除、去掉一次性链接导入、测速与搜索并入订阅节点；提交 `b6a6a91`；e2e 用例 E2-07–E2-16 于 `9e0bece`。
 - **订阅 1c（定时刷新）**：接进后台刷新循环，独立任务、0 档只手动、与手动刷新共用 in-flight；提交 `819eef0`。
+- **阶段 2（四类统一刷新 + 托管迁后端 + 逐类进度）**：`node_refresh` 编排、`node_refresh_all` 与设置命令、`node-refresh-progress` 事件、0 档统一只手动、托管绑会话代次与换号丢弃、try_lock 与 60 秒预算；契约 commands 2.101.0 / events 2.30.0 / data-model 12；前端设置页重做并移除 useServerSync 定时器。提交 `4be05e5`（后端+契约）、`7e85bea`（前端）。
 - 过滤 `community_nodes` 后 `cargo test --lib`：1458 通过、0 失败（1c 落地后）；此前 1b 的 `npm test` 1712 全过、typecheck 干净。
 
 ### 未完成 / 待办
@@ -23,45 +24,22 @@
 - 阶段 1 双评审留下的 P2（非阻塞）：坏行计数、短列表整组删除阈值、只支持 Shadowsocks 的界面引导、SCHEMA 7 重建的升级提示、定时运行 K 条订阅的事件放大（已有 350ms 去抖缓解）等。
 - 本计划阶段 2–3。
 
-### 0.1 阶段 2 暂停点（2026-11-30，用户要求暂停监督）
+### 0.1 阶段 2 记录（已完成，2026-11-30）
 
-**用户已拍板**：托管节点收进后端调度；阶段 2 的分工如下，**尚未开始实现、未写任何文件**。
+**用户拍板**：托管收进后端调度；四类来源（托管 / 试用 / 公共免费 / 订阅）由同一个后台循环调度，同一全局间隔 + 每类开关；公共免费沿用同意状态、不新增开关。
 
-已定的设计口径（来自 Evan 的方案与 PM 的四个拍板）：
+**已实现的口径**
+1. 手动「立即同步」= `node_refresh_all`：顺序固定 托管 → 试用 → 公共免费 → 订阅，类间串行、类内独立。
+2. 逐类进度 = `node-refresh-progress`（started/finished，`run_id` + `trigger`），手动与定时都发；前端订阅 `finished`。
+3. **0 档统一「只手动」**（含启动检查）；手动遵守每类开关与硬前置（未登录/试用过期/未同意 → skipped，不报错）。
+4. 托管持久化 `node_refresh_servers_checked_at` 并绑 `auth::session_epoch()`；换号/登出立即到期；同步窗口内换号的结果整体丢弃（`skipped/account_changed`），不写时间戳、不发事件、不交 data。
+5. 托管 60 秒整轮预算；种子/公开 `try_lock`，撞车记 `skipped/in_flight`；单类命令沿用各自错误码（种子 `PRECONDITION_FAILED`、公共与订阅 `CONFLICT`）。
+6. 空订阅 `skipped/no_subscriptions`；聚合 reason 取自决定 state 的条目；`local_write` 归 `error`。
+7. 契约：commands **2.101.0**、events **2.30.0**、data-model **12**。
 
-1. 四类来源（托管 / 试用 / 公共免费 / 订阅）由同一个后台循环调度，同一全局间隔 + 每类开关；公共免费沿用同意状态，不新增开关。
-2. 手动「立即同步」= 新命令 `node_refresh_all`：顺序固定 托管 → 试用 → 公共免费 → 订阅，类间串行、类内独立；订阅 N 条按条独立。
-3. 逐类进度 = 新事件 `node-refresh-progress`（started / finished，`run_id` + `trigger`），手动与定时都发；定时运行也可见。
-4. **0 档统一为「只手动」**：四类含启动检查都不自动跑；§7.29 旧措辞一并改。
-5. 手动遵守每类开关与硬前置：未登录 / 试用过期 / 未同意 → `skipped`，不报错。
-6. 托管持久化 `node_refresh_servers_checked_at`；`progress(finished, source=servers)` 后前端重拉服务器列表。
-7. 错误口径：401 → `auth_required`、403 吊销 → `PERMISSION_DENIED`、网络 → `provider_unavailable` / `TIMEOUT`、**5xx → `provider_unavailable`（可重试，不是 INTERNAL）**。
-8. 契约目标版本：commands **2.101.0**（新命令与设置键）、events **2.30.0**（新事件），`runtime/manager.rs` 与前端常量同步。
+**过程**：Mira 设计评审（1 轮）+ Raul 实现评审（2 轮 + delta 复核）均已收口；用户验证 cargo 1472、npm 1704、typecheck 全绿。提交 `4be05e5`（后端+契约）、`7e85bea`（前端）。
 
-**分工**
-
-| 角色 | 任务 | 边界 |
-|---|---|---|
-| Evan | 后端：统一循环、托管迁入、匿名设备注册闸门（请求前后各查登录态）、四类失败隔离、日志汇总 | `src-tauri/src/`（lib.rs / agent/commands.rs / 新 refresh 模块 / store/settings）；旧单类命令保留 |
-| Wen | `docs/design/node-refresh-unified.md` 新建 + commands.md 2.101.0 + events.md 2.30.0 + 设置键与 §7.29 措辞 | 只写文档，不改实现 |
-| Ivo | 设置页：间隔 + 四个来源开关（置灰规则）、「立即同步」逐类状态与总结、托管完成后重拉列表；移除 `useServerSync` 前端定时器 | `src/components/Settings.tsx`、`src/i18n/*`、`styles/app.css`、`src/myservers/useServerSync.ts` |
-| Mira | 设计评审：0 档语义、开关×前置组合矩阵、进度事件是否够、重复点击/与定时撞车 | 只评审 |
-| Raul | 实现评审：契约/实现一致、并发闸门、日志无敏感信息 | 实现完成后 |
-
-**当前进度（2026-11-30，用户恢复监督后继续）**：Mira 设计评审已回收（详见下），PM 已按结论定稿全部口径；Wen 正在改设计文档与契约（commands 2.101.0 / events 2.30.0），Evan 同步按结论修订实现；Ivo 待契约更新后开工。工作区产物仍**未提交**，测试未跑。
-
-- Wen：已写 `docs/design/node-refresh-unified.md`（新，未跟踪），并改了 `docs/contracts/commands.md`（2.101.0）、`events.md`（2.30.0）、`routing.md`、`data-model.md` 与契约检查器。
-- Evan：已实现 `src-tauri/src/node_refresh.rs`（新，未跟踪）、`agent/commands.rs` 的 `node_refresh_all`、`lib.rs` 循环收敛（删除 `first` 与 5 分钟启动延迟）、`community_nodes::last_checked_at`、`store/subscriptions::distinct_node_count`。
-- Ivo：前端未开始；Mira：设计评审**已回收**（无 P0 架构问题；要求先定三处口径再进实现：公共免费是否真的不新增开关、开关与 `checked_at` 缺命令级契约、账号代次与错误分档；另有 9 条 P1、11 条 P2，明细在 Mira 会话）；测试与提交均未做。
-- Wen 已按 Evan 的更正在设计稿 §4.4.1 与 commands §7.40 重写托管错误口径（5xx/网络 → `UPSTREAM_ERROR / provider_unavailable` 可重试归 offline；401 → `auth_required`；403 → `device_revoked/account_blocked`；只有上游自报 INTERNAL 才归 INTERNAL）。
-
-**恢复后待决**：
-1. Mira 的三处口径（公共免费开关形态、设置键/`checked_at` 的命令级契约、账号代次与错误分档）——先补契约再让 Ivo 动手，否则前后端会各写一套。
-2. 聚合入口的种子类：**用户已直接回复「补上合并」**，Evan 据此在工作区补了 `merge_after_refresh`（`seed.rs` 新增可复用实现，`node_refresh.rs` 手动种子类在 updated/unchanged 后并入，定时路径不并入）——未提交、未评审。恢复后按实现评审结论处理。
-3. 过渡期前端 `useServerSync` 定时器仍在，会与后端循环撞车（表现为 `skipped/in_flight`），前端撤掉后消失；启动时两边各同步一次同理。Ivo 实现时一并移除。
-4. 评审顺序：Raul 评审 Evan 的现有实现（Mira 的设计评审已回收，见上）；随后 Ivo 按补全后的契约实现前端；最后用户跑 `cargo test` / `npm test`，PM 提交。
-
-**恢复后的第一步**：先定 Mira 提出的三处口径并补进契约（Wen），同时拍板种子 `merge_after_refresh`；然后 Raul 评审 Evan 的现有实现、Ivo 按契约做前端；最后用户跑 `cargo test` / `npm test`，PM 提交。（Wen 与 Evan 的产物已在工作区，见上。）
+**遗留 P2（非阻塞，后续处理）**：丢弃分支 `node_count=0`；手动种子试用过期仍先发 started；托管镜像/凭据写入无法事后回滚（需拆分「拉取/提交」，见设计稿 §4.7 待办）；撞车路径因按钮 busy 基本不可达（有兜底）；设计稿部分过期的头部表述。
 
 ### 当前已定的产品方向
 
