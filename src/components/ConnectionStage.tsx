@@ -120,6 +120,30 @@ interface Props {
   balanceRunway?: { dailyCents: number; remainingDays: number | null } | null;
   /** 点「余额预估」打开账号弹层。 */
   onOpenAccount: () => void;
+  /** 公开免费节点：状态由 App 持有（含请求中与最近失败），组件只渲染。 */
+  community?: CommunityNodesPanelState | null;
+  /** 点「已知晓」：App 写同意并立即刷新一次。 */
+  onCommunityConsent?: () => void;
+  /** 刷新失败时组内「重试」。 */
+  onCommunityRefresh?: () => void;
+  /** 关闭公开节点组（二次确认后调用）。 */
+  onCommunityRevoke?: () => void;
+  /** App 给的「已更新 / 已换成 X」提示；只显示，不在这里持久化。 */
+  communityNotice?: string | null;
+  /** 上一次关闭公开节点失败：节点还在，组内要看得见。 */
+  communityRevokeFailed?: boolean;
+}
+
+/** 公开免费节点的面板状态：App 持有，组件只读。 */
+export interface CommunityNodesPanelState {
+  consented: boolean;
+  nodeCount: number;
+  /** 最近一次成功拉取的 ISO 时间；从没成功过为 null。 */
+  checkedAt: string | null;
+  /** 正在执行的动作；非 null 时按钮禁用。 */
+  pending: "consent" | "refresh" | "revoke" | null;
+  /** 最近一次刷新失败；有旧集合时只做提示。 */
+  lastError: "offline" | "invalid_content" | "local_write" | null;
 }
 
 /** 待接入节点类型对外导出：调用方与测试都从这里取。 */
@@ -127,11 +151,8 @@ export type { PendingServerNode };
 
 /** 节点来源三分：我的服务器 / 自定义节点 / 免费节点。 */
 type NodeSourceGroup = "owned" | "custom" | "free";
-/** 标签只覆盖前两类；免费试用是独立卡片，不参与切换。 */
-type TabSource = "owned" | "custom";
-
-/** 到期提醒点过「知道了」就记住，避免每次启动都再弹一次。 */
-const TRIAL_EXPIRED_DISMISSED_KEY = "veyl.ui.trialExpiredDismissed.v1";
+/** 三个标签都参与切换；免费标签由试用状态与公开节点同意状态决定是否出现。 */
+type TabSource = NodeSourceGroup;
 
 /** 余额预估只在快用完时出现：剩余天数小于 7 才提醒，正常余额不常驻一行。 */
 const BALANCE_RUNWAY_WARN_DAYS = 7;
@@ -219,6 +240,12 @@ export function ConnectionStage({
   pendingServerNodes = [],
   balanceRunway = null,
   onOpenAccount,
+  community = null,
+  onCommunityConsent,
+  onCommunityRefresh,
+  onCommunityRevoke,
+  communityNotice = null,
+  communityRevokeFailed = false,
   update = null,
 }: Props) {
   const t = useT();
@@ -238,16 +265,10 @@ export function ConnectionStage({
   const [pickedSource, setPickedSource] = useState<TabSource | null>(null);
   const [nodeQuery, setNodeQuery] = useState("");
   /** 最近一次手动测速来自哪个栏目：反馈只落在发起的那一栏。 */
-  const [probeScope, setProbeScope] = useState<TabSource | "free" | null>(null);
-  const [trialExpiredDismissed, setTrialExpiredDismissed] = useState(() => {
-    try {
-      return localStorage.getItem(TRIAL_EXPIRED_DISMISSED_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [probeScope, setProbeScope] = useState<TabSource | null>(null);
+  /** 关闭公开节点组的二次确认。 */
+  const [revokeConfirm, setRevokeConfirm] = useState(false);
   const nodeListRef = useRef<HTMLDivElement | null>(null);
-  const freeListRef = useRef<HTMLDivElement | null>(null);
   const menuWrapRef = useRef<HTMLSpanElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const removedTimerRef = useRef<number | null>(null);
@@ -769,7 +790,11 @@ export function ConnectionStage({
         : "is-ok";
 
   const nodeEntries = nodes.map((node, index) => ({ node, index }));
-  const freeEntries = nodeEntries.filter(({ node }) => node.source === "seed");
+  const seedEntries = nodeEntries.filter(({ node }) => node.source === "seed");
+  const communityEntries = nodeEntries.filter(
+    ({ node }) => node.source === "community",
+  );
+  const freeEntries = [...seedEntries, ...communityEntries];
   const customEntries = nodeEntries.filter(
     ({ node }) => node.source === "url" || node.source === "manual",
   );
@@ -831,11 +856,54 @@ export function ConnectionStage({
   const sourceOfNode = (node: { source: string }): NodeSourceGroup =>
     node.source === "owned"
       ? "owned"
-      : node.source === "seed"
+      : node.source === "seed" || node.source === "community"
         ? "free"
         : "custom";
 
-  /** 节点卡只装「我的服务器 / 自定义节点」；免费试用是下面一张独立卡片。 */
+  /**
+   * 用户刚导入的节点必须看得见：配置里冒出新的 url / manual 行时切到它所在的标签。
+   * 基线以「该配置第一次可用」为准（空池也算），同一配置内只判新增；
+   * 换配置重新取基线。种子与公开节点的批量刷新不抢标签。
+   */
+  const seenNodesRef = useRef<{ configId: string; ids: Set<string> } | null>(
+    null,
+  );
+  useEffect(() => {
+    const configId = config?.config_id ?? null;
+    const ids = new Set(nodes.map((node) => node.node_id));
+    if (configId === null) {
+      seenNodesRef.current = null;
+      return;
+    }
+    const seen = seenNodesRef.current;
+    if (seen === null || seen.configId !== configId) {
+      seenNodesRef.current = { configId, ids };
+      return;
+    }
+    const added = nodes.filter(
+      (node) =>
+        !seen.ids.has(node.node_id) &&
+        (node.source === "url" || node.source === "manual"),
+    );
+    seenNodesRef.current = { configId, ids };
+    if (added.length === 0) return;
+    const last = added[added.length - 1];
+    setPickedSource(sourceOfNode(last));
+    setNodeQuery("");
+  }, [config?.config_id, nodes]);
+
+  /** 试用是否已经开始：active / expired 算；状态没读回但时间已过也算（旧后端）。
+      `unknown`（没时间可判）仍然不算已开始。 */
+  const trialStarted =
+    trialState === "active" ||
+    trialState === "expired" ||
+    (trialState === null && trialExpiresAt !== null && trialEnded);
+  const communityConsented = community?.consented === true;
+  /** 免费标签的出现条件：试用已开始（含已过期）、已同意公开节点，或池里已有免费行。 */
+  const freeTabVisible =
+    trialStarted || communityConsented || freeEntries.length > 0;
+
+  /** 三个来源并存；免费标签里再按「官方试用 / 公开免费节点」分两组。 */
   const sourceGroups = [
     {
       key: "owned" as const,
@@ -849,46 +917,47 @@ export function ConnectionStage({
       nodes: customEntries,
       pending: [] as PendingServerNode[],
     },
+    ...(freeTabVisible
+      ? [
+          {
+            key: "free" as const,
+            label: groupLabel("free"),
+            nodes: freeEntries,
+            pending: [] as PendingServerNode[],
+          },
+        ]
+      : []),
   ];
 
   const selectedSource = selectedNode ? sourceOfNode(selectedNode) : null;
-  /** 当前节点在免费试用卡里时，标签仍停在上一张卡（不跟着跳）。 */
-  const selectedTabSource: TabSource | null =
-    selectedSource === "owned" || selectedSource === "custom"
-      ? selectedSource
-      : null;
+  /** 当前节点在哪个标签：三个标签都跟随。 */
+  const selectedTabSource: TabSource | null = selectedSource;
+  /** 没有任何行时：免费标签可见就落到它（过期说明 / 公开入口都在那里），否则落到我的服务器。 */
   const firstNonEmpty =
     sourceGroups.find(
       (group) => group.nodes.length + group.pending.length > 0,
-    )?.key ?? "owned";
+    )?.key ?? (freeTabVisible ? "free" : "owned");
+  /** 用户选过的标签可能因撤销 / 到期而消失：失效时回落到跟随。 */
+  const pickedValid =
+    pickedSource !== null &&
+    sourceGroups.some((group) => group.key === pickedSource)
+      ? pickedSource
+      : null;
   const activeSource: TabSource =
-    pickedSource ?? selectedTabSource ?? firstNonEmpty;
+    pickedValid ?? selectedTabSource ?? firstNonEmpty;
   const activeGroup =
     sourceGroups.find((group) => group.key === activeSource) ?? sourceGroups[0];
   /** 测速只覆盖当前标签里的节点：看到什么就测什么。 */
   const activeNodeIds = (activeGroup?.nodes ?? []).map(
     (entry) => entry.node.node_id,
   );
-  const freeNodeIds = freeEntries.map((entry) => entry.node.node_id);
-  /** 到期后即使 Host 已清空免费节点，也留一张提醒卡，确认后再消失。 */
-  const showFreeCard = trialEnded
-    ? !trialExpiredDismissed
-    : freeEntries.length > 0;
 
   /** 当前组超过 12 个节点才值得给搜索；否则搜索框只是噪音。 */
   const activeRowCount =
     (activeGroup?.nodes.length ?? 0) + (activeGroup?.pending.length ?? 0);
-  /**
-   * 测速反馈归属：手动测速落在发起的那一栏；自动测速没有栏目，
-   * 落在有可见行的卡片上（标签优先，其次免费卡）。
-   */
-  const noteHome: TabSource | "free" | null =
-    probeScope ??
-    (activeRowCount > 0
-      ? activeSource
-      : freeEntries.length > 0
-        ? "free"
-        : null);
+  /** 测速反馈归属：手动测速落在发起的那一栏；自动测速落在有可见行的卡片上。 */
+  const noteHome: TabSource | null =
+    probeScope ?? (activeRowCount > 0 ? activeSource : null);
   /**
    * 没测成的原因是「运行配置里还没有它 / 还是旧凭据」：不是测速故障，
    * 单独说清楚要重新连接，别只写「N 个没测成」。原因由行内 title 给。
@@ -932,10 +1001,6 @@ export function ConnectionStage({
     noteHome === activeSource
       ? reconnectNote(activeNodeIds) ?? probeBatchNote
       : null;
-  const freeProbeNote =
-    noteHome === "free"
-      ? reconnectNote(freeNodeIds) ?? probeBatchNote
-      : null;
   const searchable = activeRowCount > 12;
   const normalizedQuery = nodeQuery.trim().toLocaleLowerCase();
   const matchesQuery = (name: string) =>
@@ -952,15 +1017,57 @@ export function ConnectionStage({
     normalizedQuery !== "" && activeGroup
       ? activeGroup.pending.filter((pending) => matchesQuery(pending.name))
       : (activeGroup?.pending ?? []);
+  /** 免费标签内两组各自的可见行：搜索同时过滤官方试用与公开节点。 */
+  const matchesEntry = ({ node, index }: (typeof nodeEntries)[number]) =>
+    normalizedQuery === "" ||
+    matchesQuery(displayNames[index] ?? node.name) ||
+    matchesQuery(node.name);
+  const visibleSeed = seedEntries.filter(matchesEntry);
+  const visibleCommunity = communityEntries.filter(matchesEntry);
+  /** 「X 前更新」：分钟 / 小时 / 天，向下取整；拿不到时间就不写。 */
+  const communityAgo = (iso: string | null): string | null => {
+    if (iso === null) return null;
+    const at = Date.parse(iso);
+    if (!Number.isFinite(at)) return null;
+    const minutes = Math.max(0, Math.floor((now - at) / 60_000));
+    if (minutes < 60) {
+      return t("console.community.agoMinutes", { count: Math.max(1, minutes) });
+    }
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return t("console.community.agoHours", { count: hours });
+    return t("console.community.agoDays", { count: Math.floor(hours / 24) });
+  };
+  const communityCount = Math.max(community?.nodeCount ?? 0, communityEntries.length);
+  const communityUpdated = communityAgo(community?.checkedAt ?? null);
+  const communityMeta: string | null = !communityConsented
+    ? null
+    : community?.lastError !== null && community?.lastError !== undefined
+      ? communityUpdated !== null
+        ? t("console.community.metaStale", {
+            count: communityCount,
+            ago: communityUpdated,
+          })
+        : t("console.nodes.count", { count: communityCount })
+      : communityUpdated !== null
+        ? t("console.community.meta", {
+            count: communityCount,
+            ago: communityUpdated,
+          })
+        : t("console.nodes.count", { count: communityCount });
   const noMatches =
     normalizedQuery !== "" &&
     visibleNodes.length === 0 &&
     visiblePending.length === 0;
   const hasAnyNode = nodes.length > 0 || pendingEntries.length > 0;
-  /** 空组：标签仍显示（让两个来源的边界稳定），列表里给一句空态。 */
+  /** 有任何一个来源可看就显示标签栏；过期空组也要能切过去。 */
+  const showTabs = hasAnyNode || freeTabVisible;
+  /** 空组：标签仍显示（让来源边界稳定），列表里给一句空态；免费栏自己处理空态。 */
   const emptyGroup =
-    hasAnyNode && activeRowCount === 0 && normalizedQuery === "";
-  const emptyGroupText = (key: TabSource): string =>
+    hasAnyNode &&
+    activeSource !== "free" &&
+    activeRowCount === 0 &&
+    normalizedQuery === "";
+  const emptyGroupText = (key: "owned" | "custom"): string =>
     key === "owned"
       ? t("console.group.empty.owned")
       : t("console.group.empty.custom");
@@ -978,37 +1085,17 @@ export function ConnectionStage({
     setNodeQuery("");
   };
 
-  const dismissTrialExpired = () => {
-    setTrialExpiredDismissed(true);
-    try {
-      localStorage.setItem(TRIAL_EXPIRED_DISMISSED_KEY, "1");
-    } catch {
-      // 存不了就只在本次会话里隐藏。
-    }
-  };
-
-  /** 当前节点：切回它所在的标签，或滚到免费试用卡，把那一行带进视野。 */
+  /** 当前节点：切回它所在的标签，把那一行带进视野。 */
   const locateCurrent = () => {
     if (selectedNode === null) return;
     const source = sourceOfNode(selectedNode);
-    const scrollToRow = () => {
-      window.requestAnimationFrame(() => {
-        const root =
-          source === "free" ? freeListRef.current : nodeListRef.current;
-        root
-          ?.querySelector<HTMLElement>(
-            `[data-node-id="${selectedNode.node_id}"]`,
-          )
-          ?.scrollIntoView?.({ block: "nearest" });
-      });
-    };
-    if (source === "free") {
-      scrollToRow();
-      return;
-    }
     if (source !== activeSource) selectSource(source);
     else setNodeQuery("");
-    scrollToRow();
+    window.requestAnimationFrame(() => {
+      nodeListRef.current
+        ?.querySelector<HTMLElement>(`[data-node-id="${selectedNode.node_id}"]`)
+        ?.scrollIntoView?.({ block: "nearest" });
+    });
   };
 
   /** 当前节点名跟着状态词显示；点它回到所在分组。 */
@@ -1493,68 +1580,10 @@ export function ConnectionStage({
             </p>
           ) : null}
 
-          {showFreeCard ? (
-            <section
-              className="stage-card stage-card--free"
-              aria-label={t("console.trial.title")}
-            >
-              {trialEnded ? (
-                <div className="stage-trial-expired">
-                  <div className="stage-trial-expired__text">
-                    <h2 className="stage-trial-expired__title">
-                      {t("trial.expired.title")}
-                    </h2>
-                    <p className="stage-trial-expired__note">
-                      {t("console.trial.expiredNote")}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    onClick={dismissTrialExpired}
-                  >
-                    {t("console.trial.expiredConfirm")}
-                  </button>
-                </div>
-              ) : (
-                <>
-              <header className="stage-card__head">
-                <div className="stage-card__titlerow">
-                  <h2 className="stage-card__title">
-                    {t("console.trial.title")}
-                  </h2>
-                  <p className="stage-card__sub">
-                    {t("console.nodes.count", { count: freeEntries.length })}
-                  </p>
-                  <div className="stage-card__actions">
-                    {renderProbeControl(freeNodeIds, "free")}
-                  </div>
-                </div>
-                <p className="stage-trial-note">
-                  <span>{t("console.trial.note")}</span>
-                  <span className="stage-trial-note__hint">{trialHint}</span>
-                </p>
-              </header>
-              {freeProbeNote ? (
-                <div className="stage-card__probe-row">{freeProbeNote}</div>
-              ) : null}
-              <div
-                className="stage-card__nodes stage-card__nodes--free"
-                role="listbox"
-                aria-label={t("console.trial.title")}
-                ref={freeListRef}
-              >
-                <div
-                  className="stage-node-group"
-                  role="group"
-                  aria-label={t("console.group.free")}
-                >
-                  {freeEntries.map(renderNode)}
-                </div>
-              </div>
-                </>
-              )}
-            </section>
+          {communityNotice ? (
+            <p className="stage-note" role="status">
+              {communityNotice}
+            </p>
           ) : null}
 
           <section className="stage-card" aria-label={t("console.aria.nodes")}>
@@ -1562,9 +1591,7 @@ export function ConnectionStage({
               <div className="stage-card__titlerow">
                 <h2 className="stage-card__title">{t("console.title.nodes")}</h2>
                 <p className="stage-card__sub">
-                  {t("console.nodes.count", {
-                    count: ownedEntries.length + customEntries.length,
-                  })}
+                  {t("console.nodes.count", { count: nodes.length })}
                 </p>
                 <div className="stage-card__actions">
                   {renderProbeControl(activeNodeIds, activeSource)}
@@ -1598,7 +1625,7 @@ export function ConnectionStage({
               </div>
             </header>
 
-            {hasAnyNode ? (
+            {showTabs ? (
               <div
                 className="stage-tabs"
                 role="tablist"
@@ -1667,11 +1694,13 @@ export function ConnectionStage({
             <div
               className="stage-card__nodes"
               id="stage-node-list"
-              role="listbox"
-              aria-label={t("console.aria.nodes")}
+              role={activeSource === "free" ? undefined : "listbox"}
+              aria-label={
+                activeSource === "free" ? undefined : t("console.aria.nodes")
+              }
               ref={nodeListRef}
             >
-              {activeGroup && activeRowCount > 0 ? (
+              {activeSource !== "free" && activeGroup && activeRowCount > 0 ? (
                 <div
                   className="stage-node-group"
                   role="group"
@@ -1681,11 +1710,117 @@ export function ConnectionStage({
                   {visiblePending.map(renderPendingNode)}
                 </div>
               ) : null}
+
+              {activeSource === "free" ? (
+                <>
+                  <div
+                    className="stage-node-group"
+                    role="group"
+                    aria-label={t("console.group.official")}
+                  >
+                    <header className="stage-group-head">
+                      <h3 className="stage-group-head__title">
+                        {t("console.group.official")}
+                      </h3>
+                      {!trialEnded && trialHint ? (
+                        <span className="stage-group-head__meta">
+                          {trialHint}
+                        </span>
+                      ) : null}
+                    </header>
+                    {trialEnded ? (
+                      <p className="stage-group-empty">
+                        {t("console.trial.expiredInline")}
+                      </p>
+                    ) : (
+                      <div role="listbox" aria-label={t("console.group.official")}>
+                        {visibleSeed.map(renderNode)}
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    className="stage-node-group"
+                    role="group"
+                    aria-label={t("console.group.community")}
+                  >
+                    <header className="stage-group-head">
+                      <h3 className="stage-group-head__title">
+                        {t("console.group.community")}
+                      </h3>
+                      {communityMeta ? (
+                        <span className="stage-group-head__meta">
+                          {communityMeta}
+                        </span>
+                      ) : null}
+                      {communityConsented && onCommunityRevoke ? (
+                        <button
+                          type="button"
+                          className="stage-group-head__action"
+                          disabled={community?.pending != null}
+                          onClick={() => setRevokeConfirm(true)}
+                        >
+                          {t("console.community.close")}
+                        </button>
+                      ) : null}
+                    </header>
+                    {communityConsented && communityRevokeFailed ? (
+                      <p className="stage-group-empty" role="alert">
+                        {t("console.community.revokeFailed")}
+                      </p>
+                    ) : null}
+                    {!communityConsented ? (
+                      <div className="stage-community-gate">
+                        <p className="stage-community-gate__text">
+                          {t("console.community.warning")}
+                        </p>
+                        <button
+                          type="button"
+                          className="btn btn--ghost"
+                          disabled={
+                            community?.pending === "consent" ||
+                            !onCommunityConsent
+                          }
+                          onClick={onCommunityConsent}
+                        >
+                          {community?.pending === "consent"
+                            ? t("console.community.consenting")
+                            : t("console.community.ack")}
+                        </button>
+                      </div>
+                    ) : community?.lastError != null &&
+                      visibleCommunity.length === 0 ? (
+                      <p className="stage-group-empty">
+                        <span>{t("console.community.offline")}</span>
+                        {onCommunityRefresh ? (
+                          <button
+                            type="button"
+                            className="stage-note__link"
+                            disabled={community?.pending != null}
+                            onClick={onCommunityRefresh}
+                          >
+                            {t("console.community.retry")}
+                          </button>
+                        ) : null}
+                      </p>
+                    ) : (
+                      <div
+                        role="listbox"
+                        aria-label={t("console.group.community")}
+                      >
+                        {visibleCommunity.map(renderNode)}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : null}
             </div>
 
             {emptyGroup ? (
               <p className="stage-group-empty">
-                <span>{emptyGroupText(activeSource)}</span>
+                <span>
+                  {emptyGroupText(activeSource === "owned" ? "owned" : "custom")}
+                </span>
                 {activeSource === "custom" && onAddNode ? (
                   <button type="button" className="stage-add" onClick={onAddNode}>
                     {t("settings.import.title")}
@@ -1709,7 +1844,8 @@ export function ConnectionStage({
 
             {config !== null &&
             nodes.length === 0 &&
-            pendingEntries.length === 0 ? (
+            pendingEntries.length === 0 &&
+            !freeTabVisible ? (
               <p className="stage-note stage-card__empty">{t("console.empty")}</p>
             ) : null}
 
@@ -1767,6 +1903,57 @@ export function ConnectionStage({
                     {removeBusy
                       ? t("console.node.removing")
                       : t("console.node.removeConfirm")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {revokeConfirm ? (
+              <div
+                className="stage-node-confirm"
+                role="alertdialog"
+                aria-labelledby="stage-community-close-title"
+                aria-describedby="stage-community-close-body"
+                onMouseDown={(event) => event.stopPropagation()}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  setRevokeConfirm(false);
+                }}
+              >
+                <p
+                  id="stage-community-close-title"
+                  className="stage-node-confirm__title"
+                >
+                  {t("console.community.closeTitle")}
+                </p>
+                <p
+                  id="stage-community-close-body"
+                  className="stage-node-confirm__body"
+                >
+                  {t("console.community.closeBody")}
+                </p>
+                <div className="stage-node-confirm__actions">
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    autoFocus
+                    disabled={community?.pending === "revoke"}
+                    onClick={() => setRevokeConfirm(false)}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--danger-ghost"
+                    disabled={community?.pending === "revoke"}
+                    onClick={() => {
+                      setRevokeConfirm(false);
+                      onCommunityRevoke?.();
+                    }}
+                  >
+                    {community?.pending === "revoke"
+                      ? t("console.community.closing")
+                      : t("console.community.closeConfirm")}
                   </button>
                 </div>
               </div>

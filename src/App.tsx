@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import type { CSSProperties } from "react";
 import type {
   AgentEvent,
+  CommunityNodesStatus,
   ConfigConnectMode,
   ConfigRouteMode,
   NextAction,
@@ -621,6 +622,17 @@ export default function App() {
   /** 免费节点试用状态；过期后只留「新建节点」。 */
   const [trial, setTrial] = useState<TrialStatusData | null>(null);
   const [trialLoaded, setTrialLoaded] = useState(false);
+  // 公开免费节点：状态、在飞动作、最近失败与一次性提示都由 App 持有。
+  const [community, setCommunity] = useState<CommunityNodesStatus | null>(null);
+  const [communityPending, setCommunityPending] = useState<
+    "consent" | "refresh" | "revoke" | null
+  >(null);
+  const [communityError, setCommunityError] = useState<
+    "offline" | "invalid_content" | "local_write" | null
+  >(null);
+  const [communityNotice, setCommunityNotice] = useState<string | null>(null);
+  /** 关闭公开节点失败：与刷新失败分开，组内要明确说「节点还在」。 */
+  const [communityRevokeFailed, setCommunityRevokeFailed] = useState(false);
   /** 从两选一 / 到期屏进入「新建节点」舞台。 */
   const [newNodeOpen, setNewNodeOpen] = useState(false);
   /** 创建在途：导航禁用、Esc 与返回都不可用。 */
@@ -1121,6 +1133,18 @@ export default function App() {
         // 两边都用本地节点 id（nd_…）；拿 server_id 比会永远不命中。
         const stale = staleConfigNodeId(event.payload, runtimeRef.current);
         if (stale !== null) setStaleConfigNode(stale);
+        // 后台定时刷新 / 撤销：开销很小，直接重读一次公开节点状态。
+        if (
+          event.payload.reason === "community_refreshed" ||
+          event.payload.reason === "community_revoked"
+        ) {
+          setCommunityError(null);
+          setCommunityRevokeFailed(false);
+          void bridge
+            .communityNodesStatus()
+            .then(setCommunity)
+            .catch(() => {});
+        }
       }
       if (event.name === AGENT_EVENTS.askUserQuestion) {
         const payload = event.payload;
@@ -1260,6 +1284,29 @@ export default function App() {
       cancelled = true;
     };
   }, [bridge, onboardingLoaded, showOnboarding, trialNonce, vpn.reload]);
+
+  // 公开免费节点：启动读一次状态；旧后端没有命令时按未同意处理，不挡界面。
+  useEffect(() => {
+    let cancelled = false;
+    void bridge
+      .communityNodesStatus()
+      .then((status) => {
+        if (!cancelled) setCommunity(status);
+      })
+      .catch(() => {
+        if (!cancelled) setCommunity(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge]);
+
+  // 「已更新 / 已关闭」只留 8 秒，不堆通知。
+  useEffect(() => {
+    if (communityNotice === null) return;
+    const timer = window.setTimeout(() => setCommunityNotice(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [communityNotice]);
 
   // 首屏只等一次：之后的 reload 不把已经显示的舞台藏起来。
   useEffect(() => {
@@ -2099,6 +2146,91 @@ export default function App() {
         ok: false,
         message: errorText(error, translate("console.node.removeFailed")),
       };
+    }
+  };
+
+  /** 刷新成功后的提示：当前节点被换掉优先说换了谁，其次说更新了多少。 */
+  const communityUpdatedNotice = (result: {
+    node_count: number;
+    removed_node_name: string | null;
+    replacement_node_name: string | null;
+  }): string => {
+    if (result.removed_node_name !== null && result.replacement_node_name !== null) {
+      return translate("console.community.noticeReplaced", {
+        from: result.removed_node_name,
+        to: result.replacement_node_name,
+      });
+    }
+    if (result.removed_node_name !== null) {
+      return translate("console.community.noticeRemoved", {
+        from: result.removed_node_name,
+      });
+    }
+    return translate("console.community.noticeUpdated", {
+      count: result.node_count,
+    });
+  };
+
+  /** 公开免费节点：同意 = 写设置 + 立即刷新一次；成败各自反馈。 */
+  const handleCommunityConsent = async () => {
+    if (communityPending !== null) return;
+    setCommunityPending("consent");
+    setCommunityError(null);
+    setCommunityRevokeFailed(false);
+    setCommunityNotice(null);
+    try {
+      setCommunity(await bridge.communityNodesConsentSet(true));
+      const result = await bridge.communityNodesRefresh();
+      if (result.state === "updated") {
+        setCommunityNotice(communityUpdatedNotice(result));
+      } else if (result.state === "offline") {
+        setCommunityError(result.reason);
+      }
+      setCommunity(await bridge.communityNodesStatus());
+    } catch {
+      setCommunityError("offline");
+    } finally {
+      setCommunityPending(null);
+    }
+  };
+
+  /** 刷新失败后的手动重试。 */
+  const handleCommunityRefresh = async () => {
+    if (communityPending !== null) return;
+    setCommunityPending("refresh");
+    setCommunityError(null);
+    setCommunityRevokeFailed(false);
+    setCommunityNotice(null);
+    try {
+      const result = await bridge.communityNodesRefresh();
+      if (result.state === "updated") {
+        setCommunityNotice(communityUpdatedNotice(result));
+      } else if (result.state === "offline") {
+        setCommunityError(result.reason);
+      }
+      setCommunity(await bridge.communityNodesStatus());
+    } catch {
+      setCommunityError("offline");
+    } finally {
+      setCommunityPending(null);
+    }
+  };
+
+  /** 关闭公开节点组：删节点、停止刷新，回到「已知晓」空态。 */
+  const handleCommunityRevoke = async () => {
+    if (communityPending !== null) return;
+    setCommunityPending("revoke");
+    setCommunityError(null);
+    setCommunityRevokeFailed(false);
+    try {
+      await bridge.communityNodesRevoke();
+      setCommunity(await bridge.communityNodesStatus());
+      setCommunityNotice(translate("console.community.noticeRevoked"));
+    } catch {
+      // 关闭失败与刷新失败不是一回事：节点还在，组内单独说。
+      setCommunityRevokeFailed(true);
+    } finally {
+      setCommunityPending(null);
     }
   };
 
@@ -3212,6 +3344,22 @@ export default function App() {
           trialSummary={trialFlow?.summary ?? null}
           trialExpiresAt={trial?.expires_at ?? null}
           trialState={trial?.state ?? null}
+          community={
+            community === null
+              ? null
+              : {
+                  consented: community.consented,
+                  nodeCount: community.node_count,
+                  checkedAt: community.checked_at,
+                  pending: communityPending,
+                  lastError: communityError,
+                }
+          }
+          onCommunityConsent={() => void handleCommunityConsent()}
+          onCommunityRefresh={() => void handleCommunityRefresh()}
+          onCommunityRevoke={() => void handleCommunityRevoke()}
+          communityNotice={communityNotice}
+          communityRevokeFailed={communityRevokeFailed}
           pendingServerNodes={pendingServerNodes}
           preselect={trialPreselect}
           onPreselectApplied={(nonce) =>

@@ -7271,57 +7271,6 @@ details[open] > .settings-fold__summary::before {
   color: var(--link-hover);
 }
 
-/* 免费试用卡：说明行 + 倒计时；列表最多 3 行。 */
-.stage-trial-note {
-  margin: 6px 0 0;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ink-3);
-}
-
-/* 到期倒计时：绿 = 还有可用天数，用状态色而不是正文灰。 */
-.stage-trial-note__hint {
-  flex: none;
-  color: var(--green);
-}
-
-/* 试用到期：卡片原地变成提醒，确认后整卡消失；按钮在右侧与文案垂直居中。 */
-.stage-trial-expired {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 18px 16px;
-}
-
-.stage-trial-expired__text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.stage-trial-expired__title {
-  margin: 0;
-  font-size: 17px;
-  line-height: 1.35;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.stage-trial-expired__note {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink-3);
-}
-
-.stage-trial-expired .btn { flex: none; }
-
 .stage-card__empty { margin: 0; padding: 0 16px 16px; }
 
 .stage-card__nodes {
@@ -7333,6 +7282,58 @@ details[open] > .settings-fold__summary::before {
 .stage-node-group {
   display: flex;
   flex-direction: column;
+}
+
+/* 免费标签内的分组标题：官方试用 / 公开免费节点。 */
+.stage-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 16px;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.stage-group-head__title {
+  margin: 0;
+  font: inherit;
+}
+
+.stage-group-head__meta {
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.stage-group-head__action {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.stage-group-head__action:hover:not(:disabled) { color: var(--ink); }
+.stage-group-head__action:disabled { opacity: 0.6; cursor: default; }
+
+/* 公开免费节点未同意：风险提示 + 已知晓。 */
+.stage-community-gate {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 16px 16px;
+  border-top: 1px solid var(--hair);
+}
+
+.stage-community-gate__text {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .stage-node {
