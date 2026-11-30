@@ -1,0 +1,203 @@
+/** @vitest-environment jsdom */
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+import { getAgentBridge } from "./agent";
+import type { DefaultProfileStatus } from "./agent/bridge";
+import type { ConfigDetail } from "./agent/protocol";
+
+const SKIP_KEY = "veyl.onboarding.skipped";
+const CONFIG_ID = "cfg_trial";
+
+const SEED_A = {
+  node_id: "s1",
+  name: "试用 01",
+  server: "203.0.113.11",
+  port: 8388,
+  method: "aes-256-gcm",
+  protocol: "shadowsocks" as const,
+  source: "seed" as const,
+  created_at: 0,
+};
+
+const SEED_B = {
+  ...SEED_A,
+  node_id: "s2",
+  name: "试用 02",
+  server: "203.0.113.12",
+};
+
+const OWNED_NODE = {
+  node_id: "o1",
+  name: "东京 1 号",
+  server: "198.51.100.1",
+  port: 8388,
+  method: "aes-256-gcm",
+  protocol: "shadowsocks" as const,
+  source: "owned" as const,
+  created_at: 0,
+};
+
+const DETAIL: ConfigDetail = {
+  config_id: CONFIG_ID,
+  name: "默认配置",
+  connect_mode: "system_proxy",
+  routing_mode: "direct",
+  node_count: 1,
+  listen_port: null,
+  is_active: true,
+  current_node_id: OWNED_NODE.node_id,
+  created_at: 0,
+  updated_at: 0,
+  last_used_at: null,
+  nodes: [OWNED_NODE],
+  dns: { mode: "auto", local: [], remote: [] },
+  tun_excludes: [],
+  layout: null,
+  layout_revision: null,
+};
+
+const bridge = getAgentBridge();
+const modeDescriptor = Object.getOwnPropertyDescriptor(bridge, "mode");
+
+function profile(over: Partial<DefaultProfileStatus> = {}): DefaultProfileStatus {
+  return {
+    packageId: "veyl_seed",
+    version: "3",
+    appliedAt: null,
+    newVersionAvailable: false,
+    nodeCount: 0,
+    checkedAt: null,
+    source: "network",
+    changed: false,
+    reason: null,
+    added: 0,
+    removed: 0,
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
+  Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
+  localStorage.setItem(SKIP_KEY, "1");
+  vi.spyOn(bridge, "configList").mockResolvedValue({
+    configs: [
+      {
+        config_id: CONFIG_ID,
+        name: DETAIL.name,
+        connect_mode: DETAIL.connect_mode,
+        routing_mode: DETAIL.routing_mode,
+        node_count: 1,
+        listen_port: null,
+        is_active: true,
+        current_node_id: OWNED_NODE.node_id,
+        created_at: 0,
+        updated_at: 0,
+        last_used_at: null,
+      },
+    ],
+    active_config_id: CONFIG_ID,
+  });
+  vi.spyOn(bridge, "configDetail").mockResolvedValue(DETAIL);
+  vi.spyOn(bridge, "getRuntimeSnapshot").mockResolvedValue(null);
+  vi.spyOn(bridge, "getDeepSeekKey").mockResolvedValue({
+    masked: "sk-****abcd",
+    verified: true,
+    validation: "ok",
+  });
+  vi.spyOn(bridge, "trialStatus").mockResolvedValue({
+    state: "available",
+    started_at: null,
+    expires_at: null,
+    remaining_ms: null,
+    seed_node_count: 0,
+  });
+  vi.spyOn(bridge, "defaultProfileStatus").mockResolvedValue(profile());
+  vi.spyOn(bridge, "defaultProfileRefresh").mockResolvedValue(profile());
+  // attach 挂起：用例只验证接线与进入试用流程，不跑完整个测速流。
+  vi.spyOn(bridge, "nodeAttach").mockImplementation(() => new Promise(() => {}));
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.restoreAllMocks();
+  if (modeDescriptor) Object.defineProperty(bridge, "mode", modeDescriptor);
+});
+
+describe("未开始试用：节点卡的「开始试用」接线", () => {
+  it("点「开始试用」：刷新种子、attach seed 节点并进入试用流程", async () => {
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
+
+    const freeTab = await screen.findByRole("tab", { name: /免费节点/ });
+    fireEvent.click(freeTab);
+    fireEvent.click(await screen.findByRole("button", { name: "开始试用" }));
+
+    await waitFor(() =>
+      expect(bridge.defaultProfileRefresh).toHaveBeenCalledTimes(1),
+    );
+    expect(bridge.nodeAttach).toHaveBeenCalledWith({ source: "seed" });
+    // 进入试用步骤流：出现步骤标题。
+    expect(await screen.findByText("加入免费节点")).toBeTruthy();
+  }, 15_000);
+
+  it("测速只测试用节点：自有节点不参与，摘要与预选都按 seed 算", async () => {
+    let nodes: ConfigDetail["nodes"] = [OWNED_NODE];
+    vi.spyOn(bridge, "configDetail").mockImplementation(async () => ({
+      ...DETAIL,
+      node_count: nodes.length,
+      nodes,
+    }));
+    vi.spyOn(bridge, "nodeAttach").mockImplementation(async () => {
+      nodes = [OWNED_NODE, SEED_A, SEED_B];
+      return {
+        config_id: CONFIG_ID,
+        created_config: false,
+        attached_node_ids: [SEED_A.node_id, SEED_B.node_id],
+        skipped_node_ids: [],
+        node_count: nodes.length,
+        current_node_id: OWNED_NODE.node_id,
+      };
+    });
+    const probe = vi
+      .spyOn(bridge, "nodeProbe")
+      .mockImplementation(async (nodeId: string) => ({
+        node_id: nodeId,
+        status: "ok" as const,
+        reachable: true as const,
+        latency_ms: nodeId === SEED_B.node_id ? 40 : 60,
+        probe_method: "clash_delay" as const,
+        checked_at: Date.now(),
+        error: null,
+      }));
+
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
+
+    fireEvent.click(await screen.findByRole("tab", { name: /免费节点/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "开始试用" }));
+
+    await waitFor(() => expect(probe).toHaveBeenCalledTimes(2), {
+      timeout: 5000,
+    });
+    const probed = probe.mock.calls.map((call) => call[0]).sort();
+    expect(probed).toEqual([SEED_A.node_id, SEED_B.node_id]);
+    expect(probed).not.toContain(OWNED_NODE.node_id);
+
+    // 摘要只算试用节点。
+    expect(
+      await screen.findByText(/已加入 2 个免费节点/),
+    ).toBeTruthy();
+
+    // 预选落在更快的 seed 上，而不是自有节点。
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+    const official = await screen.findByRole("group", { name: "官方试用" });
+    const rows = official.querySelectorAll('[role="option"]');
+    const selected = [...rows].find(
+      (row) => row.getAttribute("aria-selected") === "true",
+    );
+    expect(selected?.textContent).toContain(SEED_B.name);
+  }, 15_000);
+});

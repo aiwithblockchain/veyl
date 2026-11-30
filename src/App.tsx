@@ -2788,7 +2788,8 @@ export default function App() {
 
   // 先试用免费节点：拉取预置配置 → 建唯一配置（seed 节点、Tun、智能分流）→ 逐个测速。
   const handleUseFreeNodes = async () => {
-    if (trialBusyRef.current || hasNodes) return;
+    // 已有自有节点也可以开始试用：入口只在免费标签里，测速只做预选，不自动连接。
+    if (trialBusyRef.current) return;
     lastActionRef.current = { id: "no_nodes.trial" };
     trialBusyRef.current = true;
     setTrialBusy(true);
@@ -2858,7 +2859,9 @@ export default function App() {
     if (vpn.loading) return;
     const config = vpn.activeConfig;
     if (!config) return;
-    if (config.nodes.length === 0) {
+    // 试用步骤只测试用节点：池里可能还有用户自己的服务器，不能一起测。
+    const seedNodes = config.nodes.filter((node) => node.source === "seed");
+    if (seedNodes.length === 0) {
       trialProbeStartedRef.current = true;
       // 全局配置不能删：attach 失败时池子没变，直接报错重试即可。
       failTrial(
@@ -2872,7 +2875,7 @@ export default function App() {
     // 这一步自己测，别让连接屏的自动测速再跑一批。
     probedConfigsRef.current.add(config.config_id);
     const startedAt = Date.now();
-    const nodeIds = config.nodes.map((node) => node.node_id);
+    const nodeIds = seedNodes.map((node) => node.node_id);
     void (async () => {
       const results: NodeProbeResult[] = [];
       for (const nodeId of nodeIds) {
@@ -2898,7 +2901,7 @@ export default function App() {
       // 按节点顺序取最快：并列时保留列表靠前的那一个。
       let fastestNodeId: string | null = null;
       let fastestMs: number | null = null;
-      for (const node of config.nodes) {
+      for (const node of seedNodes) {
         const result = results.find((item) => item.node_id === node.node_id);
         // 自动选最快只认真正测通的节点：untested 与 unreachable 都不能被选中。
         if (!result || result.status !== "ok" || result.latency_ms === null) continue;
@@ -2944,7 +2947,7 @@ export default function App() {
         probe: { status: "done", ms: elapsed },
         summary: {
           configId: config.config_id,
-          count: nodeIds.length,
+          count: seedNodes.length,
           fastestMs,
         },
       });
@@ -3366,6 +3369,7 @@ export default function App() {
           onProbe={handleProbe}
           onProbeCancel={handleProbeCancel}
           onAddNode={openAddNode}
+          onTrialStart={() => void handleUseFreeNodes()}
           manualProbed={
             vpn.activeConfig
               ? manualProbedConfigs.has(vpn.activeConfig.config_id)
