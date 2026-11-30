@@ -162,6 +162,11 @@ impl ConnectionManager {
         self.inflight.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// 特权助手状态：设置页「关于」显示，不触发任何安装动作。
+    pub fn helper_status(&self) -> veyl_tun::privilege::HelperStatus {
+        self.session.helper_status()
+    }
+
     /// 拿一条 presence 租约并持有到进程退出。失败只记一笔，不影响使用。
     pub fn hold_presence_lease(&self) {
         let mut slot = self.lease.lock().unwrap();
@@ -220,6 +225,8 @@ impl ConnectionManager {
         let error = AppError::new(code_static(code), message)
             .with_reason(reason)
             .with_hint(hint);
+        // 只记错误码：文案可能带内核输出的节点地址，日志里不留（§8 FR-11）。
+        log::warn!("连接失败 code={}", error.code);
         self.set_state(ConnectionState::Failed {
             code: error.code.to_string(),
             message: error.message.clone(),
@@ -324,6 +331,8 @@ impl ConnectionManager {
         }
         self.cancel
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        let started_at = Instant::now();
+        log::info!("开始连接 profile={}", profile.id);
 
         let current = { self.inner.lock().unwrap().state.clone() };
         match current {
@@ -456,6 +465,12 @@ impl ConnectionManager {
                 node,
             };
         }
+        log::info!(
+            "已连接 profile={} pid={} 耗时={}ms",
+            profile.id,
+            reply.pid,
+            started_at.elapsed().as_millis()
+        );
         self.emit();
         Ok(self.snapshot())
     }
@@ -554,6 +569,7 @@ impl ConnectionManager {
         .await;
 
         self.set_state(ConnectionState::Idle);
+        log::info!("已断开");
         Ok(())
     }
 
@@ -577,6 +593,7 @@ impl ConnectionManager {
             .clash_api()
             .ok_or_else(|| AppError::new("NOT_RUNNING", "隧道没有在运行，无法切换节点"))?;
         self.switch_live(&api.addr, &api.secret, tag).await?;
+        log::info!("切换节点 tag={tag}");
 
         {
             let mut inner = self.inner.lock().unwrap();

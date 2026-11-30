@@ -1,6 +1,7 @@
 use tauri::{Emitter, Manager};
 
 pub mod assemble;
+pub mod autostart;
 pub mod commands;
 pub mod connection;
 pub mod error;
@@ -8,9 +9,11 @@ pub mod fetch;
 pub mod fsutil;
 pub mod kernel_check;
 pub mod lifecycle;
+pub mod logging;
 pub mod models;
 pub mod platform;
 pub mod secrets;
+pub mod settings;
 pub mod state;
 pub mod store;
 pub mod subscription_url;
@@ -45,6 +48,18 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| format!("无法定位应用数据目录：{error}"))?;
+            // 日志尽早装上，后面的启动事件才进得了文件。
+            let log_path = logging::init(&data_dir);
+            log::info!(
+                "veyl-cli 启动 version={} log={}",
+                env!("CARGO_PKG_VERSION"),
+                log_path
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "（未启用）".into())
+            );
+            // 上次开着自启、APP 又被移动过：把登录项指向当前位置。
+            autostart::repair(app.handle());
             let service = app.config().identifier.clone();
             let state = state::AppState::new(data_dir, &service)?;
             {
@@ -97,6 +112,12 @@ pub fn run() {
             commands::disconnect,
             commands::connection_status,
             commands::switch_node,
+            settings::settings_get,
+            settings::settings_set_autostart,
+            settings::settings_open_login_items,
+            settings::logs_list,
+            settings::logs_tail,
+            settings::logs_open_folder,
         ])
         .on_window_event(|window, event| {
             // 关窗只隐藏：隧道与进程继续跑，菜单栏还在（技术设计 §3.4）。

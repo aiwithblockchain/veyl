@@ -1,0 +1,220 @@
+//! 开机自启（FR-13）：平台原生登录项，默认关。
+//!
+//! 不复用主客户端 `proxy-guard` 的 LaunchAgent——那个是端口守卫，语义不同
+//! （技术设计 §3.4）。这里只负责「登录时把本 APP 拉起来」：
+//!
+//! - macOS：写 `~/Library/LaunchAgents/<bundle-id>.plist`（`RunAtLoad` + Aqua 会话）；
+//! - Windows：写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
+//!
+//! 自启拉起的是同一个可执行文件；已经在运行时由单实例插件唤回窗口。
+
+use std::path::{Path, PathBuf};
+
+use tauri::AppHandle;
+
+/// mac 的登录项文件名（也是 launchd Label）。
+fn launch_agent_label(app: &AppHandle) -> String {
+    app.config().identifier.clone()
+}
+
+#[cfg(target_os = "macos")]
+fn launch_agent_path(app: &AppHandle) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(
+        PathBuf::from(home)
+            .join("Library/LaunchAgents")
+            .join(format!("{}.plist", launch_agent_label(app))),
+    )
+}
+
+fn current_executable() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|error| format!("定位应用可执行文件失败：{error}"))
+}
+
+/// 开机自启是否开着。以「登录项文件在且指向当前可执行文件」为准：
+/// APP 被移动后旧路径失效，这里要如实报未开启。
+pub fn is_enabled(app: &AppHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(path) = launch_agent_path(app) else {
+            return false;
+        };
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        match current_executable() {
+            Ok(exe) => contents.contains(xml_escape(&exe.to_string_lossy()).as_str()),
+            Err(_) => true,
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::autostart::windows_impl::is_enabled(app)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_set_enabled(app, enabled)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::autostart::windows_impl::set_enabled(app, enabled)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, enabled);
+        Err("这个平台还不支持开机自启".into())
+    }
+}
+
+/// 启动时修一次：上次开着、但 APP 被移动过，把登录项里的路径改到当前位置。
+pub fn repair(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(path) = launch_agent_path(app) else {
+            return;
+        };
+        if !path.exists() {
+            return;
+        }
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(exe) = current_executable() else {
+            return;
+        };
+        if !contents.contains(xml_escape(&exe.to_string_lossy()).as_str()) {
+            let _ = write_launch_agent(&path, &launch_agent_label(app), &exe);
+            log::info!("开机自启的登录项已指向新的应用位置");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let Some(path) = launch_agent_path(app) else {
+        return Err("找不到用户主目录，没法写登录项".into());
+    };
+    if !enabled {
+        match std::fs::remove_file(&path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("删不掉登录项：{error}")),
+        }
+    }
+    let exe = current_executable()?;
+    write_launch_agent(&path, &launch_agent_label(app), &exe)
+}
+
+#[cfg(target_os = "macos")]
+fn write_launch_agent(path: &Path, label: &str, exe: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("建不了 LaunchAgents 目录：{error}"))?;
+    }
+    let plist = render_plist(label, &exe.to_string_lossy());
+    let temp = path.with_extension("plist.tmp");
+    std::fs::write(&temp, plist).map_err(|error| format!("写不了登录项：{error}"))?;
+    std::fs::rename(&temp, path).map_err(|error| format!("装不上登录项：{error}"))?;
+    Ok(())
+}
+
+/// plist 里只放最小字段：登录时拉起、只在图形会话里生效。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn render_plist(label: &str, executable: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{label}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{executable}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+</dict>
+</plist>
+"#,
+        label = xml_escape(label),
+        executable = xml_escape(executable),
+    )
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(target_os = "windows")]
+mod windows_impl {
+    use tauri::{AppHandle, Manager};
+
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    fn value_name(app: &AppHandle) -> String {
+        app.config().identifier.clone()
+    }
+
+    pub fn is_enabled(app: &AppHandle) -> bool {
+        let Ok(key) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey(RUN_KEY)
+        else {
+            return false;
+        };
+        key.get_value::<String, _>(&value_name(app)).is_ok()
+    }
+
+    pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
+        let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE)
+            .map_err(|error| format!("打不开启动项注册表：{error}"))?;
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|error| format!("定位应用可执行文件失败：{error}"))?;
+            key.set_value(&value_name(app), &format!("\"{}\"", exe.display()))
+                .map_err(|error| format!("写不了启动项：{error}"))
+        } else {
+            match key.delete_value(&value_name(app)) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(format!("删不掉启动项：{error}")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plist_carries_the_label_and_escaped_path() {
+        let plist = render_plist("io.example.app", "/Applications/A & B.app/Contents/MacOS/a");
+        assert!(plist.contains("<string>io.example.app</string>"));
+        assert!(plist.contains("/Applications/A &amp; B.app/Contents/MacOS/a"));
+        assert!(plist.contains("<key>RunAtLoad</key>"));
+        assert!(plist.contains("LimitLoadToSessionType"));
+    }
+}

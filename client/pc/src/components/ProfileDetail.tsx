@@ -13,6 +13,7 @@ type Props = {
   onConnect: () => void;
   onDisconnect: () => void;
   onSwitchNode: (tag: string) => void;
+  onShowLogs: () => void;
 };
 
 function formatTime(millis: number | null): string {
@@ -61,6 +62,7 @@ export function ProfileDetail({
   onConnect,
   onDisconnect,
   onSwitchNode,
+  onShowLogs,
 }: Props) {
   const { profile, nodes, source_label } = detail;
   const [editing, setEditing] = useState(false);
@@ -157,6 +159,11 @@ export function ProfileDetail({
           <p>{connection.message}</p>
           {connection.reason ? <p>{connection.reason}</p> : null}
           {connection.hint ? <p>{connection.hint}</p> : null}
+          <p>
+            <button type="button" className="link" onClick={onShowLogs}>
+              查看日志
+            </button>
+          </p>
         </div>
       ) : null}
 

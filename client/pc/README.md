@@ -17,14 +17,16 @@ Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧�
 
 - **连接（仅 macOS）**：随包 sing-box 与规则归档、特权 helper 与 LaunchDaemon、连接 / 断开 / 就绪判定 / 状态与计时器、节点热切；
 - **菜单栏常驻与后台运行**：关窗只隐藏、托盘菜单（显示 / 连接 / 断开 / 退出）、托盘图标跟随连接状态、再次启动会唤回已有窗口（隐藏后从菜单栏「显示主界面」唤回）；显式退出前先拆隧道；
+- **设置页**：开机自启（macOS 写 `~/Library/LaunchAgents/<bundle-id>.plist`，Windows 写 `HKCU\...\Run`；默认关）、日志（应用 / 助手 / sing-box 三个来源的列表与尾部内容，可打开日志目录）、关于（版本、标识、数据目录、后台助手状态）；连接失败处有「查看日志」直达；
 - macOS 的 `dev.sh` / `release-dmg.sh` 会把 helper、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box` 与规则装进包，并按「嵌套 Mach-O → .app」签名。
 
 **TUN 需要真实签名证书**：SMAppService 只认签名 `.app`；helper 验对端签名，随包 runtime 也必须由同一 Team 签过。脚本会按证书主体的 OU 选证书（默认 Team `2XYK8RBB6M`），没有匹配证书时退回 ad-hoc——那种构建能看界面，但连不上。
 
 **尚未包含**（下一阶段）：
 
-- 开机自启、日志页；
-- Windows 服务与安装包。
+- Windows 服务与安装包（macOS 的功能已全部就位）。
+
+应用日志写在数据目录的 `logs/app-YYYY-MM-DD.log`（按天、2 MiB 轮转、保留 7 天），不在日志里记录订阅链接、令牌或节点地址。
 
 ## 前置
 
@@ -102,6 +104,5 @@ client/pc/
 
 - 本目录是独立应用：不要从仓库根目录的 `src/`、`src-tauri/` 直接 import；共享只通过仓库内 crate 与复制静态资源。
 - **Windows 发布包（NSIS）脚本尚未提供**：当前只有 macOS 的 `release-dmg.sh`。
-- **单实例插件尚未接入**：重复启动会起第二个进程；菜单栏 / 托盘接入时一并补。
 - `node_modules/`、`dist/`、`src-tauri/target/`、`build/` 都不入库。
 - 骨架已验证：debug 构建、`dev.sh` 的构建 / 签名 / 安装 / 启动冒烟、`release-dmg.sh` 的本机与 universal 两条路径、DMG 校验和均通过（2026-11-25）。首次构建如遇依赖版本问题，只改本目录的 `Cargo.toml` / `package.json`，不要改动主客户端。

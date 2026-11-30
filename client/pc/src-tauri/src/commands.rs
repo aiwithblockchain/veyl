@@ -507,6 +507,11 @@ pub async fn profile_import_url(
     url: String,
 ) -> AppResult<Profile> {
     let profile = import_url(state.inner(), &url).await?;
+    log::info!(
+        "导入订阅 profile={} nodes={}",
+        profile.id,
+        profile.node_count
+    );
     emit_profiles(&app, state.inner());
     Ok(profile)
 }
@@ -518,6 +523,11 @@ pub async fn profile_import_file(
     path: String,
 ) -> AppResult<Profile> {
     let profile = import_file(state.inner(), &path).await?;
+    log::info!(
+        "导入文件 profile={} nodes={}",
+        profile.id,
+        profile.node_count
+    );
     emit_profiles(&app, state.inner());
     Ok(profile)
 }
@@ -529,6 +539,11 @@ pub async fn profile_refresh(
     id: String,
 ) -> AppResult<Profile> {
     let profile = refresh(state.inner(), &id).await?;
+    log::info!(
+        "刷新订阅 profile={} nodes={}",
+        profile.id,
+        profile.node_count
+    );
     emit_sync(&app, &profile);
     Ok(profile)
 }

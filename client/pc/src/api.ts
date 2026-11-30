@@ -83,3 +83,39 @@ export const connectionApi = {
   status: () => invoke<ConnectionSnapshot>("connection_status"),
   switchNode: (tag: string) => invoke<ConnectionSnapshot>("switch_node", { tag }),
 };
+
+export type LogSource = "app" | "helper" | "singbox";
+
+export type LogFile = {
+  source: LogSource;
+  name: string;
+  size: number;
+  modified: number;
+};
+
+export type SettingsInfo = {
+  version: string;
+  identifier: string;
+  autostart: boolean;
+  helper_status:
+    | "enabled"
+    | "requires_approval"
+    | "not_registered"
+    | "not_found"
+    | "unsupported";
+  data_dir: string;
+  app_logs_dir: string;
+  helper_logs_dir: string;
+};
+
+export const settingsApi = {
+  get: () => invoke<SettingsInfo>("settings_get"),
+  setAutostart: (enabled: boolean) =>
+    invoke<void>("settings_set_autostart", { enabled }),
+  openLoginItems: () => invoke<void>("settings_open_login_items"),
+  logs: () => invoke<LogFile[]>("logs_list"),
+  tail: (source: LogSource, name: string, lines?: number) =>
+    invoke<string[]>("logs_tail", { source, name, lines }),
+  openLogFolder: (source: LogSource) =>
+    invoke<void>("logs_open_folder", { source }),
+};

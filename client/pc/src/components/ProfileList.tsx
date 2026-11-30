@@ -24,6 +24,8 @@ type Props = {
   onImport: () => void;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
+  settingsActive: boolean;
+  onOpenSettings: () => void;
 };
 
 export function ProfileList({
@@ -33,6 +35,8 @@ export function ProfileList({
   onImport,
   onRename,
   onDelete,
+  settingsActive,
+  onOpenSettings,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -195,6 +199,15 @@ export function ProfileList({
           ))}
         </div>
       )}
+
+      <button
+        type="button"
+        className="rail__settings"
+        aria-current={settingsActive}
+        onClick={onOpenSettings}
+      >
+        设置
+      </button>
     </aside>
   );
 }

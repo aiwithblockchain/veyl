@@ -15,6 +15,7 @@ import { ErrorNote } from "./components/ErrorNote";
 import { ImportDialog } from "./components/ImportDialog";
 import { ProfileDetail as DetailView } from "./components/ProfileDetail";
 import { ProfileList } from "./components/ProfileList";
+import { Settings } from "./components/Settings";
 
 export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -26,6 +27,13 @@ export default function App() {
   const [error, setError] = useState<CommandError | null>(null);
   const [loadError, setLoadError] = useState<CommandError | null>(null);
   const [importing, setImporting] = useState(false);
+  const [view, setView] = useState<"config" | "settings">("config");
+  const [focusLogs, setFocusLogs] = useState(false);
+
+  const showLogs = useCallback(() => {
+    setFocusLogs(true);
+    setView("settings");
+  }, []);
 
   const reload = useCallback(async (preferId?: string | null) => {
     try {
@@ -89,6 +97,7 @@ export default function App() {
   }, [reload]);
 
   const select = async (id: string) => {
+    setView("config");
     setActiveId(id);
     setError(null);
     try {
@@ -198,44 +207,56 @@ export default function App() {
         onImport={() => setImporting(true)}
         onRename={(id, name) => void rename(id, name)}
         onDelete={(id) => void remove(id)}
+        settingsActive={view === "settings"}
+        onOpenSettings={() => {
+          setFocusLogs(false);
+          setView("settings");
+        }}
       />
 
       <main className="main">
-        <ErrorNote error={error} />
-        {loading ? null : loadError ? (
-          <div className="empty">
-            <h1 className="empty__title">读不到配置列表</h1>
-            <p className="empty__body">{loadError.message}</p>
-            <button type="button" className="btn" onClick={() => void reload()}>
-              重新读取
-            </button>
-          </div>
-        ) : !detail ? (
-          <div className="empty">
-            <h1 className="empty__title">还没有配置</h1>
-            <p className="empty__body">
-              粘贴桌面端给出的订阅链接，或者导入一份本地的 sing-box 配置文件。
-            </p>
-            <button
-              type="button"
-              className="btn btn--primary"
-              onClick={() => setImporting(true)}
-            >
-              导入订阅
-            </button>
-          </div>
+        {view === "settings" ? (
+          <Settings focusLogs={focusLogs} />
         ) : (
-          <DetailView
-            detail={detail}
-            busy={busy}
-            connection={connection}
-            onRefresh={() => void refresh()}
-            onRename={(name) => activeId && void rename(activeId, name)}
-            onDelete={() => activeId && void remove(activeId)}
-            onConnect={() => void connect()}
-            onDisconnect={() => void disconnect()}
-            onSwitchNode={(tag) => void switchNode(tag)}
-          />
+          <>
+            <ErrorNote error={error} onShowLogs={showLogs} />
+            {loading ? null : loadError ? (
+              <div className="empty">
+                <h1 className="empty__title">读不到配置列表</h1>
+                <p className="empty__body">{loadError.message}</p>
+                <button type="button" className="btn" onClick={() => void reload()}>
+                  重新读取
+                </button>
+              </div>
+            ) : !detail ? (
+              <div className="empty">
+                <h1 className="empty__title">还没有配置</h1>
+                <p className="empty__body">
+                  粘贴桌面端给出的订阅链接，或者导入一份本地的 sing-box 配置文件。
+                </p>
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  onClick={() => setImporting(true)}
+                >
+                  导入订阅
+                </button>
+              </div>
+            ) : (
+              <DetailView
+                detail={detail}
+                busy={busy}
+                connection={connection}
+                onRefresh={() => void refresh()}
+                onRename={(name) => activeId && void rename(activeId, name)}
+                onDelete={() => activeId && void remove(activeId)}
+                onConnect={() => void connect()}
+                onDisconnect={() => void disconnect()}
+                onSwitchNode={(tag) => void switchNode(tag)}
+                onShowLogs={showLogs}
+              />
+            )}
+          </>
         )}
       </main>
 
