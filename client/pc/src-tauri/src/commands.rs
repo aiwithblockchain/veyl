@@ -706,6 +706,77 @@ pub async fn profile_set_connect_mode(
     }
 }
 
+/// 测一次当前配置里所有节点的延迟。需要已连接——控制口在运行的内核里。
+#[tauri::command]
+pub async fn nodes_test(
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<Vec<crate::speed::NodeDelay>> {
+    state
+        .store
+        .get(&id)?
+        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
+    let raw = state
+        .store
+        .read_raw(&id)?
+        .ok_or_else(|| AppError::new("CONFIG_MISSING", "找不到这套配置的内容").with_hint("重新导入一次。"))?;
+    let config = assemble::parse(&raw)?;
+    let nodes = assemble::nodes_of(&config);
+    if nodes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let api = state.connection.clash_api().ok_or_else(|| {
+        AppError::new("NOT_RUNNING", "连接后才能测速")
+            .with_hint("先点「启动 VPN」连接，再测速。")
+    })?;
+
+    const WORKERS: usize = 4;
+    let mut results = Vec::with_capacity(nodes.len());
+    let mut pending = nodes.into_iter().enumerate();
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..WORKERS {
+        if let Some((index, node)) = pending.next() {
+            spawn_delay(&mut set, &state.http, &api.addr, &api.secret, index, node);
+        }
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok(item) = joined {
+            results.push(item);
+        }
+        if let Some((index, node)) = pending.next() {
+            spawn_delay(&mut set, &state.http, &api.addr, &api.secret, index, node);
+        }
+    }
+    results.sort_by_key(|(index, _)| *index);
+    let results: Vec<crate::speed::NodeDelay> =
+        results.into_iter().map(|(_, delay)| delay).collect();
+    let ok = results.iter().filter(|item| item.delay_ms.is_some()).count();
+    log::info!("测速完成 共={} 成功={}", results.len(), ok);
+    Ok(results)
+}
+
+fn spawn_delay(
+    set: &mut tokio::task::JoinSet<(usize, crate::speed::NodeDelay)>,
+    http: &reqwest::Client,
+    addr: &str,
+    secret: &str,
+    index: usize,
+    node: NodeBrief,
+) {
+    let http = http.clone();
+    let addr = addr.to_string();
+    let secret = secret.to_string();
+    set.spawn(async move {
+        let outcome = crate::speed::delay(&http, &addr, &secret, &node.tag).await;
+        let delay = crate::speed::NodeDelay {
+            tag: node.tag,
+            delay_ms: outcome.as_ref().ok().copied(),
+            error: outcome.err(),
+        };
+        (index, delay)
+    });
+}
+
 #[tauri::command]
 pub async fn profile_remove(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
     remove(state.inner(), &id).await?;

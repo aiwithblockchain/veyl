@@ -18,6 +18,8 @@ Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧�
 - **连接（仅 macOS）**：随包 sing-box 与规则归档、特权 helper 与 LaunchDaemon、连接 / 断开 / 就绪判定 / 状态与计时器、节点热切；
 - **接管方式**：`Tun 模式`（特权 helper 建 utun）与 `Proxy 模式`（以当前用户跑随包内核，设置系统代理）；Proxy 模式带备份、退出还原与崩溃看门狗（`veyl-cli-proxy-guard` + 用户级 LaunchAgent `com.veyl.cli.proxyguard`），与主客户端互不抢系统代理；
 - **流量范围**：`智能`（服务端分流）与 `全局`（所有流量走当前节点），已连接时用 Clash API 热切、不断流；
+- **节点测速**：连接后「测速」一次测完所有节点，显示毫秒数或失败（Clash `GET /proxies/{tag}/delay`，4 路并发）；
+- **实时速率**：连接中 hero 显示 ↑/↓（轮询 Clash `/connections`，2 秒采样、差值算速率）；
 - **菜单栏常驻与后台运行**：关窗只隐藏、托盘菜单（显示 / 连接 / 断开 / 退出）、托盘图标跟随连接状态、再次启动会唤回已有窗口（隐藏后从菜单栏「显示主界面」唤回）；显式退出前先拆隧道；
 - **设置页**：开机自启（macOS 写 `~/Library/LaunchAgents/<bundle-id>.plist`，Windows 写 `HKCU\...\Run`；默认关）、启动时自动连接（FR-9，默认关）、日志（应用 / 助手 / sing-box 三个来源的列表与尾部内容，可打开日志目录）、关于（版本、标识、数据目录、后台助手状态）；连接失败处有「查看日志」直达；
 - macOS 的 `dev.sh` / `release-dmg.sh` 会把 helper、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box` 与规则装进包，并按「嵌套 Mach-O → .app」签名。
@@ -25,6 +27,8 @@ Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧�
 **TUN 需要真实签名证书**：SMAppService 只认签名 `.app`；helper 验对端签名，随包 runtime 也必须由同一 Team 签过。脚本会按证书主体的 OU 选证书（默认 Team `2XYK8RBB6M`），没有匹配证书时退回 ad-hoc——那种构建能看界面，但连不上。
 
 **Proxy 模式与主客户端共存**：系统代理同一时刻只能有一个主人。veyl-cli 在启用前会检查：若系统代理指向主客户端的 7890–7899 或本客户端残留的 17890–17899 段，会拒绝并提示；普通公司代理会被捕获并在断开时原样还原。混合端口固定段 17890–17899，与主客户端错开。
+
+**范围说明**：`client/docs/client-apps.md` §4.4 原本把「测速、流量统计」列为不做；按产品要求现已补上节点延迟测试与连接中的实时速率显示。
 
 **尚未包含**（下一阶段）：
 

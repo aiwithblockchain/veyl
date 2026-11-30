@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import type {
   ConnectMode,
   ConnectionSnapshot,
+  NodeDelay,
   ProfileDetail as Detail,
+  Traffic,
   TrafficScope,
 } from "../api";
 import { syncLabel } from "./ProfileList";
@@ -12,6 +14,7 @@ type Props = {
   detail: Detail;
   busy: boolean;
   connection: ConnectionSnapshot | null;
+  traffic: Traffic | null;
   onRefresh: () => void;
   onRename: (name: string) => void;
   onDelete: () => void;
@@ -21,6 +24,7 @@ type Props = {
   onShowLogs: () => void;
   onSetScope: (scope: TrafficScope) => void;
   onSetMode: (mode: ConnectMode) => void;
+  onTestNodes: () => Promise<NodeDelay[]>;
 };
 
 const MODE_OPTIONS = [
@@ -72,6 +76,14 @@ function formatUptime(seconds: number): string {
     : `${pad(minutes)}:${pad(rest)}`;
 }
 
+/** 速率：字节/秒 → B/s / KB/s / MB/s。没有数据时给一条横线。 */
+function formatRate(bytes: number | null | undefined): string {
+  if (bytes == null) return "—";
+  if (bytes < 1024) return `${bytes} B/s`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB/s`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
 function useUptime(snapshot: ConnectionSnapshot | null): number {
   const base = snapshot?.state === "connected" ? (snapshot.uptime_seconds ?? 0) : 0;
   const startedAt = useRef(Date.now());
@@ -93,6 +105,7 @@ export function ProfileDetail({
   detail,
   busy,
   connection,
+  traffic,
   onRefresh,
   onRename,
   onDelete,
@@ -102,11 +115,14 @@ export function ProfileDetail({
   onShowLogs,
   onSetScope,
   onSetMode,
+  onTestNodes,
 }: Props) {
   const { profile, nodes, source_label, scope_supported } = detail;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(profile.name);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [delays, setDelays] = useState<Record<string, NodeDelay>>({});
+  const [testing, setTesting] = useState(false);
   // 回车与失焦都会触发保存；用 ref 保证只提交一次。
   const savedRef = useRef(false);
 
@@ -116,6 +132,22 @@ export function ProfileDetail({
   const connecting = state === "connecting";
   const disconnecting = state === "disconnecting";
   const uptime = useUptime(connection);
+  // 断开或换配置后，上一次的测速结果不再成立。
+  useEffect(() => {
+    if (!connected) setDelays({});
+  }, [connected, profile.id]);
+
+  const testAll = async () => {
+    setTesting(true);
+    try {
+      const results = await onTestNodes();
+      setDelays(Object.fromEntries(results.map((item) => [item.tag, item])));
+    } catch {
+      // 错误由 App 的错误条统一展示。
+    } finally {
+      setTesting(false);
+    }
+  };
   // 未连接时也要显示用户选过哪个节点（后端会把它带在快照里）。
   const currentNode =
     connection?.selected_node ??
@@ -241,6 +273,13 @@ export function ProfileDetail({
             </span>
           )}
         </div>
+
+        {connected ? (
+          <div className="hero__readout num" aria-label="实时速度">
+            <span>↑ {formatRate(traffic?.up)}</span>
+            <span>↓ {formatRate(traffic?.down)}</span>
+          </div>
+        ) : null}
 
         <button
           type="button"
@@ -459,12 +498,32 @@ export function ProfileDetail({
         </p>
       ) : (
         <div className="nodes">
-          <h2 className="nodes__title">
-            节点{connected ? "（点一行即可切换）" : ""}
-          </h2>
+          <div className="nodes__head">
+            <h2 className="nodes__title">
+              节点{connected ? "（点一行即可切换）" : ""}
+            </h2>
+            <button
+              type="button"
+              className="nodes__test"
+              onClick={() => void testAll()}
+              disabled={
+                !connected || busy || connecting || disconnecting || testing
+              }
+              title={connected ? undefined : "连接后可测速"}
+            >
+              {testing ? "测速中…" : "测速"}
+            </button>
+          </div>
           <ul className="nodes__list">
             {nodes.map((node) => {
               const current = currentNode === node.tag;
+              const delay = delays[node.tag];
+              const delayLabel =
+                delay == null
+                  ? null
+                  : delay.delay_ms != null
+                    ? `${delay.delay_ms} ms`
+                    : "失败";
               return (
                 <li key={node.tag}>
                   <button
@@ -478,7 +537,17 @@ export function ProfileDetail({
                       {current ? <span className="dot dot--ok" aria-hidden /> : null}
                       {node.tag}
                     </span>
-                    <span className="nodes__kind num">{node.kind}</span>
+                    <span className="nodes__facts">
+                      <span className="nodes__kind num">{node.kind}</span>
+                      {delayLabel ? (
+                        <span
+                          className={`nodes__delay num${delay?.error ? " is-timeout" : ""}`}
+                          title={delay?.error ?? undefined}
+                        >
+                          {delayLabel}
+                        </span>
+                      ) : null}
+                    </span>
                   </button>
                 </li>
               );

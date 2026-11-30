@@ -97,6 +97,20 @@ pub fn apply(port: u16) -> WireResult<()> {
     Ok(())
 }
 
+/// 把所有网络服务上的代理清空并关掉。
+///
+/// 只用于「指向我们自己端口段、又没有租约」的残留：有租约时必须走 `restore`，
+/// 否则会把用户原来的代理设置丢掉。
+pub fn disable_all() -> WireResult<()> {
+    for service in list_services()? {
+        for kind in KINDS {
+            set_endpoint(&service, kind, "", 0)?;
+            set_state(&service, kind, false)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn restore(payload: &serde_json::Value) -> WireResult<()> {
     let payload: MacPayload = serde_json::from_value(payload.clone())
         .map_err(|e| format!("parse macOS proxy backup: {e}"))?;

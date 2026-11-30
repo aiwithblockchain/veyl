@@ -20,6 +20,7 @@ pub mod proxy_ports;
 pub mod proxy_runtime;
 pub mod secrets;
 pub mod settings;
+pub mod speed;
 pub mod state;
 pub mod store;
 pub mod subscription_url;
@@ -87,6 +88,15 @@ pub fn run() {
                     lifecycle::apply_tray_state(&handle, lifecycle::tray_state_of(&snapshot.state));
                     lifecycle::apply_menu_state(&handle, &snapshot.state);
                 }));
+            }
+            {
+                // 连接中的上/下行速率，前端 hero 读数行用。
+                let handle = app.handle().clone();
+                state.connection.set_traffic_observer(std::sync::Arc::new(
+                    move |traffic| {
+                        let _ = handle.emit("traffic-changed", traffic);
+                    },
+                ));
             }
             app.manage(state);
 
@@ -183,6 +193,7 @@ pub fn run() {
             commands::profile_rename,
             commands::profile_set_traffic_scope,
             commands::profile_set_connect_mode,
+            commands::nodes_test,
             commands::profile_remove,
             commands::profile_detail,
             commands::connect,

@@ -1,10 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
   ConnectMode,
   ConnectionSnapshot,
+  NodeDelay,
   ProfileDetail as ProfileDetailData,
+  Traffic,
   TrafficScope,
 } from "../api";
 import { ProfileDetail } from "./ProfileDetail";
@@ -50,18 +52,21 @@ function renderDetail(overrides: {
   connection?: ConnectionSnapshot | null;
   nodeCount?: number;
   scopeSupported?: boolean;
+  traffic?: Traffic | null;
   onConnect?: () => void;
   onDisconnect?: () => void;
   onSwitchNode?: (tag: string) => void;
   onShowLogs?: () => void;
   onSetScope?: (scope: TrafficScope) => void;
   onSetMode?: (mode: ConnectMode) => void;
-}) {
+  onTestNodes?: () => Promise<NodeDelay[]>;
+} = {}) {
   return render(
     <ProfileDetail
       detail={detail(overrides.nodeCount, overrides.scopeSupported ?? true)}
       busy={false}
       connection={overrides.connection ?? idle}
+      traffic={overrides.traffic ?? null}
       onRefresh={() => {}}
       onRename={() => {}}
       onDelete={() => {}}
@@ -71,6 +76,7 @@ function renderDetail(overrides: {
       onShowLogs={overrides.onShowLogs ?? (() => {})}
       onSetScope={overrides.onSetScope ?? (() => {})}
       onSetMode={overrides.onSetMode ?? (() => {})}
+      onTestNodes={overrides.onTestNodes ?? (async () => [])}
     />,
   );
 }
@@ -205,5 +211,36 @@ describe("配置详情的连接入口", () => {
       name: "接管方式：Tun 模式",
     }) as HTMLButtonElement;
     expect(chip.disabled).toBe(true);
+  });
+
+  it("已连接时显示实时速率", () => {
+    renderDetail({
+      connection: connected,
+      traffic: { up: 1536, down: 3 * 1024 * 1024, up_total: 100, down_total: 200 },
+    });
+    const readout = screen.getByLabelText("实时速度");
+    expect(readout.textContent).toContain("↑ 1.5 KB/s");
+    expect(readout.textContent).toContain("↓ 3.0 MB/s");
+  });
+
+  it("测速把每个节点的延迟显示在行里", async () => {
+    const onTestNodes = vi.fn(async () => [
+      { tag: "悉尼", delay_ms: 42, error: null },
+      { tag: "新加坡", delay_ms: null, error: "timeout" },
+    ]);
+    renderDetail({ connection: connected, onTestNodes });
+
+    fireEvent.click(screen.getByRole("button", { name: "测速" }));
+    await waitFor(() => expect(screen.getByText("42 ms")).toBeTruthy());
+    expect(screen.getByText("失败")).toBeTruthy();
+    expect(onTestNodes).toHaveBeenCalled();
+  });
+
+  it("未连接时不能测速", () => {
+    renderDetail();
+    const button = screen.getByRole("button", {
+      name: "测速",
+    }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
   });
 });

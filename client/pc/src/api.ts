@@ -30,6 +30,21 @@ export type NodeBrief = {
   kind: string;
 };
 
+/** 一次节点延迟测试的结果。失败时 delay_ms 为 null。 */
+export type NodeDelay = {
+  tag: string;
+  delay_ms: number | null;
+  error: string | null;
+};
+
+/** 连接期间的实时速率（字节/秒）与累计字节。 */
+export type Traffic = {
+  up: number;
+  down: number;
+  up_total: number;
+  down_total: number;
+};
+
 export type ProfileDetail = {
   profile: Profile;
   nodes: NodeBrief[];
@@ -74,6 +89,7 @@ export const api = {
     invoke<ConnectionSnapshot>("profile_set_traffic_scope", { id, scope }),
   setConnectMode: (id: string, mode: ConnectMode) =>
     invoke<ConnectionSnapshot>("profile_set_connect_mode", { id, mode }),
+  testNodes: (id: string) => invoke<NodeDelay[]>("nodes_test", { id }),
 };
 
 export type ConnectionState =

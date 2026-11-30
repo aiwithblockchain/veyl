@@ -33,6 +33,8 @@ pub trait ProxyBackend: Send + Sync {
     fn current(&self) -> Result<Option<String>, String>;
     fn active_endpoints(&self) -> Result<Vec<String>, String>;
     fn original_endpoint(&self, payload: &Value) -> Option<String>;
+    /// 清空并关闭所有系统代理（只用于没有租约的残留清理，不碰用户原来的设置）。
+    fn disable_all(&self) -> Result<(), String>;
 }
 
 impl ProxyBackend for MacProxy {
@@ -58,6 +60,10 @@ impl ProxyBackend for MacProxy {
 
     fn original_endpoint(&self, payload: &Value) -> Option<String> {
         MacProxy::original_endpoint(self, payload)
+    }
+
+    fn disable_all(&self) -> Result<(), String> {
+        macos_wire::disable_all()
     }
 }
 
@@ -164,7 +170,32 @@ impl ProxyController {
 
     /// 有租约且锁能拿到 = 上一次没拆干净。按与看门狗相同的判定还原。
     fn recover_stale(&self) -> Result<(), String> {
+        if !self.paths.lease().exists() {
+            return self.clear_own_stale_endpoint();
+        }
         self.recover_inner(false)
+    }
+
+    /// 没有租约，但系统代理还指着我们自己的端口段：上次没收尾干净的残留。
+    ///
+    /// 不清掉的话，`conflicting_owner()` 会把它当成「另一个 Veyl 客户端」，
+    /// 用户会卡在一个永远连不上、也解释不通的状态里。
+    fn clear_own_stale_endpoint(&self) -> Result<(), String> {
+        let Some(current) = self.backend.current().ok().flatten() else {
+            return Ok(());
+        };
+        let Some(port) = current
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse::<u16>().ok())
+        else {
+            return Ok(());
+        };
+        let loopback = current.starts_with("127.0.0.1:") || current.starts_with("localhost:");
+        if !(loopback && crate::proxy_ports::MIXED_PORT_RANGE.contains(&port)) {
+            return Ok(());
+        }
+        log::warn!("清掉上次残留的系统代理 {current}（没有对应的租约）");
+        self.backend.disable_all()
     }
 
     /// `lock_held` 表示调用方（disable）正持有租约锁。
@@ -285,6 +316,11 @@ mod tests {
         fn original_endpoint(&self, payload: &Value) -> Option<String> {
             payload.get("original").and_then(Value::as_str).map(str::to_string)
         }
+
+        fn disable_all(&self) -> Result<(), String> {
+            self.set_current(None);
+            Ok(())
+        }
     }
 
     #[derive(Clone)]
@@ -309,6 +345,9 @@ mod tests {
         fn original_endpoint(&self, payload: &Value) -> Option<String> {
             self.0.original_endpoint(payload)
         }
+        fn disable_all(&self) -> Result<(), String> {
+            self.0.disable_all()
+        }
     }
 
     fn controller(
@@ -319,6 +358,18 @@ mod tests {
         let controller =
             ProxyController::with_backend(dir.path(), Box::new(Shared(fake.clone())));
         (dir, controller, fake)
+    }
+
+    /// 上次没收尾干净的系统代理（指着我们自己的端口段、又没有租约）要被清掉，
+    /// 而不是被冲突判定当成「另一个 Veyl 客户端」——那样用户永远连不上。
+    #[test]
+    fn a_stale_own_endpoint_without_a_lease_is_cleared() {
+        let (_dir, controller, fake) = controller(None);
+        fake.set_current(Some("127.0.0.1:17890"));
+
+        controller.recover_on_startup();
+
+        assert_eq!(ProxyBackend::current(&*fake).unwrap(), None);
     }
 
     #[test]

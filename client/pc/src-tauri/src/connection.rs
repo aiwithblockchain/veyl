@@ -15,6 +15,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::{ConnectMode, Profile};
 use crate::proxy::ProxyController;
 use crate::proxy_runtime::RuntimeProcess;
+use crate::speed::{self, Traffic};
 use veyl_tun::backend::TunErrorCode;
 use veyl_tun::session::{TunLaunchMeta, TunSession, TunState};
 
@@ -118,6 +119,9 @@ pub struct ConnectionManager {
     /// 正在进行的 connect 数量：退出时要等它们落地，不能抢先退出把隧道留下。
     inflight: std::sync::atomic::AtomicUsize,
     observer: Mutex<Option<Observer>>,
+    /// 连接期间每 2 秒一次的上/下行速率；断开时中止。
+    traffic_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    traffic_observer: Mutex<Option<Arc<dyn Fn(Traffic) + Send + Sync>>>,
 }
 
 impl ConnectionManager {
@@ -159,6 +163,8 @@ impl ConnectionManager {
             lease: Mutex::new(None),
             inflight: std::sync::atomic::AtomicUsize::new(0),
             observer: Mutex::new(None),
+            traffic_task: Mutex::new(None),
+            traffic_observer: Mutex::new(None),
         }
     }
 
@@ -208,6 +214,8 @@ impl ConnectionManager {
             lease: Mutex::new(None),
             inflight: std::sync::atomic::AtomicUsize::new(0),
             observer: Mutex::new(None),
+            traffic_task: Mutex::new(None),
+            traffic_observer: Mutex::new(None),
         }
     }
 
@@ -221,6 +229,7 @@ impl ConnectionManager {
     /// 前端事件）都要跨线程回主线程，能把退出流程整条挂死。
     pub fn disconnect_blocking(&self) {
         self.begin_shutdown();
+        self.stop_traffic();
         let proxy_mode = {
             let inner = self.inner.lock().unwrap();
             inner.active_mode == Some(ConnectMode::SystemProxy)
@@ -289,6 +298,56 @@ impl ConnectionManager {
         *self.observer.lock().unwrap() = Some(observer);
     }
 
+    /// 连接期间的速率回调（前端 `traffic-changed` 事件用它）。
+    pub fn set_traffic_observer(&self, observer: Arc<dyn Fn(Traffic) + Send + Sync>) {
+        *self.traffic_observer.lock().unwrap() = Some(observer);
+    }
+
+    fn start_traffic(&self, addr: &str, secret: &str) {
+        self.stop_traffic();
+        let http = self.http.clone();
+        let observer = self.traffic_observer.lock().unwrap().clone();
+        let addr = addr.to_string();
+        let secret = secret.to_string();
+        let task = tokio::spawn(async move {
+            let mut previous: Option<(u64, u64, Instant)> = None;
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let Some((up_total, down_total)) =
+                    speed::connections(&http, &addr, &secret).await
+                else {
+                    continue;
+                };
+                let now = Instant::now();
+                let (up, down) = previous
+                    .map(|(prev_up, prev_down, prev_at)| {
+                        let secs = now.duration_since(prev_at).as_secs_f64().max(0.05);
+                        (
+                            ((up_total.saturating_sub(prev_up)) as f64 / secs).round() as u64,
+                            ((down_total.saturating_sub(prev_down)) as f64 / secs).round() as u64,
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                previous = Some((up_total, down_total, now));
+                if let Some(observer) = &observer {
+                    observer(Traffic {
+                        up,
+                        down,
+                        up_total,
+                        down_total,
+                    });
+                }
+            }
+        });
+        *self.traffic_task.lock().unwrap() = Some(task);
+    }
+
+    fn stop_traffic(&self) {
+        if let Some(task) = self.traffic_task.lock().unwrap().take() {
+            task.abort();
+        }
+    }
+
     pub fn snapshot(&self) -> ConnectionSnapshot {
         let inner = self.inner.lock().unwrap();
         let uptime_seconds = match inner.state {
@@ -318,6 +377,7 @@ impl ConnectionManager {
 
     /// 回到未连接，并清掉这次连接的模式 / 选择器。
     fn set_idle(&self) {
+        self.stop_traffic();
         {
             let mut inner = self.inner.lock().unwrap();
             inner.state = ConnectionState::Idle;
@@ -331,7 +391,7 @@ impl ConnectionManager {
     }
 
     /// 当前运行时的控制口：TUN 走 helper，代理模式走用户级内核。
-    fn clash_api(&self) -> Option<veyl_tun::backend::ClashApi> {
+    pub(crate) fn clash_api(&self) -> Option<veyl_tun::backend::ClashApi> {
         let proxy_mode = {
             let inner = self.inner.lock().unwrap();
             inner.active_mode == Some(ConnectMode::SystemProxy)
@@ -353,6 +413,7 @@ impl ConnectionManager {
         reason: impl Into<String>,
         hint: impl Into<String>,
     ) -> AppError {
+        self.stop_traffic();
         let error = AppError::new(code_static(code), message)
             .with_reason(reason)
             .with_hint(hint);
@@ -662,6 +723,7 @@ impl ConnectionManager {
             reply.pid,
             started_at.elapsed().as_millis()
         );
+        self.start_traffic(&reply.clash_addr, &reply.clash_secret);
         self.emit();
         Ok(self.snapshot())
     }
@@ -685,6 +747,9 @@ impl ConnectionManager {
 
         let prepared = (|| -> AppResult<PreparedProxy> {
             let config = assemble::parse(raw)?;
+            // 先收尾上一次的残留：没有租约、但系统代理还指着我们端口的情况也
+            // 在这里清，否则下面的冲突检查会把它误判成「另一个客户端」。
+            self.proxy.recover_on_startup();
             if let Some(owner) = self.proxy.conflicting_owner() {
                 return Err(AppError::new(
                     "PROXY_CONFLICT",
@@ -846,6 +911,7 @@ impl ConnectionManager {
             started.pid,
             started_at.elapsed().as_millis()
         );
+        self.start_traffic(&started.clash_addr, &started.clash_secret);
         self.emit();
         Ok(self.snapshot())
     }
@@ -1468,6 +1534,10 @@ impl crate::proxy::ProxyBackend for NoopProxyBackend {
 
     fn original_endpoint(&self, _payload: &Value) -> Option<String> {
         None
+    }
+
+    fn disable_all(&self) -> Result<(), String> {
+        Err("测试不碰系统代理".into())
     }
 }
 
@@ -2237,6 +2307,12 @@ mod tests {
 
         fn original_endpoint(&self, _payload: &Value) -> Option<String> {
             None
+        }
+
+        fn disable_all(&self) -> Result<(), String> {
+            self.events.lock().unwrap().push("disable_all");
+            *self.current.lock().unwrap() = None;
+            Ok(())
         }
     }
 

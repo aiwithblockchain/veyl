@@ -471,11 +471,43 @@ input {
   margin-top: 24px;
 }
 
+.nodes__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
 .nodes__title {
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
   margin: 0 0 12px;
+}
+
+.nodes__head .nodes__title {
+  margin: 0;
+}
+
+.nodes__test {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.nodes__test:hover {
+  color: var(--ink);
+}
+
+.nodes__test:disabled {
+  color: var(--ink-3);
+  text-decoration: none;
+  cursor: default;
 }
 
 .nodes__list {
@@ -506,6 +538,24 @@ input {
 .nodes__kind {
   font-size: 11px;
   color: var(--ink-3);
+}
+
+.nodes__facts {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 12px;
+  flex: none;
+}
+
+.nodes__delay {
+  min-width: 44px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.nodes__delay.is-timeout {
+  color: var(--red);
 }
 
 .footnote {
@@ -664,6 +714,15 @@ input {
   border-bottom: 1px solid var(--hair);
   font-size: 13px;
   color: var(--ink-2);
+}
+
+/* 实时速率：连接后显示在状态带下方。 */
+.hero__readout {
+  display: flex;
+  gap: 16px;
+  padding-top: 8px;
+  font-size: 12px;
+  color: var(--ink-3);
 }
 
 .hero__label,
