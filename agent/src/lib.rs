@@ -96,6 +96,12 @@ pub async fn start_agent_with_certs(
         None => AuthState::new(verifying_key, server_id),
     }
     .with_ops_key(ops_verifying_key);
+    // The meter owns the shared table; the dev `serve` command has no meter, so
+    // its replay-set writes stay unrecorded.
+    let auth = match metering.as_ref() {
+        Some(meter) => auth.with_health(meter.health()),
+        None => auth,
+    };
     let state = ServerState::new(Arc::new(auth), rotator, identity.clone(), metering);
     let certs = identity.certs().clone();
     let ct = CancellationToken::new();

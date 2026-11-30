@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -160,6 +160,10 @@ pub struct AuthState {
     /// Optional 0600 file so a restart cannot reopen the 60-second replay
     /// window. None in the demo/serve helpers.
     replay_path: Option<PathBuf>,
+    /// Set by the daemon so a replay-set write failure is visible in
+    /// `get_status` (a silent failure means old tickets can be replayed after
+    /// a restart).
+    health: Option<Arc<crate::health::Health>>,
 }
 
 impl AuthState {
@@ -170,6 +174,7 @@ impl AuthState {
             server_id: server_id.into(),
             executed: Mutex::new(HashMap::new()),
             replay_path: None,
+            health: None,
         }
     }
 
@@ -187,7 +192,14 @@ impl AuthState {
             server_id: server_id.into(),
             executed: Mutex::new(executed),
             replay_path: Some(replay_path),
+            health: None,
         }
+    }
+
+    /// Record replay-set persistence outcomes in the shared health table.
+    pub fn with_health(mut self, health: Arc<crate::health::Health>) -> Self {
+        self.health = Some(health);
+        self
     }
 
     /// Trust a second key for read-only ops tickets. If the control plane hands
@@ -288,8 +300,22 @@ impl AuthState {
         executed.insert(payload.jti.clone(), payload.exp);
         cap_replay(&mut executed);
         if let Some(path) = &self.replay_path {
-            if let Err(e) = persist_replay(path, &executed) {
-                tracing::error!(error = %e, "failed to persist the jti replay set");
+            match persist_replay(path, &executed) {
+                Ok(()) => {
+                    if let Some(health) = &self.health {
+                        health.record_success(crate::health::HealthKey::JtiPersist, now);
+                    }
+                }
+                Err(e) => {
+                    if let Some(health) = &self.health {
+                        health.record(
+                            crate::health::HealthKey::JtiPersist,
+                            now,
+                            &format!("persist jti: {e}"),
+                        );
+                    }
+                    tracing::error!(error = %e, "failed to persist the jti replay set");
+                }
             }
         }
         Ok(())
@@ -698,5 +724,46 @@ mod tests {
                 .unwrap_err(),
             AuthError::BadSignature
         );
+    }
+
+    #[test]
+    fn jti_persistence_outcomes_are_recorded() {
+        let sk = key();
+        let dir = tmpdir("jti-health");
+        let path = dir.join("jtis.json");
+        let health = Arc::new(crate::health::Health::new());
+        let auth = AuthState::with_store(sk.verifying_key(), "srv_1", path.clone())
+            .with_health(health.clone());
+        let row = || {
+            health
+                .entries()
+                .into_iter()
+                .find(|(k, _)| *k == crate::health::HealthKey::JtiPersist)
+                .map(|(_, entry)| entry)
+                .expect("jti_persist is wired")
+        };
+
+        let p = auth
+            .verify(&mint_token(&sk, "srv_1", "j1", now_unix() + 60))
+            .unwrap()
+            .payload;
+        auth.consume_jti(&p).unwrap();
+        assert_eq!(row().count, 0);
+        assert!(row().last_ok_at > 0, "a written replay set is a success");
+
+        // The replay path becomes a directory: the write fails, the tool call
+        // still goes through, and the failure is visible.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        let p2 = auth
+            .verify(&mint_token(&sk, "srv_1", "j2", now_unix() + 60))
+            .unwrap()
+            .payload;
+        auth.consume_jti(&p2).unwrap();
+        assert_eq!(row().count, 1);
+        assert_eq!(row().total, 1);
+        assert!(row().last_error.contains("persist jti"));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

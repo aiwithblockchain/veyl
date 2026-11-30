@@ -131,6 +131,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     if (key === "identity_write") return "身份文件写入";
     if (key === "logging") return "日志文件";
     if (key === "singbox_apply") return "配置应用";
+    if (key === "jti_persist") return "令牌重放集";
     if (key === "traffic_deduped") return "上报被去重";
     if (key === "agent_auth") return "控制面认证";
     return key;
