@@ -133,7 +133,15 @@ export function ProfileDetail({
       <div className="hero">
         <div className="hero__status">
           <span
-            className={`dot dot--${connected ? "ok" : state === "failed" ? "failed" : "never"}`}
+            className={`dot dot--${
+              connected
+                ? "ok"
+                : state === "failed"
+                  ? "failed"
+                  : state === "connecting"
+                    ? "connecting"
+                    : "never"
+            }`}
             aria-hidden
           />
           <span className="hero__word">{statusWord}</span>

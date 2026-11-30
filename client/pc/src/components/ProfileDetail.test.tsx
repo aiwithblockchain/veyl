@@ -128,4 +128,12 @@ describe("配置详情的连接入口", () => {
     fireEvent.click(screen.getByRole("button", { name: "查看日志" }));
     expect(onShowLogs).toHaveBeenCalled();
   });
+
+  it("连接中用连接中的状态点，不是空闲色", () => {
+    const { container } = renderDetail({
+      connection: { state: "connecting", config_id: "p1", uptime_seconds: null },
+    });
+    expect(container.querySelector(".dot--connecting")).toBeTruthy();
+    expect(container.querySelector(".dot--never")).toBeNull();
+  });
 });

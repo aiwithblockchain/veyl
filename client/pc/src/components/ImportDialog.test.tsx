@@ -22,21 +22,23 @@ function setup(overrides?: {
   importUrl?: (url: string) => Promise<Profile>;
   pickFile?: () => Promise<string | null>;
   importFile?: (path: string) => Promise<Profile>;
+  onClose?: () => void;
 }) {
   const onImported = vi.fn();
+  const onClose = vi.fn(overrides?.onClose ?? (() => {}));
   const importUrl = vi.fn(overrides?.importUrl ?? (async () => profile));
   const pickFile = vi.fn(overrides?.pickFile ?? (async () => null));
   const importFile = vi.fn(overrides?.importFile ?? (async () => profile));
   render(
     <ImportDialog
-      onClose={() => {}}
+      onClose={onClose}
       onImported={onImported}
       importUrl={importUrl}
       pickFile={pickFile}
       importFile={importFile}
     />,
   );
-  return { onImported, importUrl, pickFile, importFile };
+  return { onImported, onClose, importUrl, pickFile, importFile };
 }
 
 describe("导入弹层", () => {
@@ -93,5 +95,11 @@ describe("导入弹层", () => {
       expect(importFile).toHaveBeenCalledWith("/tmp/profile.json"),
     );
     await waitFor(() => expect(onImported).toHaveBeenCalled());
+  });
+
+  it("按 Esc 关闭弹层", () => {
+    const { onClose } = setup();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
   });
 });

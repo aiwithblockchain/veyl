@@ -91,7 +91,7 @@ input {
 
 .rail {
   border-right: 1px solid var(--hair);
-  padding: 20px 12px;
+  padding: 20px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -129,12 +129,14 @@ input {
 
 .rail__settings {
   border: none;
+  border-left: 2px solid transparent;
   background: transparent;
   text-align: left;
-  padding: 8px;
+  padding: 8px 8px 8px 6px;
   border-radius: var(--r-sm);
   color: var(--ink-2);
   font-size: 13px;
+  transition: background-color 120ms, color 120ms;
 }
 
 .rail__settings:hover {
@@ -144,8 +146,14 @@ input {
 
 .rail__settings[aria-current="true"] {
   background: var(--card);
+  border-left-color: var(--link);
   color: var(--ink);
   font-weight: 600;
+}
+
+.rail__settings:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .main {
@@ -163,6 +171,7 @@ input {
   padding: 6px 12px;
   font-size: 13px;
   line-height: 1.4;
+  transition: border-color 120ms, background-color 120ms, color 120ms;
 }
 
 .btn:hover {
@@ -198,6 +207,12 @@ input {
   color: var(--ink-2);
 }
 
+.btn--ghost:hover {
+  background: var(--hair);
+  border-color: transparent;
+  color: var(--ink);
+}
+
 .btn--danger-ghost {
   border-color: var(--hair-strong);
   background: transparent;
@@ -208,9 +223,15 @@ input {
   border-color: transparent;
   background: transparent;
   color: var(--ink-3);
-  padding: 4px 8px;
-  font-size: 15px;
-  line-height: 1;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: background-color 120ms, color 120ms;
 }
 
 .btn--icon:hover {
@@ -232,6 +253,12 @@ input {
   color: var(--link-hover);
 }
 
+.link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 /* ---- 配置列表 ---- */
 
 .profile-row {
@@ -247,10 +274,17 @@ input {
   border-right: 0;
   border-bottom: 0;
   width: 100%;
+  transition: background-color 120ms;
 }
 
 .profile-row:hover {
   background: var(--hair);
+}
+
+/* 键盘焦点：整行是不可见 outline 的按钮，焦点环要压在内侧，避免把行撑出滚动区。 */
+.profile-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .profile-row[aria-current="true"] {
@@ -275,18 +309,25 @@ input {
 }
 
 .profile-row__meta {
+  display: block;
   font-size: 12px;
   color: var(--ink-3);
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
+/* 动作常驻占位、悬停才可见：避免 hover 时把名称挤到换行。 */
 .profile-row__actions {
-  display: none;
+  display: flex;
+  gap: 2px;
+  visibility: hidden;
 }
 
 .profile-row:hover .profile-row__actions,
 .profile-row:focus-within .profile-row__actions {
-  display: flex;
-  gap: 2px;
+  visibility: visible;
 }
 
 /* ---- 状态点 ---- */
@@ -300,6 +341,10 @@ input {
 
 .dot--ok {
   background: var(--green);
+}
+
+.dot--connecting {
+  background: var(--link);
 }
 
 .dot--failed {
@@ -372,15 +417,23 @@ input {
 
 .fact__label {
   font-size: 11px;
+  font-weight: 500;
   color: var(--ink-3);
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
 }
 
 .fact__value {
-  font-size: 20px;
-  line-height: 1.3;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
   margin-top: 2px;
+}
+
+/* 数字型读数用 20px mono；文字型（如「已同步」）留在 15px，别让状态词抢读数。 */
+.fact__value.num {
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.3;
 }
 
 .notice {
@@ -393,9 +446,23 @@ input {
   color: var(--ink-2);
 }
 
+.notice p {
+  margin: 0;
+}
+
+.notice p + p {
+  margin-top: 4px;
+}
+
+/* 三段式：只有第一行（发生了什么）吃红色，为什么与怎么办保持正文色。 */
 .notice--error {
   border-color: var(--hair-strong);
+  color: var(--ink-2);
+}
+
+.notice--error p:first-child {
   color: var(--red);
+  font-weight: 600;
 }
 
 .nodes {
@@ -406,7 +473,7 @@ input {
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
-  margin: 0 0 8px;
+  margin: 0 0 12px;
 }
 
 .nodes__list {
@@ -458,6 +525,8 @@ input {
 
 .dialog {
   width: min(520px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   background: var(--paper);
   border: 1px solid var(--hair-strong);
   border-radius: var(--r-lg);
@@ -578,7 +647,7 @@ input {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 16px;
+  padding: 16px 20px;
   border: 1px solid var(--hair);
   border-radius: var(--r-md);
   background: var(--card);
@@ -588,28 +657,43 @@ input {
 .hero__status {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
+  overflow: hidden;
+}
+
+.hero .btn--primary {
+  flex: none;
 }
 
 .hero__status .dot {
   align-self: center;
+  width: 8px;
+  height: 8px;
 }
 
 .hero__word {
   font-size: 20px;
   font-weight: 500;
   line-height: 1.3;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
 }
 
 .hero__timer {
   font-size: 20px;
+  font-weight: 400;
   line-height: 1.2;
+  color: var(--ink);
+  white-space: nowrap;
 }
 
 .hero__node {
   font-size: 13px;
-  color: var(--ink-2);
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 节点行是按钮：整行可点，已连接时直接热切。 */
@@ -619,12 +703,13 @@ input {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 8px 16px;
-  font-size: 13px;
+  padding: 10px 16px;
+  font-size: 14px;
   background: transparent;
   border: 0;
   border-bottom: 1px solid var(--hair);
   text-align: left;
+  transition: background-color 120ms;
 }
 
 .nodes__row:last-child {
@@ -635,6 +720,12 @@ input {
   background: var(--hair);
 }
 
+.nodes__row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* 与 rail 的选中条同一语义，但节点行用「当前节点」的绿色底，弱到不抢正文。 */
 .nodes__row[aria-current="true"] {
   background: rgba(27, 122, 78, 0.06);
 }
@@ -671,6 +762,10 @@ input {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* 只有后续段落带分隔线：第一条紧跟在标题（或错误条）后面，不需要再画一条。 */
+.settings__section + .settings__section {
   border-top: 1px solid var(--hair);
   padding-top: 24px;
 }
@@ -680,11 +775,13 @@ input {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  flex-wrap: wrap;
 }
 
 .settings__head-actions {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .settings__heading {
@@ -695,7 +792,7 @@ input {
 
 .settings__row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 24px;
 }
@@ -708,10 +805,12 @@ input {
 .settings__note {
   color: var(--ink-3);
   font-size: 12px;
+  line-height: 1.5;
   margin: 4px 0 0;
+  max-width: 56ch;
 }
 
-/* 自启开关：低对比度的样式，不抢主按钮的视觉重量。 */
+/* 开关：描边式，选中只加深描边与滑钮颜色，不做大块实心填充（主按钮色留给主按钮）。 */
 .switch {
   position: relative;
   display: inline-flex;
@@ -731,9 +830,10 @@ input {
   width: 36px;
   height: 20px;
   border-radius: 10px;
-  background: var(--hair-strong);
+  border: 1px solid var(--hair-strong);
+  background: transparent;
   position: relative;
-  transition: background 120ms;
+  transition: border-color 120ms, background-color 120ms;
 }
 
 .switch__track::after {
@@ -741,19 +841,20 @@ input {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  background: var(--card);
-  transition: transform 120ms;
+  background: var(--ink-3);
+  transition: transform 120ms, background-color 120ms;
 }
 
 .switch input:checked + .switch__track {
-  background: var(--ink);
+  border-color: var(--ink);
 }
 
 .switch input:checked + .switch__track::after {
   transform: translateX(16px);
+  background: var(--ink);
 }
 
 .switch input:focus-visible + .switch__track {
@@ -789,6 +890,7 @@ input {
   background: transparent;
   border: 0;
   border-bottom: 1px solid var(--hair);
+  transition: background-color 120ms;
 }
 
 .logs__row:last-child {
@@ -803,10 +905,23 @@ input {
   box-shadow: inset 2px 0 0 var(--link);
 }
 
+.logs__row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.logs__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .logs__meta {
   color: var(--ink-3);
   font-size: 12px;
   white-space: nowrap;
+  flex: none;
 }
 
 .logs__view {
@@ -820,7 +935,7 @@ input {
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 /* 关于：只读事实，一行一个。 */
@@ -833,9 +948,10 @@ input {
 
 .about__row {
   display: grid;
-  grid-template-columns: 88px 1fr;
+  grid-template-columns: 80px 1fr;
   gap: 16px;
   font-size: 13px;
+  align-items: baseline;
 }
 
 .about__row dt {
@@ -845,5 +961,41 @@ input {
 
 .about__row dd {
   margin: 0;
-  word-break: break-all;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* ---- 窄窗与深色修正 ---- */
+
+/* 720 是最小宽度：左右内边距收到 28，内容区才不被挤成一条。 */
+@media (max-width: 820px) {
+  .main {
+    padding: 24px 28px;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  /* 浅色遮罩压在深色纸面上几乎看不见。 */
+  .overlay {
+    background: rgba(0, 0, 0, 0.55);
+  }
+
+  /* 选中节点的绿底要跟着深色主题的绿走。 */
+  .nodes__row[aria-current="true"] {
+    background: rgba(95, 191, 138, 0.1);
+  }
+
+  .dialog {
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }
