@@ -127,6 +127,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     if (key === "report") return "上报控制面";
     if (key === "state_file") return "状态文件";
     if (key === "traffic_deduped") return "上报被去重";
+    if (key === "agent_auth") return "控制面认证";
     return key;
   }
 

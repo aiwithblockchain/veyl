@@ -31,6 +31,10 @@ pub enum HealthKey {
     /// its `last_seq` was already at least ours. Kept apart from `Report` —
     /// "not delivered" and "delivered, not billed" are different incidents.
     TrafficDeduped,
+    /// The control plane did not accept the node's `server_token` (HTTP 401).
+    /// The node still serves users but is no longer metering, which the report
+    /// row's raw body does not make obvious.
+    AgentAuth,
     /// Declared, not wired yet: applying the desired state (rotation.rs).
     SingboxApply,
     /// Declared, not wired yet: log rotation failures (logging.rs).
@@ -40,11 +44,12 @@ pub enum HealthKey {
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 6] = [
+    pub const ALL: [HealthKey; 7] = [
         Self::NftRead,
         Self::Report,
         Self::StateFile,
         Self::TrafficDeduped,
+        Self::AgentAuth,
         Self::SingboxApply,
         Self::Logging,
     ];
@@ -58,6 +63,7 @@ impl HealthKey {
         Self::Report,
         Self::StateFile,
         Self::TrafficDeduped,
+        Self::AgentAuth,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -66,6 +72,7 @@ impl HealthKey {
             Self::Report => "report",
             Self::StateFile => "state_file",
             Self::TrafficDeduped => "traffic_deduped",
+            Self::AgentAuth => "agent_auth",
             Self::SingboxApply => "singbox_apply",
             Self::Logging => "logging",
         }
@@ -211,6 +218,8 @@ mod tests {
         // here silently shows the raw key instead.
         assert_eq!(HealthKey::StateFile.as_str(), "state_file");
         assert_eq!(HealthKey::TrafficDeduped.as_str(), "traffic_deduped");
+        assert_eq!(HealthKey::AgentAuth.as_str(), "agent_auth");
+        assert!(HealthKey::WIRED.contains(&HealthKey::AgentAuth));
         assert!(HealthKey::WIRED.contains(&HealthKey::StateFile));
         assert!(HealthKey::WIRED.contains(&HealthKey::TrafficDeduped));
     }

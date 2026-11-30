@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::auth::now_unix;
 use crate::config::TrafficConfig;
-use crate::control::ControlApi;
+use crate::control::{ControlApi, ControlError};
 use crate::health::{Health, HealthKey};
 use crate::host::Host;
 
@@ -292,6 +292,28 @@ enum FailureLog {
     Quiet,
 }
 
+/// The health-table text for a 401 from the control plane: its `reason` when
+/// the body is the usual JSON, a fixed line otherwise. `None` for every other
+/// error — this row is about the token being refused, not about the network.
+fn agent_auth_error(error: &ControlError) -> Option<String> {
+    let ControlError::Status { status: 401, body } = error else {
+        return None;
+    };
+    let reason = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .filter(|reason| !reason.is_empty());
+    Some(match reason {
+        Some(reason) => format!("令牌不被控制面认可（{reason}）"),
+        None => "令牌不被控制面认可（HTTP 401）".to_string(),
+    })
+}
+
 fn report_failure_log(failures: u32) -> FailureLog {
     match failures {
         1 => FailureLog::First,
@@ -551,6 +573,7 @@ impl TrafficMeter {
         match self.control.traffic(seq, delta_bytes).await {
             Ok(ack) => {
                 self.health.record_success(HealthKey::Report, now);
+                self.health.record_success(HealthKey::AgentAuth, now);
                 let failures = self.report_failures.swap(0, Ordering::Relaxed);
                 {
                     let mut guard = self.state.lock().unwrap();
@@ -621,6 +644,12 @@ impl TrafficMeter {
             Err(e) => {
                 let failures = self.report_failures.fetch_add(1, Ordering::Relaxed) + 1;
                 self.health.record(HealthKey::Report, now, &e.to_string());
+                // A 401 is not a transport problem: the node keeps serving but
+                // has stopped metering. Say so in its own row so it does not
+                // hide inside the report error's JSON.
+                if let Some(reason) = agent_auth_error(&e) {
+                    self.health.record(HealthKey::AgentAuth, now, &reason);
+                }
                 // 409 `server_destroyed` is deliberately not special-cased. The
                 // control plane only sets `destroyed_at` after the droplet is
                 // gone, so a live agent should never see it; when it does, our
@@ -1375,6 +1404,8 @@ mod tests {
         destroyed: Mutex<bool>,
         /// Acknowledge with `deduped: true`: the bytes were not billed.
         deduped: Mutex<bool>,
+        /// Answer with this HTTP status and body instead of a normal ack.
+        pending_status: Mutex<Option<(u16, String)>>,
     }
 
     #[async_trait]
@@ -1393,6 +1424,9 @@ mod tests {
                     status: 409,
                     body: r#"{"ok":false,"reason":"server_destroyed"}"#.into(),
                 });
+            }
+            if let Some((status, body)) = self.pending_status.lock().unwrap().clone() {
+                return Err(ControlError::Status { status, body });
             }
             if *self.lose_response.lock().unwrap() {
                 self.reports.lock().unwrap().push((seq, delta_bytes));
@@ -3314,6 +3348,98 @@ mod tests {
         let on_disk = TrafficStore::new(&path).load().unwrap().unwrap();
         assert_eq!(on_disk.pending_bytes, 100);
         assert_eq!(on_disk.seq, 43);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_auth_row_prefers_the_control_plane_reason() {
+        let with_reason = ControlError::Status {
+            status: 401,
+            body: r#"{"ok":false,"reason":"unknown_token"}"#.into(),
+        };
+        assert_eq!(
+            agent_auth_error(&with_reason).unwrap(),
+            "令牌不被控制面认可（unknown_token）"
+        );
+        let without = ControlError::Status {
+            status: 401,
+            body: "not json".into(),
+        };
+        assert_eq!(
+            agent_auth_error(&without).unwrap(),
+            "令牌不被控制面认可（HTTP 401）"
+        );
+        // Only a refused token counts, never a transport or server error.
+        assert!(agent_auth_error(&ControlError::Transport("offline".into())).is_none());
+        let server = ControlError::Status {
+            status: 503,
+            body: String::new(),
+        };
+        assert!(agent_auth_error(&server).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_401_is_recorded_as_an_auth_failure_too() {
+        let (dir, host, control) = setup("agent-auth-401");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+                (0, &nft_json("ens3", 1_200), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            params(1),
+        );
+        meter.tick(1_000).await;
+
+        *control.pending_status.lock().unwrap() =
+            Some((401, r#"{"ok":false,"reason":"unknown_token"}"#.into()));
+        meter.tick(1_030).await;
+
+        assert_eq!(health_entry(&meter, HealthKey::Report).count, 1);
+        let auth = health_entry(&meter, HealthKey::AgentAuth);
+        assert_eq!(auth.count, 1);
+        assert!(auth.last_error.contains("unknown_token"));
+
+        // The retry succeeds: the auth row goes green with it.
+        *control.pending_status.lock().unwrap() = None;
+        meter.tick(1_060).await;
+        let auth = health_entry(&meter, HealthKey::AgentAuth);
+        assert_eq!(auth.count, 0);
+        assert_eq!(auth.last_ok_at, 1_060);
+        assert_eq!(health_entry(&meter, HealthKey::Report).count, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_5xx_does_not_touch_the_auth_row() {
+        let (dir, host, control) = setup("agent-auth-503");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            params(1),
+        );
+        meter.tick(1_000).await;
+        *control.pending_status.lock().unwrap() = Some((503, r#"{"ok":false}"#.into()));
+        meter.tick(1_030).await;
+
+        assert_eq!(health_entry(&meter, HealthKey::Report).count, 1);
+        let auth = health_entry(&meter, HealthKey::AgentAuth);
+        assert_eq!(auth.count, 0, "a server error is not an auth problem");
+        assert_eq!(auth.last_ok_at, 0);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
