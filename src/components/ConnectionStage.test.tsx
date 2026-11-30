@@ -1826,7 +1826,7 @@ describe("混池节点卡：试用 + 自建", () => {
     // 官方组：标题、到期文案与行；公开组未同意时只有提示与按钮。
     const official = screen.getByRole("group", { name: "官方试用" });
     expect(within(official).getByText("洛杉矶 02")).toBeTruthy();
-    expect(within(official).getByText("试用中")).toBeTruthy();
+    expect(within(official).getByText("1 个节点 · 试用中")).toBeTruthy();
     const community = screen.getByRole("group", { name: "公开免费节点" });
     expect(
       within(community).getByRole("button", { name: "已知晓" }),
@@ -1966,11 +1966,17 @@ describe("混池节点卡：试用 + 自建", () => {
     });
 
     fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
-    // 空态只留说明文字；添加入口在卡片头（+），不在空态里。
+    // 空态只留说明文字；「添加节点」与「添加订阅」并排放在手动节点分组标题行。
     expect(screen.getByText("还没有添加自己的节点")).toBeTruthy();
-    expect(document.querySelector(".stage-group-empty .stage-add")).toBeNull();
+    expect(document.querySelector(".stage-group-empty button")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "添加节点" }));
+    const manual = screen.getByText("手动节点").closest(
+      ".stage-subgroup",
+    ) as HTMLElement;
+    expect(
+      within(manual).getByRole("button", { name: "添加订阅" }),
+    ).toBeTruthy();
+    fireEvent.click(within(manual).getByRole("button", { name: "添加节点" }));
     expect(onAddNode).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
@@ -2072,7 +2078,10 @@ describe("混池节点卡：试用 + 自建", () => {
       ),
     ).toBeTruthy();
     expect(group.querySelector(".stage-node")).toBeNull();
-    fireEvent.click(within(group).getByRole("button", { name: "已知晓" }));
+    const ack = within(group).getByRole("button", { name: "已知晓" });
+    // 同意是这一组的唯一动作：用实心主按钮，不再是弱描边的 ghost。
+    expect(ack.className).toContain("btn--primary");
+    fireEvent.click(ack);
     expect(onCommunityConsent).toHaveBeenCalledTimes(1);
   });
 
@@ -2313,14 +2322,14 @@ describe("混池节点卡：试用 + 自建", () => {
       trialExpiresAt: inDays(3.2),
     });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    expect(hintText()).toBe("3 天后到期");
-    expect(hintText()).not.toBe("试用中");
-    expect(hintText()).not.toBe("已到期");
+    expect(hintText()).toBe("1 个节点 · 3 天后到期");
+    expect(hintText()).not.toContain("试用中");
+    expect(hintText()).not.toContain("已到期");
 
     rerender(
       stageElement({ config: configWith([OWNED, FREE]), trialExpiresAt: null }),
     );
-    expect(hintText()).toBe("试用中");
+    expect(hintText()).toBe("1 个节点 · 试用中");
     expect(hintText()).not.toContain("天后到期");
 
     rerender(
@@ -2329,7 +2338,7 @@ describe("混池节点卡：试用 + 自建", () => {
         trialExpiresAt: "not-a-date",
       }),
     );
-    expect(hintText()).toBe("试用中");
+    expect(hintText()).toBe("1 个节点 · 试用中");
 
     rerender(
       stageElement({
@@ -3268,29 +3277,35 @@ describe("节点卡添加节点入口", () => {
     return screen.getByText("手动节点").closest(".stage-subgroup") as HTMLElement;
   }
 
-  it("卡片头部的加号上报 onAddNode", () => {
+  it("手动分组头的「添加节点」上报 onAddNode，卡片头不再有加号", () => {
     const onAddNode = vi.fn();
     renderStage({ onAddNode, bridge: subscriptionBridge() });
 
-    const add = document.querySelector(
-      ".stage-card__actions .stage-add",
-    ) as HTMLButtonElement | null;
-    expect(add).not.toBeNull();
-    fireEvent.click(add!);
+    openCustomTab();
+    const cardActions = document.querySelector(
+      ".stage-card__actions",
+    ) as HTMLElement;
+    expect(
+      within(cardActions).queryByRole("button", { name: "添加节点" }),
+    ).toBeNull();
+    fireEvent.click(
+      within(manualGroup()).getByRole("button", { name: "添加节点" }),
+    );
 
     expect(onAddNode).toHaveBeenCalledTimes(1);
   });
 
-  it("没有节点时卡片头入口仍然显示", () => {
+  it("没有节点时手动分组头的入口仍然显示", () => {
     renderStage({
       config: { ...CONFIG, node_count: 0, nodes: [] },
       onAddNode: vi.fn(),
       bridge: subscriptionBridge(),
     });
 
+    openCustomTab();
     expect(
-      document.querySelector(".stage-card__actions .stage-add"),
-    ).not.toBeNull();
+      within(manualGroup()).getByRole("button", { name: "添加节点" }),
+    ).toBeTruthy();
   });
 
   it("没传 onAddNode 时不渲染入口，但「添加订阅」仍在", () => {
@@ -3325,21 +3340,26 @@ describe("节点卡添加节点入口", () => {
     ).toHaveLength(1);
   });
 
-  it("无订阅：手动分组头只放「添加订阅」，添加节点在卡片头", () => {
+  it("无订阅：手动分组头同时有「添加节点」与「添加订阅」，卡片头没有加号", () => {
     renderStage({ onAddNode: vi.fn(), bridge: subscriptionBridge() });
 
     openCustomTab();
-    const actions = manualGroup().querySelector(".stage-subgroup__actions");
+    const actions = manualGroup().querySelector(
+      ".stage-subgroup__actions",
+    ) as HTMLElement;
     expect(actions).toBeTruthy();
     expect(
-      within(actions as HTMLElement).getByRole("button", { name: "添加订阅" }),
+      within(actions).getByRole("button", { name: "添加节点" }),
     ).toBeTruthy();
     expect(
-      within(actions as HTMLElement).queryByRole("button", { name: "添加节点" }),
-    ).toBeNull();
+      within(actions).getByRole("button", { name: "添加订阅" }),
+    ).toBeTruthy();
+    const cardActions = document.querySelector(
+      ".stage-card__actions",
+    ) as HTMLElement;
     expect(
-      document.querySelector(".stage-card__actions .stage-add"),
-    ).not.toBeNull();
+      within(cardActions).queryByRole("button", { name: "添加节点" }),
+    ).toBeNull();
   });
 });
 

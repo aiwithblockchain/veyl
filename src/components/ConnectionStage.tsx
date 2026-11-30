@@ -92,7 +92,7 @@ interface Props {
   onProbe?: (nodeIds: string[]) => void;
   /** 批次在跑时把入口换成「停止测速」：点了就取消这一批。 */
   onProbeCancel?: () => void;
-  /** 节点卡「添加节点」：打开手动填写弹层。 */
+  /** 自定义节点 › 手动节点分组头的「添加节点」：打开手动填写弹层。 */
   onAddNode?: () => void;
   /** 试用还没开始时的入口；不传就不渲染「开始试用」按钮。 */
   onTrialStart?: () => void;
@@ -880,6 +880,16 @@ export function ConnectionStage({
 
   /** 免费组标题右侧：与「我的服务器」空态共用同一条取整规则；已过期与无时间分开说。 */
   const trialHint = trialGroupHint(trialState, trialExpiresAt, now);
+  /** 官方试用组标题右侧：节点数 + 到期文案；过期由组内说明承担，标题不再写。 */
+  const trialMeta = (() => {
+    if (trialEnded) return null;
+    const parts: string[] = [];
+    if (seedEntries.length > 0) {
+      parts.push(t("console.nodes.count", { count: seedEntries.length }));
+    }
+    if (trialState !== "available") parts.push(trialHint);
+    return parts.length > 0 ? parts.join(" · ") : null;
+  })();
 
   /** 试用到期但 Host 还没清池（最多约 5 分钟）：免费行就地拒绝，避免先连上再被断开。 */
   const isExpiredSeed = (node: { source: string }) =>
@@ -1942,6 +1952,15 @@ export function ConnectionStage({
               {t("console.group.manual")}
             </h3>
             <span className="stage-subgroup__actions">
+              {onAddNode ? (
+                <button
+                  type="button"
+                  className="stage-group-head__action"
+                  onClick={onAddNode}
+                >
+                  {t("settings.import.title")}
+                </button>
+              ) : null}
               {subscriptions.list.length === 0 ? (
                 <button
                   type="button"
@@ -2177,32 +2196,6 @@ export function ConnectionStage({
                 </p>
                 <div className="stage-card__actions">
                   {renderProbeControl(activeNodeIds, activeSource)}
-                  {onAddNode ? (
-                    <button
-                      type="button"
-                      className="stage-add"
-                      onClick={onAddNode}
-                      title={t("settings.import.title")}
-                    >
-                      <svg
-                        className="stage-add__icon"
-                        viewBox="0 0 16 16"
-                        width="14"
-                        height="14"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        aria-hidden="true"
-                        focusable="false"
-                      >
-                        <path d="M8 3v10M3 8h10" />
-                      </svg>
-                      <span className="sr-only">
-                        {t("settings.import.title")}
-                      </span>
-                    </button>
-                  ) : null}
                 </div>
               </div>
             </header>
@@ -2317,9 +2310,9 @@ export function ConnectionStage({
                       <h3 className="stage-group-head__title">
                         {t("console.group.official")}
                       </h3>
-                      {trialState !== "available" && !trialEnded && trialHint ? (
+                      {trialMeta !== null ? (
                         <span className="stage-group-head__meta">
-                          {trialHint}
+                          {trialMeta}
                         </span>
                       ) : null}
                     </header>
@@ -2389,7 +2382,7 @@ export function ConnectionStage({
                         </p>
                         <button
                           type="button"
-                          className="btn btn--ghost"
+                          className="btn btn--primary"
                           disabled={
                             community?.pending === "consent" ||
                             !onCommunityConsent

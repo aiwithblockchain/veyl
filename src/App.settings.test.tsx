@@ -286,6 +286,8 @@ describe("节点卡 → 添加节点", () => {
     render(<App />);
     await screen.findAllByText("东京 01");
 
+    // 添加节点是自定义节点的功能：入口在「自定义节点 › 手动节点」分组标题行。
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
     fireEvent.click(await screen.findByRole("button", { name: "添加节点" }));
 
     const dialog = await screen.findByRole("dialog", { name: "添加节点" });

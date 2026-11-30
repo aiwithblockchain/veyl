@@ -2165,13 +2165,16 @@ body[data-resizing] {
   min-width: 0;
 }
 
-.account-surface__traffic-rate {
+/* 每天增量：一级的第三件事，12px 弱化；超额时整行不渲染。 */
+.account-surface__traffic-daily {
+  margin: 2px 0 0;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--ink-3);
-  white-space: nowrap;
 }
 
-.account-surface__traffic-cap {
+/* 额度未知：右侧的弱提示，与数值同基线。 */
+.account-surface__traffic-note {
   flex: none;
   font-size: 12px;
   color: var(--ink-3);
@@ -2183,6 +2186,46 @@ body[data-resizing] {
   font-size: 12px;
   color: var(--amber);
   white-space: nowrap;
+}
+
+/* 推导数字进折叠：按钮 32 高、可点整行；展开复用 reveal，focus 走全局描边。 */
+.account-surface__traffic-help {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.account-surface__traffic-help:hover {
+  color: var(--ink-2);
+  text-decoration: underline;
+}
+
+.account-surface__traffic-help-mark {
+  margin-left: 4px;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.account-surface__traffic-help-reveal {
+  margin-top: 4px;
+}
+
+.account-surface__traffic-help-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0 0 0 16px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-3);
 }
 
 .account-surface__error {
@@ -7161,9 +7204,8 @@ details[open] > .settings-fold__summary::before {
   align-self: center;
 }
 
-/* 手动测速与添加节点：文字链接，不是第二个实心按钮。 */
-.stage-probe,
-.stage-add {
+/* 手动测速：文字链接，不是第二个实心按钮。 */
+.stage-probe {
   position: relative;
   flex: none;
   display: inline-flex;
@@ -7189,23 +7231,14 @@ details[open] > .settings-fold__summary::before {
 /* 指针用聚焦紫红，和 focus 描边同一色。 */
 .stage-probe__needle { fill: var(--focus); }
 
-/* 添加节点改成 + 图标：16×16 与测速图标视觉重量对齐。 */
-.stage-add__icon {
-  display: block;
-  width: 16px;
-  height: 16px;
-}
-
 /* 图标动作：胶囊背景，鼠标经过 4% 墨灰。 */
-.stage-card__actions .stage-probe,
-.stage-card__actions .stage-add {
+.stage-card__actions .stage-probe {
   height: 24px;
   padding: 0 6px;
   border-radius: 999px;
 }
 
 /* 图标态固定 24×24 正圆；文字态（测速中 / 再试一次）仍是胶囊。 */
-.stage-card__actions .stage-add,
 .stage-card__actions .stage-probe:has(.stage-probe__icon) {
   width: 24px;
   padding: 0;
@@ -7213,18 +7246,15 @@ details[open] > .settings-fold__summary::before {
   border-radius: 50%;
 }
 
-/* 点击区约 44px 高；横向不再外扩，两个按钮之间不会互相盖住。 */
-.stage-probe::after,
-.stage-add::after {
+/* 点击区约 44px 高；横向不再外扩，按钮不会互相盖住。 */
+.stage-probe::after {
   content: "";
   position: absolute;
   inset: -12px 0;
 }
 
 .stage-probe:hover:not(:disabled),
-.stage-probe:focus-visible,
-.stage-add:hover:not(:disabled),
-.stage-add:focus-visible {
+.stage-probe:focus-visible {
   color: var(--ink);
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -7232,22 +7262,18 @@ details[open] > .settings-fold__summary::before {
 
 /* 图标动作的悬停/聚焦：整块胶囊 8% 墨灰，文字状态也不带下划线。 */
 .stage-card__actions .stage-probe:hover:not(:disabled),
-.stage-card__actions .stage-probe:focus-visible,
-.stage-card__actions .stage-add:hover:not(:disabled),
-.stage-card__actions .stage-add:focus-visible {
+.stage-card__actions .stage-probe:focus-visible {
   background: color-mix(in srgb, var(--ink) 8%, transparent);
   text-decoration: none;
 }
 
-.stage-probe:focus-visible,
-.stage-add:focus-visible {
+.stage-probe:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
   border-radius: 4px;
 }
 
-.stage-probe:disabled,
-.stage-add:disabled {
+.stage-probe:disabled {
   color: var(--ink-3);
   cursor: default;
 }
@@ -7402,16 +7428,6 @@ details[open] > .settings-fold__summary::before {
   color: var(--ink-3);
 }
 
-/* 自定义空态里的添加节点是引导动作：用主题红，不用卡片头的深灰。 */
-.stage-group-empty .stage-add {
-  color: var(--link);
-}
-
-.stage-group-empty .stage-add:hover:not(:disabled),
-.stage-group-empty .stage-add:focus-visible {
-  color: var(--link-hover);
-}
-
 .stage-card__empty { margin: 0; padding: 0 16px 16px; }
 
 .stage-card__nodes {
@@ -7423,6 +7439,13 @@ details[open] > .settings-fold__summary::before {
 .stage-node-group {
   display: flex;
   flex-direction: column;
+}
+
+/* 免费标签内两组之间：一条比行分隔更重的发丝线，标题上方留白，界限一眼可见。 */
+.stage-node-group + .stage-node-group {
+  margin-top: 12px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hair-strong);
 }
 
 /* 免费标签内的分组标题：官方试用 / 公开免费节点。 */
@@ -7460,14 +7483,13 @@ details[open] > .settings-fold__summary::before {
 .stage-group-head__action:hover:not(:disabled) { color: var(--ink); }
 .stage-group-head__action:disabled { opacity: 0.6; cursor: default; }
 
-/* 公开免费节点未同意：风险提示 + 已知晓。 */
+/* 公开免费节点未同意：风险提示 + 已知晓。组界限由两组之间的分隔线承担，这里不再画线。 */
 .stage-community-gate {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
-  padding: 8px 16px 16px;
-  border-top: 1px solid var(--hair);
+  padding: 4px 16px 16px;
 }
 
 .stage-community-gate__text {
