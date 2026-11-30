@@ -61,6 +61,10 @@ export default function App() {
       listen("profiles-changed", () => {
         void reload();
       }),
+      // 托盘菜单触发的失败：后端会把窗口叫出来并把这个事件推过来。
+      listen<CommandError>("action-error", (event) => {
+        setError(event.payload);
+      }),
       listen<Profile>("sync-changed", (event) => {
         const updated = event.payload;
         setProfiles((current) =>

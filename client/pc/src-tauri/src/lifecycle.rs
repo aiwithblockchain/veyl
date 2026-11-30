@@ -13,12 +13,14 @@ use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::connection::ConnectionState;
 use crate::state::AppState;
 
 pub const TRAY_ID: &str = "veyl-cli-tray";
+/// 托盘动作失败时发给界面的错误事件（载荷与命令错误同形）。
+pub const EVENT_ACTION_ERROR: &str = "action-error";
 pub const MAIN_WINDOW: &str = "main";
 const ICON_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -82,19 +84,31 @@ fn on_menu_event(app: &AppHandle, id: &str) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<AppState>();
-                let _ = crate::commands::connect_active(&state).await;
+                if let Err(error) = crate::commands::connect_active(&state).await {
+                    report_action_failure(&app, &error);
+                }
             });
         }
         Some(TrayAction::Disconnect) => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<AppState>();
-                let _ = state.connection.disconnect().await;
+                if let Err(error) = state.connection.disconnect().await {
+                    report_action_failure(&app, &error);
+                }
             });
         }
         Some(TrayAction::Quit) => request_quit(app),
         None => {}
     }
+}
+
+/// 托盘动作失败：把窗口叫出来并把错误交给界面显示。
+///
+/// 从菜单点「连接」时用户可能根本没开窗口；静默失败等于「点了没反应」。
+fn report_action_failure(app: &AppHandle, error: &crate::error::AppError) {
+    show_main_window(app);
+    let _ = app.emit(EVENT_ACTION_ERROR, error.clone());
 }
 
 fn tray_icon(state: TrayState) -> tauri::Result<Image<'static>> {
