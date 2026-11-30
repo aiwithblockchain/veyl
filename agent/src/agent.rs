@@ -22,7 +22,7 @@ use crate::health::{Health, HealthKey};
 use crate::host::{Host, RealHost};
 use crate::identity::Identity;
 use crate::logging::{self, redact_sensitive, FileLogConfig};
-use crate::rotation::{RotationEngine, Rotator};
+use crate::rotation::{RotateError, RotationEngine, Rotator};
 use crate::singbox::SingBox;
 use crate::state::{AgentState, StateStore, StoredDesired};
 use crate::traffic::{self, TrafficMeter};
@@ -489,7 +489,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
             singbox_sha256 = %short_sha(&desired.singbox.sha256),
             "checking desired state on startup"
         );
-        if let Err(e) = engine.apply_if_needed(desired).await {
+        if let Err(e) = apply_startup_desired(&engine, desired, health.as_ref()).await {
             // Keep running: the control endpoint must stay reachable, and an
             // upgrade / rebuild can still fix the node from the desktop.
             tracing::error!(kind = ?e.kind, error = %e.public_message(), "startup apply failed");
@@ -786,6 +786,23 @@ async fn detect_public_ip(metadata_url: &str) -> Option<String> {
     }
     tracing::info!(public_ip = %ip, "detected public IP from metadata");
     Some(ip.to_string())
+}
+
+/// Apply the desired state at startup and record the outcome.
+/// `apply_if_needed` returns without calling `SingBox::apply` when the config
+/// already matches, so this is also where a healthy node gets its
+/// `singbox_apply` success stamp (a second stamp after a real apply only
+/// refreshes `last_ok_at`).
+pub(crate) async fn apply_startup_desired(
+    engine: &RotationEngine,
+    desired: &DesiredState,
+    health: &Health,
+) -> std::result::Result<(), RotateError> {
+    let outcome = engine.apply_if_needed(desired).await;
+    if outcome.is_ok() {
+        health.record_success(HealthKey::SingboxApply, auth::now_unix());
+    }
+    outcome
 }
 
 /// Best-effort persistence of the identity state. A failed write must not end
