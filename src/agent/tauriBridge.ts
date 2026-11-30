@@ -81,6 +81,9 @@ import type {
   ProxyRecoveryReportData,
   RenamedSession,
   RuntimeStartResult,
+  NodeRefreshClassResult,
+  NodeRefreshReport,
+  NodeRefreshSettings,
   ServerSyncChanged,
   ServerSyncData,
   ServerSyncFailure,
@@ -1020,6 +1023,113 @@ function normalizeServerSyncFailures(value: unknown): ServerSyncFailure[] {
   });
 }
 
+const NODE_REFRESH_STATES = new Set([
+  "updated",
+  "unchanged",
+  "offline",
+  "invalid",
+  "skipped",
+  "error",
+]);
+
+/** 类级结果：状态必须是六个之一，缺失 / 非法即视为坏响应。 */
+function normalizeNodeRefreshClass(value: unknown): NodeRefreshClassResult {
+  if (!value || typeof value !== "object") serverDataError();
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.state !== "string" || !NODE_REFRESH_STATES.has(raw.state)) {
+    serverDataError();
+  }
+  return {
+    state: raw.state as NodeRefreshClassResult["state"],
+    reason: typeof raw.reason === "string" ? raw.reason : null,
+    node_count: typeof raw.node_count === "number" ? raw.node_count : 0,
+    added: typeof raw.added === "number" ? raw.added : 0,
+    removed: typeof raw.removed === "number" ? raw.removed : 0,
+  };
+}
+
+function normalizeNodeRefreshReport(value: unknown): NodeRefreshReport {
+  if (!value || typeof value !== "object") serverDataError();
+  const raw = value as Record<string, unknown>;
+  if (
+    typeof raw.run_id !== "string" ||
+    (raw.trigger !== "manual" && raw.trigger !== "scheduled") ||
+    typeof raw.started_at !== "string" ||
+    typeof raw.finished_at !== "string"
+  ) {
+    serverDataError();
+  }
+  const serversRaw =
+    raw.servers && typeof raw.servers === "object"
+      ? (raw.servers as Record<string, unknown>)
+      : null;
+  if (!serversRaw) serverDataError();
+  const serversClass = normalizeNodeRefreshClass(serversRaw);
+  const dataRaw =
+    serversRaw?.data && typeof serversRaw.data === "object"
+      ? (serversRaw.data as Record<string, unknown>)
+      : null;
+  const servers: NodeRefreshReport["servers"] = {
+    ...serversClass,
+    data: dataRaw
+      ? {
+          servers: Array.isArray(dataRaw.servers)
+            ? dataRaw.servers
+                .map((server) => normalizeMyServer(server))
+                .filter((server): server is MyServer => server !== null)
+            : [],
+          changed: normalizeServerSyncChanged(dataRaw.changed),
+          failed: normalizeServerSyncFailures(dataRaw.failed),
+        }
+      : null,
+  };
+
+  const subsRaw =
+    raw.subscriptions && typeof raw.subscriptions === "object"
+      ? (raw.subscriptions as Record<string, unknown>)
+      : null;
+  if (!subsRaw) serverDataError();
+  const items = Array.isArray(subsRaw?.items)
+    ? subsRaw.items.flatMap((item) => {
+        if (!item || typeof item !== "object") return [];
+        const entry = item as Record<string, unknown>;
+        if (typeof entry.subscription_id !== "string") return [];
+        return [
+          {
+            ...normalizeNodeRefreshClass(entry),
+            subscription_id: entry.subscription_id,
+          },
+        ];
+      })
+    : [];
+
+  return {
+    run_id: raw.run_id as string,
+    trigger: raw.trigger,
+    started_at: raw.started_at,
+    finished_at: raw.finished_at,
+    servers,
+    seed: normalizeNodeRefreshClass(raw.seed),
+    community: normalizeNodeRefreshClass(raw.community),
+    subscriptions: {
+      ...normalizeNodeRefreshClass(subsRaw),
+      items,
+    },
+  };
+}
+
+/** 开关缺失 / 非法按开（与后端读回规则一致）；间隔非法回 360。 */
+function normalizeNodeRefreshSettings(value: unknown): NodeRefreshSettings {
+  if (!value || typeof value !== "object") serverDataError();
+  const raw = value as Record<string, unknown>;
+  return {
+    interval_minutes: normalizeSyncInterval(raw.interval_minutes) ?? 360,
+    servers_enabled: raw.servers_enabled !== false,
+    seed_enabled: raw.seed_enabled !== false,
+    subscriptions_enabled: raw.subscriptions_enabled !== false,
+  };
+}
+
 /** 账号池宽松解析：不是对象就当没给；对象内缺字段按 0（与 Rust 侧一致）。 */
 function normalizeTrafficPool(value: unknown): TrafficPool | null {
   if (!value || typeof value !== "object") return null;
@@ -1879,6 +1989,37 @@ export class TauriAgentBridge implements AgentBridge {
     const saved = normalizeSyncInterval(raw?.minutes);
     if (saved === null) serverDataError();
     return { minutes: saved };
+  }
+
+  async nodeRefreshAll(): Promise<NodeRefreshReport> {
+    return normalizeNodeRefreshReport(await call<unknown>("node_refresh_all"));
+  }
+
+  async nodeRefreshSettingsGet(): Promise<NodeRefreshSettings> {
+    return normalizeNodeRefreshSettings(
+      await call<unknown>("node_refresh_settings_get"),
+    );
+  }
+
+  async nodeRefreshSettingsSet(patch: {
+    servers_enabled?: boolean;
+    seed_enabled?: boolean;
+    subscriptions_enabled?: boolean;
+  }): Promise<NodeRefreshSettings> {
+    const args: Record<string, boolean> = {};
+    if (patch.servers_enabled !== undefined) {
+      args.serversEnabled = patch.servers_enabled;
+    }
+    if (patch.seed_enabled !== undefined) args.seedEnabled = patch.seed_enabled;
+    if (patch.subscriptions_enabled !== undefined) {
+      args.subscriptionsEnabled = patch.subscriptions_enabled;
+    }
+    return normalizeNodeRefreshSettings(
+      await call<unknown>(
+        "node_refresh_settings_set",
+        Object.keys(args).length > 0 ? args : undefined,
+      ),
+    );
   }
 
   async communityNodesStatus(): Promise<CommunityNodesStatus> {

@@ -9,6 +9,7 @@ import type {
 } from "../agent/protocol";import { emptyRuntimeView } from "../agent/bridge";
 import { MockAgentBridge } from "../agent/mockAgent";
 import type { NodeProbesController } from "../config/useNodeProbes";
+import type { AgentBridge } from "../agent/bridge";
 import {
   ConnectionStage,
   type CommunityNodesPanelState,
@@ -177,6 +178,7 @@ interface StageOverrides {
   onProbe?: () => void;
   onProbeCancel?: () => void;
   onAddNode?: () => void;
+  onTrialStart?: () => void;
   manualProbed?: boolean;
   onProbeAvailabilityChange?: (available: boolean) => void;
   routingMode?: ConfigRouteMode | null;
@@ -236,6 +238,8 @@ function stageElement(over: StageOverrides = {}) {
       onProbe={over.onProbe}
       onProbeCancel={over.onProbeCancel}
       onAddNode={over.onAddNode}
+      onTrialStart={over.onTrialStart}
+      bridge={over.bridge ?? null}
       manualProbed={over.manualProbed ?? false}
       onProbeAvailabilityChange={over.onProbeAvailabilityChange}
       routingMode={over.routingMode ?? null}
@@ -259,7 +263,6 @@ function stageElement(over: StageOverrides = {}) {
       onCommunityRevoke={over.onCommunityRevoke}
       communityNotice={over.communityNotice ?? null}
       communityRevokeFailed={over.communityRevokeFailed ?? false}
-      bridge={over.bridge ?? null}
     />
   );
 }
@@ -1929,7 +1932,7 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(ownedTab.querySelector(".stage-tabs__inuse")).toBeTruthy();
   });
 
-  it("只有免费节点时：免费标签是第三个并默认选中", () => {
+  it("免费标签常驻：只有免费节点时默认选中它", () => {
     const { rerender } = renderStage();
     expect(
       screen.getAllByRole("tab").map((tab) => tab.textContent?.replace(/\s+/g, "")),
@@ -1940,29 +1943,34 @@ describe("混池节点卡：试用 + 自建", () => {
     const official = screen.getByRole("group", { name: "官方试用" });
     expect(within(official).getAllByRole("option")).toHaveLength(2);
 
-    // 没有试用节点、也没有试用状态：免费标签整体消失。
+    // 没有试用节点也没有其它来源：免费标签仍在（计数 0），默认回到我的服务器。
     rerender(stageElement({ config: configWith([OWNED]) }));
     expect(
       screen.getAllByRole("tab").map((tab) => tab.textContent?.replace(/\s+/g, "")),
-    ).toEqual(["我的服务器1", "自定义节点0"]);
-    expect(screen.queryByRole("tab", { name: /免费节点/ })).toBeNull();
+    ).toEqual(["我的服务器1", "自定义节点0", "免费节点0"]);
+    expect(screen.getByRole("tab", { name: /免费节点/ })).toBeTruthy();
     expect(screen.getByText("1 个节点")).toBeTruthy();
   });
 
   it("空组可切换：自定义组给「添加节点」入口，不发连接命令", () => {
     const onSwitchNode = vi.fn(async () => ({ ok: true as const }));
     const onAddNode = vi.fn();
-    renderStage({ config: configWith([FREE]), onSwitchNode, onAddNode });
+    renderStage({
+      config: configWith([FREE]),
+      onSwitchNode,
+      onAddNode,
+      bridge: {
+        subscriptionList: vi.fn(async () => ({ subscriptions: [] })),
+        subscribe: vi.fn(() => () => {}),
+      } as unknown as AgentBridge,
+    });
 
     fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
-    const empty = document.querySelector(".stage-group-empty") as HTMLElement;
-    expect(within(empty).getByText("还没有添加自己的节点")).toBeTruthy();
-    const nodeCard = document.querySelector(
-      ".stage-card",
-    ) as HTMLElement;
-    expect(within(nodeCard).queryByRole("group")).toBeNull();
+    // 空态只留说明文字；添加入口在卡片头（+），不在空态里。
+    expect(screen.getByText("还没有添加自己的节点")).toBeTruthy();
+    expect(document.querySelector(".stage-group-empty .stage-add")).toBeNull();
 
-    fireEvent.click(within(empty).getByRole("button", { name: "添加节点" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加节点" }));
     expect(onAddNode).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
@@ -2022,7 +2030,7 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(screen.getAllByText("待接入机器")).toHaveLength(1);
   });
 
-  it("免费组节点被清理后：没有试用状态时免费标签一并消失", () => {
+  it("免费组节点被清理后：免费标签仍在，计数归零", () => {
     const { rerender } = renderStage({ config: configWith([OWNED, FREE]) });
     expect(
       screen.getAllByRole("tab").map((tab) => tab.textContent?.replace(/\s+/g, "")),
@@ -2031,8 +2039,8 @@ describe("混池节点卡：试用 + 自建", () => {
     rerender(stageElement({ config: configWith([OWNED]) }));
     expect(
       screen.getAllByRole("tab").map((tab) => tab.textContent?.replace(/\s+/g, "")),
-    ).toEqual(["我的服务器1", "自定义节点0"]);
-    expect(screen.queryByRole("tab", { name: /免费节点/ })).toBeNull();
+    ).toEqual(["我的服务器1", "自定义节点0", "免费节点0"]);
+    expect(screen.getByRole("tab", { name: /免费节点/ })).toBeTruthy();
     expect(
       within(screen.getByRole("group", { name: "我的服务器" })).getByText(
         "东京 1 号",
@@ -2168,7 +2176,7 @@ describe("混池节点卡：试用 + 自建", () => {
     ).toBeTruthy();
   });
 
-  it("免费标签已同意、无错误也无行：仍保留卡级空态", () => {
+  it("免费标签零节点：永不再显示卡级空态", () => {
     renderStage({
       config: configWith([]),
       trialState: "active",
@@ -2181,18 +2189,68 @@ describe("混池节点卡：试用 + 自建", () => {
       },
     });
 
-    expect(screen.getByText("这条配置没有节点了")).toBeTruthy();
+    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   });
 
   it("非免费标签零节点：仍显示卡级空态", () => {
     renderStage({ config: configWith([]) });
+    fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
 
     expect(screen.getByText("这条配置没有节点了")).toBeTruthy();
   });
 
+  it("试用未开始：组内给说明与「开始试用」，点击回调", () => {
+    const onTrialStart = vi.fn();
+    renderStage({
+      config: configWith([]),
+      trialState: "available",
+      onTrialStart,
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+
+    const official = screen.getByRole("group", { name: "官方试用" });
+    expect(within(official).getByText("7 天试用，每人只有一次")).toBeTruthy();
+    fireEvent.click(within(official).getByRole("button", { name: "开始试用" }));
+    expect(onTrialStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("试用未开始且没传回调：只给说明，不渲染按钮", () => {
+    renderStage({ config: configWith([]), trialState: "available" });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+
+    const official = screen.getByRole("group", { name: "官方试用" });
+    expect(within(official).getByText("7 天试用，每人只有一次")).toBeTruthy();
+    expect(
+      within(official).queryByRole("button", { name: "开始试用" }),
+    ).toBeNull();
+  });
+
+  it("试用进行中但还没有试用行：官方组说明节点还没准备好", () => {
+    renderStage({ config: configWith([]), trialState: "active" });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+
+    const official = screen.getByRole("group", { name: "官方试用" });
+    expect(
+      within(official).getByText("试用节点还没准备好"),
+    ).toBeTruthy();
+  });
+
+  it("active 但到期时间已过：先判过期，不显示准备中", () => {
+    renderStage({
+      config: configWith([]),
+      trialState: "active",
+      trialExpiresAt: new Date(Date.now() - 3_600_000).toISOString(),
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+
+    const official = screen.getByRole("group", { name: "官方试用" });
+    expect(within(official).getByText("免费试用已过期")).toBeTruthy();
+    expect(within(official).queryByText("试用节点还没准备好")).toBeNull();
+  });
+
   it("空池首次导入：自动切到自定义标签", () => {
     const { rerender } = renderStage({ config: configWith([]) });
-    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
 
     rerender(stageElement({ config: configWith([CUSTOM]) }));
     expect(
@@ -2808,6 +2866,9 @@ describe("隧道在跑但没有可用节点", () => {
     const onStart = vi.fn();
     renderStage({ config: EMPTY, onStart });
 
+    // 免费标签自己解释空态，不再叠卡级空态；切到我的服务器才给整卡空态。
+    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
     expect(screen.getByText("这条配置没有节点了")).toBeTruthy();
     const primary = screen.getByRole("button", {
       name: "连接节点",
@@ -3192,28 +3253,93 @@ describe("周期同步发现当前节点变更（hero 提示）", () => {
 });
 
 describe("节点卡添加节点入口", () => {
-  it("点击只上报，由 App 打开弹层", () => {
-    const onAddNode = vi.fn();
-    renderStage({ onAddNode });
+  function subscriptionBridge(): AgentBridge {
+    return {
+      subscriptionList: vi.fn(async () => ({ subscriptions: [] })),
+      subscribe: vi.fn(() => () => {}),
+    } as unknown as AgentBridge;
+  }
 
-    fireEvent.click(screen.getByRole("button", { name: "添加节点" }));
+  function openCustomTab() {
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+  }
+
+  function manualGroup(): HTMLElement {
+    return screen.getByText("手动节点").closest(".stage-subgroup") as HTMLElement;
+  }
+
+  it("卡片头部的加号上报 onAddNode", () => {
+    const onAddNode = vi.fn();
+    renderStage({ onAddNode, bridge: subscriptionBridge() });
+
+    const add = document.querySelector(
+      ".stage-card__actions .stage-add",
+    ) as HTMLButtonElement | null;
+    expect(add).not.toBeNull();
+    fireEvent.click(add!);
 
     expect(onAddNode).toHaveBeenCalledTimes(1);
   });
 
-  it("没有节点时入口仍然显示", () => {
+  it("没有节点时卡片头入口仍然显示", () => {
     renderStage({
       config: { ...CONFIG, node_count: 0, nodes: [] },
       onAddNode: vi.fn(),
+      bridge: subscriptionBridge(),
     });
 
-    expect(screen.getByRole("button", { name: "添加节点" })).toBeTruthy();
+    expect(
+      document.querySelector(".stage-card__actions .stage-add"),
+    ).not.toBeNull();
   });
 
-  it("没传 onAddNode 时不渲染入口", () => {
-    renderStage();
+  it("没传 onAddNode 时不渲染入口，但「添加订阅」仍在", () => {
+    renderStage({ bridge: subscriptionBridge() });
 
-    expect(screen.queryByRole("button", { name: "添加节点" })).toBeNull();
+    openCustomTab();
+    expect(
+      within(manualGroup()).queryByRole("button", { name: "添加节点" }),
+    ).toBeNull();
+    expect(
+      within(manualGroup()).getByRole("button", { name: "添加订阅" }),
+    ).toBeTruthy();
+  });
+
+  it("自定义空标签只有一个「添加节点」", () => {
+    renderStage({
+      config: {
+        ...CONFIG,
+        node_count: 1,
+        current_node_id: "o1",
+        nodes: [
+          { ...CONFIG.nodes[0], node_id: "o1", name: "东京 1 号", source: "owned" },
+        ],
+      },
+      onAddNode: vi.fn(),
+      bridge: subscriptionBridge(),
+    });
+
+    openCustomTab();
+    expect(
+      screen.getAllByRole("button", { name: "添加节点" }),
+    ).toHaveLength(1);
+  });
+
+  it("无订阅：手动分组头只放「添加订阅」，添加节点在卡片头", () => {
+    renderStage({ onAddNode: vi.fn(), bridge: subscriptionBridge() });
+
+    openCustomTab();
+    const actions = manualGroup().querySelector(".stage-subgroup__actions");
+    expect(actions).toBeTruthy();
+    expect(
+      within(actions as HTMLElement).getByRole("button", { name: "添加订阅" }),
+    ).toBeTruthy();
+    expect(
+      within(actions as HTMLElement).queryByRole("button", { name: "添加节点" }),
+    ).toBeNull();
+    expect(
+      document.querySelector(".stage-card__actions .stage-add"),
+    ).not.toBeNull();
   });
 });
 

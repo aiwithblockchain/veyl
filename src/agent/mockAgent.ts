@@ -39,6 +39,8 @@ import type {
   NetRepairAction,
   NetRepairResult,
   NetworkForceResetResult,
+  NodeRefreshReport,
+  NodeRefreshSettings,
   RenamedSession,
   ReportActionData,
   RuntimeStartResult,
@@ -76,6 +78,8 @@ import type {
   NodeImportResult,
   NodeProbeMethod,
   NodeProbePhase,
+  NodeRefreshClassResult,
+  NodeRefreshSource,
   NodeSummary,
   RouteSetModeData,
   RouteState,
@@ -775,6 +779,13 @@ export class MockAgentBridge implements AgentBridge {
   }
 
   private syncIntervalMinutes: SyncIntervalMinutes = 360;
+  /** 三个类开关；mock 只存在内存里，读回口径与后端一致（缺失按开）。 */
+  private nodeRefreshEnabled = {
+    servers_enabled: true,
+    seed_enabled: true,
+    subscriptions_enabled: true,
+  };
+  private nodeRefreshRunSeq = 0;
   private communityConsented = false;
   private communityCheckedAt: string | null = null;
   /** mock 的订阅与订阅节点：只存在内存里；测试与演示用 seedSubscription 造状态。 */
@@ -1062,6 +1073,194 @@ export class MockAgentBridge implements AgentBridge {
       // 存不了就只在本会话生效。
     }
     return { minutes };
+  }
+
+  async nodeRefreshSettingsGet(): Promise<NodeRefreshSettings> {
+    return {
+      interval_minutes: this.syncIntervalMinutes,
+      ...this.nodeRefreshEnabled,
+    };
+  }
+
+  async nodeRefreshSettingsSet(patch: {
+    servers_enabled?: boolean;
+    seed_enabled?: boolean;
+    subscriptions_enabled?: boolean;
+  }): Promise<NodeRefreshSettings> {
+    if (patch.servers_enabled !== undefined) {
+      this.nodeRefreshEnabled.servers_enabled = patch.servers_enabled;
+    }
+    if (patch.seed_enabled !== undefined) {
+      this.nodeRefreshEnabled.seed_enabled = patch.seed_enabled;
+    }
+    if (patch.subscriptions_enabled !== undefined) {
+      this.nodeRefreshEnabled.subscriptions_enabled =
+        patch.subscriptions_enabled;
+    }
+    return this.nodeRefreshSettingsGet();
+  }
+
+  /** mock 版统一刷新：按真实前置生成四类结果，并按契约发 started / finished。 */
+  async nodeRefreshAll(): Promise<NodeRefreshReport> {
+    const runId = `nrf_${(++this.nodeRefreshRunSeq)
+      .toString(16)
+      .padStart(16, "0")}`;
+    const startedAt = now();
+    const settle = async (
+      source: NodeRefreshSource,
+      result: NodeRefreshClassResult,
+    ): Promise<NodeRefreshClassResult> => {
+      const ran = result.state !== "skipped";
+      if (ran) {
+        this.emitNodeRefreshProgress(runId, source, "started", null);
+        await sleep(16);
+      }
+      this.emitNodeRefreshProgress(runId, source, "finished", result);
+      return result;
+    };
+
+    const skipped = (
+      reason: string,
+      nodeCount = 0,
+    ): NodeRefreshClassResult => ({
+      state: "skipped",
+      reason,
+      node_count: nodeCount,
+      added: 0,
+      removed: 0,
+    });
+
+    let servers: NodeRefreshReport["servers"];
+    if (!this.nodeRefreshEnabled.servers_enabled) {
+      servers = { ...skipped("disabled"), data: null };
+    } else {
+      const account = await this.myServerAccount();
+      if (!account.logged_in) {
+        servers = { ...skipped("signed_out"), data: null };
+      } else {
+        const list = await this.myServerList();
+        servers = {
+          state: "unchanged",
+          reason: null,
+          node_count: list.servers.length,
+          added: 0,
+          removed: 0,
+          data: { servers: list.servers, changed: [], failed: [] },
+        };
+      }
+    }
+    await settle("servers", servers);
+
+    let seed: NodeRefreshClassResult;
+    if (!this.nodeRefreshEnabled.seed_enabled) {
+      seed = skipped("disabled");
+    } else {
+      const trial = await this.trialStatus();
+      seed =
+        trial.state === "expired"
+          ? skipped("trial_expired", trial.seed_node_count)
+          : {
+              state: "unchanged",
+              reason: null,
+              node_count: trial.seed_node_count,
+              added: 0,
+              removed: 0,
+            };
+    }
+    await settle("seed", seed);
+
+    let community: NodeRefreshClassResult;
+    if (!this.communityConsented) {
+      community = skipped("not_consented");
+    } else {
+      this.communityCheckedAt = now();
+      community = {
+        state: "unchanged",
+        reason: null,
+        node_count: 0,
+        added: 0,
+        removed: 0,
+      };
+    }
+    await settle("community", community);
+
+    let subscriptions: NodeRefreshReport["subscriptions"];
+    if (!this.nodeRefreshEnabled.subscriptions_enabled) {
+      subscriptions = { ...skipped("disabled"), items: [] };
+    } else {
+      const items = this.subscriptions.map((entry) =>
+        entry.summary.enabled
+          ? {
+              state: "unchanged" as const,
+              reason: null,
+              node_count: entry.summary.node_count,
+              added: 0,
+              removed: 0,
+              subscription_id: entry.summary.id,
+            }
+          : {
+              state: "skipped" as const,
+              reason: "disabled",
+              node_count: entry.summary.node_count,
+              added: 0,
+              removed: 0,
+              subscription_id: entry.summary.id,
+            },
+      );
+      const enabled = items.filter((item) => item.state === "unchanged");
+      subscriptions =
+        enabled.length === 0
+          ? { ...skipped("no_subscriptions"), items }
+          : {
+              state: "unchanged",
+              reason: null,
+              node_count: enabled.reduce(
+                (sum, item) => sum + item.node_count,
+                0,
+              ),
+              added: 0,
+              removed: 0,
+              items,
+            };
+    }
+    await settle("subscriptions", subscriptions);
+
+    return {
+      run_id: runId,
+      trigger: "manual",
+      started_at: startedAt,
+      finished_at: now(),
+      servers,
+      seed,
+      community,
+      subscriptions,
+    };
+  }
+
+  private emitNodeRefreshProgress(
+    runId: string,
+    source: NodeRefreshSource,
+    phase: "started" | "finished",
+    result: NodeRefreshClassResult | null,
+  ) {
+    this.emit({
+      name: AGENT_EVENTS.nodeRefreshProgress,
+      payload: {
+        contract_version: CONTRACT_VERSION,
+        run_id: runId,
+        trigger: "manual",
+        source,
+        phase,
+        state: result?.state ?? null,
+        reason: result?.reason ?? null,
+        node_count: result?.node_count ?? 0,
+        added: result?.added ?? 0,
+        removed: result?.removed ?? 0,
+        changed: source === "servers" && phase === "finished" ? [] : null,
+        failed: source === "servers" && phase === "finished" ? [] : null,
+        emitted_at: now(),
+      },
+    });
   }
 
   async myServerGet(serverId: string) {

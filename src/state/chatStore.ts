@@ -860,6 +860,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         case AGENT_EVENTS.appUpdateFailed:
         // 订阅事件由订阅管理自己订阅（1b）；消息流保持无副作用。
         case AGENT_EVENTS.subscriptionChanged:
+        // 节点刷新进度由设置页 / App 消费；消息流保持无副作用。
+        case AGENT_EVENTS.nodeRefreshProgress:
           return state;
 
         default:

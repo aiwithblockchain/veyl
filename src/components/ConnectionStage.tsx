@@ -94,6 +94,8 @@ interface Props {
   onProbeCancel?: () => void;
   /** 节点卡「添加节点」：打开手动填写弹层。 */
   onAddNode?: () => void;
+  /** 试用还没开始时的入口；不传就不渲染「开始试用」按钮。 */
+  onTrialStart?: () => void;
   /** 本会话已手动测过速：收尾句去掉数字。 */
   manualProbed?: boolean;
   /** 测速入口是否可点；Host 据此决定 context 里是否列 client.probe。 */
@@ -233,6 +235,7 @@ export function ConnectionStage({
   onProbe,
   onProbeCancel,
   onAddNode,
+  onTrialStart,
   manualProbed = false,
   onProbeAvailabilityChange,
   routingMode = null,
@@ -953,16 +956,9 @@ export function ConnectionStage({
 
   /** 试用是否已经开始：active / expired 算；状态没读回但时间已过也算（旧后端）。
       `unknown`（没时间可判）仍然不算已开始。 */
-  const trialStarted =
-    trialState === "active" ||
-    trialState === "expired" ||
-    (trialState === null && trialExpiresAt !== null && trialEnded);
   const communityConsented = community?.consented === true;
-  /** 免费标签的出现条件：试用已开始（含已过期）、已同意公开节点，或池里已有免费行。 */
-  const freeTabVisible =
-    trialStarted || communityConsented || freeEntries.length > 0;
 
-  /** 三个来源并存；免费标签里再按「官方试用 / 公开免费节点」分两组。 */
+  /** 三个来源并存；免费标签常驻，标签里再按「官方试用 / 公开免费节点」分两组。 */
   const sourceGroups = [
     {
       key: "owned" as const,
@@ -976,16 +972,12 @@ export function ConnectionStage({
       nodes: manualEntries,
       pending: [] as PendingServerNode[],
     },
-    ...(freeTabVisible
-      ? [
-          {
-            key: "free" as const,
-            label: groupLabel("free"),
-            nodes: freeEntries,
-            pending: [] as PendingServerNode[],
-          },
-        ]
-      : []),
+    {
+      key: "free" as const,
+      label: groupLabel("free"),
+      nodes: freeEntries,
+      pending: [] as PendingServerNode[],
+    },
   ];
 
   const selectedSource = selectedNode ? sourceOfNode(selectedNode) : null;
@@ -999,11 +991,11 @@ export function ConnectionStage({
     selectedSource === "owned" || selectedSource === "custom"
       ? selectedSource
       : null;
-  /** 没有任何行时：免费标签可见就落到它（过期说明 / 公开入口都在那里），否则落到我的服务器。 */
+  /** 没有任何行时：池里没有其它来源就落到免费（官方试用 / 公开入口都在那里）。 */
   const firstNonEmpty =
     sourceGroups.find(
       (group) => group.nodes.length + group.pending.length > 0,
-    )?.key ?? (freeTabVisible ? "free" : "owned");
+    )?.key ?? "free";
   /** 用户选过的标签可能因撤销 / 到期而消失：失效时回落到跟随。 */
   const pickedValid =
     pickedSource !== null &&
@@ -1150,8 +1142,6 @@ export function ConnectionStage({
     visiblePending.length === 0 &&
     subscriptionVisibleIds.length === 0;
   const hasAnyNode = nodes.length > 0 || pendingEntries.length > 0;
-  /** 有任何一个来源可看就显示标签栏；过期空组也要能切过去。 */
-  const showTabs = hasAnyNode || freeTabVisible;
   /** 空组：标签仍显示（让来源边界稳定），列表里给一句空态；免费栏自己处理空态。 */
   const emptyGroup =
     hasAnyNode &&
@@ -1951,15 +1941,17 @@ export function ConnectionStage({
             <h3 className="stage-subgroup__title">
               {t("console.group.manual")}
             </h3>
-            {subscriptions.list.length === 0 ? (
-              <button
-                type="button"
-                className="stage-group-head__action"
-                onClick={openCreateSubscription}
-              >
-                {t("console.subscription.add")}
-              </button>
-            ) : null}
+            <span className="stage-subgroup__actions">
+              {subscriptions.list.length === 0 ? (
+                <button
+                  type="button"
+                  className="stage-group-head__action"
+                  onClick={openCreateSubscription}
+                >
+                  {t("console.subscription.add")}
+                </button>
+              ) : null}
+            </span>
           </header>
           {visibleManual.length > 0 ? (
             <div role="listbox" aria-label={t("console.group.manual")}>
@@ -2215,46 +2207,44 @@ export function ConnectionStage({
               </div>
             </header>
 
-            {showTabs ? (
-              <div
-                className="stage-tabs"
-                role="tablist"
-                aria-label={t("console.sources.aria")}
-                onKeyDown={onSourceKeyDown}
-              >
-                {sourceGroups.map((group) => (
-                  <button
-                    key={group.key}
-                    type="button"
-                    role="tab"
-                    id={`stage-tab-${group.key}`}
-                    aria-selected={group.key === activeSource}
-                    aria-controls="stage-node-list"
-                    tabIndex={group.key === activeSource ? 0 : -1}
-                    className={`stage-tabs__tab ${
-                      group.key === activeSource ? "is-selected" : ""
-                    }`}
-                    onClick={() => selectSource(group.key)}
-                  >
-                    {group.key === selectedTabSource ? (
-                      <span
-                        className="stage-tabs__inuse"
-                        role="img"
-                        aria-label={
-                          connected
-                            ? t("console.inUse")
-                            : t("console.current.label")
-                        }
-                      />
-                    ) : null}
-                    <span className="stage-tabs__label">{group.label}</span>
-                    <span className="stage-tabs__count num">
-                      {group.nodes.length + group.pending.length}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
+            <div
+              className="stage-tabs"
+              role="tablist"
+              aria-label={t("console.sources.aria")}
+              onKeyDown={onSourceKeyDown}
+            >
+              {sourceGroups.map((group) => (
+                <button
+                  key={group.key}
+                  type="button"
+                  role="tab"
+                  id={`stage-tab-${group.key}`}
+                  aria-selected={group.key === activeSource}
+                  aria-controls="stage-node-list"
+                  tabIndex={group.key === activeSource ? 0 : -1}
+                  className={`stage-tabs__tab ${
+                    group.key === activeSource ? "is-selected" : ""
+                  }`}
+                  onClick={() => selectSource(group.key)}
+                >
+                  {group.key === selectedTabSource ? (
+                    <span
+                      className="stage-tabs__inuse"
+                      role="img"
+                      aria-label={
+                        connected
+                          ? t("console.inUse")
+                          : t("console.current.label")
+                      }
+                    />
+                  ) : null}
+                  <span className="stage-tabs__label">{group.label}</span>
+                  <span className="stage-tabs__count num">
+                    {group.nodes.length + group.pending.length}
+                  </span>
+                </button>
+              ))}
+            </div>
 
             {searchable ? (
               <div className="stage-search">
@@ -2327,15 +2317,33 @@ export function ConnectionStage({
                       <h3 className="stage-group-head__title">
                         {t("console.group.official")}
                       </h3>
-                      {!trialEnded && trialHint ? (
+                      {trialState !== "available" && !trialEnded && trialHint ? (
                         <span className="stage-group-head__meta">
                           {trialHint}
                         </span>
                       ) : null}
                     </header>
-                    {trialEnded ? (
+                    {/* 顺序有意义：到期按时间判（trialEnded），不能只看 state 字符串。 */}
+                    {trialState === "available" && seedEntries.length === 0 ? (
+                      <p className="stage-group-empty">
+                        <span>{t("console.trial.startNote")}</span>
+                        {onTrialStart ? (
+                          <button
+                            type="button"
+                            className="stage-note__link"
+                            onClick={onTrialStart}
+                          >
+                            {t("console.trial.start")}
+                          </button>
+                        ) : null}
+                      </p>
+                    ) : trialEnded ? (
                       <p className="stage-group-empty">
                         {t("console.trial.expiredInline")}
+                      </p>
+                    ) : trialState === "active" && seedEntries.length === 0 ? (
+                      <p className="stage-group-empty">
+                        {t("console.trial.preparing")}
                       </p>
                     ) : (
                       <div role="listbox" aria-label={t("console.group.official")}>
@@ -2426,11 +2434,6 @@ export function ConnectionStage({
                 <span>
                   {emptyGroupText(activeSource === "owned" ? "owned" : "custom")}
                 </span>
-                {activeSource === "custom" && onAddNode ? (
-                  <button type="button" className="stage-add" onClick={onAddNode}>
-                    {t("settings.import.title")}
-                  </button>
-                ) : null}
               </p>
             ) : null}
 
@@ -2450,13 +2453,7 @@ export function ConnectionStage({
             {config !== null &&
             nodes.length === 0 &&
             pendingEntries.length === 0 &&
-            !(
-              activeSource === "free" &&
-              (trialEnded ||
-                (communityConsented &&
-                  community?.lastError != null &&
-                  communityEntries.length === 0))
-            ) ? (
+            activeSource !== "free" ? (
               <p className="stage-note stage-card__empty">{t("console.empty")}</p>
             ) : null}
 
@@ -2669,7 +2666,7 @@ export function ConnectionStage({
                   )}
 
                   {subError !== null ? (
-                    <p className="node-import__error" role="alert">
+                    <p className="sub-form__error" role="alert">
                       {subError}
                     </p>
                   ) : null}

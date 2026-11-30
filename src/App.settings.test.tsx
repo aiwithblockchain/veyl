@@ -3,12 +3,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { getAgentBridge } from "./agent";
-import type { DefaultProfileStatus, LlmProvider } from "./agent/bridge";
+import type { LlmProvider, NodeRefreshReport } from "./agent/bridge";
 import { AGENT_EVENTS, CONTRACT_VERSION } from "./agent/protocol";
 import type {
   AgentEvent,
   ConfigDetail,
   ConfigSummary,
+  NodeRefreshClassResult,
+  NodeRefreshSource,
+  NodeRefreshState,
   NodeSummary,
 } from "./agent/protocol";
 
@@ -433,7 +436,7 @@ describe("设置页不再单列试用节点", () => {
 
     expect(screen.queryByText("更新试用节点")).toBeNull();
     expect(screen.queryByText("试用节点已过期")).toBeNull();
-    expect(screen.getByRole("button", { name: "立即刷新" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "立即同步" })).toBeTruthy();
   }, 15_000);
 });
 
@@ -531,7 +534,7 @@ describe("余额刷新的门禁（App 接线）", () => {
 
 });
 
-describe("节点刷新（App 接线，三类独立）", () => {
+describe("节点刷新（App 接线，统一入口）", () => {
   const ACCOUNT = {
     logged_in: true,
     email: "me@example.com",
@@ -541,28 +544,81 @@ describe("节点刷新（App 接线，三类独立）", () => {
     session_expires_at: null,
   };
 
-  function profile(over: Partial<DefaultProfileStatus> = {}): DefaultProfileStatus {
+  function classResult(
+    state: NodeRefreshState,
+    over: Partial<NodeRefreshClassResult> = {},
+  ): NodeRefreshClassResult {
     return {
-      packageId: "veyl_seed",
-      version: "3",
-      appliedAt: new Date(Date.now() - 3_600_000).toISOString(),
-      newVersionAvailable: false,
-      nodeCount: 1,
-      checkedAt: new Date(Date.now() - 3_600_000).toISOString(),
-      source: "network",
-      changed: false,
+      state,
       reason: null,
+      node_count: 0,
       added: 0,
       removed: 0,
       ...over,
     };
   }
 
-  function mockRefresh({
-    consented,
-  }: {
-    consented: boolean;
-  }) {
+  function report(over: Partial<NodeRefreshReport> = {}): NodeRefreshReport {
+    return {
+      run_id: "nrf_0000000000000001",
+      trigger: "manual",
+      started_at: new Date(0).toISOString(),
+      finished_at: new Date().toISOString(),
+      servers: {
+        ...classResult("updated", { node_count: 2, added: 2 }),
+        data: { servers: [], changed: [], failed: [] },
+      },
+      seed: classResult("unchanged"),
+      community: classResult("skipped", { reason: "not_consented" }),
+      subscriptions: {
+        ...classResult("skipped", { reason: "no_subscriptions" }),
+        items: [],
+      },
+      ...over,
+    };
+  }
+
+  function inFlightReport(runId: string): NodeRefreshReport {
+    const skipped = classResult("skipped", { reason: "in_flight" });
+    return {
+      run_id: runId,
+      trigger: "manual",
+      started_at: "",
+      finished_at: "",
+      servers: { ...skipped, data: null },
+      seed: skipped,
+      community: skipped,
+      subscriptions: { ...skipped, items: [] },
+    };
+  }
+
+  function progressEvent(
+    runId: string,
+    source: NodeRefreshSource,
+    phase: "started" | "finished",
+    result?: NodeRefreshClassResult,
+  ): AgentEvent {
+    return {
+      name: AGENT_EVENTS.nodeRefreshProgress,
+      payload: {
+        contract_version: CONTRACT_VERSION,
+        run_id: runId,
+        trigger: "scheduled",
+        source,
+        phase,
+        state: result?.state ?? null,
+        reason: result?.reason ?? null,
+        node_count: result?.node_count ?? 0,
+        added: result?.added ?? 0,
+        removed: result?.removed ?? 0,
+        changed: null,
+        failed: null,
+        emitted_at: "",
+      },
+    };
+  }
+
+  function mockRefresh() {
     vi.spyOn(bridge, "myServerAccount").mockResolvedValue(ACCOUNT);
     // 登录态要和账户命令链路自洽：钱包 / 列表都不能回 auth 错误，否则 hook 会自行登出。
     vi.spyOn(bridge, "myServerWallet").mockResolvedValue({
@@ -572,36 +628,26 @@ describe("节点刷新（App 接线，三类独立）", () => {
       updated_at: new Date().toISOString(),
     });
     vi.spyOn(bridge, "myServerList").mockResolvedValue({ servers: [] });
-    // 关掉定时同步的启动首轮：只验证手动刷新这一条路径。
     vi.spyOn(bridge, "serverSyncIntervalGet").mockResolvedValue({ minutes: 0 });
-    const sync = vi
-      .spyOn(bridge, "myServerSync")
-      .mockResolvedValue({ servers: [], changed: [], failed: [] });
-    const seed = vi
-      .spyOn(bridge, "defaultProfileRefresh")
-      .mockResolvedValue(profile({ checkedAt: null }));
-    vi.spyOn(bridge, "defaultProfileStatus").mockResolvedValue(
-      profile({ checkedAt: null }),
-    );
-    vi.spyOn(bridge, "communityNodesStatus").mockResolvedValue({
-      consented,
-      node_count: 0,
-      checked_at: null,
-      source: "https://radarhub.top/sing-box.json",
+    vi.spyOn(bridge, "nodeRefreshSettingsGet").mockResolvedValue({
+      interval_minutes: 0,
+      servers_enabled: true,
+      seed_enabled: true,
+      subscriptions_enabled: true,
     });
-    const community = vi
-      .spyOn(bridge, "communityNodesRefresh")
-      .mockResolvedValue({ state: "unchanged", node_count: 0 });
-    return { sync, seed, community };
+    vi.spyOn(bridge, "subscriptionList").mockResolvedValue({
+      subscriptions: [],
+    });
+    return vi.spyOn(bridge, "nodeRefreshAll").mockResolvedValue(report());
   }
 
   async function openRefresh(): Promise<HTMLButtonElement> {
-    // 等登录态真正落到 myServers 状态里，再点刷新。
+    // 等登录态真正落到 myServers 状态里，再点同步。
     await screen.findByRole("button", { name: /me@example\.com/ });
     fireEvent.click(await screen.findByRole("button", { name: "设置" }));
     fireEvent.click(await screen.findByRole("tab", { name: "连接" }));
     return (await screen.findByRole("button", {
-      name: "立即刷新",
+      name: "立即同步",
     })) as HTMLButtonElement;
   }
 
@@ -609,87 +655,103 @@ describe("节点刷新（App 接线，三类独立）", () => {
     return screen.getByText("节点刷新").closest(".settings-row") as HTMLElement;
   }
 
-  function refreshValue(): string {
-    return (
-      refreshRow().querySelector(".settings-row__aside .settings-row__value")
-        ?.textContent ?? ""
+  it("手动同步：只调一次 node_refresh_all，逐类行与总结句", async () => {
+    const refresh = mockRefresh();
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(
+      await within(refreshRow()).findByText("已更新 2 个节点"),
+    ).toBeTruthy();
+    expect(within(refreshRow()).getByText("已是最新")).toBeTruthy();
+    expect(
+      within(refreshRow()).getByText("已跳过（未开启公开免费节点）"),
+    ).toBeTruthy();
+    expect(
+      within(refreshRow()).getByText("已跳过（还没有启用的订阅）"),
+    ).toBeTruthy();
+    expect(within(refreshRow()).getByText("本轮更新了 2 个节点")).toBeTruthy();
+  }, 15_000);
+
+  it("全部跳过：总结不能落成「已是最新」", async () => {
+    const refresh = mockRefresh();
+    refresh.mockResolvedValue(
+      report({
+        servers: {
+          ...classResult("skipped", { reason: "signed_out" }),
+          data: null,
+        },
+        seed: classResult("skipped", { reason: "trial_expired" }),
+        community: classResult("skipped", { reason: "not_consented" }),
+        subscriptions: {
+          ...classResult("skipped", { reason: "no_subscriptions" }),
+          items: [],
+        },
+      }),
     );
-  }
 
-  it("三类各失败一次：一行说清三处", async () => {
-    const { sync, seed, community } = mockRefresh({ consented: true });
-    sync.mockRejectedValue({ code: "INTERNAL", message: "" });
-    seed.mockResolvedValue(profile({ reason: "offline" }));
-    community.mockResolvedValue({
-      state: "offline",
-      cached: false,
-      message: "",
-      reason: "offline",
+    render(<App />);
+    fireEvent.click(await openRefresh());
+
+    expect(
+      await within(refreshRow()).findByText("已跳过，没有可同步的内容"),
+    ).toBeTruthy();
+    expect(
+      within(refreshRow()).queryByText("已是最新"),
+    ).toBeNull();
+  }, 15_000);
+
+  it("撞上后台轮：挂到那一轮事件上，总结显示后台同步中", async () => {
+    const refresh = mockRefresh();
+    refresh.mockResolvedValue(inFlightReport("nrf_00000000000000ff"));
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(
+      await within(refreshRow()).findByText("后台同步中…"),
+    ).toBeTruthy();
+
+    act(() => {
+      emit(
+        progressEvent(
+          "nrf_00000000000000ff",
+          "servers",
+          "finished",
+          classResult("updated", { node_count: 1, added: 1 }),
+        ),
+      );
     });
+    expect(
+      await within(refreshRow()).findByText("已更新 1 个节点"),
+    ).toBeTruthy();
 
-    render(<App />);
-    fireEvent.click(await openRefresh());
-
-    const alert = await within(refreshRow()).findByRole("alert");
-    expect(alert.textContent).toContain("服务器节点");
-    expect(alert.textContent).toContain("试用节点");
-    expect(alert.textContent).toContain("公开节点");
-  }, 15_000);
-
-  it("trial_expired 静默跳过，不算失败", async () => {
-    const { seed } = mockRefresh({ consented: false });
-    seed.mockRejectedValue({
-      code: "PRECONDITION_FAILED",
-      message: "",
-      details: { reason: "trial_expired" },
+    act(() => {
+      emit(
+        progressEvent(
+          "nrf_00000000000000ff",
+          "subscriptions",
+          "finished",
+          classResult("skipped", { reason: "no_subscriptions" }),
+        ),
+      );
     });
-
-    render(<App />);
-    fireEvent.click(await openRefresh());
-    await waitFor(() => expect(seed).toHaveBeenCalledTimes(1));
-
-    expect(within(refreshRow()).queryByRole("alert")).toBeNull();
+    await waitFor(() =>
+      expect(within(refreshRow()).queryByText("后台同步中…")).toBeNull(),
+    );
   }, 15_000);
 
-  it("未同意公开节点：不发 community_nodes_refresh", async () => {
-    const { sync, community } = mockRefresh({ consented: false });
+  it("挂载后不自动同步：后端常驻循环是唯一调度器", async () => {
+    const refresh = mockRefresh();
 
     render(<App />);
-    fireEvent.click(await openRefresh());
-    await waitFor(() => expect(sync.mock.calls.length).toBeGreaterThanOrEqual(1));
-    await waitFor(() => expect(refreshValue()).not.toBe(""));
-
-    expect(community).not.toHaveBeenCalled();
-  }, 15_000);
-
-  it("全部失败时不更新最近刷新时间", async () => {
-    const { sync, seed, community } = mockRefresh({ consented: true });
-    sync.mockRejectedValue({ code: "INTERNAL", message: "" });
-    seed.mockResolvedValue(profile({ reason: "invalid_content" }));
-    community.mockResolvedValue({
-      state: "offline",
-      cached: false,
-      message: "",
-      reason: "offline",
-    });
-
-    render(<App />);
-    fireEvent.click(await openRefresh());
-    await within(refreshRow()).findByRole("alert");
-
-    expect(refreshValue()).toBe("");
-  }, 15_000);
-
-  it("全部成功：三类都跑到，最近刷新写成刚刚", async () => {
-    const { sync, seed, community } = mockRefresh({ consented: true });
-
-    render(<App />);
-    fireEvent.click(await openRefresh());
-    await waitFor(() => expect(refreshValue()).toBe("刚刚刷新"));
-
-    expect(sync).toHaveBeenCalledTimes(1);
-    expect(seed).toHaveBeenCalledTimes(1);
-    expect(community).toHaveBeenCalledTimes(1);
-    expect(within(refreshRow()).queryByRole("alert")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "设置" })).toBeTruthy(),
+    );
+    await act(async () => {});
+    expect(refresh).not.toHaveBeenCalled();
   }, 15_000);
 });

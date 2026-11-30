@@ -22,6 +22,9 @@ import type {
   NodeProbeData,
   NodeProbeMethod,
   NodeProbePhase,
+  NodeRefreshClassResult,
+  ServerSyncChanged,
+  ServerSyncFailure,
   NodeSummary,
   RuntimeSnapshot,
   RuntimeView,
@@ -40,6 +43,9 @@ export type {
   CommunityNodesRefreshData,
   CommunityNodesRevokeData,
   CommunityNodesStatus,
+  NodeRefreshClassResult,
+  ServerSyncChanged,
+  ServerSyncFailure,
 } from "./protocol";
 
 export type BridgeMode = "tauri" | "mock";
@@ -778,27 +784,43 @@ export interface MyServer {
 /** 节点配置同步间隔；0 = 手动，不跑定时任务。 */
 export type SyncIntervalMinutes = 0 | 120 | 240 | 360 | 600 | 1440;
 
-/** 一次同步中端口或密码发生变化的节点；只给事实，不给值。 */
-export interface ServerSyncChanged {
-  server_id: string;
-  /** 本地节点行 id（不是控制面 node_id）。 */
-  node_id: string;
-  /** 服务器名，直接用于提示文案。 */
-  name: string;
-  port_changed: boolean;
-  password_changed: boolean;
-}
-
-/** 单台凭据拉取失败；整批不因它失败。 */
-export interface ServerSyncFailure {
-  server_id: string;
-  code: string;
-}
-
 export interface ServerSyncData {
   servers: MyServer[];
   changed: ServerSyncChanged[];
   failed: ServerSyncFailure[];
+}
+
+/** 节点刷新的三个类开关与当前间隔（commands.md §7.41）。 */
+export interface NodeRefreshSettings {
+  interval_minutes: SyncIntervalMinutes;
+  servers_enabled: boolean;
+  seed_enabled: boolean;
+  subscriptions_enabled: boolean;
+}
+
+export interface NodeRefreshServersResult extends NodeRefreshClassResult {
+  /** 与 my_server_sync 同形；skipped / offline 时为 null。 */
+  data: ServerSyncData | null;
+}
+
+export interface NodeRefreshSubscriptionResult extends NodeRefreshClassResult {
+  subscription_id: string;
+}
+
+export interface NodeRefreshSubscriptionsResult extends NodeRefreshClassResult {
+  items: NodeRefreshSubscriptionResult[];
+}
+
+/** `node_refresh_all` 的完整报告（commands.md §7.40）：四类恒定存在。 */
+export interface NodeRefreshReport {
+  run_id: string;
+  trigger: "manual" | "scheduled";
+  started_at: string;
+  finished_at: string;
+  servers: NodeRefreshServersResult;
+  seed: NodeRefreshClassResult;
+  community: NodeRefreshClassResult;
+  subscriptions: NodeRefreshSubscriptionsResult;
 }
 
 /** 桥 / 封装的统一结果：Host 的 `node_rotate_credentials` 原样返回。 */
@@ -1235,6 +1257,16 @@ export interface AgentBridge {
   serverSyncIntervalSet(
     minutes: SyncIntervalMinutes,
   ): Promise<{ minutes: SyncIntervalMinutes }>;
+  /** 立即同步四类节点（托管 → 试用 → 公共免费 → 订阅）；类级失败以返回值表达。 */
+  nodeRefreshAll(): Promise<NodeRefreshReport>;
+  /** 读取三个类开关与当前间隔；只读、不联网。 */
+  nodeRefreshSettingsGet(): Promise<NodeRefreshSettings>;
+  /** 部分更新类开关；只写传了的字段，返回最新值。 */
+  nodeRefreshSettingsSet(patch: {
+    servers_enabled?: boolean;
+    seed_enabled?: boolean;
+    subscriptions_enabled?: boolean;
+  }): Promise<NodeRefreshSettings>;
   /** 公开免费节点：同意状态、节点数与最近一次检查时间（只读，不联网）。 */
   communityNodesStatus(): Promise<CommunityNodesStatus>;
   /** 写入同意状态；只写设置，不联网。首次导入由 `communityNodesRefresh` 完成。 */

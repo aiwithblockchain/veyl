@@ -6,7 +6,7 @@
  * `AGENT_EVENTS.*`，不得出现事件名字符串字面量（契约 §9.1）。
  */
 
-export const CONTRACT_VERSION = "2.29.0" as const;
+export const CONTRACT_VERSION = "2.30.0" as const;
 
 export const AGENT_EVENTS = {
   messageChunk: "message-chunk",
@@ -47,6 +47,7 @@ export const AGENT_EVENTS = {
   appUpdateReady: "app-update-ready",
   appUpdateFailed: "app-update-failed",
   subscriptionChanged: "subscription-changed",
+  nodeRefreshProgress: "node-refresh-progress",
 } as const;
 
 export type AgentEventName = (typeof AGENT_EVENTS)[keyof typeof AGENT_EVENTS];
@@ -94,6 +95,7 @@ export const APP_EVENT_NAMES = [
   AGENT_EVENTS.appUpdateReady,
   AGENT_EVENTS.appUpdateFailed,
   AGENT_EVENTS.subscriptionChanged,
+  AGENT_EVENTS.nodeRefreshProgress,
 ] as const;
 
 /* ------------------------------------------------------------------ */
@@ -431,6 +433,79 @@ export interface SubscriptionChangedPayload {
   /** 变更后的订阅节点数；deleted 为 0。 */
   node_count: number;
   emitted_at?: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* 节点刷新统一调度（commands.md §7.40 / events.md §4.33）              */
+/* ------------------------------------------------------------------ */
+
+export type NodeRefreshSource =
+  | "servers"
+  | "seed"
+  | "community"
+  | "subscriptions";
+
+export type NodeRefreshState =
+  | "updated"
+  | "unchanged"
+  | "offline"
+  | "invalid"
+  | "skipped"
+  | "error";
+
+export type NodeRefreshSkipReason =
+  | "signed_out"
+  | "trial_expired"
+  | "not_consented"
+  | "disabled"
+  | "no_subscriptions"
+  | "in_flight"
+  /** 托管：返回后仍登录但会话代次变了，结果丢弃。 */
+  | "account_changed";
+
+/** 一类刷新的结果；四个字段 + 状态与原因，四类恒定存在。 */
+export interface NodeRefreshClassResult {
+  state: NodeRefreshState;
+  reason: string | null;
+  node_count: number;
+  added: number;
+  removed: number;
+}
+
+/** 托管类 `finished` 与 `node_refresh_all` 里附带的逐台变化 / 失败。 */
+export interface ServerSyncChanged {
+  server_id: string;
+  /** 本地节点行 id（不是控制面 node_id）。 */
+  node_id: string;
+  /** 服务器名，直接用于提示文案。 */
+  name: string;
+  port_changed: boolean;
+  password_changed: boolean;
+}
+
+export interface ServerSyncFailure {
+  server_id: string;
+  code: string;
+}
+
+/** `node-refresh-progress`（events.md §4.33）：逐类开始 / 结束。 */
+export interface NodeRefreshProgressPayload {
+  contract_version?: typeof CONTRACT_VERSION;
+  run_id: string;
+  trigger: "manual" | "scheduled";
+  source: NodeRefreshSource;
+  phase: "started" | "finished";
+  /** started 恒为 null。 */
+  state: NodeRefreshState | null;
+  /** started 恒为 null。 */
+  reason: string | null;
+  node_count: number;
+  added: number;
+  removed: number;
+  /** 仅 source = "servers" 的 finished 才有；其余事件缺省。 */
+  changed?: ServerSyncChanged[] | null;
+  failed?: ServerSyncFailure[] | null;
+  emitted_at: string;
 }
 
 /** 单节点探测结论：ok 可用；unreachable 连不上；untested 没测成（不是失败）。 */
@@ -1103,6 +1178,7 @@ export interface AgentEventMap {
   [AGENT_EVENTS.appUpdateReady]: AppUpdateReadyPayload;
   [AGENT_EVENTS.appUpdateFailed]: AppUpdateFailedPayload;
   [AGENT_EVENTS.subscriptionChanged]: SubscriptionChangedPayload;
+  [AGENT_EVENTS.nodeRefreshProgress]: NodeRefreshProgressPayload;
 }
 
 export type AgentEvent = {
