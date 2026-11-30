@@ -92,7 +92,7 @@ CREATE INDEX idx_subscription_nodes_node ON subscription_nodes(node_id);
 | `updated` | 刷新成功且有变化 | `null` |
 | `unchanged` | 刷新成功但内容没变（ETag 或内容哈希一致） | `null` |
 | `offline` | 拉取失败，沿用旧节点 | `offline` / `timeout` / `fetch_failed` |
-| `invalid` | 地址不可用或内容不可解析，沿用旧节点 | `secret_unavailable` / `not_subscription` / `not_node_text` / `local_write` |
+| `invalid` | 地址不可用或内容不可解析，沿用旧节点 | `secret_unavailable` / `invalid_url` / `not_subscription` / `not_node_text` / `local_write` |
 
 `last_checked_at` 每次尝试都更新；`last_success_at` 只在 `updated` / `unchanged` 时更新。
 
@@ -200,7 +200,7 @@ type SubscriptionRefreshData = {
   renamed: number;                    // 远端改名同步到本地的数量（用户没改过名的）
   current_node_changed: boolean;
   replacement_node_name: string | null;
-  reason: string | null;              // offline / timeout / fetch_failed / not_subscription / not_node_text / secret_unavailable
+  reason: string | null;              // offline / timeout / fetch_failed / not_subscription / not_node_text / invalid_url / secret_unavailable
 };
 ```
 
