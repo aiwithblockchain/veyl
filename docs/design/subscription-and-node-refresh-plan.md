@@ -48,9 +48,18 @@
 | Mira | 设计评审：0 档语义、开关×前置组合矩阵、进度事件是否够、重复点击/与定时撞车 | 只评审 |
 | Raul | 实现评审：契约/实现一致、并发闸门、日志无敏感信息 | 实现完成后 |
 
-**当前进度**：Evan 的设计稿仅在会话里（未落盘）；Wen 的设计文档与契约未落；Ivo 未开始；Mira 设计评审未回收；实现与测试均未开始；工作区干净（main 头 `07d8f6b`，未推送的本地提交由用户自行 push）。
+**当前进度（暂停点，2026-11-30）**：工作区里已有**未提交**的阶段 2 产物，用户要求暂停监督、暂不评审/测试/提交。
 
-**恢复后的第一步**：先让 Wen 按上面口径落设计文档与契约 → Mira 评审设计 → Evan 与 Ivo 并行实现 → Raul 评审 → 用户跑 `cargo test` / `npm test` → PM 提交。
+- Wen：已写 `docs/design/node-refresh-unified.md`（新，未跟踪），并改了 `docs/contracts/commands.md`（2.101.0）、`events.md`（2.30.0）、`routing.md`、`data-model.md` 与契约检查器。
+- Evan：已实现 `src-tauri/src/node_refresh.rs`（新，未跟踪）、`agent/commands.rs` 的 `node_refresh_all`、`lib.rs` 循环收敛（删除 `first` 与 5 分钟启动延迟）、`community_nodes::last_checked_at`、`store/subscriptions::distinct_node_count`。
+- Ivo：前端未开始；Mira：设计评审未回收；测试与提交均未做。
+
+**恢复后待决**：
+1. 聚合入口的种子类目前只调 `seed::refresh`，**没有**走 `default_profile_refresh` 里的 `merge_after_refresh`（种子节点并入全局配置）——需要拍板是否补、怎么补（把 merge 提成可复用函数）。
+2. 过渡期前端 `useServerSync` 定时器仍在，会与后端循环撞车（表现为 `skipped/in_flight`），前端撤掉后消失；启动时两边各同步一次同理。Ivo 实现时一并移除。
+3. 先由 Raul 评审 Evan 的实现、Mira 评审 Wen 的设计文档，再让 Ivo 按契约实现前端；最后用户跑 `cargo test` / `npm test`，PM 提交。
+
+**恢复后的第一步**：先让 Wen 按上面口径落设计文档与契约 → Mira 评审设计 → Evan 与 Ivo 并行实现 → Raul 评审 → 用户跑 `cargo test` / `npm test` → PM 提交。（注：Wen 与 Evan 的产物已提前落盘，见上。）
 
 ### 当前已定的产品方向
 
