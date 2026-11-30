@@ -146,9 +146,11 @@ impl ProxyController {
         self.backend.current().ok().flatten()
     }
 
-    /// 系统代理是否被另一套 Veyl 客户端占着（主客户端 7890–7899 / 我们自己的残留段）。
+    /// 系统代理是否被本机另一个代理占着（主客户端 7890–7899 / 我们自己的残留段）。
     ///
-    /// 别的普通代理不拦：那和主客户端一样，捕获后原样还原即可。
+    /// 这两个端口段只是启发式：常见本机代理工具也落在 7890 段，所以文案只说
+    /// 「本机另一个代理」，不假定是哪款软件。别的普通代理不拦：那和主客户端
+    /// 一样，捕获后原样还原即可。
     pub fn conflicting_owner(&self) -> Option<String> {
         let current = self.backend.current().ok().flatten()?;
         if self.applied_endpoint().as_deref() == Some(current.as_str()) {
@@ -377,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn another_veyl_proxy_is_reported_as_a_conflict() {
+    fn a_local_proxy_in_the_known_range_is_reported_as_a_conflict() {
         let (_dir, controller, fake) = controller(None);
         fake.set_current(Some("127.0.0.1:7890"));
         assert_eq!(

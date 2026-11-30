@@ -688,9 +688,9 @@ impl ConnectionManager {
             if let Some(owner) = self.proxy.conflicting_owner() {
                 return Err(AppError::new(
                     "PROXY_CONFLICT",
-                    format!("系统代理正被另一个 Veyl 客户端占用（{owner}）"),
+                    format!("系统代理已被本机另一个代理占用（{owner}）"),
                 )
-                .with_hint("先断开那个客户端，或改用 Tun 模式。"));
+                .with_hint("先关掉那个代理，或改用 Tun 模式。"));
             }
             let mixed_port = crate::proxy_ports::mixed_port().ok_or_else(|| {
                 AppError::new("PORT_UNAVAILABLE", "17890–17899 端口段都被占用了")
