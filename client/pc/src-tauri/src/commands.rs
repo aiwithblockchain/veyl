@@ -619,10 +619,19 @@ pub async fn profile_set_traffic_scope(
         return Ok(state.connection.snapshot());
     }
 
+    let snapshot = state.connection.snapshot();
+    if matches!(
+        snapshot.state,
+        crate::connection::ConnectionState::Connecting { .. }
+            | crate::connection::ConnectionState::Disconnecting
+    ) {
+        return Err(AppError::new("BUSY", "上一次连接还没结束")
+            .with_hint("等它完成，或者先断开。"));
+    }
     let connected_here = matches!(
-        state.connection.snapshot().state,
+        &snapshot.state,
         crate::connection::ConnectionState::Connected { config_id, .. }
-            if config_id == id || config_id.is_empty()
+            if config_id == &id || config_id.is_empty()
     );
     if connected_here {
         state.connection.switch_scope(scope).await?;

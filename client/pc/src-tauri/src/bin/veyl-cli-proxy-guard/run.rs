@@ -4,8 +4,6 @@ use crate::guard::{check_once, GuardBackend, GuardStep};
 use crate::lease::{FileLock, LeasePaths};
 use crate::macos_wire;
 
-/// 与 `tun_identity::DATA_DIR_NAME` 一致；看门狗不链 App，只认这个路径。
-const DATA_DIR_NAME: &str = ".veyl-cli";
 /// 连续多少次「没有租约」后退出：登录时被 RunAtLoad 拉起、又没连代理时别白常驻。
 const IDLE_CHECKS: u32 = 3;
 const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -73,7 +71,9 @@ pub fn run() {
             return;
         }
     };
-    let paths = LeasePaths::in_dir(std::path::Path::new(&home).join(DATA_DIR_NAME));
+    let paths = LeasePaths::in_dir(
+        std::path::Path::new(&home).join(crate::data_paths::DATA_DIR_NAME),
+    );
 
     // 单实例：WatchPaths 与 kickstart 同时触发时只留一个。
     let _guard_lock = match FileLock::try_exclusive(&paths.guard_lock()) {

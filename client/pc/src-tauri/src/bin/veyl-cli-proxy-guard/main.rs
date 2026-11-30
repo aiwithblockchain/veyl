@@ -24,6 +24,10 @@ mod guard;
 #[allow(dead_code)]
 mod macos_wire;
 #[cfg(target_os = "macos")]
+#[path = "../../data_paths.rs"]
+#[allow(dead_code)]
+mod data_paths;
+#[cfg(target_os = "macos")]
 mod run;
 
 fn main() {

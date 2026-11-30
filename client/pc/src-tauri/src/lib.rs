@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod autosync;
 pub mod commands;
 pub mod connection;
+pub mod data_paths;
 pub mod error;
 pub mod fetch;
 pub mod fsutil;
