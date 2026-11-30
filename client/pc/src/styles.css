@@ -697,7 +697,7 @@ input {
 .hero {
   display: flex;
   flex-direction: column;
-  padding: 0 16px 14px;
+  padding: 16px;
   border: 1px solid var(--hair);
   border-radius: var(--r-md);
   background: var(--card);
