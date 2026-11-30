@@ -28,6 +28,7 @@ use rmcp::{RoleServer, ServerHandler};
 use rustls::pki_types::CertificateDer;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
@@ -636,13 +637,36 @@ pub async fn serve(
     let mut acceptors = TlsAcceptorCache::new(state.identity.clone())?;
     let addr = listener.local_addr()?;
     let router = mcp_router(state);
+    // One slot per served connection, so an unauthenticated flood of half-open
+    // sockets cannot exhaust the process's FDs and restart it.
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut shed: u64 = 0;
 
     tracing::info!(addr = %addr, "TLS MCP server listening");
     loop {
         tokio::select! {
             _ = ct.cancelled() => break,
             accepted = listener.accept() => {
-                let (tcp, _peer) = accepted?;
+                let (tcp, peer) = match accepted {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        tokio::time::sleep(accept_retry_delay(&e)).await;
+                        continue;
+                    }
+                };
+                // Never wait for a slot: a flood that fills the ceiling would
+                // otherwise stall the accept loop itself.
+                let Some(permit) = try_slot(&slots) else {
+                    shed += 1;
+                    if shed_log(shed) {
+                        tracing::warn!(
+                            %peer,
+                            dropped = shed,
+                            "connection shed: the connection limit is reached"
+                        );
+                    }
+                    continue;
+                };
                 // The poll loop can re-sign the leaf (public IP discovered
                 // later). Pick up the new certificate before the next
                 // handshake instead of serving the old one until restart.
@@ -655,8 +679,13 @@ pub async fn serve(
                 };
                 let router = router.clone();
                 tokio::spawn(async move {
-                    match acceptor.accept(tcp).await {
-                        Ok(stream) => {
+                    // Holding the permit in the task releases the slot however
+                    // this ends, a handshake timeout included.
+                    let _permit = permit;
+                    let handshake =
+                        tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await;
+                    match handshake {
+                        Ok(Ok(stream)) => {
                             let io = TokioIo::new(stream);
                             let svc = TowerToHyperService::new(router);
                             if let Err(e) = auto::Builder::new(TokioExecutor::new())
@@ -666,13 +695,47 @@ pub async fn serve(
                                 tracing::warn!(error = %e, "connection error");
                             }
                         }
-                        Err(e) => tracing::warn!(error = %e, "TLS accept error"),
+                        Ok(Err(e)) => tracing::warn!(error = %e, "TLS accept error"),
+                        Err(_) => tracing::warn!(
+                            %peer,
+                            "TLS handshake timed out; dropping the connection"
+                        ),
                     }
                 });
             }
         }
     }
     Ok(())
+}
+
+/// Ceiling on simultaneously served connections. Far above real use (the
+/// control plane opens a handful) and low enough that a flood costs at most
+/// this many FDs instead of the process.
+const MAX_CONNECTIONS: usize = 256;
+
+/// A client that connects and then says nothing holds a slot; 10 seconds is
+/// orders of magnitude longer than a real control-plane handshake and short
+/// enough that a half-open flood cannot park slots for long.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Pause after a failed `accept`. EMFILE/ENFILE is exactly the flood this loop
+/// must survive, and every other accept error is transient too, so none of
+/// them may end the loop — returning Err would restart the process and drop
+/// every live connection. Only `ct.cancelled()` breaks it (a separate arm).
+fn accept_retry_delay(error: &std::io::Error) -> Duration {
+    tracing::warn!(error = %error, "accept failed; retrying");
+    Duration::from_millis(100)
+}
+
+/// Take a slot if one is free; `None` means this connection is shed.
+fn try_slot(slots: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
+    slots.clone().try_acquire_owned().ok()
+}
+
+/// Rate limit for shed warnings: the first drop and every 100th after it, so
+/// a flood produces a trickle of lines instead of one per connection.
+fn shed_log(dropped: u64) -> bool {
+    dropped == 1 || dropped.is_multiple_of(100)
 }
 
 /// Rebuilds the rustls acceptor when the identity's leaf fingerprint changes.
@@ -1432,5 +1495,40 @@ mod tests {
             "absolute times must come with the clock that produced them"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn accept_failures_are_retried_after_a_short_pause() {
+        // EMFILE arrives when the FD table is exhausted — the flood the loop
+        // must survive — and it gets the same retry as anything else: an accept
+        // error must never end `serve`.
+        let exhausted = std::io::Error::from_raw_os_error(24);
+        assert_eq!(accept_retry_delay(&exhausted), Duration::from_millis(100));
+        let other = std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "boom");
+        assert_eq!(accept_retry_delay(&other), Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_full_connection_table_sheds_without_waiting() {
+        let slots = Arc::new(Semaphore::new(1));
+        let held = try_slot(&slots).expect("the first slot is free");
+        assert!(
+            try_slot(&slots).is_none(),
+            "the second connection is shed, not queued"
+        );
+        drop(held);
+        assert!(
+            try_slot(&slots).is_some(),
+            "the slot returns when the first task ends"
+        );
+    }
+
+    #[test]
+    fn shed_warnings_are_rate_limited() {
+        assert!(shed_log(1));
+        assert!(!shed_log(2));
+        assert!(!shed_log(99));
+        assert!(shed_log(100));
+        assert!(!shed_log(101));
     }
 }
