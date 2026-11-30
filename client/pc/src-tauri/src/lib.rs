@@ -1,7 +1,9 @@
 use tauri::{Emitter, Manager};
 
+pub mod app_settings;
 pub mod assemble;
 pub mod autostart;
+pub mod autosync;
 pub mod commands;
 pub mod connection;
 pub mod error;
@@ -103,7 +105,36 @@ pub fn run() {
                     .await;
                 }
                 state.connection.adopt_existing().await;
+
+                // FR-9：开了「启动时自动连接」就把当前配置接上。
+                // 上面接手的是上次没拆干净的隧道，那种情况不会再连一次。
+                if state.settings.auto_connect()
+                    && matches!(
+                        state.connection.snapshot().state,
+                        connection::ConnectionState::Idle
+                    )
+                    && !state
+                        .shutdown_started
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    if let Some(id) = state.store.active_id().ok().flatten() {
+                        let usable = state
+                            .store
+                            .get(&id)
+                            .ok()
+                            .flatten()
+                            .map(|profile| profile.node_count > 0)
+                            .unwrap_or(false);
+                        if usable {
+                            log::info!("启动时自动连接 profile={id}");
+                            let _ = commands::connect_active(&state).await;
+                        }
+                    }
+                }
             });
+
+            // FR-5：启动后刷新一次订阅，之后每 60 分钟一次。
+            autosync::spawn(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -123,6 +154,7 @@ pub fn run() {
             commands::switch_node,
             settings::settings_get,
             settings::settings_set_autostart,
+            settings::settings_set_auto_connect,
             settings::settings_open_login_items,
             settings::logs_list,
             settings::logs_tail,

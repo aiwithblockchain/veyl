@@ -94,6 +94,22 @@ export function Settings({ focusLogs = false }: Props) {
     }
   };
 
+  const toggleAutoConnect = async (enabled: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await settingsApi.setAutoConnect(enabled);
+      setInfo((current) =>
+        current ? { ...current, auto_connect: enabled } : current,
+      );
+      void loadLogs(selected?.source);
+    } catch (failure) {
+      setError(await toCommandError(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pick = async (file: LogFile) => {
     setSelected(file);
     try {
@@ -136,6 +152,25 @@ export function Settings({ focusLogs = false }: Props) {
               checked={info?.autostart ?? false}
               disabled={busy || !info}
               onChange={(event) => void toggleAutostart(event.target.checked)}
+            />
+            <span className="switch__track" aria-hidden />
+          </label>
+        </div>
+        <div className="settings__row">
+          <div>
+            <div className="settings__label">启动时自动连接</div>
+            <p className="settings__note">
+              打开应用后自动连上当前选中的配置；和开机自启一起打开时，登录后就是连接状态。
+            </p>
+          </div>
+          <label className="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label="启动时自动连接"
+              checked={info?.auto_connect ?? false}
+              disabled={busy || !info}
+              onChange={(event) => void toggleAutoConnect(event.target.checked)}
             />
             <span className="switch__track" aria-hidden />
           </label>

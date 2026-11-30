@@ -317,6 +317,8 @@ pub async fn import_file(state: &AppState, path: &str) -> AppResult<Profile> {
 }
 
 pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
+    // 自动同步与手动刷新共用这一条路径：同一时刻只刷一份，避免两次写入交叉。
+    let _serial = state.sync_lock.lock().await;
     let profile = state
         .store
         .get(id)?
@@ -882,6 +884,8 @@ mod tests {
                 http.clone(),
             )),
             http,
+            settings: crate::app_settings::SettingsStore::load(data.path()),
+            sync_lock: tokio::sync::Mutex::new(()),
             shutdown_started: std::sync::atomic::AtomicBool::new(false),
         };
 

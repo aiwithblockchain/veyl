@@ -97,6 +97,7 @@ export type SettingsInfo = {
   version: string;
   identifier: string;
   autostart: boolean;
+  auto_connect: boolean;
   helper_status:
     | "enabled"
     | "requires_approval"
@@ -112,6 +113,8 @@ export const settingsApi = {
   get: () => invoke<SettingsInfo>("settings_get"),
   setAutostart: (enabled: boolean) =>
     invoke<void>("settings_set_autostart", { enabled }),
+  setAutoConnect: (enabled: boolean) =>
+    invoke<void>("settings_set_auto_connect", { enabled }),
   openLoginItems: () => invoke<void>("settings_open_login_items"),
   logs: () => invoke<LogFile[]>("logs_list"),
   tail: (source: LogSource, name: string, lines?: number) =>

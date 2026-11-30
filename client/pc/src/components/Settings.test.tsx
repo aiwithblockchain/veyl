@@ -12,6 +12,7 @@ const info = {
   version: "0.1.0",
   identifier: "io.example.veyl.cli",
   autostart: false,
+  auto_connect: false,
   helper_status: "enabled" as const,
   data_dir: "/Users/x/Library/Application Support/io.example.veyl.cli",
   app_logs_dir: "/Users/x/Library/Application Support/io.example.veyl.cli/logs",
@@ -39,7 +40,9 @@ const files = [
   },
 ];
 
-function mockBackend(overrides: { helperStatus?: string; autostart?: boolean } = {}) {
+function mockBackend(
+  overrides: { helperStatus?: string; autostart?: boolean; autoConnect?: boolean } = {},
+) {
   invokeMock.mockImplementation(async (command: string, rawArgs?: unknown) => {
     const args = rawArgs as Record<string, unknown> | undefined;
     switch (command) {
@@ -47,9 +50,12 @@ function mockBackend(overrides: { helperStatus?: string; autostart?: boolean } =
         return {
           ...info,
           autostart: overrides.autostart ?? false,
+          auto_connect: overrides.autoConnect ?? false,
           helper_status: overrides.helperStatus ?? "enabled",
         };
       case "settings_set_autostart":
+        return undefined;
+      case "settings_set_auto_connect":
         return undefined;
       case "settings_open_login_items":
         return undefined;
@@ -92,6 +98,22 @@ describe("设置页", () => {
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("settings_set_autostart", {
         enabled: true,
+      });
+    });
+  });
+
+  it("启动时自动连接开关把选择交给后端", async () => {
+    mockBackend({ autoConnect: true });
+    render(<Settings />);
+    const toggle = (await screen.findByRole("switch", {
+      name: "启动时自动连接",
+    })) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("settings_set_auto_connect", {
+        enabled: false,
       });
     });
   });

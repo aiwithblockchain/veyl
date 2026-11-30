@@ -31,6 +31,8 @@ pub struct SettingsInfo {
     pub version: String,
     pub identifier: String,
     pub autostart: bool,
+    /// 启动时自动连接当前配置（FR-9），默认关。
+    pub auto_connect: bool,
     /// 特权助手状态：`enabled` / `requires_approval` / `not_registered` / …
     pub helper_status: &'static str,
     pub data_dir: String,
@@ -153,6 +155,7 @@ pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> AppResult<Set
         version: app.package_info().version.to_string(),
         identifier: app.config().identifier.clone(),
         autostart,
+        auto_connect: state.settings.auto_connect(),
         helper_status: state.inner().connection.helper_status().as_str(),
         data_dir: state.data_dir.to_string_lossy().into_owned(),
         app_logs_dir: crate::logging::log_dir(&state.data_dir)
@@ -176,6 +179,14 @@ pub fn settings_set_autostart(app: AppHandle, enabled: bool) -> AppResult<()> {
 #[tauri::command(async)]
 pub fn settings_open_login_items() {
     veyl_tun::privilege::open_login_items();
+}
+
+/// 启动时是否自动连接当前配置（FR-9）。
+#[tauri::command(async)]
+pub fn settings_set_auto_connect(state: State<'_, AppState>, enabled: bool) -> AppResult<()> {
+    state.settings.set_auto_connect(enabled)?;
+    log::info!("启动时自动连接 -> {enabled}");
+    Ok(())
 }
 
 #[tauri::command(async)]
