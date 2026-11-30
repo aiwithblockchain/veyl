@@ -1,7 +1,7 @@
 # 免费节点：官方试用与公开免费节点并入同一组
 
 > 日期：2026-11-30
-> 状态：需求整理，设计已按 2026-11-30 的口径更新（未实现）
+> 状态：S0–S4 已实现并提交（196e85a / 01c8130 / 2435bad / a10b1d4 / 87855cb）；S5 收尾中——`commands.md` 2.98.0 待排队落盘，整树门禁受订阅工作流阻塞，真机 8 条待用户验收
 > 上游：`docs/free-airport-assessment.md`（形态区分见 §1）、`docs/design/trial-seed-expiry.md`、
 > `docs/design/seed-refresh.md`、`docs/design/settings-connection.md`
 > 涉及：`src-tauri/src/store/configs.rs`、`src-tauri/src/trial.rs`、`src-tauri/src/seed.rs`、
