@@ -3642,7 +3642,8 @@ describe("自定义节点里的订阅管理", () => {
 
     await waitFor(() => expect(screen.getByText("上次更新失败")).toBeTruthy());
     const meta = screen.getByText("上次更新失败");
-    expect(meta.getAttribute("title")).toBe("timeout");
+    // reason 翻成人话，不把原始码塞进 title。
+    expect(meta.getAttribute("title")).toBe("网络不通，稍后重试");
   });
 
   it("删除订阅先确认节点会一起移除，最终按钮用危险描边", async () => {
@@ -3670,7 +3671,32 @@ describe("自定义节点里的订阅管理", () => {
     await waitFor(() =>
       expect(screen.queryByText("机场 C")).toBeNull(),
     );
+    // 最后一条订阅删掉后整个订阅区卸载，提示仍要留在自定义标签里。
+    expect(screen.getByText(/已删除订阅/)).toBeTruthy();
     expect(seeded.id.startsWith("sub_")).toBe(true);
+  });
+
+  it("刷新后当前节点被替换时告诉用户", async () => {
+    const bridge = new MockAgentBridge();
+    bridge.seedSubscription({ name: "机场 G" });
+    vi.spyOn(bridge, "subscriptionRefresh").mockResolvedValue({
+      state: "updated",
+      node_count: 2,
+      added: 0,
+      removed: 1,
+      renamed: 0,
+      current_node_changed: true,
+      replacement_node_name: "机场 G 2",
+      reason: null,
+    });
+    renderStage({ config: manualConfig(), bridge });
+    await openCustomTab();
+    await waitFor(() => expect(screen.getByText("机场 G")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "立即更新" }));
+    await waitFor(() =>
+      expect(screen.getByText(/当前节点已切到 机场 G 2/)).toBeTruthy(),
+    );
   });
 });
 

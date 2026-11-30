@@ -13,6 +13,8 @@ export interface SubscriptionsController {
   list: SubscriptionSummary[];
   /** 列表里每条订阅的节点明细（`subscription_get`）；加载失败时缺省为空。 */
   details: SubscriptionDetail[];
+  /** 详情拉取失败的订阅 id：这些组不把节点落进手动分组，也不给删除入口。 */
+  failedDetails: ReadonlySet<string>;
   loading: boolean;
   /** 最近一次加载失败；页面只用它决定是否给错误提示。 */
   loadError: unknown | null;
@@ -38,6 +40,7 @@ function conflictReason(error: unknown): string | null {
 const EMPTY: SubscriptionsController = {
   list: [],
   details: [],
+  failedDetails: new Set<string>(),
   loading: false,
   loadError: null,
   pending: null,
@@ -61,10 +64,16 @@ export function useSubscriptions(
 ): SubscriptionsController {
   const [list, setList] = useState<SubscriptionSummary[]>([]);
   const [details, setDetails] = useState<SubscriptionDetail[]>([]);
+  const [failedDetails, setFailedDetails] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const generation = useRef(0);
+  const reloadTimer = useRef<number | null>(null);
+  /** 上一次成功的详情：单条详情拉取失败时沿用它，订阅节点不会因此掉进手动分组。 */
+  const detailsRef = useRef<SubscriptionDetail[]>([]);
 
   const reload = useCallback(async () => {
     if (!bridge) return;
@@ -73,19 +82,27 @@ export function useSubscriptions(
     try {
       const data = await bridge.subscriptionList();
       const items = data.subscriptions;
-      // 一条订阅读失败不拖垮整组：缺的那条按空节点渲染。
+      // 一条订阅读失败不拖垮整组：缺的那条按空节点渲染，并记下 id 供界面标注。
+      const failed = new Set<string>();
       const loaded = await Promise.all(
         items.map(async (summary) => {
           try {
             return await bridge.subscriptionGet(summary.id);
           } catch {
-            return { ...summary, nodes: [] };
+            failed.add(summary.id);
+            // 有上一份详情就沿用：节点仍归属这条订阅，不把手动分组搞出假入口。
+            const previous = detailsRef.current.find(
+              (detail) => detail.id === summary.id,
+            );
+            return previous ?? { ...summary, nodes: [] };
           }
         }),
       );
       if (generation.current !== mine) return;
       setList(items);
       setDetails(loaded);
+      detailsRef.current = loaded;
+      setFailedDetails(failed);
       setLoadError(null);
     } catch (error) {
       if (generation.current !== mine) return;
@@ -95,16 +112,35 @@ export function useSubscriptions(
     }
   }, [bridge]);
 
+  /** 事件与命令成功后的重拉合并成一次：定时批量 K 条时别放大成 K² 次 IPC。 */
+  const scheduleReload = useCallback(() => {
+    if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current);
+    reloadTimer.current = window.setTimeout(() => {
+      reloadTimer.current = null;
+      void reload();
+    }, 350);
+  }, [reload]);
+
   useEffect(() => {
     void reload();
   }, [reload]);
 
+  useEffect(
+    () => () => {
+      if (reloadTimer.current !== null) {
+        window.clearTimeout(reloadTimer.current);
+        reloadTimer.current = null;
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!bridge) return;
     return bridge.subscribe((event) => {
-      if (event.name === AGENT_EVENTS.subscriptionChanged) void reload();
+      if (event.name === AGENT_EVENTS.subscriptionChanged) scheduleReload();
     });
-  }, [bridge, reload]);
+  }, [bridge, scheduleReload]);
 
   const create = useCallback(
     async (url: string, name?: string) => {
@@ -112,13 +148,13 @@ export function useSubscriptions(
       setPending("create");
       try {
         const detail = await bridge.subscriptionCreate(url, name);
-        await reload();
+        scheduleReload();
         return detail;
       } finally {
         setPending(null);
       }
     },
-    [bridge, reload],
+    [bridge, scheduleReload],
   );
 
   const rename = useCallback(
@@ -127,12 +163,12 @@ export function useSubscriptions(
       setPending(subscriptionId);
       try {
         await bridge.subscriptionUpdate(subscriptionId, name);
-        await reload();
+        scheduleReload();
       } finally {
         setPending(null);
       }
     },
-    [bridge, reload],
+    [bridge, scheduleReload],
   );
 
   const setEnabled = useCallback(
@@ -141,12 +177,12 @@ export function useSubscriptions(
       setPending(subscriptionId);
       try {
         await bridge.subscriptionSetEnabled(subscriptionId, enabled);
-        await reload();
+        scheduleReload();
       } finally {
         setPending(null);
       }
     },
-    [bridge, reload],
+    [bridge, scheduleReload],
   );
 
   const refresh = useCallback(
@@ -155,7 +191,7 @@ export function useSubscriptions(
       setPending(subscriptionId);
       try {
         const data = await bridge.subscriptionRefresh(subscriptionId);
-        await reload();
+        scheduleReload();
         return data;
       } catch (error) {
         if (conflictReason(error) === "refresh_in_progress") {
@@ -167,7 +203,7 @@ export function useSubscriptions(
         setPending(null);
       }
     },
-    [bridge, reload],
+    [bridge, scheduleReload],
   );
 
   const remove = useCallback(
@@ -183,19 +219,20 @@ export function useSubscriptions(
       setPending(subscriptionId);
       try {
         const data = await bridge.subscriptionDelete(subscriptionId);
-        await reload();
+        scheduleReload();
         return data;
       } finally {
         setPending(null);
       }
     },
-    [bridge, reload],
+    [bridge, scheduleReload],
   );
 
   if (!bridge) return EMPTY;
   return {
     list,
     details,
+    failedDetails,
     loading,
     loadError,
     pending,

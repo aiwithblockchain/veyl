@@ -1236,6 +1236,39 @@ pub async fn node_remove(
     .await
 }
 
+/// 节点当前是否归某个订阅管理；读库失败按 INTERNAL / store_error 返回。
+fn subscription_owner(
+    store: &crate::store::Store,
+    node_id: &str,
+) -> Result<Option<String>, Value> {
+    let conn = store.conn();
+    match crate::store::subscriptions::subscription_for_node(&conn, node_id) {
+        Ok(found) => Ok(found),
+        Err(error) => {
+            log::warn!("读取节点订阅归属失败 node={node_id}：{error}");
+            Err(json!({
+                "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
+                "code": "INTERNAL",
+                "message": "",
+                "retryable": true,
+                "details": { "reason": "store_error" },
+                "request_id": "",
+            }))
+        }
+    }
+}
+
+fn node_in_subscription_error(subscription_id: String) -> Value {
+    json!({
+        "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
+        "code": "PRECONDITION_FAILED",
+        "message": "",
+        "retryable": false,
+        "details": { "reason": "node_in_subscription", "subscription_id": subscription_id },
+        "request_id": "",
+    })
+}
+
 /// `node_remove` 的可测主体：`pause` 由调用方注入，测试不碰运行时。
 pub(crate) async fn remove_custom_node<P, PF>(
     store: &crate::store::Store,
@@ -1291,32 +1324,8 @@ where
     };
 
     // 订阅管理的节点整组归订阅所有：不能逐个删，只能删订阅。
-    let subscription = {
-        let conn = store.conn();
-        match crate::store::subscriptions::subscription_for_node(&conn, node_id) {
-            Ok(found) => found,
-            Err(error) => {
-                log::warn!("读取节点订阅归属失败 node={node_id}：{error}");
-                return Err(json!({
-                    "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
-                    "code": "INTERNAL",
-                    "message": "",
-                    "retryable": true,
-                    "details": { "reason": "store_error" },
-                    "request_id": "",
-                }));
-            }
-        }
-    };
-    if let Some(subscription_id) = subscription {
-        return Err(json!({
-            "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
-            "code": "PRECONDITION_FAILED",
-            "message": "",
-            "retryable": false,
-            "details": { "reason": "node_in_subscription", "subscription_id": subscription_id },
-            "request_id": "",
-        }));
+    if let Some(subscription_id) = subscription_owner(store, node_id)? {
+        return Err(node_in_subscription_error(subscription_id));
     }
 
     if source != crate::store::configs::SOURCE_URL
@@ -1335,6 +1344,12 @@ where
     // 当前节点先停隧道：删除后 current_node_id 会被置空，不能留一条指向不存在节点的连接。
     if was_current {
         pause().await;
+    }
+
+    // pause 期间订阅刷新可能刚采纳这个孤儿节点：删之前再查一次，有订阅归属就拒绝，
+    // 否则会在级联里被静默解绑。
+    if let Some(subscription_id) = subscription_owner(store, node_id)? {
+        return Err(node_in_subscription_error(subscription_id));
     }
 
     let removed = {

@@ -528,17 +528,30 @@ pub fn run() {
                     ) {
                         let store = Arc::clone(&refresh_store);
                         tauri::async_runtime::spawn(async move {
-                            if !crate::subscriptions::is_enabled(&store, &id) {
-                                log::debug!("订阅定时刷新跳过：id={id} reason=disabled");
-                                return;
+                            match crate::subscriptions::is_enabled(&store, &id) {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    log::debug!("订阅定时刷新跳过：id={id} reason=disabled");
+                                    return;
+                                }
+                                // 读库失败 ≠ 停用：单独 warn。
+                                Err(error) => {
+                                    log::warn!(
+                                        "订阅定时刷新跳过：id={id} reason=read_failed code={}",
+                                        error.code
+                                    );
+                                    return;
+                                }
                             }
-                            match crate::subscriptions::refresh(&store, &id).await {
+                            match crate::subscriptions::refresh_scheduled(&store, &id).await {
                                 Ok(value) => {
                                     let state = value["state"].as_str().unwrap_or("unknown");
                                     match state {
                                         "updated" => log::info!(
-                                            "订阅定时刷新：id={id} state=updated node_count={}",
-                                            value["node_count"]
+                                            "订阅定时刷新：id={id} state=updated node_count={} added={} removed={}",
+                                            value["node_count"],
+                                            value["added"],
+                                            value["removed"]
                                         ),
                                         "unchanged" => log::debug!(
                                             "订阅定时刷新：id={id} state=unchanged"

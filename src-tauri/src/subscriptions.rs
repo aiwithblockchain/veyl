@@ -219,6 +219,7 @@ fn outcome_json(
 // ---------- 事件 ----------
 
 fn emit_changed(id: &str, change: &str, node_count: i64) {
+    log::debug!("订阅事件 subscription-changed id={id} change={change} node_count={node_count}");
     crate::agent::app_handle::emit(
         "subscription-changed",
         json!({
@@ -234,6 +235,10 @@ fn emit_changed(id: &str, change: &str, node_count: i64) {
 
 fn emit_nodes_changed(store: &Store, reason: &str, changed: &[String]) {
     if !changed.is_empty() {
+        log::debug!(
+            "订阅事件 node-list-changed reason={reason} count={}",
+            changed.len()
+        );
         crate::seed::emit_node_list_changed(store, reason, None, changed);
     }
 }
@@ -276,6 +281,7 @@ pub fn rename(store: &Store, id: &str, name: &str) -> Result<Value, SubError> {
     let count = subs::node_count(&conn, id).map_err(db_error)?;
     drop(conn);
     emit_changed(id, "updated", count);
+    log::info!("订阅已改名 id={id} name={name}");
     Ok(value)
 }
 
@@ -289,23 +295,67 @@ pub fn set_enabled(store: &Store, id: &str, enabled: bool) -> Result<Value, SubE
     let count = subs::node_count(&conn, id).map_err(db_error)?;
     drop(conn);
     emit_changed(id, "enabled", count);
+    log::info!("订阅启停 id={id} enabled={enabled}");
     Ok(value)
 }
 
 // ---------- 刷新 ----------
 
+/// 手动/定时共用的收尾日志：只输出状态与原因，绝不含 URL。
+fn log_refresh_done(id: &str, trigger: &str, outcome: &Value) {
+    let state = outcome["state"].as_str().unwrap_or("unknown");
+    if state == subs::RESULT_UNCHANGED {
+        log::debug!(
+            "订阅刷新完成 id={id} trigger={trigger} state=unchanged node_count={}",
+            outcome["node_count"]
+        );
+    } else {
+        log::info!(
+            "订阅刷新完成 id={id} trigger={trigger} state={state} node_count={} added={} removed={} renamed={} reason={}",
+            outcome["node_count"],
+            outcome["added"],
+            outcome["removed"],
+            outcome["renamed"],
+            outcome["reason"].as_str().unwrap_or("-"),
+        );
+    }
+}
+
 pub async fn refresh(store: &Store, id: &str) -> Result<Value, SubError> {
-    refresh_with(store, id, now_ms(), |url, etag| async move {
+    refresh_with_trigger(store, id, now_ms(), "manual", |url, etag| async move {
         crate::public_http::get(&url, etag.as_deref(), MAX_BYTES).await
     })
     .await
 }
 
-/// 可注入 fetcher：测试不联网。
+/// 后台定时任务入口：与手动共用实现，只在日志 trigger 上区分。
+pub async fn refresh_scheduled(store: &Store, id: &str) -> Result<Value, SubError> {
+    refresh_with_trigger(store, id, now_ms(), "scheduled", |url, etag| async move {
+        crate::public_http::get(&url, etag.as_deref(), MAX_BYTES).await
+    })
+    .await
+}
+
+/// 可注入 fetcher：测试不联网（生产路径走 refresh / refresh_scheduled）。
+#[cfg(test)]
 pub(crate) async fn refresh_with<F, Fut>(
     store: &Store,
     id: &str,
     now: i64,
+    fetch: F,
+) -> Result<Value, SubError>
+where
+    F: Fn(String, Option<String>) -> Fut,
+    Fut: Future<Output = Result<crate::public_http::PublicResponse, String>>,
+{
+    refresh_with_trigger(store, id, now, "manual", fetch).await
+}
+
+pub(crate) async fn refresh_with_trigger<F, Fut>(
+    store: &Store,
+    id: &str,
+    now: i64,
+    trigger: &'static str,
     fetch: F,
 ) -> Result<Value, SubError>
 where
@@ -322,6 +372,7 @@ where
     let Some(_guard) = begin_refresh(id) else {
         return Err(SubError::conflict());
     };
+    log::debug!("订阅刷新开始 id={id} trigger={trigger}");
 
     // 1. URL 只从 secrets.enc 取；解不开就记 invalid，节点不动。
     let url = match crate::secrets::get_secret(&sub.url_ref) {
@@ -330,7 +381,7 @@ where
             record_failure(store, &sub.id, subs::RESULT_INVALID, Some("secret_unavailable"), now);
             let count = node_count(store, &sub.id);
             emit_changed(&sub.id, "refreshed", count);
-            return Ok(outcome_json(
+            let outcome = outcome_json(
                 subs::RESULT_INVALID,
                 count,
                 0,
@@ -339,7 +390,9 @@ where
                 false,
                 None,
                 Some("secret_unavailable"),
-            ));
+            );
+            log_refresh_done(&sub.id, trigger, &outcome);
+            return Ok(outcome);
         }
     };
 
@@ -348,7 +401,7 @@ where
         record_failure(store, &sub.id, subs::RESULT_INVALID, Some("invalid_url"), now);
         let count = node_count(store, &sub.id);
         emit_changed(&sub.id, "refreshed", count);
-        return Ok(outcome_json(
+        let outcome = outcome_json(
             subs::RESULT_INVALID,
             count,
             0,
@@ -357,7 +410,9 @@ where
             false,
             None,
             Some("invalid_url"),
-        ));
+        );
+        log_refresh_done(&sub.id, trigger, &outcome);
+        return Ok(outcome);
     }
 
     // 2. 条件请求：304 直接算 unchanged。
@@ -368,7 +423,7 @@ where
             record_failure(store, &sub.id, subs::RESULT_OFFLINE, Some(reason), now);
             let count = node_count(store, &sub.id);
             emit_changed(&sub.id, "refreshed", count);
-            return Ok(outcome_json(
+            let outcome = outcome_json(
                 subs::RESULT_OFFLINE,
                 count,
                 0,
@@ -377,7 +432,9 @@ where
                 false,
                 None,
                 Some(reason),
-            ));
+            );
+            log_refresh_done(&sub.id, trigger, &outcome);
+            return Ok(outcome);
         }
     };
     if response.status == 304 {
@@ -413,7 +470,7 @@ where
             record_failure(store, &sub.id, subs::RESULT_INVALID, Some(reason), now);
             let count = node_count(store, &sub.id);
             emit_changed(&sub.id, "refreshed", count);
-            return Ok(outcome_json(
+            let outcome = outcome_json(
                 subs::RESULT_INVALID,
                 count,
                 0,
@@ -422,7 +479,9 @@ where
                 false,
                 None,
                 Some(reason),
-            ));
+            );
+            log_refresh_done(&sub.id, trigger, &outcome);
+            return Ok(outcome);
         }
     };
     let hash = subs::content_hash(&parsed);
@@ -442,7 +501,7 @@ where
             subs::node_count(&conn, &sub.id).unwrap_or(0)
         };
         emit_changed(&sub.id, "refreshed", count);
-        return Ok(outcome_json(
+        let outcome = outcome_json(
             subs::RESULT_UNCHANGED,
             count,
             0,
@@ -451,7 +510,9 @@ where
             false,
             None,
             None,
-        ));
+        );
+        log_refresh_done(&sub.id, trigger, &outcome);
+        return Ok(outcome);
     }
 
     // 5. 数据事务：任何一步失败整体回滚，节点不变。
@@ -483,6 +544,7 @@ where
             delete_secrets(&new_refs);
             // 数据事务失败：失败记录另开小事务写，保证留痕。
             record_failure(store, &sub.id, subs::RESULT_INVALID, Some("local_write"), now);
+            log::warn!("订阅刷新失败 id={} trigger={trigger} reason=local_write", sub.id);
             return Err(SubError::internal());
         }
     };
@@ -495,7 +557,7 @@ where
     emit_nodes_changed(store, "subscription_refreshed", &applied.changed_ids);
     emit_changed(&sub.id, "refreshed", applied.node_count);
 
-    Ok(outcome_json(
+    let outcome = outcome_json(
         subs::RESULT_UPDATED,
         applied.node_count,
         applied.added,
@@ -504,7 +566,9 @@ where
         applied.current_changed,
         applied.replacement_name.as_deref(),
         None,
-    ))
+    );
+    log_refresh_done(&sub.id, trigger, &outcome);
+    Ok(outcome)
 }
 
 // ---------- 新建 ----------
@@ -597,6 +661,11 @@ where
     }
     emit_nodes_changed(store, "subscription_created", &applied.changed_ids);
     emit_changed(&id, "created", applied.node_count);
+    // 名字是用户输入或 URL host，不是完整地址。
+    log::info!(
+        "订阅已创建 id={id} name={display_name} node_count={} trigger=manual",
+        applied.node_count
+    );
 
     get_json(store, &id)
 }
@@ -650,26 +719,27 @@ pub fn delete(store: &Store, id: &str) -> Result<Value, SubError> {
         }
 
         subs::delete_row(&tx, id)?;
-        let (_, replacement_name, updated_configs) = crate::community_nodes::reconcile_current(
-            &tx,
-            std::slice::from_ref(&global_id),
-            &previous,
-            &previous_names,
-            active_id.as_ref(),
-        )?;
+        let (removed_name, replacement_name, updated_configs) =
+            crate::community_nodes::reconcile_current(
+                &tx,
+                std::slice::from_ref(&global_id),
+                &previous,
+                &previous_names,
+                active_id.as_ref(),
+            )?;
         tx.commit()?;
         Ok((
             removed_nodes,
             kept_nodes,
             removed_refs,
             replacement_name,
-            None,
+            removed_name,
             updated_configs,
             changed_ids,
         ))
     })();
 
-    let (removed_nodes, kept_nodes, removed_refs, replacement_name, _removed_name, updated_configs, changed_ids) =
+    let (removed_nodes, kept_nodes, removed_refs, replacement_name, removed_name, updated_configs, changed_ids) =
         result.map_err(db_error)?;
     drop(conn);
     delete_secrets(&removed_refs);
@@ -679,6 +749,18 @@ pub fn delete(store: &Store, id: &str) -> Result<Value, SubError> {
     }
     emit_nodes_changed(store, "subscription_deleted", &changed_ids);
     emit_changed(id, "deleted", 0);
+    if !updated_configs.is_empty() {
+        log::info!(
+            "当前节点回落 id={id} from={} to={}",
+            removed_name.as_deref().unwrap_or("-"),
+            replacement_name.as_deref().unwrap_or("-"),
+        );
+    }
+    log::info!(
+        "订阅已删除 id={id} removed_nodes={removed_nodes} kept_nodes={kept_nodes} current_node_changed={} replacement={}",
+        !updated_configs.is_empty(),
+        replacement_name.as_deref().unwrap_or("-"),
+    );
 
     Ok(json!({
         "removed_nodes": removed_nodes,
@@ -767,13 +849,18 @@ fn apply_tx(
                 let shared_elsewhere = subs::subscribers_of_node(tx, &row.id)?
                     .iter()
                     .any(|other| other != subscription_id);
-                if shared_elsewhere {
-                    // 跨订阅密码冲突：先到先得，后到的刷新不改密码。
+                // 本订阅已拥有这个关联时照常写密码（服务商轮换密码后能自愈）；
+                // 只有「首次采纳且已被别的订阅引用」才沿用先到先得。
+                if shared_elsewhere && own_link.is_none() {
                     log::warn!(
-                        "[subscriptions] 节点已被多个订阅引用，沿用先到凭据 id={subscription_id} key={key}"
+                        "[subscriptions] 节点已被其他订阅引用，沿用先到凭据 id={subscription_id} key={key}"
                     );
                 } else {
                     crate::secrets::set_secret(&row.password_ref, &node.password)?;
+                }
+                // 孤儿节点（没有任何配置关联）被采纳时挂回全局配置，否则切不过去。
+                if configs::config_ids_for_node(tx, &row.id)?.is_empty() {
+                    configs::attach_node(tx, &global.id, &row.id)?;
                 }
                 if let Some(link) = &own_link {
                     if let Some(old_remote) = link.remote_name.as_deref() {
@@ -842,7 +929,7 @@ fn apply_tx(
     }
 
     // 当前节点被删：复用 community 的回落规则；只写库、不停运行时（下一次连接生效）。
-    let (_, replacement_name, updated_configs) =
+    let (removed_name, replacement_name, updated_configs) =
         crate::community_nodes::reconcile_current(
             tx,
             std::slice::from_ref(&global.id),
@@ -850,6 +937,13 @@ fn apply_tx(
             &previous_names,
             active_id.as_ref(),
         )?;
+    if !updated_configs.is_empty() {
+        log::info!(
+            "当前节点回落 id={subscription_id} from={} to={}",
+            removed_name.as_deref().unwrap_or("-"),
+            replacement_name.as_deref().unwrap_or("-"),
+        );
+    }
 
     // 首次导入与刷新一样不自动选当前节点（与 NodeImport URL 路径一致），由用户自己选。
     if record_success {
@@ -911,9 +1005,14 @@ pub(crate) fn is_due(last_checked_at: i64, now: i64, interval_minutes: u16) -> b
 }
 
 /// 定时任务起跑前再确认一次：从「列出到期」到任务真正开始之间，用户可能刚停用。
-pub fn is_enabled(store: &Store, id: &str) -> bool {
+/// 读库失败不是「停用」，要由调用方单独记 warn。
+pub fn is_enabled(store: &Store, id: &str) -> Result<bool, SubError> {
     let conn = store.conn();
-    matches!(subs::get(&conn, id), Ok(Some(sub)) if sub.enabled)
+    match subs::get(&conn, id) {
+        Ok(Some(sub)) => Ok(sub.enabled),
+        Ok(None) => Ok(false),
+        Err(error) => Err(db_error(error)),
+    }
 }
 
 /// 这一轮该刷新的订阅 id。只读库、读完立刻释放连接，供后台循环每分钟调用。
@@ -1428,6 +1527,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_adopted_orphan_without_config_bindings_is_attached_to_the_global_config() {
+        let _guard = secrets_guard();
+        let store = store();
+        let key = subs::remote_key("1.1.1.1", 8388, "aes-256-gcm");
+        let node_id = crate::nodes::node_id(configs::SOURCE_URL, &key);
+        let password_ref = crate::nodes::password_ref(&node_id);
+        crate::secrets::set_secret(&password_ref, "pw-orphan").unwrap();
+        {
+            // 只有节点行，没有任何 config_nodes 关联。
+            let conn = store.conn();
+            configs::upsert_node(
+                &conn,
+                &configs::NewNode {
+                    id: &node_id,
+                    name: "orphan",
+                    server: "1.1.1.1",
+                    port: 8388,
+                    method: "aes-256-gcm",
+                    password_ref: &password_ref,
+                    source: configs::SOURCE_URL,
+                    source_key: &key,
+                },
+            )
+            .unwrap();
+            let global = configs::ensure_global(&conn).unwrap().0;
+            assert!(
+                configs::list_nodes(&conn, &global.id).unwrap().is_empty(),
+                "前提：节点还没挂到任何配置"
+            );
+        }
+
+        create_one(&store, body(&[("new name", "1.1.1.1", 8388, "pw-orphan")]), None)
+            .await
+            .unwrap();
+
+        {
+            let conn = store.conn();
+            let global = configs::global(&conn).unwrap().unwrap();
+            let attached = configs::list_nodes(&conn, &global.id).unwrap();
+            assert_eq!(attached.len(), 1, "采纳时挂回全局配置，节点组里切得到");
+            assert_eq!(attached[0].id, node_id);
+        }
+    }
+
+    #[tokio::test]
     async fn a_disabled_subscription_can_still_be_refreshed_manually() {
         let _guard = secrets_guard();
         let store = store();
@@ -1464,6 +1608,33 @@ mod tests {
             crate::secrets::get_secret(&node.password_ref).unwrap().as_deref(),
             Some("pw-first"),
             "先到的密码胜出，后到的订阅不改写"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_shared_node_follows_the_owning_subscriptions_password_rotation() {
+        let _guard = secrets_guard();
+        let store = store();
+        let detail = create_one(&store, body(&[("x", "1.1.1.1", 8388, "pw1")]), None)
+            .await
+            .unwrap();
+        let id = detail["id"].as_str().unwrap().to_string();
+        let node_id = detail["nodes"][0]["node_id"].as_str().unwrap().to_string();
+        // 第二个订阅采纳同一节点（共享）：首次采纳沿用先到凭据。
+        create_one(&store, body(&[("x", "1.1.1.1", 8388, "pw1")]), None)
+            .await
+            .unwrap();
+
+        let outcome = refresh_once(&store, &id, body(&[("x", "1.1.1.1", 8388, "pw2")]), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome["state"], "updated", "密码变了，哈希推进");
+        assert_eq!(
+            crate::secrets::get_secret(&crate::nodes::password_ref(&node_id))
+                .unwrap()
+                .as_deref(),
+            Some("pw2"),
+            "本订阅已拥有该关联：共享节点也跟随密码轮换"
         );
     }
 
@@ -1750,6 +1921,43 @@ mod tests {
     }
 
     #[test]
+    fn the_periodic_gate_lists_only_due_enabled_subscriptions() {
+        let store = store();
+        {
+            let conn = store.conn();
+            for id in ["sub_due", "sub_off", "sub_fresh"] {
+                subs::insert(
+                    &conn,
+                    &subs::NewSubscription {
+                        id,
+                        name: id,
+                        url_ref: &subs::url_ref(id),
+                    },
+                )
+                .unwrap();
+            }
+        }
+        set_enabled(&store, "sub_off", false).unwrap();
+        {
+            let conn = store.conn();
+            // 一分钟前刚成功检查过：30 分钟档还没到期。
+            subs::record_success(&conn, "sub_fresh", subs::RESULT_UNCHANGED, None, None, 1_000)
+                .unwrap();
+        }
+
+        let now = 1_000 + 60_000;
+        assert_eq!(
+            due_subscription_ids(&store, now, 30),
+            vec!["sub_due".to_string()],
+            "停用的、未到期的都跳过；从未尝试的到期"
+        );
+        assert!(
+            due_subscription_ids(&store, now, 0).is_empty(),
+            "0 档永不自动刷新"
+        );
+    }
+
+    #[test]
     fn the_periodic_gate_skips_a_disabled_subscription() {
         let store = store();
         {
@@ -1764,9 +1972,9 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(is_enabled(&store, "sub_a"));
+        assert!(is_enabled(&store, "sub_a").unwrap());
         set_enabled(&store, "sub_a", false).unwrap();
-        assert!(!is_enabled(&store, "sub_a"));
-        assert!(!is_enabled(&store, "sub_missing"));
+        assert!(!is_enabled(&store, "sub_a").unwrap());
+        assert!(!is_enabled(&store, "sub_missing").unwrap());
     }
 }

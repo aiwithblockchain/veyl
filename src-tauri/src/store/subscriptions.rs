@@ -409,6 +409,18 @@ mod tests {
     }
 
     #[test]
+    fn list_enabled_skips_disabled_subscriptions() {
+        let store = store();
+        let conn = store.conn();
+        insert(&conn, &NewSubscription { id: "sub_a", name: "A", url_ref: &url_ref("sub_a") }).unwrap();
+        insert(&conn, &NewSubscription { id: "sub_b", name: "B", url_ref: &url_ref("sub_b") }).unwrap();
+        set_enabled(&conn, "sub_b", false).unwrap();
+        let enabled: Vec<String> =
+            list_enabled(&conn).unwrap().into_iter().map(|sub| sub.id).collect();
+        assert_eq!(enabled, vec!["sub_a"]);
+    }
+
+    #[test]
     fn links_round_trip_in_position_order_and_count_per_subscription() {
         let store = store();
         let conn = store.conn();

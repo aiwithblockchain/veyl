@@ -853,6 +853,7 @@ export function ConnectionStage({
   const manualEntries = customEntries.filter(
     ({ node }) =>
       node.source === "manual" ||
+      // 首载中先不把 url 节点放进手动组，避免订阅节点闪一份带删除入口的行。
       (!managedNodeIds.has(node.node_id) &&
         !(subsFirstLoad && node.source === "url")),
   );
@@ -1487,6 +1488,25 @@ export function ConnectionStage({
   );
 
   /** 订阅组的元信息：节点数 + 上次成功更新时间；失败态把原因放 title。 */
+  /** 失败 reason → 人话：状态点 title 与刷新提示共用同一套。 */
+  const subscriptionReasonText = (reason: string | null | undefined): string => {
+    switch (reason) {
+      case "timeout":
+      case "offline":
+      case "fetch_failed":
+        return t("console.subscription.reason.network");
+      case "secret_unavailable":
+        return t("console.subscription.reason.secret");
+      case "invalid_url":
+        return t("console.subscription.reason.invalidUrl");
+      case "not_subscription":
+      case "not_node_text":
+        return t("console.subscription.reason.content");
+      default:
+        return t("console.subscription.reason.unknown");
+    }
+  };
+
   const subscriptionMeta = (
     sub: SubscriptionSummary,
   ): { text: string; title?: string; tone: "ok" | "warn" | "idle" } => {
@@ -1496,7 +1516,7 @@ export function ConnectionStage({
     if (sub.last_result === "offline" || sub.last_result === "invalid") {
       return {
         text: t("console.subscription.metaFailed"),
-        title: sub.last_reason ?? undefined,
+        title: subscriptionReasonText(sub.last_reason),
         tone: "warn",
       };
     }
@@ -1591,12 +1611,22 @@ export function ConnectionStage({
     try {
       const data = await subscriptions.remove(id);
       setSubDialog(null);
-      setSubNotice(
+      const parts = [
         t("console.subscription.deleted", {
           removed: data.removed_nodes,
           kept: data.kept_nodes,
         }),
-      );
+      ];
+      if (data.current_node_changed) {
+        parts.push(
+          data.replacement_node_name !== null
+            ? t("console.subscription.currentSwitched", {
+                name: data.replacement_node_name,
+              })
+            : t("console.subscription.currentCleared"),
+        );
+      }
+      setSubNotice(parts.join(" "));
     } catch (error) {
       setSubError(subscriptionErrorMessage(error));
     } finally {
@@ -1610,24 +1640,37 @@ export function ConnectionStage({
     try {
       const data = await subscriptions.refresh(id);
       if (data === null) {
-        // CONFLICT / refresh_in_progress：已经在更新，界面等事件把列表带回来。
-        setSubNotice(t("console.subscription.refreshing"));
+        // CONFLICT / refresh_in_progress：已经在更新，行内会显示「更新中」；
+        // 事件回来后列表会重拉，不再留一条永远不消失的提示。
         return;
       }
+      const parts: string[] = [];
       if (data.state === "updated") {
-        setSubNotice(
+        parts.push(
           t("console.subscription.updated", {
             added: data.added,
             removed: data.removed,
           }),
         );
       } else if (data.state === "unchanged") {
-        setSubNotice(t("console.subscription.unchanged"));
-      } else if (data.state === "offline") {
-        setSubNotice(t("console.subscription.offline"));
+        parts.push(t("console.subscription.unchanged"));
       } else {
-        setSubNotice(t("console.subscription.invalid"));
+        parts.push(
+          t("console.subscription.updateFailed", {
+            reason: subscriptionReasonText(data.reason),
+          }),
+        );
       }
+      if (data.current_node_changed) {
+        parts.push(
+          data.replacement_node_name !== null
+            ? t("console.subscription.currentSwitched", {
+                name: data.replacement_node_name,
+              })
+            : t("console.subscription.currentCleared"),
+        );
+      }
+      setSubNotice(parts.join(" "));
     } catch (error) {
       setSubNotice(subscriptionErrorMessage(error));
     }
@@ -1727,6 +1770,11 @@ export function ConnectionStage({
             </button>
           </p>
         ) : null}
+        {subNotice !== null ? (
+          <p className="stage-subgroup__notice" role="status">
+            {subNotice}
+          </p>
+        ) : null}
         {subscriptions.list.length > 0 ? (
           <section
             className="stage-subgroup"
@@ -1744,16 +1792,14 @@ export function ConnectionStage({
                 {t("console.subscription.add")}
               </button>
             </header>
-            {subNotice !== null ? (
-              <p className="stage-subgroup__notice" role="status">
-                {subNotice}
-              </p>
-            ) : null}
             {subscriptions.details.map((sub) => {
               const meta = subscriptionMeta(sub);
               const open = !collapsedSubs.has(sub.id);
               const busy = subscriptions.pending === sub.id;
-              const nodes = sub.nodes.filter((node) => matches(node.name));
+              const detailFailed = subscriptions.failedDetails.has(sub.id);
+              const nodes = detailFailed
+                ? []
+                : sub.nodes.filter((node) => matches(node.name));
               return (
                 <div className="stage-sub" key={sub.id}>
                   <div className="stage-sub__head">
@@ -1830,10 +1876,14 @@ export function ConnectionStage({
                               disabled={busy}
                               onClick={() => {
                                 setSubMenuFor(null);
-                                void subscriptions.setEnabled(
-                                  sub.id,
-                                  !sub.enabled,
-                                );
+                                setSubNotice(null);
+                                void subscriptions
+                                  .setEnabled(sub.id, !sub.enabled)
+                                  .catch((error) =>
+                                    setSubNotice(
+                                      subscriptionErrorMessage(error),
+                                    ),
+                                  );
                               }}
                             >
                               {sub.enabled
@@ -1867,7 +1917,11 @@ export function ConnectionStage({
                     </span>
                   </div>
                   {open ? (
-                    nodes.length > 0 ? (
+                    detailFailed ? (
+                      <p className="stage-group-empty">
+                        {t("console.subscription.detailFailed")}
+                      </p>
+                    ) : nodes.length > 0 ? (
                       <div
                         className="stage-sub__nodes"
                         role="listbox"
@@ -1909,7 +1963,14 @@ export function ConnectionStage({
           </header>
           {visibleManual.length > 0 ? (
             <div role="listbox" aria-label={t("console.group.manual")}>
-              {visibleManual.map((entry) => renderNode(entry))}
+              {visibleManual.map((entry) =>
+                renderNode(
+                  entry,
+                  // 详情失败时 url 节点可能归错组：先不给删除入口，孤儿节点也仍可见。
+                  entry.node.source === "url" &&
+                    subscriptions.failedDetails.size > 0,
+                ),
+              )}
             </div>
           ) : query === "" ? (
             <p className="stage-group-empty">
