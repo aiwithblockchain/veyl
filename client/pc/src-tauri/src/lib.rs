@@ -52,8 +52,9 @@ pub fn run() {
                 let handle = app.handle().clone();
                 state.connection.set_observer(std::sync::Arc::new(move |snapshot| {
                     let _ = handle.emit("connection-changed", snapshot.clone());
-                    // 菜单栏图标与界面同源：同一个快照推两处。
+                    // 菜单栏与界面同源：同一个快照推图标与菜单可用状态。
                     lifecycle::apply_tray_state(&handle, lifecycle::tray_state_of(&snapshot.state));
+                    lifecycle::apply_menu_state(&handle, &snapshot.state);
                 }));
             }
             app.manage(state);
@@ -100,6 +101,15 @@ pub fn run() {
                 return;
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // 退出流程里的关闭不要拦：否则会挡住 quit 的最后一步。
+                let shutting_down = window
+                    .app_handle()
+                    .state::<state::AppState>()
+                    .shutdown_started
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                if shutting_down {
+                    return;
+                }
                 api.prevent_close();
                 lifecycle::hide_main_window(window.app_handle());
             }
@@ -108,7 +118,9 @@ pub fn run() {
         .expect("veyl-cli: failed to build app");
 
     app.run(|handle, event| match event {
-        // macOS 上点 Dock 图标唤回：窗口还在、只是被隐藏时重新显示。
+        // Dock 图标只在窗口可见期间存在（隐藏时切了 Accessory，见
+        // `hide_main_window`），所以这条通常走不到；保留它是为了将来若改为
+        // 常驻 Dock 图标时仍能唤回窗口。
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen {
             has_visible_windows: false,

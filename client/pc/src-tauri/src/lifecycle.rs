@@ -8,6 +8,7 @@
 //! - macOS 隐藏窗口时把激活策略切到 `Accessory`，显示时切回 `Regular`。
 
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -21,6 +22,12 @@ use crate::state::AppState;
 pub const TRAY_ID: &str = "veyl-cli-tray";
 /// 托盘动作失败时发给界面的错误事件（载荷与命令错误同形）。
 pub const EVENT_ACTION_ERROR: &str = "action-error";
+
+/// 菜单项句柄：连接状态变了要跟着启停，不能永远可点。
+pub struct TrayMenu {
+    connect: MenuItem<tauri::Wry>,
+    disconnect: MenuItem<tauri::Wry>,
+}
 pub const MAIN_WINDOW: &str = "main";
 const ICON_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -74,7 +81,28 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(true)
         .on_menu_event(move |_tray, event| on_menu_event(&handle, event.id().as_ref()))
         .build(app)?;
+    app.manage(TrayMenu { connect, disconnect });
     Ok(())
+}
+
+/// 连接、断开两个菜单项该不该可点。
+///
+/// 连接中/断开中两个都点不了，避免点了只拿到 `BUSY`；Failed 允许重连，
+/// 也允许断开清一次状态。
+fn menu_enabled(state: &ConnectionState) -> (bool, bool) {
+    match state {
+        ConnectionState::Connected { .. } => (false, true),
+        ConnectionState::Connecting { .. } | ConnectionState::Disconnecting => (false, false),
+        ConnectionState::Failed { .. } => (true, true),
+        ConnectionState::Idle => (true, false),
+    }
+}
+
+pub fn apply_menu_state(app: &AppHandle, state: &ConnectionState) {
+    let (connect, disconnect) = menu_enabled(state);
+    let menu = app.state::<TrayMenu>();
+    let _ = menu.connect.set_enabled(connect);
+    let _ = menu.disconnect.set_enabled(disconnect);
 }
 
 fn on_menu_event(app: &AppHandle, id: &str) {
@@ -132,11 +160,24 @@ fn tray_icon(state: TrayState) -> tauri::Result<Image<'static>> {
     Image::from_bytes(bytes)
 }
 
+/// 托盘图标的更新序号：后发起的更新才算数，快速切换时不会被旧任务盖回去。
+static TRAY_ICON_SEQ: Mutex<u64> = Mutex::new(0);
+
 /// 换图标。Tauri 的 setter 会阻塞主线程，放到阻塞线程并限时。
 pub fn apply_tray_state(app: &AppHandle, state: TrayState) {
+    let seq = {
+        let mut latest = TRAY_ICON_SEQ.lock().unwrap_or_else(|p| p.into_inner());
+        *latest += 1;
+        *latest
+    };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let task = tauri::async_runtime::spawn_blocking(move || {
+            // 在锁里比较并设置：保证最后一次更新赢，不会出现「先发的后完成」。
+            let latest = TRAY_ICON_SEQ.lock().unwrap_or_else(|p| p.into_inner());
+            if seq != *latest {
+                return;
+            }
             if let Some(tray) = app.tray_by_id(TRAY_ID) {
                 if let Ok(icon) = tray_icon(state) {
                     let _ = tray.set_icon_with_as_template(Some(icon), cfg!(target_os = "macos"));
@@ -258,6 +299,30 @@ mod tests {
             }),
             TrayState::Error
         );
+    }
+
+    #[test]
+    fn menu_items_follow_the_connection_state() {
+        let idle = ConnectionState::Idle;
+        let connecting = ConnectionState::Connecting {
+            config_id: "p1".into(),
+        };
+        let connected = ConnectionState::Connected {
+            config_id: "p1".into(),
+            pid: 1,
+            since: String::new(),
+            node: None,
+        };
+        let failed = ConnectionState::Failed {
+            code: "X".into(),
+            message: "m".into(),
+            reason: String::new(),
+            hint: String::new(),
+        };
+        assert_eq!(menu_enabled(&idle), (true, false));
+        assert_eq!(menu_enabled(&connecting), (false, false));
+        assert_eq!(menu_enabled(&connected), (false, true));
+        assert_eq!(menu_enabled(&failed), (true, true));
     }
 
     #[test]
