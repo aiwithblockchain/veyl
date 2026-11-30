@@ -287,11 +287,11 @@ export default function App() {
 
       <main className="main">
         {view === "settings" ? (
-          <>
+          <div className="settings-page">
             {/* 托盘触发的失败在设置页也要看得见，不能只挂在配置视图上。 */}
             <ErrorNote error={error} onShowLogs={showLogs} />
             <Settings focusLogs={focusLogs} />
-          </>
+          </div>
         ) : (
           <div className="page">
             <ErrorNote error={error} onShowLogs={showLogs} />

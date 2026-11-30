@@ -162,6 +162,8 @@ input {
   padding: 32px 40px;
   overflow-y: auto;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* 连接页版心：与主客户端 connection-stage__col 同一口径，
@@ -170,6 +172,19 @@ input {
   width: clamp(400px, 42%, 520px);
   max-width: 100%;
   margin: 0 auto;
+  flex: none;
+}
+
+/* 设置页：同一条版心，并在主区里垂直居中。内容超过一屏时面板封顶、
+   内部滚动——直接给 auto 边距会因溢出把顶部裁掉。 */
+.settings-page {
+  width: clamp(400px, 42%, 520px);
+  max-width: 100%;
+  max-height: min(86vh, 780px);
+  margin: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ---- 按钮 ---- */
@@ -935,10 +950,12 @@ input {
 /* ---- 设置 ---- */
 
 .settings {
-  max-width: 640px;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 32px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .settings__title {
