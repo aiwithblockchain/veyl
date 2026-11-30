@@ -2512,4 +2512,43 @@ mod tests {
 
         let _ = std::fs::remove_file(&dir);
     }
+
+    #[tokio::test]
+    async fn a_matching_config_stamps_a_singbox_apply_success() {
+        let dir = tmpdir("apply-health-match");
+        let host = Arc::new(FakeHost::new());
+        let d = desired(30412, "1.14.4");
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(d.clone()),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let health = Arc::new(crate::health::Health::new());
+        let (engine, cfg) = engine_watching_health(&dir, host.clone(), control, health.clone());
+        // The config already matches: `apply_if_needed` takes the early return,
+        // so the success stamp has to come from the startup wrapper.
+        host.put_file(
+            &cfg.singbox.config_path,
+            crate::singbox::render_config(30412, &d.password, "aes-256-gcm").into_bytes(),
+        );
+
+        crate::agent::apply_startup_desired(&engine, &d, &health)
+            .await
+            .unwrap();
+
+        let entry = health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == crate::health::HealthKey::SingboxApply)
+            .map(|(_, entry)| entry)
+            .expect("singbox_apply is wired");
+        assert_eq!(entry.count, 0);
+        assert!(
+            entry.last_ok_at > 0,
+            "a node whose config already matched must still show a success"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
