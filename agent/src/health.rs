@@ -33,8 +33,12 @@ pub enum HealthKey {
     /// restart loses the identity and may have to re-enroll.
     IdentityWrite,
     /// `jtis.json` (the consumed business-ticket replay set) could not be
-    /// written. After a restart the old tickets could be replayed.
-    JtiPersist,
+    /// loaded: the file is corrupt or unreadable. The set starts empty, so the
+    /// 60-second replay window reopens silently unless this row shows it.
+    JtiRead,
+    /// `jtis.json` could not be written. After a restart the old tickets could
+    /// be replayed.
+    JtiWrite,
     /// The metering state file could not be written (disk full, permissions).
     /// The meter keeps running on memory, so without this the table stays green
     /// while a restart loses up to `save_secs` of traffic.
@@ -56,14 +60,15 @@ pub enum HealthKey {
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 11] = [
+    pub const ALL: [HealthKey; 12] = [
         Self::NftRead,
         Self::Report,
         Self::StateRead,
         Self::StateWrite,
         Self::IdentityRead,
         Self::IdentityWrite,
-        Self::JtiPersist,
+        Self::JtiRead,
+        Self::JtiWrite,
         Self::TrafficDeduped,
         Self::AgentAuth,
         Self::SingboxApply,
@@ -81,7 +86,8 @@ impl HealthKey {
         Self::StateWrite,
         Self::IdentityRead,
         Self::IdentityWrite,
-        Self::JtiPersist,
+        Self::JtiRead,
+        Self::JtiWrite,
         Self::TrafficDeduped,
         Self::AgentAuth,
         Self::Logging,
@@ -96,7 +102,8 @@ impl HealthKey {
             Self::StateWrite => "state_write",
             Self::IdentityRead => "identity_read",
             Self::IdentityWrite => "identity_write",
-            Self::JtiPersist => "jti_persist",
+            Self::JtiRead => "jti_read",
+            Self::JtiWrite => "jti_write",
             Self::TrafficDeduped => "traffic_deduped",
             Self::AgentAuth => "agent_auth",
             Self::SingboxApply => "singbox_apply",
@@ -272,8 +279,10 @@ mod tests {
         assert_eq!(HealthKey::StateRead.as_str(), "state_read");
         assert_eq!(HealthKey::IdentityRead.as_str(), "identity_read");
         assert_eq!(HealthKey::IdentityWrite.as_str(), "identity_write");
-        assert_eq!(HealthKey::JtiPersist.as_str(), "jti_persist");
-        assert!(HealthKey::WIRED.contains(&HealthKey::JtiPersist));
+        assert_eq!(HealthKey::JtiRead.as_str(), "jti_read");
+        assert_eq!(HealthKey::JtiWrite.as_str(), "jti_write");
+        assert!(HealthKey::WIRED.contains(&HealthKey::JtiRead));
+        assert!(HealthKey::WIRED.contains(&HealthKey::JtiWrite));
         assert_eq!(HealthKey::StateWrite.as_str(), "state_write");
         assert_eq!(HealthKey::TrafficDeduped.as_str(), "traffic_deduped");
         assert_eq!(HealthKey::AgentAuth.as_str(), "agent_auth");
