@@ -73,6 +73,9 @@ export function Settings({ focusLogs = false }: Props) {
       .get()
       .then(setInfo)
       .catch(async (failure) => setError(await toCommandError(failure)));
+  }, []);
+
+  useEffect(() => {
     void loadLogs(focusLogs ? "singbox" : undefined);
   }, [focusLogs, loadLogs]);
 
@@ -82,6 +85,8 @@ export function Settings({ focusLogs = false }: Props) {
     try {
       await settingsApi.setAutostart(enabled);
       setInfo((current) => (current ? { ...current, autostart: enabled } : current));
+      // 开关是这页自己的动作，日志跟着刷新一次，别让用户再去点「刷新」。
+      void loadLogs(selected?.source);
     } catch (failure) {
       setError(await toCommandError(failure));
     } finally {

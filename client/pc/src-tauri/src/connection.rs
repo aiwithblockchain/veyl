@@ -217,6 +217,7 @@ impl ConnectionManager {
 
     fn fail_with(
         &self,
+        what: &str,
         code: &str,
         message: impl Into<String>,
         reason: impl Into<String>,
@@ -226,7 +227,7 @@ impl ConnectionManager {
             .with_reason(reason)
             .with_hint(hint);
         // 只记错误码：文案可能带内核输出的节点地址，日志里不留（§8 FR-11）。
-        log::warn!("连接失败 code={}", error.code);
+        log::warn!("{what}失败 code={}", error.code);
         self.set_state(ConnectionState::Failed {
             code: error.code.to_string(),
             message: error.message.clone(),
@@ -364,6 +365,7 @@ impl ConnectionManager {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.fail_with(
+                    "连接",
                     error.code,
                     error.message.clone(),
                     error.reason.clone(),
@@ -405,6 +407,7 @@ impl ConnectionManager {
             Ok(reply) => reply,
             Err(error) => {
                 return Err(self.fail_with(
+                    "连接",
                     tun_code(error.code),
                     error.message.clone(),
                     error
@@ -433,6 +436,7 @@ impl ConnectionManager {
                 return Ok(self.snapshot());
             }
             return Err(self.fail_with(
+                "连接",
                 error.code,
                 error.message.clone(),
                 error.reason.clone(),
@@ -553,6 +557,7 @@ impl ConnectionManager {
 
         if let Err(error) = stopped {
             return Err(self.fail_with(
+                "断开",
                 tun_code(error.code),
                 error.message,
                 "",

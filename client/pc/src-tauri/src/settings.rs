@@ -82,7 +82,7 @@ fn source_accepts(source: &str, name: &str) -> bool {
     match source {
         SOURCE_APP => name.starts_with("app-") && name.ends_with(".log"),
         SOURCE_HELPER => name.starts_with("helper.log"),
-        SOURCE_SINGBOX => name == "sing-box.log",
+        SOURCE_SINGBOX => name == "sing-box.log" || name.starts_with("sing-box.log."),
         _ => false,
     }
 }
@@ -146,7 +146,7 @@ fn read_tail(path: &Path, max_lines: usize) -> std::io::Result<Vec<String>> {
 // 命令
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> AppResult<SettingsInfo> {
     let autostart = crate::autostart::is_enabled(&app);
     Ok(SettingsInfo {
@@ -162,7 +162,7 @@ pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> AppResult<Set
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_set_autostart(app: AppHandle, enabled: bool) -> AppResult<()> {
     crate::autostart::set_enabled(&app, enabled).map_err(|message| {
         AppError::new("AUTOSTART_FAILED", format!("没能修改开机自启：{message}"))
@@ -173,12 +173,12 @@ pub fn settings_set_autostart(app: AppHandle, enabled: bool) -> AppResult<()> {
 }
 
 /// 把用户送到能允许 helper 的「登录项与扩展」。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_open_login_items() {
     veyl_tun::privilege::open_login_items();
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn logs_list(app: AppHandle, state: State<'_, AppState>) -> AppResult<Vec<LogFile>> {
     let mut files = list_dir(
         &crate::logging::log_dir(&state.data_dir),
@@ -190,7 +190,7 @@ pub fn logs_list(app: AppHandle, state: State<'_, AppState>) -> AppResult<Vec<Lo
     Ok(files)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn logs_tail(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -210,7 +210,7 @@ pub fn logs_tail(
 }
 
 /// 在系统文件管理器里打开日志目录。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn logs_open_folder(app: AppHandle, state: State<'_, AppState>, source: String) -> AppResult<()> {
     let dir = logs_dir_of(&app, &state, &source)?;
     let _ = std::fs::create_dir_all(&dir);
@@ -259,6 +259,9 @@ mod tests {
         assert!(source_accepts(SOURCE_HELPER, "helper.log.1"));
         assert!(!source_accepts(SOURCE_HELPER, "sing-box.log"));
         assert!(source_accepts(SOURCE_SINGBOX, "sing-box.log"));
+        // 轮转出来的那份也要能看到（helper 保留 1 份）。
+        assert!(source_accepts(SOURCE_SINGBOX, "sing-box.log.1"));
+        assert!(!source_accepts(SOURCE_SINGBOX, "helper.log"));
         assert!(!source_accepts("unknown", "app-2026-11-30.log"));
     }
 

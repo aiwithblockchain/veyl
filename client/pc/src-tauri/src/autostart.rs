@@ -106,7 +106,11 @@ pub fn repair(app: &AppHandle) {
             log::info!("开机自启的登录项已指向新的应用位置");
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::autostart::windows_impl::repair(app);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = app;
     }
@@ -191,13 +195,49 @@ mod windows_impl {
         app.config().identifier.clone()
     }
 
-    pub fn is_enabled(app: &AppHandle) -> bool {
-        let Ok(key) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+    /// 启动项里登记的完整命令行：路径带引号，空格目录不会被拆开。
+    fn command_line(exe: &std::path::Path) -> String {
+        format!("\"{}\"", exe.display())
+    }
+
+    fn registered(app: &AppHandle) -> Option<String> {
+        let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
             .open_subkey(RUN_KEY)
-        else {
+            .ok()?;
+        key.get_value::<String, _>(&value_name(app)).ok()
+    }
+
+    pub fn is_enabled(app: &AppHandle) -> bool {
+        let Some(value) = registered(app) else {
             return false;
         };
-        key.get_value::<String, _>(&value_name(app)).is_ok()
+        match std::env::current_exe() {
+            // 应用被移动后旧路径失效，如实报未开启（与 macOS 分支口径一致）。
+            Ok(exe) => value == command_line(&exe),
+            Err(_) => true,
+        }
+    }
+
+    /// 启动时修一次：上次开着、但 APP 被移动过，把启动项里的路径改到当前位置。
+    pub fn repair(app: &AppHandle) {
+        let Some(value) = registered(app) else {
+            return;
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let expected = command_line(&exe);
+        if value == expected {
+            return;
+        }
+        let Ok(key) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE)
+        else {
+            return;
+        };
+        if key.set_value(&value_name(app), &expected).is_ok() {
+            log::info!("开机自启的启动项已指向新的应用位置");
+        }
     }
 
     pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
@@ -207,7 +247,7 @@ mod windows_impl {
         if enabled {
             let exe = std::env::current_exe()
                 .map_err(|error| format!("定位应用可执行文件失败：{error}"))?;
-            key.set_value(&value_name(app), &format!("\"{}\"", exe.display()))
+            key.set_value(&value_name(app), &command_line(&exe))
                 .map_err(|error| format!("写不了启动项：{error}"))
         } else {
             match key.delete_value(&value_name(app)) {

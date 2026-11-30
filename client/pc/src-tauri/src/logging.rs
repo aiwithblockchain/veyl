@@ -141,20 +141,17 @@ pub fn init(data_dir: &Path) -> Option<PathBuf> {
 }
 
 fn init_in(dir: &Path) -> Option<PathBuf> {
-    let path = log_path(dir);
+    static INSTALLED: Mutex<bool> = Mutex::new(false);
+    // 先判再动文件：第二次调用（测试里多次初始化）不该再建一份空日志。
+    if *INSTALLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) {
+        return None;
+    }
 
     let _ = std::fs::create_dir_all(dir);
     cleanup_old_logs(dir, LOG_KEEP_DAYS);
+    let path = log_path(dir);
 
     let file = OpenOptions::new().create(true).append(true).open(&path).ok();
-
-    static INSTALLED: Mutex<bool> = Mutex::new(false);
-    let mut installed = INSTALLED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if *installed {
-        return None;
-    }
 
     let inner = Inner {
         dir: dir.to_path_buf(),
@@ -174,7 +171,7 @@ fn init_in(dir: &Path) -> Option<PathBuf> {
     }
 
     log::set_max_level(FILE_LEVEL.max(console_level()));
-    *installed = true;
+    *INSTALLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
     Some(path)
 }
 
