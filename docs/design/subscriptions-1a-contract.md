@@ -407,4 +407,4 @@ type SubscriptionChangedPayload = {
 
 留给 1b：
 
-5. 删除订阅且 `removeNodes=true` 时，UI 的二次确认形态。
+5. 删除订阅的二次确认形态（固定连带删除独有节点，需明确告知会影响哪些节点）。
