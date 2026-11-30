@@ -39,10 +39,19 @@ CREATE TABLE subscriptions (
   last_result     TEXT NOT NULL DEFAULT 'never'
                   CHECK (last_result IN ('never','updated','unchanged','offline','invalid')),
   last_reason     TEXT,                         -- 稳定 reason 码，见 §2.5
+  content_hash    TEXT,                         -- 规范化节点集的 sha256；用于 unchanged 判定
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL
 );
 ```
+
+`content_hash` 的计算对象是**规范化节点集**，不是原始响应体（服务商只调整顺序不能算更新）：
+
+1. 解析出节点后按 `(server, port, method)` 排序；
+2. 每个节点拼一行 `server \x1f port \x1f method \x1f password \x1f name`；
+3. 对所有行做 sha256。
+
+密码变化会改变哈希（必须更新）；远端改名也会改变哈希（需要把新名称写进 `remote_name`）。只存哈希，不存节点明文。
 
 - `name` 默认取 URL 的 host（如 `example.com`），可改；允许重名。
 - `url_ref` 只存引用，明文 URL 由 `secrets.enc` 保存；`secrets.enc` 丢失/解不开 → `last_result = invalid`、`last_reason = secret_unavailable`。
@@ -64,11 +73,12 @@ CREATE INDEX idx_subscription_nodes_node ON subscription_nodes(node_id);
 
 ### 2.3 `nodes` 的 URL 来源键
 
-`source = "url"` 的 `source_key` 改为 `sha256(server \x1f port \x1f method)`，**不含名称**。
+`source = "url"` 的 `source_key` 改为 `sha256(server \x1f port \x1f method)`，**不含名称**。这个口径同时作用于订阅刷新与 `NodeImport` 的 URL 路径（两者共用 `add_parsed_nodes` / `nodes::source_key`），不只是新命令。
 
 - `node_id = nod_ + sha256(source \x1f source_key)` 前 16 位，因此远端改名不会换 id；
 - 与 community 的「不含名称」口径一致；seed / manual / owned 的键不变；
-- 现库按既定策略整库重建，不保留旧 url 行，无需兼容旧键（已拍板 2026-11-30）。
+- 现库按既定策略整库重建，不保留旧 url 行，无需兼容旧键（已拍板 2026-11-30）；
+- **同一 endpoint 的合并**：同一 `(server, port, method)` 即使名称或密码不同也只保留一行（`(source, source_key)` 唯一）。同一订阅内重复出现时**首个胜出**并记一条 warn；跨订阅密码不同的冲突按同一规则，后到的刷新不会覆盖先到的密码。这是已知取舍，进验收。
 
 ### 2.4 schema 版本
 
@@ -82,7 +92,7 @@ CREATE INDEX idx_subscription_nodes_node ON subscription_nodes(node_id);
 | `updated` | 刷新成功且有变化 | `null` |
 | `unchanged` | 刷新成功但内容没变（ETag 或内容哈希一致） | `null` |
 | `offline` | 拉取失败，沿用旧节点 | `offline` / `timeout` / `fetch_failed` |
-| `invalid` | 地址不可用或内容不可解析，沿用旧节点 | `secret_unavailable` / `insecure_url` / `invalid_content` / `not_subscription` |
+| `invalid` | 地址不可用或内容不可解析，沿用旧节点 | `secret_unavailable` / `not_subscription` / `not_node_text` |
 
 `last_checked_at` 每次尝试都更新；`last_success_at` 只在 `updated` / `unchanged` 时更新。
 
@@ -148,7 +158,7 @@ type SubscriptionDetail = SubscriptionSummary & {
 `name` 可省略，默认 URL host。行为：
 
 1. 只接受 `https`，否则 `INVALID_ARGUMENT / insecure_url`；
-2. 拉取并解析；失败**不落库**，返回 `UPSTREAM_ERROR / fetch_failed`、`TIMEOUT` 或 `INVALID_ARGUMENT / invalid_content | not_subscription`；
+2. 拉取并解析；失败**不落库**，返回 `UPSTREAM_ERROR / fetch_failed`、`TIMEOUT` 或 `INVALID_ARGUMENT / not_subscription | not_node_text`；
 3. 创建订阅、节点与关联，全部在一个事务里；节点并入全局配置；
 4. 返回 `SubscriptionDetail`。
 
@@ -187,14 +197,15 @@ type SubscriptionRefreshData = {
   renamed: number;                    // 远端改名同步到本地的数量（用户没改过名的）
   current_node_changed: boolean;
   replacement_node_name: string | null;
-  reason: string | null;              // offline / timeout / fetch_failed / invalid_content / not_subscription / secret_unavailable
+  reason: string | null;              // offline / timeout / fetch_failed / not_subscription / not_node_text / secret_unavailable
 };
 ```
 
-- **失败以返回值表达，不报错**：拉取失败、内容无效时返回 `state = offline | invalid`，节点保持原样，只有「订阅不存在」「凭据不可用」「正在刷新」是错误；
+- **失败以返回值表达，不报错**：拉取失败、内容无效、`secrets.enc` 解不开时返回 `state = offline | invalid`，节点保持原样。只有「订阅不存在」与「正在刷新」是错误；
 - 同一订阅同时只允许一个刷新：第二个请求 → `CONFLICT / refresh_in_progress`，`retryable = true`；
+- 停用订阅**允许手动刷新**（只影响定时任务，不影响手动）；返回里不额外带 `enabled`，调用方本来就知道；
 - 只写库，不重建运行配置；
-- 成功后更新 `last_*`、`etag`，并按 §4 的语义更新节点。
+- 成功后更新 `last_*`、`etag`、`content_hash`，并按 §4 的语义更新节点。
 
 ### 3.7 `subscription_delete`
 
@@ -211,8 +222,11 @@ type SubscriptionDeleteData = {
 };
 ```
 
+- `removeNodes` **必填**，不设默认值，避免误删；
 - `removeNodes = false`：只删订阅与关联；节点留在节点池（保持 `source = "url"`，无订阅归属）；
 - `removeNodes = true`：删除只属于该订阅的节点；仍被其他订阅引用的节点只解除关联；
+- 删除节点时**显式清理 `subscription_nodes` 与 `config_nodes`**，再删 `nodes` 行与 `secrets.enc` 里的节点密码（不依赖级联，沿用 `configs::delete` 的先例）；
+- 删订阅时同时删除 `subscription:<id>:url` 密钥；
 - 当前节点被删时按 §4.4 替换；
 - 返回后发事件（§6）。
 
@@ -223,12 +237,14 @@ type SubscriptionDeleteData = {
 ### 4.1 拉取
 
 - 请求带 `If-None-Match: etag`；304 → `unchanged`，不动节点；
-- 200 且内容哈希与上次一致 → `unchanged`；
+- 200 且 `content_hash`（§2.1 的规范化节点集 sha256）与上次一致 → `unchanged`；
 - 解析支持与 `NodeImport` URL 相同（base64 ss、明文 ss、Clash `proxies`、sing-box `outbounds`）。
 
 ### 4.2 匹配
 
 订阅内按 `remote_key = sha256(server \x1f port \x1f method)` 匹配；远端名称只写进 `remote_name`。
+
+同一订阅内出现重复 `remote_key`（同一 endpoint、不同名称或密码）：**首个胜出**，其余跳过并记 warn；`UNIQUE (subscription_id, remote_key)` 兜底。跨订阅的密码冲突按 §2.3 的「先到先得」处理。
 
 ### 4.3 用户改名保留
 
@@ -238,15 +254,19 @@ type SubscriptionDeleteData = {
 
 ### 4.4 当前节点被删
 
-按顺序回落：同订阅第一个可用节点 → 其他来源第一个可用节点 → `null`。回落结果写入 `current_node_id`，返回 `current_node_changed = true` 与 `replacement_node_name`；随后发 `config-changed(updated)`（与 community 回落同一口径）。
+**复用 `community_nodes::reconcile_current`**：全局配置剩余节点列表的第一个（激活配置优先），不按来源挑。该 helper 已经处理「原来的是谁、换成了谁」与 `config-changed(updated)`，订阅刷新直接调用，不另写一套回落顺序。
+
+返回 `current_node_changed = true` 与 `replacement_node_name`；没有剩余节点时为 `null`。
 
 ### 4.5 节点删除与共享
 
 远端消失的节点：删除本订阅关联；若该节点仍被其他订阅引用，保留节点行；否则删除节点行与其 `secrets.enc` 条目。删除节点时一并清理所有配置的 `config_nodes` 关联。
 
-### 4.6 事务
+### 4.6 事务与失败记录
 
-一次刷新 = 一个事务：解析结果确定后，节点新增/更新/删除/关联与 `subscriptions` 的 `last_*` 一起提交；任何一步失败整体回滚，`last_result` 记录失败但节点不变。
+- **数据事务**：解析结果确定后，节点新增/更新/删除/关联与 `subscriptions` 的成功字段（`last_*`、`etag`、`content_hash`）在同一事务提交；任何一步失败整体回滚，节点不变。
+- **失败记录在数据事务之外**：拉取失败、解析失败或数据事务回滚后，另开一个小事务只写 `last_checked_at` / `last_result` / `last_reason`。这是为了让「失败也留痕」不被回滚掉；两者不能放在同一个事务里。
+- 失败记录写不进去只记日志，不阻断返回。
 
 ### 4.7 历史孤儿
 
@@ -260,7 +280,7 @@ type SubscriptionDeleteData = {
 2. 同一订阅与手动刷新共用 in-flight 标记；
 3. 间隔沿用 `server_sync_interval_minutes`；`0` = 只手动；
 4. 失败只更新 `last_*`，不影响其他订阅；
-5. 停用订阅时定时跳过；手动是否允许刷新**待定**（建议允许，并在返回里标明 `enabled = false`）。
+5. 停用订阅时定时跳过；**手动刷新允许**，只影响定时任务。
 
 ---
 
@@ -308,12 +328,14 @@ type SubscriptionChangedPayload = {
 
 | 文件 | 变更 |
 |---|---|
-| `docs/contracts/data-model.md` | §3 `subscriptions` / `subscription_nodes` 两张表；`nodes.source_key` 对 url 的口径；`SCHEMA_VERSION` 7；文档版本 +1 |
-| `docs/contracts/commands.md` | 7 条命令进总表与 §15.5 矩阵；错误码与 reason 登记；版本 +1 |
-| `docs/contracts/events.md` | `subscription-changed`；`node-list-changed` 三个 reason；版本 +1 |
-| `docs/contracts/tools.md` | `NodeImport` 的 `url` / `text` 标 `sensitive`；版本 +1 |
+| `docs/data-model.md`（不是 `docs/contracts/`） | §3.2 两新表、§3.7 `source_key` 对 url 的口径、`SCHEMA_VERSION` 7；文档版本 +1 |
+| `docs/contracts/commands.md` | §2 命令总表与对应章节、错误码/reason、§16 变更记录（版本 2.100.0） |
+| `docs/contracts/events.md` | `subscription-changed`；`node-list-changed` 三个 reason；版本 2.29.0，同步 `runtime/manager.rs` 的 `EVENT_CONTRACT_VERSION` |
+| `docs/contracts/tools.md` | `NodeImport` 的 `url` / `text` 标 `sensitive`；版本 3.48.0，同步 `tools/envelope.rs` 常量与 `boundary_tests.rs` 字面量 |
 | `src-tauri/src/store/migrations/001_init.sql` | 两张新表；`SCHEMA_VERSION` 7 |
-| 代码 | `store/subscriptions.rs`、`subscription` 刷新引擎、`agent/commands.rs` 7 条命令、`lib.rs` 注册 |
+| `src-tauri/src/nodes.rs` | url 来源的 `source_key` 改为不含 name（与订阅共用） |
+| `src-tauri/src/tools/services.rs` | `add_parsed_nodes_on` 按来源选择键公式；URL 导入与订阅共用 |
+| 代码 | `store/subscriptions.rs`、订阅刷新引擎、`agent/commands.rs` 7 条命令、`lib.rs` 注册 |
 
 ---
 
@@ -335,13 +357,27 @@ type SubscriptionChangedPayload = {
 | 12 | `secrets.enc` 丢失 | `invalid / secret_unavailable`，节点不变 |
 | 13 | AI 调 `NodeImport` 带订阅 URL | `args_json` 与预览为 `***` |
 | 14 | 刷新成功但内容未变（ETag / 哈希） | `state=unchanged`，节点不动 |
+| 15 | `subscription_get` 传不存在的 id | `NOT_FOUND / subscription_not_found` |
+| 16 | 新建订阅省略 `name` | 默认名称为 URL host |
+| 17 | 历史孤儿 url 节点与新建订阅同 endpoint | 建立关联，不新建节点行 |
+| 18 | 停用订阅后手动刷新 | 允许，返回正常结果；定时任务跳过 |
+| 19 | 两个订阅同 endpoint、不同密码 | 只一行节点，先到者密码胜出，后到刷新不改密码并记 warn |
+| 20 | 删除订阅 | `subscription:<id>:url` 与独有节点密码从 `secrets.enc` 清除 |
+| 21 | 启停订阅 | 只改 `enabled`，节点与当前节点不变 |
+| 22 | 刷新后节点顺序 | 订阅内按 `position` 保存并返回 |
+| 23 | 同一订阅内重复 endpoint | 首个胜出，其余跳过并记 warn，`added` 不重复计数 |
 
 ---
 
-## 10. 待评审确认
+## 10. 已定与留给 1b 的事项
 
-1. `last_result` / `last_reason` 的枚举是否够用（需要区分 `timeout` 与 `offline` 吗）。
-2. `subscription_update` 是否只允许改名；改地址用删除重建是否可接受。
-3. 停用订阅时是否允许手动刷新（建议允许）。
-4. `node-list-changed` 是否新增三个 reason，或复用 `url_import` + `subscription-changed`。
-5. 删除订阅且 `removeNodes=true` 时，UI 是否还要二次确认（1b 决定）。
+已定（2026-11-30，Mira 评审）：
+
+1. `last_result` / `last_reason` 保留 `timeout` 与 `offline` 两档：超时与不可达对用户是不同动作。
+2. `subscription_update` 只允许改名；改地址 = 删除后重建。
+3. 停用订阅允许手动刷新，只影响定时任务。
+4. `node-list-changed` 新增三个 reason（`subscription_created` / `refreshed` / `deleted`）。
+
+留给 1b：
+
+5. 删除订阅且 `removeNodes=true` 时，UI 的二次确认形态。
