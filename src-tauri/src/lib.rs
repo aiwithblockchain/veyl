@@ -643,7 +643,13 @@ pub fn run() {
                 let handled = handler(invoke);
                 let elapsed = started.elapsed().as_millis();
                 if handled {
-                    log::debug!("命令 {command} {elapsed}ms args={args}");
+                    // runtime_status 是前端每 10 秒一次的轮询，降到 trace 免得刷满；
+                    // 其它命令保持 debug。
+                    if command == "runtime_status" {
+                        log::trace!("命令 {command} {elapsed}ms args={args}");
+                    } else {
+                        log::debug!("命令 {command} {elapsed}ms args={args}");
+                    }
                 } else {
                     log::warn!("命令 {command} 没有对应的处理函数");
                 }
