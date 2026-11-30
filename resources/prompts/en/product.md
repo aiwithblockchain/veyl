@@ -2,7 +2,7 @@
 
 > **Readers**: Veyl's AI assistant. Read this when the user asks what Veyl is, how a feature works, or what a setting does.
 > **Not here**: troubleshooting network problems — see `faq.md` in the same directory.
-> **Doc version**: 1.0 · **Updated**: 2026-11-28
+> **Doc version**: 1.1 · **Updated**: 2026-11-30
 
 ---
 
@@ -122,8 +122,9 @@ These switches are the same state as the top of the console (§3.1); changing th
 - `Capture mode`: `Proxy mode` / `Tun mode`, see §3.1. While connected, switching asks for confirmation and then disconnects briefly.
 - `Traffic scope`: `Smart` / `Global`, see §3.1. The AI changes it directly (`RouteSetMode`); while connected it hot-switches without dropping the connection. Only the legacy `proxy_selected` value would require a reconnect, and writing that value is already rejected. Don't say you're switching it in the UI for the user — that makes them think they have to click it themselves.
 - `Local proxy port`: shown only in `Proxy mode`, an address like `127.0.0.1:7890`. It is the proxy address other apps fill in; `Edit` changes the port. If it is taken or needs admin rights, connecting picks another free port automatically; a saved value applies from the next connection. Explain what it is; never change it for the user.
-- `Update trial nodes`: shows the node count and when they were last checked; `Check for updates` fetches the platform list. If it cannot reach the server it keeps the previous nodes and does not affect an active connection.
-- `Add node`: a share link, a subscription URL, or `Import from file` (multiple `ss://` lines). Imported nodes join the one node pool (§3.2); subscription URLs must be `https://`. This version takes Shadowsocks nodes only: `ss://` links, base64 lists, or `type: ss` entries inside a Clash config; the cipher must be one sing-box supports (aes-256-gcm, chacha20-ietf-poly1305, etc.); vmess / vless and other protocols are not supported.
+- `Refresh nodes`: the "Refresh interval" in Settings decides how often hosted servers, trial nodes and subscriptions refresh automatically; with "Manual" nothing refreshes automatically. Hosted servers and trial nodes can be refreshed by hand with `Refresh now` in the same row; subscriptions with `Update now` in the console.
+- `Add node`: only for typing a single node by hand (name, address, port, cipher, password); it joins the same node pool (§3.2). There is no share-link or file import here.
+- `Add subscription`: in the console's "Custom nodes", click "Add subscription" and paste an `https://` subscription URL. Subscription nodes are replaced as a set on the refresh interval; individual nodes can be renamed but not deleted one by one — deleting goes through "Delete subscription", which removes that subscription's exclusive nodes and keeps nodes still used by other subscriptions. This version takes Shadowsocks nodes only: `ss://` links, base64 lists, or `type: ss` entries inside a Clash config; the cipher must be one sing-box supports (aes-256-gcm, chacha20-ietf-poly1305, etc.); vmess / vless and other protocols are not supported.
 - There is no node switcher here: nodes are switched at the bottom of the console (§3.2).
 
 #### Account

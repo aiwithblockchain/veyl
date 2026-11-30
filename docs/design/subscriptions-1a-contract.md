@@ -1,9 +1,9 @@
 # 订阅 1a 契约草案（数据 + 命令 + 事件）
 
 > 日期：2026-11-30
-> 状态：草案，待 Mira / 架构评审后并入 `commands.md` / `data-model.md` / `events.md`
+> 状态：已评审并并入（2026-11-30）：命令见 `commands.md` 2.100.x，数据见 `data-model.md` 10–11，事件见 `events.md` 2.29.0。1a 已落地（`6b6c535`；文档提交 `9b19d04`，订阅修复 `1e66452`），1b 见 `b6a6a91`，1c 见 `819eef0` 与本文 §5
 > 上游：`docs/design/subscription-and-node-refresh-plan.md`（b051751，评审修订 `41c48ad`）
-> 范围：阶段 1a——订阅数据模型、刷新引擎、Host 命令、事件与契约；**不含 UI（1b）与定时调度（1c）**
+> 范围：阶段 1a——订阅数据模型、刷新引擎、Host 命令、事件与契约；1b（UI）与 1c（定时）已分别落地（`b6a6a91`、`819eef0`），本文只维护 1a 的命令契约与实现说明
 
 ---
 
@@ -78,7 +78,7 @@ CREATE INDEX idx_subscription_nodes_node ON subscription_nodes(node_id);
 - `node_id = nod_ + sha256(source \x1f source_key)` 前 16 位，因此远端改名不会换 id；
 - 与 community 的「不含名称」口径一致；seed / manual / owned 的键不变；
 - 现库按既定策略整库重建，不保留旧 url 行，无需兼容旧键（已拍板 2026-11-30）；
-- **同一 endpoint 的合并**：同一 `(server, port, method)` 即使名称或密码不同也只保留一行（`(source, source_key)` 唯一）。同一订阅内重复出现时**首个胜出**并记一条 warn；跨订阅密码不同的冲突按同一规则，后到的刷新不会覆盖先到的密码。这是已知取舍，进验收。
+- **同一 endpoint 的合并**：同一 `(server, port, method)` 即使名称或密码不同也只保留一行（`(source, source_key)` 唯一）。同一订阅内重复出现时**首个胜出**并记一条 warn；跨订阅密码不同的冲突分两段：**首次采纳不覆盖**——本订阅还没有该节点的关联、而节点已被别的订阅引用时，沿用已有密码（先到先得）；建立关联之后各订阅照常写密码，以**最近成功更新**的订阅为准。
 
 ### 2.4 schema 版本
 
@@ -204,7 +204,7 @@ type SubscriptionRefreshData = {
 };
 ```
 
-- **失败以返回值表达，不报错**：拉取失败、内容无效、`secrets.enc` 解不开时返回 `state = offline | invalid`，节点保持原样。只有「订阅不存在」与「正在刷新」是错误；
+- **失败以返回值表达，不报错**：拉取失败、内容无效、`secrets.enc` 解不开时返回 `state = offline | invalid`，节点保持原样。只有「订阅不存在」「正在刷新」「写库失败」（`INTERNAL / internal`）是错误；
 - 同一订阅同时只允许一个刷新：第二个请求 → `CONFLICT / refresh_in_progress`，`retryable = true`；
 - 停用订阅**允许手动刷新**（只影响定时任务，不影响手动）；返回里不额外带 `enabled`，调用方本来就知道；
 - 只写库，不重建运行配置；
@@ -256,7 +256,7 @@ type SubscriptionDeleteData = {
 
 订阅内按 `remote_key = sha256(server \x1f port \x1f method)` 匹配；远端名称只写进 `remote_name`。
 
-同一订阅内出现重复 `remote_key`（同一 endpoint、不同名称或密码）：**首个胜出**，其余跳过并记 warn；`UNIQUE (subscription_id, remote_key)` 兜底。跨订阅的密码冲突按 §2.3 的「先到先得」处理。
+同一订阅内出现重复 `remote_key`（同一 endpoint、不同名称或密码）：**首个胜出**，其余跳过并记 warn；`UNIQUE (subscription_id, remote_key)` 兜底。跨订阅的密码冲突同样是「首次采纳不覆盖、之后以最近成功更新为准」。
 
 ### 4.3 用户改名保留
 
@@ -293,13 +293,15 @@ type SubscriptionDeleteData = {
 
 ---
 
-## 5. 定时（1c 预留，不在 1a 实现）
+## 5. 定时刷新（1c 已实现，`819eef0`；1a 只做手动）
 
-1. 每个启用的订阅一个独立任务，独立超时、独立失败；
-2. 同一订阅与手动刷新共用 in-flight 标记；
-3. 间隔沿用 `server_sync_interval_minutes`；`0` = 只手动；
-4. 失败只更新 `last_*`，不影响其他订阅；
-5. 停用订阅时定时跳过；**手动刷新允许**，只影响定时任务。
+1. 每个启用的订阅一个独立任务：并发起跑、独立超时、独立失败，一个订阅慢或失败不拖住其他订阅，也不拖住种子与公开节点；
+2. 间隔沿用 `server_sync_interval_minutes`；**`0` = 只手动，完全不自动刷新——启动时也不刷**（这一点与种子 / 公开节点的启动检查不同）；
+3. 到期判据用持久化的 `last_checked_at`：从未尝试（0）视为到期；失败也推进 `last_checked_at`，所以失败不会每分钟重试；`last_success_at` 只记录成功；
+4. 起跑前再确认一次 `enabled`：从「列出到期」到任务真正开始之间被停用的订阅跳过；
+5. 同一订阅与手动刷新共用 per-id in-flight 标记：定时撞上手动时按「跳过」处理，不记失败；
+6. 刷新与手动是同一条实现（`subscriptions::refresh`），失败只更新 `last_*`，不影响其他订阅；
+7. 日志只带订阅 id 与 `state` / `reason`，不出现 URL。
 
 ---
 
@@ -383,7 +385,7 @@ type SubscriptionChangedPayload = {
 | 16 | 新建订阅省略 `name` | 默认名称为 URL host |
 | 17 | 历史孤儿 url 节点与新建订阅同 endpoint | 建立关联，不新建节点行 |
 | 18 | 停用订阅后手动刷新 | 允许，返回正常结果；定时任务跳过 |
-| 19 | 两个订阅同 endpoint、不同密码 | 只一行节点，先到者密码胜出，后到刷新不改密码并记 warn |
+| 19 | 两个订阅同 endpoint、不同密码 | 只一行节点；首次采纳不覆盖已有密码，建立关联后最近成功更新的订阅密码生效 |
 | 20 | 删除订阅 | `subscription:<id>:url` 与独有节点密码从 `secrets.enc` 清除 |
 | 21 | 启停订阅 | 只改 `enabled`，节点与当前节点不变 |
 | 22 | 刷新后节点顺序 | 订阅内按 `position` 保存并返回 |

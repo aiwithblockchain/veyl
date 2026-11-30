@@ -1,6 +1,6 @@
 # 数据模型
 
-> 版本：`10`（对应契约 `commands.md` 2.100.0 / `events.md` 2.29.0 / `tools.md` 3.48.0 / `runtime.md` 2.8.0）
+> 版本：`11`（对应契约 `commands.md` 2.100.1 / `events.md` 2.29.0 / `tools.md` 3.48.0 / `runtime.md` 2.8.0）
 > 日期：2026-11-30
 > 范围：配置、节点、问题、布局，以及它们与 `secrets.enc`、种子缓存的关系
 > 依据：`docs/configs-and-nav.md` §3、§8，`docs/config-execution.md` §6–§10，`docs/issue-management.md` §3、`docs/center-panel.md` §3
@@ -441,9 +441,9 @@ CREATE TABLE subscriptions (
 );
 ```
 
-- `content_hash` 的计算对象是**规范化节点集**而不是原始响应体：解析结果按 `(server, port, method)` 排序，每个节点拼一行 `server \x1f port \x1f method \x1f password \x1f name`，再整体 sha256；顺序调整不算更新，改名或改密码算更新。
+- `content_hash` 的计算对象是**规范化节点集**而不是原始响应体：解析结果按**全序** `(server, port, method, name, password)` 排序（同一 endpoint 在订阅里重复出现、只有名称或密码不同时，只用前三个字段排不出确定顺序，服务商调整顺序就会被误判成更新），每个节点拼一行 `server \x1f port \x1f method \x1f password \x1f name`，再整体 sha256；顺序调整不算更新，改名或改密码算更新。
 - `last_result` 五态见 `docs/design/subscriptions-1a-contract.md` §2.5；`last_checked_at` 每次尝试都更新，`last_success_at` 只在 `updated` / `unchanged` 时更新。
-- 同一订阅同时只允许一个刷新（手动与将来的定时共用 in-flight 标记）。
+- 同一订阅同时只允许一个刷新（手动与定时共用 in-flight 标记）。
 - 订阅 URL 解不开（`secrets.enc` 丢失）→ `last_result = invalid`、`last_reason = secret_unavailable`，不联网、不动节点。
 
 ### 3.14 `subscription_nodes` — 订阅与节点的关联（10 新增）
@@ -465,8 +465,8 @@ CREATE INDEX idx_subscription_nodes_node ON subscription_nodes (node_id);
 
 - 订阅内身份是 `remote_key`，不含名称：远端改名不换 `node_id`，也不丢用户改名（只有 `node.name == 旧 remote_name` 时才跟随新名称）。
 - **整组替换只解除本订阅的关联**；节点行只有在不再被任何订阅引用时才删除。
-- 同一订阅内重复 `remote_key`（同 endpoint 不同名或密码）：首个胜出，其余跳过并记 warn；跨订阅密码冲突先到先得，后到的刷新不改密码。
-- 删除订阅时按 `removeNodes` 决定是否删节点；`false` 时节点留在节点池（`source = 'url'`、无订阅归属）。
+- 同一订阅内重复 `remote_key`（同 endpoint 不同名或密码）：首个胜出，其余跳过并记 warn；跨订阅密码冲突：首次采纳不覆盖已有密码，建立关联后以最近成功更新的订阅为准。
+- 删除订阅一律连带删除只属于该订阅的节点；仍被其他订阅引用的节点只解除关联（没有 `removeNodes` 开关）。
 
 ---
 
@@ -664,6 +664,14 @@ CREATE INDEX idx_subscription_nodes_node ON subscription_nodes (node_id);
 ---
 
 ## 11. 变更记录
+
+### 11（2026-11-30，订阅内容哈希改为全序排序）
+
+| # | 变更 | 类型 |
+|---|---|---|
+| 1 | §3.13 `content_hash` 的排序键由 `(server, port, method)` 改为全序 `(server, port, method, name, password)`：同一 endpoint 在订阅里重复出现、只有名称或密码不同时，旧键排不出确定顺序，服务商调整顺序会被误判成更新。行内容仍是 `server \x1f port \x1f method \x1f password \x1f name`，只存哈希、不存明文。无表结构与 `SCHEMA_VERSION`（仍为 7）变更 | 口径修正 |
+| 2 | §3.13 的刷新并发描述由「将来的定时」改为「定时」：1c 已落地（`819eef0`），间隔沿用 `server_sync_interval_minutes` | 说明 |
+| 3 | §3.14 删除订阅语义改为现行口径：一律连带删除独有节点、共用节点只解除关联，没有 `removeNodes` 开关 | 口径修正 |
 
 ### 订阅实体化（2026-11-30，`SCHEMA_VERSION` 6 → 7）
 
