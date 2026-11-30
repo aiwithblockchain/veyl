@@ -25,6 +25,8 @@ pub const EVENT_ACTION_ERROR: &str = "action-error";
 
 /// 菜单项句柄：连接状态变了要跟着启停，不能永远可点。
 pub struct TrayMenu {
+    /// 只读状态行：菜单打开的第一眼就知道现在是什么状态、哪个节点。
+    status: MenuItem<tauri::Wry>,
     connect: MenuItem<tauri::Wry>,
     disconnect: MenuItem<tauri::Wry>,
 }
@@ -67,11 +69,12 @@ pub fn action_for(id: &str) -> Option<TrayAction> {
 
 /// 建托盘。菜单四项固定，不随状态禁用——命令层本身是幂等的。
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let status = MenuItem::with_id(app, "tray-status", "未连接", false, None::<&str>)?;
     let show = MenuItem::with_id(app, "tray-show", "显示主界面", true, None::<&str>)?;
     let connect = MenuItem::with_id(app, "tray-connect", "连接", true, None::<&str>)?;
     let disconnect = MenuItem::with_id(app, "tray-disconnect", "断开", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "tray-quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &connect, &disconnect, &quit])?;
+    let menu = Menu::with_items(app, &[&status, &show, &connect, &disconnect, &quit])?;
 
     let handle = app.clone();
     TrayIconBuilder::with_id(TRAY_ID)
@@ -81,7 +84,11 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(true)
         .on_menu_event(move |_tray, event| on_menu_event(&handle, event.id().as_ref()))
         .build(app)?;
-    app.manage(TrayMenu { connect, disconnect });
+    app.manage(TrayMenu {
+        status,
+        connect,
+        disconnect,
+    });
     Ok(())
 }
 
@@ -98,9 +105,24 @@ fn menu_enabled(state: &ConnectionState) -> (bool, bool) {
     }
 }
 
+/// 只读状态行：菜单打开的第一眼就知道现在是什么状态、哪个节点。
+fn status_text(state: &ConnectionState) -> String {
+    match state {
+        ConnectionState::Idle => "未连接".to_string(),
+        ConnectionState::Connecting { .. } => "连接中…".to_string(),
+        ConnectionState::Disconnecting => "断开中…".to_string(),
+        ConnectionState::Connected { node, .. } => match node {
+            Some(node) => format!("已连接 · {node}"),
+            None => "已连接".to_string(),
+        },
+        ConnectionState::Failed { .. } => "连接失败".to_string(),
+    }
+}
+
 pub fn apply_menu_state(app: &AppHandle, state: &ConnectionState) {
     let (connect, disconnect) = menu_enabled(state);
     let menu = app.state::<TrayMenu>();
+    let _ = menu.status.set_text(status_text(state));
     let _ = menu.connect.set_enabled(connect);
     let _ = menu.disconnect.set_enabled(disconnect);
 }
@@ -298,6 +320,45 @@ mod tests {
                 hint: String::new(),
             }),
             TrayState::Error
+        );
+    }
+
+    #[test]
+    fn the_status_line_names_the_state_and_node() {
+        assert_eq!(status_text(&ConnectionState::Idle), "未连接");
+        assert_eq!(
+            status_text(&ConnectionState::Connecting {
+                config_id: "p1".into()
+            }),
+            "连接中…"
+        );
+        assert_eq!(status_text(&ConnectionState::Disconnecting), "断开中…");
+        assert_eq!(
+            status_text(&ConnectionState::Connected {
+                config_id: "p1".into(),
+                pid: 1,
+                since: String::new(),
+                node: Some("新加坡".into()),
+            }),
+            "已连接 · 新加坡"
+        );
+        assert_eq!(
+            status_text(&ConnectionState::Connected {
+                config_id: String::new(),
+                pid: 1,
+                since: String::new(),
+                node: None,
+            }),
+            "已连接"
+        );
+        assert_eq!(
+            status_text(&ConnectionState::Failed {
+                code: "X".into(),
+                message: "m".into(),
+                reason: String::new(),
+                hint: String::new(),
+            }),
+            "连接失败"
         );
     }
 
