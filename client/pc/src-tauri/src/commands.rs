@@ -621,7 +621,8 @@ pub async fn profile_set_traffic_scope(
 
     let connected_here = matches!(
         state.connection.snapshot().state,
-        crate::connection::ConnectionState::Connected { config_id, .. } if config_id == id
+        crate::connection::ConnectionState::Connected { config_id, .. }
+            if config_id == id || config_id.is_empty()
     );
     if connected_here {
         state.connection.switch_scope(scope).await?;
@@ -662,7 +663,8 @@ pub async fn profile_set_connect_mode(
     }
     let was_connected_here = matches!(
         &snapshot.state,
-        crate::connection::ConnectionState::Connected { config_id, .. } if config_id == &id
+        crate::connection::ConnectionState::Connected { config_id, .. }
+            if config_id == &id || config_id.is_empty()
     );
 
     let previous = profile.connect_mode;

@@ -125,7 +125,16 @@ pub fn run() {
                     })
                     .await;
                 }
-                state.connection.adopt_existing().await;
+                // 上一次 App 没拆干净时，helper 可能还在跑隧道：把当前配置的
+                // id 与原始配置带上，接手的连接才能继续切换模式 / 流量范围。
+                let active = {
+                    let id = state.store.active_id().ok().flatten();
+                    id.and_then(|id| {
+                        let raw = state.store.read_raw(&id).ok().flatten()?;
+                        Some((id, raw))
+                    })
+                };
+                state.connection.adopt_existing(active).await;
 
                 // FR-9：开了「启动时自动连接」就把当前配置接上。
                 // 上面接手的是上次没拆干净的隧道，那种情况不会再连一次。

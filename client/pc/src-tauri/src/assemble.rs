@@ -257,6 +257,12 @@ pub fn scope_support(config: &Value) -> bool {
     final_is_direct_or_missing || has_rewritable || has_existing
 }
 
+/// 只分析不改写：返回这次装配会用的选择器与目标（给接手隧道、界面判断用）。
+pub fn scope_plan(config: &Value, scope: TrafficScope) -> ScopePlan {
+    let mut probe = config.clone();
+    inject_scope(&mut probe, scope)
+}
+
 fn rules_of(config: &Value) -> &[Value] {
     config
         .get("route")

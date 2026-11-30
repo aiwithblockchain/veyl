@@ -380,7 +380,10 @@ impl ConnectionManager {
     /// helper 只记 pid / Clash / since，不记是哪套配置，所以 `config_id` 留空；
     /// 但控制口就在手边，可以问出当前 selector 和它指向的节点，界面据此显示
     /// 「已连接 · <节点>」，节点切换也才用得上。
-    pub async fn adopt_existing(&self) -> Option<ConnectionSnapshot> {
+    pub async fn adopt_existing(
+        &self,
+        active: Option<(String, String)>,
+    ) -> Option<ConnectionSnapshot> {
         if !matches!(self.inner.lock().unwrap().state, ConnectionState::Idle) {
             return None;
         }
@@ -392,6 +395,21 @@ impl ConnectionManager {
         };
         let since = self.session.connected_since().unwrap_or_default();
 
+        // 接手的隧道不属于「这次点击」，但界面正在看那套配置：把 id 与
+        // 流量范围计划一并记下，切换模式/范围才有对象可操作。
+        let (config_id, selector, scope) = match active {
+            Some((id, raw)) => {
+                let parsed = assemble::parse(&raw).ok();
+                let selector = parsed.as_ref().and_then(selector_of);
+                let scope = parsed
+                    .as_ref()
+                    .map(|config| assemble::scope_plan(config, crate::models::TrafficScope::Smart))
+                    .filter(|plan| plan.supported());
+                (id, selector, scope)
+            }
+            None => (String::new(), None, None),
+        };
+
         {
             let mut inner = self.inner.lock().unwrap();
             // 探测期间可能有别的命令把状态推进了，别覆盖。
@@ -399,8 +417,10 @@ impl ConnectionManager {
                 return None;
             }
             inner.active_mode = Some(ConnectMode::Tun);
+            inner.selector = selector;
+            inner.scope = scope;
             inner.state = ConnectionState::Connected {
-                config_id: String::new(),
+                config_id,
                 pid,
                 since,
                 node: None,
@@ -1780,7 +1800,7 @@ mod tests {
         backend.running_pid.store(4242, Ordering::SeqCst);
         let manager = manager(backend.clone(), &clash);
 
-        let snapshot = manager.adopt_existing().await.expect("应当接手已在跑的隧道");
+        let snapshot = manager.adopt_existing(None).await.expect("应当接手已在跑的隧道");
         match &snapshot.state {
             ConnectionState::Connected {
                 pid, config_id, ..
@@ -1792,7 +1812,7 @@ mod tests {
         }
         assert!(snapshot.uptime_seconds.is_some());
         // 只接手一次。
-        assert!(manager.adopt_existing().await.is_none());
+        assert!(manager.adopt_existing(None).await.is_none());
     }
 
     /// `since` 未知时字段不该出现在快照里——空串是假信息。
@@ -1831,7 +1851,7 @@ mod tests {
         let clash = fake_clash(true);
         let backend = FakeBackend::new(Ok(start_reply(&clash)));
         let manager = manager(backend, &clash);
-        assert!(manager.adopt_existing().await.is_none());
+        assert!(manager.adopt_existing(None).await.is_none());
         assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
     }
 
@@ -1848,7 +1868,7 @@ mod tests {
         });
         let manager = manager(backend.clone(), &clash);
 
-        let snapshot = manager.adopt_existing().await.unwrap();
+        let snapshot = manager.adopt_existing(None).await.unwrap();
         match &snapshot.state {
             ConnectionState::Connected { node, .. } => {
                 assert_eq!(node.as_deref(), Some("悉尼"));
@@ -1866,6 +1886,36 @@ mod tests {
             other => panic!("期望已连接，拿到 {other:?}"),
         }
         assert_eq!(clash.puts.load(Ordering::SeqCst), 1);
+    }
+
+    /// 接手时带上当前配置：模式 / 流量范围命令才有对象可操作。
+    #[tokio::test]
+    async fn adoption_carries_the_active_profile_and_scope_plan() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        *backend.clash.lock().unwrap() = Some(ClashApi {
+            addr: clash.addr.to_string(),
+            secret: "s".into(),
+        });
+        let manager = manager(backend.clone(), &clash);
+
+        let snapshot = manager
+            .adopt_existing(Some(("p1".into(), scoped_config())))
+            .await
+            .unwrap();
+        match &snapshot.state {
+            ConnectionState::Connected { config_id, .. } => assert_eq!(config_id, "p1"),
+            other => panic!("期望已连接，拿到 {other:?}"),
+        }
+
+        // 接手的隧道照样能热切流量范围。
+        manager
+            .switch_scope(crate::models::TrafficScope::Global)
+            .await
+            .unwrap();
+        assert_eq!(*clash.scope_now.lock().unwrap(), "proxy");
     }
 
     /// 退出路径的同步收尾：不依赖 tokio，也必须真的停掉后端。
