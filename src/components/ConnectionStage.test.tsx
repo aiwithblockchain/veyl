@@ -1049,6 +1049,58 @@ describe("连接舞台", () => {
     expect(screen.getByText("有 2 个节点要重新连接后才能测。")).toBeTruthy();
   });
 
+  it("配置过期没测成的自有节点也给「智能诊断」：点进去同步或重连", () => {
+    const onAnalyzeNode = vi.fn();
+    const owned = {
+      ...CONFIG.nodes[0],
+      node_id: "o1",
+      name: "新加坡 1 01",
+      source: "owned" as const,
+    };
+    renderStage({
+      config: {
+        ...CONFIG,
+        node_count: 1,
+        current_node_id: owned.node_id,
+        nodes: [owned],
+      },
+      nodeProbes: probes({
+        finished: probeFinished({ ok: 0, failed: 0, untested: 1 }),
+        results: {
+          o1: {
+            ...untestedProbe("o1"),
+            error: {
+              code: "PROBE_UNAVAILABLE",
+              message: "运行中的配置还是旧凭据，断开重新连接后再测",
+              reason: "running_config_stale",
+            },
+          },
+        },
+      }),
+      onAskAi: vi.fn(),
+      onAnalyzeNode,
+      serverIdForNode: () => "srv_o1",
+      onProbe: () => {},
+    });
+
+    expect(screen.getByText("有 1 个节点要重新连接后才能测。")).toBeTruthy();
+    const rows = within(
+      screen.getByRole("group", { name: "我的服务器" }),
+    ).getAllByRole("option");
+    // 读数仍是「未测」，不冒称测不通。
+    expect(within(rows[0]).getByText("未测")).toBeTruthy();
+    expect(within(rows[0]).queryByRole("button", { name: /问 AI/ })).toBeNull();
+    fireEvent.click(
+      within(rows[0]).getByRole("button", {
+        name: "对新加坡 1 01进行智能诊断",
+      }),
+    );
+    expect(onAnalyzeNode).toHaveBeenCalledWith({
+      serverId: "srv_o1",
+      nodeName: "新加坡 1 01",
+    });
+  });
+
   it("没测成的原因与运行配置无关：仍按原来的「N 个没测成」", () => {
     renderStage({
       nodeProbes: probes({

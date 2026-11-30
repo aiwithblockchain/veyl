@@ -1333,9 +1333,14 @@ export function ConnectionStage({
     // 「测不通 / 未测」是文字不是读数：小一档，但右端仍对齐。
     const msMuted = msState === "bad" || msState === "untested";
     const serverId = serverIdForNode?.(node.node_id) ?? null;
-    /** 自有节点测不通：只给一个「智能分析」。 */
+    /** 没测成不是不通：运行配置里还没有它 / 还是旧凭据，同样要能进诊断去同步或重连。 */
+    const staleConfig =
+      msState === "untested" &&
+      (probe?.error?.reason === "node_not_in_running_config" ||
+        probe?.error?.reason === "running_config_stale");
+    /** 自有节点测不通、或配置过期没测成：只给一个「智能分析」。 */
     const canAnalyze =
-      msState === "bad" &&
+      (msState === "bad" || staleConfig) &&
       !expired &&
       !dangling &&
       node.source === "owned" &&
@@ -1396,11 +1401,11 @@ export function ConnectionStage({
         {canAnalyze ? (
           <span className="stage-node__actions">
             <span
-              className="stage-node__ms is-muted is-bad"
+              className={`stage-node__ms is-muted${msState === "bad" ? " is-bad" : ""}`}
               aria-label={probeBad ? t("console.node.probeFailedAria") : undefined}
               title={probeError || undefined}
             >
-              {t("console.node.unreachable")}
+              {msText}
             </span>
             <button
               type="button"
