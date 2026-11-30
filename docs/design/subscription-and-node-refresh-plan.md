@@ -1,7 +1,7 @@
 # 订阅实体化与节点更新计划
 
 > 日期：2026-11-30
-> 状态：阶段 1（1a / 1b / 1c）已完成，阶段 2 待启动
+> 状态：阶段 1（1a / 1b / 1c）已完成；阶段 2 方案已定，**暂停在用户监督点**（见 §0.1）
 > 决策：先做订阅实体化；`CatalogRefresh` / `DefaultProfileStatus` 的改造延后到阶段 3
 
 ---
@@ -20,8 +20,37 @@
 ### 未完成 / 待办
 
 - 全量 `cargo test --lib` 仍会被并行批次的 `community_nodes` 两个用例死锁卡住（互相等 `Store::conn` 的锁），与本线改动无关。
-- 契约检查剩 1 项与订阅无关的不通过：设置批次提示词引用的「更新试用节点」在 `src/i18n` 里还没有对应用案。
+- 阶段 1 双评审留下的 P2（非阻塞）：坏行计数、短列表整组删除阈值、只支持 Shadowsocks 的界面引导、SCHEMA 7 重建的升级提示、定时运行 K 条订阅的事件放大（已有 350ms 去抖缓解）等。
 - 本计划阶段 2–3。
+
+### 0.1 阶段 2 暂停点（2026-11-30，用户要求暂停监督）
+
+**用户已拍板**：托管节点收进后端调度；阶段 2 的分工如下，**尚未开始实现、未写任何文件**。
+
+已定的设计口径（来自 Evan 的方案与 PM 的四个拍板）：
+
+1. 四类来源（托管 / 试用 / 公共免费 / 订阅）由同一个后台循环调度，同一全局间隔 + 每类开关；公共免费沿用同意状态，不新增开关。
+2. 手动「立即同步」= 新命令 `node_refresh_all`：顺序固定 托管 → 试用 → 公共免费 → 订阅，类间串行、类内独立；订阅 N 条按条独立。
+3. 逐类进度 = 新事件 `node-refresh-progress`（started / finished，`run_id` + `trigger`），手动与定时都发；定时运行也可见。
+4. **0 档统一为「只手动」**：四类含启动检查都不自动跑；§7.29 旧措辞一并改。
+5. 手动遵守每类开关与硬前置：未登录 / 试用过期 / 未同意 → `skipped`，不报错。
+6. 托管持久化 `node_refresh_servers_checked_at`；`progress(finished, source=servers)` 后前端重拉服务器列表。
+7. 错误口径：401 → `auth_required`、403 吊销 → `PERMISSION_DENIED`、网络 → `provider_unavailable` / `TIMEOUT`、**5xx → `provider_unavailable`（可重试，不是 INTERNAL）**。
+8. 契约目标版本：commands **2.101.0**（新命令与设置键）、events **2.30.0**（新事件），`runtime/manager.rs` 与前端常量同步。
+
+**分工**
+
+| 角色 | 任务 | 边界 |
+|---|---|---|
+| Evan | 后端：统一循环、托管迁入、匿名设备注册闸门（请求前后各查登录态）、四类失败隔离、日志汇总 | `src-tauri/src/`（lib.rs / agent/commands.rs / 新 refresh 模块 / store/settings）；旧单类命令保留 |
+| Wen | `docs/design/node-refresh-unified.md` 新建 + commands.md 2.101.0 + events.md 2.30.0 + 设置键与 §7.29 措辞 | 只写文档，不改实现 |
+| Ivo | 设置页：间隔 + 四个来源开关（置灰规则）、「立即同步」逐类状态与总结、托管完成后重拉列表；移除 `useServerSync` 前端定时器 | `src/components/Settings.tsx`、`src/i18n/*`、`styles/app.css`、`src/myservers/useServerSync.ts` |
+| Mira | 设计评审：0 档语义、开关×前置组合矩阵、进度事件是否够、重复点击/与定时撞车 | 只评审 |
+| Raul | 实现评审：契约/实现一致、并发闸门、日志无敏感信息 | 实现完成后 |
+
+**当前进度**：Evan 的设计稿仅在会话里（未落盘）；Wen 的设计文档与契约未落；Ivo 未开始；Mira 设计评审未回收；实现与测试均未开始；工作区干净（main 头 `07d8f6b`，未推送的本地提交由用户自行 push）。
+
+**恢复后的第一步**：先让 Wen 按上面口径落设计文档与契约 → Mira 评审设计 → Evan 与 Ivo 并行实现 → Raul 评审 → 用户跑 `cargo test` / `npm test` → PM 提交。
 
 ### 当前已定的产品方向
 
