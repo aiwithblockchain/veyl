@@ -207,12 +207,13 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     const notAfter = cert && typeof cert.not_after === "number" ? cert.not_after : null;
     kv(grid, "证书到期", certLine(unixNow, notAfter));
 
-    // 最近一次读状态文件失败的原因；恢复后 agent 会把它变回 null。
+    // 最近一次读/写状态文件失败的原因，方向由 agent 在原文里写明（读取失败/写入失败）；
+    // 恢复后 agent 会把它变回 null。
     const meteringError =
       typeof payload.metering_error === "string" ? payload.metering_error.trim() : "";
     if (meteringError) {
       kv(grid, "状态文件", {
-        text: `读取失败：${meteringError}`,
+        text: meteringError,
         missing: false,
         tone: "danger",
       });

@@ -341,33 +341,30 @@ describe("查看健康面板", () => {
     expect(text).not.toContain("traffic_deduped");
   });
 
-  it("metering_error：计量块最上面一行 danger，说明状态文件读不了", async () => {
-    const { text, table } = await run(
-      installer({ ...STATUS, metering_error: "permission denied" }),
-    );
+  it("metering_error：计量块最上面一行 danger，原文原样显示", async () => {
+    const reason = "读取失败：permission denied";
+    const { text, table } = await run(installer({ ...STATUS, metering_error: reason }));
 
-    expect(text).toContain("读取失败：permission denied");
+    // 方向由 agent 写进原文，页面只加「状态文件」这个标签。
+    expect(text).toContain(reason);
     // 在计量块最上面：先于「计量：已接入」。
-    expect(text.indexOf("读取失败：")).toBeLessThan(text.indexOf("已接入"));
+    expect(text.indexOf(reason)).toBeLessThan(text.indexOf("已接入"));
 
-    const node = collectByClass(table, "v").find(
-      (value) => value.textContent === "读取失败：permission denied",
-    );
+    const node = collectByClass(table, "v").find((value) => value.textContent === reason);
     expect(node).toBeTruthy();
     expect(node?.className).toContain("dangertext");
 
     // 读失败不是「尚未读取」：metering 为空时只留上面的原因行。
     const empty = await run(
-      installer({ ...STATUS, metering: null, metering_error: "permission denied" }),
+      installer({ ...STATUS, metering: null, metering_error: reason }),
     );
-    expect(empty.text).toContain("读取失败：permission denied");
+    expect(empty.text).toContain(reason);
     expect(empty.text).not.toContain("尚未读取");
   });
 
   it("metering_error 为空或缺失：不出现状态文件行", async () => {
     for (const value of [null, "", undefined]) {
       const { text } = await run(installer({ ...STATUS, metering_error: value }));
-      expect(text).not.toContain("读取失败：");
       expect(text).not.toContain("状态文件");
     }
   });

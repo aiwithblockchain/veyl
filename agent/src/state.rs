@@ -153,6 +153,22 @@ pub struct StateStore {
     path: PathBuf,
 }
 
+/// How to log the attempt to move a corrupt state file aside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackupLog {
+    Moved,
+    AlreadyGone,
+    KeptOriginal,
+}
+
+fn backup_log_kind(result: &std::io::Result<()>) -> BackupLog {
+    match result {
+        Ok(()) => BackupLog::Moved,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BackupLog::AlreadyGone,
+        Err(_) => BackupLog::KeptOriginal,
+    }
+}
+
 impl StateStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
@@ -188,12 +204,31 @@ impl StateStore {
                 let backup = self
                     .path
                     .with_extension(format!("json.corrupt.{}", crate::auth::now_unix()));
-                tracing::error!(
-                    error = %e,
-                    backup = %backup.display(),
-                    "state file is corrupt; backing it up and starting over"
-                );
-                let _ = std::fs::rename(&self.path, &backup);
+                let moved = std::fs::rename(&self.path, &backup);
+                match backup_log_kind(&moved) {
+                    BackupLog::Moved => tracing::error!(
+                        error = %e,
+                        backup = %backup.display(),
+                        "state file is corrupt; backing it up and starting over"
+                    ),
+                    BackupLog::AlreadyGone => tracing::info!(
+                        error = %e,
+                        "state file is corrupt and already gone; starting over"
+                    ),
+                    BackupLog::KeptOriginal => {
+                        let backup_error = moved
+                            .as_ref()
+                            .err()
+                            .map(ToString::to_string)
+                            .unwrap_or_default();
+                        tracing::error!(
+                            error = %e,
+                            backup_error = %backup_error,
+                            backup = %backup.display(),
+                            "state file is corrupt and could not be moved aside; the original is still in place, starting over"
+                        );
+                    }
+                }
                 Ok(AgentState::default())
             }
         }
@@ -340,6 +375,39 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains("corrupt"))
             .count();
         assert_eq!(backups, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn backup_outcomes_are_classified() {
+        assert_eq!(backup_log_kind(&Ok(())), BackupLog::Moved);
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(backup_log_kind(&Err(missing)), BackupLog::AlreadyGone);
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(backup_log_kind(&Err(denied)), BackupLog::KeptOriginal);
+    }
+
+    #[test]
+    fn corrupt_state_that_cannot_be_backed_up_is_still_reset() {
+        let dir = tmpdir("backup-fail");
+        let path = dir.join("state.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        // 在备份目标位置放非空目录（覆盖相邻几秒，避开秒级边界的偶发）：
+        // rename 失败，日志不能再说「已备份」。
+        let now = crate::auth::now_unix();
+        for at in now.saturating_sub(1)..=now + 1 {
+            let blocker = dir.join(format!("state.json.corrupt.{at}"));
+            std::fs::create_dir(&blocker).unwrap();
+            std::fs::write(blocker.join("keep"), b"x").unwrap();
+        }
+
+        let store = StateStore::new(&path);
+        let state = store.load_or_recover().unwrap();
+        assert_eq!(state, AgentState::default());
+        assert!(
+            path.exists(),
+            "a failed backup must leave the original in place"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

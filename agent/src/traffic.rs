@@ -230,6 +230,15 @@ pub struct TrafficMeter {
     /// `report_failures`: one line when it starts, then every ~30 minutes, and
     /// one line when it heals.
     state_read_failures: AtomicU32,
+    /// Consecutive failed state saves, reset by the next successful one. Same
+    /// shape as `report_failures`: the first failure and every ~30 minutes are
+    /// logged, recovery gets one info line.
+    save_failures: AtomicU32,
+    /// Consecutive failed counter reads, reset by the next successful one. It
+    /// cannot come from `state.consecutive_read_failures`: before a baseline
+    /// exists there is no state at all, so that counter stays 0 and every
+    /// window would look like the first failure.
+    read_failures: AtomicU32,
     /// In-memory failure table, shared with `get_status`. Never persisted.
     health: Arc<Health>,
 }
@@ -316,6 +325,35 @@ fn state_error_log(failures: u32) -> StateErrorLog {
     }
 }
 
+/// How the n-th consecutive counter-read failure is logged. Same shape as the
+/// other limiters: the first says what broke, then one line per ~30 minutes.
+/// The input is the process-wide `read_failures`, not the state field: a node
+/// without a baseline has no state to count in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadFailureLog {
+    First,
+    Periodic,
+    Quiet,
+}
+
+fn read_failure_log(failures: u32) -> ReadFailureLog {
+    match failures {
+        1 => ReadFailureLog::First,
+        n if n.is_multiple_of(60) => ReadFailureLog::Periodic,
+        _ => ReadFailureLog::Quiet,
+    }
+}
+
+/// How the n-th consecutive state-save failure is logged: the first and every
+/// 60th (~30 minutes at the default window). Everything between is silent.
+fn save_failure_log(failures: u32) -> FailureLog {
+    match failures {
+        1 => FailureLog::First,
+        n if n.is_multiple_of(60) => FailureLog::Periodic,
+        _ => FailureLog::Quiet,
+    }
+}
+
 impl TrafficMeter {
     pub fn new(
         host: Arc<dyn Host>,
@@ -334,6 +372,8 @@ impl TrafficMeter {
             rebuilds: Mutex::new(RebuildTracker::default()),
             state_error: Mutex::new(None),
             state_read_failures: AtomicU32::new(0),
+            save_failures: AtomicU32::new(0),
+            read_failures: AtomicU32::new(0),
             health: Arc::new(Health::new()),
         }
     }
@@ -385,28 +425,35 @@ impl TrafficMeter {
             }
             Err(e) => {
                 self.health.record(HealthKey::NftRead, now, &e.to_string());
-                let consecutive = {
+                {
                     let mut guard = self.state.lock().unwrap();
-                    // A cold node that fails its very first read has no state
-                    // to bump yet; the health table above still records it.
-                    match guard.as_mut() {
-                        Some(state) => {
-                            state.consecutive_read_failures =
-                                state.consecutive_read_failures.saturating_add(1);
-                            state.consecutive_read_failures
-                        }
-                        None => 0,
+                    // 展示用：有基线时累加，页面上能看到连续失败次数。
+                    // 日志用的是下面的进程级计数——没有基线时这里根本没有 state。
+                    if let Some(state) = guard.as_mut() {
+                        state.consecutive_read_failures =
+                            state.consecutive_read_failures.saturating_add(1);
                     }
-                };
-                tracing::warn!(
-                    error = %e,
-                    consecutive,
-                    "traffic: counter read failed; skipping this window"
-                );
+                }
+                let failures = self.read_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                match read_failure_log(failures) {
+                    ReadFailureLog::First => tracing::warn!(
+                        error = %e,
+                        failures,
+                        "traffic: counter read failed; skipping this window"
+                    ),
+                    ReadFailureLog::Periodic => tracing::warn!(
+                        error = %e,
+                        failures,
+                        "traffic: counter read is still failing; skipping this window"
+                    ),
+                    ReadFailureLog::Quiet => {}
+                }
                 return;
             }
         };
         self.health.record_success(HealthKey::NftRead, now);
+        // 进程级失败计数在这一刻清零；它覆盖「还没有基线」的那些窗口。
+        let process_failures = self.read_failures.swap(0, Ordering::Relaxed);
 
         let (save_due, new_attempt, report, recovered) = {
             let mut guard = self.state.lock().unwrap();
@@ -457,6 +504,7 @@ impl TrafficMeter {
             (save_due, new_attempt, report, recovered)
         };
 
+        let recovered = recovered.max(process_failures);
         if recovered > 0 {
             tracing::info!(
                 failures = recovered,
@@ -621,14 +669,22 @@ impl TrafficMeter {
                 Some(state)
             }
             StateLoad::Missing => {
-                self.set_state_error(None);
-                self.note_state_read_ok();
                 tracing::warn!(
                     event = "metering_state_lost",
                     counter,
                     "traffic: no state file; using the current counter as the new baseline"
                 );
-                Some(self.new_baseline(now, counter))
+                let (state, saved) = self.new_baseline(now, counter);
+                if saved {
+                    self.set_state_error(None);
+                    self.note_state_read_ok();
+                } else {
+                    // 与 Corrupt 分支同一口径：没落盘的基线必须让页面看见。
+                    self.set_state_error(Some(
+                        "写入失败：no state file, and the new baseline could not be saved".into(),
+                    ));
+                }
+                Some(state)
             }
             StateLoad::Corrupt {
                 error,
@@ -646,14 +702,24 @@ impl TrafficMeter {
                         error = %error,
                         "traffic: state file is corrupt; moved it aside and starting from the current counter (the bytes it held are lost)"
                     );
-                    self.set_state_error(None);
-                    self.note_state_read_ok();
-                    Some(self.new_baseline(now, counter))
+                    // 先建基线再看它有没有落盘：写失败时页面不能同时说「没有错误」。
+                    let (state, saved) = self.new_baseline(now, counter);
+                    if saved {
+                        self.set_state_error(None);
+                        self.note_state_read_ok();
+                    } else {
+                        self.set_state_error(Some(
+                            "写入失败：corrupt state file was replaced, but the new baseline could not be saved"
+                                .into(),
+                        ));
+                    }
+                    Some(state)
                 }
                 Err(e) => {
                     // Could not move it aside, so overwriting could destroy a
                     // file that is merely misparsed by this build.
-                    let reason = format!("corrupt state file could not be moved aside: {e}");
+                    let reason =
+                        format!("读取失败：corrupt state file could not be moved aside: {e}");
                     self.health.record(
                         HealthKey::StateFile,
                         now,
@@ -665,7 +731,7 @@ impl TrafficMeter {
                 }
             },
             StateLoad::Unreadable(error) => {
-                let reason = format!("{error}");
+                let reason = format!("读取失败：{error}");
                 self.health
                     .record(HealthKey::StateFile, now, &format!("read failed: {reason}"));
                 self.set_state_error(Some(reason.clone()));
@@ -714,7 +780,10 @@ impl TrafficMeter {
         });
     }
 
-    fn new_baseline(&self, now: u64, counter: u64) -> TrafficState {
+    /// Fresh baseline from the current counter. The bool says whether it reached
+    /// disk; the health table is recorded here either way, so callers only use
+    /// the flag to decide what `metering_error` should say.
+    fn new_baseline(&self, now: u64, counter: u64) -> (TrafficState, bool) {
         // `seq` starts from the clock instead of 0: the control plane discards
         // `seq <= last_seq`, so a reset to 0 after a lost state file would look
         // like a duplicate and silently drop every report until the counter
@@ -730,7 +799,10 @@ impl TrafficMeter {
             pending_attempt: None,
         };
         match self.store.save(&state) {
-            Ok(()) => self.health.record_success(HealthKey::StateFile, now),
+            Ok(()) => {
+                self.health.record_success(HealthKey::StateFile, now);
+                (state, true)
+            }
             Err(e) => {
                 // No file on disk means the next window must try again rather
                 // than think it just saved.
@@ -738,9 +810,9 @@ impl TrafficMeter {
                 self.health
                     .record(HealthKey::StateFile, now, &format!("write failed: {e}"));
                 tracing::warn!(error = %e, "traffic: could not write the initial state");
+                (state, false)
             }
         }
-        state
     }
 
     /// Persist the in-memory state. Returns false when the file was not
@@ -756,13 +828,31 @@ impl TrafficMeter {
             // Frequent by design, so success is only recorded, never logged.
             Ok(()) => {
                 self.health.record_success(HealthKey::StateFile, now);
+                let failures = self.save_failures.swap(0, Ordering::Relaxed);
+                if failures > 0 {
+                    tracing::info!(
+                        failures,
+                        "traffic: state save recovered; the earlier failures are cleared"
+                    );
+                }
                 true
             }
             Err(e) => {
                 state.last_saved_at = previous;
                 self.health
                     .record(HealthKey::StateFile, now, &format!("write failed: {e}"));
-                tracing::warn!(error = %e, "traffic: state save failed");
+                let failures = self.save_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                match save_failure_log(failures) {
+                    FailureLog::First => {
+                        tracing::warn!(error = %e, failures, "traffic: state save failed")
+                    }
+                    FailureLog::Periodic => tracing::warn!(
+                        error = %e,
+                        failures,
+                        "traffic: state save is still failing; the window is kept in memory"
+                    ),
+                    _ => {}
+                }
                 false
             }
         }
@@ -787,6 +877,11 @@ impl TrafficMeter {
     #[cfg(test)]
     fn state_read_failures(&self) -> u32 {
         self.state_read_failures.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn read_failures(&self) -> u32 {
+        self.read_failures.load(Ordering::Relaxed)
     }
 }
 
@@ -3008,6 +3103,66 @@ mod tests {
         std::fs::write(&path, br#"{"seq":3}"#).unwrap();
         assert!(matches!(store.load_state(), StateLoad::Corrupt { .. }));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_state_that_cannot_be_replaced_keeps_the_write_error() {
+        let (dir, host, control) = setup("state-corrupt-unwritable");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let path = dir.join("traffic.json");
+        std::fs::write(&path, br#"{"counter_last":900,"pending_bytes":77}"#).unwrap();
+        // The tmp path is a directory, so writing the new baseline must fail.
+        std::fs::create_dir(dir.join("traffic.json.tmp")).unwrap();
+
+        let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1_000));
+        meter.tick(1_000).await;
+
+        let entry = health_entry(&meter, HealthKey::StateFile);
+        assert!(entry.last_error.contains("write failed"));
+        assert!(
+            meter.state_error().is_some(),
+            "a baseline that never reached disk must not look recovered"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn counter_read_failures_are_logged_but_rate_limited() {
+        assert_eq!(read_failure_log(1), ReadFailureLog::First);
+        assert_eq!(read_failure_log(2), ReadFailureLog::Quiet);
+        assert_eq!(read_failure_log(60), ReadFailureLog::Periodic);
+        assert_eq!(read_failure_log(61), ReadFailureLog::Quiet);
+    }
+
+    #[tokio::test]
+    async fn read_failures_are_counted_even_without_a_baseline() {
+        let (dir, host, control) = setup("read-failures-no-state");
+        // 没有基线也照样累计：否则 state 一直是 None，日志会永远停在「首次」。
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (1, "", "Operation not permitted"),
+                (0, &nft_tables_json(), ""),
+                (1, "", "Operation not permitted"),
+                (0, &nft_tables_json(), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(host, control, dir.join("traffic.json"), params(1_000));
+
+        meter.tick(1_000).await;
+        meter.tick(1_030).await;
+
+        assert!(meter.snapshot().is_none(), "no baseline was ever adopted");
+        assert_eq!(meter.read_failures(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_failures_are_logged_but_rate_limited() {
+        assert_eq!(save_failure_log(1), FailureLog::First);
+        assert_eq!(save_failure_log(2), FailureLog::Quiet);
+        assert_eq!(save_failure_log(60), FailureLog::Periodic);
+        assert_eq!(save_failure_log(61), FailureLog::Quiet);
     }
 
     #[test]
