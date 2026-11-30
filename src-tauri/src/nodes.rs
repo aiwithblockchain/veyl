@@ -137,6 +137,25 @@ pub fn source_key(name: &str, server: &str, port: u16, method: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// URL 订阅的稳定键：`sha256(server \x1f port \x1f method)`，**不含名称**。
+///
+/// 服务商给节点改名不该换节点 id，否则旧行被删、改名与当前节点一起丢。
+/// 同一 endpoint 即使名称或密码不同也只保留一行（首个胜出）。
+pub fn url_source_key(server: &str, port: u16, method: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{server}\x1f{port}\x1f{method}").as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// 按来源选去重键：`url` 不含名称，`seed` / `manual` / `owned` 仍用含名称的公式。
+pub fn source_key_for(source: &str, name: &str, server: &str, port: u16, method: &str) -> String {
+    if source == crate::store::configs::SOURCE_URL {
+        url_source_key(server, port, method)
+    } else {
+        source_key(name, server, port, method)
+    }
+}
+
 /// 节点 id：`nod_` + `sha256(source \x1f source_key)` 前 16 位。
 ///
 /// 不同来源可以有同名同地址的两条（`docs/data-model.md` §3.2）。

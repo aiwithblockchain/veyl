@@ -1,7 +1,7 @@
 # 数据模型
 
-> 版本：`9`（对应契约 `commands.md` 2.36.9 / `events.md` 2.16.2 / `tools.md` 3.17.4 / `runtime.md` 2.8.0）
-> 日期：2026-11-16
+> 版本：`10`（对应契约 `commands.md` 2.100.0 / `events.md` 2.29.0 / `tools.md` 3.48.0 / `runtime.md` 2.8.0）
+> 日期：2026-11-30
 > 范围：配置、节点、问题、布局，以及它们与 `secrets.enc`、种子缓存的关系
 > 依据：`docs/configs-and-nav.md` §3、§8，`docs/config-execution.md` §6–§10，`docs/issue-management.md` §3、`docs/center-panel.md` §3
 > 状态：待 PM 审核（批 0）
@@ -132,9 +132,9 @@ CREATE TABLE nodes (
     password_ref TEXT NOT NULL,
     -- 来源只影响去重与刷新策略，不影响使用
     source       TEXT NOT NULL CHECK (source IN ('seed', 'url', 'manual', 'owned', 'community')),
-    -- 去重键：sha256(name \x1f server \x1f port \x1f method) 的十六进制。
-    -- seed 刷新按它 upsert；URL 导入按它判重。手动创建的节点也计算，便于将来合并。
-    -- community 不用这个公式：键不含 name，改为 sha256(server \x1f port \x1f method \x1f password)。
+    -- 去重键：seed / manual / owned 为 sha256(name \x1f server \x1f port \x1f method)；
+    -- url（订阅 / URL 导入）不含 name，改为 sha256(server \x1f port \x1f method)——
+    -- 服务商改名不换节点 id；community 是 sha256(server \x1f port \x1f method \x1f password)。
     source_key   TEXT NOT NULL,
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL
@@ -419,6 +419,55 @@ CREATE TABLE trial_state (
 - **过期后本地不留可绑回的种子数据**：节点行、缓存元数据与原文都不在了，`node_attach({ nodeIds })` 拿到旧 seed id 只会报 `NOT_FOUND`；排除表仍保留作兜底。这取代了早期「节点行保留供离线诊断、凭证仍在 `secrets.enc`」的口径。
 - 删除该行等于重置试用。**没有任何命令或工具能删它**；重装应用会连同数据库一起重建，这是唯一的重置途径，接受。
 
+### 3.13 `subscriptions` — 订阅（10 新增）
+
+一个订阅地址一个实体。URL 明文**不进本表**：`url_ref` 只是 `secrets.enc` 的键（`subscription:<id>:url`）。
+
+```sql
+CREATE TABLE subscriptions (
+    id              TEXT PRIMARY KEY,             -- 'sub_' + 16 hex
+    name            TEXT NOT NULL,                -- 默认 URL host，可改，允许重名
+    url_ref         TEXT NOT NULL,                -- 'subscription:<id>:url'
+    enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    etag            TEXT,                         -- 上次响应的 ETag
+    last_checked_at INTEGER NOT NULL DEFAULT 0,   -- Unix 毫秒；0 = 从未尝试
+    last_success_at INTEGER NOT NULL DEFAULT 0,
+    last_result     TEXT NOT NULL DEFAULT 'never'
+                    CHECK (last_result IN ('never', 'updated', 'unchanged', 'offline', 'invalid')),
+    last_reason     TEXT,
+    content_hash    TEXT,                         -- 规范化节点集的 sha256
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+```
+
+- `content_hash` 的计算对象是**规范化节点集**而不是原始响应体：解析结果按 `(server, port, method)` 排序，每个节点拼一行 `server \x1f port \x1f method \x1f password \x1f name`，再整体 sha256；顺序调整不算更新，改名或改密码算更新。
+- `last_result` 五态见 `docs/design/subscriptions-1a-contract.md` §2.5；`last_checked_at` 每次尝试都更新，`last_success_at` 只在 `updated` / `unchanged` 时更新。
+- 同一订阅同时只允许一个刷新（手动与将来的定时共用 in-flight 标记）。
+- 订阅 URL 解不开（`secrets.enc` 丢失）→ `last_result = invalid`、`last_reason = secret_unavailable`，不联网、不动节点。
+
+### 3.14 `subscription_nodes` — 订阅与节点的关联（10 新增）
+
+一个节点可以属于多个订阅，但 `nodes` 里仍只有一行（`(source, source_key)` 唯一）。
+
+```sql
+CREATE TABLE subscription_nodes (
+    subscription_id TEXT NOT NULL REFERENCES subscriptions (id) ON DELETE CASCADE,
+    node_id         TEXT NOT NULL REFERENCES nodes (id) ON DELETE CASCADE,
+    remote_key      TEXT NOT NULL,   -- sha256(server \x1f port \x1f method)
+    remote_name     TEXT,            -- 订阅里的原始名称，用于判断本地是否改过名
+    position        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (subscription_id, node_id),
+    UNIQUE (subscription_id, remote_key)
+);
+CREATE INDEX idx_subscription_nodes_node ON subscription_nodes (node_id);
+```
+
+- 订阅内身份是 `remote_key`，不含名称：远端改名不换 `node_id`，也不丢用户改名（只有 `node.name == 旧 remote_name` 时才跟随新名称）。
+- **整组替换只解除本订阅的关联**；节点行只有在不再被任何订阅引用时才删除。
+- 同一订阅内重复 `remote_key`（同 endpoint 不同名或密码）：首个胜出，其余跳过并记 warn；跨订阅密码冲突先到先得，后到的刷新不改密码。
+- 删除订阅时按 `removeNodes` 决定是否删节点；`false` 时节点留在节点池（`source = 'url'`、无订阅归属）。
+
 ---
 
 ## 4. 索引与约束汇总
@@ -439,6 +488,9 @@ CREATE TABLE trial_state (
 | `config_rules` | 唯一 `(config_id, action, match_type, value)` | 不允许重复规则 |
 | `config_rules` | `(config_id, position)` | 规则顺序 |
 | `seed_node_exclusions` | PK `source_key` | 同一节点只排除一次 |
+| `subscriptions` | PK `id` | 一个订阅一行 |
+| `subscription_nodes` | PK `(subscription_id, node_id)` / 唯一 `(subscription_id, remote_key)` | 同一订阅内节点与 endpoint 都不重复 |
+| `subscription_nodes` | `(node_id)` | 反查节点被哪些订阅引用 |
 
 **外键必须真正生效**：`PRAGMA foreign_keys = ON` 在每个连接上设置。SQLite 的默认值是 OFF，漏设时所有级联删除都会静默失效——表现为「删了配置，config_nodes 还在」。
 
@@ -453,8 +505,9 @@ CREATE TABLE trial_state (
 | `node:<node_id>` | 节点密码（明文，仅在加密文件内） | `node_create` / `node_import_url` / 种子物化 | 节点行删除后 |
 | `provider:<provider_id>` | AI 服务商 API Key | `llm_provider_save` / `deepseek_save_key` | provider 删除后 |
 | `seed:<content_sha256>` | 种子原文 JSON | 种子刷新 | 新哈希写入成功后删旧键；到期清空缓存时 |
+| `subscription:<id>:url` | 订阅 URL（含节点密码，必须加密） | `subscription_create` | 删除订阅后 |
 
-**只有这三类键。** 不允许把配置、日志、诊断包写进 `secrets.enc`——它是密钥容器，不是第二个数据库。
+**只有这四类键。** 不允许把配置、日志、诊断包写进 `secrets.enc`——它是密钥容器，不是第二个数据库。
 
 ### 5.2 不变量
 
@@ -611,6 +664,14 @@ CREATE TABLE trial_state (
 ---
 
 ## 11. 变更记录
+
+### 订阅实体化（2026-11-30，`SCHEMA_VERSION` 6 → 7）
+
+| # | 变更 | 类型 |
+|---|---|---|
+| 1 | 新增 `subscriptions` 与 `subscription_nodes` 两张表（§3.13 / §3.14）；`SCHEMA_VERSION` 6 → 7，按既有策略整库重建 | 新增表 + 整库重建 |
+| 2 | §3.2 `source = 'url'` 的 `source_key` 改为 `sha256(server \x1f port \x1f method)`（不含 name），订阅刷新与 `NodeImport` 的 URL 路径共用；seed / manual / owned 的公式不变 | 键口径变更 |
+| 3 | §5.1 新增 `subscription:<id>:url` 密钥；订阅 URL 明文只进 `secrets.enc`，任何返回、日志、事件只给 host | 安全 |
 
 ### 公开免费节点来源（2026-11-30，`SCHEMA_VERSION` 5 → 6）
 

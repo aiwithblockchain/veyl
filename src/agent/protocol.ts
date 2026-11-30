@@ -46,6 +46,7 @@ export const AGENT_EVENTS = {
   appUpdateProgress: "app-update-progress",
   appUpdateReady: "app-update-ready",
   appUpdateFailed: "app-update-failed",
+  subscriptionChanged: "subscription-changed",
 } as const;
 
 export type AgentEventName = (typeof AGENT_EVENTS)[keyof typeof AGENT_EVENTS];
@@ -92,6 +93,7 @@ export const APP_EVENT_NAMES = [
   AGENT_EVENTS.appUpdateProgress,
   AGENT_EVENTS.appUpdateReady,
   AGENT_EVENTS.appUpdateFailed,
+  AGENT_EVENTS.subscriptionChanged,
 ] as const;
 
 /* ------------------------------------------------------------------ */
@@ -418,6 +420,16 @@ export interface AppUpdateFailedPayload {
     | "UPDATE_NOT_READY";
   message: string;
   manual: boolean;
+  emitted_at?: string;
+}
+
+/** 订阅实体变化（events.md §4.32）；载荷不含 URL 与密码。 */
+export interface SubscriptionChangedPayload {
+  contract_version?: typeof CONTRACT_VERSION;
+  id: string;
+  change: "created" | "updated" | "enabled" | "refreshed" | "deleted";
+  /** 变更后的订阅节点数；deleted 为 0。 */
+  node_count: number;
   emitted_at?: string;
 }
 
@@ -1024,6 +1036,7 @@ export interface AgentEventMap {
   [AGENT_EVENTS.appUpdateProgress]: AppUpdateProgressPayload;
   [AGENT_EVENTS.appUpdateReady]: AppUpdateReadyPayload;
   [AGENT_EVENTS.appUpdateFailed]: AppUpdateFailedPayload;
+  [AGENT_EVENTS.subscriptionChanged]: SubscriptionChangedPayload;
 }
 
 export type AgentEvent = {

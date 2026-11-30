@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.47.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」，工具面仍为 36。**
+> 契约版本：`3.48.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**
 >
-> ⚠️ 本文件 3.47.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.48.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -110,7 +110,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.47.0";
+  contract_version: "3.48.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -670,8 +670,8 @@ type CatalogSearchData = {
   "type": "object",
   "properties": {
     "source": { "type": "string", "enum": ["url", "text", "manual"] },
-    "url": { "type": "string", "format": "uri" },
-    "text": { "type": "string", "maxLength": 65536 },
+    "url": { "type": "string", "format": "uri", "sensitive": true },
+    "text": { "type": "string", "maxLength": 65536, "sensitive": true },
     "name": { "type": "string", "maxLength": 64 },
     "server": { "type": "string" },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
@@ -696,7 +696,7 @@ type CatalogSearchData = {
 
 - 缺少该来源的必填字段 → `INVALID_ARGUMENT / missing_source_field`，`details` 带 `source` 与缺失字段名；其它来源专属字段出现（例如 `source = "url"` 带 `password`）→ `INVALID_ARGUMENT / unknown_argument`。
 - `config_id` 已退出入参（3.45.0）：节点一律加入唯一的节点池；传入 → `INVALID_ARGUMENT / unknown_argument`。
-- 密码只进 `secrets.enc`，**不进 `data`、不进 `content`、不进 `args_preview`、不进日志**；`manual` 模式的 `password` 标 `sensitive`。
+- 密码只进 `secrets.enc`，**不进 `data`、不进 `content`、不进 `args_preview`、不进日志**；`manual` 模式的 `password` 标 `sensitive`。**3.48.0**：`url` 与 `text` 同样标 `sensitive`——订阅地址与整段 `ss://` 文本常含密码，`args_preview` 与 `tool_calls.args_json` 里显示 `***`。
 - 只解析 / 只建节点，**不自动连接、不触发探测**。
 - **`content` 必须自足**：新增 / 跳过计数；每个新节点一行 `名称 | server:port | 加密方式`（不含密码）；跳过原因汇总（3.44.0 起翻译成中文：`duplicate`→重复、`malformed`→格式不合法、`unsupported_scheme`→不支持的链接类型、`unsupported_method`→不支持的加密方式、`subscription_empty`→订阅为空，未知原样）。手动模式给一行节点摘要。模型要复述的就是这些字段。**逐节点明细最多 20 行**，超出写「…还有 N 个未列出」；总数与跳过汇总照常给。
 
@@ -885,7 +885,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.47.0";
+  contract_version: "3.48.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -1022,7 +1022,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.47.0";
+  contract_version: "3.48.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -2398,6 +2398,12 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.48.0（未发布，2026-11-30：`NodeImport` 审计打码）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | `NodeImport` 的 `url` 与 `text` 加 `"sensitive": true`：`args_preview` 与 `tool_calls.args_json` 显示 `***`，不再保留含密码的订阅地址或整段 `ss://` 文本。工具行为、返回与描述不变；工具面仍为 36 | 安全修复 | `docs/design/subscriptions-1a-contract.md` §7；订阅实体化会放大该明文泄露 |
 
 ### 3.47.0（未发布，2026-11-30：剩余工具梳理）
 

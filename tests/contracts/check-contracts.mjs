@@ -2433,11 +2433,11 @@ check("空 current_node_id 的读取口径一致（契约）", () => {
   return problems;
 });
 
-check("data-model 的 current_node_id 允许 NULL 且版本为 9（契约）", () => {
+check("data-model 的 current_node_id 允许 NULL 且版本为 10（契约）", () => {
   const dm = read("docs/data-model.md");
   const problems = [];
 
-  if (!/> 版本：`9`/.test(dm)) problems.push("data-model.md 头部版本不是 9");
+  if (!/> 版本：`10`/.test(dm)) problems.push("data-model.md 头部版本不是 10");
 
   const s31 = mdSection(dm, "### 3.1", "\n### ");
   if (!s31) problems.push("data-model.md 找不到 §3.1 configs");
@@ -2456,8 +2456,8 @@ check("data-model 的 current_node_id 允许 NULL 且版本为 9（契约）", (
 
   const s155 = mdSection(read("docs/contracts/commands.md"), "### 15.5", "\n### 15.6");
   if (!s155) problems.push("commands.md 找不到 §15.5 版本矩阵");
-  else if (!/\|\s*`data-model\.md`\s*\|\s*\*\*9\*\*\s*\|/.test(s155)) {
-    problems.push("commands.md §15.5 矩阵的 data-model.md 版本不是 9");
+  else if (!/\|\s*`data-model\.md`\s*\|\s*\*\*10\*\*\s*\|/.test(s155)) {
+    problems.push("commands.md §15.5 矩阵的 data-model.md 版本不是 10（需并行批次补）");
   }
   return problems;
 });

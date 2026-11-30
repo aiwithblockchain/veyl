@@ -4824,7 +4824,14 @@ impl WiredServices {
         let mut added = Vec::new();
         let mut skipped = Vec::new();
         for node in parsed {
-            let key = crate::nodes::source_key(&node.name, &node.server, node.port, &node.method);
+            // 订阅 / URL 导入按「不含名称」的键：远端改名不换 id，同名同址也只占一行。
+            let key = crate::nodes::source_key_for(
+                source,
+                &node.name,
+                &node.server,
+                node.port,
+                &node.method,
+            );
             let id = crate::nodes::node_id(source, &key);
             let password_ref = crate::nodes::password_ref(&id);
 

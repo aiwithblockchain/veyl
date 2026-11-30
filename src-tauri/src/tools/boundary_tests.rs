@@ -602,7 +602,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.47.0",
+                env["contract_version"], "3.48.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -2457,4 +2457,25 @@ async fn default_profile_status_carries_the_trial_state() {
     assert!(summary.contains("缓存里 2 个"), "{summary}");
     assert!(!summary.contains("data"), "{summary}");
     assert!(!summary.contains("checks"), "{summary}");
+}
+
+/// `NodeImport` 的 `url` / `text` 必须带 `sensitive`：订阅地址与整段 ss:// 文本
+/// 常含密码，不能明文进 `args_json` 与 `args_preview`。
+#[test]
+fn node_import_marks_url_and_text_sensitive() {
+    let (svc, _rec) = FakeServices::new();
+    let all = tools(svc);
+    let schema = tool(&all, "NodeImport").input_schema();
+    for field in ["url", "text", "password"] {
+        assert_eq!(
+            schema["properties"][field]["sensitive"], true,
+            "{field} 必须标 sensitive：{schema}"
+        );
+    }
+    for field in ["source", "name", "server", "port", "method"] {
+        assert!(
+            schema["properties"][field].get("sensitive").is_none(),
+            "{field} 不是凭据，不该标 sensitive：{schema}"
+        );
+    }
 }

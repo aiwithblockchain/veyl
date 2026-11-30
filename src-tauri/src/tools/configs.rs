@@ -668,8 +668,8 @@ impl Tool for NodeImportTool {
             "type": "object",
             "properties": {
                 "source": { "type": "string", "enum": ["url", "text", "manual"] },
-                "url": { "type": "string", "format": "uri" },
-                "text": { "type": "string", "maxLength": 65536 },
+                "url": { "type": "string", "format": "uri", "sensitive": true },
+                "text": { "type": "string", "maxLength": 65536, "sensitive": true },
                 "name": { "type": "string", "maxLength": 64 },
                 "server": { "type": "string" },
                 "port": { "type": "integer", "minimum": 1, "maximum": 65535 },

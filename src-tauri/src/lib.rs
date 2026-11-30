@@ -26,6 +26,7 @@ pub mod rules;
 pub mod secrets;
 pub mod seed;
 pub mod store;
+pub mod subscriptions;
 pub mod tools;
 pub mod trial;
 pub mod tun;
@@ -508,6 +509,13 @@ pub fn run() {
                 agent::commands::my_server_wallet,
                 agent::commands::my_server_billing_ledger,
                 agent::commands::my_server_topup,
+                agent::commands::subscription_list,
+                agent::commands::subscription_get,
+                agent::commands::subscription_create,
+                agent::commands::subscription_update,
+                agent::commands::subscription_set_enabled,
+                agent::commands::subscription_refresh,
+                agent::commands::subscription_delete,
                 agent::commands::runtime_start,
                 agent::commands::runtime_stop,
                 agent::commands::core_info,
@@ -622,6 +630,13 @@ pub fn run() {
                 agent::commands::my_server_wallet,
                 agent::commands::my_server_billing_ledger,
                 agent::commands::my_server_topup,
+                agent::commands::subscription_list,
+                agent::commands::subscription_get,
+                agent::commands::subscription_create,
+                agent::commands::subscription_update,
+                agent::commands::subscription_set_enabled,
+                agent::commands::subscription_refresh,
+                agent::commands::subscription_delete,
                 agent::commands::runtime_start,
                 agent::commands::runtime_stop,
                 agent::commands::core_info,

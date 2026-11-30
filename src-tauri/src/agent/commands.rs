@@ -1189,6 +1189,35 @@ where
         (node.source, node.password_ref, current.as_deref() == Some(node_id))
     };
 
+    // 订阅管理的节点整组归订阅所有：不能逐个删，只能删订阅。
+    let subscription = {
+        let conn = store.conn();
+        match crate::store::subscriptions::subscription_for_node(&conn, node_id) {
+            Ok(found) => found,
+            Err(error) => {
+                log::warn!("读取节点订阅归属失败 node={node_id}：{error}");
+                return Err(json!({
+                    "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
+                    "code": "INTERNAL",
+                    "message": "",
+                    "retryable": true,
+                    "details": { "reason": "store_error" },
+                    "request_id": "",
+                }));
+            }
+        }
+    };
+    if let Some(subscription_id) = subscription {
+        return Err(json!({
+            "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
+            "code": "PRECONDITION_FAILED",
+            "message": "",
+            "retryable": false,
+            "details": { "reason": "node_in_subscription", "subscription_id": subscription_id },
+            "request_id": "",
+        }));
+    }
+
     if source != crate::store::configs::SOURCE_URL
         && source != crate::store::configs::SOURCE_MANUAL
     {
@@ -1609,6 +1638,91 @@ fn error_value(error: anyhow::Error) -> Value {
             "request_id": "",
         }),
     }
+}
+
+// ---------- 订阅（阶段 1a，仅 UI） ----------
+
+fn subscription_store() -> Option<&'static std::sync::Arc<crate::store::Store>> {
+    crate::store::global()
+}
+
+fn subscription_store_missing() -> Value {
+    command_error("INTERNAL", "", json!({ "reason": "store_unavailable" }))
+}
+
+#[tauri::command]
+pub async fn subscription_list() -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::list_json(store).map_err(|error| {
+        command_error("INTERNAL", error, json!({ "reason": "store_error" }))
+    })
+}
+
+#[tauri::command]
+pub async fn subscription_get(subscription_id: String) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::get_json(store, &subscription_id)
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_create(
+    url: String,
+    name: Option<String>,
+) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::create(store, url, name)
+        .await
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_update(
+    subscription_id: String,
+    name: String,
+) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::rename(store, &subscription_id, &name)
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_set_enabled(
+    subscription_id: String,
+    enabled: bool,
+) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::set_enabled(store, &subscription_id, enabled)
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_refresh(subscription_id: String) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::refresh(store, &subscription_id)
+        .await
+        .map_err(|error| error.to_value())
+}
+
+#[tauri::command]
+pub async fn subscription_delete(subscription_id: String) -> Result<Value, Value> {
+    let Some(store) = subscription_store() else {
+        return Err(subscription_store_missing());
+    };
+    crate::subscriptions::delete(store, &subscription_id)
+        .map_err(|error| error.to_value())
 }
 
 /// 面板主按钮：连接。`configId` 省略时用当前激活配置。
@@ -4317,6 +4431,61 @@ mod node_remove_tests {
 
         assert_eq!(error["code"], "NOT_FOUND");
         assert_eq!(error["details"]["reason"], "node_not_found");
+    }
+
+    /// 订阅管理的节点整组归订阅所有：逐个删被拒，带 subscription_id。
+    #[tokio::test]
+    async fn a_node_inside_a_subscription_cannot_be_removed_one_by_one() {
+        let store = seeded(SOURCE_URL, false);
+        {
+            let conn = store.conn();
+            crate::store::subscriptions::insert(
+                &conn,
+                &crate::store::subscriptions::NewSubscription {
+                    id: "sub_1",
+                    name: "A",
+                    url_ref: &crate::store::subscriptions::url_ref("sub_1"),
+                },
+            )
+            .unwrap();
+            crate::store::subscriptions::add_link(
+                &conn,
+                "sub_1",
+                &crate::store::subscriptions::Link {
+                    node_id: "nd_1".into(),
+                    remote_key: "key_1".into(),
+                    remote_name: None,
+                    position: 0,
+                },
+            )
+            .unwrap();
+        }
+
+        let error = remove_custom_node(&store, "nd_1", || async {})
+            .await
+            .unwrap_err();
+        assert_eq!(error["code"], "PRECONDITION_FAILED");
+        assert_eq!(error["details"]["reason"], "node_in_subscription");
+        assert_eq!(error["details"]["subscription_id"], "sub_1");
+        let conn = store.conn();
+        assert!(
+            configs::get_node(&conn, "nd_1").unwrap().is_some(),
+            "被拒后节点还在"
+        );
+    }
+
+    /// 没有订阅关联的历史孤儿 url 节点与 manual 节点仍可逐个删除。
+    #[tokio::test]
+    async fn an_orphan_url_node_or_a_manual_node_can_still_be_removed() {
+        for source in [SOURCE_URL, SOURCE_MANUAL] {
+            let store = seeded(source, false);
+            let value = remove_custom_node(&store, "nd_1", || async {})
+                .await
+                .unwrap();
+            assert_eq!(value["removed"], true, "source={source}");
+            let conn = store.conn();
+            assert!(configs::get_node(&conn, "nd_1").unwrap().is_none());
+        }
     }
 }
 
