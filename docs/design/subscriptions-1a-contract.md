@@ -47,7 +47,7 @@ CREATE TABLE subscriptions (
 
 `content_hash` 的计算对象是**规范化节点集**，不是原始响应体（服务商只调整顺序不能算更新）：
 
-1. 解析出节点后按 `(server, port, method)` 排序；
+1. 解析出节点后按 `(server, port, method, name, password)` 排序（必须是全序：同一 endpoint 重复出现且只有名称/密码不同时，只用前三个字段排序会保留输入顺序，调序就会被误判成更新）；
 2. 每个节点拼一行 `server \x1f port \x1f method \x1f password \x1f name`；
 3. 对所有行做 sha256。
 

@@ -289,17 +289,29 @@ pub fn record_failure(
     Ok(())
 }
 
-/// 规范化节点集的 sha256：按 `(server, port, method)` 排序，每行
-/// `server \x1f port \x1f method \x1f password \x1f name`。
+/// 规范化节点集的 sha256：按 `(server, port, method, name, password)` 排序，
+/// 每行 `server \x1f port \x1f method \x1f password \x1f name`。
+///
+/// 排序键必须是全序：同一 endpoint 在订阅里重复出现且只有名称/密码不同时，
+/// 只按 endpoint 排序保留输入顺序，服务商调序就会被误判成内容变了。
 pub fn content_hash(nodes: &[crate::nodes::ParsedNode]) -> String {
     use sha2::{Digest, Sha256};
     let mut sorted: Vec<&crate::nodes::ParsedNode> = nodes.iter().collect();
     sorted.sort_by(|a, b| {
-        (a.server.as_str(), a.port, a.method.as_str()).cmp(&(
-            b.server.as_str(),
-            b.port,
-            b.method.as_str(),
-        ))
+        (
+            a.server.as_str(),
+            a.port,
+            a.method.as_str(),
+            a.name.as_str(),
+            a.password.as_str(),
+        )
+            .cmp(&(
+                b.server.as_str(),
+                b.port,
+                b.method.as_str(),
+                b.name.as_str(),
+                b.password.as_str(),
+            ))
     });
     let mut hasher = Sha256::new();
     for node in sorted {
@@ -421,7 +433,11 @@ mod tests {
         replace_links(&conn, "sub_a", &[link("nd_1", "key-1", 0)]).unwrap();
         assert_eq!(node_count(&conn, "sub_a").unwrap(), 1);
         remove_link(&conn, "sub_b", "nd_1").unwrap();
-        assert!(subscribers_of_node(&conn, "nd_1").unwrap().is_empty());
+        assert_eq!(
+            subscribers_of_node(&conn, "nd_1").unwrap(),
+            vec!["sub_a".to_string()],
+            "移除 sub_b 的关联不影响 sub_a 仍在引用的节点"
+        );
     }
 
     #[test]

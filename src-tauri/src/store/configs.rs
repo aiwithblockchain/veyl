@@ -673,16 +673,24 @@ pub fn delete_node(conn: &Connection, id: &str) -> StoreResult<bool> {
     Ok(changed > 0)
 }
 
+/// 删除节点及其全部配置关联，**不自带事务**：调用方已在事务里时用它。
+///
+/// `config_nodes` 有 `ON DELETE CASCADE`，但外键开关是连接级设置；项目约定是
+/// 显式清关联，不依赖调用方是否打开了外键。
+pub fn delete_node_with_bindings(conn: &Connection, id: &str) -> StoreResult<bool> {
+    conn.execute("DELETE FROM config_nodes WHERE node_id = ?1", params![id])?;
+    delete_node(conn, id)
+}
+
 /// 删除本地节点及其全部配置关联（一个事务）。
 ///
 /// `config_nodes` 有 `ON DELETE CASCADE`，但外键开关是连接级设置；这里显式清关联，
 /// 让「不会留下悬空绑定」不依赖调用方是否打开了外键。
 pub fn remove_node(conn: &Connection, id: &str) -> StoreResult<bool> {
     let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM config_nodes WHERE node_id = ?1", params![id])?;
-    let changed = tx.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
+    let changed = delete_node_with_bindings(&tx, id)?;
     tx.commit()?;
-    Ok(changed > 0)
+    Ok(changed)
 }
 
 /// 把本地节点行的显示名同步成服务器名（`my_server_rename` 后调用）。

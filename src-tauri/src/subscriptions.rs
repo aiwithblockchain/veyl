@@ -604,25 +604,23 @@ where
 // ---------- 删除 ----------
 
 pub fn delete(store: &Store, id: &str) -> Result<Value, SubError> {
+    // 一个守卫贯穿「读 + 事务」：两段之间不能放开连接锁，否则别的刷新可能插进来。
+    // emit_* 会再取同一把不可重入的锁，所以必须在 drop(conn) 之后调用。
     let conn = store.conn();
     let Some(sub) = subs::get(&conn, id).map_err(db_error)? else {
         return Err(SubError::not_found());
     };
     let links = subs::links(&conn, id).map_err(db_error)?;
-
-    let (global_id, previous, previous_names, active_id) = {
-        let (global, _) = configs::ensure_global(&conn).map_err(db_error)?;
-        let previous = previous_current(&conn, std::slice::from_ref(&global.id))
-            .map_err(db_error)?;
-        let mut names = HashMap::new();
-        for link in &links {
-            if let Ok(Some(node)) = configs::get_node(&conn, &link.node_id) {
-                names.insert(node.id.clone(), node.name.clone());
-            }
+    let (global, _) = configs::ensure_global(&conn).map_err(db_error)?;
+    let global_id = global.id;
+    let previous = previous_current(&conn, std::slice::from_ref(&global_id)).map_err(db_error)?;
+    let mut previous_names = HashMap::new();
+    for link in &links {
+        if let Ok(Some(node)) = configs::get_node(&conn, &link.node_id) {
+            previous_names.insert(node.id.clone(), node.name.clone());
         }
-        let active_id = configs::active(&conn).ok().flatten().map(|config| config.id);
-        (global.id, previous, names, active_id)
-    };
+    }
+    let active_id = configs::active(&conn).ok().flatten().map(|config| config.id);
 
     let result = (|| -> StoreResult<(i64, i64, Vec<String>, Option<String>, Option<String>, Vec<String>, Vec<String>)> {
         let tx = conn.unchecked_transaction()?;
@@ -643,7 +641,8 @@ pub fn delete(store: &Store, id: &str) -> Result<Value, SubError> {
                 continue;
             }
             if let Some(node) = configs::get_node(&tx, &link.node_id)? {
-                configs::remove_node(&tx, &link.node_id)?;
+                // 已在事务里：用它不开事务，且显式清 config_nodes（不靠连接级外键）。
+                configs::delete_node_with_bindings(&tx, &link.node_id)?;
                 removed_refs.push(node.password_ref.clone());
                 changed_ids.push(link.node_id.clone());
                 removed_nodes += 1;
@@ -672,6 +671,7 @@ pub fn delete(store: &Store, id: &str) -> Result<Value, SubError> {
 
     let (removed_nodes, kept_nodes, removed_refs, replacement_name, _removed_name, updated_configs, changed_ids) =
         result.map_err(db_error)?;
+    drop(conn);
     delete_secrets(&removed_refs);
     let _ = crate::secrets::delete_secret(&sub.url_ref);
     for config_id in &updated_configs {
@@ -834,7 +834,8 @@ fn apply_tx(
             continue;
         }
         if let Some(node) = configs::get_node(tx, &link.node_id)? {
-            configs::remove_node(tx, &link.node_id)?;
+            // 已在事务里：用它不开事务，且显式清 config_nodes（不靠连接级外键）。
+            configs::delete_node_with_bindings(tx, &link.node_id)?;
             removed_refs.push(node.password_ref.clone());
             changed_ids.push(link.node_id.clone());
         }
@@ -1068,8 +1069,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "INVALID_ARGUMENT");
         assert_eq!(error.details["reason"], "insecure_url");
-        let conn = store.conn();
-        assert!(subs::list(&conn).unwrap().is_empty());
+        {
+            let conn = store.conn();
+            assert!(subs::list(&conn).unwrap().is_empty());
+        }
         assert!(url_nodes(&store).is_empty());
     }
 
@@ -1202,9 +1205,11 @@ mod tests {
         refresh_once(&store, &a, body(&[("y", "2.2.2.2", 8388, "pw2")]), 200)
             .await
             .unwrap();
-        let conn = store.conn();
-        assert_eq!(subs::node_count(&conn, &a).unwrap(), 1);
-        assert_eq!(subs::node_count(&conn, &b).unwrap(), 1, "A 的整组替换不删 B 的节点");
+        {
+            let conn = store.conn();
+            assert_eq!(subs::node_count(&conn, &a).unwrap(), 1);
+            assert_eq!(subs::node_count(&conn, &b).unwrap(), 1, "A 的整组替换不删 B 的节点");
+        }
         assert_eq!(url_nodes(&store).len(), 2);
     }
 
@@ -1566,10 +1571,29 @@ mod tests {
         .unwrap();
         let id = detail["id"].as_str().unwrap().to_string();
         let first = detail["nodes"][0]["node_id"].as_str().unwrap().to_string();
-        let second = detail["nodes"][1]["node_id"].as_str().unwrap().to_string();
+
+        // 手挂一个不被订阅管理的节点：删订阅后它必须留下，并成为当前节点的回落目标。
+        let survivor = "nd_manual_survivor";
+        let survivor_ref = crate::nodes::password_ref(survivor);
+        crate::secrets::set_secret(&survivor_ref, "pw-survivor").unwrap();
         {
             let conn = store.conn();
             let global = configs::global(&conn).unwrap().unwrap();
+            configs::upsert_node(
+                &conn,
+                &configs::NewNode {
+                    id: survivor,
+                    name: "survivor",
+                    server: "9.9.9.9",
+                    port: 8388,
+                    method: "aes-256-gcm",
+                    password_ref: &survivor_ref,
+                    source: configs::SOURCE_MANUAL,
+                    source_key: "manual-survivor",
+                },
+            )
+            .unwrap();
+            configs::attach_node(&conn, &global.id, survivor).unwrap();
             configs::update(
                 &conn,
                 &global.id,
@@ -1582,9 +1606,10 @@ mod tests {
         }
 
         let result = delete(&store, &id).unwrap();
+        assert_eq!(result["removed_nodes"], 2, "订阅独有的 a、b 都随订阅删除");
         assert_eq!(result["current_node_changed"], true);
-        assert_eq!(result["replacement_node_name"], "b");
-        assert_eq!(current_node(&store), Some(second));
+        assert_eq!(result["replacement_node_name"], "survivor");
+        assert_eq!(current_node(&store), Some(survivor.to_string()));
         // 只写库、不停运行时：引擎里没有 runtime 调用（与 community 回落一致）。
     }
 
