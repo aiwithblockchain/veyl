@@ -31,6 +31,17 @@ fn current_executable() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|error| format!("定位应用可执行文件失败：{error}"))
 }
 
+/// 登录项拉起时带的参数：应用据此判断「这次不用弹窗口」。
+///
+/// plist 里直接拉起可执行文件，和用户手动点开没有区别；不靠这个参数区分，
+/// 每次登录都会当面弹一个窗口。
+pub const AUTOSTART_FLAG: &str = "--autostart";
+
+/// 本次启动是不是登录项拉起来的。
+pub fn launched_at_login() -> bool {
+    std::env::args().skip(1).any(|arg| arg == AUTOSTART_FLAG)
+}
+
 /// 开机自启是否开着。以「登录项文件在且指向当前可执行文件」为准：
 /// APP 被移动后旧路径失效，这里要如实报未开启。
 pub fn is_enabled(app: &AppHandle) -> bool {
@@ -131,6 +142,8 @@ fn write_launch_agent(path: &Path, label: &str, exe: &Path) -> Result<(), String
 }
 
 /// plist 里只放最小字段：登录时拉起、只在图形会话里生效。
+///
+/// 参数里带 `--autostart`，应用据此保持窗口隐藏（见 `launched_at_login`）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn render_plist(label: &str, executable: &str) -> String {
     format!(
@@ -143,6 +156,7 @@ fn render_plist(label: &str, executable: &str) -> String {
 	<key>ProgramArguments</key>
 	<array>
 		<string>{executable}</string>
+		<string>{flag}</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -155,6 +169,7 @@ fn render_plist(label: &str, executable: &str) -> String {
 "#,
         label = xml_escape(label),
         executable = xml_escape(executable),
+        flag = AUTOSTART_FLAG,
     )
 }
 
@@ -216,6 +231,8 @@ mod tests {
         assert!(plist.contains("/Applications/A &amp; B.app/Contents/MacOS/a"));
         assert!(plist.contains("<key>RunAtLoad</key>"));
         assert!(plist.contains("LimitLoadToSessionType"));
+        // 没有这个参数，登录拉起和用户手动点开就没法区分，窗口会在登录时弹出来。
+        assert!(plist.contains("<string>--autostart</string>"));
     }
 
     #[test]

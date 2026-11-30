@@ -180,6 +180,12 @@ export function Settings({ focusLogs = false }: Props) {
                 </li>
               ))}
             </ul>
+            {selected && selected.source !== "app" ? (
+              <p className="settings__note">
+                助手与内核日志会记录节点服务器地址和连接目标，只用于本机排障；
+                发给别人前先确认。
+              </p>
+            ) : null}
             <pre className="logs__view num" aria-label="日志内容">
               {tail.length ? tail.join("\n") : "（这个文件是空的）"}
             </pre>

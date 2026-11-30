@@ -79,6 +79,15 @@ pub fn run() {
             // 一直可点，直到第一次状态变化。
             lifecycle::apply_menu_state(app.handle(), &connection::ConnectionState::Idle);
 
+            // 窗口在配置里是 `visible: false`，由这里决定这次要不要露面：
+            // 登录项拉起时只进菜单栏，不打扰；其余情况照常显示。
+            if autostart::launched_at_login() {
+                log::info!("本次由登录项拉起：窗口保持隐藏");
+                lifecycle::hide_main_window(app.handle());
+            } else {
+                lifecycle::show_main_window(app.handle());
+            }
+
             // 上一次 App 没拆干净时，helper 可能还在跑隧道：启动就把状态接过来，
             // 否则界面会显示「未连接」而流量还在隧道里。
             let handle = app.handle().clone();

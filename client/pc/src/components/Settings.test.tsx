@@ -130,6 +130,21 @@ describe("设置页", () => {
     });
   });
 
+  it("选中内核日志时提示里面含节点地址与连接目标", async () => {
+    mockBackend();
+    render(<Settings />);
+    // 默认选中的是第一份（sing-box）：提示要在，应用日志不该有。
+    await screen.findByLabelText("日志内容");
+    expect(screen.getByText(/会记录节点服务器地址和连接目标/)).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /app-2026-11-30\.log/ }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText(/会记录节点服务器地址和连接目标/)).toBeNull();
+    });
+  });
+
   it("需要批准时给出去系统设置的入口", async () => {
     mockBackend({ helperStatus: "requires_approval" });
     render(<Settings />);
