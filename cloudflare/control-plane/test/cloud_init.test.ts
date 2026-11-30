@@ -65,6 +65,8 @@ describe("cloud-init（只装 agent）", () => {
     const body = script();
     expect(body).toContain("ExecStart=/usr/local/bin/veyl-agent --config /etc/veyl-agent.json");
     expect(body).toContain("Restart=on-failure");
+    // 节点是服务机，默认 1024 的 fd 上限会卡住 MCP 连接与状态文件。
+    expect(body).toContain("LimitNOFILE=infinity");
     expect(body).toContain("WantedBy=multi-user.target");
     expect(body).toContain("systemctl enable veyl-agent");
     expect(body).toContain("systemctl restart veyl-agent");

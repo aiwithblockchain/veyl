@@ -889,6 +889,10 @@ mod tests {
         let unit = render_unit(&cfg());
         assert!(unit.contains("ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json"));
         assert!(unit.contains("WantedBy=multi-user.target"));
+        // Every proxied connection is an FD; the default 1024 makes a busy
+        // node unusable. `infinity` lets systemd use the kernel limit instead
+        // of a number that would have to be maintained here.
+        assert!(unit.contains("LimitNOFILE=infinity"));
     }
 
     #[test]
