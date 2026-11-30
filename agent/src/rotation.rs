@@ -1251,8 +1251,8 @@ mod tests {
             Ok(self.desired.lock().unwrap().clone())
         }
 
-        async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<(), ControlError> {
-            Ok(())
+        async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<crate::control::TrafficAck, ControlError> {
+            Ok(crate::control::TrafficAck::default())
         }
     }
 
@@ -1867,8 +1867,8 @@ mod tests {
                 })
             }
 
-            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<(), ControlError> {
-                Ok(())
+            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<crate::control::TrafficAck, ControlError> {
+                Ok(crate::control::TrafficAck::default())
             }
         }
 
@@ -2241,8 +2241,8 @@ mod tests {
                 Ok(self.desired.clone())
             }
 
-            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<(), ControlError> {
-                Ok(())
+            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<crate::control::TrafficAck, ControlError> {
+                Ok(crate::control::TrafficAck::default())
             }
         }
 

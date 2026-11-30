@@ -239,6 +239,11 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
             // false = restored from the state file because no read succeeded
             // since this process started; the numbers are the last known ones.
             "observed": status.observed,
+            // Rebuilds reset the counter, so a rising `rebuilds` is a metering
+            // hole that the health table (which stays green) cannot show.
+            "rebuilds": status.rebuilds,
+            "last_rebuild_at": status.last_rebuild_at,
+            "last_rebuild_reason": status.last_rebuild_reason,
         }),
         None => Value::Null,
     };
@@ -1164,7 +1169,7 @@ mod tests {
     #[tokio::test]
     async fn get_status_reports_metering_and_the_health_table() {
         use crate::config::TrafficConfig;
-        use crate::control::{ControlApi, ControlError, DesiredState, ReportRequest};
+        use crate::control::{ControlApi, ControlError, DesiredState, ReportRequest, TrafficAck};
         use crate::test_support::FakeHost;
         use crate::traffic::{MeteringView, TrafficMeter};
         use async_trait::async_trait;
@@ -1181,8 +1186,12 @@ mod tests {
                 Err(ControlError::Transport("not used in this test".into()))
             }
 
-            async fn traffic(&self, _seq: u64, _delta_bytes: u64) -> Result<(), ControlError> {
-                Ok(())
+            async fn traffic(
+                &self,
+                _seq: u64,
+                _delta_bytes: u64,
+            ) -> Result<TrafficAck, ControlError> {
+                Ok(TrafficAck::default())
             }
         }
 
@@ -1257,6 +1266,11 @@ mod tests {
         assert_eq!(body["metering"]["last_ok_at"], 1_030);
         assert_eq!(body["metering"]["observed"], true);
         assert_eq!(body["metering"]["consecutive_read_failures"], 0);
+        // No rebuild happened in this run; the counters are present at zero so
+        // a rising value is unambiguous.
+        assert_eq!(body["metering"]["rebuilds"], 0);
+        assert_eq!(body["metering"]["last_rebuild_at"], 0);
+        assert_eq!(body["metering"]["last_rebuild_reason"], "");
         // The recovery clears the failure evidence for that key.
         assert_eq!(body["health"]["nft_read"]["count"], 0);
         assert_eq!(body["health"]["nft_read"]["last_at"], 0);

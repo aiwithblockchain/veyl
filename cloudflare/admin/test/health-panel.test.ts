@@ -189,6 +189,8 @@ const STATUS = {
     observed: true,
     consecutive_read_failures: 0,
     pending_bytes: 4096,
+    rebuilds: 0,
+    last_rebuild_at: 0,
   },
   cert_state: "current",
   cert: { not_after: 1_795_000_000 + 3 * 86_400 },
@@ -221,6 +223,8 @@ describe("查看健康面板", () => {
     expect(text).toContain("1.1 GB（1,234,567,890 字节）");
     expect(text).toContain("待上报（含在途批次）");
     expect(text).toContain("4.0 KB（4,096 字节）");
+    // 重建次数为 0 时不占一行。
+    expect(text).not.toContain("规则重建");
 
     // 健康行是句子：失败带持续时长、最近失败时间与原文，正常带相对时间。
     expect(text).toContain("读网卡");
@@ -293,6 +297,48 @@ describe("查看健康面板", () => {
     expect(health).toBeTruthy();
     expect(health?.className).toContain("warntext");
     expect(health?.className).not.toContain("missing");
+  });
+
+  it("规则重建：非 0 时显示次数与最近时间", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        metering: {
+          ...STATUS.metering,
+          rebuilds: 3,
+          last_rebuild_at: 1_794_999_880,
+          last_rebuild_reason: "config_changed",
+        },
+      }),
+    );
+
+    expect(text).toContain("规则重建");
+    expect(text).toContain("3 次（最近 2 分钟前）");
+  });
+
+  it("新增 health 键用中文标签：状态落盘 / 上报被去重", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        health: {
+          state_save: { count: 0, last_ok_at: 1_794_999_982 },
+          traffic_deduped: {
+            count: 1,
+            last_at: 1_794_999_940,
+            last_error: "seq 1 已入账",
+            last_ok_at: 0,
+          },
+        },
+      }),
+    );
+
+    expect(text).toContain("状态落盘");
+    expect(text).toContain("正常 · 18 秒前");
+    expect(text).toContain("上报被去重");
+    expect(text).toContain("连续失败 1 次 · 最近错误：seq 1 已入账");
+    // 这两个键都有中文名，不该再走「未知键显示原文」的兜底。
+    expect(text).not.toContain("state_save");
+    expect(text).not.toContain("traffic_deduped");
   });
 
   it("证书状态按人话显示，不再露出 current/legacy/stale/broken", async () => {

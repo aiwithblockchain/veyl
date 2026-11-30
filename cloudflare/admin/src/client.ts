@@ -124,6 +124,8 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   function healthLabel(key: string): string {
     if (key === "nft_read") return "读网卡";
     if (key === "report") return "上报控制面";
+    if (key === "state_save") return "状态落盘";
+    if (key === "traffic_deduped") return "上报被去重";
     return key;
   }
 
@@ -215,6 +217,9 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
         observed?: unknown;
         consecutive_read_failures?: unknown;
         pending_bytes?: unknown;
+        rebuilds?: unknown;
+        last_rebuild_at?: unknown;
+        last_rebuild_reason?: unknown;
       };
       // observed=false：这些数字是上次运行留在状态文件里的，整块降级，别混在本次读数里。
       // 措辞只限定「计量数字」——health 表是内存态，这一格说的不是它。
@@ -241,6 +246,14 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
           text: `${humanBytes(counter)}（${counter.toLocaleString("en-US")} 字节）`,
           missing: stale,
         });
+      }
+
+      // 重建次数为 0 是常态，不占一行；发生时才显示次数与最近一次的时间。
+      const rebuilds = typeof m.rebuilds === "number" ? m.rebuilds : 0;
+      if (rebuilds > 0) {
+        const rebuiltAt = typeof m.last_rebuild_at === "number" ? m.last_rebuild_at : 0;
+        const when = rebuiltAt > 0 ? `（最近 ${rel(unixNow, rebuiltAt).text}）` : "";
+        kv(grid, "规则重建", { text: `${rebuilds} 次${when}`, missing: stale });
       }
 
       // 连续失败只在真的发生时占一行；0 次是常态。

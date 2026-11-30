@@ -23,6 +23,14 @@ pub enum HealthKey {
     NftRead,
     /// A traffic report the control plane rejected or never received.
     Report,
+    /// Writing the metering state file failed (disk full, permissions). The
+    /// meter keeps running on memory, so without this the table stays green
+    /// while the next restart loses up to `save_secs` of traffic.
+    StateSave,
+    /// A report the control plane acknowledged but did not bill (`deduped`):
+    /// its `last_seq` was already at least ours. Kept apart from `Report` —
+    /// "not delivered" and "delivered, not billed" are different incidents.
+    TrafficDeduped,
     /// Declared, not wired yet: applying the desired state (rotation.rs).
     SingboxApply,
     /// Declared, not wired yet: log rotation failures (logging.rs).
@@ -32,9 +40,11 @@ pub enum HealthKey {
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 4] = [
+    pub const ALL: [HealthKey; 6] = [
         Self::NftRead,
         Self::Report,
+        Self::StateSave,
+        Self::TrafficDeduped,
         Self::SingboxApply,
         Self::Logging,
     ];
@@ -43,12 +53,19 @@ impl HealthKey {
     /// wired must be absent from the report, never a zeroed entry: "not
     /// measured" and "measured, no failures" are different answers, and a
     /// zeroed entry would draw a false green light.
-    pub const WIRED: &'static [HealthKey] = &[Self::NftRead, Self::Report];
+    pub const WIRED: &'static [HealthKey] = &[
+        Self::NftRead,
+        Self::Report,
+        Self::StateSave,
+        Self::TrafficDeduped,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NftRead => "nft_read",
             Self::Report => "report",
+            Self::StateSave => "state_save",
+            Self::TrafficDeduped => "traffic_deduped",
             Self::SingboxApply => "singbox_apply",
             Self::Logging => "logging",
         }
@@ -186,6 +203,16 @@ mod tests {
         assert!(HealthKey::WIRED.len() < HealthKey::ALL.len());
         assert!(!HealthKey::WIRED.contains(&HealthKey::SingboxApply));
         assert!(!HealthKey::WIRED.contains(&HealthKey::Logging));
+    }
+
+    #[test]
+    fn the_metering_keys_use_the_names_the_ops_page_labels() {
+        // The ops page maps these exact strings to Chinese labels; a rename
+        // here silently shows the raw key instead.
+        assert_eq!(HealthKey::StateSave.as_str(), "state_save");
+        assert_eq!(HealthKey::TrafficDeduped.as_str(), "traffic_deduped");
+        assert!(HealthKey::WIRED.contains(&HealthKey::StateSave));
+        assert!(HealthKey::WIRED.contains(&HealthKey::TrafficDeduped));
     }
 
     #[test]

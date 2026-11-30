@@ -141,8 +141,92 @@ pub struct TrafficMeter {
     /// line when reporting recovers; without it the log simply goes quiet and
     /// a healed outage looks the same as a wedged one.
     report_failures: AtomicU32,
+    /// Consecutive deduped acks, reset by the next ordinary one. Only used to
+    /// throttle the log line: a dedupe storm would otherwise print every
+    /// window.
+    dedupe_acks: AtomicU32,
+    /// Process-lifetime rebuild bookkeeping for `get_status`. Rebuilds are a
+    /// repair, not a read failure, so they stay out of the health table; a
+    /// loop that rebuilds every window still has to be visible somewhere.
+    rebuilds: Mutex<RebuildTracker>,
     /// In-memory failure table, shared with `get_status`. Never persisted.
     health: Arc<Health>,
+}
+
+/// When a rebuild is logged loudly. A table that is repaired every window is
+/// a loop that silently clears the counter each time; one error per burst is
+/// enough to notice it without flooding.
+const REBUILD_ALERT_THRESHOLD: usize = 3;
+const REBUILD_ALERT_WINDOW_SECS: u64 = 60 * 60;
+
+#[derive(Debug, Default)]
+struct RebuildTracker {
+    count: u64,
+    last_at: u64,
+    last_reason: String,
+    /// Rebuild times inside the alert window, oldest first.
+    recent: std::collections::VecDeque<u64>,
+    /// One alert per burst; re-armed once the window drops below the
+    /// threshold, so a loop that recovers and returns is reported again.
+    alerted: bool,
+}
+
+impl RebuildTracker {
+    /// Record one rebuild. Returns true when this one should raise the error:
+    /// the threshold was just reached and no alert has fired for this burst.
+    fn note(&mut self, now: u64, reason: &str) -> bool {
+        self.count = self.count.saturating_add(1);
+        self.last_at = now;
+        self.last_reason = reason.to_string();
+        self.recent.push_back(now);
+        while let Some(&first) = self.recent.front() {
+            if now.saturating_sub(first) > REBUILD_ALERT_WINDOW_SECS {
+                self.recent.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.recent.len() < REBUILD_ALERT_THRESHOLD {
+            self.alerted = false;
+            return false;
+        }
+        if self.alerted {
+            return false;
+        }
+        self.alerted = true;
+        true
+    }
+}
+
+/// How the n-th consecutive report failure is logged. Logging every failure
+/// was 120 lines an hour for a permanent 401; journald is the last channel
+/// left when the log file itself cannot be written, so it must not fill up
+/// with the same line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureLog {
+    /// The first failure of a run: warn with the details.
+    First,
+    /// The tenth: escalate to error, and say the batch is still safe.
+    Escalated,
+    /// Every 60th after that (~30 minutes at the default window).
+    Periodic,
+    /// Stay quiet; the counter moved but the line would just repeat.
+    Quiet,
+}
+
+fn report_failure_log(failures: u32) -> FailureLog {
+    match failures {
+        1 => FailureLog::First,
+        10 => FailureLog::Escalated,
+        n if n > 10 && n % 60 == 0 => FailureLog::Periodic,
+        _ => FailureLog::Quiet,
+    }
+}
+
+/// Same shape for deduped acks: the first in a run is worth its own line, then
+/// one per ~30 minutes. Everything between goes to debug.
+fn dedupe_log(dedupes: u32) -> bool {
+    dedupes == 1 || (dedupes > 1 && dedupes.is_multiple_of(60))
 }
 
 impl TrafficMeter {
@@ -159,6 +243,8 @@ impl TrafficMeter {
             params,
             state: Mutex::new(None),
             report_failures: AtomicU32::new(0),
+            dedupe_acks: AtomicU32::new(0),
+            rebuilds: Mutex::new(RebuildTracker::default()),
             health: Arc::new(Health::new()),
         }
     }
@@ -173,6 +259,24 @@ impl TrafficMeter {
         let counter = match read_counter(self.host.as_ref()).await {
             Ok(CounterRead::Read(counter)) => counter,
             Ok(CounterRead::Repaired(reason)) => {
+                // A table created before this process ever read a counter is a
+                // first install, not a rebuild: nothing was counted yet, so
+                // nothing can be lost. Once a read succeeded, any repair means
+                // a counter we were using was reset.
+                let established = self.state.lock().unwrap().is_some();
+                if established {
+                    let (alert, rebuilds) = {
+                        let mut tracker = self.rebuilds.lock().unwrap();
+                        (tracker.note(now, reason), tracker.count)
+                    };
+                    if alert {
+                        tracing::error!(
+                            reason,
+                            rebuilds,
+                            "traffic: the counter table keeps being rebuilt, and every rebuild resets the counter"
+                        );
+                    }
+                }
                 tracing::info!(
                     reason,
                     "traffic: counter table repaired; skipping this window"
@@ -181,28 +285,37 @@ impl TrafficMeter {
             }
             Err(e) => {
                 self.health.record(HealthKey::NftRead, now, &e.to_string());
-                {
+                let consecutive = {
                     let mut guard = self.state.lock().unwrap();
                     // A cold node that fails its very first read has no state
                     // to bump yet; the health table above still records it.
-                    if let Some(state) = guard.as_mut() {
-                        state.consecutive_read_failures =
-                            state.consecutive_read_failures.saturating_add(1);
+                    match guard.as_mut() {
+                        Some(state) => {
+                            state.consecutive_read_failures =
+                                state.consecutive_read_failures.saturating_add(1);
+                            state.consecutive_read_failures
+                        }
+                        None => 0,
                     }
-                }
-                tracing::warn!(error = %e, "traffic: counter read failed; skipping this window");
+                };
+                tracing::warn!(
+                    error = %e,
+                    consecutive,
+                    "traffic: counter read failed; skipping this window"
+                );
                 return;
             }
         };
         self.health.record_success(HealthKey::NftRead, now);
 
-        let (save_due, new_attempt, report) = {
+        let (save_due, new_attempt, report, recovered) = {
             let mut guard = self.state.lock().unwrap();
             if guard.is_none() {
                 *guard = Some(self.seed(now, counter));
             }
             let state = guard.as_mut().expect("seeded above");
             state.last_read_at = now;
+            let recovered = state.consecutive_read_failures;
             state.consecutive_read_failures = 0;
             // A smaller reading means the table was recreated: everything the
             // new counter holds is new traffic. This branch is the *only* thing
@@ -236,8 +349,15 @@ impl TrafficMeter {
                 .pending_attempt
                 .as_ref()
                 .map(|attempt| (attempt.seq, attempt.bytes));
-            (save_due, new_attempt, report)
+            (save_due, new_attempt, report, recovered)
         };
+
+        if recovered > 0 {
+            tracing::info!(
+                failures = recovered,
+                "traffic: counter read recovered; the earlier failures are cleared"
+            );
+        }
 
         // The attempt is on disk before the network can see it; a retry after a
         // crash resends the same batch instead of a larger, unacknowledged one.
@@ -249,7 +369,7 @@ impl TrafficMeter {
         };
 
         match self.control.traffic(seq, delta_bytes).await {
-            Ok(()) => {
+            Ok(ack) => {
                 self.health.record_success(HealthKey::Report, now);
                 let failures = self.report_failures.swap(0, Ordering::Relaxed);
                 {
@@ -263,6 +383,52 @@ impl TrafficMeter {
                     }
                 }
                 self.save(now);
+                // A deduped 200 means the control plane already held a `seq` at
+                // least this high and billed none of these bytes. Whether that
+                // is an incident depends on why we sent it:
+                // - a batch we froze *this* window (and never failed) being
+                //   deduped means the control plane was already past our seq:
+                //   the bytes were not billed — alarm;
+                // - a resend of an earlier attempt being deduped is the normal
+                //   "response was lost" path: the first send did bill it.
+                if ack.deduped {
+                    let first_send = new_attempt && failures == 0;
+                    if first_send {
+                        self.health.record(
+                            HealthKey::TrafficDeduped,
+                            now,
+                            "the control plane already had a newer seq; this batch was not billed",
+                        );
+                    } else {
+                        // The bytes were billed by the first send; nothing to
+                        // colour red for.
+                        self.health.record_success(HealthKey::TrafficDeduped, now);
+                    }
+                    let dedupes = self.dedupe_acks.fetch_add(1, Ordering::Relaxed) + 1;
+                    if dedupe_log(dedupes) {
+                        if first_send {
+                            tracing::warn!(
+                                seq,
+                                delta_bytes,
+                                dedupes,
+                                "traffic: report deduplicated on its first send; these bytes were not billed"
+                            );
+                        } else {
+                            tracing::info!(
+                                seq,
+                                delta_bytes,
+                                failures,
+                                dedupes,
+                                "traffic: retried report deduplicated; the first send already billed it"
+                            );
+                        }
+                    } else {
+                        tracing::debug!(seq, delta_bytes, dedupes, "traffic: report deduplicated");
+                    }
+                } else {
+                    self.dedupe_acks.store(0, Ordering::Relaxed);
+                    self.health.record_success(HealthKey::TrafficDeduped, now);
+                }
                 if failures > 0 {
                     tracing::info!(
                         failures,
@@ -285,13 +451,29 @@ impl TrafficMeter {
                 // resends exactly this batch, so a report the control plane did
                 // record (but whose response was lost) is deduped instead of
                 // blocking the bytes that arrived after it.
-                tracing::warn!(
-                    seq,
-                    delta_bytes,
-                    failures,
-                    error = %e,
-                    "traffic: report failed; retrying the same batch next window"
-                );
+                match report_failure_log(failures) {
+                    FailureLog::First => tracing::warn!(
+                        seq,
+                        delta_bytes,
+                        error = %e,
+                        "traffic: report failed; retrying the same batch next window"
+                    ),
+                    FailureLog::Escalated => tracing::error!(
+                        seq,
+                        delta_bytes,
+                        failures,
+                        error = %e,
+                        "traffic: the report has failed 10 consecutive times; still retrying, the batch is not lost"
+                    ),
+                    FailureLog::Periodic => tracing::warn!(
+                        seq,
+                        delta_bytes,
+                        failures,
+                        error = %e,
+                        "traffic: the report is still failing; retrying the same batch"
+                    ),
+                    FailureLog::Quiet => {}
+                }
             }
         }
     }
@@ -337,8 +519,13 @@ impl TrafficMeter {
             seq: now.max(1),
             pending_attempt: None,
         };
-        if let Err(e) = self.store.save(&state) {
-            tracing::warn!(error = %e, "traffic: could not write the initial state");
+        match self.store.save(&state) {
+            Ok(()) => self.health.record_success(HealthKey::StateSave, now),
+            Err(e) => {
+                self.health
+                    .record(HealthKey::StateSave, now, &e.to_string());
+                tracing::warn!(error = %e, "traffic: could not write the initial state");
+            }
         }
         state
     }
@@ -349,9 +536,21 @@ impl TrafficMeter {
             return;
         };
         state.last_saved_at = now;
-        if let Err(e) = self.store.save(state) {
-            tracing::warn!(error = %e, "traffic: state save failed");
+        match self.store.save(state) {
+            // Frequent by design, so success is only recorded, never logged.
+            Ok(()) => self.health.record_success(HealthKey::StateSave, now),
+            Err(e) => {
+                self.health
+                    .record(HealthKey::StateSave, now, &e.to_string());
+                tracing::warn!(error = %e, "traffic: state save failed");
+            }
         }
+    }
+
+    /// Rebuild counters for `get_status`: process lifetime, never persisted.
+    fn rebuild_info(&self) -> (u64, u64, String) {
+        let tracker = self.rebuilds.lock().unwrap();
+        (tracker.count, tracker.last_at, tracker.last_reason.clone())
     }
 
     #[cfg(test)]
@@ -382,14 +581,24 @@ pub struct MeteringStatus {
     /// (restart during an outage): `last_read_at` is still the honest answer,
     /// but the meter has not adopted these numbers as a baseline.
     pub observed: bool,
+    /// Table rebuilds since this process started. Every rebuild resets the
+    /// counter, so a number that keeps climbing is a metering hole even while
+    /// the health table is green.
+    pub rebuilds: u64,
+    pub last_rebuild_at: u64,
+    pub last_rebuild_reason: String,
 }
 
 impl MeteringView for TrafficMeter {
     fn status(&self) -> Option<MeteringStatus> {
+        let (rebuilds, last_rebuild_at, last_rebuild_reason) = self.rebuild_info();
         if let Some(state) = self.state.lock().unwrap().clone() {
             return Some(MeteringStatus {
                 state,
                 observed: true,
+                rebuilds,
+                last_rebuild_at,
+                last_rebuild_reason,
             });
         }
         // Read-only fallback: a restart whose first windows all fail must not
@@ -403,6 +612,9 @@ impl MeteringView for TrafficMeter {
             .map(|state| MeteringStatus {
                 state,
                 observed: false,
+                rebuilds,
+                last_rebuild_at,
+                last_rebuild_reason,
             })
     }
 
@@ -822,7 +1034,7 @@ pub fn parse_counter(json: &str) -> Option<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{ControlError, DesiredState, ReportRequest};
+    use crate::control::{ControlError, DesiredState, ReportRequest, TrafficAck};
     use crate::test_support::FakeHost;
     use async_trait::async_trait;
 
@@ -835,6 +1047,8 @@ mod tests {
         lose_response: Mutex<bool>,
         /// The control plane says the server row is destroyed (409).
         destroyed: Mutex<bool>,
+        /// Acknowledge with `deduped: true`: the bytes were not billed.
+        deduped: Mutex<bool>,
     }
 
     #[async_trait]
@@ -847,7 +1061,7 @@ mod tests {
             Err(ControlError::Transport("not used in this test".into()))
         }
 
-        async fn traffic(&self, seq: u64, delta_bytes: u64) -> Result<(), ControlError> {
+        async fn traffic(&self, seq: u64, delta_bytes: u64) -> Result<TrafficAck, ControlError> {
             if *self.destroyed.lock().unwrap() {
                 return Err(ControlError::Status {
                     status: 409,
@@ -862,7 +1076,9 @@ mod tests {
                 return Err(ControlError::Transport("offline".into()));
             }
             self.reports.lock().unwrap().push((seq, delta_bytes));
-            Ok(())
+            Ok(TrafficAck {
+                deduped: *self.deduped.lock().unwrap(),
+            })
         }
     }
 
@@ -2059,6 +2275,11 @@ mod tests {
         let entry = nft_health(&meter);
         assert_eq!(entry.count, 0);
         assert_eq!(entry.last_ok_at, 1_030, "the first real read is stamped");
+        assert_eq!(
+            meter.status().expect("the read seeded the state").rebuilds,
+            0,
+            "creating the table on a cold node is an install, not a rebuild"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2154,6 +2375,299 @@ mod tests {
             "no retry after a successful read"
         );
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn health_entry(meter: &TrafficMeter, key: HealthKey) -> crate::health::HealthEntry {
+        meter
+            .health()
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, entry)| entry)
+            .unwrap_or_else(|| panic!("{key:?} is a wired key"))
+    }
+
+    #[test]
+    fn report_failure_logging_is_rate_limited() {
+        // First failure says what broke; then the log goes quiet until the
+        // tenth, which escalates once; after that one line per ~30 minutes.
+        assert_eq!(report_failure_log(1), FailureLog::First);
+        for n in 2..10 {
+            assert_eq!(report_failure_log(n), FailureLog::Quiet, "failure {n}");
+        }
+        assert_eq!(report_failure_log(10), FailureLog::Escalated);
+        for n in 11..60 {
+            assert_eq!(report_failure_log(n), FailureLog::Quiet, "failure {n}");
+        }
+        assert_eq!(report_failure_log(60), FailureLog::Periodic);
+        assert_eq!(report_failure_log(61), FailureLog::Quiet);
+        assert_eq!(report_failure_log(120), FailureLog::Periodic);
+    }
+
+    #[tokio::test]
+    async fn a_dedupe_on_the_first_send_is_an_incident() {
+        let (dir, host, control) = setup("deduped-first-send");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_060), ""),
+                (0, &nft_json("ens3", 1_160), ""),
+                (0, &nft_json("ens3", 1_260), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            params(100),
+        );
+
+        meter.tick(1_000).await;
+        meter.tick(1_030).await;
+        // This batch is sent for the first time and the control plane says it
+        // did not bill it: it already held a higher seq.
+        *control.deduped.lock().unwrap() = true;
+        meter.tick(1_060).await;
+
+        assert_eq!(
+            *control.reports.lock().unwrap(),
+            vec![(1_000, 160)],
+            "the batch is sent once"
+        );
+        assert_eq!(
+            meter.snapshot().unwrap().pending_bytes,
+            0,
+            "a deduped ack is still acknowledged: the batch leaves pending"
+        );
+        assert_eq!(
+            health_entry(&meter, HealthKey::Report).count,
+            0,
+            "delivery succeeded; only billing did not"
+        );
+        let deduped = health_entry(&meter, HealthKey::TrafficDeduped);
+        assert_eq!(deduped.count, 1, "unbilled bytes must be visible");
+        assert!(deduped.last_error.contains("not billed"));
+
+        // A later ordinary ack clears the evidence.
+        *control.deduped.lock().unwrap() = false;
+        meter.tick(1_090).await;
+        let deduped = health_entry(&meter, HealthKey::TrafficDeduped);
+        assert_eq!(deduped.count, 0);
+        assert_eq!(deduped.last_ok_at, 1_090);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_dedupe_on_a_retry_is_normal() {
+        let (dir, host, control) = setup("deduped-retry");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_060), ""),
+                (0, &nft_json("ens3", 1_160), ""),
+                (0, &nft_json("ens3", 1_260), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            dir.join("traffic.json"),
+            params(100),
+        );
+
+        meter.tick(1_000).await;
+        meter.tick(1_030).await;
+        // The first send lands but its response is lost.
+        *control.lose_response.lock().unwrap() = true;
+        meter.tick(1_060).await;
+        // The retry of that same batch is deduped: the first send did bill it.
+        *control.lose_response.lock().unwrap() = false;
+        *control.deduped.lock().unwrap() = true;
+        meter.tick(1_090).await;
+
+        assert_eq!(
+            *control.reports.lock().unwrap(),
+            vec![(1_000, 160), (1_000, 160)],
+            "the retry carries the same frozen batch"
+        );
+        let state = meter.snapshot().unwrap();
+        assert_eq!(
+            state.pending_bytes, 100,
+            "only the frozen batch is subtracted; bytes read while the retry was pending wait for the next one"
+        );
+        assert_eq!(state.seq, 1_001);
+        assert_eq!(
+            health_entry(&meter, HealthKey::Report).count,
+            0,
+            "a delivered (deduped) retry is a success"
+        );
+        let deduped = health_entry(&meter, HealthKey::TrafficDeduped);
+        assert_eq!(deduped.count, 0, "the bytes were billed by the first send");
+        assert_eq!(deduped.last_ok_at, 1_090);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn dedupe_logging_is_rate_limited() {
+        assert!(dedupe_log(1));
+        for n in 2..60 {
+            assert!(!dedupe_log(n), "dedupe {n}");
+        }
+        assert!(dedupe_log(60));
+        assert!(!dedupe_log(61));
+        assert!(dedupe_log(120));
+    }
+
+    #[tokio::test]
+    async fn a_state_save_failure_is_visible_in_health() {
+        let (dir, host, control) = setup("state-save-fail");
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        // A regular file where the meter wants its directory: every save fails.
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            blocker.join("traffic.json"),
+            params(1_000),
+        );
+        meter.tick(1_000).await;
+        let entry = health_entry(&meter, HealthKey::StateSave);
+        assert_eq!(entry.count, 1);
+        assert!(!entry.last_error.is_empty());
+
+        // A writable path records the success instead (no log on this path).
+        let (dir2, host2, control2) = setup("state-save-ok");
+        host2.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_000), "")]);
+        let meter2 = TrafficMeter::new(
+            host2.clone(),
+            control2,
+            dir2.join("traffic.json"),
+            params(1_000),
+        );
+        meter2.tick(1_000).await;
+        let entry = health_entry(&meter2, HealthKey::StateSave);
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.last_ok_at, 1_000);
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir2).ok();
+    }
+
+    #[test]
+    fn three_rebuilds_in_an_hour_raise_one_error() {
+        let mut tracker = RebuildTracker::default();
+        assert!(!tracker.note(1_000, "missing"));
+        assert!(!tracker.note(1_100, "incomplete"));
+        assert!(
+            tracker.note(1_200, "missing"),
+            "the third in the hour alerts"
+        );
+        assert!(!tracker.note(1_300, "missing"), "one alert per burst");
+        assert_eq!(tracker.count, 4);
+        assert_eq!(tracker.last_at, 1_300);
+        assert_eq!(tracker.last_reason, "missing");
+
+        // A sparse rebuild outside the window re-arms the alert.
+        let mut sparse = RebuildTracker::default();
+        sparse.note(0, "missing");
+        sparse.note(10, "missing");
+        assert!(sparse.note(20, "missing"));
+        assert!(
+            !sparse.note(4_000, "missing"),
+            "alone in its hour: no alert"
+        );
+        assert!(!sparse.note(4_010, "missing"));
+        assert!(sparse.note(4_020, "missing"), "a fresh burst alerts again");
+    }
+
+    #[tokio::test]
+    async fn the_status_view_carries_the_rebuild_counters() {
+        let (dir, host, control) = setup("rebuild-status");
+        host.queue_command_outputs(
+            "nft",
+            &[
+                // A normal read first, so the table is established and a later
+                // repair really does reset a counter we were using.
+                (0, &nft_json("ens3", 1_000), ""),
+                (1, "", "No such file or directory"),
+                (0, r#"{"nftables":[{"metainfo":{"version":"1.0.9"}}]}"#, ""),
+                (0, "table inet filter\n", ""),
+                (0, "", ""),
+                (0, "", ""),
+                (0, "", ""),
+                (0, "", ""),
+                (0, &nft_json("ens3", 500), ""),
+            ],
+        );
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            dir.join("traffic.json"),
+            params(1_000_000),
+        );
+
+        meter.tick(1_000).await;
+        // The table vanished after we were reading it: this is a rebuild.
+        meter.tick(1_030).await;
+        meter.tick(1_060).await;
+        let status = meter.status().expect("the counter was read");
+        assert_eq!(status.rebuilds, 1);
+        assert_eq!(status.last_rebuild_at, 1_030);
+        assert!(status.last_rebuild_reason.contains("missing"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The design's whole reason for freezing `(seq, bytes)`: a crash between
+    /// "attempt saved" and "ack processed" must resend exactly that batch, and
+    /// only subtract it, even though the counter kept growing meanwhile.
+    #[tokio::test]
+    async fn a_restored_meter_resends_the_frozen_batch_unchanged() {
+        let (dir, host, control) = setup("crash-resend");
+        let path = dir.join("traffic.json");
+        let saved = TrafficState {
+            counter_last: 1_000,
+            pending_bytes: 500,
+            last_saved_at: 1_000,
+            last_ok_at: 900,
+            last_read_at: 1_000,
+            consecutive_read_failures: 0,
+            seq: 42,
+            pending_attempt: Some(PendingAttempt {
+                seq: 42,
+                bytes: 500,
+            }),
+        };
+        TrafficStore::new(&path).save(&saved).unwrap();
+        host.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_100), "")]);
+
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            path.clone(),
+            params(1_000_000),
+        );
+        meter.tick(1_030).await;
+
+        assert_eq!(
+            *control.reports.lock().unwrap(),
+            vec![(42, 500)],
+            "the frozen seq and bytes are resent, not the grown pending total"
+        );
+        let state = meter.snapshot().unwrap();
+        assert_eq!(
+            state.pending_bytes, 100,
+            "only the frozen batch is subtracted; bytes read during the retry wait for the next batch"
+        );
+        assert_eq!(state.seq, 43);
+        assert_eq!(state.pending_attempt, None);
+
+        let on_disk = TrafficStore::new(&path).load().unwrap().unwrap();
+        assert_eq!(on_disk.pending_bytes, 100);
+        assert_eq!(on_disk.seq, 43);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

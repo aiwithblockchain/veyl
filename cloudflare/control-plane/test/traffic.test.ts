@@ -113,6 +113,9 @@ describe("POST /v1/agent/traffic", () => {
 
     expect(first?.status).toBe(200);
     expect(again?.status).toBe(200);
+    // 回包要能区分「入账了」和「被去重」，agent 才能对后者告警。
+    expect(((await first!.json()) as { deduped?: boolean }).deduped).toBe(false);
+    expect(((await again!.json()) as { deduped?: boolean }).deduped).toBe(true);
     expect(db.rows("server_traffic")).toHaveLength(1);
     expect(db.rows("server_traffic")[0].bytes).toBe(GIB);
     // 未超出已释放额度，余额不动。

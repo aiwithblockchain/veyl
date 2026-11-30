@@ -566,16 +566,39 @@ impl ControlPlane {
         server_token: &str,
         seq: u64,
         delta_bytes: u64,
-    ) -> Result<(), ControlError> {
+    ) -> Result<TrafficAck, ControlError> {
         let body = json!({ "seq": seq, "delta_bytes": delta_bytes });
-        self.call(
-            reqwest::Method::POST,
-            "/v1/agent/traffic",
-            server_token,
-            Some(&body),
-        )
-        .await
-        .map(|_| ())
+        let value = self
+            .call(
+                reqwest::Method::POST,
+                "/v1/agent/traffic",
+                server_token,
+                Some(&body),
+            )
+            .await?;
+        Ok(traffic_ack_from_value(&value))
+    }
+}
+
+/// What the control plane says it did with a traffic report.
+///
+/// `deduped` is the control plane's way of saying "I already had a `seq` at
+/// least this high, so these bytes were not billed" — a 200 that recorded
+/// nothing. Without it the agent counts that batch as delivered and the loss is
+/// invisible.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrafficAck {
+    pub deduped: bool,
+}
+
+/// A control plane older than the `deduped` field omits it; that is a normal
+/// success, not a decode error.
+fn traffic_ack_from_value(value: &Value) -> TrafficAck {
+    TrafficAck {
+        deduped: value
+            .get("deduped")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -593,7 +616,7 @@ pub fn desired_from_value(value: Value) -> Result<DesiredState, ControlError> {
 pub trait ControlApi: Send + Sync {
     async fn report(&self, body: &ReportRequest) -> Result<(), ControlError>;
     async fn desired_state(&self) -> Result<DesiredState, ControlError>;
-    async fn traffic(&self, seq: u64, delta_bytes: u64) -> Result<(), ControlError>;
+    async fn traffic(&self, seq: u64, delta_bytes: u64) -> Result<TrafficAck, ControlError>;
 }
 
 /// A control plane bound to one server token.
@@ -621,7 +644,7 @@ impl ControlApi for ControlSession {
         self.plane.desired_state(&self.server_token).await
     }
 
-    async fn traffic(&self, seq: u64, delta_bytes: u64) -> Result<(), ControlError> {
+    async fn traffic(&self, seq: u64, delta_bytes: u64) -> Result<TrafficAck, ControlError> {
         self.plane
             .traffic(&self.server_token, seq, delta_bytes)
             .await
@@ -716,6 +739,20 @@ mod tests {
         let missing = issued_cert_from_text(r#"{"ok":true,"cert_pem":"leaf"}"#).unwrap_err();
         assert!(matches!(missing, CertError::Decode(_)));
         assert!(missing.retryable());
+    }
+
+    #[test]
+    fn a_traffic_ack_reads_the_deduped_flag() {
+        let deduped = traffic_ack_from_value(&json!({ "ok": true, "deduped": true }));
+        assert!(deduped.deduped);
+        let billed = traffic_ack_from_value(&json!({ "ok": true, "deduped": false }));
+        assert!(!billed.deduped);
+        // An older control plane does not send the field at all.
+        assert!(!traffic_ack_from_value(&json!({ "ok": true })).deduped);
+        // A malformed value must not be read as "deduped" (that would alarm)
+        // nor panic; false keeps the old behaviour.
+        assert!(!traffic_ack_from_value(&json!({ "deduped": "yes" })).deduped);
+        assert!(!traffic_ack_from_value(&Value::Null).deduped);
     }
 
     #[test]

@@ -147,8 +147,9 @@ async function destroyForTraffic(env: TrafficEnv, server: TrafficServerRow): Pro
 /**
  * POST /v1/agent/traffic（§7.2，契约冻结）。
  *
- * 请求 `{ seq, delta_bytes }`；200 `{ ok: true }`、400 invalid_body、
- * 401 unknown token、409 server_destroyed。`seq <= last_seq` 回 200 但不记账。
+ * 请求 `{ seq, delta_bytes }`；200 `{ ok: true, deduped }`、400 invalid_body、
+ * 401 unknown token、409 server_destroyed。`seq <= last_seq` 回 200 但不记账，
+ * 此时 `deduped: true`——agent 据此告警，不能再把「没入账」当成功。
  */
 export async function handleTraffic(
   request: Request,
@@ -202,7 +203,8 @@ export async function handleTraffic(
     .bind(server.id)
     .first<{ last_seq: number }>();
   if (seq <= Number(last?.last_seq ?? 0)) {
-    return agentJson({ ok: true });
+    // deduped 是给 agent 的告警信号：为 true 表示这批没有入账。老 agent 忽略该字段，行为不变。
+    return agentJson({ ok: true, deduped: true });
   }
 
   // 同一笔写入里累加并推进 last_seq；last_seq 已被并发请求推高时 changes = 0，按重复处理。
@@ -220,7 +222,8 @@ export async function handleTraffic(
     .bind(server.id, cycleId, delta, seq, now)
     .run();
   if (Number((written as { meta?: { changes?: number } }).meta?.changes ?? 0) !== 1) {
-    return agentJson({ ok: true });
+    // 并发重复：同 seq 的另一笔已经入账，这一批同样没进去。
+    return agentJson({ ok: true, deduped: true });
   }
 
   // §6.7：上报刷新活跃时间。除清失联标记外，控制面不据心跳做任何动作——
@@ -259,5 +262,5 @@ export async function handleTraffic(
   // 同账号其它机器的超支同样要扣（判据与提前返回都在 settleOverage 里）。
   await settleOverage(env, db, server, cycleId, seq, now);
 
-  return agentJson({ ok: true });
+  return agentJson({ ok: true, deduped: false });
 }
