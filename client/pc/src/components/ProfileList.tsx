@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 
 import type { Profile, SyncState } from "../api";
 
@@ -60,7 +60,7 @@ type Props = {
   profiles: Profile[];
   activeId: string | null;
   onSelect: (id: string) => void;
-  onImport: () => void;
+  onImport: (event: MouseEvent<HTMLButtonElement>) => void;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
   settingsActive: boolean;

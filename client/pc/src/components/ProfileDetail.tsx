@@ -117,6 +117,14 @@ export function ProfileDetail({
             ? "连接失败"
             : "未连接";
 
+  const dotTone = connected
+    ? "ok"
+    : state === "failed"
+      ? "failed"
+      : state === "connecting"
+        ? "connecting"
+        : "never";
+
   const primary =
     connected
       ? { label: "断开 VPN", run: onDisconnect, disabled: busy || disconnecting }
@@ -131,26 +139,26 @@ export function ProfileDetail({
   return (
     <section aria-label="配置详情">
       <div className="hero">
-        <div className="hero__status">
-          <span
-            className={`dot dot--${
-              connected
-                ? "ok"
-                : state === "failed"
-                  ? "failed"
-                  : state === "connecting"
-                    ? "connecting"
-                    : "never"
-            }`}
-            aria-hidden
-          />
-          <span className="hero__word">{statusWord}</span>
+        <div
+          className={`hero__status${connected ? " hero__status--timer" : ""}`}
+        >
           {connected ? (
-            <span className="hero__timer num">{formatUptime(uptime)}</span>
-          ) : null}
-          {connected && currentNode ? (
-            <span className="hero__node">{currentNode}</span>
-          ) : null}
+            <>
+              <span className="hero__label">
+                <span className={`dot dot--${dotTone}`} aria-hidden />
+                {statusWord}
+              </span>
+              <span className="hero__timer num">{formatUptime(uptime)}</span>
+              {currentNode ? (
+                <span className="hero__node">{currentNode}</span>
+              ) : null}
+            </>
+          ) : (
+            <span className="hero__word">
+              <span className={`dot dot--${dotTone}`} aria-hidden />
+              {statusWord}
+            </span>
+          )}
         </div>
         <button
           type="button"

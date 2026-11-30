@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
@@ -29,6 +29,28 @@ export default function App() {
   const [importing, setImporting] = useState(false);
   const [view, setView] = useState<"config" | "settings">("config");
   const [focusLogs, setFocusLogs] = useState(false);
+  // 打开导入弹层的那个按钮：关闭（Esc / 取消 / 导入成功）后把焦点还回去。
+  const importTrigger = useRef<HTMLElement | null>(null);
+
+  const openImport = (event: MouseEvent<HTMLElement>) => {
+    importTrigger.current = event.currentTarget;
+    setImporting(true);
+  };
+
+  useEffect(() => {
+    if (importing) return;
+    const target = importTrigger.current;
+    importTrigger.current = null;
+    if (!target) return;
+    if (target.isConnected) {
+      target.focus();
+    } else {
+      // 导入成功后空态的「导入订阅」会随视图卸载，退回左栏固定的「+」。
+      document
+        .querySelector<HTMLElement>('.rail__head [aria-label="导入订阅"]')
+        ?.focus();
+    }
+  }, [importing]);
 
   const showLogs = useCallback(() => {
     setFocusLogs(true);
@@ -204,7 +226,7 @@ export default function App() {
         profiles={profiles}
         activeId={activeId}
         onSelect={(id) => void select(id)}
-        onImport={() => setImporting(true)}
+        onImport={openImport}
         onRename={(id, name) => void rename(id, name)}
         onDelete={(id) => void remove(id)}
         settingsActive={view === "settings"}
@@ -241,7 +263,7 @@ export default function App() {
                 <button
                   type="button"
                   className="btn btn--primary"
-                  onClick={() => setImporting(true)}
+                  onClick={openImport}
                 >
                   导入订阅
                 </button>
