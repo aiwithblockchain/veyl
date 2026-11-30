@@ -256,6 +256,10 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
                     "last_at": entry.last_at,
                     "last_error": entry.last_error,
                     "last_ok_at": entry.last_ok_at,
+                    // Process-lifetime evidence: a success clears `count` but
+                    // these two say it once failed and when.
+                    "total": entry.total,
+                    "last_failure_at": entry.last_failure_at,
                 }),
             );
         }
@@ -1243,6 +1247,8 @@ mod tests {
         );
         assert!(body["metering"].is_null(), "nothing was read yet");
         assert_eq!(body["health"]["nft_read"]["count"], 1);
+        assert_eq!(body["health"]["nft_read"]["total"], 1);
+        assert_eq!(body["health"]["nft_read"]["last_failure_at"], 1_000);
         assert_eq!(body["health"]["nft_read"]["last_at"], 1_000);
         assert!(body["health"]["nft_read"]["last_error"]
             .as_str()
@@ -1281,6 +1287,16 @@ mod tests {
         assert_eq!(body["health"]["nft_read"]["last_at"], 0);
         assert_eq!(body["health"]["nft_read"]["last_error"], "");
         assert_eq!(body["health"]["nft_read"]["last_ok_at"], 1_030);
+        assert_eq!(
+            body["health"]["nft_read"]["total"], 1,
+            "the total survives the recovery"
+        );
+        assert_eq!(body["health"]["nft_read"]["last_failure_at"], 1_000);
+        assert_eq!(
+            body["health"]["report"]["total"], 0,
+            "a key that never failed reports zero"
+        );
+        assert_eq!(body["health"]["report"]["last_failure_at"], 0);
         std::fs::remove_dir_all(&status_dir).ok();
     }
 

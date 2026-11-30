@@ -91,6 +91,13 @@ pub struct HealthEntry {
     /// seen one. Kept across a `count` reset so "never ran" stays
     /// distinguishable from "ran fine".
     pub last_ok_at: u64,
+    /// Failures since this process started, never cleared by a success: `count`
+    /// answers "is it failing now", this answers "has it ever failed". Like the
+    /// rest of the table it is process lifetime only and is not persisted.
+    pub total: u64,
+    /// Unix seconds of the most recent failure, kept across a success for the
+    /// same reason as `total`.
+    pub last_failure_at: u64,
 }
 
 #[derive(Debug, Default)]
@@ -109,7 +116,9 @@ impl Health {
         let mut entries = self.entries.lock().unwrap();
         let entry = entries.entry(key).or_default();
         entry.count = entry.count.saturating_add(1);
+        entry.total = entry.total.saturating_add(1);
         entry.last_at = now;
+        entry.last_failure_at = now;
         entry.last_error = message;
     }
 
@@ -174,8 +183,14 @@ mod tests {
         assert_eq!(entry.last_at, 0, "no failure time is left to colour on");
         assert!(entry.last_error.is_empty());
         assert_eq!(entry.last_ok_at, 1_060);
+        assert_eq!(entry.total, 2, "a success does not erase the history");
+        assert_eq!(
+            entry.last_failure_at, 1_030,
+            "the last failure time survives a success"
+        );
 
-        // A later failure starts a fresh run but keeps the last success.
+        // A later failure starts a fresh run, keeps the last success, and adds
+        // to the process-wide total.
         health.record(HealthKey::NftRead, 1_100, "down again");
         let entry = health
             .entries()
@@ -184,6 +199,8 @@ mod tests {
             .map(|(_, entry)| entry)
             .unwrap();
         assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 3);
+        assert_eq!(entry.last_failure_at, 1_100);
         assert_eq!(entry.last_ok_at, 1_060, "the last good run is still known");
     }
 
@@ -197,6 +214,12 @@ mod tests {
             "a wired key reports count 0; an unwired one must not appear at all"
         );
         assert!(entries.iter().all(|(_, entry)| entry.count == 0));
+        assert!(
+            entries
+                .iter()
+                .all(|(_, entry)| entry.total == 0 && entry.last_failure_at == 0),
+            "a key that never failed reports zero, not a blank"
+        );
     }
 
     #[test]

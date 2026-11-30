@@ -295,13 +295,23 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     if (health && typeof health === "object") {
       const entries = health as Record<
         string,
-        { count?: unknown; last_at?: unknown; last_error?: unknown; last_ok_at?: unknown }
+        {
+          count?: unknown;
+          last_at?: unknown;
+          last_error?: unknown;
+          last_ok_at?: unknown;
+          total?: unknown;
+          last_failure_at?: unknown;
+        }
       >;
       for (const key of Object.keys(entries)) {
         const entry = entries[key] ?? {};
         const count = typeof entry.count === "number" ? entry.count : null;
         const okAt = typeof entry.last_ok_at === "number" ? entry.last_ok_at : 0;
         const lastAt = typeof entry.last_at === "number" ? entry.last_at : 0;
+        const total = typeof entry.total === "number" ? entry.total : null;
+        const lastFailureAt =
+          typeof entry.last_failure_at === "number" ? entry.last_failure_at : 0;
         const lastError = typeof entry.last_error === "string" ? entry.last_error : "";
         let value: PanelValue;
         if (count === null) {
@@ -315,12 +325,26 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
             } else if (okAt === 0) {
               parts.push("自启动起");
             }
-            if (lastAt > 0) parts.push(`最近失败 ${rel(unixNow, lastAt).text}`);
           }
+          if (total !== null) parts.push(`累计 ${total} 次`);
+          // 新字段缺失时沿用旧口径：nft_read 用 last_at 当最近失败时间。
+          const failureAt = lastFailureAt > 0 ? lastFailureAt : key === "nft_read" ? lastAt : 0;
+          if (failureAt > 0) parts.push(`最近失败 ${rel(unixNow, failureAt).text}`);
           if (lastError) parts.push(`最近错误：${lastError}`);
           value = { text: parts.join(" · "), missing: false, tone: "warn" };
         } else if (okAt > 0) {
-          value = { text: `正常 · ${rel(unixNow, okAt).text}`, missing: false };
+          const at = rel(unixNow, okAt).text;
+          // 曾经失败过、现在恢复：说清楚总数，别让人以为一直干净。
+          if (total !== null && total > 0) {
+            const recent =
+              lastFailureAt > 0 ? `，最近一次 ${rel(unixNow, lastFailureAt).text}` : "";
+            value = {
+              text: `正常 · ${at}（累计失败 ${total} 次${recent}）`,
+              missing: false,
+            };
+          } else {
+            value = { text: `正常 · ${at}`, missing: false };
+          }
         } else {
           value = { text: "尚无成功记录", missing: true };
         }

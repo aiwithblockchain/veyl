@@ -201,8 +201,15 @@ const STATUS = {
       last_at: 1_794_999_940,
       last_error: "nft 读计数失败：permission denied",
       last_ok_at: 1_794_999_880,
+      total: 5,
+      last_failure_at: 1_794_999_940,
     },
-    report: { count: 0, last_ok_at: 1_794_999_982 },
+    report: {
+      count: 0,
+      last_ok_at: 1_794_999_982,
+      total: 4,
+      last_failure_at: 1_794_996_400,
+    },
   },
 };
 
@@ -227,13 +234,13 @@ describe("查看健康面板", () => {
     // 重建次数为 0 时不占一行。
     expect(text).not.toContain("规则重建");
 
-    // 健康行是句子：失败带持续时长、最近失败时间与原文，正常带相对时间。
+    // 健康行是句子：失败行带累计与最近失败时间、恢复行说明曾经失败过。
     expect(text).toContain("读网卡");
     expect(text).toContain(
-      "连续失败 2 次 · 持续 1 分钟 · 最近失败 1 分钟前 · 最近错误：nft 读计数失败：permission denied",
+      "连续失败 2 次 · 持续 1 分钟 · 累计 5 次 · 最近失败 1 分钟前 · 最近错误：nft 读计数失败：permission denied",
     );
     expect(text).toContain("上报控制面");
-    expect(text).toContain("正常 · 18 秒前");
+    expect(text).toContain("正常 · 18 秒前（累计失败 4 次，最近一次 1 小时前）");
 
     // 面板里不再有任何手动执行的命令或复制入口。
     expect(text).not.toContain("复制");
@@ -267,8 +274,32 @@ describe("查看健康面板", () => {
     // 没有 last_ok_at 就没有可用基线，持续时长按「自启动起」说，不拿固定周期硬猜。
     expect(text).toContain("连续失败 3 次 · 自启动起");
     expect(text).not.toContain("最近错误");
+    // 新字段缺失时退回旧外观：不出现累计/最近失败。
+    expect(text).not.toContain("累计失败");
+    expect(text).not.toContain("最近失败");
     expect(text).toContain("尚无成功记录");
     expect(text).not.toContain("正常 ·");
+  });
+
+  it("total / last_failure_at 缺失时退回旧外观", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        health: {
+          nft_read: {
+            count: 2,
+            last_at: 1_794_999_940,
+            last_error: "boom",
+            last_ok_at: 1_794_999_880,
+          },
+          report: { count: 0, last_ok_at: 1_794_999_982 },
+        },
+      }),
+    );
+
+    expect(text).toContain("连续失败 2 次 · 持续 1 分钟 · 最近失败 1 分钟前 · 最近错误：boom");
+    expect(text).toContain("正常 · 18 秒前");
+    expect(text).not.toContain("累计失败");
   });
 
   it("observed=false：只降级计量数字，本次进程的 health 失败行照常告警", async () => {
