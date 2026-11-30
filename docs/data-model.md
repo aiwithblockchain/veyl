@@ -1,6 +1,6 @@
 # 数据模型
 
-> 版本：`11`（对应契约 `commands.md` 2.100.1 / `events.md` 2.29.0 / `tools.md` 3.48.0 / `runtime.md` 2.8.0）
+> 版本：`12`（对应契约 `commands.md` 2.101.0 / `events.md` 2.30.0 / `tools.md` 3.48.0 / `runtime.md` 2.8.0）
 > 日期：2026-11-30
 > 范围：配置、节点、问题、布局，以及它们与 `secrets.enc`、种子缓存的关系
 > 依据：`docs/configs-and-nav.md` §3、§8，`docs/config-execution.md` §6–§10，`docs/issue-management.md` §3、`docs/center-panel.md` §3
@@ -351,12 +351,31 @@ CREATE TABLE rules_state (
 
 | 表 | 作用 |
 |---|---|
-| `settings` | `key`/`value`。已知键：`llm_active_provider`、`proxy_port`（本地代理端口，十进制字符串；缺失/损坏时读回 `7890`，读不写库）、`app_language`（语言档位 `system` / `zh` / `en`；缺失或非法值读回 `system`，读不写库）、`user_region`（AI 确定的地区，见下）。旧 `onboarding_completed` 随引导页删除，无写入方 |
+| `settings` | `key`/`value`。已知键：`llm_active_provider`、`proxy_port`（本地代理端口，十进制字符串；缺失/损坏时读回 `7890`，读不写库）、`app_language`（语言档位 `system` / `zh` / `en`；缺失或非法值读回 `system`，读不写库）、`user_region`（AI 确定的地区，见下）、`server_sync_interval_minutes`（刷新间隔，六档，见 `commands.md` §7.29）、`community_nodes_consent`（公开免费节点同意，`0/1`）、三个节点刷新类开关与托管类检查时间戳（见下）。旧 `onboarding_completed` 随引导页删除，无写入方 |
 | `runtime_versions` | 已安装的 sing-box 版本与状态 |
 | `proxy_backup` | 系统代理备份，E3 重置网络的依据；单行 |
 | `catalog_cache` | 远端目录缓存（AI 工具仍可读；`catalog_list_nodes` 命令已删除） |
 | `chat_sessions` / `chat_messages` | AI 会话与消息 |
 | `tool_calls` | 工具调用审计。**没有外键**——`chat_delete` 必须显式删，见 `commands.md` §9.3 |
+
+#### `settings` 的节点刷新键
+
+统一调度（`commands.md` §7.29 / §7.40，`design/node-refresh-unified.md`）使用以下键，只由设置页与后端刷新循环读写：
+
+| 键 | 值 | 缺失 / 非法 | 写入方 |
+|---|---|---|---|
+| `server_sync_interval_minutes` | `0 / 120 / 240 / 360 / 600 / 1440` | 读回 `360`，读不写库 | `server_sync_interval_set` |
+| `node_refresh_servers_enabled` | `0` / `1` | 按 `1`（开） | 设置页开关 |
+| `node_refresh_seed_enabled` | `0` / `1` | 按 `1`（开） | 设置页开关 |
+| `node_refresh_subscriptions_enabled` | `0` / `1` | 按 `1`（开） | 设置页开关 |
+| `node_refresh_servers_checked_at` | 十进制 Unix 毫秒；`0` = 从未尝试 | 按 `0` | 后端循环 / `node_refresh_all` 每次真正尝试后 |
+| `node_refresh_servers_epoch` | 十进制 `auth::session_epoch()` 值 | 按 `0`（与当前代次不等，立即到期） | 同上，与时间戳同时写 |
+| `community_nodes_consent` | `0` / `1` | 按未同意 | `community_nodes_consent_set` / `community_nodes_revoke` |
+
+- `0` 间隔 = 只手动：四类都不自动跑，**含启动检查**。
+- 托管类的 `checked_at` 在失败时也推进（避免每分钟重试）；未登录或开关关闭时**不推进**（那不是一次尝试）。
+- `node_refresh_servers_epoch` 与当前 `auth::session_epoch()` 不一致即视为到期：登出 / 换号后不用等间隔。
+- 这些键不触发 `config-changed`，也不改动任何配置行。
 
 #### `settings.user_region`
 
@@ -664,6 +683,13 @@ CREATE INDEX idx_subscription_nodes_node ON subscription_nodes (node_id);
 ---
 
 ## 11. 变更记录
+
+### 12（2026-11-30，节点刷新设置键登记）
+
+| # | 变更 | 类型 |
+|---|---|---|
+| 1 | §3.10 新增「`settings` 的节点刷新键」：登记 `server_sync_interval_minutes`、`community_nodes_consent`、`node_refresh_servers_enabled` / `node_refresh_seed_enabled` / `node_refresh_subscriptions_enabled`、`node_refresh_servers_checked_at` 与 `node_refresh_servers_epoch`，含缺失 / 非法读回规则。无表结构与 `SCHEMA_VERSION`（仍为 7）变更 | 键登记 |
+| 2 | 节点刷新的语义收口（`commands.md` 2.101.0）：`0` 档 = 只手动，四类一致且含启动检查；托管类用「持久化 `checked_at` + 账号代次」判到期，失败也推进、前置不满足不推进；三个类开关由 `node_refresh_settings_get/set` 读写 | 说明 |
 
 ### 11（2026-11-30，订阅内容哈希改为全序排序）
 

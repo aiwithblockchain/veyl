@@ -60,6 +60,8 @@ pub enum Outcome {
     },
     /// 用户还没点「已知晓」：没有联网，也没有改动任何东西。
     NotConsented,
+    /// 已有刷新在跑：不排队等锁，调用方按「正在同步」处理。
+    Busy,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -103,6 +105,11 @@ fn content_sha256(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// 上次成功检查时间（Unix 毫秒）：0 = 没有记录。统一刷新编排用它判到期。
+pub(crate) fn last_checked_at(conn: &rusqlite::Connection) -> i64 {
+    load_meta(conn).checked_at
+}
+
 fn load_meta(conn: &rusqlite::Connection) -> CacheMeta {
     settings::get(conn, CACHE_SETTINGS_KEY)
         .ok()
@@ -142,7 +149,10 @@ fn cached_available(store: &Store) -> bool {
 
 /// 拉取并整组替换。前提：用户已同意。由调度器决定调用节奏，这里不做时间门槛。
 pub async fn refresh(store: &Store) -> Outcome {
-    let _guard = REFRESH_LOCK.lock().await;
+    // 不排队等锁：撞上另一条刷新就立刻回 Busy，由调用方记「正在同步」。
+    let Ok(_guard) = REFRESH_LOCK.try_lock() else {
+        return Outcome::Busy;
+    };
     refresh_locked(store, |etag| async move {
         match public_http::get(COMMUNITY_URL, etag.as_deref(), MAX_BYTES).await {
             Ok(response) => Ok(response),
@@ -683,6 +693,8 @@ pub fn outcome_json(outcome: &Outcome) -> Value {
         Outcome::NotConsented => json!({
             "state": "not_consented",
         }),
+        // 命令层会先把 Busy 转成 CONFLICT；这里只保证穷尽。
+        Outcome::Busy => json!({ "state": "busy" }),
     }
 }
 

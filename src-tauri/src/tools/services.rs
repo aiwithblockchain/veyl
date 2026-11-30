@@ -771,19 +771,6 @@ fn runtime_busy_error() -> anyhow::Error {
     )
 }
 
-/// 是不是「试用已到期」这一条错误（按 code + details.reason 识别）。
-fn is_trial_expired(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<ServiceError>().is_some_and(|service| {
-        service.code == "PRECONDITION_FAILED"
-            && service
-                .details
-                .as_ref()
-                .and_then(|details| details.get("reason"))
-                .and_then(Value::as_str)
-                == Some("trial_expired")
-    })
-}
-
 /// 给切换接管方式的失败补上 `mode` / `previous_mode` 与回滚结果。
 ///
 /// 保留**首次失败**的错误码：回滚是否成功只由 `details.restored` 表达。
@@ -4973,92 +4960,22 @@ impl WiredServices {
     ///
     /// 网络已经更新，没能并入池子不该让用户看到「刷新失败」；下一次刷新会补上。
     fn merge_after_refresh(&self) -> anyhow::Result<()> {
-        match self.merge_seed_into_global() {
+        match crate::seed::merge_after_refresh(&self.store) {
             Ok(()) => Ok(()),
-            Err(error) if is_trial_expired(&error) => Err(error),
-            Err(error) => {
-                log::warn!("刷新后把种子节点并入全局配置失败（下次刷新会重试）：{error}");
-                Ok(())
-            }
+            Err(_) => Err(Self::seed_trial_expired()),
         }
     }
 
+    /// 仅供测试：把种子缓存并入全局配置，错误按命令层口径映射。
+    #[cfg(test)]
     fn merge_seed_into_global(&self) -> anyhow::Result<()> {
-        let parsed = self.seed_parsed_nodes()?.unwrap_or_default();
-        self.merge_seed_nodes(&parsed).map(|_| ())
-    }
-
-    /// 把 `parsed` 里的种子节点写进池子并并入全局配置；`parsed` 为空时只把池里
-    /// 现有的种子节点绑进去（窗口拖入文件已经自己写过节点行）。
-    ///
-    /// 一个事务覆盖「建行 + 绑节点」；凭据在 `secrets.enc`，不在 SQLite 事务里，
-    /// 所以先写。**不改 `current_node_id`**：attach 只追加关联。
-    fn merge_seed_nodes(
-        &self,
-        parsed: &[crate::nodes::ParsedNode],
-    ) -> anyhow::Result<(String, Vec<String>)> {
-        for node in parsed {
-            let key = crate::nodes::source_key(&node.name, &node.server, node.port, &node.method);
-            let id = crate::nodes::node_id(configs::SOURCE_SEED, &key);
-            crate::secrets::set_secret(&crate::nodes::password_ref(&id), &node.password)
-                .map_err(|error| svc_error("SECRET_STORE", error))?;
-        }
-
-        let (global_id, attached) = {
-            let conn = self.store.conn();
-            let tx = conn
-                .unchecked_transaction()
-                .map_err(|error| svc_error("INTERNAL", error))?;
-            // 写事务内复查：刷新成功与并入之间可能已经到期，拒绝时不落任何节点行。
-            crate::trial::ensure_seed_trial_active(&tx)
-                .map_err(|_| Self::seed_trial_expired())?;
-            let (global, _) =
-                configs::ensure_global(&tx).map_err(|error| svc_error(error.code(), error))?;
-            for node in parsed {
-                let key =
-                    crate::nodes::source_key(&node.name, &node.server, node.port, &node.method);
-                let id = crate::nodes::node_id(configs::SOURCE_SEED, &key);
-                configs::upsert_node(
-                    &tx,
-                    &configs::NewNode {
-                        id: &id,
-                        name: &node.name,
-                        server: &node.server,
-                        port: node.port,
-                        method: &node.method,
-                        password_ref: &crate::nodes::password_ref(&id),
-                        source: configs::SOURCE_SEED,
-                        source_key: &key,
-                    },
-                )
-                .map_err(|error| svc_error(error.code(), error))?;
-            }
-            let exclusions =
-                configs::seed_exclusions(&tx).map_err(|error| svc_error(error.code(), error))?;
-            let ids = configs::list_nodes_by_source(&tx, configs::SOURCE_SEED)
-                .map_err(|error| svc_error(error.code(), error))?
-                .into_iter()
-                .filter(|node| !exclusions.contains(&node.source_key))
-                .map(|node| node.id)
-                .collect::<Vec<_>>();
-            let (attached, _) = configs::attach_nodes(&tx, &global.id, &ids)
-                .map_err(|error| svc_error(error.code(), error))?;
-            tx.commit().map_err(|error| svc_error("INTERNAL", error))?;
-            (global.id, attached)
-        };
-
-        if !attached.is_empty() {
-            crate::seed::emit_node_list_changed(
-                &self.store,
-                "bindings_changed",
-                Some(&global_id),
-                &attached,
-            );
-            if let Ok(config) = self.require_config(&global_id) {
-                self.emit_config_changed("updated", Some(&config));
-            }
-        }
-        Ok((global_id, attached))
+        crate::seed::merge_into_global(&self.store)
+            .map(|_| ())
+            .map_err(|error| match error {
+                crate::seed::MergeError::TrialExpired => Self::seed_trial_expired(),
+                crate::seed::MergeError::Store(error) => svc_error(error.code(), error),
+                crate::seed::MergeError::Secret(error) => svc_error(error.code(), error),
+            })
     }
 
     fn seed_unavailable() -> anyhow::Error {
@@ -8122,6 +8039,11 @@ impl VpnToolServices for WiredServices {
                 Ok(self.seed_status_json("network", false, None, Some(0), Some(0), None, None))
             }
             crate::seed::RefreshOutcome::TrialExpired => Err(Self::seed_trial_expired()),
+            crate::seed::RefreshOutcome::Busy => Err(svc_error_with_details(
+                "PRECONDITION_FAILED",
+                "节点刷新正在进行中",
+                json!({ "reason": "refresh_in_progress" }),
+            )),
             crate::seed::RefreshOutcome::Offline {
                 cached: true,
                 reason,

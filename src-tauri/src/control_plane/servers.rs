@@ -1429,15 +1429,32 @@ fn emit_sync_changes(events: &dyn SyncEvents, changed: &[ServerSyncChanged]) {
     events.node_list_changed(&ids);
 }
 
+struct QuietSyncEvents;
+
+impl SyncEvents for QuietSyncEvents {
+    fn node_list_changed(&self, _changed_node_ids: &[String]) {}
+}
+
+/// 同 [`sync_all`]，但不发 `node-list-changed`：统一编排要在登录代次校验通过后
+/// 再决定发不发，避免把上一账号的结果当成当前账号的变化推给界面。
+pub(crate) async fn sync_all_deferred_events() -> Result<ServerSyncData, CpError> {
+    sync_all_with(&QuietSyncEvents).await
+}
+
 /// 批量同步节点配置：先拉列表，再串行取每台可用服务器的凭据。
 ///
 /// 单台失败进 `failed` 继续；列表失败整批返回（不写任何本地值）。
 /// 不删行、不探测、不断开重连；有变化时只发一条 `node-list-changed` 汇总。
 pub async fn sync_all() -> Result<ServerSyncData, CpError> {
+    sync_all_with(&HostSyncEvents).await
+}
+
+/// 两个入口共用同一实现，唯一差别是事件接收方。
+async fn sync_all_with(events: &dyn SyncEvents) -> Result<ServerSyncData, CpError> {
     sync_with(
         &|| Box::pin(list()),
         &|server_id: String| Box::pin(async move { credentials(&server_id).await }),
-        &HostSyncEvents,
+        events,
     )
     .await
 }

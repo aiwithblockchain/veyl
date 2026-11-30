@@ -16,6 +16,7 @@ pub mod log_paths;
 pub mod veyl_paths;
 pub mod net_reset;
 pub mod netcfg;
+pub mod node_refresh;
 pub mod nodes;
 pub mod probe;
 pub mod proxy;
@@ -69,30 +70,6 @@ fn catalog_base_url(store: &Store) -> String {
         .flatten()
         .filter(|url| !url.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_CATALOG_URL.to_string())
-}
-
-/// 公开节点上次检查时间（Unix 毫秒）。读不到或格式不对时按「没有记录」处理。
-///
-/// 缓存的键与结构由 `community_nodes` 拥有（`{ checked_at }`），这里只读一行设置，
-/// 不重复实现它的缓存逻辑。
-fn community_checked_at(store: &Store) -> Option<i64> {
-    let raw = {
-        let conn = store.conn();
-        crate::store::settings::get(&conn, crate::community_nodes::CACHE_SETTINGS_KEY)
-            .ok()
-            .flatten()
-    };
-    let Some(raw) = raw else {
-        return None;
-    };
-    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(value) => value,
-        Err(error) => {
-            log::debug!("公开节点缓存元数据不是合法 JSON，按没有记录处理：{error}");
-            return None;
-        }
-    };
-    parsed.get("checked_at").and_then(serde_json::Value::as_i64)
 }
 
 pub fn run() {
@@ -385,212 +362,24 @@ pub fn run() {
                 Err(error) => log::warn!("规则数据未就绪：{error}"),
             }
 
-            // 节点刷新：启动时各做一次检查（有缓存时等 5 分钟），之后按设置里的
-            // 「节点刷新」间隔跑。种子受试用闸门约束；公开节点受同意状态约束。
-            // 「手动」档只保留启动检查，但循环仍每分钟醒来一次，让设置改动下一轮生效。
+            // 节点刷新：四类来源（托管 / 试用种子 / 公开免费 / 订阅）由同一编排调度。
+            // 「手动」档（0）完全不自动跑；非 0 档每类按各自的持久时间戳判到期，
+            // 重启不会重复拉取。循环仍每分钟醒来一次，让设置改动下一轮生效。
             let refresh_store = Arc::clone(&setup_store);
             let refresh_manager = Arc::clone(&recovery_parts.manager);
             tauri::async_runtime::spawn(async move {
-                // 判「内容能不能用」，不是「行在不在」：
-                // `secrets.enc` 丢过之后元数据还在，只看行会误判成「有缓存」，
-                // 于是白等 5 分钟才去修。和 `seed::refresh` 里那三处是同一个判据。
-                let has_cache = crate::seed::load_nodes(&refresh_store).is_some();
-                if has_cache {
-                    tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
-                }
-                let mut first = true;
-                let mut last_seed = std::time::Instant::now();
-                let mut last_community_attempt = std::time::Instant::now();
-                let mut seed_expired_logged = false;
-                let mut last_community_consented: Option<bool> = None;
                 loop {
-                    let minutes = crate::agent::commands::sync_interval_minutes(&refresh_store);
-                    let cadence = if minutes == 0 {
-                        crate::seed::REFRESH_INTERVAL
-                    } else {
-                        std::time::Duration::from_secs(u64::from(minutes) * 60)
-                    };
                     let running = matches!(
                         refresh_manager.status().await.state,
                         crate::runtime::RuntimeState::Running
                             | crate::runtime::RuntimeState::Degraded
                     );
-
-                    // 种子：启动必查一次；之后只在设置了间隔时按时刷新。
-                    let seed_due = first || (minutes > 0 && last_seed.elapsed() >= cadence);
-                    // 公开节点：按最近一次成功检查的时间判「过期」，不做「每次启动都拉」。
-                    // 手动档只保留启动时的一次检查；非手动档还要满足「距上次尝试 >= 间隔」，
-                    // 否则失败时 checked_at 不推进，会每分钟重试一次。
-                    let community_consented =
-                        crate::community_nodes::consent(&refresh_store.conn());
-                    let community_stale = match community_checked_at(&refresh_store) {
-                        Some(checked_at) => {
-                            crate::store::now_ms().saturating_sub(checked_at)
-                                >= cadence.as_millis() as i64
-                        }
-                        None => true,
-                    };
-                    let community_due = community_stale
-                        && if minutes == 0 {
-                            first
-                        } else {
-                            first || last_community_attempt.elapsed() >= cadence
-                        };
-                    log::debug!(
-                        "节点刷新本轮：interval_minutes={minutes} seed_due={seed_due} community_due={community_due} community_consented={community_consented}"
-                    );
-                    if last_community_consented == Some(true) && !community_consented {
-                        log::info!("公开节点刷新暂停：用户已撤销同意");
-                    }
-                    last_community_consented = Some(community_consented);
-
-                    if seed_due {
-                        match crate::seed::refresh_with_interval(
-                            &refresh_store,
-                            running,
-                            false,
-                            cadence,
-                        )
-                        .await
-                        {
-                            crate::seed::RefreshOutcome::Offline { cached, error, .. } => {
-                                seed_expired_logged = false;
-                                log::warn!("默认节点刷新失败（cached={cached}）：{error}")
-                            }
-                            // 到期只停更新，不永久退出循环：本地重置试用后无需重启即可恢复。
-                            crate::seed::RefreshOutcome::TrialExpired => {
-                                if !seed_expired_logged {
-                                    log::info!("试用已过期，种子刷新暂停");
-                                    seed_expired_logged = true;
-                                }
-                            }
-                            crate::seed::RefreshOutcome::Updated {
-                                node_count,
-                                added,
-                                removed,
-                                ..
-                            } => {
-                                seed_expired_logged = false;
-                                log::info!(
-                                    "默认节点刷新：state=updated node_count={node_count} added={added:?} removed={removed:?}"
-                                );
-                            }
-                            crate::seed::RefreshOutcome::Unchanged { node_count } => {
-                                seed_expired_logged = false;
-                                log::debug!(
-                                    "默认节点刷新：state=unchanged node_count={node_count}"
-                                );
-                            }
-                        }
-                        last_seed = std::time::Instant::now();
-                    }
-
-                    // 公开节点：同意过才刷新；撤销后这里自然停。
-                    if community_consented && community_due {
-                        let outcome = crate::community_nodes::refresh(&refresh_store).await;
-                        last_community_attempt = std::time::Instant::now();
-                        match &outcome {
-                            crate::community_nodes::Outcome::Updated {
-                                node_count,
-                                added,
-                                removed,
-                                ..
-                            } => log::info!(
-                                "公开节点刷新：state=updated node_count={node_count} added={added} removed={removed}"
-                            ),
-                            crate::community_nodes::Outcome::Unchanged { node_count } => log::debug!(
-                                "公开节点刷新：state=unchanged node_count={node_count}"
-                            ),
-                            crate::community_nodes::Outcome::Offline {
-                                cached,
-                                error,
-                                reason,
-                            } => log::warn!(
-                                "公开节点刷新失败（cached={cached}）：reason={} error={error}",
-                                reason.as_str()
-                            ),
-                            crate::community_nodes::Outcome::NotConsented => {
-                                log::debug!("公开节点刷新跳过：state=not_consented")
-                            }
-                        }
-                    }
-
-                    // 订阅：与种子/公开节点不同，0 档**完全不自动刷新**（只手动）。
-                    // 每个到期订阅独立任务：并发起跑、独立失败，一个慢的订阅不拖住
-                    // 其他订阅，也不拖住本循环。刷新内部的 10 秒 HTTP 超时与 per-id
-                    // in-flight 闸门负责限流；手动刷新占着闸门时这里拿到
-                    // CONFLICT/refresh_in_progress，按「跳过」处理。
-                    let now = crate::store::now_ms();
-                    for id in crate::subscriptions::due_subscription_ids(
-                        &refresh_store,
-                        now,
-                        minutes,
-                    ) {
-                        let store = Arc::clone(&refresh_store);
-                        tauri::async_runtime::spawn(async move {
-                            match crate::subscriptions::is_enabled(&store, &id) {
-                                Ok(true) => {}
-                                Ok(false) => {
-                                    log::debug!("订阅定时刷新跳过：id={id} reason=disabled");
-                                    return;
-                                }
-                                // 读库失败 ≠ 停用：单独 warn。
-                                Err(error) => {
-                                    log::warn!(
-                                        "订阅定时刷新跳过：id={id} reason=read_failed code={}",
-                                        error.code
-                                    );
-                                    return;
-                                }
-                            }
-                            match crate::subscriptions::refresh_scheduled(&store, &id).await {
-                                Ok(value) => {
-                                    let state = value["state"].as_str().unwrap_or("unknown");
-                                    match state {
-                                        "updated" => log::info!(
-                                            "订阅定时刷新：id={id} state=updated node_count={} added={} removed={}",
-                                            value["node_count"],
-                                            value["added"],
-                                            value["removed"]
-                                        ),
-                                        "unchanged" => log::debug!(
-                                            "订阅定时刷新：id={id} state=unchanged"
-                                        ),
-                                        _ => log::warn!(
-                                            "订阅定时刷新：id={id} state={state} reason={}",
-                                            value["reason"].as_str().unwrap_or("-")
-                                        ),
-                                    }
-                                }
-                                // 手动刷新正在跑：定时这次跳过，不记失败。
-                                Err(error)
-                                    if error
-                                        .details
-                                        .get("reason")
-                                        .and_then(|reason| reason.as_str())
-                                        == Some("refresh_in_progress") =>
-                                {
-                                    log::debug!(
-                                        "订阅定时刷新跳过：id={id} reason=refresh_in_progress"
-                                    );
-                                }
-                                // 只带 id 与 code/reason：订阅 URL 绝不进日志。
-                                Err(error) => {
-                                    let reason = error
-                                        .details
-                                        .get("reason")
-                                        .and_then(|reason| reason.as_str())
-                                        .unwrap_or("-");
-                                    log::warn!(
-                                        "订阅定时刷新失败：id={id} code={} reason={reason}",
-                                        error.code
-                                    );
-                                }
-                            }
-                        });
-                    }
-
-                    first = false;
+                    let _ = crate::node_refresh::run_all(
+                        refresh_store.as_ref(),
+                        crate::node_refresh::Trigger::Scheduled,
+                        running,
+                    )
+                    .await;
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 }
             });
@@ -644,6 +433,9 @@ pub fn run() {
                 agent::commands::my_server_sync,
                 agent::commands::server_sync_interval_get,
                 agent::commands::server_sync_interval_set,
+                agent::commands::node_refresh_all,
+                agent::commands::node_refresh_settings_get,
+                agent::commands::node_refresh_settings_set,
                 agent::commands::community_nodes_status,
                 agent::commands::community_nodes_consent_set,
                 agent::commands::community_nodes_revoke,
@@ -765,6 +557,9 @@ pub fn run() {
                 agent::commands::my_server_sync,
                 agent::commands::server_sync_interval_get,
                 agent::commands::server_sync_interval_set,
+                agent::commands::node_refresh_all,
+                agent::commands::node_refresh_settings_get,
+                agent::commands::node_refresh_settings_set,
                 agent::commands::community_nodes_status,
                 agent::commands::community_nodes_consent_set,
                 agent::commands::community_nodes_revoke,

@@ -980,10 +980,117 @@ pub async fn server_sync_interval_set(minutes: Value) -> Result<Value, Value> {
     Ok(json!({ "minutes": minutes }))
 }
 
+/// 四类节点来源的统一刷新（仅 UI，契约 §7.xx）：托管 → 试用种子 → 公开免费 → 订阅。
+///
+/// 与后台定时循环共用 `node_refresh::run_all`；类级失败进返回结果，不抛错误。
+#[tauri::command]
+pub async fn node_refresh_all(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[node_refresh_all] code=INTERNAL reason=store_unavailable");
+        // 契约 §7.40：store 不可用时 INTERNAL / internal 且 retryable = true。
+        return Err(json!({
+            "contract_version": crate::runtime::EVENT_CONTRACT_VERSION,
+            "code": "INTERNAL",
+            "message": "",
+            "retryable": true,
+            "details": { "reason": "internal" },
+            "request_id": "",
+        }));
+    };
+    // 种子刷新在已连接时只标记「有新版本」，不碰在线连接；运行态取既有状态命令。
+    let running = state
+        .services
+        .runtime_status()
+        .await
+        .ok()
+        .and_then(|value| value["state"].as_str().map(str::to_string))
+        .map(|state| state == "running" || state == "degraded")
+        .unwrap_or(false);
+    let report = crate::node_refresh::run_all(
+        store.as_ref(),
+        crate::node_refresh::Trigger::Manual,
+        running,
+    )
+    .await;
+    Ok(report.to_json())
+}
+
+/// 节点刷新的三个类开关（仅 UI，契约 §7.xx）。只读设置，不联网。
+#[tauri::command]
+pub async fn node_refresh_settings_get() -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[node_refresh_settings] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    // 两次读各自取一次连接，先间隔再开关，避免同线程重入。
+    let interval = sync_interval_minutes(store.as_ref());
+    let (servers, seed, subscriptions) = crate::node_refresh::switches(store.as_ref());
+    Ok(json!({
+        "servers_enabled": servers,
+        "seed_enabled": seed,
+        "subscriptions_enabled": subscriptions,
+        "interval_minutes": interval,
+    }))
+}
+
+/// 部分更新类开关；未提供的字段保持原值。非法值 → `INVALID_ARGUMENT / invalid_value`。
+///
+/// 先校验全部字段再写库：一个非法值不会留下半套更新。公共免费节点不在这里，
+/// 它的开关就是同意状态（`community_nodes_consent`）。
+#[tauri::command]
+pub async fn node_refresh_settings_set(
+    servers_enabled: Option<Value>,
+    seed_enabled: Option<Value>,
+    subscriptions_enabled: Option<Value>,
+) -> Result<Value, Value> {
+    let Some(store) = crate::store::global() else {
+        log::warn!("[node_refresh_settings] code=INTERNAL reason=store_unavailable");
+        return Err(command_error("INTERNAL", "", Value::Null));
+    };
+    let updates = [
+        (
+            crate::node_refresh::SERVERS_ENABLED_KEY,
+            servers_enabled,
+        ),
+        (crate::node_refresh::SEED_ENABLED_KEY, seed_enabled),
+        (
+            crate::node_refresh::SUBSCRIPTIONS_ENABLED_KEY,
+            subscriptions_enabled,
+        ),
+    ];
+    let mut writes = Vec::new();
+    for (key, value) in updates {
+        let Some(value) = value else { continue };
+        let Some(on) = value.as_bool() else {
+            log::warn!("[node_refresh_settings] code=INVALID_ARGUMENT reason=invalid_value key={key}");
+            return Err(command_error(
+                "INVALID_ARGUMENT",
+                "",
+                json!({ "reason": "invalid_value" }),
+            ));
+        };
+        writes.push((key, on));
+    }
+    for (key, on) in writes {
+        if crate::node_refresh::set_switch(store.as_ref(), key, on).is_err() {
+            log::warn!("[node_refresh_settings] code=INTERNAL reason=store_error key={key}");
+            return Err(command_error("INTERNAL", "", Value::Null));
+        }
+    }
+    let (servers, seed, subscriptions) = crate::node_refresh::switches(store.as_ref());
+    let interval = sync_interval_minutes(store.as_ref());
+    log::info!("节点刷新开关已更新：servers={servers} seed={seed} subscriptions={subscriptions}");
+    Ok(json!({
+        "servers_enabled": servers,
+        "seed_enabled": seed,
+        "subscriptions_enabled": subscriptions,
+        "interval_minutes": interval,
+    }))
+}
+
 /// 公开免费节点状态（仅 UI，契约 §7.38）。只读：不联网、不写库。
 #[tauri::command]
-pub async fn community_nodes_status() -> Result<Value, Value> {
-    let Some(store) = crate::store::global() else {
+pub async fn community_nodes_status() -> Result<Value, Value> {    let Some(store) = crate::store::global() else {
         log::warn!("[community_nodes] code=INTERNAL reason=store_unavailable");
         return Err(command_error("INTERNAL", "", Value::Null));
     };
@@ -1105,6 +1212,14 @@ pub async fn community_nodes_refresh() -> Result<Value, Value> {
     let started = std::time::Instant::now();
     let outcome = crate::community_nodes::refresh(&store).await;
     let elapsed_ms = started.elapsed().as_millis();
+    if matches!(outcome, crate::community_nodes::Outcome::Busy) {
+        log::debug!("公开节点手动刷新跳过：reason=refresh_in_progress elapsed_ms={elapsed_ms}");
+        return Err(command_error(
+            "CONFLICT",
+            "",
+            json!({ "reason": "refresh_in_progress" }),
+        ));
+    }
     match &outcome {
         crate::community_nodes::Outcome::Updated {
             node_count,
@@ -1128,6 +1243,8 @@ pub async fn community_nodes_refresh() -> Result<Value, Value> {
         crate::community_nodes::Outcome::NotConsented => log::info!(
             "公开节点手动刷新结束：state=not_consented elapsed_ms={elapsed_ms}"
         ),
+        // 上面已经转成 CONFLICT 返回，这里只保证穷尽。
+        crate::community_nodes::Outcome::Busy => {}
     }
     Ok(crate::community_nodes::outcome_json(&outcome))
 }

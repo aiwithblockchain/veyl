@@ -157,6 +157,15 @@ pub fn node_count(conn: &Connection, id: &str) -> StoreResult<i64> {
     )?)
 }
 
+/// 订阅节点集合的去重总数：跨订阅共用的节点只算一次（刷新报告的类级 node_count）。
+pub fn distinct_node_count(conn: &Connection) -> StoreResult<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(DISTINCT node_id) FROM subscription_nodes",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn links(conn: &Connection, id: &str) -> StoreResult<Vec<Link>> {
     let mut statement = conn.prepare(
         "SELECT node_id, remote_key, remote_name, position
