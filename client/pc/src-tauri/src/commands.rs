@@ -353,7 +353,12 @@ pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
     match fetch::fetch_profile(&state.http, &url).await {
         FetchOutcome::Ok(body) => match prepare(state, &body).await {
             Ok(prepared) => {
-                let mut updated = profile;
+                // 拉取最长 20 秒，这期间用户可能改了名、甚至删了这份配置。
+                // 写之前以磁盘为准：只剩同步字段可以覆盖，别把旧快照整份盖回去。
+                let Some(mut updated) = state.store.get(id)? else {
+                    return Err(AppError::not_found("这套配置已经不存在了")
+                        .with_hint("刷新列表。"));
+                };
                 let raw_text = serde_json::to_string(&prepared.raw)
                     .map_err(|error| AppError::internal(error.to_string()))?;
                 state.store.write_raw(id, &raw_text)?;
@@ -409,20 +414,25 @@ pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
 
 fn mark_sync(
     state: &AppState,
-    mut profile: Profile,
+    profile: Profile,
     sync_state: SyncState,
     sync_error: Option<String>,
 ) -> AppResult<Profile> {
-    profile.sync_state = sync_state;
-    profile.sync_error = sync_error.map(|text| {
+    // 与成功分支同一个理由：拉取期间用户可能改过名字或删掉了这份配置，
+    // 只覆盖同步字段，别的以磁盘为准。
+    let Some(mut current) = state.store.get(&profile.id)? else {
+        return Err(AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"));
+    };
+    current.sync_state = sync_state;
+    current.sync_error = sync_error.map(|text| {
         if text.chars().count() > MAX_SYNC_ERROR_CHARS {
             text.chars().take(MAX_SYNC_ERROR_CHARS).collect::<String>() + "…"
         } else {
             text
         }
     });
-    state.store.upsert(&profile)?;
-    Ok(profile)
+    state.store.upsert(&current)?;
+    Ok(current)
 }
 
 pub fn rename(state: &AppState, id: &str, name: &str) -> AppResult<Profile> {
@@ -688,6 +698,69 @@ mod tests {
 
         let error = refresh(&state, &profile.id).await.unwrap_err();
         assert!(error.message.contains("不参与同步"));
+    }
+
+    /// 拉取期间用户改了名：同步结果只覆盖同步字段，名字不能被旧快照盖回去。
+    #[tokio::test]
+    async fn a_sync_result_does_not_undo_a_rename() {
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let stale = import_url(&state, &url_for(addr)).await.unwrap();
+
+        rename(&state, &stale.id, "改过的名字").unwrap();
+        let updated = mark_sync(&state, stale, SyncState::Failed, Some("拉取失败".into()))
+            .expect("配置还在，标记应当成功");
+
+        assert_eq!(updated.name, "改过的名字");
+        assert_eq!(state.store.list().unwrap()[0].name, "改过的名字");
+    }
+
+    /// 刷新卡在拉取时用户删掉了配置：回来不能把它写回去。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refresh_that_outlives_a_delete_does_not_bring_it_back() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+
+        let body = sample_config().to_string();
+        let stall = Arc::new(AtomicBool::new(false));
+        let (arrived_tx, arrived_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let arrived_tx = std::sync::Mutex::new(arrived_tx);
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let stall_for_server = stall.clone();
+        // 第二次请求（刷新）先挂住，等测试把「删除」做完再放行。
+        let addr = serve(move |_| {
+            if stall_for_server.load(Ordering::SeqCst) {
+                let _ = arrived_tx.lock().unwrap().send(());
+                let _ = release_rx.lock().unwrap().recv();
+            }
+            ok_json(&body)
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::for_tests(data.path().to_path_buf()));
+        let profile = import_url(&state, &url_for(addr)).await.unwrap();
+
+        stall.store(true, Ordering::SeqCst);
+        let task = {
+            let state = state.clone();
+            let id = profile.id.clone();
+            tokio::spawn(async move { refresh(&state, &id).await })
+        };
+        arrived_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("刷新应当发出请求");
+        state.store.remove(&profile.id).unwrap();
+        release_tx.send(()).unwrap();
+
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+        assert!(
+            state.store.list().unwrap().is_empty(),
+            "删掉的配置不能被刷新写回来"
+        );
     }
 
     // ---- 订阅导入与刷新：进程内 HTTP ----
