@@ -392,6 +392,7 @@ impl TrafficMeter {
         control: Arc<dyn ControlApi>,
         state_path: impl Into<PathBuf>,
         params: TrafficConfig,
+        health: Arc<Health>,
     ) -> Self {
         Self {
             host,
@@ -407,7 +408,7 @@ impl TrafficMeter {
             state_read_failures: AtomicU32::new(0),
             save_failures: AtomicU32::new(0),
             read_failures: AtomicU32::new(0),
-            health: Arc::new(Health::new()),
+            health,
         }
     }
 
@@ -1586,6 +1587,7 @@ mod tests {
             control.clone(),
             store.path().to_path_buf(),
             params(100),
+            Arc::new(Health::new()),
         );
 
         // First tick seeds the baseline: the counter is not a delta.
@@ -1629,6 +1631,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline 5000
@@ -1662,6 +1665,7 @@ mod tests {
             control.clone(),
             store.path().to_path_buf(),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1706,6 +1710,7 @@ mod tests {
             control.clone(),
             store.path().to_path_buf(),
             params(100),
+            Arc::new(Health::new()),
         );
         *control.fail.lock().unwrap() = true;
 
@@ -1758,6 +1763,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline
@@ -1803,6 +1809,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1835,6 +1842,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline 1_000
@@ -1871,6 +1879,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1913,6 +1922,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         // The window that creates the table is a failed read, not a zero one.
@@ -1952,6 +1962,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -1985,6 +1996,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2023,6 +2035,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2049,6 +2062,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2085,6 +2099,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2124,6 +2139,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2151,6 +2167,7 @@ mod tests {
             Arc::new(RecordingControl::default()),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2206,6 +2223,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline 1_000 on ens3
@@ -2245,6 +2263,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         *control.fail.lock().unwrap() = true;
@@ -2280,6 +2299,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // baseline 1_000
@@ -2312,6 +2332,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         *control.destroyed.lock().unwrap() = true;
@@ -2358,6 +2379,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await; // incomplete → recreate → failed window
@@ -2390,6 +2412,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2410,6 +2433,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2550,6 +2574,7 @@ mod tests {
             control,
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2620,6 +2645,7 @@ mod tests {
             control,
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
         meter.tick(1_000).await;
 
@@ -2660,6 +2686,7 @@ mod tests {
             control,
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2826,6 +2853,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2880,6 +2908,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(100),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -2934,6 +2963,7 @@ mod tests {
             control,
             dir.join("traffic.json"),
             params(1_000),
+            Arc::new(Health::new()),
         );
         meter.tick(1_000).await;
         let entry = health_entry(&meter, HealthKey::StateWrite);
@@ -2971,7 +3001,13 @@ mod tests {
         let marker = path.join("marker");
         std::fs::write(&marker, b"keep").unwrap();
 
-        let meter = TrafficMeter::new(host.clone(), control.clone(), path.clone(), params(1));
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            path.clone(),
+            params(1),
+            Arc::new(Health::new()),
+        );
         meter.tick(1_000).await;
 
         assert!(marker.exists(), "an unreadable path must not be touched");
@@ -3004,7 +3040,13 @@ mod tests {
         // can be salvaged for the log.
         std::fs::write(&path, br#"{"counter_last":900,"pending_bytes":77}"#).unwrap();
 
-        let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1_000));
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
         meter.tick(1_000).await;
 
         let backups: Vec<_> = std::fs::read_dir(&dir)
@@ -3041,6 +3083,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -3106,6 +3149,7 @@ mod tests {
                 save_secs: 30,
                 report_bytes: 1,
             },
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -3147,6 +3191,7 @@ mod tests {
             control,
             dir.join("traffic.json"),
             params(1_000),
+            Arc::new(Health::new()),
         );
         meter.tick(1_000).await;
         assert_eq!(meter.snapshot().unwrap().last_saved_at, 1_000);
@@ -3197,7 +3242,13 @@ mod tests {
         // The tmp path is a directory, so writing the new baseline must fail.
         std::fs::create_dir(dir.join("traffic.json.tmp")).unwrap();
 
-        let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1_000));
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
         meter.tick(1_000).await;
 
         let entry = health_entry(&meter, HealthKey::StateWrite);
@@ -3230,7 +3281,13 @@ mod tests {
                 (0, &nft_tables_json(), ""),
             ],
         );
-        let meter = TrafficMeter::new(host, control, dir.join("traffic.json"), params(1_000));
+        let meter = TrafficMeter::new(
+            host,
+            control,
+            dir.join("traffic.json"),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
 
         meter.tick(1_000).await;
         meter.tick(1_030).await;
@@ -3251,7 +3308,13 @@ mod tests {
     #[test]
     fn the_metering_error_is_short_enough_for_the_page() {
         let (dir, host, control) = setup("state-error-limit");
-        let meter = TrafficMeter::new(host, control, dir.join("traffic.json"), params(1_000));
+        let meter = TrafficMeter::new(
+            host,
+            control,
+            dir.join("traffic.json"),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
         meter.set_state_error(Some("x".repeat(500)));
         let shown = meter.state_error().unwrap();
         assert!(
@@ -3284,7 +3347,13 @@ mod tests {
     #[test]
     fn a_readable_state_file_clears_the_failure_count() {
         let (dir, host, control) = setup("state-readable-again");
-        let meter = TrafficMeter::new(host, control, dir.join("traffic.json"), params(1));
+        let meter = TrafficMeter::new(
+            host,
+            control,
+            dir.join("traffic.json"),
+            params(1),
+            Arc::new(Health::new()),
+        );
         meter.note_state_read_failure(1_000, "boom");
         meter.note_state_read_failure(1_030, "boom");
         assert_eq!(meter.state_read_failures(), 2);
@@ -3338,6 +3407,7 @@ mod tests {
             control,
             dir.join("traffic.json"),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
 
         meter.tick(1_000).await;
@@ -3378,6 +3448,7 @@ mod tests {
             control.clone(),
             path.clone(),
             params(1_000_000),
+            Arc::new(Health::new()),
         );
         meter.tick(1_030).await;
 
@@ -3443,6 +3514,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1),
+            Arc::new(Health::new()),
         );
         meter.tick(1_000).await;
 
@@ -3480,6 +3552,7 @@ mod tests {
             control.clone(),
             dir.join("traffic.json"),
             params(1),
+            Arc::new(Health::new()),
         );
         meter.tick(1_000).await;
         *control.pending_status.lock().unwrap() = Some((503, r#"{"ok":false}"#.into()));
@@ -3500,7 +3573,13 @@ mod tests {
         // Valid JSON, missing the required `seq`: quarantined, and the pending
         // bytes it held are the loss this counts.
         std::fs::write(&path, br#"{"counter_last":900,"pending_bytes":1234}"#).unwrap();
-        let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1_000_000));
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000_000),
+            Arc::new(Health::new()),
+        );
 
         meter.tick(1_000).await;
         let status = meter.status().expect("the baseline was written");
@@ -3527,7 +3606,13 @@ mod tests {
             "",
         );
         host2.queue_command_outputs("nft", &[(0, &nft_json("ens3", 1_100), "")]);
-        let meter2 = TrafficMeter::new(host2, control2, path.clone(), params(1_000_000));
+        let meter2 = TrafficMeter::new(
+            host2,
+            control2,
+            path.clone(),
+            params(1_000_000),
+            Arc::new(Health::new()),
+        );
         meter2.tick(1_100).await;
         let status = meter2.status().expect("the persisted baseline loaded");
         assert_eq!(status.quarantines, 0);
@@ -3548,7 +3633,13 @@ mod tests {
         std::fs::create_dir_all(&backup).unwrap();
         std::fs::write(backup.join("keep"), b"x").unwrap();
 
-        let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1));
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1),
+            Arc::new(Health::new()),
+        );
         meter.tick(1_000).await;
 
         let tracker = meter.quarantines.lock().unwrap();
@@ -3573,7 +3664,13 @@ mod tests {
         let path = dir.join("traffic.json");
         // A directory in the file's place: reading fails with an IO error.
         std::fs::create_dir_all(&path).unwrap();
-        let meter = TrafficMeter::new(host.clone(), control, path.clone(), params(1_000));
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control,
+            path.clone(),
+            params(1_000),
+            Arc::new(Health::new()),
+        );
 
         meter.tick(1_000).await;
         let entry = health_entry(&meter, HealthKey::StateRead);

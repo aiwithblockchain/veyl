@@ -26,6 +26,12 @@ pub enum HealthKey {
     /// The metering state file could not be read (permissions, IO). It may be
     /// perfectly good, so the meter neither overwrites nor replaces it.
     StateRead,
+    /// `state.json` (identity: server id, token, leaf fingerprint) could not be
+    /// read. Startup waits on this file, so a failure here blocks the node.
+    IdentityRead,
+    /// `state.json` could not be written. The run continues on memory, but a
+    /// restart loses the identity and may have to re-enroll.
+    IdentityWrite,
     /// The metering state file could not be written (disk full, permissions).
     /// The meter keeps running on memory, so without this the table stays green
     /// while a restart loses up to `save_secs` of traffic.
@@ -47,11 +53,13 @@ pub enum HealthKey {
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 8] = [
+    pub const ALL: [HealthKey; 10] = [
         Self::NftRead,
         Self::Report,
         Self::StateRead,
         Self::StateWrite,
+        Self::IdentityRead,
+        Self::IdentityWrite,
         Self::TrafficDeduped,
         Self::AgentAuth,
         Self::SingboxApply,
@@ -67,6 +75,8 @@ impl HealthKey {
         Self::Report,
         Self::StateRead,
         Self::StateWrite,
+        Self::IdentityRead,
+        Self::IdentityWrite,
         Self::TrafficDeduped,
         Self::AgentAuth,
     ];
@@ -77,6 +87,8 @@ impl HealthKey {
             Self::Report => "report",
             Self::StateRead => "state_read",
             Self::StateWrite => "state_write",
+            Self::IdentityRead => "identity_read",
+            Self::IdentityWrite => "identity_write",
             Self::TrafficDeduped => "traffic_deduped",
             Self::AgentAuth => "agent_auth",
             Self::SingboxApply => "singbox_apply",
@@ -246,11 +258,15 @@ mod tests {
         // The ops page maps these exact strings to Chinese labels; a rename
         // here silently shows the raw key instead.
         assert_eq!(HealthKey::StateRead.as_str(), "state_read");
+        assert_eq!(HealthKey::IdentityRead.as_str(), "identity_read");
+        assert_eq!(HealthKey::IdentityWrite.as_str(), "identity_write");
         assert_eq!(HealthKey::StateWrite.as_str(), "state_write");
         assert_eq!(HealthKey::TrafficDeduped.as_str(), "traffic_deduped");
         assert_eq!(HealthKey::AgentAuth.as_str(), "agent_auth");
         assert!(HealthKey::WIRED.contains(&HealthKey::AgentAuth));
         assert!(HealthKey::WIRED.contains(&HealthKey::StateRead));
+        assert!(HealthKey::WIRED.contains(&HealthKey::IdentityRead));
+        assert!(HealthKey::WIRED.contains(&HealthKey::IdentityWrite));
         assert!(HealthKey::WIRED.contains(&HealthKey::StateWrite));
         assert!(HealthKey::WIRED.contains(&HealthKey::TrafficDeduped));
     }

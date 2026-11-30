@@ -148,6 +148,16 @@ impl AgentState {
     }
 }
 
+/// Outcome of [`StateStore::load_or_recover`].
+#[derive(Debug)]
+pub struct RecoveredState {
+    pub state: AgentState,
+    /// Set when the file was corrupt and a fresh state was started instead.
+    /// The caller reports this in the health table; the log line is written
+    /// here already.
+    pub corrupt: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct StateStore {
     path: PathBuf,
@@ -192,14 +202,22 @@ impl StateStore {
     /// IO) is *not* corrupt: return the error so the caller can wait and retry
     /// without moving the file aside or re-enrolling. Exiting would put systemd
     /// into a 10-second restart loop that never logs a new cause.
-    pub fn load_or_recover(&self) -> Result<AgentState> {
+    pub fn load_or_recover(&self) -> Result<RecoveredState> {
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AgentState::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(RecoveredState {
+                    state: AgentState::default(),
+                    corrupt: None,
+                })
+            }
             Err(e) => return Err(e).with_context(|| format!("read state {}", self.path.display())),
         };
         match serde_json::from_str(&text) {
-            Ok(state) => Ok(state),
+            Ok(state) => Ok(RecoveredState {
+                state,
+                corrupt: None,
+            }),
             Err(e) => {
                 let backup = self
                     .path
@@ -229,7 +247,10 @@ impl StateStore {
                         );
                     }
                 }
-                Ok(AgentState::default())
+                Ok(RecoveredState {
+                    state: AgentState::default(),
+                    corrupt: Some(format!("{e}")),
+                })
             }
         }
     }
@@ -343,7 +364,7 @@ mod tests {
         let path = dir.join("state.json");
         std::fs::write(&path, b"{not json").unwrap();
         let store = StateStore::new(&path);
-        let state = store.load_or_recover().unwrap();
+        let state = store.load_or_recover().unwrap().state;
         assert_eq!(state, AgentState::default());
         assert!(!path.exists(), "the corrupt file should be moved aside");
         let backups: Vec<_> = std::fs::read_dir(&dir)
@@ -402,7 +423,7 @@ mod tests {
         }
 
         let store = StateStore::new(&path);
-        let state = store.load_or_recover().unwrap();
+        let state = store.load_or_recover().unwrap().state;
         assert_eq!(state, AgentState::default());
         assert!(
             path.exists(),

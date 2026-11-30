@@ -1235,6 +1235,7 @@ mod tests {
             Arc::new(SilentControl),
             std::env::temp_dir().join(format!("veyl-agent-status-{}.json", std::process::id())),
             TrafficConfig::default(),
+            Arc::new(crate::health::Health::new()),
         ));
         let view: Arc<dyn MeteringView> = meter.clone();
         let (status_dir, identity) = identity_for_status("metering");
