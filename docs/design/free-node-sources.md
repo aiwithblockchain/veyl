@@ -1,7 +1,7 @@
 # 免费节点：官方试用与公开免费节点并入同一组
 
 > 日期：2026-11-30
-> 状态：S0–S4 已实现并提交（196e85a / 01c8130 / 2435bad / a10b1d4 / 87855cb）；契约已补录（commands.md 2.99.0，bfe1b5a）。S5 剩余：整树门禁待订阅工作流修复后复跑，真机 8 条待用户验收
+> 状态：S0–S4 已实现并提交（196e85a / 01c8130 / 2435bad / a10b1d4 / 87855cb）；契约已补录（commands.md 2.99.0，bfe1b5a）；整树 Rust 1467 通过 / 0 失败 / 3 忽略（2026-11-30 14:13），前端应用侧套件与 typecheck 全绿。剩余：真机 8 条验收（§12）
 > 上游：`docs/free-airport-assessment.md`（形态区分见 §1）、`docs/design/trial-seed-expiry.md`、
 > `docs/design/seed-refresh.md`、`docs/design/settings-connection.md`
 > 涉及：`src-tauri/src/store/configs.rs`、`src-tauri/src/trial.rs`、`src-tauri/src/seed.rs`、
