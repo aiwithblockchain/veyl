@@ -766,7 +766,7 @@ fn svc_error_retryable(
 fn runtime_busy_error() -> anyhow::Error {
     svc_error_retryable(
         "TIMEOUT",
-        "运行时正在执行长操作，稍后再试",
+        "后台组件正在执行长操作，稍后再试",
         json!({ "reason": "runtime_busy" }),
     )
 }
@@ -3549,9 +3549,9 @@ pub(crate) fn probe_untested(node_id: &str, reason: &str) -> Value {
 /// `untested` 的 reason 是封闭集合（契约 `commands.md` §4.4），文案在这里唯一出处。
 fn probe_untested_message(reason: &str) -> &'static str {
     match reason {
-        "runtime_missing" => "测速用的运行库不可用",
-        "runtime_failed" => "测速用的临时运行库没能启动",
-        "runtime_timeout" => "测速用的临时运行库在 8 秒内没起来",
+        "runtime_missing" => "测速用的后台组件不可用",
+        "runtime_failed" => "测速用的临时后台组件没能启动",
+        "runtime_timeout" => "测速用的临时后台组件在 8 秒内没起来",
         "connection_busy" => "正在连接或切换，稍后再测",
         "node_not_in_config" => "这个节点还没进节点池，先把它加到当前配置",
         "node_not_in_running_config" => "节点还没进运行中的配置，重新连接后再测",
@@ -7368,7 +7368,7 @@ impl VpnToolServices for WiredServices {
         {
             return Err(svc_error_retryable(
                 "CONFLICT",
-                "运行时正在切换连接，等它结束再绑定节点",
+                "后台组件正在切换连接，等它结束再绑定节点",
                 json!({ "reason": "switch_in_progress" }),
             ));
         }
@@ -8716,14 +8716,14 @@ impl VpnToolServices for WiredServices {
             },
             match &available_runtime {
                 Some((version, source)) => {
-                    format!("运行时可用 {version}（{}）", runtime_source_label(source))
+                    format!("后台组件可用 {version}（{}）", runtime_source_label(source))
                 }
-                None => "运行时不可用（随包与已安装版本都不可用）".into(),
+                None => "后台组件不可用（随包与已安装版本都不可用）".into(),
             },
             if available {
                 None
             } else {
-                Some("重新安装 Veyl，或在「高级设置 → 运行库」手动升级")
+                Some("重新安装 Veyl，或在「设置 › 高级 › 更新与诊断 › 连接程序」手动升级")
             },
             None,
         ));
@@ -8742,8 +8742,8 @@ impl VpnToolServices for WiredServices {
             },
             version
                 .clone()
-                .map(|value| format!("运行时版本 {value}"))
-                .unwrap_or_else(|| "没有可用的运行时版本".into()),
+                .map(|value| format!("后台组件版本 {value}"))
+                .unwrap_or_else(|| "没有可用的后台组件版本".into()),
             None,
             None,
         ));

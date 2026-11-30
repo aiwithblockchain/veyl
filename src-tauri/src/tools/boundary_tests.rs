@@ -602,7 +602,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.46.0",
+                env["contract_version"], "3.47.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -2208,7 +2208,7 @@ async fn my_server_failure_returns_failure_facts_without_logs() {
     let all = tools(svc);
     const SESSION: &str = "boundary-failure-ok";
     let (is_error, env) =
-        run_in_session(tool(&all, "MyServerFailure"), json!({ "serverId": "srv_1" }), SESSION).await;
+        run_in_session(tool(&all, "MyServerFailure"), json!({ "server_id": "srv_1" }), SESSION).await;
     assert!(!is_error, "{env}");
     assert_eq!(env["data"]["log_available"], false);
     assert_eq!(env["data"]["failure"]["stage"], "installing");
@@ -2253,7 +2253,7 @@ async fn my_server_failure_accepts_a_healthy_server_without_records() {
     let all = tools(svc);
     const SESSION: &str = "boundary-failure-none";
     let (is_error, env) =
-        run_in_session(tool(&all, "MyServerFailure"), json!({ "serverId": "srv_2" }), SESSION).await;
+        run_in_session(tool(&all, "MyServerFailure"), json!({ "server_id": "srv_2" }), SESSION).await;
     assert!(!is_error, "{env}");
     assert!(env["data"]["failure"].is_null());
     assert!(env["data"]["order"].is_null());
@@ -2278,7 +2278,7 @@ async fn my_server_failure_says_records_are_incomplete_for_an_error_without_fail
     let all = tools(svc);
     const SESSION: &str = "boundary-failure-incomplete";
     let (is_error, env) =
-        run_in_session(tool(&all, "MyServerFailure"), json!({ "serverId": "srv_3" }), SESSION).await;
+        run_in_session(tool(&all, "MyServerFailure"), json!({ "server_id": "srv_3" }), SESSION).await;
     assert!(!is_error, "{env}");
     let summary = env["summary"].as_str().unwrap_or_default();
     assert!(
@@ -2291,7 +2291,7 @@ async fn my_server_failure_says_records_are_incomplete_for_an_error_without_fail
     );
 }
 
-/// 工具层的参数边界：缺 serverId、空字符串、多传字段都必须结构化拒绝。
+/// 工具层的参数边界：缺 server_id、空字符串、多传字段都必须结构化拒绝。
 #[tokio::test]
 async fn my_server_failure_rejects_bad_input() {
     let (svc, _rec) = FakeServices::new();
@@ -2299,10 +2299,10 @@ async fn my_server_failure_rejects_bad_input() {
     let tool = tool(&all, "MyServerFailure");
     for input in [
         json!({}),
-        json!({ "serverId": "" }),
-        json!({ "serverId": "srv_1", "orderId": "ord_1" }),
+        json!({ "server_id": "" }),
+        json!({ "server_id": "srv_1", "orderId": "ord_1" }),
     ] {
-        let env = expect_rejected(tool, input, "MyServerFailure 只能接受非空 serverId").await;
+        let env = expect_rejected(tool, input, "MyServerFailure 只能接受非空 server_id").await;
         assert_eq!(env["error"]["code"], "INVALID_ARGUMENT");
     }
 }

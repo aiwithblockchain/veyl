@@ -92,7 +92,7 @@ impl Tool for JobGetTool {
     }
 
     fn description(&self) -> &str {
-        "查询长任务（运行库升级、安装、诊断）的状态、进度与发起方（origin）。\n说「进度」和阶段白话名；不出现 job id、stage 字段名。"
+        "查询长任务（后台组件升级、安装、诊断）的状态、进度与发起方（origin）。\n说「进度」和阶段白话名；不出现 job id、stage 字段名。"
     }
 
     fn permission_level(&self) -> PermissionLevel {

@@ -943,7 +943,7 @@ fn parse_failure_input(input: &Value) -> Result<String, AivpnError> {
             .with_details(json!({ "reason": "invalid_payload" })));
     };
     for key in object.keys() {
-        if key != "serverId" {
+        if key != "server_id" {
             return Err(
                 AivpnError::new("INVALID_ARGUMENT", format!("不支持的参数 {key}"))
                     .with_details(json!({ "reason": "unknown_argument" })),
@@ -951,12 +951,12 @@ fn parse_failure_input(input: &Value) -> Result<String, AivpnError> {
         }
     }
     let value = object
-        .get("serverId")
+        .get("server_id")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            AivpnError::new("INVALID_ARGUMENT", "缺少 serverId")
+            AivpnError::new("INVALID_ARGUMENT", "缺少 server_id")
                 .with_details(json!({ "reason": "missing_server_id" }))
         })?;
     Ok(value.to_string())
@@ -1001,9 +1001,9 @@ impl Tool for MyServerFailureTool {
     fn description(&self) -> &str {
         "只在用户点了「AI 定位」或明确问「这次为什么失败」时调用。\
          返回某台服务器的结构化失败、订单失败与最近 20 条订单事件。\
-         failure 为 null 只表示本次进程内没有记录，不代表从未失败，不得据此断定「没有失败」；\
-         服务器 state 为 error 但 failure 为 null 时，只能说「记录不完整，建议重建或联系支持」。\
-         控制面没有建机原始日志，log_available 恒为 false：不得声称读过日志，\
+         没有失败记录只表示本次进程内没有记到，不代表从未失败，不得据此断定「没有失败」；\
+         服务器状态为「出错」但没有失败记录时，只能说「记录不完整，建议重建或联系支持」。\
+         控制面没有建机原始日志，日志永远不可用：不得声称读过日志，\
          也不得让用户上传日志。\n\
          用「阶段」「原因」「能不能重试」这些词；不出现 server_id、order_id、IP、端口。"
     }
@@ -1016,9 +1016,9 @@ impl Tool for MyServerFailureTool {
         json!({
             "type": "object",
             "properties": {
-                "serverId": { "type": "string", "minLength": 1 }
+                "server_id": { "type": "string", "minLength": 1 }
             },
-            "required": ["serverId"],
+            "required": ["server_id"],
             "additionalProperties": false
         })
     }

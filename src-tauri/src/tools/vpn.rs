@@ -366,23 +366,14 @@ mod tests {
         );
     }
 
-    /// 代理没恢复却报成功，会让用户以为网络正常；必须是失败。
+    /// 服务成功返回的是 `RuntimeStatus`：没有 `system_proxy_restored`，文案也不能依赖它。
     #[test]
-    fn a_disconnect_without_proxy_restore_is_a_failure() {
-        let outcome = disconnect_outcome(json!({ "system_proxy_restored": false }));
-        assert!(!outcome.ok, "代理没恢复不能算成功");
-        assert_eq!(outcome.display.changed, Changed::Unknown);
-        assert!(outcome.display.facts.is_empty(), "{:?}", outcome.display.facts);
-        assert_eq!(outcome.next_actions.len(), 1);
-        assert_eq!(outcome.next_actions[0].tool, "NetRepair");
-        assert_eq!(outcome.next_actions[0].args["action"], "restore_direct");
-        assert!(outcome.error.is_some());
-    }
-
-    #[test]
-    fn a_clean_disconnect_reports_no_change_on_success() {
-        let outcome = disconnect_outcome(json!({ "system_proxy_restored": true }));
+    fn a_clean_disconnect_reports_direct_network() {
+        let data = json!({ "state": "idle", "system_proxy_enabled": false });
+        let outcome = disconnect_outcome(data.clone());
         assert!(outcome.ok);
+        assert_eq!(outcome.summary, "已断开，网络恢复直连。");
+        assert_eq!(outcome.data, Some(data));
         assert_eq!(outcome.display.changed, Changed::None);
         assert_eq!(
             outcome.display.facts,
@@ -391,6 +382,49 @@ mod tests {
                 json!({ "state": "restored" })
             )]
         );
+    }
+
+    /// 撤销系统代理失败时隧道可能还在跑：必须说「没能断开」，并给恢复动作。
+    #[test]
+    fn a_proxy_restore_failure_is_reported_with_a_repair_action() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".to_string(),
+            message: "撤销系统代理失败".to_string(),
+            retryable: false,
+            details: Some(json!({ "reason": "proxy_restore_failed" })),
+        });
+        let outcome = disconnect_failure(error);
+        assert!(!outcome.ok, "撤不掉系统代理不能算断开成功");
+        assert_eq!(
+            outcome.error.as_ref().unwrap().code,
+            "PRECONDITION_FAILED"
+        );
+        assert!(
+            outcome
+                .summary
+                .contains("没能断开：系统代理没有恢复，当前连接可能仍在运行"),
+            "{}",
+            outcome.summary
+        );
+        assert_eq!(outcome.display.changed, Changed::Unknown);
+        assert_eq!(outcome.next_actions.len(), 1);
+        assert_eq!(outcome.next_actions[0].tool, "NetRepair");
+        assert_eq!(outcome.next_actions[0].args["action"], "restore_direct");
+    }
+
+    #[test]
+    fn other_disconnect_errors_keep_the_service_code() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "RUNTIME_BUSY".to_string(),
+            message: "连接正在切换".to_string(),
+            retryable: true,
+            details: None,
+        });
+        let outcome = disconnect_failure(error);
+        assert_eq!(outcome.error.as_ref().unwrap().code, "RUNTIME_BUSY");
+        assert_eq!(outcome.summary, "连接正在切换");
+        assert!(outcome.error.as_ref().unwrap().retryable);
+        assert!(outcome.next_actions.is_empty());
     }
 }
 
@@ -425,37 +459,51 @@ impl Tool for VpnDisconnectTool {
     async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
         let outcome = match self.services.vpn_disconnect().await {
             Ok(data) => disconnect_outcome(data),
-            Err(error) => ToolOutcome::fail(AivpnError::new("INTERNAL", error.to_string()))
-                .with_display(Vec::new(), Changed::Unknown),
+            Err(error) => disconnect_failure(error),
         };
         envelope::finish(ctx, "VpnDisconnect", outcome)
     }
 }
 
-/// 断开成功但代理没恢复，对用户就是失败：系统代理还可能指向已关闭的端口。
+/// 断开成功就是网络恢复直连；服务返回的 `RuntimeStatus` 原样透传给界面。
 fn disconnect_outcome(data: Value) -> ToolOutcome {
-    let restored = data
-        .get("system_proxy_restored")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    if restored {
-        return ToolOutcome::ok("已断开，系统代理已恢复。", data).with_display(
-            vec![Fact::with_params(
-                FactKey::ConnectionState,
-                json!({ "state": "restored" }),
-            )],
-            Changed::None,
-        );
-    }
-
-    ToolOutcome::fail(
-        AivpnError::new("INTERNAL", "已断开，但系统代理没有恢复")
-            .with_details(json!({ "reason": "proxy_not_restored" })),
+    ToolOutcome::ok("已断开，网络恢复直连。", data).with_display(
+        vec![Fact::with_params(
+            FactKey::ConnectionState,
+            json!({ "state": "restored" }),
+        )],
+        Changed::None,
     )
-    .with_display(Vec::new(), Changed::Unknown)
-    .with_next(NextAction {
-        label: "恢复网络".to_string(),
-        tool: "NetRepair".to_string(),
-        args: json!({ "action": "restore_direct" }),
-    })
+}
+
+/// 撤销系统代理失败时**不能**说「已断开」：隧道可能还在跑，系统代理仍指着它。
+fn disconnect_failure(error: anyhow::Error) -> ToolOutcome {
+    let Some(service) = error.downcast_ref::<ServiceError>() else {
+        return ToolOutcome::fail(AivpnError::new("INTERNAL", error.to_string()))
+            .with_display(Vec::new(), Changed::Unknown);
+    };
+    let proxy_restore_failed = service
+        .details
+        .as_ref()
+        .and_then(|details| details.get("reason"))
+        .and_then(Value::as_str)
+        == Some("proxy_restore_failed");
+    if proxy_restore_failed {
+        let mut mapped = AivpnError::new(
+            &service.code,
+            "没能断开：系统代理没有恢复，当前连接可能仍在运行",
+        );
+        mapped.details = service.details.clone();
+        return ToolOutcome::fail(mapped)
+            .with_display(Vec::new(), Changed::Unknown)
+            .with_next(NextAction {
+                label: "恢复网络".to_string(),
+                tool: "NetRepair".to_string(),
+                args: json!({ "action": "restore_direct" }),
+            });
+    }
+    let mut mapped = AivpnError::new(&service.code, &service.message);
+    mapped.retryable = service.retryable;
+    mapped.details = service.details.clone();
+    ToolOutcome::fail(mapped).with_display(Vec::new(), Changed::Unknown)
 }

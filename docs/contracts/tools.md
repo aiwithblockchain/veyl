@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.46.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**
+> 契约版本：`3.47.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」，工具面仍为 36。**
 >
-> ⚠️ 本文件 3.45.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.47.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -110,7 +110,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.45.0";
+  contract_version: "3.47.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -827,17 +827,11 @@ type TunConnectData = {
 { "type": "object", "properties": {}, "additionalProperties": false }
 ```
 
-`data`：
+`data`：`RuntimeStatus`（`runtime.md` §2.5）原样透传。断开成功后 `state = "idle"`，关键是 `system_proxy_enabled = false`；没有 `system_proxy_restored` / `disconnected_at` 这类工具层字段。
 
-```ts
-type VpnDisconnectData = {
-  state: "idle";
-  system_proxy_restored: boolean;
-  disconnected_at: string;
-};
-```
-
-已是 `idle` 时为幂等成功。
+- 已是 `idle` 时为幂等成功。
+- 成功 `content` 固定「已断开，网络恢复直连。」（TUN 下也成立）。
+- 失败保留服务层原码与 `details`；`details.reason = "proxy_restore_failed"` 时（通常 `PRECONDITION_FAILED`）文案固定「没能断开：系统代理没有恢复，当前连接可能仍在运行」，并附 `next_actions` 的 `NetRepair`（`{ "action": "restore_direct" }`）。撤销系统代理失败时隧道可能仍在运行，**不得说「已断开」**。
 
 ---
 
@@ -876,8 +870,8 @@ type DiagCheck = {
     // system
     | "system.proxy_services" | "system.dns" | "system.default_route"
     // network
-    | "network.exit_ip" | "network.reachable_default_source"
-    | "network.reachable_github" | "network.reachable_deepseek"
+    | "network.exit_ip" | "network.reachable_seed_source"
+    | "network.reachable_github"
     | "network.coverage"
     // config
     | "config.current_config" | "config.seed" | "config.seed_stale";
@@ -890,7 +884,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.45.0";
+  contract_version: "3.47.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -932,7 +926,7 @@ type DiagReport = {
 | 新增 `group` / `remediation` / `action` | 需求 §8.3 要求「每项都有 ok / detail / remediation」 |
 | 新增 `summary` | UI 直接渲染结论，不必自己数 |
 | 新增 `groups` | 按分组渲染；`checks` 保留扁平版给模型 |
-| **移除** `proxy` / `catalog` 两个子对象 | 它们的字段已并入 `system.proxy_services` / `network.reachable_default_source` 与 `config.*` 的 check 里。保两份会互相打架 |
+| **移除** `proxy` / `catalog` 两个子对象 | 它们的字段已并入 `system.proxy_services` / `network.reachable_seed_source` 与 `config.*` 的 check 里。保两份会互相打架 |
 
 旧名 → 新名映射：
 
@@ -943,7 +937,7 @@ type DiagReport = {
 | `clash_api` | `app.clash_api` |
 | `config_valid` | `app.config_valid` |
 | `system_proxy` | `system.proxy_services` |
-| `catalog_reachable` | `network.reachable_default_source` |
+| `catalog_reachable` | `network.reachable_seed_source` |
 | `exit_ip` | `network.exit_ip` |
 
 **`remediation` 的写法约束**：
@@ -1027,7 +1021,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.45.0";
+  contract_version: "3.47.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1907,8 +1901,8 @@ type OpenSettingsData = {
 ```json
 {
   "type": "object",
-  "properties": { "serverId": { "type": "string", "minLength": 1 } },
-  "required": ["serverId"],
+  "properties": { "server_id": { "type": "string", "minLength": 1 } },
+  "required": ["server_id"],
   "additionalProperties": false
 }
 ```
@@ -1937,6 +1931,7 @@ type MyServerFailureData = {
 - **没有建机原始日志**：控制面不保存构建日志（Worker / 实例侧日志已过期且不落库），`log_available` **恒为 `false`**。模型**不得声称读过日志**，不得让用户「上传日志」；能说的只有 `failure.stage` / `code` / `message` / `retryable` 与事件序列。
 - `message` 是控制面生成的中文短句，**不要改写事实**；模型可以解释，不许编造更具体的原因（如「端口被封」）。
 - 不返回 IP、端口、节点 id、密码、令牌。
+- **入参是 `server_id`（3.47.0）**：与全仓 snake_case 一致；传 `serverId` 按 `unknown_argument` 拒绝。
 - 服务器不存在 → `NOT_FOUND / server_not_found`。
 - **`display`**：成功「读到了这次失败的记录」+ `facts` 放「阶段 · 原因 · 能不能重试」；失败「没读到失败详情，稍后再试」。
 
@@ -2402,6 +2397,16 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.47.0（未发布，2026-11-30：剩余工具梳理）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.47.0`；§4.12 `VpnDisconnect` 的 `data` 改为实际 `RuntimeStatus`（删 `system_proxy_restored` / `disconnected_at`），成功 content 固定「已断开，网络恢复直连。」；失败按 `ServiceError` 透传原码，`proxy_restore_failed` 时文案「没能断开：系统代理没有恢复，当前连接可能仍在运行」并附 `NetRepair` 动作 | 契约对齐 / 内容口径 | 服务从不返回旧字段；撤销代理失败时隧道可能仍在跑，不能说「已断开」 |
+| 2 | §4.51 `MyServerFailure` 入参 `serverId` → `server_id`（拒绝 `serverId`）；description 里的 `state` / `failure` / `log_available` 改成中文描述 | 接口命名 | 全仓 snake_case，不再留字段命名例外 |
+| 3 | §4.21 `DefaultProfileStatus` 的无缓存句改为「还没有 Veyl 免费节点缓存；要用免费节点时，先确认用户选择了这个来源，再运行 CatalogRefresh。」 | 内容口径 | 原句让模型绕过「用户先选来源」的闸门 |
+| 4 | §4.13 `DiagRun`：`app.runtime_installed` / `app.version` 的 label 改「后台组件」/「后台组件版本」；描述首行「运行时」改「后台组件」，可达性列表删 DeepSeek；`app.runtime_installed` 的 detail/remediation 与路径同步。check 名 `network.reachable_default_source` → `network.reachable_seed_source`，删 `network.reachable_deepseek`，旧名映射同步 | 文案 / 检查名单 | DeepSeek 可达性检查已不存在；设置 IA 与产品叫法已改 |
+| 5 | 词汇残留：§4.30 `RouteSetMode` 的失败文案把 `runtime_state` 原始值换成中文（连接中 / 已停止 / 启动失败 / 状态未知），`RouteGet` 的 `effective` 换中文（当前连接已生效 / 下次连接生效）；`NetRepair`、`NodeProbe`、`JobGet` 描述与测速未测原因里的「运行时 / 运行库」统一「后台组件」 | 词汇统一 | 模型会原样念出 `state=running` 这类内部值 |
 
 ### 3.46.0（未发布，2026-11-30：`NodeImport` 接受 sing-box 配置）
 

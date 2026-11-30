@@ -78,15 +78,15 @@ fn summarise_route_change(data: &Value) -> String {
                 match state {
                     "running" | "degraded" | "starting" | "restarting" => format!(
                         "分流模式已保存为 {mode}{targets}，但自动重连时报错；\
-                         运行时当前 state={state}，是否生效要用 RuntimeStatus 确认。"
+                         后台组件当前连接中，是否生效要用 RuntimeStatus 确认。"
                     ),
                     "idle" | "stopping" => format!(
                         "分流模式已保存为 {mode}{targets}，自动重连失败，\
-                         运行时已停止（state={state}），当前没有连上。"
+                         后台组件已停止，当前没有连上。"
                     ),
                     "failed" => format!(
                         "分流模式已保存为 {mode}{targets}，自动重连失败，\
-                         运行时已失败（state=failed），当前没有连上。"
+                         后台组件启动失败，当前没有连上。"
                     ),
                     // helper 接受了启动请求，但 TUN 设备没起来：接管可能根本没发生。
                     "tun_unconfirmed" => format!(
@@ -95,7 +95,7 @@ fn summarise_route_change(data: &Value) -> String {
                     ),
                     _ => format!(
                         "分流模式已保存为 {mode}{targets}，自动重连失败，\
-                         运行时状态未知，是否生效要用 RuntimeStatus 确认。"
+                         后台组件状态未知，是否生效要用 RuntimeStatus 确认。"
                     ),
                 }
             }
@@ -227,6 +227,11 @@ fn summarise_route(data: &Value) -> String {
         .get("effective")
         .and_then(Value::as_str)
         .unwrap_or("next_connection");
+    let effective = match effective {
+        "current_connection" => "当前连接已生效",
+        "next_connection" => "下次连接生效",
+        other => other,
+    };
     format!(
         "分流模式 {}，当前生效 {}{}。生效状态：{effective}。",
         mode_with_label(mode),
@@ -433,6 +438,7 @@ mod tests {
             text.contains("当前生效 direct（界面上的「智能」/ Smart）"),
             "{text}"
         );
+        assert!(text.contains("生效状态：当前连接已生效"), "{text}");
     }
 
     #[test]
@@ -448,6 +454,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("当前生效 未生效"), "{text}");
+        assert!(text.contains("生效状态：下次连接生效"), "{text}");
     }
 
     /// 重连失败时 `abort_connection` 只撤代理、不停 runtime：
@@ -459,26 +466,28 @@ mod tests {
             "runtime_state": "running",
         }));
         assert!(!text.contains("没有连上"), "{text}");
-        assert!(text.contains("state=running"), "{text}");
+        assert!(text.contains("后台组件当前连接中"), "{text}");
+        assert!(!text.contains("state="), "不出现原始状态名：{text}");
         assert!(text.contains("RuntimeStatus"), "要给出确认途径：{text}");
     }
 
     #[test]
     fn a_failed_reconnect_with_a_dead_runtime_says_so() {
-        for state in ["idle", "failed"] {
+        for (state, label) in [("idle", "后台组件已停止"), ("failed", "后台组件启动失败")] {
             let text = changed(json!({
                 "reconnect": "reconnect_failed",
                 "runtime_state": state,
             }));
             assert!(text.contains("没有连上"), "{state}: {text}");
-            assert!(text.contains(&format!("state={state}")), "{state}: {text}");
+            assert!(text.contains(label), "{state}: {text}");
+            assert!(!text.contains("state="), "{state}: {text}");
         }
     }
 
     #[test]
     fn an_unknown_runtime_state_is_reported_as_unknown() {
         let text = changed(json!({ "reconnect": "reconnect_failed" }));
-        assert!(text.contains("状态未知"), "{text}");
+        assert!(text.contains("后台组件状态未知"), "{text}");
         assert!(!text.contains("没有连上"), "{text}");
     }
 
