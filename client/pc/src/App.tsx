@@ -293,7 +293,7 @@ export default function App() {
             <Settings focusLogs={focusLogs} />
           </>
         ) : (
-          <>
+          <div className="page">
             <ErrorNote error={error} onShowLogs={showLogs} />
             {loading ? null : loadError ? (
               <div className="empty">
@@ -335,7 +335,7 @@ export default function App() {
                 onTestNodes={testNodes}
               />
             )}
-          </>
+          </div>
         )}
       </main>
 

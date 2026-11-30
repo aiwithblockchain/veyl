@@ -164,6 +164,14 @@ input {
   min-height: 0;
 }
 
+/* 连接页版心：与主客户端 connection-stage__col 同一口径，
+   clamp(400, 42%, 520) 居中；卡片不随窗口拉成一条长条。 */
+.page {
+  width: clamp(400px, 42%, 520px);
+  max-width: 100%;
+  margin: 0 auto;
+}
+
 /* ---- 按钮 ---- */
 
 .btn {
