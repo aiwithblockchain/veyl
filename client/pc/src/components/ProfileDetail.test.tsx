@@ -153,19 +153,15 @@ describe("配置详情的连接入口", () => {
   it("流量范围跟随配置并可选", () => {
     const onSetScope = vi.fn();
     renderDetail({ onSetScope });
-    expect(
-      screen.getByRole("button", { name: "智能" }).getAttribute("aria-pressed"),
-    ).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "全局" }));
+    const chip = screen.getByRole("button", { name: "流量范围：智能" });
+    fireEvent.click(chip);
+    fireEvent.click(screen.getByRole("option", { name: "全局" }));
     expect(onSetScope).toHaveBeenCalledWith("global");
   });
 
-  it("没有可切换的分流规则时禁用并说明", () => {
+  it("没有可切换的分流规则时不显示选项并说明", () => {
     renderDetail({ scopeSupported: false });
-    const global = screen.getByRole("button", {
-      name: "全局",
-    }) as HTMLButtonElement;
-    expect(global.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /流量范围/ })).toBeNull();
     expect(screen.getByText(/没有可切换的分流规则/)).toBeTruthy();
   });
 
@@ -173,21 +169,17 @@ describe("配置详情的连接入口", () => {
     renderDetail({
       connection: { state: "connecting", config_id: "p1", uptime_seconds: null },
     });
-    const smart = screen.getByRole("button", {
-      name: "智能",
+    const chip = screen.getByRole("button", {
+      name: "流量范围：智能",
     }) as HTMLButtonElement;
-    expect(smart.disabled).toBe(true);
+    expect(chip.disabled).toBe(true);
   });
 
   it("接管方式可选，默认 Tun 模式", () => {
     const onSetMode = vi.fn();
     renderDetail({ onSetMode });
-    expect(
-      screen
-        .getByRole("button", { name: "Tun 模式" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "Proxy 模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "接管方式：Tun 模式" }));
+    fireEvent.click(screen.getByRole("option", { name: "Proxy 模式" }));
     expect(onSetMode).toHaveBeenCalledWith("system_proxy");
   });
 
@@ -209,9 +201,9 @@ describe("配置详情的连接入口", () => {
     renderDetail({
       connection: { state: "connecting", config_id: "p1", uptime_seconds: null },
     });
-    const proxy = screen.getByRole("button", {
-      name: "Proxy 模式",
+    const chip = screen.getByRole("button", {
+      name: "接管方式：Tun 模式",
     }) as HTMLButtonElement;
-    expect(proxy.disabled).toBe(true);
+    expect(chip.disabled).toBe(true);
   });
 });

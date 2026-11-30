@@ -10,6 +10,7 @@
   --ink-4: #6e6a62;
   --hair: rgba(20, 22, 28, 0.1);
   --hair-strong: rgba(20, 22, 28, 0.18);
+  --bg-hover: rgba(20, 22, 28, 0.05);
   --link: #c2185b;
   --link-hover: #9c1249;
   --focus: #e03a66;
@@ -41,6 +42,7 @@
     --ink-4: #77776f;
     --hair: rgba(255, 255, 255, 0.1);
     --hair-strong: rgba(255, 255, 255, 0.16);
+    --bg-hover: rgba(255, 255, 255, 0.06);
     --link: #f48fb1;
     --link-hover: #f7a8c2;
     --focus: #f06b92;
@@ -640,38 +642,93 @@ input {
   gap: 8px;
 }
 
-/* ---- 连接 hero ---- */
+/* ---- 连接卡片（与主客户端同一套：状态带 / 全宽主按钮 / 弱底 chip） ---- */
 
 .hero {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  /* 64px 计时器行 + 上下各 16 内边距 + 1px 边框：两种状态同高，主按钮不随状态跳。 */
-  min-height: 98px;
-  padding: 16px;
+  padding: 0 16px 14px;
   border: 1px solid var(--hair);
   border-radius: var(--r-md);
   background: var(--card);
   margin-bottom: 24px;
 }
 
-.hero__body {
+/* 状态带：与主客户端 stage-band 同口径，48 高、底部一条发丝线。 */
+.hero__band {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex: 1;
+  gap: 10px;
+  height: 48px;
   min-width: 0;
+  border-bottom: 1px solid var(--hair);
+  font-size: 13px;
+  color: var(--ink-2);
 }
 
-/* 第二行：接管方式 / 流量范围。描边分段控件，不抢主按钮的权重。 */
-.hero__controls {
+.hero__label,
+.hero__word {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.hero__label .dot,
+.hero__word .dot {
+  width: 6px;
+  height: 6px;
+}
+
+/* 节点名比状态词重一档：它是「连的是哪台」。 */
+.hero__node {
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.hero__timer {
+  margin-left: auto;
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+/* 主按钮：卡片内全宽，48 高，与主客户端 stage-primary 一致。 */
+.hero .btn--primary {
+  width: 100%;
+  height: 48px;
+  margin-top: 12px;
+  padding: 0;
+  border-radius: var(--r-md);
+  font-size: 15px;
+  letter-spacing: 0.01em;
+}
+
+.hero__quick {
+  margin-top: 12px;
+}
+
+.hero__quick-row {
   display: flex;
   align-items: center;
-  gap: 12px;
   flex-wrap: wrap;
-  padding-top: 12px;
-  border-top: 1px solid var(--hair);
+  gap: 8px;
 }
 
 .hero__hint {
@@ -679,122 +736,87 @@ input {
   color: var(--ink-3);
 }
 
-.seg__label {
+/* 弱底 chip：形状说明「这是控件」，箭头说明「点开有得选」。 */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-hover);
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+
+.chip.is-open {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chip__arrow {
+  display: inline-flex;
   color: var(--ink-3);
 }
 
-.seg {
-  display: inline-flex;
+/* 选择层：内联展开，把下面的内容推下去；不做浮层，窄窗也不会被裁。 */
+.chip-menu {
+  margin-top: 8px;
+  padding: 4px;
   border: 1px solid var(--hair-strong);
-  border-radius: var(--r-sm);
-  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(20, 22, 28, 0.1);
 }
 
-.seg__btn {
+.chip-menu__option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
   border: 0;
-  background: transparent;
-  padding: 4px 12px;
+  border-radius: 6px;
+  background: none;
   font-size: 13px;
-  line-height: 1.4;
-  color: var(--ink-2);
-}
-
-.seg__btn + .seg__btn {
-  border-left: 1px solid var(--hair-strong);
-}
-
-.seg__btn:hover {
+  line-height: 1;
   color: var(--ink);
+  text-align: left;
+  white-space: nowrap;
 }
 
-.seg__btn[aria-pressed="true"] {
-  background: var(--hair);
-  color: var(--ink);
-  font-weight: 500;
+.chip-menu__option:hover {
+  background: var(--bg-hover);
 }
 
-.seg__btn:focus-visible {
+.chip-menu__option:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
-.seg__btn:disabled {
-  color: var(--ink-3);
-  cursor: default;
-}
-
-.hero__status {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-/* 已连接的一行是「20px 标签 + 64px 计时器 + 节点」：按基线对齐。 */
-.hero__status--timer {
-  align-items: baseline;
-}
-
-.hero .btn--primary {
-  flex: none;
-}
-
-/* 未连接 / 连接中 / 失败：44px 状态词，点 8px（规范 §3.4）。 */
-.hero__word {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 44px;
-  font-weight: 600;
-  line-height: 1.1;
-  letter-spacing: -0.02em;
-  white-space: nowrap;
-}
-
-.hero__word .dot {
-  width: 8px;
-  height: 8px;
-}
-
-/* 已连接：20px 状态标签 + 64px 计时器；标签点 6px。 */
-.hero__label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  font-size: 20px;
-  font-weight: 500;
-  line-height: 1.3;
-  color: var(--ink-2);
-}
-
-.hero__label .dot {
-  width: 6px;
-  height: 6px;
-}
-
-.hero__timer {
-  flex: none;
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
-  font-variant-numeric: tabular-nums;
-  font-size: 64px;
-  font-weight: 400;
-  line-height: 1;
-  letter-spacing: -0.03em;
-  color: var(--ink);
-  white-space: nowrap;
-}
-
-/* 节点名是唯一可压缩的一项：长名字省略，计时器不被裁。 */
-.hero__node {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  color: var(--ink-3);
+.chip-menu__check {
+  margin-left: auto;
+  font-size: 14px;
+  color: var(--link);
 }
 
 /* 节点行是按钮：整行可点，已连接时直接热切。 */
@@ -1073,22 +1095,6 @@ input {
   .main {
     padding: 24px 28px;
   }
-
-  /* 大计时器 + 状态标签 + 按钮横排在这个宽度放不下：hero 常态竖排，
-     状态行占满一行、按钮靠右，避免连接完成时按钮被挤换行造成跳版。 */
-  .hero__body {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .hero__status {
-    max-width: 100%;
-    min-height: 64px;
-  }
-
-  .hero__body .btn--primary {
-    align-self: flex-end;
-  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1104,6 +1110,10 @@ input {
 
   .dialog {
     box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  }
+
+  .chip-menu {
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   }
 }
 

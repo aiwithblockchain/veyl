@@ -110,8 +110,10 @@ describe("主界面", () => {
 
   it("切换流量范围把选择交给后端", async () => {
     render(<App />);
-    const global = await screen.findByRole("button", { name: "全局" });
-    fireEvent.click(global);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "流量范围：智能" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "全局" }));
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("profile_set_traffic_scope", {
         id: "p1",
@@ -122,8 +124,10 @@ describe("主界面", () => {
 
   it("切换接管方式把选择交给后端", async () => {
     render(<App />);
-    const proxy = await screen.findByRole("button", { name: "Proxy 模式" });
-    fireEvent.click(proxy);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "接管方式：Tun 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Proxy 模式" }));
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("profile_set_connect_mode", {
         id: "p1",
