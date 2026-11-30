@@ -57,7 +57,7 @@
 
 **恢复后待决**：
 1. Mira 的三处口径（公共免费开关形态、设置键/`checked_at` 的命令级契约、账号代次与错误分档）——先补契约再让 Ivo 动手，否则前后端会各写一套。
-2. 聚合入口的种子类：Evan 已在工作区补了 `merge_after_refresh`（`seed.rs` 新增可复用实现，`node_refresh.rs` 手动种子类在 updated/unchanged 后并入；定时路径不并入）——**未提交、未评审**。恢复后按评审结论决定保留或调整。注意这项原本属于「待拍板」，是在暂停期间提前落盘的。
+2. 聚合入口的种子类：**用户已直接回复「补上合并」**，Evan 据此在工作区补了 `merge_after_refresh`（`seed.rs` 新增可复用实现，`node_refresh.rs` 手动种子类在 updated/unchanged 后并入，定时路径不并入）——未提交、未评审。恢复后按实现评审结论处理。
 3. 过渡期前端 `useServerSync` 定时器仍在，会与后端循环撞车（表现为 `skipped/in_flight`），前端撤掉后消失；启动时两边各同步一次同理。Ivo 实现时一并移除。
 4. 评审顺序：Raul 评审 Evan 的现有实现（Mira 的设计评审已回收，见上）；随后 Ivo 按补全后的契约实现前端；最后用户跑 `cargo test` / `npm test`，PM 提交。
 
