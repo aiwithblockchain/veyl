@@ -1,38 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentBridge } from "../agent/bridge";
-import type {
-  NodeImportResult,
-  NodeImportSkipped,
-  NodeSummary,
-  NodeUpdateResult,
-} from "../agent/protocol";
+import type { NodeSummary, NodeUpdateResult } from "../agent/protocol";
 import { toBridgeError } from "../agent/errors";
-import { t as translate, useT } from "../i18n";
-import type { MessageKey } from "../i18n";
+import { useT } from "../i18n";
 import { errorText } from "../i18n/errorText";
 import { useFocusTrap } from "../ui/focus";
 import { isComposingEvent } from "../ui/ime";
 import { IconClose } from "./icons";
-
-const IMPORT_SKIP_REASONS: Record<NodeImportSkipped["reason"], MessageKey> = {
-  duplicate: "settings.import.skip.duplicate",
-  unsupported_scheme: "settings.import.skip.scheme",
-  unsupported_method: "settings.import.skip.method",
-  malformed: "settings.import.skip.malformed",
-  subscription_empty: "settings.import.skip.empty",
-};
-
-function importSkipReason(reason: string): string {
-  return translate(
-    IMPORT_SKIP_REASONS[reason as NodeImportSkipped["reason"]] ??
-      "settings.import.skip.other",
-  );
-}
-
-function fileNameOf(path: string): string {
-  const parts = path.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? path;
-}
 
 /** 地址栏只收主机名：带 `:` 的必须是裸 IPv6，否则多半是把端口一起粘进来了。 */
 function isBareIpv6(value: string): boolean {
@@ -46,28 +20,6 @@ function isBareIpv6(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-function describeFileImportError(error: unknown): string {
-  const bridgeError = toBridgeError(error);
-  const reason =
-    typeof bridgeError.details?.reason === "string" ? bridgeError.details.reason : null;
-  switch (reason) {
-    case "invalid_path":
-      return translate("settings.error.filePath");
-    case "file_unreadable":
-      return translate("settings.error.fileUnreadable");
-    case "file_too_large":
-      return translate("settings.error.fileTooLarge");
-    case "not_node_text":
-      return translate("settings.error.notNodeText");
-    default:
-      break;
-  }
-  if (bridgeError.code === "NOT_FOUND") {
-    return translate("settings.error.configGone");
-  }
-  return errorText(error, translate("settings.error.importFailed"));
 }
 
 /** 必须与 src-tauri/src/nodes.rs 的 SUPPORTED_METHODS 一致。 */
@@ -104,7 +56,6 @@ function pskPasswordOk(method: string, password: string): boolean {
   }
 }
 
-type Mode = "link" | "manual";
 type ManualField = "name" | "server" | "port" | "password";
 type ManualErrors = Partial<Record<ManualField | "method", string>>;
 
@@ -117,8 +68,6 @@ interface Props {
   editing?: NodeSummary | null;
   /** 编辑保存成功：调用方作废该节点测速并重拉列表（mock 通道不订阅事件）。 */
   onSaved?: (result: NodeUpdateResult) => void;
-  /** 已连接 / 连接中：新导入的节点不在运行配置里，测速要等下次连接。 */
-  connected?: boolean;
 }
 
 export function NodeImportDialog({
@@ -128,17 +77,8 @@ export function NodeImportDialog({
   onNotice,
   editing,
   onSaved,
-  connected = false,
 }: Props) {
   const t = useT();
-  const [mode, setMode] = useState<Mode>("link");
-
-  const [importText, setImportText] = useState("");
-  const [importFile, setImportFile] = useState<string | null>(null);
-  const [linkBusy, setLinkBusy] = useState(false);
-  const [linkResult, setLinkResult] = useState<NodeImportResult | null>(null);
-  const [linkError, setLinkError] = useState<string | null>(null);
-
   const [name, setName] = useState("");
   const [server, setServer] = useState("");
   const [port, setPort] = useState("");
@@ -166,16 +106,10 @@ export function NodeImportDialog({
   useEffect(() => {
     if (!open) return;
     const target = editingRef.current;
-    setImportText("");
-    setImportFile(null);
-    setLinkBusy(false);
-    setLinkResult(null);
-    setLinkError(null);
     setManualBusy(false);
     setManualErrors({});
     setManualError(null);
     if (target) {
-      setMode("manual");
       setName(target.name);
       setServer(target.server);
       setPort(String(target.port));
@@ -184,7 +118,6 @@ export function NodeImportDialog({
       setPassword("");
       return;
     }
-    setMode("link");
     setName("");
     setServer("");
     setPort("");
@@ -192,7 +125,7 @@ export function NodeImportDialog({
     setPassword("");
   }, [open, editingNodeId]);
 
-  const busy = mode === "link" ? linkBusy : manualBusy;
+  const busy = manualBusy;
 
   useEffect(() => {
     if (!open) return;
@@ -205,80 +138,6 @@ export function NodeImportDialog({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, busy, onClose]);
-
-  const importFirstLine =
-    importText
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? "";
-  const importIsUrl = /^https:\/\//i.test(importFirstLine);
-
-  const applyLinkResult = (result: NodeImportResult) => {
-    setLinkResult(result);
-    if (result.imported === 0) return;
-    setImportText("");
-    setImportFile(null);
-    onNotice({
-      level: "info",
-      text: t(
-        connected
-          ? "settings.import.addedNextConnect"
-          : "settings.import.added",
-        { count: result.imported },
-      ),
-    });
-  };
-
-  const submitLink = async () => {
-    if (linkBusy) return;
-    setLinkError(null);
-    setLinkResult(null);
-
-    if (importFile) {
-      setLinkBusy(true);
-      try {
-        applyLinkResult(await bridge.nodeImportFile(importFile));
-      } catch (error) {
-        setLinkError(describeFileImportError(error));
-      } finally {
-        setLinkBusy(false);
-      }
-      return;
-    }
-
-    const text = importText.trim();
-    if (!text) return;
-    if (/^http:\/\//i.test(importFirstLine)) {
-      setLinkError(t("settings.import.httpsOnly"));
-      return;
-    }
-    setLinkBusy(true);
-    try {
-      applyLinkResult(
-        importIsUrl
-          ? await bridge.nodeImportUrl(importFirstLine)
-          : await bridge.nodeImportText(text),
-      );
-    } catch (error) {
-      setLinkError(errorText(error, t("settings.import.addFailed")));
-    } finally {
-      setLinkBusy(false);
-    }
-  };
-
-  const chooseImportFile = async () => {
-    if (linkBusy) return;
-    setLinkError(null);
-    try {
-      const path = await bridge.pickNodeFile();
-      if (!path) return;
-      setImportFile(path);
-      setImportText("");
-      setLinkResult(null);
-    } catch {
-      setLinkError(t("settings.import.noPicker"));
-    }
-  };
 
   const validateManual = (): ManualErrors => {
     const errors: ManualErrors = {};
@@ -334,15 +193,6 @@ export function NodeImportDialog({
       delete next[field];
       return next;
     });
-  };
-
-  /** 切段只清结果与错误，保留已填内容。 */
-  const switchMode = (next: Mode) => {
-    setMode(next);
-    setLinkError(null);
-    setLinkResult(null);
-    setManualError(null);
-    setManualErrors({});
   };
 
   const validateField = (field: ManualField) => {
@@ -439,27 +289,6 @@ export function NodeImportDialog({
     }
   };
 
-  const skippedGroups: Array<{ reason: string; count: number }> = [];
-  if (linkResult) {
-    for (const item of linkResult.skipped) {
-      const group = skippedGroups.find((entry) => entry.reason === item.reason);
-      if (group) group.count += 1;
-      else skippedGroups.push({ reason: item.reason, count: 1 });
-    }
-  }
-  /**
-   * 没有新增、但有节点命中既有记录：这不是「导入失败」，是这份订阅/链接已经导入过。
-   * 不能要求 skipped 全是 duplicate——Clash 订阅每次都会带非 ss 类型与不支持的
-   * cipher，它们和重复项混在同一个 skipped 里，要求「全是重复」就永远不成立。
-   */
-  const alreadyImported =
-    linkResult !== null &&
-    linkResult.imported === 0 &&
-    skippedGroups.some((group) => group.reason === "duplicate");
-  const skippedSummary = skippedGroups
-    .map((group) => `${importSkipReason(group.reason)} ${group.count}`)
-    .join("、");
-
   if (!open) return null;
 
   return (
@@ -498,123 +327,9 @@ export function NodeImportDialog({
               ? paramsLocked
                 ? t("settings.import.editSubscribedNote")
                 : t("settings.import.manual.note")
-              : mode === "link"
-                ? t("settings.import.note")
-                : t("settings.import.manual.note")}
+              : t("settings.import.manual.note")}
           </p>
 
-          {editing ? null : (
-            <div
-              className="settings-seg node-import__seg"
-              role="group"
-              aria-label={t("settings.import.modeAria")}
-            >
-              <button
-                type="button"
-                className={mode === "link" ? "is-selected" : ""}
-                aria-pressed={mode === "link"}
-                disabled={busy}
-                onClick={() => switchMode("link")}
-              >
-                {t("settings.import.modeLink")}
-              </button>
-              <button
-                type="button"
-                className={mode === "manual" ? "is-selected" : ""}
-                aria-pressed={mode === "manual"}
-                disabled={busy}
-                onClick={() => switchMode("manual")}
-              >
-                {t("settings.import.modeManual")}
-              </button>
-            </div>
-          )}
-
-          {mode === "link" ? (
-            <>
-              {importFile ? (
-                <p className="settings-row__value">
-                  {t("settings.import.willImport")}{" "}
-                  <span className="num">{fileNameOf(importFile)}</span>
-                </p>
-              ) : (
-                <div className="settings-input">
-                  <textarea
-                    aria-label={t("settings.import.urlAria")}
-                    value={importText}
-                    rows={4}
-                    disabled={linkBusy}
-                    placeholder={"ss://...\nhttps://..."}
-                    onChange={(event) => {
-                      setImportText(event.target.value);
-                      setLinkError(null);
-                      setLinkResult(null);
-                    }}
-                  />
-                </div>
-              )}
-
-              {linkResult ? (
-                <div className="settings-import">
-                  {linkResult.imported > 0 ? (
-                    <>
-                      <p className="settings-feedback" role="status">
-                        {t("settings.import.added", {
-                          count: linkResult.imported,
-                        })}
-                      </p>
-                      <ul
-                        className="settings-import__added"
-                        aria-label={t("settings.import.addedList")}
-                      >
-                        {linkResult.nodes.map((node) => (
-                          <li key={node.node_id}>{node.name}</li>
-                        ))}
-                      </ul>
-                    </>
-                  ) : alreadyImported ? (
-                    <p className="settings-feedback" role="status">
-                      {t("settings.import.allDuplicate")}
-                    </p>
-                  ) : (
-                    <p
-                      className="settings-feedback settings-feedback--warn"
-                      role="status"
-                    >
-                      {t("settings.import.noneAdded")}
-                    </p>
-                  )}
-                  {linkResult.skipped.length > 0 && !alreadyImported ? (
-                    <details className="settings-import__skipped">
-                      <summary>
-                        {t("settings.import.skippedSummary", {
-                          count: linkResult.skipped.length,
-                          reasons: skippedSummary,
-                        })}
-                      </summary>
-                      <ul className="settings-import__skipped-list">
-                        {linkResult.skipped.map((item, index) => (
-                          <li key={`${item.name}-${item.reason}-${index}`}>
-                            {item.name ? `${item.name}：` : ""}
-                            {importSkipReason(item.reason)}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {linkError ? (
-                <p
-                  className="settings-feedback settings-feedback--error"
-                  role="alert"
-                >
-                  {linkError}
-                </p>
-              ) : null}
-            </>
-          ) : (
             <form
               id="node-import-form"
               className="node-import__form"
@@ -809,71 +524,9 @@ export function NodeImportDialog({
                 </p>
               ) : null}
             </form>
-          )}
         </div>
 
         <div className="node-import__actions">
-          {mode === "link" ? (
-            <>
-              {importFile ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    onClick={() => void chooseImportFile()}
-                    disabled={linkBusy}
-                  >
-                    {t("settings.import.reselect")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    onClick={() => {
-                      setImportFile(null);
-                      setLinkResult(null);
-                    }}
-                    disabled={linkBusy}
-                  >
-                    {t("settings.import.useText")}
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn--ghost"
-                  onClick={() => void chooseImportFile()}
-                  disabled={linkBusy}
-                >
-                  {t("settings.import.fromFile")}
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn--ghost"
-                onClick={onClose}
-                disabled={linkBusy}
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                className="btn btn--primary"
-                onClick={() => void submitLink()}
-                disabled={linkBusy || (!importFile && importText.trim() === "")}
-                aria-busy={linkBusy ? true : undefined}
-              >
-                {linkBusy
-                  ? importFile
-                    ? t("settings.import.busy")
-                    : importIsUrl
-                      ? t("settings.import.busyUrl")
-                      : t("settings.import.busyText")
-                  : importFile
-                    ? t("settings.import.action")
-                    : t("settings.import.add")}
-              </button>
-            </>
-          ) : (
             <>
               <button
                 type="button"
@@ -903,7 +556,6 @@ export function NodeImportDialog({
                     )}
               </button>
             </>
-          )}
         </div>
       </div>
     </div>

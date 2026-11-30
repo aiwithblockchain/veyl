@@ -7,6 +7,7 @@ import type {
   ConfigRouteMode,
   RuntimeView,
 } from "../agent/protocol";import { emptyRuntimeView } from "../agent/bridge";
+import { MockAgentBridge } from "../agent/mockAgent";
 import type { NodeProbesController } from "../config/useNodeProbes";
 import {
   ConnectionStage,
@@ -209,6 +210,7 @@ interface StageOverrides {
   onCommunityRevoke?: () => void;
   communityNotice?: string | null;
   communityRevokeFailed?: boolean;
+  bridge?: import("../agent/bridge").AgentBridge | null;
 }
 
 function stageElement(over: StageOverrides = {}) {
@@ -257,6 +259,7 @@ function stageElement(over: StageOverrides = {}) {
       onCommunityRevoke={over.onCommunityRevoke}
       communityNotice={over.communityNotice ?? null}
       communityRevokeFailed={over.communityRevokeFailed ?? false}
+      bridge={over.bridge ?? null}
     />
   );
 }
@@ -3520,5 +3523,221 @@ describe("余额预估", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /每天约/ }));
     expect(onOpenAccount).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("自定义节点里的订阅管理", () => {
+  const MANUAL: ConfigDetail["nodes"][number] = {
+    node_id: "c3",
+    name: "自建 03",
+    server: "192.0.2.30",
+    port: 8388,
+    method: "aes-256-gcm",
+    protocol: "shadowsocks",
+    source: "manual",
+    created_at: 0,
+  };
+
+  function manualConfig(): ConfigDetail {
+    return {
+      ...CONFIG,
+      name: "自定义",
+      node_count: 1,
+      current_node_id: MANUAL.node_id,
+      nodes: [MANUAL],
+    };
+  }
+
+  async function openCustomTab() {
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+  }
+
+  it("没有订阅时不显示订阅子分组，只在手动分组给「添加订阅」", async () => {
+    renderStage({ config: manualConfig(), bridge: new MockAgentBridge() });
+    await openCustomTab();
+
+    expect(screen.getByRole("heading", { name: "手动节点" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "添加订阅" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "订阅" })).toBeNull();
+    expect(
+      screen.getByText("自建 03", { selector: ".stage-node__name-text" }),
+    ).toBeTruthy();
+  });
+
+  it("有订阅时按订阅分组，节点行不带逐个编辑入口", async () => {
+    const bridge = new MockAgentBridge();
+    bridge.seedSubscription({ name: "机场 A" });
+    renderStage({ config: manualConfig(), bridge });
+    await openCustomTab();
+
+    await waitFor(() => expect(screen.getByText("机场 A")).toBeTruthy());
+    expect(screen.getByText("订阅")).toBeTruthy();
+    expect(screen.getByText("机场 A 1")).toBeTruthy();
+    expect(screen.getByText(/2 个节点 ·/)).toBeTruthy();
+    // 订阅节点没有「⋯」菜单；手动节点仍保留。
+    expect(screen.queryByRole("button", { name: /更多（机场 A 1）/ })).toBeNull();
+  });
+
+  it("更新失败显示「上次更新失败」，原因放进 title", async () => {
+    const bridge = new MockAgentBridge();
+    bridge.seedSubscription({
+      name: "机场 B",
+      last_result: "offline",
+      last_reason: "timeout",
+    });
+    renderStage({ config: manualConfig(), bridge });
+    await openCustomTab();
+
+    await waitFor(() => expect(screen.getByText("上次更新失败")).toBeTruthy());
+    const meta = screen.getByText("上次更新失败");
+    expect(meta.getAttribute("title")).toBe("timeout");
+  });
+
+  it("删除订阅先确认节点会一起移除，最终按钮用危险描边", async () => {
+    const bridge = new MockAgentBridge();
+    const seeded = bridge.seedSubscription({ name: "机场 C", node_count: 3 });
+    renderStage({ config: manualConfig(), bridge });
+    await openCustomTab();
+    await waitFor(() => expect(screen.getByText("机场 C")).toBeTruthy());
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "更多（机场 C）" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除订阅" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("这 3 个节点会一起移除");
+    expect(dialog.textContent).toContain("仍被其他订阅使用的节点会保留");
+    expect(dialog.textContent).toContain("正在连接不会中断");
+    const confirm = within(dialog).getByRole("button", {
+      name: "删除订阅",
+    });
+    expect(confirm.className).toContain("btn--danger-ghost");
+
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(screen.queryByText("机场 C")).toBeNull(),
+    );
+    expect(seeded.id.startsWith("sub_")).toBe(true);
+  });
+});
+
+describe("订阅节点改名", () => {
+  it("订阅节点行只给「重命名」，复用编辑流程", async () => {
+    const bridge = new MockAgentBridge();
+    const seeded = bridge.seedSubscription({ name: "机场 D", node_count: 1 });
+    const nodeId = `nod_${seeded.id.slice(4)}_1`;
+    const config: ConfigDetail = {
+      ...CONFIG,
+      node_count: 1,
+      current_node_id: nodeId,
+      nodes: [
+        {
+          node_id: nodeId,
+          name: "机场 D 1",
+          server: "203.0.113.1",
+          port: 8388,
+          method: "aes-256-gcm",
+          protocol: "shadowsocks",
+          source: "url",
+          created_at: 0,
+        },
+      ],
+    };
+    const onEditNode = vi.fn();
+    renderStage({ config, bridge, onEditNode });
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+
+    // 先等订阅分组出现（详情是异步拉的），再限定在这一组里查节点：
+    // 行里外层名称 span 与内层 `.stage-node__name-text` 文本相同，全局 getByText 会命中两个。
+    await screen.findByText("机场 D", { selector: ".stage-sub__name" });
+    const subNodes = document.querySelector(".stage-sub__nodes");
+    expect(subNodes).not.toBeNull();
+    const scope = within(subNodes as HTMLElement);
+    await scope.findByText("机场 D 1", { selector: ".stage-node__name-text" });
+    fireEvent.click(scope.getByRole("button", { name: "重命名" }));
+    expect(onEditNode).toHaveBeenCalledTimes(1);
+    expect(onEditNode.mock.calls[0][0].node_id).toBe(nodeId);
+    // 订阅行没有删除入口。
+    expect(
+      screen.queryByRole("button", { name: /移除|删除/ }),
+    ).toBeNull();
+  });
+});
+
+describe("订阅节点参与测速与搜索", () => {
+  function urlConfig(nodeId: string, name: string): ConfigDetail {
+    return {
+      ...CONFIG,
+      node_count: 1,
+      current_node_id: nodeId,
+      nodes: [
+        {
+          node_id: nodeId,
+          name,
+          server: "203.0.113.1",
+          port: 8388,
+          method: "aes-256-gcm",
+          protocol: "shadowsocks",
+          source: "url",
+          created_at: 0,
+        },
+      ],
+    };
+  }
+
+  it("自定义标签测速覆盖订阅节点", async () => {
+    const bridge = new MockAgentBridge();
+    const seeded = bridge.seedSubscription({ name: "机场 E", node_count: 1 });
+    const nodeId = `nod_${seeded.id.slice(4)}_1`;
+    const onProbe = vi.fn();
+    renderStage({
+      config: urlConfig(nodeId, "机场 E 1"),
+      bridge,
+      onProbe,
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+
+    await screen.findByText("机场 E", { selector: ".stage-sub__name" });
+    fireEvent.click(screen.getByRole("button", { name: "测速" }));
+    expect(onProbe).toHaveBeenCalledTimes(1);
+    expect((onProbe.mock.calls[0] as unknown[])[0]).toEqual([nodeId]);
+  });
+
+  it("搜索命中订阅节点时不显示「没有匹配」", async () => {
+    const bridge = new MockAgentBridge();
+    bridge.seedSubscription({ name: "机场 F", node_count: 13 });
+    renderStage({ config: CONFIG, bridge });
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+
+    // 先等订阅节点行出现（详情与 list 同一批落地），再输入搜索词。
+    await screen.findByText("机场 F 1", { selector: ".stage-node__name-text" });
+    fireEvent.change(
+      screen.getByPlaceholderText("搜索这组节点"),
+      { target: { value: "机场 F 1" } },
+    );
+    expect(screen.queryByText("没有匹配的节点")).toBeNull();
+    expect(
+      screen.getByText("机场 F 1", { selector: ".stage-node__name-text" }),
+    ).toBeTruthy();
+  });
+
+  it("订阅列表首载失败给提示与重试", async () => {
+    const bridge = new MockAgentBridge();
+    // 组件挂载会重拉两次（初始 + 配置变化），失败态要一直保持到用户点重试。
+    let fail = true;
+    vi.spyOn(bridge, "subscriptionList").mockImplementation(async () => {
+      if (fail) throw new Error("boom");
+      return { subscriptions: [] };
+    });
+    renderStage({ config: CONFIG, bridge });
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+
+    await screen.findByText("订阅列表加载失败");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(screen.queryByText("订阅列表加载失败")).toBeNull(),
+    );
   });
 });

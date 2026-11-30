@@ -119,6 +119,10 @@ import type {
   RouteSetModeData,
   RouteState,
   RuntimeSnapshot,
+  SubscriptionDeleteData,
+  SubscriptionDetail,
+  SubscriptionRefreshData,
+  SubscriptionSummary,
   SystemRegion,
 } from "./protocol";
 
@@ -1893,6 +1897,76 @@ export class TauriAgentBridge implements AgentBridge {
 
   async communityNodesRefresh(): Promise<CommunityNodesRefreshData> {
     return normalizeCommunityRefresh(await call<unknown>("community_nodes_refresh"));
+  }
+
+  async subscriptionList(): Promise<{ subscriptions: SubscriptionSummary[] }> {
+    const raw = await call<{ subscriptions?: unknown }>("subscription_list");
+    return {
+      subscriptions: Array.isArray(raw?.subscriptions)
+        ? (raw.subscriptions as SubscriptionSummary[])
+        : [],
+    };
+  }
+
+  async subscriptionGet(subscriptionId: string): Promise<SubscriptionDetail> {
+    const raw = await call<SubscriptionDetail & { nodes?: unknown }>(
+      "subscription_get",
+      { subscriptionId },
+    );
+    return {
+      ...raw,
+      nodes: Array.isArray(raw?.nodes) ? raw.nodes : [],
+    };
+  }
+
+  async subscriptionCreate(
+    url: string,
+    name?: string,
+  ): Promise<SubscriptionDetail> {
+    const raw = await call<SubscriptionDetail & { nodes?: unknown }>(
+      "subscription_create",
+      name === undefined ? { url } : { url, name },
+    );
+    return {
+      ...raw,
+      nodes: Array.isArray(raw?.nodes) ? raw.nodes : [],
+    };
+  }
+
+  async subscriptionUpdate(
+    subscriptionId: string,
+    name: string,
+  ): Promise<SubscriptionSummary> {
+    return call<SubscriptionSummary>("subscription_update", {
+      subscriptionId,
+      name,
+    });
+  }
+
+  async subscriptionSetEnabled(
+    subscriptionId: string,
+    enabled: boolean,
+  ): Promise<SubscriptionSummary> {
+    return call<SubscriptionSummary>("subscription_set_enabled", {
+      subscriptionId,
+      enabled,
+    });
+  }
+
+  async subscriptionRefresh(
+    subscriptionId: string,
+  ): Promise<SubscriptionRefreshData> {
+    return call<SubscriptionRefreshData>("subscription_refresh", {
+      subscriptionId,
+    });
+  }
+
+  async subscriptionDelete(
+    subscriptionId: string,
+  ): Promise<SubscriptionDeleteData> {
+    return call<SubscriptionDeleteData>("subscription_delete", {
+      subscriptionId,
+    });
   }
 
   async myServerGet(serverId: string): Promise<MyServer> {

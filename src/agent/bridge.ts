@@ -27,6 +27,10 @@ import type {
   RuntimeView,
   RouteSetModeData,
   RouteState,
+  SubscriptionDeleteData,
+  SubscriptionDetail,
+  SubscriptionRefreshData,
+  SubscriptionSummary,
   SystemRegion,
   TrialStatusData,
 } from "./protocol";
@@ -1239,6 +1243,26 @@ export interface AgentBridge {
   communityNodesRevoke(): Promise<CommunityNodesRevokeData>;
   /** 立即刷新公开节点；未同意时不联网，返回 `not_consented`。 */
   communityNodesRefresh(): Promise<CommunityNodesRefreshData>;
+  /** 订阅列表：按创建时间升序；只读、不联网、不刷新。 */
+  subscriptionList(): Promise<{ subscriptions: SubscriptionSummary[] }>;
+  /** 订阅详情：含节点清单，不含密码。 */
+  subscriptionGet(subscriptionId: string): Promise<SubscriptionDetail>;
+  /** 新建订阅：拉取并解析成功才落库，失败不写任何数据。 */
+  subscriptionCreate(url: string, name?: string): Promise<SubscriptionDetail>;
+  /** 只改订阅名。 */
+  subscriptionUpdate(
+    subscriptionId: string,
+    name: string,
+  ): Promise<SubscriptionSummary>;
+  /** 只改启用状态：不删节点、不刷新。 */
+  subscriptionSetEnabled(
+    subscriptionId: string,
+    enabled: boolean,
+  ): Promise<SubscriptionSummary>;
+  /** 立即刷新：失败以返回值表达，节点保持原样。 */
+  subscriptionRefresh(subscriptionId: string): Promise<SubscriptionRefreshData>;
+  /** 删除订阅：独有节点连带删除，共用的只解除关联。 */
+  subscriptionDelete(subscriptionId: string): Promise<SubscriptionDeleteData>;
   myServerGet(serverId: string): Promise<MyServer>;
   /** 创建记录时间线（2.63.0）：只读历史，不落本地库、不注册 AI 工具。 */
   myServerEvents(serverId: string): Promise<MyServerEvents>;

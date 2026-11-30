@@ -131,7 +131,11 @@ describe("三区外壳与连接舞台", () => {
     );
 
     const dialog = await screen.findByRole("dialog", { name: "添加节点" });
-    expect(within(dialog).getByRole("button", { name: "手动填写" })).toBeTruthy();
+    // link 模式已删除：弹层直接就是手动填写表单。
+    expect(within(dialog).getByRole("textbox", { name: "节点名" })).toBeTruthy();
+    expect(
+      within(dialog).getByPlaceholderText("example.com 或 1.2.3.4"),
+    ).toBeTruthy();
   });
 
   it("先试用免费节点：三步按顺序落地，结束停在未连接，行内延迟与摘要一致", async () => {

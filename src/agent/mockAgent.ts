@@ -52,6 +52,7 @@ import type {
   TunProbeData,
 } from "./bridge";
 import { DEFAULT_PROXY_PORT, isLocalEndpoint, maskKey } from "./bridge";
+import { BridgeError } from "./errors";
 import { MockMyServerService } from "../myservers/mockMyServerService";
 import { MOCK_CONFIG_STORAGE_KEY, rememberMockNode } from "../config/model";
 import { AGENT_EVENTS, CONTRACT_VERSION } from "./protocol";
@@ -78,6 +79,12 @@ import type {
   NodeSummary,
   RouteSetModeData,
   RouteState,
+  SubscriptionDeleteData,
+  SubscriptionDetail,
+  SubscriptionNode,
+  SubscriptionRefreshData,
+  SubscriptionResult,
+  SubscriptionSummary,
   RuntimeSnapshot,
   RuntimeState,
   SystemRegion,
@@ -264,6 +271,23 @@ const MOCK_CLIENT_URLS: Record<
 let mockRotatePort = 8443;
 /** 预览里已经点过检查升级的服务器：第一次报有新版，之后报已是最新。 */
 const mockUpgradedServers = new Set<string>();
+
+/** mock 的订阅地址校验：与 §7.39 的 create 失败口径一致（https、无 userinfo）。 */
+function mockSubscriptionUrl(raw: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    throw new BridgeError("INVALID_ARGUMENT", "", { reason: "invalid_url" });
+  }
+  if (parsed.protocol !== "https:") {
+    throw new BridgeError("INVALID_ARGUMENT", "", { reason: "insecure_url" });
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new BridgeError("INVALID_ARGUMENT", "", { reason: "invalid_url" });
+  }
+  return parsed;
+}
 
 export class MockAgentBridge implements AgentBridge {
   readonly mode = "mock" as const;
@@ -753,6 +777,12 @@ export class MockAgentBridge implements AgentBridge {
   private syncIntervalMinutes: SyncIntervalMinutes = 360;
   private communityConsented = false;
   private communityCheckedAt: string | null = null;
+  /** mock 的订阅与订阅节点：只存在内存里；测试与演示用 seedSubscription 造状态。 */
+  private subscriptions: Array<{
+    summary: SubscriptionSummary;
+    nodes: SubscriptionNode[];
+  }> = [];
+  private subscriptionSeq = 0;
 
   private communityStatus(): CommunityNodesStatus {
     return {
@@ -786,6 +816,224 @@ export class MockAgentBridge implements AgentBridge {
     if (!this.communityConsented) return { state: "not_consented" };
     this.communityCheckedAt = new Date().toISOString();
     return { state: "unchanged", node_count: 0 };
+  }
+
+  async subscriptionList(): Promise<{ subscriptions: SubscriptionSummary[] }> {
+    const subscriptions = this.subscriptions
+      .map((entry) => ({ ...entry.summary }))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    return { subscriptions };
+  }
+
+  async subscriptionGet(subscriptionId: string): Promise<SubscriptionDetail> {
+    const entry = this.subscriptionById(subscriptionId);
+    return { ...entry.summary, nodes: entry.nodes.map((node) => ({ ...node })) };
+  }
+
+  async subscriptionCreate(
+    url: string,
+    name?: string,
+  ): Promise<SubscriptionDetail> {
+    const parsed = mockSubscriptionUrl(url);
+    const host = parsed.host;
+    if (/fail|offline/i.test(host)) {
+      throw new BridgeError("UPSTREAM_ERROR", "", { reason: "fetch_failed" });
+    }
+    const id = `sub_${(++this.subscriptionSeq).toString(16).padStart(16, "0")}`;
+    const at = new Date().toISOString();
+    const displayName = name?.trim() || host;
+    const nodes: SubscriptionNode[] = [1, 2].map((index) => ({
+      node_id: `nod_${id.slice(4)}_${index}`,
+      name: `${displayName} ${index}`,
+      server: `203.0.113.${index}`,
+      port: 8388,
+      method: "aes-256-gcm",
+      current: false,
+    }));
+    const summary: SubscriptionSummary = {
+      id,
+      name: displayName,
+      enabled: true,
+      node_count: nodes.length,
+      url_host: host,
+      last_checked_at: at,
+      last_success_at: at,
+      last_result: "updated",
+      last_reason: null,
+      created_at: at,
+      updated_at: at,
+    };
+    this.subscriptions.push({ summary, nodes });
+    this.emitSubscriptionChanged(summary, "created");
+    return { ...summary, nodes: nodes.map((node) => ({ ...node })) };
+  }
+
+  async subscriptionUpdate(
+    subscriptionId: string,
+    name: string,
+  ): Promise<SubscriptionSummary> {
+    const entry = this.subscriptionById(subscriptionId);
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      throw new BridgeError("INVALID_ARGUMENT", "", { reason: "invalid_name" });
+    }
+    entry.summary = {
+      ...entry.summary,
+      name: trimmed,
+      updated_at: new Date().toISOString(),
+    };
+    this.emitSubscriptionChanged(entry.summary, "updated");
+    return { ...entry.summary };
+  }
+
+  async subscriptionSetEnabled(
+    subscriptionId: string,
+    enabled: boolean,
+  ): Promise<SubscriptionSummary> {
+    const entry = this.subscriptionById(subscriptionId);
+    entry.summary = {
+      ...entry.summary,
+      enabled,
+      updated_at: new Date().toISOString(),
+    };
+    this.emitSubscriptionChanged(entry.summary, "enabled");
+    return { ...entry.summary };
+  }
+
+  async subscriptionRefresh(
+    subscriptionId: string,
+  ): Promise<SubscriptionRefreshData> {
+    const entry = this.subscriptionById(subscriptionId);
+    // 播种成失败态的订阅（测试 / 演示）刷新后仍然失败，别把状态洗成成功。
+    if (
+      entry.summary.last_result === "offline" ||
+      entry.summary.last_result === "invalid"
+    ) {
+      const state: SubscriptionRefreshData["state"] =
+        entry.summary.last_result === "offline" ? "offline" : "invalid";
+      entry.summary = {
+        ...entry.summary,
+        last_checked_at: new Date().toISOString(),
+      };
+      this.emitSubscriptionChanged(entry.summary, "refreshed");
+      return {
+        state,
+        node_count: entry.nodes.length,
+        added: 0,
+        removed: 0,
+        renamed: 0,
+        current_node_changed: false,
+        replacement_node_name: null,
+        reason: entry.summary.last_reason,
+      };
+    }
+    const at = new Date().toISOString();
+    entry.summary = {
+      ...entry.summary,
+      last_checked_at: at,
+      last_success_at: at,
+      last_result: "unchanged",
+      last_reason: null,
+    };
+    this.emitSubscriptionChanged(entry.summary, "refreshed");
+    return {
+      state: "unchanged",
+      node_count: entry.nodes.length,
+      added: 0,
+      removed: 0,
+      renamed: 0,
+      current_node_changed: false,
+      replacement_node_name: null,
+      reason: null,
+    };
+  }
+
+  async subscriptionDelete(
+    subscriptionId: string,
+  ): Promise<SubscriptionDeleteData> {
+    const entry = this.subscriptionById(subscriptionId);
+    const removed = entry.nodes.length;
+    this.subscriptions = this.subscriptions.filter(
+      (item) => item.summary.id !== subscriptionId,
+    );
+    this.emitSubscriptionChanged(
+      { ...entry.summary, node_count: 0 },
+      "deleted",
+    );
+    return {
+      removed_nodes: removed,
+      kept_nodes: 0,
+      current_node_changed: false,
+      replacement_node_name: null,
+    };
+  }
+
+  /**
+   * mock 专用：造一条订阅（含失败态与节点行），供组件测试与演示使用。
+   * 不在 `AgentBridge` 接口里，测试拿到 MockAgentBridge 后直接调用。
+   */
+  seedSubscription(input: {
+    name: string;
+    enabled?: boolean;
+    last_result?: SubscriptionResult;
+    last_reason?: string | null;
+    node_count?: number;
+  }): SubscriptionSummary {
+    const id = `sub_${(++this.subscriptionSeq).toString(16).padStart(16, "0")}`;
+    const at = new Date().toISOString();
+    const count = input.node_count ?? 2;
+    const nodes: SubscriptionNode[] = Array.from({ length: count }, (_, index) => ({
+      node_id: `nod_${id.slice(4)}_${index + 1}`,
+      name: `${input.name} ${index + 1}`,
+      server: `203.0.113.${index + 1}`,
+      port: 8388,
+      method: "aes-256-gcm",
+      current: false,
+    }));
+    const result = input.last_result ?? "updated";
+    const summary: SubscriptionSummary = {
+      id,
+      name: input.name,
+      enabled: input.enabled ?? true,
+      node_count: nodes.length,
+      url_host: "example.com",
+      last_checked_at: at,
+      last_success_at: result === "offline" || result === "invalid" ? null : at,
+      last_result: result,
+      last_reason: input.last_reason ?? null,
+      created_at: at,
+      updated_at: at,
+    };
+    this.subscriptions.push({ summary, nodes });
+    return { ...summary };
+  }
+
+  private subscriptionById(subscriptionId: string) {
+    const entry = this.subscriptions.find(
+      (item) => item.summary.id === subscriptionId,
+    );
+    if (!entry) {
+      throw new BridgeError("NOT_FOUND", "", {
+        reason: "subscription_not_found",
+      });
+    }
+    return entry;
+  }
+
+  private emitSubscriptionChanged(
+    summary: SubscriptionSummary,
+    change: "created" | "updated" | "enabled" | "refreshed" | "deleted",
+  ) {
+    this.emit({
+      name: AGENT_EVENTS.subscriptionChanged,
+      payload: {
+        contract_version: CONTRACT_VERSION,
+        id: summary.id,
+        change,
+        node_count: summary.node_count,
+        emitted_at: now(),
+      },
+    });
   }
 
   async myServerSync(): Promise<ServerSyncData> {

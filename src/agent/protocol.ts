@@ -773,6 +773,68 @@ export interface CommunityNodesRevokeData {
   replacement_node_name: string | null;
 }
 
+/* ------------------------------------------------------------------ */
+/* 订阅（commands.md §7.39）                                           */
+/* ------------------------------------------------------------------ */
+
+export type SubscriptionResult =
+  | "never"
+  | "updated"
+  | "unchanged"
+  | "offline"
+  | "invalid";
+
+/** 订阅列表行；不含完整 URL，只给 host。 */
+export interface SubscriptionSummary {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** 本订阅关联的节点数，不是节点池总量。 */
+  node_count: number;
+  url_host: string;
+  last_checked_at: string | null;
+  last_success_at: string | null;
+  last_result: SubscriptionResult;
+  last_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 订阅下的一个节点；不含密码。 */
+export interface SubscriptionNode {
+  node_id: string;
+  name: string;
+  server: string;
+  port: number;
+  method: string;
+  /** 是否为全局配置的当前节点。 */
+  current: boolean;
+}
+
+export interface SubscriptionDetail extends SubscriptionSummary {
+  nodes: SubscriptionNode[];
+}
+
+export type SubscriptionRefreshState = "updated" | "unchanged" | "offline" | "invalid";
+
+export interface SubscriptionRefreshData {
+  state: SubscriptionRefreshState;
+  node_count: number;
+  added: number;
+  removed: number;
+  renamed: number;
+  current_node_changed: boolean;
+  replacement_node_name: string | null;
+  reason: string | null;
+}
+
+export interface SubscriptionDeleteData {
+  removed_nodes: number;
+  kept_nodes: number;
+  current_node_changed: boolean;
+  replacement_node_name: string | null;
+}
+
 export type NodeListChangedReason =
   | "seed_refreshed"
   | "community_refreshed"
@@ -786,7 +848,11 @@ export type NodeListChangedReason =
   /** my_server_sync 拉到新端口 / 新密码。 */
   | "node_synced"
   /** node_update 改了名称或连接参数。 */
-  | "node_updated";
+  | "node_updated"
+  /** 订阅创建 / 刷新 / 删除导致节点集合变化。 */
+  | "subscription_created"
+  | "subscription_refreshed"
+  | "subscription_deleted";
 
 export interface NodeListChangedPayload {
   contract_version: typeof CONTRACT_VERSION;

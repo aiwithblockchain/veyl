@@ -7336,6 +7336,229 @@ details[open] > .settings-fold__summary::before {
   line-height: 1.5;
 }
 
+/* 订阅（自定义节点内）：订阅子分组在上、手动节点在下。 */
+.stage-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stage-subgroup + .stage-subgroup {
+  margin-top: 16px;
+}
+
+.stage-subgroup__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px;
+}
+
+.stage-subgroup__title {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.stage-subgroup__notice {
+  margin: 0 12px;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.stage-sub {
+  margin: 0 4px;
+  border: 1px solid var(--hair);
+  border-radius: var(--r-md);
+  background: var(--card);
+}
+
+.stage-sub__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 12px;
+}
+
+.stage-sub__toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stage-sub__chevron {
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 4px solid var(--ink-3);
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transition: transform 120ms;
+}
+
+.stage-sub__chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.stage-sub__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--ink-3);
+}
+
+.stage-sub__dot.is-ok {
+  background: var(--green);
+}
+
+.stage-sub__dot.is-warn {
+  background: var(--amber);
+}
+
+.stage-sub__dot.is-idle {
+  background: var(--ink-3);
+}
+
+.stage-sub__name {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stage-sub__meta {
+  overflow: hidden;
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stage-sub__actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.stage-sub__more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.stage-sub__more {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--ink-3);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.stage-sub__more:hover {
+  background: rgba(20, 22, 28, 0.08);
+  color: var(--ink);
+}
+
+.stage-sub__menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-sm);
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(20, 22, 28, 0.12);
+}
+
+.stage-sub__nodes .stage-node {
+  margin: 0 4px;
+}
+
+.stage-node__menu-item--danger {
+  color: var(--red);
+}
+
+/* 订阅节点只能改名：行内文字动作，不带连接参数编辑或删除。 */
+.stage-node__rename {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.stage-node__rename:hover {
+  color: var(--ink);
+}
+
+/* 新建 / 改名订阅表单：与节点导入表单同一套输入样式。 */
+.sub-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 0;
+}
+
+.sub-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.sub-form__field input {
+  height: 34px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-raise);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.sub-form__field input:focus {
+  outline: 0;
+  border-color: var(--link);
+}
+
 .stage-node {
   position: relative;
   width: 100%;

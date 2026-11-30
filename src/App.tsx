@@ -240,7 +240,7 @@ function StartChoice({
   busy: boolean;
   onUseFree: () => void;
   onNewNode: () => void;
-  /** 手里已有自建节点：打开手动添加 / 导入弹层。 */
+  /** 手里已有自建节点：打开手动添加弹层。 */
   onAddNode: () => void;
   trial: TrialFlow | null;
   onRetryTrial: () => void;
@@ -375,7 +375,7 @@ export default function App() {
   const walletRefocusCleanupRef = useRef<(() => void) | null>(null);
   /** 「在其它设备上使用」弹层：设置行与左栏行共用这一份开关。 */
   const [mobileExportOpen, setMobileExportOpen] = useState(false);
-  /** 节点导入 / 手动填写弹层：入口在控制台节点卡。 */
+  /** 手动填写节点弹层：入口在控制台节点卡。 */
   const [nodeImportOpen, setNodeImportOpen] = useState(false);
   /** 编辑态的节点；为空时弹层是「添加节点」。 */
   const [editingNode, setEditingNode] = useState<NodeSummary | null>(null);
@@ -3460,6 +3460,7 @@ export default function App() {
           config={vpn.activeConfig}
           connection={vpn.connection}
           runtime={runtime}
+          bridge={bridge}
           onStart={handleVpnStart}
           onStop={() => void handleVpnStop()}
           onReconnect={handleVpnReconnect}
@@ -3766,9 +3767,6 @@ export default function App() {
       <NodeImportDialog
         open={nodeImportOpen}
         bridge={bridge}
-        connected={
-          vpn.connection === "connected" || vpn.connection === "starting"
-        }
         editing={editingNode}
         onSaved={(result) => {
           if (result.paramsChanged && editingNode) {
