@@ -593,7 +593,7 @@ impl ConnectionManager {
             .clash_api()
             .ok_or_else(|| AppError::new("NOT_RUNNING", "隧道没有在运行，无法切换节点"))?;
         self.switch_live(&api.addr, &api.secret, tag).await?;
-        log::info!("切换节点 tag={tag}");
+        log::info!("切换节点 tag={}", loggable_tag(tag));
 
         {
             let mut inner = self.inner.lock().unwrap();
@@ -672,6 +672,16 @@ fn preflight(&self, config: &Value) -> AppResult<()> {
 
 fn is_full_sha256(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 日志里的节点名：订阅常把节点直接命名成主机名或地址，那种一律隐去
+/// （技术设计 §8 FR-11：日志不记节点地址）。
+fn loggable_tag(tag: &str) -> &str {
+    if tag.contains('.') || tag.contains(':') {
+        "(已隐去)"
+    } else {
+        tag
+    }
 }
 
 /// selector 优先取 `route.final` 指向的那个；没有就用配置里第一个 selector。
@@ -1354,6 +1364,15 @@ mod tests {
         assert!(matches!(snapshot.state, ConnectionState::Idle));
         assert_eq!(manager.selected_node().as_deref(), Some("新加坡"));
         assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn node_tags_that_look_like_addresses_never_reach_the_log() {
+        assert_eq!(loggable_tag("新加坡"), "新加坡");
+        assert_eq!(loggable_tag("新加坡 01"), "新加坡 01");
+        assert_eq!(loggable_tag("sg1.example.com"), "(已隐去)");
+        assert_eq!(loggable_tag("1.2.3.4"), "(已隐去)");
+        assert_eq!(loggable_tag("node.example.com:443"), "(已隐去)");
     }
 
     #[test]

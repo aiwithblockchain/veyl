@@ -85,6 +85,8 @@ describe("设置页", () => {
       name: "开机自启",
     })) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
+    // 系统设置里关掉后台项时这个开关不会跟着变，文案要交代清楚。
+    expect(screen.getByText(/这里的开关不会跟着变/)).toBeTruthy();
 
     fireEvent.click(toggle);
     await waitFor(() => {

@@ -506,7 +506,14 @@ pub async fn profile_import_url(
     state: State<'_, AppState>,
     url: String,
 ) -> AppResult<Profile> {
-    let profile = import_url(state.inner(), &url).await?;
+    let profile = match import_url(state.inner(), &url).await {
+        Ok(profile) => profile,
+        Err(error) => {
+            // 失败也要留痕：界面上「查看日志」的入口就在这条错误旁边。
+            log::warn!("导入订阅失败 code={}", error.code);
+            return Err(error);
+        }
+    };
     log::info!(
         "导入订阅 profile={} nodes={}",
         profile.id,
@@ -522,7 +529,13 @@ pub async fn profile_import_file(
     state: State<'_, AppState>,
     path: String,
 ) -> AppResult<Profile> {
-    let profile = import_file(state.inner(), &path).await?;
+    let profile = match import_file(state.inner(), &path).await {
+        Ok(profile) => profile,
+        Err(error) => {
+            log::warn!("导入文件失败 code={}", error.code);
+            return Err(error);
+        }
+    };
     log::info!(
         "导入文件 profile={} nodes={}",
         profile.id,
@@ -538,7 +551,13 @@ pub async fn profile_refresh(
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<Profile> {
-    let profile = refresh(state.inner(), &id).await?;
+    let profile = match refresh(state.inner(), &id).await {
+        Ok(profile) => profile,
+        Err(error) => {
+            log::warn!("刷新订阅失败 profile={id} code={}", error.code);
+            return Err(error);
+        }
+    };
     log::info!(
         "刷新订阅 profile={} nodes={}",
         profile.id,

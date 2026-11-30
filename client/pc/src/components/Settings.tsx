@@ -120,6 +120,7 @@ export function Settings({ focusLogs = false }: Props) {
             <div className="settings__label">开机自启</div>
             <p className="settings__note">
               登录后自动打开 veyl-cli，保持在菜单栏；不连接任何节点。
+              若在「系统设置 › 通用 › 登录项与扩展」里关掉它，这里的开关不会跟着变。
             </p>
           </div>
           <label className="switch">
