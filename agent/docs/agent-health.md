@@ -161,19 +161,28 @@ agent 是一个 MCP 服务器，监听 `0.0.0.0:32100`，MCP 挂在 `/mcp`（Str
 一张**固定 key** 的映射，进程内有效，不落盘：
 
 ```
-key -> { count, last_at, last_error, last_ok_at }
+key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 ```
 
 `count` 是**连续**失败次数：成功一次就清零，并把 `last_ok_at` 更新到当前时间。只增不清会让恢复后的节点一直挂着红色，和假绿灯一样有害。
 
-初始 key（后续可扩）：
+`total` 与 `last_failure_at` 是**历史**：累计失败次数与最近一次失败时间，成功也不清。没有它们，「已恢复但曾经出过事」和「一直干净」在页面上长得一样。
 
-| key | 记录什么 | 状态 |
-|---|---|---|
-| `nft_read` | 读计数器失败 | 已接线 |
-| `report` | 上报控制面失败 | 已接线 |
-| `singbox_apply` | 应用期望状态失败 | 仅声明 |
-| `logging` | 日志轮转失败 | 仅声明 |
+当前 key（全部已接线）：
+
+| key | 记录什么 |
+|---|---|
+| `nft_read` | 读 nft 计数器失败 |
+| `report` | 上报控制面失败 |
+| `state_read` / `state_write` | 计量状态文件 `traffic.json` 读 / 写失败 |
+| `identity_read` / `identity_write` | 身份状态文件 `state.json` 读 / 写失败（含轮换引擎） |
+| `jti_read` / `jti_write` | 业务票重放集 `jtis.json` 加载 / 持久化失败 |
+| `logging` | 日志文件写入与轮转失败 |
+| `singbox_apply` | sing-box 配置应用失败 |
+| `traffic_deduped` | 控制面回执为去重（这批字节未计费） |
+| `agent_auth` | 控制面不接受 `server_token`（HTTP 401） |
+
+不在健康表里、但同样会改变账目的事件，用计量层的进程级计数表达：状态文件被隔离的次数与丢弃字节（`quarantines` / `quarantine_lost_bytes`）、nft 表重建次数（`rebuilds`）。
 
 ### 4.1.1 未接线的 key 不出现在返回里
 
@@ -196,6 +205,16 @@ key -> { count, last_at, last_error, last_ok_at }
 ### 4.4 共享方式
 
 表放在一个 `Arc` 里，计量模块和控制端点各持一份引用：计量侧写，`get_status` 侧读。不打日志、不落盘，微秒级。
+
+### 4.5 绿灯的含义与边界
+
+**绿灯只表示「此刻这条路径没有在连续失败」**，不等于历史清白——看 `total` 与 `last_failure_at`。两者都是进程生命周期内的值，重启归零；跨重启的「历史」由日志与计量层的计数负责。
+
+少数 key 的绿灯有明确边界，读的人必须知道：
+
+- **`singbox_apply` 绿 ≠ 配置已收敛。** 它只覆盖「应用配置」这一步。升级过程中的下载与安装、以及「配置已匹配但服务重启失败」，都不经过这一步；后者的主信号是控制面把节点标成 `failed` 阶段。
+- **`state_read` / `identity_read` / `jti_read` 绿 ≠ 文件一直是好的。** 损坏后重置、隔离、重新入网都是既定恢复行为，恢复后计数清零，靠 `total` / `last_failure_at` 与计量层的 `quarantines` 留下痕迹。
+- **`logging` 绿不代表日志内容完整。** 它记录写入与轮转失败；磁盘满时写不进去的这几天，日志里不会有证据。
 
 ---
 
