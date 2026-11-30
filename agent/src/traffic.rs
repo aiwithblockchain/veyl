@@ -38,6 +38,10 @@ pub const REPORT_IDLE_SECS: u64 = 30 * 60;
 /// the health table's limit, just shorter: one line, not a paragraph.
 const MAX_STATE_ERROR_CHARS: usize = 200;
 
+/// How long the shutdown's final tick may spend on its report. The caller caps
+/// the whole flush as a backstop; this shorter cap leaves room for the save.
+const SHUTDOWN_TICK_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// One report that has been handed to the network but not acknowledged. It is
 /// persisted before the request goes out: if the response is lost, the retry
 /// must carry the exact same `(seq, bytes)` or the control plane cannot dedupe
@@ -419,11 +423,19 @@ impl TrafficMeter {
     /// One last window plus an unconditional save, for an orderly shutdown
     /// (systemd sends SIGTERM before it kills the process). `tick` also reads
     /// the counter, so the window that was still open gets counted, and it may
-    /// send a report — acceptable just before exit. The save ignores
-    /// `save_secs`: without it up to that much traffic is lost.
+    /// send a report — acceptable just before exit.
+    ///
+    /// The report is the only step that can hang (the control plane may be
+    /// slow or unreachable, exactly when a last window matters most). Its
+    /// timeout is therefore inside this function: cancelling `tick` may lose
+    /// the report, but never the save that follows it.
     pub async fn shutdown_flush(&self) {
+        self.shutdown_flush_with(SHUTDOWN_TICK_TIMEOUT).await;
+    }
+
+    async fn shutdown_flush_with(&self, tick_timeout: Duration) {
         let now = now_unix();
-        self.tick(now).await;
+        let _ = tokio::time::timeout(tick_timeout, self.tick(now)).await;
         // `save` logs its own failure; a broken disk must not block the exit.
         self.save(now);
     }
@@ -1457,6 +1469,9 @@ mod tests {
         deduped: Mutex<bool>,
         /// Answer with this HTTP status and body instead of a normal ack.
         pending_status: Mutex<Option<(u16, String)>>,
+        /// Never answer: models a control plane that is slow, or reachable but
+        /// hung, while the node is trying to shut down.
+        hang: Mutex<bool>,
     }
 
     #[async_trait]
@@ -1470,6 +1485,9 @@ mod tests {
         }
 
         async fn traffic(&self, seq: u64, delta_bytes: u64) -> Result<TrafficAck, ControlError> {
+            if *self.hang.lock().unwrap() {
+                std::future::pending::<()>().await;
+            }
             if *self.destroyed.lock().unwrap() {
                 return Err(ControlError::Status {
                     status: 409,
@@ -3736,6 +3754,48 @@ mod tests {
             saved.pending_bytes,
             meter.snapshot().unwrap().pending_bytes,
             "the file matches memory"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn shutdown_flush_saves_even_when_the_report_hangs() {
+        let (dir, host, control) = setup("shutdown-flush-hang");
+        *control.hang.lock().unwrap() = true;
+        host.queue_command_outputs(
+            "nft",
+            &[
+                (0, &nft_json("ens3", 1_000), ""),
+                (0, &nft_json("ens3", 1_100), ""),
+            ],
+        );
+        let path = dir.join("traffic.json");
+        // 100 pending meets the threshold, so the final tick does try to report
+        // and blocks on the control plane.
+        let meter = TrafficMeter::new(
+            host.clone(),
+            control.clone(),
+            path.clone(),
+            params(100),
+            Arc::new(Health::new()),
+        );
+
+        meter.tick_now().await;
+        // A short timeout instead of the real five seconds: the report hangs
+        // and is cancelled, the save afterwards still runs.
+        meter.shutdown_flush_with(Duration::from_millis(50)).await;
+
+        let saved: TrafficState =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.counter_last, 1_100);
+        assert_eq!(
+            saved.pending_bytes, 100,
+            "a hung report must not cost the last window"
+        );
+        assert!(
+            saved.pending_attempt.is_some(),
+            "the frozen batch stays on disk for the next run to resend"
         );
 
         std::fs::remove_dir_all(&dir).ok();

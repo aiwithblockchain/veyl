@@ -68,6 +68,8 @@ agent 随后：
 
 `/v1/agent/*` 的响应一律带 `Cache-Control: no-store`；除 enroll/fail 外，令牌与凭据都不进日志。
 
+**重入网的额外约束（2026-11-30）**：已激活的服务器（`enrollment_used_at` 非空）**不受 enrollment TTL 限制**——`state.json` 丢失后，重入网是它唯一的恢复路径，过期即销毁会让用户机器消失（曾是一个 P0）。为避免入网令牌被复制到别处使用，已激活机器的重入网要求 **`CF-Connecting-IP` 与 `servers.ip` 一致**，不一致回 `403 origin_ip_mismatch`，**不轮换令牌、不销毁**；`servers.ip` 为空或请求缺该头时放行并记 warn（本地 dev 没有真实来源 IP）。首次入网不做此校验。
+
 `POST /v1/agent/enroll` 响应示例：
 
 ```json

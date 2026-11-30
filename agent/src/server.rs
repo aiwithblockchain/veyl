@@ -641,6 +641,7 @@ pub async fn serve(
     // sockets cannot exhaust the process's FDs and restart it.
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut shed: u64 = 0;
+    let mut accept_failures: u64 = 0;
 
     tracing::info!(addr = %addr, "TLS MCP server listening");
     loop {
@@ -650,6 +651,16 @@ pub async fn serve(
                 let (tcp, peer) = match accepted {
                     Ok(pair) => pair,
                     Err(e) => {
+                        accept_failures += 1;
+                        // A sustained EMFILE retries every 100ms; unthrottled
+                        // that is ten lines a second per failing accept.
+                        if flood_log(accept_failures) {
+                            tracing::warn!(
+                                error = %e,
+                                failures = accept_failures,
+                                "accept failed; retrying"
+                            );
+                        }
                         tokio::time::sleep(accept_retry_delay(&e)).await;
                         continue;
                     }
@@ -658,7 +669,7 @@ pub async fn serve(
                 // otherwise stall the accept loop itself.
                 let Some(permit) = try_slot(&slots) else {
                     shed += 1;
-                    if shed_log(shed) {
+                    if flood_log(shed) {
                         tracing::warn!(
                             %peer,
                             dropped = shed,
@@ -722,8 +733,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// must survive, and every other accept error is transient too, so none of
 /// them may end the loop — returning Err would restart the process and drop
 /// every live connection. Only `ct.cancelled()` breaks it (a separate arm).
-fn accept_retry_delay(error: &std::io::Error) -> Duration {
-    tracing::warn!(error = %error, "accept failed; retrying");
+fn accept_retry_delay(_error: &std::io::Error) -> Duration {
     Duration::from_millis(100)
 }
 
@@ -732,10 +742,11 @@ fn try_slot(slots: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
     slots.clone().try_acquire_owned().ok()
 }
 
-/// Rate limit for shed warnings: the first drop and every 100th after it, so
-/// a flood produces a trickle of lines instead of one per connection.
-fn shed_log(dropped: u64) -> bool {
-    dropped == 1 || dropped.is_multiple_of(100)
+/// Rate limit for flood warnings (shed connections, failed accepts): the first
+/// occurrence and every 100th after it, so a storm produces a trickle of lines
+/// instead of one per event. Each reason keeps its own counter.
+fn flood_log(count: u64) -> bool {
+    count == 1 || count.is_multiple_of(100)
 }
 
 /// Rebuilds the rustls acceptor when the identity's leaf fingerprint changes.
@@ -1525,10 +1536,20 @@ mod tests {
 
     #[test]
     fn shed_warnings_are_rate_limited() {
-        assert!(shed_log(1));
-        assert!(!shed_log(2));
-        assert!(!shed_log(99));
-        assert!(shed_log(100));
-        assert!(!shed_log(101));
+        assert!(flood_log(1));
+        assert!(!flood_log(2));
+        assert!(!flood_log(99));
+        assert!(flood_log(100));
+        assert!(!flood_log(101));
+    }
+
+    #[test]
+    fn accept_failure_warnings_use_the_same_rate_limit() {
+        assert!(flood_log(1));
+        assert!(!flood_log(2));
+        assert!(!flood_log(99));
+        assert!(flood_log(100));
+        assert!(!flood_log(199));
+        assert!(flood_log(200));
     }
 }
