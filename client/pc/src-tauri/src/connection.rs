@@ -429,19 +429,28 @@ impl ConnectionManager {
         }
 
         // 连接成功后应用用户记住的节点；失败不阻断连接，用户可以再点一次。
-        if let Some(node) = self.selected_node() {
+        let chosen = self.selected_node();
+        if let Some(node) = &chosen {
             let _ = self
-                .switch_live(&reply.clash_addr, &reply.clash_secret, &node)
+                .switch_live(&reply.clash_addr, &reply.clash_secret, node)
                 .await;
         }
 
+        // 控制口是「现在连的是哪个节点」的唯一真源：用户没点过任何节点时
+        // 也得问出来，否则界面和托盘只能说「已连接」，说不出节点名。
+        let node = self
+            .read_live_node(&reply.clash_addr, &reply.clash_secret)
+            .await
+            .or(chosen);
+
         {
             let mut inner = self.inner.lock().unwrap();
+            inner.selected_node = node.clone();
             inner.state = ConnectionState::Connected {
                 config_id: profile.id.clone(),
                 pid: reply.pid,
                 since: self.session.connected_since().unwrap_or_default(),
-                node: inner.selected_node.clone(),
+                node,
             };
         }
         self.emit();
@@ -575,6 +584,15 @@ impl ConnectionManager {
         }
         self.emit();
         Ok(self.snapshot())
+    }
+
+    /// 问控制口「这台配置的节点组现在指向哪个节点」。读不到就是不知道。
+    async fn read_live_node(&self, addr: &str, secret: &str) -> Option<String> {
+        let selector = self.inner.lock().unwrap().selector.clone()?;
+        clash_get_selector(&self.http, addr, secret, &selector)
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn switch_live(&self, addr: &str, secret: &str, tag: &str) -> AppResult<()> {
@@ -1265,6 +1283,25 @@ mod tests {
         ));
         assert_eq!(clash.puts.load(Ordering::SeqCst), 1);
         assert_eq!(clash.now.lock().unwrap().as_str(), "新加坡");
+    }
+
+    /// 用户没点过任何节点时，「现在连的是哪个」只能问控制口；
+    /// 不问就只能显示「已连接」，界面和托盘都说不出节点名。
+    #[tokio::test]
+    async fn connecting_without_a_choice_reports_the_node_in_use() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+
+        let snapshot = manager.connect(&profile(), &raw_config()).await.unwrap();
+        match &snapshot.state {
+            ConnectionState::Connected { node, .. } => {
+                assert_eq!(node.as_deref(), Some("悉尼"));
+            }
+            other => panic!("期望已连接，拿到 {other:?}"),
+        }
+        assert_eq!(snapshot.selected_node.as_deref(), Some("悉尼"));
+        assert_eq!(manager.selected_node().as_deref(), Some("悉尼"));
     }
 
     #[tokio::test]
