@@ -55,6 +55,12 @@ export default function App() {
     const stops: Promise<() => void>[] = [
       listen<ConnectionSnapshot>("connection-changed", (event) => {
         setConnection(event.payload);
+        // 连接重新建立（或已经开始重连）时，旧的一次性错误就不再成立；
+        // 尤其是托盘触发的失败——它不经过这里的动作函数，没人会去清。
+        const state = event.payload.state;
+        if (state === "connecting" || state === "connected") {
+          setError(null);
+        }
       }),
       // 配置/同步状态可能在别处被改动（菜单栏、后台刷新）；订阅它们，
       // 界面才不会停在旧数据上。
