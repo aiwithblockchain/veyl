@@ -1813,9 +1813,10 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(
       tabs.map((tab) => tab.textContent?.replace(/\s+/g, "")),
     ).toEqual(["我的服务器1", "自定义节点0", "免费节点1"]);
-    // 当前节点在免费标签里：标签跟随它。
-    expect(tabs[2].getAttribute("aria-selected")).toBe("true");
+    // 默认落在第一个非空标签（自有优先），不因当前节点在免费组而藏起自有行。
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
     // 官方组：标题、到期文案与行；公开组未同意时只有提示与按钮。
     const official = screen.getByRole("group", { name: "官方试用" });
     expect(within(official).getByText("洛杉矶 02")).toBeTruthy();
@@ -2238,6 +2239,7 @@ describe("混池节点卡：试用 + 自建", () => {
       preselect: { configId: "cfg_1", nodeId: "f2", nonce: 1, markFastest: true },
     });
 
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
     const freeGroup = screen.getByRole("group", { name: "官方试用" });
     expect(freeGroup.querySelector(".stage-node-group__head .stage-node__fastest")).toBeNull();
     expect(
@@ -2433,6 +2435,7 @@ describe("免费节点到期后就地拒绝", () => {
       onStart,
     });
 
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
     const official = screen.getByRole("group", { name: "官方试用" });
     expect(within(official).getByText("免费试用已过期")).toBeTruthy();
     // 到期后不再列可点行，也没有「知道了」。

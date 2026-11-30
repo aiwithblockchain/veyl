@@ -930,8 +930,16 @@ export function ConnectionStage({
   ];
 
   const selectedSource = selectedNode ? sourceOfNode(selectedNode) : null;
-  /** 当前节点在哪个标签：三个标签都跟随。 */
+  /** 当前节点在哪个标签：只用来打「使用中」点；默认标签不跟随免费组（免得藏起自有行）。 */
   const selectedTabSource: TabSource | null = selectedSource;
+  /**
+   * 默认标签：当前节点在自有 / 自定义组就停在那组；否则落在第一个非空标签。
+   * 免费标签只有「没有别的来源」时才成为默认。
+   */
+  const followedTabSource: TabSource | null =
+    selectedSource === "owned" || selectedSource === "custom"
+      ? selectedSource
+      : null;
   /** 没有任何行时：免费标签可见就落到它（过期说明 / 公开入口都在那里），否则落到我的服务器。 */
   const firstNonEmpty =
     sourceGroups.find(
@@ -944,7 +952,7 @@ export function ConnectionStage({
       ? pickedSource
       : null;
   const activeSource: TabSource =
-    pickedValid ?? selectedTabSource ?? firstNonEmpty;
+    pickedValid ?? followedTabSource ?? firstNonEmpty;
   const activeGroup =
     sourceGroups.find((group) => group.key === activeSource) ?? sourceGroups[0];
   /** 测速只覆盖当前标签里的节点：看到什么就测什么。 */
@@ -1844,8 +1852,7 @@ export function ConnectionStage({
 
             {config !== null &&
             nodes.length === 0 &&
-            pendingEntries.length === 0 &&
-            !freeTabVisible ? (
+            pendingEntries.length === 0 ? (
               <p className="stage-note stage-card__empty">{t("console.empty")}</p>
             ) : null}
 
