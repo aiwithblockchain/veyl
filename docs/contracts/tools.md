@@ -874,7 +874,8 @@ type DiagCheck = {
     | "network.reachable_github"
     | "network.coverage"
     // config
-    | "config.current_config" | "config.seed" | "config.seed_stale";
+    | "config.current_config" | "config.trial_state" | "config.seed_available"
+    | "config.seed_stale";
   group: DiagGroup;
   status: "ok" | "failed" | "skipped";  // 该项的结论；skipped = 当前状态不适用，不是失败
   ok: boolean;              // 兼容字段：语义恒等于 status == "ok"
@@ -2406,7 +2407,7 @@ type LlmProvidersData = {
 | 2 | §4.51 `MyServerFailure` 入参 `serverId` → `server_id`（拒绝 `serverId`）；description 里的 `state` / `failure` / `log_available` 改成中文描述 | 接口命名 | 全仓 snake_case，不再留字段命名例外 |
 | 3 | §4.21 `DefaultProfileStatus` 的无缓存句改为「还没有 Veyl 免费节点缓存；要用免费节点时，先确认用户选择了这个来源，再运行 CatalogRefresh。」 | 内容口径 | 原句让模型绕过「用户先选来源」的闸门 |
 | 4 | §4.13 `DiagRun`：`app.runtime_installed` / `app.version` 的 label 改「后台组件」/「后台组件版本」；描述首行「运行时」改「后台组件」，可达性列表删 DeepSeek；`app.runtime_installed` 的 detail/remediation 与路径同步。check 名 `network.reachable_default_source` → `network.reachable_seed_source`，删 `network.reachable_deepseek`，旧名映射同步 | 文案 / 检查名单 | DeepSeek 可达性检查已不存在；设置 IA 与产品叫法已改 |
-| 5 | 词汇残留：§4.30 `RouteSetMode` 的失败文案把 `runtime_state` 原始值换成中文（连接中 / 已停止 / 启动失败 / 状态未知），`RouteGet` 的 `effective` 换中文（当前连接已生效 / 下次连接生效）；`NetRepair`、`NodeProbe`、`JobGet` 描述与测速未测原因里的「运行时 / 运行库」统一「后台组件」 | 词汇统一 | 模型会原样念出 `state=running` 这类内部值 |
+| 5 | 词汇残留：§4.37 `RouteSetMode` 的失败文案把 `runtime_state` 原始值换成中文状态，§4.36 `RouteGet` 的 `effective` 换中文（当前连接已生效 / 下次连接生效）；`NetRepair`、`NodeProbe`、`JobGet` 描述与测速未测原因里的「运行时 / 运行库」统一「后台组件」，`runtime_busy_error` 与 `switch_in_progress` 两条错误文案同步 | 词汇统一 | 模型会原样念出 `state=running` 这类内部值 |
 
 ### 3.46.0（未发布，2026-11-30：`NodeImport` 接受 sing-box 配置）
 

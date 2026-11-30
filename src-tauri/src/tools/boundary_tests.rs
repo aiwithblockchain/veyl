@@ -2305,6 +2305,15 @@ async fn my_server_failure_rejects_bad_input() {
         let env = expect_rejected(tool, input, "MyServerFailure 只能接受非空 server_id").await;
         assert_eq!(env["error"]["code"], "INVALID_ARGUMENT");
     }
+
+    // 3.47.0：旧命名 serverId 必须被拒绝，不能静默忽略。
+    let env = expect_rejected(
+        tool,
+        json!({ "serverId": "srv_1" }),
+        "MyServerFailure 不再接受 serverId",
+    )
+    .await;
+    assert_eq!(env["error"]["details"]["reason"], "unknown_argument");
 }
 
 /// 幂等切换（点的就是当前节点）：文案必须是「没变化」，不能声称未连接或下次生效。

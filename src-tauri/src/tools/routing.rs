@@ -78,7 +78,8 @@ fn summarise_route_change(data: &Value) -> String {
                 match state {
                     "running" | "degraded" | "starting" | "restarting" => format!(
                         "分流模式已保存为 {mode}{targets}，但自动重连时报错；\
-                         后台组件当前连接中，是否生效要用 RuntimeStatus 确认。"
+                         后台组件当前状态：{}，是否生效要用 RuntimeStatus 确认。",
+                        backend_state_label(state)
                     ),
                     "idle" | "stopping" => format!(
                         "分流模式已保存为 {mode}{targets}，自动重连失败，\
@@ -200,6 +201,18 @@ fn mode_with_label(mode: &str) -> String {
         "direct" => format!("{mode}（界面上的「智能」/ Smart）"),
         "proxy_all" => format!("{mode}（界面上的「全局」/ Global）"),
         _ => mode.to_string(),
+    }
+}
+
+/// 后台组件四个「还活着」的状态各有含义，不能压成一句「连接中」：
+/// degraded 已连接但状态异常，starting / restarting 还没连上。
+fn backend_state_label(state: &str) -> &str {
+    match state {
+        "running" => "已连接",
+        "degraded" => "已连接（状态异常）",
+        "starting" => "连接中",
+        "restarting" => "重启中",
+        other => other,
     }
 }
 
@@ -458,17 +471,27 @@ mod tests {
     }
 
     /// 重连失败时 `abort_connection` 只撤代理、不停 runtime：
-    /// 引擎还在 running 就不能说「没有连上」。
+    /// 引擎还活着就不能说「没有连上」，且四个状态各说各的。
     #[test]
-    fn a_failed_reconnect_does_not_invent_a_disconnection() {
-        let text = changed(json!({
-            "reconnect": "reconnect_failed",
-            "runtime_state": "running",
-        }));
-        assert!(!text.contains("没有连上"), "{text}");
-        assert!(text.contains("后台组件当前连接中"), "{text}");
-        assert!(!text.contains("state="), "不出现原始状态名：{text}");
-        assert!(text.contains("RuntimeStatus"), "要给出确认途径：{text}");
+    fn a_failed_reconnect_keeps_the_live_state_label() {
+        for (state, label) in [
+            ("running", "已连接"),
+            ("degraded", "已连接（状态异常）"),
+            ("starting", "连接中"),
+            ("restarting", "重启中"),
+        ] {
+            let text = changed(json!({
+                "reconnect": "reconnect_failed",
+                "runtime_state": state,
+            }));
+            assert!(!text.contains("没有连上"), "{state}: {text}");
+            assert!(
+                text.contains(&format!("后台组件当前状态：{label}")),
+                "{state}: {text}"
+            );
+            assert!(!text.contains("state="), "{state}: 不出现原始状态名：{text}");
+            assert!(text.contains("RuntimeStatus"), "{state}: 要给出确认途径：{text}");
+        }
     }
 
     #[test]

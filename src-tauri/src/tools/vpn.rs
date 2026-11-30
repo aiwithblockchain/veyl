@@ -493,6 +493,7 @@ fn disconnect_failure(error: anyhow::Error) -> ToolOutcome {
             &service.code,
             "没能断开：系统代理没有恢复，当前连接可能仍在运行",
         );
+        mapped.retryable = service.retryable;
         mapped.details = service.details.clone();
         return ToolOutcome::fail(mapped)
             .with_display(Vec::new(), Changed::Unknown)

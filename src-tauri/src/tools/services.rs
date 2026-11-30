@@ -3562,6 +3562,21 @@ fn probe_untested_message(reason: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod probe_message_tests {
+    use super::probe_untested_message;
+
+    /// 这三个 reason 会直接进 NodeProbe 的 content，不能再说「运行库」。
+    #[test]
+    fn runtime_reasons_say_background_component() {
+        for reason in ["runtime_missing", "runtime_failed", "runtime_timeout"] {
+            let text = probe_untested_message(reason);
+            assert!(text.contains("后台组件"), "{reason}: {text}");
+            assert!(!text.contains("运行库"), "{reason}: {text}");
+        }
+    }
+}
+
 /// 单节点测速一条：只记状态、reason 短码与本地节点 id，不记地址、端口或凭据。
 fn log_node_probe_outcome(node_id: &str, result: &anyhow::Result<Value>) {
     let Ok(value) = result else {
