@@ -249,11 +249,10 @@ describe("设置 → 咨询 AI", () => {
 });
 
 describe("节点卡 → 添加节点", () => {
-  it("导入落到当前配置，主界面节点数随之变化", async () => {
+  it("手动添加落到当前配置，主界面节点数随之变化", async () => {
     let detail: ConfigDetail = DETAIL;
     vi.spyOn(bridge, "configDetail").mockImplementation(async () => detail);
-    vi.spyOn(bridge, "nodeImportText").mockImplementation(async (text) => {
-      expect(text).toBe("ss://new");
+    vi.spyOn(bridge, "nodeCreate").mockImplementation(async (input) => {
       detail = {
         ...detail,
         node_count: 2,
@@ -264,7 +263,7 @@ describe("节点卡 → 添加节点", () => {
           name: AGENT_EVENTS.nodeListChanged,
           payload: {
             contract_version: CONTRACT_VERSION,
-            reason: "url_import",
+            reason: "manual_create",
             config_id: CONFIG_ID,
             node_count_total: 2,
             changed_node_ids: [NODE2.node_id],
@@ -272,7 +271,13 @@ describe("节点卡 → 添加节点", () => {
           },
         });
       });
-      return { imported: 1, skipped: [], nodes: [NODE2] };
+      return {
+        ...NODE2,
+        name: input.name,
+        server: input.server,
+        port: input.port,
+        method: input.method,
+      };
     });
 
     render(<App />);
@@ -282,13 +287,29 @@ describe("节点卡 → 添加节点", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "添加节点" });
     fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "节点链接或订阅地址" }),
-      { target: { value: "ss://new" } },
+      within(dialog).getByRole("textbox", { name: "节点名" }),
+      { target: { value: "大阪 02" } },
     );
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+    fireEvent.change(
+      within(dialog).getByPlaceholderText("example.com 或 1.2.3.4"),
+      { target: { value: "203.0.113.2" } },
+    );
+    fireEvent.change(within(dialog).getByPlaceholderText("8388"), {
+      target: { value: "8388" },
+    });
+    fireEvent.change(within(dialog).getByPlaceholderText("连接密码"), {
+      target: { value: "secret" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加节点" }));
 
     await waitFor(() =>
-      expect(bridge.nodeImportText).toHaveBeenCalledWith("ss://new"),
+      expect(bridge.nodeCreate).toHaveBeenCalledWith({
+        name: "大阪 02",
+        server: "203.0.113.2",
+        port: 8388,
+        method: "aes-256-gcm",
+        password: "secret",
+      }),
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
 
