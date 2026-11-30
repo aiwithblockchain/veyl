@@ -140,6 +140,8 @@ export function AccountSurface({
     /** 轨道总宽：在跑机器的上限 + 已销毁机器冻结下来的额度。 */
     trackBytes: number;
   } | null>(null);
+  /** 「额度怎么算的」：推导数字只进折叠区，默认收起。 */
+  const [helpOpen, setHelpOpen] = useState(false);
   /** 每天在扣的合计与台数：余额下面的那句「每天约 X · N 台服务器」。 */
   const [daily, setDaily] = useState<{
     cents: number;
@@ -361,6 +363,17 @@ export function AccountSurface({
     traffic && traffic.resetAt !== ""
       ? formatTrafficReset(traffic.resetAt, getLanguage())
       : null;
+  /** 周期边界时刻（UTC 零点 = 本地 08:00）：重置行与折叠区的三条规则共用。 */
+  const boundaryTime = formatDailyBoundaryTime(getLanguage());
+  /** 一级只回答「还能用多少」：已释放 − 已用，下限 0；超额与额度未知都不给。 */
+  const trafficRemaining =
+    traffic !== null &&
+    traffic.pool.limitBytes > 0 &&
+    Number.isFinite(traffic.pool.usedBytes)
+      ? Math.max(0, traffic.pool.limitBytes - traffic.pool.usedBytes)
+      : null;
+  const trafficUsedText =
+    traffic !== null ? formatTrafficGib(traffic.pool.usedBytes) : "";
   /** 有服务器才给动态估算；读不到列表就退回固定说明。日价优先用控制面下发的。 */
   const dailyLabel =
     daily !== null && daily.count > 0
@@ -609,7 +622,10 @@ export function AccountSurface({
                       <span className="account-surface__traffic-meta">
                         {tr("account.traffic.title")}
                         {trafficReset
-                          ? ` · ${tr("detail.trafficResetAt", { date: trafficReset })}`
+                          ? ` · ${tr("account.traffic.reset", {
+                              date: trafficReset,
+                              time: boundaryTime,
+                            })}`
                           : ""}
                       </span>
                       {trafficPercent ? (
@@ -644,66 +660,103 @@ export function AccountSurface({
                       </div>
                     )}
                     <p className="account-surface__traffic-line">
+                      <span className="account-surface__traffic-figures">
+                        {withMonoDigits(
+                          trafficState !== "over" &&
+                            trafficRemaining !== null
+                            ? `${tr("account.traffic.used", {
+                                used: trafficUsedText,
+                              })} · ${tr("account.traffic.remaining", {
+                                remaining:
+                                  formatTrafficGib(trafficRemaining),
+                              })}`
+                            : tr("account.traffic.used", {
+                                used: trafficUsedText,
+                              }),
+                        )}
+                      </span>
                       {trafficState === "unknown" ? (
-                        <>
-                          <span>
-                            {withMonoDigits(
-                              tr("account.traffic.used", {
-                                used: formatTrafficGib(traffic.pool.usedBytes),
-                              }),
-                            )}
-                          </span>
-                          <span className="account-surface__traffic-cap">
-                            {tr("account.traffic.unknown")}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="account-surface__traffic-figures">
-                            {withMonoDigits(
-                              tr("account.traffic.usedAccrued", {
-                                used: formatTrafficGibValue(
-                                  traffic.pool.usedBytes,
-                                ),
-                                accrued: formatTrafficGibValue(
-                                  traffic.pool.limitBytes,
-                                ),
-                              }),
-                            )}
-                            {trafficState !== "over" &&
-                            traffic.tomorrowBytes > 0 ? (
-                              <span className="account-surface__traffic-rate">
-                                {withMonoDigits(
-                                  tr("account.traffic.rate", {
-                                    time: formatDailyBoundaryTime(getLanguage()),
-                                    amount: formatTrafficGibValue(
-                                      traffic.tomorrowBytes,
-                                    ),
-                                  }),
-                                )}
-                              </span>
-                            ) : null}
-                          </span>
-                          {trafficState === "over" ? (
-                            <span className="account-surface__traffic-over">
-                              {tr("account.traffic.over", {
-                                over: formatTrafficGib(trafficOver),
-                              })}
-                            </span>
-                          ) : traffic.capBytes > 0 ? (
-                            <span className="account-surface__traffic-cap">
-                              {withMonoDigits(
-                                tr("account.traffic.cap", {
-                                  limit: formatTrafficGibValue(
+                        <span className="account-surface__traffic-note">
+                          {tr("account.traffic.unknown")}
+                        </span>
+                      ) : trafficState === "over" ? (
+                        <span className="account-surface__traffic-over">
+                          {tr("account.traffic.over", {
+                            over: formatTrafficGib(trafficOver),
+                          })}
+                        </span>
+                      ) : null}
+                    </p>
+
+                    {trafficState !== "over" && traffic.tomorrowBytes > 0 ? (
+                      <p className="account-surface__traffic-daily">
+                        {withMonoDigits(
+                          tr("account.traffic.rate", {
+                            time: boundaryTime,
+                            amount: formatTrafficGibValue(
+                              traffic.tomorrowBytes,
+                            ),
+                          }),
+                        )}
+                      </p>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      className="account-surface__traffic-help"
+                      aria-expanded={helpOpen}
+                      aria-controls="account-traffic-help"
+                      onClick={() => setHelpOpen((value) => !value)}
+                    >
+                      {tr("account.traffic.help")}
+                      <span
+                        className="account-surface__traffic-help-mark"
+                        aria-hidden="true"
+                      >
+                        {helpOpen ? "▾" : "▸"}
+                      </span>
+                    </button>
+                    <div
+                      id="account-traffic-help"
+                      className={`account-surface__reveal account-surface__traffic-help-reveal${
+                        helpOpen ? " is-open" : ""
+                      }`}
+                      inert={!helpOpen}
+                      aria-hidden={!helpOpen || undefined}
+                    >
+                      <div className="account-surface__reveal-inner">
+                        <ul className="account-surface__traffic-help-list">
+                          <li>
+                            {traffic.tomorrowBytes > 0
+                              ? tr("account.traffic.help.daily", {
+                                  time: boundaryTime,
+                                  amount: formatTrafficGibValue(
+                                    traffic.tomorrowBytes,
+                                  ),
+                                })
+                              : (daily?.count ?? 0) > 0
+                                ? tr("account.traffic.help.dailyDone")
+                                : tr("account.traffic.help.dailyQuiet", {
+                                    time: boundaryTime,
+                                  })}
+                          </li>
+                          <li>
+                            {traffic.trackBytes > 0
+                              ? tr("account.traffic.help.frozen", {
+                                  cap: formatTrafficGibValue(
                                     traffic.trackBytes,
                                   ),
-                                }),
-                              )}
-                            </span>
-                          ) : null}
-                        </>
-                      )}
-                    </p>
+                                })
+                              : tr("account.traffic.help.frozenNoCap")}
+                          </li>
+                          <li>
+                            {tr("account.traffic.help.reset", {
+                              time: boundaryTime,
+                            })}
+                          </li>
+                        </ul>
+                      </div>
+                    </div>
                   </div>
                 </>
               ) : null}

@@ -1010,11 +1010,24 @@ export const en: Record<MessageKey, string> = {
   "account.stale": "Couldn't refresh. Showing the last known balance.",
   "account.traffic.title": "This month's traffic",
   "account.traffic.used": "Used {used}",
-  "account.traffic.usedAccrued": "Used {used} · {accrued} GiB accrued",
-  "account.traffic.rate": " (daily {time} +{amount})",
-  "account.traffic.cap": "Cap {limit} GiB",
+  "account.traffic.remaining": "{remaining} left",
+  "account.traffic.rate": "Plus {amount} GiB every day at {time}",
+  "account.traffic.reset": "Resets {date} at {time}",
   "account.traffic.unknown": "Limit unknown",
   "account.traffic.over": "Over {over}, charged at $0.02/GiB from balance",
+  "account.traffic.help": "How the allowance works",
+  "account.traffic.help.daily":
+    "Credited daily: 1/28 of the monthly allowance is released each day at {time} ({amount} GiB/day right now), not all at once.",
+  "account.traffic.help.dailyQuiet":
+    "Credited daily: 1/28 of the monthly allowance is released each day at {time}, not all at once.",
+  "account.traffic.help.dailyDone":
+    "Credited daily: this month's allowance is fully credited (28 days in); nothing more is added until the monthly reset.",
+  "account.traffic.help.frozen":
+    "Credited allowance isn't taken back: what was released this month stays on the account after a server is destroyed; this month's ceiling is {cap} GiB.",
+  "account.traffic.help.frozenNoCap":
+    "Credited allowance isn't taken back: what was released this month stays on the account after a server is destroyed.",
+  "account.traffic.help.reset":
+    "Resets at {time} on the 1st of each month. Overage is charged at $0.02/GiB from your balance; the service stops if the balance runs out.",
   "account.identity.lost":
     "This device lost its identity and needs to register again. Your account and servers are intact.",
   "account.identity.lostLabel": "Register this device again",

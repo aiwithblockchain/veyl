@@ -518,7 +518,7 @@ function listServer(over: Partial<MyServer> = {}): MyServer {
 }
 
 describe("账号流量（2.79.0）", () => {
-  it("三个数各带标签：已用 / 已累计 / 上限，百分比看已用 ÷ 已累计", async () => {
+  it("一级只给已用 / 剩余 / 每日增量，百分比看已用 ÷ 已释放", async () => {
     const myServerList = vi.fn(async () => ({
       servers: [
         listServer({
@@ -534,17 +534,20 @@ describe("账号流量（2.79.0）", () => {
     const figures = view.container.querySelector(
       ".account-surface__traffic-figures",
     ) as HTMLElement;
-    expect(figures.textContent).toContain("已用 300 · 已累计 400 GiB");
-    // 数字一律走 mono：已用、已累计、每日增量都有 .num。
-    expect(figures.querySelectorAll(".num").length).toBeGreaterThanOrEqual(3);
+    expect(figures.textContent).toBe("已用 300 GiB · 剩余 100 GiB");
+    // 数字一律走 mono：已用、剩余各一个。
+    expect(figures.querySelectorAll(".num")).toHaveLength(2);
+
     // 1000 GiB 月额度、已释放 400 GiB：每天加 min(1000/28, 600) ≈ 35.7 GiB。
     // 时间按本地时区格式化，只断言「同一句里带时分与增量」。
-    expect(figures.textContent).toMatch(/（每日 \d{2}:\d{2} \+35\.7）/);
-    const cap = view.container.querySelector(
-      ".account-surface__traffic-cap",
+    const daily = view.container.querySelector(
+      ".account-surface__traffic-daily",
     ) as HTMLElement;
-    expect(cap.textContent).toBe("上限 1000 GiB");
-    expect(cap.querySelector(".num")?.textContent).toBe("1000");
+    expect(daily.textContent).toMatch(/^每天 \d{2}:\d{2} 再 \+35\.7 GiB$/);
+
+    // 推导数字不进一级：已累计与上限都不出现。
+    expect(screen.queryByText(/已累计/)).toBeNull();
+    expect(screen.queryByText(/上限/)).toBeNull();
     expect(screen.queryByText(/已用 50 /)).toBeNull();
 
     // 轨道 = max(上限 1000, 已累计 400)：已用 30%、已累计余量 10%。
@@ -584,9 +587,13 @@ describe("账号流量（2.79.0）", () => {
     // 上限 = 在跑 500 + 冻结 600 = 1100；浅灰 = 1100 − 已累计 900 = 200。
     await waitFor(() =>
       expect(
-        document.querySelector(".account-surface__traffic-cap")?.textContent,
-      ).toBe("上限 1100 GiB"),
+        document.querySelector(".account-surface__traffic-figures")?.textContent,
+      ).toBe("已用 100 GiB · 剩余 800 GiB"),
     );
+    fireEvent.click(screen.getByRole("button", { name: /额度怎么算的/ }));
+    expect(
+      document.querySelector(".account-surface__traffic-help-list")?.textContent,
+    ).toContain("本月封顶 1100 GiB");
     const used = view.container.querySelector(
       ".account-surface__traffic-used",
     ) as HTMLElement;
@@ -623,14 +630,18 @@ describe("账号流量（2.79.0）", () => {
     // 冻结 = 518 − 36 = 482；上限 = 在跑 500 + 482 = 982。
     await waitFor(() =>
       expect(
-        document.querySelector(".account-surface__traffic-cap")?.textContent,
-      ).toBe("上限 982 GiB"),
+        document.querySelector(".account-surface__traffic-figures")?.textContent,
+      ).toBe("已用 3.5 GiB · 剩余 515 GiB"),
     );
-    const figures = view.container.querySelector(
-      ".account-surface__traffic-figures",
-    ) as HTMLElement;
+    fireEvent.click(screen.getByRole("button", { name: /额度怎么算的/ }));
+    expect(
+      document.querySelector(".account-surface__traffic-help-list")?.textContent,
+    ).toContain("本月封顶 982 GiB");
     // 幽灵机的 1000 GiB 不该出现在日增里：只剩 500/28 ≈ 17.9。
-    expect(figures.textContent).toMatch(/（每日 \d{2}:\d{2} \+17\.9）/);
+    expect(
+      view.container.querySelector(".account-surface__traffic-daily")
+        ?.textContent,
+    ).toMatch(/^每天 \d{2}:\d{2} 再 \+17\.9 GiB$/);
     // 「每天约」只算还在扣费的机器。
     expect(await screen.findByText("每天约 $0.30 · 1 台服务器")).toBeTruthy();
   });
@@ -646,7 +657,7 @@ describe("账号流量（2.79.0）", () => {
     const figures = view.container.querySelector(
       ".account-surface__traffic-figures",
     ) as HTMLElement;
-    expect(figures.textContent).toContain("已用 0 · 已累计 400 GiB");
+    expect(figures.textContent).toBe("已用 0 GiB · 剩余 400 GiB");
     expect(
       view.container.querySelector(".account-surface__traffic-used"),
     ).toBeNull();
@@ -706,10 +717,10 @@ describe("账号流量（2.79.0）", () => {
     ) as HTMLElement;
     expect(accrued.className).not.toContain("is-warn");
     expect(accrued.style.width).toBe("20%");
-    expect(screen.queryByText(/按 \$0\.02\/GiB/)).toBeNull();
+    expect(screen.queryByText(/^超出 /)).toBeNull();
   });
 
-  it("封顶：不出现每日增量，上限照常写", async () => {
+  it("封顶：不出现每日增量，本月封顶只进折叠区", async () => {
     const myServerList = vi.fn(async () => ({
       servers: [
         listServer({
@@ -725,11 +736,12 @@ describe("账号流量（2.79.0）", () => {
     const figures = document.querySelector(
       ".account-surface__traffic-figures",
     ) as HTMLElement;
-    expect(figures.textContent).toContain("已用 100 · 已累计 150 GiB");
+    expect(figures.textContent).toBe("已用 100 GiB · 剩余 50 GiB");
+    fireEvent.click(screen.getByRole("button", { name: /额度怎么算的/ }));
     expect(
-      document.querySelector(".account-surface__traffic-cap")?.textContent,
-    ).toBe("上限 1000 GiB");
-    expect(screen.queryByText(/（每日 /)).toBeNull();
+      document.querySelector(".account-surface__traffic-help-list")?.textContent,
+    ).toContain("本月封顶 1000 GiB");
+    expect(screen.queryByText(/^每天 .* 再 /)).toBeNull();
   });
 
   it("over：条铺满、百分比过百，右侧换成扣费句且不写每日增量", async () => {
@@ -743,8 +755,9 @@ describe("账号流量（2.79.0）", () => {
     expect(over.className).toContain("account-surface__traffic-over");
     expect(screen.getByText("112.5%").className).toContain("is-warn");
     const line = over.closest("p");
-    expect(line?.textContent).toContain("已用 450 · 已累计 400 GiB");
-    expect(screen.queryByText(/（每日 /)).toBeNull();
+    expect(line?.textContent).toBe("已用 450 GiB超出 50 GiB，按 $0.02/GiB 扣余额");
+    expect(screen.queryByText(/剩余/)).toBeNull();
+    expect(screen.queryByText(/^每天 .* 再 /)).toBeNull();
     expect(view.container.querySelector(".account-surface__traffic-accrued")).toBeNull();
     const used = view.container.querySelector(
       ".account-surface__traffic-used",
@@ -791,7 +804,7 @@ describe("账号流量（2.79.0）", () => {
     expect(screen.queryByText("—%")).toBeNull();
   });
 
-  it("清零点与标题同一行：本月流量 · 12月1日重置", async () => {
+  it("清零点与标题同一行，并写清每日边界时刻", async () => {
     const myServerList = vi.fn(async () => ({
       servers: [
         listServer({
@@ -802,7 +815,108 @@ describe("账号流量（2.79.0）", () => {
     }));
     renderSurface({ bridge: makeBridge({ myServerList }) });
 
-    expect(await screen.findByText("本月流量 · 12月1日重置")).toBeTruthy();
+    expect(
+      await screen.findByText(/^本月流量 · 12月1日 \d{2}:\d{2} 清零$/),
+    ).toBeTruthy();
+  });
+
+  it("额度怎么算的：默认收起，展开后三条规则带当前数字", async () => {
+    const myServerList = vi.fn(async () => ({
+      servers: [
+        listServer({
+          transfer_gib: 1000,
+          traffic_limit_bytes: 400 * GIB,
+        }),
+      ],
+      traffic_pool: { usedBytes: 300 * GIB, limitBytes: 400 * GIB },
+    }));
+    renderSurface({ bridge: makeBridge({ myServerList }) });
+
+    const help = await screen.findByRole("button", { name: /额度怎么算的/ });
+    expect(help.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(help);
+    expect(help.getAttribute("aria-expanded")).toBe("true");
+
+    const list = document.querySelector(
+      ".account-surface__traffic-help-list",
+    ) as HTMLElement;
+    expect(list.textContent).toContain("按天到账");
+    expect(list.textContent).toContain("（现在 35.7 GiB/天）");
+    expect(list.textContent).toContain("本月封顶 1000 GiB");
+    expect(list.textContent).toContain("每月 1 日");
+    expect(list.textContent).toContain("$0.02/GiB");
+  });
+
+  it("本月额度已发满：折叠区说「已发满」，不再写现在每天多少", async () => {
+    const myServerList = vi.fn(async () => ({
+      servers: [
+        listServer({ transfer_gib: 1000, traffic_limit_bytes: 1000 * GIB }),
+      ],
+      traffic_pool: { usedBytes: 100 * GIB, limitBytes: 500 * GIB },
+    }));
+    renderSurface({ bridge: makeBridge({ myServerList }) });
+
+    const help = await screen.findByRole("button", { name: /额度怎么算的/ });
+    fireEvent.click(help);
+    const list = document.querySelector(
+      ".account-surface__traffic-help-list",
+    ) as HTMLElement;
+    expect(list.textContent).toContain("本月额度已发满（28 天）");
+    expect(list.textContent).not.toContain("现在");
+    expect(screen.queryByText(/^每天 .* 再 /)).toBeNull();
+  });
+
+  it("折叠默认 inert：点开去掉 inert/aria-hidden，再点收回", async () => {
+    const myServerList = vi.fn(async () => ({
+      servers: [],
+      traffic_pool: { usedBytes: 1 * GIB, limitBytes: 10 * GIB },
+    }));
+    renderSurface({ bridge: makeBridge({ myServerList }) });
+
+    const panel = (await waitFor(() => {
+      const el = document.getElementById("account-traffic-help");
+      expect(el).toBeTruthy();
+      return el;
+    })) as HTMLElement;
+    const help = screen.getByRole("button", { name: /额度怎么算的/ });
+    expect(help.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.hasAttribute("inert")).toBe(true);
+    expect(panel.getAttribute("aria-hidden")).toBe("true");
+
+    fireEvent.click(help);
+    expect(help.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.hasAttribute("inert")).toBe(false);
+    expect(panel.getAttribute("aria-hidden")).toBeNull();
+
+    fireEvent.click(help);
+    expect(help.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.hasAttribute("inert")).toBe(true);
+    expect(panel.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("没有额度也没有在跑机器：不写剩余与每日增量，折叠区省略动态分句", async () => {
+    const myServerList = vi.fn(async () => ({
+      servers: [],
+      traffic_pool: { usedBytes: 0, limitBytes: 0 },
+    }));
+    const view = renderSurface({ bridge: makeBridge({ myServerList }) });
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".account-surface__traffic-block")).toBeTruthy(),
+    );
+    expect(screen.queryByText(/剩余/)).toBeNull();
+    expect(
+      view.container.querySelector(".account-surface__traffic-daily"),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /额度怎么算的/ }));
+    const list = document.querySelector(
+      ".account-surface__traffic-help-list",
+    ) as HTMLElement;
+    expect(list.textContent).toContain("1/28，不会一次给满。");
+    expect(list.textContent).not.toContain("现在");
+    expect(list.textContent).toContain("仍留在账号里。");
+    expect(list.textContent).not.toContain("本月封顶");
   });
 
   it("余额下写每天合计与台数，只算在扣费的机器", async () => {

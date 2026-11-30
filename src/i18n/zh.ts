@@ -966,11 +966,24 @@ export const zh = {
   "account.stale": "没刷新成功，显示的是上次的余额。",
   "account.traffic.title": "本月流量",
   "account.traffic.used": "已用 {used}",
-  "account.traffic.usedAccrued": "已用 {used} · 已累计 {accrued} GiB",
-  "account.traffic.rate": "（每日 {time} +{amount}）",
-  "account.traffic.cap": "上限 {limit} GiB",
+  "account.traffic.remaining": "剩余 {remaining}",
+  "account.traffic.rate": "每天 {time} 再 +{amount} GiB",
+  "account.traffic.reset": "{date} {time} 清零",
   "account.traffic.unknown": "额度未知",
   "account.traffic.over": "超出 {over}，按 $0.02/GiB 扣余额",
+  "account.traffic.help": "额度怎么算的",
+  "account.traffic.help.daily":
+    "按天到账：每天 {time} 放出月额度的 1/28（现在 {amount} GiB/天），不会一次给满。",
+  "account.traffic.help.dailyQuiet":
+    "按天到账：每天 {time} 放出月额度的 1/28，不会一次给满。",
+  "account.traffic.help.dailyDone":
+    "按天到账：本月额度已发满（28 天），月底前不会再增加。",
+  "account.traffic.help.frozen":
+    "已到账不收回：销毁机器后，当月发过的额度仍留在账号里；本月封顶 {cap} GiB。",
+  "account.traffic.help.frozenNoCap":
+    "已到账不收回：销毁机器后，当月发过的额度仍留在账号里。",
+  "account.traffic.help.reset":
+    "每月 1 日 {time} 清零；用超的部分按 $0.02/GiB 从余额扣，余额不够会停机。",
   "account.identity.lost": "这台设备的身份丢了，需要重新注册设备；账户和服务器都在。",
   "account.identity.lostLabel": "重新注册设备",
   "account.identity.revoked": "这台设备已被停用。退出这台设备后可以重新登录。",
