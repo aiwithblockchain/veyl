@@ -217,4 +217,20 @@ mod tests {
         assert!(plist.contains("<key>RunAtLoad</key>"));
         assert!(plist.contains("LimitLoadToSessionType"));
     }
+
+    #[test]
+    fn launch_agent_is_written_atomically_and_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("io.example.plist");
+        let exe = std::path::Path::new("/Applications/veyl-cli.app/Contents/MacOS/veyl-cli");
+
+        write_launch_agent(&path, "io.example", exe).unwrap();
+        let first = std::fs::read_to_string(&path).unwrap();
+        assert!(first.contains("/Applications/veyl-cli.app/Contents/MacOS/veyl-cli"));
+
+        // 重写一遍结果一致，且不留临时文件。
+        write_launch_agent(&path, "io.example", exe).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+        assert!(!path.with_extension("plist.tmp").exists());
+    }
 }
