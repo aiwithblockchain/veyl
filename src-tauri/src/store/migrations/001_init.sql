@@ -57,8 +57,9 @@ CREATE TABLE IF NOT EXISTS nodes (
     method        TEXT NOT NULL,
     -- secrets.enc 里的键；明文密码永不落库。
     password_ref  TEXT NOT NULL,
-    source        TEXT NOT NULL CHECK (source IN ('seed', 'url', 'manual', 'owned')),
-    -- 去重键：sha256(name \x1f server \x1f port \x1f method) 的十六进制。
+    source        TEXT NOT NULL CHECK (source IN ('seed', 'url', 'manual', 'owned', 'community')),
+    -- 去重键：seed / url / manual / owned 用 sha256(name \x1f server \x1f port \x1f method)；
+    -- community（公开免费节点）不含 name，改为 sha256(server \x1f port \x1f method \x1f password)。
     source_key    TEXT NOT NULL,
     created_at    INTEGER NOT NULL,
     updated_at    INTEGER NOT NULL

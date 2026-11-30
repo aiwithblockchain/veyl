@@ -6970,11 +6970,11 @@ impl VpnToolServices for WiredServices {
         let subscription = crate::nodes::parse_subscription(text).map_err(|error| {
             log::debug!("粘贴导入解析失败：{error}");
             let reason = error.reason();
-            // 认出是 Clash 但没有可用的 ss，与「内容不是节点列表」是两回事。
+            // 认出是 Clash / sing-box 配置但没有可用的 ss，与「内容不是节点列表」是两回事。
             let message = if reason == "not_subscription" {
-                "Clash 配置里没有可用的 Shadowsocks 节点"
+                "配置文件里没有可用的 Shadowsocks 节点"
             } else {
-                "内容里没有可用的节点（支持 ss:// 链接或 Clash 配置）"
+                "内容里没有可用的节点（支持 ss:// 链接、Clash 或 sing-box 配置）"
             };
             svc_error_with_details("INVALID_ARGUMENT", message, json!({ "reason": reason }))
         })?;
@@ -13149,6 +13149,50 @@ mod config_service_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// sing-box 配置粘贴进来：只取 `outbounds` 里的 ss；组条目静默忽略，其它协议进跳过。
+    #[tokio::test]
+    async fn pasted_singbox_outbounds_import_and_skip_groups() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        let text = r#"{
+  "outbounds": [
+    {"type": "selector", "tag": "proxy", "outbounds": ["a"]},
+    {"type": "shadowsocks", "tag": "东京", "server": "198.51.100.90", "server_port": 8388, "method": "aes-256-gcm", "password": "pw-a"},
+    {"type": "vmess", "tag": "大阪", "server": "198.51.100.91", "server_port": 443}
+  ]
+}"#;
+
+        let data = services.node_import_text(None, text).await.unwrap();
+        assert_eq!(data["imported"], 1);
+        assert_eq!(data["nodes"][0]["name"], "东京");
+        let skipped = data["skipped"].as_array().unwrap();
+        assert_eq!(skipped.len(), 1, "selector 是组，不计入跳过");
+        assert_eq!(skipped[0]["reason"], "unsupported_scheme");
+        assert_eq!(skipped[0]["name"], "大阪");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 只有组的 sing-box 配置：reason 仍是 `not_subscription`，提示语不再点名 Clash。
+    #[tokio::test]
+    async fn a_singbox_without_ss_keeps_the_config_reason() {
+        let dir = temp_dir();
+        let services = services(&dir);
+        let text = r#"{"outbounds":[{"type":"urltest","tag":"auto","outbounds":[]}]}"#;
+
+        let error = services
+            .node_import_text(None, text)
+            .await
+            .unwrap_err();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert_eq!(service.code, "INVALID_ARGUMENT");
+        assert_eq!(service.details.as_ref().unwrap()["reason"], "not_subscription");
+        assert_eq!(service.message, "配置文件里没有可用的 Shadowsocks 节点");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 整段都不是节点时给可读原因，前端据此提示「这行内容不是节点」。
     #[tokio::test]
     async fn text_without_any_node_is_rejected_with_a_reason() {
@@ -13249,6 +13293,40 @@ mod config_service_tests {
         assert_eq!(detail["node_count"], 1, "追加到指定配置后节点数增加");
         assert_eq!(detail["nodes"][0]["name"], "F");
         assert_eq!(detail["nodes"][0]["source"], "manual");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 文件通道同样认 sing-box 配置：ss 入池，非 ss 进跳过，组条目不计入。
+    #[tokio::test]
+    async fn importing_a_singbox_file_keeps_only_ss() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        let path = dir.join("singbox.json");
+        std::fs::write(
+            &path,
+            r#"{"outbounds":[
+                {"type":"selector","tag":"proxy","outbounds":["n"]},
+                {"type":"shadowsocks","tag":"S","server":"203.0.113.30","server_port":8388,"method":"aes-256-gcm","password":"pw"},
+                {"type":"hysteria2","tag":"H","server":"203.0.113.31","server_port":443,"password":"pw"}
+            ]}"#,
+        )
+        .unwrap();
+
+        let data = crate::agent::commands::import_nodes_from_file(
+            &services,
+            path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(data["imported"], 1);
+        assert_eq!(data["nodes"][0]["name"], "S");
+        let skipped = data["skipped"].as_array().unwrap();
+        assert_eq!(skipped.len(), 1, "selector 是组，不计入跳过");
+        assert_eq!(skipped[0]["reason"], "unsupported_scheme");
+        assert_eq!(skipped[0]["name"], "H");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

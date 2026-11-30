@@ -25,6 +25,8 @@ pub const SOURCE_URL: &str = "url";
 pub const SOURCE_MANUAL: &str = "manual";
 /// 「我的服务器」下发的节点（云服务器代购）；凭据仍只存 secrets.enc。
 pub const SOURCE_OWNED: &str = "owned";
+/// 用户明示同意后由产品拉取的公开免费节点列表；整组由刷新维护，不可编辑、不可单行删除。
+pub const SOURCE_COMMUNITY: &str = "community";
 
 pub const MAX_NAME_CHARS: usize = 40;
 pub const MAX_NODE_NAME_CHARS: usize = 64;
@@ -962,7 +964,10 @@ fn validate_listen_port(connection_mode: &str, port: Option<u16>) -> StoreResult
 }
 
 fn validate_source(value: &str) -> StoreResult<()> {
-    if matches!(value, SOURCE_SEED | SOURCE_URL | SOURCE_MANUAL | SOURCE_OWNED) {
+    if matches!(
+        value,
+        SOURCE_SEED | SOURCE_URL | SOURCE_MANUAL | SOURCE_OWNED | SOURCE_COMMUNITY
+    ) {
         Ok(())
     } else {
         Err(StoreError::Invalid(format!("不支持的节点来源：{value}")))
@@ -1325,6 +1330,21 @@ mod tests {
         let mut second = node("node_2", "203.0.113.10");
         second.source_key = "node_1";
         assert!(upsert_node(&conn, &second).is_err());
+    }
+
+    #[test]
+    fn community_source_is_accepted_and_unknown_sources_are_rejected() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let mut community = node("node_1", "203.0.113.10");
+        community.source = SOURCE_COMMUNITY;
+        let saved = upsert_node(&conn, &community).unwrap();
+        assert_eq!(saved.source, SOURCE_COMMUNITY);
+
+        let mut unknown = node("node_2", "203.0.113.11");
+        unknown.source = "opensource";
+        let error = upsert_node(&conn, &unknown).unwrap_err();
+        assert!(matches!(error, StoreError::Invalid(_)));
     }
 
     #[test]

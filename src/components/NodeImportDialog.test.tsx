@@ -114,7 +114,7 @@ describe("链接 / 订阅段", () => {
 
     expect(
       within(dialog).getByText(
-        "支持 ss:// 链接、Clash 配置或 https 订阅地址；文件里的节点密码不要外传。",
+        "支持 ss:// 链接、Clash 或 sing-box 配置，或 https 订阅地址；文件里的节点密码不要外传。",
       ),
     ).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "从文件导入" })).toBeTruthy();

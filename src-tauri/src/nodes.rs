@@ -1,7 +1,8 @@
 //! Shadowsocks 节点解析与导入。
 //!
 //! 本阶段只做 Shadowsocks 节点：
-//! - 订阅 / 文本：`ss://` 列表（含整段 base64），或 Clash 配置的块状 `proxies:` 子集；
+//! - 订阅 / 文本：`ss://` 列表（含整段 base64）、Clash 配置的块状 `proxies:` 子集，
+//!   或 sing-box 配置的 `outbounds` 数组（只取 `type: shadowsocks`）；
 //! - 手动模式五个字段：name / server / port / password / method。
 //!
 //! 密码只在内存与本模块的返回结构里出现，落库时由服务层写入 `secrets.enc`。
@@ -9,6 +10,7 @@
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::public_http;
@@ -119,9 +121,9 @@ impl ImportError {
 
     pub fn reason(&self) -> &'static str {
         match self {
-            // 认出是 Clash 配置，但里面没有能用的 Shadowsocks 节点。
+            // 认出是 Clash / sing-box 配置，但里面没有能用的 Shadowsocks 节点。
             ImportError::Unsupported(_) => "not_subscription",
-            // 内容压根不是节点列表（空、乱码、没有 ss:// 也不是 Clash）。
+            // 内容压根不是节点列表（空、乱码、没有 ss://，也不是 Clash / sing-box 配置）。
             ImportError::Invalid(_) => "not_node_text",
             ImportError::Fetch(_) => "fetch_failed",
         }
@@ -168,12 +170,14 @@ pub fn parse_subscription(text: &str) -> Result<Subscription, ImportError> {
     }
 
     if let Some(subscription) = parse_clash_proxies(raw) {
-        if subscription.nodes.is_empty() {
-            return Err(ImportError::Unsupported(
-                "Clash 配置里没有可用的 Shadowsocks 节点".into(),
-            ));
+        return finish_config(subscription);
+    }
+
+    // sing-box 配置是 JSON 对象；顶层数组不认，避免把任意 JSON 文本当成配置。
+    if raw.starts_with('{') {
+        if let Some(subscription) = parse_singbox_outbounds(raw) {
+            return finish_config(subscription);
         }
-        return Ok(subscription);
     }
 
     let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
@@ -186,7 +190,7 @@ pub fn parse_subscription(text: &str) -> Result<Subscription, ImportError> {
         None if raw.contains("ss://") => raw.to_string(),
         None => {
             return Err(ImportError::Invalid(
-                "内容里没有 ss:// 链接，也不是 Clash 配置".into(),
+                "内容里没有 ss:// 链接，也不是 Clash 或 sing-box 配置".into(),
             ))
         }
     };
@@ -220,6 +224,146 @@ pub fn parse_subscription(text: &str) -> Result<Subscription, ImportError> {
         ));
     }
     Ok(subscription)
+}
+
+/// 配置文件（Clash 或 sing-box）解析完的统一出口：一条 ss 都没有时，
+/// 不管上游走的是哪条分支，用户看到的都是同一句话。
+fn finish_config(subscription: Subscription) -> Result<Subscription, ImportError> {
+    if subscription.nodes.is_empty() {
+        return Err(ImportError::Unsupported(
+            "配置文件里没有可用的 Shadowsocks 节点".into(),
+        ));
+    }
+    Ok(subscription)
+}
+
+/// sing-box 里的组 / 内建出站：是配置结构，不是节点，静默忽略、不计入 skipped。
+const SINGBOX_GROUP_TYPES: &[&str] = &["urltest", "selector", "direct", "block", "dns"];
+
+/// 手写解析 sing-box 配置的 `outbounds` 子集：只取 `type: shadowsocks`。
+///
+/// 完整配置（带 `inbounds` / `route` / `dns`）与只含 `outbounds` 的最小对象都接受；
+/// 不是「带 outbounds 数组的 JSON 对象」时返回 `None`，交回调用方继续按其它格式试。
+fn parse_singbox_outbounds(text: &str) -> Option<Subscription> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let outbounds = value.get("outbounds")?.as_array()?;
+
+    let mut subscription = Subscription::default();
+    for outbound in outbounds {
+        let Some(object) = outbound.as_object() else {
+            subscription
+                .skipped
+                .push(SkippedNode::new(SkipReason::Malformed, "出站条目不是对象"));
+            continue;
+        };
+        let kind = object
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let name = object
+            .get("tag")
+            .and_then(Value::as_str)
+            .map(|tag| tag.trim().to_string())
+            .filter(|tag| !tag.is_empty());
+        if kind.is_empty() {
+            push_clash_skip(
+                &mut subscription,
+                &name,
+                SkipReason::Malformed,
+                "缺少 type",
+            );
+            continue;
+        }
+        if SINGBOX_GROUP_TYPES.contains(&kind.as_str()) {
+            continue;
+        }
+        if kind != "shadowsocks" {
+            push_clash_skip(
+                &mut subscription,
+                &name,
+                SkipReason::UnsupportedScheme,
+                "只支持 ss 类型的节点",
+            );
+            continue;
+        }
+        let has_plugin = object
+            .get("plugin")
+            .and_then(Value::as_str)
+            .map(|plugin| !plugin.trim().is_empty())
+            .unwrap_or(false);
+        if has_plugin {
+            push_clash_skip(
+                &mut subscription,
+                &name,
+                SkipReason::Malformed,
+                "暂不支持带 plugin 的 Shadowsocks 节点",
+            );
+            continue;
+        }
+
+        let server = object
+            .get("server")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let method = object
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let password = object
+            .get("password")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let port = match outbound_port(object.get("server_port")) {
+            Ok(Some(port)) => port,
+            Ok(None) => {
+                push_clash_skip(
+                    &mut subscription,
+                    &name,
+                    SkipReason::Malformed,
+                    "节点信息不完整（server / server_port / method / password）",
+                );
+                continue;
+            }
+            Err(detail) => {
+                push_clash_skip(&mut subscription, &name, SkipReason::Malformed, detail);
+                continue;
+            }
+        };
+        let (Some(server), Some(method), Some(password)) = (server, method, password) else {
+            push_clash_skip(
+                &mut subscription,
+                &name,
+                SkipReason::Malformed,
+                "节点信息不完整（server / server_port / method / password）",
+            );
+            continue;
+        };
+        push_ss_node(&mut subscription, name, server, port, method, password);
+    }
+    Some(subscription)
+}
+
+/// `server_port`：认数字，也认被写成字符串的数字；缺省返回 `None`，写了但不合法报错。
+fn outbound_port(value: Option<&Value>) -> Result<Option<u16>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .and_then(|number| u16::try_from(number).ok())
+            .filter(|port| *port > 0)
+            .map(Some)
+            .ok_or_else(|| "端口不合法".to_string()),
+        Some(Value::String(text)) => text
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port > 0)
+            .map(Some)
+            .ok_or_else(|| "端口不合法".to_string()),
+        Some(_) => Err("端口不合法".to_string()),
+    }
 }
 
 /// Clash 配置里的一个节点条目。只收块状写法里的六个字段，其余忽略。
@@ -380,17 +524,6 @@ fn finish_clash_entry(entry: ClashEntry, subscription: &mut Subscription) {
         );
         return;
     };
-    let server = server.trim().to_string();
-    if server.is_empty()
-        || server.len() > 253
-        || server.contains("://")
-        || server
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch == '/' || ch == '\\' || ch.is_control())
-    {
-        push_clash_skip(subscription, &name, SkipReason::Malformed, "服务器地址不合法");
-        return;
-    }
     let port = match port.trim().parse::<u16>() {
         Ok(port) if port > 0 => port,
         _ => {
@@ -398,7 +531,25 @@ fn finish_clash_entry(entry: ClashEntry, subscription: &mut Subscription) {
             return;
         }
     };
-    let method = cipher.trim().to_ascii_lowercase();
+    push_ss_node(subscription, name, server, port, cipher, password);
+}
+
+/// 一条候选 ss 节点的公共收尾：地址 / 算法 / 密码校验 + 名称兜底。
+/// Clash 与 sing-box 两条解析路径共用，别再各写一份。
+fn push_ss_node(
+    subscription: &mut Subscription,
+    name: Option<String>,
+    server: String,
+    port: u16,
+    method: String,
+    password: String,
+) {
+    let server = server.trim().to_string();
+    if !server_is_valid(&server) {
+        push_clash_skip(subscription, &name, SkipReason::Malformed, "服务器地址不合法");
+        return;
+    }
+    let method = method.trim().to_ascii_lowercase();
     if password.trim().is_empty() {
         push_clash_skip(subscription, &name, SkipReason::Malformed, "缺少密码");
         return;
@@ -423,6 +574,15 @@ fn finish_clash_entry(entry: ClashEntry, subscription: &mut Subscription) {
         method,
         password,
     });
+}
+
+fn server_is_valid(server: &str) -> bool {
+    !server.is_empty()
+        && server.len() <= 253
+        && !server.contains("://")
+        && !server
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '/' || ch == '\\' || ch.is_control())
 }
 
 /// 手写解析 Clash 配置的块状 `proxies:` 子集：不引 YAML 依赖，也就不用担心
@@ -1113,6 +1273,124 @@ mod tests {
         let error = parse_subscription(&text).unwrap_err();
         assert_eq!(error.reason(), "not_subscription");
         assert!(matches!(error, ImportError::Unsupported(_)));
+    }
+
+    /// sing-box 配置的最小外形：根级 `outbounds`，外面包一层真实配置里常见的其它键。
+    fn singbox(outbounds: &str) -> String {
+        format!(
+            r#"{{"log":{{"level":"info"}},"inbounds":[],"outbounds":{outbounds},"route":{{"final":"direct"}}}}"#
+        )
+    }
+
+    #[test]
+    fn parses_shadowsocks_outbounds_from_a_full_singbox_config() {
+        let text = singbox(
+            r#"[{"type":"shadowsocks","tag":"东京 01","server":"203.0.113.10","server_port":8388,"method":"aes-256-gcm","password":"pw-tokyo"}]"#,
+        );
+        let subscription = parse_subscription(&text).unwrap();
+        assert_eq!(subscription.nodes.len(), 1);
+        assert_eq!(subscription.nodes[0].name, "东京 01");
+        assert_eq!(subscription.nodes[0].server, "203.0.113.10");
+        assert_eq!(subscription.nodes[0].port, 8388);
+        assert_eq!(subscription.nodes[0].method, "aes-256-gcm");
+        assert_eq!(subscription.nodes[0].password, "pw-tokyo");
+        assert!(subscription.skipped.is_empty(), "组条目不应被计入跳过");
+    }
+
+    #[test]
+    fn singbox_accepts_a_minimal_outbounds_only_object() {
+        let text = r#"{"outbounds":[{"type":"shadowsocks","server":"198.51.100.7","server_port":"9000","method":"chacha20-ietf-poly1305","password":"pw"}]}"#;
+        let subscription = parse_subscription(text).unwrap();
+        assert_eq!(subscription.nodes.len(), 1);
+        assert_eq!(subscription.nodes[0].port, 9000, "字符串端口也认");
+        assert_eq!(
+            subscription.nodes[0].name, "198.51.100.7:9000",
+            "没有 tag 时用地址做名字"
+        );
+    }
+
+    #[test]
+    fn singbox_keeps_only_ss_and_ignores_group_outbounds() {
+        let text = singbox(
+            r#"[
+                {"type":"selector","tag":"proxy","outbounds":["a"]},
+                {"type":"urltest","tag":"auto","outbounds":["a"]},
+                {"type":"direct","tag":"direct"},
+                {"type":"shadowsocks","tag":"a","server":"203.0.113.10","server_port":8388,"method":"aes-256-gcm","password":"pw"},
+                {"type":"vmess","tag":"v","server":"203.0.113.11","server_port":443},
+                {"type":"hysteria2","tag":"h","server":"203.0.113.12","server_port":443,"password":"pw"}
+            ]"#,
+        );
+        let subscription = parse_subscription(&text).unwrap();
+        assert_eq!(subscription.nodes.len(), 1);
+        let skipped: Vec<_> = subscription
+            .skipped
+            .iter()
+            .map(|skip| (skip.name.as_deref(), skip.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            vec![
+                (Some("v"), SkipReason::UnsupportedScheme),
+                (Some("h"), SkipReason::UnsupportedScheme),
+            ]
+        );
+    }
+
+    #[test]
+    fn singbox_skips_bad_ports_incomplete_entries_and_bad_psks() {
+        let text = singbox(
+            r#"[
+                {"type":"shadowsocks","tag":"越界","server":"203.0.113.20","server_port":70000,"method":"aes-256-gcm","password":"pw"},
+                {"type":"shadowsocks","tag":"缺字段","server":"203.0.113.21","server_port":8388,"method":"aes-256-gcm"},
+                {"type":"shadowsocks","tag":"坏 PSK","server":"203.0.113.22","server_port":8388,"method":"2022-blake3-aes-128-gcm","password":"plain"},
+                {"type":"shadowsocks","tag":"正常","server":"203.0.113.23","server_port":8388,"method":"aes-256-gcm","password":"pw"}
+            ]"#,
+        );
+        let subscription = parse_subscription(&text).unwrap();
+        assert_eq!(subscription.nodes.len(), 1);
+        let reasons: Vec<_> = subscription.skipped.iter().map(|skip| skip.reason).collect();
+        assert_eq!(
+            reasons,
+            vec![
+                SkipReason::Malformed,
+                SkipReason::Malformed,
+                SkipReason::UnsupportedMethod,
+            ]
+        );
+    }
+
+    #[test]
+    fn singbox_skips_shadowsocks_entries_with_a_plugin() {
+        let text = singbox(
+            r#"[{"type":"shadowsocks","tag":"插件","server":"203.0.113.40","server_port":8388,"method":"aes-256-gcm","password":"pw","plugin":"obfs-local","plugin_opts":"obfs=http"}]"#,
+        );
+        let error = parse_subscription(&text).unwrap_err();
+        assert_eq!(error.reason(), "not_subscription", "带 plugin 的 ss 不算可用节点");
+    }
+
+    #[test]
+    fn a_singbox_config_without_ss_is_not_a_subscription() {
+        let text = singbox(r#"[{"type":"urltest","tag":"auto","outbounds":[]},{"type":"direct","tag":"direct"}]"#);
+        let error = parse_subscription(&text).unwrap_err();
+        assert_eq!(error.reason(), "not_subscription");
+        assert!(error
+            .to_string()
+            .contains("配置文件里没有可用的 Shadowsocks 节点"));
+    }
+
+    #[test]
+    fn a_top_level_json_array_or_broken_json_is_not_node_text() {
+        let array = r#"[{"type":"shadowsocks","server":"203.0.113.10","server_port":8388,"method":"aes-256-gcm","password":"pw"}]"#;
+        assert_eq!(
+            parse_subscription(array).unwrap_err().reason(),
+            "not_node_text",
+            "顶层数组不认，避免误判普通 JSON"
+        );
+        assert_eq!(
+            parse_subscription("{oops").unwrap_err().reason(),
+            "not_node_text"
+        );
     }
 
     #[test]

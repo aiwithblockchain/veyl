@@ -1302,7 +1302,7 @@ export const en: Record<MessageKey, string> = {
   "settings.error.modeSwitch": "Couldn't switch capture mode. Try again later.",
   "settings.error.noActiveProvider": "No AI service is available. Choose one in Settings.",
   "settings.error.notNodeText":
-    "This file has no usable nodes (ss:// links or Clash configs are supported). Choose another file.",
+    "This file has no usable nodes (ss:// links, Clash configs, or sing-box configs are supported). Choose another file.",
   "settings.error.providerGone": "This provider no longer exists.",
   "settings.error.providerUnsupported": "AI services aren't available in this version yet. Try again later.",
   "settings.error.resetFailed": "Reset didn't start. Try again later; if it still fails, copy the diagnostics and send them to the assistant.",
@@ -1602,7 +1602,7 @@ export const en: Record<MessageKey, string> = {
   "settings.port.occupiedHint": "It's in use by another app right now; the app will pick the next free port when connecting.",
   "settings.port.unavailableHint": "This machine can't bind that port (admin permission needed); the app will pick the next free port when connecting.",
   "settings.import.note":
-    "Supports ss:// links, a Clash config, or an https subscription URL; don't share node passwords from the file.",
+    "Supports ss:// links, a Clash or sing-box config, or an https subscription URL; don't share node passwords from the file.",
   "settings.import.willImport": "Will import:",
   "settings.import.noneAdded": "No nodes were added",
   "settings.import.reselect": "Choose again",
@@ -1829,7 +1829,7 @@ export const en: Record<MessageKey, string> = {
   "error.reason.fetchFailed": "Couldn't fetch the subscription. Check the network and try again.",
   "error.reason.notNodeText": "No usable nodes in that content.",
   "error.reason.notSubscription":
-    "This is a Clash config, but it has no usable Shadowsocks nodes.",
+    "This config has no usable Shadowsocks nodes.",
   "error.reason.unsupportedMethod": "That encryption method isn't supported.",
   "error.reason.invalidArgument": "Some input isn't valid. Check it and try again.",
   "error.reason.nodeNotInConfig": "That node isn't in this config.",

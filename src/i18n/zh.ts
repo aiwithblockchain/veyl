@@ -1224,7 +1224,7 @@ export const zh = {
   "settings.error.modeSwitch": "没能切换接管方式，稍后再试。",
   "settings.error.noActiveProvider": "没有可用的 AI 服务，请到设置里选择一个",
   "settings.error.notNodeText":
-    "这个文件里没有可用的节点（支持 ss:// 链接或 Clash 配置）。换一个文件。",
+    "这个文件里没有可用的节点（支持 ss:// 链接、Clash 或 sing-box 配置）。换一个文件。",
   "settings.error.providerGone": "这个 provider 已经不存在了。",
   "settings.error.providerUnsupported": "AI 服务功能还没有接入当前版本，请稍后再试。",
   "settings.error.resetFailed": "重置没有开始，请稍后再试；仍失败就复制诊断信息发给助手。",
@@ -1525,7 +1525,7 @@ export const zh = {
   "settings.port.occupiedHint": "现在被别的软件占用，连接时会自动顺延。",
   "settings.port.unavailableHint": "这台机器绑不了这个端口（需要管理员权限），连接时会自动顺延。",
   "settings.import.note":
-    "支持 ss:// 链接、Clash 配置或 https 订阅地址；文件里的节点密码不要外传。",
+    "支持 ss:// 链接、Clash 或 sing-box 配置，或 https 订阅地址；文件里的节点密码不要外传。",
   "settings.import.willImport": "将导入：",
   "settings.import.noneAdded": "没有添加节点",
   "settings.import.reselect": "重新选择",
@@ -1749,7 +1749,7 @@ export const zh = {
   "error.reason.fetchFailed": "没拉到订阅内容，检查网络后重试。",
   "error.reason.notNodeText": "内容里没有可用的节点。",
   "error.reason.notSubscription":
-    "这是 Clash 配置，但里面没有可用的 Shadowsocks 节点。",
+    "配置文件里没有可用的 Shadowsocks 节点。",
   "error.reason.unsupportedMethod": "不支持这种加密方式。",
   "error.reason.invalidArgument": "参数不对，检查后重试。",
   "error.reason.nodeNotInConfig": "这个节点不在这套配置里。",

@@ -131,9 +131,10 @@ CREATE TABLE nodes (
     -- secrets.enc 里的键，固定为 'node:' || id。明文密码永不落库。
     password_ref TEXT NOT NULL,
     -- 来源只影响去重与刷新策略，不影响使用
-    source       TEXT NOT NULL CHECK (source IN ('seed', 'url', 'manual', 'owned')),
+    source       TEXT NOT NULL CHECK (source IN ('seed', 'url', 'manual', 'owned', 'community')),
     -- 去重键：sha256(name \x1f server \x1f port \x1f method) 的十六进制。
     -- seed 刷新按它 upsert；URL 导入按它判重。手动创建的节点也计算，便于将来合并。
+    -- community 不用这个公式：键不含 name，改为 sha256(server \x1f port \x1f method \x1f password)。
     source_key   TEXT NOT NULL,
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL
@@ -148,6 +149,7 @@ CREATE INDEX idx_nodes_server ON nodes (server, port);
 - `method` **不加 CHECK 枚举**：Shadowsocks 方法列表会随 sing-box 版本增长，白名单是应用层常量（`nodes::SUPPORTED_METHODS`）。把白名单写进 CHECK，每次扩列表都要重建表。
 - `server` 允许域名与 IP；手动模式**允许私网地址**（用户可能连自己的内网服务器）。私网限制只加在 `node_import_url` 的抓取侧（SSRF），不加在数据层。
 - `source = 'owned'` 是「我的服务器」下发节点（云服务器代购，`my-servers.md` §19.8）：凭据仍只存 `secrets.enc`，节点行本身不含密码；服务器销毁后节点行保留，连接时按「服务器已销毁」报错。
+- `source = 'community'` 是用户明示同意后由产品拉取的公开免费节点（`design/free-node-sources.md`）：整组由刷新维护——新列表里没有的节点删除、仍存在的保留 id 与选中状态、名称跟随新列表；不提供编辑与单行删除，撤销即整组清空。试用到期清理只删 `seed`，不碰 `community`。
 
 ### 3.3 `config_nodes` — 配置与节点的多对多
 
@@ -287,7 +289,7 @@ CREATE TABLE seed_node_exclusions (
 ```
 
 - **按 `source_key` 全局生效，不按配置。** 用户在任意一套配置里移除某个种子节点，就记一条；种子刷新 / 首次物化时跳过它。
-- `source_key` 与 `nodes.source_key` 同构：`sha256(name \x1f server \x1f port \x1f method)`。同一节点在 `nodes` 里可能因来源不同有多行，但排除只影响**种子物化**这一条路径；URL 导入与手动创建不受影响。
+- `source_key` 与 seed / url / manual / owned 的 `nodes.source_key` 用同一公式：`sha256(name \x1f server \x1f port \x1f method)`。community 用另一套键（不含 name、含 password 哈希），与排除表无关。同一节点在 `nodes` 里可能因来源不同有多行，但排除只影响**种子物化**这一条路径；URL 导入与手动创建不受影响。
 - 不写 `ON DELETE`：`nodes` 里没有对应行也能存；它记的是「用户不想要」，不是「这条节点存在」。
 - `name` 只用于将来设置页展示，可为空。
 - 没有「恢复」接口：排除是用户明确的动作，本期不做撤销；将来要恢复就加一个显式命令，而不是在下一次刷新时悄悄放回来。
@@ -609,6 +611,13 @@ CREATE TABLE trial_state (
 ---
 
 ## 11. 变更记录
+
+### 公开免费节点来源（2026-11-30，`SCHEMA_VERSION` 5 → 6）
+
+| # | 变更 | 类型 |
+|---|---|---|
+| 1 | `nodes.source` 的 CHECK 增加 `'community'`；`SCHEMA_VERSION` 5 → 6。表约束变更，旧库按既有策略整库重建。文档版本与契约版本不随本条推进，等 S2 新增命令时一起 bump | 表约束变更 + 整库重建 |
+| 2 | §3.2 补 `community` 来源语义：刷新整组维护、不可编辑/单行删除、名称跟随列表；其 `source_key` 不含 name、含 password 哈希。§3.7 排除表口径澄清：排除只对 seed 生效 | 说明 |
 
 ### 试用到期清空本地种子数据（2026-11-27，schema 版本不变）
 

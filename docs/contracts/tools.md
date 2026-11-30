@@ -1,7 +1,7 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.45.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。**
+> 契约版本：`3.46.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**
 >
 > ⚠️ 本文件 3.45.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
@@ -687,9 +687,12 @@ type CatalogSearchData = {
 
 | `source` | 必填 | 行为 |
 |---|---|---|
-| `url` | `url` | 仅 `https`；抓取并解析 base64 编码的 `ss://` 多节点列表（原 `NodeImportUrl`） |
-| `text` | `text` | 不发网络请求，解析粘贴的 `ss://`（原 `NodeImportText`，规则见 §4.10.1） |
+| `url` | `url` | 仅 `https`；抓取并解析 base64 `ss://` 多节点列表、Clash 配置的 `proxies:` 子集，或 sing-box 配置的 `outbounds` 数组（原 `NodeImportUrl`） |
+| `text` | `text` | 不发网络请求，解析粘贴的 `ss://` 列表、Clash 或 sing-box 配置（原 `NodeImportText`，规则见 §4.10.1） |
 | `manual` | `name` / `server` / `port` / `method` / `password` | 手动创建一个 Shadowsocks 节点（原 `NodeCreate`，规则见 §4.26） |
+
+- 配置文件（3.46.0）：`url` 与 `text` 除 base64 `ss://` 与 Clash 根级 `proxies:` 外，也接受 sing-box 配置的 `outbounds` 数组——只取 `type: "shadowsocks"`；`urltest` / `selector` / `direct` / `block` / `dns` 是组或内建出站，静默忽略、不计入 `skipped`；其它协议记 `unsupported_scheme`。解析只读节点数据，不执行配置里的 `inbounds` / `route` / `dns`。
+- 这里的「sing-box」只是**用户导入的配置文件格式名**，不是运行组件；工具描述与 `content` 里仍不得出现运行时、进程、组件名（既有禁用词规则不变）。
 
 - 缺少该来源的必填字段 → `INVALID_ARGUMENT / missing_source_field`，`details` 带 `source` 与缺失字段名；其它来源专属字段出现（例如 `source = "url"` 带 `password`）→ `INVALID_ARGUMENT / unknown_argument`。
 - `config_id` 已退出入参（3.45.0）：节点一律加入唯一的节点池；传入 → `INVALID_ARGUMENT / unknown_argument`。
@@ -710,11 +713,12 @@ type CatalogSearchData = {
 
 `NodeImportText` 不再是独立工具；文本导入由 §4.10 的 `source = "text"` 表达，下列规则仍是该来源的行为定义：
 
-用户**直接粘贴**的 `ss://` 分享链接（一行或多行）。与 UI 的 `node_import_text`（`commands.md` §4.1.1）**共用同一个服务层实现**，区别只在通道：一条是模型调用，一条是界面调用。
+用户**直接粘贴**的节点内容：`ss://` 分享链接（一行或多行），或 Clash / sing-box 配置文件。与 UI 的 `node_import_text`（`commands.md` §4.1.1）**共用同一个服务层实现**，区别只在通道：一条是模型调用，一条是界面调用。
 
 - **不发任何网络请求**；只解析文本。链接里的字段由解析器读，模型不得自己解码或编造。
 - 逐条解析：坏行只进 `skipped`，不影响其余；去重沿用 `source_key`，重复计 `skipped.duplicate`，**不报错**；落库 `source = "manual"`。
-- 整段都解析不出节点 → `INVALID_ARGUMENT / not_node_text`，`content` 说明「粘贴的内容里没有可用的节点」。
+- 配置文件与 `url` 来源同口径：Clash 取根级 `proxies:`；sing-box 取 `outbounds`（只取 `type: "shadowsocks"`）；`urltest` / `selector` / `direct` / `block` / `dns` 静默忽略、不计入 `skipped`，其它协议记 `unsupported_scheme`。
+- 整段都解析不出节点：压根不是节点列表 → `INVALID_ARGUMENT / not_node_text`；是配置文件（Clash 或 sing-box）但没有可用的 ss → `INVALID_ARGUMENT / not_subscription`，`content` 说明「配置文件里没有可用的 Shadowsocks 节点」。
 - `config_id` 已退出入参（3.45.0）：节点一律加入唯一的节点池；传入按未知参数拒绝。
 - 密码只进 `secrets.enc`；返回值与日志永不含密码，也不回显粘贴内容。
 - **写操作**：`PermissionLevel::Write`，必须走工具调用与展示链路，不能静默建节点。
@@ -2398,6 +2402,15 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.46.0（未发布，2026-11-30：`NodeImport` 接受 sing-box 配置）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.46.0`；§4.10 的 `url` / `text` 两种来源除 base64 `ss://` 与 Clash `proxies:` 外，也接受 sing-box 配置的 `outbounds` 数组：只取 `type: "shadowsocks"`；`urltest` / `selector` / `direct` / `block` / `dns` 是组或内建出站，静默忽略、不计入 `skipped`；其它协议记 `unsupported_scheme`。顶层 JSON 数组不认 | 能力扩展 | 用户要求自定义节点导入认 sing-box 配置，公开免费节点也用同一格式 |
+| 2 | §4.10.1 的格式与「整段都解析不出节点」口径同步：是配置文件但没有可用的 ss → `not_subscription`，消息「配置文件里没有可用的 Shadowsocks 节点」；压根不是节点列表仍是 `not_node_text` | 内容口径 | 同上 |
+| 3 | 口径说明：「sing-box」在此仅指配置文件格式名，不是运行组件；描述与 `content` 的禁用词规则不变 | 口径说明 | 既有「不出现运行时 / 进程 / 组件名」规则 |
+| 4 | 工具面仍为 36；`data` 形状、去重键、密码处理、`manual` 来源均不变 | 无行为变化 | 同上 |
 
 ### 3.45.0（未发布，2026-11-30：`config_id` 从 8 个工具入参中移除）
 
