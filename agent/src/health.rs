@@ -51,9 +51,11 @@ pub enum HealthKey {
     /// The node still serves users but is no longer metering, which the report
     /// row's raw body does not make obvious.
     AgentAuth,
-    /// Declared, not wired yet: applying the desired state (rotation.rs).
+    /// Applying the desired sing-box config (rotation.rs) did not take: the
+    /// config check, restart, or liveness probe failed.
     SingboxApply,
-    /// Declared, not wired yet: log rotation failures (logging.rs).
+    /// A log file write failed, or rotation could not move the old file out of
+    /// the way (logging.rs).
     Logging,
 }
 
