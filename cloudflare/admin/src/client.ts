@@ -20,6 +20,7 @@ export interface ClientElement {
   appendChild(node: ClientElement): unknown;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
+  removeAttribute(name: string): void;
   addEventListener(type: string, listener: (event: ClientEvent) => void): void;
   after(node: ClientElement): void;
   remove(): void;
@@ -475,5 +476,135 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     const target = button.getAttribute("data-url") ?? "";
     if (!env || !id || !target) return;
     load(owner, button, env, id, target);
+  });
+
+  // ---- 云上对账：库内台数常驻，核对按钮点了才调 DO ----
+  const cloudCheck = doc.getElementById("cloud-check");
+  const cloudStatus = doc.getElementById("cloud-status");
+  const cloudDiff = doc.getElementById("cloud-diff");
+  const cloudList = doc.getElementById("cloud-list");
+  const cloudLib = doc.getElementById("cloud-lib");
+  if (!cloudCheck || !cloudStatus || !cloudDiff || !cloudList || !cloudLib) return;
+
+  // 别名：TS 的窄化不会带进下面声明的函数里。
+  const statusLink: ClientElement = cloudStatus;
+  const diffButton: ClientElement = cloudDiff;
+  const listBox: ClientElement = cloudList;
+  const libraryTotal = Number(cloudLib.getAttribute("data-total") ?? "0") || 0;
+
+  function say(text: string, cls: string): void {
+    statusLink.textContent = text;
+    statusLink.className = cls;
+  }
+
+  function showDiff(show: boolean): void {
+    if (show) diffButton.removeAttribute("hidden");
+    else diffButton.setAttribute("hidden", "");
+  }
+
+  function cloudError(code: string): string {
+    if (code === "timeout") return "连接云上接口超时，稍后重试";
+    if (code === "bad_response") return "云上接口返回格式异常";
+    if (code === "not_configured") return "未配置 DO 只读密钥";
+    if (code === "db_unavailable") return "读取库内节点失败，稍后重试";
+    return "云上接口返回错误，稍后重试";
+  }
+
+  function cloudGet(path: string): Promise<{ status: number; body: unknown } | null> {
+    return fetchImpl(path, { method: "GET" }).then(
+      (response) =>
+        response.json().then(
+          (body: unknown) => ({ status: response.status, body }),
+          () => ({ status: response.status, body: null }),
+        ),
+      () => null,
+    );
+  }
+
+  function replyCode(status: number, body: unknown): string {
+    const code = body && typeof (body as { code?: unknown }).code === "string"
+      ? (body as { code: string }).code
+      : "";
+    return code || `HTTP ${status}`;
+  }
+
+  function textOf(value: unknown): string {
+    return typeof value === "string" ? value : "";
+  }
+
+  function orphanLine(entry: Record<string, unknown>): string {
+    const created = textOf(entry.created_at);
+    return [
+      textOf(entry.server_id) || textOf(entry.provider_id) || "—",
+      textOf(entry.ip) || "—",
+      `账号 ${textOf(entry.account_id) || "—"}`,
+      textOf(entry.env) || "—",
+      `创建于 ${created.length >= 10 ? created.slice(0, 10) : "—"}`,
+    ].join(" · ");
+  }
+
+  cloudCheck.addEventListener("click", () => {
+    cloudCheck.disabled = true;
+    say("核对中…", "dim");
+    cloudGet("/cloud/count").then((reply) => {
+      if (!reply) {
+        say("云上接口没有响应，稍后重试", "dangertext");
+        cloudCheck.disabled = false;
+        return;
+      }
+      const body = reply.body as { total?: unknown } | null;
+      if (reply.status !== 200 || !body || typeof body.total !== "number") {
+        const code = replyCode(reply.status, reply.body);
+        say(cloudError(code), "dangertext");
+        // 没配密钥时再点也没用，按钮保持禁用。
+        if (code !== "not_configured") cloudCheck.disabled = false;
+        return;
+      }
+      const same = body.total === libraryTotal;
+      say(`云上 ${body.total} 台 · 库内 ${libraryTotal} 台`, same ? "dim" : "warntext");
+      // 库内台数是页面渲染那一刻的快照：数量相等也可能两边各有一台异常，
+      // 所以只要核对成功就给「找差异」。
+      showDiff(true);
+      cloudCheck.disabled = false;
+    });
+  });
+
+  cloudDiff.addEventListener("click", () => {
+    cloudDiff.disabled = true;
+    say("正在拉取云上列表…", "dim");
+    cloudGet("/cloud/diff").then((reply) => {
+      if (!reply) {
+        say("云上接口没有响应，稍后重试", "dangertext");
+        cloudDiff.disabled = false;
+        return;
+      }
+      const body = reply.body as { orphans?: unknown; truncated?: unknown } | null;
+      if (reply.status !== 200 || !body || !Array.isArray(body.orphans)) {
+        say(cloudError(replyCode(reply.status, reply.body)), "dangertext");
+        cloudDiff.disabled = false;
+        return;
+      }
+      const truncated = body.truncated === true;
+      const incomplete = "云上机器超过已读取范围，结果可能不全，请重试或调大上限";
+      const orphans = body.orphans as Array<Record<string, unknown>>;
+      listBox.textContent = "";
+      if (orphans.length === 0) {
+        listBox.setAttribute("hidden", "");
+        say(
+          truncated ? incomplete : "未找到差异，可能是有机器正在销毁，稍后重试",
+          "warntext",
+        );
+        cloudDiff.disabled = false;
+        return;
+      }
+      for (const entry of orphans) {
+        const line = make("div", "mono");
+        line.textContent = orphanLine(entry ?? {});
+        listBox.appendChild(line);
+      }
+      listBox.removeAttribute("hidden");
+      say(truncated ? incomplete : `云上多出 ${orphans.length} 台`, "warntext");
+      cloudDiff.disabled = false;
+    });
   });
 }

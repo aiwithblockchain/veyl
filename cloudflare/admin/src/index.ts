@@ -12,6 +12,7 @@ import {
   type LabelledServer,
   type ServerRow,
 } from "./render";
+import { countDroplets, diffDroplets, listDroplets, type KnownServer } from "./cloud";
 import { signOpsTicket } from "./ticket";
 
 export interface Env {
@@ -22,6 +23,8 @@ export interface Env {
   DB_DEV?: D1Database;
   /** 运维票的 Ed25519 私钥（JWK），只在运维 worker 里，与业务签名密钥互不持有。 */
   OPS_TOKEN_SIGNING_JWK?: string;
+  /** DigitalOcean 只读 token（droplet:read），DO 账号专供 Veyl。未配置时对账功能不可用。 */
+  DO_API_TOKEN?: string;
 }
 
 const CERTS_TTL_MS = 5 * 60_000;
@@ -334,6 +337,71 @@ async function issueTicket(request: Request, env: Env, actor: string): Promise<R
   return json({ jwt: ticket.jwt, exp: ticket.exp });
 }
 
+const KNOWN_COLUMNS = "id, account_id, provider_id";
+
+interface KnownRow {
+  id: string;
+  account_id: string;
+  provider_id: string | null;
+}
+
+/** 读不到库时返回 null：拿空集比对会把每台云上机器都当成孤儿。 */
+async function loadKnown(db: D1Database | undefined, envName: EnvName): Promise<KnownServer[] | null> {
+  if (!db) return null;
+  try {
+    const result = await db
+      .prepare(`SELECT ${KNOWN_COLUMNS} FROM servers WHERE destroyed_at IS NULL`)
+      .all<KnownRow>();
+    const rows = Array.isArray(result.results) ? result.results : [];
+    return rows.map((row) => ({
+      id: row.id,
+      account_id: row.account_id,
+      env: envName,
+      provider_id: row.provider_id,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+function cloudFailure(code: string): Response {
+  const message =
+    code === "timeout"
+      ? "连接云上接口超时"
+      : code === "bad_response"
+        ? "云上接口返回格式异常"
+        : "云上接口返回错误";
+  return json({ error: message, code }, 502);
+}
+
+async function cloudCount(env: Env): Promise<Response> {
+  if (!env.DO_API_TOKEN) {
+    return json({ error: "未配置 DO 只读密钥", code: "not_configured" }, 503);
+  }
+  const counted = await countDroplets(env.DO_API_TOKEN);
+  if (!counted.ok) return cloudFailure(counted.code);
+  return json({ total: counted.value.total });
+}
+
+async function cloudDiff(env: Env): Promise<Response> {
+  if (!env.DO_API_TOKEN) {
+    return json({ error: "未配置 DO 只读密钥", code: "not_configured" }, 503);
+  }
+  const [listed, prod, dev] = await Promise.all([
+    listDroplets(env.DO_API_TOKEN),
+    loadKnown(env.DB_PROD, "prod"),
+    loadKnown(env.DB_DEV, "dev"),
+  ]);
+  if (!listed.ok) return cloudFailure(listed.code);
+  if (prod === null || dev === null) {
+    return json({ error: "读取库内节点失败，无法对账", code: "db_unavailable" }, 503);
+  }
+  return json({
+    orphans: diffDroplets(listed.value.droplets, [...prod, ...dev]),
+    truncated: listed.value.truncated,
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) {
@@ -351,12 +419,30 @@ export default {
     if (pathname === "/" && method === "GET") {
       const { rows, notes } = await loadAll(env);
       const pageNonce = nonce();
-      const html = renderPage({ email, servers: rows, now: Date.now(), nonce: pageNonce, notes });
+      const html = renderPage({
+        email,
+        servers: rows,
+        now: Date.now(),
+        nonce: pageNonce,
+        notes,
+        library: {
+          prod: rows.filter((row) => row.env === "prod").length,
+          dev: rows.filter((row) => row.env === "dev").length,
+        },
+      });
       return new Response(html, { status: 200, headers: htmlHeaders(pageNonce) });
     }
 
     if (pathname === "/ticket" && method === "POST") {
       return issueTicket(request, env, email);
+    }
+
+    if (pathname === "/cloud/count" && method === "GET") {
+      return cloudCount(env);
+    }
+
+    if (pathname === "/cloud/diff" && method === "GET") {
+      return cloudDiff(env);
     }
 
     return new Response("Not Found", { status: 404, headers: baseHeaders() });

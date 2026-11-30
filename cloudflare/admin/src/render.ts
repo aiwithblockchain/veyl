@@ -222,6 +222,9 @@ h1{margin:0;font-size:15px;line-height:22px;font-weight:600}
 .banner.warn{background:var(--state-warn-bg);color:var(--state-warn-text);border-bottom-color:var(--border-strong)}
 .banner.danger{background:var(--state-danger-bg);color:var(--state-danger-text);border-bottom-color:var(--border-strong)}
 .banner .sep{margin:0 8px;opacity:.55}
+.banner .cloud{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12px;
+  color:var(--text-2);white-space:nowrap}
+.cloud-list{margin:12px 0}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:13px;line-height:20px}
 thead th{height:36px;padding:0 14px;text-align:left;font-size:12px;line-height:16px;font-weight:500;
@@ -274,20 +277,31 @@ tbody tr.is-failed td{background:var(--surface-danger)}
 .ticket .err{color:var(--state-danger-text);background:var(--state-danger-bg);font-size:13px;line-height:20px;padding:6px 10px;border-radius:4px}
 `;
 
-function bannerHtml(counts: Counts): string {
-  if (counts.attention === 0) {
-    return `<div class="banner">待处理 0 台</div>`;
-  }
+export interface LibraryCounts {
+  prod: number;
+  dev: number;
+}
+
+function bannerHtml(counts: Counts, library: LibraryCounts): string {
   const parts = [`待处理 ${counts.attention} 台`];
   if (counts.gone > 0) parts.push(`云服务商已删除 ${counts.gone}`);
   if (counts.failed > 0) parts.push(`失败 ${counts.failed}`);
   if (counts.cert > 0) parts.push(`证书 ${counts.cert}`);
   if (counts.stale > 0) parts.push(`失联 ${counts.stale}`);
   if (counts.noVersion > 0) parts.push(`无版本 ${counts.noVersion}`);
-  const kind = counts.gone > 0 || counts.failed > 0 ? "danger" : "warn";
-  return `<div class="banner ${kind}">${parts
+  const kind =
+    counts.attention === 0 ? "" : counts.gone > 0 || counts.failed > 0 ? " danger" : " warn";
+  // 右侧是云上对账：库内台数免费常驻，核对按钮点了才调 DO。
+  const cloud =
+    `<span class="cloud">` +
+    `<span id="cloud-lib" data-total="${library.prod + library.dev}">库内 prod ${library.prod} · dev ${library.dev}</span>` +
+    `<span id="cloud-status"></span>` +
+    `<button type="button" class="btn" id="cloud-check">核对云上</button>` +
+    `<button type="button" class="btn" id="cloud-diff" hidden>找差异</button>` +
+    `</span>`;
+  return `<div class="banner${kind}">${parts
     .map((part, index) => (index === 0 ? part : `<span class="sep">·</span>${part}`))
-    .join("")}</div>`;
+    .join("")}${cloud}</div>`;
 }
 
 function rowHtml(server: LabelledServer, now: number): string {
@@ -343,6 +357,8 @@ export interface PageOptions {
   nonce: string;
   /** 读库失败或未绑定时的说明，按环境列一条。 */
   notes: string[];
+  /** 库内未销毁的台数，按环境分开；页面常驻显示，不需要任何外部调用。 */
+  library: LibraryCounts;
 }
 
 export function renderPage(options: PageOptions): string {
@@ -369,7 +385,8 @@ export function renderPage(options: PageOptions): string {
     <h1>Veyl 节点</h1>
     <p class="who"><span>已登录 <strong>${escapeHtml(options.email)}</strong></span><a href="/cdn-cgi/access/logout">退出</a></p>
   </div>
-  ${bannerHtml(counts)}
+  ${bannerHtml(counts, options.library)}
+  <div id="cloud-list" class="ticket cloud-list" hidden></div>
   <div class="scroll">
   <table id="servers">
     <thead><tr>

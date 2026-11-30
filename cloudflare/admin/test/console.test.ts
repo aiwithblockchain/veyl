@@ -336,6 +336,31 @@ describe("第一屏", () => {
     expect(body.indexOf("B-live")).toBeLessThan(body.indexOf("A-building"));
   });
 
+  it("横幅常驻库内台数：按环境分开，并带对账按钮", async () => {
+    const prod = new FakeDb();
+    const dev = new FakeDb();
+    const base = { account_id: "acct_1", destroyed_at: null };
+    prod.servers.push({ ...server({ id: "srv_p1", name: "P1" }), ...base });
+    dev.servers.push({ ...server({ id: "srv_d1", name: "D1" }), ...base });
+    dev.servers.push({ ...server({ id: "srv_d2", name: "D2" }), ...base });
+
+    const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(prod, dev));
+    const body = await res.text();
+
+    expect(body).toContain("库内 prod 1 · dev 2");
+    expect(body).toContain('data-total="3"');
+    expect(body).toContain("核对云上");
+  });
+
+  it("未配置 DO token：两个云上路由都回 not_configured", async () => {
+    const db = new FakeDb();
+    for (const path of ["/cloud/count", "/cloud/diff"]) {
+      const res = await worker.fetch(request(path, { jwt: await signAccessJwt() }), envWith(db));
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as { code: string }).code).toBe("not_configured");
+    }
+  });
+
   it("需要处理的排最上面：failed > 证书 > 失联 > 无版本 > 正常", async () => {
     const db = new FakeDb();
     const base = { account_id: "acct_1", destroyed_at: null };

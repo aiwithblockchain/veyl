@@ -154,6 +154,7 @@ function clientScript(): string {
     now: Date.now(),
     nonce: "test-nonce",
     notes: [],
+    library: { prod: 1, dev: 0 },
   });
   const open = html.indexOf("<script nonce=");
   return html.slice(html.indexOf(">", open) + 1, html.indexOf("</script>", open));
