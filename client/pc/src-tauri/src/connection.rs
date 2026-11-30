@@ -146,12 +146,15 @@ impl ConnectionManager {
     /// 只做「停隧道 + 还原 DNS」。正在飞的 start 由 `stop_with_deadline` 里的
     /// `cancel_launch` 作废；helper 若仍把那次 start 跑完，presence 租约会在
     /// 宽限期后兜底。
+    ///
+    /// **不发通知**：这时主线程正在销毁事件循环，任何回调（托盘图标、菜单、
+    /// 前端事件）都要跨线程回主线程，能把退出流程整条挂死。
     pub fn disconnect_blocking(&self) {
         self.begin_shutdown();
         let _ = self.session.stop_with_deadline(STOP_DEADLINE);
         let _ = self.session.restore_dns();
         let _ = self.session.flush_dns();
-        self.set_state(ConnectionState::Idle);
+        self.inner.lock().unwrap().state = ConnectionState::Idle;
     }
 
     /// 正在进行的连接数。退出流程用它判断「有没有还没落地的 connect」。
@@ -1176,6 +1179,26 @@ mod tests {
         assert_eq!(backend.stops.load(Ordering::SeqCst), 1, "同步收尾要停隧道");
         assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
         assert!(manager.closing.load(Ordering::SeqCst), "同步收尾也要拒新连接");
+    }
+
+    /// 退出路径上的同步收尾不能通知任何人：主线程正在销毁事件循环，
+    /// 回调里任何「回到主线程」的动作都会和退出流程互等。
+    #[test]
+    fn blocking_disconnect_does_not_notify_the_observer() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        let manager = manager(backend, &clash);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        manager.set_observer(Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        manager.disconnect_blocking();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "退出路径不该再发通知");
     }
 
     /// 本地状态还是 Idle，但后端已经在跑（刚点连接/接手的隧道）：断开必须真的停。

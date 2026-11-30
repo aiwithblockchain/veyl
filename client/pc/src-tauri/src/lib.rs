@@ -142,6 +142,7 @@ pub fn run() {
             }
             // 注意：Tauri 在回调返回后立刻 try_recv 取 Prevent，异步清理来不及；
             // 这条路径只用于「先拦住退出」，真正的收尾在下面的 Exit 里同步做。
+            eprintln!("veyl-cli: 收到退出请求，先拆隧道");
             api.prevent_exit();
             lifecycle::begin_shutdown(handle);
         }

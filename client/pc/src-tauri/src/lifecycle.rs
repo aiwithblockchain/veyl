@@ -7,8 +7,7 @@
 //! - 托盘更新会阻塞主线程，一律 `spawn_blocking` + 超时；
 //! - macOS 隐藏窗口时把激活策略切到 `Accessory`，显示时切回 `Regular`。
 
-use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -183,21 +182,21 @@ fn tray_icon(state: TrayState) -> tauri::Result<Image<'static>> {
 }
 
 /// 托盘图标的更新序号：后发起的更新才算数，快速切换时不会被旧任务盖回去。
-static TRAY_ICON_SEQ: Mutex<u64> = Mutex::new(0);
+///
+/// 必须是原子量、不能用互斥量：换图标要在阻塞线程里调 `set_icon_with_as_template`，
+/// 它会同步等主线程执行；而主线程在退出流程里也会调 `apply_tray_state`。
+/// 一旦主线程在等这把锁，就成了永久死锁（真机采样确认过）。
+static TRAY_ICON_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 换图标。Tauri 的 setter 会阻塞主线程，放到阻塞线程并限时。
 pub fn apply_tray_state(app: &AppHandle, state: TrayState) {
-    let seq = {
-        let mut latest = TRAY_ICON_SEQ.lock().unwrap_or_else(|p| p.into_inner());
-        *latest += 1;
-        *latest
-    };
+    let seq = TRAY_ICON_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let task = tauri::async_runtime::spawn_blocking(move || {
-            // 在锁里比较并设置：保证最后一次更新赢，不会出现「先发的后完成」。
-            let latest = TRAY_ICON_SEQ.lock().unwrap_or_else(|p| p.into_inner());
-            if seq != *latest {
+            // 更新前比较一次：最后一次更新赢，不会出现「先发的后完成」。
+            // 千万别在这里持锁去等主线程，否则会和退出流程互等。
+            if seq != TRAY_ICON_SEQ.load(Ordering::SeqCst) {
                 return;
             }
             if let Some(tray) = app.tray_by_id(TRAY_ID) {
@@ -242,6 +241,7 @@ pub fn request_quit(app: &AppHandle) {
     {
         return;
     }
+    eprintln!("veyl-cli: 菜单退出，先拆隧道");
     begin_shutdown(app);
 }
 
