@@ -84,8 +84,13 @@ fn on_menu_event(app: &AppHandle, id: &str) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<AppState>();
-                if let Err(error) = crate::commands::connect_active(&state).await {
-                    report_action_failure(&app, &error);
+                match crate::commands::connect_active(&state).await {
+                    // 已经连着同一套配置时 connect 会直接返回快照、不发状态变更；
+                    // 这里补发一次，界面才知道「这次动作成功了」，把旧错误条清掉。
+                    Ok(snapshot) => {
+                        let _ = app.emit("connection-changed", snapshot);
+                    }
+                    Err(error) => report_action_failure(&app, &error),
                 }
             });
         }
