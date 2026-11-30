@@ -1,30 +1,12 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentBridge, MyServerAccount, SyncIntervalMinutes } from "../agent/bridge";
+import type { AgentBridge, SyncIntervalMinutes } from "../agent/bridge";
 import { emptyRuntimeView } from "../agent/bridge";
 import { setLanguage } from "../i18n";
 import { Settings } from "./Settings";
 
 afterEach(cleanup);
-
-const signedInAccount: MyServerAccount = {
-  logged_in: true,
-  email: "me@example.com",
-  account_id: "acc_1",
-  device_id: "dev_1",
-  account_kind: "email",
-  session_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-};
-
-const deviceAccount: MyServerAccount = {
-  logged_in: false,
-  email: null,
-  account_id: null,
-  device_id: "dev_1",
-  account_kind: "device",
-  session_expires_at: null,
-};
 
 function makeBridge(): AgentBridge {
   return {
@@ -61,7 +43,7 @@ interface SyncProps {
   syncResultAt?: number | null;
   syncIntervalUnsaved?: boolean;
   lastSyncedAt?: number | null;
-  account?: MyServerAccount | null;
+  syncErrorText?: string | null;
 }
 
 function settingsElement({
@@ -73,7 +55,7 @@ function settingsElement({
   syncResultAt = null,
   syncIntervalUnsaved = false,
   lastSyncedAt = null,
-  account = signedInAccount,
+  syncErrorText = null,
 }: SyncProps = {}) {
   return (
     <Settings
@@ -88,7 +70,6 @@ function settingsElement({
       onRestoreNetwork={() => {}}
       onAskAi={() => {}}
       initialSection="network"
-      account={account}
       syncInterval={syncInterval}
       onSyncIntervalChange={onSyncIntervalChange}
       onSyncNow={onSyncNow}
@@ -97,6 +78,7 @@ function settingsElement({
       syncResultAt={syncResultAt}
       syncIntervalUnsaved={syncIntervalUnsaved}
       lastSyncedAt={lastSyncedAt}
+      syncErrorText={syncErrorText}
     />
   );
 }
@@ -105,33 +87,33 @@ function renderSettings(props: SyncProps = {}) {
   return render(settingsElement(props));
 }
 
-/** 同步行的状态文字：与「未保存」等左栏说明区分，只取右侧那一格。 */
+/** 刷新行的状态文字：与「未保存」等左栏说明区分，只取右侧那一格。 */
 function syncStatus(): string {
-  const row = screen.getByText("节点配置同步").closest(".settings-row");
+  const row = screen.getByText("节点刷新").closest(".settings-row");
   return row
     ? (row.querySelector(".settings-row__aside .settings-row__value")?.textContent ??
         "")
     : "";
 }
 
-describe("设置 › 节点配置同步", () => {
-  it("渲染行、六个间隔档位与立即同步按钮", () => {
+describe("设置 › 节点刷新", () => {
+  it("渲染行、六个间隔档位与立即刷新按钮", () => {
     renderSettings({ onSyncIntervalChange: () => {}, onSyncNow: () => {} });
 
-    expect(screen.getByText("节点配置同步")).toBeTruthy();
-    const select = screen.getByLabelText("同步间隔") as HTMLSelectElement;
+    expect(screen.getByText("节点刷新")).toBeTruthy();
+    const select = screen.getByLabelText("刷新间隔") as HTMLSelectElement;
     expect(select.value).toBe("360");
     expect(
       Array.from(select.options).map((option) => option.textContent),
     ).toEqual(["手动", "2 小时", "4 小时", "6 小时", "10 小时", "24 小时"]);
-    expect(screen.getByRole("button", { name: "立即同步" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "立即刷新" })).toBeTruthy();
   });
 
   it("切换间隔只回调新值", () => {
     const onSyncIntervalChange = vi.fn();
     renderSettings({ onSyncIntervalChange, onSyncNow: () => {} });
 
-    fireEvent.change(screen.getByLabelText("同步间隔"), {
+    fireEvent.change(screen.getByLabelText("刷新间隔"), {
       target: { value: "120" },
     });
 
@@ -139,21 +121,21 @@ describe("设置 › 节点配置同步", () => {
     expect(onSyncIntervalChange).toHaveBeenCalledWith(120);
   });
 
-  it("同步中只按钮写「同步中…」，值槽保留上一次的时间", () => {
+  it("刷新中只按钮写「刷新中…」，值槽不显示时间", () => {
     renderSettings({
       onSyncIntervalChange: () => {},
       onSyncNow: () => {},
       syncBusy: true,
     });
 
-    expect(syncStatus()).toBe("尚未同步");
+    expect(syncStatus()).toBe("");
     expect(
-      (screen.getByRole("button", { name: "同步中…" }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: "刷新中…" }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
   });
 
-  it("同步中不覆盖已有的成功时间", () => {
+  it("刷新中不覆盖已有的成功时间", () => {
     renderSettings({
       onSyncIntervalChange: () => {},
       onSyncNow: () => {},
@@ -161,68 +143,46 @@ describe("设置 › 节点配置同步", () => {
       lastSyncedAt: Date.now(),
     });
 
-    expect(syncStatus()).toBe("刚刚同步");
+    expect(syncStatus()).toBe("刚刚刷新");
     expect(
-      (screen.getByRole("button", { name: "同步中…" }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: "刷新中…" }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
   });
 
-  it("点「立即同步」触发 onSyncNow", () => {
+  it("点「立即刷新」触发 onSyncNow", () => {
     const onSyncNow = vi.fn();
     renderSettings({ onSyncIntervalChange: () => {}, onSyncNow });
 
-    fireEvent.click(screen.getByRole("button", { name: "立即同步" }));
+    fireEvent.click(screen.getByRole("button", { name: "立即刷新" }));
 
     expect(onSyncNow).toHaveBeenCalledTimes(1);
   });
 
-  it("账户还没读回来：按钮禁用，值槽保持「尚未同步」", () => {
+  it("未登录也不禁用：种子与公开节点不依赖登录", () => {
     const onSyncNow = vi.fn();
-    renderSettings({
-      account: null,
-      onSyncIntervalChange: () => {},
-      onSyncNow,
-    });
+    renderSettings({ onSyncIntervalChange: () => {}, onSyncNow });
 
-    expect(syncStatus()).toBe("尚未同步");
     const button = screen.getByRole("button", {
-      name: "立即同步",
+      name: "立即刷新",
     }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
+    expect(button.disabled).toBe(false);
     fireEvent.click(button);
-    expect(onSyncNow).not.toHaveBeenCalled();
+    expect(onSyncNow).toHaveBeenCalledTimes(1);
   });
 
-  it("未登录：行内说明登录后才会同步，点按钮不发请求", () => {
-    const onSyncNow = vi.fn();
-    renderSettings({
-      account: deviceAccount,
-      onSyncIntervalChange: () => {},
-      onSyncNow,
-    });
-
-    expect(syncStatus()).toBe("登录后才会同步");
-    const button = screen.getByRole("button", {
-      name: "立即同步",
-    }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    fireEvent.click(button);
-    expect(onSyncNow).not.toHaveBeenCalled();
-  });
-
-  it("同步成功：结果 ok 且时间推进后显示「刚刚同步」", () => {
+  it("刷新成功：时间推进后显示「刚刚刷新」", () => {
     const onSyncNow = vi.fn();
     const { rerender } = renderSettings({
       onSyncIntervalChange: () => {},
       onSyncNow,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "立即同步" }));
+    fireEvent.click(screen.getByRole("button", { name: "立即刷新" }));
     rerender(
       settingsElement({ onSyncIntervalChange: () => {}, onSyncNow, syncBusy: true }),
     );
-    expect(syncStatus()).toBe("尚未同步");
+    expect(syncStatus()).toBe("");
 
     rerender(
       settingsElement({
@@ -233,32 +193,32 @@ describe("设置 › 节点配置同步", () => {
         syncResultAt: Date.now(),
       }),
     );
-    expect(syncStatus()).toBe("刚刚同步");
+    expect(syncStatus()).toBe("刚刚刷新");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("同步失败：结果 error 时给一行可读错误，成功后清掉", () => {
+  it("刷新失败：一行说清哪类失败，成功后清掉", () => {
     const onSyncNow = vi.fn();
     const { rerender } = renderSettings({
       onSyncIntervalChange: () => {},
       onSyncNow,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "立即同步" }));
-    rerender(
-      settingsElement({ onSyncIntervalChange: () => {}, onSyncNow, syncBusy: true }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "立即刷新" }));
     rerender(
       settingsElement({
         onSyncIntervalChange: () => {},
         onSyncNow,
         syncResult: "error",
         syncResultAt: Date.now(),
+        syncErrorText: "公开节点刷新失败，稍后再试",
       }),
     );
 
-    expect(screen.getByRole("alert").textContent).toBe("同步失败，稍后再试");
-    expect(syncStatus()).toBe("尚未同步");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "公开节点刷新失败，稍后再试",
+    );
+    expect(syncStatus()).toBe("");
 
     rerender(
       settingsElement({
@@ -270,6 +230,17 @@ describe("设置 › 节点配置同步", () => {
       }),
     );
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("没有具体原因时退回通用失败文案", () => {
+    renderSettings({
+      onSyncIntervalChange: () => {},
+      onSyncNow: () => {},
+      syncResult: "error",
+      syncResultAt: Date.now(),
+    });
+
+    expect(screen.getByRole("alert").textContent).toBe("刷新失败，稍后再试");
   });
 
   it("间隔写库失败时行内标「未保存」", () => {
@@ -288,17 +259,17 @@ describe("设置 › 节点配置同步", () => {
     expect(screen.queryByText("未保存")).toBeNull();
   });
 
-  it("从未同步时显示「尚未同步」", () => {
+  it("从未成功过：值槽不显示时间", () => {
     renderSettings({
       onSyncIntervalChange: () => {},
       onSyncNow: () => {},
       lastSyncedAt: null,
     });
 
-    expect(screen.getByText("尚未同步")).toBeTruthy();
+    expect(syncStatus()).toBe("");
   });
 
-  it("有过成功同步时显示两位时分（跟随应用语言）", () => {
+  it("有过成功刷新时显示两位时分（跟随应用语言）", () => {
     setLanguage("zh");
     const at = new Date(2026, 10, 22, 9, 5).getTime();
     renderSettings({
@@ -311,6 +282,6 @@ describe("设置 › 节点配置同步", () => {
       hour: "2-digit",
       minute: "2-digit",
     });
-    expect(screen.getByText(`最近同步 ${expected}`)).toBeTruthy();
+    expect(screen.getByText(`最近刷新 ${expected}`)).toBeTruthy();
   });
 });

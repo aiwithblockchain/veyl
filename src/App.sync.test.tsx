@@ -141,19 +141,19 @@ async function waitForShell() {
   await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
 }
 
-/** 打开设置 › 连接，拿「立即同步」。 */
+/** 打开设置 › 连接，拿「立即刷新」。 */
 async function openSyncRow() {
   fireEvent.click(screen.getByRole("button", { name: "设置" }));
   const settings = await screen.findByRole("dialog", { name: "设置" });
   fireEvent.click(within(settings).getByRole("tab", { name: "连接" }));
-  await within(settings).findByText("节点配置同步");
-  return within(settings).getByRole("button", { name: "立即同步" });
+  await within(settings).findByText("节点刷新");
+  return within(settings).getByRole("button", { name: "立即刷新" });
 }
 
 async function openSyncSelect(): Promise<HTMLSelectElement> {
   const settings = await screen.findByRole("dialog", { name: "设置" });
   return within(settings).getByRole("combobox", {
-    name: "同步间隔",
+    name: "刷新间隔",
   }) as HTMLSelectElement;
 }
 
@@ -171,7 +171,7 @@ function change(name: string): ServerSyncChanged {
   };
 }
 
-describe("节点配置同步", () => {
+describe("节点刷新", () => {
   it("手动同步：单台提示节点名", async () => {
     intervalMinutes = 0;
     syncImpl = async () => ({
@@ -237,7 +237,7 @@ describe("节点配置同步", () => {
     expect(await within(rail).findByRole("button", { name: /新加坡 1/ })).toBeTruthy();
   }, 15_000);
 
-  it("同步期间「立即同步」禁用", async () => {
+  it("同步期间「立即刷新」禁用", async () => {
     intervalMinutes = 0;
     let resolve!: (value: SyncResult) => void;
     syncImpl = () =>
@@ -388,7 +388,7 @@ describe("节点配置同步", () => {
     const settings = await screen.findByRole("dialog", { name: "设置" });
     fireEvent.click(within(settings).getByRole("tab", { name: "连接" }));
     const select = (await within(settings).findByRole("combobox", {
-      name: "同步间隔",
+      name: "刷新间隔",
     })) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "120" } });
     await waitFor(() =>
@@ -423,7 +423,7 @@ describe("节点配置同步", () => {
     const settings = await screen.findByRole("dialog", { name: "设置" });
     fireEvent.click(within(settings).getByRole("tab", { name: "连接" }));
     const select = (await within(settings).findByRole("combobox", {
-      name: "同步间隔",
+      name: "刷新间隔",
     })) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "240" } });
     await waitFor(() =>
@@ -594,7 +594,7 @@ describe("节点配置同步", () => {
     const select = await openSyncSelect();
 
     fireEvent.change(select, { target: { value: "240" } });
-    await waitFor(() => expect(toastText()).toBe("同步间隔保存失败"));
+    await waitFor(() => expect(toastText()).toBe("刷新间隔保存失败"));
     // 回退到读取到的旧档位，并标未保存。
     expect(select.value).toBe("120");
     expect(screen.getByText("未保存")).toBeTruthy();

@@ -245,7 +245,7 @@ describe("端口行编辑态", () => {
     beginEdit();
     fireEvent.change(input(), { target: { value: "8081" } });
 
-    fireEvent.click(screen.getByText("更新试用节点"));
+    fireEvent.click(screen.getByText("节点刷新"));
 
     expect(input().value).toBe("8081");
     expect(screen.getByRole("button", { name: /保存/ })).toBeTruthy();
@@ -535,9 +535,8 @@ describe("连接页其它行", () => {
     expect(within(firstRow).queryByRole("button", { name: "复制" })).toBeNull();
   });
 
-  it("免费节点摘要不再写「Veyl 提供的」", async () => {
+  it("不再单列试用节点行", async () => {
     renderHarness({ bridge: makeBridge().bridge });
-    const row = document.querySelector(".seed-refresh") as HTMLElement;
-    expect(within(row).queryByText(/Veyl 提供的/)).toBeNull();
+    expect(document.querySelector(".seed-refresh")).toBeNull();
   });
 });

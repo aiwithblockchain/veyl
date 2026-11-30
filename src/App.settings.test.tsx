@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { getAgentBridge } from "./agent";
-import type { LlmProvider } from "./agent/bridge";
+import type { DefaultProfileStatus, LlmProvider } from "./agent/bridge";
 import { AGENT_EVENTS, CONTRACT_VERSION } from "./agent/protocol";
 import type {
   AgentEvent,
@@ -392,7 +392,7 @@ describe("settings-point（AI 指路）", () => {
   }, 15_000);
 });
 
-describe("设置页试用节点到期", () => {
+describe("设置页不再单列试用节点", () => {
   const EXPIRED = {
     state: "expired" as const,
     started_at: new Date(0).toISOString(),
@@ -400,66 +400,19 @@ describe("设置页试用节点到期", () => {
     remaining_ms: 0,
     seed_node_count: 0,
   };
-  const ACTIVE = {
-    state: "active" as const,
-    started_at: new Date(0).toISOString(),
-    expires_at: new Date(7 * 86_400_000).toISOString(),
-    remaining_ms: 7 * 86_400_000,
-    seed_node_count: 1,
-  };
 
-  function trialRow(): HTMLElement {
-    return screen
-      .getByText("更新试用节点", { selector: ".settings-row__label" })
-      .closest(".settings-row") as HTMLElement;
-  }
-
-  it("读到 expired 后打开设置：该行只有过期文案，没有按钮", async () => {
+  it("连接页只留「节点刷新」一行，没有「更新试用节点」", async () => {
     vi.spyOn(bridge, "trialStatus").mockResolvedValue(EXPIRED);
     render(<App />);
     await waitFor(() => expect(bridge.trialStatus).toHaveBeenCalled());
 
     fireEvent.click(await screen.findByRole("button", { name: "设置" }));
     fireEvent.click(await screen.findByRole("tab", { name: "连接" }));
-    await screen.findByText("更新试用节点");
+    await screen.findByText("节点刷新");
 
-    expect(
-      trialRow().querySelector(".settings-row__value")?.textContent,
-    ).toBe("试用节点已过期");
-    expect(within(trialRow()).queryByRole("button", { name: "检查更新" })).toBeNull();
-  }, 15_000);
-
-  it("设置页已打开时收到 trial-expired 事件：行立即转过期态", async () => {
-    vi.spyOn(bridge, "trialStatus")
-      .mockResolvedValueOnce(ACTIVE)
-      .mockResolvedValue(EXPIRED);
-    render(<App />);
-    await waitFor(() => expect(bridge.trialStatus).toHaveBeenCalled());
-
-    fireEvent.click(await screen.findByRole("button", { name: "设置" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "连接" }));
-    await screen.findByText("更新试用节点");
-    expect(within(trialRow()).getByRole("button", { name: "检查更新" })).toBeTruthy();
-
-    act(() => {
-      emit({
-        name: AGENT_EVENTS.trialExpired,
-        payload: {
-          contract_version: CONTRACT_VERSION,
-          ended_at: new Date().toISOString(),
-          removed_node_count: 0,
-          disconnected: false,
-          emitted_at: "",
-        },
-      });
-    });
-
-    await waitFor(() =>
-      expect(
-        trialRow().querySelector(".settings-row__value")?.textContent,
-      ).toBe("试用节点已过期"),
-    );
-    expect(within(trialRow()).queryByRole("button", { name: "检查更新" })).toBeNull();
+    expect(screen.queryByText("更新试用节点")).toBeNull();
+    expect(screen.queryByText("试用节点已过期")).toBeNull();
+    expect(screen.getByRole("button", { name: "立即刷新" })).toBeTruthy();
   }, 15_000);
 });
 
@@ -555,4 +508,167 @@ describe("余额刷新的门禁（App 接线）", () => {
     expect(wallet.mock.calls.length).toBe(before + 1);
   });
 
+});
+
+describe("节点刷新（App 接线，三类独立）", () => {
+  const ACCOUNT = {
+    logged_in: true,
+    email: "me@example.com",
+    account_id: "acc_1",
+    device_id: "dev_1",
+    account_kind: "email" as const,
+    session_expires_at: null,
+  };
+
+  function profile(over: Partial<DefaultProfileStatus> = {}): DefaultProfileStatus {
+    return {
+      packageId: "veyl_seed",
+      version: "3",
+      appliedAt: new Date(Date.now() - 3_600_000).toISOString(),
+      newVersionAvailable: false,
+      nodeCount: 1,
+      checkedAt: new Date(Date.now() - 3_600_000).toISOString(),
+      source: "network",
+      changed: false,
+      reason: null,
+      added: 0,
+      removed: 0,
+      ...over,
+    };
+  }
+
+  function mockRefresh({
+    consented,
+  }: {
+    consented: boolean;
+  }) {
+    vi.spyOn(bridge, "myServerAccount").mockResolvedValue(ACCOUNT);
+    // 登录态要和账户命令链路自洽：钱包 / 列表都不能回 auth 错误，否则 hook 会自行登出。
+    vi.spyOn(bridge, "myServerWallet").mockResolvedValue({
+      balance_cents: 5000,
+      currency: "usd",
+      denominations_cents: [1200, 2400, 3600, 4800],
+      updated_at: new Date().toISOString(),
+    });
+    vi.spyOn(bridge, "myServerList").mockResolvedValue({ servers: [] });
+    // 关掉定时同步的启动首轮：只验证手动刷新这一条路径。
+    vi.spyOn(bridge, "serverSyncIntervalGet").mockResolvedValue({ minutes: 0 });
+    const sync = vi
+      .spyOn(bridge, "myServerSync")
+      .mockResolvedValue({ servers: [], changed: [], failed: [] });
+    const seed = vi
+      .spyOn(bridge, "defaultProfileRefresh")
+      .mockResolvedValue(profile({ checkedAt: null }));
+    vi.spyOn(bridge, "defaultProfileStatus").mockResolvedValue(
+      profile({ checkedAt: null }),
+    );
+    vi.spyOn(bridge, "communityNodesStatus").mockResolvedValue({
+      consented,
+      node_count: 0,
+      checked_at: null,
+      source: "https://radarhub.top/sing-box.json",
+    });
+    const community = vi
+      .spyOn(bridge, "communityNodesRefresh")
+      .mockResolvedValue({ state: "unchanged", node_count: 0 });
+    return { sync, seed, community };
+  }
+
+  async function openRefresh(): Promise<HTMLButtonElement> {
+    // 等登录态真正落到 myServers 状态里，再点刷新。
+    await screen.findByRole("button", { name: /me@example\.com/ });
+    fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "连接" }));
+    return (await screen.findByRole("button", {
+      name: "立即刷新",
+    })) as HTMLButtonElement;
+  }
+
+  function refreshRow(): HTMLElement {
+    return screen.getByText("节点刷新").closest(".settings-row") as HTMLElement;
+  }
+
+  function refreshValue(): string {
+    return (
+      refreshRow().querySelector(".settings-row__aside .settings-row__value")
+        ?.textContent ?? ""
+    );
+  }
+
+  it("三类各失败一次：一行说清三处", async () => {
+    const { sync, seed, community } = mockRefresh({ consented: true });
+    sync.mockRejectedValue({ code: "INTERNAL", message: "" });
+    seed.mockResolvedValue(profile({ reason: "offline" }));
+    community.mockResolvedValue({
+      state: "offline",
+      cached: false,
+      message: "",
+      reason: "offline",
+    });
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+
+    const alert = await within(refreshRow()).findByRole("alert");
+    expect(alert.textContent).toContain("服务器节点");
+    expect(alert.textContent).toContain("试用节点");
+    expect(alert.textContent).toContain("公开节点");
+  }, 15_000);
+
+  it("trial_expired 静默跳过，不算失败", async () => {
+    const { seed } = mockRefresh({ consented: false });
+    seed.mockRejectedValue({
+      code: "PRECONDITION_FAILED",
+      message: "",
+      details: { reason: "trial_expired" },
+    });
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+    await waitFor(() => expect(seed).toHaveBeenCalledTimes(1));
+
+    expect(within(refreshRow()).queryByRole("alert")).toBeNull();
+  }, 15_000);
+
+  it("未同意公开节点：不发 community_nodes_refresh", async () => {
+    const { sync, community } = mockRefresh({ consented: false });
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+    await waitFor(() => expect(sync.mock.calls.length).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(refreshValue()).not.toBe(""));
+
+    expect(community).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("全部失败时不更新最近刷新时间", async () => {
+    const { sync, seed, community } = mockRefresh({ consented: true });
+    sync.mockRejectedValue({ code: "INTERNAL", message: "" });
+    seed.mockResolvedValue(profile({ reason: "invalid_content" }));
+    community.mockResolvedValue({
+      state: "offline",
+      cached: false,
+      message: "",
+      reason: "offline",
+    });
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+    await within(refreshRow()).findByRole("alert");
+
+    expect(refreshValue()).toBe("");
+  }, 15_000);
+
+  it("全部成功：三类都跑到，最近刷新写成刚刚", async () => {
+    const { sync, seed, community } = mockRefresh({ consented: true });
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+    await waitFor(() => expect(refreshValue()).toBe("刚刚刷新"));
+
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(seed).toHaveBeenCalledTimes(1);
+    expect(community).toHaveBeenCalledTimes(1);
+    expect(within(refreshRow()).queryByRole("alert")).toBeNull();
+  }, 15_000);
 });

@@ -428,6 +428,19 @@ export default function App() {
   // 读/写的迟到响应不能覆盖用户刚选的档位：只认最新一次写入。
   const syncIntervalTouchedRef = useRef(false);
   const syncIntervalWriteSeqRef = useRef(0);
+  // 节点刷新：三类各自独立，任一项失败不挡其它；行内只给一句失败提示。
+  const [nodeRefreshBusy, setNodeRefreshBusy] = useState(false);
+  const nodeRefreshBusyRef = useRef(false);
+  const [nodeRefreshAt, setNodeRefreshAt] = useState<number | null>(null);
+  const [nodeRefreshError, setNodeRefreshError] = useState<string | null>(null);
+  /** 不是失败、但也没得刷时的说明（未登录 + 试用过期 + 未同意公开节点）。 */
+  const [nodeRefreshInfo, setNodeRefreshInfo] = useState<string | null>(null);
+  const [nodeRefreshResult, setNodeRefreshResult] = useState<
+    "ok" | "error" | null
+  >(null);
+  const [nodeRefreshResultAt, setNodeRefreshResultAt] = useState<number | null>(
+    null,
+  );
   // 当前服务商的显示名；未配置或读取失败时为空，由助手头部决定回退文案。
   const [aiProviderName, setAiProviderName] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -1144,6 +1157,13 @@ export default function App() {
             .communityNodesStatus()
             .then(setCommunity)
             .catch(() => {});
+        }
+        // 「最近刷新」取三类里最近一次成功：后台把种子 / 公开节点换掉也算。
+        if (
+          event.payload.reason === "seed_refreshed" ||
+          event.payload.reason === "community_refreshed"
+        ) {
+          setNodeRefreshAt(Date.now());
         }
       }
       if (event.name === AGENT_EVENTS.askUserQuestion) {
@@ -2234,6 +2254,108 @@ export default function App() {
     }
   };
 
+  /** 节点刷新：我的服务器 / 官方试用 / 公开节点各自独立，谁也挡不住谁。 */
+  const handleNodeRefresh = async () => {
+    if (nodeRefreshBusyRef.current) return;
+    nodeRefreshBusyRef.current = true;
+    setNodeRefreshBusy(true);
+    setNodeRefreshError(null);
+    setNodeRefreshInfo(null);
+    const failures: string[] = [];
+    let anySuccess = false;
+
+    const jobs: Array<Promise<void>> = [];
+    // 与 useServerSync 的 enabled 同一判据：登录且会话有效才同步服务器。
+    const runServer = myServers.loggedIn;
+    // 过期就不再打扰后端：种子闸门只会回 trial_expired。
+    const runSeed = trial?.state !== "expired";
+    const runCommunity = community?.consented === true;
+
+    // 我的服务器：只有登录才跑；未登录跳过，不算失败。
+    if (runServer) {
+      jobs.push(
+        (async () => {
+          const ok = await serverSync.syncNow();
+          if (ok) anySuccess = true;
+          else failures.push(translate("settings.sync.partServer"));
+        })(),
+      );
+    }
+
+    // 官方试用：过期不提交任务；任何非空 reason 都照实报失败。
+    if (runSeed) {
+      jobs.push(
+        (async () => {
+          try {
+            const status = await bridge.defaultProfileRefresh();
+            if (status.reason !== null) {
+              failures.push(translate("settings.sync.partSeed"));
+            } else {
+              anySuccess = true;
+            }
+            void refreshDefaultProfile();
+          } catch (error) {
+            if (toBridgeError(error).details?.reason !== "trial_expired") {
+              failures.push(translate("settings.sync.partSeed"));
+            }
+          }
+        })(),
+      );
+    }
+
+    // 公开节点：同意才请求。
+    if (runCommunity) {
+      jobs.push(
+        (async () => {
+          try {
+            const result = await bridge.communityNodesRefresh();
+            if (result.state === "offline") {
+              failures.push(translate("settings.sync.partCommunity"));
+            } else {
+              anySuccess = true;
+              if (result.state === "updated") {
+                setCommunityNotice(communityUpdatedNotice(result));
+              }
+            }
+          } catch {
+            failures.push(translate("settings.sync.partCommunity"));
+          }
+          try {
+            setCommunity(await bridge.communityNodesStatus());
+          } catch {
+            // 状态读不到不影响本次刷新结论。
+          }
+        })(),
+      );
+    }
+
+    // 三类都没条件跑：不要静默成功，说清楚现在没得刷。
+    if (jobs.length === 0) {
+      setNodeRefreshInfo(translate("settings.sync.nothing"));
+      setNodeRefreshResult("ok");
+      setNodeRefreshResultAt(Date.now());
+      nodeRefreshBusyRef.current = false;
+      setNodeRefreshBusy(false);
+      return;
+    }
+
+    await Promise.all(jobs);
+
+    const at = Date.now();
+    if (anySuccess) setNodeRefreshAt(at);
+    setNodeRefreshResult(failures.length > 0 ? "error" : "ok");
+    setNodeRefreshResultAt(at);
+    setNodeRefreshError(
+      failures.length > 0
+        ? translate("settings.sync.failedParts", {
+            parts: failures.join(translate("settings.sync.partsSep")),
+          })
+        : null,
+    );
+    nodeRefreshBusyRef.current = false;
+    setNodeRefreshBusy(false);
+  };
+
   /** 打开「添加节点」：先清掉编辑态，避免复用上一次的节点。 */
   const openAddNode = () => {
     setEditingNode(null);
@@ -3090,6 +3212,19 @@ export default function App() {
     return <div className="app-boot" aria-hidden />;
   }
 
+  // 最近刷新取四者最大：手动刷新、定时服务器同步、种子检查、公开节点检查。
+  const refreshCandidates = [
+    nodeRefreshAt,
+    serverSync.lastSyncedAt,
+    defaultProfile?.checkedAt ? Date.parse(defaultProfile.checkedAt) : Number.NaN,
+    community?.checked_at ? Date.parse(community.checked_at) : Number.NaN,
+  ].filter((value): value is number => Number.isFinite(value));
+  const lastRefreshAt =
+    refreshCandidates.length > 0 ? Math.max(...refreshCandidates) : null;
+  // 结果按时间取更晚者：手动刷新之后，服务器定时同步的失败仍能显示。
+  const nodeResultLater =
+    (nodeRefreshResultAt ?? 0) >= (serverSync.lastResultAt ?? 0);
+
   return (
     <div style={appStyle} className={`app ${destination === "servers" ? "" : "app--solo"}`.trim()}>
       <nav className="activity" aria-label={t("activity.navAria")}>
@@ -3556,7 +3691,6 @@ export default function App() {
         routingMode={activeRoutingMode}
         onSetRoutingMode={handleSetRoutingMode}
         onConnectModeChanged={() => vpn.reload()}
-        trial={trial}
         assistant={aiPanel}
         onConsultingChange={setSettingsConsulting}
         onConsultAi={askAiInPanel}
@@ -3569,16 +3703,19 @@ export default function App() {
           };
         }}
         point={settingsPoint}
-        account={myServers.account}
         trapPaused={aiRequiredOpen}
         syncInterval={syncInterval ?? 360}
         syncIntervalUnsaved={syncIntervalUnsaved}
         onSyncIntervalChange={changeSyncInterval}
-        onSyncNow={() => void serverSync.syncNow()}
-        syncBusy={serverSync.busy}
-        lastSyncedAt={serverSync.lastSyncedAt}
-        syncResult={serverSync.lastResult}
-        syncResultAt={serverSync.lastResultAt}
+        onSyncNow={() => void handleNodeRefresh()}
+        syncBusy={nodeRefreshBusy || serverSync.busy}
+        lastSyncedAt={lastRefreshAt}
+        syncResult={nodeResultLater ? nodeRefreshResult : serverSync.lastResult}
+        syncResultAt={
+          nodeResultLater ? nodeRefreshResultAt : serverSync.lastResultAt
+        }
+        syncErrorText={nodeResultLater ? nodeRefreshError : null}
+        syncInfoText={nodeRefreshInfo}
       />
 
       {mobileExportOpen ? (
