@@ -526,9 +526,21 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // which is already set by the time the first attempt happens.
     let mut ip_cert_retry_at: Option<tokio::time::Instant> = None;
 
+    // Create the signal streams once, before the loop: tokio never restores the
+    // default action once a handler is installed, and a signal that arrives
+    // with no live stream is dropped. A stream owned here survives every
+    // `select!`, so a SIGTERM landing inside a slow branch (a report, a leaf
+    // request) is buffered and handled on the next iteration instead of lost.
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut sigterm = signal(SignalKind::terminate()).ok();
+    let mut sigint = signal(SignalKind::interrupt()).ok();
+    if sigterm.is_none() {
+        tracing::warn!("cannot listen for SIGTERM; only Ctrl-C will flush and exit");
+    }
+
     loop {
         tokio::select! {
-            _ = shutdown_signal() => {
+            _ = shutdown_signal(&mut sigterm, &mut sigint) => {
                 tracing::info!("shutting down");
                 // systemd sends SIGTERM and then kills the process, so the
                 // last window gets one bounded attempt to reach the disk and a
@@ -705,23 +717,35 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     Ok(())
 }
 
-/// Wait for SIGTERM (what `systemctl stop`/`restart`/`reboot` sends) or SIGINT
-/// (Ctrl-C in a console). Waiting on `ctrl_c` alone let systemd kill the
-/// process before the last metering window was written.
-async fn shutdown_signal() {
-    use tokio::signal::unix::{signal, SignalKind};
-    match signal(SignalKind::terminate()) {
-        Ok(mut terminate) => {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = tokio::signal::ctrl_c() => {}
-            }
+/// Resolve when SIGTERM (what `systemctl stop`/`restart`/`reboot` sends) or
+/// SIGINT (Ctrl-C in a console) is delivered. The streams are borrowed, never
+/// created here: recreating them per iteration dropped any signal that arrived
+/// during a slow branch body, and tokio would not fall back to the default
+/// action either, so the systemd stop got swallowed instead of flushing.
+async fn shutdown_signal(
+    terminate: &mut Option<tokio::signal::unix::Signal>,
+    interrupt: &mut Option<tokio::signal::unix::Signal>,
+) {
+    // Both streams could not be installed (practically never): the Ctrl-C
+    // handler is the only remaining way to notice a stop at all.
+    if terminate.is_none() && interrupt.is_none() {
+        let _ = tokio::signal::ctrl_c().await;
+        return;
+    }
+    tokio::select! {
+        _ = recv(terminate) => {}
+        _ = recv(interrupt) => {}
+    }
+}
+
+/// Await one delivery on a stream that may not exist; a missing stream never
+/// resolves, which leaves the other branch in charge.
+async fn recv(stream: &mut Option<tokio::signal::unix::Signal>) {
+    match stream {
+        Some(stream) => {
+            stream.recv().await;
         }
-        // The handler could not be installed; Ctrl-C alone still works.
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot listen for SIGTERM; waiting for Ctrl-C only");
-            let _ = tokio::signal::ctrl_c().await;
-        }
+        None => std::future::pending().await,
     }
 }
 
