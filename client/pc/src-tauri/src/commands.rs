@@ -54,6 +54,9 @@ fn preview_params() -> ConnectParams {
     ConnectParams {
         clash_port: port,
         clash_secret: secret,
+        mode: crate::models::ConnectMode::Tun,
+        scope: crate::models::TrafficScope::Smart,
+        mixed_port: None,
     }
 }
 
@@ -167,6 +170,8 @@ fn commit(
         sync_error,
         created_at: now_millis(),
         kernel_check: prepared.kernel,
+        connect_mode: crate::models::ConnectMode::Tun,
+        traffic_scope: crate::models::TrafficScope::Smart,
     };
     store.upsert(&profile)?;
     Ok(profile)
@@ -317,6 +322,8 @@ pub async fn import_file(state: &AppState, path: &str) -> AppResult<Profile> {
 }
 
 pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
+    // 自动同步与手动刷新共用这一条路径：同一时刻只刷一份，避免两次写入交叉。
+    let _serial = state.sync_lock.lock().await;
     let profile = state
         .store
         .get(id)?
@@ -328,11 +335,14 @@ pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
     }
 
     let Some(raw_url) = secret_get(state.secrets.clone(), id).await? else {
+        // 本地读不到链接，不等于「令牌失效」：密钥后端换了、数据目录被动过都会这样。
+        // 标 Failed（而不是 Unauthorized）让自动刷新下一轮再试，凭据恢复后能自愈；
+        // 真的 401 走下面的 FetchOutcome::Unauthorized，那条才停自动刷新。
         return mark_sync(
             state,
             profile,
-            SyncState::Unauthorized,
-            Some("这台机器上没有这条订阅的链接，请重新粘贴导入".to_string()),
+            SyncState::Failed,
+            Some("这台机器上读不到这条订阅的链接；重新粘贴一次可恢复".to_string()),
         );
     };
 
@@ -351,7 +361,12 @@ pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
     match fetch::fetch_profile(&state.http, &url).await {
         FetchOutcome::Ok(body) => match prepare(state, &body).await {
             Ok(prepared) => {
-                let mut updated = profile;
+                // 拉取最长 20 秒，这期间用户可能改了名、甚至删了这份配置。
+                // 写之前以磁盘为准：只剩同步字段可以覆盖，别把旧快照整份盖回去。
+                let Some(mut updated) = state.store.get(id)? else {
+                    return Err(AppError::not_found("这套配置已经不存在了")
+                        .with_hint("刷新列表。"));
+                };
                 let raw_text = serde_json::to_string(&prepared.raw)
                     .map_err(|error| AppError::internal(error.to_string()))?;
                 state.store.write_raw(id, &raw_text)?;
@@ -407,20 +422,25 @@ pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
 
 fn mark_sync(
     state: &AppState,
-    mut profile: Profile,
+    profile: Profile,
     sync_state: SyncState,
     sync_error: Option<String>,
 ) -> AppResult<Profile> {
-    profile.sync_state = sync_state;
-    profile.sync_error = sync_error.map(|text| {
+    // 与成功分支同一个理由：拉取期间用户可能改过名字或删掉了这份配置，
+    // 只覆盖同步字段，别的以磁盘为准。
+    let Some(mut current) = state.store.get(&profile.id)? else {
+        return Err(AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"));
+    };
+    current.sync_state = sync_state;
+    current.sync_error = sync_error.map(|text| {
         if text.chars().count() > MAX_SYNC_ERROR_CHARS {
             text.chars().take(MAX_SYNC_ERROR_CHARS).collect::<String>() + "…"
         } else {
             text
         }
     });
-    state.store.upsert(&profile)?;
-    Ok(profile)
+    state.store.upsert(&current)?;
+    Ok(current)
 }
 
 pub fn rename(state: &AppState, id: &str, name: &str) -> AppResult<Profile> {
@@ -446,7 +466,7 @@ pub fn detail(state: &AppState, id: &str) -> AppResult<ProfileDetail> {
         .store
         .get(id)?
         .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
-    let nodes = match state.store.read_raw(id)? {
+    let (nodes, scope_supported) = match state.store.read_raw(id)? {
         Some(text) => {
             // 配置坏了要明确报错，不能显示成「0 个节点」——那会被当成真的没有节点。
             let config = assemble::parse(&text).map_err(|error| {
@@ -454,14 +474,18 @@ pub fn detail(state: &AppState, id: &str) -> AppResult<ProfileDetail> {
                     .with_reason(error.message)
                     .with_hint("重新导入这份配置。")
             })?;
-            assemble::nodes_of(&config)
+            (
+                assemble::nodes_of(&config),
+                assemble::scope_support(&config),
+            )
         }
-        None => Vec::new(),
+        None => (Vec::new(), false),
     };
     Ok(ProfileDetail {
         source_label: source_label(&profile),
         profile,
         nodes,
+        scope_supported,
     })
 }
 
@@ -506,7 +530,19 @@ pub async fn profile_import_url(
     state: State<'_, AppState>,
     url: String,
 ) -> AppResult<Profile> {
-    let profile = import_url(state.inner(), &url).await?;
+    let profile = match import_url(state.inner(), &url).await {
+        Ok(profile) => profile,
+        Err(error) => {
+            // 失败也要留痕：界面上「查看日志」的入口就在这条错误旁边。
+            log::warn!("导入订阅失败 code={}", error.code);
+            return Err(error);
+        }
+    };
+    log::info!(
+        "导入订阅 profile={} nodes={}",
+        profile.id,
+        profile.node_count
+    );
     emit_profiles(&app, state.inner());
     Ok(profile)
 }
@@ -517,7 +553,18 @@ pub async fn profile_import_file(
     state: State<'_, AppState>,
     path: String,
 ) -> AppResult<Profile> {
-    let profile = import_file(state.inner(), &path).await?;
+    let profile = match import_file(state.inner(), &path).await {
+        Ok(profile) => profile,
+        Err(error) => {
+            log::warn!("导入文件失败 code={}", error.code);
+            return Err(error);
+        }
+    };
+    log::info!(
+        "导入文件 profile={} nodes={}",
+        profile.id,
+        profile.node_count
+    );
     emit_profiles(&app, state.inner());
     Ok(profile)
 }
@@ -528,7 +575,18 @@ pub async fn profile_refresh(
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<Profile> {
-    let profile = refresh(state.inner(), &id).await?;
+    let profile = match refresh(state.inner(), &id).await {
+        Ok(profile) => profile,
+        Err(error) => {
+            log::warn!("刷新订阅失败 profile={id} code={}", error.code);
+            return Err(error);
+        }
+    };
+    log::info!(
+        "刷新订阅 profile={} nodes={}",
+        profile.id,
+        profile.node_count
+    );
     emit_sync(&app, &profile);
     Ok(profile)
 }
@@ -543,6 +601,180 @@ pub fn profile_rename(
     let profile = rename(state.inner(), &id, &name)?;
     emit_profiles(&app, state.inner());
     Ok(profile)
+}
+
+/// 切换智能/全局。已连接这套配置时先热切选择器，成功才落盘。
+#[tauri::command]
+pub async fn profile_set_traffic_scope(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    scope: crate::models::TrafficScope,
+) -> AppResult<ConnectionSnapshot> {
+    let mut profile = state
+        .store
+        .get(&id)?
+        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
+    if profile.traffic_scope == scope {
+        return Ok(state.connection.snapshot());
+    }
+
+    let snapshot = state.connection.snapshot();
+    if matches!(
+        snapshot.state,
+        crate::connection::ConnectionState::Connecting { .. }
+            | crate::connection::ConnectionState::Disconnecting
+    ) {
+        return Err(AppError::new("BUSY", "上一次连接还没结束")
+            .with_hint("等它完成，或者先断开。"));
+    }
+    let connected_here = matches!(
+        &snapshot.state,
+        crate::connection::ConnectionState::Connected { config_id, .. }
+            if config_id == &id || config_id.is_empty()
+    );
+    if connected_here {
+        state.connection.switch_scope(scope).await?;
+    }
+
+    profile.traffic_scope = scope;
+    state.store.upsert(&profile)?;
+    emit_profiles(&app, state.inner());
+    log::info!("流量范围 profile={} -> {scope:?}", profile.id);
+    Ok(state.connection.snapshot())
+}
+
+/// 切换接管方式。已连接这套配置时断开再按新模式重连；失败回滚持久化值。
+#[tauri::command]
+pub async fn profile_set_connect_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    mode: crate::models::ConnectMode,
+) -> AppResult<ConnectionSnapshot> {
+    let mut profile = state
+        .store
+        .get(&id)?
+        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
+    if profile.connect_mode == mode {
+        return Ok(state.connection.snapshot());
+    }
+
+    let snapshot = state.connection.snapshot();
+    let busy = matches!(
+        snapshot.state,
+        crate::connection::ConnectionState::Connecting { .. }
+            | crate::connection::ConnectionState::Disconnecting
+    );
+    if busy {
+        return Err(AppError::new("BUSY", "上一次连接还没结束")
+            .with_hint("等它完成，或者先断开。"));
+    }
+    let was_connected_here = matches!(
+        &snapshot.state,
+        crate::connection::ConnectionState::Connected { config_id, .. }
+            if config_id == &id || config_id.is_empty()
+    );
+
+    let previous = profile.connect_mode;
+    profile.connect_mode = mode;
+    state.store.upsert(&profile)?;
+    emit_profiles(&app, state.inner());
+    log::info!("接管方式 profile={} -> {mode:?}", profile.id);
+
+    if !was_connected_here {
+        return Ok(state.connection.snapshot());
+    }
+
+    let rollback = |state: &AppState, profile: &mut Profile| {
+        profile.connect_mode = previous;
+        let _ = state.store.upsert(profile);
+    };
+
+    if let Err(error) = state.connection.disconnect().await {
+        rollback(state.inner(), &mut profile);
+        emit_profiles(&app, state.inner());
+        return Err(error);
+    }
+    match connect_profile(state.inner(), &id).await {
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => {
+            rollback(state.inner(), &mut profile);
+            emit_profiles(&app, state.inner());
+            Err(error)
+        }
+    }
+}
+
+/// 测一次当前配置里所有节点的延迟。需要已连接——控制口在运行的内核里。
+#[tauri::command]
+pub async fn nodes_test(
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<Vec<crate::speed::NodeDelay>> {
+    state
+        .store
+        .get(&id)?
+        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
+    let raw = state
+        .store
+        .read_raw(&id)?
+        .ok_or_else(|| AppError::new("CONFIG_MISSING", "找不到这套配置的内容").with_hint("重新导入一次。"))?;
+    let config = assemble::parse(&raw)?;
+    let nodes = assemble::nodes_of(&config);
+    if nodes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let api = state.connection.clash_api().ok_or_else(|| {
+        AppError::new("NOT_RUNNING", "连接后才能测速")
+            .with_hint("先点「启动 VPN」连接，再测速。")
+    })?;
+
+    const WORKERS: usize = 4;
+    let mut results = Vec::with_capacity(nodes.len());
+    let mut pending = nodes.into_iter().enumerate();
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..WORKERS {
+        if let Some((index, node)) = pending.next() {
+            spawn_delay(&mut set, &state.http, &api.addr, &api.secret, index, node);
+        }
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok(item) = joined {
+            results.push(item);
+        }
+        if let Some((index, node)) = pending.next() {
+            spawn_delay(&mut set, &state.http, &api.addr, &api.secret, index, node);
+        }
+    }
+    results.sort_by_key(|(index, _)| *index);
+    let results: Vec<crate::speed::NodeDelay> =
+        results.into_iter().map(|(_, delay)| delay).collect();
+    let ok = results.iter().filter(|item| item.delay_ms.is_some()).count();
+    log::info!("测速完成 共={} 成功={}", results.len(), ok);
+    Ok(results)
+}
+
+fn spawn_delay(
+    set: &mut tokio::task::JoinSet<(usize, crate::speed::NodeDelay)>,
+    http: &reqwest::Client,
+    addr: &str,
+    secret: &str,
+    index: usize,
+    node: NodeBrief,
+) {
+    let http = http.clone();
+    let addr = addr.to_string();
+    let secret = secret.to_string();
+    set.spawn(async move {
+        let outcome = crate::speed::delay(&http, &addr, &secret, &node.tag).await;
+        let delay = crate::speed::NodeDelay {
+            tag: node.tag,
+            delay_ms: outcome.as_ref().ok().copied(),
+            error: outcome.err(),
+        };
+        (index, delay)
+    });
 }
 
 #[tauri::command]
@@ -652,6 +884,90 @@ mod tests {
 
         let error = refresh(&state, &profile.id).await.unwrap_err();
         assert!(error.message.contains("不参与同步"));
+    }
+
+    /// 本地读不到凭据只是「这次读不到」，不该把自动刷新永久关掉。
+    #[tokio::test]
+    async fn a_missing_local_link_keeps_auto_sync_alive() {
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_url(&state, &url_for(addr)).await.unwrap();
+
+        // 模拟换了密钥后端 / 数据目录被动过：凭据读不到了。
+        state.secrets.delete(&profile.id).unwrap();
+
+        let updated = refresh(&state, &profile.id).await.unwrap();
+        assert_eq!(updated.sync_state, SyncState::Failed);
+        assert!(
+            crate::autosync::should_auto_sync(&updated),
+            "下一轮自动刷新还要继续试，凭据恢复后能自愈"
+        );
+        assert!(!state.store.list().unwrap().is_empty(), "配置不能被删掉");
+    }
+
+    /// 拉取期间用户改了名：同步结果只覆盖同步字段，名字不能被旧快照盖回去。
+    #[tokio::test]
+    async fn a_sync_result_does_not_undo_a_rename() {
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let stale = import_url(&state, &url_for(addr)).await.unwrap();
+
+        rename(&state, &stale.id, "改过的名字").unwrap();
+        let updated = mark_sync(&state, stale, SyncState::Failed, Some("拉取失败".into()))
+            .expect("配置还在，标记应当成功");
+
+        assert_eq!(updated.name, "改过的名字");
+        assert_eq!(state.store.list().unwrap()[0].name, "改过的名字");
+    }
+
+    /// 刷新卡在拉取时用户删掉了配置：回来不能把它写回去。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refresh_that_outlives_a_delete_does_not_bring_it_back() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+
+        let body = sample_config().to_string();
+        let stall = Arc::new(AtomicBool::new(false));
+        let (arrived_tx, arrived_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let arrived_tx = std::sync::Mutex::new(arrived_tx);
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let stall_for_server = stall.clone();
+        // 第二次请求（刷新）先挂住，等测试把「删除」做完再放行。
+        let addr = serve(move |_| {
+            if stall_for_server.load(Ordering::SeqCst) {
+                let _ = arrived_tx.lock().unwrap().send(());
+                let _ = release_rx.lock().unwrap().recv();
+            }
+            ok_json(&body)
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::for_tests(data.path().to_path_buf()));
+        let profile = import_url(&state, &url_for(addr)).await.unwrap();
+
+        stall.store(true, Ordering::SeqCst);
+        let task = {
+            let state = state.clone();
+            let id = profile.id.clone();
+            tokio::spawn(async move { refresh(&state, &id).await })
+        };
+        arrived_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("刷新应当发出请求");
+        state.store.remove(&profile.id).unwrap();
+        release_tx.send(()).unwrap();
+
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+        assert!(
+            state.store.list().unwrap().is_empty(),
+            "删掉的配置不能被刷新写回来"
+        );
     }
 
     // ---- 订阅导入与刷新：进程内 HTTP ----
@@ -843,11 +1159,13 @@ mod tests {
             data_dir: data.path().to_path_buf(),
             store: Store::new(data.path()).unwrap(),
             secrets: Arc::new(FailingStore),
-            connection: Arc::new(crate::connection::ConnectionManager::new(
+            connection: Arc::new(crate::connection::ConnectionManager::for_tests(
                 Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select())),
                 http.clone(),
             )),
             http,
+            settings: crate::app_settings::SettingsStore::load(data.path()),
+            sync_lock: tokio::sync::Mutex::new(()),
             shutdown_started: std::sync::atomic::AtomicBool::new(false),
         };
 
@@ -939,6 +1257,8 @@ mod tests {
             sync_error: None,
             created_at: 0,
             kernel_check: KernelCheck::Passed,
+            connect_mode: crate::models::ConnectMode::Tun,
+            traffic_scope: crate::models::TrafficScope::Smart,
         };
         state.store.upsert(&profile).unwrap();
 
@@ -994,12 +1314,26 @@ pub async fn connect(
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<ConnectionSnapshot> {
-    let app_state = state.inner();
+    connect_profile(state.inner(), &id).await
+}
+
+/// 连当前选中的配置。菜单栏「连接」与主界面命令共用这一条路径。
+pub async fn connect_active(state: &AppState) -> AppResult<ConnectionSnapshot> {
+    let id = state.store.active_id()?.ok_or_else(|| {
+        AppError::not_found("还没有选中配置").with_hint("打开主界面，选一套配置再连接。")
+    })?;
+    connect_profile(state, &id).await
+}
+
+pub async fn connect_profile(
+    app_state: &AppState,
+    id: &str,
+) -> AppResult<ConnectionSnapshot> {
     let profile = app_state
         .store
-        .get(&id)?
+        .get(id)?
         .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
-    let raw = app_state.store.read_raw(&id)?.ok_or_else(|| {
+    let raw = app_state.store.read_raw(id)?.ok_or_else(|| {
         AppError::new("CONFIG_MISSING", "找不到这套配置的内容")
             .with_hint("重新导入一次。")
     })?;

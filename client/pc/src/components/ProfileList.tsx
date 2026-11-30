@@ -1,6 +1,45 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 
 import type { Profile, SyncState } from "../api";
+
+function IconPlus() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M8 3.5v9M3.5 8h9"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function IconPencil() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M10.8 2.9a1.4 1.4 0 0 1 2 2L6 11.7l-2.7.7.7-2.7 6.8-6.8Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function IconClose() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4 4l8 8M12 4l-8 8"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 const SYNC_LABEL: Record<SyncState, string> = {
   ok: "已同步",
@@ -21,9 +60,11 @@ type Props = {
   profiles: Profile[];
   activeId: string | null;
   onSelect: (id: string) => void;
-  onImport: () => void;
+  onImport: (event: MouseEvent<HTMLButtonElement>) => void;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
+  settingsActive: boolean;
+  onOpenSettings: () => void;
 };
 
 export function ProfileList({
@@ -33,6 +74,8 @@ export function ProfileList({
   onImport,
   onRename,
   onDelete,
+  settingsActive,
+  onOpenSettings,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -74,7 +117,7 @@ export function ProfileList({
           aria-label="导入订阅"
           title="导入订阅"
         >
-          +
+          <IconPlus />
         </button>
       </div>
 
@@ -130,7 +173,10 @@ export function ProfileList({
                   )}
                   <span className="profile-row__meta">
                     {profile.node_count} 个节点 · {sourceLabel(profile)} ·{" "}
-                    {syncLabel(profile.sync_state)}
+                    {profile.connect_mode === "system_proxy"
+                      ? "Proxy 模式"
+                      : "Tun 模式"}{" "}
+                    · {syncLabel(profile.sync_state)}
                   </span>
                 </span>
                 <span className="profile-row__actions">
@@ -144,7 +190,7 @@ export function ProfileList({
                       startEditing(profile);
                     }}
                   >
-                    ✎
+                    <IconPencil />
                   </button>
                   <button
                     type="button"
@@ -158,7 +204,7 @@ export function ProfileList({
                       );
                     }}
                   >
-                    ×
+                    <IconClose />
                   </button>
                 </span>
               </div>
@@ -195,6 +241,15 @@ export function ProfileList({
           ))}
         </div>
       )}
+
+      <button
+        type="button"
+        className="rail__settings"
+        aria-current={settingsActive}
+        onClick={onOpenSettings}
+      >
+        设置
+      </button>
     </aside>
   );
 }

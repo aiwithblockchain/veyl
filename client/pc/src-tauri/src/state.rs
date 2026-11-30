@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+use crate::app_settings::SettingsStore;
 use crate::connection::ConnectionManager;
 use crate::error::AppResult;
 use crate::secrets::{self, SecretStore};
@@ -18,24 +19,41 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub http: reqwest::Client,
     pub connection: Arc<ConnectionManager>,
+    /// 应用级设置（目前只有启动时自动连接）。
+    pub settings: SettingsStore,
+    /// 自动同步与手动刷新串行化：同一时刻只刷新一份配置，避免两次写入交叉。
+    pub sync_lock: tokio::sync::Mutex<()>,
     /// 退出流程是否已经开始：`RunEvent::ExitRequested` 会再来一次，不能重复拦。
     pub shutdown_started: AtomicBool,
 }
 
 impl AppState {
-    pub fn new(data_dir: PathBuf, service: &str) -> AppResult<Self> {
+    pub fn new(data_dir: PathBuf, service: &str, sing_box: PathBuf) -> AppResult<Self> {
         let store = Store::new(&data_dir)?;
         let _ = crate::fsutil::remove_dir_if_exists(&data_dir.join(STAGING_DIR));
         let secrets = secrets::open(&data_dir, service);
         let http = crate::fetch::client()?;
+        let settings = SettingsStore::load(&data_dir);
         let session = Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select()));
-        let connection = Arc::new(ConnectionManager::new(session, http.clone()));
+        let runtime = Arc::new(crate::proxy_runtime::ProxyRuntime::new(
+            sing_box,
+            data_dir.clone(),
+        ));
+        let proxy = Arc::new(crate::proxy::ProxyController::new(&proxy_data_dir(&data_dir)));
+        let connection = Arc::new(ConnectionManager::new(
+            session,
+            http.clone(),
+            runtime,
+            proxy,
+        ));
         Ok(Self {
             data_dir,
             store,
             secrets,
             http,
             connection,
+            settings,
+            sync_lock: tokio::sync::Mutex::new(()),
             shutdown_started: AtomicBool::new(false),
         })
     }
@@ -48,10 +66,22 @@ impl AppState {
         Self {
             store: Store::new(&data_dir).expect("测试目录可写"),
             secrets: Arc::new(secrets::MemoryStore::new()),
-            connection: Arc::new(ConnectionManager::new(session, http.clone())),
+            connection: Arc::new(ConnectionManager::for_tests(session, http.clone())),
             http,
+            settings: SettingsStore::load(&data_dir),
+            sync_lock: tokio::sync::Mutex::new(()),
             data_dir,
             shutdown_started: AtomicBool::new(false),
         }
     }
+}
+
+/// 代理租约与看门狗的数据目录：`~/.veyl-cli`。
+///
+/// **不能用 Tauri 应用数据目录**：看门狗不链 Tauri，只认 HOME 下的这个路径。
+pub fn proxy_data_dir(data_dir: &std::path::Path) -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir.to_path_buf())
+        .join(crate::tun_identity::DATA_DIR_NAME)
 }

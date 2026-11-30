@@ -12,7 +12,10 @@ use serde_json::Value;
 
 use crate::assemble;
 use crate::error::{AppError, AppResult};
-use crate::models::Profile;
+use crate::models::{ConnectMode, Profile};
+use crate::proxy::ProxyController;
+use crate::proxy_runtime::RuntimeProcess;
+use crate::speed::{self, Traffic};
 use veyl_tun::backend::TunErrorCode;
 use veyl_tun::session::{TunLaunchMeta, TunSession, TunState};
 
@@ -20,6 +23,24 @@ const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const READY_INTERVAL: Duration = Duration::from_millis(300);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(1);
 const STOP_DEADLINE: Duration = Duration::from_secs(10);
+
+/// system proxy 模式装配完、起进程前需要的信息。
+struct PreparedProxy {
+    selector: Option<String>,
+    scope: assemble::ScopePlan,
+    runtime: Value,
+    clash_port: u16,
+    clash_secret: String,
+    mixed_port: u16,
+}
+
+fn random_secret() -> String {
+    use rand::Rng;
+    let mut rng = rand::thread_rng();
+    (0..32)
+        .map(|_| format!("{:x}", rng.gen_range(0..16u8)))
+        .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -51,14 +72,24 @@ pub struct ConnectionSnapshot {
     pub uptime_seconds: Option<u64>,
     /// 用户选中的节点（未连接时也在）：界面据此高亮，连接时自动应用。
     pub selected_node: Option<String>,
+    /// system proxy 模式下本机代理地址；TUN 模式为 null。
+    pub proxy_endpoint: Option<String>,
 }
 
 struct Inner {
     state: ConnectionState,
+    /// 当前连接的接管方式；未连接时为空。
+    active_mode: Option<ConnectMode>,
     /// 连接时用的 selector tag（`route.final` 指向的 selector）。
     selector: Option<String>,
+    /// 本次装配的流量范围选择器；未连接或配置不支持时为空。
+    scope: Option<assemble::ScopePlan>,
     /// 用户选过的节点；未连接时只记在内存里（持久化留到下一轮）。
     selected_node: Option<String>,
+    /// 代理模式的 mixed 端口（用于界面展示本机代理地址）。
+    mixed_port: Option<u16>,
+    /// 代理模式的连接起始时刻（TUN 模式用 helper 报的时间）。
+    started_at: Option<Instant>,
 }
 
 type Observer = Arc<dyn Fn(&ConnectionSnapshot) + Send + Sync>;
@@ -66,6 +97,10 @@ type Observer = Arc<dyn Fn(&ConnectionSnapshot) + Send + Sync>;
 pub struct ConnectionManager {
     session: Arc<TunSession>,
     http: reqwest::Client,
+    /// system proxy 模式的用户级内核进程。
+    runtime: Arc<dyn RuntimeProcess>,
+    /// 系统代理的备份 / 还原 / 看门狗。
+    proxy: Arc<ProxyController>,
     /// 构建期注入的随包产物哈希；预检用。
     runtime_sha: String,
     rules_sha: String,
@@ -84,10 +119,18 @@ pub struct ConnectionManager {
     /// 正在进行的 connect 数量：退出时要等它们落地，不能抢先退出把隧道留下。
     inflight: std::sync::atomic::AtomicUsize,
     observer: Mutex<Option<Observer>>,
+    /// 连接期间每 2 秒一次的上/下行速率；断开时中止。
+    traffic_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    traffic_observer: Mutex<Option<Arc<dyn Fn(Traffic) + Send + Sync>>>,
 }
 
 impl ConnectionManager {
-    pub fn new(session: Arc<TunSession>, http: reqwest::Client) -> Self {
+    pub fn new(
+        session: Arc<TunSession>,
+        http: reqwest::Client,
+        runtime: Arc<dyn RuntimeProcess>,
+        proxy: Arc<ProxyController>,
+    ) -> Self {
         let (runtime_sha, rules_sha) = veyl_tun::identity::try_identity()
             .map(|identity| {
                 (
@@ -99,14 +142,20 @@ impl ConnectionManager {
         Self {
             session,
             http,
+            runtime,
+            proxy,
             runtime_sha,
             rules_sha,
             ready_timeout: READY_TIMEOUT,
             ready_interval: READY_INTERVAL,
             inner: Mutex::new(Inner {
                 state: ConnectionState::Idle,
+                active_mode: None,
                 selector: None,
+                scope: None,
                 selected_node: None,
+                mixed_port: None,
+                started_at: None,
             }),
             op: tokio::sync::Mutex::new(()),
             cancel: std::sync::atomic::AtomicBool::new(false),
@@ -114,23 +163,50 @@ impl ConnectionManager {
             lease: Mutex::new(None),
             inflight: std::sync::atomic::AtomicUsize::new(0),
             observer: Mutex::new(None),
+            traffic_task: Mutex::new(None),
+            traffic_observer: Mutex::new(None),
         }
     }
 
     /// 测试用：跳过构建期哈希（本机构建可能没有随包产物）。
     #[cfg(test)]
     pub fn for_tests(session: Arc<TunSession>, http: reqwest::Client) -> Self {
+        Self::for_tests_with(
+            session,
+            http,
+            Arc::new(NoopRuntime),
+            Arc::new(ProxyController::with_backend(
+                std::path::Path::new("/tmp/veyl-cli-test-proxy"),
+                Box::new(NoopProxyBackend),
+            )),
+        )
+    }
+
+    /// 测试用：代理模式相关的协作对象可替换。
+    #[cfg(test)]
+    pub fn for_tests_with(
+        session: Arc<TunSession>,
+        http: reqwest::Client,
+        runtime: Arc<dyn RuntimeProcess>,
+        proxy: Arc<ProxyController>,
+    ) -> Self {
         Self {
             session,
             http,
+            runtime,
+            proxy,
             runtime_sha: "a".repeat(64),
             rules_sha: "b".repeat(64),
             ready_timeout: Duration::from_millis(400),
             ready_interval: Duration::from_millis(20),
             inner: Mutex::new(Inner {
                 state: ConnectionState::Idle,
+                active_mode: None,
                 selector: None,
+                scope: None,
                 selected_node: None,
+                mixed_port: None,
+                started_at: None,
             }),
             op: tokio::sync::Mutex::new(()),
             cancel: std::sync::atomic::AtomicBool::new(false),
@@ -138,12 +214,61 @@ impl ConnectionManager {
             lease: Mutex::new(None),
             inflight: std::sync::atomic::AtomicUsize::new(0),
             observer: Mutex::new(None),
+            traffic_task: Mutex::new(None),
+            traffic_observer: Mutex::new(None),
         }
+    }
+
+    /// 同步收尾，给退出路径用：Tauri 在 `RunEvent::Exit` 里不会再给异步清理的机会。
+    ///
+    /// 只做「停隧道 + 还原 DNS」。正在飞的 start 由 `stop_with_deadline` 里的
+    /// `cancel_launch` 作废；helper 若仍把那次 start 跑完，presence 租约会在
+    /// 宽限期后兜底。
+    ///
+    /// **不发通知**：这时主线程正在销毁事件循环，任何回调（托盘图标、菜单、
+    /// 前端事件）都要跨线程回主线程，能把退出流程整条挂死。
+    pub fn disconnect_blocking(&self) {
+        self.begin_shutdown();
+        self.stop_traffic();
+        let proxy_mode = {
+            let inner = self.inner.lock().unwrap();
+            inner.active_mode == Some(ConnectMode::SystemProxy)
+        };
+        if proxy_mode || self.runtime.is_alive() {
+            // 先还原系统代理，再停内核对退出同样成立。
+            let _ = self.proxy.disable();
+            let _ = self.runtime.stop();
+        } else {
+            let _ = self.session.stop_with_deadline(STOP_DEADLINE);
+            let _ = self.session.restore_dns();
+            let _ = self.session.flush_dns();
+        }
+        // 退出路径不发通知：事件回调会跨线程回主线程，能把退出流程挂死。
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.state = ConnectionState::Idle;
+            inner.active_mode = None;
+            inner.selector = None;
+            inner.scope = None;
+            inner.mixed_port = None;
+            inner.started_at = None;
+        }
+    }
+
+    /// 启动时收尾：上次崩溃留下的系统代理与孤儿内核进程。
+    pub fn recover_proxy_on_startup(&self) {
+        self.proxy.recover_on_startup();
+        self.runtime.cleanup_stale();
     }
 
     /// 正在进行的连接数。退出流程用它判断「有没有还没落地的 connect」。
     pub fn inflight_connections(&self) -> usize {
         self.inflight.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 特权助手状态：设置页「关于」显示，不触发任何安装动作。
+    pub fn helper_status(&self) -> veyl_tun::privilege::HelperStatus {
+        self.session.helper_status()
     }
 
     /// 拿一条 presence 租约并持有到进程退出。失败只记一笔，不影响使用。
@@ -173,16 +298,72 @@ impl ConnectionManager {
         *self.observer.lock().unwrap() = Some(observer);
     }
 
+    /// 连接期间的速率回调（前端 `traffic-changed` 事件用它）。
+    pub fn set_traffic_observer(&self, observer: Arc<dyn Fn(Traffic) + Send + Sync>) {
+        *self.traffic_observer.lock().unwrap() = Some(observer);
+    }
+
+    fn start_traffic(&self, addr: &str, secret: &str) {
+        self.stop_traffic();
+        let http = self.http.clone();
+        let observer = self.traffic_observer.lock().unwrap().clone();
+        let addr = addr.to_string();
+        let secret = secret.to_string();
+        let task = tokio::spawn(async move {
+            let mut previous: Option<(u64, u64, Instant)> = None;
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let Some((up_total, down_total)) =
+                    speed::connections(&http, &addr, &secret).await
+                else {
+                    continue;
+                };
+                let now = Instant::now();
+                let (up, down) = previous
+                    .map(|(prev_up, prev_down, prev_at)| {
+                        let secs = now.duration_since(prev_at).as_secs_f64().max(0.05);
+                        (
+                            ((up_total.saturating_sub(prev_up)) as f64 / secs).round() as u64,
+                            ((down_total.saturating_sub(prev_down)) as f64 / secs).round() as u64,
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                previous = Some((up_total, down_total, now));
+                if let Some(observer) = &observer {
+                    observer(Traffic {
+                        up,
+                        down,
+                        up_total,
+                        down_total,
+                    });
+                }
+            }
+        });
+        *self.traffic_task.lock().unwrap() = Some(task);
+    }
+
+    fn stop_traffic(&self) {
+        if let Some(task) = self.traffic_task.lock().unwrap().take() {
+            task.abort();
+        }
+    }
+
     pub fn snapshot(&self) -> ConnectionSnapshot {
         let inner = self.inner.lock().unwrap();
         let uptime_seconds = match inner.state {
-            ConnectionState::Connected { .. } => self.session.uptime_seconds(),
+            ConnectionState::Connected { .. } => inner
+                .started_at
+                .map(|at| at.elapsed().as_secs())
+                .or_else(|| self.session.uptime_seconds()),
             _ => None,
         };
         ConnectionSnapshot {
             state: inner.state.clone(),
             uptime_seconds,
             selected_node: inner.selected_node.clone(),
+            proxy_endpoint: inner
+                .mixed_port
+                .map(|port| format!("127.0.0.1:{port}")),
         }
     }
 
@@ -194,16 +375,50 @@ impl ConnectionManager {
         self.emit();
     }
 
+    /// 回到未连接，并清掉这次连接的模式 / 选择器。
+    fn set_idle(&self) {
+        self.stop_traffic();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.state = ConnectionState::Idle;
+            inner.active_mode = None;
+            inner.selector = None;
+            inner.scope = None;
+            inner.mixed_port = None;
+            inner.started_at = None;
+        }
+        self.emit();
+    }
+
+    /// 当前运行时的控制口：TUN 走 helper，代理模式走用户级内核。
+    pub(crate) fn clash_api(&self) -> Option<veyl_tun::backend::ClashApi> {
+        let proxy_mode = {
+            let inner = self.inner.lock().unwrap();
+            inner.active_mode == Some(ConnectMode::SystemProxy)
+        };
+        if proxy_mode {
+            self.runtime
+                .clash_api()
+                .map(|(addr, secret)| veyl_tun::backend::ClashApi { addr, secret })
+        } else {
+            self.session.clash_api()
+        }
+    }
+
     fn fail_with(
         &self,
+        what: &str,
         code: &str,
         message: impl Into<String>,
         reason: impl Into<String>,
         hint: impl Into<String>,
     ) -> AppError {
+        self.stop_traffic();
         let error = AppError::new(code_static(code), message)
             .with_reason(reason)
             .with_hint(hint);
+        // 只记错误码：文案可能带内核输出的节点地址，日志里不留（§8 FR-11）。
+        log::warn!("{what}失败 code={}", error.code);
         self.set_state(ConnectionState::Failed {
             code: error.code.to_string(),
             message: error.message.clone(),
@@ -226,7 +441,10 @@ impl ConnectionManager {
     /// helper 只记 pid / Clash / since，不记是哪套配置，所以 `config_id` 留空；
     /// 但控制口就在手边，可以问出当前 selector 和它指向的节点，界面据此显示
     /// 「已连接 · <节点>」，节点切换也才用得上。
-    pub async fn adopt_existing(&self) -> Option<ConnectionSnapshot> {
+    pub async fn adopt_existing(
+        &self,
+        active: Option<(String, String)>,
+    ) -> Option<ConnectionSnapshot> {
         if !matches!(self.inner.lock().unwrap().state, ConnectionState::Idle) {
             return None;
         }
@@ -238,14 +456,32 @@ impl ConnectionManager {
         };
         let since = self.session.connected_since().unwrap_or_default();
 
+        // 接手的隧道不属于「这次点击」，但界面正在看那套配置：把 id 与
+        // 流量范围计划一并记下，切换模式/范围才有对象可操作。
+        let (config_id, selector, scope) = match active {
+            Some((id, raw)) => {
+                let parsed = assemble::parse(&raw).ok();
+                let selector = parsed.as_ref().and_then(selector_of);
+                let scope = parsed
+                    .as_ref()
+                    .map(|config| assemble::scope_plan(config, crate::models::TrafficScope::Smart))
+                    .filter(|plan| plan.supported());
+                (id, selector, scope)
+            }
+            None => (String::new(), None, None),
+        };
+
         {
             let mut inner = self.inner.lock().unwrap();
             // 探测期间可能有别的命令把状态推进了，别覆盖。
             if !matches!(inner.state, ConnectionState::Idle) {
                 return None;
             }
+            inner.active_mode = Some(ConnectMode::Tun);
+            inner.selector = selector;
+            inner.scope = scope;
             inner.state = ConnectionState::Connected {
-                config_id: String::new(),
+                config_id,
                 pid,
                 since,
                 node: None,
@@ -255,8 +491,18 @@ impl ConnectionManager {
 
         // 尽力问出「当前是哪个节点组、指向哪个节点」；问不到也保持已连接。
         if let Some(api) = self.session.clash_api() {
-            if let Some((selector, node)) = running_selector(&self.http, &api.addr, &api.secret).await
-            {
+            let known = self.inner.lock().unwrap().selector.clone();
+            // 已知节点组就直接问它：注入的流量范围选择器也是 Selector，
+            // 扫全表在多选择器配置里可能挑错组（节点切换会打到范围上）。
+            let found = match known {
+                Some(tag) => clash_get_selector(&self.http, &api.addr, &api.secret, &tag)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|node| (tag, Some(node))),
+                None => running_selector(&self.http, &api.addr, &api.secret).await,
+            };
+            if let Some((selector, node)) = found {
                 {
                     let mut inner = self.inner.lock().unwrap();
                     inner.selector = Some(selector);
@@ -308,6 +554,8 @@ impl ConnectionManager {
         }
         self.cancel
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        let started_at = Instant::now();
+        log::info!("开始连接 profile={}", profile.id);
 
         let current = { self.inner.lock().unwrap().state.clone() };
         match current {
@@ -324,21 +572,46 @@ impl ConnectionManager {
             _ => {}
         }
 
+        // 接管方式决定走哪条运行时：TUN 交给 helper，Proxy 以当前用户跑内核。
+        match profile.connect_mode {
+            ConnectMode::Tun => self.connect_tun(profile, raw, started_at).await,
+            ConnectMode::SystemProxy => self.connect_proxy(profile, raw, started_at).await,
+        }
+    }
+
+    async fn connect_tun(
+        &self,
+        profile: &Profile,
+        raw: &str,
+        started_at: Instant,
+    ) -> AppResult<ConnectionSnapshot> {
         // 装配 + 预检；任何一步失败都不去碰 helper。
-        let prepared = (|| -> AppResult<(String, Option<String>)> {
+        let prepared = (|| -> AppResult<(String, Option<String>, assemble::ScopePlan)> {
             let config = assemble::parse(raw)?;
-            let helper_config = assemble::for_helper(&config)?;
+            let assembled = assemble::assemble(
+                &config,
+                &assemble::ConnectParams {
+                    clash_port: 0,
+                    clash_secret: String::new(),
+                    mode: ConnectMode::Tun,
+                    scope: profile.traffic_scope,
+                    mixed_port: None,
+                },
+            )?;
+            let scope = assembled.scope.clone();
+            let helper_config = assemble::sanitize_for_helper(assembled)?;
             self.preflight(&helper_config)?;
             let selector = selector_of(&config);
             let text = serde_json::to_string(&helper_config)
                 .map_err(|error| AppError::internal(format!("序列化配置失败：{error}")))?;
-            Ok((text, selector))
+            Ok((text, selector, scope))
         })();
 
-        let (config_json, selector) = match prepared {
+        let (config_json, selector, scope) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.fail_with(
+                    "连接",
                     error.code,
                     error.message.clone(),
                     error.reason.clone(),
@@ -350,7 +623,9 @@ impl ConnectionManager {
 
         {
             let mut inner = self.inner.lock().unwrap();
+            inner.active_mode = Some(ConnectMode::Tun);
             inner.selector = selector;
+            inner.scope = Some(scope);
             inner.state = ConnectionState::Connecting {
                 config_id: profile.id.clone(),
             };
@@ -380,6 +655,7 @@ impl ConnectionManager {
             Ok(reply) => reply,
             Err(error) => {
                 return Err(self.fail_with(
+                    "连接",
                     tun_code(error.code),
                     error.message.clone(),
                     error
@@ -404,10 +680,11 @@ impl ConnectionManager {
             .await;
             // 用户主动取消不是失败：停干净后回到未连接，别再弹错误。
             if error.code == "CANCELED" {
-                self.set_state(ConnectionState::Idle);
+                self.set_idle();
                 return Ok(self.snapshot());
             }
             return Err(self.fail_with(
+                "连接",
                 error.code,
                 error.message.clone(),
                 error.reason.clone(),
@@ -416,23 +693,259 @@ impl ConnectionManager {
         }
 
         // 连接成功后应用用户记住的节点；失败不阻断连接，用户可以再点一次。
-        if let Some(node) = self.selected_node() {
+        let chosen = self.selected_node();
+        if let Some(node) = &chosen {
             let _ = self
-                .switch_live(&reply.clash_addr, &reply.clash_secret, &node)
+                .switch_live(&reply.clash_addr, &reply.clash_secret, node)
                 .await;
         }
 
+        // 控制口是「现在连的是哪个节点」的唯一真源：用户没点过任何节点时
+        // 也得问出来，否则界面和托盘只能说「已连接」，说不出节点名。
+        let node = self
+            .read_live_node(&reply.clash_addr, &reply.clash_secret)
+            .await
+            .or(chosen);
+
         {
             let mut inner = self.inner.lock().unwrap();
+            inner.selected_node = node.clone();
             inner.state = ConnectionState::Connected {
                 config_id: profile.id.clone(),
                 pid: reply.pid,
                 since: self.session.connected_since().unwrap_or_default(),
-                node: inner.selected_node.clone(),
+                node,
+            };
+        }
+        log::info!(
+            "已连接 profile={} mode=tun pid={} 耗时={}ms",
+            profile.id,
+            reply.pid,
+            started_at.elapsed().as_millis()
+        );
+        self.start_traffic(&reply.clash_addr, &reply.clash_secret);
+        self.emit();
+        Ok(self.snapshot())
+    }
+
+    /// system proxy 模式：自己起内核、自己设系统代理；失败要把两样都收干净。
+    async fn connect_proxy(
+        &self,
+        profile: &Profile,
+        raw: &str,
+        started_at: Instant,
+    ) -> AppResult<ConnectionSnapshot> {
+        if !cfg!(target_os = "macos") {
+            return Err(self.fail_with(
+                "连接",
+                "UNSUPPORTED",
+                "这个平台还不支持系统代理模式",
+                "",
+                "改用 Tun 模式。",
+            ));
+        }
+
+        let prepared = (|| -> AppResult<PreparedProxy> {
+            let config = assemble::parse(raw)?;
+            // 先收尾上一次的残留：没有租约、但系统代理还指着我们端口的情况也
+            // 在这里清，否则下面的冲突检查会把它误判成「另一个客户端」。
+            self.proxy.recover_on_startup();
+            if let Some(owner) = self.proxy.conflicting_owner() {
+                return Err(AppError::new(
+                    "PROXY_CONFLICT",
+                    format!("系统代理已被本机另一个代理占用（{owner}）"),
+                )
+                .with_hint("先关掉那个代理，或改用 Tun 模式。"));
+            }
+            let mixed_port = crate::proxy_ports::mixed_port().ok_or_else(|| {
+                AppError::new("PORT_UNAVAILABLE", "17890–17899 端口段都被占用了")
+                    .with_hint("关掉占用端口的程序后重试。")
+            })?;
+            let clash_port = crate::proxy_ports::clash_port().ok_or_else(|| {
+                AppError::new("PORT_UNAVAILABLE", "找不到可用的控制端口")
+                    .with_hint("稍后重试。")
+            })?;
+            let clash_secret = random_secret();
+            let assembled = assemble::assemble(
+                &config,
+                &assemble::ConnectParams {
+                    clash_port,
+                    clash_secret: clash_secret.clone(),
+                    mode: ConnectMode::SystemProxy,
+                    scope: profile.traffic_scope,
+                    mixed_port: Some(mixed_port),
+                },
+            )?;
+            self.preflight_proxy(&assembled.runtime)?;
+            Ok(PreparedProxy {
+                selector: selector_of(&config),
+                scope: assembled.scope,
+                runtime: assembled.runtime,
+                clash_port,
+                clash_secret,
+                mixed_port,
+            })
+        })();
+
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.fail_with(
+                    "连接",
+                    error.code,
+                    error.message.clone(),
+                    error.reason.clone(),
+                    error.hint.clone(),
+                );
+                return Err(error);
+            }
+        };
+
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.active_mode = Some(ConnectMode::SystemProxy);
+            inner.selector = prepared.selector.clone();
+            inner.scope = Some(prepared.scope.clone());
+            inner.mixed_port = Some(prepared.mixed_port);
+            inner.state = ConnectionState::Connecting {
+                config_id: profile.id.clone(),
             };
         }
         self.emit();
+
+        let runtime = self.runtime.clone();
+        let id_for_start = profile.id.clone();
+        let config_for_start = prepared.runtime.clone();
+        let clash_port = prepared.clash_port;
+        let clash_secret = prepared.clash_secret.clone();
+        let mixed_port = prepared.mixed_port;
+        let started = tauri::async_runtime::spawn_blocking(move || {
+            runtime.start(
+                &id_for_start,
+                &config_for_start,
+                clash_port,
+                &clash_secret,
+                mixed_port,
+            )
+        })
+        .await
+        .map_err(|error| AppError::internal(format!("启动线程异常：{error}")))?;
+
+        let started = match started {
+            Ok(started) => started,
+            Err(error) => {
+                return Err(self.fail_with(
+                    "连接",
+                    "PROXY_START_FAILED",
+                    format!("代理内核启动失败：{error}"),
+                    "",
+                    "重试一次；反复出现就改用 Tun 模式。",
+                ));
+            }
+        };
+
+        let runtime = self.runtime.clone();
+        if let Err(error) = self
+            .wait_ready_with(&started.clash_addr, &started.clash_secret, move || {
+                runtime.is_alive()
+            })
+            .await
+        {
+            let runtime = self.runtime.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || runtime.stop()).await;
+            if error.code == "CANCELED" {
+                self.set_idle();
+                return Ok(self.snapshot());
+            }
+            return Err(self.fail_with(
+                "连接",
+                error.code,
+                error.message.clone(),
+                error.reason.clone(),
+                error.hint.clone(),
+            ));
+        }
+
+        // 内核就绪之后再改系统代理：改早了会把流量指到还没起来的端口。
+        let proxy = self.proxy.clone();
+        let enable = tauri::async_runtime::spawn_blocking(move || proxy.enable(started.mixed_port))
+            .await
+            .map_err(|error| AppError::internal(format!("设置系统代理线程异常：{error}")))?;
+        if let Err(error) = enable {
+            let runtime = self.runtime.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || runtime.stop()).await;
+            return Err(self.fail_with(
+                "连接",
+                "PROXY_SET_FAILED",
+                format!("没能设置系统代理：{error}"),
+                "",
+                "确认系统设置允许修改网络代理后重试。",
+            ));
+        }
+
+        let chosen = self.selected_node();
+        if let Some(node) = &chosen {
+            let _ = self
+                .switch_live(&started.clash_addr, &started.clash_secret, node)
+                .await;
+        }
+        let node = self
+            .read_live_node(&started.clash_addr, &started.clash_secret)
+            .await
+            .or(chosen);
+
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.selected_node = node.clone();
+            inner.started_at = Some(Instant::now());
+            inner.state = ConnectionState::Connected {
+                config_id: profile.id.clone(),
+                pid: started.pid,
+                since: String::new(),
+                node,
+            };
+        }
+        log::info!(
+            "已连接 profile={} mode=system_proxy pid={} 耗时={}ms",
+            profile.id,
+            started.pid,
+            started_at.elapsed().as_millis()
+        );
+        self.start_traffic(&started.clash_addr, &started.clash_secret);
+        self.emit();
         Ok(self.snapshot())
+    }
+
+    async fn wait_ready_with(
+        &self,
+        addr: &str,
+        secret: &str,
+        alive: impl Fn() -> bool,
+    ) -> AppResult<()> {
+        let deadline = Instant::now() + self.ready_timeout;
+        loop {
+            if self.cancel.load(std::sync::atomic::Ordering::SeqCst)
+                || self.closing.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(AppError::new("CANCELED", "连接已取消")
+                    .with_hint("再点一次「启动 VPN」即可重连。"));
+            }
+            if !alive() {
+                return Err(AppError::new("TUN_EXITED", "内核进程启动后又退出了")
+                    .with_hint("重试连接；反复出现就查看日志。"));
+            }
+            if clash_version(&self.http, addr, secret).await {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(AppError::new(
+                    "READY_TIMEOUT",
+                    "内核起来了，但控制口 15 秒内没有响应",
+                )
+                .with_hint("重试一次；仍然不行就换一个节点再试。"));
+            }
+            tokio::time::sleep(self.ready_interval).await;
+        }
     }
 
     async fn wait_ready(&self, addr: &str, secret: &str) -> AppResult<()> {
@@ -489,6 +1002,16 @@ impl ConnectionManager {
             self.emit();
         }
 
+        // system proxy 模式：先还原系统代理，再停内核。还原失败就保持现状，
+        // 否则流量会指向一个已经关掉的端口。
+        let proxy_mode = {
+            let inner = self.inner.lock().unwrap();
+            inner.active_mode == Some(ConnectMode::SystemProxy)
+        };
+        if proxy_mode || self.runtime.is_alive() {
+            return self.disconnect_proxy_locked().await;
+        }
+
         // 本地状态是 Idle 也可能后端还在跑：刚点连接、状态还没推到 Connecting，
         // 或者隧道是接手来的。这里必须问一次后端，不能凭本地状态就收工。
         let session = self.session.clone();
@@ -499,6 +1022,7 @@ impl ConnectionManager {
         .unwrap_or(false);
 
         if was_idle && !running {
+            self.set_idle();
             return Ok(());
         }
         if was_idle {
@@ -513,6 +1037,7 @@ impl ConnectionManager {
 
         if let Err(error) = stopped {
             return Err(self.fail_with(
+                "断开",
                 tun_code(error.code),
                 error.message,
                 "",
@@ -528,7 +1053,42 @@ impl ConnectionManager {
         })
         .await;
 
-        self.set_state(ConnectionState::Idle);
+        self.set_idle();
+        log::info!("已断开");
+        Ok(())
+    }
+
+    async fn disconnect_proxy_locked(&self) -> AppResult<()> {
+        let proxy = self.proxy.clone();
+        let restored = tauri::async_runtime::spawn_blocking(move || proxy.disable())
+            .await
+            .map_err(|error| AppError::internal(format!("还原系统代理线程异常：{error}")))?;
+        if let Err(error) = restored {
+            return Err(self.fail_with(
+                "断开",
+                "PROXY_RESTORE_FAILED",
+                format!("没能还原系统代理：{error}"),
+                "",
+                "重试断开；代理仍指向本机端口，流量还能走。",
+            ));
+        }
+
+        let runtime = self.runtime.clone();
+        let stopped = tauri::async_runtime::spawn_blocking(move || runtime.stop())
+            .await
+            .map_err(|error| AppError::internal(format!("停止代理内核线程异常：{error}")))?;
+        if let Err(error) = stopped {
+            return Err(self.fail_with(
+                "断开",
+                "PROXY_STOP_FAILED",
+                format!("代理内核没能停下：{error}"),
+                "",
+                "重试断开。",
+            ));
+        }
+
+        self.set_idle();
+        log::info!("已断开（system proxy）");
         Ok(())
     }
 
@@ -548,10 +1108,10 @@ impl ConnectionManager {
         }
 
         let api = self
-            .session
             .clash_api()
             .ok_or_else(|| AppError::new("NOT_RUNNING", "隧道没有在运行，无法切换节点"))?;
         self.switch_live(&api.addr, &api.secret, tag).await?;
+        log::info!("切换节点 tag={}", loggable_tag(tag));
 
         {
             let mut inner = self.inner.lock().unwrap();
@@ -562,6 +1122,82 @@ impl ConnectionManager {
         }
         self.emit();
         Ok(self.snapshot())
+    }
+
+    /// 热切流量范围：只改注入的本地选择器，不重启、不断流。
+    pub async fn switch_scope(
+        &self,
+        scope: crate::models::TrafficScope,
+    ) -> AppResult<ConnectionSnapshot> {
+        use crate::models::TrafficScope;
+
+        let _guard = self.op.lock().await;
+        let connected = matches!(
+            self.inner.lock().unwrap().state,
+            ConnectionState::Connected { .. }
+        );
+        if !connected {
+            return Ok(self.snapshot());
+        }
+
+        let plan = {
+            let inner = self.inner.lock().unwrap();
+            inner.scope.clone()
+        }
+        .filter(|plan| plan.supported())
+        .ok_or_else(|| {
+            AppError::new("SCOPE_UNSUPPORTED", "这套配置不能切换流量范围")
+                .with_hint("保持智能模式即可。")
+        })?;
+        let selector = plan.selector.clone().unwrap();
+        let target = match scope {
+            TrafficScope::Smart => plan.direct.clone().unwrap(),
+            TrafficScope::Global => plan.proxy.clone().unwrap(),
+        };
+
+        let api = self
+            .clash_api()
+            .ok_or_else(|| AppError::new("NOT_RUNNING", "隧道没有在运行，无法切换流量范围"))?;
+        let previous = clash_get_selector(&self.http, &api.addr, &api.secret, &selector)
+            .await
+            .ok()
+            .flatten();
+        clash_put_selector(&self.http, &api.addr, &api.secret, &selector, &target)
+            .await
+            .map_err(|reason| {
+                AppError::new("SWITCH_FAILED", format!("切换流量范围失败：{reason}"))
+                    .with_hint("重试一次；仍然不行就断开重连。")
+            })?;
+        let current = clash_get_selector(&self.http, &api.addr, &api.secret, &selector)
+            .await
+            .map_err(|reason| {
+                AppError::new("SWITCH_FAILED", format!("切换后读不回来：{reason}"))
+            })?;
+        if current.as_deref() != Some(target.as_str()) {
+            if let Some(previous) = previous {
+                let _ = clash_put_selector(
+                    &self.http,
+                    &api.addr,
+                    &api.secret,
+                    &selector,
+                    &previous,
+                )
+                .await;
+            }
+            return Err(AppError::new("SWITCH_FAILED", "切换流量范围没有生效")
+                .with_hint("重试一次；仍然不行就断开重连。"));
+        }
+        log::info!("切换流量范围 -> {scope:?}");
+        Ok(self.snapshot())
+    }
+
+    /// 问控制口「这台配置的节点组现在指向哪个节点」。读不到就是不知道。
+    async fn read_live_node(&self, addr: &str, secret: &str) -> Option<String> {
+        let selector = self.inner.lock().unwrap().selector.clone()?;
+        clash_get_selector(&self.http, addr, secret, &selector)
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn switch_live(&self, addr: &str, secret: &str, tag: &str) -> AppResult<()> {
@@ -617,10 +1253,45 @@ fn preflight(&self, config: &Value) -> AppResult<()> {
     }
     Ok(())
 }
+
+/// 代理模式不经过 helper：规则由用户级内核自己下载，所以要求远程规则集。
+fn preflight_proxy(&self, config: &Value) -> AppResult<()> {
+    if !is_full_sha256(&self.runtime_sha) {
+        return Err(AppError::new("RUNTIME_MISSING", "这次构建没有随包内核")
+            .with_reason("安装包里缺少 sing-box 运行时")
+            .with_hint("重新安装完整安装包。"));
+    }
+    if let Some(entries) = config
+        .get("route")
+        .and_then(|route| route.get("rule_set"))
+        .and_then(Value::as_array)
+    {
+        for entry in entries {
+            if entry.get("type").and_then(Value::as_str) != Some("remote") {
+                return Err(AppError::new(
+                    "RULE_SET_UNSUPPORTED",
+                    "这份配置的分流规则不是远程 URL，系统代理模式用不了",
+                )
+                .with_hint("改用 Tun 模式。"));
+            }
+        }
+    }
+    Ok(())
+}
 }
 
 fn is_full_sha256(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 日志里的节点名：订阅常把节点直接命名成主机名或地址，那种一律隐去
+/// （技术设计 §8 FR-11：日志不记节点地址）。
+fn loggable_tag(tag: &str) -> &str {
+    if tag.contains('.') || tag.contains(':') {
+        "(已隐去)"
+    } else {
+        tag
+    }
 }
 
 /// selector 优先取 `route.final` 指向的那个；没有就用配置里第一个 selector。
@@ -783,6 +1454,14 @@ fn code_static(code: &str) -> &'static str {
         "NO_SELECTOR" => "NO_SELECTOR",
         "SWITCH_FAILED" => "SWITCH_FAILED",
         "BUSY" => "BUSY",
+        "PROXY_START_FAILED" => "PROXY_START_FAILED",
+        "PROXY_SET_FAILED" => "PROXY_SET_FAILED",
+        "PROXY_RESTORE_FAILED" => "PROXY_RESTORE_FAILED",
+        "PROXY_STOP_FAILED" => "PROXY_STOP_FAILED",
+        "PROXY_CONFLICT" => "PROXY_CONFLICT",
+        "PORT_UNAVAILABLE" => "PORT_UNAVAILABLE",
+        "UNSUPPORTED" => "UNSUPPORTED",
+        "RULE_SET_UNSUPPORTED" => "RULE_SET_UNSUPPORTED",
         _ => "TUN_ERROR",
     }
 }
@@ -793,6 +1472,72 @@ fn hint_for(code: TunErrorCode) -> &'static str {
         TunErrorCode::HelperMissing => "重新安装应用；仍然不行就重启一次系统。",
         TunErrorCode::RuntimeMissing | TunErrorCode::RuleSetMissing => "重新安装完整安装包。",
         _ => "重试一次；反复出现就查看 helper 日志。",
+    }
+}
+
+/// 测试默认协作对象：不真起代理、不碰系统代理。
+#[cfg(test)]
+struct NoopRuntime;
+
+#[cfg(test)]
+impl RuntimeProcess for NoopRuntime {
+    fn start(
+        &self,
+        _profile_id: &str,
+        _config: &Value,
+        _clash_port: u16,
+        _clash_secret: &str,
+        _mixed_port: u16,
+    ) -> Result<crate::proxy_runtime::StartedProxy, String> {
+        Err("测试未配置代理运行时".into())
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn is_alive(&self) -> bool {
+        false
+    }
+
+    fn clash_api(&self) -> Option<(String, String)> {
+        None
+    }
+
+    fn cleanup_stale(&self) {}
+}
+
+#[cfg(test)]
+struct NoopProxyBackend;
+
+#[cfg(test)]
+impl crate::proxy::ProxyBackend for NoopProxyBackend {
+    fn capture(&self) -> Result<Value, String> {
+        Err("测试不碰系统代理".into())
+    }
+
+    fn apply(&self, _port: u16) -> Result<(), String> {
+        Err("测试不碰系统代理".into())
+    }
+
+    fn restore(&self, _payload: &Value) -> Result<(), String> {
+        Err("测试不碰系统代理".into())
+    }
+
+    fn current(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn active_endpoints(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn original_endpoint(&self, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    fn clear_stale_endpoints(&self) -> Result<usize, String> {
+        Err("测试不碰系统代理".into())
     }
 }
 
@@ -884,6 +1629,10 @@ mod tests {
     struct FakeClash {
         addr: SocketAddr,
         now: Arc<std::sync::Mutex<String>>,
+        /// 流量范围选择器的当前值（初始 direct）。
+        scope_now: Arc<std::sync::Mutex<String>>,
+        /// PUT 之后是否忽略写入（模拟「没生效」）。
+        scope_stuck: Arc<AtomicBool>,
         puts: Arc<AtomicUsize>,
     }
 
@@ -892,8 +1641,16 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let healthy = Arc::new(AtomicBool::new(healthy));
         let now = Arc::new(std::sync::Mutex::new("悉尼".to_string()));
+        let scope_now = Arc::new(std::sync::Mutex::new("direct".to_string()));
+        let scope_stuck = Arc::new(AtomicBool::new(false));
         let puts = Arc::new(AtomicUsize::new(0));
-        let (h, n, p) = (healthy.clone(), now.clone(), puts.clone());
+        let (h, n, s, stuck, p) = (
+            healthy.clone(),
+            now.clone(),
+            scope_now.clone(),
+            scope_stuck.clone(),
+            puts.clone(),
+        );
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -905,6 +1662,21 @@ mod tests {
                     } else {
                         http_response("500 Internal Server Error", "")
                     }
+                } else if first.starts_with("GET /proxies/veyl-cli-local") {
+                    let current = s.lock().unwrap().clone();
+                    http_response("200 OK", &format!("{{\"now\":\"{current}\"}}"))
+                } else if first.starts_with("PUT /proxies/veyl-cli-local") {
+                    p.fetch_add(1, Ordering::SeqCst);
+                    if !stuck.load(Ordering::SeqCst) {
+                        if let Some(body) = request.split("\r\n\r\n").nth(1) {
+                            if let Ok(value) = serde_json::from_str::<Value>(body) {
+                                if let Some(name) = value.get("name").and_then(Value::as_str) {
+                                    *s.lock().unwrap() = name.to_string();
+                                }
+                            }
+                        }
+                    }
+                    http_response("204 No Content", "")
                 } else if first.starts_with("GET /proxies/proxy") {
                     http_response("200 OK", &format!("{{\"now\":\"{}\"}}", n.lock().unwrap()))
                 } else if first.starts_with("GET /proxies") {
@@ -932,7 +1704,13 @@ mod tests {
                 let _ = stream.flush();
             }
         });
-        FakeClash { addr, now, puts }
+        FakeClash {
+            addr,
+            now,
+            scope_now,
+            scope_stuck,
+            puts,
+        }
     }
 
     fn read_request(stream: &mut TcpStream) -> String {
@@ -983,6 +1761,8 @@ mod tests {
             sync_error: None,
             created_at: 0,
             kernel_check: crate::models::KernelCheck::Unavailable,
+            connect_mode: crate::models::ConnectMode::Tun,
+            traffic_scope: crate::models::TrafficScope::Smart,
         }
     }
 
@@ -1028,6 +1808,69 @@ mod tests {
         assert_eq!(backend.stops.load(Ordering::SeqCst), 0);
     }
 
+    /// 带分流规则的配置：让智能/全局有东西可切。
+    fn scoped_config() -> String {
+        serde_json::json!({
+            "outbounds": [
+                {"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"},
+                {"type": "vless", "tag": "node-a", "server": "a.example.com", "server_port": 443},
+                {"type": "direct", "tag": "direct"}
+            ],
+            "route": {
+                "final": "proxy",
+                "rule_set": [{"type": "remote", "tag": "geosite-cn", "url": "https://example.com/g.srs"}],
+                "rules": [{"action": "route", "rule_set": ["geosite-cn"], "outbound": "direct"}]
+            }
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn switching_scope_hot_updates_the_local_selector() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend.clone(), &clash);
+        manager.connect(&profile(), &scoped_config()).await.unwrap();
+
+        manager
+            .switch_scope(crate::models::TrafficScope::Global)
+            .await
+            .unwrap();
+        assert_eq!(*clash.scope_now.lock().unwrap(), "proxy");
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.stops.load(Ordering::SeqCst), 0, "热切不能重启进程");
+    }
+
+    #[tokio::test]
+    async fn a_stuck_scope_switch_rolls_back_and_fails() {
+        let clash = fake_clash(true);
+        clash.scope_stuck.store(true, Ordering::SeqCst);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend.clone(), &clash);
+        manager.connect(&profile(), &scoped_config()).await.unwrap();
+
+        let error = manager
+            .switch_scope(crate::models::TrafficScope::Global)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SWITCH_FAILED");
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 2, "失败后要尝试回滚");
+    }
+
+    #[tokio::test]
+    async fn scope_is_unsupported_without_split_rules() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+
+        let error = manager
+            .switch_scope(crate::models::TrafficScope::Global)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SCOPE_UNSUPPORTED");
+    }
+
     /// 上一次 App 没拆干净时，新实例启动要如实报告「隧道在跑」。
     #[tokio::test]
     async fn an_existing_tunnel_is_adopted_at_startup() {
@@ -1037,7 +1880,7 @@ mod tests {
         backend.running_pid.store(4242, Ordering::SeqCst);
         let manager = manager(backend.clone(), &clash);
 
-        let snapshot = manager.adopt_existing().await.expect("应当接手已在跑的隧道");
+        let snapshot = manager.adopt_existing(None).await.expect("应当接手已在跑的隧道");
         match &snapshot.state {
             ConnectionState::Connected {
                 pid, config_id, ..
@@ -1049,7 +1892,7 @@ mod tests {
         }
         assert!(snapshot.uptime_seconds.is_some());
         // 只接手一次。
-        assert!(manager.adopt_existing().await.is_none());
+        assert!(manager.adopt_existing(None).await.is_none());
     }
 
     /// `since` 未知时字段不该出现在快照里——空串是假信息。
@@ -1088,7 +1931,7 @@ mod tests {
         let clash = fake_clash(true);
         let backend = FakeBackend::new(Ok(start_reply(&clash)));
         let manager = manager(backend, &clash);
-        assert!(manager.adopt_existing().await.is_none());
+        assert!(manager.adopt_existing(None).await.is_none());
         assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
     }
 
@@ -1105,7 +1948,7 @@ mod tests {
         });
         let manager = manager(backend.clone(), &clash);
 
-        let snapshot = manager.adopt_existing().await.unwrap();
+        let snapshot = manager.adopt_existing(None).await.unwrap();
         match &snapshot.state {
             ConnectionState::Connected { node, .. } => {
                 assert_eq!(node.as_deref(), Some("悉尼"));
@@ -1123,6 +1966,78 @@ mod tests {
             other => panic!("期望已连接，拿到 {other:?}"),
         }
         assert_eq!(clash.puts.load(Ordering::SeqCst), 1);
+    }
+
+    /// 接手时带上当前配置：模式 / 流量范围命令才有对象可操作。
+    #[tokio::test]
+    async fn adoption_carries_the_active_profile_and_scope_plan() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        *backend.clash.lock().unwrap() = Some(ClashApi {
+            addr: clash.addr.to_string(),
+            secret: "s".into(),
+        });
+        let manager = manager(backend.clone(), &clash);
+
+        let snapshot = manager
+            .adopt_existing(Some(("p1".into(), scoped_config())))
+            .await
+            .unwrap();
+        match &snapshot.state {
+            ConnectionState::Connected { config_id, .. } => assert_eq!(config_id, "p1"),
+            other => panic!("期望已连接，拿到 {other:?}"),
+        }
+
+        // 接手的隧道照样能热切流量范围。
+        manager
+            .switch_scope(crate::models::TrafficScope::Global)
+            .await
+            .unwrap();
+        assert_eq!(*clash.scope_now.lock().unwrap(), "proxy");
+    }
+
+    /// 退出路径的同步收尾：不依赖 tokio，也必须真的停掉后端。
+    #[test]
+    fn blocking_disconnect_stops_the_backend() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        let manager = manager(backend.clone(), &clash);
+        manager.inner.lock().unwrap().state = ConnectionState::Connected {
+            config_id: "p1".into(),
+            pid: 4242,
+            since: String::new(),
+            node: None,
+        };
+
+        manager.disconnect_blocking();
+
+        assert_eq!(backend.stops.load(Ordering::SeqCst), 1, "同步收尾要停隧道");
+        assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
+        assert!(manager.closing.load(Ordering::SeqCst), "同步收尾也要拒新连接");
+    }
+
+    /// 退出路径上的同步收尾不能通知任何人：主线程正在销毁事件循环，
+    /// 回调里任何「回到主线程」的动作都会和退出流程互等。
+    #[test]
+    fn blocking_disconnect_does_not_notify_the_observer() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        let manager = manager(backend, &clash);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        manager.set_observer(Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        manager.disconnect_blocking();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "退出路径不该再发通知");
     }
 
     /// 本地状态还是 Idle，但后端已经在跑（刚点连接/接手的隧道）：断开必须真的停。
@@ -1232,6 +2147,25 @@ mod tests {
         assert_eq!(clash.now.lock().unwrap().as_str(), "新加坡");
     }
 
+    /// 用户没点过任何节点时，「现在连的是哪个」只能问控制口；
+    /// 不问就只能显示「已连接」，界面和托盘都说不出节点名。
+    #[tokio::test]
+    async fn connecting_without_a_choice_reports_the_node_in_use() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+
+        let snapshot = manager.connect(&profile(), &raw_config()).await.unwrap();
+        match &snapshot.state {
+            ConnectionState::Connected { node, .. } => {
+                assert_eq!(node.as_deref(), Some("悉尼"));
+            }
+            other => panic!("期望已连接，拿到 {other:?}"),
+        }
+        assert_eq!(snapshot.selected_node.as_deref(), Some("悉尼"));
+        assert_eq!(manager.selected_node().as_deref(), Some("悉尼"));
+    }
+
     #[tokio::test]
     async fn choosing_a_node_while_idle_only_remembers_it() {
         let clash = fake_clash(true);
@@ -1245,8 +2179,256 @@ mod tests {
     }
 
     #[test]
+    fn node_tags_that_look_like_addresses_never_reach_the_log() {
+        assert_eq!(loggable_tag("新加坡"), "新加坡");
+        assert_eq!(loggable_tag("新加坡 01"), "新加坡 01");
+        assert_eq!(loggable_tag("sg1.example.com"), "(已隐去)");
+        assert_eq!(loggable_tag("1.2.3.4"), "(已隐去)");
+        assert_eq!(loggable_tag("node.example.com:443"), "(已隐去)");
+    }
+
+    #[test]
     fn the_selector_is_the_final_outbound_when_it_is_one() {
         let config: Value = serde_json::from_str(&raw_config()).unwrap();
         assert_eq!(selector_of(&config).as_deref(), Some("proxy"));
+    }
+
+    // -----------------------------------------------------------------------
+    // system proxy 模式
+    // -----------------------------------------------------------------------
+
+    struct ProxyFakeRuntime {
+        addr: String,
+        events: Arc<std::sync::Mutex<Vec<&'static str>>>,
+        alive: AtomicBool,
+        clash: std::sync::Mutex<Option<(String, String)>>,
+        start_result: std::sync::Mutex<Result<(), String>>,
+    }
+
+    impl ProxyFakeRuntime {
+        fn new(addr: &str, events: Arc<std::sync::Mutex<Vec<&'static str>>>) -> Arc<Self> {
+            Arc::new(Self {
+                addr: addr.to_string(),
+                events,
+                alive: AtomicBool::new(false),
+                clash: std::sync::Mutex::new(None),
+                start_result: std::sync::Mutex::new(Ok(())),
+            })
+        }
+    }
+
+    impl RuntimeProcess for ProxyFakeRuntime {
+        fn start(
+            &self,
+            _profile_id: &str,
+            _config: &Value,
+            _clash_port: u16,
+            clash_secret: &str,
+            mixed_port: u16,
+        ) -> Result<crate::proxy_runtime::StartedProxy, String> {
+            self.start_result.lock().unwrap().clone()?;
+            self.events.lock().unwrap().push("start");
+            self.alive.store(true, Ordering::SeqCst);
+            *self.clash.lock().unwrap() = Some((self.addr.clone(), clash_secret.to_string()));
+            Ok(crate::proxy_runtime::StartedProxy {
+                pid: 77,
+                clash_addr: self.addr.clone(),
+                clash_secret: clash_secret.to_string(),
+                mixed_port,
+            })
+        }
+
+        fn stop(&self) -> Result<(), String> {
+            self.events.lock().unwrap().push("stop");
+            self.alive.store(false, Ordering::SeqCst);
+            *self.clash.lock().unwrap() = None;
+            Ok(())
+        }
+
+        fn is_alive(&self) -> bool {
+            self.alive.load(Ordering::SeqCst)
+        }
+
+        fn clash_api(&self) -> Option<(String, String)> {
+            self.clash.lock().unwrap().clone()
+        }
+
+        fn cleanup_stale(&self) {}
+    }
+
+    struct RecordingProxy {
+        events: Arc<std::sync::Mutex<Vec<&'static str>>>,
+        current: std::sync::Mutex<Option<String>>,
+        fail_apply: AtomicBool,
+        fail_restore: AtomicBool,
+    }
+
+    impl RecordingProxy {
+        fn new(events: Arc<std::sync::Mutex<Vec<&'static str>>>) -> Self {
+            Self {
+                events,
+                current: std::sync::Mutex::new(None),
+                fail_apply: AtomicBool::new(false),
+                fail_restore: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl crate::proxy::ProxyBackend for RecordingProxy {
+        fn capture(&self) -> Result<Value, String> {
+            Ok(serde_json::json!({ "original": Value::Null }))
+        }
+
+        fn apply(&self, port: u16) -> Result<(), String> {
+            self.events.lock().unwrap().push("enable");
+            if self.fail_apply.load(Ordering::SeqCst) {
+                return Err("denied".into());
+            }
+            *self.current.lock().unwrap() = Some(format!("127.0.0.1:{port}"));
+            Ok(())
+        }
+
+        fn restore(&self, _payload: &Value) -> Result<(), String> {
+            self.events.lock().unwrap().push("restore");
+            if self.fail_restore.load(Ordering::SeqCst) {
+                return Err("restore denied".into());
+            }
+            *self.current.lock().unwrap() = None;
+            Ok(())
+        }
+
+        fn current(&self) -> Result<Option<String>, String> {
+            Ok(self.current.lock().unwrap().clone())
+        }
+
+        fn active_endpoints(&self) -> Result<Vec<String>, String> {
+            Ok(self.current.lock().unwrap().clone().into_iter().collect())
+        }
+
+        fn original_endpoint(&self, _payload: &Value) -> Option<String> {
+            None
+        }
+
+        fn clear_stale_endpoints(&self) -> Result<usize, String> {
+            self.events.lock().unwrap().push("clear_stale");
+            let mut current = self.current.lock().unwrap();
+            if current.is_some() {
+                *current = None;
+                return Ok(1);
+            }
+            Ok(0)
+        }
+    }
+
+    fn proxy_manager(
+        clash: &FakeClash,
+        events: Arc<std::sync::Mutex<Vec<&'static str>>>,
+        proxy_dir: &std::path::Path,
+        fail_apply: bool,
+        fail_restore: bool,
+    ) -> (ConnectionManager, Arc<ProxyFakeRuntime>) {
+        let runtime = ProxyFakeRuntime::new(&clash.addr.to_string(), events.clone());
+        let recorder = RecordingProxy::new(events);
+        recorder.fail_apply.store(fail_apply, Ordering::SeqCst);
+        recorder.fail_restore.store(fail_restore, Ordering::SeqCst);
+        let proxy = Arc::new(crate::proxy::ProxyController::with_backend(
+            proxy_dir,
+            Box::new(recorder),
+        ));
+        let session = Arc::new(TunSession::new(veyl_tun::privilege::select()));
+        let manager = ConnectionManager::for_tests_with(
+            session,
+            reqwest::Client::new(),
+            runtime.clone(),
+            proxy,
+        );
+        (manager, runtime)
+    }
+
+    fn proxy_profile() -> Profile {
+        let mut profile = profile();
+        profile.connect_mode = crate::models::ConnectMode::SystemProxy;
+        profile
+    }
+
+    #[tokio::test]
+    async fn proxy_mode_enables_after_start_and_restores_before_stop() {
+        let clash = fake_clash(true);
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, runtime) = proxy_manager(&clash, events.clone(), dir.path(), false, false);
+        let snapshot = manager
+            .connect(&proxy_profile(), &raw_config())
+            .await
+            .unwrap();
+        assert!(matches!(
+            snapshot.state,
+            ConnectionState::Connected { pid: 77, .. }
+        ));
+        assert!(snapshot
+            .proxy_endpoint
+            .as_deref()
+            .unwrap()
+            .starts_with("127.0.0.1:"));
+        // 启动时与启用前各扫一次本机端口段的残留；测试后端每次被调用都记一条。
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["clear_stale", "start", "clear_stale", "enable"]
+        );
+
+        manager.disconnect().await.unwrap();
+        let log = events.lock().unwrap().clone();
+        assert_eq!(&log[log.len() - 2..], &["restore", "stop"]);
+        assert!(!runtime.is_alive());
+    }
+
+    #[tokio::test]
+    async fn a_failed_proxy_start_never_touches_the_system_proxy() {
+        let clash = fake_clash(true);
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, runtime) = proxy_manager(&clash, events.clone(), dir.path(), false, false);
+        *runtime.start_result.lock().unwrap() = Err("boom".into());
+
+        let error = manager
+            .connect(&proxy_profile(), &raw_config())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PROXY_START_FAILED");
+        assert!(!events.lock().unwrap().contains(&"enable"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_system_proxy_write_stops_the_runtime() {
+        let clash = fake_clash(true);
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, runtime) = proxy_manager(&clash, events.clone(), dir.path(), true, false);
+        let error = manager
+            .connect(&proxy_profile(), &raw_config())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PROXY_SET_FAILED");
+        let log = events.lock().unwrap().clone();
+        // 写系统代理失败：先尝试还原原值，再停内核。
+        assert!(log.contains(&"enable"));
+        assert_eq!(&log[log.len() - 2..], &["restore", "stop"]);
+        assert!(!runtime.is_alive());
+    }
+
+    #[tokio::test]
+    async fn a_failed_restore_keeps_the_runtime_running() {
+        let clash = fake_clash(true);
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, runtime) = proxy_manager(&clash, events.clone(), dir.path(), false, true);
+        manager
+            .connect(&proxy_profile(), &raw_config())
+            .await
+            .unwrap();
+
+        let error = manager.disconnect().await.unwrap_err();
+        assert_eq!(error.code, "PROXY_RESTORE_FAILED");
+        assert!(runtime.is_alive(), "还原失败时内核必须继续跑，否则流量会断");
     }
 }

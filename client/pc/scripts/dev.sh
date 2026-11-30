@@ -127,14 +127,18 @@ printf '[准备] 随包运行时与规则\n'
 prepare_tun_artifacts || die "准备随包运行时/规则失败"
 CLI_SIGN_ID="${CLI_SIGN_ID:-}"
 
+printf '\n[构建] 特权 helper 与代理看门狗\n'
+# 必须先于 .app：Tauri 的打包阶段要求 crate 里每个 [[bin]] 已经在目标目录里，
+# 否则会报 `... does not exist`。
+(cd "$ROOT/src-tauri" && cargo build --bin veyl-cli-helper --bin veyl-cli-proxy-guard) \
+  || die "构建 helper / 看门狗失败"
+
 printf '\n[1/4] 构建 debug .app\n'
 (cd "$ROOT" && npm run tauri -- build --debug --bundles app)
 [ -d "$APP_SRC" ] || die "找不到构建产物：$APP_SRC"
 
-printf '\n[构建] 特权 helper\n'
-(cd "$ROOT/src-tauri" && cargo build --bin veyl-cli-helper) || die "构建 helper 失败"
 assemble_tun_bundle "$APP_SRC" "$ROOT/src-tauri/target/debug/veyl-cli-helper" \
-  || die "组装 .app 失败"
+  "$ROOT/src-tauri/target/debug/veyl-cli-proxy-guard" || die "组装 .app 失败"
 
 printf '\n[2/4] 签名\n'
 if [ -n "${CLI_SIGN_ID:-}" ]; then

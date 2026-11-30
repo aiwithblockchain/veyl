@@ -9,6 +9,10 @@
 mod platform;
 
 #[cfg(target_os = "macos")]
+#[path = "../../data_paths.rs"]
+mod data_paths;
+
+#[cfg(target_os = "macos")]
 #[path = "../../tun_identity.rs"]
 mod tun_identity;
 

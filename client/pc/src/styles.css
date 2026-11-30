@@ -10,6 +10,7 @@
   --ink-4: #6e6a62;
   --hair: rgba(20, 22, 28, 0.1);
   --hair-strong: rgba(20, 22, 28, 0.18);
+  --bg-hover: rgba(20, 22, 28, 0.05);
   --link: #c2185b;
   --link-hover: #9c1249;
   --focus: #e03a66;
@@ -41,6 +42,7 @@
     --ink-4: #77776f;
     --hair: rgba(255, 255, 255, 0.1);
     --hair-strong: rgba(255, 255, 255, 0.16);
+    --bg-hover: rgba(255, 255, 255, 0.06);
     --link: #f48fb1;
     --link-hover: #f7a8c2;
     --focus: #f06b92;
@@ -91,7 +93,7 @@ input {
 
 .rail {
   border-right: 1px solid var(--hair);
-  padding: 20px 12px;
+  padding: 20px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -117,18 +119,72 @@ input {
   gap: 2px;
   overflow-y: auto;
   min-height: 0;
+  flex: 1;
 }
 
 .rail__empty {
   padding: 8px;
   font-size: 13px;
   color: var(--ink-3);
+  flex: 1;
+}
+
+.rail__settings {
+  border: none;
+  border-left: 2px solid transparent;
+  background: transparent;
+  text-align: left;
+  padding: 8px 8px 8px 6px;
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  font-size: 13px;
+  transition: background-color 120ms, color 120ms;
+}
+
+.rail__settings:hover {
+  background: var(--hair);
+  color: var(--ink);
+}
+
+.rail__settings[aria-current="true"] {
+  background: var(--card);
+  border-left-color: var(--link);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.rail__settings:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .main {
   padding: 32px 40px;
   overflow-y: auto;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 连接页版心：与主客户端 connection-stage__col 同一口径，
+   clamp(400, 42%, 520) 居中；卡片不随窗口拉成一条长条。 */
+.page {
+  width: clamp(400px, 42%, 520px);
+  max-width: 100%;
+  margin: 0 auto;
+  flex: none;
+}
+
+/* 设置页：同一条版心，并在主区里垂直居中。内容超过一屏时面板封顶、
+   内部滚动——直接给 auto 边距会因溢出把顶部裁掉。 */
+.settings-page {
+  width: clamp(400px, 42%, 520px);
+  max-width: 100%;
+  max-height: min(86vh, 780px);
+  margin: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ---- 按钮 ---- */
@@ -140,6 +196,7 @@ input {
   padding: 6px 12px;
   font-size: 13px;
   line-height: 1.4;
+  transition: border-color 120ms, background-color 120ms, color 120ms;
 }
 
 .btn:hover {
@@ -175,6 +232,12 @@ input {
   color: var(--ink-2);
 }
 
+.btn--ghost:hover {
+  background: var(--hair);
+  border-color: transparent;
+  color: var(--ink);
+}
+
 .btn--danger-ghost {
   border-color: var(--hair-strong);
   background: transparent;
@@ -185,9 +248,15 @@ input {
   border-color: transparent;
   background: transparent;
   color: var(--ink-3);
-  padding: 4px 8px;
-  font-size: 15px;
-  line-height: 1;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: background-color 120ms, color 120ms;
 }
 
 .btn--icon:hover {
@@ -209,6 +278,12 @@ input {
   color: var(--link-hover);
 }
 
+.link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 /* ---- 配置列表 ---- */
 
 .profile-row {
@@ -224,10 +299,17 @@ input {
   border-right: 0;
   border-bottom: 0;
   width: 100%;
+  transition: background-color 120ms;
 }
 
 .profile-row:hover {
   background: var(--hair);
+}
+
+/* 键盘焦点：整行是不可见 outline 的按钮，焦点环要压在内侧，避免把行撑出滚动区。 */
+.profile-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .profile-row[aria-current="true"] {
@@ -252,18 +334,25 @@ input {
 }
 
 .profile-row__meta {
+  display: block;
   font-size: 12px;
   color: var(--ink-3);
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
+/* 动作常驻占位、悬停才可见：避免 hover 时把名称挤到换行。 */
 .profile-row__actions {
-  display: none;
+  display: flex;
+  gap: 2px;
+  visibility: hidden;
 }
 
 .profile-row:hover .profile-row__actions,
 .profile-row:focus-within .profile-row__actions {
-  display: flex;
-  gap: 2px;
+  visibility: visible;
 }
 
 /* ---- 状态点 ---- */
@@ -277,6 +366,10 @@ input {
 
 .dot--ok {
   background: var(--green);
+}
+
+.dot--connecting {
+  background: var(--link);
 }
 
 .dot--failed {
@@ -349,15 +442,23 @@ input {
 
 .fact__label {
   font-size: 11px;
+  font-weight: 500;
   color: var(--ink-3);
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
 }
 
 .fact__value {
-  font-size: 20px;
-  line-height: 1.3;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
   margin-top: 2px;
+}
+
+/* 数字型读数用 20px mono；文字型（如「已同步」）留在 15px，别让状态词抢读数。 */
+.fact__value.num {
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.3;
 }
 
 .notice {
@@ -370,20 +471,66 @@ input {
   color: var(--ink-2);
 }
 
+.notice p {
+  margin: 0;
+}
+
+.notice p + p {
+  margin-top: 4px;
+}
+
+/* 三段式：只有第一行（发生了什么）吃红色，为什么与怎么办保持正文色。 */
 .notice--error {
   border-color: var(--hair-strong);
+  color: var(--ink-2);
+}
+
+.notice--error p:first-child {
   color: var(--red);
+  font-weight: 600;
 }
 
 .nodes {
   margin-top: 24px;
 }
 
+.nodes__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
 .nodes__title {
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
-  margin: 0 0 8px;
+  margin: 0 0 12px;
+}
+
+.nodes__head .nodes__title {
+  margin: 0;
+}
+
+.nodes__test {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.nodes__test:hover {
+  color: var(--ink);
+}
+
+.nodes__test:disabled {
+  color: var(--ink-3);
+  text-decoration: none;
+  cursor: default;
 }
 
 .nodes__list {
@@ -416,6 +563,24 @@ input {
   color: var(--ink-3);
 }
 
+.nodes__facts {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 12px;
+  flex: none;
+}
+
+.nodes__delay {
+  min-width: 44px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.nodes__delay.is-timeout {
+  color: var(--red);
+}
+
 .footnote {
   margin-top: 32px;
   font-size: 12px;
@@ -435,6 +600,8 @@ input {
 
 .dialog {
   width: min(520px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   background: var(--paper);
   border: 1px solid var(--hair-strong);
   border-radius: var(--r-lg);
@@ -548,13 +715,11 @@ input {
   gap: 8px;
 }
 
-/* ---- 连接 hero ---- */
+/* ---- 连接卡片（与主客户端同一套：状态带 / 全宽主按钮 / 弱底 chip） ---- */
 
 .hero {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
   padding: 16px;
   border: 1px solid var(--hair);
   border-radius: var(--r-md);
@@ -562,31 +727,178 @@ input {
   margin-bottom: 24px;
 }
 
-.hero__status {
+/* 状态带：与主客户端 stage-band 同口径，48 高、底部一条发丝线。 */
+.hero__band {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
   min-width: 0;
+  border-bottom: 1px solid var(--hair);
+  font-size: 13px;
+  color: var(--ink-2);
 }
 
-.hero__status .dot {
-  align-self: center;
+/* 实时速率：连接后显示在状态带下方。 */
+.hero__readout {
+  display: flex;
+  gap: 16px;
+  padding-top: 8px;
+  font-size: 12px;
+  color: var(--ink-3);
 }
 
+.hero__label,
 .hero__word {
-  font-size: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 1.3;
+  line-height: 1.4;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.hero__label .dot,
+.hero__word .dot {
+  width: 6px;
+  height: 6px;
+}
+
+/* 节点名比状态词重一档：它是「连的是哪台」。 */
+.hero__node {
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--ink);
 }
 
 .hero__timer {
-  font-size: 20px;
-  line-height: 1.2;
+  margin-left: auto;
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink-2);
+  white-space: nowrap;
 }
 
-.hero__node {
-  font-size: 13px;
+/* 主按钮：卡片内全宽，48 高，与主客户端 stage-primary 一致。 */
+.hero .btn--primary {
+  width: 100%;
+  height: 48px;
+  margin-top: 12px;
+  padding: 0;
+  border-radius: var(--r-md);
+  font-size: 15px;
+  letter-spacing: 0.01em;
+}
+
+.hero__quick {
+  margin-top: 12px;
+}
+
+.hero__quick-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hero__hint {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* 弱底 chip：形状说明「这是控件」，箭头说明「点开有得选」。 */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
   color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+
+.chip.is-open {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chip__arrow {
+  display: inline-flex;
+  color: var(--ink-3);
+}
+
+/* 选择层：内联展开，把下面的内容推下去；不做浮层，窄窗也不会被裁。 */
+.chip-menu {
+  margin-top: 8px;
+  padding: 4px;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(20, 22, 28, 0.1);
+}
+
+.chip-menu__option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--ink);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.chip-menu__option:hover {
+  background: var(--bg-hover);
+}
+
+.chip-menu__option:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.chip-menu__check {
+  margin-left: auto;
+  font-size: 14px;
+  color: var(--link);
 }
 
 /* 节点行是按钮：整行可点，已连接时直接热切。 */
@@ -596,12 +908,13 @@ input {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 8px 16px;
-  font-size: 13px;
+  padding: 10px 16px;
+  font-size: 14px;
   background: transparent;
   border: 0;
   border-bottom: 1px solid var(--hair);
   text-align: left;
+  transition: background-color 120ms;
 }
 
 .nodes__row:last-child {
@@ -612,6 +925,12 @@ input {
   background: var(--hair);
 }
 
+.nodes__row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* 与 rail 的选中条同一语义，但节点行用「当前节点」的绿色底，弱到不抢正文。 */
 .nodes__row[aria-current="true"] {
   background: rgba(27, 122, 78, 0.06);
 }
@@ -626,4 +945,268 @@ input {
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+/* ---- 设置 ---- */
+
+.settings {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.settings__title {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 0;
+}
+
+.settings__section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 只有后续段落带分隔线：第一条紧跟在标题（或错误条）后面，不需要再画一条。 */
+.settings__section + .settings__section {
+  border-top: 1px solid var(--hair);
+  padding-top: 24px;
+}
+
+.settings__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.settings__head-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings__heading {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.settings__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.settings__label {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.settings__note {
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 4px 0 0;
+  max-width: 56ch;
+}
+
+/* 开关：描边式，选中只加深描边与滑钮颜色，不做大块实心填充（主按钮色留给主按钮）。 */
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.switch__track {
+  width: 36px;
+  height: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--hair-strong);
+  background: transparent;
+  position: relative;
+  transition: border-color 120ms, background-color 120ms;
+}
+
+.switch__track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  transition: transform 120ms, background-color 120ms;
+}
+
+.switch input:checked + .switch__track {
+  border-color: var(--ink);
+}
+
+.switch input:checked + .switch__track::after {
+  transform: translateX(16px);
+  background: var(--ink);
+}
+
+.switch input:focus-visible + .switch__track {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.switch input:disabled + .switch__track {
+  opacity: 0.4;
+}
+
+/* 日志：文件列表 + 尾部内容。 */
+.logs__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--hair);
+  border-radius: var(--r-md);
+  background: var(--card);
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.logs__row {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 16px;
+  font-size: 13px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--hair);
+  transition: background-color 120ms;
+}
+
+.logs__row:last-child {
+  border-bottom: none;
+}
+
+.logs__row:hover {
+  background: var(--hair);
+}
+
+.logs__row[aria-current="true"] {
+  box-shadow: inset 2px 0 0 var(--link);
+}
+
+.logs__row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.logs__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logs__meta {
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.logs__view {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--card);
+  border: 1px solid var(--hair);
+  border-radius: var(--r-md);
+  padding: 12px 16px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 关于：只读事实，一行一个。 */
+.about {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.about__row {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  gap: 16px;
+  font-size: 13px;
+  align-items: baseline;
+}
+
+.about__row dt {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.about__row dd {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* ---- 窄窗与深色修正 ---- */
+
+/* 720 是最小宽度：左右内边距收到 28，内容区才不被挤成一条。 */
+@media (max-width: 820px) {
+  .main {
+    padding: 24px 28px;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  /* 浅色遮罩压在深色纸面上几乎看不见。 */
+  .overlay {
+    background: rgba(0, 0, 0, 0.55);
+  }
+
+  /* 选中节点的绿底要跟着深色主题的绿走。 */
+  .nodes__row[aria-current="true"] {
+    background: rgba(95, 191, 138, 0.1);
+  }
+
+  .dialog {
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  }
+
+  .chip-menu {
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }

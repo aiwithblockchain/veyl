@@ -9,22 +9,33 @@ Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧�
 这是一个**可独立构建、可独立启动**的 Tauri 2 应用。已实现：
 
 - 独立工程：自己的 `package.json`、`src-tauri`、bundle id（`io.github.aiwithblockchain.veyl.cli`）、数据目录；
-- 复用主客户端的 logo 与图标（`src/assets/logo.png`、`src-tauri/icons/`）；
-- **订阅导入**：粘贴 `https://veyl:<令牌>@主机/v1/mobile/profile` 或选本地 sing-box JSON；拉取按 §6.2（Basic 认证、10s/20s 超时、512 KiB 上限、不跟随重定向），401/403/429/5xx 映射成同步状态；
+- 独立的应用图标：母版为 `src-tauri/icons/source/app-icon.png`，各平台尺寸由 `npm run tauri icon` 生成；
+- **订阅导入**：粘贴 `https://veyl:<令牌>@主机/v1/mobile/profile` 或选本地 sing-box JSON；拉取按 §6.2（Basic 认证、10s/20s 超时、512 KiB 上限、不跟随重定向），401/403/429/5xx 映射成同步状态；启动时与运行期每 60 分钟自动刷新（FR-5），失败保留旧配置并标记，令牌失效后停止自动刷新；
 - **配置装配**：按技术设计 §3.2 只改 `inbounds` / `experimental` / `log`，其余字段原样保留；结构校验 + 有内核时跑 `sing-box check`；
 - **持久化**：`profiles.json` 存元数据（不含链接），原始配置与装配预览存 `profiles/<id>/`，均 0600 原子写；令牌进系统钥匙串（debug 默认本地加密文件，可用 `VEYL_CLI_SECRET_BACKEND` 切换）；
 - **界面**：配置列表 + 导入弹层 + 详情（节点列表、同步状态、重命名/删除/刷新），沿用主客户端的 token 与字号。
 
 - **连接（仅 macOS）**：随包 sing-box 与规则归档、特权 helper 与 LaunchDaemon、连接 / 断开 / 就绪判定 / 状态与计时器、节点热切；
+- **接管方式**：`Tun 模式`（特权 helper 建 utun）与 `Proxy 模式`（以当前用户跑随包内核，设置系统代理）；Proxy 模式带备份、退出还原与崩溃看门狗（`veyl-cli-proxy-guard` + 用户级 LaunchAgent `com.veyl.cli.proxyguard`），与主客户端互不抢系统代理；
+- **流量范围**：`智能`（服务端分流）与 `全局`（所有流量走当前节点），已连接时用 Clash API 热切、不断流；
+- **节点测速**：连接后「测速」一次测完所有节点，显示毫秒数或失败（Clash `GET /proxies/{tag}/delay`，4 路并发）；
+- **实时速率**：连接中 hero 显示 ↑/↓（轮询 Clash `/connections`，2 秒采样、差值算速率）；
+- **菜单栏常驻与后台运行**：关窗只隐藏、托盘菜单（显示 / 连接 / 断开 / 退出）、托盘图标跟随连接状态、再次启动会唤回已有窗口（隐藏后从菜单栏「显示主界面」唤回）；显式退出前先拆隧道；
+- **设置页**：开机自启（macOS 写 `~/Library/LaunchAgents/<bundle-id>.plist`，Windows 写 `HKCU\...\Run`；默认关）、启动时自动连接（FR-9，默认关）、日志（应用 / 助手 / sing-box 三个来源的列表与尾部内容，可打开日志目录）、关于（版本、标识、数据目录、后台助手状态）；连接失败处有「查看日志」直达；
 - macOS 的 `dev.sh` / `release-dmg.sh` 会把 helper、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box` 与规则装进包，并按「嵌套 Mach-O → .app」签名。
 
 **TUN 需要真实签名证书**：SMAppService 只认签名 `.app`；helper 验对端签名，随包 runtime 也必须由同一 Team 签过。脚本会按证书主体的 OU 选证书（默认 Team `2XYK8RBB6M`），没有匹配证书时退回 ad-hoc——那种构建能看界面，但连不上。
 
+**Proxy 模式与主客户端共存**：系统代理同一时刻只能有一个主人。veyl-cli 在启用前会检查：若系统代理指向主客户端的 7890–7899 或本客户端残留的 17890–17899 段，会拒绝并提示；普通公司代理会被捕获并在断开时原样还原。混合端口固定段 17890–17899，与主客户端错开。
+
+**范围说明**：`client/docs/client-apps.md` §4.4 原本把「测速、流量统计」列为不做；按产品要求现已补上节点延迟测试与连接中的实时速率显示。
+
 **尚未包含**（下一阶段）：
 
-- 菜单栏常驻与后台运行：关闭主界面只隐藏、进程与隧道继续，从菜单栏唤回；显式退出才断开（技术设计 §3.4）；
-- 开机自启、日志页；
-- Windows 服务与安装包。
+- Windows 服务与安装包（macOS 的功能已全部就位）。
+
+应用日志写在数据目录的 `logs/app-YYYY-MM-DD.log`（按天、2 MiB 轮转、保留 7 天），只记事件与状态，不写订阅链接、令牌或节点地址。
+助手与内核日志另存于 `~/.veyl-cli/helper-logs/`（`sing-box.log` 按 5 MiB 轮转、保留 1 份）：**内核日志会包含节点服务器地址与连接目标**，仅用于本机排障，设置页对此有提示，外发前请自行确认。
 
 ## 前置
 
@@ -78,7 +89,7 @@ client/pc/
   src/                      React 界面（品牌页 + 版本）
   src-tauri/                Tauri 工程
     capabilities/           窗口权限（core:default）
-    icons/                  从主客户端复制的图标
+    icons/                  应用图标（source/ 为母版）
   scripts/dev.sh            macOS 开发包
   scripts/dev.ps1           Windows 开发包
   scripts/release-dmg.sh    macOS DMG
@@ -102,6 +113,5 @@ client/pc/
 
 - 本目录是独立应用：不要从仓库根目录的 `src/`、`src-tauri/` 直接 import；共享只通过仓库内 crate 与复制静态资源。
 - **Windows 发布包（NSIS）脚本尚未提供**：当前只有 macOS 的 `release-dmg.sh`。
-- **单实例插件尚未接入**：重复启动会起第二个进程；菜单栏 / 托盘接入时一并补。
 - `node_modules/`、`dist/`、`src-tauri/target/`、`build/` 都不入库。
 - 骨架已验证：debug 构建、`dev.sh` 的构建 / 签名 / 安装 / 启动冒烟、`release-dmg.sh` 的本机与 universal 两条路径、DMG 校验和均通过（2026-11-25）。首次构建如遇依赖版本问题，只改本目录的 `Cargo.toml` / `package.json`，不要改动主客户端。

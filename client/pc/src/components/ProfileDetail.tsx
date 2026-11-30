@@ -1,19 +1,61 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { ConnectionSnapshot, ProfileDetail as Detail } from "../api";
+import type {
+  ConnectMode,
+  ConnectionSnapshot,
+  NodeDelay,
+  ProfileDetail as Detail,
+  Traffic,
+  TrafficScope,
+} from "../api";
 import { syncLabel } from "./ProfileList";
 
 type Props = {
   detail: Detail;
   busy: boolean;
   connection: ConnectionSnapshot | null;
+  traffic: Traffic | null;
   onRefresh: () => void;
   onRename: (name: string) => void;
   onDelete: () => void;
   onConnect: () => void;
   onDisconnect: () => void;
   onSwitchNode: (tag: string) => void;
+  onShowLogs: () => void;
+  onSetScope: (scope: TrafficScope) => void;
+  onSetMode: (mode: ConnectMode) => void;
+  onTestNodes: () => Promise<NodeDelay[]>;
 };
+
+const MODE_OPTIONS = [
+  { value: "tun", label: "Tun 模式" },
+  { value: "system_proxy", label: "Proxy 模式" },
+] as const;
+
+const SCOPE_OPTIONS = [
+  { value: "smart", label: "智能" },
+  { value: "global", label: "全局" },
+] as const;
+
+/** 10×10 展开箭头；展开时换成 ⌃，不做旋转动画（照主客户端）。 */
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <span className="chip__arrow" aria-hidden="true">
+      <svg
+        viewBox="0 0 10 10"
+        width="10"
+        height="10"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d={open ? "M2.5 6.5 5 4l2.5 2.5" : "M2.5 3.5 5 6l2.5-2.5"} />
+      </svg>
+    </span>
+  );
+}
 
 function formatTime(millis: number | null): string {
   if (!millis) return "从不同步";
@@ -32,6 +74,14 @@ function formatUptime(seconds: number): string {
   return hours > 0
     ? `${hours}:${pad(minutes)}:${pad(rest)}`
     : `${pad(minutes)}:${pad(rest)}`;
+}
+
+/** 速率：字节/秒 → B/s / KB/s / MB/s。没有数据时给一条横线。 */
+function formatRate(bytes: number | null | undefined): string {
+  if (bytes == null) return "—";
+  if (bytes < 1024) return `${bytes} B/s`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB/s`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
 function useUptime(snapshot: ConnectionSnapshot | null): number {
@@ -55,17 +105,24 @@ export function ProfileDetail({
   detail,
   busy,
   connection,
+  traffic,
   onRefresh,
   onRename,
   onDelete,
   onConnect,
   onDisconnect,
   onSwitchNode,
+  onShowLogs,
+  onSetScope,
+  onSetMode,
+  onTestNodes,
 }: Props) {
-  const { profile, nodes, source_label } = detail;
+  const { profile, nodes, source_label, scope_supported } = detail;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(profile.name);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [delays, setDelays] = useState<Record<string, NodeDelay>>({});
+  const [testing, setTesting] = useState(false);
   // 回车与失焦都会触发保存；用 ref 保证只提交一次。
   const savedRef = useRef(false);
 
@@ -75,10 +132,70 @@ export function ProfileDetail({
   const connecting = state === "connecting";
   const disconnecting = state === "disconnecting";
   const uptime = useUptime(connection);
+  // 断开或换配置后，上一次的测速结果不再成立。
+  useEffect(() => {
+    if (!connected) setDelays({});
+  }, [connected, profile.id]);
+
+  const testAll = async () => {
+    setTesting(true);
+    try {
+      const results = await onTestNodes();
+      setDelays(Object.fromEntries(results.map((item) => [item.tag, item])));
+    } catch {
+      // 错误由 App 的错误条统一展示。
+    } finally {
+      setTesting(false);
+    }
+  };
   // 未连接时也要显示用户选过哪个节点（后端会把它带在快照里）。
   const currentNode =
     connection?.selected_node ??
     (connection?.state === "connected" ? connection.node : null);
+
+  const [openLayer, setOpenLayer] = useState<"mode" | "scope" | null>(null);
+  const quickRef = useRef<HTMLDivElement>(null);
+  const modeChipRef = useRef<HTMLButtonElement>(null);
+  const scopeChipRef = useRef<HTMLButtonElement>(null);
+  const controlsDisabled = busy || connecting || disconnecting;
+  const modeLabel =
+    MODE_OPTIONS.find((option) => option.value === profile.connect_mode)?.label ??
+    profile.connect_mode;
+  const scopeLabel =
+    SCOPE_OPTIONS.find((option) => option.value === profile.traffic_scope)?.label ??
+    profile.traffic_scope;
+
+  // 点卡片外或按 Esc 收起选择层；Esc 把焦点还给对应的 chip。
+  useEffect(() => {
+    if (!openLayer) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!quickRef.current?.contains(event.target as Node)) setOpenLayer(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const chip =
+        openLayer === "scope" ? scopeChipRef.current : modeChipRef.current;
+      setOpenLayer(null);
+      chip?.focus();
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openLayer]);
+
+  const selectOption = (layer: "mode" | "scope", value: string) => {
+    setOpenLayer(null);
+    (layer === "scope" ? scopeChipRef : modeChipRef).current?.focus();
+    if (layer === "mode" && value !== profile.connect_mode) {
+      onSetMode(value as ConnectMode);
+    }
+    if (layer === "scope" && value !== profile.traffic_scope) {
+      onSetScope(value as TrafficScope);
+    }
+  };
 
   const startEditing = () => {
     savedRef.current = false;
@@ -115,6 +232,14 @@ export function ProfileDetail({
             ? "连接失败"
             : "未连接";
 
+  const dotTone = connected
+    ? "ok"
+    : state === "failed"
+      ? "failed"
+      : state === "connecting"
+        ? "connecting"
+        : "never";
+
   const primary =
     connected
       ? { label: "断开 VPN", run: onDisconnect, disabled: busy || disconnecting }
@@ -129,19 +254,33 @@ export function ProfileDetail({
   return (
     <section aria-label="配置详情">
       <div className="hero">
-        <div className="hero__status">
-          <span
-            className={`dot dot--${connected ? "ok" : state === "failed" ? "failed" : "never"}`}
-            aria-hidden
-          />
-          <span className="hero__word">{statusWord}</span>
+        <div className="hero__band">
           {connected ? (
-            <span className="hero__timer num">{formatUptime(uptime)}</span>
-          ) : null}
-          {connected && currentNode ? (
-            <span className="hero__node">{currentNode}</span>
-          ) : null}
+            <>
+              <span className="hero__label">
+                <span className={`dot dot--${dotTone}`} aria-hidden />
+                {statusWord}
+              </span>
+              {currentNode ? (
+                <span className="hero__node">{currentNode}</span>
+              ) : null}
+              <span className="hero__timer num">{formatUptime(uptime)}</span>
+            </>
+          ) : (
+            <span className="hero__word">
+              <span className={`dot dot--${dotTone}`} aria-hidden />
+              {statusWord}
+            </span>
+          )}
         </div>
+
+        {connected ? (
+          <div className="hero__readout num" aria-label="实时速度">
+            <span>↑ {formatRate(traffic?.up)}</span>
+            <span>↓ {formatRate(traffic?.down)}</span>
+          </div>
+        ) : null}
+
         <button
           type="button"
           className="btn btn--primary"
@@ -150,6 +289,99 @@ export function ProfileDetail({
         >
           {primary.label}
         </button>
+
+        <div className="hero__quick" ref={quickRef}>
+          <div className="hero__quick-row">
+            <button
+              ref={modeChipRef}
+              type="button"
+              className={`chip${openLayer === "mode" ? " is-open" : ""}`}
+              aria-haspopup="listbox"
+              aria-expanded={openLayer === "mode"}
+              aria-label={`接管方式：${modeLabel}`}
+              disabled={controlsDisabled}
+              onClick={() => setOpenLayer(openLayer === "mode" ? null : "mode")}
+            >
+              {modeLabel}
+              <Chevron open={openLayer === "mode"} />
+            </button>
+
+            {scope_supported ? (
+              <button
+                ref={scopeChipRef}
+                type="button"
+                className={`chip${openLayer === "scope" ? " is-open" : ""}`}
+                aria-haspopup="listbox"
+                aria-expanded={openLayer === "scope"}
+                aria-label={`流量范围：${scopeLabel}`}
+                disabled={controlsDisabled}
+                onClick={() =>
+                  setOpenLayer(openLayer === "scope" ? null : "scope")
+                }
+              >
+                {scopeLabel}
+                <Chevron open={openLayer === "scope"} />
+              </button>
+            ) : (
+              <span className="hero__hint">这套配置没有可切换的分流规则</span>
+            )}
+
+            {connection?.proxy_endpoint ? (
+              <span className="hero__hint num">
+                本机代理 {connection.proxy_endpoint}
+              </span>
+            ) : null}
+          </div>
+
+          {openLayer ? (
+            <div
+              className="chip-menu"
+              role="listbox"
+              aria-label={openLayer === "mode" ? "接管方式" : "流量范围"}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                event.preventDefault();
+                const options = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                    ".chip-menu__option",
+                  ),
+                );
+                const index = options.indexOf(
+                  document.activeElement as HTMLButtonElement,
+                );
+                const step = event.key === "ArrowDown" ? 1 : -1;
+                const next = (index + step + options.length) % options.length;
+                options[next]?.focus();
+              }}
+            >
+              {(openLayer === "mode" ? MODE_OPTIONS : SCOPE_OPTIONS).map(
+                (option) => {
+                  const current =
+                    openLayer === "mode"
+                      ? profile.connect_mode
+                      : profile.traffic_scope;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="option"
+                      aria-selected={option.value === current}
+                      className="chip-menu__option"
+                      onClick={() => selectOption(openLayer, option.value)}
+                    >
+                      {option.label}
+                      {option.value === current ? (
+                        <span className="chip-menu__check" aria-hidden>
+                          ✓
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                },
+              )}
+            </div>
+          ) : null}
+        </div>
       </div>
 
       {state === "failed" && connection?.state === "failed" ? (
@@ -157,6 +389,11 @@ export function ProfileDetail({
           <p>{connection.message}</p>
           {connection.reason ? <p>{connection.reason}</p> : null}
           {connection.hint ? <p>{connection.hint}</p> : null}
+          <p>
+            <button type="button" className="link" onClick={onShowLogs}>
+              查看日志
+            </button>
+          </p>
         </div>
       ) : null}
 
@@ -261,12 +498,32 @@ export function ProfileDetail({
         </p>
       ) : (
         <div className="nodes">
-          <h2 className="nodes__title">
-            节点{connected ? "（点一行即可切换）" : ""}
-          </h2>
+          <div className="nodes__head">
+            <h2 className="nodes__title">
+              节点{connected ? "（点一行即可切换）" : ""}
+            </h2>
+            <button
+              type="button"
+              className="nodes__test"
+              onClick={() => void testAll()}
+              disabled={
+                !connected || busy || connecting || disconnecting || testing
+              }
+              title={connected ? undefined : "连接后可测速"}
+            >
+              {testing ? "测速中…" : "测速"}
+            </button>
+          </div>
           <ul className="nodes__list">
             {nodes.map((node) => {
               const current = currentNode === node.tag;
+              const delay = delays[node.tag];
+              const delayLabel =
+                delay == null
+                  ? null
+                  : delay.delay_ms != null
+                    ? `${delay.delay_ms} ms`
+                    : "失败";
               return (
                 <li key={node.tag}>
                   <button
@@ -280,7 +537,17 @@ export function ProfileDetail({
                       {current ? <span className="dot dot--ok" aria-hidden /> : null}
                       {node.tag}
                     </span>
-                    <span className="nodes__kind num">{node.kind}</span>
+                    <span className="nodes__facts">
+                      <span className="nodes__kind num">{node.kind}</span>
+                      {delayLabel ? (
+                        <span
+                          className={`nodes__delay num${delay?.error ? " is-timeout" : ""}`}
+                          title={delay?.error ?? undefined}
+                        >
+                          {delayLabel}
+                        </span>
+                      ) : null}
+                    </span>
                   </button>
                 </li>
               );

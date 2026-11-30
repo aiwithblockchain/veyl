@@ -6,8 +6,8 @@
 
 use veyl_tun::identity::Identity;
 
-/// 家目录下的数据目录名。
-pub const DATA_DIR_NAME: &str = ".veyl-cli";
+/// 家目录下的数据目录名。单一出处：`data_paths`（helper 与看门狗也用它）。
+pub const DATA_DIR_NAME: &str = crate::data_paths::DATA_DIR_NAME;
 
 pub fn build() -> Identity {
     Identity {

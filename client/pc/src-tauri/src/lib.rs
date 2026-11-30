@@ -1,19 +1,34 @@
 use tauri::{Emitter, Manager};
 
+pub mod app_settings;
 pub mod assemble;
+pub mod autostart;
+pub mod autosync;
 pub mod commands;
 pub mod connection;
+pub mod data_paths;
 pub mod error;
 pub mod fetch;
 pub mod fsutil;
 pub mod kernel_check;
+pub mod lifecycle;
+pub mod logging;
 pub mod models;
 pub mod platform;
+pub mod proxy;
+pub mod proxy_ports;
+pub mod proxy_runtime;
 pub mod secrets;
+pub mod settings;
+pub mod speed;
 pub mod state;
 pub mod store;
 pub mod subscription_url;
 mod tun_identity;
+
+// 看门狗二进制与 App 共用同一份源码；`guard.rs` 里写的是 `crate::lease` /
+// `crate::recovery`（bin 里它们就在 crate 根），这里保持一致。
+pub use proxy::{lease, macos_wire, recovery};
 
 #[derive(serde::Serialize)]
 struct AppInfo {
@@ -31,6 +46,11 @@ fn app_info() -> AppInfo {
 
 pub fn run() {
     let app = tauri::Builder::default()
+        // 单实例插件必须第一个注册：它的 setup 在 build 阶段跑，第二个实例
+        // 要在用户代码之前就退出去。
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            lifecycle::show_main_window(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // 身份最先注入：连接路径一碰 TUN 就会读它。
@@ -39,22 +59,74 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| format!("无法定位应用数据目录：{error}"))?;
+            // 日志尽早装上，后面的启动事件才进得了文件。
+            let log_path = logging::init(&data_dir);
+            log::info!(
+                "veyl-cli 启动 version={} log={}",
+                env!("CARGO_PKG_VERSION"),
+                log_path
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "（未启用）".into())
+            );
+            // 上次开着自启、APP 又被移动过：把登录项指向当前位置。
+            autostart::repair(app.handle());
             let service = app.config().identifier.clone();
-            let state = state::AppState::new(data_dir, &service)?;
+            // 代理模式以当前用户身份跑随包内核；路径在 .app 的 Resources 下。
+            let resource_dir = app
+                .path()
+                .resource_dir()
+                .map_err(|error| format!("无法定位资源目录：{error}"))?;
+            let sing_box = resource_dir.join("runtime").join("sing-box");
+            let state = state::AppState::new(data_dir, &service, sing_box)?;
             {
                 // 连接状态一变就推给界面；命令层不再各自发事件。
                 let handle = app.handle().clone();
                 state.connection.set_observer(std::sync::Arc::new(move |snapshot| {
                     let _ = handle.emit("connection-changed", snapshot.clone());
+                    // 菜单栏与界面同源：同一个快照推图标与菜单可用状态。
+                    lifecycle::apply_tray_state(&handle, lifecycle::tray_state_of(&snapshot.state));
+                    lifecycle::apply_menu_state(&handle, &snapshot.state);
                 }));
             }
+            {
+                // 连接中的上/下行速率，前端 hero 读数行用。
+                let handle = app.handle().clone();
+                state.connection.set_traffic_observer(std::sync::Arc::new(
+                    move |traffic| {
+                        let _ = handle.emit("traffic-changed", traffic);
+                    },
+                ));
+            }
             app.manage(state);
+
+            lifecycle::setup_tray(app.handle())?;
+            // 冷启动时还没有连接快照，先把菜单摆成「未连接」：否则「断开」会
+            // 一直可点，直到第一次状态变化。
+            lifecycle::apply_menu_state(app.handle(), &connection::ConnectionState::Idle);
+
+            // 窗口在配置里是 `visible: false`，由这里决定这次要不要露面：
+            // 登录项拉起时只进菜单栏，不打扰；其余情况照常显示。
+            if autostart::launched_at_login() {
+                log::info!("本次由登录项拉起：窗口保持隐藏");
+                lifecycle::hide_main_window(app.handle());
+            } else {
+                lifecycle::show_main_window(app.handle());
+            }
 
             // 上一次 App 没拆干净时，helper 可能还在跑隧道：启动就把状态接过来，
             // 否则界面会显示「未连接」而流量还在隧道里。
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<state::AppState>();
+                // 先收尾上次崩溃留下的系统代理与孤儿内核，再接手隧道。
+                {
+                    let connection = state.connection.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        connection.recover_proxy_on_startup();
+                    })
+                    .await;
+                }
                 // 先挂上 presence 租约：即便进程被强杀，helper 也会在宽限期后
                 // 停掉隧道；再去接手可能已经在跑的隧道。
                 {
@@ -64,8 +136,50 @@ pub fn run() {
                     })
                     .await;
                 }
-                state.connection.adopt_existing().await;
+                // 上一次 App 没拆干净时，helper 可能还在跑隧道：把当前配置的
+                // id 与原始配置带上，接手的连接才能继续切换模式 / 流量范围。
+                let active = {
+                    let id = state.store.active_id().ok().flatten();
+                    id.and_then(|id| {
+                        let raw = state.store.read_raw(&id).ok().flatten()?;
+                        Some((id, raw))
+                    })
+                };
+                state.connection.adopt_existing(active).await;
+
+                // FR-9：开了「启动时自动连接」就把当前配置接上。
+                // 上面接手的是上次没拆干净的隧道，那种情况不会再连一次。
+                if state.settings.auto_connect()
+                    && matches!(
+                        state.connection.snapshot().state,
+                        connection::ConnectionState::Idle
+                    )
+                    && !state
+                        .shutdown_started
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    if let Some(id) = state.store.active_id().ok().flatten() {
+                        let usable = state
+                            .store
+                            .get(&id)
+                            .ok()
+                            .flatten()
+                            .map(|profile| profile.node_count > 0)
+                            .unwrap_or(false);
+                        if usable {
+                            log::info!("启动时自动连接 profile={id}");
+                            // 登录拉起时窗口是隐藏的，失败只剩托盘图标一个信号；
+                            // 日志里补上错误码，排障时才看得出这次连接发生过。
+                            if let Err(error) = commands::connect_active(&state).await {
+                                log::warn!("启动自动连接失败 code={}", error.code);
+                            }
+                        }
+                    }
+                }
             });
+
+            // FR-5：启动后刷新一次订阅，之后每 60 分钟一次。
+            autosync::spawn(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -77,19 +191,58 @@ pub fn run() {
             commands::profile_import_file,
             commands::profile_refresh,
             commands::profile_rename,
+            commands::profile_set_traffic_scope,
+            commands::profile_set_connect_mode,
+            commands::nodes_test,
             commands::profile_remove,
             commands::profile_detail,
             commands::connect,
             commands::disconnect,
             commands::connection_status,
             commands::switch_node,
+            settings::settings_get,
+            settings::settings_set_autostart,
+            settings::settings_set_auto_connect,
+            settings::settings_open_login_items,
+            settings::logs_list,
+            settings::logs_tail,
+            settings::logs_open_folder,
         ])
+        .on_window_event(|window, event| {
+            // 关窗只隐藏：隧道与进程继续跑，菜单栏还在（技术设计 §3.4）。
+            if window.label() != lifecycle::MAIN_WINDOW {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // 退出流程里的关闭不要拦：否则会挡住 quit 的最后一步。
+                let shutting_down = window
+                    .app_handle()
+                    .state::<state::AppState>()
+                    .shutdown_started
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                if shutting_down {
+                    return;
+                }
+                api.prevent_close();
+                lifecycle::hide_main_window(window.app_handle());
+            }
+        })
         .build(tauri::generate_context!())
         .expect("veyl-cli: failed to build app");
 
-    app.run(|handle, event| {
-        // 显式退出/关窗退出前先拆隧道：关掉进程却留着隧道是最坏的一种「已断开」。
-        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+    app.run(|handle, event| match event {
+        // Dock 图标只在窗口可见期间存在（隐藏时切了 Accessory，见
+        // `hide_main_window`），所以这条通常走不到；保留它是为了将来若改为
+        // 常驻 Dock 图标时仍能唤回窗口。
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => lifecycle::show_main_window(handle),
+
+        // 有窗口的生命周期路径会发这个（关窗被我们改成隐藏，所以实际只有
+        // `app.exit` 这类程序化退出）。能阻止就阻止，异步把隧道收干净再退。
+        tauri::RunEvent::ExitRequested { api, .. } => {
             let already = handle
                 .state::<state::AppState>()
                 .shutdown_started
@@ -97,34 +250,20 @@ pub fn run() {
             if already {
                 return;
             }
+            // 注意：Tauri 在回调返回后立刻 try_recv 取 Prevent，异步清理来不及；
+            // 这条路径只用于「先拦住退出」，真正的收尾在下面的 Exit 里同步做。
+            eprintln!("veyl-cli: 收到退出请求，先拆隧道");
             api.prevent_exit();
-            eprintln!("veyl-cli: 收到退出请求，先断开隧道");
-            let handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                let state = handle.state::<state::AppState>();
-                // 先拒绝新的连接：退出过程中刚点下的那次 connect 也不能再拉起隧道。
-                state.connection.begin_shutdown();
-
-                // 等已经在飞的 connect 落地（它会看到 closing 并自行收尾）。
-                // 只等 3 秒：helper 的 start 上限远大于这个数，剩下的交给
-                // presence 租约兜底，不能让用户按了退出还卡着。
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-                while state.connection.inflight_connections() > 0
-                    && tokio::time::Instant::now() < deadline
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-
-                // 清理最多等 15 秒；helper 的停止预算本身是 10 秒。
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(15),
-                    state.connection.disconnect(),
-                )
-                .await;
-                eprintln!("veyl-cli: 退出前的清理结束");
-                drop(state);
-                handle.exit(0);
-            });
+            lifecycle::begin_shutdown(handle);
         }
+
+        // 所有退出路径最后都会走到这里（tao 的 LoopDestroyed）。Cmd-Q 不会先发
+        // ExitRequested，所以这里是唯一可靠的位置——必须同步收尾。
+        tauri::RunEvent::Exit => {
+            eprintln!("veyl-cli: 退出，同步停隧道");
+            lifecycle::shutdown_blocking(handle);
+        }
+
+        _ => {}
     });
 }

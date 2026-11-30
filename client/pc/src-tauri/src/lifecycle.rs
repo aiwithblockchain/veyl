@@ -1,0 +1,397 @@
+//! 菜单栏常驻与窗口生命周期（技术设计 §3.4）。
+//!
+//! 只保留 veyl-cli 需要的部分：托盘图标与菜单、关窗隐藏、唤回窗口、退出前拆隧道。
+//! 形态照主客户端 `src-tauri/src/lifecycle.rs` 已验证的做法：
+//! - 图标用 `include_bytes!` 内嵌，`set_icon_with_as_template` 更新（单独 `set_icon`
+//!   在 macOS 上会丢 template、显示成黑块）；
+//! - 托盘更新会阻塞主线程，一律 `spawn_blocking` + 超时；
+//! - macOS 隐藏窗口时把激活策略切到 `Accessory`，显示时切回 `Regular`。
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::connection::ConnectionState;
+use crate::state::AppState;
+
+pub const TRAY_ID: &str = "veyl-cli-tray";
+/// 托盘动作失败时发给界面的错误事件（载荷与命令错误同形）。
+pub const EVENT_ACTION_ERROR: &str = "action-error";
+
+/// 菜单项句柄：连接状态变了要跟着启停，不能永远可点。
+pub struct TrayMenu {
+    /// 只读状态行：菜单打开的第一眼就知道现在是什么状态、哪个节点。
+    status: MenuItem<tauri::Wry>,
+    connect: MenuItem<tauri::Wry>,
+    disconnect: MenuItem<tauri::Wry>,
+}
+pub const MAIN_WINDOW: &str = "main";
+const ICON_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayState {
+    Idle,
+    Connected,
+    Error,
+}
+
+/// 托盘图标只看三种状态：已连接 / 出错 / 其余（含连接中、断开中）。
+pub fn tray_state_of(state: &ConnectionState) -> TrayState {
+    match state {
+        ConnectionState::Connected { .. } => TrayState::Connected,
+        ConnectionState::Failed { .. } => TrayState::Error,
+        _ => TrayState::Idle,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    Show,
+    Connect,
+    Disconnect,
+    Quit,
+}
+
+pub fn action_for(id: &str) -> Option<TrayAction> {
+    match id {
+        "tray-show" => Some(TrayAction::Show),
+        "tray-connect" => Some(TrayAction::Connect),
+        "tray-disconnect" => Some(TrayAction::Disconnect),
+        "tray-quit" => Some(TrayAction::Quit),
+        _ => None,
+    }
+}
+
+/// 建托盘。菜单四项固定，不随状态禁用——命令层本身是幂等的。
+pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let status = MenuItem::with_id(app, "tray-status", "未连接", false, None::<&str>)?;
+    let show = MenuItem::with_id(app, "tray-show", "显示主界面", true, None::<&str>)?;
+    let connect = MenuItem::with_id(app, "tray-connect", "连接", true, None::<&str>)?;
+    let disconnect = MenuItem::with_id(app, "tray-disconnect", "断开", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&status, &show, &connect, &disconnect, &quit])?;
+
+    let handle = app.clone();
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(tray_icon(TrayState::Idle)?)
+        .icon_as_template(cfg!(target_os = "macos"))
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(move |_tray, event| on_menu_event(&handle, event.id().as_ref()))
+        .build(app)?;
+    app.manage(TrayMenu {
+        status,
+        connect,
+        disconnect,
+    });
+    Ok(())
+}
+
+/// 连接、断开两个菜单项该不该可点。
+///
+/// 连接中/断开中两个都点不了，避免点了只拿到 `BUSY`；Failed 允许重连，
+/// 也允许断开清一次状态。
+fn menu_enabled(state: &ConnectionState) -> (bool, bool) {
+    match state {
+        ConnectionState::Connected { .. } => (false, true),
+        ConnectionState::Connecting { .. } | ConnectionState::Disconnecting => (false, false),
+        ConnectionState::Failed { .. } => (true, true),
+        ConnectionState::Idle => (true, false),
+    }
+}
+
+/// 只读状态行：菜单打开的第一眼就知道现在是什么状态、哪个节点。
+fn status_text(state: &ConnectionState) -> String {
+    match state {
+        ConnectionState::Idle => "未连接".to_string(),
+        ConnectionState::Connecting { .. } => "连接中…".to_string(),
+        ConnectionState::Disconnecting => "断开中…".to_string(),
+        ConnectionState::Connected { node, .. } => match node {
+            Some(node) => format!("已连接 · {node}"),
+            None => "已连接".to_string(),
+        },
+        ConnectionState::Failed { .. } => "连接失败".to_string(),
+    }
+}
+
+pub fn apply_menu_state(app: &AppHandle, state: &ConnectionState) {
+    let (connect, disconnect) = menu_enabled(state);
+    let menu = app.state::<TrayMenu>();
+    let _ = menu.status.set_text(status_text(state));
+    let _ = menu.connect.set_enabled(connect);
+    let _ = menu.disconnect.set_enabled(disconnect);
+}
+
+fn on_menu_event(app: &AppHandle, id: &str) {
+    match action_for(id) {
+        Some(TrayAction::Show) => show_main_window(app),
+        Some(TrayAction::Connect) => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                match crate::commands::connect_active(&state).await {
+                    // 已经连着同一套配置时 connect 会直接返回快照、不发状态变更；
+                    // 这里补发一次，界面才知道「这次动作成功了」，把旧错误条清掉。
+                    Ok(snapshot) => {
+                        let _ = app.emit("connection-changed", snapshot);
+                    }
+                    Err(error) => report_action_failure(&app, &error),
+                }
+            });
+        }
+        Some(TrayAction::Disconnect) => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                if let Err(error) = state.connection.disconnect().await {
+                    report_action_failure(&app, &error);
+                }
+            });
+        }
+        Some(TrayAction::Quit) => request_quit(app),
+        None => {}
+    }
+}
+
+/// 托盘动作失败：把窗口叫出来并把错误交给界面显示。
+///
+/// 从菜单点「连接」时用户可能根本没开窗口；静默失败等于「点了没反应」。
+fn report_action_failure(app: &AppHandle, error: &crate::error::AppError) {
+    show_main_window(app);
+    let _ = app.emit(EVENT_ACTION_ERROR, error.clone());
+}
+
+fn tray_icon(state: TrayState) -> tauri::Result<Image<'static>> {
+    #[cfg(target_os = "windows")]
+    let bytes: &'static [u8] = match state {
+        TrayState::Idle => include_bytes!("../icons/tray-idle-win-32.png"),
+        TrayState::Connected => include_bytes!("../icons/tray-connected-win-32.png"),
+        TrayState::Error => include_bytes!("../icons/tray-error-win-32.png"),
+    };
+    #[cfg(not(target_os = "windows"))]
+    let bytes: &'static [u8] = match state {
+        TrayState::Idle => include_bytes!("../icons/tray-idle-mac.png"),
+        TrayState::Connected => include_bytes!("../icons/tray-connected-mac.png"),
+        TrayState::Error => include_bytes!("../icons/tray-error-mac.png"),
+    };
+    Image::from_bytes(bytes)
+}
+
+/// 托盘图标的更新序号：后发起的更新才算数，快速切换时不会被旧任务盖回去。
+///
+/// 必须是原子量、不能用互斥量：换图标要在阻塞线程里调 `set_icon_with_as_template`，
+/// 它会同步等主线程执行；而主线程在退出流程里也会调 `apply_tray_state`。
+/// 一旦主线程在等这把锁，就成了永久死锁（真机采样确认过）。
+static TRAY_ICON_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 换图标。Tauri 的 setter 会阻塞主线程，放到阻塞线程并限时。
+pub fn apply_tray_state(app: &AppHandle, state: TrayState) {
+    let seq = TRAY_ICON_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let task = tauri::async_runtime::spawn_blocking(move || {
+            // 更新前比较一次：最后一次更新赢，不会出现「先发的后完成」。
+            // 千万别在这里持锁去等主线程，否则会和退出流程互等。
+            if seq != TRAY_ICON_SEQ.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                if let Ok(icon) = tray_icon(state) {
+                    let _ = tray.set_icon_with_as_template(Some(icon), cfg!(target_os = "macos"));
+                }
+            }
+        });
+        let _ = tokio::time::timeout(ICON_TIMEOUT, task).await;
+    });
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        // 隐藏时切到了 Accessory，这里切回来，菜单栏与 Dock 才正常。
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+pub fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.hide();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+}
+
+/// 菜单「退出」：与 Cmd-Q 走同一条清理路径。
+pub fn request_quit(app: &AppHandle) {
+    if app
+        .state::<AppState>()
+        .shutdown_started
+        .swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    eprintln!("veyl-cli: 菜单退出，先拆隧道");
+    begin_shutdown(app);
+}
+
+/// `RunEvent::Exit` 的最后一步：**同步**把隧道停掉。
+///
+/// Cmd-Q 走 macOS 的应用终止路径，Tauri 不会先送 `ExitRequested`（真机实测：
+/// 应用 stderr 里一条回调日志都没有），所以这里不能 spawn，必须同步做完。
+pub fn shutdown_blocking(app: &AppHandle) {
+    app.state::<AppState>().connection.disconnect_blocking();
+}
+
+/// 退出前清理：拒绝新连接、等在飞的连接落地、断开隧道，最后退出进程。
+///
+/// 只由 `request_quit` 或 `ExitRequested`（首次）触发；`shutdown_started`
+/// 保证重入时直接放行退出。
+pub fn begin_shutdown(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        {
+            let state = app.state::<AppState>();
+            state.connection.begin_shutdown();
+
+            // 只等 3 秒：helper 的 start 上限远大于它，剩下的交给 presence 租约兜底。
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while state.connection.inflight_connections() > 0
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+
+            // 清理最多等 15 秒；helper 的停止预算本身是 10 秒。
+            let _ = tokio::time::timeout(
+                Duration::from_secs(15),
+                state.connection.disconnect(),
+            )
+            .await;
+        }
+        app.exit(0);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_state_follows_the_connection_state() {
+        assert_eq!(
+            tray_state_of(&ConnectionState::Idle),
+            TrayState::Idle
+        );
+        assert_eq!(
+            tray_state_of(&ConnectionState::Connecting {
+                config_id: "p1".into()
+            }),
+            TrayState::Idle
+        );
+        assert_eq!(
+            tray_state_of(&ConnectionState::Disconnecting),
+            TrayState::Idle
+        );
+        assert_eq!(
+            tray_state_of(&ConnectionState::Connected {
+                config_id: "p1".into(),
+                pid: 1,
+                since: String::new(),
+                node: None,
+            }),
+            TrayState::Connected
+        );
+        assert_eq!(
+            tray_state_of(&ConnectionState::Failed {
+                code: "TUN_DENIED".into(),
+                message: "x".into(),
+                reason: String::new(),
+                hint: String::new(),
+            }),
+            TrayState::Error
+        );
+    }
+
+    #[test]
+    fn the_status_line_names_the_state_and_node() {
+        assert_eq!(status_text(&ConnectionState::Idle), "未连接");
+        assert_eq!(
+            status_text(&ConnectionState::Connecting {
+                config_id: "p1".into()
+            }),
+            "连接中…"
+        );
+        assert_eq!(status_text(&ConnectionState::Disconnecting), "断开中…");
+        assert_eq!(
+            status_text(&ConnectionState::Connected {
+                config_id: "p1".into(),
+                pid: 1,
+                since: String::new(),
+                node: Some("新加坡".into()),
+            }),
+            "已连接 · 新加坡"
+        );
+        assert_eq!(
+            status_text(&ConnectionState::Connected {
+                config_id: String::new(),
+                pid: 1,
+                since: String::new(),
+                node: None,
+            }),
+            "已连接"
+        );
+        assert_eq!(
+            status_text(&ConnectionState::Failed {
+                code: "X".into(),
+                message: "m".into(),
+                reason: String::new(),
+                hint: String::new(),
+            }),
+            "连接失败"
+        );
+    }
+
+    #[test]
+    fn menu_items_follow_the_connection_state() {
+        let idle = ConnectionState::Idle;
+        let connecting = ConnectionState::Connecting {
+            config_id: "p1".into(),
+        };
+        let connected = ConnectionState::Connected {
+            config_id: "p1".into(),
+            pid: 1,
+            since: String::new(),
+            node: None,
+        };
+        let failed = ConnectionState::Failed {
+            code: "X".into(),
+            message: "m".into(),
+            reason: String::new(),
+            hint: String::new(),
+        };
+        assert_eq!(menu_enabled(&idle), (true, false));
+        assert_eq!(menu_enabled(&connecting), (false, false));
+        assert_eq!(menu_enabled(&connected), (false, true));
+        assert_eq!(menu_enabled(&failed), (true, true));
+    }
+
+    #[test]
+    fn menu_ids_map_to_actions() {
+        assert_eq!(action_for("tray-show"), Some(TrayAction::Show));
+        assert_eq!(action_for("tray-connect"), Some(TrayAction::Connect));
+        assert_eq!(action_for("tray-disconnect"), Some(TrayAction::Disconnect));
+        assert_eq!(action_for("tray-quit"), Some(TrayAction::Quit));
+        assert_eq!(action_for("tray-unknown"), None);
+    }
+}

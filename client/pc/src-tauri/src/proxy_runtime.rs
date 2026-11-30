@@ -1,0 +1,304 @@
+//! system proxy 模式的运行时：以当前用户身份跑随包 sing-box，只监听 mixed 入站。
+//!
+//! 与 TUN 模式的区别：不经过特权 helper、不建 utun、不改路由；混合代理端口由
+//! [`crate::proxy_ports`] 在 17890–17899 里挑，系统代理由 [`crate::proxy`] 设置。
+
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// 起一个代理运行时后得到的连接信息。
+#[derive(Debug, Clone)]
+pub struct StartedProxy {
+    pub pid: u32,
+    pub clash_addr: String,
+    pub clash_secret: String,
+    pub mixed_port: u16,
+}
+
+/// 连接层只依赖这组动作：真实实现是 [`ProxyRuntime`]，测试用假实现。
+pub trait RuntimeProcess: Send + Sync {
+    fn start(
+        &self,
+        profile_id: &str,
+        config: &Value,
+        clash_port: u16,
+        clash_secret: &str,
+        mixed_port: u16,
+    ) -> Result<StartedProxy, String>;
+    fn stop(&self) -> Result<(), String>;
+    fn is_alive(&self) -> bool;
+    fn clash_api(&self) -> Option<(String, String)>;
+    /// 启动时清理上次崩溃留下的进程（读元数据，确认命令行确实是我们的）。
+    fn cleanup_stale(&self);
+}
+
+/// `<data_dir>/proxy-runtime.json`：崩溃后靠它找到并停掉孤儿进程。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RuntimeMeta {
+    pid: u32,
+    clash_port: u16,
+    mixed_port: u16,
+    config_id: String,
+    config_path: String,
+    exe: String,
+}
+
+pub struct ProxyRuntime {
+    binary: PathBuf,
+    data_dir: PathBuf,
+    child: Mutex<Option<Child>>,
+    running: Mutex<Option<RuntimeMeta>>,
+    /// Clash secret 只留在内存：元数据落盘，不额外多存一份。
+    secret: Mutex<Option<String>>,
+}
+
+impl ProxyRuntime {
+    pub fn new(binary: PathBuf, data_dir: PathBuf) -> Self {
+        Self {
+            binary,
+            data_dir,
+            child: Mutex::new(None),
+            running: Mutex::new(None),
+            secret: Mutex::new(None),
+        }
+    }
+
+    fn meta_path(&self) -> PathBuf {
+        self.data_dir.join("proxy-runtime.json")
+    }
+
+    fn proxy_dir(&self) -> PathBuf {
+        self.data_dir.join("proxy")
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.data_dir.join("logs").join("sing-box-proxy.log")
+    }
+
+    fn config_path(&self, profile_id: &str) -> PathBuf {
+        self.proxy_dir().join(format!("{profile_id}.json"))
+    }
+}
+
+impl RuntimeProcess for ProxyRuntime {
+    fn start(
+        &self,
+        profile_id: &str,
+        config: &Value,
+        clash_port: u16,
+        clash_secret: &str,
+        mixed_port: u16,
+    ) -> Result<StartedProxy, String> {
+        if self.is_alive() {
+            return Err("代理运行时已经在跑".into());
+        }
+        crate::fsutil::ensure_private_dir(&self.proxy_dir())
+            .map_err(|error| format!("创建代理配置目录失败：{error}"))?;
+        let config_path = self.config_path(profile_id);
+        // 配置里有节点凭据：0600 原子写。
+        crate::fsutil::write_json(&config_path, config)
+            .map_err(|error| format!("写代理配置失败：{error}"))?;
+
+        if let Some(log_dir) = self.log_path().parent() {
+            let _ = std::fs::create_dir_all(log_dir);
+        }
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log_path())
+            .map_err(|error| format!("打开代理日志失败：{error}"))?;
+        let log_err = log
+            .try_clone()
+            .map_err(|error| format!("复制代理日志句柄失败：{error}"))?;
+
+        let child = Command::new(&self.binary)
+            .arg("run")
+            .arg("-c")
+            .arg(&config_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .map_err(|error| {
+                format!(
+                    "启动随包内核失败（{}）：{error}",
+                    self.binary.display()
+                )
+            })?;
+        let pid = child.id();
+
+        let meta = RuntimeMeta {
+            pid,
+            clash_port,
+            mixed_port,
+            config_id: profile_id.to_string(),
+            config_path: config_path.to_string_lossy().into_owned(),
+            exe: self.binary.to_string_lossy().into_owned(),
+        };
+        // 元数据写在进程起来之后：崩溃留下的孤儿在下一次启动能按它清理。
+        let _ = crate::fsutil::write_json(&self.meta_path(), &meta);
+        *self.running.lock().unwrap() = Some(meta);
+        *self.secret.lock().unwrap() = Some(clash_secret.to_string());
+        *self.child.lock().unwrap() = Some(child);
+
+        Ok(StartedProxy {
+            pid,
+            clash_addr: format!("127.0.0.1:{clash_port}"),
+            clash_secret: clash_secret.to_string(),
+            mixed_port,
+        })
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        let child = self.child.lock().unwrap().take();
+        let meta = self.running.lock().unwrap().take();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(50))
+                    }
+                    Ok(None) => {
+                        // 万一是忽略 SIGTERM 的状态，补一刀。
+                        #[cfg(unix)]
+                        unsafe {
+                            libc::kill(child.id() as i32, libc::SIGKILL);
+                        }
+                        let _ = child.wait();
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        *self.running.lock().unwrap() = None;
+        *self.secret.lock().unwrap() = None;
+        let _ = crate::fsutil::remove_file_if_exists(&self.meta_path());
+        // 代理配置文件里有节点凭据：断开就删掉，别一直留在盘上。
+        if let Some(meta) = meta {
+            let _ = crate::fsutil::remove_file_if_exists(Path::new(&meta.config_path));
+        }
+        Ok(())
+    }
+
+    fn is_alive(&self) -> bool {
+        let mut slot = self.child.lock().unwrap();
+        let Some(child) = slot.as_mut() else {
+            return false;
+        };
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) | Err(_) => {
+                *slot = None;
+                false
+            }
+        }
+    }
+
+    fn clash_api(&self) -> Option<(String, String)> {
+        let running = self.running.lock().unwrap().clone()?;
+        let secret = self.secret.lock().unwrap().clone()?;
+        Some((format!("127.0.0.1:{}", running.clash_port), secret))
+    }
+
+    fn cleanup_stale(&self) {
+        let Ok(Some(meta)) = crate::fsutil::read_json::<RuntimeMeta>(&self.meta_path()) else {
+            return;
+        };
+        if !pid_matches(&meta) {
+            let _ = crate::fsutil::remove_file_if_exists(&self.meta_path());
+            return;
+        }
+        log::warn!("清理上次遗留的代理运行时 pid={}", meta.pid);
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(meta.pid as i32, libc::SIGTERM);
+        }
+        let _ = crate::fsutil::remove_file_if_exists(&self.meta_path());
+        // 配置文件里含节点凭据，也一并删掉。
+        let _ = crate::fsutil::remove_file_if_exists(Path::new(&meta.config_path));
+    }
+}
+
+impl ProxyRuntime {
+    pub fn binary(&self) -> &Path {
+        &self.binary
+    }
+}
+
+/// 进程还活着，并且命令行确实指向我们的二进制与配置文件。
+fn pid_matches(meta: &RuntimeMeta) -> bool {
+    #[cfg(unix)]
+    {
+        // kill(pid, 0) 只探测存在性；命令行用 ps 再确认一次，避免 pid 复用误杀。
+        let exists = unsafe { libc::kill(meta.pid as i32, 0) } == 0;
+        if !exists {
+            return false;
+        }
+        let output = Command::new("/bin/ps")
+            .args(["-p", &meta.pid.to_string(), "-o", "command="])
+            .output();
+        match output {
+            Ok(output) => {
+                let command = String::from_utf8_lossy(&output.stdout);
+                command.contains(&meta.exe) && command.contains(&meta.config_path)
+            }
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_runtime() -> (tempfile::TempDir, ProxyRuntime) {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ProxyRuntime::new(PathBuf::from("/bin/sleep"), dir.path().to_path_buf());
+        (dir, runtime)
+    }
+
+    /// `/bin/sleep` 不认 `run -c`，会立刻退出——用它验证「进程起来又退了」。
+    #[test]
+    fn a_process_that_exits_is_not_alive() {
+        let (_dir, runtime) = temp_runtime();
+        let started = runtime
+            .start("p1", &serde_json::json!({"outbounds": []}), 19090, "s", 17890)
+            .unwrap();
+        assert!(started.pid > 0);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!runtime.is_alive());
+        runtime.stop().unwrap();
+    }
+
+    #[test]
+    fn cleanup_only_touches_our_own_process() {
+        let (_dir, runtime) = temp_runtime();
+        // 元数据指向一个不存在的进程：只清文件，不杀别人。
+        let meta = RuntimeMeta {
+            pid: 999_999,
+            clash_port: 1,
+            mixed_port: 2,
+            config_id: "p1".into(),
+            config_path: "/nonexistent".into(),
+            exe: "/nonexistent".into(),
+        };
+        crate::fsutil::write_json(&runtime.meta_path(), &meta).unwrap();
+        runtime.cleanup_stale();
+        assert!(!runtime.meta_path().exists());
+    }
+}

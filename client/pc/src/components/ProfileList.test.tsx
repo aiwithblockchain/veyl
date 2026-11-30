@@ -15,6 +15,8 @@ function profile(overrides: Partial<Profile>): Profile {
     sync_error: null,
     created_at: 1_763_000_000_000,
     kernel_check: "passed",
+    connect_mode: "tun",
+    traffic_scope: "smart",
     ...overrides,
   };
 }
@@ -30,6 +32,8 @@ function renderList(
       onImport={() => {}}
       onRename={() => {}}
       onDelete={() => {}}
+      settingsActive={false}
+      onOpenSettings={() => {}}
       {...props}
     />,
   );
@@ -120,5 +124,12 @@ describe("配置列表", () => {
     expect(syncLabel("failed")).toBe("上次同步失败");
     expect(syncLabel("unauthorized")).toBe("链接已失效");
     expect(syncLabel("never")).toBe("不参与同步");
+  });
+
+  it("左栏底部有设置入口", () => {
+    const onOpenSettings = vi.fn();
+    renderList({ onOpenSettings });
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    expect(onOpenSettings).toHaveBeenCalled();
   });
 });
