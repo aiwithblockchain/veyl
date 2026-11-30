@@ -52,14 +52,16 @@
 
 - Wen：已写 `docs/design/node-refresh-unified.md`（新，未跟踪），并改了 `docs/contracts/commands.md`（2.101.0）、`events.md`（2.30.0）、`routing.md`、`data-model.md` 与契约检查器。
 - Evan：已实现 `src-tauri/src/node_refresh.rs`（新，未跟踪）、`agent/commands.rs` 的 `node_refresh_all`、`lib.rs` 循环收敛（删除 `first` 与 5 分钟启动延迟）、`community_nodes::last_checked_at`、`store/subscriptions::distinct_node_count`。
-- Ivo：前端未开始；Mira：设计评审未回收；测试与提交均未做。
+- Ivo：前端未开始；Mira：设计评审**已回收**（无 P0 架构问题；要求先定三处口径再进实现：公共免费是否真的不新增开关、开关与 `checked_at` 缺命令级契约、账号代次与错误分档；另有 9 条 P1、11 条 P2，明细在 Mira 会话）；测试与提交均未做。
+- Wen 已按 Evan 的更正在设计稿 §4.4.1 与 commands §7.40 重写托管错误口径（5xx/网络 → `UPSTREAM_ERROR / provider_unavailable` 可重试归 offline；401 → `auth_required`；403 → `device_revoked/account_blocked`；只有上游自报 INTERNAL 才归 INTERNAL）。
 
 **恢复后待决**：
-1. 聚合入口的种子类目前只调 `seed::refresh`，**没有**走 `default_profile_refresh` 里的 `merge_after_refresh`（种子节点并入全局配置）——需要拍板是否补、怎么补（把 merge 提成可复用函数）。
-2. 过渡期前端 `useServerSync` 定时器仍在，会与后端循环撞车（表现为 `skipped/in_flight`），前端撤掉后消失；启动时两边各同步一次同理。Ivo 实现时一并移除。
-3. 先由 Raul 评审 Evan 的实现、Mira 评审 Wen 的设计文档，再让 Ivo 按契约实现前端；最后用户跑 `cargo test` / `npm test`，PM 提交。
+1. Mira 的三处口径（公共免费开关形态、设置键/`checked_at` 的命令级契约、账号代次与错误分档）——先补契约再让 Ivo 动手，否则前后端会各写一套。
+2. 聚合入口的种子类目前只调 `seed::refresh`，**没有**走 `default_profile_refresh` 里的 `merge_after_refresh`（种子节点并入全局配置）——需要拍板是否补、怎么补（把 merge 提成可复用函数）。
+3. 过渡期前端 `useServerSync` 定时器仍在，会与后端循环撞车（表现为 `skipped/in_flight`），前端撤掉后消失；启动时两边各同步一次同理。Ivo 实现时一并移除。
+4. 评审顺序：Raul 评审 Evan 的现有实现（Mira 的设计评审已回收，见上）；随后 Ivo 按补全后的契约实现前端；最后用户跑 `cargo test` / `npm test`，PM 提交。
 
-**恢复后的第一步**：先让 Wen 按上面口径落设计文档与契约 → Mira 评审设计 → Evan 与 Ivo 并行实现 → Raul 评审 → 用户跑 `cargo test` / `npm test` → PM 提交。（注：Wen 与 Evan 的产物已提前落盘，见上。）
+**恢复后的第一步**：先定 Mira 提出的三处口径并补进契约（Wen），同时拍板种子 `merge_after_refresh`；然后 Raul 评审 Evan 的现有实现、Ivo 按契约做前端；最后用户跑 `cargo test` / `npm test`，PM 提交。（Wen 与 Evan 的产物已在工作区，见上。）
 
 ### 当前已定的产品方向
 
