@@ -430,8 +430,18 @@ impl ConnectionManager {
 
         // 尽力问出「当前是哪个节点组、指向哪个节点」；问不到也保持已连接。
         if let Some(api) = self.session.clash_api() {
-            if let Some((selector, node)) = running_selector(&self.http, &api.addr, &api.secret).await
-            {
+            let known = self.inner.lock().unwrap().selector.clone();
+            // 已知节点组就直接问它：注入的流量范围选择器也是 Selector，
+            // 扫全表在多选择器配置里可能挑错组（节点切换会打到范围上）。
+            let found = match known {
+                Some(tag) => clash_get_selector(&self.http, &api.addr, &api.secret, &tag)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|node| (tag, Some(node))),
+                None => running_selector(&self.http, &api.addr, &api.secret).await,
+            };
+            if let Some((selector, node)) = found {
                 {
                     let mut inner = self.inner.lock().unwrap();
                     inner.selector = Some(selector);

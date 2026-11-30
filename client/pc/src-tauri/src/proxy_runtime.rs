@@ -157,6 +157,7 @@ impl RuntimeProcess for ProxyRuntime {
 
     fn stop(&self) -> Result<(), String> {
         let child = self.child.lock().unwrap().take();
+        let meta = self.running.lock().unwrap().take();
         if let Some(mut child) = child {
             let _ = child.kill();
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -182,6 +183,10 @@ impl RuntimeProcess for ProxyRuntime {
         *self.running.lock().unwrap() = None;
         *self.secret.lock().unwrap() = None;
         let _ = crate::fsutil::remove_file_if_exists(&self.meta_path());
+        // 代理配置文件里有节点凭据：断开就删掉，别一直留在盘上。
+        if let Some(meta) = meta {
+            let _ = crate::fsutil::remove_file_if_exists(Path::new(&meta.config_path));
+        }
         Ok(())
     }
 
