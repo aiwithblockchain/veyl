@@ -503,7 +503,9 @@ fn previous_current(
 }
 
 /// 当前节点被移除时回落到剩余列表第一个，并回报「原来的是谁、换成了谁」。
-fn reconcile_current(
+///
+/// 订阅刷新 / 删除也复用它：回落顺序只有一套，不按来源挑。
+pub(crate) fn reconcile_current(
     conn: &rusqlite::Connection,
     config_ids: &[String],
     previous: &HashMap<String, String>,
