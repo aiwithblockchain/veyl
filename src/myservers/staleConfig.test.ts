@@ -49,4 +49,28 @@ describe("周期同步发现当前节点配置变更", () => {
       ),
     ).toBeNull();
   });
+
+  it("公开节点后台刷新删掉当前节点 → 同样提示重连", () => {
+    expect(
+      staleConfigNodeId(
+        payload({ reason: "community_refreshed" }),
+        { state: "running", node_id: "nd_current" },
+      ),
+    ).toBe("nd_current");
+    expect(
+      staleConfigNodeId(
+        payload({ reason: "community_refreshed", changed_node_ids: ["nd_other"] }),
+        { state: "running", node_id: "nd_current" },
+      ),
+    ).toBeNull();
+  });
+
+  it("撤销不算：撤销会先停隧道", () => {
+    expect(
+      staleConfigNodeId(
+        payload({ reason: "community_revoked" }),
+        { state: "running", node_id: "nd_current" },
+      ),
+    ).toBeNull();
+  });
 });

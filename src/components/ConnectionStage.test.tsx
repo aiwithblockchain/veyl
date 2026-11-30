@@ -2138,6 +2138,58 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(onCommunityRefresh).toHaveBeenCalledTimes(1);
   });
 
+  it("免费标签零节点：不出现卡级空态，由官方组自己的说明承担", () => {
+    renderStage({ config: configWith([]), trialState: "expired" });
+
+    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
+    expect(
+      within(screen.getByRole("group", { name: "官方试用" })).getByText(
+        "免费试用已过期",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("免费标签已同意且离线：由重试说明承担空态，不叠卡级空态", () => {
+    renderStage({
+      config: configWith([]),
+      trialState: "active",
+      community: {
+        consented: true,
+        nodeCount: 0,
+        checkedAt: null,
+        pending: null,
+        lastError: "offline",
+      },
+    });
+
+    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
+    expect(
+      screen.getByText("暂时获取不到公开节点，稍后会自动重试"),
+    ).toBeTruthy();
+  });
+
+  it("免费标签已同意、无错误也无行：仍保留卡级空态", () => {
+    renderStage({
+      config: configWith([]),
+      trialState: "active",
+      community: {
+        consented: true,
+        nodeCount: 0,
+        checkedAt: null,
+        pending: null,
+        lastError: null,
+      },
+    });
+
+    expect(screen.getByText("这条配置没有节点了")).toBeTruthy();
+  });
+
+  it("非免费标签零节点：仍显示卡级空态", () => {
+    renderStage({ config: configWith([]) });
+
+    expect(screen.getByText("这条配置没有节点了")).toBeTruthy();
+  });
+
   it("空池首次导入：自动切到自定义标签", () => {
     const { rerender } = renderStage({ config: configWith([]) });
     expect(screen.queryAllByRole("tab")).toHaveLength(0);

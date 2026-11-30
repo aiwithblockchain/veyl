@@ -849,3 +849,90 @@ describe("节点刷新", () => {
     );
   }, 15_000);
 });
+
+describe("节点刷新：三类全跳过", () => {
+  function signedOutAccount() {
+    defineMethod(
+      "myServerAccount",
+      vi.fn(async () => ({
+        logged_in: false,
+        email: null,
+        account_id: null,
+        device_id: "dev_1",
+        account_kind: "device",
+        session_expires_at: null,
+      })),
+    );
+  }
+
+  function expiredTrial() {
+    defineMethod(
+      "trialStatus",
+      vi.fn(async () => ({
+        state: "expired",
+        started_at: new Date(0).toISOString(),
+        expires_at: new Date(1).toISOString(),
+        remaining_ms: 0,
+        seed_node_count: 0,
+      })),
+    );
+  }
+
+  function refreshRow(): HTMLElement {
+    return screen.getByText("节点刷新").closest(".settings-row") as HTMLElement;
+  }
+
+  function refreshValue(): string {
+    return (
+      refreshRow().querySelector(".settings-row__aside .settings-row__value")
+        ?.textContent ?? ""
+    );
+  }
+
+  it("未登录 + 试用过期 + 未同意：提示暂无可刷新内容，不算失败", async () => {
+    signedOutAccount();
+    expiredTrial();
+    defineMethod(
+      "communityNodesStatus",
+      vi.fn(async () => ({
+        consented: false,
+        node_count: 0,
+        checked_at: null,
+        source: "https://radarhub.top/sing-box.json",
+      })),
+    );
+
+    render(<App />);
+    await waitForShell();
+    fireEvent.click(await openSyncRow());
+
+    expect(await screen.findByText("暂无可刷新内容")).toBeTruthy();
+    expect(within(refreshRow()).queryByRole("alert")).toBeNull();
+  }, 15_000);
+
+  it("公开节点返回 not_consented：算跳过，不推进最近刷新", async () => {
+    signedOutAccount();
+    expiredTrial();
+    defineMethod(
+      "communityNodesStatus",
+      vi.fn(async () => ({
+        consented: true,
+        node_count: 0,
+        checked_at: null,
+        source: "https://radarhub.top/sing-box.json",
+      })),
+    );
+    defineMethod(
+      "communityNodesRefresh",
+      vi.fn(async () => ({ state: "not_consented" })),
+    );
+
+    render(<App />);
+    await waitForShell();
+    fireEvent.click(await openSyncRow());
+
+    expect(await screen.findByText("暂无可刷新内容")).toBeTruthy();
+    expect(refreshValue()).not.toContain("最近刷新");
+    expect(within(refreshRow()).queryByRole("alert")).toBeNull();
+  }, 15_000);
+});

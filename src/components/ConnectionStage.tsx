@@ -2388,7 +2388,14 @@ export function ConnectionStage({
 
             {config !== null &&
             nodes.length === 0 &&
-            pendingEntries.length === 0 ? (
+            pendingEntries.length === 0 &&
+            !(
+              activeSource === "free" &&
+              (trialEnded ||
+                (communityConsented &&
+                  community?.lastError != null &&
+                  communityEntries.length === 0))
+            ) ? (
               <p className="stage-note stage-card__empty">{t("console.empty")}</p>
             ) : null}
 

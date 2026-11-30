@@ -2209,6 +2209,12 @@ export default function App() {
       setCommunity(await bridge.communityNodesStatus());
     } catch {
       setCommunityError("offline");
+      // 抛错也要把状态读回来：同意已写入 / 节点可能已变化，不能停在旧值。
+      try {
+        setCommunity(await bridge.communityNodesStatus());
+      } catch {
+        // 读不到就维持现状。
+      }
     } finally {
       setCommunityPending(null);
     }
@@ -2231,6 +2237,12 @@ export default function App() {
       setCommunity(await bridge.communityNodesStatus());
     } catch {
       setCommunityError("offline");
+      // 抛错也要把状态读回来：同意已写入 / 节点可能已变化，不能停在旧值。
+      try {
+        setCommunity(await bridge.communityNodesStatus());
+      } catch {
+        // 读不到就维持现状。
+      }
     } finally {
       setCommunityPending(null);
     }
@@ -2268,7 +2280,8 @@ export default function App() {
     // 与 useServerSync 的 enabled 同一判据：登录且会话有效才同步服务器。
     const runServer = myServers.loggedIn;
     // 过期就不再打扰后端：种子闸门只会回 trial_expired。
-    const runSeed = trial?.state !== "expired";
+    // 试用状态没读回来、或已过期，都不提交种子任务。
+    const runSeed = trial !== null && trial.state !== "expired";
     const runCommunity = community?.consented === true;
 
     // 我的服务器：只有登录才跑；未登录跳过，不算失败。
@@ -2311,6 +2324,8 @@ export default function App() {
             const result = await bridge.communityNodesRefresh();
             if (result.state === "offline") {
               failures.push(translate("settings.sync.partCommunity"));
+            } else if (result.state === "not_consented") {
+              // 同意已失效：算跳过，不算成功也不算失败；下面重读会回到未同意态。
             } else {
               anySuccess = true;
               if (result.state === "updated") {
@@ -2329,19 +2344,18 @@ export default function App() {
       );
     }
 
-    // 三类都没条件跑：不要静默成功，说清楚现在没得刷。
-    if (jobs.length === 0) {
+    await Promise.all(jobs);
+
+    const at = Date.now();
+    // 没有任何实际动作（三类都没条件跑，或公开节点被判未同意跳过）：不要静默成功。
+    if (!anySuccess && failures.length === 0) {
       setNodeRefreshInfo(translate("settings.sync.nothing"));
       setNodeRefreshResult("ok");
-      setNodeRefreshResultAt(Date.now());
+      setNodeRefreshResultAt(at);
       nodeRefreshBusyRef.current = false;
       setNodeRefreshBusy(false);
       return;
     }
-
-    await Promise.all(jobs);
-
-    const at = Date.now();
     if (anySuccess) setNodeRefreshAt(at);
     setNodeRefreshResult(failures.length > 0 ? "error" : "ok");
     setNodeRefreshResultAt(at);
