@@ -65,7 +65,7 @@ export const en: Record<MessageKey, string> = {
   "assistant.preset.connectIssue": "Connected, but pages won't load",
   "assistant.preset.fasterNode": "How do I switch to a faster node",
   "assistant.preset.appBypass": "Why do some apps bypass the VPN",
-  "assistant.preset.siteBlocked": "Why do some sites still fail",
+  "assistant.preset.newServer": "My new server won't connect",
   "assistant.preset.terminal": "I want terminal commands on the VPN too",
   "assistant.preset.mobile": "How do I use it on my phone",
   "assistant.time.justNow": "Just now",

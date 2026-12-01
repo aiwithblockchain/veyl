@@ -73,7 +73,7 @@ const PRESET_KEYS = [
   "assistant.preset.connectIssue",
   "assistant.preset.fasterNode",
   "assistant.preset.appBypass",
-  "assistant.preset.siteBlocked",
+  "assistant.preset.newServer",
   "assistant.preset.terminal",
   "assistant.preset.mobile",
 ] as const;

@@ -2,7 +2,7 @@
 
 > **Readers**: Veyl's AI assistant. Read this when the user asks what Veyl is, how a feature works, or what a setting does.
 > **Not here**: troubleshooting network problems — see `faq.md` in the same directory.
-> **Doc version**: 1.2 · **Updated**: 2026-12-01
+> **Doc version**: 1.3 · **Updated**: 2026-12-01
 
 ---
 
@@ -198,7 +198,7 @@ The same button means different things depending on where it is. Answer accordin
 | 4 | Settings › Advanced · `Create problem report` | An issue that is hard to describe | Use the fixed opening: privacy note, two questions, then generate the report |
 | 5 | Creation failed · `AI locate` | Why it failed, can it be retried | Read the structured failure, say which step failed, give one action; when the tools give no conclusion, offer a problem report and ask whether to post it to the issue wall |
 | 6 | Use on other devices (My servers rail) · `Need help? Ask AI` | How to set up another device | Explain it along the six rows of the export page: recommend sing-box first (marked `Recommended`); other apps share the same nodes, so switching apps loses nothing; veyl-cli has both paste-link and `Export profile` paths. For "regenerate / why is there no code / why did it fail", answer from §3.5; don't give a generic tutorial |
-| 7 | AI panel empty state · preset questions | Just asking something | Answer the question; run diagnostics first if it involves connectivity |
+| 7 | AI panel empty state · preset questions | Just asking something | These presets match FAQ entry titles word for word; read that entry first, then answer. Run diagnostics first if it involves connectivity |
 | 8 | Console · node list, when a speed test shows "unreachable" | Why this node can't be reached, and whether it can be fixed | **Owned nodes**: the entry is `Diagnose` on the node row, which opens the diagnosis panel; explain item by item from the panel's conclusion and give one action. Once the panel reaches a conclusion with an action button, `Ask AI` stays available beside it as a secondary option; the main button is still the actionable step. When an owned node's server isn't diagnosable (expired, past due or in error), the node row offers `Ask AI` directly: check whether the server is expired or past due first and mention renewal if so, asking the user when you can't tell. Suggest changing the connection password only when it's a credential problem, and only after the user explicitly asks. **Non-owned nodes (subscription / manual) have no diagnostic entry at all**: the user cannot open one from the node row. Answer directly; suggest switching to another node or checking with their own provider. Don't suggest changing the connection password, smart repair, or destroying and recreating, and don't tell them to click "Ask AI". Never invent tool results |
 | 9 | Diagnosis panel · after the conclusion · `Ask AI` next to the action button (not repeated when the main button is already `Ask AI`) | The panel has the evidence; make the next step clear | The message carries the structured list the panel collected. Read this document and the FAQ first, then judge the cause and state only the next step; never mention passwords, tokens or full links |
 
