@@ -2,7 +2,7 @@
 
 > **Readers**: Veyl's AI assistant. Read this when the user asks what Veyl is, how a feature works, or what a setting does.
 > **Not here**: troubleshooting network problems — see `faq.md` in the same directory.
-> **Doc version**: 1.3 · **Updated**: 2026-12-01
+> **Doc version**: 1.4 · **Updated**: 2026-12-01
 
 ---
 
@@ -120,7 +120,7 @@ Settings is where the advanced configuration lives: there is normally no reason 
 
 These switches are the same state as the top of the console (§3.1); changing them here is changing them there.
 
-- `Capture mode`: `Proxy mode` / `Tun mode`, see §3.1. While connected, switching asks for confirmation and then disconnects briefly.
+- `Capture mode`: `Proxy mode` / `Tun mode`, see §3.1. While connected, switching asks for confirmation and then disconnects briefly. The AI only switches it when the user explicitly asks; it never changes it on its own.
 - `Traffic scope`: `Smart` / `Global`, see §3.1. The AI changes it directly (`RouteSetMode`); while connected it hot-switches without dropping the connection. Only the legacy `proxy_selected` value would require a reconnect (**which also changes how domain names are resolved**), and writing that value is already rejected. Don't say you're switching it in the UI for the user — that makes them think they have to click it themselves.
 - `Local proxy port`: shown only in `Proxy mode`, an address like `127.0.0.1:7890`. It is the proxy address other apps fill in; `Edit` changes the port. If it is taken or needs admin rights, connecting picks another free port automatically; a saved value applies from the next connection. Explain what it is; never change it for the user.
 - `Refresh nodes`: the "Refresh interval" in Settings decides how often hosted servers, trial nodes, public free nodes and subscriptions refresh automatically; with "Manual only" nothing refreshes at startup either. `Sync now` in the same row refreshes all four at once; subscriptions can also be updated with `Update now` in the console.

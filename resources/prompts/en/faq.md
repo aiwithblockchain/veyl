@@ -4,7 +4,7 @@
 > Purpose: read on demand by the AI when a conversation hits a usage-scenario question.
 > Scope: scenarios while using the VPN and what to do about them (connected but pages won't load, some apps bypass the VPN, slow speeds, disconnects after switching, etc.).
 > Not here: feature descriptions or settings explanations (that is `product.md`), nor anything that needs live tools to answer (e.g. "which node am I on right now").
-> **Doc version**: 1.1 · **Updated**: 2026-12-01
+> **Doc version**: 1.2 · **Updated**: 2026-12-01
 
 ---
 
@@ -109,6 +109,6 @@
 ## Q15. I want terminal commands on the VPN too
 
 - **Applies when**: Proxy mode, with the user running commands in a terminal
-- **Answer**: Proxy mode only provides a local proxy address; a terminal won't use it automatically, so point it at that address yourself. Take the address and port from what Settings shows — never invent a port. To avoid per-app setup, switch to Tun mode: all traffic is captured; switching disconnects briefly.
-- **Don't say**: don't give a hard-coded port or a specific command template; don't suggest installing another tool.
+- **Answer**: Proxy mode only provides a local proxy address; a terminal won't use it automatically, so point it at that address yourself. Take the address and port from what `NetConfigGet` returns; if the interface differs, trust the tool — never invent a port. To avoid per-app setup, switch to Tun mode: all traffic is captured; switching disconnects briefly. You may give a one-line example that only lasts for the current terminal session (such as `export https_proxy=…`), but never invent the address or port.
+- **Don't say**: don't give an invented port or an address that contradicts the tool result; don't suggest installing another tool.
 - **Related**: `product.md` §3.1, §3.6
