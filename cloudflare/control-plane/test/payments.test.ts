@@ -1940,6 +1940,59 @@ describe("收款账户切换（stripe-account-switch.md §6）", () => {
     ]);
   });
 
+  it("回跳页 ACTIVE=personal：第一次就请求个人账户的 key", async () => {
+    const env = {
+      ENVIRONMENT: "dev",
+      PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
+      STRIPE_SECRET_KEY: "sk_test_wallet",
+      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
+      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
+      STRIPE_ACTIVE_ACCOUNT: "personal",
+    } as unknown as Env;
+    const calls: Array<string | null> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        calls.push(new Headers(init?.headers).get("authorization"));
+        return new Response(JSON.stringify({ status: "complete", payment_status: "paid" }));
+      }),
+    );
+
+    const res = await route(
+      new Request("https://control.example.com/payment/return?session_id=cs_active_account"),
+      env,
+    );
+    expect(res?.status).toBe(200);
+    expect(await res!.text()).toContain("Payment complete");
+    expect(calls).toEqual([`Bearer ${PERSONAL_KEY}`]);
+  });
+
+  it("回跳页 ACTIVE 未设置：第一次就请求旧 key（回滚态）", async () => {
+    const env = {
+      ENVIRONMENT: "dev",
+      PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
+      STRIPE_SECRET_KEY: "sk_test_wallet",
+      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
+      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
+    } as unknown as Env;
+    const calls: Array<string | null> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        calls.push(new Headers(init?.headers).get("authorization"));
+        return new Response(JSON.stringify({ status: "complete", payment_status: "paid" }));
+      }),
+    );
+
+    const res = await route(
+      new Request("https://control.example.com/payment/return?session_id=cs_legacy_account"),
+      env,
+    );
+    expect(res?.status).toBe(200);
+    expect(await res!.text()).toContain("Payment complete");
+    expect(calls).toEqual(["Bearer sk_test_wallet"]);
+  });
+
   it("生产环境配 sk_test_（或 dev 配 sk_live_）视同未配置", async () => {
     for (const [environment, key] of [
       ["production", "sk_test_personal"],
