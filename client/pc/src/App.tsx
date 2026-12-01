@@ -139,20 +139,6 @@ export default function App() {
     await reload(profile.id);
   };
 
-  const refresh = async () => {
-    if (!activeId) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api.refresh(activeId);
-      await reload(activeId);
-    } catch (failure) {
-      setError(await toCommandError(failure));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const rename = async (id: string, name: string) => {
     setBusy(true);
     try {
@@ -314,9 +300,6 @@ export default function App() {
                 detail={detail}
                 busy={busy}
                 connection={connection}
-                onRefresh={() => void refresh()}
-                onRename={(name) => activeId && void rename(activeId, name)}
-                onDelete={() => activeId && void remove(activeId)}
                 onConnect={() => void connect()}
                 onDisconnect={() => void disconnect()}
                 onSwitchNode={(tag) => void switchNode(tag)}

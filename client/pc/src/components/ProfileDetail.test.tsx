@@ -64,9 +64,6 @@ function renderDetail(overrides: {
       detail={detail(overrides.nodeCount, overrides.scopeSupported ?? true)}
       busy={false}
       connection={overrides.connection ?? idle}
-      onRefresh={() => {}}
-      onRename={() => {}}
-      onDelete={() => {}}
       onConnect={overrides.onConnect ?? (() => {})}
       onDisconnect={overrides.onDisconnect ?? (() => {})}
       onSwitchNode={overrides.onSwitchNode ?? (() => {})}
