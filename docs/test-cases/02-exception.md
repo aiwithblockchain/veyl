@@ -107,7 +107,7 @@
 | `CoreInstall` | `always` | **每次** | `0` 拒绝 / `1` 允许一次 |
 | `VpnConnect` | `first_time_per_session` | **每会话首次** | `0` 拒绝 / `2` 允许本会话 |
 | `VpnDisconnect` | `never` | 不弹 | — |
-| 只读工具（`RuntimeStatus` / `CatalogSearch` / `RuntimeLogs` / `CoreListVersions` / `DiagnosticRun`） | `never` | 不弹 | — |
+| 只读工具（`RuntimeStatus` / `RuntimeLogs` / `CoreListVersions` / `DiagnosticRun`） | `never` | 不弹 | — |
 
 判据不是「工具名」，而是「失败后用户能不能自己收拾干净」：装错版本会留下来源不明的可执行文件，用户无法自行判断；连错节点只需要断开。
 

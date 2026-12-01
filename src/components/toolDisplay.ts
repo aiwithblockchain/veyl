@@ -91,13 +91,6 @@ export const TOOL_COPY: Record<string, ToolCopyKeys> = {
     "tool.advice.retryLater",
     true,
   ),
-  RuntimeRestart: entry(
-    "tool.RuntimeRestart.running",
-    "tool.RuntimeRestart.done",
-    "tool.RuntimeRestart.failed",
-    "tool.advice.retry",
-    false,
-  ),
   RuntimeLogs: entry(
     "tool.RuntimeLogs.running",
     "tool.RuntimeLogs.done",
@@ -118,13 +111,6 @@ export const TOOL_COPY: Record<string, ToolCopyKeys> = {
     "tool.CoreUpgrade.failed",
     "tool.advice.manualCheckUpdate",
     false,
-  ),
-  CatalogSearch: entry(
-    "tool.CatalogSearch.running",
-    "tool.CatalogSearch.done",
-    "tool.CatalogSearch.failed",
-    "tool.advice.network",
-    true,
   ),
   ConfigDetail: entry(
     "tool.ConfigDetail.running",
@@ -678,6 +664,8 @@ export function renderFact(fact: ToolFactPayload): ToolFact | null {
       const destroyed = paramOf(params, "destroyed");
       if (destroyed === "billing_unpaid") {
         value += ` · ${t("tool.fact.server.destroyed.billingUnpaid")}`;
+      } else if (destroyed === "traffic_overage") {
+        value += ` · ${t("tool.fact.server.destroyed.trafficOverage")}`;
       } else if (destroyed === "user") {
         value += ` · ${t("tool.fact.server.destroyed.user")}`;
       }

@@ -165,6 +165,32 @@ describe("readToolDisplay", () => {
     ]);
   });
 
+  it("server.row 的 destroyed 三值各渲染对应文案", () => {
+    const cases = [
+      { destroyed: "billing_unpaid", text: "因余额不足停机删除" },
+      { destroyed: "traffic_overage", text: "因流量超支停机删除" },
+      { destroyed: "user", text: "已销毁" },
+    ];
+    for (const { destroyed, text } of cases) {
+      const display = readToolDisplay({
+        facts: [
+          {
+            key: "server.row",
+            params: {
+              name: "东京 1",
+              region: "日本",
+              state: "destroyed",
+              destroyed,
+            },
+          },
+        ],
+      });
+      expect(display?.facts[0].value, destroyed).toBe(
+        `东京 1 · 日本 · 已停机删除 · ${text}`,
+      );
+    }
+  });
+
   it("server.row 的 gone 写「云服务商已删除」，不是「已开通」", () => {
     const display = readToolDisplay({
       facts: [

@@ -27,15 +27,10 @@ pub struct SingBoxDesired {
 pub struct DesiredState {
     pub port: u16,
     pub password: String,
-    /// The desired-state endpoint's written shape omits this field; fall back
-    /// to the fixed control port when it is missing.
-    #[serde(default = "default_control_port")]
+    /// The control plane has sent this field since the first release; a
+    /// payload without it is malformed, not an older shape to accommodate.
     pub control_port: u16,
     pub singbox: SingBoxDesired,
-}
-
-fn default_control_port() -> u16 {
-    32100
 }
 
 impl fmt::Debug for DesiredState {
@@ -602,12 +597,13 @@ fn traffic_ack_from_value(value: &Value) -> TrafficAck {
     }
 }
 
-/// Accept either the bare desired object or `{ "desired": { ... } }`.
+/// The control plane has always wrapped the payload as `{ "desired": { … } }`
+/// (all three desired-state responses); a bare object is not a shape any
+/// deployed control plane sends, so it is a decode error now.
 pub fn desired_from_value(value: Value) -> Result<DesiredState, ControlError> {
-    let inner = match value.get("desired") {
-        Some(desired) => desired.clone(),
-        None => value,
-    };
+    let inner = value.get("desired").cloned().ok_or_else(|| {
+        ControlError::Decode("desired-state response: missing `desired`".into())
+    })?;
     serde_json::from_value(inner)
         .map_err(|e| ControlError::Decode(format!("desired-state response: {e}")))
 }
@@ -669,11 +665,14 @@ mod tests {
     }
 
     #[test]
-    fn desired_accepts_bare_and_wrapped_shapes() {
-        let bare = serde_json::to_value(desired()).unwrap();
-        assert_eq!(desired_from_value(bare).unwrap(), desired());
+    fn desired_requires_the_wrapped_shape() {
         let wrapped = json!({ "server_id": "srv_1", "desired": desired() });
         assert_eq!(desired_from_value(wrapped).unwrap(), desired());
+        // No control plane ever sent a bare object; it is a decode error.
+        let bare = serde_json::to_value(desired()).unwrap();
+        assert!(desired_from_value(bare).is_err());
+        // The wrapper without the field is malformed too.
+        assert!(desired_from_value(json!({ "server_id": "srv_1" })).is_err());
     }
 
     #[test]

@@ -313,9 +313,14 @@ pub fn install_leaf(
         .map_err(|e| {
             anyhow::anyhow!("the issued certificate is not signed by the returned root: {e}")
         })?;
+    let cert_not_after = parsed.validity().not_after.timestamp();
     let not_after = match not_after {
-        Some(value) => value,
-        None => parsed.validity().not_after.timestamp(),
+        // Never advertise a lifetime past the certificate itself: a wrong
+        // number from the control plane would push the renewal decision beyond
+        // the leaf's real expiry. A non-positive value would make `renewal_due`
+        // true forever and re-sign every tick.
+        Some(value) if value > 0 => value.min(cert_not_after),
+        _ => cert_not_after,
     };
 
     let meta = LeafMeta {
@@ -747,6 +752,41 @@ pub fn ensure_dev_certs(dir: &Path, extra_hosts: &[String]) -> Result<CertPaths>
         return Ok(paths(dir));
     }
     generate_with_hosts(dir, extra_hosts)
+}
+
+/// Dev/test only: sign a DER CSR the way the control plane would, with a
+/// throwaway CA. [`dev_sign`] needs the pending private key; a fake issuer in
+/// an integration test only ever sees the CSR bytes, so it signs those.
+#[cfg(any(test, feature = "dev"))]
+pub(crate) fn dev_sign_csr(csr_der: &[u8]) -> Result<(String, String)> {
+    let csr = rcgen::CertificateSigningRequestParams::from_der(
+        &rustls::pki_types::CertificateSigningRequestDer::from(csr_der.to_vec()),
+    )
+    .map_err(|e| anyhow::anyhow!("parse the CSR: {e}"))?;
+
+    let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "Veyl Dev CA");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    let ca_key = KeyPair::generate()?;
+    let ca_cert = ca_params.self_signed(&ca_key)?;
+    let issuer = Issuer::new(ca_params, ca_key);
+
+    let mut params = csr.params;
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    params.use_authority_key_identifier_extension = true;
+    let leaf = params.signed_by(&csr.public_key, &issuer)?;
+    Ok((leaf.pem(), ca_cert.pem()))
 }
 
 /// Test only: the pre-migration shape — a self-signed CA named like the old
@@ -1361,5 +1401,57 @@ mod tests {
                 .timestamp()
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn install_clamps_a_control_plane_not_after_beyond_the_certificate() {
+        let dir = tmpdir("not-after-clamp");
+        let hosts = canonical_hosts(&[]);
+        generate_with_hosts(&dir, &[]).unwrap();
+        let req = request_leaf(&hosts).unwrap();
+        let (cert_pem, ca_pem) = dev_sign(&req).unwrap();
+        let der = first_der(&cert_pem, "CERTIFICATE").unwrap();
+        let cert_not_after = parse_x509(&der).unwrap().validity().not_after.timestamp();
+
+        // The control plane claims a lifetime past what it actually signed.
+        install_leaf(
+            &dir,
+            &req,
+            &cert_pem,
+            &ca_pem,
+            Some(cert_not_after + 86_400),
+        )
+        .unwrap();
+
+        let meta = read_meta(&paths(&dir).leaf_meta).unwrap();
+        assert_eq!(
+            meta.not_after, cert_not_after,
+            "the certificate's own expiry wins"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn install_ignores_a_non_positive_control_plane_not_after() {
+        // Zero or a negative value would make `renewal_due` true forever, so
+        // the node would re-sign every tick. Fall back to the certificate.
+        for bogus in [0i64, -86_400] {
+            let dir = tmpdir(&format!("not-after-bogus-{bogus}"));
+            let hosts = canonical_hosts(&[]);
+            generate_with_hosts(&dir, &[]).unwrap();
+            let req = request_leaf(&hosts).unwrap();
+            let (cert_pem, ca_pem) = dev_sign(&req).unwrap();
+            let der = first_der(&cert_pem, "CERTIFICATE").unwrap();
+            let cert_not_after = parse_x509(&der).unwrap().validity().not_after.timestamp();
+
+            install_leaf(&dir, &req, &cert_pem, &ca_pem, Some(bogus)).unwrap();
+
+            let meta = read_meta(&paths(&dir).leaf_meta).unwrap();
+            assert_eq!(
+                meta.not_after, cert_not_after,
+                "a non-positive control-plane value is ignored"
+            );
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 }

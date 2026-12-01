@@ -37,6 +37,8 @@ interface Props {
   onRefreshAccount: () => void;
   onRetry: () => void;
   onChanged: () => void;
+  /** 更换超时后凭据刷新成功：重载 VPN 配置并刷新列表。 */
+  onCredentialsRefreshed: () => void;
   /** 销毁后让 Host 收起详情并刷新列表。 */
   onGone: () => void;
   /** 停机删除的墓碑：删本地节点，墓碑行随之消失。 */
@@ -85,6 +87,7 @@ export function MyServersPage({
   onRefreshAccount,
   onRetry,
   onChanged,
+  onCredentialsRefreshed,
   onGone,
   onForget,
   onRebuilt,
@@ -175,6 +178,7 @@ export function MyServersPage({
             readOnly={readOnly}
             onCreateAnother={onNew}
             onChanged={onChanged}
+            onCredentialsRefreshed={onCredentialsRefreshed}
             onRebuilt={onRebuilt}
             onGone={onGone}
             onForget={onForget}

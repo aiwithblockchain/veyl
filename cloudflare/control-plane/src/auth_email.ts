@@ -11,6 +11,7 @@ import {
 import { apiError, json } from "./lib/http";
 import { randomId, sha256B64u } from "./lib/crypto";
 import { sendVerificationCodeEmail, type EmailEnv } from "./lib/email";
+import { bindReferral, type ReferralEnv } from "./referral";
 
 const CODE_TTL_MS = 300_000;
 const COOLDOWN_MS = 60_000;
@@ -18,7 +19,7 @@ const SEND_PER_IP_PER_HOUR = 10;
 const VERIFY_PER_IP_PER_HOUR = 20;
 const MAX_ATTEMPTS = 3;
 
-export interface EmailAuthEnv extends MaybeAuthEnv, EmailEnv {}
+export interface EmailAuthEnv extends MaybeAuthEnv, EmailEnv, ReferralEnv {}
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -153,6 +154,7 @@ async function verify(request: Request, env: EmailAuthEnv): Promise<Response> {
     secret_hash?: unknown;
     platform?: unknown;
     app_version?: unknown;
+    referral_code?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -216,6 +218,7 @@ async function verify(request: Request, env: EmailAuthEnv): Promise<Response> {
     .first<{ id: string; kind: string }>();
 
   let emailAccountId = existingAccount?.id ?? null;
+  const createdAccount = !existingAccount;
   const statements: D1PreparedStatement[] = [];
   if (!emailAccountId) {
     // 一个邮箱只能对应一个账户：靠 accounts_email 唯一索引兜住并发，插入被忽略时重新读出真实 id。
@@ -280,6 +283,15 @@ async function verify(request: Request, env: EmailAuthEnv): Promise<Response> {
       .bind(now, emailAccountId, JSON.stringify({ merged })),
   );
   await db.batch(statements);
+
+  // 推荐码只在新邮箱账户上绑定一次；无效码 / 自荐 / 开关关闭都静默忽略。
+  if (createdAccount) {
+    try {
+      await bindReferral(env, emailAccountId, body.referral_code);
+    } catch (error) {
+      console.warn(`[auth-email] referral_bind_failed: ${(error as Error).message}`);
+    }
+  }
 
   try {
     const tokens = await issueTokens({ DB: db, TOKEN_SIGNING_JWK: env.TOKEN_SIGNING_JWK }, deviceId, emailAccountId, "email");

@@ -67,6 +67,9 @@ describe("cloud-init（只装 agent）", () => {
     expect(body).toContain("Restart=on-failure");
     // 节点是服务机，默认 1024 的 fd 上限会卡住 MCP 连接与状态文件。
     expect(body).toContain("LimitNOFILE=infinity");
+    // 只对快速崩溃循环生效；状态等待上限 10 分钟远长于这个窗口。
+    expect(body).toContain("StartLimitIntervalSec=300");
+    expect(body).toContain("StartLimitBurst=5");
     expect(body).toContain("WantedBy=multi-user.target");
     expect(body).toContain("systemctl enable veyl-agent");
     expect(body).toContain("systemctl restart veyl-agent");

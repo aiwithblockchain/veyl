@@ -65,7 +65,7 @@ export const en: Record<MessageKey, string> = {
   "assistant.preset.connectIssue": "Connected, but pages won't load",
   "assistant.preset.fasterNode": "How do I switch to a faster node",
   "assistant.preset.appBypass": "Why do some apps bypass the VPN",
-  "assistant.preset.siteBlocked": "Why do some sites still fail",
+  "assistant.preset.newServer": "My new server won't connect",
   "assistant.preset.terminal": "I want terminal commands on the VPN too",
   "assistant.preset.mobile": "How do I use it on my phone",
   "assistant.time.justNow": "Just now",
@@ -187,7 +187,6 @@ export const en: Record<MessageKey, string> = {
   "tool.advice.unaffected": "This doesn't affect normal use. Try again later.",
   "tool.advice.manualCheck": "You can check manually in Settings.",
   "tool.advice.manualCheckUpdate": "You can check for updates manually in Settings.",
-  "tool.advice.network": "It may be a network issue. Try again.",
   "tool.advice.otherConfig": "Try another configuration.",
   "tool.advice.unchangedRetry": "Your settings are unchanged. Try again.",
   "tool.advice.subscription": "Check that the subscription URL works, then try again.",
@@ -217,9 +216,6 @@ export const en: Record<MessageKey, string> = {
   "tool.RuntimeStatus.running": "Checking connection status",
   "tool.RuntimeStatus.done": "Checked connection status",
   "tool.RuntimeStatus.failed": "Couldn't read connection status",
-  "tool.RuntimeRestart.running": "Restarting the background runtime",
-  "tool.RuntimeRestart.done": "Background runtime restarted",
-  "tool.RuntimeRestart.failed": "Couldn't restart the background runtime",
   "tool.RuntimeLogs.running": "Loading runtime logs",
   "tool.RuntimeLogs.done": "Loaded runtime logs",
   "tool.RuntimeLogs.failed": "Couldn't load runtime logs",
@@ -229,9 +225,6 @@ export const en: Record<MessageKey, string> = {
   "tool.CoreUpgrade.running": "Checking for runtime updates",
   "tool.CoreUpgrade.done": "Runtime versions checked",
   "tool.CoreUpgrade.failed": "Couldn't check for runtime updates",
-  "tool.CatalogSearch.running": "Looking for available nodes",
-  "tool.CatalogSearch.done": "Checked available nodes",
-  "tool.CatalogSearch.failed": "Couldn't look up available nodes",
   "tool.ConfigDetail.running": "Reading this configuration",
   "tool.ConfigDetail.done": "Read this configuration",
   "tool.ConfigDetail.failed": "Couldn't open this configuration",
@@ -394,6 +387,8 @@ export const en: Record<MessageKey, string> = {
   "tool.fact.server.failureGeneric": "This build didn't finish",
   "tool.fact.server.destroyed.billingUnpaid":
     "Stopped and removed for insufficient balance",
+  "tool.fact.server.destroyed.trafficOverage":
+    "Stopped and deleted for traffic overage",
   "tool.fact.server.destroyed.user": "Destroyed",
   "tool.fact.report.location": "Location: {path}",
   "tool.fact.report.logCount": "Includes {count} logs",
@@ -694,7 +689,8 @@ export const en: Record<MessageKey, string> = {
   "console.group.owned": "My servers",
   "console.group.custom": "Custom nodes",
   "console.group.free": "Free nodes",
-  "console.group.official": "Official trial",
+  "console.group.official": "Veyl trial",
+  "console.group.count": " ({count})",
   "console.group.community": "Public free nodes",
   "console.group.manual": "Manual nodes",
   "console.subscription.group": "Subscriptions",
@@ -751,13 +747,13 @@ export const en: Record<MessageKey, string> = {
   "console.subscription.detailFailed": "Couldn't load details",
   "console.subscription.loadFailed": "Couldn't load subscriptions",
   "console.subscription.retry": "Retry",
-  "console.trial.expiredInline": "The free trial has expired",
+  "console.trial.expiredInline": "Expired",
   "console.trial.start": "Start trial",
   "console.trial.startNote": "7-day trial, one per person",
-  "console.trial.preparing": "Trial nodes aren't ready yet",
+  "console.trial.preparing": "Nodes aren't ready yet",
   "console.community.warning":
-    "These nodes come from a public third-party list. Their operators are unknown and can see all your traffic. Don't sign in to banks, email or other sensitive accounts over them; use them for ordinary browsing only.",
-  "console.community.ack": "Got it",
+    "These nodes come from public free lists on the internet and are not affiliated with Veyl. Their operators can see which websites you visit. Use them only for browsing and looking things up; signing in to accounts or making payments may carry risks, so please use them at your own discretion.",
+  "console.community.ack": "Confirm and use",
   "console.community.consenting": "Fetching…",
   "console.community.close": "Turn off",
   "console.community.closeTitle": "Turn off public free nodes?",
@@ -766,9 +762,14 @@ export const en: Record<MessageKey, string> = {
   "console.community.closing": "Turning off…",
   "console.community.offline": "Can't fetch public nodes right now; it will retry automatically",
   "console.community.retry": "Retry",
-  "console.community.meta": "{count} · updated {ago}",
-  "console.community.metaStale": "{count} · last updated {ago}",
+  "console.community.riskHint":
+    "Public free nodes from the internet — risks are unrelated to Veyl.",
+  "console.community.onlyReachable": "Only reachable",
+  "console.community.onlyReachableEmpty":
+    'No reachable nodes yet. Run a speed test, or turn off "Only reachable".',
+  "console.community.metaStale": "Last updated {ago}",
   "console.community.agoMinutes": "{count} min ago",
+  "console.community.agoJustNow": "just now",
   "console.community.agoHours": "{count} hr ago",
   "console.community.agoDays": "{count} d ago",
   "console.community.noticeUpdated": "Public nodes updated ({count})",
@@ -951,9 +952,9 @@ export const en: Record<MessageKey, string> = {
   "myservers.rail.verifying": "Checking",
   "myservers.billing.pastDue": "Past due",
   "myservers.billing.expiredState": "Suspended",
-  "myservers.trial.endsIn": "Expires in {days} days",
-  "myservers.trial.endsInOne": "Expires in {days} day",
-  "myservers.trial.endsLessThanOne": "Expires in less than a day",
+  "myservers.trial.endsIn": "{days} days left",
+  "myservers.trial.endsInOne": "{days} day left",
+  "myservers.trial.endsLessThanOne": "Less than a day left",
   "myservers.trial.emptyAvailable":
     "{count} free nodes are still available, with a 7-day trial.",
   "myservers.trial.emptyCounting": "{count} free nodes are still available; {countdown}.",
@@ -981,7 +982,13 @@ export const en: Record<MessageKey, string> = {
   "advanced.modeScope":
     "I'm looking at capture mode and traffic scope on Veyl's connection screen. They're currently \"{mode}\" + \"{scope}\".\n\nAnswer in two parts, using everyday situations and no jargon:\n\n1. Capture mode: in one sentence, explain the difference between Proxy mode and Tun mode; then say which to pick in these three cases —\n1) Only the browser needs to reach websites: Proxy mode.\n2) You want apps to go through it too, but you don't want the whole computer's traffic taken over, and you know how to set an app's proxy: Proxy mode works.\n3) You want every app to go through it without configuring proxies one by one: Tun mode.\n\n2. Traffic scope: Smart sends only the traffic that needs the VPN through it; everything else goes direct. Global sends all traffic through it.\n\nFinish with one sentence on what my current combination means. Only talk about these two switches; no generic tutorial. Never mention HTTP/3, QUIC, routing rules, DNS or similar terms.",
   "advanced.mobileExport":
-    "I'm in Veyl's \"Use on other devices\" and want to set up the node on another device.\nCover only two kinds of devices: on a phone, if one of the listed apps is already installed, use it to scan the QR code shown for that app in Veyl; if not, install one from the list first (sing-box on iPhone needs an Apple account outside mainland China), then scan that app's own code. On a computer, use veyl-cli and paste the link to import.\nDon't give a generic tutorial; only cover these two kinds of devices.",
+    "I'm in Veyl's \"Use on other devices\" and want to set up the node on another device.\nFollow the rows on this panel and recommend sing-box first (it's marked \"Recommended\"):\n- If the phone already has one of the listed apps (sing-box, Shadowrocket, Clash Meta for Android, Hiddify), scan that app's own row to import;\n- If not, install one from the list first (sing-box on iPhone needs an Apple account outside mainland China), then scan its row;\n- If your app isn't listed, that's fine: the node is the same one, so switching apps or devices won't lose it;\n- On a computer, use veyl-cli: copy the link and paste it to import; or use \"Export profile\" on the same row to generate a file and import it (the file contains the node password, so delete it after importing).\nIf the user asks about \"Regenerate\": explain that it makes old configs on every device stop working at their next update; if generation fails, the old code still works.\nDon't give a generic tutorial; only cover what's on this page.",
+  "advanced.mobileExport.state.error":
+    "Additional fact (use it in the answer, but don't copy it verbatim): the export page currently can't generate import codes, and retrying may not succeed.",
+  "advanced.mobileExport.state.loginRequired":
+    "Additional fact (use it in the answer, but don't copy it verbatim): the export page is asking the user to sign in first.",
+  "advanced.mobileExport.state.noReadyServer":
+    "Additional fact (use it in the answer, but don't copy it verbatim): the export page says there's no server ready to export yet.",
 
   // Default control labels sent to the AI
   "controls.connect": "Connect",
@@ -1047,6 +1054,18 @@ export const en: Record<MessageKey, string> = {
   "account.logoutFailed": "Couldn't sign out. Try again later.",
   "account.recoverFailed":
     "This step didn't finish. Check your network and try again; your account and servers are intact.",
+  "referral.loginToggle": "Have an invite code?",
+  "referral.loginLabel": "Invite code (optional)",
+  "referral.loginPlaceholder": "ref_xxxxxxxx",
+  "referral.loginHint":
+    "You and your friend each get 10% of the first top-up, up to $3 each",
+  "referral.own.title": "Invite code",
+  "referral.own.hint":
+    "When a friend makes their first top-up, you both get 10% of it, up to $3 each",
+  "referral.copy": "Copy",
+  "referral.copyAria": "Copy invite code",
+  "referral.copied": "Copied",
+  "referral.copyFailed": "Couldn't copy — select it manually",
 
   // Server setup progress
   "progress.groupAria": "Server setup progress",
@@ -1235,6 +1254,8 @@ export const en: Record<MessageKey, string> = {
     "Changed, but this device still has the old details. Reconnect, or refresh the server data.",
   "detail.rotateFailed":
     "Couldn't change it. The node may be temporarily unreachable; try again later.",
+  "detail.rotateTimeout":
+    "The change hasn't returned yet; the node may still be working. Don't change it again; credentials will refresh automatically at most twice (30s and 120s).",
   "detail.singboxUnknown": "Unknown",
   "detail.upgradeCheck": "Check for update",
   "detail.upgradeChecking": "Upgrading…",
@@ -1649,7 +1670,7 @@ export const en: Record<MessageKey, string> = {
   "settings.sync.lastSynced": "Last synced {time}",
   "settings.sync.unsaved": "Not saved",
   "settings.sync.enable.servers": "My servers",
-  "settings.sync.enable.seed": "Trial nodes",
+  "settings.sync.enable.seed": "Veyl nodes",
   "settings.sync.enable.community": "Public free nodes",
   "settings.sync.enable.subscriptions": "Subscriptions",
   "settings.sync.enable.seedOff": "Trial ended",
@@ -1665,6 +1686,7 @@ export const en: Record<MessageKey, string> = {
   "settings.sync.state.removed": "Removed {count} nodes",
   "settings.sync.state.unchanged": "Already up to date",
   "settings.sync.state.skipped": "Skipped",
+  "settings.sync.skip.notDue": "Skipped (not due yet)",
   "settings.sync.state.offline": "Failed (couldn't reach the service)",
   "settings.sync.state.invalid": "Failed (content could not be parsed)",
   "settings.sync.state.localWrite": "Failed (couldn't save)",
@@ -1702,7 +1724,9 @@ export const en: Record<MessageKey, string> = {
   "settings.account.bills": "Last 30 days",
   "settings.account.viewBills": "View bills",
   "settings.account.billingNote": "Balance is charged per day, separately for each server.",
-  "billing.summary": "Top-up {topup} · charges {charge}",
+  "billing.summary": "This period: {topup} top-up · {charge} charges",
+  "billing.summary.bonus":
+    "This period: {topup} top-up · {bonus} referral bonus · {charge} charges",
   "billing.column.kind": "Type",
   "billing.column.date": "Date",
   "billing.column.amount": "Amount",
@@ -1710,6 +1734,7 @@ export const en: Record<MessageKey, string> = {
   "billing.kind.machine_day": "Machine",
   "billing.kind.traffic": "Traffic overage",
   "billing.kind.refund": "Refund",
+  "billing.kind.referral": "Referral bonus",
   "billing.kind.other": "Other",
   "billing.loading": "Loading…",
   "billing.empty": "No charges in the last 30 days",
@@ -1835,7 +1860,6 @@ export const en: Record<MessageKey, string> = {
   "error.reason.titleTooLong": "Titles can be up to {max} characters.",
   "error.reason.invalidPayload": "That request wasn't valid.",
   "error.reason.invalidConfigId": "That configuration is gone.",
-  "error.reason.connectModeImmutable": "Capture mode can't be changed in this state.",
   "error.reason.urlNotAllowed": "That link isn't allowed.",
   "error.reason.noLogs": "No runtime logs yet. Connect once first.",
   "error.reason.budgetExceeded": "This request went over the usage limit.",
@@ -2032,7 +2056,7 @@ export const en: Record<MessageKey, string> = {
   "diagnosis.rotate.reconnectFailed":
     "Connection password changed, but reconnecting failed",
   "diagnosis.rotate.stillFailed":
-    "Connection password changed, but still unreachable",
+    "Connection password changed, but still unreachable. Credentials are ruled out, so it's likely this route. If you rebuild, pick another region; today's charge is not refunded.",
   "diagnosis.rotate.timeout":
     "Changing hasn't returned yet; it may still be running. Check the connection again later.",
   "diagnosis.rotate.untested":

@@ -101,7 +101,7 @@ pub struct ConfigUpdateInput {
     pub node_ids: Option<Vec<String>>,
     /// 整体替换「指定服务」分类集合。
     pub targets: Option<Vec<String>>,
-    /// 契约里没有这个参数；带上它必须报 `connect_mode_immutable`。
+    /// 契约里没有这个参数；带上它必须报 `use_config_set_mode`。
     pub connect_mode: Option<String>,
 }
 
@@ -159,7 +159,6 @@ pub trait VpnToolServices: Send + Sync {
     async fn runtime_status(&self) -> anyhow::Result<Value>;
     async fn runtime_start(&self, config_id: Option<String>) -> anyhow::Result<Value>;
     async fn runtime_stop(&self, force: bool) -> anyhow::Result<Value>;
-    async fn runtime_restart(&self, reason: Option<String>) -> anyhow::Result<Value>;
     async fn runtime_logs(&self, lines: u32, level: Option<String>) -> anyhow::Result<Value>;
 
     /// 免费节点 7 天试用状态。只读，不触发到期清理。
@@ -484,10 +483,6 @@ impl VpnToolServices for NotWiredServices {
 
     async fn runtime_stop(&self, _force: bool) -> anyhow::Result<Value> {
         not_wired("停止运行时")
-    }
-
-    async fn runtime_restart(&self, _reason: Option<String>) -> anyhow::Result<Value> {
-        not_wired("重启运行时")
     }
 
     async fn runtime_logs(&self, _lines: u32, _level: Option<String>) -> anyhow::Result<Value> {
@@ -1229,6 +1224,7 @@ fn rebuild_unknown(cause: &RebuildCause<'_>) -> Value {
 fn rebuild_replaced_by_new_connection(cause: &RebuildCause<'_>) -> Value {
     let mut value = json!({
         "status": "failed",
+        "reason": "replaced_by_new_connection",
         "restored": false,
         "message": cause.replaced_message(),
     });
@@ -3607,17 +3603,32 @@ fn log_node_probe_outcome(node_id: &str, result: &anyhow::Result<Value>) {
     log::info!("[node_probe] status={status} reason={reason} node={node_id}");
 }
 
+/// 本地 Clash API 的共享客户端：同一进程内复用连接。
+///
+/// 只打 `127.0.0.1:<port>`；`no_proxy()` 与 5 秒超时保持和原来逐个新建时一致。
+fn local_clash_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        // Clash 在同一地址重启后，旧 keep-alive 连接可能还在池里：空闲 5 秒就收掉，
+        // 避免重启后的第一个 PUT 命中旧连接。连接类错误不额外重试（保持行为最小）。
+        .pool_idle_timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|error| format!("创建本地 Clash 客户端失败：{error}"))?;
+    Ok(CLIENT.get_or_init(|| client))
+}
+
 async fn clash_put_selector(
     addr: &str,
     secret: &str,
     selector: &str,
     value: &str,
 ) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|error| format!("创建控制面客户端失败：{error}"))?;
+    let client = local_clash_client()?;
     let response = client
         .put(format!("http://{addr}/proxies/{selector}"))
         .bearer_auth(secret)
@@ -3636,11 +3647,7 @@ async fn clash_get_selector(
     secret: &str,
     selector: &str,
 ) -> Result<Option<String>, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|error| format!("创建控制面客户端失败：{error}"))?;
+    let client = local_clash_client()?;
     let response = client
         .get(format!("http://{addr}/proxies/{selector}"))
         .bearer_auth(secret)
@@ -3669,11 +3676,7 @@ async fn clash_selector_members(
     secret: &str,
     selector: &str,
 ) -> Result<Vec<String>, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|error| format!("创建控制面客户端失败：{error}"))?;
+    let client = local_clash_client()?;
     let response = client
         .get(format!("http://{addr}/proxies/{selector}"))
         .bearer_auth(secret)
@@ -3889,10 +3892,9 @@ pub struct WiredServices {
     /// 5. `connect_inner` 换配置前停旧连接（经 `runtime_stop_inner`）
     /// 6. `stop_for_rebuild` 的 TUN 分支（经 `runtime_stop_inner`）
     /// 7. `stop_for_rebuild` 的代理分支（`manager.stop()` 前）
-    /// 8. `runtime_restart`（`manager.restart()` 前）
-    /// 9. `route_set_mode` 接管未确认后的回滚（只包 `tun.stop()` 那一次）
-    /// 10. `repair_restore_direct`（关代理 → 停运行时 → 删明文配置整段）
-    /// 11. `force_reset_network` 的停 TUN + 停运行时两步（经 `reset_stop_everything`）
+    /// 8. `route_set_mode` 接管未确认后的回滚（只包 `tun.stop()` 那一次）
+    /// 9. `repair_restore_direct`（关代理 → 停运行时 → 删明文配置整段）
+    /// 10. `force_reset_network` 的停 TUN + 停运行时两步（经 `reset_stop_everything`）
     ///
     /// **不参与代数**：`lifecycle` 退出清理（进程要没了，没有并发启动可误导）、
     /// 以及本次启动自己的回滚（`rollback_proxy_after_enable_failure` /
@@ -5878,17 +5880,6 @@ impl VpnToolServices for WiredServices {
         self.runtime_stop_inner(force).await
     }
 
-    async fn runtime_restart(&self, _reason: Option<String>) -> anyhow::Result<Value> {
-        let _ops = self.lock_runtime_ops().await?;
-        self.bump_runtime_epoch();
-        let status = self
-            .manager
-            .restart()
-            .await
-            .map_err(|e| svc_error(e.code(), e))?;
-        serde_json::to_value(status).map_err(|e| svc_error("INTERNAL", e))
-    }
-
     async fn runtime_logs(&self, lines: u32, _level: Option<String>) -> anyhow::Result<Value> {
         let status = self.manager.status().await;
         let content = match status.upstream_version {
@@ -6612,8 +6603,8 @@ impl VpnToolServices for WiredServices {
         if input.connect_mode.is_some() {
             return Err(svc_error_with_details(
                 "INVALID_ARGUMENT",
-                "改连接方式必须新建一套配置",
-                json!({ "reason": "connect_mode_immutable" }),
+                "改接管方式请到设置里切换",
+                json!({ "reason": "use_config_set_mode" }),
             ));
         }
         let current = self.resolve_config(config_id.map(str::to_string))?;
@@ -6843,15 +6834,24 @@ impl VpnToolServices for WiredServices {
         let parsed_url = reqwest::Url::parse(url).map_err(|_| {
             svc_error_with_details(
                 "INVALID_ARGUMENT",
-                "订阅地址无效",
+                "链接无效",
                 json!({ "reason": "invalid_url" }),
             )
         })?;
         if parsed_url.scheme() != "https" {
             return Err(svc_error_with_details(
                 "INVALID_ARGUMENT",
-                "订阅地址必须是 HTTPS",
+                "链接必须是 HTTPS",
                 json!({ "reason": "insecure_url" }),
+            ));
+        }
+
+        if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+            // 与订阅同一口径：userinfo 等于把凭据塞进地址，日志和错误文案都可能带出去。
+            return Err(svc_error_with_details(
+                "INVALID_ARGUMENT",
+                "链接里不能带用户名或密码",
+                json!({ "reason": "invalid_url" }),
             ));
         }
 
@@ -8179,13 +8179,16 @@ impl VpnToolServices for WiredServices {
         } else {
             None
         };
-        Ok(self.route_state_json(
+        let mut data = self.route_state_json(
             &config,
             applied_mode.as_deref(),
             applied_revision,
             running,
             applied_region.as_deref(),
-        ))
+        );
+        // applied_mode 为 null 有两种：真没连，或连着但读不到配置。给模型一个区分依据。
+        data["connected"] = json!(connection.connected);
+        Ok(data)
     }
 
     async fn system_region(&self) -> anyhow::Result<Value> {
@@ -8288,6 +8291,7 @@ impl VpnToolServices for WiredServices {
             );
             data["hot_switched"] = json!(false);
             data["reconnect"] = Value::Null;
+            data["changed"] = json!(false);
             return Ok(data);
         }
 
@@ -8356,6 +8360,7 @@ impl VpnToolServices for WiredServices {
             );
             data["hot_switched"] = json!(true);
             data["reconnect"] = Value::Null;
+            data["changed"] = json!(true);
             return Ok(data);
         }
 
@@ -8381,6 +8386,7 @@ impl VpnToolServices for WiredServices {
             let mut data = self.route_state_json(&updated, None, None, false, None);
             data["hot_switched"] = json!(false);
             data["reconnect"] = json!("not_running");
+            data["changed"] = json!(true);
             return Ok(data);
         }
 
@@ -8423,6 +8429,7 @@ impl VpnToolServices for WiredServices {
                     data["reconnect"] = json!("reconnect_failed");
                     data["runtime_state"] = json!("tun_unconfirmed");
                     data["connect_changed"] = json!(changed);
+                    data["changed"] = json!(true);
                     return Ok(data);
                 }
                 let after = self.connection_state().await;
@@ -8441,6 +8448,7 @@ impl VpnToolServices for WiredServices {
                     after.route_region.as_deref(),
                 );
                 data["reconnect"] = json!("reconnected");
+                data["changed"] = json!(true);
                 if takeover == TunTakeover::Unknown {
                     // 未采集不是失败：切换本身成功，只是无法确认接管。
                     // `hot_switched` 在这里仍是 true，与「发生过重启」的语义不符；
@@ -8472,6 +8480,7 @@ impl VpnToolServices for WiredServices {
                 data["reconnect"] = json!("reconnect_failed");
                 data["runtime_state"] = json!(status.state.as_str());
                 data["connect_changed"] = json!(changed);
+                data["changed"] = json!(true);
                 Ok(data)
             }
         }
@@ -12376,7 +12385,7 @@ mod config_service_tests {
         assert_eq!(service.code, "INVALID_ARGUMENT");
         assert_eq!(
             service.details.as_ref().unwrap()["reason"],
-            "connect_mode_immutable"
+            "use_config_set_mode"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -13820,7 +13829,7 @@ mod config_service_tests {
     fn the_replaced_rebuild_message_does_not_claim_a_user_disconnect() {
         let cause = RebuildCause::AddedNodes(&[]);
         let replaced = rebuild_replaced_by_new_connection(&cause);
-        assert!(replaced.get("reason").is_none(), "{replaced}");
+        assert_eq!(replaced["reason"], "replaced_by_new_connection", "{replaced}");
         assert_eq!(replaced["status"], "failed");
         assert_eq!(replaced["restored"], false);
         assert_eq!(replaced["new_nodes_available_next_connect"], true);
@@ -15793,6 +15802,28 @@ mod config_service_tests {
             .await
             .unwrap_err();
         assert_trial_expired(error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 链接里带 userinfo 等于把凭据写进地址：必须在联网前拒绝，且不回显。
+    #[tokio::test]
+    async fn importing_a_url_with_userinfo_is_rejected_before_the_request() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        let error = services
+            .node_import_url(None, "https://user:secret@example.com/sub")
+            .await
+            .unwrap_err();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert_eq!(service.code, "INVALID_ARGUMENT");
+        assert_eq!(service.details.as_ref().unwrap()["reason"], "invalid_url");
+        assert!(
+            !service.message.contains("secret"),
+            "不能回显凭据：{}",
+            service.message
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -18423,8 +18454,8 @@ mod main_flow_tests {
         restarted.expect("重启应当成功");
         let attached = attached.unwrap();
         let rebuild = &attached["runtime_rebuild"];
-        assert!(
-            rebuild.get("reason").is_none(),
+        assert_eq!(
+            rebuild["reason"], "replaced_by_new_connection",
             "回滚被新启动打断不是用户断开：{rebuild}"
         );
         assert_eq!(

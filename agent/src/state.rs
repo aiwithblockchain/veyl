@@ -34,6 +34,28 @@ impl fmt::Debug for PendingRotationReport {
     }
 }
 
+/// The publishable half of a frozen rotation report: the port and when it was
+/// frozen. **Never the password** — this is what `get_status` may show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PendingRotationView {
+    pub port: u16,
+    pub at_unix: u64,
+}
+
+impl PendingRotationView {
+    pub fn from_report(report: &PendingRotationReport) -> Self {
+        Self {
+            port: report.port,
+            at_unix: report.at_unix,
+        }
+    }
+}
+
+/// Shared with `get_status`: the rotation engine writes it whenever the frozen
+/// report changes, the status handler reads it per request. Deliberately not
+/// the `AgentState` mutex, so a status read never waits on a rotation.
+pub type PendingRotationHandle = std::sync::Arc<std::sync::RwLock<Option<PendingRotationView>>>;
+
 /// Last desired state the control plane handed out. Persisted (0600) because the
 /// password appears only in the enroll response and the latest desired-state
 /// fetch; keeping it lets a restart survive a control-plane outage. Never logged.

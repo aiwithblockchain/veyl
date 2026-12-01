@@ -175,7 +175,7 @@ pub async fn fetch_subscription(url: &str) -> Result<Subscription, ImportError> 
         .await
         .map_err(ImportError::Fetch)?;
     let body = String::from_utf8(response.body)
-        .map_err(|_| ImportError::Invalid("订阅内容不是 UTF-8 文本".into()))?;
+        .map_err(|_| ImportError::Invalid("链接内容不是 UTF-8 文本".into()))?;
     parse_subscription(&body)
 }
 
@@ -185,7 +185,7 @@ pub fn parse_subscription(text: &str) -> Result<Subscription, ImportError> {
     // Windows 编辑器写出的 UTF-8 常带 BOM：不去掉，首行会被当成未知格式。
     let raw = text.trim_start_matches('\u{feff}').trim();
     if raw.is_empty() {
-        return Err(ImportError::Invalid("订阅内容为空".into()));
+        return Err(ImportError::Invalid("链接内容为空".into()));
     }
 
     if let Some(subscription) = parse_clash_proxies(raw) {
@@ -236,10 +236,10 @@ pub fn parse_subscription(text: &str) -> Result<Subscription, ImportError> {
         if subscription.skipped.is_empty() {
             subscription
                 .skipped
-                .push(SkippedNode::new(SkipReason::SubscriptionEmpty, "订阅里没有节点"));
+                .push(SkippedNode::new(SkipReason::SubscriptionEmpty, "链接里没有节点"));
         }
         return Err(ImportError::Invalid(
-            "订阅里没有可用的 Shadowsocks 节点".into(),
+            "链接里没有可用的 Shadowsocks 节点".into(),
         ));
     }
     Ok(subscription)

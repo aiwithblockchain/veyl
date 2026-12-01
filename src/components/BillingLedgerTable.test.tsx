@@ -120,8 +120,66 @@ describe("近 30 天账单", () => {
     expect(await screen.findByRole("table")).toBeTruthy();
     expect(screen.getByText("+$120.00")).toBeTruthy();
     const toggle = screen.getByRole("button", { name: /收起/ });
-    expect(toggle.textContent).toContain("充值 $120.00 · 扣费 $2.94");
+    expect(toggle.textContent).toContain("本期 充值 $120.00 · 扣费 $2.94");
     expect(screen.queryByText("读取中…")).toBeNull();
+  });
+
+  it("有邀请奖励时摘要多一段「邀请奖励」，为 0 或缺省时不显示", async () => {
+    const withBonus = vi.fn(async () =>
+      ledger({
+        totals: { topup_cents: 12000, bonus_cents: 120, charge_cents: 294 },
+      }),
+    );
+    const first = renderTable(makeBridge(withBonus));
+    expand();
+    const toggle = await screen.findByRole("button", { name: /收起/ });
+    expect(toggle.textContent).toContain("本期 充值 $120.00 · 邀请奖励 $1.20 · 扣费 $2.94");
+    first.unmount();
+
+    for (const totals of [
+      { topup_cents: 12000, bonus_cents: 0, charge_cents: 294 },
+      { topup_cents: 12000, charge_cents: 294 },
+    ]) {
+      const load = vi.fn(async () => ledger({ totals }));
+      const view = renderTable(makeBridge(load));
+      expand();
+      const text = (await screen.findByRole("button", { name: /收起/ })).textContent;
+      expect(text).toContain("本期 充值 $120.00 · 扣费 $2.94");
+      expect(text).not.toContain("邀请奖励");
+      view.unmount();
+    }
+  });
+
+  it("邀请奖励显示为独立类别；认不出的类别落到「其他」不崩", async () => {
+    const load = vi.fn(async () =>
+      ledger({
+        entries: [
+          {
+            id: "e6",
+            kind: "referral",
+            amount_cents: 60,
+            at: AT,
+            server: null,
+            note: null,
+          },
+          {
+            id: "e7",
+            kind: "mystery" as never,
+            amount_cents: -1,
+            at: AT - DAY,
+            server: null,
+            note: null,
+          },
+        ],
+      }),
+    );
+    renderTable(makeBridge(load));
+    await expandAndWait();
+
+    const rows = screen.getAllByRole("row").slice(1);
+    const labels = rows.map((row) => within(row).getAllByRole("cell")[0].textContent);
+    expect(labels[0]).toContain("邀请奖励");
+    expect(labels[1]).toContain("其他");
   });
 
   it("同一打开周期内折叠再展开不重取", async () => {

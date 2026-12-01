@@ -78,13 +78,25 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   }
 
   /** 与表格里的证书列同一套规则：日期 + 剩余整天数，不足一天算已到期。 */
-  function certLine(unixNow: number, seconds: number | null): { text: string; missing: boolean } {
+  function certLine(unixNow: number, seconds: number | null): PanelValue {
     if (!seconds) return { text: "未签发", missing: true };
     const date = new Date(seconds * 1000);
     const stamp = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
-    const days = Math.floor((seconds * 1000 - unixNow * 1000) / 86_400_000);
-    if (days <= 0) return { text: `${stamp} · 已到期`, missing: false };
+    const days = Math.floor((seconds - unixNow) / 86_400);
+    if (days <= 0) return { text: `${stamp} · 已到期`, missing: false, tone: "danger" };
+    // agent 的续期窗口是 30 天：只剩 30 天还没续上，说明自动续期可能已经坏了。
+    if (days <= 7) {
+      return { text: `${stamp} · 剩余 ${days} 天 · 即将过期`, missing: false, tone: "danger" };
+    }
+    if (days <= 30) {
+      return { text: `${stamp} · 剩余 ${days} 天 · 续期窗口`, missing: false, tone: "warn" };
+    }
     return { text: `${stamp} · 剩余 ${days} 天`, missing: false };
+  }
+
+  /** 错误原文可能很长，只在展示处截断，不改变原始语义。 */
+  function truncate(text: string, max: number): string {
+    return text.length > max ? `${text.slice(0, max)}…` : text;
   }
 
   function uptime(seconds: number): string {
@@ -123,14 +135,17 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   }
 
   function healthLabel(key: string): string {
+    if (key === "desired") return "期望配置";
     if (key === "nft_read") return "读网卡";
     if (key === "report") return "上报控制面";
     if (key === "state_read") return "状态文件读取";
     if (key === "state_write") return "状态文件写入";
     if (key === "identity_read") return "身份文件读取";
     if (key === "identity_write") return "身份文件写入";
+    if (key === "enroll") return "入网登记";
     if (key === "logging") return "日志文件";
     if (key === "singbox_apply") return "配置应用";
+    if (key === "rotate") return "轮换";
     if (key === "jti_read") return "重放集读取";
     if (key === "jti_write") return "重放集写入";
     if (key === "traffic_deduped") return "上报被去重";
@@ -189,6 +204,11 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     metering_error?: unknown;
     cert_state?: unknown;
     cert?: unknown;
+    // 顶层兜底：cert 块缺失（legacy / 损坏 / 未签发）时，续期失败信息在这里。
+    cert_renewal_failures?: unknown;
+    cert_last_renewal_error?: unknown;
+    desired_source?: unknown;
+    desired_at?: unknown;
     health?: unknown;
   }
 
@@ -212,9 +232,60 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     const certState = typeof payload.cert_state === "string" ? payload.cert_state : "";
     kv(grid, "证书状态", certState ? certStateLabel(certState) : { text: "—", missing: true });
 
-    const cert = (payload.cert ?? null) as { not_after?: unknown } | null;
+    const cert = (payload.cert ?? null) as {
+      not_after?: unknown;
+      renewal_failures?: unknown;
+      last_renewal_error?: unknown;
+    } | null;
     const notAfter = cert && typeof cert.not_after === "number" ? cert.not_after : null;
     kv(grid, "证书到期", certLine(unixNow, notAfter));
+
+    // 续期悄悄坏掉时，到期日看起来是绿的直到最后一刻；失败次数是唯一能提前看见的信号。
+    // 0 次（或字段缺失）不占行，避免老 agent 每天都多一行「0 次」。
+    // renewal_failures 是自上次成功起的连续计数（进程重启归零），不是历史累计。
+    const renewalFailures =
+      cert && typeof cert.renewal_failures === "number"
+        ? cert.renewal_failures
+        : typeof payload.cert_renewal_failures === "number"
+          ? payload.cert_renewal_failures
+          : 0;
+    if (renewalFailures > 0) {
+      kv(grid, "续期", { text: `连续失败 ${renewalFailures} 次`, missing: false, tone: "danger" });
+      const rawError =
+        cert && typeof cert.last_renewal_error === "string"
+          ? cert.last_renewal_error
+          : typeof payload.cert_last_renewal_error === "string"
+            ? payload.cert_last_renewal_error
+            : "";
+      const renewalError = rawError.trim();
+      if (renewalError) {
+        kv(grid, "最近续期错误", {
+          text: truncate(renewalError, 120),
+          missing: false,
+          tone: "danger",
+        });
+      }
+    }
+
+    // 期望配置的来源：实时拉取是常态，本地快照说明控制面已经有一阵没连上，
+    // 「无」则等于这台机器没有任何要执行的配置。它是状态不是失败，所以用 warn 不用 danger。
+    // 标签用「配置来源」，与健康键 desired 的「期望配置」区分开，避免同名两行互相矛盾。
+    const desiredSource = typeof payload.desired_source === "string" ? payload.desired_source : "";
+    if (desiredSource === "live") {
+      kv(grid, "配置来源", { text: "控制面实时", missing: false });
+    } else if (desiredSource === "snapshot") {
+      const desiredAt = typeof payload.desired_at === "number" ? payload.desired_at : null;
+      const age = desiredAt === null ? null : rel(unixNow, desiredAt);
+      kv(grid, "配置来源", {
+        text: age ? `本地快照（${age.text}）` : "本地快照",
+        missing: false,
+      });
+    } else if (desiredSource === "none") {
+      kv(grid, "配置来源", { text: "无（未取到期望配置）", missing: false, tone: "warn" });
+    } else {
+      // 老 agent 没有这两个字段：按「未知」显示，不假装成「无」。
+      kv(grid, "配置来源", { text: "—", missing: true });
+    }
 
     // 最近一次读/写状态文件失败的原因，方向由 agent 在原文里写明（读取失败/写入失败）；
     // 恢复后 agent 会把它变回 null。

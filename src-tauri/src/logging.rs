@@ -25,7 +25,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use log::{LevelFilter, Log, Metadata, Record};
+use log::{Level, LevelFilter, Log, Metadata, Record};
 
 /// 文件里只放 INFO 及以上：磁盘要省，留给真正需要事后追溯的事件。
 const FILE_LEVEL: LevelFilter = LevelFilter::Info;
@@ -60,6 +60,8 @@ struct Logger {
     inner: Mutex<Inner>,
     file_level: LevelFilter,
     console_level: LevelFilter,
+    /// 第三方 target 的封顶；生产从环境变量读一次，测试直接注入。
+    third_party_cap: LevelFilter,
 }
 
 struct Inner {
@@ -72,6 +74,13 @@ struct Inner {
 }
 
 impl Logger {
+    /// 测试注入封顶级别，别去读真实环境变量。
+    #[cfg(test)]
+    fn with_third_party_cap(mut self, cap: LevelFilter) -> Self {
+        self.third_party_cap = cap;
+        self
+    }
+
     fn write_file(&self, line: &str) {
         // 锁中毒、写入失败、文件被删——全部忽略，绝不 panic。
         let Ok(mut inner) = self.inner.lock() else {
@@ -138,6 +147,10 @@ impl Log for Logger {
 
     fn log(&self, record: &Record<'_>) {
         let level = record.level();
+        // 第三方依赖的调试默认封顶 INFO；文件和终端同一判据。
+        if third_party_suppressed(level, record.target(), self.third_party_cap) {
+            return;
+        }
         let write_file = level <= self.file_level;
         let write_console = level <= self.console_level;
         if !write_file && !write_console {
@@ -208,6 +221,7 @@ fn init_in(log_dir: &Path) -> Option<PathBuf> {
         inner: Mutex::new(inner),
         file_level: level,
         console_level: console_level(),
+        third_party_cap: third_party_cap(),
     }))
     .is_err()
     {
@@ -273,6 +287,42 @@ fn parse_log_date(name: &str) -> Option<chrono::NaiveDate> {
     // 轮转文件形如 `app-2026-11-04.1`：日期取最后一个点之前的部分。
     let date = stem.split('.').next().unwrap_or(stem);
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+}
+
+/// 第三方依赖日志的封顶级别环境变量。
+///
+/// `RUST_LOG=debug` 的本意是看 veyl 自己的链路，不该被 `reqwest::connect`、
+/// `rustls::client::hs` 这类依赖的调试刷屏；排查 TLS / 连接问题时可设
+/// `VEYL_LOG_THIRD_PARTY=debug` 放开。
+const THIRD_PARTY_DEBUG_ENV: &str = "VEYL_LOG_THIRD_PARTY";
+
+/// 属于「我们自己」的 target 前缀：应用是 `veyl_lib::…`，AI 会话库是 `claurst_*`；
+/// 排查 AI 链路时这两个前缀的 DEBUG 必须和全局级别一样放出来。
+const OUR_TARGET_PREFIXES: [&str; 2] = ["veyl", "claurst"];
+
+fn is_our_target(target: &str) -> bool {
+    OUR_TARGET_PREFIXES
+        .iter()
+        .any(|prefix| target.starts_with(prefix))
+}
+
+/// 第三方 target 的封顶级别：默认 INFO；环境变量给了可解析的级别就按它。
+fn third_party_cap_from(raw: Option<&str>) -> LevelFilter {
+    raw.and_then(parse_level).unwrap_or(LevelFilter::Info)
+}
+
+fn third_party_cap() -> LevelFilter {
+    // 高频记录每行都读环境变量会加锁并分配；进程起来后再改它本来也不会生效，
+    // 所以首次读到的值缓存下来。
+    static CAP: std::sync::OnceLock<LevelFilter> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        third_party_cap_from(std::env::var(THIRD_PARTY_DEBUG_ENV).ok().as_deref())
+    })
+}
+
+/// 第三方依赖的 TRACE/DEBUG 封顶；`veyl*` / `claurst*` 仍跟全局级别走。
+fn third_party_suppressed(level: Level, target: &str, cap: LevelFilter) -> bool {
+    !is_our_target(target) && level.to_level_filter() > cap
 }
 
 /// 终端那一路的级别。release 构建里没有终端日志。
@@ -499,10 +549,14 @@ mod tests {
     use log::{Level, LevelFilter, Record};
 
     fn record(level: Level) -> Record<'static> {
+        record_for(level, "veyl::test")
+    }
+
+    fn record_for(level: Level, target: &'static str) -> Record<'static> {
         Record::builder()
             .args(format_args!("probe"))
             .level(level)
-            .target("veyl::test")
+            .target(target)
             .build()
     }
 
@@ -605,6 +659,7 @@ mod tests {
             }),
             file_level,
             console_level: console,
+            third_party_cap: LevelFilter::Info,
         }
     }
 
@@ -635,6 +690,85 @@ mod tests {
         assert!(content.contains("INFO"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 第三方依赖的 DEBUG 默认被丢：`RUST_LOG=debug` 不该被 reqwest / rustls 刷屏。
+    #[test]
+    fn third_party_debug_is_dropped() {
+        let dir =
+            std::env::temp_dir().join(format!("veyl-third-party-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let logger =
+            test_logger(&dir, LevelFilter::Debug, LevelFilter::Debug)
+                .with_third_party_cap(LevelFilter::Info);
+
+        logger.log(&record_for(Level::Debug, "reqwest::connect"));
+        logger.log(&record_for(Level::Trace, "rustls::client::hs"));
+        let content = std::fs::read_to_string(log_path(&dir.join("logs"))).unwrap_or_default();
+        assert!(!content.contains("probe"), "第三方 DEBUG 不该进文件：{content:?}");
+
+        // 第三方 INFO 仍要保留，不能把整条链路都吞掉。
+        logger.log(&record_for(Level::Info, "reqwest::connect"));
+        let content = std::fs::read_to_string(log_path(&dir.join("logs"))).unwrap_or_default();
+        assert!(content.contains("reqwest::connect"), "{content}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 我们自己的 target（`veyl*`）不受这条封顶限制，DEBUG 照旧按全局级别走。
+    #[test]
+    fn our_debug_records_are_kept() {
+        let dir = std::env::temp_dir().join(format!("veyl-own-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let logger = test_logger(&dir, LevelFilter::Debug, LevelFilter::Off);
+
+        logger.log(&record_for(Level::Debug, "veyl_lib::runtime::manager"));
+        logger.log(&record_for(Level::Debug, "claurst_tools::mcp"));
+        let content = std::fs::read_to_string(log_path(&dir.join("logs"))).unwrap_or_default();
+        assert!(content.contains("veyl_lib::runtime::manager"), "{content}");
+        assert!(content.contains("claurst_tools::mcp"), "{content}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `VEYL_LOG_THIRD_PARTY=debug` 时放行第三方 DEBUG；非法值回落 INFO。
+    #[test]
+    fn third_party_cap_follows_the_env_override() {
+        assert_eq!(third_party_cap_from(None), LevelFilter::Info);
+        assert!(third_party_suppressed(
+            Level::Debug,
+            "reqwest::connect",
+            LevelFilter::Info
+        ));
+        assert!(!third_party_suppressed(
+            Level::Info,
+            "reqwest::connect",
+            LevelFilter::Info
+        ));
+        assert_eq!(
+            third_party_cap_from(Some("debug")),
+            LevelFilter::Debug
+        );
+        assert!(!third_party_suppressed(
+            Level::Debug,
+            "reqwest::connect",
+            LevelFilter::Debug
+        ));
+        assert_eq!(
+            third_party_cap_from(Some("nonsense")),
+            LevelFilter::Info
+        );
+        // 我们自己的 target 不受这条限制。
+        assert!(!third_party_suppressed(
+            Level::Debug,
+            "veyl_lib::runtime",
+            LevelFilter::Info
+        ));
+        assert!(!third_party_suppressed(
+            Level::Debug,
+            "claurst_tools::mcp",
+            LevelFilter::Info
+        ));
     }
 
     /// dev 启动脚本的默认值：`veyl=debug,tauri=info` 时 DEBUG 必须进文件。
@@ -700,6 +834,7 @@ mod tests {
             }),
             file_level: LevelFilter::Trace,
             console_level: LevelFilter::Off,
+            third_party_cap: LevelFilter::Info,
         };
         logger.log(&record(Level::Error));
         logger.flush();

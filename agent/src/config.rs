@@ -40,6 +40,14 @@ fn default_egress_probe() -> String {
     "1.1.1.1:443".into()
 }
 
+/// The ops console's origin, the only one the MCP endpoint answers with CORS
+/// headers. `admin_origin` in the config overrides it (dev / self-hosted).
+pub const DEFAULT_ADMIN_ORIGIN: &str = "https://veyl-admin.ribencong.workers.dev";
+
+fn default_admin_origin() -> String {
+    DEFAULT_ADMIN_ORIGIN.into()
+}
+
 fn default_log_level() -> String {
     "info".into()
 }
@@ -234,6 +242,11 @@ pub struct AgentConfig {
     /// Fallback when the desired state cannot be fetched at startup.
     #[serde(default = "default_control_port")]
     pub control_port: u16,
+    /// The one browser origin allowed to call the MCP endpoint (CORS). Must be
+    /// a bare `https://host[:port]` origin (`http` only for loopback); the
+    /// agent refuses to start otherwise.
+    #[serde(default = "default_admin_origin")]
+    pub admin_origin: String,
     /// Extra `Host` values accepted by the MCP endpoint (the node's public IP).
     #[serde(default)]
     pub allowed_hosts: Vec<String>,
@@ -391,21 +404,6 @@ impl AgentConfig {
         hosts.extend(self.allowed_hosts.iter().cloned());
         hosts
     }
-
-    pub fn mcp_allowed_hosts(&self, control_port: u16) -> Vec<String> {
-        let mut hosts = vec!["localhost".to_string(), "127.0.0.1".to_string(), "::1".to_string()];
-        if let Some(host) = &self.public_host {
-            hosts.push(host.clone());
-            // A request to the public IP carries `Host: IP:port`.
-            hosts.push(format!("{host}:{control_port}"));
-        }
-        for host in &self.allowed_hosts {
-            hosts.push(host.clone());
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        hosts.retain(|h| !h.is_empty() && seen.insert(h.clone()));
-        hosts
-    }
 }
 
 #[cfg(test)]
@@ -423,6 +421,7 @@ mod tests {
             metadata_url: default_metadata_url(),
             control_bind: default_control_bind(),
             control_port: default_control_port(),
+            admin_origin: default_admin_origin(),
             allowed_hosts: vec![],
             public_host: None,
             cert_dir: default_cert_dir(),
@@ -456,19 +455,12 @@ mod tests {
     }
 
     #[test]
-    fn allowed_hosts_include_localhost_and_public_ip() {
-        let mut cfg = base();
-        cfg.public_host = Some("203.0.113.7".into());
-        cfg.allowed_hosts = vec!["node.example.com".into(), "127.0.0.1".into()];
-        let hosts = cfg.mcp_allowed_hosts(32100);
-        assert!(hosts.contains(&"localhost".to_string()));
-        assert!(hosts.contains(&"203.0.113.7".to_string()));
-        assert!(hosts.contains(&"203.0.113.7:32100".to_string()));
-        assert!(hosts.contains(&"node.example.com".to_string()));
-        assert_eq!(
-            hosts.iter().filter(|h| h.as_str() == "127.0.0.1").count(),
-            1
-        );
+    fn the_minimal_config_keeps_the_default_admin_origin() {
+        let cfg: AgentConfig = serde_json::from_str(
+            r#"{"control_plane_url":"https://control.example.com"}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.admin_origin, DEFAULT_ADMIN_ORIGIN);
     }
 
     #[test]

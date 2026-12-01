@@ -6,6 +6,8 @@
 //!   才算「布局形状」；形状是就**永远不进正文**，形状否就按普通内容放行。
 //! - 合不合法只在写入时判断，不影响显不显示。
 //! - 只有**行首**才是候选：行内反引号、「把 {"version":1} 发给我」里的 `{` 都是正文。
+//! - 模型偶尔会编出 XML 风格的 `<layout></layout>`：两个标签之间只有空白就整段剥掉，
+//!   中间有任何内容都原样保留（只看空与非空，不做解析）。
 //! - 一条消息取最后一份合法布局。
 //!
 //! 两份实现、一份规则：
@@ -559,6 +561,99 @@ fn absorb_layout_like(text: &str, closed: bool, layout: &mut Option<Value>) -> b
     true
 }
 
+const LEGACY_OPEN_TAG: &str = "<layout>";
+const LEGACY_CLOSE_TAG: &str = "</layout>";
+
+/// 剥掉空 `<layout></layout>` 标签对：只有两个标签之间全是空白时整段删除；
+/// 中间有任何内容就原样放行。逐字符增量处理，正文出口与流式共用同一份实现。
+#[derive(Default)]
+struct TagStripper {
+    /// 正常态：可能是 `<layout>` 前缀的待定字符。
+    pending: String,
+    /// 已见到完整的 `<layout>`，正在等闭合标签。
+    open_seen: bool,
+    /// 两个标签之间的空白。
+    between: String,
+    /// 闭合标签已匹配到的前缀。
+    close: String,
+}
+
+impl TagStripper {
+    fn push(&mut self, text: &str) -> String {
+        let mut out = String::new();
+        for ch in text.chars() {
+            self.step(ch, &mut out);
+        }
+        out
+    }
+
+    /// 冲刷待定字符：没配成空标签对的一律原样还原。
+    fn finish(&mut self) -> String {
+        let mut out = String::new();
+        self.flush(&mut out);
+        out
+    }
+
+    fn step(&mut self, ch: char, out: &mut String) {
+        if !self.open_seen {
+            self.pending.push(ch);
+            if self.pending == LEGACY_OPEN_TAG {
+                self.open_seen = true;
+                self.pending.clear();
+            } else if !LEGACY_OPEN_TAG.starts_with(self.pending.as_str()) {
+                out.push_str(&std::mem::take(&mut self.pending));
+            }
+            return;
+        }
+
+        if self.close.is_empty() {
+            if ch.is_whitespace() {
+                self.between.push(ch);
+            } else if ch == '<' {
+                self.close.push(ch);
+            } else {
+                // 中间有内容：标签与空白原样还原，内容照发。
+                self.flush(out);
+                out.push(ch);
+            }
+            return;
+        }
+
+        self.close.push(ch);
+        if self.close == LEGACY_CLOSE_TAG {
+            // 空标签对：整段删除（含中间的空白）。
+            self.reset();
+        } else if !LEGACY_CLOSE_TAG.starts_with(self.close.as_str()) {
+            self.flush(out);
+        }
+    }
+
+    fn flush(&mut self, out: &mut String) {
+        if self.open_seen {
+            out.push_str(LEGACY_OPEN_TAG);
+            out.push_str(&self.between);
+            out.push_str(&self.close);
+        } else {
+            out.push_str(&self.pending);
+        }
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.open_seen = false;
+        self.between.clear();
+        self.close.clear();
+    }
+}
+
+fn strip_empty_layout_tags(text: &str) -> String {
+    let mut stripper = TagStripper::default();
+    let mut out = stripper.push(text);
+    out.push_str(&stripper.finish());
+    out
+}
+
 /// 整段过滤：返回（可见正文，最后一份合法布局）。
 pub fn strip(text: &str) -> (String, Option<Value>) {
     let mut out = String::new();
@@ -662,7 +757,7 @@ pub fn strip(text: &str) -> (String, Option<Value>) {
         Mode::Prose | Mode::CodeFence => {}
     }
 
-    (out, layout)
+    (strip_empty_layout_tags(&out), layout)
 }
 
 /// 闭合的围栏候选：显式 `layout` 一律不显示；兼容候选只有长得像布局才吞掉。
@@ -768,6 +863,8 @@ pub struct Filter {
     candidate: Option<Candidate>,
     bare: Option<BareScan>,
     layout: Option<Value>,
+    /// 正文出口与整段扫描共用：剥掉模型编出的空 `<layout></layout>`。
+    tags: TagStripper,
 }
 
 impl Default for Filter {
@@ -785,6 +882,7 @@ impl Filter {
             candidate: None,
             bare: None,
             layout: None,
+            tags: TagStripper::default(),
         }
     }
 
@@ -794,16 +892,16 @@ impl Filter {
     }
 
     pub fn push(&mut self, delta: &str) -> String {
-        let mut out = String::new();
+        let mut raw = String::new();
         for ch in delta.chars() {
             match self.mode {
-                Mode::Prose => self.step_prose(ch, &mut out),
-                Mode::CodeFence => self.step_fence(ch, &mut out),
-                Mode::Candidate => self.step_candidate(ch, &mut out),
-                Mode::Bare => self.step_bare(ch, &mut out),
+                Mode::Prose => self.step_prose(ch, &mut raw),
+                Mode::CodeFence => self.step_fence(ch, &mut raw),
+                Mode::Candidate => self.step_candidate(ch, &mut raw),
+                Mode::Bare => self.step_bare(ch, &mut raw),
             }
         }
-        out
+        self.tags.push(&raw)
     }
 
     /// 取消时的收尾：未闭合的候选（围栏与裸 JSON）整段丢弃，不补发半截 JSON。
@@ -814,6 +912,8 @@ impl Filter {
             self.mode = Mode::Prose;
             self.line.clear();
             self.at_line_start = true;
+            // 取消时连未决的标签前缀一起丢弃，不补发半截正文。
+            self.tags = TagStripper::default();
             return String::new();
         }
         self.finish()
@@ -821,7 +921,7 @@ impl Filter {
 
     /// 流结束：冲刷持有区、判定未闭合围栏与裸候选。
     pub fn finish(&mut self) -> String {
-        let mut out = String::new();
+        let mut raw = String::new();
         match std::mem::replace(&mut self.mode, Mode::Prose) {
             Mode::Prose => {
                 if !self.line.is_empty() {
@@ -834,16 +934,16 @@ impl Filter {
                         Some(info) => {
                             let kind = classify(info);
                             if kind == Kind::Ordinary {
-                                out.push_str(&line);
+                                raw.push_str(&line);
                             } else {
                                 conclude_unclosed(
                                     Candidate::new(kind, &line),
-                                    &mut out,
+                                    &mut raw,
                                     &mut self.layout,
                                 );
                             }
                         }
-                        None => out.push_str(&line),
+                        None => raw.push_str(&line),
                     }
                 }
             }
@@ -852,7 +952,7 @@ impl Filter {
             }
             Mode::Candidate => {
                 if let Some(candidate) = self.candidate.take() {
-                    conclude_unclosed(candidate, &mut out, &mut self.layout);
+                    conclude_unclosed(candidate, &mut raw, &mut self.layout);
                 }
             }
             Mode::Bare => {
@@ -864,6 +964,8 @@ impl Filter {
         }
         self.line.clear();
         self.at_line_start = true;
+        let mut out = self.tags.push(&raw);
+        out.push_str(&self.tags.finish());
         out
     }
 
@@ -1087,6 +1189,51 @@ mod tests {
         let text = "```layout\n这里不是 JSON\n```\n后面\n";
         assert_eq!(strip_text(text), "后面\n");
         assert!(strip(text).1.is_none());
+    }
+
+    /// 模型偶尔会编出 XML 风格的标签；空的标签对照样不进正文。
+    #[test]
+    fn an_empty_layout_tag_pair_is_removed() {
+        let text = "前面\n<layout></layout>\n后面\n";
+        assert_eq!(strip_text(text), "前面\n\n后面\n");
+        assert!(strip(text).1.is_none());
+    }
+
+    #[test]
+    fn a_multiline_empty_layout_tag_pair_is_removed() {
+        let text = "前面\n<layout>\n  \t\n</layout>\n后面\n";
+        assert_eq!(strip_text(text), "前面\n\n后面\n");
+        assert!(strip(text).1.is_none());
+    }
+
+    /// 标签之间有任何内容就原样保留，不去解析。
+    #[test]
+    fn a_layout_tag_pair_with_content_is_kept_verbatim() {
+        let text = "前面\n<layout> {\"version\":1} </layout>\n后面\n";
+        assert_eq!(strip_text(text), text);
+        assert!(strip(text).1.is_none());
+    }
+
+    #[test]
+    fn plain_prose_is_unaffected_by_tag_stripping() {
+        let text = "普通的一句话，没有标签。\n小于号 1 < 2，还有 <l 半截。\n";
+        assert_eq!(strip_text(text), text);
+    }
+
+    /// 结尾停在 `<layout>` 前缀上：原样补发，不吞正文。
+    #[test]
+    fn an_unfinished_layout_tag_is_flushed() {
+        assert_eq!(strip_text("正文 <lay"), "正文 <lay");
+        assert_eq!(strip_text("正文 <layout>   "), "正文 <layout>   ");
+    }
+
+    /// 空的 `layout` 围栏本来就整段吞掉；锁住这条行为。
+    #[test]
+    fn an_empty_layout_fence_is_swallowed() {
+        for text in ["```layout\n```\n", "```layout\n   \n\t\n```\n"] {
+            assert_eq!(strip_text(text), "", "{text:?}");
+            assert!(strip(text).1.is_none(), "{text:?}");
+        }
     }
 
     /// 旧规则会显示「形状是布局但校验不过」的 json 围栏；现在统一为永远不显示。
@@ -1457,6 +1604,11 @@ mod tests {
             "```layout\n{\"a\":1}\n```\n尾\n".to_string(),
             "```json\n{\"version\":1,\"blocks\":[{\"type\":\"nope\"}]}\n```\n尾\n".to_string(),
             "前面\n{\n  \"version\": 1,\n  \"blocks\": [ { \"type\": \"empty_hint\" } ]\n}\n后面\n".to_string(),
+            "前面\n<layout></layout>\n后面\n".to_string(),
+            "前面\n<layout>\n  \t\n</layout>\n后面\n".to_string(),
+            "<layout> 有内容 </layout>\n尾\n".to_string(),
+            "A<layout></layout>B<lay".to_string(),
+            "正文\n<layout></layout>\n```layout\n{\"version\":1,\"blocks\":[]}\n```\n尾\n".to_string(),
             "{".to_string(),
             "   {".to_string(),
         ];

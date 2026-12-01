@@ -680,8 +680,12 @@ pub async fn my_server_login_start(email: String) -> Result<Value, Value> {
 
 /// 校验验证码并登录（仅 UI）；设备证明由 Host 自动带。
 #[tauri::command]
-pub async fn my_server_login_verify(email: String, code: String) -> Result<Value, Value> {
-    match crate::control_plane::auth::login_verify(&email, &code).await {
+pub async fn my_server_login_verify(
+    email: String,
+    code: String,
+    referral_code: Option<String>,
+) -> Result<Value, Value> {
+    match crate::control_plane::auth::login_verify(&email, &code, referral_code.as_deref()).await {
         Ok(account) => {
             log::info!(
                 "登录：验证码校验成功 logged_in={} account_kind={} account={}",
@@ -1301,7 +1305,7 @@ pub async fn community_nodes_refresh(
 }
 
 /// 界面「智能修复」：与 AI 工具 `NodeRotateCredentials` 共用同一个执行入口
-/// （`tools::node_rotate::rotate_from_ui` → `execute_rotation`），90 秒超时与凭据刷新都不另起一套。
+/// （`tools::node_rotate::rotate_from_ui` → `execute_rotation`），180 秒超时与凭据刷新都不另起一套。
 ///
 /// 按钮本身就是用户确认，所以不弹确认卡；失败 reason 与工具完全一致，前端按 reason 选文案。
 /// 令牌与密码不进返回值。
@@ -2159,7 +2163,7 @@ pub async fn config_create(
         .map_err(error_value)
 }
 
-/// 就地更新一套配置。改连接方式必须新建，`connectMode` 会被拒绝。
+/// 就地更新一套配置。改接管方式用 config_set_mode，`connectMode` 会被拒绝。
 ///
 /// 用原始 `Request` 解析参数：`configId` / `name` 等允许缺省，未知字段忽略。
 #[tauri::command]
@@ -2198,9 +2202,28 @@ pub async fn config_update(
 
     if arg("connectMode", "connect_mode").is_some() {
         return Err(invalid(
-            "connect_mode_immutable",
-            "改连接方式必须新建一套配置",
+            "use_config_set_mode",
+            "改接管方式请到设置里切换",
         ));
+    }
+
+    // 非字符串元素不能被下面的 filter_map 静默丢掉：`[1, 2]` 会变成空集。
+    for (camel, snake, reason) in [
+        ("nodeIds", "node_ids", "invalid_node_ids"),
+        ("tunExcludes", "tun_excludes", "invalid_tun_excludes"),
+    ] {
+        if let Some(value) = arg(camel, snake) {
+            let valid = value
+                .as_array()
+                .map(|items| items.iter().all(Value::is_string))
+                .unwrap_or(false);
+            if !valid {
+                return Err(invalid(
+                    reason,
+                    &format!("{snake} 必须是字符串数组"),
+                ));
+            }
+        }
     }
 
     let name = arg("name", "name")
@@ -2228,16 +2251,6 @@ pub async fn config_update(
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         });
-    let targets = arg("targets", "targets")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        });
-
     state
         .services
         .config_update(
@@ -2249,7 +2262,7 @@ pub async fn config_update(
                 dns,
                 tun_excludes,
                 node_ids,
-                targets,
+                targets: None,
                 connect_mode: None,
             },
         )

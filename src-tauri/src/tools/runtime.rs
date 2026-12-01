@@ -150,57 +150,6 @@ fn summary(snapshot: &Value) -> String {
     }
 }
 
-macro_rules! lifecycle_tool {
-    ($ty:ident, $name:literal, $desc:literal, $summary:literal, $method:ident, $arg:expr) => {
-        pub struct $ty {
-            services: Arc<dyn VpnToolServices>,
-        }
-
-        impl $ty {
-            pub fn new(services: Arc<dyn VpnToolServices>) -> Self {
-                Self { services }
-            }
-        }
-
-        #[async_trait]
-        impl Tool for $ty {
-            fn name(&self) -> &str {
-                $name
-            }
-
-            fn description(&self) -> &str {
-                $desc
-            }
-
-            fn permission_level(&self) -> PermissionLevel {
-                PermissionLevel::Write
-            }
-
-            fn input_schema(&self) -> Value {
-                json!({ "type": "object", "properties": {}, "additionalProperties": false })
-            }
-
-            async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
-                let outcome = match self.services.$method($arg).await {
-                    Ok(data) => ToolOutcome::ok($summary, data),
-                    Err(error) => failure(error),
-                };
-                envelope::finish(ctx, $name, outcome)
-            }
-        }
-    };
-}
-
-lifecycle_tool!(
-    RuntimeRestartTool,
-    "RuntimeRestart",
-    "重启后台组件，用于应用新配置或恢复异常状态。\n一律说「后台组件」，不出现 runtime、sing-box、进程名。",
-    "后台组件已重启。",
-    runtime_restart,
-    None
-);
-
-
 /// 日志类工具只报行数没有意义——模型看不到内容就没法诊断。
 fn format_logs(data: &Value) -> String {
     let lines: Vec<&str> = data
@@ -210,10 +159,10 @@ fn format_logs(data: &Value) -> String {
         .unwrap_or_default();
 
     if lines.is_empty() {
-        return "运行时日志为空（还没有启动过运行时，或日志文件已被清空）。".to_string();
+        return "后台组件日志为空（还没有启动过后台组件，或日志文件已被清空）。".to_string();
     }
 
-    let mut text = format!("最近 {} 行运行时日志：\n", lines.len());
+    let mut text = format!("最近 {} 行后台组件日志：\n", lines.len());
     for line in &lines {
         text.push_str(line);
         text.push('\n');
@@ -303,13 +252,17 @@ mod log_format_tests {
         let text = format_logs(&data);
         assert!(text.contains("sing-box started"), "{text}");
         assert!(text.contains("inbound mixed started"), "{text}");
-        assert!(text.contains("最近 2 行"), "{text}");
+        assert!(text.contains("最近 2 行后台组件日志"), "{text}");
+        assert!(!text.contains("运行时"), "{text}");
+        assert!(!text.contains("运行库"), "{text}");
     }
 
     #[test]
     fn an_empty_log_says_so() {
         let text = format_logs(&json!({ "lines": [] }));
-        assert!(text.contains("日志为空"), "{text}");
+        assert!(text.contains("后台组件日志为空"), "{text}");
+        assert!(!text.contains("运行时"), "{text}");
+        assert!(!text.contains("运行库"), "{text}");
     }
 }
 

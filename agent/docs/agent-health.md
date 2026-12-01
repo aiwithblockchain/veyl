@@ -2,7 +2,7 @@
 
 > 日期：2026-11-27
 > 状态：**草案**。建议一、二已实现（`3544ac9`）；建议三（双钥匙）方案已定，尚未实现。
-> 相关：`agent/docs/traffic-metering.md`（读取逻辑）、`docs/design/admin-console.md`（运维平台全貌）
+> 相关：`agent/docs/agent-modules.md`（职责地图与本轮清单）、`agent/docs/traffic-metering.md`（读取逻辑）、`docs/design/admin-console.md`（运维平台全貌）
 
 ---
 
@@ -103,6 +103,18 @@ agent 是一个 MCP 服务器，监听 `0.0.0.0:32100`，MCP 挂在 `/mcp`（Str
     "renewal_failures": 0,
     "last_renewal_error": null
   },
+  "cert_renewal_failures": 0,
+  "cert_last_renewal_error": null,
+  "desired_source": "live",
+  "desired_at": null,
+  "pending_rotation": null,
+  "listener": {
+    "active_connections": 2,
+    "shed_total": 0,
+    "accept_failures": 0,
+    "handshake_timeouts": 0,
+    "gate_rejections": { "replayed": 0, "batch_rejected": 0 }
+  },
   "health": { "...": "见 §4" }
 }
 ```
@@ -110,6 +122,11 @@ agent 是一个 MCP 服务器，监听 `0.0.0.0:32100`，MCP 挂在 `/mcp`（Str
 - `now` 是**节点自己的时钟**（unix 秒）。所有绝对时间都要和它一起读，否则节点时钟偏了会把判断整个翻转。
 - `observed: false` 表示本次进程还没成功读过计数器，`metering` 里的数字是从状态文件恢复的**最后已知值**。它和「从没读过」不是一回事。
 - `cert_state` 的四种取值见 §3.5；只有 `current` 时 `cert` 块才有内容。
+- `cert_renewal_failures` / `cert_last_renewal_error` 是**顶层**字段，无论 `cert` 块是否存在都会返回：legacy、损坏、未签发时也要能看到续期失败的原因（迁移失败恰恰最需要它）。`cert` 块内的两个同名字段保留兼容。
+- `desired_source` 说明本次进程的期望状态从哪来：`live`（enroll 或 `/desired-state` 拉到的）、`snapshot`（控制面不可达或 409，回退本地快照）、`none`（两者都没有，节点不会自启 sing-box）。
+- `desired_at` 只在 `desired_source` 为 `snapshot` 时给值（本地快照的写入时间 `StoredDesired.at_unix`），其余为 `null`；它只在启动时取值，之后进程不再改。
+- `pending_rotation` 非空表示「已换成新端口、`rotated` 上报尚未确认」：`{ "port", "at_unix" }` 仅含端口与冻结时间，**不含密码**；确认或回滚后回到 `null`。
+- `listener` 是接受循环与鉴权闸的进程级计数（不是健康键）：当前连接数、因连接上限被丢弃数、accept 失败数、握手超时数，以及按 reason 聚合的闸门拒绝（`gate_rejections`：Host 不允许、票缺失/过期/重放/签名错误、工具越权、批体拒收、请求体不可读全部计入）。JSON-RPC 批体（数组）一律 400 `batch_rejected`。
 
 ### 3.4 `metering: null` 有两种含义，必须分开
 
@@ -176,9 +193,12 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 | `report` | 上报控制面失败 |
 | `state_read` / `state_write` | 计量状态文件 `traffic.json` 读 / 写失败 |
 | `identity_read` / `identity_write` | 身份状态文件 `state.json` 读 / 写失败（含轮换引擎） |
+| `enroll` | 入网 / 重入网请求失败。`count` 是**上次成功以来失败的 enroll 请求数**（含一轮内的快速重试）；只有本次进程真的发过请求并有 200 才有成功记录——用盘上旧身份直接启动不记成功。MCP 端点在入网之后才监听，enroll 卡住时面板看不到这一行；恢复后可凭 `total` / `last_failure_at` 回看 |
 | `jti_read` / `jti_write` | 业务票重放集 `jtis.json` 加载 / 持久化失败 |
 | `logging` | 日志文件写入与轮转失败 |
-| `singbox_apply` | sing-box 配置应用失败 |
+| `singbox_apply` | sing-box 生命周期失败：下载 / sha256 校验、安装前预检、应用配置、重启（`restart:`）、验活（`verify:`）以及启动快路径的收敛（`startup:`） |
+| `desired` | 期望状态拉取失败：重试耗尽或控制面 409；节点继续用旧配置服务 |
+| `rotate` | 凭据轮换整体失败（apply/verify 或控制面确认）；busy 拒绝不计入 |
 | `traffic_deduped` | 控制面回执为去重（这批字节未计费） |
 | `agent_auth` | 控制面不接受 `server_token`（HTTP 401） |
 
@@ -212,9 +232,12 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 
 少数 key 的绿灯有明确边界，读的人必须知道：
 
-- **`singbox_apply` 绿 ≠ 配置已收敛。** 它只覆盖「应用配置」这一步。升级过程中的下载与安装、以及「配置已匹配但服务重启失败」，都不经过这一步；后者的主信号是控制面把节点标成 `failed` 阶段。
+- **`singbox_apply` 绿 ≠ 配置已收敛。** 它覆盖下载 / 校验 / 安装预检 / 应用配置 / 重启 / 验活，以及启动快路径上「配置匹配但没在监听」的收敛失败；但出站探测只证明机器有出网，不是穿隧验证，最终是否收敛仍以控制面的 `active` 阶段为准。
+- **`desired` 绿只代表最近一次拉取成功。** 控制面不可达时节点回退到本地快照继续服务，`desired_source` 会显示 `snapshot`——配置是旧的，但节点没坏。
+- **`rotate` 绿 ≠ 每次轮换都成功过。** 它只看工具发起的轮换整体；另一个操作占着锁时的 busy 拒绝是工具层的结果（debug 日志），不算一次失败的轮换。
 - **`state_read` / `identity_read` / `jti_read` 绿 ≠ 文件一直是好的。** 损坏后重置、隔离、重新入网都是既定恢复行为，恢复后计数清零，靠 `total` / `last_failure_at` 与计量层的 `quarantines` 留下痕迹。
-- **`logging` 绿不代表日志内容完整。** 它记录写入与轮转失败；磁盘满时写不进去的这几天，日志里不会有证据。
+- **`enroll` 绿 ≠ 入网路径已走通。** 用盘上已有身份启动时一个请求都不发，这一行保持「尚未用到」而不是绿；只有本次进程真正发过 enroll 并成功才记成功。
+- **`logging` 绿不代表日志内容完整。** 这一行有两个含义——「写文件」与「轮转」——各自记自己的失败，**只有两者都恢复才会转绿**；写恢复不会清掉仍在失败的轮转，反之亦然。`count` 数的是失败**段数**：一段连续失败只记一次，段内重复失败只前移 `last_at` / `last_failure_at`，不改写 `last_error`。磁盘满时写不进去的这几天，日志里不会有证据。文件日志未启用（`log.file: null`）时这一行保持未测量（面板显示「尚无成功记录」），不是绿色。
 
 ---
 
@@ -222,7 +245,7 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 
 > **2026-11-27 实测更正，先读这一段。** Cloudflare Worker **连不到 agent**：`fetch` 连裸 IP 被 Cloudflare 自己的 1003 拦掉（请求没出网），`node:tls` 用 `{socket}` 报类型不兼容、用 `{host, port}` 报 `proxy request failed`。所以下面 5.3/5.5 里「运维 worker 直接调 `get_status`」**不成立**。
 >
-> 改为：由能固定证书的**原生客户端**（桌面 / 手机 App）直连 `IP:32100`，worker 只负责登录、读清单、签只读票。证书侧改用统一根证书，见 `certificates.md`。
+> 改为：第一版由**浏览器**直连 `IP:32100`（要求浏览器已安装统一根证书，见 `docs/design/ops-platform-rollout.md` §1/§10.1）；将来的原生 App 可按控制面下发的指纹固定。worker 只负责登录、读清单、签只读票。证书侧改用统一根证书，见 `certificates.md`。
 
 目标：让运维平台直接调用 `get_status`，且它拿到的凭据不能执行写操作；运维与业务的信任链彻底分开。
 
@@ -234,6 +257,8 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 | `ops_token_public_key` | 运维 worker | 运维：查询健康状态 |
 
 两个私钥互不持有。agent 在 enroll 时同时拿到两把公钥并落盘，之后都信任——**不编译进二进制**（2026-11-27 拍板），也不要把运维私钥交给控制面。
+
+**下发时机（2026-12-01）**：运维公钥只在 **enroll / re-enroll** 时下发，`/desired-state` 不携带。因此必须先配置 `OPS_TOKEN_PUBLIC_JWK`、再发版与建机；已入网的节点需要删 `state.json` 重入网或重建才能获得运维票能力，轮换公钥同样要重入网（本版不做热更新通道）。
 
 这样做的理由是把会变的公共参数留在配置里，而不是固化进二进制；代价是**轮换运维公钥要等节点重新 enroll**（重放、丢状态或重建），本版没有运行中热换的通道。因为运维票只有读权限，轮换不紧迫。
 

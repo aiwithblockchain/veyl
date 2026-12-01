@@ -32,6 +32,10 @@ pub enum HealthKey {
     /// `state.json` could not be written. The run continues on memory, but a
     /// restart loses the identity and may have to re-enroll.
     IdentityWrite,
+    /// An enrollment request to the control plane failed (agent.rs). `count` is
+    /// the number of failed requests since the last success, including the
+    /// quick retries inside one round.
+    Enroll,
     /// `jtis.json` (the consumed business-ticket replay set) could not be
     /// loaded: the file is corrupt or unreadable. The set starts empty, so the
     /// 60-second replay window reopens silently unless this row shows it.
@@ -57,24 +61,35 @@ pub enum HealthKey {
     /// A log file write failed, or rotation could not move the old file out of
     /// the way (logging.rs).
     Logging,
+    /// Fetching the desired state from the control plane failed (all retries
+    /// exhausted or a terminal 409). The node keeps serving what it has, so
+    /// without this row the table stays green while the node runs stale.
+    Desired,
+    /// A credential rotation failed as a whole (apply/verify or the control
+    /// plane's acknowledgement). A busy engine is a tool-level refusal, not a
+    /// rotation failure, and is not recorded here.
+    Rotate,
 }
 
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 12] = [
+    pub const ALL: [HealthKey; 15] = [
         Self::NftRead,
         Self::Report,
         Self::StateRead,
         Self::StateWrite,
         Self::IdentityRead,
         Self::IdentityWrite,
+        Self::Enroll,
         Self::JtiRead,
         Self::JtiWrite,
         Self::TrafficDeduped,
         Self::AgentAuth,
         Self::SingboxApply,
         Self::Logging,
+        Self::Desired,
+        Self::Rotate,
     ];
 
     /// Only keys that actually have a recorder. A key that is declared but not
@@ -88,12 +103,15 @@ impl HealthKey {
         Self::StateWrite,
         Self::IdentityRead,
         Self::IdentityWrite,
+        Self::Enroll,
         Self::JtiRead,
         Self::JtiWrite,
         Self::TrafficDeduped,
         Self::AgentAuth,
         Self::Logging,
         Self::SingboxApply,
+        Self::Desired,
+        Self::Rotate,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -104,12 +122,15 @@ impl HealthKey {
             Self::StateWrite => "state_write",
             Self::IdentityRead => "identity_read",
             Self::IdentityWrite => "identity_write",
+            Self::Enroll => "enroll",
             Self::JtiRead => "jti_read",
             Self::JtiWrite => "jti_write",
             Self::TrafficDeduped => "traffic_deduped",
             Self::AgentAuth => "agent_auth",
             Self::SingboxApply => "singbox_apply",
             Self::Logging => "logging",
+            Self::Desired => "desired",
+            Self::Rotate => "rotate",
         }
     }
 }
@@ -148,7 +169,7 @@ impl Health {
     /// Record one failure: bump the count, keep only the latest message.
     pub fn record(&self, key: HealthKey, now: u64, error: &str) {
         let message = truncate(&redact_sensitive(error), MAX_ERROR_CHARS);
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = entries.entry(key).or_default();
         entry.count = entry.count.saturating_add(1);
         entry.total = entry.total.saturating_add(1);
@@ -157,11 +178,25 @@ impl Health {
         entry.last_error = message;
     }
 
+    /// Move the failure clocks of an ongoing run without changing anything
+    /// else. A run of failures records once (`count`) and keeps the first
+    /// message; this is how "last failure" stays current for a dashboard
+    /// without turning one incident into dozens of counted failures.
+    pub fn touch_failure(&self, key: HealthKey, now: u64) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        // Never invent an entry: a touch without a preceding `record` would
+        // show a red row with no reason on it.
+        if let Some(entry) = entries.get_mut(&key) {
+            entry.last_at = now;
+            entry.last_failure_at = now;
+        }
+    }
+
     /// Record one success: clear the failure evidence and stamp the success.
     /// "Failure evidence" includes `last_at`, otherwise a dashboard that keys
     /// off it would keep showing red while `count` says zero.
     pub fn record_success(&self, key: HealthKey, now: u64) {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = entries.entry(key).or_default();
         entry.count = 0;
         entry.last_at = 0;
@@ -172,7 +207,7 @@ impl Health {
     /// Every **wired** key in a fixed order, with a zeroed entry for keys that
     /// have not failed. Unwired keys are absent on purpose: see `WIRED`.
     pub fn entries(&self) -> Vec<(HealthKey, HealthEntry)> {
-        let entries = self.entries.lock().unwrap();
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         HealthKey::WIRED
             .iter()
             .map(|key| (*key, entries.get(key).cloned().unwrap_or_default()))
@@ -272,6 +307,7 @@ mod tests {
         );
         assert_eq!(HealthKey::SingboxApply.as_str(), "singbox_apply");
         assert_eq!(HealthKey::Logging.as_str(), "logging");
+        assert_eq!(HealthKey::Enroll.as_str(), "enroll");
     }
 
     #[test]
@@ -294,6 +330,42 @@ mod tests {
         assert!(HealthKey::WIRED.contains(&HealthKey::IdentityWrite));
         assert!(HealthKey::WIRED.contains(&HealthKey::StateWrite));
         assert!(HealthKey::WIRED.contains(&HealthKey::TrafficDeduped));
+    }
+
+    #[test]
+    fn touching_a_failure_moves_only_the_clocks() {
+        let health = Health::new();
+        health.record(HealthKey::Logging, 1_000, "write: disk full");
+        health.touch_failure(HealthKey::Logging, 1_030);
+
+        let entry = health
+            .entries()
+            .into_iter()
+            .find(|(key, _)| *key == HealthKey::Logging)
+            .map(|(_, entry)| entry)
+            .unwrap();
+        assert_eq!(
+            entry.count, 1,
+            "one run of failures stays one counted failure"
+        );
+        assert_eq!(entry.total, 1);
+        assert_eq!(entry.last_at, 1_030);
+        assert_eq!(entry.last_failure_at, 1_030);
+        assert_eq!(
+            entry.last_error, "write: disk full",
+            "the reason is not rewritten"
+        );
+
+        // A key that was never recorded stays a zeroed row, not a red one with
+        // no message.
+        health.touch_failure(HealthKey::Report, 2_000);
+        let entry = health
+            .entries()
+            .into_iter()
+            .find(|(key, _)| *key == HealthKey::Report)
+            .map(|(_, entry)| entry)
+            .unwrap();
+        assert_eq!(entry, HealthEntry::default());
     }
 
     #[test]

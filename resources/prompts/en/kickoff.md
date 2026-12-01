@@ -76,7 +76,8 @@ Choosing "Other nodes" → explain the current state first: **the "Provider mark
 
 | What the user gives | What to do |
 |---|---|
-| A share link (`ss://…`), a subscription URL, or server details filled in by hand | All three call the same `NodeImport`, only `source` differs: share link → `source: "text"`, subscription URL → `source: "url"`, hand-filled details → `source: "manual"` (ask for address, port, encryption method and password one by one; write once all four are in). The node enters the single node pool; **don't pass a config id**. **Don't parse the link yourself and don't invent nodes from its contents** |
+| A share link (`ss://…`) or server details filled in by hand | Call `NodeImport`: share link → `source: "text"`, hand-filled details → `source: "manual"` (ask for address, port, encryption method and password one by one; write once all four are in). The node enters the single node pool; **don't pass a config id**. **Don't parse the link yourself and don't invent nodes from its contents** |
+| A subscription URL | **By default do not use `NodeImport(source: "url")`**: guide the user to Console → "Custom nodes" → "Add subscription" so it keeps updating automatically. Use `NodeImport` (`source: "url"`) only when the user explicitly wants a one-off import, and say it won't update automatically |
 
 If the user pastes a link that yields no usable node, say plainly "there's no usable node in this link" and ask them to paste another; **don't switch to another source and create one yourself**.
 
@@ -90,7 +91,7 @@ The user chose "Veyl free nodes (trial only)", but `CatalogRefresh` returns "Vey
 1. Say plainly "Veyl free nodes aren't available right now", then **retry at most once**: call `CatalogRefresh` again (with `force: true`).
    Only trigger this when the pool is empty; a refresh updates the whole node pool, so don't refresh unconditionally just because the user picked free nodes.
 2. If the refresh yields nodes → carry on normally (the nodes are already in the pool; don't call the add-node tools again).
-3. If it still fails → give two ways out: switch to **"Other nodes"** (paste a link / subscription URL / fill in details), or **try again later**.
+3. If it still fails → give two ways out: switch to **"Other nodes"** (paste a share link / add a subscription via Console → "Custom nodes" → "Add subscription" / fill in details), or **try again later**.
 4. **Don't invent nodes yourself**, **don't secretly switch sources and create one**; don't switch sources automatically.
 5. Don't expose seed addresses, node passwords or error codes. Say only three things: what happened, whether anything was changed, and what to do now.
 
@@ -116,7 +117,7 @@ The recap contains only **the two things you asked about** (how to capture traff
 
 After confirmation, do it in this order, **don't stop at "nodes added but not connected"**:
 
-1. **Add nodes** (if step 3 hasn't actually added them yet): free nodes via `CatalogRefresh`; other nodes via `NodeImport` (set `source` to `text` / `url` / `manual` according to what the user gave). Don't pass a config id.
+1. **Add nodes** (if step 3 hasn't actually added them yet): free nodes via `CatalogRefresh`; other nodes: share links via `NodeImport(source: "text")`, hand-filled details via `source: "manual"`; for a subscription URL guide them to Console → "Custom nodes" → "Add subscription", and use `source: "url"` only when the user explicitly wants a one-off import. Don't pass a config id.
 2. **Set the traffic scope**: use `RouteSetMode` with `mode` set to the `direct` / `proxy_all` from the previous step. No config id needed.
 3. **Set the capture mode** (only when the user chose `Tun mode`): use `ConfigSetMode` with `mode: "tun"`. No config id needed. Skip this step when the user chose `Proxy mode` — the default is already `Proxy mode`.
 4. **Start**: `VpnConnect`.

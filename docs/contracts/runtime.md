@@ -296,7 +296,7 @@ type AivpnError = {
 | `HEALTH_FAIL` | 一次健康检查失败 |
 | `CRASH` | 进程非预期退出，或启动超时 |
 | `STOP_REQ` | `VpnDisconnect` 工具 / UI「断开」/ 应用退出 |
-| `RESTART_REQ` | `RuntimeRestart` 工具 / 恢复策略 |
+| `RESTART_REQ` | `RuntimeRestart` 工具（3.53.0 起该工具已删除）/ 恢复策略 |
 | `STOPPED` | 进程已退出并被回收 |
 | `GIVE_UP` | 重启次数耗尽 |
 

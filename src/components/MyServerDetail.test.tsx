@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentBridge, MyServer, MyServerState } from "../agent/bridge";
 import { setLanguage } from "../i18n";
+import { ROTATE_TIMEOUT_REFRESH_MS } from "../myservers/rotateCredentials";
 import { DESTROY_RETRY_MS, MyServerDetail } from "./MyServerDetail";
 
 function server(over: Partial<MyServer> = {}): MyServer {
@@ -53,6 +54,7 @@ function renderDetail(
       onTopUp={onTopUp}
       onCreateAnother={onCreateAnother}
       onChanged={() => {}}
+      onCredentialsRefreshed={() => {}}
       onRebuilt={() => {}}
       onGone={onGone}
       onForget={async () => {}}
@@ -487,6 +489,7 @@ describe("服务器详情", () => {
       regionLabel: "新加坡 1",
       onCreateAnother: vi.fn(),
       onChanged: () => {},
+      onCredentialsRefreshed: () => {},
       onRebuilt: () => {},
       onGone: vi.fn(),
       onForget: vi.fn(async () => {}),
@@ -596,6 +599,7 @@ describe("服务器详情", () => {
       regionLabel: "新加坡 1",
       onCreateAnother: vi.fn(),
       onChanged: () => {},
+      onCredentialsRefreshed: () => {},
       onRebuilt: () => {},
       onGone: vi.fn(),
       onForget: vi.fn(async () => {}),
@@ -851,6 +855,7 @@ describe("服务器重命名", () => {
           regionLabel="新加坡 1"
           onCreateAnother={vi.fn()}
           onChanged={() => {}}
+          onCredentialsRefreshed={() => {}}
           onRebuilt={() => {}}
           onGone={vi.fn()}
           onForget={async () => {}}
@@ -1013,6 +1018,7 @@ describe("停机删除的墓碑", () => {
         regionLabel="新加坡 1"
         onCreateAnother={vi.fn()}
         onChanged={() => {}}
+        onCredentialsRefreshed={() => {}}
         onRebuilt={() => {}}
         onGone={vi.fn()}
         onForget={onForget}
@@ -1169,6 +1175,7 @@ describe("IP 复制在途时切服务器", () => {
         regionLabel="新加坡 1"
         onCreateAnother={vi.fn()}
         onChanged={() => {}}
+        onCredentialsRefreshed={() => {}}
         onRebuilt={() => {}}
         onGone={vi.fn()}
         onForget={async () => {}}
@@ -1212,6 +1219,7 @@ describe("更换连接密码", () => {
       rotate?: (serverId: string) => Promise<{ ok: true; port: number; refreshed: boolean }>;
       destroy?: () => Promise<MyServer>;
       onChanged?: () => void;
+      onCredentialsRefreshed?: () => void;
       readOnly?: boolean;
       bridged?: boolean;
     } = {},
@@ -1221,8 +1229,11 @@ describe("更换连接密码", () => {
         (async () => ({ ok: true as const, port: 32101, refreshed: true })),
     );
     const onChanged = options.onChanged ?? vi.fn();
+    const onCredentialsRefreshed = options.onCredentialsRefreshed ?? vi.fn();
+    const myServerCredentials = vi.fn(async () => ({}));
     const bridge = {
       myServerDestroy: vi.fn(options.destroy ?? (async () => server())),
+      myServerCredentials,
       ...(options.bridged === false ? {} : { nodeRotateCredentials: rotate }),
     } as unknown as AgentBridge;
     const element = (next: Partial<MyServer>) => (
@@ -1233,6 +1244,7 @@ describe("更换连接密码", () => {
         readOnly={options.readOnly}
         onCreateAnother={vi.fn()}
         onChanged={onChanged}
+        onCredentialsRefreshed={onCredentialsRefreshed}
         onRebuilt={() => {}}
         onGone={vi.fn()}
         onForget={async () => {}}
@@ -1242,6 +1254,8 @@ describe("更换连接密码", () => {
     return {
       rotate,
       onChanged,
+      myServerCredentials,
+      onCredentialsRefreshed,
       rerender: (next: Partial<MyServer>) => view.rerender(element(next)),
     };
   }
@@ -1424,6 +1438,68 @@ describe("更换连接密码", () => {
     expect(document.querySelector(".myservers__confirm")).toBeNull();
   });
 
+  it("超时失败：30 秒后刷新一次凭据，走凭据刷新回调而不是只刷列表", async () => {
+    vi.useFakeTimers();
+    const onCredentialsRefreshed = vi.fn();
+    const { rotate, myServerCredentials, onChanged } = renderRotate({}, {
+      rotate: async () => {
+        throw {
+          code: "TIMEOUT",
+          message: "",
+          retryable: true,
+          details: { reason: "agent_timeout" },
+        };
+      },
+      onCredentialsRefreshed,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "更换连接密码" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认更换" }));
+    await act(async () => {});
+
+    expect(rotate).toHaveBeenCalledTimes(1);
+    expect(myServerCredentials).not.toHaveBeenCalled();
+    // timeout 相位：文案在，按钮先锁住，避免用户立刻点第二次轮换。
+    expect(screen.getByText(/先不要重复更换/)).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "更换连接密码" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ROTATE_TIMEOUT_REFRESH_MS);
+    });
+    expect(myServerCredentials).toHaveBeenCalledWith("srv_1");
+    expect(rotate).toHaveBeenCalledTimes(1);
+    // 新凭据要靠 App 侧的 reload 才进 VPN 配置，不能只刷新服务器列表。
+    expect(onCredentialsRefreshed).toHaveBeenCalledTimes(1);
+    expect(onChanged).not.toHaveBeenCalled();
+    // 第一次刷新结束就解锁，回到可重试的 failed，不会永久卡死。
+    expect(
+      (screen.getByRole("button", { name: "更换连接密码" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(screen.getByText("没能更换。节点可能暂时连不上，稍后再试。")).toBeTruthy();
+  });
+
+  it("非超时失败：不调度凭据刷新", async () => {
+    vi.useFakeTimers();
+    const { myServerCredentials } = renderRotate({}, {
+      rotate: async () => {
+        throw { code: "agent_unreachable", message: "", retryable: true };
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "更换连接密码" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认更换" }));
+    await act(async () => {});
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ROTATE_TIMEOUT_REFRESH_MS);
+    });
+
+    expect(myServerCredentials).not.toHaveBeenCalled();
+  });
+
   it("更换过程中按钮禁用并显示进行中文案", async () => {
     let finish: () => void = () => {};
     const pending = new Promise<{ ok: true; port: number; refreshed: boolean }>(
@@ -1549,6 +1625,7 @@ describe("sing-box 升级", () => {
         readOnly={options.readOnly}
         onCreateAnother={vi.fn()}
         onChanged={onChanged}
+        onCredentialsRefreshed={() => {}}
         onRebuilt={() => {}}
         onGone={vi.fn()}
         onForget={async () => {}}

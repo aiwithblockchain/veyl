@@ -15,14 +15,15 @@ use crate::auth;
 use crate::cert;
 use crate::config::AgentConfig;
 use crate::control::{
-    ControlApi, ControlError, ControlPlane, ControlSession, DesiredState, Enrollment,
-    ReportRequest, Stage,
+    CertError, ControlApi, ControlError, ControlPlane, ControlSession, DesiredState, Enrollment,
+    IssuedCert, ReportRequest, Stage,
 };
 use crate::health::{Health, HealthKey};
 use crate::host::{Host, RealHost};
 use crate::identity::Identity;
 use crate::logging::{self, redact_sensitive, FileLogConfig};
 use crate::rotation::{RotateError, RotationEngine, Rotator};
+use crate::server::{DesiredOrigin, DesiredView};
 use crate::singbox::SingBox;
 use crate::state::{AgentState, StateStore, StoredDesired};
 use crate::traffic::{self, TrafficMeter};
@@ -31,8 +32,13 @@ use crate::{start_agent_with_certs, AgentHandle};
 /// Production builds compile the control plane's Ed25519 public key in.
 const BUILTIN_SIGNER_PUBKEY: Option<&str> = option_env!("VEYL_AGENT_SIGNER_PUBKEY");
 
-/// How long to wait before touching the control plane again after a 409.
-const TERMINAL_BACKOFF: Duration = Duration::from_secs(600);
+/// How long to wait before touching the control plane again after an answer a
+/// quick retry cannot change: 409 (token spent / server destroyed), 403 (IP
+/// binding or token rejected) and 404 (the control plane does not know this
+/// enrollment token: the server was destroyed or cleaned up, or the token is
+/// wrong). Retrying every few seconds only burns requests and buries the cause
+/// in log noise.
+const LONG_BACKOFF: Duration = Duration::from_secs(600);
 
 /// A leaf that still needs replacing (or is inside the 30-day renewal window)
 /// is re-requested this often; a failed round never stops the node serving
@@ -63,6 +69,14 @@ const IP_CERT_RETRY_INTERVAL: Duration = Duration::from_secs(180);
 /// readable again. Retry in-process instead of exiting: systemd would restart
 /// us into the same error every 10 seconds, and the file may be perfectly fine.
 const STATE_READ_RETRY: Duration = Duration::from_secs(30);
+
+/// How long startup waits for an unreadable `state.json` before giving up. A
+/// deterministic failure (wrong owner, a directory in place of the file) never
+/// heals on its own; waiting forever leaves the unit "active" with no node
+/// behind it. Ten minutes is long enough for a transient mount or a fix applied
+/// on the console. Exiting hands the decision to systemd, and the unit's
+/// `StartLimit*` bounds a fast crash loop.
+const STATE_READ_LIMIT: Duration = Duration::from_secs(600);
 
 /// How the n-th consecutive state-file read failure is logged. Same shape as
 /// traffic's state-error limiter: the first says what broke, then one line per
@@ -99,6 +113,7 @@ const IP_RETRY_ATTEMPTS: usize = 3;
 /// plane on this path.
 const ROTATION_FLUSH_BUDGET: Duration = Duration::from_secs(10);
 
+#[derive(Debug)]
 enum DesiredFetch {
     Found(DesiredState),
     Unavailable,
@@ -138,7 +153,17 @@ fn terminal_reason(err: &ControlError) -> String {
 /// Load persisted state, keeping the process alive until the file is readable.
 /// Only corruption (a parse error) resets the state and triggers a fresh
 /// enrollment; a permissions/IO error never backs the file up or re-enrolls.
-async fn load_state_or_wait(store: &StateStore, retry: Duration, health: &Health) -> AgentState {
+///
+/// Waiting is bounded by `limit`: a failure that never heals must end in an
+/// error the caller can exit with, not in a process that looks alive while the
+/// node is unreachable.
+async fn load_state_or_wait(
+    store: &StateStore,
+    retry: Duration,
+    limit: Duration,
+    health: &Health,
+) -> Result<AgentState> {
+    let deadline = tokio::time::Instant::now() + limit;
     let mut failures: u32 = 0;
     loop {
         match store.load_or_recover() {
@@ -160,13 +185,26 @@ async fn load_state_or_wait(store: &StateStore, retry: Duration, health: &Health
                     );
                 }
                 health.record_success(HealthKey::IdentityRead, auth::now_unix());
-                return recovered.state;
+                return Ok(recovered.state);
             }
             Err(error) => {
                 failures = failures.saturating_add(1);
                 // 最近一次的错误原文，用来让周期性那条 warn 自带线索。
                 let message = format!("{error:#}");
                 health.record(HealthKey::IdentityRead, auth::now_unix(), &message);
+                if tokio::time::Instant::now() >= deadline {
+                    tracing::error!(
+                        attempts = failures,
+                        limit_secs = limit.as_secs(),
+                        error = %message,
+                        "state file stayed unreadable for the whole wait limit; exiting so systemd can restart the agent"
+                    );
+                    return Err(anyhow::anyhow!(
+                        "state file {} stayed unreadable for {}s: {message}",
+                        store.path().display(),
+                        limit.as_secs()
+                    ));
+                }
                 match state_read_log(failures) {
                     StateReadLog::Error => tracing::error!(
                         error = %message,
@@ -209,7 +247,8 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // The same store goes to the rotation engine, which is why the write health
     // is recorded inside `StateStore::save` rather than at each call site.
     let store = StateStore::new(cfg.state_path()).with_health(health.clone());
-    let mut state = load_state_or_wait(&store, STATE_READ_RETRY, health.as_ref()).await;
+    let mut state =
+        load_state_or_wait(&store, STATE_READ_RETRY, STATE_READ_LIMIT, health.as_ref()).await?;
     let restored = state.server_id.is_some() && state.server_token.is_some();
     // Only builds an HTTP client; the metering probe needs it before enrollment.
     let host: Arc<dyn Host> = Arc::new(RealHost::new()?);
@@ -306,6 +345,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         &mut state,
         &store,
         enroll_request.as_ref().map(|req| req.csr_b64()),
+        health.as_ref(),
     )
     .await?;
     let Enrolled {
@@ -366,32 +406,54 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // A 409 means the token is no longer valid for this server (consumed,
     // expired, or the server was destroyed). Nothing else can be done locally:
     // say what the operator has to do and serve whatever was persisted.
-    let desired = match enrolled_desired {
-        Some(desired) => Some(desired),
-        None => match fetch_desired_with_retries(control.as_ref()).await {
-            DesiredFetch::Found(desired) => Some(desired),
-            DesiredFetch::Unavailable => {
-                let fallback = state.last_desired.as_ref().map(StoredDesired::to_desired);
-                if fallback.is_some() {
-                    tracing::warn!(
-                        "control plane unreachable; using the persisted desired state"
+    let (desired, desired_origin) = match enrolled_desired {
+        Some(desired) => {
+            // The enrollment response carried the desired state: that is a
+            // successful delivery, not "never fetched".
+            health.record_success(HealthKey::Desired, auth::now_unix());
+            (Some(desired), DesiredOrigin::Live)
+        }
+        None => {
+            let fetched = fetch_desired_with_retries(control.as_ref(), health.as_ref()).await;
+            let origin = desired_origin(&fetched, state.last_desired.is_some());
+            let desired = match fetched {
+                DesiredFetch::Found(desired) => Some(desired),
+                DesiredFetch::Unavailable => {
+                    let fallback = state.last_desired.as_ref().map(StoredDesired::to_desired);
+                    if fallback.is_some() {
+                        tracing::warn!(
+                            "control plane unreachable; using the persisted desired state"
+                        );
+                    }
+                    fallback
+                }
+                DesiredFetch::Terminal(message) => {
+                    tracing::error!(
+                        status = 409,
+                        reason = %message,
+                        error = %message,
+                        "control plane rejected the server token (expired or the server was destroyed); this node must be rebuilt"
                     );
+                    let fallback = state.last_desired.as_ref().map(StoredDesired::to_desired);
+                    if fallback.is_some() {
+                        tracing::warn!(
+                            "serving the persisted desired state until the node is rebuilt"
+                        );
+                    }
+                    fallback
                 }
-                fallback
-            }
-            DesiredFetch::Terminal(message) => {
-                tracing::error!(
-                    status = 409,
-                    reason = %message,
-                    error = %message,
-                    "control plane rejected the server token (expired or the server was destroyed); this node must be rebuilt"
-                );
-                let fallback = state.last_desired.as_ref().map(StoredDesired::to_desired);
-                if fallback.is_some() {
-                    tracing::warn!("serving the persisted desired state until the node is rebuilt");
-                }
-                fallback
-            }
+            };
+            (desired, origin)
+        }
+    };
+    let desired_view = DesiredView {
+        origin: desired_origin,
+        // Only a snapshot's own write time means anything; a live state has no
+        // snapshot timestamp to report.
+        snapshot_at: if desired_origin == DesiredOrigin::Snapshot {
+            state.last_desired.as_ref().map(|d| d.at_unix)
+        } else {
+            None
         },
     };
 
@@ -437,14 +499,19 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         cfg.traffic.clone(),
         health.clone(),
     ));
-    let engine = Arc::new(RotationEngine::new(
-        Arc::new(cfg.clone()),
-        singbox,
-        control,
-        Arc::new(Mutex::new(state)),
-        store,
-        identity.clone(),
-    ));
+    let rotation_view = crate::state::PendingRotationHandle::default();
+    let engine = Arc::new(
+        RotationEngine::new(
+            Arc::new(cfg.clone()),
+            singbox,
+            control,
+            Arc::new(Mutex::new(state)),
+            store,
+            identity.clone(),
+        )
+        .with_health(health.clone())
+        .with_rotation_view(rotation_view.clone()),
+    );
 
     let bind_ip: IpAddr = cfg.control_bind.parse().context("control_bind")?;
     let addr = SocketAddr::new(bind_ip, cfg.control_port);
@@ -467,6 +534,9 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         false,
         Some(replay_path),
         Some(meter.clone()),
+        desired_view,
+        rotation_view,
+        cfg.admin_origin.clone(),
     )
     .await?;
 
@@ -543,8 +613,9 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
             _ = shutdown_signal(&mut sigterm, &mut sigint) => {
                 tracing::info!("shutting down");
                 // systemd sends SIGTERM and then kills the process, so the
-                // last window gets one bounded attempt to reach the disk and a
-                // failing disk must not hold the shutdown open.
+                // last window gets one bounded attempt at the disk. The
+                // timeout bounds only the outer wait: the final save is a
+                // synchronous write, so a hung device still holds the exit.
                 if tokio::time::timeout(Duration::from_secs(10), meter.shutdown_flush())
                     .await
                     .is_err()
@@ -675,6 +746,25 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
             // one the current root did not sign. The TLS acceptor cache picks up
             // the new fingerprint without a restart.
             _ = cert_tick.tick() => {
+                // An install can succeed while its reload fails: the marker on
+                // disk then says "current" and `needs_new_cert` never fires,
+                // while the acceptor cache keeps serving the old leaf. Checked
+                // before the issuance branch on every tick.
+                match identity.sync_from_disk() {
+                    Ok(true) => tracing::info!(
+                        fingerprint = %identity.leaf_fingerprint(),
+                        "picked up the leaf on disk"
+                    ),
+                    Ok(false) => {}
+                    Err(error) => {
+                        let message = format!("read the leaf on disk: {error:#}");
+                        identity.record_renewal_failure(&message);
+                        tracing::warn!(
+                            error = %message,
+                            "could not pick up the leaf on disk; keeping the current certificate"
+                        );
+                    }
+                }
                 if identity.needs_new_cert() {
                     match issue_leaf(&identity, &cert_plane, &cert_token).await {
                         Ok(fingerprint) => {
@@ -930,14 +1020,56 @@ fn finish_enrollment(enrollment: Enrollment) -> Enrolled {
     }
 }
 
+fn status_of(err: &ControlError) -> Option<u16> {
+    match err {
+        ControlError::Status { status, .. } => Some(*status),
+        ControlError::Transport(_) | ControlError::Decode(_) => None,
+    }
+}
+
+/// The operator-facing line for an answer that a quick retry cannot change.
+/// The control-plane log carries the client IP and address family on a 403, so
+/// point at it instead of duplicating those fields here.
+fn log_enroll_long_backoff(e: &ControlError) {
+    let reason = terminal_reason(e);
+    match status_of(e) {
+        Some(403) => tracing::error!(
+            status = 403,
+            reason = %reason,
+            retry_in_secs = LONG_BACKOFF.as_secs(),
+            "the control plane rejected enrollment (IP binding or token); see its log for origin/family; retrying in 10 minutes"
+        ),
+        Some(404) => tracing::error!(
+            status = 404,
+            reason = %reason,
+            retry_in_secs = LONG_BACKOFF.as_secs(),
+            "the control plane does not know this enrollment token (the server was destroyed or cleaned up); this node cannot heal itself and should be rebuilt; retrying in 10 minutes"
+        ),
+        Some(409) => tracing::error!(
+            status = 409,
+            reason = %reason,
+            retry_in_secs = LONG_BACKOFF.as_secs(),
+            "enrollment returned 409: the token expired or the server was destroyed; rebuild this node; retrying in 10 minutes"
+        ),
+        _ => tracing::error!(
+            reason = %reason,
+            retry_in_secs = LONG_BACKOFF.as_secs(),
+            "enrollment returned a terminal answer; retrying in 10 minutes"
+        ),
+    }
+}
+
 async fn ensure_identity(
     cfg: &AgentConfig,
-    plane: &ControlPlane,
+    plane: &dyn EnrollApi,
     state: &mut AgentState,
     store: &StateStore,
     csr_b64: Option<&str>,
+    health: &Health,
 ) -> Result<Enrolled> {
     if let (Some(id), Some(token)) = (&state.server_id, &state.server_token) {
+        // Nothing was requested this process, so nothing is stamped: a success
+        // here would be green for a request that never happened.
         return Ok(Enrolled {
             server_id: id.clone(),
             server_token: token.clone(),
@@ -951,16 +1083,23 @@ async fn ensure_identity(
         bail!("not enrolled and no enrollment_token in the config");
     };
 
-    // A 409 is terminal for this token: it was already consumed, its TTL
-    // expired, or the server was destroyed. Retrying quickly (and letting
-    // systemd restart every 10 s) only burns requests, so back off for 10
-    // minutes and say what the operator has to do.
+    // Two shapes of long backoff, deliberately different:
+    // - 409 is terminal for this token (spent, expired, destroyed): the first
+    //   answer already decides it, so wait 10 minutes immediately.
+    // - 403 (IP binding rejected) and 404 (the control plane does not know the
+    //   token: the server was destroyed or cleaned up) take one round of three
+    //   quick retries first, then the same 10-minute wait. Do not merge the
+    //   two paths: moving 409 into the round would burn three doomed requests,
+    //   and moving 403/404 out of it would drop the retry that a transient
+    //   race can still resolve.
+    // 429/5xx/transport keep the short exponential retry.
     let mut backoff = ENROLL_BACKOFF_START;
     'enroll: loop {
-        let mut last = String::new();
+        let mut last: Option<ControlError> = None;
         for attempt in 1..=3 {
             match plane.enroll(enrollment_token, csr_b64).await {
                 Ok(enrollment) => {
+                    health.record_success(HealthKey::Enroll, auth::now_unix());
                     tracing::info!(
                         server_id = %enrollment.server_id,
                         port = enrollment.desired.port,
@@ -975,30 +1114,43 @@ async fn ensure_identity(
                     apply_enrollment(state, store, &enrollment);
                     return Ok(finish_enrollment(enrollment));
                 }
-                Err(e) if is_terminal_control_error(&e) => {
-                    tracing::error!(
-                        status = 409,
-                        reason = %terminal_reason(&e),
-                        error = %e,
-                        "enrollment returned 409: the token expired or the server was destroyed; rebuild this node; retrying in 10 minutes"
-                    );
-                    tokio::time::sleep(TERMINAL_BACKOFF).await;
-                    continue 'enroll;
-                }
                 Err(e) => {
-                    last = redact_sensitive(&e.to_string());
-                    tracing::warn!(attempt, error = %last, "enrollment failed");
+                    // One record per failed request: the row counts failed
+                    // enroll requests since the last success.
+                    health.record(HealthKey::Enroll, auth::now_unix(), &format!("enroll: {e}"));
+                    if is_terminal_control_error(&e) {
+                        log_enroll_long_backoff(&e);
+                        tokio::time::sleep(LONG_BACKOFF).await;
+                        continue 'enroll;
+                    }
+                    let message = redact_sensitive(&e.to_string());
+                    tracing::warn!(attempt, error = %message, "enrollment failed");
                     if attempt < 3 {
                         tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
                     }
+                    last = Some(e);
                 }
             }
+        }
+        // The round of quick retries is spent. 403/404 will not change on a
+        // short timescale, so pay the long wait and say why.
+        if let Some(e) = last
+            .as_ref()
+            .filter(|e| matches!(status_of(e), Some(403 | 404)))
+        {
+            log_enroll_long_backoff(e);
+            tokio::time::sleep(LONG_BACKOFF).await;
+            continue 'enroll;
         }
         // A cold node has no certificate and no token; exiting would leave
         // systemd to crash-loop it. Back off and keep trying while the control
         // plane is unreachable.
+        let message = last
+            .as_ref()
+            .map(|e| redact_sensitive(&e.to_string()))
+            .unwrap_or_default();
         tracing::error!(
-            error = %last,
+            error = %message,
             retry_in_secs = backoff.as_secs(),
             "enrollment failed; the node keeps retrying"
         );
@@ -1007,12 +1159,57 @@ async fn ensure_identity(
     }
 }
 
+/// The one control-plane call the enrollment loop makes. A narrow seam so tests
+/// can drive the documented outcomes (fresh, re-enroll, expired, destroyed,
+/// 403, 404, 429) without a network or a running control plane.
+#[async_trait::async_trait]
+pub(crate) trait EnrollApi: Send + Sync {
+    async fn enroll(
+        &self,
+        token: &str,
+        csr_b64: Option<&str>,
+    ) -> std::result::Result<Enrollment, ControlError>;
+}
+
+#[async_trait::async_trait]
+impl EnrollApi for ControlPlane {
+    async fn enroll(
+        &self,
+        token: &str,
+        csr_b64: Option<&str>,
+    ) -> std::result::Result<Enrollment, ControlError> {
+        ControlPlane::enroll(self, token, csr_b64).await
+    }
+}
+
+/// The one control-plane call a renewal round makes. A narrow seam so tests
+/// can stand in a signer without a network or a running control plane.
+#[async_trait::async_trait]
+pub(crate) trait CertIssuer: Send + Sync {
+    async fn request_cert(
+        &self,
+        server_token: &str,
+        csr_b64: &str,
+    ) -> std::result::Result<IssuedCert, CertError>;
+}
+
+#[async_trait::async_trait]
+impl CertIssuer for ControlPlane {
+    async fn request_cert(
+        &self,
+        server_token: &str,
+        csr_b64: &str,
+    ) -> std::result::Result<IssuedCert, CertError> {
+        ControlPlane::request_cert(self, server_token, csr_b64).await
+    }
+}
+
 /// One request/install round: fresh key, CSR, `POST /v1/agent/cert`, install.
 /// Returns the new leaf fingerprint, or `(permanent, message)` where a permanent
 /// failure means asking again with the same host list cannot succeed.
-async fn issue_leaf(
+pub(crate) async fn issue_leaf(
     identity: &Identity,
-    plane: &ControlPlane,
+    plane: &dyn CertIssuer,
     server_token: &str,
 ) -> std::result::Result<String, (bool, String)> {
     let req = match cert::request_leaf(&identity.cert_hosts()) {
@@ -1083,7 +1280,11 @@ fn ip_cert_retry_delay(issued: bool, failed: bool, permanent: bool) -> Option<Du
 ///
 /// Returns true when a new leaf was installed, so the caller can report it
 /// before the next scheduled report.
-async fn ensure_leaf(identity: &Identity, plane: &ControlPlane, server_token: &str) -> bool {
+pub(crate) async fn ensure_leaf(
+    identity: &Identity,
+    plane: &dyn CertIssuer,
+    server_token: &str,
+) -> bool {
     let mut backoff = CERT_BOOTSTRAP_BACKOFF_START;
     loop {
         if !identity.needs_new_cert() {
@@ -1171,15 +1372,34 @@ async fn report_new_leaf(
     }
 }
 
-async fn fetch_desired_with_retries(control: &dyn ControlApi) -> DesiredFetch {
+/// Where the startup desired state came from, for `get_status`. Pure so the
+/// whole matrix is testable without a network or a clock. Enrollment never
+/// reaches this function: its answer is `Live` by definition.
+fn desired_origin(fetched: &DesiredFetch, has_snapshot: bool) -> DesiredOrigin {
+    match fetched {
+        DesiredFetch::Found(_) => DesiredOrigin::Live,
+        DesiredFetch::Unavailable | DesiredFetch::Terminal(_) if has_snapshot => {
+            DesiredOrigin::Snapshot
+        }
+        _ => DesiredOrigin::None,
+    }
+}
+
+async fn fetch_desired_with_retries(control: &dyn ControlApi, health: &Health) -> DesiredFetch {
     for attempt in 1..=3 {
         match control.desired_state().await {
-            Ok(desired) => return DesiredFetch::Found(desired),
+            Ok(desired) => {
+                health.record_success(HealthKey::Desired, auth::now_unix());
+                return DesiredFetch::Found(desired);
+            }
             Err(e) if is_terminal_control_error(&e) => {
-                return DesiredFetch::Terminal(terminal_reason(&e));
+                let message = terminal_reason(&e);
+                health.record(HealthKey::Desired, auth::now_unix(), &message);
+                return DesiredFetch::Terminal(message);
             }
             Err(e) => {
                 tracing::warn!(attempt, error = %e, "desired-state fetch failed");
+                health.record(HealthKey::Desired, auth::now_unix(), &e.to_string());
                 if attempt < 3 {
                     tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
                 }
@@ -1212,7 +1432,7 @@ mod tests {
 
         let still_waiting = tokio::time::timeout(
             Duration::from_millis(60),
-            load_state_or_wait(&store, retry, &Health::new()),
+            load_state_or_wait(&store, retry, Duration::from_secs(60), &Health::new()),
         )
         .await;
         assert!(
@@ -1230,11 +1450,378 @@ mod tests {
         .unwrap();
         let state = tokio::time::timeout(
             Duration::from_secs(2),
-            load_state_or_wait(&store, retry, &Health::new()),
+            load_state_or_wait(&store, retry, Duration::from_secs(60), &Health::new()),
         )
         .await
-        .expect("continues once the file is readable");
+        .expect("continues once the file is readable")
+        .expect("the readable file is not an error");
         assert_eq!(state.server_id.as_deref(), Some("srv_1"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_state_file_that_never_heals_ends_startup_with_an_error() {
+        let dir = test_dir("state-limit");
+        let path = dir.join("state.json");
+        // A directory in the file's place: unreadable for good, no permissions
+        // needed (root ignores those).
+        std::fs::create_dir(&path).unwrap();
+        let store = StateStore::new(&path);
+        let health = Health::new();
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            // Injected limits keep the test fast; the production pair is
+            // STATE_READ_RETRY / STATE_READ_LIMIT.
+            load_state_or_wait(
+                &store,
+                Duration::from_millis(5),
+                Duration::from_millis(25),
+                &health,
+            ),
+        )
+        .await
+        .expect("the wait limit is enforced in-process, not by exiting");
+
+        assert!(
+            result.is_err(),
+            "a deterministic failure must not wait forever"
+        );
+        assert!(path.exists(), "the unreadable file is left where it is");
+        let read = health_row(&health, HealthKey::IdentityRead);
+        assert!(read.total > 0, "the failures that led here are on record");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A config that only carries what `ensure_identity` reads.
+    fn enroll_config(dir: &Path) -> AgentConfig {
+        let path = dir.join("agent.json");
+        std::fs::write(
+            &path,
+            // secret-scan:allow 测试夹具
+            br#"{"control_plane_url":"https://cp.example.com","enrollment_token":"enr_test"}"#,
+        )
+        .unwrap();
+        AgentConfig::load(&path).unwrap()
+    }
+
+    /// Scripted `EnrollApi`: one outcome per request, and the paused-clock time
+    /// each request was made at, so backoff lengths are measurable.
+    struct ScriptedEnroll {
+        outcomes: Mutex<std::collections::VecDeque<std::result::Result<Enrollment, ControlError>>>,
+        calls: Mutex<Vec<tokio::time::Instant>>,
+    }
+
+    impl ScriptedEnroll {
+        fn new(outcomes: Vec<std::result::Result<Enrollment, ControlError>>) -> Self {
+            Self {
+                outcomes: Mutex::new(outcomes.into()),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+
+        fn calls_at(&self) -> Vec<tokio::time::Instant> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl EnrollApi for ScriptedEnroll {
+        async fn enroll(
+            &self,
+            _token: &str,
+            _csr_b64: Option<&str>,
+        ) -> std::result::Result<Enrollment, ControlError> {
+            self.calls.lock().unwrap().push(tokio::time::Instant::now());
+            match self.outcomes.lock().unwrap().pop_front() {
+                Some(outcome) => outcome,
+                None => Err(ControlError::Transport(
+                    "no more scripted enroll outcomes".into(),
+                )),
+            }
+        }
+    }
+
+    fn enroll_status(status: u16, reason: &str) -> ControlError {
+        ControlError::Status {
+            status,
+            body: format!(r#"{{"ok":false,"reason":"{reason}"}}"#),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cold_node_enrolls_once() {
+        let dir = test_dir("enroll-fresh");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![Ok(enrollment())]);
+        let mut state = AgentState::default();
+
+        let enrolled = ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("a 200 enroll completes startup");
+        assert_eq!(enrolled.server_id, "srv_1");
+        assert_eq!(plane.call_count(), 1);
+        assert_eq!(state.server_token.as_deref(), Some("agt_secret"));
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.count, 0);
+        assert_eq!(row.total, 0);
+        assert!(row.last_ok_at > 0, "a request succeeded in this process");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restored_identity_makes_no_request_and_stays_unmeasured() {
+        let dir = test_dir("enroll-restored");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![]);
+        let mut state = AgentState {
+            server_id: Some("srv_1".into()),
+            server_token: Some("agt_secret".into()), // secret-scan:allow 测试夹具
+            ..AgentState::default()
+        };
+
+        let enrolled = ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("a restored identity starts without the control plane");
+        assert_eq!(enrolled.server_id, "srv_1");
+        assert_eq!(plane.call_count(), 0, "no request is worth making");
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.total, 0);
+        assert_eq!(row.count, 0);
+        assert_eq!(
+            row.last_ok_at, 0,
+            "no request this process, so no success stamp"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_lost_its_token_re_enrolls() {
+        let dir = test_dir("enroll-reenroll");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![Ok(enrollment())]);
+        // The id survived, the token did not: this is the re-enroll path.
+        let mut state = AgentState {
+            server_id: Some("srv_1".into()),
+            ..AgentState::default()
+        };
+
+        let enrolled = ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("re-enrollment issues a new token");
+        assert_eq!(plane.call_count(), 1);
+        assert_eq!(enrolled.server_token, "agt_secret");
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.count, 0);
+        assert!(row.last_ok_at > 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_409_waits_ten_minutes_before_asking_again() {
+        let dir = test_dir("enroll-expired");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![Err(enroll_status(409, "expired")), Ok(enrollment())]);
+        let mut state = AgentState::default();
+
+        let enrolled = ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("the loop keeps retrying instead of giving up");
+        assert_eq!(enrolled.server_id, "srv_1");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 2);
+        assert!(
+            times[1] - times[0] >= Duration::from_secs(600),
+            "a 409 is terminal for the token: only a long wait makes sense"
+        );
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.total, 1, "the failed request is on record");
+        assert_eq!(
+            row.count, 0,
+            "the later success clears the consecutive count"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_destroyed_server_keeps_retrying_at_the_long_interval() {
+        let dir = test_dir("enroll-destroyed");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(enroll_status(409, "destroyed")),
+            Err(enroll_status(409, "destroyed")),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("a destroyed server still retries; the operator decides");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 3);
+        assert!(times[1] - times[0] >= Duration::from_secs(600));
+        assert!(times[2] - times[1] >= Duration::from_secs(600));
+        assert_eq!(health_row(&health, HealthKey::Enroll).total, 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_429_keeps_the_short_retry() {
+        let dir = test_dir("enroll-429");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(enroll_status(429, "rate_limited")),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("the second attempt succeeds");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 2);
+        let waited = times[1] - times[0];
+        assert!(waited >= Duration::from_secs(2));
+        assert!(
+            waited < Duration::from_secs(60),
+            "429 is a quick retry, far below the long backoff"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_round_of_transport_errors_ends_with_the_round_backoff() {
+        let dir = test_dir("enroll-5xx");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(ControlError::Transport("connection refused".into())),
+            Err(enroll_status(503, "unavailable")),
+            Err(ControlError::Transport("connection reset".into())),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("the next round succeeds");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 4, "three retries in the round, then a new one");
+        assert!(
+            times[2] - times[0] < Duration::from_secs(60),
+            "retries inside a round use the short steps"
+        );
+        assert!(
+            times[3] - times[2] >= Duration::from_secs(60),
+            "the round backoff starts at ENROLL_BACKOFF_START"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_enroll_error_body_never_keeps_a_token_in_the_health_row() {
+        let dir = test_dir("enroll-redact");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![Err(ControlError::Status {
+            status: 409,
+            // secret-scan:allow 测试夹具
+            body: r#"{"reason":"agt_SUPERSECRET"}"#.into(),
+        })]);
+        let mut state = AgentState::default();
+
+        // The 409 sleeps for the long backoff; the paused clock jumps to this
+        // timeout first, so the row can be read without waiting.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(1),
+            ensure_identity(&cfg, &plane, &mut state, &store, None, &health),
+        )
+        .await;
+
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.count, 1);
+        assert!(row.last_error.contains("409"));
+        assert!(
+            !row.last_error.contains("agt_SUPERSECRET"),
+            "a token echoed in the error body must be redacted: {}",
+            row.last_error
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_403_waits_ten_minutes_before_the_next_round() {
+        let dir = test_dir("enroll-403");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(enroll_status(403, "origin_ip_mismatch")),
+            Err(enroll_status(403, "origin_ip_mismatch")),
+            Err(enroll_status(403, "origin_ip_mismatch")),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("the node keeps trying");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 4, "three quick retries, then a new round");
+        assert!(
+            times[2] - times[0] < Duration::from_secs(60),
+            "the retries inside a round stay quick"
+        );
+        assert!(
+            times[3] - times[2] >= Duration::from_secs(600),
+            "a rejected origin cannot fix itself in seconds"
+        );
+        assert_eq!(health_row(&health, HealthKey::Enroll).total, 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_404_waits_ten_minutes_before_the_next_round() {
+        let dir = test_dir("enroll-404");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(enroll_status(404, "unknown_token")),
+            Err(enroll_status(404, "unknown_token")),
+            Err(enroll_status(404, "unknown_token")),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("an old control plane does not stop the node");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 4);
+        assert!(times[2] - times[0] < Duration::from_secs(60));
+        assert!(
+            times[3] - times[2] >= Duration::from_secs(600),
+            "404 means the control plane does not know this enrollment token, not that it is slow"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1378,6 +1965,166 @@ mod tests {
         );
     }
 
+    fn test_desired() -> DesiredState {
+        DesiredState {
+            port: 30412,
+            password: "secret-password".into(), // secret-scan:allow 测试夹具
+            control_port: 32100,
+            singbox: crate::control::SingBoxDesired {
+                version: "1.14.4".into(),
+                sha256: "abc".into(),
+                url: "https://example.com/sing-box.tar.gz".into(),
+            },
+        }
+    }
+
+    /// Answers `desired_state` from a fixed script; every call consumes one
+    /// outcome, so retry behaviour is observable.
+    struct ScriptedControl {
+        outcomes:
+            Mutex<std::collections::VecDeque<std::result::Result<DesiredState, ControlError>>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ScriptedControl {
+        fn new(outcomes: Vec<std::result::Result<DesiredState, ControlError>>) -> Self {
+            Self {
+                outcomes: Mutex::new(outcomes.into()),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ControlApi for ScriptedControl {
+        async fn report(
+            &self,
+            _body: &ReportRequest,
+        ) -> std::result::Result<(), ControlError> {
+            Ok(())
+        }
+
+        async fn desired_state(&self) -> std::result::Result<DesiredState, ControlError> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(ControlError::Transport("script exhausted".into())))
+        }
+
+        async fn traffic(
+            &self,
+            _seq: u64,
+            _delta_bytes: u64,
+        ) -> std::result::Result<crate::control::TrafficAck, ControlError> {
+            Ok(crate::control::TrafficAck::default())
+        }
+    }
+
+    fn desired_entry(health: &Health) -> crate::health::HealthEntry {
+        health
+            .entries()
+            .into_iter()
+            .find(|(key, _)| *key == HealthKey::Desired)
+            .expect("desired is wired")
+            .1
+    }
+
+    #[tokio::test]
+    async fn fetch_desired_records_success_on_the_first_try() {
+        let control = ScriptedControl::new(vec![Ok(test_desired())]);
+        let health = Health::new();
+        match fetch_desired_with_retries(&control, &health).await {
+            DesiredFetch::Found(desired) => assert_eq!(desired, test_desired()),
+            other => panic!("expected Found, got {other:?}"),
+        }
+        assert_eq!(control.calls(), 1);
+        let entry = desired_entry(&health);
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.total, 0);
+        assert!(entry.last_ok_at > 0);
+    }
+
+    #[tokio::test]
+    async fn fetch_desired_records_a_failure_before_a_later_success() {
+        let control = ScriptedControl::new(vec![
+            Err(ControlError::Transport("connection refused".into())),
+            Ok(test_desired()),
+        ]);
+        let health = Health::new();
+        match fetch_desired_with_retries(&control, &health).await {
+            DesiredFetch::Found(desired) => assert_eq!(desired, test_desired()),
+            other => panic!("expected Found, got {other:?}"),
+        }
+        assert_eq!(control.calls(), 2, "one retry was needed");
+        let entry = desired_entry(&health);
+        // The success clears the consecutive count but not the history.
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_ok_at > 0);
+        assert!(entry.last_error.is_empty(), "the success clears the message");
+    }
+
+    #[tokio::test]
+    async fn fetch_desired_stops_on_a_409_and_records_it() {
+        let control = ScriptedControl::new(vec![Err(ControlError::Status {
+            status: 409,
+            body: r#"{"reason":"destroyed"}"#.into(),
+        })]);
+        let health = Health::new();
+        match fetch_desired_with_retries(&control, &health).await {
+            DesiredFetch::Terminal(message) => assert!(message.contains("409"), "{message}"),
+            other => panic!("expected Terminal, got {other:?}"),
+        }
+        assert_eq!(control.calls(), 1, "a 409 is not retried");
+        let entry = desired_entry(&health);
+        assert_eq!(entry.count, 1);
+        assert!(entry.last_error.contains("409"));
+        assert!(entry.last_ok_at == 0, "never succeeded this process");
+    }
+
+    #[tokio::test]
+    async fn fetch_desired_gives_up_after_three_failures() {
+        let control = ScriptedControl::new(vec![
+            Err(ControlError::Transport("timeout".into())),
+            Err(ControlError::Transport("timeout".into())),
+            Err(ControlError::Transport("timeout".into())),
+        ]);
+        let health = Health::new();
+        assert!(matches!(
+            fetch_desired_with_retries(&control, &health).await,
+            DesiredFetch::Unavailable
+        ));
+        assert_eq!(control.calls(), 3);
+        let entry = desired_entry(&health);
+        assert_eq!(entry.count, 3);
+        assert_eq!(entry.total, 3);
+        assert!(!entry.last_error.is_empty());
+    }
+
+    #[test]
+    fn desired_origin_covers_every_fetch_outcome() {
+        let found = DesiredFetch::Found(test_desired());
+        let unavailable = DesiredFetch::Unavailable;
+        let terminal = DesiredFetch::Terminal("HTTP 409".into());
+
+        // A live fetch beats a persisted snapshot.
+        assert_eq!(desired_origin(&found, false), DesiredOrigin::Live);
+        assert_eq!(desired_origin(&found, true), DesiredOrigin::Live);
+        // A failed fetch falls back to the snapshot when there is one.
+        assert_eq!(desired_origin(&unavailable, true), DesiredOrigin::Snapshot);
+        assert_eq!(desired_origin(&terminal, true), DesiredOrigin::Snapshot);
+        // Nothing fetched and nothing persisted: the node has no desired state.
+        assert_eq!(desired_origin(&unavailable, false), DesiredOrigin::None);
+        assert_eq!(desired_origin(&terminal, false), DesiredOrigin::None);
+    }
+
     fn test_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "veyl-agent-{name}-{}-{}",
@@ -1507,7 +2254,14 @@ mod tests {
         let store = StateStore::new(&path);
         let health = Health::new();
 
-        let state = load_state_or_wait(&store, Duration::from_millis(10), &health).await;
+        let state = load_state_or_wait(
+            &store,
+            Duration::from_millis(10),
+            Duration::from_secs(60),
+            &health,
+        )
+        .await
+        .expect("a corrupt file is still a successful read");
         assert_eq!(state, AgentState::default(), "a corrupt file starts over");
 
         let read = health_row(&health, HealthKey::IdentityRead);
@@ -1525,7 +2279,13 @@ mod tests {
         let store = StateStore::new(&path);
         let health = Health::new();
 
-        let _ = load_state_or_wait(&store, Duration::from_millis(10), &health).await;
+        let _ = load_state_or_wait(
+            &store,
+            Duration::from_millis(10),
+            Duration::from_secs(60),
+            &health,
+        )
+        .await;
         let read = health_row(&health, HealthKey::IdentityRead);
         assert_eq!(read.count, 0);
         assert_eq!(read.total, 0);

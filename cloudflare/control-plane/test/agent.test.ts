@@ -319,7 +319,7 @@ describe("POST /v1/agent/enroll", () => {
       expect(logged).toContain("reason=origin_ip_mismatch");
       expect(logged).toContain(`server=${SERVER}`);
       expect(logged).toContain("198.51.100.9");
-      expect(logged).toContain(`expected=${SERVER_IP}`);
+      expect(logged).toContain(`expected_v4=${SERVER_IP}`);
     } finally {
       warn.mockRestore();
     }
@@ -346,6 +346,95 @@ describe("POST /v1/agent/enroll", () => {
 
     const res = await handleServers(enrollRequest(ENROLL_TOKEN, null), env as never);
     expect(res?.status).toBe(200);
+  });
+
+  it("来源 IPv6 与 servers.ipv6 相符：放行并换发 server_token", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    db.rows("servers")[0].ipv6 = "2001:db8::1";
+    const before = db.rows("servers")[0].server_token_hash;
+
+    // 大小写不同也要能对上：比较前统一归一化。
+    const res = await handleServers(enrollRequest(ENROLL_TOKEN, "2001:DB8::1"), env as never);
+
+    expect(res?.status).toBe(200);
+    const body = (await res!.json()) as { server_token?: string };
+    expect(typeof body.server_token).toBe("string");
+    expect(db.rows("servers")[0].server_token_hash).not.toBe(before);
+    expect(db.rows("servers")[0].destroyed_at).toBeNull();
+  });
+
+  it("来源 IPv6 与 ipv4/ipv6 都不符：403，日志带来源与两侧地址", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    db.rows("servers")[0].ipv6 = "2001:db8::1";
+    const before = db.rows("servers")[0].server_token_hash;
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handleServers(enrollRequest(ENROLL_TOKEN, "2001:db8::9"), env as never);
+      expect(res?.status).toBe(403);
+      expect(((await res!.json()) as { reason: string }).reason).toBe("origin_ip_mismatch");
+      expect(db.rows("servers")[0].server_token_hash).toBe(before);
+
+      const logged = warn.mock.calls.map(([line]) => String(line)).join("\n");
+      expect(logged).toContain("reason=origin_ip_mismatch");
+      expect(logged).toContain("origin=2001:db8::9");
+      expect(logged).toContain(`expected_v4=${SERVER_IP}`);
+      expect(logged).toContain("expected_v6=2001:db8::1");
+      // 日志不能带令牌。
+      expect(logged).not.toContain(ENROLL_TOKEN);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("存量行没有 ipv6、来源是 IPv6：无法判定，放行并留 origin_ipv6_unknown", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    expect(db.rows("servers")[0].ipv6 ?? null).toBeNull();
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handleServers(enrollRequest(ENROLL_TOKEN, "2001:db8::1"), env as never);
+      expect(res?.status).toBe(200);
+
+      const logged = warn.mock.calls.map(([line]) => String(line)).join("\n");
+      expect(logged).toContain("reason=origin_ipv6_unknown");
+      expect(logged).toContain("origin=2001:db8::1");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("缺来源 IP 或 servers.ip 为空：换成 IPv6 校验后仍放行", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+
+    expect((await handleServers(enrollRequest(ENROLL_TOKEN, null), env as never))?.status).toBe(200);
+
+    // 两个地址都空：没有可比的期望值，照旧放行（只在来源缺失/为空时成立）。
+    db.rows("servers")[0].ip = null;
+    db.rows("servers")[0].ipv6 = null;
+    expect(
+      (await handleServers(enrollRequest(ENROLL_TOKEN, "198.51.100.9"), env as never))?.status,
+    ).toBe(200);
   });
 
   it("未激活且 enrollment 过期：409 expired 并销毁（建机没成功的即时清理）", async () => {
@@ -713,6 +802,55 @@ describe("GET /v1/agent/desired-state", () => {
     );
     expect(res?.status).toBe(503);
     expect(((await res!.json()) as { reason: string }).reason).toBe("agent_config_invalid");
+  });
+  it("未知令牌：401 unknown_token", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db, "active");
+    await seedAgentToken(db);
+
+    const res = await handleServers(
+      new Request("https://example.com/v1/agent/desired-state", {
+        headers: { authorization: "Bearer agt_not_a_known_token" },
+      }),
+      env as never,
+    );
+    expect(res?.status).toBe(401);
+    expect(((await res!.json()) as { reason: string }).reason).toBe("unknown_token");
+  });
+  it("机器已销毁：409 server_destroyed，不下发凭据", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db, "active");
+    const serverToken = await seedAgentToken(db);
+    db.rows("servers")[0].destroyed_at = Date.now();
+
+    const res = await handleServers(
+      new Request("https://example.com/v1/agent/desired-state", {
+        headers: { authorization: `Bearer ${serverToken}` },
+      }),
+      env as never,
+    );
+    expect(res?.status).toBe(409);
+    const body = (await res!.json()) as Record<string, unknown>;
+    expect(body.reason).toBe("server_destroyed");
+    expect(body).not.toHaveProperty("desired");
+  });
+  it("凭据未封存：409 no_credentials", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    // 没有走过 enroll，credentials 表里没有这一行。
+    seedServer(db, "active");
+    const serverToken = await seedAgentToken(db);
+
+    const res = await handleServers(
+      new Request("https://example.com/v1/agent/desired-state", {
+        headers: { authorization: `Bearer ${serverToken}` },
+      }),
+      env as never,
+    );
+    expect(res?.status).toBe(409);
+    expect(((await res!.json()) as { reason: string }).reason).toBe("no_credentials");
   });
 });
 
@@ -1389,5 +1527,68 @@ describe("POST /v1/servers/{id}/agent-token", () => {
     expect(res?.status).toBe(409);
     const body = (await res!.json()) as { details?: { reason?: string } };
     expect(body.details?.reason).toBe("agent_not_registered");
+  });
+
+  it("服务器已销毁：409 not_ready，不签发", async () => {
+    const { db, env } = await activatedEnv();
+    db.rows("servers")[0].state = "destroyed";
+
+    const res = await handleServers(tokenRequest(env.token), env as never);
+
+    expect(res?.status).toBe(409);
+    const body = (await res!.json()) as { code: string; details?: { reason?: string } };
+    expect(body.code).toBe("PRECONDITION_FAILED");
+    // 这个端点没有 server_destroyed 口径：一律按「还没准备好」。
+    expect(body.details?.reason).toBe("not_ready");
+    expect(db.rows("audit_log").some((row) => row.action === "agent.token_issued")).toBe(false);
+  });
+
+  it("不是本账户的服务器：404，不泄露存在性", async () => {
+    const { db, env } = await activatedEnv();
+    db.rows("servers")[0].account_id = "acct_other0000000000000";
+
+    const res = await handleServers(tokenRequest(env.token), env as never);
+
+    expect(res?.status).toBe(404);
+    expect(((await res!.json()) as { code: string }).code).toBe("NOT_FOUND");
+    expect(db.rows("audit_log").some((row) => row.action === "agent.token_issued")).toBe(false);
+  });
+
+  it("缺少 AGENT_TOKEN_SIGNING_JWK：503 agent_key_missing", async () => {
+    const { env } = await activatedEnv();
+    const withoutJwk = { ...env } as Record<string, unknown>;
+    delete withoutJwk.AGENT_TOKEN_SIGNING_JWK;
+
+    const res = await handleServers(tokenRequest(env.token), withoutJwk as never);
+
+    expect(res?.status).toBe(503);
+    const body = (await res!.json()) as { code: string; details?: { reason?: string } };
+    expect(body.code).toBe("INTERNAL");
+    expect(body.details?.reason).toBe("agent_key_missing");
+  });
+
+  it("缺少 AGENT_TOKEN_KEY_ID：同走 503 agent_key_missing", async () => {
+    const { env } = await activatedEnv();
+    const withoutKeyId = { ...env } as Record<string, unknown>;
+    delete withoutKeyId.AGENT_TOKEN_KEY_ID;
+
+    const res = await handleServers(tokenRequest(env.token), withoutKeyId as never);
+
+    expect(res?.status).toBe(503);
+    const body = (await res!.json()) as { code: string; details?: { reason?: string } };
+    expect(body.code).toBe("INTERNAL");
+    expect(body.details?.reason).toBe("agent_key_missing");
+  });
+
+  it("无效访问令牌：401 UNAUTHENTICATED，不签发", async () => {
+    const { db, env } = await activatedEnv();
+
+    const res = await handleServers(tokenRequest("bogus-token"), env as never);
+
+    expect(res?.status).toBe(401);
+    const body = (await res!.json()) as { code: string; details?: { reason?: string } };
+    expect(body.code).toBe("UNAUTHENTICATED");
+    expect(body.details?.reason).toBe("token_invalid");
+    expect(db.rows("audit_log").some((row) => row.action === "agent.token_issued")).toBe(false);
   });
 });

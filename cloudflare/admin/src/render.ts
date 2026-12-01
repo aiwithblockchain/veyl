@@ -34,6 +34,8 @@ export type Issue = "gone" | "failed" | "cert" | "stale" | "no_version";
 const RANK: Record<Issue, number> = { gone: 4, failed: 3, cert: 2, stale: 1, no_version: 0 };
 
 export const CERT_WARN_MS = 7 * 86_400_000;
+/** agent 的续期窗口是 30 天。进入窗口还没续上，只是提示，不是待处理项。 */
+export const CERT_RENEW_MS = 30 * 86_400_000;
 export const STALE_MS = 24 * 3_600_000;
 
 /** servers.state 的「失败」是 `error`；`failed` 是 orders 的状态，这里一并认，避免以后改口径漏判。 */
@@ -159,8 +161,13 @@ export function formatCertExpiry(seconds: number | null, now: number): CertExpir
     return { text: "未签发", missing: true, days: null, expired: false };
   }
   const stamp = `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
-  const days = Math.floor((seconds * 1000 - now) / DAY_MS);
+  const msLeft = seconds * 1000 - now;
+  const days = Math.floor(msLeft / DAY_MS);
   if (days <= 0) return { text: `${stamp} · 已到期`, missing: false, days, expired: true };
+  // 续期窗口内的提示只改文案：不计入待处理、不改变 Issue 排序，也不额外上色。
+  if (msLeft > CERT_WARN_MS && msLeft <= CERT_RENEW_MS) {
+    return { text: `${stamp} · 剩余 ${days} 天 · 续期窗口`, missing: false, days, expired: false };
+  }
   return { text: `${stamp} · 剩余 ${days} 天`, missing: false, days, expired: false };
 }
 

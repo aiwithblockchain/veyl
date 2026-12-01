@@ -1,4 +1,5 @@
 import type { ConfigConnectMode, ConfigRouteMode } from "../agent/protocol";
+import type { ExportAskState } from "../components/MobileExport";
 import { t } from "../i18n";
 
 /** 连接页两个 chip 的「问 AI」：把当前值和固定问题一起交给 AI。 */
@@ -14,7 +15,17 @@ export function modeScopePrompt(
 /**
  * 「在其它设备上使用」弹层的「问 AI」：逐字固定（v4），只讲设备，不讲格式。
  * 改动等同于改产品文案，需走设计与 PM。
+ *
+ * 异常态额外附一行事实：ok / loading 没有信息量，不附。
  */
-export function mobileExportPrompt(): string {
-  return t("advanced.mobileExport");
+export function mobileExportPrompt(state?: ExportAskState): string {
+  const base = t("advanced.mobileExport");
+  if (!state || state === "ok" || state === "loading") return base;
+  const factKey =
+    state === "error"
+      ? "advanced.mobileExport.state.error"
+      : state === "login_required"
+        ? "advanced.mobileExport.state.loginRequired"
+        : "advanced.mobileExport.state.noReadyServer";
+  return `${base}\n\n${t(factKey)}`;
 }

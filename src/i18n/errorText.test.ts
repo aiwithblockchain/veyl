@@ -332,7 +332,6 @@ describe("字典覆盖", () => {
       "title_too_long",
       "invalid_payload",
       "invalid_config_id",
-      "connect_mode_immutable",
       "url_not_allowed",
       "no_logs",
       "budget_exceeded",

@@ -68,7 +68,7 @@ agent 随后：
 
 `/v1/agent/*` 的响应一律带 `Cache-Control: no-store`；除 enroll/fail 外，令牌与凭据都不进日志。
 
-**重入网的额外约束（2026-11-30）**：已激活的服务器（`enrollment_used_at` 非空）**不受 enrollment TTL 限制**——`state.json` 丢失后，重入网是它唯一的恢复路径，过期即销毁会让用户机器消失（曾是一个 P0）。为避免入网令牌被复制到别处使用，已激活机器的重入网要求 **`CF-Connecting-IP` 与 `servers.ip` 一致**，不一致回 `403 origin_ip_mismatch`，**不轮换令牌、不销毁**；`servers.ip` 为空或请求缺该头时放行并记 warn（本地 dev 没有真实来源 IP）。首次入网不做此校验。
+**重入网的额外约束（2026-11-30）**：已激活的服务器（`enrollment_used_at` 非空）**不受 enrollment TTL 限制**——`state.json` 丢失后，重入网是它唯一的恢复路径，过期即销毁会让用户机器消失（曾是一个 P0）。为避免入网令牌被复制到别处使用，已激活机器的重入网要求 **`CF-Connecting-IP` 与 `servers.ip` 或 `servers.ipv6` 任一一致**，不一致回 `403 origin_ip_mismatch`，**不轮换令牌、不销毁**；请求缺来源 IP 头、或两侧期望值（`servers.ip` / `servers.ipv6`）都为空时放行（本地 dev 没有真实来源 IP；代码只放行、不记日志）。`servers.ipv6` 为空的存量机器，来源是 IPv6 时无法判定，放行并记 `origin_ipv6_unknown`。首次入网不做此校验。
 
 `POST /v1/agent/enroll` 响应示例：
 
@@ -90,6 +90,7 @@ agent 随后：
 - `token_public_key` 是**字符串**形式的 Ed25519 公钥 JWK（只含 `kty` / `crv` / `x`），agent 用它离线验证桌面端的令牌，不需要再回调控制面。
 - `server_token` 只在 enroll 响应里出现；控制面只存哈希（`servers.server_token_hash`）。
 - **重放语义（2026-11-22 定）**：enrollment token 已消费、仍在 `enrollment_expires_at` 内、服务器未销毁时，再次 enroll 会换发新的 `server_token`（旧 token 立即失效）、按旧凭据重封（同一 host / 端口 / 密码，不重新生成），并写 `agent.re_enrolled` 审计；同一服务器 5 分钟内最多 3 次，超出 `429 rate_limited`。这是 agent 丢 `state.json` 或首次 enroll 响应丢失后的恢复路径。
+- **403 / 404 的长退避（2026-12-01）**：agent 一轮 3 次快重试后，若最后一次是 `403`（来源 IP 不符，控制面日志带 `origin` / `family`）或 `404`（控制面查不到该 enrollment token——服务器已销毁并清理，或 token 不对；这台机器无法自愈，应重建），改等 10 分钟再开下一轮，日志写明原因；**403 不轮换令牌、不销毁服务器**。`429` / 5xx / 传输错误仍走 60→240 秒的快退避。`409` 是终态，第一次应答就等 10 分钟。
 - 已销毁返回 `409 destroyed`；**未激活且已过期**返回 `409 expired`（并销毁服务器——这是"建机没成功"的清理）。这两个是终态，agent 应写明确日志并长退避，不要短时间内反复重试。**已激活的服务器不会因过期被销毁**：它走重入网换发新令牌（见上文重入网约束）。
 - 密码 32 位十六进制（16 字节随机），端口取 `servers.node_port`，host 取 `servers.ip`；三者封存进 `credentials`，也是 `desired-state` 的真源。
 - `node_id` 在 enroll 时由控制面生成并写回 `servers.node_id`；`report active` 只沿用它，不再另外生成。
@@ -180,7 +181,7 @@ MCP 远端传输用 Streamable HTTP。节点没有域名、也拿不到 Let's En
 - TLS 握手 10 秒超时，慢连接丢弃
 - 并发上限 256，拿不到槽位直接 shed（不 spawn、不阻塞 accept）；槽位随连接结束释放
 
-**已知残余**：256 个槽位从握手成功一直占到连接结束，所以一个能完成 TLS、然后不发请求的对端，仍可占满槽位造成短时不可用。这是公网端点的固有性质——**它降级服务，不会让 agent 崩溃或重启**。若要进一步收紧，需要给 HTTP 层加读超时；当前判断是不值得，记录在此。
+**残余风险（已收窄）**：256 个槽位从握手成功一直占到连接结束。连接完成 TLS 后 10 秒内**没有任何请求到达 router**（不只是没发首字节）就断开并归还槽位；只看首字节不够——hyper-util 的 HTTP 版本嗅探在凑够 24 字节前没有计时器，发一个 `P` 再静默即可永久占槽。已发过请求的连接按正常 keep-alive 服务（空闲超过 10 秒由 hyper 的 header 超时关闭，槽位同样归还）。能持续开新连接的对端仍可占满槽位造成短时不可用，这是公网端点的固有性质：**它降级服务，不会让 agent 崩溃或重启**。
 
 节点上的 `LimitNOFILE` 在 systemd unit 里设为 `infinity`（sing-box 与 veyl-agent 都是），所以 FD 上限不再是 1024。
 
@@ -195,7 +196,7 @@ MCP 远端传输用 Streamable HTTP。节点没有域名、也拿不到 Let's En
 
 - 返回体**不含密码、URL 或哈希**；锁定目标版本只由控制面的 desired-state 决定，调用方无法指定。
 - `upgrade_singbox` 失败时把旧二进制换回并重启，不销毁机器、不清凭据；**restore 失败时保留 `.bak` 供下次恢复**；与轮换共用同一把 busy 锁，后到返回 `agent_busy`。
-- 轮换失败分两类：`retryable`（重启失败可再试一次）与 `fatal`（配置写坏、sing-box 起不来）——后者 UI 引导重建。升级的 `retryable` 主要是 `agent_busy`（稍后再试）；回滚也失败时才是 `fatal`，UI 引导重建。
+- 轮换失败分两类：`retryable`（重启、验活、控制面不可达或 5xx 这类瞬时失败；进程内重试一次后仍失败即按 `fatal` 处理）与 `fatal`（配置写坏、`check` 失败、sing-box 起不来）——后者 UI 引导重建。升级的 `retryable` 包括 `agent_busy`、控制面瞬时错误与重启/验活失败；回滚也失败时才是 `fatal`，UI 引导重建。
 - 不做任意命令执行、不做参数化的路径/端口选择（端口由 agent 在带内选，密码由 agent 生成）。
 
 ## 9. 端到端流程
@@ -276,13 +277,13 @@ flowchart TD
     F -->|是| FD["消费 token → 销毁 → agent.install_failed"]
     F -->|"否 409"| FX["不重复销毁（already_used / server_destroyed）"]
 
-    E["agent 启动 enroll<br/>agent/src/agent.rs:393"] --> R{"enroll 响应"}
+    E["agent 启动 enroll<br/>agent/src/agent.rs:340（ensure_identity @1060）"] --> R{"enroll 响应"}
     R -->|200| OK["持有 server_token"]
     R -->|409 destroyed| T1["终态：重建；退避 10 分钟"]
     R -->|409 expired（未激活）| T2["控制面已销毁：重建；退避 10 分钟"]
     R -->|"已激活，或 TTL 内重放 200"| RE["换发 server_token，复用凭据<br/>5 分钟最多 3 次"]
     R -->|429| RL["rate_limited：退避后重试"]
-    R -->|404 unknown_token| N["3 次退避后退出 → systemd 重启"]
+    R -->|404 unknown_token| N["长退避 10 分钟后继续重试<br/>token 未知＝已销毁/清理，节点无法自愈，应重建"]
 
     P["report failed<br/>servers.ts:1201"] --> PS{"当前 state"}
     PS -->|"booting / installing / verifying"| PD["写失败码 → 销毁 → 409"]

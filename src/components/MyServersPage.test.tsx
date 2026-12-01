@@ -262,6 +262,7 @@ function Harness({
         onRefreshAccount={() => void state.refreshAccount()}
         onRetry={() => void state.retry()}
         onChanged={() => void state.refresh()}
+        onCredentialsRefreshed={() => void state.refresh()}
         onGone={() => state.ordered(null)}
         onForget={async () => {}}
         onRebuilt={state.rebuilt}
@@ -727,6 +728,7 @@ describe("我的服务器 destination", () => {
         onRefreshAccount={vi.fn()}
         onRetry={onRetry}
         onChanged={vi.fn()}
+        onCredentialsRefreshed={vi.fn()}
         onGone={vi.fn()}
         onForget={async () => {}}
         onRebuilt={vi.fn()}
@@ -765,6 +767,7 @@ describe("我的服务器 destination", () => {
         onRefreshAccount={vi.fn()}
         onRetry={vi.fn()}
         onChanged={vi.fn()}
+        onCredentialsRefreshed={vi.fn()}
         onGone={vi.fn()}
         onForget={async () => {}}
         onRebuilt={vi.fn()}
@@ -896,7 +899,7 @@ describe("空态里的免费节点说明", () => {
     expect(
       await screen.findByText("还有 2 个免费节点，试用 7 天。"),
     ).toBeTruthy();
-    expect(hint()?.textContent).not.toContain("天后到期");
+    expect(hint()?.textContent).not.toContain("剩");
     const rail = screen.getByRole("complementary", { name: "服务器列表" });
     expect(within(rail).getByText("0")).toBeTruthy();
     const empty = document.querySelector(".myservers__empty") as HTMLElement;
@@ -913,7 +916,7 @@ describe("空态里的免费节点说明", () => {
     });
 
     expect(
-      await screen.findByText("还有 2 个免费节点，6 天后到期。"),
+      await screen.findByText("还有 2 个免费节点，剩 6 天。"),
     ).toBeTruthy();
     expect(hint()?.textContent).not.toContain("试用 7 天");
     expect(document.querySelectorAll(".myservers__trial-hint")).toHaveLength(1);
@@ -925,7 +928,7 @@ describe("空态里的免费节点说明", () => {
     });
 
     expect(
-      await screen.findByText("还有 1 个免费节点，不到 1 天后到期。"),
+      await screen.findByText("还有 1 个免费节点，剩不到 1 天。"),
     ).toBeTruthy();
     expect(hint()?.textContent).not.toContain("今天");
   });
@@ -988,7 +991,7 @@ describe("空态里的免费节点说明", () => {
     });
 
     await screen.findByRole("heading", { name: "登录后管理你的服务器" });
-    expect(screen.getByText("还有 2 个免费节点，6 天后到期。")).toBeTruthy();
+    expect(screen.getByText("还有 2 个免费节点，剩 6 天。")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "登录 / 注册" }),
     ).toBeTruthy();
@@ -1104,7 +1107,7 @@ describe("左栏的试用提示常驻", () => {
         selectedId={null}
         loading={false}
         catalog={CATALOG}
-        trialHint="还有 2 个免费节点可用，6 天后到期。"
+        trialHint="还有 2 个免费节点可用，剩 6 天。"
         onGoConnect={onGoConnect}
         onSelect={() => {}}
         onNew={() => {}}
@@ -1112,7 +1115,7 @@ describe("左栏的试用提示常驻", () => {
     );
 
     const hint = document.querySelector(".myservers__trial-hint--rail");
-    expect(hint?.textContent).toContain("还有 2 个免费节点可用，6 天后到期。");
+    expect(hint?.textContent).toContain("还有 2 个免费节点可用，剩 6 天。");
     fireEvent.click(screen.getByRole("button", { name: "去控制台" }));
     expect(onGoConnect).toHaveBeenCalledTimes(1);
   });
@@ -1228,7 +1231,7 @@ describe("左栏常驻区与抽屉滚动", () => {
         selectedId={null}
         loading={false}
         catalog={CATALOG}
-        trialHint="还有 2 个免费节点可用，6 天后到期。"
+        trialHint="还有 2 个免费节点可用，剩 6 天。"
         onGoConnect={() => {}}
         onSelect={() => {}}
         onNew={() => {}}
@@ -1273,7 +1276,7 @@ describe("左栏试用旁注的边界", () => {
         loading={false}
         error="连不上服务器，稍后再试"
         catalog={CATALOG}
-        trialHint="还有 2 个免费节点可用，6 天后到期。"
+        trialHint="还有 2 个免费节点可用，剩 6 天。"
         onGoConnect={() => {}}
         onSelect={() => {}}
         onNew={() => {}}
@@ -1292,7 +1295,7 @@ describe("左栏试用旁注的边界", () => {
         loading={false}
         disabled
         catalog={CATALOG}
-        trialHint="还有 2 个免费节点可用，6 天后到期。"
+        trialHint="还有 2 个免费节点可用，剩 6 天。"
         onGoConnect={() => {}}
         onSelect={() => {}}
         onNew={() => {}}

@@ -2067,6 +2067,39 @@ body[data-resizing] {
   margin-top: 4px;
 }
 
+/* 推荐码：一行等宽码 + 复制；规则说明在下。 */
+.account-surface__referral-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.account-surface__referral-code {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-surface__referral-code.is-selectable {
+  user-select: all;
+}
+
+.account-surface__referral-row .settings-link {
+  flex: none;
+  white-space: nowrap;
+}
+
+.account-surface__referral .settings-note {
+  margin-top: 6px;
+}
+
 /* 充值展开：只动 grid 行高；内容常驻，收起时 inert。 */
 .account-surface__reveal {
   display: grid;
@@ -4022,6 +4055,11 @@ body[data-resizing] {
   flex-direction: column;
   gap: 10px;
   padding: 18px 20px;
+}
+
+.myservers-login__referral-toggle {
+  align-self: flex-start;
+  font-size: 12px;
 }
 
 .myservers-topup {
@@ -7441,23 +7479,24 @@ details[open] > .settings-fold__summary::before {
   flex-direction: column;
 }
 
-/* 免费标签内两组之间：一条比行分隔更重的发丝线，标题上方留白，界限一眼可见。 */
+/* 免费标签内两组之间：留白 + 一条比行分隔更重的发丝线，标题放大后界限一眼可见。 */
 .stage-node-group + .stage-node-group {
-  margin-top: 12px;
-  padding-top: 4px;
+  margin-top: 20px;
+  padding-top: 8px;
   border-top: 1px solid var(--hair-strong);
 }
 
-/* 免费标签内的分组标题：官方试用 / 公开免费节点。 */
+/* 免费标签内的分组标题：Veyl 试用 / 公开免费节点。 */
 .stage-group-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  height: 24px;
-  padding: 0 16px;
-  color: var(--ink-3);
-  font-size: 12px;
-  font-weight: 500;
+  min-height: 32px;
+  padding: 2px 16px 4px;
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .stage-group-head__title {
@@ -7465,9 +7504,38 @@ details[open] > .settings-fold__summary::before {
   font: inherit;
 }
 
+/* 标题后的数量：弱化一档，读作标题的注释而不是第二个标题。 */
+.stage-group-head__count {
+  margin-left: 2px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 400;
+}
+
 .stage-group-head__meta {
   font-size: 11px;
   font-weight: 400;
+  color: var(--ink-3);
+}
+
+/* 「只显示可用」：公开组的列表过滤，不是设置项，跟随组标题一行。 */
+.stage-group-head__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.stage-group-head__filter input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--ink);
+  cursor: pointer;
 }
 
 .stage-group-head__action {
@@ -7480,16 +7548,31 @@ details[open] > .settings-fold__summary::before {
   cursor: pointer;
 }
 
+/* 免费组标题是 14/600，标题右侧动作（关闭）单独压回 12/400；共享类在自定义标签保持原样。 */
+.stage-group-head > .stage-group-head__action {
+  font-size: 12px;
+  font-weight: 400;
+}
+
 .stage-group-head__action:hover:not(:disabled) { color: var(--ink); }
 .stage-group-head__action:disabled { opacity: 0.6; cursor: default; }
 
-/* 公开免费节点未同意：风险提示 + 已知晓。组界限由两组之间的分隔线承担，这里不再画线。 */
+/* 公开免费节点未同意：风险提示 + 确认使用。组界限由两组之间的分隔线承担，这里不再画线。 */
 .stage-community-gate {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
   padding: 4px 16px 16px;
+}
+
+/* 已开启后的常驻风险提示：品红小字，事实不随同意消失。 */
+.stage-community-hint {
+  margin: 0;
+  padding: 0 16px 8px;
+  color: var(--link);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .stage-community-gate__text {
@@ -7785,6 +7868,19 @@ details[open] > .settings-fold__summary::before {
   margin-top: -4px;
   border-radius: 50%;
   background: var(--green);
+}
+
+/* 免费标签两组：行比其它标签紧凑一档（公开组可能上百条），标题与行的层级由字号拉开。 */
+.stage-node-group--free .stage-node {
+  height: 40px;
+  font-size: 13px;
+}
+
+.stage-node-group--free .stage-node__ms { font-size: 12px; }
+
+/* 组标题下直接接内容：组与组之间已经有一条线，第一行不再压一条线。 */
+.stage-node-group--free [role="listbox"] > .stage-node:first-child {
+  border-top: 0;
 }
 
 .stage-node__name {
@@ -9046,6 +9142,9 @@ details[open] > .settings-fold__summary::before {
 
 .diagnosis {
   width: min(420px, calc(100vw - 48px));
+  /* 五步诊断在 600 高窗口里可能顶出按钮：整块限高并滚动，别动 .quit-dialog 本身。 */
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
 }
 
 .diagnosis__intro {

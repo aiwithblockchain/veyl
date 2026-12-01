@@ -53,6 +53,13 @@ export interface Env {
   MIN_TOPUP_CENTS?: string;
   MAX_TOPUP_CENTS?: string;
   APP_PAYMENT_RETURN_URL?: string;
+  /** 推荐奖励（referral-rewards.md §6）：默认关闭。 */
+  REFERRAL_ENABLED?: string;
+  REFERRAL_PERCENT?: string;
+  REFERRAL_MAX_CENTS?: string;
+  REFERRAL_MONTHLY_CAP?: string;
+  REFERRAL_DAILY_BUDGET_CENTS?: string;
+  REFERRAL_MONTHLY_BUDGET_CENTS?: string;
   /** 官网站点地址：问题墙帖子链接与允许的跨域来源。 */
   PUBLIC_SITE_URL?: string;
   /** 问题墙提交开关：normal | closed（close 只影响提交，公开读取不受影响）。 */

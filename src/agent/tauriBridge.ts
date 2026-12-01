@@ -1341,6 +1341,7 @@ const BILLING_ENTRY_KINDS: readonly BillingEntryKind[] = [
   "machine_day",
   "traffic",
   "refund",
+  "referral",
   "other",
 ];
 
@@ -1412,6 +1413,12 @@ function normalizeBillingLedger(raw: unknown): BillingLedger | null {
   const topup = readInteger(totals.topup_cents);
   const charge = readInteger(totals.charge_cents);
   if (topup === null || charge === null || topup < 0 || charge < 0) return null;
+  // 旧控制面没有 bonus_cents：回落到 0，界面据此不显示「邀请奖励」段。
+  const parsedBonus =
+    totals.bonus_cents === undefined || totals.bonus_cents === null
+      ? 0
+      : readInteger(totals.bonus_cents);
+  const bonus = parsedBonus !== null && parsedBonus >= 0 ? parsedBonus : 0;
   if (!Array.isArray(value.entries)) return null;
 
   return {
@@ -1422,7 +1429,11 @@ function normalizeBillingLedger(raw: unknown): BillingLedger | null {
         : "USD",
     window_days: windowDays,
     truncated: value.truncated === true,
-    totals: { topup_cents: topup, charge_cents: charge },
+    totals: {
+      topup_cents: topup,
+      charge_cents: charge,
+      bonus_cents: bonus,
+    },
     entries: value.entries
       .map((entry) => normalizeBillingLedgerEntry(entry))
       .filter((entry): entry is BillingLedgerEntry => entry !== null),
@@ -1451,6 +1462,9 @@ function normalizeMyServerWallet(raw: unknown): MyServerWallet | null {
     ...(remaining === undefined || (remaining !== null && remaining < 0)
       ? {}
       : { remaining_days: remaining }),
+    ...(typeof value.referral_code === "string" && value.referral_code.trim() !== ""
+      ? { referral_code: value.referral_code }
+      : {}),
     updated_at: typeof value.updated_at === "string" ? value.updated_at : "",
   };
 }
@@ -2322,9 +2336,17 @@ export class TauriAgentBridge implements AgentBridge {
     return ticket;
   }
 
-  async myServerLoginVerify(email: string, code: string): Promise<MyServerAccount> {
+  async myServerLoginVerify(
+    email: string,
+    code: string,
+    referralCode?: string,
+  ): Promise<MyServerAccount> {
     const account = normalizeMyServerAccount(
-      await call<unknown>("my_server_login_verify", { email, code }),
+      await call<unknown>("my_server_login_verify", {
+        email,
+        code,
+        referralCode: referralCode?.trim() || null,
+      }),
     );
     if (!account) serverDataError();
     return account;

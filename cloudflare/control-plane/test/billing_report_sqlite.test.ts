@@ -26,13 +26,15 @@ function addLedger(
     amount_cents: number;
     created_at?: number;
     account_id?: string;
+    kind?: string;
   },
 ): void {
   db.run(
     "INSERT INTO wallet_ledger (id, account_id, kind, amount_cents, balance_after_cents, ref_type, ref_id, note, created_at) " +
-      "VALUES (?, ?, 'charge', ?, 0, ?, ?, NULL, ?)",
+      "VALUES (?, ?, ?, ?, 0, ?, ?, NULL, ?)",
     entry.id,
     entry.account_id ?? ACCOUNT,
+    entry.kind ?? "charge",
     entry.amount_cents,
     entry.ref_type,
     entry.ref_id,
@@ -145,7 +147,7 @@ describeSqlite("账单流水 · 真实 SQL（node:sqlite + 全部迁移）", () 
 
       const report = await buildLedgerReport(db as unknown as D1Database, ACCOUNT, 30, NOW);
       expect(report.entries.map((entry) => entry.id)).toEqual(["led_mine"]);
-      expect(report.totals).toEqual({ topup_cents: 0, charge_cents: 30 });
+      expect(report.totals).toEqual({ topup_cents: 0, bonus_cents: 0, charge_cents: 30 });
       expect(report.balance_cents).toBe(11806);
     } finally {
       db.close();
@@ -173,7 +175,41 @@ describeSqlite("账单流水 · 真实 SQL（node:sqlite + 全部迁移）", () 
         "led_topup",
         "led_traffic",
       ]);
-      expect(report.totals).toEqual({ topup_cents: 12_000, charge_cents: 294 });
+      expect(report.totals).toEqual({ topup_cents: 12_000, bonus_cents: 0, charge_cents: 294 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("referral 行独立成类：只计 bonus_cents，不进 topup_cents / charge_cents", async () => {
+    const db = await openDb();
+    try {
+      addLedger(db, { id: "led_topup", ref_type: "stripe_payment", ref_id: "cs_1", amount_cents: 600 });
+      addLedger(db, {
+        id: "led_referee",
+        ref_type: "referral",
+        ref_id: "referee:acct_ledger_sql",
+        amount_cents: 60,
+        kind: "topup",
+      });
+      addLedger(db, {
+        id: "led_referrer",
+        ref_type: "referral",
+        ref_id: "referrer:acct_ledger_sql",
+        amount_cents: 60,
+        kind: "topup",
+      });
+      addLedger(db, { id: "led_day", ref_type: "server_day", ref_id: "srv_x:d1", amount_cents: -30 });
+
+      const report = await buildLedgerReport(db as unknown as D1Database, ACCOUNT, 30, NOW);
+      expect(Object.fromEntries(report.entries.map((entry) => [entry.id, entry.kind]))).toEqual({
+        led_topup: "topup",
+        led_referee: "referral",
+        led_referrer: "referral",
+        led_day: "machine_day",
+      });
+      // 推荐奖励只进 bonus；充值合计只认 stripe/dodo，扣费只算负数那笔。
+      expect(report.totals).toEqual({ topup_cents: 600, bonus_cents: 120, charge_cents: 30 });
     } finally {
       db.close();
     }
@@ -198,7 +234,7 @@ describeSqlite("账单流水 · 真实 SQL（node:sqlite + 全部迁移）", () 
       expect(report.entries).toHaveLength(1000);
       expect(report.truncated).toBe(true);
       // 全量求和：1005 × 30，不是前 1000 行。
-      expect(report.totals).toEqual({ topup_cents: 0, charge_cents: 1005 * 30 });
+      expect(report.totals).toEqual({ topup_cents: 0, bonus_cents: 0, charge_cents: 1005 * 30 });
       expect(report.entries.slice(0, 3).map((entry) => entry.id)).toEqual([
         "led_0002",
         "led_0001",
@@ -241,7 +277,7 @@ describeSqlite("账单流水 · 真实 SQL（node:sqlite + 全部迁移）", () 
       expect(report.entries).toHaveLength(1000);
       expect(report.truncated).toBe(true);
       expect(report.entries.every((entry) => entry.kind === "machine_day")).toBe(true);
-      expect(report.totals).toEqual({ topup_cents: 200 * 100, charge_cents: 1000 * 3 });
+      expect(report.totals).toEqual({ topup_cents: 200 * 100, bonus_cents: 0, charge_cents: 1000 * 3 });
     } finally {
       db.close();
     }

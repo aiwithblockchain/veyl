@@ -55,7 +55,11 @@ fn version_facts(data: &Value) -> Vec<Fact> {
         .map(|items| items.len())
         .unwrap_or(0);
     let mut facts = Vec::new();
-    if let Some(active) = data.get("active_version").and_then(Value::as_str) {
+    if let Some(active) = data
+        .get("active_version")
+        .and_then(Value::as_str)
+        .filter(|active| !active.is_empty())
+    {
         facts.push(Fact::with_params(
             FactKey::CoreActiveVersion,
             json!({ "version": active }),
@@ -117,6 +121,16 @@ fn summarise_versions(data: &Value) -> String {
         .unwrap_or_default();
 
     let mut lines = Vec::new();
+    // 启动时会把随包版本记为 active；没有 active 时，有安装记录是「没激活」，没有安装记录是还在走随包。
+    match data
+        .get("active_version")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+    {
+        Some(version) => lines.push(format!("当前生效：{version}")),
+        None if installed.is_empty() => lines.push("当前生效：随包版本".to_string()),
+        None => lines.push("当前生效：没有激活版本（使用随包版本）".to_string()),
+    }
     if installed.is_empty() {
         lines.push("已安装：无".to_string());
     } else {
@@ -202,6 +216,7 @@ mod version_summary_tests {
         });
 
         let text = summarise_versions(&data);
+        assert!(text.starts_with("当前生效：随包版本\n"), "{text}");
         assert!(text.contains("已安装：无"), "{text}");
         assert!(text.contains("- 1.14.4 (stable)"), "{text}");
         assert!(text.contains("- 1.13.0 (stable)"), "{text}");
@@ -213,6 +228,63 @@ mod version_summary_tests {
         assert!(text.contains("CoreUpgrade"), "{text}");
         assert!(!text.contains("运行库"), "{text}");
         assert!(!text.contains("CoreInstall"), "{text}");
+    }
+
+    /// 生效版本要在正文第一行，模型只看 content 看不到 facts。
+    #[test]
+    fn the_active_version_leads_the_summary() {
+        let text = summarise_versions(&json!({
+            "active_version": "1.14.4",
+            "installed": [{ "version": "1.14.4", "state": "active" }],
+            "available": []
+        }));
+        assert!(text.starts_with("当前生效：1.14.4\n"), "{text}");
+    }
+
+    /// 没有 active 就是还在用随包版本，不编版本号。
+    #[test]
+    fn without_active_the_bundled_version_is_in_effect() {
+        let text = summarise_versions(&json!({
+            "active_version": null,
+            "installed": [],
+            "available": []
+        }));
+        assert!(text.starts_with("当前生效：随包版本\n"), "{text}");
+    }
+
+    /// 有安装记录却没有激活版本：正文说清是「没激活」，facts 也不能出现空版本号。
+    #[test]
+    fn installed_but_inactive_says_no_active_version() {
+        let data = json!({
+            "active_version": "",
+            "installed": [{ "version": "1.14.4", "state": "installed" }],
+            "available": []
+        });
+        let text = summarise_versions(&data);
+        assert!(
+            text.starts_with("当前生效：没有激活版本（使用随包版本）\n"),
+            "{text}"
+        );
+
+        let facts = version_facts(&data);
+        assert!(
+            facts.iter().all(|fact| fact
+                .params
+                .as_ref()
+                .and_then(|params| params.get("version"))
+                != Some(&json!(""))),
+            "facts 不能带空版本：{facts:?}"
+        );
+        assert!(
+            !facts
+                .iter()
+                .any(|fact| fact.key == FactKey::CoreActiveVersion),
+            "{facts:?}"
+        );
+        assert!(
+            facts.contains(&Fact::new(FactKey::CoreNoActive)),
+            "{facts:?}"
+        );
     }
 
     #[test]

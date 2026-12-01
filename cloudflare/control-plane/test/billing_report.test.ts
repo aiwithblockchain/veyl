@@ -189,11 +189,11 @@ describe("账单流水 · 接口", () => {
 
     const body = await ledgerOf(env);
     expect((body.entries as Row[]).map((entry) => entry.id)).toEqual(["led_mine"]);
-    expect(body.totals).toEqual({ topup_cents: 0, charge_cents: 30 });
+    expect(body.totals).toEqual({ topup_cents: 0, bonus_cents: 0, charge_cents: 30 });
     expect(body.balance_cents).toBe(11_806);
   });
 
-  it("totals 与逐行求和一致：退款是正数、只进 topup 不计入 charge", async () => {
+  it("totals 只算真实充值：退款进 refund 类别，不进 topup / charge", async () => {
     const db = new FakeD1();
     const env = await envWith(db);
     addEntry(db, { id: "led_topup", ref_type: "stripe_payment", ref_id: "cs_1", amount_cents: 12_000 });
@@ -203,15 +203,30 @@ describe("账单流水 · 接口", () => {
     addEntry(db, { id: "led_refund", ref_type: "server_refund", ref_id: "srv_1", amount_cents: 60 });
 
     const body = await ledgerOf(env);
-    const entries = body.entries as Row[];
-    const topupCents = entries
-      .filter((entry) => entry.kind === "topup")
-      .reduce((total, entry) => total + Number(entry.amount_cents), 0);
-    const chargeCents = entries
-      .filter((entry) => Number(entry.amount_cents) < 0)
-      .reduce((total, entry) => total - Number(entry.amount_cents), 0);
-    expect(body.totals).toEqual({ topup_cents: topupCents, charge_cents: chargeCents });
-    expect(body.totals).toEqual({ topup_cents: 12_000, charge_cents: 294 });
+    expect(
+      Object.fromEntries((body.entries as Row[]).map((entry) => [entry.id, entry.kind])),
+    ).toMatchObject({ led_refund: "refund", led_topup: "topup" });
+    // 退款 +60 不计入充值，也不计入扣费；扣费只算三条负数。
+    expect(body.totals).toEqual({ topup_cents: 12_000, bonus_cents: 0, charge_cents: 294 });
+  });
+
+  it("推荐奖励只进 bonus_cents，不进 topup_cents / charge_cents", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db);
+    addEntry(db, { id: "led_topup", ref_type: "stripe_payment", ref_id: "cs_1", amount_cents: 600 });
+    addEntry(db, {
+      id: "led_ref",
+      ref_type: "referral",
+      ref_id: "referee:acct_ledger00000000000000",
+      amount_cents: 60,
+    });
+    addEntry(db, { id: "led_day", ref_type: "server_day", ref_id: "srv_1:2026-11-25", amount_cents: -30 });
+
+    const body = await ledgerOf(env);
+    expect(
+      Object.fromEntries((body.entries as Row[]).map((entry) => [entry.id, entry.kind])),
+    ).toEqual({ led_topup: "topup", led_ref: "referral", led_day: "machine_day" });
+    expect(body.totals).toEqual({ topup_cents: 600, bonus_cents: 60, charge_cents: 30 });
   });
 
   it("时间窗：半开区间排除边界毫秒；days=7 真的缩小窗口；days 只认十进制 1–30", async () => {
@@ -240,7 +255,7 @@ describe("账单流水 · 接口", () => {
     const week = await ledgerOf(env, "?days=7");
     expect(week.window_days).toBe(7);
     expect((week.entries as Row[]).map((entry) => entry.id)).toEqual(["led_today", "led_6d"]);
-    expect(week.totals).toEqual({ topup_cents: 0, charge_cents: 60 });
+    expect(week.totals).toEqual({ topup_cents: 0, bonus_cents: 0, charge_cents: 60 });
 
     for (const query of ["?days=0", "?days=31", "?days=abc", "?days=1.5", "?days=", "?days=0x10", "?days=1e1", "?days=+7"]) {
       expect((await ledgerOf(env, query)).window_days).toBe(30);
@@ -302,7 +317,7 @@ describe("账单流水 · 接口", () => {
     expect(entries).toHaveLength(1000);
     expect(body.truncated).toBe(true);
     expect(entries.every((entry) => entry.kind === "machine_day")).toBe(true);
-    expect(body.totals).toEqual({ topup_cents: 200 * 100, charge_cents: 1000 * 3 });
+    expect(body.totals).toEqual({ topup_cents: 200 * 100, bonus_cents: 0, charge_cents: 1000 * 3 });
   });
 
   it("挂到路由上：/v1/billing/ledger 返回契约形状", async () => {
@@ -317,7 +332,7 @@ describe("账单流水 · 接口", () => {
       currency: "USD",
       window_days: 30,
       truncated: false,
-      totals: { topup_cents: 12_000, charge_cents: 0 },
+      totals: { topup_cents: 12_000, bonus_cents: 0, charge_cents: 0 },
       entries: [
         {
           id: "led_topup",

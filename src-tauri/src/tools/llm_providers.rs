@@ -25,7 +25,11 @@ fn visible_provider(provider: &Value) -> Option<Value> {
     let mut visible = serde_json::Map::new();
     visible.insert("id".into(), json!(id));
     for field in ["name", "protocol", "model"] {
-        if let Some(value) = provider.get(field).and_then(Value::as_str) {
+        if let Some(value) = provider
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+        {
             visible.insert(field.into(), json!(value));
         }
     }
@@ -344,5 +348,25 @@ mod tests {
         assert!(providers[0].get("last_result").is_none(), "{providers:?}");
         assert_eq!(providers[1]["last_result"]["ok"], false);
         assert!(outcome.summary.contains("B"), "{}", outcome.summary);
+    }
+
+    /// 空 model 不能变出「模型 」加空串：投影过滤空串，摘要缺省 "-"。
+    #[test]
+    fn a_blank_model_is_not_printed_as_an_empty_value() {
+        let data = json!({
+            "active_provider_id": null,
+            "providers": [{
+                "provider_id": "p1", "name": "DeepSeek", "model": "  ", "has_key": false,
+            }],
+        });
+        let outcome = success_outcome(&data);
+        let provider = &outcome.data.as_ref().unwrap()["providers"][0];
+        assert!(provider.get("model").is_none(), "{provider}");
+        assert!(
+            outcome.summary.contains("| 模型 - |"),
+            "{}",
+            outcome.summary
+        );
+        assert!(!outcome.summary.contains("模型  "), "{}", outcome.summary);
     }
 }

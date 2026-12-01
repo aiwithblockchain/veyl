@@ -316,7 +316,7 @@ fn plans_block(catalog: &Catalog) -> String {
                     .join("、")
             };
             let transfer = if plan.transfer_gib > 0 {
-                format!("每月 {} GB", plan.transfer_gib)
+                format!("每月 {} GiB", plan.transfer_gib)
             } else {
                 "每月额度未知".to_string()
             };
@@ -743,6 +743,9 @@ mod tests {
             "{}",
             result.content
         );
+        // 流量额度与数据字段 transfer_gib 同单位：GiB，不是 GB。
+        assert!(result.content.contains("每月 1000 GiB"), "{}", result.content);
+        assert!(!result.content.contains("每月 1000 GB"), "{}", result.content);
 
         // 成本口径与原始 JSON 不进 content。
         assert!(!result.content.contains("hourly_usd"), "{}", result.content);

@@ -13,11 +13,12 @@ use super::envelope::{self, AivpnError, ToolOutcome};
 use super::turn_guard;
 use crate::claurst_session::events::{self, EV_SETTINGS_POINT};
 
-/// 行 id 白名单（`tools.md` §4.50；与 `commands.md` §9.1.1 的 controls 同源）。
-pub const SETTINGS_ROWS: [&str; 9] = [
+/// 行 id 白名单（`tools.md` §4.50）。
+pub const SETTINGS_ROWS: [&str; 10] = [
     "connection.mode",
     "connection.scope",
     "connection.port",
+    "connection.sync",
     "ai.provider",
     "ai.other",
     "advanced.core",
@@ -79,10 +80,12 @@ fn parse_input(input: &Value) -> Result<Request, AivpnError> {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => {
             let trimmed = text.trim();
-            if SETTINGS_ROWS.contains(&trimmed) {
+            // 行必须属于所给的 section：`advanced.core` 配 section=connection 不算命中。
+            let section_prefix = format!("{section}.");
+            if SETTINGS_ROWS.contains(&trimmed) && trimmed.starts_with(&section_prefix) {
                 Some(trimmed.to_string())
             } else {
-                // 未知行不是错误：仍然打开 section，只是定位不到具体行。
+                // 未知或跨段的行不是错误：仍然打开 section，只是定位不到具体行。
                 None
             }
         }
@@ -126,7 +129,9 @@ impl Tool for OpenSettingsTool {
         "只在用户问「这个设置在哪里 / 怎么改」，或需要边指边解释某个设置项时调用。\
          只打开设置并指向对应位置，不改任何值；一轮对话最多一次，用户没问设置时不要调用。\n\
          段只能是 ai / connection / advanced；账户不在设置里，它由左下角头像打开独立弹层，不要用这个工具指路。\
-         row 是可选的具体行。说「AI」「连接」「高级」，不出现内部 id。"
+         row 是可选的具体行，必须与段一致：connection.mode / connection.scope / connection.port / connection.sync / \
+         ai.provider / ai.other / advanced.core / advanced.helper / advanced.logs / advanced.reset。\
+         说「AI」「连接」「高级」，不出现内部 id。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -247,6 +252,18 @@ mod tests {
         assert_eq!(request.row, None, "row 是可选的");
     }
 
+    /// 行必须属于所给的段：跨段的 row 只开段、不定位。
+    #[test]
+    fn a_row_from_another_section_does_not_match() {
+        let request = parse_input(&json!({
+            "section": "connection",
+            "row": "advanced.core"
+        }))
+        .unwrap();
+        assert_eq!(request.section, "connection");
+        assert_eq!(request.row, None);
+    }
+
     #[test]
     fn sections_are_three_and_exclude_account() {
         assert_eq!(SECTIONS, ["ai", "connection", "advanced"]);
@@ -332,5 +349,34 @@ mod tests {
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0]["row"], Value::Null);
         assert_eq!(emitted[0]["section"], "advanced");
+    }
+
+    /// `connection.sync` 在后端白名单里：row 原样带给前端，才算是命中了那一行。
+    #[tokio::test]
+    async fn connection_sync_row_is_accepted_and_passed_through() {
+        let request = parse_input(&json!({
+            "section": "connection",
+            "row": "connection.sync"
+        }))
+        .unwrap();
+        assert_eq!(request.row.as_deref(), Some("connection.sync"));
+
+        let (emit, events) = recorder();
+        let tool = OpenSettingsTool::with_emitter(emit);
+        let ctx = context(&format!("settings-sync-{:016x}", rand::random::<u64>()), 1);
+        let result = tool
+            .execute(
+                json!({ "section": "connection", "row": "connection.sync" }),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let emitted = events.lock().unwrap();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0]["row"], "connection.sync");
+        drop(emitted);
+        let meta = result.metadata.unwrap();
+        assert_eq!(meta["aivpn"]["data"]["row_matched"], true);
+        assert_eq!(meta["aivpn"]["data"]["row"], "connection.sync");
     }
 }

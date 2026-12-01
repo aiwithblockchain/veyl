@@ -120,10 +120,9 @@ impl TeeWriter {
             let _ = stdout.flush();
         }
         if let Some(sink) = &self.sink {
-            if let Ok(mut sink) = sink.lock() {
-                if let Err(e) = sink.write_line(&redacted) {
-                    eprintln!("veyl-agent: log file write failed: {e}");
-                }
+            let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = sink.write_line(&redacted) {
+                eprintln!("veyl-agent: log file write failed: {e}");
             }
         }
     }
@@ -199,7 +198,12 @@ impl FileSink {
 
     fn write_line(&mut self, line: &str) -> io::Result<()> {
         let result = self.write_line_inner(line);
-        note_write(self.health.as_deref(), &mut self.failing, &result);
+        note_write(
+            self.health.as_deref(),
+            &mut self.failing,
+            self.rotate_failing,
+            &result,
+        );
         result
     }
 
@@ -250,11 +254,25 @@ impl FileSink {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => problems.push((self.path.clone(), e)),
         }
-        self.file = OpenOptions::new()
+        match OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
-            .open(&self.path)?;
+            .open(&self.path)
+        {
+            Ok(file) => self.file = file,
+            Err(e) => {
+                // Take the early exit only after the collected problems have
+                // been said out loud; they explain why the reopen failed.
+                for (path, e) in &problems {
+                    eprintln!(
+                        "veyl-agent: log rotation failed for {}: {e}",
+                        path.display()
+                    );
+                }
+                return Err(e);
+            }
+        }
         if let Err(e) = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600)) {
             problems.push((self.path.clone(), e));
         }
@@ -264,25 +282,12 @@ impl FileSink {
                 path.display()
             );
         }
-        if let Some(health) = self.health.clone() {
-            let now = crate::auth::now_unix();
-            match (self.rotate_failing, problems.is_empty()) {
-                (false, false) => {
-                    self.rotate_failing = true;
-                    let (path, e) = &problems[0];
-                    health.record(
-                        HealthKey::Logging,
-                        now,
-                        &format!("rotate: {}: {e}", path.display()),
-                    );
-                }
-                (true, true) => {
-                    self.rotate_failing = false;
-                    health.record_success(HealthKey::Logging, now);
-                }
-                _ => {}
-            }
-        }
+        note_rotation(
+            self.health.as_deref(),
+            self.failing,
+            &mut self.rotate_failing,
+            &problems,
+        );
         // Take the size from the file that actually exists. If the rename above
         // failed the old contents are still here; hard-setting 0 would make the
         // rotator believe it had replaced them, and the file would grow to about
@@ -305,7 +310,16 @@ impl FileSink {
 /// Record only the transition: this runs once per log line, so the normal case
 /// must cost nothing. `record` on the first failure of a run, `record_success`
 /// when a write lands after a failing run.
-fn note_write(health: Option<&Health>, failing: &mut bool, result: &io::Result<()>) {
+///
+/// The `logging` row carries two meanings — the file write and the rotation —
+/// and each keeps its own flag. A success may only clear the row when the other
+/// meaning is green too, or the second failure would be wiped out unseen.
+fn note_write(
+    health: Option<&Health>,
+    failing: &mut bool,
+    rotate_failing: bool,
+    result: &io::Result<()>,
+) {
     let Some(health) = health else {
         return;
     };
@@ -313,13 +327,50 @@ fn note_write(health: Option<&Health>, failing: &mut bool, result: &io::Result<(
     match result {
         Ok(()) if *failing => {
             *failing = false;
-            health.record_success(HealthKey::Logging, now);
+            if !rotate_failing {
+                health.record_success(HealthKey::Logging, now);
+            }
         }
         Err(e) if !*failing => {
             *failing = true;
             health.record(HealthKey::Logging, now, &format!("write: {e}"));
         }
-        _ => {}
+        Err(_) => health.touch_failure(HealthKey::Logging, now),
+        Ok(()) => {}
+    }
+}
+
+/// Same transition tracking for rotation, on the same row as `note_write`. A
+/// repeated failure only moves the clocks: a full file retries the rotation on
+/// every line, and counting each attempt would climb with the line count.
+fn note_rotation(
+    health: Option<&Health>,
+    failing: bool,
+    rotate_failing: &mut bool,
+    problems: &[(PathBuf, io::Error)],
+) {
+    let Some(health) = health else {
+        return;
+    };
+    let now = crate::auth::now_unix();
+    match (*rotate_failing, problems.is_empty()) {
+        (false, false) => {
+            *rotate_failing = true;
+            let (path, e) = &problems[0];
+            health.record(
+                HealthKey::Logging,
+                now,
+                &format!("rotate: {}: {e}", path.display()),
+            );
+        }
+        (true, true) => {
+            *rotate_failing = false;
+            if !failing {
+                health.record_success(HealthKey::Logging, now);
+            }
+        }
+        (true, false) => health.touch_failure(HealthKey::Logging, now),
+        (false, true) => {}
     }
 }
 
@@ -749,22 +800,22 @@ mod tests {
         let down = || Err(io::Error::other("disk full"));
         let up: io::Result<()> = Ok(());
 
-        note_write(Some(&health), &mut failing, &up);
+        note_write(Some(&health), &mut failing, false, &up);
         assert_eq!(
             logging_row(&health).last_ok_at,
             0,
             "a healthy write is not a row stamp"
         );
 
-        note_write(Some(&health), &mut failing, &down());
-        note_write(Some(&health), &mut failing, &down());
+        note_write(Some(&health), &mut failing, false, &down());
+        note_write(Some(&health), &mut failing, false, &down());
         let entry = logging_row(&health);
         assert_eq!(entry.count, 1, "a run of failures records once");
         assert_eq!(entry.total, 1);
         assert!(entry.last_error.contains("disk full"));
         assert!(failing);
 
-        note_write(Some(&health), &mut failing, &up);
+        note_write(Some(&health), &mut failing, false, &up);
         let entry = logging_row(&health);
         assert_eq!(entry.count, 0);
         assert_eq!(entry.total, 1, "the history survives the recovery");
@@ -772,8 +823,140 @@ mod tests {
 
         // Without a health table nothing is touched and nothing panics.
         let mut lonely = false;
-        note_write(None, &mut lonely, &down());
+        note_write(None, &mut lonely, false, &down());
         assert!(!lonely, "no table, no transition to track");
+    }
+
+    fn rotation_problem() -> (PathBuf, io::Error) {
+        (
+            PathBuf::from("/var/log/veyl-agent/agent.log"),
+            io::Error::other("permission denied"),
+        )
+    }
+
+    #[test]
+    fn a_write_recovery_does_not_clear_a_rotation_failure() {
+        let health = Health::new();
+        let mut rotate_failing = false;
+        note_rotation(
+            Some(&health),
+            false,
+            &mut rotate_failing,
+            &[rotation_problem()],
+        );
+        assert_eq!(logging_row(&health).count, 1);
+
+        // A write lands again while the rotation is still broken: the row must
+        // stay red and keep the rotation's reason.
+        let mut failing = true;
+        note_write(Some(&health), &mut failing, rotate_failing, &Ok(()));
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 1, "the rotation is still failing");
+        assert!(entry.last_error.contains("rotate:"));
+        assert!(!failing);
+        assert!(rotate_failing);
+    }
+
+    #[test]
+    fn a_rotation_recovery_does_not_clear_a_write_failure() {
+        let health = Health::new();
+        let mut failing = false;
+        note_write(
+            Some(&health),
+            &mut failing,
+            false,
+            &Err(io::Error::other("disk full")),
+        );
+        assert_eq!(logging_row(&health).count, 1);
+
+        // Rotation recovers while writes are still failing: the row stays red.
+        let mut rotate_failing = true;
+        note_rotation(Some(&health), failing, &mut rotate_failing, &[]);
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 1, "the write is still failing");
+        assert!(entry.last_error.contains("write:"));
+        assert!(!rotate_failing);
+        assert!(failing);
+    }
+
+    #[test]
+    fn the_logging_row_goes_green_only_when_both_recover() {
+        let health = Health::new();
+        let mut failing = false;
+        let mut rotate_failing = false;
+        note_write(
+            Some(&health),
+            &mut failing,
+            false,
+            &Err(io::Error::other("disk full")),
+        );
+        note_rotation(
+            Some(&health),
+            false,
+            &mut rotate_failing,
+            &[rotation_problem()],
+        );
+
+        // Writes recover first; rotation still broken.
+        note_write(Some(&health), &mut failing, rotate_failing, &Ok(()));
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 2, "both failures are still on the row");
+        assert!(!failing);
+
+        // Rotation recovers last: now the row may go green.
+        note_rotation(Some(&health), failing, &mut rotate_failing, &[]);
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.total, 2, "both failures stay in the history");
+        assert!(entry.last_ok_at > 0);
+        assert!(!rotate_failing);
+    }
+
+    #[test]
+    fn a_repeated_failure_moves_the_time_without_growing_the_count() {
+        let health = Health::new();
+        let mut failing = false;
+        note_write(
+            Some(&health),
+            &mut failing,
+            false,
+            &Err(io::Error::other("first")),
+        );
+        let first = logging_row(&health);
+        note_write(
+            Some(&health),
+            &mut failing,
+            false,
+            &Err(io::Error::other("second")),
+        );
+        let second = logging_row(&health);
+        assert_eq!(second.count, 1, "one run of failures, one counted failure");
+        assert_eq!(second.total, 1);
+        assert!(second.last_failure_at >= first.last_failure_at);
+        assert!(second.last_at >= first.last_at);
+        assert_eq!(
+            second.last_error, "write: first",
+            "a repeat only moves the clocks, it does not rewrite the reason"
+        );
+
+        let mut rotate_failing = false;
+        note_rotation(
+            Some(&health),
+            false,
+            &mut rotate_failing,
+            &[rotation_problem()],
+        );
+        let before = logging_row(&health);
+        note_rotation(
+            Some(&health),
+            false,
+            &mut rotate_failing,
+            &[rotation_problem()],
+        );
+        let after = logging_row(&health);
+        assert_eq!(after.count, 2, "the rotation is its own failure segment");
+        assert!(after.last_failure_at >= before.last_failure_at);
+        assert_eq!(after.last_error, before.last_error);
     }
 
     #[test]
@@ -830,6 +1013,20 @@ mod tests {
         assert_eq!(entry.total, 1, "the history survives");
         assert!(!sink.rotate_failing);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn no_log_file_means_the_logging_row_stays_unmeasured() {
+        let health = Arc::new(Health::new());
+        let opened = init("info", None, Some(health.clone()));
+        assert!(opened.is_none(), "stdout-only logging reports no path");
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.total, 0);
+        assert_eq!(
+            entry.last_ok_at, 0,
+            "logging to stdout is not a file success; the row stays 'not used yet'"
+        );
     }
 
     #[test]

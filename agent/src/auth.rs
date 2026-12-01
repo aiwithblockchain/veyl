@@ -25,6 +25,12 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand_core::RngCore;
 use serde::{Deserialize, Serialize};
 
+/// The node's clock can run a little ahead of the control plane's without
+/// making a fresh ticket look expired; 30 seconds is far below the 60-second
+/// TTL. The replay set uses the same window, so a ticket that `verify` still
+/// accepts stays in the set for exactly as long.
+const CLOCK_SKEW_SECS: u64 = 30;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenPayload {
     pub server_id: String,
@@ -300,7 +306,7 @@ impl AuthState {
         if payload.server_id != self.server_id {
             return Err(AuthError::WrongServer);
         }
-        if payload.exp <= now_unix() {
+        if payload.exp.saturating_add(CLOCK_SKEW_SECS) <= now_unix() {
             return Err(AuthError::Expired);
         }
         Ok(Verified {
@@ -314,8 +320,11 @@ impl AuthState {
     /// atomic rename) when a store path was configured.
     pub fn consume_jti(&self, payload: &TokenPayload) -> Result<(), AuthError> {
         let now = now_unix();
-        let mut executed = self.executed.lock().expect("replay map poisoned");
-        executed.retain(|_, exp| *exp > now);
+        let mut executed = self
+            .executed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        executed.retain(|_, exp| exp.saturating_add(CLOCK_SKEW_SECS) > now);
         if executed.contains_key(&payload.jti) {
             return Err(AuthError::Replayed);
         }
@@ -344,7 +353,10 @@ impl AuthState {
     }
 
     pub fn executed_count(&self) -> usize {
-        self.executed.lock().expect("replay map poisoned").len()
+        self.executed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 }
 
@@ -371,7 +383,7 @@ fn load_replay(path: &Path) -> (HashMap<String, u64>, Result<(), String>) {
     match serde_json::from_str::<HashMap<String, u64>>(&text) {
         Ok(mut map) => {
             let now = now_unix();
-            map.retain(|_, exp| *exp > now);
+            map.retain(|_, exp| exp.saturating_add(CLOCK_SKEW_SECS) > now);
             (map, Ok(()))
         }
         Err(e) => {
@@ -558,8 +570,11 @@ mod tests {
         let t = mint_token(&sk, "srv_1", "j1", now_unix() + 60);
         assert_eq!(auth.verify(&t).unwrap().payload.jti, "j1");
 
-        let expired = mint_token(&sk, "srv_1", "j2", now_unix().saturating_sub(1));
+        let expired = mint_token(&sk, "srv_1", "j2", now_unix().saturating_sub(31));
         assert_eq!(auth.verify(&expired).unwrap_err(), AuthError::Expired);
+        // Within the skew tolerance a just-expired ticket is still accepted.
+        let barely = mint_token(&sk, "srv_1", "j3", now_unix().saturating_sub(1));
+        assert_eq!(auth.verify(&barely).unwrap().payload.jti, "j3");
     }
 
     #[test]
@@ -647,14 +662,36 @@ mod tests {
     fn expired_jtis_are_not_loaded_back() {
         let dir = tmpdir("expired");
         let path = dir.join("jtis.json");
+        // Past the skew window, so no `verify` could still accept it.
         std::fs::write(
             &path,
-            format!(r#"{{"old":{},"live":{}}}"#, now_unix() - 1, now_unix() + 60),
+            format!(
+                r#"{{"old":{},"skewed":{},"live":{}}}"#,
+                now_unix() - 31,
+                now_unix() - 1,
+                now_unix() + 60
+            ),
         )
         .unwrap();
         let auth = AuthState::with_store(key().verifying_key(), "srv_1", path);
-        assert_eq!(auth.executed_count(), 1);
+        // The just-expired entry is still inside the tolerance, so it stays.
+        assert_eq!(auth.executed_count(), 2);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_ticket_inside_the_skew_window_still_replays_once() {
+        let sk = key();
+        let auth = AuthState::new(sk.verifying_key(), "srv_1");
+        // `verify` accepts this (exp is 5s ago but within 30s), so the replay
+        // set must keep it too — pruning at `exp` alone would forget it and
+        // let the same ticket through a second time.
+        let p = auth
+            .verify(&mint_token(&sk, "srv_1", "j1", now_unix() - 5))
+            .unwrap()
+            .payload;
+        assert!(auth.consume_jti(&p).is_ok());
+        assert_eq!(auth.consume_jti(&p), Err(AuthError::Replayed));
     }
 
     #[test]

@@ -193,7 +193,7 @@ describe("未开始试用：节点卡的「开始试用」接线", () => {
 
     // 预选落在更快的 seed 上，而不是自有节点。
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    const official = await screen.findByRole("group", { name: "官方试用" });
+    const official = await screen.findByRole("group", { name: "Veyl 试用" });
     const rows = official.querySelectorAll('[role="option"]');
     const selected = [...rows].find(
       (row) => row.getAttribute("aria-selected") === "true",

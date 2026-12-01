@@ -114,6 +114,12 @@ cat > /etc/systemd/system/veyl-agent.service 2>>"\${ERR_FILE}" <<'VEYL_AGENT_UNI
 Description=Veyl node agent
 After=network-online.target nss-lookup.target
 Wants=network-online.target
+# Bounds a fast crash loop, not the state-file wait: that wait is up to 10
+# minutes before the agent exits, far longer than this window and already past
+# RestartSec, so a persistent state error restarts slowly instead of hitting
+# the limit. Deliberate — do not shorten the wait to make this trigger.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=exec

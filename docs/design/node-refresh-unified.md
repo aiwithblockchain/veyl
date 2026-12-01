@@ -94,12 +94,15 @@
 | `skipped / trial_expired` | `已跳过（试用已结束）` | `Skipped (trial ended)` |
 | `skipped / not_consented` | `已跳过（未开启公开免费节点）` | `Skipped (public nodes off)` |
 | `skipped / disabled` | `已跳过（已关闭）` | `Skipped (turned off)` |
+| `skipped / not_due` | `已跳过（还没到刷新时间）` | `Skipped (not due yet)` |
 | `skipped / no_subscriptions` | `已跳过（还没有启用的订阅）` | `Skipped (no subscriptions on)` |
 | `skipped / in_flight` | `已跳过（正在同步）` | `Skipped (already syncing)` |
 | `offline` | `失败（暂时连不上）` | `Failed (couldn't reach the service)` |
 | `invalid` | `失败（内容无法解析）` | `Failed (content could not be parsed)` |
 | `error / local_write` | `失败（保存失败）` | `Failed (couldn't save)` |
 | `error`（其它） | `失败` | `Failed` |
+
+定时轮里跳过的类不发事件（契约 §4.33）：设置页拿到 `reason` 为空的 `skipped` 时，用本地事实还原原因，不留空白「已跳过」——公开组已同意 → `not_due`；种子开关开且试用未结束 → `not_due`；订阅开关开且没有启用订阅 → `no_subscriptions`，否则 `not_due`；开关关闭 → `disabled`；托管类无法区分未登录与未到时间，保持「已跳过」。
 
 总结句（一轮结束时只显示一条）：
 
@@ -343,7 +346,7 @@ type NodeRefreshProgressPayload = {
 ## 7. UI 行为
 
 1. 点「立即同步」后，四行先全部显示 `等待`，收到 `started` 的行变 `同步中…`，收到 `finished` 的行按 §2.4 显示结果；四类都结束后显示总结句。
-2. **设置页展示「最近一轮」报告，不分手动还是定时**：页面开着时，定时轮在行内原地更新，行上标 `trigger = scheduled`；页面关着时后台照跑，回来能看到最近一轮（存在 App 内存，不落库，重启清空）。
+2. **设置页展示「最近一轮」报告，不分手动还是定时**：页面开着时，定时轮在行内原地更新，行上标 `trigger = scheduled`；页面关着时后台照跑，回来能看到最近一轮（存在 App 内存，不落库，重启清空）。定时轮跳过的类不发事件，行文本按 §2.4 的本地还原规则写清原因，不留空白「已跳过」。
 3. **撞车要挂上正在跑的那一轮**：手动调用返回正在跑的 `run_id` 与四类 `skipped / in_flight`（§4.3），界面不显示「已跳过就完事」，而是订阅该 `run_id` 的进度事件，按后台轮继续更新；总结行显示「后台同步中…」。
 4. 托管类完成后用报告里的 `data.servers` 刷新「我的服务器」列表，并按现有规则提示端口 / 密码变化；定时轮没有命令返回，改用 `finished.changed` / `finished.failed` 做同样处理。
 5. 失败不自动重试；用户可以再点一次。错误提示沿用现有「哪类失败 + 原因 + 稍后再试」的三段式，不新增组件。
@@ -429,7 +432,7 @@ type NodeRefreshProgressPayload = {
 - `veyl`：行为与 3.48.0 逐字一致（试用到期 → `PRECONDITION_FAILED / trial_expired`）。
 - `community`：刷新公开免费节点。**用户已同意后允许 AI 触发**（2026-11-30 产品拍板）；同意是硬前置——`community_nodes_consent` 为假时立即 `PRECONDITION_FAILED / consent_required`，不联网、不写库、不改同意状态；已同意后的失败与 `commands.md` §7.38 同语义（`state = offline` 以 `data` 返回，有缓存沿用旧节点）；刷新进行中**阻塞排队等待**。
 - 两种来源都**不碰订阅与我的服务器**。
-- **重建差异**：用户在控制台点「已知晓」触发的 `community_nodes_refresh` 在已连接且有变化时会重建一次运行配置（短暂断连），让公开节点立即可测 / 可切；AI 经 `CatalogRefresh(source=community)` 触发的刷新**只写库、不重建**，节点在下次连接后生效。
+- **重建差异**：用户在控制台点「确认使用」触发的 `community_nodes_refresh` 在已连接且有变化时会重建一次运行配置（短暂断连），让公开节点立即可测 / 可切；AI 经 `CatalogRefresh(source=community)` 触发的刷新**只写库、不重建**，节点在下次连接后生效。
 
 ### 12.2 `DefaultProfileStatus` 扩为只读状态汇总
 
@@ -441,7 +444,7 @@ type NodeRefreshProgressPayload = {
 
 ### 12.3 两条边界
 
-- **开启只能由用户点「已知晓」；已同意后允许 AI 刷新**（2026-11-30 产品拍板）：未同意只报 `consent_required`；已同意时 AI 可经 `CatalogRefresh(source=community)` 触发刷新；任何情况下 AI 不代开、不改变同意状态（同意 / 撤销也没有 AI 工具）。
+- **开启只能由用户点「确认使用」；已同意后允许 AI 刷新**（2026-11-30 产品拍板）：未同意只报 `consent_required`；已同意时 AI 可经 `CatalogRefresh(source=community)` 触发刷新；任何情况下 AI 不代开、不改变同意状态（同意 / 撤销也没有 AI 工具）。
 - **订阅不开放**：任何工具都不返回订阅信息；用户问订阅时引导到控制台的订阅分组。
 
 ### 12.4 版本同步

@@ -271,6 +271,24 @@ describe("第一屏", () => {
     expect(body).toMatch(/class="num text3 dangertext">\d{4}-\d{2}-\d{2} · 已到期</);
   });
 
+  it("证书进入 30 天续期窗口：只加文案提示，不计入待处理", async () => {
+    const db = new FakeDb();
+    const base = { account_id: "acct_1", destroyed_at: null };
+    const at = (offsetMs: number) => Math.floor((Date.now() + offsetMs) / 1000);
+    db.servers.push({
+      ...server({ id: "srv_renew", name: "A-renew", cert_not_after: at(20 * DAY + HOUR) }),
+      ...base,
+    });
+
+    const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db, new FakeDb()));
+    const body = await res.text();
+
+    expect(body).toMatch(/class="num text3">\d{4}-\d{2}-\d{2} · 剩余 20 天 · 续期窗口</);
+    // 纯展示：不染色、不计数，横幅仍说 0 台。
+    expect(body).not.toMatch(/class="num text3 (warn|danger)text">[^<]*续期窗口/);
+    expect(body).toContain("待处理 0 台");
+  });
+
   it("云服务商已删除：状态列替代 active、只贡献 gone 一条、排在 active 之前", async () => {
     const db = new FakeDb();
     const base = { account_id: "acct_1", destroyed_at: null };

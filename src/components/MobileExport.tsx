@@ -40,6 +40,9 @@ type Phase =
   | { kind: "no_ready_server" }
   | { kind: "ok"; formats: Partial<Record<FormatId, FormatEntry>> };
 
+/** 页脚「问 AI」带上的当前页状态；只有异常态会附一行事实。 */
+export type ExportAskState = Phase["kind"];
+
 function phaseFrom(result: MobileExportData): Phase {
   if (result.state === "login_required") return { kind: "login_required" };
   if (result.state === "no_ready_server") return { kind: "no_ready_server" };
@@ -150,7 +153,7 @@ interface Props {
   onLogin: () => void;
   onGoServers: () => void;
   /** 底部「不会操作？问 AI」：由 App 关闭弹层并在右栏发送固定提示词。 */
-  onAskAi: () => void;
+  onAskAi: (state: ExportAskState) => void;
   /** 更上层的全局弹层（AI 告警）开着：让出焦点陷阱与 Esc，免得两层互抢。 */
   trapPaused?: boolean;
 }
@@ -867,7 +870,7 @@ export function MobileExport({
           <button
             type="button"
             className="btn btn--link mobile-export__ask-ai"
-            onClick={onAskAi}
+            onClick={() => onAskAi(phase.kind)}
           >
             {tr("mobile.askAi")}
           </button>

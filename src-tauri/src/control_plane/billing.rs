@@ -28,12 +28,15 @@ pub struct BillingLedger {
 pub struct BillingLedgerTotals {
     pub topup_cents: i64,
     pub charge_cents: i64,
+    /// 推荐奖励合计（2.105.0）；旧控制面没有该字段时 None，序列化时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bonus_cents: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BillingLedgerEntry {
     pub id: String,
-    /// 五类之一；认不出的原样透出，由界面归到 `other`，Host 不丢行。
+    /// 六类之一（2.105.0 起含 `referral`）；认不出的原样透出，由界面归到 `other`，Host 不丢行。
     pub kind: String,
     /// USD 分：扣费为负、入账为正。
     pub amount_cents: i64,
@@ -180,6 +183,25 @@ mod tests {
         assert_eq!(ledger.entries[0].server.as_ref().unwrap().region, "sgp1");
         assert!(ledger.entries[1].server.is_none());
         assert!(!ledger.truncated);
+    }
+
+    #[test]
+    fn bonus_cents_roundtrips_when_present() {
+        let mut raw = sample();
+        raw["totals"]["bonus_cents"] = json!(60);
+        let ledger = parse_ledger(raw).unwrap();
+        assert_eq!(ledger.totals.bonus_cents, Some(60));
+
+        let back = serde_json::to_value(&ledger.totals).unwrap();
+        assert_eq!(back["bonus_cents"], 60);
+    }
+
+    #[test]
+    fn bonus_cents_is_omitted_when_the_control_plane_is_old() {
+        let ledger = parse_ledger(sample()).unwrap();
+        assert_eq!(ledger.totals.bonus_cents, None);
+        let back = serde_json::to_value(&ledger.totals).unwrap();
+        assert!(back.get("bonus_cents").is_none());
     }
 
     #[test]

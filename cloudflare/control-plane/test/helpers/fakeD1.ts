@@ -138,6 +138,7 @@ export class FakeD1 {
       // 账单合计：与列表同条件、不受 LIMIT 影响。
       const [accountId, cutoff, now] = a;
       let topup = 0;
+      let bonus = 0;
       let charge = 0;
       for (const row of this.tables.wallet_ledger) {
         if (row.account_id !== accountId || row.ref_type === "snapshot") continue;
@@ -146,9 +147,10 @@ export class FakeD1 {
         const amount = Number(row.amount_cents);
         const refType = String(row.ref_type);
         if (refType === "stripe_payment" || refType === "dodo_payment") topup += amount;
+        if (refType === "referral" && amount > 0) bonus += amount;
         if (amount < 0) charge -= amount;
       }
-      return { topup_cents: topup, charge_cents: charge };
+      return { topup_cents: topup, bonus_cents: bonus, charge_cents: charge };
     }
 
     if (sql.startsWith("insert or replace into webhook_samples")) {
@@ -562,6 +564,69 @@ export class FakeD1 {
         account.status = "disabled";
       }
       return null;
+    }
+    if (sql.startsWith("select kind, referral_code from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account
+        ? { kind: account.kind, referral_code: account.referral_code ?? null }
+        : null;
+    }
+    if (sql.startsWith("select referral_code from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account ? { referral_code: account.referral_code ?? null } : null;
+    }
+    if (sql.startsWith("select id from accounts where referral_code")) {
+      const account = this.tables.accounts.find((x) => x.referral_code === a[0]);
+      return account ? { id: account.id } : null;
+    }
+    if (sql.startsWith("select id, kind, status, merged_into from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account
+        ? {
+            id: account.id,
+            kind: account.kind,
+            status: account.status,
+            merged_into: account.merged_into ?? null,
+          }
+        : null;
+    }
+    if (sql.startsWith("select id, kind, status, referred_by, referral_settled_at from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account
+        ? {
+            id: account.id,
+            kind: account.kind,
+            status: account.status,
+            referred_by: account.referred_by ?? null,
+            referral_settled_at: account.referral_settled_at ?? null,
+          }
+        : null;
+    }
+    if (sql.startsWith("update accounts set referral_code")) {
+      const account = this.tables.accounts.find((x) => x.id === a[1]);
+      if (account && (account.referral_code ?? null) === null) account.referral_code = a[0];
+      return null;
+    }
+    if (sql.startsWith("update accounts set referred_by")) {
+      const account = this.tables.accounts.find((x) => x.id === a[1]);
+      if (account && account.referred_by == null) account.referred_by = a[0];
+      return null;
+    }
+    if (sql.startsWith("update accounts set referral_settled_at")) {
+      const account = this.tables.accounts.find((x) => x.id === a[1]);
+      if (account && account.referral_settled_at == null) account.referral_settled_at = a[0];
+      return null;
+    }
+    if (sql.startsWith("select count(*) as n from wallet_ledger")) {
+      const [accountId, since] = a;
+      const n = this.tables.wallet_ledger.filter(
+        (row) =>
+          row.account_id === accountId &&
+          row.ref_type === "referral" &&
+          String(row.ref_id ?? "").startsWith("referrer:") &&
+          Number(row.created_at) >= Number(since),
+      ).length;
+      return { n };
     }
 
     if (sql.startsWith("select created_at from email_codes")) {
@@ -1058,16 +1123,17 @@ export class FakeD1 {
     }
 
     if (sql.startsWith("update servers set provider_id")) {
-      const server = this.tables.servers.find((s) => s.id === a[5]);
+      const server = this.tables.servers.find((s) => s.id === a[6]);
       // `AND state NOT IN ('destroying','destroyed')`：建机写回期间行进入销毁流程时不能
       // 把 destroyed 改回 booting（真实 D1 的 affected rows 会是 0）。
       if (server && server.state !== "destroying" && server.state !== "destroyed") {
         server.provider_id = a[0];
         server.ip = a[1];
+        server.ipv6 = a[2];
         server.state = "booting";
-        server.enrollment_hash = a[2];
-        server.enrollment_expires_at = a[3];
-        server.updated_at = a[4];
+        server.enrollment_hash = a[3];
+        server.enrollment_expires_at = a[4];
+        server.updated_at = a[5];
       }
       return null;
     }
@@ -2439,7 +2505,7 @@ export class FakeStatement {
     } else if (sql.startsWith("update servers set provider_id")) {
       // 建机写回带销毁守卫：钩子在算 affected rows 之前触发，模拟 DO 建机期间行被销毁。
       this.db.beforeProvisionWrite?.();
-      const server = this.db.rows("servers").find((s) => s.id === this.statement.args[5]);
+      const server = this.db.rows("servers").find((s) => s.id === this.statement.args[6]);
       changes =
         server && server.state !== "destroying" && server.state !== "destroyed" ? 1 : 0;
     } else if (sql.startsWith("update servers set dismissed_at")) {
@@ -2686,6 +2752,12 @@ export class FakeStatement {
       const id = this.statement.args[2];
       const row = this.db.rows("servers").find((s) => s.id === id);
       changes = row && row.provider_gone_at == null ? 1 : 0;
+    } else if (sql.startsWith("update accounts set referral_code")) {
+      const row = this.db.rows("accounts").find((x) => x.id === this.statement.args[1]);
+      changes = row && (row.referral_code ?? null) === null ? 1 : 0;
+    } else if (sql.startsWith("update accounts set referral_settled_at")) {
+      const row = this.db.rows("accounts").find((x) => x.id === this.statement.args[1]);
+      changes = row && row.referral_settled_at == null ? 1 : 0;
     }
     this.db.exec(this.statement);
     return { success: true, meta: { changes } };

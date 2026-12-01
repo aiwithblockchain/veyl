@@ -49,7 +49,11 @@ import { collectPendingServerNodes } from "./myservers/pendingServerNodes";
 import { collectDanglingNodeIds } from "./myservers/tombstones";
 import { useNodeRefresh } from "./config/useNodeRefresh";
 import { uiLog } from "./log/uiLog";
-import { rotateFailureReason, rotateNodeCredentials } from "./myservers/rotateCredentials";
+import {
+  rotateFailureReason,
+  rotateNodeCredentials,
+  scheduleCredentialRefresh,
+} from "./myservers/rotateCredentials";
 import { staleConfigNodeId } from "./myservers/staleConfig";
 import type {
   ConnectionFacts,
@@ -1088,18 +1092,12 @@ export default function App() {
       }
       if (event.name === AGENT_EVENTS.settingsPoint) {
         const { section, row } = event.payload;
-        if (section === "account") {
-          // 账户已不是设置的一段：只留一层，先关设置再开账户。
-          setSettingsConsulting(false);
-          openAccount(row ?? undefined);
-        } else {
-          // 契约里叫 connection，界面内部叫 network。
-          const target: SettingsSection = section === "connection" ? "network" : section;
-          setSettingsSection(target);
-          setSettingsConsulting(false);
-          setSettingsPoint({ section: target, row: row ?? null, nonce: Date.now() });
-          setSettingsOpen(true);
-        }
+        // 契约里叫 connection，界面内部叫 network。
+        const target: SettingsSection = section === "connection" ? "network" : section;
+        setSettingsSection(target);
+        setSettingsConsulting(false);
+        setSettingsPoint({ section: target, row: row ?? null, nonce: Date.now() });
+        setSettingsOpen(true);
       }
       if (event.name === AGENT_EVENTS.nodeListChanged) {
         // 两边都用本地节点 id（nd_…）；拿 server_id 比会永远不命中。
@@ -1273,6 +1271,25 @@ export default function App() {
       cancelled = true;
     };
   }, [bridge]);
+
+  // 设置页同步（含 304 未变化）也会推进 checked_at，但 304 不产生 node-list-changed；
+  // 每轮刷新结束补读一次，连接页的「X 前更新」才不会停在旧时间。
+  const refreshRunId = nodeRefresh.report?.run_id ?? null;
+  useEffect(() => {
+    if (refreshRunId === null) return;
+    let cancelled = false;
+    void bridge
+      .communityNodesStatus()
+      .then((status) => {
+        if (!cancelled) setCommunity(status);
+      })
+      .catch(() => {
+        // 读不到就维持现状；下一次事件或启动会再读。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshRunId, bridge]);
 
   // 「已更新 / 已关闭」只留 8 秒，不堆通知。
   useEffect(() => {
@@ -2231,7 +2248,7 @@ export default function App() {
     }
   };
 
-  /** 关闭公开节点组：删节点、停止刷新，回到「已知晓」空态。 */
+  /** 关闭公开节点组：删节点、停止刷新，回到「确认使用」空态。 */
   const handleCommunityRevoke = async () => {
     if (communityPending !== null) return;
     setCommunityPending("revoke");
@@ -2482,9 +2499,17 @@ export default function App() {
           void myServers.refresh();
           return { ok: true as const, port: result.port };
         } catch (error) {
+          const reason = rotateFailureReason(error);
+          // 超时可能是节点仍在换、控制面还没同步：30 秒后主动刷一次凭据，不重试轮换。
+          if (reason === "agent_timeout") {
+            scheduleCredentialRefresh(bridge, server.server_id, () => {
+              vpn.reload();
+              void myServers.refresh();
+            });
+          }
           return {
             ok: false as const,
-            reason: rotateFailureReason(error) ?? "unknown",
+            reason: reason ?? "unknown",
           };
         }
       },
@@ -3319,6 +3344,10 @@ export default function App() {
           onRefreshAccount={() => void myServers.refreshAccount()}
           onRetry={() => void myServers.retry()}
           onChanged={() => void myServers.refresh()}
+          onCredentialsRefreshed={() => {
+            vpn.reload();
+            void myServers.refresh();
+          }}
           onGone={() => myServers.clearSelection()}
           onRebuilt={myServers.rebuilt}
           onRetryDetail={myServers.retryDetail}
@@ -3632,11 +3661,11 @@ export default function App() {
             changeDestination("servers");
             refreshServersOnce();
           }}
-          onAskAi={() => {
+          onAskAi={(state) => {
             if (!requireAi()) return;
             closeMobileExport(false);
             closeSettings();
-            askAiInPanel(mobileExportPrompt());
+            askAiInPanel(mobileExportPrompt(state));
           }}
         />
       ) : null}

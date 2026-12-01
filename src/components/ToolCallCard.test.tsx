@@ -148,15 +148,15 @@ describe("ToolCallCard：展开详情", () => {
     const { onNextAction } = renderCard({
       state: "error",
       display: { facts: [], changed: "none" },
-      nextActions: [{ label: "换一个节点", tool: "CatalogSearch", args: { region: "jp" } }],
+      nextActions: [{ label: "查看当前配置", tool: "ConfigDetail", args: {} }],
     });
 
-    expect(screen.queryByRole("button", { name: "换一个节点" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "查看当前配置" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /没能连上/ }));
-    const action = screen.getByRole("button", { name: "换一个节点" });
+    const action = screen.getByRole("button", { name: "查看当前配置" });
     fireEvent.click(action);
     expect(onNextAction).toHaveBeenCalledWith(
-      expect.objectContaining({ label: "换一个节点" }),
+      expect.objectContaining({ label: "查看当前配置" }),
     );
   });
 });
@@ -168,7 +168,7 @@ describe("ToolCallCard：失败", () => {
       errorCode: "NODE_UNREACHABLE",
       result: "节点 东京 01 连接超时。",
       display: { facts: [], changed: "none" },
-      nextActions: [{ label: "换一个节点", tool: "CatalogSearch", args: {} }],
+      nextActions: [{ label: "查看当前配置", tool: "ConfigDetail", args: {} }],
     });
 
     expect(screen.getAllByText("没能连上").length).toBeGreaterThan(0);
@@ -178,7 +178,7 @@ describe("ToolCallCard：失败", () => {
     expect(screen.getByText("有没有改动")).toBeTruthy();
     expect(screen.getByText("现在能做什么")).toBeTruthy();
     expect(screen.getByText("没有改动任何设置")).toBeTruthy();
-    expect(screen.getByText("换一个节点", { selector: "dd" })).toBeTruthy();
+    expect(screen.getByText("查看当前配置", { selector: "dd" })).toBeTruthy();
     expect(screen.queryByText("NODE_UNREACHABLE")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "技术细节" }));

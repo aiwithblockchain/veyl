@@ -5,10 +5,8 @@
     {
       "tool_calls": [
         {
-          "name": "CatalogSearch",
-          "arguments": {
-            "region": "jp"
-          }
+          "name": "ConfigDetail",
+          "arguments": {}
         }
       ]
     },

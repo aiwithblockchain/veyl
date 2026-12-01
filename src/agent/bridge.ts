@@ -958,6 +958,8 @@ export interface MyServerWallet {
    * `undefined` = 旧 Host / 旧控制面没给，界面整段不显示。
    */
   remaining_days?: number | null;
+  /** 自己的推荐码（2.104.0）；只有邮箱账户有，旧 Host 缺省。 */
+  referral_code?: string | null;
   updated_at: string;
 }
 
@@ -974,6 +976,7 @@ export type BillingEntryKind =
   | "machine_day"
   | "traffic"
   | "refund"
+  | "referral"
   | "other";
 
 /** 账单里出现过的机器摘要；解析不出机器时条目里的 `server` 为 null。 */
@@ -1004,7 +1007,8 @@ export interface BillingLedger {
   window_days: number;
   /** 列表被 1000 条上限截断；`totals` 仍是全量。 */
   truncated: boolean;
-  totals: { topup_cents: number; charge_cents: number };
+  /** `bonus_cents` 是推荐奖励合计（2.105.0）；旧控制面缺省。 */
+  totals: { topup_cents: number; bonus_cents?: number; charge_cents: number };
   entries: BillingLedgerEntry[];
 }
 
@@ -1330,8 +1334,12 @@ export interface AgentBridge {
   myServerIdentity(): Promise<MyServerIdentity>;
   /** 发邮箱验证码（2.27.0）；60 秒冷却由控制面决定。 */
   myServerLoginStart(email: string): Promise<MyServerLoginTicket>;
-  /** 校验验证码并登录；Host 自动带设备证明。 */
-  myServerLoginVerify(email: string, code: string): Promise<MyServerAccount>;
+  /** 校验验证码并登录；Host 自动带设备证明。`referralCode` 只在新建邮箱账户时生效。 */
+  myServerLoginVerify(
+    email: string,
+    code: string,
+    referralCode?: string,
+  ): Promise<MyServerAccount>;
   /** 只读本地登录态：不联网、不刷新令牌。 */
   myServerAccount(): Promise<MyServerAccount>;
   /** 服务端登出；失败原样上报，界面不假装已退出。 */

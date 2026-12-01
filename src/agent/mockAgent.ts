@@ -644,7 +644,7 @@ export class MockAgentBridge implements AgentBridge {
   }
 
   /** demo：模拟 AI 指路（OpenSettings 成功后 Host 发 settings-point）。 */
-  pointSettingsDemo(section: "ai" | "connection" | "account" | "advanced", row: string | null): void {
+  pointSettingsDemo(section: "ai" | "connection" | "advanced", row: string | null): void {
     this.emit({
       name: AGENT_EVENTS.settingsPoint,
       payload: {
@@ -2143,7 +2143,7 @@ export class MockAgentBridge implements AgentBridge {
       !(await this.think(
         requestId,
         assistantId,
-        "用户想连到日本。先确认本地运行时是否就绪，再查节点目录。",
+        "用户想连到日本。先确认本地运行时是否就绪，再读当前配置里的节点。",
       ))
     ) {
       return this.finish(requestId, assistantId, "cancelled", null);
@@ -2173,15 +2173,17 @@ export class MockAgentBridge implements AgentBridge {
       !(await this.tool(
         requestId,
         assistantId,
-        "CatalogSearch",
-        "region=jp, limit=10",
+        "ConfigDetail",
+        "查看当前配置",
         880,
-        "找到 1 个节点：东京 01（42ms）。",
+        "当前配置有 1 个节点：东京 01（42ms）。",
         {
-          argsPreview: { region: "jp", limit: 10 },
           display: {
             changed: "none",
-            facts: [{ key: "region.name", params: { name: "日本" } }],
+            facts: [
+              { key: "config.node_count", params: { count: 1 } },
+              { key: "config.current_node", params: { name: "东京 01" } },
+            ],
           },
         },
       ))
@@ -2351,7 +2353,7 @@ export class MockAgentBridge implements AgentBridge {
             facts: [{ key: "node.name", params: { name: "东京 01" } }],
           },
           nextActions: [
-            { label: "换一个节点", tool: "CatalogSearch", args: { region: "jp" } },
+            { label: "查看当前配置", tool: "ConfigDetail", args: {} },
           ],
         },
       ))

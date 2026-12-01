@@ -202,10 +202,11 @@ pub fn consume_upgrade_consent(
 }
 
 /// 确认卡的卡片类型：只认 options 里的原文，不接受自由文本。
-const CONFIRM_CARD_KINDS: [&str; 3] = [
+const CONFIRM_CARD_KINDS: [&str; 4] = [
     "core_upgrade_confirm",
     "config_set_mode_confirm",
     "issue_submit_confirm",
+    "node_rotate_confirm",
 ];
 const SWITCH_OPTION: &str = "切换";
 
@@ -766,6 +767,33 @@ mod memory_tests {
             "没送出去的答案不能落库"
         );
         cleanup_request("ses_up_free", "req_up_free");
+    }
+
+    /// 轮换密码确认卡同样只认逐字选项。
+    #[tokio::test]
+    async fn the_node_rotate_card_still_rejects_free_text() {
+        test_store();
+        let (event, _rx) = event("要更换连接密码吗？", &["更换", "取消"]);
+        register_with(
+            "ses_rot_free",
+            "req_rot_free",
+            event,
+            Some(QuestionExtras {
+                kind: "node_rotate_confirm",
+                details: json!({}),
+                default_index: 1,
+                target_version: None,
+                artifact_sha256: None,
+            }),
+        );
+        let id = list_pending("ses_rot_free")["questions"][0]["question_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let error = reply("ses_rot_free", &id, "换吧").unwrap_err();
+        assert_eq!(error.0, "answer_not_in_options");
+        cleanup_request("ses_rot_free", "req_rot_free");
     }
 
     /// 自由作答不授予默认节点同意：同意必须逐字选中规范选项。

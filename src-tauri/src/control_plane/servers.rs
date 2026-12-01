@@ -279,6 +279,9 @@ pub struct MyServerWallet {
     /// 旧控制面没有该字段（序列化时也省略），界面据此不显示这一段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining_days: Option<i64>,
+    /// 自己的推荐码（2.104.0）：只有邮箱账户有；旧控制面缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referral_code: Option<String>,
     /// 控制面不给时间，由 Host 补本地时间。
     #[serde(default)]
     pub updated_at: String,

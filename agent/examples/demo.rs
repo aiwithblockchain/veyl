@@ -282,6 +282,11 @@ async fn main() -> Result<()> {
         None,
         // The demo exercises auth and rotation, not metering.
         None,
+        // Nor a desired state or a rotation engine: nothing is frozen here.
+        veyl_agent::server::DesiredView::default(),
+        Default::default(),
+        // The demo has no config file, so it uses the default CORS origin.
+        veyl_agent::config::DEFAULT_ADMIN_ORIGIN.to_string(),
     )
     .await?;
     let url = agent.mcp_url();

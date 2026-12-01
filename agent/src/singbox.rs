@@ -111,8 +111,9 @@ fn validate_desired(want: &SingBoxDesired) -> Result<(), ApplyError> {
     Ok(())
 }
 
-/// `tar -tvzf` line -> (type char, name). GNU and BSD both print
-/// `perm links owner size date time name`; the name may contain spaces.
+/// `tar -tvzf` line -> (type char, name). Parsed as the GNU format
+/// (`perm links owner size date time name`); BusyBox or BSD listings put the
+/// columns elsewhere and would be rejected rather than misread.
 fn parse_tar_verbose(line: &str) -> Option<(char, String)> {
     let kind = line.chars().next()?;
     let bytes = line.as_bytes();
@@ -134,8 +135,9 @@ fn parse_tar_verbose(line: &str) -> Option<(char, String)> {
     Some((kind, line[pos..].to_string()))
 }
 
-/// Absolute paths, `..` components and backslashes are rejected; only plain
-/// relative paths inside the archive are extracted.
+/// Absolute paths and `..` components are rejected; only plain relative paths
+/// inside the archive are extracted. A leading `-` (tar option injection) and
+/// control characters (newline confusion) are rejected too.
 fn validate_tar_entry(name: &str) -> Result<()> {
     if name.is_empty() {
         anyhow::bail!("archive contains an empty entry name");
@@ -143,8 +145,11 @@ fn validate_tar_entry(name: &str) -> Result<()> {
     if name.starts_with('/') {
         anyhow::bail!("archive entry {name:?} is an absolute path");
     }
-    if name.contains('\\') {
-        anyhow::bail!("archive entry {name:?} contains a backslash");
+    if name.starts_with('-') {
+        anyhow::bail!("archive entry {name:?} starts with '-'");
+    }
+    if name.chars().any(char::is_control) {
+        anyhow::bail!("archive entry {name:?} contains a control character");
     }
     if name.split('/').any(|component| component == "..") {
         anyhow::bail!("archive entry {name:?} traverses out of the extraction dir");
@@ -207,13 +212,28 @@ impl SingBox {
         if !self.host.is_file(&self.cfg.binary_path).await? {
             return Ok(None);
         }
-        let out = self
+        let out = match self
             .host
             .run(
                 &self.cfg.binary_path.to_string_lossy(),
                 &["version".to_string()],
             )
-            .await?;
+            .await
+        {
+            Ok(out) => out,
+            // The file is there but cannot be executed (wrong architecture, a
+            // truncated copy, a lost mode bit). That is "no usable binary", not
+            // a fatal read error: `ensure_binary` has to be able to reinstall
+            // and heal the node instead of failing on this line forever.
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    path = %self.cfg.binary_path.display(),
+                    "sing-box is present but could not be executed"
+                );
+                return Ok(None);
+            }
+        };
         if !out.success() {
             tracing::warn!(output = %out.summary(), "sing-box version failed");
             return Ok(None);
@@ -229,9 +249,36 @@ impl SingBox {
         want: &SingBoxDesired,
         download_dir: &Path,
     ) -> Result<(), ApplyError> {
+        // Download and checksum failures happen before `apply`, which is the
+        // only other place that records `singbox_apply`; without this a node
+        // stuck on a bad archive would stay green. Both outcomes are recorded
+        // so a retry that succeeds clears the red row here too.
+        let result = self.ensure_binary_inner(want, download_dir).await;
+        if let Some(health) = &self.health {
+            let now = crate::auth::now_unix();
+            match &result {
+                Ok(()) => health.record_success(crate::health::HealthKey::SingboxApply, now),
+                Err(e) => health.record(
+                    crate::health::HealthKey::SingboxApply,
+                    now,
+                    &format!("install sing-box: {e}"),
+                ),
+            }
+        }
+        result
+    }
+
+    async fn ensure_binary_inner(
+        &self,
+        want: &SingBoxDesired,
+        download_dir: &Path,
+    ) -> Result<(), ApplyError> {
         validate_desired(want)?;
         let want_version = want.version.trim_start_matches('v');
         match self.installed_version().await {
+            // Same version is a deliberate no-op: the sha is not re-checked, so
+            // a rebuilt image that keeps the version is ignored until the
+            // version moves. Documented assumption, not an oversight.
             Ok(Some(version)) if version == want_version => {
                 tracing::debug!(version = want_version, "sing-box already installed");
                 return Ok(());
@@ -283,7 +330,7 @@ impl SingBox {
                 .await
                 .map_err(|e| from_host(e, "unpack sing-box"))?;
         } else if bytes.starts_with(b"\x7fELF") {
-            self.install_file(&archive)
+            self.install_file(&archive, Some(want_version))
                 .await
                 .map_err(|e| from_host(e, "install sing-box"))?;
         } else {
@@ -391,21 +438,37 @@ impl SingBox {
             self.host.is_file(&canon_file).await?,
             "extracted {entry:?} is not a regular file"
         );
-        self.install_file(&canon_file).await?;
+        self.install_file(&canon_file, Some(version)).await?;
+        // The extraction copy is ~30 MB per version and is never reused.
+        let _ = self.host.remove_dir_all(&extract_dir).await;
         Ok(())
     }
 
-    async fn install_file(&self, source: &Path) -> Result<()> {
-        self.install_path(source, &self.cfg.binary_path).await
+    /// `expect` is the version a freshly downloaded binary must report; `None`
+    /// for a copy of a known-good binary (backup / restore).
+    async fn install_file(&self, source: &Path, expect: Option<&str>) -> Result<()> {
+        self.install_path(source, &self.cfg.binary_path, expect)
+            .await
     }
 
     /// Put `source` at `dest` atomically: `install` into a sibling temp file,
     /// then rename it over the target. Writing the target directly fails with
     /// ETXTBSY while the old binary is running, and `install` removing it first
     /// would leave a window with no binary on disk at all.
-    async fn install_path(&self, source: &Path, dest: &Path) -> Result<()> {
+    ///
+    /// A downloaded binary (`expect` is `Some`) is first proven to start — and
+    /// to read the config already on disk — while it is still the temp copy, so
+    /// a bad asset never touches the binary that is serving. Backup and restore
+    /// (`None`) only copy: the file is already trusted, and probing it would
+    /// block the heal path for a binary that cannot run.
+    async fn install_path(
+        &self,
+        source: &Path,
+        dest: &Path,
+        expect: Option<&str>,
+    ) -> Result<()> {
         let tmp = temp_sibling(dest);
-        let out = self
+        let out = match self
             .host
             .run(
                 &self.cfg.install,
@@ -416,7 +479,14 @@ impl SingBox {
                     tmp.to_string_lossy().into_owned(),
                 ],
             )
-            .await?;
+            .await
+        {
+            Ok(out) => out,
+            Err(e) => {
+                let _ = self.host.remove(&tmp).await;
+                return Err(e);
+            }
+        };
         if !out.success() {
             let _ = self.host.remove(&tmp).await;
             anyhow::bail!(
@@ -424,6 +494,79 @@ impl SingBox {
                 crate::logging::truncate(&crate::logging::redact_sensitive(&out.summary()), 300)
             );
         }
+
+        // Only a freshly downloaded binary is probed. Backup and restore copy a
+        // binary that is already trusted; probing there would block the heal
+        // path itself — `backup_binary` copies an unexecutable binary, and a
+        // copy of a broken file cannot run either.
+        if let Some(want) = expect {
+            let probe = self
+                .host
+                .run(&tmp.to_string_lossy(), &["version".to_string()])
+                .await;
+            let probe_ok = match &probe {
+                Ok(out) => out.success() && parse_version(&out.stdout).as_deref() == Some(want),
+                Err(_) => false,
+            };
+            if !probe_ok {
+                let _ = self.host.remove(&tmp).await;
+                let detail = match &probe {
+                    Ok(out) => crate::logging::truncate(
+                        &crate::logging::redact_sensitive(&out.summary()),
+                        300,
+                    ),
+                    Err(e) => crate::logging::redact_sensitive(&e.to_string()),
+                };
+                anyhow::bail!(
+                    "the staged sing-box binary failed its `version` check: {detail}"
+                );
+            }
+
+            // A new binary that cannot read the config already on disk must
+            // not replace the one serving it. A fresh node may not have a
+            // config yet, so absence is fine.
+            let config_exists = match self.host.read(&self.cfg.config_path).await {
+                Ok(bytes) => bytes.is_some(),
+                Err(e) => {
+                    let _ = self.host.remove(&tmp).await;
+                    return Err(anyhow::anyhow!(
+                        "read {}: {e}",
+                        self.cfg.config_path.display()
+                    ));
+                }
+            };
+            if config_exists {
+                let check = match self
+                    .host
+                    .run(
+                        &tmp.to_string_lossy(),
+                        &[
+                            "check".to_string(),
+                            "-c".to_string(),
+                            self.cfg.config_path.to_string_lossy().into_owned(),
+                        ],
+                    )
+                    .await
+                {
+                    Ok(out) => out,
+                    Err(e) => {
+                        let _ = self.host.remove(&tmp).await;
+                        return Err(e);
+                    }
+                };
+                if !check.success() {
+                    let _ = self.host.remove(&tmp).await;
+                    anyhow::bail!(
+                        "the staged sing-box rejects the installed config: {}",
+                        crate::logging::truncate(
+                            &crate::logging::redact_sensitive(&check.summary()),
+                            300
+                        )
+                    );
+                }
+            }
+        }
+
         if let Err(e) = self.host.rename(&tmp, dest).await {
             let _ = self.host.remove(&tmp).await;
             anyhow::bail!("replace {}: {e}", dest.display());
@@ -457,7 +600,7 @@ impl SingBox {
         {
             return Ok(None);
         }
-        self.install_path(&self.cfg.binary_path, &backup)
+        self.install_path(&self.cfg.binary_path, &backup, None)
             .await
             .map_err(|e| from_host(e, "back up the installed sing-box"))?;
         Ok(Some(backup))
@@ -466,7 +609,7 @@ impl SingBox {
     /// Put a backup taken by `backup_binary` back where the unit expects it.
     /// The caller restarts the unit afterwards.
     pub async fn restore_binary(&self, backup: &Path) -> Result<(), ApplyError> {
-        self.install_path(backup, &self.cfg.binary_path)
+        self.install_path(backup, &self.cfg.binary_path, None)
             .await
             .map_err(|e| from_host(e, "restore the previous sing-box"))?;
         Ok(())
@@ -532,8 +675,27 @@ impl SingBox {
         Ok(out.success())
     }
 
-    /// Restart the unit and wait until it reports active.
+    /// Restart the unit and wait until it reports active. Success and failure
+    /// both land in `singbox_apply` (`restart:` prefix) so a node whose unit
+    /// will not come back is visible from `get_status`, not only from the
+    /// control plane stage.
     pub async fn restart(&self) -> Result<(), ApplyError> {
+        let result = self.restart_inner().await;
+        if let Some(health) = &self.health {
+            let now = crate::auth::now_unix();
+            match &result {
+                Ok(()) => health.record_success(crate::health::HealthKey::SingboxApply, now),
+                Err(e) => health.record(
+                    crate::health::HealthKey::SingboxApply,
+                    now,
+                    &format!("restart: {e}"),
+                ),
+            }
+        }
+        result
+    }
+
+    async fn restart_inner(&self) -> Result<(), ApplyError> {
         let out = self
             .host
             .run(
@@ -759,8 +921,48 @@ impl SingBox {
 
     /// Local listener + one outbound TCP probe. The outbound probe proves the
     /// host still has egress after the restart; it is not a through-tunnel
-    /// check (that needs a local SS client and is deferred).
+    /// check (that needs a local SS client and is deferred). Outcomes land in
+    /// `singbox_apply` (`verify:` prefix).
     pub async fn verify(&self, port: u16, egress_probe: SocketAddr) -> Result<(), ApplyError> {
+        let result = self.verify_inner(port, egress_probe).await;
+        if let Some(health) = &self.health {
+            let now = crate::auth::now_unix();
+            match &result {
+                Ok(()) => health.record_success(crate::health::HealthKey::SingboxApply, now),
+                Err(e) => health.record(
+                    crate::health::HealthKey::SingboxApply,
+                    now,
+                    &format!("verify: {e}"),
+                ),
+            }
+        }
+        result
+    }
+
+    /// One-shot listener probe: is the inbound answering on `port` right now?
+    /// Cheap enough for the startup fast path.
+    pub async fn is_listening(&self, port: u16) -> bool {
+        let local = SocketAddr::from(([127, 0, 0, 1], port));
+        self.host.connect(local, Duration::from_secs(1)).await.is_ok()
+    }
+
+    /// Poll the local listener until it answers or the window runs out. The
+    /// unit is `Type=simple`, so systemd reports active the moment the process
+    /// is forked — the port may bind a few seconds later, especially at boot
+    /// when sing-box and the agent start together.
+    pub async fn wait_listening(&self, port: u16, attempts: u32) -> bool {
+        for attempt in 0..attempts {
+            if self.is_listening(port).await {
+                return true;
+            }
+            if attempt + 1 < attempts {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+        false
+    }
+
+    async fn verify_inner(&self, port: u16, egress_probe: SocketAddr) -> Result<(), ApplyError> {
         let local = SocketAddr::from(([127, 0, 0, 1], port));
         let mut last = String::new();
         for _ in 0..50 {
@@ -910,7 +1112,8 @@ mod tests {
         let host = Arc::new(FakeHost::new());
         host.set_download(b"not-the-real-artifact".to_vec());
         host.set_hash("0000");
-        let sb = SingBox::new(cfg(), host.clone());
+        let health = Arc::new(crate::health::Health::new());
+        let sb = SingBox::new(cfg(), host.clone()).with_health(health.clone());
         let want = SingBoxDesired {
             version: "1.14.4".into(),
             sha256: "f".repeat(64),
@@ -922,6 +1125,235 @@ mod tests {
             .commands()
             .iter()
             .any(|(p, _)| p == "install"));
+        // The failure happens before `apply`, so it must land in the row here.
+        let entry = apply_row(&health);
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_error.contains("install sing-box"));
+    }
+
+    #[tokio::test]
+    async fn an_already_installed_binary_stamps_the_success() {
+        let host = Arc::new(FakeHost::new());
+        host.put_file(Path::new("/usr/local/bin/sing-box"), b"binary".to_vec());
+        host.set_command_output("/usr/local/bin/sing-box", 0, "sing-box version 1.14.4\n", "");
+        let health = Arc::new(crate::health::Health::new());
+        let sb = SingBox::new(cfg(), host).with_health(health.clone());
+        let want = SingBoxDesired {
+            version: "1.14.4".into(),
+            sha256: "f".repeat(64),
+            url: "https://example.com/sb.tar.gz".into(),
+        };
+        sb.ensure_binary(&want, Path::new("/tmp/dl")).await.unwrap();
+        let entry = apply_row(&health);
+        assert_eq!(entry.count, 0);
+        assert!(entry.last_ok_at > 0, "a skipped download is still a success");
+    }
+
+    fn elf_bytes() -> Vec<u8> {
+        let mut bytes = b"\x7fELF".to_vec();
+        bytes.extend_from_slice(b"fake");
+        bytes
+    }
+
+    fn want(version: &str) -> SingBoxDesired {
+        SingBoxDesired {
+            version: version.into(),
+            sha256: "f".repeat(64),
+            url: "https://example.com/sing-box.tar.gz".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bad_asset_never_replaces_the_installed_binary() {
+        let host = Arc::new(FakeHost::new());
+        let binary = Path::new("/usr/local/bin/sing-box");
+        host.put_file(binary, b"old-binary".to_vec());
+        host.set_download(elf_bytes());
+        host.set_hash(&"f".repeat(64));
+        // The staged copy does not run (wrong architecture, corrupt, wrong
+        // version): the pre-rename probe has to catch it.
+        host.queue_run_errors("/usr/local/bin/sing-box.tmp", &["Exec format error"]);
+
+        let sb = SingBox::new(cfg(), host.clone());
+        let err = sb
+            .ensure_binary(&want("1.14.4"), Path::new("/tmp/dl"))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("staged sing-box binary"), "{err:?}");
+        assert_eq!(
+            host.file(binary),
+            Some(b"old-binary".to_vec()),
+            "the binary that is serving must be untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_staged_binary_with_the_wrong_version_is_not_installed() {
+        let host = Arc::new(FakeHost::new());
+        let binary = Path::new("/usr/local/bin/sing-box");
+        host.put_file(binary, b"old-binary".to_vec());
+        host.set_download(elf_bytes());
+        host.set_hash(&"f".repeat(64));
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box.tmp",
+            &[(0, "sing-box version 1.9.9\n", "")],
+        );
+
+        let sb = SingBox::new(cfg(), host.clone());
+        let err = sb
+            .ensure_binary(&want("1.14.4"), Path::new("/tmp/dl"))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("staged sing-box binary"), "{err:?}");
+        assert_eq!(host.file(binary), Some(b"old-binary".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn a_staged_binary_that_rejects_the_installed_config_is_not_installed() {
+        let host = Arc::new(FakeHost::new());
+        let binary = Path::new("/usr/local/bin/sing-box");
+        host.put_file(binary, b"old-binary".to_vec());
+        host.put_file(
+            Path::new("/etc/sing-box/config.json"),
+            render_config(30412, "old", "aes-256-gcm").into_bytes(),
+        );
+        host.set_download(elf_bytes());
+        host.set_hash(&"f".repeat(64));
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box.tmp",
+            &[
+                (0, "sing-box version 1.14.4\n", ""),
+                (1, "", "unknown field"),
+            ],
+        );
+
+        let sb = SingBox::new(cfg(), host.clone());
+        let err = sb
+            .ensure_binary(&want("1.14.4"), Path::new("/tmp/dl"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.message.contains("rejects the installed config"),
+            "{err:?}"
+        );
+        assert_eq!(host.file(binary), Some(b"old-binary".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn an_unexecutable_binary_is_replaced_on_the_next_ensure() {
+        let host = Arc::new(FakeHost::new());
+        let binary = Path::new("/usr/local/bin/sing-box");
+        host.put_file(binary, b"broken-elf".to_vec());
+        host.set_download(elf_bytes());
+        host.set_hash(&"f".repeat(64));
+        // First read: the file is there but cannot be executed, which has to
+        // mean "nothing installed" so the reinstall below can heal the node.
+        host.queue_run_errors("/usr/local/bin/sing-box", &["Exec format error"]);
+        // After the reinstall the version reads back normally.
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box",
+            &[(0, "sing-box version 1.14.4\n", "")],
+        );
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box.tmp",
+            &[(0, "sing-box version 1.14.4\n", "")],
+        );
+
+        let sb = SingBox::new(cfg(), host.clone());
+        sb.ensure_binary(&want("1.14.4"), Path::new("/tmp/dl"))
+            .await
+            .unwrap();
+        assert_eq!(host.file(binary), Some(elf_bytes()));
+    }
+
+    #[tokio::test]
+    async fn backing_up_an_unexecutable_binary_still_copies_it() {
+        // The backup is a plain copy: probing it would make the upgrade heal
+        // path fail on the very binary it is about to replace.
+        let host = Arc::new(FakeHost::new());
+        let binary = Path::new("/usr/local/bin/sing-box");
+        host.put_file(binary, b"broken-elf".to_vec());
+
+        let sb = SingBox::new(cfg(), host.clone());
+        let backup = sb.backup_binary().await.unwrap().expect("a backup");
+        assert_eq!(host.file(&backup), Some(b"broken-elf".to_vec()));
+        assert!(
+            !host
+                .commands()
+                .iter()
+                .any(|(program, _)| program == "/usr/local/bin/sing-box.bak.tmp"),
+            "no probe may run on the backup copy"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_successful_install_removes_the_extraction_dir() {
+        let host = Arc::new(FakeHost::new());
+        let binary = Path::new("/usr/local/bin/sing-box");
+        host.put_file(binary, b"old-binary".to_vec());
+        host.set_download(gzip_bytes());
+        host.set_hash(&"f".repeat(64));
+        host.set_command_output("tar", 0, "-rwxr-xr-x 0/0 3 2024-01-01 00:00 sing-box\n", "");
+        let extract = Path::new("/tmp/dl/extract-1.14.4");
+        host.put_file(&extract.join("sing-box"), b"new-elf".to_vec());
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box.tmp",
+            &[(0, "sing-box version 1.14.4\n", "")],
+        );
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box",
+            &[
+                // Before the install the fake binary reports nothing, so the
+                // version does not match and the download path runs.
+                (0, "", ""),
+                (0, "sing-box version 1.14.4\n", ""),
+            ],
+        );
+
+        let sb = SingBox::new(cfg(), host.clone());
+        sb.ensure_binary(&want("1.14.4"), Path::new("/tmp/dl"))
+            .await
+            .unwrap();
+        assert_eq!(host.file(binary), Some(b"new-elf".to_vec()));
+        assert!(
+            !host.dir_exists(extract),
+            "the ~30 MB extraction copy is not reused and must be removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_verify_lands_in_the_apply_row() {
+        let egress: SocketAddr = "1.1.1.1:443".parse().unwrap();
+        let host = Arc::new(FakeHost::new());
+        host.set_unreachable(egress);
+        let health = Arc::new(crate::health::Health::new());
+        let sb = SingBox::new(cfg(), host).with_health(health.clone());
+        let err = sb.verify(30412, egress).await.unwrap_err();
+        assert_eq!(err.kind, ApplyErrorKind::Retryable);
+        let entry = apply_row(&health);
+        assert_eq!(entry.count, 1);
+        assert!(
+            entry.last_error.starts_with("verify:"),
+            "{}",
+            entry.last_error
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_restart_lands_in_the_apply_row() {
+        let host = Arc::new(FakeHost::new());
+        host.set_command_output("systemctl", 1, "", "restart failed");
+        let health = Arc::new(crate::health::Health::new());
+        let sb = SingBox::new(cfg(), host).with_health(health.clone());
+        let err = sb.restart().await.unwrap_err();
+        assert_eq!(err.kind, ApplyErrorKind::Retryable);
+        let entry = apply_row(&health);
+        assert!(
+            entry.last_error.starts_with("restart:"),
+            "{}",
+            entry.last_error
+        );
     }
 
     #[test]
@@ -1018,7 +1450,8 @@ mod tests {
         assert_eq!(kind, '-');
         assert_eq!(name, "sing-box-1.14.4-linux-amd64/sing-box");
         assert!(validate_tar_entry("/etc/passwd").is_err());
-        assert!(validate_tar_entry("a\\b").is_err());
+        assert!(validate_tar_entry("-x").is_err());
+        assert!(validate_tar_entry("a\nb").is_err());
         assert!(validate_tar_entry("ok/sing-box").is_ok());
     }
 

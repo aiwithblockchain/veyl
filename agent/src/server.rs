@@ -3,18 +3,18 @@
 //! `rotate_credentials`, `upgrade_singbox` and the read-only `get_status`.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{header, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
 use rmcp::model::{
@@ -26,7 +26,9 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{RoleServer, ServerHandler};
 use rustls::pki_types::CertificateDer;
+use serde::Serialize;
 use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
@@ -42,6 +44,54 @@ use crate::traffic::MeteringView;
 /// dead control plane cannot delay the call itself.
 const REANNOUNCE_BUDGET: Duration = Duration::from_secs(5);
 
+/// Where the desired state this process runs on came from (`get_status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesiredOrigin {
+    /// Fetched from the control plane (enrollment or the desired-state pull).
+    Live,
+    /// The control plane was unreachable or rejected the token; a persisted
+    /// snapshot is in use.
+    Snapshot,
+    None,
+}
+
+impl Default for DesiredOrigin {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+impl DesiredOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Snapshot => "snapshot",
+            Self::None => "none",
+        }
+    }
+}
+
+/// What `get_status` reports about the startup desired state.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DesiredView {
+    pub origin: DesiredOrigin,
+    /// When the persisted snapshot was written (`StoredDesired.at_unix`).
+    pub snapshot_at: Option<u64>,
+}
+
+/// What `get_status` reports about the listener itself: what the accept loop
+/// has seen and dropped since this process started. Not a health key — these
+/// are counters, not failure evidence for one module.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ListenerView {
+    pub active_connections: u64,
+    pub shed_total: u64,
+    pub accept_failures: u64,
+    pub handshake_timeouts: u64,
+    /// Rejections at the gate, keyed by the stable reason string.
+    pub gate_rejections: std::collections::BTreeMap<&'static str, u64>,
+}
+
 /// Everything the tool handler can observe, plus what the demo asserts on.
 pub struct ServerState {
     pub auth: Arc<AuthState>,
@@ -56,6 +106,19 @@ pub struct ServerState {
     /// means it was never attached (the dev `serve` command); `get_status`
     /// reports that as `metering_attached: false`, never as "healthy".
     metering: Option<Arc<dyn MeteringView>>,
+    /// Startup-time answer to "which desired state are we running on".
+    desired: DesiredView,
+    /// Publishable view of the frozen rotation (port + time, never the
+    /// password). Written by the rotation engine; read here without touching
+    /// `AgentState`.
+    rotation: crate::state::PendingRotationHandle,
+    /// The one origin the CORS layer answers to (config `admin_origin`).
+    admin_origin: String,
+    active_connections: AtomicU64,
+    shed_total: AtomicU64,
+    accept_failures: AtomicU64,
+    handshake_timeouts: AtomicU64,
+    gate_rejections: std::sync::Mutex<std::collections::BTreeMap<&'static str, u64>>,
 }
 
 impl ServerState {
@@ -64,6 +127,9 @@ impl ServerState {
         rotator: Arc<dyn Rotator>,
         identity: Arc<Identity>,
         metering: Option<Arc<dyn MeteringView>>,
+        desired: DesiredView,
+        rotation: crate::state::PendingRotationHandle,
+        admin_origin: String,
     ) -> Arc<Self> {
         Arc::new(Self {
             auth,
@@ -72,7 +138,58 @@ impl ServerState {
             rotator,
             identity,
             metering,
+            desired,
+            rotation,
+            admin_origin,
+            active_connections: AtomicU64::new(0),
+            shed_total: AtomicU64::new(0),
+            accept_failures: AtomicU64::new(0),
+            handshake_timeouts: AtomicU64::new(0),
+            gate_rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         })
+    }
+
+    fn count_gate_rejection(&self, reason: &'static str) {
+        let mut counts = self
+            .gate_rejections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *counts.entry(reason).or_insert(0) += 1;
+    }
+
+    fn listener_view(&self) -> ListenerView {
+        ListenerView {
+            active_connections: self.active_connections.load(Ordering::Relaxed),
+            shed_total: self.shed_total.load(Ordering::Relaxed),
+            accept_failures: self.accept_failures.load(Ordering::Relaxed),
+            handshake_timeouts: self.handshake_timeouts.load(Ordering::Relaxed),
+            gate_rejections: self
+                .gate_rejections
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        }
+    }
+
+    /// A counter guard for one served connection; the slot is returned when
+    /// the guard drops, however the task ends.
+    fn connection_opened(self: &Arc<Self>) -> ConnectionGuard {
+        self.active_connections.fetch_add(1, Ordering::Relaxed);
+        ConnectionGuard {
+            state: self.clone(),
+        }
+    }
+}
+
+struct ConnectionGuard {
+    state: Arc<ServerState>,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.state
+            .active_connections
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -146,7 +263,18 @@ impl ServerHandler for NodeAgentServer {
         // when the control plane is down, and it cannot be delayed by one.
         if name == "get_status" {
             let view = self.state.metering.as_deref();
-            return Ok(self.success(status_payload(view, &self.state.identity)));
+            let pending_rotation = *self
+                .state
+                .rotation
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            return Ok(self.success(status_payload_with_rotation(
+                view,
+                &self.state.identity,
+                self.state.desired,
+                pending_rotation,
+                self.state.listener_view(),
+            )));
         }
 
         // Heal an `active` report that never landed before doing anything else.
@@ -172,7 +300,15 @@ impl ServerHandler for NodeAgentServer {
                         let body = json!({ "ok": true, "port": port });
                         Ok(self.success(body))
                     }
-                    Err(e) => Ok(self.failure(&e)),
+                    Err(e) => {
+                        if e.reason == Some("agent_busy") {
+                            tracing::debug!(
+                                tool = "rotate_credentials",
+                                "another node operation is already running"
+                            );
+                        }
+                        Ok(self.failure(&e))
+                    }
                 }
             }
             // `request.arguments` is deliberately ignored: the target comes from
@@ -198,7 +334,11 @@ impl ServerHandler for NodeAgentServer {
 
 impl NodeAgentServer {
     fn success(&self, body: Value) -> CallToolResult {
-        *self.state.last_result.lock().expect("last_result poisoned") = Some(body.clone());
+        *self
+            .state
+            .last_result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(body.clone());
         CallToolResult::success(vec![Content::text(body.to_string())])
     }
 
@@ -213,7 +353,11 @@ impl NodeAgentServer {
             error["reason"] = json!(reason);
         }
         let body = json!({ "ok": false, "error": error });
-        *self.state.last_result.lock().expect("last_result poisoned") = Some(body.clone());
+        *self
+            .state
+            .last_result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(body.clone());
         CallToolResult::error(vec![Content::text(body.to_string())])
     }
 }
@@ -226,7 +370,23 @@ impl NodeAgentServer {
 ///
 /// `cert` is null until the leaf came from the current root: a legacy
 /// self-signed node must not advertise its own expiry (`agent-health.md` §3.3).
-fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> Value {
+/// Test shorthand: the status body with nothing frozen.
+#[cfg(test)]
+fn status_payload(
+    metering: Option<&dyn MeteringView>,
+    identity: &Identity,
+    desired: DesiredView,
+) -> Value {
+    status_payload_with_rotation(metering, identity, desired, None, ListenerView::default())
+}
+
+fn status_payload_with_rotation(
+    metering: Option<&dyn MeteringView>,
+    identity: &Identity,
+    desired: DesiredView,
+    pending_rotation: Option<crate::state::PendingRotationView>,
+    listener: ListenerView,
+) -> Value {
     let metering_json = match metering.and_then(|view| view.status()) {
         Some(status) => json!({
             "counter_last": status.state.counter_last,
@@ -294,23 +454,70 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
         // current / legacy / broken: `cert: null` alone cannot say which.
         "cert_state": cert_state.as_str(),
         "cert": cert,
+        // Why replacement failed must not depend on the `cert` block existing:
+        // a legacy or broken node has no block, and migration failure is
+        // exactly the case an operator needs to see.
+        "cert_renewal_failures": identity.renewal_failures(),
+        "cert_last_renewal_error": identity.last_renewal_error(),
+        // Which desired state this process runs on, and when the fallback
+        // snapshot was written. Both unconditional: "none" is an answer too.
+        "desired_source": desired.origin.as_str(),
+        "desired_at": desired.snapshot_at,
+        // A rotation that is applied but not yet acknowledged. Port and time
+        // only: the password never leaves the frozen report on disk.
+        "pending_rotation": pending_rotation,
+        // Counters of the accept loop and the auth gate; not a health key.
+        "listener": listener,
         "health": health,
     })
 }
 
-/// Number of `tools/call` messages in a JSON-RPC body. Batches are counted too,
-/// so an array cannot smuggle a tool call past the jti gate. Non-JSON returns
-/// `Err`, and the caller lets the MCP service produce the protocol error.
-pub fn count_tool_calls(bytes: &[u8]) -> Result<usize, ()> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| ())?;
-    let is_tool_call = |v: &Value| v.get("method").and_then(|m| m.as_str()) == Some("tools/call");
-    Ok(match value {
-        Value::Array(items) => items.iter().filter(|v| is_tool_call(v)).count(),
-        Value::Object(obj) => usize::from(
-            obj.get("method").and_then(|m| m.as_str()) == Some("tools/call"),
-        ),
-        _ => 0,
-    })
+/// One parse of the JSON-RPC body, shared by request logging, the tool gate and
+/// the batch rejection. A batch (array) is rejected outright: naming and
+/// counting a batch from two different parses is how an array could one day
+/// slip two tool calls past the jti gate.
+#[derive(Debug, Default)]
+struct BodySummary {
+    method: String,
+    tool: String,
+    tool_calls: usize,
+    batch: bool,
+}
+
+fn summarise_body(bytes: &[u8]) -> BodySummary {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return BodySummary {
+            method: "<unparsed>".to_string(),
+            ..BodySummary::default()
+        };
+    };
+    match value {
+        Value::Array(_) => BodySummary {
+            batch: true,
+            ..BodySummary::default()
+        },
+        Value::Object(obj) => {
+            let method = obj
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let tool = obj
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let tool_calls = usize::from(method == "tools/call");
+            BodySummary {
+                method,
+                tool,
+                tool_calls,
+                batch: false,
+            }
+        }
+        _ => BodySummary::default(),
+    }
 }
 
 fn reject_host() -> Response {
@@ -324,7 +531,7 @@ fn reject_host() -> Response {
 fn reject_batch() -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(json!({ "error": "batch_tool_calls_rejected" })),
+        Json(json!({ "error": "batch_rejected" })),
     )
         .into_response()
 }
@@ -332,6 +539,8 @@ fn reject_batch() -> Response {
 /// The ticket is valid but its key does not cover this tool (an ops ticket
 /// asking for a write). 403, not 401: the credential is fine, the action is not.
 fn reject_tool(tool: &str) -> Response {
+    // The name is caller-controlled; echo at most a short label.
+    let tool: String = tool.chars().take(64).collect();
     (
         StatusCode::FORBIDDEN,
         Json(json!({ "error": "forbidden", "reason": "tool_not_permitted", "tool": tool })),
@@ -352,52 +561,6 @@ fn reject(err: AuthError) -> Response {
     resp
 }
 
-/// Method and tool name of a JSON-RPC body, for request logging. Batches keep
-/// every method; the tool is the first `params.name`.
-fn jsonrpc_call_summary(bytes: &[u8]) -> (String, String) {
-    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
-        return ("<unparsed>".to_string(), String::new());
-    };
-    let method_of = |v: &Value| {
-        v.get("method")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_default()
-    };
-    let tool_of = |v: &Value| {
-        v.get("params")
-            .and_then(|p| p.get("name"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_default()
-    };
-    match value {
-        Value::Array(items) => {
-            let methods: Vec<String> = items.iter().map(method_of).filter(|m| !m.is_empty()).collect();
-            let tool = items.iter().find_map(|v| {
-                let t = tool_of(v);
-                (!t.is_empty()).then_some(t)
-            });
-            (methods.join(","), tool.unwrap_or_default())
-        }
-        Value::Object(obj) => {
-            let method = obj
-                .get("method")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let tool = obj
-                .get("params")
-                .and_then(|p| p.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            (method, tool)
-        }
-        _ => (String::new(), String::new()),
-    }
-}
-
 /// Runs before the MCP service: verifies the token on every request, and
 /// consumes the jti exactly when a `tools/call` is about to reach the handler.
 async fn auth_gate(
@@ -416,6 +579,7 @@ async fn auth_gate(
     // rmcp's static Host check is disabled; this one follows the dynamic
     // allow-list (it can learn the public IP after startup).
     if !state.identity.host_allowed((!host.is_empty()).then_some(host.as_str())) {
+        state.count_gate_rejection("host_not_allowed");
         tracing::warn!(
             host = %host,
             method = "-",
@@ -433,6 +597,7 @@ async fn auth_gate(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
     let Some(token) = token else {
+        state.count_gate_rejection(AuthError::Missing.code());
         tracing::warn!(
             method = "-",
             decision = "rejected",
@@ -446,6 +611,7 @@ async fn auth_gate(
         Ok(p) => p,
         Err(e) => {
             let reason = e.code();
+            state.count_gate_rejection(reason);
             tracing::warn!(
                 method = "-",
                 decision = "rejected",
@@ -465,6 +631,7 @@ async fn auth_gate(
     let bytes: Bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(b) => b,
         Err(_) => {
+            state.count_gate_rejection("unreadable_body");
             tracing::warn!(
                 method = "-",
                 decision = "rejected",
@@ -479,31 +646,40 @@ async fn auth_gate(
                 .into_response();
         }
     };
-    let (method, tool) = jsonrpc_call_summary(&bytes);
-    let tool = if tool.is_empty() { "-".to_string() } else { tool };
-
-    let tool_calls = count_tool_calls(&bytes).unwrap_or(0);
-    if tool_calls > 1 {
-        // One token authorizes at most one tool execution; a batch with several
-        // tools/call would execute them all under a single jti.
+    let summary = summarise_body(&bytes);
+    if summary.batch {
+        // A JSON-RPC batch could carry several tool calls under one jti.
+        state.count_gate_rejection("batch_rejected");
         tracing::warn!(
-            method = %method,
-            tool = %tool,
-            tool_calls,
+            method = "-",
             decision = "rejected",
-            reason = "batch_tool_calls_rejected",
+            reason = "batch_rejected",
             elapsed_ms = started.elapsed().as_millis(),
             "mcp request"
         );
         return reject_batch();
     }
+    let method = if summary.method.is_empty() {
+        "-".to_string()
+    } else {
+        summary.method
+    };
+    let tool = if summary.tool.is_empty() {
+        "-".to_string()
+    } else {
+        summary.tool
+    };
+    // The name is caller-controlled; the log line gets a short label only.
+    let tool_label: String = tool.chars().take(64).collect();
+    let tool_calls = summary.tool_calls;
     if tool_calls == 1 {
         // An ops ticket is allowed to handshake like any client, but its keys'
         // allowlist stops at read-only tools. Refuse before consuming anything.
         if !capability.allows(&tool) {
+            state.count_gate_rejection("tool_not_permitted");
             tracing::warn!(
                 method = %method,
-                tool = %tool,
+                tool = %tool_label,
                 capability = capability.as_str(),
                 decision = "rejected",
                 reason = "tool_not_permitted",
@@ -517,9 +693,10 @@ async fn auth_gate(
         if capability.consumes_jti() {
             if let Err(e) = state.auth.consume_jti(&payload) {
                 let reason = e.code();
+                state.count_gate_rejection(reason);
                 tracing::warn!(
                     method = %method,
-                    tool = %tool,
+                    tool = %tool_label,
                     capability = capability.as_str(),
                     decision = "rejected",
                     reason,
@@ -536,7 +713,7 @@ async fn auth_gate(
         .await;
     tracing::info!(
         method = %method,
-        tool = %tool,
+        tool = %tool_label,
         capability = capability.as_str(),
         decision = "allowed",
         status = resp.status().as_u16(),
@@ -546,9 +723,6 @@ async fn auth_gate(
     resp
 }
 
-/// 运维看板是浏览器直连节点，所以必须回 CORS。只放行这一个源：精确比较，
-/// 不做前缀/正则；其他 Origin 一个头都不加（浏览器那边自然读不到响应）。
-const ADMIN_ORIGIN: &str = "https://veyl-admin.ribencong.workers.dev";
 const CORS_ALLOW_HEADERS: &str =
     "authorization, content-type, accept, mcp-protocol-version, mcp-session-id";
 
@@ -557,21 +731,25 @@ const CORS_ALLOW_HEADERS: &str =
 ///
 /// 它只加头，不放宽任何鉴权：非 OPTIONS 的请求原样交给 `auth_gate`，
 /// 没有票照样 401；允许源的 401 也会带 ACAO，浏览器才能把「没授权」读给页面。
-async fn cors(req: Request<Body>, next: Next) -> Response {
+async fn cors(
+    State(state): State<Arc<ServerState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
     let allowed = req
         .headers()
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
-        == Some(ADMIN_ORIGIN);
+        == Some(state.admin_origin.as_str());
+    let origin = HeaderValue::try_from(state.admin_origin.as_str()).ok();
 
     if allowed && req.method() == Method::OPTIONS {
         let mut res = Response::new(Body::empty());
         *res.status_mut() = StatusCode::NO_CONTENT;
         let headers = res.headers_mut();
-        headers.insert(
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            HeaderValue::from_static(ADMIN_ORIGIN),
-        );
+        if let Some(origin) = origin.clone() {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        }
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
             HeaderValue::from_static("POST, OPTIONS"),
@@ -594,12 +772,40 @@ async fn cors(req: Request<Body>, next: Next) -> Response {
         .append(header::VARY, HeaderValue::from_static("Origin"));
     if allowed {
         // 故意不发 Access-Control-Allow-Credentials：票走 Authorization 头，不用 cookie。
-        res.headers_mut().insert(
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            HeaderValue::from_static(ADMIN_ORIGIN),
-        );
+        if let Some(origin) = origin {
+            res.headers_mut()
+                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        }
     }
     res
+}
+
+/// Reject an `admin_origin` that could never work as a CORS origin: it has to
+/// be one header value, parse as a bare origin (no path, query or fragment),
+/// carry a scheme, and be `https` (plain `http` only for loopback, where a dev
+/// console runs beside the agent). A bad value at startup is an explicit error
+/// rather than every preflight silently failing.
+pub(crate) fn validate_admin_origin(origin: &str) -> Result<()> {
+    let invalid = || anyhow::anyhow!("admin_origin `{origin}` is not a usable CORS origin");
+    HeaderValue::try_from(origin).map_err(|_| invalid())?;
+    let uri: axum::http::Uri = origin.parse().map_err(|_| invalid())?;
+    let (Some(scheme), Some(host)) = (uri.scheme_str(), uri.host()) else {
+        return Err(invalid());
+    };
+    // `Uri::host` keeps the brackets around an IPv6 literal.
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    // Exact host match: a prefix check would let `localhost.evil.com` through.
+    let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1");
+    if scheme != "https" && !(scheme == "http" && loopback) {
+        return Err(invalid());
+    }
+    if uri.path() != "/" || uri.query().is_some() || origin.contains('#') {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 pub fn mcp_router(state: Arc<ServerState>) -> Router {
@@ -624,9 +830,9 @@ pub fn mcp_router(state: Arc<ServerState>) -> Router {
 
     Router::new()
         .nest_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(state, auth_gate))
+        .layer(middleware::from_fn_with_state(state.clone(), auth_gate))
         // 后加的 layer 在外层：CORS 必须先于 auth_gate 看到请求，否则预检过不去。
-        .layer(middleware::from_fn(cors))
+        .layer(middleware::from_fn_with_state(state, cors))
 }
 
 pub async fn serve(
@@ -636,12 +842,10 @@ pub async fn serve(
 ) -> Result<()> {
     let mut acceptors = TlsAcceptorCache::new(state.identity.clone())?;
     let addr = listener.local_addr()?;
-    let router = mcp_router(state);
+    let router = mcp_router(state.clone());
     // One slot per served connection, so an unauthenticated flood of half-open
     // sockets cannot exhaust the process's FDs and restart it.
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let mut shed: u64 = 0;
-    let mut accept_failures: u64 = 0;
 
     tracing::info!(addr = %addr, "TLS MCP server listening");
     loop {
@@ -651,24 +855,25 @@ pub async fn serve(
                 let (tcp, peer) = match accepted {
                     Ok(pair) => pair,
                     Err(e) => {
-                        accept_failures += 1;
+                        let failures =
+                            state.accept_failures.fetch_add(1, Ordering::Relaxed) + 1;
                         // A sustained EMFILE retries every 100ms; unthrottled
                         // that is ten lines a second per failing accept.
-                        if flood_log(accept_failures) {
+                        if flood_log(failures) {
                             tracing::warn!(
                                 error = %e,
-                                failures = accept_failures,
+                                failures,
                                 "accept failed; retrying"
                             );
                         }
-                        tokio::time::sleep(accept_retry_delay(&e)).await;
+                        tokio::time::sleep(accept_retry_delay()).await;
                         continue;
                     }
                 };
                 // Never wait for a slot: a flood that fills the ceiling would
                 // otherwise stall the accept loop itself.
                 let Some(permit) = try_slot(&slots) else {
-                    shed += 1;
+                    let shed = state.shed_total.fetch_add(1, Ordering::Relaxed) + 1;
                     if flood_log(shed) {
                         tracing::warn!(
                             %peer,
@@ -689,34 +894,91 @@ pub async fn serve(
                     }
                 };
                 let router = router.clone();
+                let state = state.clone();
                 tokio::spawn(async move {
                     // Holding the permit in the task releases the slot however
                     // this ends, a handshake timeout included.
                     let _permit = permit;
+                    let _guard = state.connection_opened();
                     let handshake =
                         tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await;
                     match handshake {
                         Ok(Ok(stream)) => {
-                            let io = TokioIo::new(stream);
-                            let svc = TowerToHyperService::new(router);
-                            if let Err(e) = auto::Builder::new(TokioExecutor::new())
-                                .serve_connection_with_upgrades(io, svc)
-                                .await
-                            {
-                                tracing::warn!(error = %e, "connection error");
-                            }
+                            serve_http(stream, router, FIRST_REQUEST_TIMEOUT).await;
                         }
                         Ok(Err(e)) => tracing::warn!(error = %e, "TLS accept error"),
-                        Err(_) => tracing::warn!(
-                            %peer,
-                            "TLS handshake timed out; dropping the connection"
-                        ),
+                        Err(_) => {
+                            state.handshake_timeouts.fetch_add(1, Ordering::Relaxed);
+                            tracing::warn!(
+                                %peer,
+                                "TLS handshake timed out; dropping the connection"
+                            );
+                        }
                     }
                 });
             }
         }
     }
     Ok(())
+}
+
+/// Set up the HTTP server exactly as `serve` uses it. Once a request has been
+/// dispatched, hyper closes the connection when the next request head does not
+/// arrive within `header_timeout` — that also covers a keep-alive connection
+/// that goes idle, so its slot comes back too.
+fn connection_builder(header_timeout: Duration) -> auto::Builder<TokioExecutor> {
+    let mut builder = auto::Builder::new(TokioExecutor::new());
+    // The header timeout needs a timer; without one hyper never fires it.
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(header_timeout);
+    builder
+}
+
+/// Serve one accepted connection. A peer that never gets a request to the
+/// router within `first_request_timeout` is dropped; once a request arrives the
+/// connection is served normally (hyper's header timeout still closes it when
+/// it goes idle between requests).
+///
+/// The signal is the first *dispatched request*, not the first byte: hyper-util
+/// sniffs the HTTP version and waits for a full 24 bytes with no timer, so a
+/// peer that sends `P` and then goes silent would otherwise hold its slot
+/// forever, and the h1 header timeout only starts after dispatch.
+async fn serve_http<I>(io: I, router: Router, first_request_timeout: Duration)
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let arrived = Arc::new(AtomicBool::new(false));
+    let flag = arrived.clone();
+    let router = router.layer(middleware::from_fn(move |req, next: Next| {
+        let flag = flag.clone();
+        async move {
+            flag.store(true, Ordering::Relaxed);
+            next.run(req).await
+        }
+    }));
+    let io = TokioIo::new(io);
+    let service = TowerToHyperService::new(router);
+    let builder = connection_builder(FIRST_REQUEST_TIMEOUT);
+    let mut served = Box::pin(builder.serve_connection_with_upgrades(io, service));
+    tokio::select! {
+        result = &mut served => {
+            if let Err(e) = result {
+                tracing::warn!(error = %e, "connection error");
+            }
+        }
+        _ = tokio::time::sleep(first_request_timeout) => {
+            if arrived.load(Ordering::Relaxed) {
+                // A real client that is just idle between requests.
+                if let Err(e) = served.await {
+                    tracing::warn!(error = %e, "connection error");
+                }
+            } else {
+                tracing::warn!("no request within the timeout; dropping the connection");
+            }
+        }
+    }
 }
 
 /// Ceiling on simultaneously served connections. Far above real use (the
@@ -729,11 +991,20 @@ const MAX_CONNECTIONS: usize = 256;
 /// enough that a half-open flood cannot park slots for long.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A connection that completes the TLS handshake but never gets a request to
+/// the router is closed after this long, so the slot comes back too.
+///
+/// This build has no `h2` feature, so hyper-util rejects an h2 preface outright;
+/// that guarantee comes from the feature being off, not from this guard. If h2
+/// is ever enabled, re-check whether a held-open h2 connection needs its own
+/// timeout.
+const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Pause after a failed `accept`. EMFILE/ENFILE is exactly the flood this loop
 /// must survive, and every other accept error is transient too, so none of
 /// them may end the loop — returning Err would restart the process and drop
 /// every live connection. Only `ct.cancelled()` breaks it (a separate arm).
-fn accept_retry_delay(_error: &std::io::Error) -> Duration {
+fn accept_retry_delay() -> Duration {
     Duration::from_millis(100)
 }
 
@@ -798,6 +1069,9 @@ pub async fn bind(addr: SocketAddr) -> Result<TcpListener> {
 mod tests {
     use super::*;
 
+    /// The configured default; tests that do not exercise `admin_origin` use it.
+    const ADMIN_ORIGIN: &str = crate::config::DEFAULT_ADMIN_ORIGIN;
+
     fn identity_for_status(name: &str) -> (std::path::PathBuf, Identity) {
         let dir = std::env::temp_dir().join(format!(
             "veyl-agent-status-{name}-{}-{}",
@@ -813,27 +1087,31 @@ mod tests {
     }
 
     #[test]
-    fn counts_tool_calls_in_single_and_batch_bodies() {
-        assert_eq!(
-            count_tool_calls(br#"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#).unwrap(),
-            1
+    fn one_body_parse_feeds_logging_the_gate_and_the_batch_rejection() {
+        let call = summarise_body(
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status"}}"#,
         );
-        assert_eq!(
-            count_tool_calls(br#"{"jsonrpc":"2.0","method":"tools/list"}"#).unwrap(),
-            0
-        );
-        let batch = br#"[
+        assert_eq!(call.method, "tools/call");
+        assert_eq!(call.tool, "get_status");
+        assert_eq!(call.tool_calls, 1);
+        assert!(!call.batch);
+
+        let list = summarise_body(br#"{"jsonrpc":"2.0","method":"tools/list"}"#);
+        assert_eq!(list.tool_calls, 0);
+        assert!(!list.batch);
+
+        let batch = summarise_body(
+            br#"[
             {"jsonrpc":"2.0","method":"tools/call"},
             {"jsonrpc":"2.0","method":"tools/call"}
-        ]"#;
-        assert_eq!(count_tool_calls(batch).unwrap(), 2);
-        let mixed = br#"[
-            {"jsonrpc":"2.0","method":"tools/call"},
-            {"jsonrpc":"2.0","method":"initialize"}
-        ]"#;
-        assert_eq!(count_tool_calls(mixed).unwrap(), 1);
-        assert_eq!(count_tool_calls(b"not json"), Err(()));
-        assert_eq!(count_tool_calls(b"42").unwrap(), 0);
+        ]"#,
+        );
+        assert!(batch.batch, "an array is rejected before any counting");
+
+        let junk = summarise_body(b"not json");
+        assert_eq!(junk.method, "<unparsed>");
+        assert_eq!(junk.tool_calls, 0);
+        assert!(!junk.batch);
     }
 
     /// A rotator that counts calls: proves whether the write tool body ran.
@@ -913,7 +1191,7 @@ mod tests {
         let auth = AuthState::new(business.verifying_key(), "srv_1");
         let rotator = Arc::new(CountingRotator::default());
         let (_dir, identity) = identity_for_status(name);
-        let state = ServerState::new(Arc::new(auth), rotator, Arc::new(identity), None);
+        let state = ServerState::new(Arc::new(auth), rotator, Arc::new(identity), None, DesiredView::default(), Default::default(), crate::config::DEFAULT_ADMIN_ORIGIN.into());
         (mcp_router(state), business)
     }
 
@@ -1031,6 +1309,33 @@ mod tests {
         }
     }
 
+    /// 配置里的 admin_origin 启动时就要能当 CORS 源用，不能等每个预检都静默失败。
+    #[test]
+    fn admin_origin_is_validated_at_startup() {
+        assert!(validate_admin_origin("https://veyl-admin.ribencong.workers.dev").is_ok());
+        // 本机开发的控制台跑在 http 上，只有回环地址放行。
+        assert!(validate_admin_origin("http://localhost:5173").is_ok());
+        assert!(validate_admin_origin("http://127.0.0.1:8788").is_ok());
+        assert!(validate_admin_origin("http://[::1]:8788").is_ok());
+        for bad in [
+            "",
+            "veyl-admin.ribencong.workers.dev",
+            "http://veyl-admin.ribencong.workers.dev",
+            // A prefix check would let these through; the host is not loopback.
+            "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com",
+            "https://veyl-admin.ribencong.workers.dev/path",
+            "https://veyl-admin.ribencong.workers.dev?x=1",
+            "https://veyl-admin.ribencong.workers.dev#x",
+            "ftp://veyl-admin.ribencong.workers.dev",
+        ] {
+            assert!(
+                validate_admin_origin(bad).is_err(),
+                "`{bad}` 不该被当成可用的 CORS 源"
+            );
+        }
+    }
+
     /// CORS 只加头，不放宽鉴权：没票仍然 401，只是允许源能读到这个 401。
     #[tokio::test]
     async fn the_admin_origin_gets_cors_headers_without_loosening_auth() {
@@ -1080,7 +1385,7 @@ mod tests {
             .with_ops_key(Some(ops.verifying_key()));
         let rotator = Arc::new(CountingRotator::default());
         let (dir, identity) = identity_for_status("dual-key");
-        let state = ServerState::new(Arc::new(auth), rotator.clone(), Arc::new(identity), None);
+        let state = ServerState::new(Arc::new(auth), rotator.clone(), Arc::new(identity), None, DesiredView::default(), Default::default(), crate::config::DEFAULT_ADMIN_ORIGIN.into());
         let router = mcp_router(state);
 
         // A business ticket reaches the write tool.
@@ -1132,20 +1437,303 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[test]
-    fn call_summary_reports_method_and_tool() {        let (method, tool) = jsonrpc_call_summary(
-            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rotate_credentials","arguments":{}}}"#,
+    /// A gate router plus the business key, for the route-level cases below.
+    fn gate_fixture(
+        name: &str,
+    ) -> (
+        Router,
+        Arc<ServerState>,
+        ed25519_dalek::SigningKey,
+        std::path::PathBuf,
+    ) {
+        let business = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+        let auth = AuthState::new(business.verifying_key(), "srv_1");
+        let rotator = Arc::new(CountingRotator::default());
+        let (dir, identity) = identity_for_status(name);
+        let state = ServerState::new(
+            Arc::new(auth),
+            rotator,
+            Arc::new(identity),
+            None,
+            DesiredView::default(),
+            Default::default(),
+            ADMIN_ORIGIN.into(),
         );
-        assert_eq!(method, "tools/call");
-        assert_eq!(tool, "rotate_credentials");
+        (mcp_router(state.clone()), state, business, dir)
+    }
 
-        let (method, tool) =
-            jsonrpc_call_summary(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#);
-        assert_eq!(method, "initialize");
-        assert!(tool.is_empty());
+    fn post_body(host: &str, token: Option<&str>, body: &str) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("host", host)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream");
+        if let Some(token) = token {
+            builder = builder.header("authorization", format!("Bearer {token}"));
+        }
+        builder.body(Body::from(body.to_string())).unwrap()
+    }
 
-        let (method, _) = jsonrpc_call_summary(br#"not json"#);
-        assert_eq!(method, "<unparsed>");
+    #[tokio::test]
+    async fn a_wrong_host_is_refused_before_the_ticket_is_read() {
+        use tower::ServiceExt as _;
+        let (router, state, business, dir) = gate_fixture("wrong-host");
+        let resp = router
+            .oneshot(post_body(
+                "evil.example.com",
+                Some(&ticket(&business, "h1", 60)),
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "host_not_allowed");
+        assert_eq!(
+            state.listener_view().gate_rejections.get("host_not_allowed"),
+            Some(&1)
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_json_rpc_batch_is_rejected_outright() {
+        use tower::ServiceExt as _;
+        let (router, state, business, dir) = gate_fixture("batch-body");
+        let resp = router
+            .oneshot(post_body(
+                "localhost",
+                Some(&ticket(&business, "b1", 60)),
+                r#"[
+                    {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status"}},
+                    {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_status"}}
+                ]"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "batch_rejected");
+        assert_eq!(
+            state.listener_view().gate_rejections.get("batch_rejected"),
+            Some(&1),
+            "a refused batch is a gate rejection like any other"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn an_expired_ticket_is_refused() {
+        use tower::ServiceExt as _;
+        let (router, state, business, dir) = gate_fixture("expired-ticket");
+        let expired = crate::auth::mint_token(
+            &business,
+            "srv_1",
+            "x1",
+            crate::auth::now_unix().saturating_sub(31),
+        );
+        let resp = router
+            .oneshot(post_body(
+                "localhost",
+                Some(&expired),
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["reason"], "expired");
+        drop(state);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn initialize_without_a_ticket_is_refused() {
+        use tower::ServiceExt as _;
+        let (router, _state, _business, dir) = gate_fixture("initialize-no-ticket");
+        let resp = router
+            .oneshot(post_body(
+                "localhost",
+                None,
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_replayed_tool_call_is_refused_and_counted() {
+        use tower::ServiceExt as _;
+        let (router, state, business, dir) = gate_fixture("replayed-ticket");
+        let token = ticket(&business, "r1", 60);
+        let first = router
+            .clone()
+            .oneshot(tool_call_request(&token, "get_status"))
+            .await
+            .unwrap();
+        assert_ne!(first.status(), StatusCode::UNAUTHORIZED);
+        let second = router
+            .oneshot(tool_call_request(&token, "get_status"))
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::UNAUTHORIZED);
+        let body = axum::body::to_bytes(second.into_body(), 1 << 20).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["reason"], "replayed");
+        assert_eq!(
+            state.listener_view().gate_rejections.get("replayed"),
+            Some(&1)
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn an_ops_ticket_cannot_upgrade_singbox() {
+        use tower::ServiceExt as _;
+        let ops = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+        let (dir, identity) = identity_for_status("ops-upgrade");
+        let auth = AuthState::new(
+            ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng).verifying_key(),
+            "srv_1",
+        )
+        .with_ops_key(Some(ops.verifying_key()));
+        let state = ServerState::new(
+            Arc::new(auth),
+            Arc::new(CountingRotator::default()),
+            Arc::new(identity),
+            None,
+            DesiredView::default(),
+            Default::default(),
+            ADMIN_ORIGIN.into(),
+        );
+        let router = mcp_router(state);
+        let resp = router
+            .oneshot(tool_call_request(&ticket(&ops, "o1", 3600), "upgrade_singbox"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn connection_slots_are_counted_and_returned() {
+        let (_router, state, _business, dir) = gate_fixture("connection-slots");
+        assert_eq!(state.listener_view().active_connections, 0);
+        {
+            let _guard = state.connection_opened();
+            assert_eq!(state.listener_view().active_connections, 1);
+        }
+        assert_eq!(
+            state.listener_view().active_connections,
+            0,
+            "the slot comes back when the connection ends"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A plain router with no gate: the serve loop is what these tests cover.
+    fn bare_router() -> Router {
+        Router::new().route("/mcp", axum::routing::post(|| async { "ok" }))
+    }
+
+    /// Serve exactly one accepted connection with a short first-request timeout.
+    async fn serve_one(router: Router, timeout: Duration) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            serve_http(tcp, router, timeout).await;
+        });
+        addr
+    }
+
+    async fn assert_closed_without_a_request(send: &[u8], why: &str) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let addr = serve_one(bare_router(), Duration::from_millis(100)).await;
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        if !send.is_empty() {
+            tcp.write_all(send).await.unwrap();
+        }
+        let closed = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut buf = [0u8; 1];
+            while let Ok(n) = tcp.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(closed.is_ok(), "{why}: must be closed, not parked");
+    }
+
+    #[tokio::test]
+    async fn a_connection_with_no_request_is_dropped_after_the_timeout() {
+        // Silent from the start.
+        assert_closed_without_a_request(b"", "a silent connection").await;
+        // The first byte alone is not a request: hyper-util's version sniff
+        // waits for 24 bytes with no timer, so this used to hold the slot.
+        assert_closed_without_a_request(b"P", "a connection that sent one byte").await;
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_sent_a_request_is_not_killed_by_the_timeout() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let addr = serve_one(bare_router(), Duration::from_millis(100)).await;
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request =
+            "POST /mcp HTTP/1.1\r\nHost: agent\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
+        tcp.write_all(request.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 1024];
+        let n = tokio::time::timeout(Duration::from_secs(2), tcp.read(&mut buf))
+            .await
+            .expect("the first response must arrive")
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&buf[..n]).contains("200"),
+            "the first request must be served"
+        );
+
+        // Well past the first-request timeout the connection must still work;
+        // a real client is idle between requests, not dead.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tcp.write_all(request.as_bytes()).await.unwrap();
+        let n = tokio::time::timeout(Duration::from_secs(2), tcp.read(&mut buf))
+            .await
+            .expect("the idle keep-alive connection must not have been dropped")
+            .unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("200"));
+    }
+
+    #[test]
+    fn get_status_reports_the_listener_counters() {
+        let (dir, identity) = identity_for_status("listener-view");
+        let mut rejections = std::collections::BTreeMap::new();
+        rejections.insert("replayed", 2u64);
+        let body = status_payload_with_rotation(
+            None,
+            &identity,
+            DesiredView::default(),
+            None,
+            ListenerView {
+                active_connections: 3,
+                shed_total: 4,
+                accept_failures: 5,
+                handshake_timeouts: 6,
+                gate_rejections: rejections,
+            },
+        );
+        assert_eq!(body["listener"]["active_connections"], 3);
+        assert_eq!(body["listener"]["shed_total"], 4);
+        assert_eq!(body["listener"]["accept_failures"], 5);
+        assert_eq!(body["listener"]["handshake_timeouts"], 6);
+        assert_eq!(body["listener"]["gate_rejections"]["replayed"], 2);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[derive(Debug)]
@@ -1250,6 +1838,224 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A fake control plane: signs the CSR with a throwaway CA, or fails on
+    /// demand. No network, no clock dependence.
+    struct CsrSigner {
+        failing: std::sync::atomic::AtomicBool,
+    }
+
+    impl CsrSigner {
+        fn ok() -> Self {
+            Self {
+                failing: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+
+        fn failing() -> Self {
+            Self {
+                failing: std::sync::atomic::AtomicBool::new(true),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::agent::CertIssuer for CsrSigner {
+        async fn request_cert(
+            &self,
+            _server_token: &str,
+            csr_b64: &str,
+        ) -> std::result::Result<crate::control::IssuedCert, crate::control::CertError> {
+            if self.failing.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(crate::control::CertError::Transport(
+                    "injected failure".to_string(),
+                ));
+            }
+            use base64::Engine as _;
+            let der = base64::engine::general_purpose::STANDARD
+                .decode(csr_b64)
+                .unwrap();
+            let (cert_pem, ca_pem) = cert::dev_sign_csr(&der).unwrap();
+            Ok(crate::control::IssuedCert {
+                cert_pem,
+                ca_pem,
+                not_after: None,
+            })
+        }
+    }
+
+    fn tls_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-agent-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A loaded identity whose disk leaf is inside the 30-day renewal window,
+    /// with memory still holding the fingerprint it loaded.
+    fn renewing_identity(name: &str) -> (std::path::PathBuf, std::sync::Arc<Identity>) {
+        crate::init_crypto_provider();
+        let dir = tls_dir(name);
+        cert::ensure_dev_certs(&dir, &[]).unwrap();
+        let identity = std::sync::Arc::new(Identity::load(&dir, &[], None).unwrap());
+        let req = cert::request_leaf(&identity.cert_hosts()).unwrap();
+        let (cert_pem, ca_pem) = cert::dev_sign(&req).unwrap();
+        let not_after = crate::auth::now_unix() as i64 + 29 * 86_400;
+        cert::install_leaf(&dir, &req, &cert_pem, &ca_pem, Some(not_after)).unwrap();
+        assert!(identity.needs_new_cert(), "the leaf is inside the window");
+        (dir, identity)
+    }
+
+    #[tokio::test]
+    async fn a_renewal_round_installs_and_serves_the_new_leaf() {
+        let (dir, identity) = renewing_identity("tls-renew-roundtrip");
+        let old = identity.leaf_fingerprint();
+        let mut cache = TlsAcceptorCache::new(identity.clone()).unwrap();
+
+        assert!(crate::agent::ensure_leaf(&identity, &CsrSigner::ok(), "agt_test").await);
+
+        assert!(!identity.needs_new_cert());
+        assert_ne!(identity.leaf_fingerprint(), old);
+        assert_eq!(identity.renewal_failures(), 0);
+        assert_eq!(
+            accept_once(&mut cache).await,
+            identity.leaf_fingerprint(),
+            "the client sees the new leaf"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_failed_renewal_keeps_serving_and_recovers() {
+        let (dir, identity) = renewing_identity("tls-renew-recovery");
+        let mut cache = TlsAcceptorCache::new(identity.clone()).unwrap();
+        let served = accept_once(&mut cache).await;
+
+        let error = crate::agent::issue_leaf(&identity, &CsrSigner::failing(), "agt_test")
+            .await
+            .unwrap_err();
+        assert!(error.1.contains("injected failure"), "{error:?}");
+        assert_eq!(identity.renewal_failures(), 1);
+        assert!(identity.last_renewal_error().is_some());
+        assert!(identity.servable(), "the leaf already on disk still serves");
+        assert_eq!(
+            accept_once(&mut cache).await,
+            served,
+            "a failed renewal must not disturb the served leaf"
+        );
+
+        assert!(crate::agent::ensure_leaf(&identity, &CsrSigner::ok(), "agt_test").await);
+        assert_eq!(identity.renewal_failures(), 0);
+        assert_eq!(identity.last_renewal_error(), None);
+        assert_ne!(accept_once(&mut cache).await, served);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn syncing_the_leaf_from_disk_changes_what_handshakes_see() {
+        crate::init_crypto_provider();
+        let dir = tls_dir("tls-sync-bridge");
+        cert::ensure_dev_certs(&dir, &[]).unwrap();
+        let identity = std::sync::Arc::new(Identity::load(&dir, &[], None).unwrap());
+        let mut cache = TlsAcceptorCache::new(identity.clone()).unwrap();
+        let before = accept_once(&mut cache).await;
+
+        // The install lands on disk; the reload that should follow it failed.
+        let req = cert::request_leaf(&identity.cert_hosts()).unwrap();
+        let (cert_pem, ca_pem) = cert::dev_sign(&req).unwrap();
+        cert::install_leaf(&dir, &req, &cert_pem, &ca_pem, None).unwrap();
+        assert_eq!(
+            accept_once(&mut cache).await,
+            before,
+            "the cache is keyed on memory, not the disk"
+        );
+
+        assert!(identity.sync_from_disk().unwrap());
+        let after = accept_once(&mut cache).await;
+        assert_ne!(after, before, "self-healing changes what is served");
+        assert_eq!(after, identity.leaf_fingerprint());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn permissive_client() -> (
+        tokio_rustls::TlsConnector,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(CaptureCert(seen.clone())))
+            .with_no_client_auth();
+        (
+            tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)),
+            seen,
+        )
+    }
+
+    #[tokio::test]
+    async fn replacing_the_leaf_does_not_disturb_an_established_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        crate::init_crypto_provider();
+        let dir = tls_dir("tls-live-connection");
+        cert::ensure_dev_certs(&dir, &[]).unwrap();
+        let identity = std::sync::Arc::new(Identity::load(&dir, &[], None).unwrap());
+        let mut cache = TlsAcceptorCache::new(identity.clone()).unwrap();
+
+        // One server that completes the handshake once and then echoes bytes
+        // for as long as the connection stays up.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let acceptor = cache.acceptor().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(tcp).await.unwrap();
+            loop {
+                let mut buf = [0u8; 1];
+                if tls.read_exact(&mut buf).await.is_err() {
+                    break;
+                }
+                if tls.write_all(&buf).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let (connector, _seen) = permissive_client();
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut live = connector.connect(name, tcp).await.unwrap();
+        live.write_all(b"a").await.unwrap();
+        let mut echo = [0u8; 1];
+        live.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"a", "the connection is established");
+
+        // A replacement leaf lands while the session above stays open.
+        let req = cert::request_leaf(&identity.cert_hosts()).unwrap();
+        let (cert_pem, ca_pem) = cert::dev_sign(&req).unwrap();
+        cert::install_leaf(&dir, &req, &cert_pem, &ca_pem, None).unwrap();
+        identity.reload().unwrap();
+
+        live.write_all(b"b").await.unwrap();
+        live.read_exact(&mut echo).await.unwrap();
+        assert_eq!(
+            &echo, b"b",
+            "a leaf swap must not tear down live connections"
+        );
+
+        // The next connection is handed the new leaf.
+        assert_eq!(accept_once(&mut cache).await, identity.leaf_fingerprint());
+
+        drop(live);
+        let _ = server.await;
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[tokio::test]
     async fn get_status_reports_metering_and_the_health_table() {
         use crate::config::TrafficConfig;
@@ -1317,7 +2123,7 @@ mod tests {
         // A cold node whose very first read fails has no state to report, but
         // the failure itself must be visible.
         meter.tick(1_000).await;
-        let body = status_payload(Some(view.as_ref()), &identity);
+        let body = status_payload(Some(view.as_ref()), &identity, DesiredView::default());
         assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(body["metering_attached"], true);
         assert!(
@@ -1345,7 +2151,7 @@ mod tests {
         // The next window reads fine: the metering block appears and the run of
         // failures is cleared.
         meter.tick(1_030).await;
-        let body = status_payload(Some(view.as_ref()), &identity);
+        let body = status_payload(Some(view.as_ref()), &identity, DesiredView::default());
         assert_eq!(body["metering"]["counter_last"], 4_096);
         assert_eq!(body["metering"]["pending_bytes"], 0);
         assert!(body["metering"]["seq"].as_u64().is_some());
@@ -1390,7 +2196,7 @@ mod tests {
     #[test]
     fn get_status_distinguishes_an_unattached_meter() {
         let (dir, identity) = identity_for_status("unattached");
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert_eq!(body["metering_attached"], false);
         assert!(body["metering"].is_null());
         assert_eq!(
@@ -1407,7 +2213,7 @@ mod tests {
         cert::ensure_dev_certs(&dir, &[]).unwrap();
         let identity = Identity::load(&dir, &[], None).unwrap();
 
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert_eq!(body["cert_state"], "current");
         let not_after = body["cert"]["not_after"]
             .as_i64()
@@ -1417,7 +2223,7 @@ mod tests {
         assert!(body["cert"]["last_renewal_error"].is_null());
 
         identity.record_renewal_failure("control plane unreachable");
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert_eq!(body["cert"]["renewal_failures"], 1);
         assert_eq!(
             body["cert"]["last_renewal_error"],
@@ -1425,9 +2231,74 @@ mod tests {
         );
 
         identity.record_renewal_success();
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert_eq!(body["cert"]["renewal_failures"], 0);
         assert!(body["cert"]["last_renewal_error"].is_null());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn get_status_reports_where_the_desired_state_came_from() {
+        let (dir, identity) = identity_for_status("desired-view");
+        let body = status_payload(
+            None,
+            &identity,
+            DesiredView {
+                origin: DesiredOrigin::Snapshot,
+                snapshot_at: Some(1_795_000_000),
+            },
+        );
+        assert_eq!(body["desired_source"], "snapshot");
+        assert_eq!(body["desired_at"], 1_795_000_000);
+
+        let none = status_payload(None, &identity, DesiredView::default());
+        assert_eq!(none["desired_source"], "none");
+        assert!(
+            none["desired_at"].is_null(),
+            "no snapshot means no timestamp"
+        );
+
+        // Even when a snapshot is in use, a missing write time stays null.
+        let undated = status_payload(
+            None,
+            &identity,
+            DesiredView {
+                origin: DesiredOrigin::Snapshot,
+                snapshot_at: None,
+            },
+        );
+        assert_eq!(undated["desired_source"], "snapshot");
+        assert!(undated["desired_at"].is_null());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn get_status_reports_a_frozen_rotation_without_its_password() {
+        let (dir, identity) = identity_for_status("pending-rotation");
+        let none = status_payload(None, &identity, DesiredView::default());
+        assert!(none["pending_rotation"].is_null(), "nothing frozen");
+
+        let body = status_payload_with_rotation(
+            None,
+            &identity,
+            DesiredView::default(),
+            Some(crate::state::PendingRotationView {
+                port: 30_512,
+                at_unix: 1_795_000_123,
+            }),
+            ListenerView::default(),
+        );
+        let pending = &body["pending_rotation"];
+        assert_eq!(pending["port"], 30_512);
+        assert_eq!(pending["at_unix"], 1_795_000_123);
+        let mut keys: Vec<&str> = pending
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(keys, vec!["at_unix", "port"], "no password may appear");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1444,17 +2315,50 @@ mod tests {
         .unwrap();
         let identity = Identity::load(&dir, &[], None).unwrap();
         assert!(
-            status_payload(None, &identity)["cert"].is_null(),
+            status_payload(None, &identity, DesiredView::default())["cert"].is_null(),
             "an expiry from an unknown root must not be advertised"
         );
-        assert_eq!(status_payload(None, &identity)["cert_state"], "stale");
+        assert_eq!(status_payload(None, &identity, DesiredView::default())["cert_state"], "stale");
 
         std::fs::remove_file(cert::paths(&dir).leaf_meta).unwrap();
         assert!(
-            status_payload(None, &identity)["cert"].is_null(),
+            status_payload(None, &identity, DesiredView::default())["cert"].is_null(),
             "a node without a current marker has no cert block"
         );
-        assert_eq!(status_payload(None, &identity)["cert_state"], "stale");
+        assert_eq!(status_payload(None, &identity, DesiredView::default())["cert_state"], "stale");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn renewal_failures_are_visible_without_a_cert_block() {
+        let (dir, _) = identity_for_status("top-level-renewal");
+        cert::ensure_dev_certs(&dir, &[]).unwrap();
+        // A broken pair advertises no expiry, so `cert` is null from the start.
+        std::fs::remove_file(cert::paths(&dir).leaf_key).unwrap();
+        let identity = Identity::load(&dir, &[], None).unwrap();
+        assert_eq!(status_payload(None, &identity, DesiredView::default())["cert_state"], "broken");
+
+        let body = status_payload(None, &identity, DesiredView::default());
+        assert!(body["cert"].is_null());
+        assert_eq!(body["cert_renewal_failures"], 0);
+        assert!(body["cert_last_renewal_error"].is_null());
+
+        identity.record_renewal_failure("install the issued certificate: disk full");
+        let body = status_payload(None, &identity, DesiredView::default());
+        assert!(
+            body["cert"].is_null(),
+            "a broken pair still advertises no expiry"
+        );
+        assert_eq!(body["cert_renewal_failures"], 1);
+        assert_eq!(
+            body["cert_last_renewal_error"],
+            "install the issued certificate: disk full"
+        );
+
+        identity.record_renewal_success();
+        let body = status_payload(None, &identity, DesiredView::default());
+        assert_eq!(body["cert_renewal_failures"], 0);
+        assert!(body["cert_last_renewal_error"].is_null());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1477,7 +2381,7 @@ mod tests {
         }
 
         let (dir, identity) = identity_for_status("metering-error");
-        let body = status_payload(Some(&FailingStateView), &identity);
+        let body = status_payload(Some(&FailingStateView), &identity, DesiredView::default());
         assert_eq!(body["metering_error"], "read failed: permission denied");
         assert!(
             body["metering"].is_null(),
@@ -1486,7 +2390,7 @@ mod tests {
         assert_eq!(body["metering_attached"], true);
 
         // Not attached: the field is null, not an error string.
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert!(body["metering_error"].is_null());
 
         std::fs::remove_dir_all(&dir).ok();
@@ -1497,7 +2401,7 @@ mod tests {
         let (dir, _) = identity_for_status("clock");
         let identity = Identity::load(&dir, &[], None).unwrap();
         let before = crate::auth::now_unix();
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         let after = crate::auth::now_unix();
 
         let now = body["now"].as_u64().expect("now is always present");
@@ -1511,12 +2415,9 @@ mod tests {
     #[test]
     fn accept_failures_are_retried_after_a_short_pause() {
         // EMFILE arrives when the FD table is exhausted — the flood the loop
-        // must survive — and it gets the same retry as anything else: an accept
-        // error must never end `serve`.
-        let exhausted = std::io::Error::from_raw_os_error(24);
-        assert_eq!(accept_retry_delay(&exhausted), Duration::from_millis(100));
-        let other = std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "boom");
-        assert_eq!(accept_retry_delay(&other), Duration::from_millis(100));
+        // must survive. Every accept error gets the same short retry: it must
+        // never end `serve`.
+        assert_eq!(accept_retry_delay(), Duration::from_millis(100));
     }
 
     #[test]

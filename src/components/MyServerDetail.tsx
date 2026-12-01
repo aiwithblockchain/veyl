@@ -19,7 +19,11 @@ import {
   formatTrafficReset,
   trafficTomorrowBytes,
 } from "./traffic";
-import { rotateNodeCredentials } from "../myservers/rotateCredentials";
+import {
+  rotateFailureReason,
+  rotateNodeCredentials,
+  scheduleCredentialRefresh,
+} from "../myservers/rotateCredentials";
 import { copyText } from "../ui/clipboard";
 import { t, useLanguage, useT } from "../i18n";
 import type { Language, MessageKey } from "../i18n";
@@ -39,6 +43,8 @@ interface Props {
   /** 再建一台：打开 client 舞台的新建节点。 */
   onCreateAnother: () => void;
   onChanged: () => void;
+  /** 更换超时后凭据刷新成功：让新端口进到 VPN 配置。 */
+  onCredentialsRefreshed: () => void;
   /** 重建成功：选中 newServerId，详情继续显示安装进度。 */
   onRebuilt: (serverId: string, state: MyServerState) => void;
   /** 销毁后收起详情。 */
@@ -127,6 +133,7 @@ export function MyServerDetail({
   onAiLocate,
   onCreateAnother,
   onChanged,
+  onCredentialsRefreshed,
   onRebuilt,
   onGone,
   onForget,
@@ -150,7 +157,7 @@ export function MyServerDetail({
   const ipCopyTimer = useRef(0);
   /** 更换连接密码：就地确认 → 结果文案，不走整块错误态。 */
   const [rotatePhase, setRotatePhase] = useState<
-    "idle" | "confirming" | "ok" | "stale" | "failed"
+    "idle" | "confirming" | "ok" | "stale" | "failed" | "timeout"
   >("idle");
   const rotateCancelRef = useRef<HTMLButtonElement>(null);
   const rotateButtonRef = useRef<HTMLButtonElement>(null);
@@ -289,10 +296,24 @@ export function MyServerDetail({
       restoreRotateFocus.current = true;
       setRotatePhase(result.refreshed ? "ok" : "stale");
       onChanged();
-    } catch {
+    } catch (error) {
+      // 超时可能是节点仍在换、控制面还没同步：30 秒后主动刷一次凭据（不重试轮换）。
+      // 面板切走也要调度：它修的是全局状态。
+      const timedOut = rotateFailureReason(error) === "agent_timeout";
+      if (timedOut) {
+        scheduleCredentialRefresh(
+          bridge,
+          targetId,
+          onCredentialsRefreshed,
+          () => {
+            // 第一次（30 秒）刷新无论成败都解锁，回到可重试状态，不能永久卡死。
+            if (serverIdRef.current === targetId) setRotatePhase("failed");
+          },
+        );
+      }
       if (serverIdRef.current !== targetId) return;
       restoreRotateFocus.current = true;
-      setRotatePhase("failed");
+      setRotatePhase(timedOut ? "timeout" : "failed");
     } finally {
       // 同样要守卫：别把新面板上正在跑的操作解锁。
       if (serverIdRef.current === targetId) setBusy(false);
@@ -889,7 +910,7 @@ export function MyServerDetail({
                   ref={rotateButtonRef}
                   type="button"
                   className="btn btn--ghost"
-                  disabled={locked}
+                  disabled={locked || rotatePhase === "timeout"}
                   onClick={() => setRotatePhase("confirming")}
                 >
                   {tr("detail.rotate")}
@@ -915,6 +936,11 @@ export function MyServerDetail({
           {canRotate && rotatePhase === "stale" ? (
             <p className="myservers__hint" role="status">
               {tr("detail.rotateRefreshFailed")}
+            </p>
+          ) : null}
+          {canRotate && rotatePhase === "timeout" ? (
+            <p className="myservers__error" role="alert">
+              {tr("detail.rotateTimeout")}
             </p>
           ) : null}
           {canRotate && rotatePhase === "failed" ? (

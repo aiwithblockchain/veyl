@@ -123,6 +123,13 @@ async fn main() -> Result<()> {
                 None,
                 // No meter here: the dev server has nothing to meter.
                 None,
+                // The dev server runs no desired state at all.
+                veyl_agent::server::DesiredView::default(),
+                // Nor a rotation engine: nothing is ever frozen here.
+                Default::default(),
+                // The dev server has no config file, so it uses the default
+                // CORS origin.
+                veyl_agent::config::DEFAULT_ADMIN_ORIGIN.to_string(),
             )
             .await?;
             eprintln!("press Ctrl-C to stop {}", handle.mcp_url());

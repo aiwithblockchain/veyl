@@ -336,12 +336,13 @@ export async function provisionServer(
   // 不要给 `audit_log` 加会被这条 INSERT 触发的约束（CHECK / 触发器）。
   const results = await env.DB.batch([
     env.DB.prepare(
-      "UPDATE servers SET provider_id = ?, ip = ?, state = 'booting', enrollment_hash = ?, " +
+      "UPDATE servers SET provider_id = ?, ip = ?, ipv6 = ?, state = 'booting', enrollment_hash = ?, " +
         "enrollment_expires_at = ?, updated_at = ? " +
         "WHERE id = ? AND state NOT IN ('destroying', 'destroyed')",
     ).bind(
       created.value.providerId,
       created.value.ipv4,
+      created.value.ipv6,
       enrollHash,
       now + ENROLL_TTL_MS,
       now,

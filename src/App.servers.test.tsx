@@ -1007,7 +1007,7 @@ describe("停机删除的墓碑与空态", () => {
 
     // 没有节点也不再退回 StartChoice：这一页是唯一的断开入口。
     // 空态的说明由免费组承担（试用已过期），不再叠一条卡级空态。
-    expect(await screen.findByText("免费试用已过期")).toBeTruthy();
+    expect(await screen.findByText("已过期")).toBeTruthy();
     expect(screen.queryByText("这条配置没有节点了")).toBeNull();
     const disconnect = (await screen.findByRole("button", {
       name: "断开连接",
@@ -1383,8 +1383,8 @@ describe("节点诊断入口（连接页）", () => {
     localPort = 9999;
 
     fireEvent.click(screen.getByRole("button", { name: "开始分析" }));
-    fireEvent.click(await screen.findByRole("button", { name: "同步配置" }));
 
+    // 隧道没在跑这台：代理不通后自动同步，直接等结果，不再手点按钮。
     expect(await screen.findByText("配置没有变化")).toBeTruthy();
     expect(screen.queryByText("配置已更新，重新连接后生效")).toBeNull();
   });

@@ -71,7 +71,12 @@ fn proxy_pointer(entry: &Value) -> Option<String> {
     let server = entry
         .get("server")
         .and_then(Value::as_str)
-        .unwrap_or("127.0.0.1");
+        .map(str::trim)
+        .filter(|server| !server.is_empty());
+    // 地址缺失时不能编一个 127.0.0.1：那会被当成真实代理地址。
+    let Some(server) = server else {
+        return Some("已启用（地址未配置）".to_string());
+    };
     Some(match entry.get("port").and_then(Value::as_u64) {
         Some(port) => format!("{server}:{port}"),
         None => server.to_string(),
@@ -182,7 +187,22 @@ impl Tool for NetConfigGetTool {
                 let facts = net_config_facts(services, interface);
                 ToolOutcome::ok(summary, data).with_facts(facts)
             }
-            Err(error) => ToolOutcome::fail(tool_error(error)),
+            Err(error) => {
+                let mapped = tool_error(error);
+                // 平台不支持不是用户操作错误：正文要给出可替代的诊断路径。
+                if mapped.code == "UNSUPPORTED" {
+                    let mut summary = mapped.message.clone();
+                    if !summary.ends_with('。') {
+                        summary.push('。');
+                    }
+                    summary.push_str("当前平台不支持读取这些信息；可以用 DiagRun 做网络诊断。");
+                    let mut outcome = ToolOutcome::fail(mapped);
+                    outcome.summary = summary;
+                    outcome
+                } else {
+                    ToolOutcome::fail(mapped)
+                }
+            }
         };
         envelope::finish(ctx, "NetConfigGet", outcome)
     }
@@ -379,7 +399,7 @@ impl Tool for CatalogRefreshTool {
 
     fn description(&self) -> &str {
         "拉取并应用免费节点，`source` 选来源（默认 veyl）：\
-         veyl = 官方试用节点（veyl_seed.json），有本地缓存时离线不算错误，\
+         veyl = Veyl 试用节点（veyl_seed.json），有本地缓存时离线不算错误，\
          按内容哈希判断是否变化，不依赖 version 字段；\
          community = 公开免费节点，需要用户先在界面确认同意，未同意返回 PRECONDITION_FAILED，\
          本工具不会代开同意。\
@@ -622,7 +642,8 @@ impl Tool for DefaultProfileStatusTool {
          缓存里的节点数不等于池内节点数，也不是用户的节点总量——「我有几个节点」要用 ConfigDetail。\
          同时汇总公开免费节点的同意状态、节点数与最近检查时间、试用节点是否自动更新，\
          以及我的服务器是否登录、自动同步开关与上次尝试同步时间；\
-         未登录或从未同步时如实说明，不报错。不返回订阅信息。\
+         未登录或从未同步时如实说明，不报错。不返回订阅信息；\
+         用户问订阅时，引导到控制台「自定义节点」里的订阅分组，AI 不代查订阅。\
          只回答免费节点缓存与试用状态；不要用它回答分流规则是否最新——规则随应用预置，读不到版本。"
     }
 
@@ -749,6 +770,20 @@ mod tests {
         );
         assert!(content.contains("默认接口：en0"), "{content}");
         assert!(content.contains("回环监听端口：2 个"), "{content}");
+    }
+
+    /// 启用了代理但地址缺失：不能编一个 127.0.0.1 当真实地址。
+    #[test]
+    fn an_enabled_proxy_without_a_server_is_named_as_unconfigured() {
+        let content = net_config_summary(&json!({
+            "proxies": [{
+                "service": "Wi-Fi",
+                "http": { "enabled": true, "server": null, "port": 7890 }
+            }],
+            "listeners": []
+        }));
+        assert!(content.contains("Wi-Fi 已启用（地址未配置）"), "{content}");
+        assert!(!content.contains("127.0.0.1"), "{content}");
     }
 
     #[test]

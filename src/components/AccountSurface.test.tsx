@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -128,19 +128,78 @@ describe("账户弹层", () => {
     expect(gated).not.toHaveBeenCalled();
   });
 
-  it("复制邮箱：写剪贴板并短暂显示「已复制」", async () => {
-    const writeText = vi.fn(async () => {});
+  it("复制邮箱：写剪贴板、短暂显示「已复制」，2 秒后恢复", async () => {
+    vi.useFakeTimers();
+    try {
+      const writeText = vi.fn(async () => {});
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      renderSurface();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "复制" }));
+      });
+      expect(writeText).toHaveBeenCalledWith("buyer@example.com");
+      expect(screen.getByRole("button", { name: "已复制" })).toBeTruthy();
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(screen.getByRole("button", { name: "复制" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("推荐码：显示自己的码、可复制，2 秒后恢复", async () => {
+    vi.useFakeTimers();
+    try {
+      const writeText = vi.fn(async () => {});
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      renderSurface({ wallet: { ...WALLET, referral_code: "ref_abc234de" } });
+
+      expect(screen.getByText("邀请码")).toBeTruthy();
+      expect(screen.getByText("ref_abc234de")).toBeTruthy();
+      expect(screen.getByText(/各得充值金额的 10%/)).toBeTruthy();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "复制邀请码" }));
+      });
+      expect(writeText).toHaveBeenCalledWith("ref_abc234de");
+      expect(screen.getByText("已复制")).toBeTruthy();
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(screen.getByRole("button", { name: "复制邀请码" }).textContent).toBe("复制");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("复制推荐码失败：提示手动选择，码值可整体选中且不崩", async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error("denied");
+    });
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText },
     });
-    renderSurface();
+    renderSurface({ wallet: { ...WALLET, referral_code: "ref_abc234de" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "复制" }));
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith("buyer@example.com"),
-    );
-    expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "复制邀请码" }));
+    expect(await screen.findByText("复制失败，请手动选择")).toBeTruthy();
+    expect(screen.getByText("ref_abc234de").className).toContain("is-selectable");
+  });
+
+  it("没有推荐码（旧 Host / 匿名账户）不渲染推荐码这一段", () => {
+    renderSurface();
+    expect(screen.queryByText("邀请码")).toBeNull();
   });
 
   it("余额读取中显示「读取中」，失败显示同一句话与重试", () => {

@@ -345,6 +345,80 @@ describe("查看健康面板", () => {
     expect(quarantine?.className).not.toContain("missing");
   });
 
+  it("证书进入 30 天续期窗口：文案标出来并用 warn，不当作正常", async () => {
+    const { table } = await run(
+      installer({ ...STATUS, cert: { not_after: STATUS.now + 20 * 86_400 } }),
+    );
+
+    const text = table.textContent;
+    expect(text).toContain("剩余 20 天 · 续期窗口");
+    const value = collectByClass(table, "v").find((el) => el.textContent.includes("续期窗口"));
+    expect(value).toBeTruthy();
+    expect(value?.className).toContain("warntext");
+    expect(value?.className).not.toContain("missing");
+  });
+
+  it("证书已到期：文案标「已到期」并用 danger", async () => {
+    const { table } = await run(
+      installer({ ...STATUS, cert: { not_after: STATUS.now - 86_400 } }),
+    );
+
+    const value = collectByClass(table, "v").find((el) => el.textContent.includes("已到期"));
+    expect(value).toBeTruthy();
+    expect(value?.className).toContain("dangertext");
+  });
+
+  it("续期失败：非 0 时显示连续次数与截断后的最近错误，为 0 时不占行", async () => {
+    const longError = "E".repeat(200);
+    const failing = await run(
+      installer({
+        ...STATUS,
+        cert: {
+          not_after: STATUS.now + 20 * 86_400,
+          renewal_failures: 3,
+          last_renewal_error: longError,
+        },
+      }),
+    );
+
+    expect(failing.text).toContain("连续失败 3 次");
+    expect(failing.text).toContain("最近续期错误");
+    expect(failing.text).toContain("E".repeat(120));
+    expect(failing.text).not.toContain(longError);
+
+    // 0 次 / 字段缺失：老 agent 每天不该多出两行「0 次」。
+    // 用「续期」判定整段不出现——「连续失败」在健康行里本来就有，不能拿它当哨兵。
+    for (const cert of [STATUS.cert, { ...STATUS.cert, renewal_failures: 0 }]) {
+      const { text } = await run(installer({ ...STATUS, cert }));
+      expect(text).not.toContain("续期");
+    }
+  });
+
+  it("cert 块缺失时退回顶层字段：legacy / 损坏 / 未签发节点仍能看到失败原因", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        cert: null,
+        cert_renewal_failures: 2,
+        cert_last_renewal_error: "申请证书失败：acme 超时",
+      }),
+    );
+
+    expect(text).toContain("连续失败 2 次");
+    expect(text).toContain("申请证书失败：acme 超时");
+  });
+
+  it("证书剩余 3 天：标「即将过期」并用 danger", async () => {
+    const { table } = await run(
+      installer({ ...STATUS, cert: { not_after: STATUS.now + 3 * 86_400 } }),
+    );
+
+    const value = collectByClass(table, "v").find((el) => el.textContent.includes("即将过期"));
+    expect(value).toBeTruthy();
+    expect(value?.textContent).toContain("剩余 3 天");
+    expect(value?.className).toContain("dangertext");
+  });
+
   it("规则重建：非 0 时显示次数与最近时间", async () => {
     const { text } = await run(
       installer({
@@ -399,29 +473,87 @@ describe("查看健康面板", () => {
     }
   });
 
+  it("配置来源：控制面实时拉取", async () => {
+    const { text } = await run(installer({ ...STATUS, desired_source: "live" }));
+
+    expect(text).toContain("配置来源");
+    expect(text).toContain("控制面实时");
+  });
+
+  it("配置来源：本地快照带年龄，不足一天按小时", async () => {
+    const days = await run(
+      installer({ ...STATUS, desired_source: "snapshot", desired_at: STATUS.now - 3 * 86_400 }),
+    );
+    expect(days.text).toContain("本地快照（3 天前）");
+
+    const hours = await run(
+      installer({ ...STATUS, desired_source: "snapshot", desired_at: STATUS.now - 5 * 3600 }),
+    );
+    expect(hours.text).toContain("本地快照（5 小时前）");
+  });
+
+  it("配置来源为无：用 warn 提示，不用 danger；字段缺失显示「—」不假装成「无」", async () => {
+    const { text, table } = await run(installer({ ...STATUS, desired_source: "none" }));
+
+    expect(text).toContain("无（未取到期望配置）");
+    const value = collectByClass(table, "v").find((el) =>
+      el.textContent.includes("未取到期望配置"),
+    );
+    expect(value?.className).toContain("warntext");
+    expect(value?.className).not.toContain("dangertext");
+
+    const legacy = await run(installer({ ...STATUS }));
+    expect(legacy.text).toContain("配置来源");
+    expect(legacy.text).not.toContain("未取到期望配置");
+    expect(legacy.text).not.toContain("控制面实时");
+    expect(legacy.text).not.toContain("本地快照");
+  });
+
   it("新增 health 键用中文标签：状态文件读取 / 写入 / 上报被去重", async () => {
-    const { text } = await run(
+    const { text, table } = await run(
       installer({
         ...STATUS,
+        desired_source: "live",
         health: {
           state_read: { count: 0, last_ok_at: 1_794_999_982 },
           state_write: { count: 0, last_ok_at: 1_794_999_982 },
           identity_read: { count: 0, last_ok_at: 1_794_999_982 },
           identity_write: { count: 0, last_ok_at: 1_794_999_982 },
+          enroll: {
+            count: 2,
+            last_at: 1_794_999_940,
+            last_error: "enroll: control-plane HTTP 429",
+            // 成功早于失败：count>0 时不会再有更晚的成功（成功会清零）。
+            last_ok_at: 1_794_999_900,
+          },
           traffic_deduped: {
             count: 1,
             last_at: 1_794_999_940,
             last_error: "seq 1 已入账",
             last_ok_at: 0,
           },
+          desired: { count: 1, last_at: 1_794_999_940, last_error: "期望配置校验失败" },
+          rotate: { count: 2, last_at: 1_794_999_940, last_error: "轮换失败：端口占用" },
         },
       }),
     );
 
+    expect(text).toContain("期望配置");
+    expect(text).toContain("期望配置校验失败");
+    expect(text).toContain("轮换");
+    expect(text).toContain("连续失败 2 次 · 最近错误：轮换失败：端口占用");
+    // 来源行与健康键曾同名导致同一面板两行「期望配置」；现在来源叫「配置来源」。
+    // 按标签元素计数，不用子串——错误原文里也可能出现这四个字。
+    const labels = collectByClass(table, "k").map((el) => el.textContent);
+    expect(labels.filter((label) => label === "期望配置")).toHaveLength(1);
+    expect(labels).toContain("配置来源");
     expect(text).toContain("状态文件读取");
     expect(text).toContain("状态文件写入");
     expect(text).toContain("身份文件读取");
     expect(text).toContain("身份文件写入");
+    // 入网键有中文标签，不回落成原始 key（错误原文里会出现 "enroll:"，所以按标签行断言）。
+    expect(labels).toContain("入网登记");
+    expect(labels).not.toContain("enroll");
     expect(text).toContain("正常 · 18 秒前");
     expect(text).toContain("上报被去重");
     expect(text).toContain("连续失败 1 次 · 最近错误：seq 1 已入账");
@@ -431,6 +563,8 @@ describe("查看健康面板", () => {
     expect(text).not.toContain("identity_read");
     expect(text).not.toContain("identity_write");
     expect(text).not.toContain("traffic_deduped");
+    expect(text).not.toContain("desired");
+    expect(text).not.toContain("rotate");
   });
 
   it("metering_error：计量块最上面一行 danger，原文原样显示", async () => {

@@ -16,8 +16,12 @@ vi.mock("../log/uiLog", () => ({ uiLog: vi.fn() }));
 
 afterEach(cleanup);
 
+/** 最近一次打开面板的依赖：测试助手据此判断同步是自动还是需要点击。 */
+let lastDeps: DiagnosisDeps | null = null;
+
 beforeEach(() => {
   vi.mocked(uiLog).mockClear();
+  lastDeps = null;
 });
 
 function logLines(): string[] {
@@ -73,6 +77,7 @@ function makeDeps(over: Partial<DiagnosisDeps> = {}): DiagnosisDeps {
 }
 
 function open(deps: DiagnosisDeps, onClose: () => void = () => {}) {
+  lastDeps = deps;
   const view = render(
     <DiagnosisPanel nodeName="东京 01" deps={deps} onClose={onClose} />,
   );
@@ -85,6 +90,15 @@ async function start() {
 
 async function startAndUpdate() {
   await start();
+  // 隧道跑这台：同步由用户点。隧道没跑这台：A1 自动同步，只等配置步骤出现。
+  if (lastDeps && !lastDeps.isTunnelRunning()) {
+    await waitFor(() =>
+      expect(
+        screen.queryByText("同步配置", { selector: ".diagnosis__step-title" }),
+      ).toBeTruthy(),
+    );
+    return;
+  }
   fireEvent.click(await screen.findByRole("button", { name: "同步配置" }));
 }
 
@@ -322,6 +336,88 @@ describe("节点诊断面板", () => {
     expect(screen.queryByRole("button", { name: "同步配置" })).toBeNull();
   });
 
+  it("代理确定不通且隧道没跑这台：自动同步一次，不再出现同步按钮", async () => {
+    const syncConfig = vi.fn(async () => ({ changed: true, port: 21345 }));
+    open(
+      makeDeps({
+        isTunnelRunning: () => false,
+        isRuntimeRunning: () => false,
+        syncConfig,
+      }),
+    );
+
+    await start();
+
+    expect(
+      await screen.findByText("配置已同步，重新连接后生效"),
+    ).toBeTruthy();
+    expect(syncConfig).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "同步配置" })).toBeNull();
+  });
+
+  it("隧道正跑这台：代理不通时不自动同步，按钮仍在", async () => {
+    const syncConfig = vi.fn(async () => ({ changed: false, port: 20343 }));
+    open(makeDeps({ isTunnelRunning: () => true, syncConfig }));
+
+    await start();
+
+    expect(await screen.findByRole("button", { name: "同步配置" })).toBeTruthy();
+    expect(syncConfig).not.toHaveBeenCalled();
+  });
+
+  it("自动同步落到没测成：同步按钮交回用户，不再自动重连或再同步", async () => {
+    const syncConfig = vi.fn(async () => ({ changed: false, port: 20343 }));
+    const reprobe = vi.fn(async () => null);
+    const reconnectAndProbe = vi.fn(async () => "ok" as const);
+    open(
+      makeDeps({
+        isTunnelRunning: () => false,
+        isRuntimeRunning: () => true,
+        syncConfig,
+        reprobe,
+        reconnectAndProbe,
+      }),
+    );
+
+    await start();
+
+    expect(await screen.findByText(/这次没能重测/)).toBeTruthy();
+    expect(syncConfig).toHaveBeenCalledTimes(1);
+    expect(reprobe).toHaveBeenCalledTimes(1);
+    expect(reconnectAndProbe).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "同步配置" })).toBeTruthy();
+    await waitFor(() => expect(syncConfig).toHaveBeenCalledTimes(1));
+  });
+
+  it("自动同步期间隧道被切到这台：也不主动重连，只复测", async () => {
+    let tunnelNow = false;
+    const syncConfig = vi.fn(async () => {
+      // 模拟自动同步的间隙里，后台事件把隧道切到了这台。
+      tunnelNow = true;
+      return { changed: false, port: 20343 };
+    });
+    const reprobe = vi.fn(async () => true);
+    const reconnectAndProbe = vi.fn(async () => "ok" as const);
+    open(
+      makeDeps({
+        isTunnelRunning: () => tunnelNow,
+        isRuntimeRunning: () => true,
+        syncConfig,
+        reprobe,
+        reconnectAndProbe,
+      }),
+    );
+
+    await start();
+
+    expect(
+      await screen.findByText("配置没有变化，连接已恢复"),
+    ).toBeTruthy();
+    expect(syncConfig).toHaveBeenCalledTimes(1);
+    expect(reprobe).toHaveBeenCalledTimes(1);
+    expect(reconnectAndProbe).not.toHaveBeenCalled();
+  });
+
   it("同步有变化且重连成功：结束在「配置已同步，连接已恢复」", async () => {
     const reconnectAndProbe = vi.fn(async () => "ok" as const);
     const deps = makeDeps({
@@ -522,10 +618,92 @@ describe("节点诊断面板", () => {
     fireEvent.click(screen.getByRole("button", { name: "确认更换" }));
 
     expect(
-      await screen.findByText("连接密码已更换，但仍然不通"),
+      await screen.findByText(/连接密码已更换，但仍然不通/),
     ).toBeTruthy();
     expect(reprobe).toHaveBeenCalled();
     expect(reconnectAndProbe).not.toHaveBeenCalled();
+  });
+
+  it("换密码后第一次仍不通：先给「重新测一次」，不直接推销毁", async () => {
+    const onGoToServers = vi.fn();
+    open(
+      makeDeps({
+        isTunnelRunning: () => false,
+        isRuntimeRunning: () => true,
+        reprobe: vi.fn(async () => false),
+        onGoToServers,
+      }),
+    );
+
+    await startAndUpdate();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "更换连接密码" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "确认更换" }));
+
+    expect(await screen.findByText(/凭据已经排除/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重新测一次" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "去销毁并重建" }),
+    ).toBeNull();
+    expect(onGoToServers).not.toHaveBeenCalled();
+  });
+
+  it("重测后仍不通：给「去销毁并重建」，点击回到我的服务器", async () => {
+    const onGoToServers = vi.fn();
+    open(
+      makeDeps({
+        isTunnelRunning: () => false,
+        isRuntimeRunning: () => true,
+        reprobe: vi.fn(async () => false),
+        onGoToServers,
+      }),
+    );
+
+    await startAndUpdate();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "更换连接密码" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "确认更换" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重新测一次" }));
+
+    expect(
+      await screen.findByRole("button", { name: "去销毁并重建" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "问 AI" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "去销毁并重建" }));
+    expect(onGoToServers).toHaveBeenCalledTimes(1);
+  });
+
+  it("更换超时（agent_timeout）：只给「去问 AI」，不推重测或销毁", async () => {
+    open(
+      makeDeps({
+        reconnectAndProbe: vi.fn(async () => "probe-failed" as const),
+        rotateCredentials: vi.fn(async () => {
+          throw {
+            code: "TIMEOUT",
+            message: "",
+            retryable: true,
+            details: { reason: "agent_timeout" },
+          };
+        }),
+      }),
+    );
+
+    await startAndUpdate();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "更换连接密码" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "确认更换" }));
+
+    expect(await screen.findByText(/更换还没返回结果/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "去问 AI" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "去销毁并重建" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "重新测一次" }),
+    ).toBeNull();
   });
 
   it("步骤列表是 aria-live，动作切换后焦点跟到新的主按钮", async () => {

@@ -199,10 +199,6 @@ impl VpnToolServices for FakeServices {
         self.rec.record(format!("runtime_stop({force})"));
         Ok(self.data.clone())
     }
-    async fn runtime_restart(&self, reason: Option<String>) -> anyhow::Result<Value> {
-        self.rec.record(format!("runtime_restart({reason:?})"));
-        Ok(self.data.clone())
-    }
     async fn runtime_logs(&self, lines: u32, level: Option<String>) -> anyhow::Result<Value> {
         self.rec.record(format!("runtime_logs({lines},{level:?})"));
         Ok(self.data.clone())
@@ -639,7 +635,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.49.0",
+                env["contract_version"], "3.56.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -887,7 +883,7 @@ fn optional_string_params(schema: &Value) -> Vec<String> {
 /// 每个「有可选字符串参数」的工具的最小合法输入。
 fn base_input(name: &str) -> Option<Value> {
     let value = match name {
-        "VpnConnect" | "RouteGet" | "RuntimeLogs" | "CatalogSearch" => json!({}),
+        "VpnConnect" | "RouteGet" | "RuntimeLogs" => json!({}),
         // 问题墙的检索参数全部可选，最小输入是空对象。
         "read_public_issue_wall" => json!({}),
         "IssueReport" => json!({}),
@@ -2080,9 +2076,6 @@ async fn service_failure_becomes_a_structured_error_with_next_actions() {
         async fn runtime_stop(&self, _: bool) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
-        async fn runtime_restart(&self, _: Option<String>) -> anyhow::Result<Value> {
-            Err(anyhow::anyhow!("磁盘满了"))
-        }
         async fn runtime_logs(&self, _: u32, _: Option<String>) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
@@ -2203,7 +2196,7 @@ async fn service_failure_becomes_a_structured_error_with_next_actions() {
     }
 
     let all = tools(Arc::new(Boom));
-    for name in ["VpnConnect", "CatalogSearch", "RuntimeStatus", "DiagRun"] {
+    for name in ["VpnConnect", "RuntimeStatus", "DiagRun"] {
         let (is_error, env) = run(tool(&all, name), json!({})).await;
         assert!(is_error, "{name} 服务失败时必须是错误信封，实际 {env}");
         assert!(!env["error"]["code"].as_str().unwrap_or_default().is_empty());

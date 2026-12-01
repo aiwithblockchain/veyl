@@ -1,6 +1,6 @@
 # 契约：UI → Host 命令（invoke）
 
-> 契约版本：`2.101.0`
+> 契约版本：`2.105.0`
 > 状态：已定稿（批 0 + 批 3，2026-11-04）
 > 上游：`docs/implementation-plan.md` 批 1、`docs/configs-and-nav.md`、`docs/config-execution.md`、`docs/center-panel.md` §2.5.1、`docs/issue-management.md`、`docs/capabilities.md`
 > 相关：`events.md`（Host → UI 的反向通道）、`data-model.md`（SQLite 表与 `secrets.enc` 关系）、`runtime.md`、`tools.md`
@@ -130,7 +130,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 
 规则：
 
-1. **只使用 `runtime.md` §6.1 的通用码**，不新增错误码。同一码下的区分全部靠 `details.reason`。既有的命令层码 `AI_NOT_CONFIGURED`（§9.1）与 `BUSY`（§9.1 / 节点同步 / 运行库升级）保留原名，不并入通用码；`tun_start_failed`（TUN 启动 / 接管失败，历史码）同样保留原名，界面按 `details.reason` 区分具体原因（见下表）。
+1. **只使用 `runtime.md` §6.1 的通用码**，不新增错误码。同一码下的区分全部靠 `details.reason`。既有的命令层码 `AI_NOT_CONFIGURED`（§9.1）与 `BUSY`（§9.1 / 节点同步 / 后台组件升级）保留原名，不并入通用码；`tun_start_failed`（TUN 启动 / 接管失败，历史码）同样保留原名，界面按 `details.reason` 区分具体原因（见下表）。
 2. `reason` 是稳定的 ASCII 标识，**一经发布不改名**；新增场景只能加新值。
 3. UI 的查表顺序：`code + reason` → 该 `code` 的通用文案 → 调用点兜底。任何一层都不读取 `message`。
 4. 上游（Worker）给的 `message` 也不向下透传：Host 只保留它的 `code` / `details.reason` / `details` 字段。
@@ -158,7 +158,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 凭据 | `PRECONDITION_FAILED` | `account_changed` | — |
 | AI 会话 | `BUSY` | `request_in_flight` | `active_request_id` |
 | AI 会话 | `NOT_FOUND` | `session_gone` | — |
-| AI 会话 | `INVALID_ARGUMENT` | `empty_text` / `empty_title` / `title_too_long` / `invalid_payload` / `connect_mode_immutable` / `url_not_allowed` | `max_chars` |
+| AI 会话 | `INVALID_ARGUMENT` | `empty_text` / `empty_title` / `title_too_long` / `invalid_payload` / `use_config_set_mode` / `url_not_allowed` | `max_chars` |
 | AI 会话 | `PRECONDITION_FAILED` | `active_request` / `no_logs` / `budget_exceeded` | `cost_usd` `limit_usd` |
 | AI 配置 | `INVALID_ARGUMENT` | `name_required` / `model_required` / `protocol_unsupported` / `base_url_invalid` / `base_url_scheme` / `base_url_credentials` / `base_url_http_local_only` / `key_required` | — |
 | AI 配置 | `INVALID_ARGUMENT` | `provider_key_invalid` | — |
@@ -287,11 +287,11 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 83 | `my_server_register_device` | `{}` | `MyServerDeviceIdentity`（`{ account_id, device_id }`） | **2.24.0 新增（仅 UI）；丢弃当前设备身份并静默重新注册** |
 | 84 | `my_server_identity` | `{}` | `MyServerIdentity`（`{ has_identity, account_id }`） | **2.25.0 新增（仅 UI）；只读本地身份状态，不联网、不注册、不刷新令牌** |
 | 85 | `my_server_login_start` | `{ email }` | `MyServerLoginTicket`（`{ sent, cooldown_seconds, retry_after_seconds? }`） | **2.27.0 新增（仅 UI）；发邮箱验证码** |
-| 86 | `my_server_login_verify` | `{ email, code }` | `MyServerAccount` | **2.27.0 新增（仅 UI）；校验验证码并登录** |
+| 86 | `my_server_login_verify` | `{ email, code, referralCode? }` | `MyServerAccount` | **2.27.0 新增（仅 UI）；校验验证码并登录；2.104.0 增可选 `referralCode`（只在新邮箱账户注册时绑定，无效码静默忽略）** |
 | 87 | `my_server_account` | `{}` | `MyServerAccount`（`{ logged_in, email, account_id, device_id, account_kind, session_expires_at }`） | **2.27.0 新增（仅 UI）；本体只读本地、不联网；2.27.1 增 `account_kind`；2.60.0 增 `session_expires_at`；2.62.0 起最近 60 秒内有传输层失败时返回 `UPSTREAM_ERROR / provider_unavailable`（超时 `TIMEOUT / timeout`）** |
 | 88 | `my_server_logout` | `{}` | `MyServerAccount` | **2.27.0 新增（仅 UI）；服务端解绑设备并清本地令牌** |
 | 89 | `my_server_order_get` | `{ orderId }` | `MyServerOrder` | **2.27.0 新增（仅 UI）；支付与开通轮询** |
-| 90 | `my_server_wallet` | `{}` | `MyServerWallet`（`{ balance_cents, currency, denominations_cents, min_topup_cents?, max_topup_cents?, daily_cents?, remaining_days?, updated_at }`） | **2.28.0 新增；2.28.1 增 `denominations_cents`；2.73.0 起 AI 工具为 `MyServerWallet`（只读余额，不返回充值档位）；2.75.1 增可选 `min_topup_cents` / `max_topup_cents`；2.85.0 增可选 `daily_cents` / `remaining_days`（余额还能用几天，控制面现算、不落库）** |
+| 90 | `my_server_wallet` | `{}` | `MyServerWallet`（`{ balance_cents, currency, denominations_cents, min_topup_cents?, max_topup_cents?, daily_cents?, remaining_days?, referral_code?, updated_at }`） | **2.28.0 新增；2.28.1 增 `denominations_cents`；2.73.0 起 AI 工具为 `MyServerWallet`（只读余额，不返回充值档位）；2.75.1 增可选 `min_topup_cents` / `max_topup_cents`；2.85.0 增可选 `daily_cents` / `remaining_days`（余额还能用几天，控制面现算、不落库）；2.104.0 增可选 `referral_code`（只有邮箱账户有，惰性生成）** |
 | 91 | `my_server_topup` | `{ denomination }` | `MyServerTopup`（`{ topup_id, checkout_url, denomination_cents }`） | **2.28.0 新增（仅 UI）；创建充值收银台会话；2.40.0 起去掉 `channel` 参数** |
 | 92 | `config_set_mode` | `{ configId, mode }` | `ConfigSetModeData`（`{ config_id, mode, previous_mode, changed, connected, restored, confirmation }`） | **2.34.0 新增**；在线切换接管方式（会断开重连）；AI 侧经 `ConfigSetMode` 工具且必须确认 |
 | 93 | `quit_decision` | `{ action }` | `{ accepted: boolean }` | **2.35.0 新增（仅 UI）**；应用内退出确认的决策回执，只有第一次生效 |
@@ -303,7 +303,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 99 | `ai_session_kickoff` | `{ lang? }` | `{ text: string }` | **2.50.0 新增（仅 UI）**；首启第一条用户消息的文本；不落库、不发消息（§7.25） |
 | 100 | `app_language_get` | `{}` | `AppLanguageData`（`{ selected, resolved }`） | **2.51.0 新增（仅 UI）**；读语言档位并解析系统语言；读不写库（§7.26） |
 | 101 | `app_language_set` | `{ language }` | `AppLanguageData` | **2.51.0 新增（仅 UI）**；先写库成功再返回新值；失败只回错误码（§7.26） |
-| 102 | `node_rotate_credentials` | `{ serverId }` | `NodeRotateCredentialsResult`（`{ ok: true, port, refreshed }`） | **2.53.0 新增（仅 UI）**；与 AI 工具 `NodeRotateCredentials` 共用同一执行入口（90 秒预算、CA/指纹回退、成功后刷新凭据）；失败 reason 见 §7.27 |
+| 102 | `node_rotate_credentials` | `{ serverId }` | `NodeRotateCredentialsResult`（`{ ok: true, port, refreshed }`） | **2.53.0 新增（仅 UI）**；与 AI 工具 `NodeRotateCredentials` 共用同一执行入口（180 秒预算、CA/指纹回退、成功后刷新凭据）；失败 reason 见 §7.27 |
 | 103 | `my_server_sync` | `{}` | `ServerSyncData`（`{ servers, changed, failed }`） | **2.54.0 新增（仅 UI）**；一次拉列表 + 逐台取凭据落库，单台失败隔离、旧值保留、有变化发一条 `node-list-changed`（`node_synced`）；§7.28 |
 | 104 | `server_sync_interval_get` | `{}` | `SyncIntervalData`（`{ minutes }`） | **2.54.0 新增（仅 UI）**；读同步间隔，缺失或非法按 360，读不写库；**2.98.0 起档位改为 0/120/240/360/600/1440、默认 360**；§7.29 |
 | 105 | `server_sync_interval_set` | `{ minutes }` | `SyncIntervalData`（`{ minutes }`） | **2.54.0 新增（仅 UI）**；**2.98.0 起只认 0/120/240/360/600/1440**；非法 → `INVALID_ARGUMENT / invalid_interval`；§7.29 |
@@ -316,7 +316,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 112 | `node_update` | `{ nodeId, name, server?, port?, method?, password? }` | `{ updated: true, was_current, disconnected, params_changed, rebuilt, rebuild_status, message }` | **2.70.0 新增（仅 UI）**；编辑自定义节点：`url` 只改名、`manual` 可改连接参数（密码留空表示不改），`owned` / `seed` 返回 `PRECONDITION_FAILED / node_not_editable`；改的是连接中配置里的节点就按新设置重建运行时；`id` 与 `source_key` 不变；不发 AI 工具（§7.33） |
 | 113 | `mobile_export_save_file` | `{ path }` | `MobileSaveFileData`（`{ state: "saved", path, node_count } \| login_required \| no_ready_server`） | **2.71.0 新增（仅 UI）**；把账户的 sing-box 配置写到用户选择的绝对路径，供 veyl-cli 离线导入；文件含节点凭据，界面提示导入后删除（§7.34） |
 | 114 | `node_upgrade_singbox` | `{ serverId }` | `NodeUpgradeSingboxResult`（`{ installed, target, upgraded }`） | **2.75.0 新增（仅 UI）**；详情页「检查升级」；目标版本由节点用自身令牌现拉，命令不接受版本 / URL / 哈希；180 秒预算；与重置凭据互斥时 `details.reason = "agent_busy"`；失败不销毁机器、不动凭据（§7.35） |
-| 115 | `my_server_billing_ledger` | `{ days? }` | `BillingLedger`（`{ balance_cents, currency, window_days, truncated, totals: { topup_cents, charge_cents }, entries[] }`） | **2.76.0 新增（仅 UI）**；账单页近 N 天流水；`days` 1–30、默认 30、越界由控制面回落；`at` 是 epoch **毫秒**；`totals` 是全量、不随 1000 条截断变化；不注册 AI 工具（§7.36） |
+| 115 | `my_server_billing_ledger` | `{ days? }` | `BillingLedger`（`{ balance_cents, currency, window_days, truncated, totals: { topup_cents, bonus_cents?, charge_cents }, entries[] }`） | **2.76.0 新增（仅 UI）**；账单页近 N 天流水；`days` 1–30、默认 30、越界由控制面回落；`at` 是 epoch **毫秒**；`totals` 是全量、不随 1000 条截断变化；2.105.0 起 `kind` 增 `referral`、`totals` 增可选 `bonus_cents`（只合计推荐奖励）；不注册 AI 工具（§7.36） |
 | 116 | `app_update_status` | `{}` | `AppUpdateSnapshot` | **2.92.0 新增（仅 UI）**；应用自动升级的当前状态，只读、不联网（§7.37） |
 | 117 | `app_update_check` | `{ manual }` | `AppUpdateSnapshot` | **2.92.0 新增（仅 UI）**；发起一次检查；`manual = true` 时失败原因进快照，静默检查只写日志（§7.37） |
 | 118 | `app_update_install` | `{}` | `null` | **2.92.0 新增（仅 UI）**；安装已下载的更新并重启；失败发 `app-update-failed`、不重启（§7.37） |
@@ -485,21 +485,21 @@ type ConfigListData = {
 | `routingMode` | ✅ | 只影响下一次生成配置；**不在线切换**（在线切换走 `route_set_mode`，G2）。**只接受 `"direct"` / `"proxy_all"`**，`proxy_selected` → `routing_mode_not_supported` |
 | `targets` | ✅ | **已废弃**：写入路径不再接受 `proxy_selected`，本参数不产生任何效果 |
 | `dns` | ✅ | 整体替换；`custom` 的校验同 §3.2 |
-| `tunExcludes` | ✅ | 仅 `tun` 配置 |
-| `nodeIds` | ✅ | **整体替换**节点集，顺序即新顺序；`current_node_id` 不在新集合里时落到第一个 |
+| `tunExcludes` | ✅ | 仅 `tun` 配置；**非字符串数组 → `invalid_tun_excludes`**（3.55.0） |
+| `nodeIds` | ✅ | **整体替换**节点集，顺序即新顺序；`current_node_id` 不在新集合里时落到第一个；**非字符串数组 → `invalid_node_ids`**（3.55.0） |
 | `connectMode` | ❌ | **没有这个参数**。带上它 → `INVALID_ARGUMENT`，`details.reason = "use_config_set_mode"`。改接管方式走 §3.7 `config_set_mode`（会断开重连，是另一条命令） |
 
 **`listenPort` 已移除**：`config_update` 不再接受它，端口只在设置里改（§7.11）。
 
 - **改连接方式用 §3.7 `config_set_mode`，不再要求新建一套配置**（2026-11-16 产品改口；`docs/configs-and-nav.md` §4 的旧口径作废）。它单独一条命令，正是因为它会断线——不能混进「不打断连接」的 `config_update`。
 - ~~`routingMode = "proxy_selected"` 时 `targets` 必须非空~~：写入路径已不接受 `proxy_selected`，这条随模式一起下线。
-- 修改**不打断当前连接**：新值只写库；下一次连接或下一次切换节点时生效。UI 需要提示「下次连接生效」时，用返回值与当前 `RuntimeSnapshot` 自行比较，Host 不额外发信号。
+- 修改**不打断当前连接**：**名称立即生效**；连接参数（DNS / 内网排除 / 节点集 / 分流）只写库，下一次连接或下一次切换节点时生效。UI 需要提示「下次连接生效」时，用返回值与当前 `RuntimeSnapshot` 自行比较，Host 不额外发信号。
 - 改的是 active 配置且当前已连接 → `runtime_status.config_hash` 与新配置不一致，但**不自动重连**。
 - 幂等：参数与现状完全一致时仍返回同一份 `ConfigDetail`，不发事件。
 - **试用到期闸门（2.91.0）**：`nodeIds` 在写任何 patch（名称 / DNS / 分流）与 `replace_nodes` 之前，按**候选 seed 与 `current_node_ids` 的差集**判定；差集非空且 `trial_status.state = "expired"` → `PRECONDITION_FAILED / trial_expired`（`retryable = false`）。**整个命令不落改动**：名称 / DNS / 分流不写，节点关联不替换，也不 `remove_seed_exclusion`。已绑定的 seed 与 `manual` / `owned` / `url` 照常——只改名但显式带上现有 seed id 不会被拒。
 - 成功后发 `config-changed`（`change = "updated"`）。
 
-错误：`INVALID_ARGUMENT`、`NOT_FOUND`、`CONFLICT`、`PRECONDITION_FAILED`（`trial_expired` / `route_targets_empty`）、`UNSUPPORTED`、`INTERNAL`。
+错误：`INVALID_ARGUMENT`（含 `invalid_node_ids` / `invalid_tun_excludes`）、`NOT_FOUND`、`CONFLICT`、`PRECONDITION_FAILED`（`trial_expired` / `route_targets_empty`）、`UNSUPPORTED`、`INTERNAL`。
 
 ### 3.4 `config_delete { configId }` → `ConfigDeleteData`
 
@@ -584,8 +584,8 @@ type ConfigSetModeData = {
 | `mode` 与库值相同 | **不停连接、不重启**；`changed: false`、`confirmation: "not_needed"`，直接返回当前状态 |
 | 目标配置**不是**正在连接的那套 | **只写库**，不停起、不断线；`connected: false`（指这套配置没在跑），`changed` 按实际 |
 | 这套**正在连接** | 停旧 → 写库 → 用新模式启动；成功 `connected: true`、`restored: true` |
-| 新模式启动失败 | 把库写回 `previous_mode` → 用旧模式重启；成功则 `restored: true`、`changed: false`，**错误码用首次失败那个** |
-| **写回旧值也失败** | `restored: false`：库里已是新 `mode`、连接停在断开态。**不能只回第一次的错误码**，`details` 里同时带 `mode` 与 `previous_mode` |
+| 新模式启动失败 | 先把库写回 `previous_mode` → 用旧模式重启：**重启成功** → `restored: true`、`changed: false`（库已写回原方式）；**重启仍失败** → `restored: false`、`changed: false`（库已写回原方式、连接未恢复）。**错误码用首次失败那个** |
+| **写回旧值也失败** | `restored: false`、`changed: true`：库里仍是新 `mode`、连接停在断开态。**不能只回第一次的错误码**，`details` 里同时带 `mode` 与 `previous_mode` |
 | 未连接 | 只写库；**不弹确认卡**，`confirmation: "not_needed"` |
 | 连接在跑（含应用重启后接手的 TUN） | 单配置下接手即视为已连接本配置：按「这套已在运行」处理——先要确认（`PRECONDITION_FAILED / confirmation_required`），确认后在线切换 |
 | 并发 | Host 按 `config_id` 串行；同配置第二个请求未等到前一个结束 → `CONFLICT / switch_in_progress`（`retryable: true`），**不允许各停各起** |
@@ -597,8 +597,9 @@ type ConfigSetModeData = {
   - **默认焦点在「取消」**；`Esc`、超时（15 分钟）、空回答一律等同**取消**。
   - 同意一次性绑定 `(session_id, request_id, config_id, mode)`；换方式或重试要重新确认。
   - 用户取消 → `CANCELLED`，`details { config_id, mode, previous_mode }`，**不执行、不改库、不断线**。
+- **失败的两种 `changed`（3.56.0，与 `tools.md` §4.49 同口径）**：`display.changed` 是**枚举**（`none` / `restored` / `unknown`，给 UI 的界面语义），`details.changed` 是**库是否写回原方式**——回滚成功与「库已写回但没连上」都是 `details.changed = false`，只有「写回旧值也失败、库仍是新方式」才是 `details.changed = true`。两者不要互相替代。
 - **失败不回退到别的配置或节点**：与 `runtime_start` 同一条不变量。
-- **失败时的 `details`**：带 `{ mode, previous_mode, restored }`。`restored` 的参照点是调用前——`true` = 库已回到 `previous_mode` 并按旧模式恢复（或从未断）；`false` = 库已是新 `mode`、连接停在断开态。**界面必须按它决定写回哪个值**，不得假设「切失败就一定回到原值」。（实现已如此，`src-tauri/src/tools/config_mode.rs:162`；字段与错误码未变。）
+- **失败时的 `details`**：带 `{ mode, previous_mode, restored, changed }`。`restored` 的参照点是调用前——`true` = 库已回到 `previous_mode` 并已连上（或从未断）；`false` 有两种：**库已写回原方式、但连接没恢复**（`changed: false`），或**写回旧值也失败、库仍是新 `mode`、连接停在断开态**（`changed: true`）。**界面必须按这两个字段决定写回哪个值与如何提示**，不得假设「切失败就一定回到原值」。（3.56.0 补 `changed`；`src-tauri/src/tools/config_mode.rs`。）
 - 成功后发 `config-changed`（`change = "updated"`）；连接状态变化走既有 `runtime-state-changed` 的完整 `stopping → idle → starting → running` 序列，**不新增事件**。
 
 错误：`INVALID_ARGUMENT`（`invalid_connect_mode`）、`NOT_FOUND`、`CONFLICT`（`switch_in_progress`）、`PRECONDITION_FAILED`（`confirmation_required` / `tun_denied` / `helper_missing` / `helper_admin_cancelled` / `dev_unbundled` / `config_unknown` / `quitting`）、`TIMEOUT`、`RUNTIME_CONFIG_INVALID`、`RUNTIME_PORT_UNAVAILABLE`、`INTERNAL`。
@@ -660,7 +661,7 @@ type NodeAttachData = {
 ```ts
 type RuntimeRebuild = {
   status: "applied" | "failed" | "skipped";
-  reason?: string;                          // skipped 的取值见下表；failed 只可能是 "user_disconnected"
+  reason?: string;                          // skipped 见下表；failed 为 "user_disconnected" 或 "replaced_by_new_connection"，其余 failed 无 reason
   restored?: boolean;                       // 仅 failed：旧配置是否已恢复
   new_nodes?: string[];                     // 仅 applied：凭据齐全且真进了运行配置的节点 id
   new_nodes_available_next_connect?: boolean; // 仅 failed：恒为 true
@@ -671,27 +672,27 @@ type RuntimeRebuild = {
 | status | 出现的字段 | 含义 |
 |---|---|---|
 | `applied` | `new_nodes` | 新配置已起，节点已在 selector 里。`new_nodes` 只含**凭据齐全、且确实是该配置成员**的节点（进重建后、启动前改过选择时以库里最新状态为准），因此可能少于本次新增数 |
-| `failed` | `restored`、`new_nodes_available_next_connect`（恒 `true`）、`message`、`reason`（仅 `user_disconnected`） | 新配置没起来，或重建的收尾被别的操作 / 未知状态打断。`restored = true` 表示已用**不含新节点**的旧集合重新连上；`false` = **没有把旧配置重新连上**（含「停旧连接这一步就失败」），**不是「回滚尝试失败」**，界面与模型**不得据 `restored` 推断原因**——具体是哪种由 `reason` 与 `message` 区分（见下表）：`user_disconnected` = 确认用户断开；无 `reason` 的两种中性文案分别是「被新的操作接管」与「无法确认」。所有情况节点都已进池，下次连接一定带上 |
+| `failed` | `restored`、`new_nodes_available_next_connect`（恒 `true`）、`message`、`reason`（`user_disconnected` 或 `replaced_by_new_connection`） | 新配置没起来，或重建的收尾被别的操作 / 未知状态打断。`restored = true` 表示已用**不含新节点**的旧集合重新连上；`false` = **没有把旧配置重新连上**（含「停旧连接这一步就失败」），**不是「回滚尝试失败」**，界面与模型**不得据 `restored` 推断原因**——具体是哪种由 `reason` 与 `message` 区分（见下表）：`user_disconnected` = 确认用户断开；`replaced_by_new_connection` = 连接被新的操作接管、**连接仍在**；无 `reason` 的是回滚成功 / 回滚失败与「无法确认」。所有情况节点都已进池，下次连接一定带上 |
 | `skipped` | `reason` | 没有重建。节点照样已进池，下次连接生效 |
 
 **重建遇到用户断开或再次连接：决策段排队，拉起段可被取代。** 重建只在**决策段**（复查连接状态 → 重读配置 → 停旧连接 → 记代）持有运行期操作锁，这期间落下的连/断排在它后面执行；**首轮启动与回滚都在锁外**（含最长 90 秒的 TUN 冷启动）。锁外返回后一律**持锁重读实际状态**（缓存态，不探测后端）判定，判据不是「谁推进了代数」，而是「现在实际连没连、连的是不是这套配置」：
 
-- **首轮拉起返回**：持锁读实际状态——**仍连着这套配置** → `applied`，`new_nodes` 取 `nodes_in_running_config`（新连接用的是重建开始前已写库的最新节点集，所以诚实）；没连着这套配置，但**别的配置在跑或有新的启动在途** → `failed`、无 `reason`、「被新的操作接管」文案；两者都没有 → `failed / user_disconnected`，不进回滚；**拿不到锁** → `failed`、无 `reason`、「无法确认」文案（状态未知，不得冒充用户断开）。
-- **回滚前**：持锁比代数，代数变了就不回滚，**并重读一次实际状态**：仍有人在接管（这套配置、别的配置在跑、或有启动在途）→ `failed`、无 `reason`、「被新的操作接管」文案；都没有 → `failed / user_disconnected`；拿不到锁 → 无 `reason`、「无法确认」。
+- **首轮拉起返回**：持锁读实际状态——**仍连着这套配置** → `applied`，`new_nodes` 取 `nodes_in_running_config`（新连接用的是重建开始前已写库的最新节点集，所以诚实）；没连着这套配置，但**别的配置在跑或有新的启动在途** → `failed / replaced_by_new_connection`；两者都没有 → `failed / user_disconnected`，不进回滚；**拿不到锁** → `failed`、无 `reason`、「无法确认」文案（状态未知，不得冒充用户断开）。
+- **回滚前**：持锁比代数，代数变了就不回滚，**并重读一次实际状态**：仍有人在接管（这套配置、别的配置在跑、或有启动在途）→ `failed / replaced_by_new_connection`；都没有 → `failed / user_disconnected`；拿不到锁 → 无 `reason`、「无法确认」。
 - **回滚拉起返回**：同首轮。
 
 **「别的配置在跑」或「有启动在途」都算被接管，不算用户断开**——只有确认既没有连接、也没有启动在途时，才报 `user_disconnected`。
 
 **没有 `cancelled` 状态**（2.42.1 曾登记过，2.42.3 撤回，见 §16）。被取代这条的任何文案都**不得**出现「连接也没能恢复」——那是回滚失败的措辞；同时**不得说「已按你的操作断开」**，除非确实是 `user_disconnected`。
 
-`failed` 的语义（`reason` 只在**确认是用户断开**时出现；`unknown` 不是原因，不新增 reason）：
+`failed` 的语义（`reason` 只在这两种情况下出现：确认用户断开 → `user_disconnected`；连接被新的操作接管且仍在 → `replaced_by_new_connection`；其余 `failed` 无 `reason`，`unknown` 不是原因）：
 
 | 情形 | `reason` | 出现条件 | `restored` | 界面动作 |
 |---|---|---|---|---|
 | 回滚成功 | 无（不出现） | 首轮失败后，用不含新节点的旧集合回滚并连上；`message`「新节点这次没能应用，已回到原来的连接；重新连接后就能用它。」 | `true` | 按 `message`；不要另写文案 |
 | 回滚失败（含停旧失败） | 无（不出现） | 回滚也没能重新起（`message`「…连接也没能恢复；重新连接会带上它。」），或停旧连接这一步就失败（`message`「…当前连接也没停掉；重新连接后就能用它。」） | `false` | 按 `message`；文案明确说连接没恢复时给「重新连接」入口 |
 | 确认用户断开 | `"user_disconnected"` | 锁内重读：这套配置没连着、别的配置没在跑、也没有启动在途（首轮 / 回滚拉起返回后，或回滚前代数已变且同样无人接管）；`message` 固定「已按你的操作断开；新增节点会在下次连接时生效。」 | `false` | 按 `message` 提示已断开；**不得**读成「回滚失败」；不回滚、不重连；节点已进池，下次连接生效 |
-| 被新的操作接管 | 无（不出现） | 锁外返回后重读实际状态：**别的配置在跑**、**有新的启动在途**，或回滚前代数已变但仍有人在接管——都不是用户断开；`message` 固定「新节点这次没能应用；当前连接已由新的操作接管，重新连接后就能用它。」 | `false` | 按 `message`；**不得说「已按你的操作断开」**、不得显示「已断开」；不重连 |
+| 被新的操作接管 | `"replaced_by_new_connection"` | 锁外返回后重读实际状态：**别的配置在跑**、**有新的启动在途**，或回滚前代数已变但仍有人在接管——都不是用户断开，**连接仍在**；`message` 固定「新节点这次没能应用；当前连接已由新的操作接管，重新连接后就能用它。」 | `false` | 按 `message`；**不得说「已按你的操作断开」**、不得显示「已断开」；不重连 |
 | 无法确认 | 无（不出现） | 拿不到运行期锁（强制重置 / 重启可能持锁数十秒），状态未知；`message` 固定「没能确认当前连接状态；新节点已进池，下次连接生效。」 | `false` | 按 `message`；不得说「已断开」、**不得据 `restored` 推断原因**；提示稍后可查连接状态 |
 
 `skipped` 的 `reason`（全部取值，按判定顺序）：
@@ -712,7 +713,7 @@ type RuntimeRebuild = {
 
 - **`failed` 不是错误**：命令本身成功返回，节点已写入；`message` 是给界面直接用的一句话（回滚成功 / 回滚失败 / 用户断开 / 被接管 / 无法确认，文案均由 Host 给出），界面不要自己另写。
 - **重建期间的断开请求**：重建还在决策段（含停旧）时，`runtime_stop` 排队等锁，等待上限见 §7.1（实现常量），超时才 `TIMEOUT / runtime_busy`，不是被吞掉、也不是立即失败；一旦重建进入锁外拉起，断开不再排队，而是推进代数把它取代——结果见上面的 `user_disconnected`。界面保持「正在断开」；超时后按可重试处理，不要自动重连。
-- **`restored = false` 有三种读法，一律以 `message` 为准**：①`user_disconnected`——用户确实断开，提示「已按你的操作断开」；②被新的操作接管——连接其实还在，**不得说已断开**；③无法确认——状态未知。**不得据 `restored` 推断原因**；只有文案明确说连接没恢复时才给「重新连接」入口，且不要当成节点创建失败。
+- **`restored = false` 有三种读法，一律以 `message` 为准**：①`user_disconnected`——用户确实断开，提示「已按你的操作断开」；②`replaced_by_new_connection`——连接其实还在，**不得说已断开**；③无 `reason` 的「无法确认」——状态未知。**不得据 `restored` 推断原因**；只有文案明确说连接没恢复时才给「重新连接」入口，且不要当成节点创建失败。
 - **`node_attach` 的空返回**：`attached_node_ids` 为空数组时 `runtime_rebuild` 为 `null`（不是 `{status:"skipped"}`），前端需容忍 `null`。
 - 同一配置的切换接管方式与重建互斥（同一把闸门）：`node_attach` 撞上会以 `CONFLICT / switch_in_progress` 直接失败（早于重建），`node_create` 则是 `skipped / switch_in_progress`。
 
@@ -736,6 +737,7 @@ type ImportSkipReason =
 | 边界 | 要求 |
 |---|---|
 | 协议 | **仅 `https`**。`http` 一律 `INVALID_ARGUMENT`，`details.reason = "insecure_url"`——订阅链接里通常直接含节点密码，明文传输等于把它交给链路上的每一个人 |
+| userinfo | 地址带 `user:pass@` → `INVALID_ARGUMENT`，`details.reason = "invalid_url"`，**不联网**（3.55.0：地址本身是凭据，别把它拼进请求或日志） |
 | 支持的格式 | ① base64 编码的 `ss://` 多行列表；② 直接是换行的 `ss://` 列表（两种 SIP002 形态都要认：`ss://base64(method:password)@host:port#name` 与整段 base64 的 `ss://base64(method:password@host:port)#name`）；③ **Clash 配置的块状 `proxies:` 子集**：只取 `type: ss` 的条目（`name` / `server` / `port` / `cipher` / `password`），其它类型按 `unsupported_scheme` 跳过，plugin、flow 写法、锚点 / 别名按 `malformed` 跳过。手写解析，不引 YAML 库；别名展开这类以订阅内容为入口的风险不存在；④ **sing-box 配置的 `outbounds` 数组**（2.97.0）：只取 `type: "shadowsocks"` 的条目（`server` / `server_port` / `method` / `password`，名字取 `tag`），`urltest` / `selector` / `direct` / `block` / `dns` 是组或内建出站、静默忽略不计 `skipped`，其它协议按 `unsupported_scheme` 跳过，带 `plugin` 的 ss 按 `malformed` 跳过；顶层 JSON 数组不认。完整配置（带 `inbounds` / `route` / `dns`）与只含 `outbounds` 的最小对象都接受，只读节点数据，不执行配置 |
 | SSRF | 只允许解析到**公网**地址；禁止重定向到内网；最多 3 次重定向；响应 ≤ 1 MB；超时 10 s。用户填的 URL 由我们发起请求，不设限就能访问本机与内网服务 |
 | 拉不到 | `UPSTREAM_ERROR`，`details.reason = "fetch_failed"`，**不保存空配置、不创建节点** |
@@ -912,7 +914,7 @@ type NodeProbeData = {
 | `running_config_stale` | 节点在运行配置里，但运行配置拿的还是**同步前的旧端口/密码**（别的设备轮换过、本机只同步了库）：用当前 Clash 测必然超时，按没测成处理；断开重连重建运行配置后再测 |
 | `clash_unavailable` | 已连接本配置，但读不到它的 Clash 接口 |
 | `no_credentials` | 节点缺凭据，渲染运行配置时已被跳过 |
-| `runtime_missing` | 测速用的运行库不可用 |
+| `runtime_missing` | 测速用的后台组件不可用 |
 | `runtime_failed` | 临时探针运行时没能启动 |
 | `runtime_timeout` | 临时探针运行时 8 秒内没起来 |
 
@@ -1203,7 +1205,7 @@ type IssueIgnoreData = { issue_id: string; state: IssueState };
 | `configId` 省略 | 用 active 配置；**没有任何配置** → `PRECONDITION_FAILED`，`details.reason = "no_config"` |
 | 用哪个节点 | 一律用 `config.current_node_id`；为空时用节点集第一个。**本命令没有 `nodeId` 参数** |
 | 节点集为空 | `PRECONDITION_FAILED`，`details.reason = "no_nodes"` |
-| 连接方式为 `tun` 且特权助手不可用 | `PRECONDITION_FAILED`，`details.reason ∈ { "tun_denied", "helper_missing" }`（未批准 / 用户拒绝 → `tun_denied`；未安装、安装失败、平台不支持 → `helper_missing`；完整取值见 §7.1） |
+| 连接方式为 `tun` 且特权助手不可用 | 顶层错误码 `tun_denied`（未批准 / 用户拒绝）/ `helper_missing`（未安装、安装失败、平台不支持）/ `tun_start_failed`（启动或接管失败），**不是** `PRECONDITION_FAILED` 的 `details.reason`；完整取值见 §7.1 |
 | 已在连接中、同一套配置 | 幂等：返回当前快照（`already_running = true`） |
 | 同一套配置**正在启动**（还没有 pid） | 幂等：不重启正在起来的连接，返回 `state = "starting"` 的快照 + `already_running = true`。这是**唯一**可以「成功但 `state != running`」的情形（§7.1.1） |
 | 已有连接在跑（已连接**或正在启动**）、目标是另一套配置 | **先停旧连接**（`runtime_stop(force = false)`，启动中也要真的作废在途启动并等停干净），再用目标配置启动；**不报错、不要求调用方先断开**。停不掉 → 如实返回停止阶段的错误，**不启动第二套** |
@@ -1229,16 +1231,16 @@ type IssueIgnoreData = { issue_id: string; state: IssueState };
 - `connected_since` 为本次进入 running 的时刻（ISO 8601）。
 - `exit_ip` / `latency_ms` 允许为 `null`（探测是异步的），**不代表连接失败**。
 
-错误码：`RUNTIME_NOT_INSTALLED`、`PRECONDITION_FAILED`（`no_config` / `no_nodes` / `tun_denied` / `helper_missing`）、`NOT_FOUND`、`RUNTIME_CONFIG_INVALID`、`RUNTIME_PORT_UNAVAILABLE`、`TIMEOUT`、`UPSTREAM_ERROR`、`tun_start_failed`（TUN 启动 / 接管失败，见 §1.6）、`INTERNAL`。
+错误保留服务层原码与 `details`（不压成 `UPSTREAM_ERROR`）：`RUNTIME_NOT_INSTALLED`、`PRECONDITION_FAILED`（`no_config` / `no_nodes`）、`NOT_FOUND`、`RUNTIME_CONFIG_INVALID`、`RUNTIME_PORT_UNAVAILABLE`、`TIMEOUT`、`UPSTREAM_ERROR`、`tun_denied`、`helper_missing`、`tun_start_failed`（TUN 启动 / 接管失败，见 §1.6）、`INTERNAL`。
 
-**被取代的启动**：`runtime_start` 只在**决策段**持运行期操作锁（读连接状态 → 幂等判断 → 停旧连接 → 记代数），进程拉起与 TUN `start` 在锁外执行；拉起返回后重新取锁比对代数（实现用运行期代数 `runtime_epoch`，契约只约束结果）。若这期间代数已被新的 `runtime_start` / `runtime_stop` / `runtime_restart` 或重建的停旧推进，**本次启动即被取代**：它刚拉起的连接不是当前连接，必须收尾停掉——收尾只针对本次启动拉起的那个实例，**不得停掉取代它的新连接**。
+**被取代的启动**：`runtime_start` 只在**决策段**持运行期操作锁（读连接状态 → 幂等判断 → 停旧连接 → 记代数），进程拉起与 TUN `start` 在锁外执行；拉起返回后重新取锁比对代数（实现用运行期代数 `runtime_epoch`，契约只约束结果）。若这期间代数已被新的 `runtime_start` / `runtime_stop` 或重建的停旧推进，**本次启动即被取代**：它刚拉起的连接不是当前连接，必须收尾停掉——收尾只针对本次启动拉起的那个实例，**不得停掉取代它的新连接**。
 
 - 收尾成功：本次命令以 `PRECONDITION_FAILED`、`details.reason = "cancelled"` 结束——请求作废，不是故障，也不是「连接失败」（与 `tools.md` §4.2 的 `cancelled` 同一含义）。**不返回启动成功的快照**：此刻运行时可能已是 `idle`（取代者是断开），也可能已在跑新一代连接（取代者是另一次启动），那份快照属于取代它的操作，不归本次调用；要读状态用 `runtime_status` 或等事件。`details.connect_changed` **固定为 `"restored"`**：本次启动拉起的那个连接已经停掉，本次请求没有留下任何接管（取代它的操作若已在跑，其状态归那次操作，不写进本次返回值）；这条路径不会出现 `"none"`（本次确实改过网络又收了回来），`"unknown"` 只属于收尾失败。它与「启动失败」的区别只在 `reason`：`cancelled` = 被取代（请求作废，不重试、不弹错误），其它 reason = 真失败（按各自表格处理）。
 - **收尾失败**：`runtime_status` 报**真实状态**（残留还在跑就是 `running` / `degraded`，**不得写成 `idle`**）；本次命令返回 `INTERNAL`，`details.connect_changed = "unknown"`——`"restored"` = 网络设置已按本次命令恢复原样，`"none"` = 本次命令没有改动过，`"unknown"` = 不确定。残留的归属是已知的（哪套配置、哪种接管方式），**下一次 `runtime_start` 或 `runtime_stop` 必须能把它回收**：按普通在跑连接先停干净，不得跳过、不得与新连接并行。
 - 界面在 `"unknown"` 时按「不确定，诊断日志里有记录」提示并可重试（`tools.md` §2.4 失败三段式），**不要显示「已断开」**，也不要自动重连。
 - **提交之后的失败不是被取代**：TUN 启动在 helper 拉起成功之后（pid 与连接上下文已提交），后续「TUN 设备没出现 / 路由接管不完整」等校验失败属于这次连接自己——即使启动登记已被清掉，也必须按真失败返回（`tun_start_failed`）并发 failed 事件；只有这期间发生了新的启动 / 断开 / 切配置等意图变更，才算被取代。把它当成取代会让界面静默收尾，主按钮永远停在「连接中」。
 
-**代数的递增点只记「意图变更」，不记「失败自收尾」。** 代数只用来判断「我这次启动是否已被新的意图取代」。参与递增：`runtime_start` / `runtime_stop` / `runtime_restart` / 重建运行配置的停旧、`config_set_mode`、`route_set_mode` 接管未确认后的回滚、`repair_restore_direct`、`force_reset` 的停 TUN + 停运行时两步。`runtime_start` 的幂等分支（同一套已连接 / 正在启动）**不递增**，也不作废在途启动。
+**代数的递增点只记「意图变更」，不记「失败自收尾」。** 代数只用来判断「我这次启动是否已被新的意图取代」。参与递增：`runtime_start` / `runtime_stop` / 重建运行配置的停旧、`config_set_mode`、`route_set_mode` 接管未确认后的回滚、`repair_restore_direct`、`force_reset` 的停 TUN + 停运行时两步。`runtime_start` 的幂等分支（同一套已连接 / 正在启动）**不递增**，也不作废在途启动。
 
 **`runtime_stop` 作为命令入口，每次调用都递增**——不论当前是 `idle`、有连接，还是正处于某次启动窗口。判据是**意图**（「这个调用代表用户要处于未连接状态」），不是「这次真的停了东西」：重建的「停旧 → 拉起」窗口里连接本来就不在，只有代数能记住用户按过断开，否则回滚会把它接回来、`user_disconnected` 没有产生路径。**不要写成「只有用户触发的才递增」**——调用来源在代码里无法强制，可执行的口径是「**命令入口递增 + 失败自收尾不借道**」：
 
@@ -1249,7 +1251,7 @@ type IssueIgnoreData = { issue_id: string; state: IssueState };
 - **进程退出清理**（`lifecycle.rs`）：进程就要退出了，没有别的操作会再读代数判断先后，递增没有意义。
 - **失败后的自收尾**（`rollback_proxy_after_enable_failure` / `stop_for_failed_launch`）：它们用 pid 判定、只停**自己那次启动**拉起的实例；递增会把并发的那次启动误判成「已被取代」，让它的收尾停掉或提前作废。
 
-**`TIMEOUT` 的可重试子类 `runtime_busy`**：用户侧的 `runtime_start` / `runtime_stop` / `runtime_restart` 共用一把运行期操作锁，等待上限 **20 秒**，超时返回 `TIMEOUT`，`details.reason = "runtime_busy"`；`RuntimeRebuild` 的 skipped 分支走另一个上限（20 秒，§4.0.1）。重建运行配置或另一次运行期操作正在跑、这次没排到时就是这种情况——这**不代表操作失败**，也不是「连接失败」，前一个操作结束后由用户原样重试即可（界面按可重试处理，不要自动轮询重试）。`tools.md` §4.4 的 `RuntimeRestart`、§4.11 的 `VpnConnect`、§4.12 的 `VpnDisconnect` 是同一实现，取值相同。
+**`TIMEOUT` 的可重试子类 `runtime_busy`**：用户侧的 `runtime_start` / `runtime_stop` 共用一把运行期操作锁，等待上限 **20 秒**，超时返回 `TIMEOUT`，`details.reason = "runtime_busy"`；`RuntimeRebuild` 的 skipped 分支走另一个上限（20 秒，§4.0.1）。重建运行配置或另一次运行期操作正在跑、这次没排到时就是这种情况——这**不代表操作失败**，也不是「连接失败」，前一个操作结束后由用户原样重试即可（界面按可重试处理，不要自动轮询重试）。`tools.md` §4.11 的 `VpnConnect`、§4.12 的 `VpnDisconnect` 是同一实现，取值相同。
 
 **两个等待上限（20 秒 / 20 秒）是实现常量，不是契约承诺。** 运行期锁的方案仍可能调整（例如把长启动移出锁、取消等待），调整只改数值、不改「超时即 `runtime_busy`、可重试」的语义。界面不要按秒数自己做超时判断或倒计时。
 
@@ -1931,7 +1933,7 @@ type MyServerIdentity = { has_identity: boolean; account_id: string | null };
 - `account_id` 只在 `has_identity` 为真时给出；否则为 `null`。
 - 本地读取失败一律按 `false` 返回，不抛错、不发事件、不产生任何写入。
 
-### 7.18 登录与支付命令（仅 UI，2.27.0；2.27.1 增 `account_kind`；2.28.0 改预付费余额；2.29.0 改按天扣费；2.37.1 建机门槛 7 天余额；**2.39.0 就绪后扣款**）
+### 7.18 登录与支付命令（仅 UI，2.27.0；2.27.1 增 `account_kind`；2.28.0 改预付费余额；2.29.0 改按天扣费；2.37.1 建机门槛 7 天余额；**2.39.0 就绪后扣款**；2.104.0 推荐码）
 
 设计见 `docs/design/login-and-payment.md`。设备身份仍由 Host 静默维护；登录把设备并入邮箱账户，**建机、服务器管理、支付都要求已登录**。令牌与设备秘密仍只在 Host 的 `secrets.enc`，前端拿不到。
 
@@ -1973,11 +1975,11 @@ type MyServerTopup = {
 | 命令 | 行为 |
 |---|---|
 | `my_server_login_start { email }` | 控制面 `POST /v1/auth/email/start`；60 秒冷却与同 IP 限频由服务端决定。**不区分邮箱是否已注册**，成功一律 `sent: true` |
-| `my_server_login_verify { email, code }` | Host 自动带上 `device_id` + `secret_hash`；成功后保存新令牌，返回 `MyServerAccount`。设备已绑定另一个邮箱 → `account_conflict` |
+| `my_server_login_verify { email, code, referralCode? }` | Host 自动带上 `device_id` + `secret_hash`；成功后保存新令牌，返回 `MyServerAccount`。设备已绑定另一个邮箱 → `account_conflict`。2.104.0 增可选 `referralCode`：只在**新建邮箱账户**时绑定一次；码不存在 / 属于自己 / `REFERRAL_ENABLED=false` 都静默忽略，不影响登录 |
 | `my_server_account {}` | **本体不联网、不刷新令牌**：`logged_in` 依据本地令牌与 `account_kind = email`。但若最近 60 秒内有控制面请求出现传输层失败（DNS / 连接失败 / 超时；**5xx 不算**），返回 `UPSTREAM_ERROR / provider_unavailable`（超时为 `TIMEOUT / timeout`），供界面区分「控制面不可达」与「未登录」；这些失败**不改 `logged_in`、不清本地令牌**。`session_expires_at` 是本地记录的 refresh 到期时间（登录 / 每次刷新成功时由 Host 按响应里的 `refresh_expires_at` 落盘）。`null` **只表示本地没有邮箱会话记录、或记录的时间不可解析**；会话已过期时仍返回到期时间（此时 `logged_in = false`），界面据此区分「已过期」和「从未登录」。**不在这里向控制面核对** |
 | `my_server_logout {}` | 调控制面 `POST /v1/auth/logout`：作废 refresh、把设备解绑到新的匿名账户；成功后清本地令牌。**离线失败不假装已退出**。服务端明确拒绝（401 `token_invalid`、403 `device_revoked` / `account_blocked`）时清本地令牌与账户标记并返回未登录态——账户被停用时用户也必须能退出去，同时发 `my-server-account-cleared`（`events.md` §4.27） |
 | `my_server_order_get { orderId }` | `GET /v1/orders/{id}`；建机期间轮询，事件不可用时同样用它兜底 |
-| `my_server_wallet {}` | `GET /v1/wallet`；返回余额、UI 快捷档（`denominations_cents`，USD 分、升序，**不是支付白名单**）与自定义充值范围（`min_topup_cents` / `max_topup_cents`，USD 分，可选；控制面缺一个就都不返回，前端按 600 / 50000 兜底）。2.85.0 增 `daily_cents`（在跑的机器的日价合计，与 App「每天约」同口径）与 `remaining_days`（余额还能用几天，`null` = 没有在跑的机器；日消耗 = 日价 + 近 7 天流量超支扣费日均，余额 ≤ 0 记 0、向下取整，见 `traffic-billing.md` §5.4）。`daily_cents` 缺省时前端回退到按列表自己求和；`remaining_days` 缺省（旧 Host）时界面不显示这一段。`updated_at` 是 Host 读取余额的时刻（本地取，控制面不提供），不是余额本身的变化时间。余额与扣费都由 Host 计算，前端不做金额运算 |
+| `my_server_wallet {}` | `GET /v1/wallet`；返回余额、UI 快捷档（`denominations_cents`，USD 分、升序，**不是支付白名单**）与自定义充值范围（`min_topup_cents` / `max_topup_cents`，USD 分，可选；控制面缺一个就都不返回，前端按 600 / 50000 兜底）。2.85.0 增 `daily_cents`（在跑的机器的日价合计，与 App「每天约」同口径）与 `remaining_days`（余额还能用几天，`null` = 没有在跑的机器；日消耗 = 日价 + 近 7 天流量超支扣费日均，余额 ≤ 0 记 0、向下取整，见 `traffic-billing.md` §5.4）。`daily_cents` 缺省时前端回退到按列表自己求和；`remaining_days` 缺省（旧 Host）时界面不显示这一段。2.104.0 增可选 `referral_code`：只有邮箱账户有；读 wallet 时为空则惰性生成（`ref_` + 8 位小写字母数字），匿名 device 账户不生成、不返回（`referral-rewards.md` §3.1）。`updated_at` 是 Host 读取余额的时刻（本地取，控制面不提供），不是余额本身的变化时间。余额与扣费都由 Host 计算，前端不做金额运算 |
 | `my_server_topup { denomination }` | `POST /v1/topups` 创建 Stripe Checkout 充值会话（`price_data`，后台不预建 Product / Price），返回 `checkout_url` 由系统浏览器打开；金额由服务端按 **$6–$500 的整美元**校验，不合法 → 409 `invalid_denomination`（`details` 带 `min_cents` / `max_cents` / `whole_dollars`）；同一账号一小时内的活跃充值单超过 5 笔 → 429 `topup_rate_limited`。`fake` 通道已于 2026-11-20 删除，充值只有 Stripe 一条路径。**收银台在浏览器里打不开时不能报成功**：返回 `INTERNAL / checkout_open_failed`，`details` 带 `topup_id` 与 `checkout_url`，界面据此给「重新打开」和可复制的链接 |
 | `my_server_checkout { orderId }` | **2.39.0 起：确认下单并开始建机，不扣费**，返回 `MyServerOrder`（`state = "provisioning"`）。余额 ≥ 日价 × 7 只是预检；不足 → `insufficient_balance`（带 `required_cents` / `shortfall_cents` / `min_days`），不建机、订单保持 `pending_payment`；该档位的 `regions` 不含订单地区 → `plan_unavailable_in_region`。就绪后由控制面在 enroll 回调里扣第 0 天，之后每天由 Cron 扣一天 |
 
@@ -2265,7 +2267,7 @@ type AppLanguageData = {
 
 ### 7.27 `node_rotate_credentials { serverId }` → `NodeRotateCredentialsResult`（仅 UI，2.53.0）
 
-节点「智能修复」按钮的 Host 侧命令。与 AI 工具 `NodeRotateCredentials`（`tools.md` §4.55）**共用同一个执行入口**，不复制逻辑：同一条 90 秒 MCP 预算、同一条「CA 优先、缺失时指纹回退」的信任路径、成功后同一次本地凭据刷新。
+节点「智能修复」按钮的 Host 侧命令。与 AI 工具 `NodeRotateCredentials`（`tools.md` §4.55）**共用同一个执行入口**，不复制逻辑：同一条 180 秒 MCP 预算、同一条「CA 优先、缺失时指纹回退」的信任路径、成功后同一次本地凭据刷新。
 
 ```ts
 type NodeRotateCredentialsResult = { ok: true; port: number; refreshed: boolean };
@@ -2554,7 +2556,7 @@ type NodeUpgradeSingboxResult = {
 账单页「近 30 天流水」的唯一数据入口。Host 原样转发控制面 `GET /v1/billing/ledger`，只做形状校验：**不换算金额、不排序、不重新分页、不做本地缓存**。
 
 ```ts
-type BillingEntryKind = "topup" | "machine_day" | "traffic" | "refund" | "other";
+type BillingEntryKind = "topup" | "machine_day" | "traffic" | "refund" | "referral" | "other";
 
 type BillingLedgerEntry = {
   id: string;
@@ -2570,15 +2572,15 @@ type BillingLedger = {
   currency: string;         // 目前恒为 "USD"
   window_days: number;      // 实际生效的天数：入参越界时控制面回落为 30
   truncated: boolean;       // 窗口内超过 1000 笔时列表被截断；totals 仍是全量
-  totals: { topup_cents: number; charge_cents: number };  // 非负
+  totals: { topup_cents: number; bonus_cents?: number; charge_cents: number };  // 非负
   entries: BillingLedgerEntry[];  // created_at 倒序，最多 1000 条
 };
 ```
 
 - 入参 `days` 可省略（默认 30）。1–30 之外**不报错**，由控制面回落为 30；Host 与界面都以返回的 `window_days` 为准，不自己再算一次。
 - 窗口是半开区间 `(now − days×86400 秒, now]`；`at` 取流水行的 `created_at`（不是计费 bucket），本地日由客户端换算。
-- `kind` 五类固定：`topup`（充值）/ `machine_day`（机器费，含第 0 天的 `order`）/ `traffic`（流量超支）/ `refund`（退款）/ `other`（认不出的 ref_type）。控制面**不丢行**，解析不出机器时 `server` 为 `null`（充值、`other` 常见）。
-- `totals` 是**全量**：列表被 `truncated` 截断时，合计仍覆盖整个窗口，**不能用 `entries` 求和去校验它**。
+- `kind` 六类固定：`topup`（充值）/ `machine_day`（机器费，含第 0 天的 `order`）/ `traffic`（流量超支）/ `refund`（退款）/ `referral`（推荐奖励，2.105.0）/ `other`（认不出的 ref_type）。控制面**不丢行**，解析不出机器时 `server` 为 `null`（充值、奖励、`other` 常见）。
+- `totals` 是**全量**：列表被 `truncated` 截断时，合计仍覆盖整个窗口，**不能用 `entries` 求和去校验它**。`topup_cents` 只合计真实充值（`stripe_payment` / `dodo_payment`）；`bonus_cents` 只合计正向的 `referral` 入账（2.105.0，旧控制面缺省）；`charge_cents` 是所有负数。三者互不重复计入。
 - 空账本返回空 `entries`，不是错误；未登录 / 设备被停用沿用 §7.18 的 `UNAUTHENTICATED` / `PERMISSION_DENIED`；控制面响应形状不对 → `UPSTREAM_ERROR / invalid_response`。
 - Host 侧：顶层形状不对（余额 / 窗口天数 / `totals` / `entries` 不是数组）→ `UPSTREAM_ERROR / invalid_response`；**单条流水**解析失败（缺 `id` / `amount_cents` / `at` 等）只丢那一条，其余照常返回——`totals` 是独立聚合，不受丢行影响。
 - 界面归一化（Host 之后、渲染之前）：坏条目（缺 `id`、`at` 不是整数毫秒或小于 `1e12`（秒级时间戳会被渲染成 1970 年）、`amount_cents` 不是整数、`server` 对象缺字段）**整条丢弃**；认不出的 `kind` 归 `other`，**不丢行**；`server` 为 `null` 合法。
@@ -2620,7 +2622,7 @@ type AppUpdateSnapshot = {
 
 ### 7.38 公开免费节点（仅 UI，2.98.0）
 
-设计：`docs/design/free-node-sources.md` §5–§7。用户在节点卡点「已知晓」后才导入；AI 不得代开，**不新增工具，但已同意后可由 `CatalogRefresh(source=community)` 触发刷新**。
+设计：`docs/design/free-node-sources.md` §5–§7。用户在节点卡点「确认使用」后才导入；AI 不得代开，**不新增工具，但已同意后可由 `CatalogRefresh(source=community)` 触发刷新**。
 
 ```ts
 type CommunityNodesStatus = {
@@ -2659,7 +2661,7 @@ type CommunityNodesRevokeData = {
 - 失败（离线 / 内容不合法 / 本地写入失败）保留旧集合，结局与种子刷新同构。
 - **已连接且有变化时重建运行配置（2.101.0）**：节点集合有变化且当前在连接（含 TUN）时，刷新成功后按 §4.0.1 重建一次运行配置（stop → start，短暂断连），让公开节点立即可测 / 可切；返回 `runtime_rebuild`（**只在 `updated` / `unchanged` 携带**，`offline` / `not_consented` 不带这个键）。**重建失败或跳过不影响刷新结果**：节点已写库，`state` 仍按刷新结局给，下次连接一定带上。没有变化时 `runtime_rebuild = null`；未连接但节点有变化时返回 `skipped / not_connected`（节点下次连接生效）。
 - **只有界面命令 `community_nodes_refresh` 会重建**（含同意后的首次导入与手动重试）：聚合入口 `node_refresh_all`（含后台定时）刷新公开节点**不重建**运行配置，只写库，节点下次连接生效——定时刷新不能自动断开用户，这是刻意取舍。AI 经 `CatalogRefresh(source=community)` 触发同样不重建。
-- 与试用无关：试用过期后仍可刷新；撤销后回到未同意态，再次开启需要重新点「已知晓」。
+- 与试用无关：试用过期后仍可刷新；撤销后回到未同意态，再次开启需要重新点「确认使用」。
 - 不注册新工具；**已同意后允许 AI 经 `CatalogRefresh(source=community)` 触发刷新**，未同意时该工具返回 `PRECONDITION_FAILED / consent_required`，任何情况下 AI 不得代开或改变同意状态（2026-11-30 产品拍板）。**并发（2.101.0）**：单类命令**阻塞排队等待**，不返回 `refresh_in_progress` 冲突错误；`Busy` 只可能出现在聚合入口 `node_refresh_all`（记 `skipped / in_flight`，§7.40）。
 
 ### 7.39 订阅（仅 UI，2.100.0）
@@ -3128,7 +3130,7 @@ type LlmTestResult = { ok: boolean; latency_ms: number | null; error?: string };
 | 规则 | 说明 |
 |---|---|
 | `answer` 取值（普通提问） | 接受**任何非空文本**，原样作为回答回给模型；空字符串 = 跳过。用户不必被选项卡住，打字说清楚就行 |
-| `answer` 取值（`core_upgrade_confirm`） | 装包授权**必须逐字等于该问题 `options` 之一**（不 trim、不归一大小写），否则 → `INVALID_ARGUMENT / answer_not_in_options`；空字符串仍是跳过 |
+| `answer` 取值（四种确认卡） | `core_upgrade_confirm`（装包授权）/ `config_set_mode_confirm` / `node_rotate_confirm` / `issue_submit_confirm` **都必须逐字等于该问题 `options` 之一**（不 trim、不归一大小写），否则 → `INVALID_ARGUMENT / answer_not_in_options`；空字符串仍是跳过 |
 | 默认节点同意 | 只有逐字选中规范选项「Veyl 免费节点（仅供试用）」才授予；用户自由作答不授予，模型重问一次是预期行为 |
 | 解释答案 | 提问卡片上的固定按钮按界面语言回传两种原文之一：`解释这个设置的含义` / `Explain what this setting means`（前后空白不算内容）。协议上它们仍是普通非空文本：Host 不拦截、不特殊处理；语义（不当作答、不推进、不构成节点同意）由提示词约束。Host 只在本请求内记一个「收到过解释串」的标记，用于 `ConfigCreate` 的解释门禁；用户任意其它回答即清除该标记 |
 | 回答落库 | 送达模型后写一条 `role = "user"` 的聊天记录（`content` 为回答原文）；只是历史，不会重复喂给模型。空字符串（跳过）不写 |
@@ -3146,6 +3148,7 @@ type PendingQuestion = {
   request_id: string;
   question: string;
   options: string[];
+  default_index: number | null;   // 3.56.0：确认卡默认焦点（0 起）；普通提问为 null
   created_at: number;   // Unix 毫秒
   expires_at: number;   // Unix 毫秒 = created_at + 900_000（15 分钟）
 };
@@ -3214,9 +3217,14 @@ type RouteState = {
   applied_region: string | null;      // 运行配置实际使用的地区；未连接或当时未知为 null
 };
 
+type RouteGetData = RouteState & {
+  connected: boolean;                 // 3.55.0：连接是否在跑；区分「未连接」与「连接在跑但读不到配置」
+};
+
 type RouteSetModeData = RouteState & {
   hot_switched: boolean;
   reconnect: "not_running" | "reconnected" | "reconnect_failed" | null;
+  changed: boolean;                   // 3.55.0：目标模式与当前一致为 false（幂等）
 };
 
 type Category = {
@@ -3245,7 +3253,7 @@ type RulesStatus = {
 };
 ```
 
-### 10.1 `route_get { configId? }` → `RouteState`
+### 10.1 `route_get { configId? }` → `RouteGetData`
 
 - **G1** 查看当前分流方式。`configId` 省略用 active 配置。
 - `applied_mode` / `applied_revision` 一律取自 `RuntimeSnapshot`，不从库里推。
@@ -3253,6 +3261,7 @@ type RulesStatus = {
 - `applied_region` 是**运行配置实际使用的地区**（`RuntimeSnapshot.route_region`）：用户中途改系统时区，配置不会重算，已连接时界面以它为准；未连接为 `null`。
 - **`applied_region = null` 表示建连时判不出地区，不是「回退到实时值」的开关。** 已连接时它即使是 `null` 也以它为准，按「未知」显示，**不得**用 `detected_region` 顶上——那会把一个实时重算值说成「正在生效的地区」。
 - `local_direct_basis`：已连接时按 `applied_region` 报，未连接按实时地区报；`"domain_and_ip"` = 域名级 + IP 级本地层（CN），`"ip_only"` = 只有 IP 级本地层（其它已知地区），`"none"` = 未知地区，没有本地直连层。
+- **`connected`（3.55.0）**：返回这套配置当前是否在跑。`applied_mode = null` 且 `connected = true` 表示「连接在跑但读不到配置」，不能按「未连接」处理。
 - 只读，不联网，不发事件。
 
 ### 10.2 `route_set_mode { configId?, mode, confirmReconnect? }` → `RouteSetModeData`
@@ -3271,7 +3280,7 @@ type RulesStatus = {
 - 确认文案必须包含两点：会断开一次并自动重连；**域名解析方式也会改变**（`routing.md` §6.4）。
 - 未连接 → 只写库，`effective = "next_connection"`、`reconnect = "not_running"`。
 - ~~`mode = "proxy_selected"` 且 `targets` 为空 → `route_targets_empty`~~：模式已不可写，这条触发器下线。
-- 同一模式 → 幂等返回，不发事件。
+- 同一模式 → 幂等返回（`changed = false`），不发事件；实际改变为 `changed = true`。
 
 错误：`INVALID_ARGUMENT`（`routing_mode_not_supported` / `invalid_routing_mode`）、`NOT_FOUND`、
 `PRECONDITION_FAILED`（`will_disconnect` / `config_unknown`）、`INTERNAL`。
@@ -3436,6 +3445,7 @@ type RulesStatus = {
 |---|---|---|
 | `runtime_start` | **无**（3.30.0 起 `RuntimeStart` 已删除；AI 连接走 `VpnConnect`） | — |
 | `runtime_stop` | **无**（3.30.0 起 `RuntimeStop` 已删除；AI 断开走 `VpnDisconnect`） | — |
+| `runtime_restart` | **无此命令**：`lib.rs` 从未注册过 `runtime_restart`，bridge 也没有对应方法；3.53.0 删除 AI 工具 `RuntimeRestart` 时服务层方法一并删除。重启走重连（`runtime_stop` + `runtime_start`） | — |
 | `runtime_status` | `RuntimeStatus` | **必须** |
 | `config_list` | `ConfigList`（2.0 新增） | **必须** |
 | `config_detail` | `ConfigDetail`（2.0 新增） | **必须** |
@@ -3482,7 +3492,7 @@ type RulesStatus = {
 | `my_server_register_device` | **无**（UI 专用，见 §7.16；身份恢复只能由用户触发） | — |
 | `my_server_identity` | **无**（UI 专用，见 §7.17；只读本地身份状态） | — |
 | `my_servers_forget_owned` | **无**（UI 专用，2.93.0 新增；登录态结束后的本地清理，幂等） | — |
-| `community_nodes_status` / `community_nodes_consent_set` / `community_nodes_revoke` / `community_nodes_refresh` | **无**（UI 专用，2.98.0 新增；开启只能由用户点「已知晓」，AI 不得代开或改同意状态；**已同意后允许 AI 经 `CatalogRefresh(source=community)` 触发刷新**） | — |
+| `community_nodes_status` / `community_nodes_consent_set` / `community_nodes_revoke` / `community_nodes_refresh` | **无**（UI 专用，2.98.0 新增；开启只能由用户点「确认使用」，AI 不得代开或改同意状态；**已同意后允许 AI 经 `CatalogRefresh(source=community)` 触发刷新**） | — |
 | `subscription_list` / `subscription_get` / `subscription_create` / `subscription_update` / `subscription_set_enabled` / `subscription_refresh` / `subscription_delete` | **无**（UI 专用，2.100.0 新增；订阅地址本身是凭据，增删与开关只走界面） | — |
 | `node_refresh_all` | **无**（UI 专用，2.101.0 新增；刷新涉及账户、订阅地址与用户同意状态，AI 不得代触发） | — |
 | `node_refresh_settings_get` / `node_refresh_settings_set` | **无**（UI 专用，2.101.0 新增；用户自己的刷新偏好，AI 不改） | — |
@@ -3559,10 +3569,10 @@ type RulesStatus = {
 
 | 文件 | 版本 | 状态 |
 |---|---|---|
-| `contracts/commands.md` | **2.101.0** | 批 0 + 批 3 + `ai_send_message.hidden` + 测试节点口径 + 流量口径 + 节点延迟字段 + 助手设置/卸载两条命令 + 强制重置网络 + 运行时核心版本管理（`core_*`，仅 UI）+ helper 状态/重启与退出流程 + 面向用户的表达 + 批量测速三命令（含节点子集）+ 测速阶段/方式与种子刷新字段 + `config_detail.layout_revision` + 本地代理端口两条命令与 `port_fallback` + 同会话单请求与按 requestId 取消 + 粘贴文本导入 + 系统地区命令（2.18.0 增 `source` + 地区写入语义）+ 启动窗口切换与断开（2.19.0 增 `already_connected`）+ 切换配置只改 active、连接前自动停旧连接（2.20.0）+ 系统代理异常退出恢复报告命令（2.21.0）+ 我的服务器目录命令（2.22.0）+ 我的服务器 8 条命令（2.23.0）+ 重新注册设备命令（2.24.0）+ 本地身份查询命令（2.25.0）+ **凭据落成本地节点、`my_server_credentials` 只回本地节点（2.26.0）** + **登录与支付 5 条命令、`my_server_checkout` 改返回收银台会话（2.27.0）** + **`MyServerAccount` 增 `account_kind`（2.27.1）** + **预付费余额：钱包 / 充值两条命令、`checkout` 改余额扣费（2.28.0）** + **`MyServerWallet` 增 `denominations_cents`（2.28.1）** + **按天计费：`checkout` 只扣 1 天、`MyServer` 增计费四字段、目录增 `daily_price_cents`（2.29.0）** + **`paid_until` 收紧为非空、`grace_ends_at` 标为派生、目录日价成唯一真源（2.30.0）** + **AI 中转：`ai_relay_status` / `ai_usage_summary` 两条命令、内置 provider `veyl-relay` 语义收紧（2.31.0，已由 2.33.0 撤回）** + **每月流量额度：`MyServer` 与目录 `plans` 增 `transfer_gib`、不新增已用字段（2.32.0）** + **在线切换接管方式：`config_set_mode` 一条命令 + 确认卡 `config_set_mode_confirm`（2.34.0）** + 提问自由文本回答与回答落库 + TUN `stack`/`mtu`/`dns_mode` 与系统 DNS 接管 + `RuntimeSnapshot.system_dns` + 设置 IA 文档同步（`import_seed_file` / `flush_dns` 的 UI 使用标注）+ 节点文件导入命令 + 问题报告两条动作命令 + `tun-backend.md` 1.6.0 / 1.7.0 矩阵同步 + `runtime.md` 2.8.0 矩阵同步 + `tools.md` 3.15.0 / `events.md` 2.15.0 矩阵同步 + 应用内退出确认（`quit_decision`，2.35.0） + **免费节点试用与界面上下文（`trial_status` / `ai_send_message.context`，2.36.0）** + **`my_server_rebuild` 标为未接入（2.36.1）** + **收银台打开失败带链接报错（2.36.2）** + **可达性链路收口、`probe_run` 标为未实现（2.36.3）** + **`StageSelect` 部分字段与 `CatalogOptions`（2.36.4；3.29.0 改名 `ServerOptions`）** + **目录共用一个取数入口、不做本地缓存（2.36.5）** + **`source = "seed"` 新建留空 `current_node_id`，预选不写库（2.36.6）** + **空当前节点的读取口径（2.36.7）** + **不变量 #3 允许 `NULL`（2.36.8）** + **种子失败细分增 `stale_source`（2.36.9）** + **`client.probe` 控件 id（2.36.10）** + **Cmd+Q 任何时候都弹退出确认（2.36.11）** + **接管方式用词统一、失败回退按 `restored`（2.36.12）** + **全局单配置定稿：`node_attach`、`config_create`/`config_activate`/`config_delete` 退休、`NodeSummary.source` 增 `owned`（2.37.0）** + **建机门槛 7 天余额、`insufficient_balance` 带 `required_cents` / `min_days`（2.37.1）** + **服务器详情补 `charged_cents` / `refunded_cents`（2.37.2）** + **目录按真实数据给出地区 × 档位：`plans[].regions`、`plan_unavailable_in_region`（2.38.0）** + **§7.15 错误码补全与界面动作（2.38.1）** + **就绪后扣款：`checkout` 不扣费、返回 `MyServerOrder`、结算在 enroll、`charge_mode`、`billing_state='pending'`（2.39.0）** + **服务器改名 `my_server_rename` 与 `my-server-renamed` 事件（2.40.0）** + **真实阶段上报：`installing_at` / `verifying_at`、`failure.stage` 取 `failure_stage`（2.41.0）** + **连接中新增节点重建运行配置：`node_attach` / `node_create` 返回 `runtime_rebuild`，§4.0.1（2.42.0；2.42.2 补 `node_switch` 闸门；2.42.3 撤回 `cancelled`）** + **探测三态与唯一 Clash 口径：`NodeProbeData.status`、`reachable: boolean \| null`、`probe_method: "clash_delay" \| "none"`，删除裸 TCP（2.43.0）** + **启动移出锁的收尾与重建被断开取代（2.43.1）** + **服务器页无连接入口、节点静默入池与 `local_node_id`（2.43.2）** + **`<ui-context>` 补接管方式 / 流量范围（2.43.3）** + **「本期已过，服务正常」文案定稿（2.43.4）** + **余额不足停机墓碑与 `node_forget`（2.44.0）** + **`node_forget` 改为先控制面后本地：dismiss 失败整体失败、本地不动（2.45.0）** + **销毁当前连接节点时先停运行时（2.45.1）** + **取消后台轮询，改为详情 / 探测失败时顺手检查（2.45.2）** + **销毁先停隧道、超时放宽到 30 秒、结果不确定也停（2.45.3）** + **`my_server_list` 对齐残留 owned 节点（2.45.4）** + **`NodeSummary` 增 `unavailable_reason`（2.45.5）** + **手机端导出三命令：`mobile_export_get` 返回 `formats[]`、`mobile_export_rotate` 同步、`mobile_clients_qr` 改客户端枚举（2.46.0–2.47.0）** + **Shadowrocket 专用配置（2.48.0）** + **UI 排障日志命令 `ui_log`（2.49.0）** + **AI 会话语义：系统提示词拆分、内容文档指路、首启 kickoff 命令（2.50.0）** + **语言设置两条命令与中英文提示词（2.51.0）** + **AI 可选与统一入口：`AI_NOT_CONFIGURED`（2.52.0）** + **智能修复命令 `node_rotate_credentials`（2.53.0）** + **节点配置同步三命令与间隔设置（2.54.0）** + **界面错误只回稳定码：`message` 恒空、文案按 `code` + `details.reason` 由 UI 映射（2.55.0）** + **节点可达性探测命令 `node_probe_reachability`（2.56.0）** + **节点同步间隔改档位 0/30/60/240/480/1440、默认 240（2.57.0）** + **可达性探测区分未执行：`icmp.error`（2.58.0）** + **`untested.reason` 去掉 `other_config`、新增 `node_not_in_config` / `node_not_in_running_config`（2.59.0）** + **`MyServerAccount` 增 `session_expires_at`（2.60.0）** + **充值通道由 Dodo 换成 Stripe：`price_data`、面额 1200/2400/3600/4800、回调 `/v1/webhooks/stripe`（2.61.0）** + **`my_server_account` 区分「控制面不可达」与「未登录」（2.62.0）** + **服务器创建记录 `my_server_events`、审计索引迁移 0013（2.63.0）** + **Shadowrocket 改发内联规则的 Clash YAML（2.64.0）** + **AI 工具第 2 组：三条分流命令保留、3.27.0 起无 AI 工具；§9.8 映射数量 44 → 40（2.65.0）** + **AI 工具第 3 组：节点写入三工具合并为 `NodeImport`，`node_import_url` / `node_import_text` / `node_create` 的 AI 工具列改指 `NodeImport`，命令本身不动（2.66.0）** + **`node_create` 的 `method` 白名单按实现列全 12 项（2.67.0）** + **移除自定义节点 `node_remove`（仅 UI，2.68.0）** + **AI 工具第 4 组：`CatalogOptions` 改名 `ServerOptions`，命令映射与工具侧引用同步（2.69.0）** + **编辑自定义节点 `node_update`（仅 UI，2.70.0）** + **导出配置文件 `mobile_export_save_file`（仅 UI，2.71.0）** + **前置批：工具去重（不占组号）：删除 `RuntimeStart` / `RuntimeStop`，`runtime_start` / `runtime_stop` 的 AI 工具列改「无」，§13 同步（2.72.0）** + **新增只读工具 `MyServerWallet`（只读余额快照，不返回充值档位），总数 36 → 37（3.31.0，映射 2.73.0）** + **新增只读工具 `LlmProviders`，`llm_provider_list` / `llm_provider_test` 的 AI 侧改指它，总数 37 → 38（3.32.0，映射 2.74.0）** + **节点升级改为按需：`MyServer.singbox_version`、`node_upgrade_singbox` 命令与 agent 工具 `upgrade_singbox`（2.75.0）** + **自定义充值范围：`my_server_wallet` 增可选 `min_topup_cents` / `max_topup_cents`（2.75.1）** + **账单流水：`my_server_billing_ledger`（仅 UI，2.76.0）** + **移除 `new_node.ask_ai` 控件（2.77.0）** + **`MyServer` 流量四字段：`traffic_used_bytes` / `traffic_limit_bytes` / `traffic_reset_at` / `traffic_state`（2.78.0）** + **`my_server_list` 增账号级 `traffic_pool`（2.79.0）** + **`settings` 控件集移除 `settings.account`（2.80.0）** + **`node_create` / `node_update` 的 `method` 白名单摘掉 `none`、2022 系列校验 PSK（2.81.0）** + **单台 `traffic_state` 收窄为 `ok` / `unpaid`，near/over 上移账号级（2.82.0）** + **AI 侧 `MyServers` 透出 `MyServer` 流量四字段与账号池 `traffic_pool`（3.37.0，契约 2.83.0）** + **订阅导入支持 Clash 配置的 `proxies:` 子集（2.83.0）** + **my_server_wallet 增 `daily_cents` / `remaining_days`（2.85.0）** + **MyServer 增 provider_gone（2.86.0）** + **创建中禁止用户销毁：`my_server_destroy` 对 `creating` / `booting` / `installing` / `verifying` 返回 `PRECONDITION_FAILED / server_provisioning`，`cancel_after_paid` 不再指向销毁入口（2.87.0）** + **批量测速并发 6 → 16、控制台接入「停止测速」（2.88.0）** + **TUN 提交后的失败不再当作被取代、登记 `tun_start_failed`（2.89.0）** + **探测新增 `running_config_stale`：同步配置只更新库、运行配置仍是旧凭据时按未测处理（2.90.0）** + **试用到期停更：`default_profile_refresh` 与六条 seed 写入路径返回 `PRECONDITION_FAILED / trial_expired`；删除 `import_seed_file` 与窗口拖放；到期清理连种子节点行、缓存与密文一起清空；取消 Pages 兜底源，`reason` 去掉 `stale_source`（2.91.0）** + **应用自动升级三命令 `app_update_status` / `app_update_check` / `app_update_install`（仅 UI，2.92.0）** + **登录态结束清理托管节点 `my_servers_forget_owned`（仅 UI，2.93.0）** + **凭据请求期间换号返回 `account_changed`（2.94.0）** + **AI 工具 3.43.0：删除 `DeepseekSetupKey` / `DeepseekSaveKey`，三条 deepseek 命令标为无 AI 工具（2.95.0）** + **逐个梳理：运行时状态中文、CoreListVersions 路径、CatalogSearch 名称、ConfigDetail/ConfigUpdate/NodeImport/NodeSwitch 的 content 与描述（3.44.0）** + **节点导入三命令支持 sing-box 配置：只解析 ss，组条目忽略（2.97.0）** + **公开免费节点四命令、刷新间隔改档位 0/120/240/360/600/1440、默认 360（2.98.0）** + **工具层 3.47.0 映射同步（2.99.0）** + **订阅 1a：7 条订阅命令、`node_remove` 的 `node_in_subscription` 守卫（2.100.0）** + **订阅契约收口：刷新的三类错误、私网地址拒绝、共享节点密码以最近成功更新为准（2.100.1）** + **节点刷新统一调度：`node_refresh_all`、四类顺序、`0` = 只手动、三个类开关（`node_refresh_settings_get/set`）、托管检查时间戳与账号代次（2.101.0）** |
+| `contracts/commands.md` | **2.105.0** | 批 0 + 批 3 + `ai_send_message.hidden` + 测试节点口径 + 流量口径 + 节点延迟字段 + 助手设置/卸载两条命令 + 强制重置网络 + 运行时核心版本管理（`core_*`，仅 UI）+ helper 状态/重启与退出流程 + 面向用户的表达 + 批量测速三命令（含节点子集）+ 测速阶段/方式与种子刷新字段 + `config_detail.layout_revision` + 本地代理端口两条命令与 `port_fallback` + 同会话单请求与按 requestId 取消 + 粘贴文本导入 + 系统地区命令（2.18.0 增 `source` + 地区写入语义）+ 启动窗口切换与断开（2.19.0 增 `already_connected`）+ 切换配置只改 active、连接前自动停旧连接（2.20.0）+ 系统代理异常退出恢复报告命令（2.21.0）+ 我的服务器目录命令（2.22.0）+ 我的服务器 8 条命令（2.23.0）+ 重新注册设备命令（2.24.0）+ 本地身份查询命令（2.25.0）+ **凭据落成本地节点、`my_server_credentials` 只回本地节点（2.26.0）** + **登录与支付 5 条命令、`my_server_checkout` 改返回收银台会话（2.27.0）** + **`MyServerAccount` 增 `account_kind`（2.27.1）** + **预付费余额：钱包 / 充值两条命令、`checkout` 改余额扣费（2.28.0）** + **`MyServerWallet` 增 `denominations_cents`（2.28.1）** + **按天计费：`checkout` 只扣 1 天、`MyServer` 增计费四字段、目录增 `daily_price_cents`（2.29.0）** + **`paid_until` 收紧为非空、`grace_ends_at` 标为派生、目录日价成唯一真源（2.30.0）** + **AI 中转：`ai_relay_status` / `ai_usage_summary` 两条命令、内置 provider `veyl-relay` 语义收紧（2.31.0，已由 2.33.0 撤回）** + **每月流量额度：`MyServer` 与目录 `plans` 增 `transfer_gib`、不新增已用字段（2.32.0）** + **在线切换接管方式：`config_set_mode` 一条命令 + 确认卡 `config_set_mode_confirm`（2.34.0）** + 提问自由文本回答与回答落库 + TUN `stack`/`mtu`/`dns_mode` 与系统 DNS 接管 + `RuntimeSnapshot.system_dns` + 设置 IA 文档同步（`import_seed_file` / `flush_dns` 的 UI 使用标注）+ 节点文件导入命令 + 问题报告两条动作命令 + `tun-backend.md` 1.6.0 / 1.7.0 矩阵同步 + `runtime.md` 2.8.0 矩阵同步 + `tools.md` 3.15.0 / `events.md` 2.15.0 矩阵同步 + 应用内退出确认（`quit_decision`，2.35.0） + **免费节点试用与界面上下文（`trial_status` / `ai_send_message.context`，2.36.0）** + **`my_server_rebuild` 标为未接入（2.36.1）** + **收银台打开失败带链接报错（2.36.2）** + **可达性链路收口、`probe_run` 标为未实现（2.36.3）** + **`StageSelect` 部分字段与 `CatalogOptions`（2.36.4；3.29.0 改名 `ServerOptions`）** + **目录共用一个取数入口、不做本地缓存（2.36.5）** + **`source = "seed"` 新建留空 `current_node_id`，预选不写库（2.36.6）** + **空当前节点的读取口径（2.36.7）** + **不变量 #3 允许 `NULL`（2.36.8）** + **种子失败细分增 `stale_source`（2.36.9）** + **`client.probe` 控件 id（2.36.10）** + **Cmd+Q 任何时候都弹退出确认（2.36.11）** + **接管方式用词统一、失败回退按 `restored`（2.36.12）** + **全局单配置定稿：`node_attach`、`config_create`/`config_activate`/`config_delete` 退休、`NodeSummary.source` 增 `owned`（2.37.0）** + **建机门槛 7 天余额、`insufficient_balance` 带 `required_cents` / `min_days`（2.37.1）** + **服务器详情补 `charged_cents` / `refunded_cents`（2.37.2）** + **目录按真实数据给出地区 × 档位：`plans[].regions`、`plan_unavailable_in_region`（2.38.0）** + **§7.15 错误码补全与界面动作（2.38.1）** + **就绪后扣款：`checkout` 不扣费、返回 `MyServerOrder`、结算在 enroll、`charge_mode`、`billing_state='pending'`（2.39.0）** + **服务器改名 `my_server_rename` 与 `my-server-renamed` 事件（2.40.0）** + **真实阶段上报：`installing_at` / `verifying_at`、`failure.stage` 取 `failure_stage`（2.41.0）** + **连接中新增节点重建运行配置：`node_attach` / `node_create` 返回 `runtime_rebuild`，§4.0.1（2.42.0；2.42.2 补 `node_switch` 闸门；2.42.3 撤回 `cancelled`）** + **探测三态与唯一 Clash 口径：`NodeProbeData.status`、`reachable: boolean \| null`、`probe_method: "clash_delay" \| "none"`，删除裸 TCP（2.43.0）** + **启动移出锁的收尾与重建被断开取代（2.43.1）** + **服务器页无连接入口、节点静默入池与 `local_node_id`（2.43.2）** + **`<ui-context>` 补接管方式 / 流量范围（2.43.3）** + **「本期已过，服务正常」文案定稿（2.43.4）** + **余额不足停机墓碑与 `node_forget`（2.44.0）** + **`node_forget` 改为先控制面后本地：dismiss 失败整体失败、本地不动（2.45.0）** + **销毁当前连接节点时先停运行时（2.45.1）** + **取消后台轮询，改为详情 / 探测失败时顺手检查（2.45.2）** + **销毁先停隧道、超时放宽到 30 秒、结果不确定也停（2.45.3）** + **`my_server_list` 对齐残留 owned 节点（2.45.4）** + **`NodeSummary` 增 `unavailable_reason`（2.45.5）** + **手机端导出三命令：`mobile_export_get` 返回 `formats[]`、`mobile_export_rotate` 同步、`mobile_clients_qr` 改客户端枚举（2.46.0–2.47.0）** + **Shadowrocket 专用配置（2.48.0）** + **UI 排障日志命令 `ui_log`（2.49.0）** + **AI 会话语义：系统提示词拆分、内容文档指路、首启 kickoff 命令（2.50.0）** + **语言设置两条命令与中英文提示词（2.51.0）** + **AI 可选与统一入口：`AI_NOT_CONFIGURED`（2.52.0）** + **智能修复命令 `node_rotate_credentials`（2.53.0）** + **节点配置同步三命令与间隔设置（2.54.0）** + **界面错误只回稳定码：`message` 恒空、文案按 `code` + `details.reason` 由 UI 映射（2.55.0）** + **节点可达性探测命令 `node_probe_reachability`（2.56.0）** + **节点同步间隔改档位 0/30/60/240/480/1440、默认 240（2.57.0）** + **可达性探测区分未执行：`icmp.error`（2.58.0）** + **`untested.reason` 去掉 `other_config`、新增 `node_not_in_config` / `node_not_in_running_config`（2.59.0）** + **`MyServerAccount` 增 `session_expires_at`（2.60.0）** + **充值通道由 Dodo 换成 Stripe：`price_data`、面额 1200/2400/3600/4800、回调 `/v1/webhooks/stripe`（2.61.0）** + **`my_server_account` 区分「控制面不可达」与「未登录」（2.62.0）** + **服务器创建记录 `my_server_events`、审计索引迁移 0013（2.63.0）** + **Shadowrocket 改发内联规则的 Clash YAML（2.64.0）** + **AI 工具第 2 组：三条分流命令保留、3.27.0 起无 AI 工具；§9.8 映射数量 44 → 40（2.65.0）** + **AI 工具第 3 组：节点写入三工具合并为 `NodeImport`，`node_import_url` / `node_import_text` / `node_create` 的 AI 工具列改指 `NodeImport`，命令本身不动（2.66.0）** + **`node_create` 的 `method` 白名单按实现列全 12 项（2.67.0）** + **移除自定义节点 `node_remove`（仅 UI，2.68.0）** + **AI 工具第 4 组：`CatalogOptions` 改名 `ServerOptions`，命令映射与工具侧引用同步（2.69.0）** + **编辑自定义节点 `node_update`（仅 UI，2.70.0）** + **导出配置文件 `mobile_export_save_file`（仅 UI，2.71.0）** + **前置批：工具去重（不占组号）：删除 `RuntimeStart` / `RuntimeStop`，`runtime_start` / `runtime_stop` 的 AI 工具列改「无」，§13 同步（2.72.0）** + **新增只读工具 `MyServerWallet`（只读余额快照，不返回充值档位），总数 36 → 37（3.31.0，映射 2.73.0）** + **新增只读工具 `LlmProviders`，`llm_provider_list` / `llm_provider_test` 的 AI 侧改指它，总数 37 → 38（3.32.0，映射 2.74.0）** + **节点升级改为按需：`MyServer.singbox_version`、`node_upgrade_singbox` 命令与 agent 工具 `upgrade_singbox`（2.75.0）** + **自定义充值范围：`my_server_wallet` 增可选 `min_topup_cents` / `max_topup_cents`（2.75.1）** + **账单流水：`my_server_billing_ledger`（仅 UI，2.76.0）** + **移除 `new_node.ask_ai` 控件（2.77.0）** + **`MyServer` 流量四字段：`traffic_used_bytes` / `traffic_limit_bytes` / `traffic_reset_at` / `traffic_state`（2.78.0）** + **`my_server_list` 增账号级 `traffic_pool`（2.79.0）** + **`settings` 控件集移除 `settings.account`（2.80.0）** + **`node_create` / `node_update` 的 `method` 白名单摘掉 `none`、2022 系列校验 PSK（2.81.0）** + **单台 `traffic_state` 收窄为 `ok` / `unpaid`，near/over 上移账号级（2.82.0）** + **AI 侧 `MyServers` 透出 `MyServer` 流量四字段与账号池 `traffic_pool`（3.37.0，契约 2.83.0）** + **订阅导入支持 Clash 配置的 `proxies:` 子集（2.83.0）** + **my_server_wallet 增 `daily_cents` / `remaining_days`（2.85.0）** + **MyServer 增 provider_gone（2.86.0）** + **创建中禁止用户销毁：`my_server_destroy` 对 `creating` / `booting` / `installing` / `verifying` 返回 `PRECONDITION_FAILED / server_provisioning`，`cancel_after_paid` 不再指向销毁入口（2.87.0）** + **批量测速并发 6 → 16、控制台接入「停止测速」（2.88.0）** + **TUN 提交后的失败不再当作被取代、登记 `tun_start_failed`（2.89.0）** + **探测新增 `running_config_stale`：同步配置只更新库、运行配置仍是旧凭据时按未测处理（2.90.0）** + **试用到期停更：`default_profile_refresh` 与六条 seed 写入路径返回 `PRECONDITION_FAILED / trial_expired`；删除 `import_seed_file` 与窗口拖放；到期清理连种子节点行、缓存与密文一起清空；取消 Pages 兜底源，`reason` 去掉 `stale_source`（2.91.0）** + **应用自动升级三命令 `app_update_status` / `app_update_check` / `app_update_install`（仅 UI，2.92.0）** + **登录态结束清理托管节点 `my_servers_forget_owned`（仅 UI，2.93.0）** + **凭据请求期间换号返回 `account_changed`（2.94.0）** + **AI 工具 3.43.0：删除 `DeepseekSetupKey` / `DeepseekSaveKey`，三条 deepseek 命令标为无 AI 工具（2.95.0）** + **逐个梳理：运行时状态中文、CoreListVersions 路径、CatalogSearch 名称、ConfigDetail/ConfigUpdate/NodeImport/NodeSwitch 的 content 与描述（3.44.0）** + **节点导入三命令支持 sing-box 配置：只解析 ss，组条目忽略（2.97.0）** + **公开免费节点四命令、刷新间隔改档位 0/120/240/360/600/1440、默认 360（2.98.0）** + **工具层 3.47.0 映射同步（2.99.0）** + **订阅 1a：7 条订阅命令、`node_remove` 的 `node_in_subscription` 守卫（2.100.0）** + **订阅契约收口：刷新的三类错误、私网地址拒绝、共享节点密码以最近成功更新为准（2.100.1）** + **节点刷新统一调度：`node_refresh_all`、四类顺序、`0` = 只手动、三个类开关（`node_refresh_settings_get/set`）、托管检查时间戳与账号代次（2.101.0）** + **轮换预算同步 180 秒（2.101.1）+ **推荐奖励：`my_server_login_verify` 增可选 `referralCode?`、`MyServerWallet` 增可选 `referral_code`（2.104.0）+ **账单独立推荐奖励类别与 `bonus_cents`（2.105.0）** |
 | `contracts/events.md` | **2.30.0** | 批 0 + 批 3 + 流量 / 连接数 / 延迟进健康事件 + `node_latency_ms` + 核心升级进度/完成事件 + 确认卡 `kind`/`details` + 任务 `origin` + `tool-call-end.display` + 批量测速两事件 + 测速阶段/方式/降级 + 非法布局整份丢弃 + `display.actions`（问题报告两个动作）+ `region-changed`（地区生效值）+ 我的服务器两事件（2.13.0）+ 应用内退出确认 `quit-requested`（2.14.0）+ `trial-expired` / `settings-point` / `stage-select`（2.16.0–2.16.2）+ Cmd+Q 任何时候都弹确认（2.17.0）+ **登出被拒后的本地清理事件 `my-server-account-cleared`（2.18.0）** + **服务器改名事件 `my-server-renamed`（2.19.0）** + **测速三态与 `method: "clash" \| "none"`，`node-probe-finished` 增 `untested` 终态（2.20.0）** + **`node-list-changed` 补 `node_rotated` / `node_synced`（2.22.0）** + **`ai-status` / `ai-compact` 增 `text_key` + `params`，UI 不再渲染 `text`；`display.text` 标记停用（2.23.0）** + **`node-list-changed` 增 `node_updated`（2.25.0）** + **`settings-point` 的 `section` 收窄为 `ai` / `connection` / `advanced`，账户移出设置（2.26.0）** + **`my-server-account-cleared` 扩到邮箱 refresh 失效、`reason` 按实际原因（2.27.0）** + **`node-list-changed` 补 `community_refreshed` / `community_revoked`（2.28.0）** + **订阅事件 `subscription-changed` 与 `node-list-changed` 的三个 `subscription_*` reason（2.29.0）** + **节点刷新进度 `node-refresh-progress`（2.30.0）** |
 | `contracts/runtime.md` | **2.8.0** | 批 0 + `applied_route_revision` + 流量口径 + `node_latency_ms` + 本地代理端口候选链与 `RUNTIME_PORT_UNAVAILABLE` 落地 + `route_region` + `system_dns` + `data_plane` 连续两次失败才降级与 TUN 必须探测 + 地区优先级与四个入口同源 |
-| `contracts/tools.md` | **3.49.0** | 批 0 + 批 3 工具 + 批 3 修订 + 测试节点口径 + `VpnConnectData` 对齐快照 + 移除 `CoreInstall` + `CoreUpgrade`（AI 代劳升级）+ 面向用户的表达 + `NodeProbe` 单测边界 + `ConfigCreate`/`ConfigUpdate` 移除 `listen_port` + `NodeCreate` 错误原因与实际对齐、`NodeImportText`（两者已于 3.28.0 并入 `NodeImport`） + `IssueReport` 问题报告 + `SetUserRegion` 地区写入 + **`RuntimeStart` 连接前自动停旧连接（3.11.0）** + **`MyServers` 只读工具（3.12.0）** + **`ConfigSetMode` 在线切换接管方式（3.13.0）** + **裁掉 11 个从未实现的工具，总数 51 → 40（3.15.0）** + **`StageSelect` 舞台选择、`CatalogOptions`（3.29.0 改名 `ServerOptions`）建机目录，总数 42（3.16.0–3.17.1）** + **接管方式用词统一为 `Tun 模式` / `Proxy 模式`（3.17.5）** + **`ConfigList` / `ConfigCreate` / `ConfigDelete` 退出 AI 工具集（`ConfigActivate` 本就无工具入口），总数 42 → 39（3.18.0）** + **地区 × 档位按目录真实数据：`CatalogOptionsData.plans[].regions`（3.29.0 改名 `ServerOptionsData`）、`StageSelect` 组合校验（3.19.0）** + **`NodeProbe` 唯一 Clash 口径、`untested` 仍是 `ok`：超时 15 秒、`status` 透传（3.20.0）** + **`RuntimeStart` 被取代启动的收尾（3.20.1）** + **`NodeProbe` 改 `Write`、超时 20s（3.21.1）** + **节点问题以 ConfigDetail 为准（3.21.2）** + **`MyServers` 给已销毁的人话原因（3.21.3）** + **`ConfigDetail` 的 `config_id` 改为可选，缺省当前配置（3.21.4）** + **`OpenSettings` 行登记表新增 `account.mobile`（3.22.0）** + **`MyServers` 可以给地址（3.22.1）** + **`NodeRotateCredentials` 智能修复（3.23.0）** + **工具描述按会话语言（3.24.0）** + **问题墙上报与读取（3.25.0）** + **接手 TUN 的身份口径：接手即视为已连接本配置（3.25.1）** + **`MyServers` 在设备身份 / 会话过期时返回 `PRECONDITION_FAILED / auth_required`（3.26.0）** + **删除 `RouteTargetsSet` / `CategoryList` / `RulesStatus`，`ConfigUpdate.targets` 删除，总数 43 → 40（3.27.0）** + **节点写入三工具合并为 `NodeImport`，总数 40 → 38（3.28.0）** + **`CatalogOptions` 改名 `ServerOptions`，总数仍 38（3.29.0）** + **删除 `RuntimeStart` / `RuntimeStop`，`ConfigUpdate` 去掉 `routing_mode`，总数 38 → 36（3.30.0）** + **新增只读工具 `MyServerWallet`（只读余额快照，不返回充值档位），总数 36 → 37（3.31.0）** + **新增只读工具 `LlmProviders`（列出服务商 + 可选单测，永不返回 Key），总数 37 → 38（3.32.0）** + **`OpenSettings` 行登记表移除 `account.mobile`（该行随账号浮层删除），登记表 12 → 11 项（3.33.0）** + **`MyServers` 补 `paid_until` / `billing_state` 两个计费字段（3.34.0）** + **`LlmProviders` 的 `content` 每行带 service provider id（3.35.0）** + **3.36.0 收口 `OpenSettings`（账户移出设置，`section` 枚举与行登记收缩）** + **`MyServers` 透出流量四字段与账号池（3.37.0）** + **`MyServers` 的 `content` 修正计费与流量措辞（3.38.0）** + **`MyServers` 透出 `provider_gone`（3.39.0）** + **`MyServers` 用语与界面统一为「已累计」（3.40.0）** + **五个工具的 `content` 补上模型必需的事实：`ConfigDetail` / `HttpCheck` / `NetConfigGet` / `DeepseekSetupKey` / `IssueReport`（3.41.0）** + **P2 收口：`JobGet` 进度、`CatalogRefresh` 更新状态、`MyServers` / `RouteGet` / `NodeProbe` 描述与只读名单（3.42.0）** + **删除 `DeepseekSetupKey` / `DeepseekSaveKey`：AI 不配置 AI 服务，总数 38 → 36（3.43.0）** + **逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail / ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称（3.44.0）** + **`config_id` 从 8 个 AI 工具入参中移除，工具一律操作当前配置（3.45.0）** + **`NodeImport` 的 `url` / `text` 接受 sing-box 配置（3.46.0）** + **剩余工具梳理：VpnDisconnect 成功/失败口径、MyServerFailure 入参改 `server_id`、DiagRun 与残留词汇统一「后台组件」（3.47.0）** + **`NodeImport` 的 `url` / `text` 标 `sensitive`（3.48.0）** + **免费节点刷新的 AI 入口：`CatalogRefresh.source`、`DefaultProfileStatus` 只读状态汇总（3.49.0）** |
+| `contracts/tools.md` | **3.56.0** | 批 0 + 批 3 工具 + 批 3 修订 + 测试节点口径 + `VpnConnectData` 对齐快照 + 移除 `CoreInstall` + `CoreUpgrade`（AI 代劳升级）+ 面向用户的表达 + `NodeProbe` 单测边界 + `ConfigCreate`/`ConfigUpdate` 移除 `listen_port` + `NodeCreate` 错误原因与实际对齐、`NodeImportText`（两者已于 3.28.0 并入 `NodeImport`） + `IssueReport` 问题报告 + `SetUserRegion` 地区写入 + **`RuntimeStart` 连接前自动停旧连接（3.11.0）** + **`MyServers` 只读工具（3.12.0）** + **`ConfigSetMode` 在线切换接管方式（3.13.0）** + **裁掉 11 个从未实现的工具，总数 51 → 40（3.15.0）** + **`StageSelect` 舞台选择、`CatalogOptions`（3.29.0 改名 `ServerOptions`）建机目录，总数 42（3.16.0–3.17.1）** + **接管方式用词统一为 `Tun 模式` / `Proxy 模式`（3.17.5）** + **`ConfigList` / `ConfigCreate` / `ConfigDelete` 退出 AI 工具集（`ConfigActivate` 本就无工具入口），总数 42 → 39（3.18.0）** + **地区 × 档位按目录真实数据：`CatalogOptionsData.plans[].regions`（3.29.0 改名 `ServerOptionsData`）、`StageSelect` 组合校验（3.19.0）** + **`NodeProbe` 唯一 Clash 口径、`untested` 仍是 `ok`：超时 15 秒、`status` 透传（3.20.0）** + **`RuntimeStart` 被取代启动的收尾（3.20.1）** + **`NodeProbe` 改 `Write`、超时 20s（3.21.1）** + **节点问题以 ConfigDetail 为准（3.21.2）** + **`MyServers` 给已销毁的人话原因（3.21.3）** + **`ConfigDetail` 的 `config_id` 改为可选，缺省当前配置（3.21.4）** + **`OpenSettings` 行登记表新增 `account.mobile`（3.22.0）** + **`MyServers` 可以给地址（3.22.1）** + **`NodeRotateCredentials` 智能修复（3.23.0）** + **工具描述按会话语言（3.24.0）** + **问题墙上报与读取（3.25.0）** + **接手 TUN 的身份口径：接手即视为已连接本配置（3.25.1）** + **`MyServers` 在设备身份 / 会话过期时返回 `PRECONDITION_FAILED / auth_required`（3.26.0）** + **删除 `RouteTargetsSet` / `CategoryList` / `RulesStatus`，`ConfigUpdate.targets` 删除，总数 43 → 40（3.27.0）** + **节点写入三工具合并为 `NodeImport`，总数 40 → 38（3.28.0）** + **`CatalogOptions` 改名 `ServerOptions`，总数仍 38（3.29.0）** + **删除 `RuntimeStart` / `RuntimeStop`，`ConfigUpdate` 去掉 `routing_mode`，总数 38 → 36（3.30.0）** + **新增只读工具 `MyServerWallet`（只读余额快照，不返回充值档位），总数 36 → 37（3.31.0）** + **新增只读工具 `LlmProviders`（列出服务商 + 可选单测，永不返回 Key），总数 37 → 38（3.32.0）** + **`OpenSettings` 行登记表移除 `account.mobile`（该行随账号浮层删除），登记表 12 → 11 项（3.33.0）** + **`MyServers` 补 `paid_until` / `billing_state` 两个计费字段（3.34.0）** + **`LlmProviders` 的 `content` 每行带 service provider id（3.35.0）** + **3.36.0 收口 `OpenSettings`（账户移出设置，`section` 枚举与行登记收缩）** + **`MyServers` 透出流量四字段与账号池（3.37.0）** + **`MyServers` 的 `content` 修正计费与流量措辞（3.38.0）** + **`MyServers` 透出 `provider_gone`（3.39.0）** + **`MyServers` 用语与界面统一为「已累计」（3.40.0）** + **五个工具的 `content` 补上模型必需的事实：`ConfigDetail` / `HttpCheck` / `NetConfigGet` / `DeepseekSetupKey` / `IssueReport`（3.41.0）** + **P2 收口：`JobGet` 进度、`CatalogRefresh` 更新状态、`MyServers` / `RouteGet` / `NodeProbe` 描述与只读名单（3.42.0）** + **删除 `DeepseekSetupKey` / `DeepseekSaveKey`：AI 不配置 AI 服务，总数 38 → 36（3.43.0）** + **逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail / ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称（3.44.0）** + **`config_id` 从 8 个 AI 工具入参中移除，工具一律操作当前配置（3.45.0）** + **`NodeImport` 的 `url` / `text` 接受 sing-box 配置（3.46.0）** + **剩余工具梳理：VpnDisconnect 成功/失败口径、MyServerFailure 入参改 `server_id`、DiagRun 与残留词汇统一「后台组件」（3.47.0）** + **`NodeImport` 的 `url` / `text` 标 `sensitive`（3.48.0）** + **免费节点刷新的 AI 入口：`CatalogRefresh.source`、`DefaultProfileStatus` 只读状态汇总（3.49.0）** + **节点来源与订阅引导：`ConfigDetail` 来源映射补 `community` → 公开免费、`NodeImport` 明确一次性导入（不建订阅、不自动更新）、`OpenSettings` 放行 `connection.sync`（3.50.0）** + **问题报告与问题墙：`IssueReport` 行号只引用收集阶段 `content` 的行区间、`submit_issue_to_public_wall` 的 `diagnosis` 必填项与 `session_id` 幂等语义、`read_public_issue_wall` 列表时间标签与首尾边界句（3.51.0）** + **运行时与连接类：`CoreListVersions` 类型与首行、`RuntimeLogs` 叫法、`NodeSwitch` 子原因、`TunConnectData` 三个字段、`RuntimeStatus` 去掉 `next_actions`（3.52.0）** + **删除 AI 工具 `RuntimeRestart`（工具面 36 → 35；`runtime_restart` 从未注册为命令）（3.53.0）** + **我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（只排除主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度改 GiB、`RouteGet` 描述去掉 selected-service categories（3.54.0）** + **删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34（3.54.0）** + **轮换预算 90 → 180 秒（3.54.1）** + **AI 工具最后一批收口：`ConfigUpdate` 校验与生效口径（`use_config_set_mode`）、`ConfigDetail` 未选定当前节点、`JobGet` 仅后台组件升级、`RouteGet` / `RouteSetMode` 未连接与幂等口径、`NodeImport` 手动重建与 userinfo 拒绝、`NodeProbe` 固定文案、`CoreUpgrade` 指向 `JobGet`、`RouteGetData` 增 `connected`、`JobProgressPayload.kind` 收窄为 `core_upgrade`（3.55.0，工具面仍 34）* + **补审口径：`HttpCheck` CF/失败分类/参数原因、`ConfigSetMode` 失败固定句与 `changed`、`CoreUpgrade` sha256/BUSY/artifact_changed/12s、`AskUserQuestion` 8 项上限、`OpenSettings` row 归属、`NetConfigGet` 地址缺失与 UNSUPPORTED（3.56.0，工具面仍 34）** |
 | `data-model.md` | **12** | 批 0 + 批 3 表 + 种子排除表 + `settings.proxy_port` + `current_node_id` 允许为 `NULL`（seed 预选不写库）+ `nodes.source` 增 `community`（`SCHEMA_VERSION` 6）+ 订阅两表 `subscriptions` / `subscription_nodes`、`SCHEMA_VERSION` 6 → 7、`source = "url"` 的 `source_key` 改为不含名称（10）+ 订阅 `content_hash` 改为全序排序、定时刷新描述收口（11）+ 节点刷新设置键登记：三个类开关与托管检查时间戳（12） |
 | `contracts/routing.md` | **1.5.0** | 批 3 设计依据 + `dns.strategy` 两个平台统一 `ipv4_only` + 地区判定统一与未知地区不回落 + 控制通道直连（route 与 DNS 各一条，1.5.0） |
 | `contracts/tun-backend.md` | **1.7.0** | TUN 特权后端（`TunBackend` / 错误码分层 / 超时 / 残余风险）+ helper 构建字段与 `restart` 协商 + TUN 显式 `stack` / `mtu` / `dns_mode` + 连接期系统 DNS（fail-open、`dns_hijack` / `system_dns`、指向公网 `223.5.5.5`、双向复核、还原写回可用值、整组恰好才清扫、命令时限）+ `start` 冷启动 90 s 与超时后核对 + 还原后用系统解析验证并在不可用时退公网兜底 |
@@ -3578,6 +3588,46 @@ type RulesStatus = {
 
 ## 16. 变更记录
 
+### 2.105.0（未发布，2026-12-01：账单独立推荐奖励类别）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 本文件版本升到 `2.105.0`；`my_server_billing_ledger` 的 `BillingEntryKind` 增加 `referral`，`BillingLedger.totals` 增加可选 `bonus_cents?: number`；§2 第 115 行与 §7.36 同步 | 字段新增 | `docs/design/referral-rewards.md` §7.4 |
+| 2 | `topup_cents` 只合计 `stripe_payment` / `dodo_payment`；`bonus_cents` 只合计正向的 `ref_type='referral'` 入账；两者与 `charge_cents` 互不重复。旧控制面缺省 `bonus_cents` 时客户端不显示「赠送」段 | 语义 | 同上 |
+| 3 | 认不出的 `kind` 仍归 `other`，不丢行；Host 归一化同步认 `referral` | 语义 | 同上 |
+
+### 2.104.0（未发布，2026-12-01：推荐奖励）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 本文件版本升到 `2.104.0`；§2 总表第 86 行 `my_server_login_verify` 入参增加可选 `referralCode?: string \| null`（UI 命令入参一律 camelCase；控制面 HTTP 字段仍是 `referral_code`），第 90 行 `MyServerWallet` 返回增加可选 `referral_code?: string \| null`；§7.18 两条命令说明同步。两处都只增可选字段，旧客户端不传即无推荐 | 字段新增 | `docs/design/referral-rewards.md` §7.1 |
+| 2 | `my_server_wallet` 只对 `kind='email'` 的账户返回推荐码；为空时控制面惰性生成（`ref_` + 8 位 `[a-z0-9]`），匿名 device 账户不生成、不返回 | 语义 | 同上 §3.1 |
+| 3 | 推荐奖励入账的账单分类为「充值」（`ref_type='referral'`，`kind='topup'`），客户端与契约零改动（**账单分类部分已被 2.105.0 推翻：现为独立类别 `referral` + `bonus_cents`，以 2.105.0 为准；账本 `kind='topup'` 不变**） | 语义 | 同上 §7.4 |
+
+### 2.103.0（未发布，2026-12-01：3.56.0 契约同步）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §15.5 矩阵同步 `tools.md` 3.56.0（补审口径：HttpCheck、ConfigSetMode、CoreUpgrade、AskUserQuestion、OpenSettings、NetConfigGet）；命令形状不变 | 映射同步 | `tools.md` 3.56.0；PMC 2026-12-01 |
+| 2 | §9.6 `reply_user_question` 的逐字作答规则扩到四种确认卡（`core_upgrade_confirm` / `config_set_mode_confirm` / `node_rotate_confirm` / `issue_submit_confirm`）；空白选项改为「过滤空白、全空才作废」 | 语义补全 | 同上 |
+| 3 | §3.7 `config_set_mode` 失败拆两种 `changed`：`display.changed`（`none`/`restored`/`unknown` 枚举）与 `details.changed`（库是否写回原方式）分开；「库已写回但没连上」`details.changed = false`、`changed: true` 仅限「写回旧值也失败」 | 语义补全 | 同上 |
+| 4 | §9.7 `PendingQuestion` 补 `default_index: number \| null`（确认卡默认焦点，0 起；普通提问为 null） | 字段新增 | 同上 |
+| 5 | §1.6 用词：`运行库升级` → `后台组件升级`、`runtime_missing` 文案同理 | 用词 | 同上 |
+
+### 2.102.0（未发布，2026-12-01：AI 工具最后一批同步）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §15.5 矩阵同步 `tools.md` 3.55.0（AI 工具最后一批收口）：`ConfigUpdate` 的 `node_ids` / `tun_excludes` 非字符串数组 → `invalid_node_ids` / `invalid_tun_excludes`，`connect_mode` 拒绝原因统一为 `use_config_set_mode`；`ConfigDetail` 的 `current_node_id = null` 写「当前节点：未选定」；`JobGet` 的 `kind` 只保留 `core_upgrade`、错误保留服务原码、`stage` 补 `activating`；`RouteGet` / `RouteSetMode` 未连接口径、`will_disconnect` 仅已连接、`RouteSetModeData.changed`；`NodeImport` 手动导入重建与 URL 拒绝 userinfo；`NodeProbe` 不可达固定文案；`CoreUpgrade` 指向 `JobGet`；`RouteGetData` 增 `connected`、`RouteSetModeData` 增 `changed`；§3.3 登记 `invalid_node_ids` / `invalid_tun_excludes`、§4.1 登记 userinfo → `invalid_url`；`events.md` 的 `JobProgressPayload.kind` 收窄为 `core_upgrade`。工具面仍 34 | 映射同步 | `tools.md` 3.55.0；PMC 2026-12-01 |
+| 2 | 错误词表里 `connect_mode_immutable` 统一为 `use_config_set_mode`（§1.6 现行口径；历史变更记录里的旧名保留不改） | 错误语义 | 同上 |
+| 3 | §4.0.1 `RuntimeRebuild` 的 failed 原因新增 `replaced_by_new_connection`（重建期间被另一次启动 / 重启接管，连接仍在；与 `user_disconnected` 并列，其余 failed 仍无 `reason`）；类型注释、failed 行与三处正文同步，前端不消费 `reason` | 语义补全 | Raul 评审 2026-12-01 |
+
+### 2.101.1（未发布，2026-12-01：轮换预算同步 180 秒）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 本文件版本升到 `2.101.1`；§2 的 `node_rotate_credentials` 与 §7.27 的 MCP 预算 90 → 180 秒，与 `tools.md` 3.54.1 同步 | 数值同步 | 节点侧鉴活最坏约 160 秒，90 秒会被桌面提前判死 |
+
 ### 2.101.0（未发布，2026-11-30：节点刷新统一调度）
 
 | # | 变更 | 类型 | 决议来源 |
@@ -3592,6 +3642,11 @@ type RulesStatus = {
 | 8 | §15.5 矩阵同步 `tools.md` 3.49.0（`CatalogRefresh` 的 `source`、`DefaultProfileStatus` 扩为只读状态汇总），工具数仍 36；公开免费节点在用户已同意后允许 AI 经 `CatalogRefresh(source=community)` 刷新，AI 仍不得代开或改同意状态（2026-11-30 产品拍板） | 映射同步 | `design/node-refresh-unified.md` §12；PMC 2026-11-30 |
 | 9 | 锁语义调整：单类命令 `default_profile_refresh` / `community_nodes_refresh` / `CatalogRefresh` 的 community 分支**阻塞排队等待**，不再返回 `refresh_in_progress`；`Busy` 只可能出现在聚合入口 `node_refresh_all`（记 `skipped / in_flight`）。**订阅 `subscription_refresh` 的 per-id 并发不变**，仍返回 `CONFLICT / refresh_in_progress` | 语义变更 | Raul 评审 2026-11-30；Evan 实现 |
 | 10 | `community_nodes_refresh` 已连接且节点集合有变化时重建一次运行配置（§4.0.1），返回 `runtime_rebuild`；重建失败 / 跳过不影响刷新结果，节点下次连接生效。AI 经 `CatalogRefresh(source=community)` 触发的刷新**不重建**（不打断用户连接） | 语义新增 | 产品拍板 2026-11-30 |
+| 11 | §15.5 矩阵同步 `tools.md` 3.50.0（节点来源与订阅引导）：`ConfigDetail` 来源中文映射补 `community` → 公开免费、`NodeImport` 明确一次性导入（`url` 只建节点、不创建订阅实体、不自动更新，持续更新引导到「自定义节点 → 添加订阅」）、`OpenSettings` 行登记表放行 `connection.sync`（节点刷新）。命令形状不变，工具数仍 36 | 映射同步 | `tools.md` 3.50.0；PMC 2026-12-01 |
+| 12 | §15.5 矩阵同步 `tools.md` 3.51.0（问题报告与问题墙）：`IssueReport` 行号引用只落在收集阶段 `content` 的行区间、不指读 `data.materials`；`submit_issue_to_public_wall` 的 `diagnosis` 必填项与 `session_id` 幂等语义（`sha256(会话, session_id)`，重试保持不变）；`read_public_issue_wall` 列表时间标签「发布 {created_at}」、不可信内容首尾各一句边界。命令形状不变，工具数仍 36 | 映射同步 | `tools.md` 3.51.0；PMC 2026-12-01 |
+| 13 | §15.5 矩阵同步 `tools.md` 3.52.0（运行时与连接类）：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（删掉未实现字段）、`RuntimeLogs` 叫法「后台组件日志」、`NodeSwitch` 的 `runtime_switch_failed` 两个子原因、`TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`、`RuntimeStatus` 去掉 `next_actions`、`VpnConnect` 失败保留服务层原码 / `retryable` / `details`（不再压成 `UPSTREAM_ERROR`，`RUNTIME_NOT_INSTALLED` 的 next_actions 指向 `OpenSettings(advanced.core)`）。命令形状不变，工具数仍 36 | 映射同步 | `tools.md` 3.52.0；PMC 2026-12-01 |
+| 14 | §15.5 矩阵同步 `tools.md` 3.53.0：删除 AI 工具 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 重连重复；不保留别名），工具面 36 → 35；`runtime_restart` **从未注册为 Host 命令**（§13 标「无此命令」），服务层方法随工具删除。命令形状不变 | 映射同步 | `tools.md` 3.53.0；PMC 2026-12-01 |
+| 15 | §15.5 矩阵同步 `tools.md` 3.54.0（我的服务器与建机组 + `CatalogSearch` 删除）：`MyServerFailure` 逐条列订单事件（`cancelled` 为规范值、兼容旧值 `canceled`）、`MyServers` 列表口径改准（只排除主动销毁与已 dismiss，墓碑仍出现；`traffic_overage` → 「因流量超支停机删除」）、`ServerOptions` 月额度改 GiB、`RouteGet` 描述去掉 selected-service categories、删除 `CatalogSearch`（远端目录服务从未部署，工具面 35 → 34）。命令形状不变 | 映射同步 | `tools.md` 3.54.0；PMC 2026-12-01 |
 
 ### 2.100.1（未发布，2026-11-30：订阅契约与实现对齐）
 
@@ -4108,7 +4163,7 @@ type RulesStatus = {
 | 1 | 本文件版本升到 `2.42.3`；`RuntimeRebuild.status` **撤回** `cancelled` 与 `stopped`，枚举回到 `applied / failed / skipped` | 枚举撤回 | 重建改为持运行期操作锁：用户的断开/启动排队到重建之后执行，不再有「重建被取消」这个结局。该值从未发布、无消费方（2.42.x 同日未上线），留着只会让界面多一条永不触发的分支 |
 | 2 | 补「重建期间断开或再次连接：排队，不取消」：连/断阻塞到重建结束再执行，重建照常跑完并如实返回结果；界面保持「正在断开」，不要因慢报错或重试 | 语义澄清 | 与 1 同一改动 |
 | 3 | `node_switch` 幂等次序：先读 `current_node_id`，相同即返回，**再**取 `switch_in_progress` 闸与运行态闸；D5 已把幂等判断前移到闸之前（实现见 `services.rs` 的 `node_switch`），重建/切换期间点当前节点不再报假错误 | 语义澄清 | 评审指出；no-op 报冲突是假错误 |
-| 4 | 补登运行期操作锁超时的 `TIMEOUT / runtime_busy`：`runtime_start` / `runtime_stop` / `runtime_restart`（§7.1、§7.2）与 `RuntimeRebuild.skipped`（§4.0.1）都写清「不是失败、没排到、可重试 / 下次连接生效」；`tools.md` §4.2–4.4 同步 | 错误语义 | 实现已有、契约只缺 reason，界面没法据此给文案；只补 reason，字段与错误码不变，版本不另升 |
+| 4 | 补登运行期操作锁超时的 `TIMEOUT / runtime_busy`：`runtime_start` / `runtime_stop` / `runtime_restart`（§7.1、§7.2；`runtime_restart` 从未注册为命令，2026-12-01 更正）与 `RuntimeRebuild.skipped`（§4.0.1）都写清「不是失败、没排到、可重试 / 下次连接生效」；`tools.md` §4.2–4.4 同步 | 错误语义 | 实现已有、契约只缺 reason，界面没法据此给文案；只补 reason，字段与错误码不变，版本不另升 |
 
 ### 2.42.2（2026-11-18，`node_switch` 闸门与幂等次序）
 

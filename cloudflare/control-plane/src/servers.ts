@@ -67,6 +67,8 @@ interface ServerRow {
   state: string;
   node_port: number;
   ip: string | null;
+  /** 建机写入的 IPv6 地址（0021）；迁移前的存量行为 null。 */
+  ipv6?: string | null;
   node_id: string | null;
   enrollment_hash: string | null;
   enrollment_used_at: number | null;
@@ -1387,6 +1389,14 @@ async function reEnroll(
 }
 
 /**
+ * 来源 IP 归一化，只用于重入网的「来源 == 期望」比较：去空白、小写。
+ * CF 边缘给的是规范写法，不做 IPv4-mapped（`::ffff:`）折叠。
+ */
+function normalizeIp(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+/**
  * POST /v1/agent/enroll：agent 用一次性 enrollment token 换长期 `server_token` 与期望状态。
  * 凭据真源在这里：端口取 `servers.node_port`，密码由控制面生成，之后只经鉴权通道下发。
  */
@@ -1447,12 +1457,30 @@ async function agentEnroll(request: Request, env: ServersEnv): Promise<Response>
     // 已激活机器的入网令牌是永久恢复凭据：拿到它就能换发 server_token、拉端口密码、
     // 冒充节点上报。校验来源 IP 降低令牌被复制滥用的风险；缺任何一侧就放行，
     // 不能因为本地 dev / 测试环境没有真实来源 IP 把机器锁死。
-    const originIp = (request.headers.get("cf-connecting-ip") ?? "").trim();
-    if (row.ip && originIp && originIp !== row.ip) {
-      console.warn(
-        `[servers] agent_enroll_rejected server=${row.id} reason=origin_ip_mismatch origin=${originIp} expected=${row.ip}`,
-      );
-      return agentJson({ ok: false, reason: "origin_ip_mismatch" }, 403);
+    //
+    // 建机开了 IPv6（DO 默认分配的 v6），来源可能是 IPv4 也可能是 IPv6，两边任一相等即通过。
+    const originIp = normalizeIp(request.headers.get("cf-connecting-ip") ?? "");
+    const expectedV4 = normalizeIp(row.ip ?? "");
+    const expectedV6 = normalizeIp(row.ipv6 ?? "");
+    if (originIp && (expectedV4 || expectedV6)) {
+      const matched =
+        (expectedV4 !== "" && originIp === expectedV4) ||
+        (expectedV6 !== "" && originIp === expectedV6);
+      // 存量行没有 ipv6（迁移前建的机器），IPv6 出口无从判定：放行并留痕，别把恢复路径锁死。
+      const undetermined = !matched && expectedV6 === "" && originIp.includes(":");
+      if (!matched && !undetermined) {
+        console.warn(
+          `[servers] agent_enroll_rejected server=${row.id} reason=origin_ip_mismatch ` +
+            `origin=${originIp} expected_v4=${expectedV4 || "-"} expected_v6=${expectedV6 || "-"}`,
+        );
+        return agentJson({ ok: false, reason: "origin_ip_mismatch" }, 403);
+      }
+      if (undetermined) {
+        console.warn(
+          `[servers] agent_enroll_allowed server=${row.id} reason=origin_ipv6_unknown ` +
+            `origin=${originIp} expected_v4=${expectedV4 || "-"} expected_v6=-`,
+        );
+      }
     }
     return reEnroll(env, row, singbox, csr);
   }
@@ -2031,7 +2059,11 @@ async function agentToken(request: Request, env: ServersEnv, serverId: string): 
   if (isResponse(identity)) return identity;
   if (!env.DB) return apiError("INTERNAL", "服务还没准备好", { retryable: true, status: 503 });
   if (!env.AGENT_TOKEN_SIGNING_JWK || !env.AGENT_TOKEN_KEY_ID) {
-    return apiError("INTERNAL", "agent 令牌签名密钥未配置", { reason: "agent_key_missing" });
+    // 服务端配置缺失，不是调用方的问题：按 503 归类，便于运维按「配置缺失」排查。
+    return apiError("INTERNAL", "agent 令牌签名密钥未配置", {
+      reason: "agent_key_missing",
+      status: 503,
+    });
   }
 
   const row = await loadServer(env.DB, identity.accountId, serverId);
