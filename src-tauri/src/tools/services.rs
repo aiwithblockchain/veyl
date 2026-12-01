@@ -3602,17 +3602,32 @@ fn log_node_probe_outcome(node_id: &str, result: &anyhow::Result<Value>) {
     log::info!("[node_probe] status={status} reason={reason} node={node_id}");
 }
 
+/// 本地 Clash API 的共享客户端：同一进程内复用连接。
+///
+/// 只打 `127.0.0.1:<port>`；`no_proxy()` 与 5 秒超时保持和原来逐个新建时一致。
+fn local_clash_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        // Clash 在同一地址重启后，旧 keep-alive 连接可能还在池里：空闲 5 秒就收掉，
+        // 避免重启后的第一个 PUT 命中旧连接。连接类错误不额外重试（保持行为最小）。
+        .pool_idle_timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|error| format!("创建本地 Clash 客户端失败：{error}"))?;
+    Ok(CLIENT.get_or_init(|| client))
+}
+
 async fn clash_put_selector(
     addr: &str,
     secret: &str,
     selector: &str,
     value: &str,
 ) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|error| format!("创建控制面客户端失败：{error}"))?;
+    let client = local_clash_client()?;
     let response = client
         .put(format!("http://{addr}/proxies/{selector}"))
         .bearer_auth(secret)
@@ -3631,11 +3646,7 @@ async fn clash_get_selector(
     secret: &str,
     selector: &str,
 ) -> Result<Option<String>, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|error| format!("创建控制面客户端失败：{error}"))?;
+    let client = local_clash_client()?;
     let response = client
         .get(format!("http://{addr}/proxies/{selector}"))
         .bearer_auth(secret)
@@ -3664,11 +3675,7 @@ async fn clash_selector_members(
     secret: &str,
     selector: &str,
 ) -> Result<Vec<String>, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|error| format!("创建控制面客户端失败：{error}"))?;
+    let client = local_clash_client()?;
     let response = client
         .get(format!("http://{addr}/proxies/{selector}"))
         .bearer_auth(secret)
