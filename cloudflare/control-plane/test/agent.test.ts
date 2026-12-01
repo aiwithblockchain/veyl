@@ -1479,4 +1479,55 @@ describe("POST /v1/servers/{id}/agent-token", () => {
     const body = (await res!.json()) as { details?: { reason?: string } };
     expect(body.details?.reason).toBe("agent_not_registered");
   });
+
+  it("服务器已销毁：409 not_ready，不签发", async () => {
+    const { db, env } = await activatedEnv();
+    db.rows("servers")[0].state = "destroyed";
+
+    const res = await handleServers(tokenRequest(env.token), env as never);
+
+    expect(res?.status).toBe(409);
+    const body = (await res!.json()) as { code: string; details?: { reason?: string } };
+    expect(body.code).toBe("PRECONDITION_FAILED");
+    // 这个端点没有 server_destroyed 口径：一律按「还没准备好」。
+    expect(body.details?.reason).toBe("not_ready");
+    expect(db.rows("audit_log").some((row) => row.action === "agent.token_issued")).toBe(false);
+  });
+
+  it("不是本账户的服务器：404，不泄露存在性", async () => {
+    const { db, env } = await activatedEnv();
+    db.rows("servers")[0].account_id = "acct_other0000000000000";
+
+    const res = await handleServers(tokenRequest(env.token), env as never);
+
+    expect(res?.status).toBe(404);
+    expect(((await res!.json()) as { code: string }).code).toBe("NOT_FOUND");
+    expect(db.rows("audit_log").some((row) => row.action === "agent.token_issued")).toBe(false);
+  });
+
+  it("缺少 AGENT_TOKEN_SIGNING_JWK：503 agent_key_missing", async () => {
+    const { env } = await activatedEnv();
+    const withoutJwk = { ...env } as Record<string, unknown>;
+    delete withoutJwk.AGENT_TOKEN_SIGNING_JWK;
+
+    const res = await handleServers(tokenRequest(env.token), withoutJwk as never);
+
+    expect(res?.status).toBe(503);
+    const body = (await res!.json()) as { code: string; details?: { reason?: string } };
+    expect(body.code).toBe("INTERNAL");
+    expect(body.details?.reason).toBe("agent_key_missing");
+  });
+
+  it("缺少 AGENT_TOKEN_KEY_ID：同走 503 agent_key_missing", async () => {
+    const { env } = await activatedEnv();
+    const withoutKeyId = { ...env } as Record<string, unknown>;
+    delete withoutKeyId.AGENT_TOKEN_KEY_ID;
+
+    const res = await handleServers(tokenRequest(env.token), withoutKeyId as never);
+
+    expect(res?.status).toBe(503);
+    const body = (await res!.json()) as { code: string; details?: { reason?: string } };
+    expect(body.code).toBe("INTERNAL");
+    expect(body.details?.reason).toBe("agent_key_missing");
+  });
 });

@@ -2059,7 +2059,11 @@ async function agentToken(request: Request, env: ServersEnv, serverId: string): 
   if (isResponse(identity)) return identity;
   if (!env.DB) return apiError("INTERNAL", "服务还没准备好", { retryable: true, status: 503 });
   if (!env.AGENT_TOKEN_SIGNING_JWK || !env.AGENT_TOKEN_KEY_ID) {
-    return apiError("INTERNAL", "agent 令牌签名密钥未配置", { reason: "agent_key_missing" });
+    // 服务端配置缺失，不是调用方的问题：按 503 归类，便于运维按「配置缺失」排查。
+    return apiError("INTERNAL", "agent 令牌签名密钥未配置", {
+      reason: "agent_key_missing",
+      status: 503,
+    });
   }
 
   const row = await loadServer(env.DB, identity.accountId, serverId);
