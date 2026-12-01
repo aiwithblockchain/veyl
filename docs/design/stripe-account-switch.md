@@ -1,7 +1,7 @@
 # Stripe 收款账户切换：个人账户 → 美国公司
 
 > 日期：2026-12-01
-> 状态：**待实现**
+> 状态：**已上线**（生产 Version `59e5e262`，`STRIPE_ACTIVE_ACCOUNT=personal`）
 > 关联：`docs/design/payment-tiers.md`（充值档位）、`cloudflare/control-plane/src/payments/stripe.ts`、`cloudflare/control-plane/src/webhooks/stripe.ts`
 
 ## 0. 结论先行
@@ -61,8 +61,8 @@
 ```
 company  → 需要 STRIPE_SECRET_KEY_COMPANY + STRIPE_WEBHOOK_SECRET_COMPANY 同时存在
 personal → 需要 STRIPE_SECRET_KEY_PERSONAL + STRIPE_WEBHOOK_SECRET_PERSONAL 同时存在
-未设置   → 回落 STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET（兼容当前部署）
-其他值   → fail closed（拼错不能悄悄回落到 personal）
+未设置（undefined）→ 回落 STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET（兼容与回滚）
+其他值（含空串、纯空白、大小写不符）→ fail closed，不回落
 ```
 
 - **成对检查**：建会话时该账户的 secret key 与 webhook secret 必须同时配置。只有 key、没有 webhook secret，会话建出来也收不到回调，等于丢单——所以缺一个就返回 `502 checkout_unavailable`。
@@ -127,7 +127,10 @@ Stripe Dashboard 侧每个账户各注册一次 webhook，指向同一个 URL，
 | 步 | 动作 |
 |---|---|
 | 1 | 代码合并（默认行为不变，未配新变量时回落旧变量） |
-| 2 | dev：配置 `*_PERSONAL`（test 模式）→ `ACTIVE=personal` → 重发 → 跑通一笔 |
-| 3 | 生产：配置 `*_PERSONAL`（live）→ `ACTIVE=personal` → 重发 → 小额实测 |
-| 4 | EIN 后：配置 `*_COMPANY` → 重发（ACTIVE 不变）→ 验证可建会话 |
-| 5 | 切 `ACTIVE=company` → 重发 → 观察 24 小时 |
+| 2 | 生产：配置 `*_PERSONAL`（live）→ `ACTIVE=personal` → 重发 → 小额实测（**已完成**，Version `59e5e262`） |
+| 3 | EIN 后：配置 `*_COMPANY` → 重发（ACTIVE 不变）→ 验证可建会话 |
+| 4 | 切 `ACTIVE=company` → 重发 → 观察 24 小时 |
+
+**回滚**：把 `STRIPE_ACTIVE_ACCOUNT` 变量**删除**（不要设成空串——空串会被判为未知值并 fail closed），重发即回落到旧 `STRIPE_SECRET_KEY`。前提是旧变量一直保留：它们是回滚的唯一退路，不要清理。
+
+**dev**：不设该变量，继续使用旧 `STRIPE_SECRET_KEY`（test 模式）。新逻辑由控制面用例覆盖，不在 dev 重复配置。

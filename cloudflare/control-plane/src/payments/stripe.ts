@@ -75,24 +75,26 @@ function keyModeMatches(env: StripeEnv, key: string): boolean {
 
 /**
  * 新建会话用哪套密钥（stripe-account-switch.md §3）：
- * `STRIPE_ACTIVE_ACCOUNT` 只认小写 `personal` / `company`，未设置回落旧变量；
- * 其它任何值（含大小写不符）fail closed，不悄悄回落到 personal。
+ * 只有「变量不存在」才算未设置并回落旧变量；一旦出现，trim 后必须是
+ * 小写 `personal` / `company`，空串、纯空白、大小写不符都 fail closed。
  * 该账户的 secret key 与 webhook secret 必须成对存在，缺一个都不建会话。
  */
 function resolveCheckoutSecrets(env: StripeEnv): ResolvedCheckoutSecrets {
-  const active = env.STRIPE_ACTIVE_ACCOUNT?.trim();
+  const configured = env.STRIPE_ACTIVE_ACCOUNT;
   let secrets: StripeSecrets;
-  if (active === "personal" || active === "company") {
-    secrets = accountSecrets(env, active);
-  } else if (!active) {
+  if (configured === undefined) {
     secrets = {
       secretKey: env.STRIPE_SECRET_KEY ?? "",
       webhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
     };
   } else {
-    // 值本身不是密钥，但拼错时也只记一条错，不回显配置内容。
-    console.error("[stripe] active_account_unknown");
-    return { ok: false, problem: "unknown_account" };
+    const active = configured.trim();
+    if (active !== "personal" && active !== "company") {
+      // 值本身不是密钥，但拼错时也只记一条错，不回显配置内容。
+      console.error("[stripe] active_account_unknown");
+      return { ok: false, problem: "unknown_account" };
+    }
+    secrets = accountSecrets(env, active);
   }
 
   if (!secrets.secretKey) return { ok: false, problem: "missing_key" };
@@ -118,30 +120,42 @@ export function stripeCheckoutProblem(env: StripeEnv): StripeConfigProblem | nul
 }
 
 /**
- * webhook 验签用的全部密钥：个人、公司、旧变量都收集，去空去重。
- * 不记录「哪把验过」（stripe-account-switch.md §3）。
+ * webhook 验签用的全部密钥：个人、公司、旧变量都收集，trim 后去空去重。
+ * 纯空白值视同未配置；不记录「哪把验过」（stripe-account-switch.md §3）。
  */
 export function stripeWebhookSecrets(env: StripeEnv): string[] {
   const secrets: string[] = [];
-  for (const secret of [
+  for (const raw of [
     env.STRIPE_WEBHOOK_SECRET_PERSONAL,
     env.STRIPE_WEBHOOK_SECRET_COMPANY,
     env.STRIPE_WEBHOOK_SECRET,
   ]) {
+    const secret = raw?.trim();
     if (secret && !secrets.includes(secret)) secrets.push(secret);
   }
   return secrets;
 }
 
 /**
- * 回跳页只读查询可用的 secret key：先激活账户、再另一个账户、最后旧变量；
+ * 回跳页只读查询可用的 secret key，按「新建会话最可能用的 key 排第一」：
+ * ACTIVE 可解析 → 激活账户、另一账户、旧变量；未设置（或写错）→ 旧变量、personal、company。
  * 去空去重并过滤掉与环境模式不符的 key。查询不依赖 webhook secret 是否成对。
  */
 function stripeRetrievalKeys(env: StripeEnv): string[] {
-  const active = env.STRIPE_ACTIVE_ACCOUNT?.trim();
-  const order: StripeAccount[] = active === "company" ? ["company", "personal"] : ["personal", "company"];
+  const configured = env.STRIPE_ACTIVE_ACCOUNT;
+  const active = configured === undefined ? "" : configured.trim();
+  const legacy = env.STRIPE_SECRET_KEY ?? "";
+  const ordered =
+    active === "personal" || active === "company"
+      ? [
+          accountSecrets(env, active).secretKey,
+          accountSecrets(env, active === "personal" ? "company" : "personal").secretKey,
+          legacy,
+        ]
+      : [legacy, accountSecrets(env, "personal").secretKey, accountSecrets(env, "company").secretKey];
+
   const keys: string[] = [];
-  for (const key of [...order.map((account) => accountSecrets(env, account).secretKey), env.STRIPE_SECRET_KEY ?? ""]) {
+  for (const key of ordered) {
     if (key && keyModeMatches(env, key) && !keys.includes(key)) keys.push(key);
   }
   return keys;

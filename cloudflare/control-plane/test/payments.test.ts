@@ -1749,11 +1749,18 @@ describe("收款账户切换（stripe-account-switch.md §6）", () => {
     expect(db.rows("topups")).toHaveLength(0);
   });
 
-  it("未设置 ACTIVE 时走旧变量（新变量未配置）", async () => {
+  it("ACTIVE 未设置时旧 key 优先：新旧变量全配也不串账户", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
     const upstream = stubUpstream();
-    const env = { ...base, STRIPE_ACTIVE_ACCOUNT: undefined };
+    const env = {
+      ...base,
+      STRIPE_ACTIVE_ACCOUNT: undefined,
+      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
+      STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
+      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
+      STRIPE_WEBHOOK_SECRET_COMPANY: COMPANY_WEBHOOK,
+    };
 
     const res = await handleTopups(topupRequest(base, 2400), env as never);
     expect(res?.status).toBe(200);
@@ -1813,6 +1820,48 @@ describe("收款账户切换（stripe-account-switch.md §6）", () => {
     expect(db.rows("accounts")[0].balance_cents).toBe(1200);
   });
 
+  it("一把 webhook secret 都没配 → 401 no_webhook_secret", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    seedTopup(db);
+
+    const res = await handleStripeWebhook(
+      await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession())),
+      {
+        ...base,
+        STRIPE_WEBHOOK_SECRET: undefined,
+        STRIPE_WEBHOOK_SECRET_PERSONAL: undefined,
+        STRIPE_WEBHOOK_SECRET_COMPANY: undefined,
+      } as never,
+    );
+    expect(res?.status).toBe(401);
+    const body = (await res!.json()) as { error: string; details: { reason: string } };
+    expect(body.error).toBe("invalid_signature");
+    expect(body.details.reason).toBe("no_webhook_secret");
+    expect(db.rows("accounts")[0].balance_cents).toBe(0);
+  });
+
+  it("webhook secret 是纯空白 → 视同未配置，返回 no_webhook_secret 而不是 mismatch", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    seedTopup(db);
+
+    const res = await handleStripeWebhook(
+      await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession())),
+      {
+        ...base,
+        STRIPE_WEBHOOK_SECRET: "   ",
+        STRIPE_WEBHOOK_SECRET_PERSONAL: "\t",
+        STRIPE_WEBHOOK_SECRET_COMPANY: " \n ",
+      } as never,
+    );
+    expect(res?.status).toBe(401);
+    const body = (await res!.json()) as { error: string; details: { reason: string } };
+    expect(body.error).toBe("invalid_signature");
+    expect(body.details.reason).toBe("no_webhook_secret");
+    expect(db.rows("accounts")[0].balance_cents).toBe(0);
+  });
+
   it("激活账户只有 secret key、没有 webhook secret → 不建会话不落单", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
@@ -1832,20 +1881,27 @@ describe("收款账户切换（stripe-account-switch.md §6）", () => {
     expect(db.rows("topups")).toHaveLength(0);
   });
 
-  it("ACTIVE 是未知值（大小写不符）→ 502，不回落任何账户", async () => {
-    const db = new FakeD1();
-    const base = await makeEnv(db);
-    const upstream = stubUpstream();
+  it("ACTIVE 出现但不是 personal/company（大小写、空串、纯空白）→ 502，不回落旧 key", async () => {
+    for (const active of ["Personal", "", "   "]) {
+      const db = new FakeD1();
+      const base = await makeEnv(db);
+      const upstream = stubUpstream();
 
-    const res = await handleTopups(
-      topupRequest(base, 2400),
-      dualEnv(base, "Personal") as never,
-    );
-    expect(res?.status).toBe(502);
-    const body = (await res!.json()) as { details: { reason: string } };
-    expect(body.details.reason).toBe("checkout_unavailable");
-    expect(upstream.checkoutHeaders).toBeNull();
-    expect(db.rows("topups")).toHaveLength(0);
+      const res = await handleTopups(
+        topupRequest(base, 2400),
+        {
+          ...base,
+          STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
+          STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
+          STRIPE_ACTIVE_ACCOUNT: active,
+        } as never,
+      );
+      expect(res?.status, JSON.stringify(active)).toBe(502);
+      const body = (await res!.json()) as { details: { reason: string } };
+      expect(body.details.reason, JSON.stringify(active)).toBe("checkout_unavailable");
+      expect(upstream.checkoutHeaders, JSON.stringify(active)).toBeNull();
+      expect(db.rows("topups"), JSON.stringify(active)).toHaveLength(0);
+    }
   });
 
   it("回跳页查旧账户的 session：先激活账户、再另一把，第二把查到", async () => {
