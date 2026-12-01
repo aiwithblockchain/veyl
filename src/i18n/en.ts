@@ -754,7 +754,7 @@ export const en: Record<MessageKey, string> = {
   "console.trial.startNote": "7-day trial, one per person",
   "console.trial.preparing": "Nodes aren't ready yet",
   "console.community.warning":
-    "These nodes come from public free lists on the internet and are not affiliated with Veyl. Their operators can see which websites you visit. Use them only for browsing and looking things up; signing in to accounts or making payments may carry risks, so please use them at your own discretion.",
+    "Public free lists, not from Veyl. Operators can see the sites you visit — don't sign in or pay while using them.",
   "console.community.ack": "Confirm and use",
   "console.community.consenting": "Fetching…",
   "console.community.close": "Turn off",
@@ -803,7 +803,7 @@ export const en: Record<MessageKey, string> = {
   "console.blocked.expiredNoOther": "The trial ended. Free nodes are no longer available.",
   "console.reconnect": "Reconnect",
   "console.summary.joined": "Added {count} free nodes",
-  "console.summary.fastest": "{base}; fastest {ms} ms",
+  "console.summary.fastest": "{base} · fastest {ms} ms",
   "console.primary.connecting": "Connecting…",
   "console.primary.disconnecting": "Disconnecting…",
   "console.primary.disconnect": "Disconnect",

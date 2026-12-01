@@ -765,7 +765,7 @@ describe("连接舞台", () => {
     renderStage({
       trialSummary: { configId: "cfg_1", count: 2, fastestMs: 42 },
     });
-    expect(screen.getByText(/已加入 2 个免费节点，最快 42ms/)).toBeTruthy();
+    expect(screen.getByText(/已加入 2 个免费节点 · 最快 42ms/)).toBeTruthy();
   });
 
   it("手动测速只更新延迟，不改选中、不连接", () => {
@@ -1343,7 +1343,7 @@ describe("连接舞台", () => {
     renderStage({
       trialSummary: { configId: "cfg_1", count: 2, fastestMs: 238 },
     });
-    expect(screen.getByText(/已加入 2 个免费节点，最快 238ms/)).toBeTruthy();
+    expect(screen.getByText(/已加入 2 个免费节点 · 最快 238ms/)).toBeTruthy();
     cleanup();
 
     renderStage({
@@ -2127,7 +2127,7 @@ describe("混池节点卡：试用 + 自建", () => {
     const group = screen.getByRole("group", { name: "公开免费节点" });
     expect(
       within(group).getByText(
-        "这些节点来自网上的公开免费列表，与 Veyl 无关。对方能看到你访问的网站。建议只用来浏览网页、查资料；登录账号或支付可能有风险，请自行评估后使用。",
+        "网上公开的免费列表，与 Veyl 无关。运营方能看到你访问的网站——用它们时不要登录账号或付款。",
       ),
     ).toBeTruthy();
     expect(group.querySelector(".stage-node")).toBeNull();

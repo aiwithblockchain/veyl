@@ -186,7 +186,7 @@ describe("三区外壳与连接舞台", () => {
 
     // 步骤流结束停在未连接：不自动 start，等用户自己点连接。
     await waitFor(
-      () => expect(screen.getByText("已加入 2 个免费节点，最快 42ms")).toBeTruthy(),
+      () => expect(screen.getByText("已加入 2 个免费节点 · 最快 42ms")).toBeTruthy(),
       { timeout: 5000 },
     );
     expect(start).not.toHaveBeenCalled();
@@ -248,7 +248,7 @@ describe("三区外壳与连接舞台", () => {
     fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
 
     await waitFor(
-      () => expect(screen.getByText("已加入 2 个免费节点，最快 88ms")).toBeTruthy(),
+      () => expect(screen.getByText("已加入 2 个免费节点 · 最快 88ms")).toBeTruthy(),
       { timeout: 5000 },
     );
     // 只有 status=ok 的东京被选中并标「最快」；未测的新加坡不参与。
@@ -380,7 +380,7 @@ describe("三区外壳与连接舞台", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
     await waitFor(
-      () => expect(screen.getByText("已加入 2 个免费节点，最快 42ms")).toBeTruthy(),
+      () => expect(screen.getByText("已加入 2 个免费节点 · 最快 42ms")).toBeTruthy(),
       { timeout: 5000 },
     );
     // 完成时预选最快的新加坡。
@@ -706,7 +706,7 @@ describe("三区外壳与连接舞台", () => {
     fireEvent.click(button);
 
     await waitFor(
-      () => expect(screen.getByText("已加入 2 个免费节点，最快 42ms")).toBeTruthy(),
+      () => expect(screen.getByText("已加入 2 个免费节点 · 最快 42ms")).toBeTruthy(),
       { timeout: 5000 },
     );
     const stored = JSON.parse(
@@ -744,7 +744,7 @@ describe("三区外壳与连接舞台", () => {
     const container = await renderApp();
     fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
     await waitFor(
-      () => expect(screen.getByText("已加入 2 个免费节点，最快 42ms")).toBeTruthy(),
+      () => expect(screen.getByText("已加入 2 个免费节点 · 最快 42ms")).toBeTruthy(),
       { timeout: 5000 },
     );
     // 步骤流结束不自动连接：用户自己点。

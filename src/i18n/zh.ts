@@ -723,7 +723,7 @@ export const zh = {
   "console.trial.startNote": "7 天试用，每人只有一次",
   "console.trial.preparing": "节点还没准备好",
   "console.community.warning":
-    "这些节点来自网上的公开免费列表，与 Veyl 无关。对方能看到你访问的网站。建议只用来浏览网页、查资料；登录账号或支付可能有风险，请自行评估后使用。",
+    "网上公开的免费列表，与 Veyl 无关。运营方能看到你访问的网站——用它们时不要登录账号或付款。",
   "console.community.ack": "确认使用",
   "console.community.consenting": "正在获取…",
   "console.community.close": "关闭",
@@ -766,7 +766,7 @@ export const zh = {
   "console.blocked.expiredNoOther": "试用已到期，免费节点已不可用。",
   "console.reconnect": "重新连接",
   "console.summary.joined": "已加入 {count} 个免费节点",
-  "console.summary.fastest": "{base}，最快 {ms}ms",
+  "console.summary.fastest": "{base} · 最快 {ms}ms",
   "console.primary.connecting": "连接中…",
   "console.primary.disconnecting": "断开中…",
   "console.primary.disconnect": "断开",
