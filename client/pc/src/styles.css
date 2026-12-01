@@ -356,6 +356,17 @@ input {
   flex: none;
 }
 
+/* 刷新中：图标匀速转圈，表示请求还在跑。 */
+.profile-row__refresh.is-spinning svg {
+  animation: profile-refresh-spin 0.9s linear infinite;
+}
+
+@keyframes profile-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* 「更多」菜单：就地展开，不做浮层，最后一行也不会被列表裁掉。 */
 .profile-row__menu {
   display: flex;

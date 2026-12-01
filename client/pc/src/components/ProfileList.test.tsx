@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Profile } from "../api";
@@ -30,7 +30,7 @@ function renderList(
       activeId={null}
       onSelect={() => {}}
       onImport={() => {}}
-      onRefresh={() => {}}
+      onRefresh={async () => {}}
       onRename={() => {}}
       onDelete={() => {}}
       busy={false}
@@ -70,10 +70,30 @@ describe("配置列表", () => {
   });
 
   it("点刷新把这条配置交给后端", () => {
-    const onRefresh = vi.fn();
+    const onRefresh = vi.fn(async () => {});
     renderList({ profiles: [profile({})], activeId: "p1", onRefresh });
     fireEvent.click(screen.getByRole("button", { name: "刷新 配置一" }));
     expect(onRefresh).toHaveBeenCalledWith("p1");
+  });
+
+  it("刷新中图标转圈，结束恢复", async () => {
+    let finish!: () => void;
+    const onRefresh = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderList({ profiles: [profile({})], activeId: "p1", onRefresh });
+    const button = screen.getByRole("button", { name: "刷新 配置一" });
+
+    fireEvent.click(button);
+    await waitFor(() => expect(button.className).toContain("is-spinning"));
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+
+    finish();
+    await waitFor(() => expect(button.className).not.toContain("is-spinning"));
   });
 
   it("点击一行会把它选为当前", () => {

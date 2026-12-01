@@ -75,7 +75,7 @@ type Props = {
   activeId: string | null;
   onSelect: (id: string) => void;
   onImport: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  onRefresh: (id: string) => void;
+  onRefresh: (id: string) => Promise<void>;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
   busy: boolean;
@@ -101,7 +101,18 @@ export function ProfileList({
   const skipSave = useRef(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
+
+  const refreshProfile = async (profile: Profile) => {
+    if (refreshingId) return;
+    setRefreshingId(profile.id);
+    try {
+      await onRefresh(profile.id);
+    } finally {
+      setRefreshingId(null);
+    }
+  };
 
   // 点菜单外或按 Esc 收起「更多」菜单。
   useEffect(() => {
@@ -224,11 +235,14 @@ export function ProfileList({
                       {profile.source.kind === "subscription" ? (
                         <button
                           type="button"
-                          className="btn btn--icon"
+                          className={`btn btn--icon profile-row__refresh${
+                            refreshingId === profile.id ? " is-spinning" : ""
+                          }`}
                           aria-label={`刷新 ${profile.name}`}
+                          aria-busy={refreshingId === profile.id}
                           title="刷新"
-                          disabled={busy}
-                          onClick={() => onRefresh(profile.id)}
+                          disabled={busy || refreshingId !== null}
+                          onClick={() => void refreshProfile(profile)}
                         >
                           <IconRefresh />
                         </button>

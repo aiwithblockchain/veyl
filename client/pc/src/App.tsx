@@ -267,7 +267,7 @@ export default function App() {
         activeId={activeId}
         onSelect={(id) => void select(id)}
         onImport={openImport}
-        onRefresh={(id) => void refresh(id)}
+        onRefresh={(id) => refresh(id)}
         onRename={(id, name) => void rename(id, name)}
         onDelete={(id) => void remove(id)}
         busy={busy}
