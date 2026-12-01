@@ -85,19 +85,25 @@ describe("Onboarding 原生表单与输入法", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
-  it("默认态有可选说明；跳过入口在链接区之外，自定义表单不加说明", () => {
+  it("默认态说明在链接之后、跳过之前；自定义表单不加说明", () => {
     render(<Onboarding bridge={makeBridge()} onDone={() => {}} onSkip={() => {}} />);
 
-    const hint =
-      "不配置 AI 也能连接、切换节点、建服务器；AI 负责对话和自动操作。";
-    expect(screen.getByText(hint)).toBeTruthy();
+    const hint = screen.getByText("不配置 AI 也能连接、切换节点、建服务器。");
+    expect(hint.previousElementSibling?.classList.contains("first-run__links")).toBe(
+      true,
+    );
+    expect(hint.nextElementSibling?.classList.contains("first-run__skip")).toBe(
+      true,
+    );
 
     const skip = screen.getByRole("button", { name: "我懂网络，不用 AI" });
     expect(skip.closest(".first-run__links")).toBeNull();
     expect(skip.closest(".first-run__skip")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /使用其他 AI 服务/ }));
-    expect(screen.queryByText(hint)).toBeNull();
+    expect(
+      screen.queryByText("不配置 AI 也能连接、切换节点、建服务器。"),
+    ).toBeNull();
   });
 
   it("连接中的三点由真实请求决定，不会按固定时长自行结束", async () => {

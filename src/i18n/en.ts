@@ -33,7 +33,7 @@ export const en: Record<MessageKey, string> = {
   "onboarding.keyHint": "Stored on this device only. Not needed for local endpoints.",
   "onboarding.connect": "Save and verify",
   "onboarding.aiOptionalHint":
-    "You can connect, switch nodes and create servers without AI; the AI handles chat and automation.",
+    "Without AI you can still connect, switch nodes and create servers.",
   "onboarding.getKey": "Get a key",
   "onboarding.useOtherAi": "Use another AI service",
   "onboarding.skip": "I know networking — no AI needed",

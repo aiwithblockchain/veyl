@@ -28,8 +28,7 @@ export const zh = {
   "onboarding.modelHint": "填服务商文档里的模型 id。",
   "onboarding.keyHint": "只保存在本机；本机端点可以不填。",
   "onboarding.connect": "保存并验证",
-  "onboarding.aiOptionalHint":
-    "不配置 AI 也能连接、切换节点、建服务器；AI 负责对话和自动操作。",
+  "onboarding.aiOptionalHint": "不配置 AI 也能连接、切换节点、建服务器。",
   "onboarding.getKey": "获取 Key",
   "onboarding.useOtherAi": "使用其他 AI 服务",
   "onboarding.skip": "我懂网络，不用 AI",

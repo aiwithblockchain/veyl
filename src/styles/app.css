@@ -3562,9 +3562,9 @@ body[data-resizing] {
   outline-offset: 3px;
 }
 
-/* 主按钮下的可选说明：只出现在默认 Key 表单之后；比 skip 重要，不当作脚注。 */
-.first-run__form + .first-run__hint {
-  margin-top: 12px;
+/* 链接后的可选说明：只出现在默认 Key 表单态；比 skip 重要，不当作脚注。 */
+.first-run__links + .first-run__hint {
+  margin-top: 18px;
   font-size: 13px;
   color: var(--first-run-ink-2);
 }
@@ -3593,7 +3593,7 @@ body[data-resizing] {
 
 /* 跳过入口单独一行，比链接更弱；ink-3 对画布约 5.2:1。 */
 .first-run__skip {
-  margin-top: 18px;
+  margin-top: 6px;
   display: flex;
   justify-content: center;
 }

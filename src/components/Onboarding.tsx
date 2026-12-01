@@ -431,10 +431,6 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                 </button>
               </form>
 
-              <p className="first-run__hint">
-                {t("onboarding.aiOptionalHint")}
-              </p>
-
               <div className="first-run__links">
                 <button
                   type="button"
@@ -451,6 +447,10 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                   {t("onboarding.useOtherAi")}
                 </button>
               </div>
+
+              <p className="first-run__hint">
+                {t("onboarding.aiOptionalHint")}
+              </p>
 
               <div className="first-run__skip">
                 <button type="button" onClick={onSkip}>
