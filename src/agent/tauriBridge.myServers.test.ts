@@ -421,7 +421,32 @@ describe("账单流水（2.76.0）", () => {
 
     const ledger = await new TauriAgentBridge().myServerBillingLedger();
     expect(ledger.truncated).toBe(true);
-    expect(ledger.totals).toEqual({ topup_cents: 99999, charge_cents: 1 });
+    expect(ledger.totals).toEqual({ topup_cents: 99999, charge_cents: 1, bonus_cents: 0 });
+  });
+
+  it("bonus_cents 原样透传；旧控制面缺省回落到 0；referral 类别不改写", async () => {
+    invoke.mockResolvedValueOnce({
+      ...LEDGER,
+      totals: { topup_cents: 12000, charge_cents: 294, bonus_cents: 60 },
+      entries: [
+        {
+          id: "wl_ref",
+          kind: "referral",
+          amount_cents: 60,
+          at: 1_764_000_000_000,
+          server: null,
+          note: null,
+        },
+        ...LEDGER.entries,
+      ],
+    });
+    const ledger = await new TauriAgentBridge().myServerBillingLedger();
+    expect(ledger.totals.bonus_cents).toBe(60);
+    expect(ledger.entries[0].kind).toBe("referral");
+
+    invoke.mockResolvedValueOnce(LEDGER);
+    const fallback = await new TauriAgentBridge().myServerBillingLedger();
+    expect(fallback.totals.bonus_cents).toBe(0);
   });
 
   it("顶层形状不对按上游错误处理", async () => {

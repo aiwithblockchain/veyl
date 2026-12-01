@@ -105,6 +105,9 @@ export function normaliseReferralCode(raw: unknown): string | null {
  * 惰性生成推荐码：只有邮箱账户有码；开关关闭时不生成、不返回，
  * 否则用户看得到却绑了不生效。唯一索引冲突时重新生成，最多 3 次；
  * 并发下别人已经写入就读取它的值，不重复生成。
+ *
+ * 推荐码是钱包接口的可选附加字段：任何 D1 异常都吞掉返回 null，
+ * 不影响余额与档位的主路径。
  */
 export async function ensureReferralCode(
   env: ReferralEnv,
@@ -114,41 +117,50 @@ export async function ensureReferralCode(
   const db = env.DB;
   if (!db) return null;
   if (!readReferralConfig(env).enabled) return null;
-  const row = await db
-    .prepare("SELECT kind, referral_code FROM accounts WHERE id = ?")
-    .bind(accountId)
-    .first<{ kind: string; referral_code: string | null }>();
-  if (!row || row.kind !== "email") return null;
-  if (row.referral_code) return row.referral_code;
+  try {
+    const row = await db
+      .prepare("SELECT kind, referral_code FROM accounts WHERE id = ?")
+      .bind(accountId)
+      .first<{ kind: string; referral_code: string | null }>();
+    if (!row || row.kind !== "email") return null;
+    if (row.referral_code) return row.referral_code;
 
-  for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
-    const code = generate();
-    try {
-      const result = await db
-        .prepare(
-          "UPDATE accounts SET referral_code = ? WHERE id = ? AND referral_code IS NULL",
-        )
-        .bind(code, accountId)
-        .run();
-      if (Number(result.meta?.changes ?? 0) === 0) break;
-    } catch {
-      // 唯一索引冲突：换一个码重试。
-      console.warn(`[referral] code_conflict attempt=${attempt + 1}`);
-      continue;
+    for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
+      const code = generate();
+      try {
+        const result = await db
+          .prepare(
+            "UPDATE accounts SET referral_code = ? WHERE id = ? AND referral_code IS NULL",
+          )
+          .bind(code, accountId)
+          .run();
+        if (Number(result.meta?.changes ?? 0) === 0) break;
+      } catch (error) {
+        // 只有唯一索引冲突才换码重试；真实的 D1 故障交给外层吞掉。
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/unique constraint/i.test(message)) throw error;
+        console.warn(`[referral] code_conflict attempt=${attempt + 1}`);
+        continue;
+      }
+      const written = await db
+        .prepare("SELECT referral_code FROM accounts WHERE id = ?")
+        .bind(accountId)
+        .first<{ referral_code: string | null }>();
+      if (written?.referral_code) return written.referral_code;
     }
-    const written = await db
+
+    const current = await db
       .prepare("SELECT referral_code FROM accounts WHERE id = ?")
       .bind(accountId)
       .first<{ referral_code: string | null }>();
-    if (written?.referral_code) return written.referral_code;
+    if (!current?.referral_code) console.error(`[referral] code_generate_failed account=${accountId}`);
+    return current?.referral_code ?? null;
+  } catch (error) {
+    console.error(
+      `[referral] code_unavailable account=${accountId}: ${(error as Error).message}`,
+    );
+    return null;
   }
-
-  const current = await db
-    .prepare("SELECT referral_code FROM accounts WHERE id = ?")
-    .bind(accountId)
-    .first<{ referral_code: string | null }>();
-  if (!current?.referral_code) console.error(`[referral] code_generate_failed account=${accountId}`);
-  return current?.referral_code ?? null;
 }
 
 interface ReferralAccountRow {
@@ -231,8 +243,8 @@ type LedgerWriter = (env: WalletEnv, input: LedgerInput) => Promise<LedgerResult
  * 被推荐人首充入账后结算（referral-rewards.md §5.2）。
  *
  * 先记账、后写 `referral_settled_at`：中途失败只会导致重跑，不会「标记已发但没发钱」。
- * 任何一笔写不进去都只记日志、跳过并发完 `settled_at`，绝不把 webhook 打成 5xx——
- * Stripe 对 5xx 会无限重投，而重投也解决不了缺账户 / 预算超限这类问题。
+ * 已知失败（`missing_account` / `unavailable` 等）只记日志、跳过并发完 `settled_at`；
+ * D1 真抛异常仍会上抛成 5xx，让 Stripe 重投。
  */
 export async function settleReferral(
   env: ReferralEnv,
@@ -302,18 +314,28 @@ export async function settleReferral(
     refId: `referee:${referee.id}`,
     note: "邀请奖励",
   });
-  if (!refereeWrite.ok && refereeWrite.reason !== "duplicate") {
-    // 被推荐人写不进去（账户被删 / D1 不可用）：跳过整次结算，照常收尾。
-    console.warn(`[referral] referee_skipped referee=${referee.id} reason=${refereeWrite.reason}`);
-    await markSettled(db, referee.id, now);
-    return;
+  let paidReward = reward;
+  if (!refereeWrite.ok) {
+    if (refereeWrite.reason !== "duplicate") {
+      // 被推荐人写不进去（账户被删 / D1 不可用）：跳过整次结算，照常收尾。
+      console.warn(`[referral] referee_skipped referee=${referee.id} reason=${refereeWrite.reason}`);
+      await markSettled(db, referee.id, now);
+      return;
+    }
+    // 并发结算：另一笔已经写了被推荐人那份，两笔可能按不同 reward 算。
+    // 以账本里的实际金额为准，推荐人必须和被推荐人拿一样多。
+    const existing = await db
+      .prepare("SELECT amount_cents FROM wallet_ledger WHERE ref_type = 'referral' AND ref_id = ?")
+      .bind(`referee:${referee.id}`)
+      .first<{ amount_cents: number }>();
+    paidReward = Number(existing?.amount_cents ?? reward);
   }
 
   if (referrer && canPayReferrer) {
     const referrerWrite = await writeLedger(env, {
       accountId: referrer.id,
       kind: "topup",
-      amountCents: reward,
+      amountCents: paidReward,
       refType: "referral",
       refId: `referrer:${referee.id}`,
       note: "邀请奖励（好友首充）",

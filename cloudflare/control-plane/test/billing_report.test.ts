@@ -193,7 +193,7 @@ describe("账单流水 · 接口", () => {
     expect(body.balance_cents).toBe(11_806);
   });
 
-  it("totals 与逐行求和一致：退款是正数、只进 topup 不计入 charge", async () => {
+  it("totals 只算真实充值：退款进 refund 类别，不进 topup / charge", async () => {
     const db = new FakeD1();
     const env = await envWith(db);
     addEntry(db, { id: "led_topup", ref_type: "stripe_payment", ref_id: "cs_1", amount_cents: 12_000 });
@@ -203,14 +203,10 @@ describe("账单流水 · 接口", () => {
     addEntry(db, { id: "led_refund", ref_type: "server_refund", ref_id: "srv_1", amount_cents: 60 });
 
     const body = await ledgerOf(env);
-    const entries = body.entries as Row[];
-    const topupCents = entries
-      .filter((entry) => entry.kind === "topup")
-      .reduce((total, entry) => total + Number(entry.amount_cents), 0);
-    const chargeCents = entries
-      .filter((entry) => Number(entry.amount_cents) < 0)
-      .reduce((total, entry) => total - Number(entry.amount_cents), 0);
-    expect(body.totals).toEqual({ topup_cents: topupCents, bonus_cents: 0, charge_cents: chargeCents });
+    expect(
+      Object.fromEntries((body.entries as Row[]).map((entry) => [entry.id, entry.kind])),
+    ).toMatchObject({ led_refund: "refund", led_topup: "topup" });
+    // 退款 +60 不计入充值，也不计入扣费；扣费只算三条负数。
     expect(body.totals).toEqual({ topup_cents: 12_000, bonus_cents: 0, charge_cents: 294 });
   });
 

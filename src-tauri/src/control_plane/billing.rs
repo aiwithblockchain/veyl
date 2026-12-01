@@ -186,6 +186,25 @@ mod tests {
     }
 
     #[test]
+    fn bonus_cents_roundtrips_when_present() {
+        let mut raw = sample();
+        raw["totals"]["bonus_cents"] = json!(60);
+        let ledger = parse_ledger(raw).unwrap();
+        assert_eq!(ledger.totals.bonus_cents, Some(60));
+
+        let back = serde_json::to_value(&ledger.totals).unwrap();
+        assert_eq!(back["bonus_cents"], 60);
+    }
+
+    #[test]
+    fn bonus_cents_is_omitted_when_the_control_plane_is_old() {
+        let ledger = parse_ledger(sample()).unwrap();
+        assert_eq!(ledger.totals.bonus_cents, None);
+        let back = serde_json::to_value(&ledger.totals).unwrap();
+        assert!(back.get("bonus_cents").is_none());
+    }
+
+    #[test]
     fn an_unknown_kind_is_not_dropped_here() {
         let mut raw = sample();
         raw["entries"][0]["kind"] = json!("promo");

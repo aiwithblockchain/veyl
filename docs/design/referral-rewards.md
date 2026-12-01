@@ -330,7 +330,7 @@ UPDATE accounts SET referral_settled_at = ? WHERE id = ? AND referral_settled_at
 
 11. `my_server_login_verify` 不传 `referral_code` → 与现行为完全一致；
 12. `my_server_wallet` 返回 `referral_code` → 账户面板显示并可复制；
-13. 账单里 `referral` 行显示为「充值」并计入顶部合计；
+13. 账单里 `referral` 行显示为「邀请奖励」、只计入 `bonus_cents`，不计入充值或扣费合计；
 14. 匿名 device 账户读 wallet → **不生成、不返回**推荐码；
 15. **防御性**：手工插入 `topups` 到 device 账户（绕过接口）再合并 → 邮箱账户不因此被当成「已充过值」，奖励仍以自己第一笔为基数（正常路径不可达）；
 16. **防御性**：手工把推荐人账户置为 `merged_into` → 奖励发给终态账户，`ref_id` 仍以被推荐人命名；终态解不出时只发被推荐人那份且 webhook 返回 2xx；

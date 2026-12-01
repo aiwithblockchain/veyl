@@ -3602,7 +3602,7 @@ type RulesStatus = {
 |---|---|---|---|
 | 1 | 本文件版本升到 `2.104.0`；§2 总表第 86 行 `my_server_login_verify` 入参增加可选 `referralCode?: string \| null`（UI 命令入参一律 camelCase；控制面 HTTP 字段仍是 `referral_code`），第 90 行 `MyServerWallet` 返回增加可选 `referral_code?: string \| null`；§7.18 两条命令说明同步。两处都只增可选字段，旧客户端不传即无推荐 | 字段新增 | `docs/design/referral-rewards.md` §7.1 |
 | 2 | `my_server_wallet` 只对 `kind='email'` 的账户返回推荐码；为空时控制面惰性生成（`ref_` + 8 位 `[a-z0-9]`），匿名 device 账户不生成、不返回 | 语义 | 同上 §3.1 |
-| 3 | 推荐奖励入账的账单分类为「充值」（`ref_type='referral'`，`kind='topup'`），客户端与契约零改动 | 语义 | 同上 §7.4 |
+| 3 | 推荐奖励入账的账单分类为「充值」（`ref_type='referral'`，`kind='topup'`），客户端与契约零改动（**账单分类部分已被 2.105.0 推翻：现为独立类别 `referral` + `bonus_cents`，以 2.105.0 为准；账本 `kind='topup'` 不变**） | 语义 | 同上 §7.4 |
 
 ### 2.103.0（未发布，2026-12-01：3.56.0 契约同步）
 

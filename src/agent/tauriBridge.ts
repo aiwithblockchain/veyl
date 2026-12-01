@@ -1413,12 +1413,12 @@ function normalizeBillingLedger(raw: unknown): BillingLedger | null {
   const topup = readInteger(totals.topup_cents);
   const charge = readInteger(totals.charge_cents);
   if (topup === null || charge === null || topup < 0 || charge < 0) return null;
-  // 旧控制面没有 bonus_cents：保持缺省，界面不显示「邀请奖励」段。
-  const bonus =
+  // 旧控制面没有 bonus_cents：回落到 0，界面据此不显示「邀请奖励」段。
+  const parsedBonus =
     totals.bonus_cents === undefined || totals.bonus_cents === null
-      ? null
+      ? 0
       : readInteger(totals.bonus_cents);
-  if (bonus !== null && bonus < 0) return null;
+  const bonus = parsedBonus !== null && parsedBonus >= 0 ? parsedBonus : 0;
   if (!Array.isArray(value.entries)) return null;
 
   return {
@@ -1432,7 +1432,7 @@ function normalizeBillingLedger(raw: unknown): BillingLedger | null {
     totals: {
       topup_cents: topup,
       charge_cents: charge,
-      ...(bonus === null ? {} : { bonus_cents: bonus }),
+      bonus_cents: bonus,
     },
     entries: value.entries
       .map((entry) => normalizeBillingLedgerEntry(entry))

@@ -516,6 +516,81 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     }
   });
 
+  it("推荐人已停用：只发被推荐人那份", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { status: "disabled" });
+    addAccount(db, "acct_new", { referredBy: "acct_ref" });
+    await settleReferral(referralEnv(db), "acct_new", 600, NOW);
+    expect(referralRows(db, "acct_new")).toHaveLength(1);
+    expect(referralRows(db, "acct_ref")).toHaveLength(0);
+    expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
+    db.close();
+  });
+
+  it("预算累计：第一笔成功占用后，第二笔被 2×reward 预留拦下", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref");
+    addAccount(db, "acct_new_a", { referredBy: "acct_ref" });
+    addAccount(db, "acct_new_b", { referredBy: "acct_ref" });
+    const env = referralEnv(db, { REFERRAL_DAILY_BUDGET_CENTS: "150" });
+
+    await settleReferral(env, "acct_new_a", 600, NOW);
+    expect(referralRows(db, "acct_new_a")).toHaveLength(1);
+    expect(referralRows(db, "acct_ref")).toHaveLength(1);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await settleReferral(env, "acct_new_b", 600, NOW);
+      expect(referralRows(db, "acct_new_b")).toHaveLength(0);
+      expect(referralRows(db, "acct_ref")).toHaveLength(1);
+      expect(accountRow(db, "acct_new_b").referral_settled_at).toBe(NOW);
+      expect(
+        warn.mock.calls.some(([msg]) => String(msg).includes("[referral] budget_exceeded")),
+      ).toBe(true);
+    } finally {
+      warn.mockRestore();
+      db.close();
+    }
+  });
+
+  it("并发错额：被推荐人已是 duplicate 时，推荐人按账本实际金额写", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref");
+    addAccount(db, "acct_new", { referredBy: "acct_ref" });
+    // 另一个并发结算已按 $6 首充给被推荐人记了 60。
+    await recordLedgerEntry(
+      { DB: db as unknown as D1Database },
+      {
+        accountId: "acct_new",
+        kind: "topup",
+        amountCents: 60,
+        refType: "referral",
+        refId: "referee:acct_new",
+      },
+    );
+
+    let calls = 0;
+    const writer = async (
+      walletEnv: { DB?: D1Database },
+      input: LedgerInput,
+    ): Promise<LedgerResult> => {
+      calls += 1;
+      // 本次按 $100 首充算出 300，但被推荐人那笔已经是别人的 60。
+      if (calls === 1) return { ok: false, reason: "duplicate" };
+      return recordLedgerEntry(walletEnv, input);
+    };
+    await settleReferral(referralEnv(db), "acct_new", 10_000, NOW, writer);
+
+    expect(referralRows(db, "acct_new")).toEqual([
+      expect.objectContaining({ amount_cents: 60, ref_id: "referee:acct_new" }),
+    ]);
+    expect(referralRows(db, "acct_ref")).toEqual([
+      expect.objectContaining({ amount_cents: 60, ref_id: "referrer:acct_new" }),
+    ]);
+    expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
+    db.close();
+  });
+
   it("10/12. 邮箱账户读 wallet：惰性生成且唯一，重复读不变", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_mail", { email: "mail@example.com" });
@@ -566,7 +641,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     db.close();
   });
 
-  it("15. 防御性：device 账户的旧充值不影响邮箱首充基数", async () => {
+  it("15. 基数只取本次入账金额：device 账户的旧充值不参与计算", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_dev", { kind: "device", email: null });
     db.run(
