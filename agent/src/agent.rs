@@ -461,6 +461,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         cfg.traffic.clone(),
         health.clone(),
     ));
+    let rotation_view = crate::state::PendingRotationHandle::default();
     let engine = Arc::new(
         RotationEngine::new(
             Arc::new(cfg.clone()),
@@ -470,7 +471,8 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
             store,
             identity.clone(),
         )
-        .with_health(health.clone()),
+        .with_health(health.clone())
+        .with_rotation_view(rotation_view.clone()),
     );
 
     let bind_ip: IpAddr = cfg.control_bind.parse().context("control_bind")?;
@@ -495,6 +497,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         Some(replay_path),
         Some(meter.clone()),
         desired_view,
+        rotation_view,
     )
     .await?;
 

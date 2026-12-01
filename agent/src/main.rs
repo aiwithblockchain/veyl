@@ -125,6 +125,8 @@ async fn main() -> Result<()> {
                 None,
                 // The dev server runs no desired state at all.
                 veyl_agent::server::DesiredView::default(),
+                // Nor a rotation engine: nothing is ever frozen here.
+                Default::default(),
             )
             .await?;
             eprintln!("press Ctrl-C to stop {}", handle.mcp_url());

@@ -93,6 +93,10 @@ pub struct ServerState {
     metering: Option<Arc<dyn MeteringView>>,
     /// Startup-time answer to "which desired state are we running on".
     desired: DesiredView,
+    /// Publishable view of the frozen rotation (port + time, never the
+    /// password). Written by the rotation engine; read here without touching
+    /// `AgentState`.
+    rotation: crate::state::PendingRotationHandle,
 }
 
 impl ServerState {
@@ -102,6 +106,7 @@ impl ServerState {
         identity: Arc<Identity>,
         metering: Option<Arc<dyn MeteringView>>,
         desired: DesiredView,
+        rotation: crate::state::PendingRotationHandle,
     ) -> Arc<Self> {
         Arc::new(Self {
             auth,
@@ -111,6 +116,7 @@ impl ServerState {
             identity,
             metering,
             desired,
+            rotation,
         })
     }
 }
@@ -185,10 +191,16 @@ impl ServerHandler for NodeAgentServer {
         // when the control plane is down, and it cannot be delayed by one.
         if name == "get_status" {
             let view = self.state.metering.as_deref();
-            return Ok(self.success(status_payload(
+            let pending_rotation = *self
+                .state
+                .rotation
+                .read()
+                .expect("rotation view poisoned");
+            return Ok(self.success(status_payload_with_rotation(
                 view,
                 &self.state.identity,
                 self.state.desired,
+                pending_rotation,
             )));
         }
 
@@ -277,10 +289,21 @@ impl NodeAgentServer {
 ///
 /// `cert` is null until the leaf came from the current root: a legacy
 /// self-signed node must not advertise its own expiry (`agent-health.md` §3.3).
+/// Test shorthand: the status body with nothing frozen.
+#[cfg(test)]
 fn status_payload(
     metering: Option<&dyn MeteringView>,
     identity: &Identity,
     desired: DesiredView,
+) -> Value {
+    status_payload_with_rotation(metering, identity, desired, None)
+}
+
+fn status_payload_with_rotation(
+    metering: Option<&dyn MeteringView>,
+    identity: &Identity,
+    desired: DesiredView,
+    pending_rotation: Option<crate::state::PendingRotationView>,
 ) -> Value {
     let metering_json = match metering.and_then(|view| view.status()) {
         Some(status) => json!({
@@ -358,6 +381,9 @@ fn status_payload(
         // snapshot was written. Both unconditional: "none" is an answer too.
         "desired_source": desired.origin.as_str(),
         "desired_at": desired.snapshot_at,
+        // A rotation that is applied but not yet acknowledged. Port and time
+        // only: the password never leaves the frozen report on disk.
+        "pending_rotation": pending_rotation,
         "health": health,
     })
 }
@@ -977,7 +1003,7 @@ mod tests {
         let auth = AuthState::new(business.verifying_key(), "srv_1");
         let rotator = Arc::new(CountingRotator::default());
         let (_dir, identity) = identity_for_status(name);
-        let state = ServerState::new(Arc::new(auth), rotator, Arc::new(identity), None, DesiredView::default());
+        let state = ServerState::new(Arc::new(auth), rotator, Arc::new(identity), None, DesiredView::default(), Default::default());
         (mcp_router(state), business)
     }
 
@@ -1144,7 +1170,7 @@ mod tests {
             .with_ops_key(Some(ops.verifying_key()));
         let rotator = Arc::new(CountingRotator::default());
         let (dir, identity) = identity_for_status("dual-key");
-        let state = ServerState::new(Arc::new(auth), rotator.clone(), Arc::new(identity), None, DesiredView::default());
+        let state = ServerState::new(Arc::new(auth), rotator.clone(), Arc::new(identity), None, DesiredView::default(), Default::default());
         let router = mcp_router(state);
 
         // A business ticket reaches the write tool.
@@ -1745,6 +1771,35 @@ mod tests {
         );
         assert_eq!(undated["desired_source"], "snapshot");
         assert!(undated["desired_at"].is_null());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn get_status_reports_a_frozen_rotation_without_its_password() {
+        let (dir, identity) = identity_for_status("pending-rotation");
+        let none = status_payload(None, &identity, DesiredView::default());
+        assert!(none["pending_rotation"].is_null(), "nothing frozen");
+
+        let body = status_payload_with_rotation(
+            None,
+            &identity,
+            DesiredView::default(),
+            Some(crate::state::PendingRotationView {
+                port: 30_512,
+                at_unix: 1_795_000_123,
+            }),
+        );
+        let pending = &body["pending_rotation"];
+        assert_eq!(pending["port"], 30_512);
+        assert_eq!(pending["at_unix"], 1_795_000_123);
+        let mut keys: Vec<&str> = pending
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(keys, vec!["at_unix", "port"], "no password may appear");
         std::fs::remove_dir_all(&dir).ok();
     }
 

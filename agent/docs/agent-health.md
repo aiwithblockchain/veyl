@@ -107,6 +107,7 @@ agent 是一个 MCP 服务器，监听 `0.0.0.0:32100`，MCP 挂在 `/mcp`（Str
   "cert_last_renewal_error": null,
   "desired_source": "live",
   "desired_at": null,
+  "pending_rotation": null,
   "health": { "...": "见 §4" }
 }
 ```
@@ -117,6 +118,7 @@ agent 是一个 MCP 服务器，监听 `0.0.0.0:32100`，MCP 挂在 `/mcp`（Str
 - `cert_renewal_failures` / `cert_last_renewal_error` 是**顶层**字段，无论 `cert` 块是否存在都会返回：legacy、损坏、未签发时也要能看到续期失败的原因（迁移失败恰恰最需要它）。`cert` 块内的两个同名字段保留兼容。
 - `desired_source` 说明本次进程的期望状态从哪来：`live`（enroll 或 `/desired-state` 拉到的）、`snapshot`（控制面不可达或 409，回退本地快照）、`none`（两者都没有，节点不会自启 sing-box）。
 - `desired_at` 只在 `desired_source` 为 `snapshot` 时给值（本地快照的写入时间 `StoredDesired.at_unix`），其余为 `null`；它只在启动时取值，之后进程不再改。
+- `pending_rotation` 非空表示「已换成新端口、`rotated` 上报尚未确认」：`{ "port", "at_unix" }` 仅含端口与冻结时间，**不含密码**；确认或回滚后回到 `null`。
 
 ### 3.4 `metering: null` 有两种含义，必须分开
 

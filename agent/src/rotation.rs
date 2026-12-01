@@ -237,6 +237,8 @@ pub struct RotationEngine {
     /// Rotation outcome for `get_status`; `None` in tests that do not assert
     /// the health row (and in paths with no table).
     health: Option<Arc<crate::health::Health>>,
+    /// Publishable view of the frozen rotation, shared with `get_status`.
+    rotation_view: Option<crate::state::PendingRotationHandle>,
 }
 
 impl RotationEngine {
@@ -259,12 +261,35 @@ impl RotationEngine {
             identity,
             active_confirmed: AtomicBool::new(false),
             health: None,
+            rotation_view: None,
         }
     }
 
     pub fn with_health(mut self, health: Arc<crate::health::Health>) -> Self {
         self.health = Some(health);
         self
+    }
+
+    /// Publish the frozen rotation into `get_status`. A report persisted by a
+    /// previous process is visible immediately; every later change goes
+    /// through `publish_rotation_view`.
+    pub fn with_rotation_view(mut self, view: crate::state::PendingRotationHandle) -> Self {
+        let pending = self
+            .state
+            .lock()
+            .expect("state poisoned")
+            .pending_rotation_report
+            .clone();
+        self.rotation_view = Some(view);
+        self.publish_rotation_view(pending.as_ref());
+        self
+    }
+
+    fn publish_rotation_view(&self, pending: Option<&crate::state::PendingRotationReport>) {
+        if let Some(view) = &self.rotation_view {
+            *view.write().expect("rotation view poisoned") = pending
+                .map(crate::state::PendingRotationView::from_report);
+        }
     }
 
     pub fn state_handle(&self) -> Arc<Mutex<AgentState>> {
@@ -524,6 +549,8 @@ impl RotationEngine {
         if let Err(e) = self.store.save(&state) {
             tracing::error!(error = %e, "failed to persist the frozen rotation report");
         }
+        drop(state);
+        self.publish_rotation_view(Some(report));
         previous
     }
 
@@ -540,9 +567,12 @@ impl RotationEngine {
             return;
         }
         state.pending_rotation_report = previous;
+        let current = state.pending_rotation_report.clone();
         if let Err(e) = self.store.save(&state) {
             tracing::error!(error = %e, "failed to restore the previous rotation freeze");
         }
+        drop(state);
+        self.publish_rotation_view(current.as_ref());
     }
 
     /// The control plane accepted `report`: it becomes the acknowledged state
@@ -574,9 +604,12 @@ impl RotationEngine {
         if state.pending_rotation_report.as_ref() == Some(report) {
             state.pending_rotation_report = None;
         }
+        let current = state.pending_rotation_report.clone();
         if let Err(e) = self.store.save(&state) {
             tracing::error!(error = %e, "failed to persist the accepted rotation");
         }
+        drop(state);
+        self.publish_rotation_view(current.as_ref());
     }
 
     fn clear_pending_rotation(&self, report: &PendingRotationReport) {
@@ -586,6 +619,8 @@ impl RotationEngine {
             if let Err(e) = self.store.save(&state) {
                 tracing::error!(error = %e, "failed to clear the frozen rotation report");
             }
+            drop(state);
+            self.publish_rotation_view(None);
         }
     }
 
@@ -1485,12 +1520,16 @@ mod tests {
             lose_rotated: Mutex::new(false),
         });
         let (engine, cfg) = engine(&dir, host.clone(), control.clone());
+        let view = crate::state::PendingRotationHandle::default();
+        let engine = engine.with_rotation_view(view.clone());
         let old = crate::singbox::render_config(30412, "old-password", "aes-256-gcm");
         host.put_file(&cfg.singbox.config_path, old.clone().into_bytes());
 
         let err = engine.rotate(None).await.unwrap_err();
         assert_eq!(err.kind, RotateErrorKind::Fatal);
         assert!(err.public_message().contains("rotation rejected"));
+        // The rejected freeze is rolled back to nothing; so is the view.
+        assert_eq!(*view.read().unwrap(), None);
         // The old config is restored byte-for-byte, so the node keeps serving.
         assert_eq!(host.file(&cfg.singbox.config_path), Some(old.into_bytes()));
         let stages: Vec<Stage> = control
@@ -1574,6 +1613,46 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test]
+    fn the_pending_rotation_view_is_seeded_from_the_persisted_freeze() {
+        let dir = tmpdir("view-seeded");
+        let host = Arc::new(FakeHost::new());
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(desired(30412, "1.14.4")),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let (engine, _cfg) = engine(&dir, host, control);
+        // The state this process loaded already carries a frozen report; the
+        // view must expose it without waiting for another rotation.
+        engine
+            .state_handle()
+            .lock()
+            .unwrap()
+            .pending_rotation_report = Some(PendingRotationReport {
+            port: 30_512,
+            password: "frozen-password".into(), // secret-scan:allow 测试夹具
+            control_port: 32100,
+            singbox_version: "1.14.4".into(),
+            at_unix: 1_795_000_123,
+        });
+
+        let view = crate::state::PendingRotationHandle::default();
+        let engine = engine.with_rotation_view(view.clone());
+        assert_eq!(
+            *view.read().unwrap(),
+            Some(crate::state::PendingRotationView {
+                port: 30_512,
+                at_unix: 1_795_000_123,
+            })
+        );
+        let published = serde_json::to_string(&*view.read().unwrap()).unwrap();
+        assert!(!published.contains("frozen-password"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     fn rotate_row(health: &crate::health::Health) -> crate::health::HealthEntry {
         health
             .entries()
@@ -1595,6 +1674,8 @@ mod tests {
             lose_rotated: Mutex::new(true),
         });
         let (engine, cfg) = engine(&dir, host.clone(), control.clone());
+        let view = crate::state::PendingRotationHandle::default();
+        let engine = engine.with_rotation_view(view.clone());
 
         let err = engine.rotate(None).await.unwrap_err();
         assert_eq!(err.kind, RotateErrorKind::Retryable);
@@ -1610,6 +1691,17 @@ mod tests {
         assert_eq!(sent.stage, Stage::Rotated);
         assert_eq!(sent.port, frozen.port);
         assert_eq!(sent.password.as_deref(), Some(frozen.password.as_str()));
+
+        // The public view carries the port and freeze time, never the password.
+        assert_eq!(
+            *view.read().unwrap(),
+            Some(crate::state::PendingRotationView {
+                port: frozen.port,
+                at_unix: frozen.at_unix,
+            })
+        );
+        let published = serde_json::to_string(&*view.read().unwrap()).unwrap();
+        assert!(!published.contains(&frozen.password));
 
         // The node keeps serving the new pair; rolling back here is what leaves
         // the control plane and the node holding different credentials.
@@ -1635,6 +1727,8 @@ mod tests {
             lose_rotated: Mutex::new(true),
         });
         let (engine, cfg) = engine(&dir, host.clone(), control.clone());
+        let view = crate::state::PendingRotationHandle::default();
+        let engine = engine.with_rotation_view(view.clone());
         engine.rotate(None).await.unwrap_err();
         let frozen = engine
             .state_handle()
@@ -1643,10 +1737,23 @@ mod tests {
             .pending_rotation_report
             .clone()
             .expect("frozen");
+        assert_eq!(
+            *view.read().unwrap(),
+            Some(crate::state::PendingRotationView {
+                port: frozen.port,
+                at_unix: frozen.at_unix,
+            }),
+            "the frozen rotation is visible to get_status"
+        );
 
         // The control plane is reachable again; the next call resends.
         *control.lose_rotated.lock().unwrap() = false;
         engine.reannounce_active().await;
+        assert_eq!(
+            *view.read().unwrap(),
+            None,
+            "an accepted resend clears the pending view"
+        );
 
         let reports = control.reports.lock().unwrap().clone();
         let rotated: Vec<&ReportRequest> = reports
