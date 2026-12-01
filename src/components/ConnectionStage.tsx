@@ -824,10 +824,12 @@ export function ConnectionStage({
   const stateTone = noTraffic || degraded
     ? "is-warn"
     : failed
-      ? "is-bad"
+      ? "is-err"
       : starting || stopping
-        ? "is-busy"
-        : "is-ok";
+        ? "is-connecting"
+        : connected
+          ? "is-ok"
+          : "";
 
   const nodeEntries = nodes.map((node, index) => ({ node, index }));
   const seedEntries = nodeEntries.filter(({ node }) => node.source === "seed");

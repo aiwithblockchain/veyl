@@ -277,6 +277,31 @@ function runtime(over: Partial<RuntimeView> = {}): RuntimeView {
 }
 
 describe("连接舞台", () => {
+  it("未连接：状态灯不带任何 tone class，用默认灰", () => {
+    renderStage();
+    const led = document.querySelector(".state-word .led");
+    expect(led).not.toBeNull();
+    for (const tone of ["is-ok", "is-connecting", "is-warn", "is-err"]) {
+      expect(led?.classList.contains(tone)).toBe(false);
+    }
+  });
+
+  it("失败：状态灯是 is-err", () => {
+    renderStage({ runtime: runtime({ state: "failed" }) });
+    expect(
+      document.querySelector(".state-word .led")?.classList.contains("is-err"),
+    ).toBe(true);
+  });
+
+  it("连接中：状态灯是 is-connecting", () => {
+    renderStage({ connection: "starting" });
+    expect(
+      document.querySelector(".state-word .led")?.classList.contains(
+        "is-connecting",
+      ),
+    ).toBe(true);
+  });
+
   it("已连接时状态带显示计时，按钮是断开", async () => {
     const onStop = vi.fn();
     renderStage({
