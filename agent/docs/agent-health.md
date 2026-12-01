@@ -2,7 +2,7 @@
 
 > 日期：2026-11-27
 > 状态：**草案**。建议一、二已实现（`3544ac9`）；建议三（双钥匙）方案已定，尚未实现。
-> 相关：`agent/docs/traffic-metering.md`（读取逻辑）、`docs/design/admin-console.md`（运维平台全貌）
+> 相关：`agent/docs/agent-modules.md`（职责地图与本轮清单）、`agent/docs/traffic-metering.md`（读取逻辑）、`docs/design/admin-console.md`（运维平台全貌）
 
 ---
 

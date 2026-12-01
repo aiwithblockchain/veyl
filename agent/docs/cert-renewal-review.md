@@ -1,0 +1,63 @@
+# 证书续期模块评审与测试计划
+
+> 日期：2026-12-01
+> 评审：Vera（代码评审）；复核：协调会话
+> 所审版本：agent `a4e88c0`（0.1.10）、控制面 `ff5b5be`；门禁 261 + 42 项全绿
+> 相关：`agent/docs/certificates.md`、`docs/design/agent-signing-contract.md`、`agent/docs/agent-modules.md`
+
+---
+
+## 1. 结论
+
+- **P0 / P1：无。**
+- 正确性成立：30 天续期窗口、`legacy/stale/broken` 四态、每次换 key、迁移判定、CSR 的 SAN 只用于拒绝、续期失败时旧叶继续服务、永久失败按 6 小时重试，均符合契约。
+- 耐久性成立：五件套（cert/key/meta/sans/ca）走 tmp + fsync + rename，`meta` 作提交标记，备份与启动恢复齐全，权限正确；换叶与 accept 无竞态（accept 每次从磁盘构建 acceptor）。
+- 发现 **1 条 P2**（自锁）与若干 P3，详见下节。
+
+## 2. P2-1：install 成功但 reload 失败会永久停在旧叶
+
+**链路**（`identity.rs:269-289`）：
+
+1. `issue_leaf` 调 `identity.install_issued`，内部 `cert::install_leaf` 成功（磁盘五件套已换新）；
+2. 紧接着 `identity.reload()` 读文件失败（磁盘抖动、权限、EIO 等窄条件）→ `issue_leaf` 记失败返回；
+3. 下一轮 `cert_tick` 调 `needs_new_cert()`，它**读磁盘**，看到新叶状态良好 → 返回 false，不再尝试续期；
+4. `server.rs:765-776` 的 `TlsAcceptorCache` 以**内存里的 leaf 指纹**为缓存键，内存仍是旧值 → 永远命中旧 acceptor，继续服务旧叶；
+5. 控制面 `cert_not_after` 已写入新到期日，`get_status` 读磁盘显示新证书 → **页面全绿**；
+6. 旧叶在 ~30 天后过期，所有客户端握手失败，页面仍然全绿，直到进程重启。
+
+**触发概率**低（需要 install 成功、紧接着读失败），**后果是永久的**。这是评审里唯一需要修的缺陷。
+
+**修法（约 5 行）**：`cert_tick` 每次触发时先比对「磁盘上的叶指纹」与「内存指纹」，不同就调 `reload()`；`reload` 失败则记 `renewal_failures` 并保持旧叶服务。可配一条单测：先 install 新叶但不 reload，跑 tick，断言 acceptor 指纹已更新。
+
+## 3. P3（记录，不阻塞）
+
+1. `cert.rs:316-323` 优先采信控制面返回的 `not_after`，不与证书自身有效期交叉校验；建议以证书为准或取 min。
+2. 已过期的证书仍报 `cert_state=current`、`servable=true`，页面没有色度（`cloudflare/admin/src/render.ts` 只按 `cert_not_after` 判 7 天预警）。
+3. 运维页不渲染 `renewal_failures` / `last_renewal_error`；建议直接在证书那一行显示，**不新增健康键**（证书已有自己的字段）。
+4. 冷节点永久失败会 6 小时循环、不回退重入网——写进运维说明即可。
+5. 旧根在 2 年内不可吊销（契约已明示，属已知边界）。
+6. 控制面只在到期前 **7 天**预警（`CERT_WARN_MS`），而续期窗口是 **30 天**：续期连续失败时，页面会先绿 23 天。建议把预警口径与 30 天窗口对齐，或单独显示「已进入续期窗口但未完成续期」。
+
+## 4. 测试计划
+
+**已有（全绿）**：30 天窗口、失败时旧叶可服务、失败计数与脱敏、换 key、迁移判定、控制面签发与 SAN 白名单（`control-plane/test/agent_cert.test.ts`、`certs.test.ts`）。
+
+**可用测试代码补强**：
+
+- `ensure_leaf` / `issue_leaf` 端到端：把 `request_cert` 收进 `ControlApi` 或抽 trait，用假控制面 + `tokio::time::pause()` 测退避；
+- P2-1 自愈：install 后不 reload，tick 后指纹更新；
+- 晚到公网 IP 遇 403 停止重试；
+- 根切换后 `ca_pem` 上报断言；
+- 换叶时旧连接不被断开。
+
+**只能真机验证**：systemd / cloud-init 生命周期、DO 元数据取 IP、生产根 secret、NTP、桌面端按指纹 pin 与重新拉取、长 SSE 连接跨换叶。
+
+## 5. 真机最小剧本（修完 P2-1 后执行一次）
+
+1. 建机后确认 `cert_state=current`、`cert_not_after` 正常；
+2. 把节点上 `leaf-meta.json` 的 `not_after` 改到 `now + 29d`，重启 agent；
+3. 预期：日志出现 `replaced the TLS leaf`；控制面 `cert_not_after` 跳到两年后；指纹变化；桌面端不重启即可重连；
+4. 把 `ca-cert.pem` 改名制造续期失败，重启 agent；
+5. 预期：旧叶继续服务、`renewal_failures` 增长、页面能看到失败原因；恢复文件名后下一轮续期成功、计数清零。
+
+> 需要节点 root（DO 控制台）。剧本第 2、4 步会短暂影响该节点，建议在 dev 节点执行。
