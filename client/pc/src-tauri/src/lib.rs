@@ -25,6 +25,7 @@ pub mod speed;
 pub mod state;
 pub mod store;
 pub mod subscription_url;
+pub mod wake;
 mod tun_identity;
 
 // 看门狗二进制与 App 共用同一份源码；`guard.rs` 里写的是 `crate::lease` /
@@ -200,6 +201,8 @@ pub fn run() {
 
             // FR-5：启动后刷新一次订阅，之后每 60 分钟一次。
             autosync::spawn(app.handle().clone());
+            // 睡眠唤醒探活：5 秒一跳的墙钟检查，判定到唤醒才真正探活。
+            wake::spawn(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
