@@ -448,6 +448,8 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                 </button>
               </div>
 
+              <div className="first-run__divider" aria-hidden />
+
               <p className="first-run__hint">
                 {t("onboarding.aiOptionalHint")}
               </p>

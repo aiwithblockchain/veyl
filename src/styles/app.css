@@ -3445,8 +3445,9 @@ body[data-resizing] {
 
 .first-run__brand {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .first-run__brand img {
@@ -3457,16 +3458,16 @@ body[data-resizing] {
 }
 
 .first-run__brand span {
-  font-size: 20px;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.02em;
   color: var(--first-run-ink);
 }
 
 .first-run__title {
   width: max-content;
   max-width: 640px;
-  margin: 40px 0 36px;
+  margin: 32px 0 36px;
   font-size: 24px;
   line-height: 1.45;
   font-weight: 600;
@@ -3544,11 +3545,15 @@ body[data-resizing] {
 }
 
 .first-run__submit:disabled {
-  opacity: 0.45;
+  background: #E3E0D9;
+  color: var(--first-run-ink-3);
+  opacity: 1;
   cursor: not-allowed;
 }
 
 .first-run__submit.is-verifying {
+  background: var(--first-run-ink);
+  color: var(--first-run-canvas);
   opacity: 1;
   cursor: default;
 }
@@ -3562,11 +3567,18 @@ body[data-resizing] {
   outline-offset: 3px;
 }
 
-/* 链接后的可选说明：只出现在默认 Key 表单态；比 skip 重要，不当作脚注。 */
-.first-run__links + .first-run__hint {
-  margin-top: 18px;
+/* 默认态的 AI 可选说明：链接与分隔线之下，比 skip 重要，不当作脚注。 */
+.first-run__switcher > .first-run__hint {
+  margin-top: 0;
   font-size: 13px;
   color: var(--first-run-ink-2);
+}
+
+.first-run__divider {
+  width: 100%;
+  height: 1px;
+  margin: 20px 0 14px;
+  background: var(--first-run-hair);
 }
 
 .first-run__links {
@@ -3589,6 +3601,9 @@ body[data-resizing] {
 
 .first-run__link:hover {
   color: #9C1249;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
 }
 
 /* 跳过入口单独一行，比链接更弱；ink-3 对画布约 5.2:1。 */
@@ -3606,6 +3621,9 @@ body[data-resizing] {
   color: var(--first-run-ink-3);
   font-size: 12px;
   line-height: 1.6;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
   cursor: pointer;
 }
 

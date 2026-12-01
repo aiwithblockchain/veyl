@@ -89,9 +89,12 @@ describe("Onboarding 原生表单与输入法", () => {
     render(<Onboarding bridge={makeBridge()} onDone={() => {}} onSkip={() => {}} />);
 
     const hint = screen.getByText("不配置 AI 也能连接、切换节点、建服务器。");
-    expect(hint.previousElementSibling?.classList.contains("first-run__links")).toBe(
-      true,
-    );
+    const divider = hint.previousElementSibling;
+    expect(divider?.classList.contains("first-run__divider")).toBe(true);
+    expect(divider?.getAttribute("aria-hidden")).toBe("true");
+    expect(
+      divider?.previousElementSibling?.classList.contains("first-run__links"),
+    ).toBe(true);
     expect(hint.nextElementSibling?.classList.contains("first-run__skip")).toBe(
       true,
     );
