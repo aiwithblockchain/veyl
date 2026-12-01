@@ -2405,6 +2405,11 @@ export function ConnectionStage({
                         </button>
                       ) : null}
                     </header>
+                    {communityConsented ? (
+                      <p className="stage-community-hint">
+                        {t("console.community.riskHint")}
+                      </p>
+                    ) : null}
                     {revokeConfirm ? (
                       <div
                         className="stage-node-confirm"

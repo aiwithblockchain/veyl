@@ -7520,6 +7520,15 @@ details[open] > .settings-fold__summary::before {
   padding: 4px 16px 16px;
 }
 
+/* 已开启后的常驻风险提示：品红小字，事实不随同意消失。 */
+.stage-community-hint {
+  margin: 0;
+  padding: 0 16px 8px;
+  color: var(--link);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .stage-community-gate__text {
   margin: 0;
   color: var(--ink-2);

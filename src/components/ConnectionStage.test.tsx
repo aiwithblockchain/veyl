@@ -2130,6 +2130,9 @@ describe("混池节点卡：试用 + 自建", () => {
       ),
     ).toBeTruthy();
     expect(group.querySelector(".stage-node")).toBeNull();
+    expect(
+      within(group).queryByText("网上公开免费节点，风险与 Veyl 无关。"),
+    ).toBeNull();
     const ack = within(group).getByRole("button", { name: "确认使用" });
     // 同意是这一组的唯一动作：用实心主按钮，不再是弱描边的 ghost。
     expect(ack.className).toContain("btn--primary");
@@ -2155,6 +2158,10 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(within(group).getByText("美国 69")).toBeTruthy();
     expect(
       within(group).getByText("1 个 · 2 小时前更新"),
+    ).toBeTruthy();
+    // 开启后风险提示仍在：品红小字常驻，不随同意消失。
+    expect(
+      within(group).getByText("网上公开免费节点，风险与 Veyl 无关。"),
     ).toBeTruthy();
 
     fireEvent.click(within(group).getByRole("button", { name: "关闭" }));

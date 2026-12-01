@@ -1488,9 +1488,11 @@ export function Settings({
   };
 
   // 订阅开关的置灰依据：列表增减由 subscription-changed 驱动重读，不轮询。
-  const [subscriptionCount, setSubscriptionCount] = useState<number | null>(
-    null,
-  );
+  // total 给置灰用；enabled 给定时轮跳过原因用（全部停用 = 没有启用的订阅）。
+  const [subscriptionCounts, setSubscriptionCounts] = useState<{
+    total: number;
+    enabled: number;
+  } | null>(null);
   useEffect(() => {
     if (!open) return;
     // 轻量测试桩可能不带订阅命令：拿不到列表就不做置灰判断。
@@ -1498,7 +1500,7 @@ export function Settings({
       typeof bridge.subscriptionList !== "function" ||
       typeof bridge.subscribe !== "function"
     ) {
-      setSubscriptionCount(null);
+      setSubscriptionCounts(null);
       return;
     }
     let cancelled = false;
@@ -1506,10 +1508,15 @@ export function Settings({
       void bridge
         .subscriptionList()
         .then((data) => {
-          if (!cancelled) setSubscriptionCount(data.subscriptions.length);
+          if (!cancelled) {
+            setSubscriptionCounts({
+              total: data.subscriptions.length,
+              enabled: data.subscriptions.filter((sub) => sub.enabled).length,
+            });
+          }
         })
         .catch(() => {
-          if (!cancelled) setSubscriptionCount(null);
+          if (!cancelled) setSubscriptionCounts(null);
         });
     };
     load();
@@ -1532,6 +1539,8 @@ export function Settings({
         return "settings.sync.skip.notConsented";
       case "disabled":
         return "settings.sync.skip.disabled";
+      case "not_due":
+        return "settings.sync.skip.notDue";
       case "no_subscriptions":
         return "settings.sync.skip.noSubscriptions";
       case "in_flight":
@@ -1543,7 +1552,42 @@ export function Settings({
     }
   };
 
-  const classValue = (result: NodeRefreshClassResult): string => {
+  /**
+   * 定时轮里跳过的类不发事件（契约 §4.33），设置页拿到的是 reason 为空的空结果。
+   * 用本地开关与同意状态还原原因；手动轮一定有原因，不做猜测。
+   * 托管类分不清未登录与未到时间，保持原来的「已跳过」。
+   */
+  const scheduledRound =
+    nodeRefresh?.background === true ||
+    nodeRefresh?.report?.trigger === "scheduled";
+  const scheduledSkipReason = (source: NodeRefreshSource): string | null => {
+    if (!scheduledRound) return null;
+    switch (source) {
+      case "community":
+        return communityConsented ? "not_due" : "not_consented";
+      case "seed":
+        return !seedEnabled
+          ? "disabled"
+          : trialExpired
+            ? "trial_expired"
+            : "not_due";
+      case "subscriptions":
+        return !subscriptionsEnabled
+          ? "disabled"
+          : subscriptionCounts === null
+            ? null
+            : noEnabledSubscriptions
+              ? "no_subscriptions"
+              : "not_due";
+      default:
+        return null;
+    }
+  };
+
+  const classValue = (
+    result: NodeRefreshClassResult,
+    source: NodeRefreshSource,
+  ): string => {
     switch (result.state) {
       case "updated":
         // 用本轮增删；node_count 对订阅是去重总量，不能拿来当变化数。
@@ -1564,7 +1608,7 @@ export function Settings({
       case "unchanged":
         return t("settings.sync.state.unchanged");
       case "skipped":
-        return t(skipText(result.reason));
+        return t(skipText(result.reason ?? scheduledSkipReason(source)));
       case "offline":
         return t("settings.sync.state.offline");
       case "invalid":
@@ -1581,7 +1625,7 @@ export function Settings({
     if (!row || row.phase === "waiting") return t("settings.sync.state.waiting");
     if (row.phase === "running") return t("settings.sync.state.syncing");
     return row.result
-      ? classValue(row.result)
+      ? classValue(row.result, source)
       : t("settings.sync.state.skipped");
   };
 
@@ -1642,7 +1686,8 @@ export function Settings({
   const serversEnabled = refreshSettings?.servers_enabled ?? true;
   const seedEnabled = refreshSettings?.seed_enabled ?? true;
   const subscriptionsEnabled = refreshSettings?.subscriptions_enabled ?? true;
-  const noSubscriptions = subscriptionCount === 0;
+  const noSubscriptions = subscriptionCounts?.total === 0;
+  const noEnabledSubscriptions = subscriptionCounts?.enabled === 0;
 
   const renderSwitch = (
     key: "servers_enabled" | "seed_enabled" | "subscriptions_enabled",

@@ -705,6 +705,80 @@ describe("节点刷新（App 接线，统一入口）", () => {
     ).toBeNull();
   }, 15_000);
 
+  it("定时轮没有事件的跳过项：按本地状态写清原因，不留空白「已跳过」", async () => {
+    mockRefresh();
+    vi.spyOn(bridge, "communityNodesStatus").mockResolvedValue({
+      consented: true,
+      node_count: 179,
+      checked_at: new Date().toISOString(),
+      source: "https://radarhub.top/sing-box.json",
+    });
+    // 订阅全部停用：定时轮没有到期项，但原因应是「还没有启用的订阅」，不是「没到刷新时间」。
+    vi.spyOn(bridge, "subscriptionList").mockResolvedValue({
+      subscriptions: [
+        {
+          id: "sub_1",
+          name: "机场 A",
+          enabled: false,
+          node_count: 1,
+          url_host: "example.com",
+          last_checked_at: null,
+          last_success_at: null,
+          last_result: "never",
+          last_reason: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+    });
+
+    render(<App />);
+    await openRefresh();
+
+    // 一轮定时：托管与种子跑过；公开组未到刷新时间、订阅没有到期项，都不发事件。
+    act(() => {
+      emit(progressEvent("nrf_sched_1", "servers", "started"));
+      emit(
+        progressEvent(
+          "nrf_sched_1",
+          "servers",
+          "finished",
+          classResult("unchanged"),
+        ),
+      );
+      emit(progressEvent("nrf_sched_1", "seed", "started"));
+      emit(
+        progressEvent("nrf_sched_1", "seed", "finished", classResult("unchanged")),
+      );
+      // 订阅类的 finished 就是本轮结束；它自己也没有具体原因。
+      emit(
+        progressEvent(
+          "nrf_sched_1",
+          "subscriptions",
+          "finished",
+          classResult("skipped"),
+        ),
+      );
+    });
+
+    const classRow = (label: string): HTMLElement => {
+      const hit = Array.from(
+        refreshRow().querySelectorAll(".settings-sync__class-label"),
+      ).find((element) => element.textContent === label);
+      return hit?.closest("li") as HTMLElement;
+    };
+    await waitFor(() =>
+      expect(
+        within(classRow("公开免费节点")).getByText(
+          "已跳过（还没到刷新时间）",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(
+      within(classRow("订阅")).getByText("已跳过（还没有启用的订阅）"),
+    ).toBeTruthy();
+  }, 15_000);
+
   it("撞上后台轮：挂到那一轮事件上，总结显示后台同步中", async () => {
     const refresh = mockRefresh();
     refresh.mockResolvedValue(inFlightReport("nrf_00000000000000ff"));
