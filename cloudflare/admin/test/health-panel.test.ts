@@ -473,10 +473,47 @@ describe("查看健康面板", () => {
     }
   });
 
+  it("配置来源：控制面实时拉取", async () => {
+    const { text } = await run(installer({ ...STATUS, desired_source: "live" }));
+
+    expect(text).toContain("配置来源");
+    expect(text).toContain("控制面实时");
+  });
+
+  it("配置来源：本地快照带年龄，不足一天按小时", async () => {
+    const days = await run(
+      installer({ ...STATUS, desired_source: "snapshot", desired_at: STATUS.now - 3 * 86_400 }),
+    );
+    expect(days.text).toContain("本地快照（3 天前）");
+
+    const hours = await run(
+      installer({ ...STATUS, desired_source: "snapshot", desired_at: STATUS.now - 5 * 3600 }),
+    );
+    expect(hours.text).toContain("本地快照（5 小时前）");
+  });
+
+  it("配置来源为无：用 warn 提示，不用 danger；字段缺失显示「—」不假装成「无」", async () => {
+    const { text, table } = await run(installer({ ...STATUS, desired_source: "none" }));
+
+    expect(text).toContain("无（未取到期望配置）");
+    const value = collectByClass(table, "v").find((el) =>
+      el.textContent.includes("未取到期望配置"),
+    );
+    expect(value?.className).toContain("warntext");
+    expect(value?.className).not.toContain("dangertext");
+
+    const legacy = await run(installer({ ...STATUS }));
+    expect(legacy.text).toContain("配置来源");
+    expect(legacy.text).not.toContain("未取到期望配置");
+    expect(legacy.text).not.toContain("控制面实时");
+    expect(legacy.text).not.toContain("本地快照");
+  });
+
   it("新增 health 键用中文标签：状态文件读取 / 写入 / 上报被去重", async () => {
-    const { text } = await run(
+    const { text, table } = await run(
       installer({
         ...STATUS,
+        desired_source: "live",
         health: {
           state_read: { count: 0, last_ok_at: 1_794_999_982 },
           state_write: { count: 0, last_ok_at: 1_794_999_982 },
@@ -488,10 +525,18 @@ describe("查看健康面板", () => {
             last_error: "seq 1 已入账",
             last_ok_at: 0,
           },
+          desired: { count: 1, last_at: 1_794_999_940, last_error: "期望配置校验失败" },
         },
       }),
     );
 
+    expect(text).toContain("期望配置");
+    expect(text).toContain("期望配置校验失败");
+    // 来源行与健康键曾同名导致同一面板两行「期望配置」；现在来源叫「配置来源」。
+    // 按标签元素计数，不用子串——错误原文里也可能出现这四个字。
+    const labels = collectByClass(table, "k").map((el) => el.textContent);
+    expect(labels.filter((label) => label === "期望配置")).toHaveLength(1);
+    expect(labels).toContain("配置来源");
     expect(text).toContain("状态文件读取");
     expect(text).toContain("状态文件写入");
     expect(text).toContain("身份文件读取");
@@ -505,6 +550,7 @@ describe("查看健康面板", () => {
     expect(text).not.toContain("identity_read");
     expect(text).not.toContain("identity_write");
     expect(text).not.toContain("traffic_deduped");
+    expect(text).not.toContain("desired");
   });
 
   it("metering_error：计量块最上面一行 danger，原文原样显示", async () => {

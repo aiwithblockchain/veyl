@@ -135,6 +135,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   }
 
   function healthLabel(key: string): string {
+    if (key === "desired") return "期望配置";
     if (key === "nft_read") return "读网卡";
     if (key === "report") return "上报控制面";
     if (key === "state_read") return "状态文件读取";
@@ -204,6 +205,8 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     // 顶层兜底：cert 块缺失（legacy / 损坏 / 未签发）时，续期失败信息在这里。
     cert_renewal_failures?: unknown;
     cert_last_renewal_error?: unknown;
+    desired_source?: unknown;
+    desired_at?: unknown;
     health?: unknown;
   }
 
@@ -260,6 +263,26 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
           tone: "danger",
         });
       }
+    }
+
+    // 期望配置的来源：实时拉取是常态，本地快照说明控制面已经有一阵没连上，
+    // 「无」则等于这台机器没有任何要执行的配置。它是状态不是失败，所以用 warn 不用 danger。
+    // 标签用「配置来源」，与健康键 desired 的「期望配置」区分开，避免同名两行互相矛盾。
+    const desiredSource = typeof payload.desired_source === "string" ? payload.desired_source : "";
+    if (desiredSource === "live") {
+      kv(grid, "配置来源", { text: "控制面实时", missing: false });
+    } else if (desiredSource === "snapshot") {
+      const desiredAt = typeof payload.desired_at === "number" ? payload.desired_at : null;
+      const age = desiredAt === null ? null : rel(unixNow, desiredAt);
+      kv(grid, "配置来源", {
+        text: age ? `本地快照（${age.text}）` : "本地快照",
+        missing: false,
+      });
+    } else if (desiredSource === "none") {
+      kv(grid, "配置来源", { text: "无（未取到期望配置）", missing: false, tone: "warn" });
+    } else {
+      // 老 agent 没有这两个字段：按「未知」显示，不假装成「无」。
+      kv(grid, "配置来源", { text: "—", missing: true });
     }
 
     // 最近一次读/写状态文件失败的原因，方向由 agent 在原文里写明（读取失败/写入失败）；
