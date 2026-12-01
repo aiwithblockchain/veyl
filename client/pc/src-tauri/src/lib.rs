@@ -25,6 +25,7 @@ pub mod state;
 pub mod store;
 pub mod subscription_url;
 mod tun_identity;
+pub mod wake;
 
 // 看门狗二进制与 App 共用同一份源码；`guard.rs` 里写的是 `crate::lease` /
 // `crate::recovery`（bin 里它们就在 crate 根），这里保持一致。
@@ -82,11 +83,27 @@ pub fn run() {
             {
                 // 连接状态一变就推给界面；命令层不再各自发事件。
                 let handle = app.handle().clone();
+                // 只在「从别的状态进入已连接」时补一次订阅刷新：启动时的自动
+                // 刷新可能在没有网络时失败，把「连不上服务器」留在界面上。
+                let was_connected = std::sync::atomic::AtomicBool::new(false);
                 state.connection.set_observer(std::sync::Arc::new(move |snapshot| {
                     let _ = handle.emit("connection-changed", snapshot.clone());
                     // 菜单栏与界面同源：同一个快照推图标与菜单可用状态。
                     lifecycle::apply_tray_state(&handle, lifecycle::tray_state_of(&snapshot.state));
                     lifecycle::apply_menu_state(&handle, &snapshot.state);
+
+                    let connected = matches!(
+                        &snapshot.state,
+                        connection::ConnectionState::Connected { .. }
+                    );
+                    if !connected {
+                        was_connected.store(false, std::sync::atomic::Ordering::SeqCst);
+                    } else if !was_connected.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        let handle = handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            crate::autosync::sync_once(&handle).await;
+                        });
+                    }
                 }));
             }
             {
@@ -180,6 +197,7 @@ pub fn run() {
 
             // FR-5：启动后刷新一次订阅，之后每 60 分钟一次。
             autosync::spawn(app.handle().clone());
+            wake::spawn(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
