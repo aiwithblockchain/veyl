@@ -1015,8 +1015,8 @@ input {
   gap: 12px;
 }
 
-/* 只有后续段落带分隔线：第一条紧跟在标题（或错误条）后面，不需要再画一条。 */
-.settings__section + .settings__section {
+/* 启动与日志之间不画线：启动的两张卡片本身已经是边界；只在「关于」前留一条。 */
+.settings__section--divided {
   border-top: 1px solid var(--hair);
   padding-top: 24px;
 }
