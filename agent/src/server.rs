@@ -1255,6 +1255,150 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A fake control plane: signs the CSR with a throwaway CA, or fails on
+    /// demand. No network, no clock dependence.
+    struct CsrSigner {
+        failing: std::sync::atomic::AtomicBool,
+    }
+
+    impl CsrSigner {
+        fn ok() -> Self {
+            Self {
+                failing: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+
+        fn failing() -> Self {
+            Self {
+                failing: std::sync::atomic::AtomicBool::new(true),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::agent::CertIssuer for CsrSigner {
+        async fn request_cert(
+            &self,
+            _server_token: &str,
+            csr_b64: &str,
+        ) -> std::result::Result<crate::control::IssuedCert, crate::control::CertError> {
+            if self.failing.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(crate::control::CertError::Transport(
+                    "injected failure".to_string(),
+                ));
+            }
+            use base64::Engine as _;
+            let der = base64::engine::general_purpose::STANDARD
+                .decode(csr_b64)
+                .unwrap();
+            let (cert_pem, ca_pem) = cert::dev_sign_csr(&der).unwrap();
+            Ok(crate::control::IssuedCert {
+                cert_pem,
+                ca_pem,
+                not_after: None,
+            })
+        }
+    }
+
+    fn tls_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-agent-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A loaded identity whose disk leaf is inside the 30-day renewal window,
+    /// with memory still holding the fingerprint it loaded.
+    fn renewing_identity(name: &str) -> (std::path::PathBuf, std::sync::Arc<Identity>) {
+        crate::init_crypto_provider();
+        let dir = tls_dir(name);
+        cert::ensure_dev_certs(&dir, &[]).unwrap();
+        let identity = std::sync::Arc::new(Identity::load(&dir, &[], None).unwrap());
+        let req = cert::request_leaf(&identity.cert_hosts()).unwrap();
+        let (cert_pem, ca_pem) = cert::dev_sign(&req).unwrap();
+        let not_after = crate::auth::now_unix() as i64 + 29 * 86_400;
+        cert::install_leaf(&dir, &req, &cert_pem, &ca_pem, Some(not_after)).unwrap();
+        assert!(identity.needs_new_cert(), "the leaf is inside the window");
+        (dir, identity)
+    }
+
+    #[tokio::test]
+    async fn a_renewal_round_installs_and_serves_the_new_leaf() {
+        let (dir, identity) = renewing_identity("tls-renew-roundtrip");
+        let old = identity.leaf_fingerprint();
+        let mut cache = TlsAcceptorCache::new(identity.clone()).unwrap();
+
+        assert!(crate::agent::ensure_leaf(&identity, &CsrSigner::ok(), "agt_test").await);
+
+        assert!(!identity.needs_new_cert());
+        assert_ne!(identity.leaf_fingerprint(), old);
+        assert_eq!(identity.renewal_failures(), 0);
+        assert_eq!(
+            accept_once(&mut cache).await,
+            identity.leaf_fingerprint(),
+            "the client sees the new leaf"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_failed_renewal_keeps_serving_and_recovers() {
+        let (dir, identity) = renewing_identity("tls-renew-recovery");
+        let mut cache = TlsAcceptorCache::new(identity.clone()).unwrap();
+        let served = accept_once(&mut cache).await;
+
+        let error = crate::agent::issue_leaf(&identity, &CsrSigner::failing(), "agt_test")
+            .await
+            .unwrap_err();
+        assert!(error.1.contains("injected failure"), "{error:?}");
+        assert_eq!(identity.renewal_failures(), 1);
+        assert!(identity.last_renewal_error().is_some());
+        assert!(identity.servable(), "the leaf already on disk still serves");
+        assert_eq!(
+            accept_once(&mut cache).await,
+            served,
+            "a failed renewal must not disturb the served leaf"
+        );
+
+        assert!(crate::agent::ensure_leaf(&identity, &CsrSigner::ok(), "agt_test").await);
+        assert_eq!(identity.renewal_failures(), 0);
+        assert_eq!(identity.last_renewal_error(), None);
+        assert_ne!(accept_once(&mut cache).await, served);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn syncing_the_leaf_from_disk_changes_what_handshakes_see() {
+        crate::init_crypto_provider();
+        let dir = tls_dir("tls-sync-bridge");
+        cert::ensure_dev_certs(&dir, &[]).unwrap();
+        let identity = std::sync::Arc::new(Identity::load(&dir, &[], None).unwrap());
+        let mut cache = TlsAcceptorCache::new(identity.clone()).unwrap();
+        let before = accept_once(&mut cache).await;
+
+        // The install lands on disk; the reload that should follow it failed.
+        let req = cert::request_leaf(&identity.cert_hosts()).unwrap();
+        let (cert_pem, ca_pem) = cert::dev_sign(&req).unwrap();
+        cert::install_leaf(&dir, &req, &cert_pem, &ca_pem, None).unwrap();
+        assert_eq!(
+            accept_once(&mut cache).await,
+            before,
+            "the cache is keyed on memory, not the disk"
+        );
+
+        assert!(identity.sync_from_disk().unwrap());
+        let after = accept_once(&mut cache).await;
+        assert_ne!(after, before, "self-healing changes what is served");
+        assert_eq!(after, identity.leaf_fingerprint());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[tokio::test]
     async fn get_status_reports_metering_and_the_health_table() {
         use crate::config::TrafficConfig;

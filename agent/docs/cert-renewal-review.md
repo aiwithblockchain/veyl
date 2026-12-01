@@ -52,12 +52,16 @@
 
 **只能真机验证**：systemd / cloud-init 生命周期、DO 元数据取 IP、生产根 secret、NTP、桌面端按指纹 pin 与重新拉取、长 SSE 连接跨换叶。
 
+**本地集成测试（补充中）**：假控制面（实现 cert 签发）+ 临时证书目录 + 真实 TLS 握手，可覆盖「触发续期 → 新叶被服务」「签发失败 → 旧叶继续服务、计数增长、恢复清零」「install 不 reload → 自愈后新连接拿到新叶」。不需要 root、不需要真机。
+
 ## 5. 真机最小剧本（修完 P2-1 后执行一次）
+
+> **2026-12-01 复核更正**：原步骤 2「把 `ca-cert.pem` 改名制造续期失败」**不成立**——`install_leaf` 会写 `leaf_key`、`leaf_cert`、`ca_cert`、`leaf_sans`、`leaf_meta` 五件套，改名后下一次续期会把 CA 文件原样写回，节点自动恢复。要制造续期失败必须让**控制面不可达**（例如临时把 `ENROLL_BASE_URL` 的主机指向 127.0.0.1，或在出口 drop 该地址），其余步骤不变。
 
 1. 建机后确认 `cert_state=current`、`cert_not_after` 正常；
 2. 把节点上 `leaf-meta.json` 的 `not_after` 改到 `now + 29d`，重启 agent；
 3. 预期：日志出现 `replaced the TLS leaf`；控制面 `cert_not_after` 跳到两年后；指纹变化；桌面端不重启即可重连；
-4. 把 `ca-cert.pem` 改名制造续期失败，重启 agent；
-5. 预期：旧叶继续服务、`renewal_failures` 增长、页面能看到失败原因；恢复文件名后下一轮续期成功、计数清零。
+4. 让控制面不可达（hosts 指向 127.0.0.1 或出口 drop），把 `not_after` 再改到 `now + 29d` 并重启 agent；
+5. 预期：旧叶继续服务、`renewal_failures` 增长、页面显示「连续失败 N 次」与最近错误；恢复控制面可达后，下一轮续期成功、计数清零。
 
 > 需要节点 root（DO 控制台）。剧本第 2、4 步会短暂影响该节点，建议在 dev 节点执行。

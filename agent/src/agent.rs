@@ -15,8 +15,8 @@ use crate::auth;
 use crate::cert;
 use crate::config::AgentConfig;
 use crate::control::{
-    ControlApi, ControlError, ControlPlane, ControlSession, DesiredState, Enrollment,
-    ReportRequest, Stage,
+    CertError, ControlApi, ControlError, ControlPlane, ControlSession, DesiredState, Enrollment,
+    IssuedCert, ReportRequest, Stage,
 };
 use crate::health::{Health, HealthKey};
 use crate::host::{Host, RealHost};
@@ -1026,12 +1026,34 @@ async fn ensure_identity(
     }
 }
 
+/// The one control-plane call a renewal round makes. A narrow seam so tests
+/// can stand in a signer without a network or a running control plane.
+#[async_trait::async_trait]
+pub(crate) trait CertIssuer: Send + Sync {
+    async fn request_cert(
+        &self,
+        server_token: &str,
+        csr_b64: &str,
+    ) -> std::result::Result<IssuedCert, CertError>;
+}
+
+#[async_trait::async_trait]
+impl CertIssuer for ControlPlane {
+    async fn request_cert(
+        &self,
+        server_token: &str,
+        csr_b64: &str,
+    ) -> std::result::Result<IssuedCert, CertError> {
+        ControlPlane::request_cert(self, server_token, csr_b64).await
+    }
+}
+
 /// One request/install round: fresh key, CSR, `POST /v1/agent/cert`, install.
 /// Returns the new leaf fingerprint, or `(permanent, message)` where a permanent
 /// failure means asking again with the same host list cannot succeed.
-async fn issue_leaf(
+pub(crate) async fn issue_leaf(
     identity: &Identity,
-    plane: &ControlPlane,
+    plane: &dyn CertIssuer,
     server_token: &str,
 ) -> std::result::Result<String, (bool, String)> {
     let req = match cert::request_leaf(&identity.cert_hosts()) {
@@ -1102,7 +1124,11 @@ fn ip_cert_retry_delay(issued: bool, failed: bool, permanent: bool) -> Option<Du
 ///
 /// Returns true when a new leaf was installed, so the caller can report it
 /// before the next scheduled report.
-async fn ensure_leaf(identity: &Identity, plane: &ControlPlane, server_token: &str) -> bool {
+pub(crate) async fn ensure_leaf(
+    identity: &Identity,
+    plane: &dyn CertIssuer,
+    server_token: &str,
+) -> bool {
     let mut backoff = CERT_BOOTSTRAP_BACKOFF_START;
     loop {
         if !identity.needs_new_cert() {
