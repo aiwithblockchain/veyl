@@ -737,6 +737,7 @@ export const zh = {
   "console.community.closing": "正在关闭…",
   "console.community.offline": "暂时获取不到公开节点，稍后会自动重试",
   "console.community.retry": "重试",
+  "console.community.riskHint": "网上公开免费节点，风险与 Veyl 无关。",
   "console.community.onlyReachable": "只显示可用",
   "console.community.onlyReachableEmpty":
     "还没有测通的节点，先点测速，或者取消「只显示可用」。",
@@ -1589,6 +1590,7 @@ export const zh = {
   "settings.sync.state.removed": "移除 {count} 个节点",
   "settings.sync.state.unchanged": "已是最新",
   "settings.sync.state.skipped": "已跳过",
+  "settings.sync.skip.notDue": "已跳过（还没到刷新时间）",
   "settings.sync.state.offline": "失败（暂时连不上）",
   "settings.sync.state.invalid": "失败（内容无法解析）",
   "settings.sync.state.localWrite": "失败（保存失败）",

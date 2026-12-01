@@ -766,6 +766,8 @@ export const en: Record<MessageKey, string> = {
   "console.community.closing": "Turning off…",
   "console.community.offline": "Can't fetch public nodes right now; it will retry automatically",
   "console.community.retry": "Retry",
+  "console.community.riskHint":
+    "Public free nodes from the internet — risks are unrelated to Veyl.",
   "console.community.onlyReachable": "Only reachable",
   "console.community.onlyReachableEmpty":
     'No reachable nodes yet. Run a speed test, or turn off "Only reachable".',
@@ -1668,6 +1670,7 @@ export const en: Record<MessageKey, string> = {
   "settings.sync.state.removed": "Removed {count} nodes",
   "settings.sync.state.unchanged": "Already up to date",
   "settings.sync.state.skipped": "Skipped",
+  "settings.sync.skip.notDue": "Skipped (not due yet)",
   "settings.sync.state.offline": "Failed (couldn't reach the service)",
   "settings.sync.state.invalid": "Failed (content could not be parsed)",
   "settings.sync.state.localWrite": "Failed (couldn't save)",
