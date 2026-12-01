@@ -47,7 +47,7 @@ export interface ServerToProvision {
 }
 
 export type ProvisionResult =
-  | { ok: true; providerId: string; ip: string | null; ipv6: string | null }
+  | { ok: true; providerId: string; ip: string | null }
   | { ok: false; reason: string; retryable: boolean; refunded?: boolean };
 
 /**
@@ -378,10 +378,5 @@ export async function provisionServer(
     return { ok: false, reason: "provision_aborted", retryable: false };
   }
 
-  return {
-    ok: true,
-    providerId: created.value.providerId,
-    ip: created.value.ipv4,
-    ipv6: created.value.ipv6,
-  };
+  return { ok: true, providerId: created.value.providerId, ip: created.value.ipv4 };
 }

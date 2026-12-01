@@ -356,15 +356,6 @@ describe("POST /v1/agent/enroll", () => {
     expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
     db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
     db.rows("servers")[0].ipv6 = "2001:db8::1";
-
-    // IPv4-mapped 写法与点分四段等价：::ffff:203.0.113.10 == servers.ip。
-    // 这里 v6 也已知，映射做错就会落到「两边都不等」直接 403。
-    const mapped = await handleServers(
-      enrollRequest(ENROLL_TOKEN, `::ffff:${SERVER_IP}`),
-      env as never,
-    );
-    expect(mapped?.status).toBe(200);
-
     const before = db.rows("servers")[0].server_token_hash;
 
     // 大小写不同也要能对上：比较前统一归一化。
@@ -397,7 +388,6 @@ describe("POST /v1/agent/enroll", () => {
       const logged = warn.mock.calls.map(([line]) => String(line)).join("\n");
       expect(logged).toContain("reason=origin_ip_mismatch");
       expect(logged).toContain("origin=2001:db8::9");
-      expect(logged).toContain("family=v6");
       expect(logged).toContain(`expected_v4=${SERVER_IP}`);
       expect(logged).toContain("expected_v6=2001:db8::1");
       // 日志不能带令牌。

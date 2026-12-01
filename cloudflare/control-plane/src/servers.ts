@@ -1389,17 +1389,11 @@ async function reEnroll(
 }
 
 /**
- * 来源 IP 归一化，只用于重入网的「来源 == 期望」比较：去空白、小写，
- * `::ffff:a.b.c.d`（IPv4-mapped IPv6）折回点分四段，两边写法不同也能对上。
+ * 来源 IP 归一化，只用于重入网的「来源 == 期望」比较：去空白、小写。
+ * CF 边缘给的是规范写法，不做 IPv4-mapped（`::ffff:`）折叠。
  */
 function normalizeIp(raw: string): string {
-  const value = raw.trim().toLowerCase();
-  return value.startsWith("::ffff:") ? value.slice("::ffff:".length) : value;
-}
-
-/** 日志用地址族：不解析完整 IP，只看是否有冒号。 */
-function ipFamily(value: string): "v4" | "v6" {
-  return value.includes(":") ? "v6" : "v4";
+  return raw.trim().toLowerCase();
 }
 
 /**
@@ -1477,8 +1471,7 @@ async function agentEnroll(request: Request, env: ServersEnv): Promise<Response>
       if (!matched && !undetermined) {
         console.warn(
           `[servers] agent_enroll_rejected server=${row.id} reason=origin_ip_mismatch ` +
-            `origin=${originIp} family=${ipFamily(originIp)} ` +
-            `expected_v4=${expectedV4 || "-"} expected_v6=${expectedV6 || "-"}`,
+            `origin=${originIp} expected_v4=${expectedV4 || "-"} expected_v6=${expectedV6 || "-"}`,
         );
         return agentJson({ ok: false, reason: "origin_ip_mismatch" }, 403);
       }

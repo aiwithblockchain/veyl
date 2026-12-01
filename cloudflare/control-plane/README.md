@@ -21,9 +21,15 @@ npx wrangler login
 ## 部署
 
 ```bash
-npm run deploy:dev   # 开发环境
-npm run deploy       # 生产环境
+# 开发环境
+npx wrangler d1 migrations apply veyl-control-plane-dev-4 --remote --env dev
+npm run deploy:dev
+# 生产环境
+npx wrangler d1 migrations apply veyl-control-plane --remote
+npm run deploy
 ```
+
+有迁移变动时**先套迁移、再部署**：代码会写新列，顺序反了建机 UPDATE 会因缺列整条失败（那一批里还包括审计写入，会连带回滚）。没有迁移变动时只需部署命令。
 
 ## 验证
 
