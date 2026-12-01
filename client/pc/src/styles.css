@@ -488,7 +488,7 @@ input {
 }
 
 .nodes {
-  margin-top: 24px;
+  margin-top: 16px;
 }
 
 /* 节点卡：标题与列表同一张卡（与主客户端 stage-card 同口径）。 */
@@ -822,7 +822,7 @@ input {
   border: 1px solid var(--hair);
   border-radius: var(--r-md);
   background: var(--card);
-  margin-bottom: 24px;
+  margin-bottom: 16px;
 }
 
 /* 状态带：与主客户端 stage-band 同口径，48 高、底部一条发丝线。 */
