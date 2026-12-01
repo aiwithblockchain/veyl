@@ -67,7 +67,7 @@
 | 证书 | `cert_state`、`not_after`、`renewal_failures`（status 的 cert 块，不在健康表） | 纳入面板分组；续期最近错误；证书读取失败（`broken`）的显式统计 | 高 |
 | 端口服务 | `jti_read` / `jti_write` | 连接数、TLS 握手失败、令牌拒绝次数、连接上限 shed 次数 | 中 |
 | sing-box 生命周期 | `singbox_apply` | 下载/校验失败、`check` 失败、重启失败、验活失败（现在混在 apply 或阶段 failed 里） | 中 |
-| 轮换 | 无健康键；控制面 `server.rotated` 审计 | 轮换成功/失败次数与最近错误、busy 拒绝、回滚次数 | 中 |
+| 轮换 | `rotate`（失败/成功计数）；控制面 `server.rotated` 审计 | busy 拒绝与回滚次数可选 | 已完成（2026-12-01） |
 | 观测与自愈 | `logging` | SIGTERM 收尾结果（成功/超时/丢批）、日志轮转失败细分 | 低 |
 | 横切 | 无 | 节点时钟与控制面的偏差（影响所有时间判断） | 低 |
 
