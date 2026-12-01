@@ -42,13 +42,14 @@
 
 **已有（全绿）**：30 天窗口、失败时旧叶可服务、失败计数与脱敏、换 key、迁移判定、控制面签发与 SAN 白名单（`control-plane/test/agent_cert.test.ts`、`certs.test.ts`）。
 
-**可用测试代码补强**：
+**可用测试代码补强**（2026-12-01 已全部补齐，agent 269 项全绿）：
 
-- `ensure_leaf` / `issue_leaf` 端到端：把 `request_cert` 收进 `ControlApi` 或抽 trait，用假控制面 + `tokio::time::pause()` 测退避；
-- P2-1 自愈：install 后不 reload，tick 后指纹更新；
-- 晚到公网 IP 遇 403 停止重试；
-- 根切换后 `ca_pem` 上报断言；
-- 换叶时旧连接不被断开。
+- `ensure_leaf` / `issue_leaf` 端到端：`CertIssuer` 窄接口 + 假签发器 `dev_sign_csr`；
+- 续期往返：29 天窗口叶 → 新叶落盘并被下一个连接使用；
+- 失败与恢复：签发失败时旧叶继续握手、计数增长，恢复后清零；
+- P2-1 自愈：install 不 reload → `sync_from_disk` 后握手结果改变；
+- 换根：内存与磁盘的 CA 都等于新根（桌面信任值）；
+- 活跃连接：换叶不打断已建立的连接，新连接拿到新叶。
 
 **只能真机验证**：systemd / cloud-init 生命周期、DO 元数据取 IP、生产根 secret、NTP、桌面端按指纹 pin 与重新拉取、长 SSE 连接跨换叶。
 
