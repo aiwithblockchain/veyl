@@ -103,6 +103,10 @@ agent 是一个 MCP 服务器，监听 `0.0.0.0:32100`，MCP 挂在 `/mcp`（Str
     "renewal_failures": 0,
     "last_renewal_error": null
   },
+  "cert_renewal_failures": 0,
+  "cert_last_renewal_error": null,
+  "desired_source": "live",
+  "desired_at": null,
   "health": { "...": "见 §4" }
 }
 ```
@@ -110,6 +114,9 @@ agent 是一个 MCP 服务器，监听 `0.0.0.0:32100`，MCP 挂在 `/mcp`（Str
 - `now` 是**节点自己的时钟**（unix 秒）。所有绝对时间都要和它一起读，否则节点时钟偏了会把判断整个翻转。
 - `observed: false` 表示本次进程还没成功读过计数器，`metering` 里的数字是从状态文件恢复的**最后已知值**。它和「从没读过」不是一回事。
 - `cert_state` 的四种取值见 §3.5；只有 `current` 时 `cert` 块才有内容。
+- `cert_renewal_failures` / `cert_last_renewal_error` 是**顶层**字段，无论 `cert` 块是否存在都会返回：legacy、损坏、未签发时也要能看到续期失败的原因（迁移失败恰恰最需要它）。`cert` 块内的两个同名字段保留兼容。
+- `desired_source` 说明本次进程的期望状态从哪来：`live`（enroll 或 `/desired-state` 拉到的）、`snapshot`（控制面不可达或 409，回退本地快照）、`none`（两者都没有，节点不会自启 sing-box）。
+- `desired_at` 只在 `desired_source` 为 `snapshot` 时给值（本地快照的写入时间 `StoredDesired.at_unix`），其余为 `null`；它只在启动时取值，之后进程不再改。
 
 ### 3.4 `metering: null` 有两种含义，必须分开
 
@@ -178,7 +185,8 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 | `identity_read` / `identity_write` | 身份状态文件 `state.json` 读 / 写失败（含轮换引擎） |
 | `jti_read` / `jti_write` | 业务票重放集 `jtis.json` 加载 / 持久化失败 |
 | `logging` | 日志文件写入与轮转失败 |
-| `singbox_apply` | sing-box 配置应用失败 |
+| `singbox_apply` | sing-box 配置应用失败，以及应用前的下载 / sha256 校验失败 |
+| `desired` | 期望状态拉取失败：重试耗尽或控制面 409；节点继续用旧配置服务 |
 | `traffic_deduped` | 控制面回执为去重（这批字节未计费） |
 | `agent_auth` | 控制面不接受 `server_token`（HTTP 401） |
 
@@ -212,7 +220,8 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 
 少数 key 的绿灯有明确边界，读的人必须知道：
 
-- **`singbox_apply` 绿 ≠ 配置已收敛。** 它只覆盖「应用配置」这一步。升级过程中的下载与安装、以及「配置已匹配但服务重启失败」，都不经过这一步；后者的主信号是控制面把节点标成 `failed` 阶段。
+- **`singbox_apply` 绿 ≠ 配置已收敛。** 它覆盖「下载 + 校验 + 安装 + 应用配置」这些步骤里任何一步的失败；但「配置已匹配但服务重启失败」不经过这一步，主信号是控制面把节点标成 `failed` 阶段。
+- **`desired` 绿只代表最近一次拉取成功。** 控制面不可达时节点回退到本地快照继续服务，`desired_source` 会显示 `snapshot`——配置是旧的，但节点没坏。
 - **`state_read` / `identity_read` / `jti_read` 绿 ≠ 文件一直是好的。** 损坏后重置、隔离、重新入网都是既定恢复行为，恢复后计数清零，靠 `total` / `last_failure_at` 与计量层的 `quarantines` 留下痕迹。
 - **`logging` 绿不代表日志内容完整。** 它记录写入与轮转失败；磁盘满时写不进去的这几天，日志里不会有证据。
 

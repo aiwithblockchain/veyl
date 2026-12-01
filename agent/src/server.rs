@@ -42,6 +42,41 @@ use crate::traffic::MeteringView;
 /// dead control plane cannot delay the call itself.
 const REANNOUNCE_BUDGET: Duration = Duration::from_secs(5);
 
+/// Where the desired state this process runs on came from (`get_status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesiredOrigin {
+    /// Fetched from the control plane (enrollment or the desired-state pull).
+    Live,
+    /// The control plane was unreachable or rejected the token; a persisted
+    /// snapshot is in use.
+    Snapshot,
+    None,
+}
+
+impl Default for DesiredOrigin {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+impl DesiredOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Snapshot => "snapshot",
+            Self::None => "none",
+        }
+    }
+}
+
+/// What `get_status` reports about the startup desired state.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DesiredView {
+    pub origin: DesiredOrigin,
+    /// When the persisted snapshot was written (`StoredDesired.at_unix`).
+    pub snapshot_at: Option<u64>,
+}
+
 /// Everything the tool handler can observe, plus what the demo asserts on.
 pub struct ServerState {
     pub auth: Arc<AuthState>,
@@ -56,6 +91,8 @@ pub struct ServerState {
     /// means it was never attached (the dev `serve` command); `get_status`
     /// reports that as `metering_attached: false`, never as "healthy".
     metering: Option<Arc<dyn MeteringView>>,
+    /// Startup-time answer to "which desired state are we running on".
+    desired: DesiredView,
 }
 
 impl ServerState {
@@ -64,6 +101,7 @@ impl ServerState {
         rotator: Arc<dyn Rotator>,
         identity: Arc<Identity>,
         metering: Option<Arc<dyn MeteringView>>,
+        desired: DesiredView,
     ) -> Arc<Self> {
         Arc::new(Self {
             auth,
@@ -72,6 +110,7 @@ impl ServerState {
             rotator,
             identity,
             metering,
+            desired,
         })
     }
 }
@@ -146,7 +185,11 @@ impl ServerHandler for NodeAgentServer {
         // when the control plane is down, and it cannot be delayed by one.
         if name == "get_status" {
             let view = self.state.metering.as_deref();
-            return Ok(self.success(status_payload(view, &self.state.identity)));
+            return Ok(self.success(status_payload(
+                view,
+                &self.state.identity,
+                self.state.desired,
+            )));
         }
 
         // Heal an `active` report that never landed before doing anything else.
@@ -226,7 +269,11 @@ impl NodeAgentServer {
 ///
 /// `cert` is null until the leaf came from the current root: a legacy
 /// self-signed node must not advertise its own expiry (`agent-health.md` §3.3).
-fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> Value {
+fn status_payload(
+    metering: Option<&dyn MeteringView>,
+    identity: &Identity,
+    desired: DesiredView,
+) -> Value {
     let metering_json = match metering.and_then(|view| view.status()) {
         Some(status) => json!({
             "counter_last": status.state.counter_last,
@@ -299,6 +346,10 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
         // exactly the case an operator needs to see.
         "cert_renewal_failures": identity.renewal_failures(),
         "cert_last_renewal_error": identity.last_renewal_error(),
+        // Which desired state this process runs on, and when the fallback
+        // snapshot was written. Both unconditional: "none" is an answer too.
+        "desired_source": desired.origin.as_str(),
+        "desired_at": desired.snapshot_at,
         "health": health,
     })
 }
@@ -918,7 +969,7 @@ mod tests {
         let auth = AuthState::new(business.verifying_key(), "srv_1");
         let rotator = Arc::new(CountingRotator::default());
         let (_dir, identity) = identity_for_status(name);
-        let state = ServerState::new(Arc::new(auth), rotator, Arc::new(identity), None);
+        let state = ServerState::new(Arc::new(auth), rotator, Arc::new(identity), None, DesiredView::default());
         (mcp_router(state), business)
     }
 
@@ -1085,7 +1136,7 @@ mod tests {
             .with_ops_key(Some(ops.verifying_key()));
         let rotator = Arc::new(CountingRotator::default());
         let (dir, identity) = identity_for_status("dual-key");
-        let state = ServerState::new(Arc::new(auth), rotator.clone(), Arc::new(identity), None);
+        let state = ServerState::new(Arc::new(auth), rotator.clone(), Arc::new(identity), None, DesiredView::default());
         let router = mcp_router(state);
 
         // A business ticket reaches the write tool.
@@ -1540,7 +1591,7 @@ mod tests {
         // A cold node whose very first read fails has no state to report, but
         // the failure itself must be visible.
         meter.tick(1_000).await;
-        let body = status_payload(Some(view.as_ref()), &identity);
+        let body = status_payload(Some(view.as_ref()), &identity, DesiredView::default());
         assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(body["metering_attached"], true);
         assert!(
@@ -1568,7 +1619,7 @@ mod tests {
         // The next window reads fine: the metering block appears and the run of
         // failures is cleared.
         meter.tick(1_030).await;
-        let body = status_payload(Some(view.as_ref()), &identity);
+        let body = status_payload(Some(view.as_ref()), &identity, DesiredView::default());
         assert_eq!(body["metering"]["counter_last"], 4_096);
         assert_eq!(body["metering"]["pending_bytes"], 0);
         assert!(body["metering"]["seq"].as_u64().is_some());
@@ -1613,7 +1664,7 @@ mod tests {
     #[test]
     fn get_status_distinguishes_an_unattached_meter() {
         let (dir, identity) = identity_for_status("unattached");
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert_eq!(body["metering_attached"], false);
         assert!(body["metering"].is_null());
         assert_eq!(
@@ -1630,7 +1681,7 @@ mod tests {
         cert::ensure_dev_certs(&dir, &[]).unwrap();
         let identity = Identity::load(&dir, &[], None).unwrap();
 
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert_eq!(body["cert_state"], "current");
         let not_after = body["cert"]["not_after"]
             .as_i64()
@@ -1640,7 +1691,7 @@ mod tests {
         assert!(body["cert"]["last_renewal_error"].is_null());
 
         identity.record_renewal_failure("control plane unreachable");
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert_eq!(body["cert"]["renewal_failures"], 1);
         assert_eq!(
             body["cert"]["last_renewal_error"],
@@ -1648,9 +1699,44 @@ mod tests {
         );
 
         identity.record_renewal_success();
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert_eq!(body["cert"]["renewal_failures"], 0);
         assert!(body["cert"]["last_renewal_error"].is_null());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn get_status_reports_where_the_desired_state_came_from() {
+        let (dir, identity) = identity_for_status("desired-view");
+        let body = status_payload(
+            None,
+            &identity,
+            DesiredView {
+                origin: DesiredOrigin::Snapshot,
+                snapshot_at: Some(1_795_000_000),
+            },
+        );
+        assert_eq!(body["desired_source"], "snapshot");
+        assert_eq!(body["desired_at"], 1_795_000_000);
+
+        let none = status_payload(None, &identity, DesiredView::default());
+        assert_eq!(none["desired_source"], "none");
+        assert!(
+            none["desired_at"].is_null(),
+            "no snapshot means no timestamp"
+        );
+
+        // Even when a snapshot is in use, a missing write time stays null.
+        let undated = status_payload(
+            None,
+            &identity,
+            DesiredView {
+                origin: DesiredOrigin::Snapshot,
+                snapshot_at: None,
+            },
+        );
+        assert_eq!(undated["desired_source"], "snapshot");
+        assert!(undated["desired_at"].is_null());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1667,17 +1753,17 @@ mod tests {
         .unwrap();
         let identity = Identity::load(&dir, &[], None).unwrap();
         assert!(
-            status_payload(None, &identity)["cert"].is_null(),
+            status_payload(None, &identity, DesiredView::default())["cert"].is_null(),
             "an expiry from an unknown root must not be advertised"
         );
-        assert_eq!(status_payload(None, &identity)["cert_state"], "stale");
+        assert_eq!(status_payload(None, &identity, DesiredView::default())["cert_state"], "stale");
 
         std::fs::remove_file(cert::paths(&dir).leaf_meta).unwrap();
         assert!(
-            status_payload(None, &identity)["cert"].is_null(),
+            status_payload(None, &identity, DesiredView::default())["cert"].is_null(),
             "a node without a current marker has no cert block"
         );
-        assert_eq!(status_payload(None, &identity)["cert_state"], "stale");
+        assert_eq!(status_payload(None, &identity, DesiredView::default())["cert_state"], "stale");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1688,15 +1774,15 @@ mod tests {
         // A broken pair advertises no expiry, so `cert` is null from the start.
         std::fs::remove_file(cert::paths(&dir).leaf_key).unwrap();
         let identity = Identity::load(&dir, &[], None).unwrap();
-        assert_eq!(status_payload(None, &identity)["cert_state"], "broken");
+        assert_eq!(status_payload(None, &identity, DesiredView::default())["cert_state"], "broken");
 
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert!(body["cert"].is_null());
         assert_eq!(body["cert_renewal_failures"], 0);
         assert!(body["cert_last_renewal_error"].is_null());
 
         identity.record_renewal_failure("install the issued certificate: disk full");
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert!(
             body["cert"].is_null(),
             "a broken pair still advertises no expiry"
@@ -1708,7 +1794,7 @@ mod tests {
         );
 
         identity.record_renewal_success();
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert_eq!(body["cert_renewal_failures"], 0);
         assert!(body["cert_last_renewal_error"].is_null());
         std::fs::remove_dir_all(&dir).ok();
@@ -1733,7 +1819,7 @@ mod tests {
         }
 
         let (dir, identity) = identity_for_status("metering-error");
-        let body = status_payload(Some(&FailingStateView), &identity);
+        let body = status_payload(Some(&FailingStateView), &identity, DesiredView::default());
         assert_eq!(body["metering_error"], "read failed: permission denied");
         assert!(
             body["metering"].is_null(),
@@ -1742,7 +1828,7 @@ mod tests {
         assert_eq!(body["metering_attached"], true);
 
         // Not attached: the field is null, not an error string.
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         assert!(body["metering_error"].is_null());
 
         std::fs::remove_dir_all(&dir).ok();
@@ -1753,7 +1839,7 @@ mod tests {
         let (dir, _) = identity_for_status("clock");
         let identity = Identity::load(&dir, &[], None).unwrap();
         let before = crate::auth::now_unix();
-        let body = status_payload(None, &identity);
+        let body = status_payload(None, &identity, DesiredView::default());
         let after = crate::auth::now_unix();
 
         let now = body["now"].as_u64().expect("now is always present");

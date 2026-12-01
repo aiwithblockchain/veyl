@@ -57,12 +57,16 @@ pub enum HealthKey {
     /// A log file write failed, or rotation could not move the old file out of
     /// the way (logging.rs).
     Logging,
+    /// Fetching the desired state from the control plane failed (all retries
+    /// exhausted or a terminal 409). The node keeps serving what it has, so
+    /// without this row the table stays green while the node runs stale.
+    Desired,
 }
 
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 12] = [
+    pub const ALL: [HealthKey; 13] = [
         Self::NftRead,
         Self::Report,
         Self::StateRead,
@@ -75,6 +79,7 @@ impl HealthKey {
         Self::AgentAuth,
         Self::SingboxApply,
         Self::Logging,
+        Self::Desired,
     ];
 
     /// Only keys that actually have a recorder. A key that is declared but not
@@ -94,6 +99,7 @@ impl HealthKey {
         Self::AgentAuth,
         Self::Logging,
         Self::SingboxApply,
+        Self::Desired,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -110,6 +116,7 @@ impl HealthKey {
             Self::AgentAuth => "agent_auth",
             Self::SingboxApply => "singbox_apply",
             Self::Logging => "logging",
+            Self::Desired => "desired",
         }
     }
 }

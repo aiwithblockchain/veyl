@@ -23,6 +23,7 @@ use crate::host::{Host, RealHost};
 use crate::identity::Identity;
 use crate::logging::{self, redact_sensitive, FileLogConfig};
 use crate::rotation::{RotateError, RotationEngine, Rotator};
+use crate::server::{DesiredOrigin, DesiredView};
 use crate::singbox::SingBox;
 use crate::state::{AgentState, StateStore, StoredDesired};
 use crate::traffic::{self, TrafficMeter};
@@ -99,6 +100,7 @@ const IP_RETRY_ATTEMPTS: usize = 3;
 /// plane on this path.
 const ROTATION_FLUSH_BUDGET: Duration = Duration::from_secs(10);
 
+#[derive(Debug)]
 enum DesiredFetch {
     Found(DesiredState),
     Unavailable,
@@ -366,32 +368,54 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // A 409 means the token is no longer valid for this server (consumed,
     // expired, or the server was destroyed). Nothing else can be done locally:
     // say what the operator has to do and serve whatever was persisted.
-    let desired = match enrolled_desired {
-        Some(desired) => Some(desired),
-        None => match fetch_desired_with_retries(control.as_ref()).await {
-            DesiredFetch::Found(desired) => Some(desired),
-            DesiredFetch::Unavailable => {
-                let fallback = state.last_desired.as_ref().map(StoredDesired::to_desired);
-                if fallback.is_some() {
-                    tracing::warn!(
-                        "control plane unreachable; using the persisted desired state"
+    let (desired, desired_origin) = match enrolled_desired {
+        Some(desired) => {
+            // The enrollment response carried the desired state: that is a
+            // successful delivery, not "never fetched".
+            health.record_success(HealthKey::Desired, auth::now_unix());
+            (Some(desired), DesiredOrigin::Live)
+        }
+        None => {
+            let fetched = fetch_desired_with_retries(control.as_ref(), health.as_ref()).await;
+            let origin = desired_origin(&fetched, state.last_desired.is_some());
+            let desired = match fetched {
+                DesiredFetch::Found(desired) => Some(desired),
+                DesiredFetch::Unavailable => {
+                    let fallback = state.last_desired.as_ref().map(StoredDesired::to_desired);
+                    if fallback.is_some() {
+                        tracing::warn!(
+                            "control plane unreachable; using the persisted desired state"
+                        );
+                    }
+                    fallback
+                }
+                DesiredFetch::Terminal(message) => {
+                    tracing::error!(
+                        status = 409,
+                        reason = %message,
+                        error = %message,
+                        "control plane rejected the server token (expired or the server was destroyed); this node must be rebuilt"
                     );
+                    let fallback = state.last_desired.as_ref().map(StoredDesired::to_desired);
+                    if fallback.is_some() {
+                        tracing::warn!(
+                            "serving the persisted desired state until the node is rebuilt"
+                        );
+                    }
+                    fallback
                 }
-                fallback
-            }
-            DesiredFetch::Terminal(message) => {
-                tracing::error!(
-                    status = 409,
-                    reason = %message,
-                    error = %message,
-                    "control plane rejected the server token (expired or the server was destroyed); this node must be rebuilt"
-                );
-                let fallback = state.last_desired.as_ref().map(StoredDesired::to_desired);
-                if fallback.is_some() {
-                    tracing::warn!("serving the persisted desired state until the node is rebuilt");
-                }
-                fallback
-            }
+            };
+            (desired, origin)
+        }
+    };
+    let desired_view = DesiredView {
+        origin: desired_origin,
+        // Only a snapshot's own write time means anything; a live state has no
+        // snapshot timestamp to report.
+        snapshot_at: if desired_origin == DesiredOrigin::Snapshot {
+            state.last_desired.as_ref().map(|d| d.at_unix)
+        } else {
+            None
         },
     };
 
@@ -467,6 +491,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         false,
         Some(replay_path),
         Some(meter.clone()),
+        desired_view,
     )
     .await?;
 
@@ -1216,15 +1241,34 @@ async fn report_new_leaf(
     }
 }
 
-async fn fetch_desired_with_retries(control: &dyn ControlApi) -> DesiredFetch {
+/// Where the startup desired state came from, for `get_status`. Pure so the
+/// whole matrix is testable without a network or a clock. Enrollment never
+/// reaches this function: its answer is `Live` by definition.
+fn desired_origin(fetched: &DesiredFetch, has_snapshot: bool) -> DesiredOrigin {
+    match fetched {
+        DesiredFetch::Found(_) => DesiredOrigin::Live,
+        DesiredFetch::Unavailable | DesiredFetch::Terminal(_) if has_snapshot => {
+            DesiredOrigin::Snapshot
+        }
+        _ => DesiredOrigin::None,
+    }
+}
+
+async fn fetch_desired_with_retries(control: &dyn ControlApi, health: &Health) -> DesiredFetch {
     for attempt in 1..=3 {
         match control.desired_state().await {
-            Ok(desired) => return DesiredFetch::Found(desired),
+            Ok(desired) => {
+                health.record_success(HealthKey::Desired, auth::now_unix());
+                return DesiredFetch::Found(desired);
+            }
             Err(e) if is_terminal_control_error(&e) => {
-                return DesiredFetch::Terminal(terminal_reason(&e));
+                let message = terminal_reason(&e);
+                health.record(HealthKey::Desired, auth::now_unix(), &message);
+                return DesiredFetch::Terminal(message);
             }
             Err(e) => {
                 tracing::warn!(attempt, error = %e, "desired-state fetch failed");
+                health.record(HealthKey::Desired, auth::now_unix(), &e.to_string());
                 if attempt < 3 {
                     tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
                 }
@@ -1421,6 +1465,166 @@ mod tests {
             Some(b"ok\n".as_slice()),
             "cloud-init waits for exactly this file"
         );
+    }
+
+    fn test_desired() -> DesiredState {
+        DesiredState {
+            port: 30412,
+            password: "secret-password".into(), // secret-scan:allow 测试夹具
+            control_port: 32100,
+            singbox: crate::control::SingBoxDesired {
+                version: "1.14.4".into(),
+                sha256: "abc".into(),
+                url: "https://example.com/sing-box.tar.gz".into(),
+            },
+        }
+    }
+
+    /// Answers `desired_state` from a fixed script; every call consumes one
+    /// outcome, so retry behaviour is observable.
+    struct ScriptedControl {
+        outcomes:
+            Mutex<std::collections::VecDeque<std::result::Result<DesiredState, ControlError>>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ScriptedControl {
+        fn new(outcomes: Vec<std::result::Result<DesiredState, ControlError>>) -> Self {
+            Self {
+                outcomes: Mutex::new(outcomes.into()),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ControlApi for ScriptedControl {
+        async fn report(
+            &self,
+            _body: &ReportRequest,
+        ) -> std::result::Result<(), ControlError> {
+            Ok(())
+        }
+
+        async fn desired_state(&self) -> std::result::Result<DesiredState, ControlError> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(ControlError::Transport("script exhausted".into())))
+        }
+
+        async fn traffic(
+            &self,
+            _seq: u64,
+            _delta_bytes: u64,
+        ) -> std::result::Result<crate::control::TrafficAck, ControlError> {
+            Ok(crate::control::TrafficAck::default())
+        }
+    }
+
+    fn desired_entry(health: &Health) -> crate::health::HealthEntry {
+        health
+            .entries()
+            .into_iter()
+            .find(|(key, _)| *key == HealthKey::Desired)
+            .expect("desired is wired")
+            .1
+    }
+
+    #[tokio::test]
+    async fn fetch_desired_records_success_on_the_first_try() {
+        let control = ScriptedControl::new(vec![Ok(test_desired())]);
+        let health = Health::new();
+        match fetch_desired_with_retries(&control, &health).await {
+            DesiredFetch::Found(desired) => assert_eq!(desired, test_desired()),
+            other => panic!("expected Found, got {other:?}"),
+        }
+        assert_eq!(control.calls(), 1);
+        let entry = desired_entry(&health);
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.total, 0);
+        assert!(entry.last_ok_at > 0);
+    }
+
+    #[tokio::test]
+    async fn fetch_desired_records_a_failure_before_a_later_success() {
+        let control = ScriptedControl::new(vec![
+            Err(ControlError::Transport("connection refused".into())),
+            Ok(test_desired()),
+        ]);
+        let health = Health::new();
+        match fetch_desired_with_retries(&control, &health).await {
+            DesiredFetch::Found(desired) => assert_eq!(desired, test_desired()),
+            other => panic!("expected Found, got {other:?}"),
+        }
+        assert_eq!(control.calls(), 2, "one retry was needed");
+        let entry = desired_entry(&health);
+        // The success clears the consecutive count but not the history.
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_ok_at > 0);
+        assert!(entry.last_error.is_empty(), "the success clears the message");
+    }
+
+    #[tokio::test]
+    async fn fetch_desired_stops_on_a_409_and_records_it() {
+        let control = ScriptedControl::new(vec![Err(ControlError::Status {
+            status: 409,
+            body: r#"{"reason":"destroyed"}"#.into(),
+        })]);
+        let health = Health::new();
+        match fetch_desired_with_retries(&control, &health).await {
+            DesiredFetch::Terminal(message) => assert!(message.contains("409"), "{message}"),
+            other => panic!("expected Terminal, got {other:?}"),
+        }
+        assert_eq!(control.calls(), 1, "a 409 is not retried");
+        let entry = desired_entry(&health);
+        assert_eq!(entry.count, 1);
+        assert!(entry.last_error.contains("409"));
+        assert!(entry.last_ok_at == 0, "never succeeded this process");
+    }
+
+    #[tokio::test]
+    async fn fetch_desired_gives_up_after_three_failures() {
+        let control = ScriptedControl::new(vec![
+            Err(ControlError::Transport("timeout".into())),
+            Err(ControlError::Transport("timeout".into())),
+            Err(ControlError::Transport("timeout".into())),
+        ]);
+        let health = Health::new();
+        assert!(matches!(
+            fetch_desired_with_retries(&control, &health).await,
+            DesiredFetch::Unavailable
+        ));
+        assert_eq!(control.calls(), 3);
+        let entry = desired_entry(&health);
+        assert_eq!(entry.count, 3);
+        assert_eq!(entry.total, 3);
+        assert!(!entry.last_error.is_empty());
+    }
+
+    #[test]
+    fn desired_origin_covers_every_fetch_outcome() {
+        let found = DesiredFetch::Found(test_desired());
+        let unavailable = DesiredFetch::Unavailable;
+        let terminal = DesiredFetch::Terminal("HTTP 409".into());
+
+        // A live fetch beats a persisted snapshot.
+        assert_eq!(desired_origin(&found, false), DesiredOrigin::Live);
+        assert_eq!(desired_origin(&found, true), DesiredOrigin::Live);
+        // A failed fetch falls back to the snapshot when there is one.
+        assert_eq!(desired_origin(&unavailable, true), DesiredOrigin::Snapshot);
+        assert_eq!(desired_origin(&terminal, true), DesiredOrigin::Snapshot);
+        // Nothing fetched and nothing persisted: the node has no desired state.
+        assert_eq!(desired_origin(&unavailable, false), DesiredOrigin::None);
+        assert_eq!(desired_origin(&terminal, false), DesiredOrigin::None);
     }
 
     fn test_dir(name: &str) -> std::path::PathBuf {

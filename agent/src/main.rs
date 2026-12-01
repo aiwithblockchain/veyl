@@ -123,6 +123,8 @@ async fn main() -> Result<()> {
                 None,
                 // No meter here: the dev server has nothing to meter.
                 None,
+                // The dev server runs no desired state at all.
+                veyl_agent::server::DesiredView::default(),
             )
             .await?;
             eprintln!("press Ctrl-C to stop {}", handle.mcp_url());

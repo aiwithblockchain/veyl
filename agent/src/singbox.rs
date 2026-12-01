@@ -229,6 +229,30 @@ impl SingBox {
         want: &SingBoxDesired,
         download_dir: &Path,
     ) -> Result<(), ApplyError> {
+        // Download and checksum failures happen before `apply`, which is the
+        // only other place that records `singbox_apply`; without this a node
+        // stuck on a bad archive would stay green. Both outcomes are recorded
+        // so a retry that succeeds clears the red row here too.
+        let result = self.ensure_binary_inner(want, download_dir).await;
+        if let Some(health) = &self.health {
+            let now = crate::auth::now_unix();
+            match &result {
+                Ok(()) => health.record_success(crate::health::HealthKey::SingboxApply, now),
+                Err(e) => health.record(
+                    crate::health::HealthKey::SingboxApply,
+                    now,
+                    &format!("install sing-box: {e}"),
+                ),
+            }
+        }
+        result
+    }
+
+    async fn ensure_binary_inner(
+        &self,
+        want: &SingBoxDesired,
+        download_dir: &Path,
+    ) -> Result<(), ApplyError> {
         validate_desired(want)?;
         let want_version = want.version.trim_start_matches('v');
         match self.installed_version().await {
@@ -910,7 +934,8 @@ mod tests {
         let host = Arc::new(FakeHost::new());
         host.set_download(b"not-the-real-artifact".to_vec());
         host.set_hash("0000");
-        let sb = SingBox::new(cfg(), host.clone());
+        let health = Arc::new(crate::health::Health::new());
+        let sb = SingBox::new(cfg(), host.clone()).with_health(health.clone());
         let want = SingBoxDesired {
             version: "1.14.4".into(),
             sha256: "f".repeat(64),
@@ -922,6 +947,29 @@ mod tests {
             .commands()
             .iter()
             .any(|(p, _)| p == "install"));
+        // The failure happens before `apply`, so it must land in the row here.
+        let entry = apply_row(&health);
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_error.contains("install sing-box"));
+    }
+
+    #[tokio::test]
+    async fn an_already_installed_binary_stamps_the_success() {
+        let host = Arc::new(FakeHost::new());
+        host.put_file(Path::new("/usr/local/bin/sing-box"), b"binary".to_vec());
+        host.set_command_output("/usr/local/bin/sing-box", 0, "sing-box version 1.14.4\n", "");
+        let health = Arc::new(crate::health::Health::new());
+        let sb = SingBox::new(cfg(), host).with_health(health.clone());
+        let want = SingBoxDesired {
+            version: "1.14.4".into(),
+            sha256: "f".repeat(64),
+            url: "https://example.com/sb.tar.gz".into(),
+        };
+        sb.ensure_binary(&want, Path::new("/tmp/dl")).await.unwrap();
+        let entry = apply_row(&health);
+        assert_eq!(entry.count, 0);
+        assert!(entry.last_ok_at > 0, "a skipped download is still a success");
     }
 
     #[test]
