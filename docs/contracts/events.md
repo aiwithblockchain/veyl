@@ -737,6 +737,7 @@ type AskUserQuestionPayload = {
   options: string[];        // 单选选项；**数组非空，且每项都是非空字符串**
   kind?: string;            // Host 填充的结构化用途；模型提问时省略
   details?: Record<string, unknown>;  // 与 kind 配套的结构化数据；模型提问时省略
+  default_index?: number;   // 3.56.0：确认卡默认焦点（0 起）；模型提问时省略
   created_at: number;       // Unix 毫秒，问题生成时刻
   expires_at: number;       // Unix 毫秒，= created_at + 900_000（15 分钟）
   emitted_at: string;       // ISO 8601 UTC
@@ -745,21 +746,21 @@ type AskUserQuestionPayload = {
 
 #### 4.8.0 `kind` / `details`（2.6 新增）
 
-- 两个字段**只由 Host 填充**，用于结构化确认卡。当前唯一用途是 `kind: "core_upgrade_confirm"`（`commands.md` §7.10）。
+- 两个字段**只由 Host 填充**，用于结构化确认卡。当前有四种（以实现为准，3.56.0）：`core_upgrade_confirm`（`commands.md` §7.10）、`config_set_mode_confirm`（§3.7）、`node_rotate_confirm`（§7.27）、`issue_submit_confirm`（§7.43 / `tools.md` §4.56）。
 - 模型调用 `AskUserQuestion` 时这两个字段一律省略；模型传入的任何值都被丢弃，**不得回显**。
 - `kind` 是开放字符串：UI 只对认识的 kind 做专门渲染，其余按普通问题处理；**不得因为不认识的 kind 丢掉事件**。
 - `details` 的结构随 `kind` 定义。UI 不得把它当作用户输入回传——回答仍走 `reply_user_question` 的 `answer`。
-- 当前唯一的 kind 是 `"core_upgrade_confirm"`，`details` 形状见 `commands.md` §7.10：`{ current_version, target_version, size?, source: "official", restart_required }`。`restart_required` 为 `true` 时卡上说明「升级后需重启 App 才生效」；**字段缺失时 UI 默认按「下次连接生效」展示**，不得因此报错或丢卡。
+- `core_upgrade_confirm` 的 `details` 形状见 `commands.md` §7.10：`{ current_version, target_version, size?, source: "official", restart_required }`。`restart_required` 为 `true` 时卡上说明「升级后需重启 App 才生效」；**字段缺失时 UI 默认按「下次连接生效」展示**，不得因此报错或丢卡。
 
 #### 4.8.1 语义
 
-- **回答**：普通提问接受**任何非空文本**，原样回给模型——提问不是选择题，用户想补充说明时不能只能点按钮。`kind: "core_upgrade_confirm"` 是装包授权，`answer` 必须逐字等于 `options` 之一（不做 trim、不做大小写归一）。规则与 `commands.md` 2.16.0 §9.6 一致。
+- **回答**：普通提问接受**任何非空文本**，原样回给模型——提问不是选择题，用户想补充说明时不能只能点按钮。**四种确认卡**（`core_upgrade_confirm` / `config_set_mode_confirm` / `node_rotate_confirm` / `issue_submit_confirm`）的 `answer` 必须逐字等于 `options` 之一（不做 trim、不做大小写归一）。规则与 `commands.md` 2.16.0 §9.6 一致。
 - **跳过**：`answer` 为空字符串表示用户跳过，模型会收到"用户跳过了这个问题"。
 - **没有多选**：Claurst 的通道不支持。需要多选时只能连续提问，或另立工具（本期不做）。
 - **`options` 必须非空，且每一项都是非空字符串**：
   - `options` 缺失或为空数组 → **不发事件**，直接把这次工具调用以 `INVALID_ARGUMENT` 结束，模型据此改用带选项的方式重问。
-  - `options` 里存在空字符串、或去掉首尾空白后为空的项 → **同样按无效提问处理**（同上，不发事件）。
-  - 为什么必须挡住：空白项会渲染成一个空白按钮。用户点它，回传的 `answer` 是空串，**恰好等于「跳过」**——两种完全不同的意图撞在一起，用户只会看到自己的问题被莫名其妙地跳过。
+  - `options` 里混有空字符串、或去掉首尾空白后为空的项 → **过滤掉空白项**，其余照常渲染（3.56.0 与 `tools.md` §4.22 一致）；**过滤后一个都不剩**才按无效提问处理（不发事件）。
+  - 为什么：空白项会渲染成一个空白按钮，点下去回传的 `answer` 是空串，**恰好等于「跳过」**——两种完全不同的意图撞在一起，所以直接过滤；过滤后全空才说明没有可点的答案。
   - `answer` 与选项的比对是逐字节的（见第一条），所以 Host **不做 trim**：要么选项本身就是干净的，要么这次提问不成立。在 Host 侧把空白项 trim 成有效选项，会让「用户选了什么」与「模型收到什么」不再逐字对应。
 
 #### 4.8.2 与其它事件的顺序
@@ -1294,7 +1295,7 @@ type SettingsPointPayload = {
 - UI 行为：设置未打开 → 打开并切到 `section`；已打开 → 只切段。`row` 非空时滚动到可见、描边高亮 **2 秒**后淡出。
 - **不抢键盘焦点、不改值、不展开折叠项以外的内容**；高亮只是描边，不是选中态。
 - 设置弹层当前不可用（首启阶段尚未挂载）→ UI 忽略本事件，**不排队重放**；对话里仍有工具卡上的「已打开设置 · 连接」作为记录。
-- 与 `row` 对应的行 id 登记表与 `commands.md` §9.1.1 的 `controls` 同源，不另立一份。
+- 行 id 登记表以 `tools.md` §4.50 为唯一来源；`commands.md` §9.1.1 的 `controls` 是 screen 级白名单，**不含行 id**，两者不同源（3.56.0 更正）。
 
 ---
 
@@ -1587,6 +1588,12 @@ PM 已决议：`src/agent/protocol.ts` 的 `AGENT_EVENTS` 是事件名的**唯�
 ---
 
 ## 10. 变更记录
+
+### 3.56.0 配套文档同步（不升版本，2026-12-01）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §4.8.0 `kind` 列全四种确认卡（`core_upgrade_confirm` / `config_set_mode_confirm` / `node_rotate_confirm` / `issue_submit_confirm`，以实现为准）；payload 补 `default_index`；§4.8.1 逐字作答覆盖四种确认卡、空白选项改为「过滤空白、全空才作废」；§4.25 `settings-point` 的行 id 来源改为以 `tools.md` §4.50 为唯一来源（`controls` 是 screen 级、不含行 id） | 文档写实 | Raul 评审 2026-12-01 |
 
 ### 2.30.0（未发布，2026-11-30：节点刷新进度）
 

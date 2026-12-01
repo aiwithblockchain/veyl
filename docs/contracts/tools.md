@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.55.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。3.52.0 运行时与连接类：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（`installed` = `version`/`state`，`available` = `version`/`channel`/`license`，删掉未实现字段）；`RuntimeLogs` 一律说「后台组件日志」；`NodeSwitch` 补 `runtime_switch_failed` 两个子原因与「不重试」口径；`VpnConnect` 的 `TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`；`RuntimeStatus` 删掉 `next_actions` 表。工具面仍为 36。3.53.0 删除 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 组合重复；该命令从未注册，服务层一并删除），工具面 36 → 35。3.54.0 我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（排除的只是主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度单位改 GiB、`RouteGet` 描述去掉 selected-service categories；删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34。3.55.0 全量收口：`ConfigUpdate` 校验与生效口径、`ConfigDetail` 未选定当前节点、`JobGet` 只留后台组件升级、`RouteGet` / `RouteSetMode` 未连接与幂等口径、`NodeImport` 手动重建与 userinfo 拒绝、`NodeProbe` 固定文案、`CoreUpgrade` 指向 `JobGet`；工具面仍为 34。**
+> 契约版本：`3.56.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。3.52.0 运行时与连接类：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（`installed` = `version`/`state`，`available` = `version`/`channel`/`license`，删掉未实现字段）；`RuntimeLogs` 一律说「后台组件日志」；`NodeSwitch` 补 `runtime_switch_failed` 两个子原因与「不重试」口径；`VpnConnect` 的 `TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`；`RuntimeStatus` 删掉 `next_actions` 表。工具面仍为 36。3.53.0 删除 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 组合重复；该命令从未注册，服务层一并删除），工具面 36 → 35。3.54.0 我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（排除的只是主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度单位改 GiB、`RouteGet` 描述去掉 selected-service categories；删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34。3.55.0 全量收口：`ConfigUpdate` 校验与生效口径、`ConfigDetail` 未选定当前节点、`JobGet` 只留后台组件升级、`RouteGet` / `RouteSetMode` 未连接与幂等口径、`NodeImport` 手动重建与 userinfo 拒绝、`NodeProbe` 固定文案、`CoreUpgrade` 指向 `JobGet`。3.56.0 补审口径：`HttpCheck` 的 CF 挑战/失败分类/地址族/参数原因、`ConfigSetMode` 失败固定句与 `changed`、`CoreUpgrade` 的 `sha256`/`BUSY`/`artifact_changed`/12s、`AskUserQuestion` 8 项上限、`OpenSettings` row 归属与 10 个 id、`NetConfigGet` 地址缺失与 `UNSUPPORTED`；工具面仍为 34。**
 >
-> ⚠️ 本文件 3.55.0 落地的工具面是 **34 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；3.53.0 再删 `RuntimeRestart`（36 → 35；`runtime_restart` 从未注册，服务层一并删除）；3.54.0 删 `CatalogSearch`（35 → 34，远端节点目录服务从未部署）；3.54.1 凭据轮换预算 90 → 180 秒；3.55.0 只改内容口径与错误码，工具面仍为 34；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.56.0 落地的工具面是 **34 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；3.53.0 再删 `RuntimeRestart`（36 → 35；`runtime_restart` 从未注册，服务层一并删除）；3.54.0 删 `CatalogSearch`（35 → 34，远端节点目录服务从未部署）；3.54.1 凭据轮换预算 90 → 180 秒；3.55.0 只改内容口径与错误码；3.56.0 补审口径，工具面仍为 34；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -99,7 +99,7 @@ pub struct ToolResult {
 | `MyServerFailure` | 阶段、原因、是否可重试、逐条订单事件（新的在前、最多 20 条） |
 | `StageSelect` | 本次选中的地区 / 规格 |
 | `ServerOptions` | 全部地区与规格的可用清单（见 §4.53） |
-| `HttpCheck` | `via`（测量路径：直连 / 走 VPN）与状态码或失败分类 |
+| `HttpCheck` | `via`（测量路径：直连 / 走 VPN）、状态码或失败分类；有 `cf_mitigated = "challenge"` 时带「站点要求人机验证」（3.56.0） |
 | `NodeRotateCredentials` | 新端口、本机凭据是否刷新、需要断开重连（见 §4.55） |
 | `submit_issue_to_public_wall` / `read_public_issue_wall` | 见 §4.56 / §4.57 |
 | `AskUserQuestion` | 由 claurst 内置实现决定，不适用本表 |
@@ -108,7 +108,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.55.0";
+  contract_version: "3.56.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -476,7 +476,7 @@ P1 移除审批后，`VpnConnect` 直接执行：它会修改系统代理，不�
 
 ### 4.3 `RuntimeStop`（已删除，3.30.0）
 
-**`RuntimeStop` 从 AI 工具集移除，不保留别名。** 它与 `VpnDisconnect` 完全重复：两者都停止后台运行库并恢复系统代理；`VpnDisconnect` 在已 idle 时同样是幂等成功。
+**`RuntimeStop` 从 AI 工具集移除，不保留别名。** 它与 `VpnDisconnect` 完全重复：两者都停止后台组件并恢复系统代理；`VpnDisconnect` 在已 idle 时同样是幂等成功。
 
 - 断开：用 `VpnDisconnect`。
 - Host 命令 `runtime_stop` **保留给界面**，bridge 方法不变；这条命令的错误码与超时仍见 `commands.md` §7.2。
@@ -822,7 +822,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.55.0";
+  contract_version: "3.56.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -959,7 +959,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.55.0";
+  contract_version: "3.56.0";
   job_id: string;
   kind: "core_upgrade";     // 3.55.0：只保留后台组件升级；core_install / diag 没有生产者
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1038,6 +1038,8 @@ type NetConfigData = {
 - 所有地址可以原样返回——它们是本机地址，不是凭据；但不得写入日志。
 
 **`content` 必须包含（3.41.0）**：已设代理的网络服务数与总数（http / https / socks 任一 `enabled` 即算已设），并逐一列出已设代理的服务名与指向（`服务名 127.0.0.1:端口`）；DNS 能否解析、探测域名与服务器个数（不逐个列地址）；默认接口；本机回环监听端口数。每类一行、总共 3–4 行；只写服务数量不够，也不得贴原始 JSON、DNS 地址列表或路由表。
+- **地址缺失时不编地址（3.56.0）**：`server` 为 `null` 时写「地址未填」或只给端口，**不得写 `127.0.0.1`**——那是代理被设成本机时的真实值，不能拿来填空。
+- **`UNSUPPORTED` 的下一步（3.56.0）**：如实说「这个平台暂时读不到系统网络设置」，引导用户到「设置 › 高级 › 更新与诊断」或跑 `DiagRun`；不要猜测代理状态，也不要建议改系统设置。
 
 错误：`UNSUPPORTED`（平台后端不支持时）、`INTERNAL`。
 
@@ -1238,7 +1240,7 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 
 ### 4.22 `AskUserQuestion`（Claurst 内置 + `AskUserQuestionGuard` 包装，3.29.0 登记）
 
-工具实现与 schema 由 `claurst-tools` 提供（`crates/tools/src/lib.rs:109-116`）。Veyl 用 `AskUserQuestionGuard` 包一层：在 description 末尾加一行约束、校验 `options` 为字符串数组并过滤空白项，其余全部委托内置实现（`src-tauri/src/tools/mod.rs:51-98`）。**不改内置工具的 schema 与执行逻辑**。
+工具实现与 schema 由 `claurst-tools` 提供（`crates/tools/src/lib.rs:109-116`）。Veyl 用 `AskUserQuestionGuard` 包一层：提供中文描述（按会话语言）、校验 `options` 为字符串数组并过滤空白项，其余全部委托内置实现（`src-tauri/src/tools/mod.rs:51-98`）。**不改内置工具的 schema 与执行逻辑**。
 
 **它不是新工具**：`name()` 仍是 `AskUserQuestion`，与内置工具同名；§3 的 34 个工具名里有且只有 `AskUserQuestion` 这一个名字，包装不占额外名额。
 
@@ -1248,14 +1250,17 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 |---|---|
 | 阻塞 | 调用后整个查询循环暂停，直到用户作答、超时或请求结束 |
 | 通道 | `UserQuestionEvent { question, options, reply_tx }` → `ask-user-question` 事件（`events.md` §4.8） |
-| 回答 | 用户通过 `reply_user_question` 回传：普通提问接受任何非空文本，`core_upgrade_confirm` 必须逐字等于 `options` 之一；空串 = 跳过（`commands.md` §9.6） |
+| 回答 | 用户通过 `reply_user_question` 回传：普通提问接受任何非空文本，**四种确认卡**（`core_upgrade_confirm` / `config_set_mode_confirm` / `node_rotate_confirm` / `issue_submit_confirm`）必须逐字等于 `options` 之一；空串 = 跳过（`commands.md` §9.6） |
 | 超时 | 15 分钟未答 → Host 代回空串（等同跳过） |
 | 多选 | **不支持**（Claurst 通道本身不支持） |
 | 解释行 | UI 在**带选项、且不是确认卡**的卡片底部加固定按钮，文案跟随界面语言：`解释这个设置的含义`（中）或 `Explain what this setting means`（英）；点击回传的就是这串字，工具层只当普通文本，语义由提示词约束（不当作答、不推进、不构成节点同意） |
 
-**`options` 必须给出至少一个可点选项**：缺失、不是数组、空数组、含非字符串项、或过滤掉空白项后为空时，**不发事件**，直接把这次工具调用以 `INVALID_ARGUMENT` 结束；混在有效项里的空白项会被过滤掉，不算错误——过滤后的项就是卡片按钮。
+**`options` 必须给出至少一个可点选项**：缺失、不是数组、空数组、含非字符串项、或过滤掉空白项后为空时，**不发事件**，直接把这次工具调用以 `INVALID_ARGUMENT` 结束（3.56.0 起该 reason 统一记为 `invalid_options`）；混在有效项里的空白项会被过滤掉，不算错误——过滤后的项就是卡片按钮。
 
 > 为什么：提问卡按 `options` 渲染按钮，空 `options` 等于没有可点的答案。空白项会被过滤掉——点下去回传空串，与「跳过」的语义撞在一起，不能放进卡片；过滤后一个都不剩时，同样等于没有可点的答案。非字符串项无法渲染成按钮，直接拒绝。与其把坏卡显示给用户，不如当场告诉模型"请带上选项再问"。
+
+- **选项上限 8 个（3.56.0，按过滤空白后计数）**：过滤后超过 8 个 → `INVALID_ARGUMENT / invalid_options`，不发事件；卡片按钮放不下、也会逼模型把选项写得更具体。
+- **描述按会话语言（3.56.0）**：包装层提供中文描述，中文会话不写死英文。
 
 这与 §3 表格里「`AskUserQuestionGuard` 包装」一致；本节补充的是**接通之后的可观测行为**。
 
@@ -1600,6 +1605,10 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 - **用户可见文案（3.44.0）**：description、成功 / 失败 / 取消文案与确认卡问题一律说「后台组件」，不出现「运行库」。
 - 省略 `version` 表示「装最新可用版本」。
 - **进度查询（3.55.0）**：返回 `job_id` 后用 `JobGet` 查进度与阶段；描述与 `content` 都要引导模型「稍后用 `JobGet` 看进度」，不要凭空猜「正在安装」。成功正文固定带「进度可用 JobGet 查询」。
+- **候选缺 `sha256`（3.56.0）**：清单里该版本没有校验值时按 `SOURCE_UNAVAILABLE` 失败（`details.current_version` 必填），**不下载、不跳过校验**。
+- **`BUSY` / `NOT_FOUND`（3.56.0）**：两者都带 `details.current_version`；`BUSY` = 已有升级任务在跑（可稍后用 `JobGet` 看那个任务），`NOT_FOUND` = 目标版本不在清单里。
+- **`artifact_changed`（3.56.0）**：源在确认前后变了（同一 `target_version` 的 `artifact_sha256` 不同）→ **`PRECONDITION_FAILED`** + `details.reason = "artifact_changed"`（`details.current_version` 必填）；**本轮不能再试**，要让用户再发一条消息重新发起确认。
+- **描述里的 `job_id` 与生效时机（3.56.0）**：描述写「成功后返回 `job_id`，进度用 `JobGet` 查」，并写明生效时机——默认**下次连接时生效**；`restart_required = true` 时说明**需要重启 App 才生效**。不要承诺立刻生效。
 
 `data`：
 
@@ -1637,7 +1646,7 @@ type CoreUpgradeData = {
 | 用户拒绝 | `CANCELLED`，`details.current_version` 必填 |
 | 网络 / 源 / 签名失败 | 对应错误码，`details.current_version` 必填 |
 
-错误：`NETWORK_UNREACHABLE`、`SOURCE_UNAVAILABLE`、`SIGNATURE_INVALID`、`HASH_MISMATCH`、`DISK_FULL`、`BUSY`、`NOT_FOUND`、`CANCELLED`、`INTERNAL`。
+错误：`NETWORK_UNREACHABLE`、`SOURCE_UNAVAILABLE`、`SIGNATURE_INVALID`、`HASH_MISMATCH`、`DISK_FULL`、`BUSY`、`NOT_FOUND`、`PRECONDITION_FAILED`（`artifact_changed`）、`CANCELLED`、`INTERNAL`。
 
 > 这是**有确认点的工具之一**（另有 §4.49 `ConfigSetMode`、§4.55 `NodeRotateCredentials`、§4.56 `submit_issue_to_public_wall`）。它不恢复旧审批框架：`ApprovalPolicy` / `ApprovalScope` / `approval_id` 仍然全部删除；确认只是借用 `AskUserQuestion` 的阻塞通道，Host 提供结构化 `kind` / `details`，模型只能发起、不能代答。
 
@@ -1786,6 +1795,12 @@ type CoreUpgradeData = {
 - **没有 `confirm` 参数**：确认由 Host 生成的卡片完成（§下），模型既不能传、也不能代答。多传任何键 → `INVALID_ARGUMENT / unknown_argument`。
 - **没有 `config_id`**（3.45.0）：改当前激活配置；传入 → `INVALID_ARGUMENT / unknown_argument`。首次调用由服务层解析当前配置；确认卡返回后第二次调用用卡里绑定的配置，避免确认期间 active 漂移。
 - 连接在跑（含接手 TUN，单配置下按全局配置认定）→ `PRECONDITION_FAILED / confirmation_required`，走确认卡在线切换；只有连全局配置也复原不出配置 id（防御分支）才按 `RouteSetMode` 先例报 `config_unknown`，不写库、不停起、不换参数绕过。
+- **描述补充（3.56.0）**：切换会按新方式重建一次连接，**顺带应用其它待生效的配置改动**（DNS / 内网排除 / 节点集）；描述里要写清这一点。
+- **失败的固定句与两种 `changed`（3.56.0）**：`display.changed` 是**枚举**（`none` / `restored` / `unknown`），`details.changed` 是**库是否写回**：
+  - 回滚成功（库已写回原方式、连接已恢复）→ 固定「没能切换，已回到原来的方式」，`display.changed = restored`，`details.changed = false`；
+  - 回滚失败·库已写回（库已写回原方式、但连接没恢复）→ 固定「已回到原来的方式，但没能重新连上」，`display.changed = unknown`，`details.changed = false`；
+  - 回滚失败·库仍是新方式（断开态）→ 固定「方式已改为新值，但现在是断开状态」，`display.changed = unknown`，`details.changed = true`；
+  - 取消或未执行 → `display.changed = none`，`details.changed = false`。
 - **调用前提（写进工具描述，模型必须遵守）**：**只在用户明确要求更换接管方式时调用**（例如「让所有软件都走 VPN」「改回只让设了代理的软件走」）。**不得为了"优化"网络、不得在排障时顺手切换、不得在用户没提这件事时主动建议后自行执行**。
 
 `data`：
@@ -1823,15 +1838,16 @@ type ConfigSetModeData = {
 
 **`display`**
 
-| 情况 | `text` | `changed` |
+| 情况 | `text` | `changed`（枚举） |
 |---|---|---|
-| 切换成功并连上 | 「已切换到「Tun 模式」，连接已恢复。」 | `true` |
-| 本来就是该方式 | 「已经是「Tun 模式」，没有改动。」 | `false` |
-| 启动失败、**回滚成功** | 「没能切到「Tun 模式」，已回到原来的「Proxy 模式」。」+ 首次失败原因 | `false` |
-| **回滚失败** | 「没能切换，也没能恢复原来的方式，**现在是断开状态、方式已改为「Tun 模式」但未连上**。」+ `[重新连接]` | `true` |
-| 取消 | 「已取消，没有改动。」 | `false` |
+| 切换成功并连上 | 「已切换到「Tun 模式」，连接已恢复。」 | `restored` |
+| 本来就是该方式 | 「已经是「Tun 模式」，没有改动。」 | `none` |
+| 启动失败、**回滚成功**（库已写回、已连上） | 「没能切到「Tun 模式」，已回到原来的「Proxy 模式」。」+ 首次失败原因 | `restored` |
+| **回滚失败·库已写回**（原方式已写回、连接没恢复） | 「没能切换，方式已回到原来的「Proxy 模式」，但没能重新连上。」+ `[重新连接]` | `unknown` |
+| **回滚失败·库仍是新方式**（断开态） | 「没能切换，也没能恢复原来的方式，**现在是断开状态、方式已改为「Tun 模式」但未连上**。」+ `[重新连接]` | `unknown` |
+| 取消 | 「已取消，没有改动。」 | `none` |
 
-- **`restored: false` 时禁止出现「已恢复」「连接正常」字样**，也不许把 `changed` 写成 `false`。
+- **`restored: false` 时禁止出现「已恢复」「连接正常」字样**；`changed` 用上面的枚举取值，`details.changed`（库是否写回原方式）另行给出，两者不互相替代（见上一条 bullet）。
 
 **错误与重试**
 
@@ -1885,7 +1901,9 @@ type OpenSettingsData = {
 | `advanced.logs` | 日志目录 |
 | `advanced.reset` | 重置网络 |
 
+- **`row` 必须属于 `section`（3.56.0）**：`ai.*` 只配 `section: "ai"`、`connection.*` 只配 `"connection"`、`advanced.*` 只配 `"advanced"`；跨段传入按未匹配处理（`row: null`、`row_matched: false`），仍打开该 section。
 - **未知 `row` 不是错误**：降级为 `row: null`、`row_matched: false`，仍然打开 `section`。工具的目的是把用户带到地方，不是校验模型拼的字符串。
+- **描述列出全部 10 个 row id（3.56.0）**：`connection.mode` / `connection.scope` / `connection.port` / `connection.sync` / `ai.provider` / `ai.other` / `advanced.core` / `advanced.helper` / `advanced.logs` / `advanced.reset`，让模型不用猜。
 - 成功后 Host 发 `settings-point`；UI 负责打开、滚动、高亮 2 秒。
 - **`display`**：成功「已打开设置 · 连接」（段名用中文：AI / 连接 / 高级）；`row_matched: false` 时同一句，不提行名。
 - 无确认点、不 destructive。它与 `ConfigSetMode` 的区别：只指路，什么都不改。
@@ -2050,11 +2068,12 @@ type HttpCheckData = {
 
 - `PermissionLevel::ReadOnly`；工具描述：「访问一个网页地址，只读状态码与 Cloudflare 挑战标记。仅用于验证某个站点当前能不能打开。」
 - **`via` 必须如实报告测量路径**：本机代理模式连接中 → 显式指向本地混合端口，报 `tunnel`；全部接管模式连接中 → 进程直连、但流量由系统层捕获，**同样报 `tunnel`**；未连接 → 直连，报 `direct`；**本机代理连接中但拿不到混合端口 → 退回直连并如实报 `direct`，不假装走了隧道**。模型**先看 `via` 再解释结果**：`direct` 下的 200 只代表本机能打开，不代表用户经 VPN 的体验，不能拿它反驳用户「打不开」的反馈。
-- **`content` 必须带 `via` 与状态码或失败分类（3.41.0）**：成功写「网页返回 {status}（直连 / 走 VPN）」，失败写「没访问成功（直连 / 走 VPN）」；`via` 用「直连」「走 VPN」两个中文词（`direct`→直连、`tunnel`→走 VPN）。只写状态码时，同一状态码在两条路上的含义会被读反。
-- **网络 / TLS / DNS 解析失败都是工具成功返回**：`status: null`、`error.code = "HTTP_CHECK_FAILED"`，`message` 可直接转述；`tls_ok` 说明握手是否成功。**DNS 解析失败（域名不存在、解析超时）属于这一类**；只有「解析成功但地址落在私网」才是 `INVALID_ARGUMENT / private_address`。
-- 参数非法、非 `https`、非 443、解析到私网 → `INVALID_ARGUMENT`（`details.reason` 取 `invalid_url` / `insecure_scheme` / `unsupported_port` / `private_address`）。
+- **`content` 必须带 `via` 与状态码或失败分类（3.41.0；3.56.0 补 CF 与失败分类）**：成功写「网页返回 {status}（直连 / 走 VPN）」，失败写「没访问成功（直连 / 走 VPN）」并带失败分类（超时 / TLS 失败 / 连接未建立 / 解析失败 / 其它）；成功且 `cf_mitigated = "challenge"` 时追加「站点要求人机验证」；`via` 用「直连」「走 VPN」两个中文词（`direct`→直连、`tunnel`→走 VPN）。只写状态码时，同一状态码在两条路上的含义会被读反。
+- **网络 / TLS / DNS 解析失败都是工具成功返回**：`status: null`、`error.code = "HTTP_CHECK_FAILED"`，`message` 可直接转述；`tls_ok` 说明握手是否成功。**解析超时、域名不存在（解析结果为空）都属于这一类**；只有「解析成功但地址落在私网」才是 `INVALID_ARGUMENT / private_address`。
+- 参数非法、非 `https`、非 443、解析到私网 → `INVALID_ARGUMENT`（`details.reason` 取 `invalid_url` / `insecure_scheme` / `unsupported_port` / `private_address`）；3.56.0 起另加：未知字段 `unknown_argument`、`timeout_ms` 越界或非整数 `invalid_timeout`（解析不到域名仍按 `HTTP_CHECK_FAILED`，不是参数错误）。
+- **连接状态读不到时按工具错误返回（3.56.0）**：`runtime_status` 不可读 → `INTERNAL`，不做任何测量、不猜 `via`；工具失败不产生测量结论。
 - **SSRF 约束（必须实现）**：只允许 `https://` 且端口 443；解析全部 A/AAAA，任一落在 loopback / 私网 / 链路本地 / ULA / 组播 / unspecified 即拒绝；跟随重定向最多 5 次，**每一跳重新解析并重新校验**（代理路径同样拒绝首跳私网解析）；不发 Cookie / Authorization / 请求体，只发 `User-Agent: Veyl-Check/1.0`；**只读响应头，正文根本不读**（64 KiB 上限只用于响应头）；直连路径（未连接 / TUN）把已校验地址 pin 给连接层并显式 `no_proxy`，rebinding 无效。
-- **直连 pin 的地址族**：IPv4 优先。TUN 只分配 IPv4、不接管 IPv6，所以 TUN 连接只 pin IPv4——把 AAAA 交给它只会静默挂起。域名在 TUN 下只有 IPv6 时立即返回 `HTTP_CHECK_FAILED`（`address_families: ["ipv6"]`），不等到整体超时；代理路径由 sing-box 解析，不做此过滤。失败结果的 `data.address_families` 只写族名，不写 IP，便于区分「试了哪条路」。
+- **直连 pin 的地址族**：**v4 在前、v6 兜底**（3.56.0 由「IPv4 优先」改为此口径）。TUN 只分配 IPv4、不接管 IPv6，所以 TUN 连接只 pin IPv4——把 AAAA 交给它只会静默挂起。域名在 TUN 下只有 IPv6 时立即返回 `HTTP_CHECK_FAILED`（`address_families: ["ipv6"]`），不等到整体超时；代理路径由 sing-box 解析，不做此过滤。失败结果的 `data.address_families` 只写族名，不写 IP，便于区分「试了哪条路」。
 - **经本机代理（Proxy 连接中）时，目标最终由 sing-box 再解析，我们无法 pin**：该路径仍在每跳做静态解析校验，但存在 TOCTOU 窗口。窗口内最多造成**一次到私网 443 的连接尝试**——**正常情况下 TLS 证书不可能匹配**所请求的域名，握手即失败，**不能被用来读取**本机或内网的内容。例外：装了企业 MITM 根证书、且 TLS 检查盒正好在被 rebound 的私网地址上时，握手可能成功，但请求落在企业代理上，仍读不到内网内容。本工具只读响应头、只允许 https/443。
 - **「读不到响应内容」不等于「什么也学不到」**：失败文案会区分「连接被拒 / 超时 / TLS 失败」，模型据此能判断某个内网地址的 443 是否通。这是**已接受的残余信息泄露**，不得把它写成「无信息泄露」。
 - **错误文案不携带地址**：失败文案只给粗分类——`等响应超时` / `TLS 握手失败` / `连接没有建立（被拒绝或不可达）` / `响应无法解析` / `请求失败`——**不拼接底层库的原始错误串**，也不回解析到的地址。因此可推断的信息止于「该地址的 443 通不通」，不包含「解析到了哪个内网 IP」。
@@ -2351,7 +2370,7 @@ type LlmProvidersData = {
 | `RouteGet` | 3s（本地读） |
 | `RouteSetMode` | 工具侧无超时包装：热切 5s；跨家族经 `runtime_start` 断开重连，TUN 冷启动最长 90 秒（与 `VpnConnect` 同一路径，3.55.0 更正原 15s 说法） |
 | `VpnDisconnect` | 10s |
-| `CoreUpgrade` | 网络检查 + 返回 `job_id`，≤10s |
+| `CoreUpgrade` | 网络检查 + 返回 `job_id`，≤12s（3.56.0 由 10s 放宽） |
 | `NodeRotateCredentials` | 190s（取令牌 10s + MCP 流程 180s，含 CA→指纹一次重试；确认卡等待不计入） |
 
 同步工具超过预算返回 `TIMEOUT` + `retryable: true`，不要无限等待。
@@ -2399,6 +2418,18 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.56.0（未发布，2026-12-01：补审口径）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §4.54 `HttpCheck`：成功的 `content` 带 CF 挑战（`challenge` →「站点要求人机验证」）、失败带分类；`address_families` 只在失败时写族名；TUN 只 pin IPv4、纯 IPv6 立即失败不超时；`runtime_status` 不可读按工具错误、不测量；参数错误补 `unknown_argument` / `invalid_timeout` | 内容 + 错误口径 | Raul 补审 2026-12-01 |
+| 2 | §4.49 `ConfigSetMode`：失败 `content` 的回滚成功 / 回滚失败两种固定句，错误 `display.changed` 用 `none/restored/unknown` 枚举、`details.changed` 另表库是否写回；描述补「顺带应用其它待生效改动」 | 内容口径 | 同上 |
+| 3 | §4.45 `CoreUpgrade`：候选缺 `sha256` → `SOURCE_UNAVAILABLE`；`BUSY` / `NOT_FOUND` 带 `current_version`；`artifact_changed` 本轮不能再试；描述写 `job_id` 与「下次连接生效」；§5.3 预算 10s → 12s | 错误 + 数值 | 同上 |
+| 4 | §4.22 `AskUserQuestion`：选项上限 8（超出 `invalid_options`）、包装层约束行按会话语言（中文会话写中文）；选项非法的 reason 统一 `invalid_options` | 约束 | 同上 |
+| 5 | §4.50 `OpenSettings`：`row` 必须属于 `section`，跨段按未匹配处理；描述列出全部 10 个 row id | 约束 | 同上 |
+| 6 | §4.18 `NetConfigGet`：地址缺失不写 `127.0.0.1`；`UNSUPPORTED` 给出下一步（指向设置 / `DiagRun`，不猜代理状态） | 内容口径 | 同上 |
+| 7 | 契约内旧词「运行库」统一为「后台组件」；工具面仍为 **34** | 用词 / 无变化 | 同上 |
 
 ### 3.55.0（未发布，2026-12-01：AI 工具最后一批收口）
 

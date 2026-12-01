@@ -57,11 +57,11 @@ struct AskUserQuestionGuard {
 impl AskUserQuestionGuard {
     fn new() -> Self {
         let inner = claurst_tools::AskUserQuestionTool;
-        // 表达约束另起一行，不污染能力清单的第一行。
-        let description = format!(
-            "{}\n问题与选项是给人看的，不写工具名、字段名、配置 ID。",
-            inner.description()
-        );
+        // 中文会话直接给中文描述：claurst 内置的是英文。表达约束另起一行，不污染能力清单的第一行。
+        let description =
+            "向用户提一个问题并等待回答，用于需要澄清、确认或补充信息时。\n\
+             问题与选项是给人看的，不写工具名、字段名、配置 ID。"
+                .to_string();
         Self { inner, description }
     }
 }
@@ -90,11 +90,22 @@ impl Tool for AskUserQuestionGuard {
                 // 用过滤后的列表继续，不能带着空白项发事件。
                 input["options"] = Value::Array(options);
             }
-            Err(message) => return ToolResult::error(format!("INVALID_ARGUMENT: {message}")),
+            Err(message) => {
+                let error = AivpnError::new("INVALID_ARGUMENT", message)
+                    .with_details(serde_json::json!({ "reason": "invalid_options" }));
+                return envelope::finish(
+                    ctx,
+                    self.name(),
+                    ToolOutcome::fail(error).with_changed(Changed::None),
+                );
+            }
         }
         self.inner.execute(input, ctx).await
     }
 }
+
+/// 契约上限：一张提问卡最多 8 个选项。
+const MAX_QUESTION_OPTIONS: usize = 8;
 
 /// 校验并清理 AskUserQuestion 的 options：必须是字符串数组，去掉 trim 后为空的项。
 fn normalize_question_options(input: &Value) -> Result<Vec<Value>, &'static str> {
@@ -118,6 +129,10 @@ fn normalize_question_options(input: &Value) -> Result<Vec<Value>, &'static str>
 
     if filtered.is_empty() {
         return Err("选项不能是空字符串，请给出至少一个可选项后重新提问。");
+    }
+    // 上限按过滤后的实际选项数算。
+    if filtered.len() > MAX_QUESTION_OPTIONS {
+        return Err("选项最多 8 个");
     }
     Ok(filtered)
 }
@@ -241,5 +256,21 @@ mod tests {
         assert!(normalize_question_options(&json!({})).is_err());
         assert!(normalize_question_options(&json!({ "options": [] })).is_err());
         assert!(normalize_question_options(&json!({ "options": [42] })).is_err());
+    }
+
+    /// 一张卡最多 8 个选项，按过滤掉空白后的实际条数算。
+    #[test]
+    fn ask_user_options_are_capped_at_eight_after_filtering() {
+        let eight: Vec<String> = (0..8).map(|index| format!("选项 {index}")).collect();
+        assert!(normalize_question_options(&json!({ "options": eight })).is_ok());
+
+        // 原始 9 项、其中一项是空白：过滤后 8 项，应通过。
+        let mut nine_with_blank = eight.clone();
+        nine_with_blank.insert(0, "   ".to_string());
+        assert!(normalize_question_options(&json!({ "options": nine_with_blank })).is_ok());
+
+        let nine: Vec<String> = (0..9).map(|index| format!("选项 {index}")).collect();
+        let error = normalize_question_options(&json!({ "options": nine })).unwrap_err();
+        assert_eq!(error, "选项最多 8 个");
     }
 }

@@ -644,7 +644,7 @@ export class MockAgentBridge implements AgentBridge {
   }
 
   /** demo：模拟 AI 指路（OpenSettings 成功后 Host 发 settings-point）。 */
-  pointSettingsDemo(section: "ai" | "connection" | "account" | "advanced", row: string | null): void {
+  pointSettingsDemo(section: "ai" | "connection" | "advanced", row: string | null): void {
     this.emit({
       name: AGENT_EVENTS.settingsPoint,
       payload: {

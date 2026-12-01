@@ -44,7 +44,9 @@ impl Tool for CoreUpgradeTool {
     fn description(&self) -> &str {
         "仅在用户明确要求更新后台组件时使用：检查官方更新并弹确认卡，用户逐字选「升级」后才会下载安装。\
          任务进度可用 JobGet 查询。\
-         询问版本、排查连接、给安装建议都不得调用本工具。\n说「新版本」「下次连接生效」，不出现清单、sha256、URL。"
+         生效时机：未连接时下次连接生效；已连接时会断开并重新连接。\
+         询问版本、排查连接、给安装建议都不得调用本工具。\n\
+         job_id 只用于调用 JobGet，不要念给用户；说「新版本」，不出现清单、sha256、URL。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -93,23 +95,24 @@ impl CoreUpgradeTool {
     async fn run(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutcome, AivpnError> {
         let requested = validate_input(&input)?;
 
-        let request_id = policy::current_request_id(&ctx.session_id).ok_or_else(|| {
-            AivpnError::new("INTERNAL", "无法确定当前请求，升级没有发起")
+        let request_id = policy::current_request_id(&ctx.session_id)
+            .ok_or_else(|| AivpnError::new("INTERNAL", "无法确定当前请求，升级没有发起"))?;
+
+        // ---- 先查本机信息（不联网）：BUSY 与后续错误都能带上当前版本 ----
+        let info = self.services.core_info().await.map_err(|error| {
+            AivpnError::new("INTERNAL", format!("读取后台组件信息失败：{error}"))
         })?;
+        let current = current_version(&info)
+            .ok_or_else(|| AivpnError::new("NOT_FOUND", "读不到当前后台组件版本，升级没有发起"))?;
+
         if !begin_attempt(&ctx.session_id, &request_id) {
             return Err(AivpnError::new(
                 "BUSY",
                 "本轮已经尝试过一次升级，不会自动重试；需要的话请用户再发一条消息",
-            ));
+            )
+            .with_details(json!({ "current_version": current })));
         }
 
-        // ---- 先查网络，再比较版本。本机信息不联网，失败时也能带上当前版本 ----
-        let info = self.services.core_info().await.map_err(|error| {
-            AivpnError::new("INTERNAL", format!("读取后台组件信息失败：{error}"))
-        })?;
-        let current = current_version(&info).ok_or_else(|| {
-            AivpnError::new("NOT_FOUND", "读不到当前后台组件版本，升级没有发起")
-        })?;
         let restart_required = info
             .get("restart_required")
             .and_then(Value::as_bool)
@@ -260,7 +263,9 @@ impl CoreUpgradeTool {
             }
             Err(AivpnError::new(
                 "NETWORK_UNREACHABLE",
-                format!("检查更新失败（{last}），升级没有发起；现在运行的是 {current}，未做任何改动"),
+                format!(
+                    "检查更新失败（{last}），升级没有发起；现在运行的是 {current}，未做任何改动"
+                ),
             )
             .with_details(json!({ "current_version": current })))
         })
@@ -268,9 +273,7 @@ impl CoreUpgradeTool {
         .map_err(|_| {
             AivpnError::new(
                 "NETWORK_UNREACHABLE",
-                format!(
-                    "检查更新超过 12 秒，升级没有发起；现在运行的是 {current}，未做任何改动"
-                ),
+                format!("检查更新超过 12 秒，升级没有发起；现在运行的是 {current}，未做任何改动"),
             )
             .with_details(json!({ "current_version": current }))
         })?;
@@ -473,13 +476,15 @@ fn pick_target(
             return Err(AivpnError::new(
                 "NOT_FOUND",
                 format!("官方清单里没有可用版本 {requested}，升级没有发起"),
-            ));
+            )
+            .with_details(json!({ "current_version": current_text.clone() })));
         }
         let requested_version = semver::Version::parse(requested).map_err(|_| {
             AivpnError::new(
                 "NOT_FOUND",
                 format!("官方清单里没有可用版本 {requested}，升级没有发起"),
             )
+            .with_details(json!({ "current_version": current_text.clone() }))
         })?;
         // 清单里有但不比当前新：这是 not_newer，不是 NOT_FOUND。
         if requested_version <= current {
@@ -492,21 +497,36 @@ fn pick_target(
             return Err(AivpnError::new(
                 "NOT_FOUND",
                 format!("版本 {requested} 缺少可用的产物信息，升级没有发起"),
-            ));
+            )
+            .with_details(json!({ "current_version": current_text.clone() })));
         };
         if target.sha256.is_empty() {
+            // 与「最新候选缺 sha」同口径：有更新但包信息不完整，不能说成找不到版本。
             return Err(AivpnError::new(
-                "NOT_FOUND",
-                format!("版本 {requested} 缺少产物哈希，升级没有发起"),
-            ));
+                "SOURCE_UNAVAILABLE",
+                format!(
+                    "有可用更新，但更新包信息不完整，升级没有发起；现在运行的是 {current_text}，未做任何改动"
+                ),
+            )
+            .with_details(json!({ "current_version": current_text.clone() })));
         }
         return Ok(Some(target));
     }
 
-    let newest = candidates.into_iter().find(|(version, _)| *version > current);
+    let newest = candidates
+        .into_iter()
+        .find(|(version, _)| *version > current);
     match newest {
-        Some((_, target)) if !target.sha256.is_empty() => Ok(Some(target)),
-        _ => Ok(None),
+        // 有更新但包信息不完整：不能说「已是最新」。
+        Some((_, target)) if target.sha256.is_empty() => Err(AivpnError::new(
+            "SOURCE_UNAVAILABLE",
+            format!(
+                "有可用更新，但更新包信息不完整，升级没有发起；现在运行的是 {current_text}，未做任何改动"
+            ),
+        )
+        .with_details(json!({ "current_version": current_text.clone() }))),
+        Some((_, target)) => Ok(Some(target)),
+        None => Ok(None),
     }
 }
 
@@ -545,7 +565,10 @@ fn upgrade_error(error: &anyhow::Error, current: &str) -> AivpnError {
     details["current_version"] = json!(current);
     details["changed"] = json!(false);
     let message = if reason.as_deref() == Some("artifact_changed") {
-        format!("更新内容已变化，需要重新确认。现在运行的是 {current}，本次没有改动任何文件。")
+        format!(
+            "更新内容已变化，需要重新确认。现在运行的是 {current}，本次没有改动任何文件。\
+             本轮不能再试，请让用户再发一条消息重试。"
+        )
     } else {
         format!("升级失败：{message}。现在运行的是 {current}，本次没有改动任何文件。")
     };
@@ -559,8 +582,7 @@ fn service_error_code(error: &anyhow::Error) -> String {
     let text = error.to_string();
     match text.split_once(": ") {
         Some((code, _))
-            if !code.is_empty()
-                && code.chars().all(|ch| ch.is_ascii_uppercase() || ch == '_') =>
+            if !code.is_empty() && code.chars().all(|ch| ch.is_ascii_uppercase() || ch == '_') =>
         {
             code.to_string()
         }
@@ -680,9 +702,87 @@ mod tests {
         });
         let mapped = upgrade_error(&error, "1.14.4");
         assert_eq!(mapped.code, "HASH_MISMATCH");
-        assert!(mapped.message.contains("现在运行的是 1.14.4"), "{}", mapped.message);
-        assert!(mapped.message.contains("没有改动任何文件"), "{}", mapped.message);
+        assert!(
+            mapped.message.contains("现在运行的是 1.14.4"),
+            "{}",
+            mapped.message
+        );
+        assert!(
+            mapped.message.contains("没有改动任何文件"),
+            "{}",
+            mapped.message
+        );
         assert_eq!(mapped.details.unwrap()["changed"], false);
+    }
+
+    /// 有更新但缺 sha：不能回「已是最新」，要报 SOURCE_UNAVAILABLE 并带上当前版本。
+    #[test]
+    fn a_newer_candidate_without_a_hash_is_source_unavailable() {
+        let check = json!({
+            "network": "ok",
+            "candidates": [{ "version": "1.16.0", "size": 30, "sha256": "" }]
+        });
+        let error = pick_target(&check, "1.14.4", None).unwrap_err();
+        assert_eq!(error.code, "SOURCE_UNAVAILABLE");
+        assert!(
+            error.message.contains("更新包信息不完整"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("现在运行的是 1.14.4"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.details.unwrap()["current_version"], "1.14.4");
+    }
+
+    /// 指定版本但候选缺 sha：与最新候选同口径，报 SOURCE_UNAVAILABLE。
+    #[test]
+    fn a_requested_candidate_without_a_hash_is_source_unavailable() {
+        let check = json!({
+            "network": "ok",
+            "candidates": [{ "version": "1.16.0", "size": 30, "sha256": "" }],
+            "known_versions": ["1.16.0"]
+        });
+        let error = pick_target(&check, "1.14.4", Some("1.16.0")).unwrap_err();
+        assert_eq!(error.code, "SOURCE_UNAVAILABLE");
+        assert_eq!(error.details.unwrap()["current_version"], "1.14.4");
+    }
+
+    /// 指定版本不在清单：NOT_FOUND 也要带当前版本。
+    #[test]
+    fn a_missing_requested_version_carries_the_current_version() {
+        let check = json!({
+            "network": "ok",
+            "candidates": [],
+            "known_versions": []
+        });
+        let error = pick_target(&check, "1.14.4", Some("9.9.9")).unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+        assert_eq!(error.details.unwrap()["current_version"], "1.14.4");
+    }
+
+    /// 产物变了：本轮不能再试，要引导用户再发一条消息。
+    #[test]
+    fn an_artifact_change_tells_the_user_to_send_another_message() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "CONFLICT".into(),
+            message: "artifact changed".into(),
+            retryable: false,
+            details: Some(json!({ "reason": "artifact_changed" })),
+        });
+        let mapped = upgrade_error(&error, "1.14.4");
+        assert!(
+            mapped.message.contains("本轮不能再试"),
+            "{}",
+            mapped.message
+        );
+        assert!(
+            mapped.message.contains("再发一条消息"),
+            "{}",
+            mapped.message
+        );
     }
 
     #[test]

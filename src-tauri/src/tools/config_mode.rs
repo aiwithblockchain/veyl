@@ -98,7 +98,8 @@ impl Tool for ConfigSetModeTool {
     fn description(&self) -> &str {
         "只在用户明确要求更换接管方式时调用（例如「让所有软件都走 VPN」「改回只让设了代理的软件走」）。\
          不得为了优化网络、不得在排障时顺手切换、不得在用户没提这件事时主动建议后自行执行。\
-         会把接管方式在「Tun 模式」与「Proxy 模式」之间切换，可能短暂断开当前连接，Host 会弹确认卡。\n\
+         会把接管方式在「Tun 模式」与「Proxy 模式」之间切换，可能短暂断开当前连接，Host 会弹确认卡。\
+         切换会顺带应用这套配置其它待生效的改动（DNS、分流、节点集）。\n\
          说「Tun 模式」「Proxy 模式」；不出现 system_proxy。"
     }
 
@@ -124,7 +125,9 @@ impl Tool for ConfigSetModeTool {
                 let changed = error_changed(&error);
                 let facts = error_facts(&error);
                 let next = relink_action(&error);
+                let summary = failure_summary(&error);
                 let mut outcome = ToolOutcome::fail(error).with_display(facts, changed);
+                outcome.summary = summary;
                 if let Some(action) = next {
                     outcome = outcome.with_next(action);
                 }
@@ -277,9 +280,64 @@ fn error_changed(error: &AivpnError) -> Changed {
         .and_then(|details| details.get("restored"))
         .and_then(Value::as_bool);
     match restored {
+        // 参数 / 前置条件类的拒绝根本没动过连接。
+        None => Changed::None,
         Some(true) => Changed::Restored,
-        _ => Changed::Unknown,
+        Some(false) => Changed::Unknown,
     }
+}
+
+/// 失败正文：按回滚结果说清「回去了」还是「现在是断开」；可重试时给一句话。
+fn failure_summary(error: &AivpnError) -> String {
+    let mut text = error.message.clone();
+    if let Some(details) = error.details.as_ref() {
+        match details.get("restored").and_then(Value::as_bool) {
+            Some(true) => {
+                let previous = details
+                    .get("previous_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                push_sentence(
+                    &mut text,
+                    &format!("已回到原来的「{}」，连接已恢复。", mode_label(previous)),
+                );
+            }
+            Some(false) => {
+                // 回滚写成功但旧模式重启失败：库里已经是旧方式，不能还说「已改为新模式」。
+                if details.get("changed").and_then(Value::as_bool) == Some(false) {
+                    let previous = details
+                        .get("previous_mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    push_sentence(
+                        &mut text,
+                        &format!(
+                            "接管方式已回到「{}」，但连接没恢复，现在是断开状态。",
+                            mode_label(previous)
+                        ),
+                    );
+                } else {
+                    let mode = details.get("mode").and_then(Value::as_str).unwrap_or("");
+                    push_sentence(
+                        &mut text,
+                        &format!("当前是断开状态，接管方式已改为「{}」但未连上。", mode_label(mode)),
+                    );
+                }
+            }
+            None => {}
+        }
+    }
+    if error.retryable {
+        push_sentence(&mut text, "稍后可以重试一次。");
+    }
+    text
+}
+
+fn push_sentence(text: &mut String, sentence: &str) {
+    if !text.is_empty() && !text.ends_with('。') {
+        text.push('。');
+    }
+    text.push_str(sentence);
 }
 
 /// 失败后界面上的事实：最终方式与连接状态（回滚失败时尤其不能只说「失败」）。
@@ -303,7 +361,13 @@ fn error_facts(error: &AivpnError) -> Vec<Fact> {
             facts
         }
         Some(false) => {
-            let mut facts = mode_fact(mode);
+            // 回滚写成功（changed=false）时库与界面都是旧方式；写失败才是新方式。
+            let current = if details.get("changed").and_then(Value::as_bool) == Some(false) {
+                previous
+            } else {
+                mode
+            };
+            let mut facts = mode_fact(current);
             facts.push(Fact::with_params(
                 FactKey::ConnectionState,
                 json!({ "state": "disconnected" }),
@@ -406,6 +470,96 @@ mod tests {
     fn a_cancelled_switch_reports_no_change() {
         let error = AivpnError::new("CANCELLED", "取消");
         assert_eq!(error_changed(&error), Changed::None);
+    }
+
+    /// 参数 / 前置条件错误没有动过连接：不能报 unknown。
+    #[test]
+    fn an_input_error_reports_no_change() {
+        let error = AivpnError::new("PRECONDITION_FAILED", "缺少配置");
+        assert_eq!(error_changed(&error), Changed::None);
+    }
+
+    /// 回滚成功说「回去了」，回滚失败说「现在是断开」；可重试时补一句。
+    #[test]
+    fn failure_content_explains_the_rollback_state() {
+        let restored = AivpnError::new("PRECONDITION_FAILED", "重连失败").with_details(json!({
+            "mode": "tun",
+            "previous_mode": "system_proxy",
+            "restored": true,
+        }));
+        assert_eq!(error_changed(&restored), Changed::Restored);
+        let text = failure_summary(&restored);
+        assert!(
+            text.contains("已回到原来的「Proxy 模式」，连接已恢复。"),
+            "{text}"
+        );
+
+        let mut stuck = AivpnError::new("PRECONDITION_FAILED", "重连失败").with_details(json!({
+            "mode": "tun",
+            "previous_mode": "system_proxy",
+            "restored": false,
+            "changed": true,
+        }));
+        stuck.retryable = true;
+        assert_eq!(error_changed(&stuck), Changed::Unknown);
+        let text = failure_summary(&stuck);
+        assert!(
+            text.contains("当前是断开状态，接管方式已改为「Tun 模式」但未连上。"),
+            "{text}"
+        );
+        assert!(text.contains("稍后可以重试一次。"), "{text}");
+    }
+
+    /// 回滚写成功但旧模式重启失败：库与事实都是旧方式，正文不能说成新模式。
+    #[test]
+    fn a_failed_restart_after_rollback_reports_the_previous_mode() {
+        let error = AivpnError::new("PRECONDITION_FAILED", "旧模式也起不来").with_details(json!({
+            "mode": "tun",
+            "previous_mode": "system_proxy",
+            "restored": false,
+            "changed": false,
+            "connected": false,
+        }));
+        assert_eq!(error_changed(&error), Changed::Unknown);
+        let text = failure_summary(&error);
+        assert!(
+            text.contains("接管方式已回到「Proxy 模式」，但连接没恢复，现在是断开状态。"),
+            "{text}"
+        );
+        let facts = error_facts(&error);
+        assert!(
+            facts.contains(&Fact::with_params(
+                FactKey::ModeCurrent,
+                json!({ "mode": "proxy" })
+            )),
+            "{facts:?}"
+        );
+        assert!(
+            !facts.contains(&Fact::with_params(
+                FactKey::ModeCurrent,
+                json!({ "mode": "tun" })
+            )),
+            "{facts:?}"
+        );
+    }
+
+    /// 回滚写入失败（changed=true）：库是新方式，事实与正文都说新模式。
+    #[test]
+    fn a_failed_rollback_write_reports_the_new_mode() {
+        let error = AivpnError::new("PRECONDITION_FAILED", "写不回去").with_details(json!({
+            "mode": "tun",
+            "previous_mode": "system_proxy",
+            "restored": false,
+            "changed": true,
+        }));
+        let facts = error_facts(&error);
+        assert!(
+            facts.contains(&Fact::with_params(
+                FactKey::ModeCurrent,
+                json!({ "mode": "tun" })
+            )),
+            "{facts:?}"
+        );
     }
 
     #[test]

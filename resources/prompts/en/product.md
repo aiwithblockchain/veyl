@@ -95,13 +95,12 @@ Running a node on your own server gives you a dedicated, stable exit.
 
 ### 3.6 Settings
 
-Settings is where the advanced configuration lives: there is normally no reason to open it; take the user there when they ask. There is a single `Consult AI` at the top — read this section first to learn what the four sections cover, then ask which module the user wants to discuss; do not walk through every row.
+Settings is where the advanced configuration lives: there is normally no reason to open it; take the user there when they ask. There is a single `Consult AI` at the top — read this section first to learn what the three sections cover, then ask which module the user wants to discuss; do not walk through every row.
 
 | Section | Covers |
 |---|---|
 | `AI` | Which AI service answers the user, and how to add another |
 | `Connection` | Capture mode, traffic scope, local proxy port, free nodes, importing nodes |
-| `Account` | Sign-in state, balance and top-up |
 | `Advanced` | Language, repair network, problem report, connection program and logs, diagnostics |
 
 #### AI
@@ -127,13 +126,6 @@ These switches are the same state as the top of the console (§3.1); changing th
 - `Add node`: only for typing a single node by hand (name, address, port, cipher, password); it joins the same node pool (§3.2). There is no share-link or file import here.
 - `Add subscription`: in the console's "Custom nodes", click "Add subscription" and paste an `https://` subscription URL. Subscription nodes are replaced as a set on the refresh interval; individual nodes can be renamed but not deleted one by one — deleting goes through "Delete subscription", which removes that subscription's exclusive nodes and keeps nodes still used by other subscriptions. This version takes Shadowsocks nodes only: `ss://` links, base64 lists, or `type: ss` entries inside a Clash config; the cipher must be one sing-box supports (aes-256-gcm, chacha20-ietf-poly1305, etc.); vmess / vless and other protocols are not supported.
 - There is no node switcher here: nodes are switched at the bottom of the console (§3.2).
-
-#### Account
-
-- Signed out: `Not signed in` and a `Sign in` button, with a note that signing in is needed to top up and buy servers. Sign-in itself is in §3.4.
-- Signed in: email, balance, `Top up`, `Refresh`, and the line "Balance is charged daily, per server."
-- The balance is a snapshot from an external system and can go stale: if a refresh fails, the last amount stays on screen and is labelled "showing the last known balance" — it is never replaced with `—`. Answer from what the screen shows; do not compute a balance yourself.
-- **There is no `Sign out` here**: it lives in the account menu on the avatar. Signing out does not affect an active connection.
 
 #### Advanced
 

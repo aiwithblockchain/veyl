@@ -62,8 +62,10 @@ pub struct ProbeResponse {
 /// 直连去测，会得出「站点正常」而用户正卡着——那正是最坏的一种错误诊断。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    /// 直连（含 TUN：流量本来就被 TUN 捕获）。
+    /// 直连（未连接）。
     Direct,
+    /// TUN 连接中：进程直连，但流量由系统层接管；只pin IPv4。
+    Tun,
     /// 指向本地混合端口（Proxy 模式连接中）。
     Proxy(String),
 }
@@ -88,8 +90,17 @@ fn route_from_status(status: &Value) -> (Route, &'static str) {
         // 拿不到混合端口：只能直连，且不能假装这次走了隧道。
         return (Route::Direct, "direct");
     }
-    // TUN：直连即可（流量在系统层被接管），但代表的仍是隧道那条路。
-    (Route::Direct, "tunnel")
+    // TUN：进程直连，但流量在系统层被接管，代表的仍是隧道那条路。
+    (Route::Tun, "tunnel")
+}
+
+/// 连接状态 → 路由。读不到状态不能默认直连：那会把「不知道」测成「直连正常」。
+fn route_from_result(
+    status: anyhow::Result<Value>,
+) -> Result<(Route, &'static str), AivpnError> {
+    let status =
+        status.map_err(|_| AivpnError::new("INTERNAL", "读不到连接状态，稍后再试"))?;
+    Ok(route_from_status(&status))
 }
 
 /// `via` 给模型看的中文：同一状态码在两条路上的含义相反，必须写在正文里。
@@ -100,12 +111,19 @@ fn via_text(via: Option<&str>) -> &'static str {
     }
 }
 
-fn success_content(status: u64, via: Option<&str>) -> String {
-    format!("网页返回 {status}（{}）", via_text(via))
+fn success_content(status: u64, via: Option<&str>, cf_mitigated: Option<&str>) -> String {
+    let mut text = format!("网页返回 {status}（{}）", via_text(via));
+    if cf_mitigated == Some("challenge") {
+        text.push_str("；站点要求人机验证");
+    }
+    text
 }
 
-fn failure_content(via: Option<&str>) -> String {
-    format!("没访问成功（{}）", via_text(via))
+fn failure_content(via: Option<&str>, message: Option<&str>) -> String {
+    match message.filter(|message| !message.is_empty()) {
+        Some(message) => format!("没访问成功（{}）：{message}", via_text(via)),
+        None => format!("没访问成功（{}）", via_text(via)),
+    }
 }
 
 /// 可注入的探测口：默认实现联网，测试用假实现，保证单测不联网。
@@ -161,7 +179,8 @@ impl HttpProbe for ReqwestProbe {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(timeout);
         builder = match route {
-            Route::Direct => {
+            // TUN 下进程直连：pin 与 no_proxy 同样必须做。
+            Route::Direct | Route::Tun => {
                 // 环境变量里的代理会决定连接目标，那样校验就没有意义了。
                 let pinned: Vec<std::net::SocketAddr> = addrs
                     .iter()
@@ -458,6 +477,18 @@ fn next_target(current: &Target, location: &str) -> Result<Target, AivpnError> {
     parse_https_url(&format!("{origin}{directory}{location}"))
 }
 
+/// 失败结果里只写族名（不含 IP），便于区分「试了哪条路」。
+fn family_names(addrs: &[IpAddr]) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if addrs.iter().any(IpAddr::is_ipv4) {
+        names.push("ipv4");
+    }
+    if addrs.iter().any(IpAddr::is_ipv6) {
+        names.push("ipv6");
+    }
+    names
+}
+
 /// 网络 / TLS 失败：按契约仍是工具成功返回，只是 `status: null` + `HTTP_CHECK_FAILED`。
 /// `reason` 是给展示层判读的机器值（`timeout` / `headers_too_large` / `network`）。
 fn failure_result(
@@ -466,8 +497,9 @@ fn failure_result(
     started: Instant,
     redirects: usize,
     message: &str,
+    families: &[&str],
 ) -> Value {
-    json!({
+    let mut data = json!({
         "url": raw_url,
         "via": via,
         "status": Value::Null,
@@ -477,12 +509,22 @@ fn failure_result(
         "cf_mitigated": Value::Null,
         "tls_ok": false,
         "error": { "code": "HTTP_CHECK_FAILED", "message": message },
-    })
+    });
+    if !families.is_empty() {
+        data["address_families"] = json!(families);
+    }
+    data
 }
 
 /// 整体超时：按契约仍是工具成功返回，只是 `status: null` + `HTTP_CHECK_FAILED`。
-fn timeout_result(raw_url: &str, via: &str, started: Instant, redirects: usize) -> Value {
-    failure_result(raw_url, via, started, redirects, "等响应超时")
+fn timeout_result(
+    raw_url: &str,
+    via: &str,
+    started: Instant,
+    redirects: usize,
+    families: &[&str],
+) -> Value {
+    failure_result(raw_url, via, started, redirects, "等响应超时", families)
 }
 
 /// 失败类别只用于挑展示用的 key，**不写进模型可见的 `data`**。
@@ -523,12 +565,9 @@ impl HttpCheckTool {
         Self { probe, services }
     }
 
-    /// 这次测量该走哪条路：Proxy 模式连接中指向本地混合端口，其余直连。
-    async fn route(&self) -> (Route, &'static str) {
-        let Ok(status) = self.services.runtime_status().await else {
-            return (Route::Direct, "direct");
-        };
-        route_from_status(&status)
+    /// 这次测量该走哪条路：Proxy 模式连接中指向本地混合端口，TUN 走隧道路径，其余直连。
+    async fn route(&self) -> Result<(Route, &'static str), AivpnError> {
+        route_from_result(self.services.runtime_status().await)
     }
 
     async fn check(&self, raw_url: &str, timeout: Duration) -> Result<(Value, HttpFailure), AivpnError> {
@@ -536,7 +575,7 @@ impl HttpCheckTool {
         // `started` 在选路之前：选路要读 `runtime_status()`，TUN 下可能带一次探测，
         // 那段时间也算进 `timeout_ms`，否则总耗时能超出用户给的上限。
         let started = Instant::now();
-        let (route, via) = self.route().await;
+        let (route, via) = self.route().await?;
         self.check_with_route(raw_url, target, timeout, started, route, via)
             .await
     }
@@ -560,14 +599,58 @@ impl HttpCheckTool {
                 // 解析不了是网络问题，不是「你给的地址不合法」。
                 Err(message) => {
                     return Ok((
-                        failure_result(raw_url, via, started, redirects, &message),
+                        failure_result(raw_url, via, started, redirects, &message, &[]),
                         HttpFailure::Network,
                     ))
                 }
             };
-            if addresses.is_empty() || !addresses.iter().all(|ip| is_public_ip(*ip)) {
+            if addresses.is_empty() {
+                // DNS 解析不到任何地址归 HTTP_CHECK_FAILED，不是 private_address。
+                return Ok((
+                    failure_result(
+                        raw_url,
+                        via,
+                        started,
+                        redirects,
+                        "解析不到这个域名",
+                        &[],
+                    ),
+                    HttpFailure::Network,
+                ));
+            }
+            if !addresses.iter().all(|ip| is_public_ip(*ip)) {
                 return Err(private_address());
             }
+            // 代理路径由 sing-box 解析，不做族过滤；直连 v4 优先；TUN 只 pin v4。
+            let attempts = match &route {
+                Route::Proxy(_) => addresses.clone(),
+                Route::Tun => addresses
+                    .iter()
+                    .copied()
+                    .filter(IpAddr::is_ipv4)
+                    .collect::<Vec<_>>(),
+                Route::Direct => {
+                    // IPv4 在前、IPv6 兜底：两者都 pin，A 黑洞时仍有机会走 AAAA。
+                    let mut ordered = addresses.clone();
+                    ordered.sort_by_key(|ip| !ip.is_ipv4());
+                    ordered
+                }
+            };
+            if attempts.is_empty() {
+                // TUN 不接管 IPv6：只有 AAAA 时立即失败，不等到超时。
+                return Ok((
+                    failure_result(
+                        raw_url,
+                        via,
+                        started,
+                        redirects,
+                        "TUN 模式下不接管 IPv6，这个域名只有 IPv6 地址，测不了",
+                        &["ipv6"],
+                    ),
+                    HttpFailure::Network,
+                ));
+            }
+            let families = family_names(&attempts);
 
             // `timeout_ms` 是整次检查的上限，不是每一跳各给一次。
             let remaining = timeout
@@ -575,20 +658,20 @@ impl HttpCheckTool {
                 .filter(|left| !left.is_zero());
             let Some(remaining) = remaining else {
                 return Ok((
-                    timeout_result(raw_url, via, started, redirects),
+                    timeout_result(raw_url, via, started, redirects, &families),
                     HttpFailure::Timeout,
                 ));
             };
 
             let response = match self
                 .probe
-                .fetch(&target.url, &addresses, &route, remaining)
+                .fetch(&target.url, &attempts, &route, remaining)
                 .await
             {
                 Ok(response) => response,
                 Err(message) => {
                     return Ok((
-                        failure_result(raw_url, via, started, redirects, &message),
+                        failure_result(raw_url, via, started, redirects, &message, &families),
                         HttpFailure::Network,
                     ))
                 }
@@ -605,6 +688,7 @@ impl HttpCheckTool {
                         "server": response.server,
                         "cf_mitigated": response.cf_mitigated,
                         "tls_ok": true,
+                        "address_families": families,
                         "error": {
                             "code": "HTTP_CHECK_FAILED",
                             "message": "响应头异常大，没有按完整响应判断"
@@ -681,7 +765,11 @@ impl Tool for HttpCheckTool {
                 Ok((data, failure)) => {
                     let via = data.get("via").and_then(Value::as_str);
                     if failure != HttpFailure::None {
-                        ToolOutcome::ok(failure_content(via), data).with_facts(vec![
+                        let message = data
+                            .get("error")
+                            .and_then(|error| error.get("message"))
+                            .and_then(Value::as_str);
+                        ToolOutcome::ok(failure_content(via, message), data).with_facts(vec![
                             Fact::with_params(
                                 FactKey::HttpError,
                                 json!({ "reason": failure.reason() }),
@@ -689,6 +777,11 @@ impl Tool for HttpCheckTool {
                         ])
                     } else {
                         let status = data["status"].as_u64().unwrap_or(0);
+                        let summary = success_content(
+                            status,
+                            via,
+                            data.get("cf_mitigated").and_then(Value::as_str),
+                        );
                         let mut facts = vec![
                             Fact::with_params(FactKey::HttpStatusCode, json!({ "code": status })),
                             Fact::with_params(
@@ -710,7 +803,7 @@ impl Tool for HttpCheckTool {
                             facts.push(Fact::new(FactKey::HttpCaptchaRequired));
                         }
                         // 挑战只转述：不得据此判断 VPN 有没有生效。
-                        ToolOutcome::ok(success_content(status, via), data).with_facts(facts)
+                        ToolOutcome::ok(summary, data).with_facts(facts)
                     }
                 }
                 Err(error) => ToolOutcome::fail(error).with_changed(Changed::None),
@@ -727,6 +820,17 @@ struct Request {
 }
 
 fn parse_input(input: &Value) -> Result<Request, AivpnError> {
+    let Some(object) = input.as_object() else {
+        return Err(invalid_argument("参数必须是一个对象", "invalid_argument"));
+    };
+    for key in object.keys() {
+        if key != "url" && key != "timeout_ms" {
+            return Err(invalid_argument(
+                format!("不支持的参数 {key}"),
+                "unknown_argument",
+            ));
+        }
+    }
     let url = input
         .get("url")
         .and_then(Value::as_str)
@@ -737,12 +841,13 @@ fn parse_input(input: &Value) -> Result<Request, AivpnError> {
         None | Some(Value::Null) => DEFAULT_TIMEOUT_MS,
         Some(value) => value
             .as_u64()
-            .ok_or_else(|| invalid_url("timeout_ms 必须是整数"))?,
+            .ok_or_else(|| invalid_argument("timeout_ms 必须是整数", "invalid_timeout"))?,
     };
     if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
-        return Err(invalid_url(format!(
-            "timeout_ms 要在 {MIN_TIMEOUT_MS}–{MAX_TIMEOUT_MS} 之间"
-        )));
+        return Err(invalid_argument(
+            format!("timeout_ms 要在 {MIN_TIMEOUT_MS}–{MAX_TIMEOUT_MS} 之间"),
+            "invalid_timeout",
+        ));
     }
     Ok(Request {
         url: url.to_string(),
@@ -776,10 +881,11 @@ mod tests {
 
     impl FakeProbe {
         fn with_host(self, host: &str, ip: IpAddr) -> Self {
-            self.hosts
-                .lock()
-                .unwrap()
-                .insert(host.to_string(), vec![ip]);
+            self.with_hosts(host, vec![ip])
+        }
+
+        fn with_hosts(self, host: &str, ips: Vec<IpAddr>) -> Self {
+            self.hosts.lock().unwrap().insert(host.to_string(), ips);
             self
         }
 
@@ -853,17 +959,36 @@ mod tests {
         )
     }
 
+    fn error_parts(error: AivpnError) -> (String, String) {
+        (
+            error.code,
+            error
+                .details
+                .and_then(|details| details["reason"].as_str().map(str::to_string))
+                .unwrap_or_default(),
+        )
+    }
+
+    /// 用例直接指定直连路径：选路要读服务层的运行状态，测试替身没有状态。
     async fn check_error(probe: Arc<FakeProbe>, url: &str) -> (String, String) {
         let tool = tool_with(probe);
-        match tool.check(url, Duration::from_millis(DEFAULT_TIMEOUT_MS)).await {
+        let target = match parse_https_url(url) {
+            Ok(target) => target,
+            Err(error) => return error_parts(error),
+        };
+        match tool
+            .check_with_route(
+                url,
+                target,
+                Duration::from_millis(DEFAULT_TIMEOUT_MS),
+                Instant::now(),
+                Route::Direct,
+                "direct",
+            )
+            .await
+        {
             Ok(_) => panic!("应当被拒"),
-            Err(error) => (
-                error.code,
-                error
-                    .details
-                    .and_then(|details| details["reason"].as_str().map(str::to_string))
-                    .unwrap_or_default(),
-            ),
+            Err(error) => error_parts(error),
         }
     }
 
@@ -983,10 +1108,15 @@ mod tests {
                 ),
         );
         let tool = tool_with(probe);
+        let target = parse_https_url("https://public.example/start").unwrap();
         let value = tool
-            .check(
+            .check_with_route(
                 "https://public.example/start",
+                target,
                 Duration::from_millis(DEFAULT_TIMEOUT_MS),
+                Instant::now(),
+                Route::Direct,
+                "direct",
             )
             .await
             .unwrap()
@@ -1005,10 +1135,15 @@ mod tests {
                 .with_host("public.example", IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))),
         );
         let tool = tool_with(probe);
+        let target = parse_https_url("https://public.example/").unwrap();
         let value = tool
-            .check(
+            .check_with_route(
                 "https://public.example/",
+                target,
                 Duration::from_millis(DEFAULT_TIMEOUT_MS),
+                Instant::now(),
+                Route::Direct,
+                "direct",
             )
             .await
             .unwrap()
@@ -1016,6 +1151,7 @@ mod tests {
         assert!(value["status"].is_null(), "{value}");
         assert_eq!(value["tls_ok"], false, "{value}");
         assert_eq!(value["error"]["code"], "HTTP_CHECK_FAILED", "{value}");
+        assert_eq!(value["address_families"], json!(["ipv4"]), "{value}");
     }
 
     #[test]
@@ -1039,10 +1175,15 @@ mod tests {
         let validated = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
         let probe = Arc::new(FakeProbe::default().with_host("public.example", validated));
         let tool = tool_with(probe.clone());
+        let target = parse_https_url("https://public.example/").unwrap();
         let _ = tool
-            .check(
+            .check_with_route(
                 "https://public.example/",
+                target,
                 Duration::from_millis(DEFAULT_TIMEOUT_MS),
+                Instant::now(),
+                Route::Direct,
+                "direct",
             )
             .await
             .unwrap()
@@ -1081,14 +1222,36 @@ mod tests {
     #[test]
     fn the_content_says_which_path_was_measured() {
         assert_eq!(
-            success_content(200, Some("tunnel")),
+            success_content(200, Some("tunnel"), None),
             "网页返回 200（走 VPN）"
         );
-        assert_eq!(success_content(200, Some("direct")), "网页返回 200（直连）");
-        assert_eq!(failure_content(Some("tunnel")), "没访问成功（走 VPN）");
-        assert_eq!(failure_content(Some("direct")), "没访问成功（直连）");
+        assert_eq!(
+            success_content(200, Some("direct"), None),
+            "网页返回 200（直连）"
+        );
+        assert_eq!(
+            failure_content(Some("tunnel"), None),
+            "没访问成功（走 VPN）"
+        );
+        assert_eq!(
+            failure_content(Some("direct"), Some("等响应超时")),
+            "没访问成功（直连）：等响应超时"
+        );
         // `via` 缺失时保守按直连报，不假装走了隧道。
         assert_eq!(via_text(None), "直连");
+    }
+
+    /// 只有 `challenge` 才追加；其他 cf 值不追加。
+    #[test]
+    fn only_a_challenge_is_called_out_in_the_content() {
+        assert_eq!(
+            success_content(403, Some("tunnel"), Some("challenge")),
+            "网页返回 403（走 VPN）；站点要求人机验证"
+        );
+        assert_eq!(
+            success_content(200, Some("tunnel"), Some("managed")),
+            "网页返回 200（走 VPN）"
+        );
     }
 
     #[test]
@@ -1100,11 +1263,11 @@ mod tests {
         assert_eq!(route, Route::Proxy("http://127.0.0.1:7890".to_string()));
         assert_eq!(via, "tunnel");
 
-        // TUN 连接中：直连即可（流量在系统层被接管），但仍代表隧道那条路。
+        // TUN 连接中：进程直连但只 pin IPv4，仍代表隧道那条路。
         let (route, via) = route_from_status(&json!({
             "state": "running", "mode": "tun", "mixed_port": Value::Null
         }));
-        assert_eq!(route, Route::Direct);
+        assert_eq!(route, Route::Tun);
         assert_eq!(via, "tunnel");
 
         // 未连接：直连，并如实标注。
@@ -1118,5 +1281,137 @@ mod tests {
         }));
         assert_eq!(route, Route::Direct);
         assert_eq!(via, "direct");
+    }
+
+    /// TUN 不接管 IPv6：只有 AAAA 时立即失败，不发起请求、不等到超时。
+    #[tokio::test]
+    async fn a_tun_check_with_only_ipv6_fails_fast() {
+        let probe = Arc::new(
+            FakeProbe::default()
+                .with_hosts("v6.example", vec!["2606:4700::1".parse().unwrap()]),
+        );
+        let tool = tool_with(probe.clone());
+        let target = parse_https_url("https://v6.example/").unwrap();
+        let (value, failure) = tool
+            .check_with_route(
+                "https://v6.example/",
+                target,
+                Duration::from_millis(DEFAULT_TIMEOUT_MS),
+                Instant::now(),
+                Route::Tun,
+                "tunnel",
+            )
+            .await
+            .unwrap();
+        assert_eq!(failure, HttpFailure::Network);
+        assert!(value["status"].is_null(), "{value}");
+        assert_eq!(value["via"], "tunnel", "{value}");
+        assert_eq!(value["address_families"], json!(["ipv6"]), "{value}");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("TUN 模式下不接管 IPv6"),
+            "{value}"
+        );
+        assert!(probe.fetched().is_empty(), "纯 IPv6 不应发起请求");
+    }
+
+    /// 解析不到地址属于 HTTP_CHECK_FAILED（DNS 失败），不是 private_address。
+    #[tokio::test]
+    async fn an_empty_resolution_is_a_failed_check_not_a_private_address() {
+        let probe = Arc::new(FakeProbe::default().with_hosts("nowhere.example", vec![]));
+        let tool = tool_with(probe);
+        let target = parse_https_url("https://nowhere.example/").unwrap();
+        let (value, failure) = tool
+            .check_with_route(
+                "https://nowhere.example/",
+                target,
+                Duration::from_millis(DEFAULT_TIMEOUT_MS),
+                Instant::now(),
+                Route::Direct,
+                "direct",
+            )
+            .await
+            .unwrap();
+        assert_eq!(failure, HttpFailure::Network);
+        assert_eq!(value["error"]["code"], "HTTP_CHECK_FAILED", "{value}");
+        assert!(
+            value.get("address_families").is_none(),
+            "没解析到地址就不写族：{value}"
+        );
+    }
+
+    /// 直连两个族都 pin：IPv4 在前、IPv6 兜底（A 黑洞时 AAAA 仍有机会）。
+    #[tokio::test]
+    async fn direct_pins_ipv4_first_with_ipv6_as_fallback() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+        let v6: IpAddr = "2606:4700::1".parse().unwrap();
+
+        let probe = Arc::new(FakeProbe::default().with_hosts("mixed.example", vec![v6, v4]));
+        let tool = tool_with(probe.clone());
+        let target = parse_https_url("https://mixed.example/").unwrap();
+        let _ = tool
+            .check_with_route(
+                "https://mixed.example/",
+                target,
+                Duration::from_millis(DEFAULT_TIMEOUT_MS),
+                Instant::now(),
+                Route::Direct,
+                "direct",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            probe.seen()[0].1,
+            vec![v4, v6],
+            "IPv4 在前，IPv6 兜底"
+        );
+        assert_eq!(probe.seen()[0].2, Route::Direct);
+
+        let probe = Arc::new(FakeProbe::default().with_hosts("v6only.example", vec![v6]));
+        let tool = tool_with(probe.clone());
+        let target = parse_https_url("https://v6only.example/").unwrap();
+        let _ = tool
+            .check_with_route(
+                "https://v6only.example/",
+                target,
+                Duration::from_millis(DEFAULT_TIMEOUT_MS),
+                Instant::now(),
+                Route::Direct,
+                "direct",
+            )
+            .await
+            .unwrap();
+        assert_eq!(probe.seen()[0].1, vec![v6], "只有 AAAA 时用 IPv6");
+    }
+
+    /// 读不到运行状态不能默认直连：报 INTERNAL，不发起测量。
+    #[test]
+    fn a_missing_runtime_status_is_an_internal_error() {
+        let error = route_from_result(Err(anyhow::anyhow!("磁盘满了"))).unwrap_err();
+        assert_eq!(error.code, "INTERNAL");
+        assert_eq!(error.message, "读不到连接状态，稍后再试");
+    }
+
+    #[test]
+    fn parameters_are_strict() {
+        let error = match parse_input(&json!({
+            "url": "https://example.com/", "nope": 1
+        })) {
+            Ok(_) => panic!("多余参数必须被拒"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+        assert_eq!(error.details.unwrap()["reason"], "unknown_argument");
+
+        let error = match parse_input(&json!({
+            "url": "https://example.com/", "timeout_ms": 10
+        })) {
+            Ok(_) => panic!("非法超时必须被拒"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+        assert_eq!(error.details.unwrap()["reason"], "invalid_timeout");
     }
 }

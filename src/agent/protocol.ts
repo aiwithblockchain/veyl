@@ -609,7 +609,7 @@ export interface StageSelectPayload {
 /** AI 指路：打开设置并高亮某一段的某一行（events.md §4.25）。 */
 export interface SettingsPointPayload {
   contract_version: typeof CONTRACT_VERSION;
-  section: "ai" | "connection" | "account" | "advanced";
+  section: "ai" | "connection" | "advanced";
   row: string | null;
   emitted_at: string;
 }
@@ -635,6 +635,8 @@ export interface AskUserQuestionPayload {
   question_id: string;
   question: string;
   options: string[];
+  /** Host 指定的默认焦点下标；null/缺省表示无默认（取消卡落在「取消」）。 */
+  default_index?: number | null;
   /** 结构化提问的类型；普通提问没有该字段。 */
   kind?: string | null;
   /** kind = "core_upgrade_confirm" 时的明细（线格式 snake_case）。 */

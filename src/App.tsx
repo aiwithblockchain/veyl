@@ -1092,18 +1092,12 @@ export default function App() {
       }
       if (event.name === AGENT_EVENTS.settingsPoint) {
         const { section, row } = event.payload;
-        if (section === "account") {
-          // 账户已不是设置的一段：只留一层，先关设置再开账户。
-          setSettingsConsulting(false);
-          openAccount(row ?? undefined);
-        } else {
-          // 契约里叫 connection，界面内部叫 network。
-          const target: SettingsSection = section === "connection" ? "network" : section;
-          setSettingsSection(target);
-          setSettingsConsulting(false);
-          setSettingsPoint({ section: target, row: row ?? null, nonce: Date.now() });
-          setSettingsOpen(true);
-        }
+        // 契约里叫 connection，界面内部叫 network。
+        const target: SettingsSection = section === "connection" ? "network" : section;
+        setSettingsSection(target);
+        setSettingsConsulting(false);
+        setSettingsPoint({ section: target, row: row ?? null, nonce: Date.now() });
+        setSettingsOpen(true);
       }
       if (event.name === AGENT_EVENTS.nodeListChanged) {
         // 两边都用本地节点 id（nd_…）；拿 server_id 比会永远不命中。

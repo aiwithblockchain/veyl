@@ -71,7 +71,12 @@ fn proxy_pointer(entry: &Value) -> Option<String> {
     let server = entry
         .get("server")
         .and_then(Value::as_str)
-        .unwrap_or("127.0.0.1");
+        .map(str::trim)
+        .filter(|server| !server.is_empty());
+    // 地址缺失时不能编一个 127.0.0.1：那会被当成真实代理地址。
+    let Some(server) = server else {
+        return Some("已启用（地址未配置）".to_string());
+    };
     Some(match entry.get("port").and_then(Value::as_u64) {
         Some(port) => format!("{server}:{port}"),
         None => server.to_string(),
@@ -182,7 +187,22 @@ impl Tool for NetConfigGetTool {
                 let facts = net_config_facts(services, interface);
                 ToolOutcome::ok(summary, data).with_facts(facts)
             }
-            Err(error) => ToolOutcome::fail(tool_error(error)),
+            Err(error) => {
+                let mapped = tool_error(error);
+                // 平台不支持不是用户操作错误：正文要给出可替代的诊断路径。
+                if mapped.code == "UNSUPPORTED" {
+                    let mut summary = mapped.message.clone();
+                    if !summary.ends_with('。') {
+                        summary.push('。');
+                    }
+                    summary.push_str("当前平台不支持读取这些信息；可以用 DiagRun 做网络诊断。");
+                    let mut outcome = ToolOutcome::fail(mapped);
+                    outcome.summary = summary;
+                    outcome
+                } else {
+                    ToolOutcome::fail(mapped)
+                }
+            }
         };
         envelope::finish(ctx, "NetConfigGet", outcome)
     }
@@ -750,6 +770,20 @@ mod tests {
         );
         assert!(content.contains("默认接口：en0"), "{content}");
         assert!(content.contains("回环监听端口：2 个"), "{content}");
+    }
+
+    /// 启用了代理但地址缺失：不能编一个 127.0.0.1 当真实地址。
+    #[test]
+    fn an_enabled_proxy_without_a_server_is_named_as_unconfigured() {
+        let content = net_config_summary(&json!({
+            "proxies": [{
+                "service": "Wi-Fi",
+                "http": { "enabled": true, "server": null, "port": 7890 }
+            }],
+            "listeners": []
+        }));
+        assert!(content.contains("Wi-Fi 已启用（地址未配置）"), "{content}");
+        assert!(!content.contains("127.0.0.1"), "{content}");
     }
 
     #[test]

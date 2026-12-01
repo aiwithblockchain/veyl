@@ -360,14 +360,14 @@ describe("设置页 Esc 与输入法", () => {
 
 describe("settings-point（AI 指路）", () => {
   function point(
-    section: "ai" | "connection" | "account" | "advanced",
+    section: "ai" | "connection" | "advanced",
     row: string | null,
   ) {
     act(() => {
       (
         bridge as unknown as {
           pointSettingsDemo: (
-            section: "ai" | "connection" | "account" | "advanced",
+            section: "ai" | "connection" | "advanced",
             row: string | null,
           ) => void;
         }
@@ -396,15 +396,6 @@ describe("settings-point（AI 指路）", () => {
     await waitFor(() => expect(row.getAttribute("data-pointed")).toBeNull(), {
       timeout: 3000,
     });
-  }, 15_000);
-
-  it("指向账户时打开账户弹层，不打开设置，也不高亮任何行", async () => {
-    await readyApp();
-    point("account", null);
-
-    await screen.findByRole("dialog", { name: "账户" });
-    expect(screen.queryByRole("dialog", { name: "设置" })).toBeNull();
-    expect(document.querySelector('[data-pointed="true"]')).toBeNull();
   }, 15_000);
 
   it("高级里的行会先展开折叠块再高亮", async () => {
