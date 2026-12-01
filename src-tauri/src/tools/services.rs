@@ -531,6 +531,7 @@ impl VpnToolServices for NotWiredServices {
             "stale": false,
             "state": "not_running",
             "needs_admin_restart": false,
+            "registration": "unsupported",
         }))
     }
 

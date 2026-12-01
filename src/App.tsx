@@ -666,6 +666,28 @@ export default function App() {
     import.meta.env.VITE_MOCK === "1" || bridge.mode === "mock",
     runtimeAuthorityRef.current,
   );
+  // 启动预查：保存的模式已经是 Tun 时，只在「等批准」时弹一次授权引导。
+  // 未注册（not_registered / not_found）与 unsupported 都不拦：还没到可批准那一步，
+  // 注册在连接路径里完成；命令不存在或读取失败同样静默跳过。
+  const startupHelperCheckedRef = useRef(false);
+  useEffect(() => {
+    if (startupHelperCheckedRef.current) return;
+    const mode = vpn.activeConfig?.connect_mode;
+    if (!mode) return;
+    startupHelperCheckedRef.current = true;
+    if (mode !== "tun") return;
+    void (async () => {
+      try {
+        const info = await bridge.tunHelperInfo();
+        // 文件校验失败只能重装：去系统设置批准也修不好，不弹也不会拦。
+        if (info.registration === "requires_approval" && info.state !== "file_invalid") {
+          setHelperGuideOpen(true);
+        }
+      } catch {
+        // 预查失败不打扰用户。
+      }
+    })();
+  }, [vpn.activeConfig?.connect_mode, bridge]);
   // 就绪的服务器静默进全局池：详情页不再有连接入口，没人取凭据了。
   useServerNodePooling({
     servers: myServers.servers,
@@ -1987,6 +2009,24 @@ export default function App() {
     }
   };
 
+  /** 只有「等批准」才需要先弹引导：返回 true 表示已弹层，调用方不要切换。
+   *  `not_registered` / `not_found` / `unsupported` 都照常切换——注册发生在连接路径里，
+   *  此时系统设置里还没有可批准的东西，拦下来只会把用户导向空列表。 */
+  const tunHelperAwaitingApproval = async (): Promise<boolean> => {
+    try {
+      const info = await bridge.tunHelperInfo();
+      // 文件校验失败只能重装：去系统设置批准也修不好，照常切换。
+      if (info.registration !== "requires_approval" || info.state === "file_invalid") {
+        return false;
+      }
+      setHelperGuideOpen(true);
+      return true;
+    } catch {
+      // 连这条命令都没有（更旧的 Host）：预查不可用，不拦切换。
+      return false;
+    }
+  };
+
   const handleSetConnectMode = async (
     mode: ConfigConnectMode,
     options?: { onRestoring?: () => void },
@@ -2004,6 +2044,10 @@ export default function App() {
         actualMode: null,
         message: translate("app.needConfig"),
       };
+    }
+    if (mode === "tun" && (await tunHelperAwaitingApproval())) {
+      // 已经弹了授权引导、模式没动：用户取消后仍停在原模式，不算切换失败。
+      return { ok: true, restored: true, actualMode: config.connect_mode };
     }
     try {
       await bridge.configSetMode({ configId: config.config_id, mode });
@@ -3632,7 +3676,7 @@ export default function App() {
           };
         }}
         point={settingsPoint}
-        trapPaused={aiRequiredOpen}
+        trapPaused={helperGuideOpen || aiRequiredOpen}
         syncInterval={syncInterval ?? 360}
         syncIntervalUnsaved={syncIntervalUnsaved}
         onSyncIntervalChange={changeSyncInterval}

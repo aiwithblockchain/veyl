@@ -1531,6 +1531,7 @@ export const zh = {
   "tunHelper.latestWith": "已是最新（{version}）",
   "tunHelper.latest": "已是最新",
   "tunHelper.notRunning": "现在没有运行，连接时会自动启动。",
+  "tunHelper.awaitingApproval": "等你在系统设置里允许后台助手。",
   "tunHelper.updateDisconnect": "有更新，断开后自动完成。",
   "tunHelper.updateNextConnect": "有更新，下次连接时自动完成。",
   "tunHelper.unavailable": "暂时读不到后台组件状态。",

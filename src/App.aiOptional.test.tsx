@@ -868,6 +868,7 @@ describe("AI 入口双向闸门", () => {
       stale: false,
       state: "running",
       needsAdminRestart: false,
+      registration: "enabled",
     });
     render(<App />);
     await waitForShell();
@@ -901,6 +902,7 @@ describe("AI 入口双向闸门", () => {
       stale: false,
       state: "running",
       needsAdminRestart: false,
+      registration: "enabled",
     });
     render(<App />);
     await waitForShell();

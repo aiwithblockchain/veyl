@@ -162,6 +162,7 @@ function renderStartWithFailure(error: unknown) {
     stale: false,
     state: "not_running",
     needsAdminRestart: false,
+    registration: "enabled",
   } as never);
   vi.spyOn(bridge, "runtimeStart").mockRejectedValue(error);
   vi.spyOn(bridge, "runtimeStop").mockResolvedValue(undefined);
@@ -187,6 +188,7 @@ describe("TUN 启动成功后的界面状态", () => {
       stale: false,
       state: "running",
       needsAdminRestart: false,
+      registration: "enabled",
     } as never);
     vi.spyOn(bridge, "runtimeStart").mockImplementation(() => gate.promise as unknown as Promise<RuntimeStartResult>);
     vi.spyOn(bridge, "runtimeStop").mockResolvedValue(undefined);
@@ -239,6 +241,7 @@ describe("TUN 启动成功后的界面状态", () => {
       stale: false,
       state: "running",
       needsAdminRestart: false,
+      registration: "enabled",
     } as never);
     vi.spyOn(bridge, "runtimeStart").mockResolvedValue(startResult());
 
@@ -374,4 +377,137 @@ describe("TUN 启动成功后的界面状态", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
   }, 15_000);
+});
+
+describe("切到 Tun 前的后台助手预查", () => {
+  const PROXY_DETAIL: ConfigDetail = { ...DETAIL, connect_mode: "system_proxy" };
+  const PROXY_SUMMARY: ConfigSummary = { ...SUMMARY, connect_mode: "system_proxy" };
+
+  function prepare(
+    registration: "enabled" | "not_registered" | "requires_approval",
+    state: "not_running" | "file_invalid" = "not_running",
+  ) {
+    Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [PROXY_SUMMARY],
+      active_config_id: CONFIG_ID,
+    });
+    vi.spyOn(bridge, "configDetail").mockResolvedValue(PROXY_DETAIL);
+    vi.spyOn(bridge, "getRuntimeSnapshot").mockResolvedValue(null);
+    vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: "2026.11.1",
+      helperVersion: "2026.11.1",
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state,
+      needsAdminRestart: false,
+      registration,
+    } as never);
+    return {
+      setMode: vi.spyOn(bridge, "configSetMode").mockResolvedValue({
+        connect_mode: "tun",
+      } as never),
+    };
+  }
+
+  async function openConnectionSection(): Promise<HTMLButtonElement> {
+    fireEvent.click(await screen.findByRole("button", { name: t("activity.settings") }));
+    fireEvent.click(
+      await screen.findByRole("tab", { name: t("settings.tab.connection") }),
+    );
+    const tun = (await screen.findByRole("button", { name: t("stage.mode.tun") })) as HTMLButtonElement;
+    await waitFor(() => expect(tun.disabled).toBe(false));
+    return tun;
+  }
+
+  it("未获批准时弹引导，且不发起切换", async () => {
+    const { setMode } = prepare("requires_approval");
+    render(<App />);
+    const tun = await openConnectionSection();
+
+    fireEvent.click(tun);
+
+    expect(
+      await screen.findByRole("dialog", { name: t("helper.title") }),
+    ).toBeTruthy();
+    expect(setMode).not.toHaveBeenCalled();
+  });
+
+  it("已获批准时正常切换", async () => {
+    const { setMode } = prepare("enabled");
+    render(<App />);
+    const tun = await openConnectionSection();
+
+    fireEvent.click(tun);
+
+    await waitFor(() =>
+      expect(setMode).toHaveBeenCalledWith({ configId: CONFIG_ID, mode: "tun" }),
+    );
+  });
+
+  it("未注册时切换照常发起：只有等批准才拦", async () => {
+    const { setMode } = prepare("not_registered");
+    render(<App />);
+    const tun = await openConnectionSection();
+
+    fireEvent.click(tun);
+
+    await waitFor(() =>
+      expect(setMode).toHaveBeenCalledWith({ configId: CONFIG_ID, mode: "tun" }),
+    );
+    expect(screen.queryByRole("dialog", { name: t("helper.title") })).toBeNull();
+  });
+
+  it("文件校验失败时不弹引导，照常切换", async () => {
+    const { setMode } = prepare("requires_approval", "file_invalid");
+    render(<App />);
+    const tun = await openConnectionSection();
+
+    fireEvent.click(tun);
+
+    await waitFor(() =>
+      expect(setMode).toHaveBeenCalledWith({ configId: CONFIG_ID, mode: "tun" }),
+    );
+    expect(screen.queryByRole("dialog", { name: t("helper.title") })).toBeNull();
+  });
+
+  /** 启动预查用的是保存为 Tun 的配置，与切模式用例分开。 */
+  function prepareStartup(registration: "not_registered" | "requires_approval") {
+    Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [SUMMARY],
+      active_config_id: CONFIG_ID,
+    });
+    vi.spyOn(bridge, "configDetail").mockResolvedValue(DETAIL);
+    vi.spyOn(bridge, "getRuntimeSnapshot").mockResolvedValue(null);
+    return vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: "2026.11.1",
+      helperVersion: "2026.11.1",
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration,
+    } as never);
+  }
+
+  it("启动预查：未注册不弹引导", async () => {
+    const helper = prepareStartup("not_registered");
+    render(<App />);
+
+    await waitFor(() => expect(helper).toHaveBeenCalled());
+    // 预查是异步收尾：再让出一拍，确认没有迟到的弹层。
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.queryByRole("dialog", { name: t("helper.title") })).toBeNull();
+  });
+
+  it("启动预查：等批准时弹引导", async () => {
+    prepareStartup("requires_approval");
+    render(<App />);
+    expect(
+      await screen.findByRole("dialog", { name: t("helper.title") }),
+    ).toBeTruthy();
+  });
 });

@@ -1615,6 +1615,7 @@ export const en: Record<MessageKey, string> = {
   "tunHelper.latestWith": "Up to date ({version})",
   "tunHelper.latest": "Up to date",
   "tunHelper.notRunning": "Not running now; it starts automatically when you connect.",
+  "tunHelper.awaitingApproval": "Waiting for you to allow the background helper in System Settings.",
   "tunHelper.updateDisconnect": "An update is ready; it installs after you disconnect.",
   "tunHelper.updateNextConnect": "An update is ready; it installs on the next connection.",
   "tunHelper.unavailable": "Background helper status is unavailable right now.",

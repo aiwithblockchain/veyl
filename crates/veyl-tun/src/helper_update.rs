@@ -67,6 +67,10 @@ pub struct HelperInfo {
     pub stale: bool,
     pub state: HelperState,
     pub needs_admin_restart: bool,
+    /// SMAppService 注册态，取值同 `privilege::HelperStatus::as_str()`：
+    /// `enabled` / `requires_approval` / `not_registered` / `not_found` / `unsupported`。
+    /// 只读查询，不触发注册；非 macOS 恒为 `unsupported`。
+    pub registration: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -245,19 +249,22 @@ impl HelperUpdater {
                 stale: false,
                 state: HelperState::NotRunning,
                 needs_admin_restart: false,
+                registration: "unsupported".into(),
             }
         }
 
         #[cfg(target_os = "macos")]
         {
+            // 只读注册态：界面据此区分「待批准」与其他不可用状态。
+            let registration = crate::privilege::select().status().as_str().to_string();
             let Some(path) = Self::expected_helper_path() else {
-                return file_invalid();
+                return file_invalid(registration);
             };
             let expected = match macos::helper_file_build(&path) {
                 Ok(build) => build,
                 Err(detail) => {
                     log::warn!("helper 文件校验未通过（{}）：{detail}", path.display());
-                    return file_invalid();
+                    return file_invalid(registration);
                 }
             };
 
@@ -296,6 +303,7 @@ impl HelperUpdater {
                         stale,
                         state,
                         needs_admin_restart,
+                        registration: registration.clone(),
                     }
                 }
                 Err(error) => {
@@ -314,6 +322,7 @@ impl HelperUpdater {
                             HelperState::NotRunning
                         },
                         needs_admin_restart: start_failed || admin_required,
+                        registration,
                     }
                 }
             }
@@ -654,13 +663,14 @@ impl HelperUpdater {
 }
 
 #[cfg(target_os = "macos")]
-fn file_invalid() -> HelperInfo {
+fn file_invalid(registration: String) -> HelperInfo {
     HelperInfo {
         running_build: None,
         expected_build: String::new(),
         stale: false,
         state: HelperState::FileInvalid,
         needs_admin_restart: true,
+        registration,
     }
 }
 
@@ -1055,6 +1065,29 @@ mod tests {
         assert!(!cdhash_eq("aabb", ""));
     }
 
+    /// 注册态五个取值原样透出，界面按它区分「待批准」。
+    #[test]
+    fn helper_info_serializes_registration_verbatim() {
+        for registration in [
+            "enabled",
+            "requires_approval",
+            "not_registered",
+            "not_found",
+            "unsupported",
+        ] {
+            let info = HelperInfo {
+                running_build: None,
+                expected_build: "build".into(),
+                stale: false,
+                state: HelperState::NotRunning,
+                needs_admin_restart: false,
+                registration: registration.into(),
+            };
+            let value = serde_json::to_value(&info).unwrap();
+            assert_eq!(value["registration"], registration);
+        }
+    }
+
     /// 升级必须等 TUN 断开 5 秒，不能在连接期间换 helper。
     #[test]
     fn helper_upgrade_waits_for_disconnect_then_five_seconds() {
@@ -1216,6 +1249,7 @@ mod tests {
                 stale: true,
                 state: HelperState::Stale,
                 needs_admin_restart: false,
+                registration: "enabled".into(),
             }
         }
 
@@ -1359,6 +1393,7 @@ mod tests {
                 stale: false,
                 state: HelperState::Running,
                 needs_admin_restart: false,
+                registration: "enabled".into(),
             });
             // FakeBackend 走默认 acquire_lease：返回 Ok(None)，租约建立不起来。
             let (message, reason) = updater

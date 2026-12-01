@@ -181,6 +181,19 @@ function isHelperAdminFailure(error: unknown): boolean {
 }
 
 /**
+ * `helper_missing` 只在一种情况下值得引导：后台助手已注册、等用户在系统设置里批准。
+ * 读不到状态按否处理；文件校验失败只能重装，也不弹授权引导。
+ */
+async function helperAwaitingApproval(bridge: AgentBridge): Promise<boolean> {
+  try {
+    const info = await bridge.tunHelperInfo();
+    return info.registration === "requires_approval" && info.state !== "file_invalid";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 权限类失败按 reason 决定怎么引导。
  * `settings`：去系统设置允许后台助手，界面弹引导，不用 toast；
  * `retry`：只是这次没授权，普通提示再试一次。
@@ -191,6 +204,8 @@ type HelperPermissionOutcome = "settings" | "retry";
 
 const HELPER_PERMISSION_REASONS: Record<string, HelperPermissionOutcome> = {
   tun_denied: "settings",
+  // helper_missing 不能静态映射：连失败后再查一次注册状态，只有「等批准」才走引导。
+  helper_requires_approval: "settings",
   helper_admin_cancelled: "retry",
 };
 
@@ -782,6 +797,11 @@ export function useVpnSession(
       const reason = actionReason(err);
       // 后端把这代 start 作废（断开 / 换配置抢先）：静默收尾，不弹错误。
       if (reason === "cancelled") return { ok: true };
+      // helper_missing 原本只给一行错误；只有注册确实在等批准时才切成引导路径。
+      if (reason === "helper_missing" && (await helperAwaitingApproval(bridge))) {
+        if (stale()) return { ok: true };
+        return { ok: false, reason: "helper_requires_approval" };
+      }
       const permission = helperPermissionOutcome(reason);
       if (permission === "settings") {
         // 需要用户去系统里允许后台助手：交给调用方弹引导，不用 toast。

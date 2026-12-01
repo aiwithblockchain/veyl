@@ -53,6 +53,7 @@ function prepare(report: { recovery: ProxyRecovery | null } | null) {
     stale: false,
     state: "not_running",
     needsAdminRestart: false,
+    registration: "enabled",
   } as never);
   return vi.spyOn(bridge, "proxyRecoveryReport").mockResolvedValue(report as never);
 }

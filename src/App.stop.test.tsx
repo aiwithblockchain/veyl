@@ -172,6 +172,7 @@ function prepareBridge() {
     stale: false,
     state: "running",
     needsAdminRestart: false,
+    registration: "enabled",
   } as never);
   vi.spyOn(bridge, "runtimeStart").mockResolvedValue(startResult());
 }

@@ -111,6 +111,7 @@ function prepare(servers: MyServer[] = []) {
     stale: false,
     state: "not_running",
     needsAdminRestart: false,
+    registration: "enabled",
   } as never);
   vi.spyOn(bridge, "myServerCatalog").mockResolvedValue({
     regions: [{ id: "sgp1", name: "新加坡 1", continent: "asia" }],

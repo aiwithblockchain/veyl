@@ -176,6 +176,11 @@ function StatusLine({
   activeConnection: boolean;
 }) {
   const t = useT();
+  // 等批准优先于「未运行」：否则用户会以为只是没启动，不知道该去系统设置。
+  // 文件校验失败例外——授权帮不上忙，仍按重装建议显示。
+  if (info.registration === "requires_approval" && info.state !== "file_invalid") {
+    return <p className="tun-helper__status">{t("tunHelper.awaitingApproval")}</p>;
+  }
   switch (info.state) {
     case "running":
       return (
@@ -224,8 +229,13 @@ export function TunHelperRow({ controller, activeConnection }: RowProps) {
   const showAdmin = adminHint && available && !loading && info?.state !== "file_invalid";
   // 「已是最新」和「文件校验失败」不需要这个入口：前者没事可做，后者只能重装。
   // stale 也不给：它已经有「下次连接自动完成」的说明，再放跳转入口语义冲突。
+  // 等批准时必须给：用户只能去系统设置放行。
   const showSettings =
-    !loading && available && info !== null && ["not_running", "start_failed"].includes(info.state);
+    !loading &&
+    available &&
+    info !== null &&
+    (["not_running", "start_failed"].includes(info.state) ||
+      (info.registration === "requires_approval" && info.state !== "file_invalid"));
 
   return (
     <div className="settings-row settings-row--stack">

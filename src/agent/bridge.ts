@@ -548,6 +548,17 @@ export type TunHelperState =
   /** 后端给了未知取值：只读展示，不提供动作。 */
   | "unknown";
 
+/**
+ * 后台助手的注册状态：决定「连接全部流量」前是否要先让用户去系统设置批准。
+ * 旧 Host 不返回该字段，归一化为 `unsupported`。
+ */
+export type TunHelperRegistration =
+  | "enabled"
+  | "requires_approval"
+  | "not_registered"
+  | "not_found"
+  | "unsupported";
+
 export interface TunHelperInfo {
   runningBuild: string | null;
   /** 人读的版本号（旧 helper 不返回时为 null）；界面只显示这个，不显示构建哈希。 */
@@ -556,6 +567,8 @@ export interface TunHelperInfo {
   stale: boolean;
   state: TunHelperState;
   needsAdminRestart: boolean;
+  /** 注册状态；`requires_approval` 表示等用户在系统设置里批准。 */
+  registration: TunHelperRegistration;
 }
 
 export interface TunHelperRestartResult {

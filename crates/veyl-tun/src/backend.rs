@@ -337,7 +337,7 @@ pub fn unsupported_platform_error() -> TunError {
 #[cfg(target_os = "macos")]
 mod macos {
     use std::sync::Arc;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::privilege::{app_location_hint, Registration};
@@ -347,6 +347,34 @@ mod macos {
     /// `start` 超时后核对真实状态的宽限：helper 可能只差几秒就完成。
     /// 超时不能直接判失败——2026-11-11 真机就是「界面报失败、隧道已经起来」。
     const TUN_START_RECONCILE: Duration = Duration::from_secs(10);
+
+    /// 批准授权后首次 `start` 可能撞上 daemon 尚未就绪：`Unavailable` 表示连接
+    /// 没建立、请求没发出去，重试是安全的。3 次尝试、间隔 250ms，总耗时 < 1 秒。
+    const START_RETRY_ATTEMPTS: u32 = 3;
+    const START_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+
+    /// `start` 的短重试接缝：只重试 `Unavailable`。
+    /// `Server` / `Interrupted` / `Protocol` 一律不重试——
+    /// 它们表示请求可能已经送达，重发会撞上 helper 的「正在启动」而不是补一条新连接。
+    fn call_start_with_retry<T, F>(mut call: F) -> Result<T, XpcError>
+    where
+        F: FnMut() -> Result<T, XpcError>,
+    {
+        let mut attempt = 1;
+        loop {
+            match call() {
+                Err(XpcError::Unavailable(detail)) if attempt < START_RETRY_ATTEMPTS => {
+                    log::debug!(
+                        "XPC start 连接未建立（第 {attempt}/{START_RETRY_ATTEMPTS} 次），{}ms 后重试：{detail}",
+                        START_RETRY_INTERVAL.as_millis()
+                    );
+                    std::thread::sleep(START_RETRY_INTERVAL);
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
+    }
 
     /// 把现有 XPC 通道与 SMAppService 注册包成契约后端。
     pub struct MacXpcBackend {
@@ -372,12 +400,15 @@ mod macos {
         }
 
         fn start(&self, config: &str) -> Result<StartReply, TunError> {
-            match xpc::call_with_timeout(
-                mach_service(),
-                "start",
-                Some(config.as_bytes()),
-                TUN_REPLY_DEADLINE_START,
-            ) {
+            let reply = call_start_with_retry(|| {
+                xpc::call_with_timeout(
+                    mach_service(),
+                    "start",
+                    Some(config.as_bytes()),
+                    TUN_REPLY_DEADLINE_START,
+                )
+            });
+            match reply {
                 Ok(Reply::Started {
                     pid,
                     clash_addr,
@@ -653,6 +684,57 @@ mod macos {
             assert_eq!(error.code, TunErrorCode::TransportError);
             assert_eq!(error.code.ui_reason(), "tun_start_failed");
             assert_eq!(error.detail.unwrap()["local_code"], "transport_error");
+        }
+
+        /// 批准后首次 start：连接没建立（Unavailable）要短重试，第二次成功就用它。
+        #[test]
+        fn start_retries_once_when_the_connection_is_not_established() {
+            let mut calls = 0;
+            let result = call_start_with_retry(|| {
+                calls += 1;
+                if calls == 1 {
+                    Err(XpcError::Unavailable("connection invalid".into()))
+                } else {
+                    Ok("started")
+                }
+            });
+            assert_eq!(result.unwrap(), "started");
+            assert_eq!(calls, 2);
+        }
+
+        /// 三次都 Unavailable 才放弃，最终仍走 helper_missing 的映射。
+        #[test]
+        fn start_gives_up_after_three_unavailable_attempts() {
+            let mut calls = 0;
+            let result: Result<(), _> = call_start_with_retry(|| {
+                calls += 1;
+                Err(XpcError::Unavailable("no daemon".into()))
+            });
+            assert!(matches!(result, Err(XpcError::Unavailable(_))));
+            assert_eq!(calls, START_RETRY_ATTEMPTS);
+            let error = map_xpc_error(result.unwrap_err());
+            assert_eq!(error.code, TunErrorCode::HelperMissing);
+        }
+
+        /// 请求可能已送达的错误不重试：重发会撞上 helper 的「正在启动」。
+        #[test]
+        fn start_does_not_retry_server_or_transport_errors() {
+            for reply in [
+                XpcError::Server {
+                    code: "config_forbidden".into(),
+                    message: "不允许远程引用".into(),
+                },
+                XpcError::Interrupted("connection interrupted".into()),
+                XpcError::Protocol("garbage".into()),
+            ] {
+                let mut calls = 0;
+                let result: Result<(), _> = call_start_with_retry(|| {
+                    calls += 1;
+                    Err(reply.clone())
+                });
+                assert!(result.is_err());
+                assert_eq!(calls, 1, "非 Unavailable 错误不能重试");
+            }
         }
     }
 }

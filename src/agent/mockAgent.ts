@@ -49,6 +49,7 @@ import type {
   SyncIntervalMinutes,
   TrialStatusData,
   TunHelperInfo,
+  TunHelperRegistration,
   TunHelperRestartResult,
   TunHelperState,
   TunProbeData,
@@ -115,6 +116,14 @@ const HELPER_STATES: TunHelperState[] = [
   "stale",
   "start_failed",
   "file_invalid",
+];
+
+const HELPER_REGISTRATIONS: TunHelperRegistration[] = [
+  "enabled",
+  "requires_approval",
+  "not_registered",
+  "not_found",
+  "unsupported",
 ];
 
 /** mock 通道固定出口 IP，方便自动化断言。 */
@@ -1634,6 +1643,11 @@ export class MockAgentBridge implements AgentBridge {
     const active = this.runtime.state === "running" || this.runtime.state === "degraded";
     const forced = HELPER_STATES.find((item) => item === mode) ?? null;
     const state: TunHelperState = this.helperState ?? forced ?? (active ? "running" : "not_running");
+    // 浏览器演示默认「已注册已批准」；要演练授权引导可设 veyl.mock.helper.registration。
+    const registration =
+      HELPER_REGISTRATIONS.find(
+        (item) => item === mockFlag("veyl.mock.helper.registration"),
+      ) ?? "enabled";
     return {
       runningBuild: state === "running" ? "2026.11.1" : state === "stale" ? "2026.10.2" : null,
       helperVersion: state === "running" ? "2026.11.1" : state === "stale" ? "2026.10.2" : null,
@@ -1641,6 +1655,7 @@ export class MockAgentBridge implements AgentBridge {
       stale: state === "stale",
       state,
       needsAdminRestart: mockFlag("veyl.mock.helper.admin") === "1",
+      registration,
     };
   }
 

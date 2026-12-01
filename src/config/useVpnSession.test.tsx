@@ -394,6 +394,7 @@ function makeStartBridge(
       stale: needsAdmin,
       state: needsAdmin ? ("stale" as const) : ("running" as const),
       needsAdminRestart: needsAdmin,
+      registration: "enabled" as const,
     })),
   } as unknown as AgentBridge;
 }
@@ -548,7 +549,7 @@ describe("连接前告知后台组件授权", () => {
     expect(isHelperPermissionReason("user_cancelled")).toBe(false);
   });
 
-  it("组件缺失不算权限问题：原因照旧带回，但不弹引导", async () => {
+  it("组件缺失且没有等批准：原因照旧带回，但不弹引导", async () => {
     const bridge = makeStartBridge("tun", {
       runtimeStart: async () => {
         throw {
@@ -599,6 +600,69 @@ describe("连接前告知后台组件授权", () => {
     expect(result_?.reason).toBe("helper_file_invalid");
     expect(result_?.message).toContain("重新安装");
   });
+
+  it("helper_missing 且后台助手在等批准：切成授权引导", async () => {
+    const bridge = makeStartBridge("tun", {
+      runtimeStart: async () => {
+        throw {
+          code: "PRECONDITION_FAILED",
+          message: "安装后台助手失败",
+          details: { reason: "helper_missing" },
+        };
+      },
+    });
+    (bridge as unknown as { tunHelperInfo: unknown }).tunHelperInfo = vi.fn(async () => ({
+      runningBuild: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running" as const,
+      needsAdminRestart: false,
+      registration: "requires_approval" as const,
+    }));
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.activeConfig).not.toBeNull());
+
+    let result_: ActionResult | undefined;
+    await act(async () => {
+      result_ = await result.current.start();
+    });
+
+    // 原因换成引导路径的决定项，界面据此弹「允许后台助手」。
+    expect(result_).toEqual({ ok: false, reason: "helper_requires_approval" });
+    expect(isHelperPermissionReason(result_?.reason)).toBe(true);
+    expect(bridge.tunHelperInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it("helper_missing 但文件校验失败：即使注册在等批准也不弹引导", async () => {
+    const bridge = makeStartBridge("tun", {
+      runtimeStart: async () => {
+        throw {
+          code: "PRECONDITION_FAILED",
+          message: "后台组件文件不可用，请重新安装 Veyl。",
+          details: { reason: "helper_missing" },
+        };
+      },
+    });
+    (bridge as unknown as { tunHelperInfo: unknown }).tunHelperInfo = vi.fn(async () => ({
+      runningBuild: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "file_invalid" as const,
+      needsAdminRestart: false,
+      registration: "requires_approval" as const,
+    }));
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.activeConfig).not.toBeNull());
+
+    let result_: ActionResult | undefined;
+    await act(async () => {
+      result_ = await result.current.start();
+    });
+
+    expect(result_?.ok).toBe(false);
+    expect(result_?.reason).toBe("helper_missing");
+    expect(isHelperPermissionReason(result_?.reason)).toBe(false);
+  });
 });
 
 describe("点击后立即反馈", () => {
@@ -609,6 +673,7 @@ describe("点击后立即反馈", () => {
       stale: needsAdmin,
       state: needsAdmin ? ("stale" as const) : ("running" as const),
       needsAdminRestart: needsAdmin,
+      registration: "enabled" as const,
     };
   }
 

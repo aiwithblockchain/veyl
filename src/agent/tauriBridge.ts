@@ -91,6 +91,7 @@ import type {
   StoredSessionSummary,
   SyncIntervalMinutes,
   TunHelperInfo,
+  TunHelperRegistration,
   TunHelperRestartResult,
   TunHelperState,
   TunProbeData,
@@ -615,6 +616,14 @@ const HELPER_STATES: TunHelperState[] = [
   "file_invalid",
 ];
 
+const HELPER_REGISTRATIONS: TunHelperRegistration[] = [
+  "enabled",
+  "requires_approval",
+  "not_registered",
+  "not_found",
+  "unsupported",
+];
+
 function normalizeHelperInfo(raw: {
   running_build?: unknown;
   helper_version?: unknown;
@@ -622,8 +631,12 @@ function normalizeHelperInfo(raw: {
   stale?: unknown;
   state?: unknown;
   needs_admin_restart?: unknown;
+  registration?: unknown;
 }): TunHelperInfo {
   const state = HELPER_STATES.find((item) => item === raw.state) ?? "unknown";
+  // 旧 Host 没有这个字段：按 unsupported 处理，不抛错。
+  const registration =
+    HELPER_REGISTRATIONS.find((item) => item === raw.registration) ?? "unsupported";
   return {
     runningBuild: typeof raw.running_build === "string" && raw.running_build ? raw.running_build : null,
     helperVersion:
@@ -633,6 +646,7 @@ function normalizeHelperInfo(raw: {
     stale: raw.stale === true,
     state,
     needsAdminRestart: raw.needs_admin_restart === true,
+    registration,
   };
 }
 
@@ -2524,6 +2538,7 @@ export class TauriAgentBridge implements AgentBridge {
         stale?: unknown;
         state?: unknown;
         needs_admin_restart?: unknown;
+        registration?: unknown;
       }>("tun_helper_info"),
     );
   }

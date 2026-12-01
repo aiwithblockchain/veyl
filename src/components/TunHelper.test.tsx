@@ -18,6 +18,7 @@ function helperInfo(state: TunHelperState, extra: Partial<TunHelperInfo> = {}): 
     stale: state === "stale",
     state,
     needsAdminRestart: false,
+    registration: "enabled",
     ...extra,
   };
 }
@@ -110,6 +111,22 @@ describe("TunHelperRow", () => {
     harness(helperInfo("file_invalid", { needsAdminRestart: true }));
     expect(await screen.findByText("文件校验失败，重新安装 Veyl 可以修复。")).toBeTruthy();
     expect(screen.queryByText(/会请求一次系统授权/)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("等批准时状态写「等你批准」，并给系统设置入口", async () => {
+    harness(helperInfo("not_running", { registration: "requires_approval" }));
+    expect(
+      await screen.findByText("等你在系统设置里允许后台助手。"),
+    ).toBeTruthy();
+    // 不能显示成「未运行」：用户会以为只是没启动。
+    expect(screen.queryByText("现在没有运行，连接时会自动启动。")).toBeNull();
+    expect(screen.getByRole("button", { name: "打开系统设置" })).toBeTruthy();
+  });
+
+  it("文件校验失败时即使注册在等批准，也只给重装建议", async () => {
+    harness(helperInfo("file_invalid", { registration: "requires_approval" }));
+    expect(await screen.findByText("文件校验失败，重新安装 Veyl 可以修复。")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
