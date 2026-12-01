@@ -1,7 +1,7 @@
 # 统一真机验收清单（agent 0.1.11）
 
 > 日期：2026-12-01（首次执行）
-> 状态：**首轮完成**。dev 节点 `srv_dR3X39PiJs4ZfTtdsbukKA`（sfo3，`134.199.218.19`）已完成阶段 A、B 与 D1/D2-IPv4/D4/D6/D7 主要项；D5、D3 与 D7 剩余项按单测覆盖或前提关闭。仅剩 IPv6 重入网（缺 IPv6 节点）与生产迁移/部署未做。
+> 状态：**首轮完成**。dev 节点 `srv_dR3X39PiJs4ZfTtdsbukKA`（sfo3，`134.199.218.19`）已完成阶段 A、B 与 D1/D2-IPv4/D4/D6/D7 主要项；D5、D3 与 D7 剩余项按单测覆盖或前提关闭。生产已完成迁移与发布（`61ac3eec`）。仅剩 IPv6 重入网（缺 IPv6 节点）未覆盖。
 > 汇总自：`cert-renewal-review.md`、`enroll-identity-review.md`、`desired-state-review.md`、`rotation-review.md`、`port-service-review.md`、`singbox-lifecycle-review.md`、`observability-selfhealing-review.md`
 > 版本：agent 0.1.11（已发布 `agent-v0.1.11`）
 
@@ -108,7 +108,7 @@
 - [x] 账目复核：首发 442.8 MB 与控制面一致；失败演练未产生误扣。
 - [x] 全量条目回填：本文件为验收记录的唯一来源，模块文档不再单独标注。
 - [x] 对外措辞：只引用本文件所列已通过项，不笼统称「已验证可用」。
-- [ ] **生产发布**：尚未执行。`wrangler.jsonc` 顶层（生产）已固定 agent 0.1.11 与新 sha，**必须先在生产 D1 应用 `0021_servers_ipv6.sql` 再部署 worker**，否则建机 UPDATE 会因缺列失败。
+- [x] **生产发布**：2026-12-01 完成。生产 D1 先导出备份（`/tmp/prod-backup-before-0021.sql`），再应用 `0021_servers_ipv6.sql` 与 `0022_referral.sql`；随后部署 worker `61ac3eec`（agent 0.1.11 + 新 sha256）。冒烟：`servers` 含 `ipv6` 列，worker 根路径与 `/v1/catalog` 均 200。生产业务表为空（账户/服务器/订单/流水均为 0），未做重建，按与 dev 相同的升级逻辑处理。
 
 ---
 
