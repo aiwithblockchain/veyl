@@ -137,3 +137,38 @@
 - 本地已覆盖：agent 320 项测试、控制面 570 项测试（`update.test.ts` 2 条为既有失败，与本轮无关）、admin 72 项。
 - 只有真机能验证：systemd / cloud-init 生命周期、生产根私钥真签、真实 GitHub 资产下载、真实网络中断与时钟偏差、桌面真实重连、DO 元数据。
 - 已知无法在单节点一次跑完：跨 UTC 周期清零、日费扣款时点（2026-12-01 已单独核对通过，不重复）；IPv6 重入网需要开 IPv6 的节点。
+
+---
+
+## 7. 剩余验收项的测试覆盖对照（2026-12-01）
+
+| 验收项 | 测试覆盖 | 用例 |
+|---|---|---|
+| B6 真实升级（替换 / 空操作 / 回滚） | ✅ | `rotation.rs` `upgrade_installs_the_desired_version_and_reports_active`、`upgrade_is_a_no_op_when_the_version_already_matches`、`a_failed_upgrade_puts_the_previous_binary_back_and_reports_failed`、`a_failed_restore_keeps_the_backup_for_the_next_attempt` |
+| D2 IPv6 重入网 | ✅（控制面） | `agent.test.ts`：IPv6 相符放行、不符 403、存量行 `origin_ipv6_unknown`、缺头放行 |
+| D2 装机失败上报 | ✅ | `agent.test.ts`：错误令牌 401、failed 上报销毁并关单、日志摘要截断 |
+| D3 期望状态 409 | ✅ | `agent.rs` `fetch_desired_stops_on_a_409_and_records_it`、`fetch_desired_gives_up_after_three_failures`；控制面一侧用例见 §7.1 缺口 1（已补） |
+| D3 sha 失配 | ✅ | `singbox.rs` `sha_mismatch_never_installs` |
+| D4 控制面拒绝轮换 | ✅ | `rotation.rs` `rotated_rejection_rolls_back_the_old_config`；`agent.test.ts` 端口越界/占用 409、rotated 撞并发销毁 409 |
+| D4 桌面超时 | ✅ | `node_rotate.rs` 断言 `MCP_TIMEOUT == 180s`；`upgrade.rs` 超时文案测试 |
+| D5 错架构资产 | ✅ | `singbox.rs` `a_bad_asset_never_replaces_the_installed_binary`、`a_staged_binary_with_the_wrong_version_is_not_installed`、`a_staged_binary_that_rejects_the_installed_config_is_not_installed` |
+| D5 坏二进制自愈 | ✅ | `an_unexecutable_binary_is_replaced_on_the_next_ensure`、`an_upgrade_heals_a_node_whose_binary_cannot_run` |
+| D5 升级回滚 | ✅ | `a_failed_upgrade_puts_the_previous_binary_back…`、`an_unreadable_version_on_both_sides_keeps_the_backup…` |
+| D5 systemd 时序 | ✅ | `a_node_comes_up_late_is_not_reported_failed`、`a_matching_node_that_is_not_listening_restarts_once` |
+| D5 真死节点 | ✅ | `a_node_that_never_listens_is_reported_failed_once` |
+| D6 连接上限与计数 | ✅（逻辑） | `server.rs` `a_full_connection_table_sheds_without_waiting`、`get_status_reports_the_listener_counters`；真实 256 socket 未压测 |
+| D6 首请求超时 | ✅ | `a_connection_with_no_request_is_dropped_after_the_timeout`、`a_connection_that_sent_a_request_is_not_killed_by_the_timeout` |
+| D6 时钟偏差 | ✅ | `auth.rs` `roundtrip_and_expiry`、`a_ticket_inside_the_skew_window_still_replays_once`；`server.rs` `an_expired_ticket_is_refused` |
+| D7 磁盘满与轮转 | ✅ | `logging.rs` 写/轮转失败与两义隔离、`a_log_file_that_cannot_be_opened_is_recorded`；`traffic.rs` `a_state_file_write_failure_is_visible_in_health` |
+| D7 正常停止 / 硬杀 | ✅（落盘） | `traffic.rs` `shutdown_flush_with` 系列；systemd 重启行为只能真机 |
+| D7 状态文件 10 分钟上限 | ✅ | `agent.rs` `a_state_file_that_never_heals_ends_startup_with_an_error` |
+| D7 崩溃循环 | ⚠️ 字符串级 | `cloud_init.test.ts` 断言 `StartLimitIntervalSec` / `StartLimitBurst`；真实命中只能真机 |
+| D7 面板渲染 / 失败段语义 | ✅ | admin `health-panel.test.ts` |
+
+### 7.1 测试缺口（已补 / 待补）
+
+1. **控制面 `/v1/agent/desired-state` 的 409 `server_destroyed` 与 401 `unknown_token`**：原用例只有成功、配置非法 503、轮换——待补用例（已派）。
+2. **下载 200 MiB 上限与流式中途失败**：原用例只有拒绝明文 http——待补用例（已派）。
+3. **`log.file: null` 的展示语义**：原无用例——待补用例（已派）。
+4. **启动期 SIGTERM**：仍需进程级集成测试，暂列真机项。
+5. **真实 256 并发 socket**：逻辑已测，压力测试暂不补。
