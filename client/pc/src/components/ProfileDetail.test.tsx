@@ -233,5 +233,7 @@ describe("配置详情的连接入口", () => {
       name: "测速",
     }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
+    // 禁用的按钮要说明原因，否则点了像是没反应。
+    expect(screen.getByText("连接后可测速")).toBeTruthy();
   });
 });

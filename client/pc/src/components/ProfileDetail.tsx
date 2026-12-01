@@ -393,6 +393,9 @@ export function ProfileDetail({
                   {nodes.length} 个节点{connected ? " · 点一行即可切换" : ""}
                 </p>
                 <div className="nodes__actions">
+                  {connected ? null : (
+                    <span className="nodes__hint">连接后可测速</span>
+                  )}
                   <button
                     type="button"
                     className={`nodes__probe${
