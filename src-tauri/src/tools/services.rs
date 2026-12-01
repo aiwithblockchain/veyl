@@ -159,7 +159,6 @@ pub trait VpnToolServices: Send + Sync {
     async fn runtime_status(&self) -> anyhow::Result<Value>;
     async fn runtime_start(&self, config_id: Option<String>) -> anyhow::Result<Value>;
     async fn runtime_stop(&self, force: bool) -> anyhow::Result<Value>;
-    async fn runtime_restart(&self, reason: Option<String>) -> anyhow::Result<Value>;
     async fn runtime_logs(&self, lines: u32, level: Option<String>) -> anyhow::Result<Value>;
 
     /// 免费节点 7 天试用状态。只读，不触发到期清理。
@@ -484,10 +483,6 @@ impl VpnToolServices for NotWiredServices {
 
     async fn runtime_stop(&self, _force: bool) -> anyhow::Result<Value> {
         not_wired("停止运行时")
-    }
-
-    async fn runtime_restart(&self, _reason: Option<String>) -> anyhow::Result<Value> {
-        not_wired("重启运行时")
     }
 
     async fn runtime_logs(&self, _lines: u32, _level: Option<String>) -> anyhow::Result<Value> {
@@ -3889,10 +3884,9 @@ pub struct WiredServices {
     /// 5. `connect_inner` 换配置前停旧连接（经 `runtime_stop_inner`）
     /// 6. `stop_for_rebuild` 的 TUN 分支（经 `runtime_stop_inner`）
     /// 7. `stop_for_rebuild` 的代理分支（`manager.stop()` 前）
-    /// 8. `runtime_restart`（`manager.restart()` 前）
-    /// 9. `route_set_mode` 接管未确认后的回滚（只包 `tun.stop()` 那一次）
-    /// 10. `repair_restore_direct`（关代理 → 停运行时 → 删明文配置整段）
-    /// 11. `force_reset_network` 的停 TUN + 停运行时两步（经 `reset_stop_everything`）
+    /// 8. `route_set_mode` 接管未确认后的回滚（只包 `tun.stop()` 那一次）
+    /// 9. `repair_restore_direct`（关代理 → 停运行时 → 删明文配置整段）
+    /// 10. `force_reset_network` 的停 TUN + 停运行时两步（经 `reset_stop_everything`）
     ///
     /// **不参与代数**：`lifecycle` 退出清理（进程要没了，没有并发启动可误导）、
     /// 以及本次启动自己的回滚（`rollback_proxy_after_enable_failure` /
@@ -5876,17 +5870,6 @@ impl VpnToolServices for WiredServices {
         // 而是记一笔意图把那次重建取代（契约 §4.0.1 `user_disconnected`）。
         let _ops = self.lock_runtime_ops().await?;
         self.runtime_stop_inner(force).await
-    }
-
-    async fn runtime_restart(&self, _reason: Option<String>) -> anyhow::Result<Value> {
-        let _ops = self.lock_runtime_ops().await?;
-        self.bump_runtime_epoch();
-        let status = self
-            .manager
-            .restart()
-            .await
-            .map_err(|e| svc_error(e.code(), e))?;
-        serde_json::to_value(status).map_err(|e| svc_error("INTERNAL", e))
     }
 
     async fn runtime_logs(&self, lines: u32, _level: Option<String>) -> anyhow::Result<Value> {

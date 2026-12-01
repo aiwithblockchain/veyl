@@ -159,7 +159,6 @@ pub fn vpn_tools(services: Arc<dyn VpnToolServices>) -> Vec<Box<dyn Tool>> {
     let server_catalog = services.server_catalog();
     vec![
         Box::new(runtime::RuntimeStatusTool::new(Arc::clone(&services))),
-        Box::new(runtime::RuntimeRestartTool::new(Arc::clone(&services))),
         Box::new(runtime::RuntimeLogsTool::new(Arc::clone(&services))),
         Box::new(core::CoreListVersionsTool::new(Arc::clone(&services))),
         // CoreInstall 已移除；CoreUpgrade 只做「检查 → 确认卡 → 调用 core_upgrade」，

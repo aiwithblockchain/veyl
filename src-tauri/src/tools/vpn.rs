@@ -61,19 +61,7 @@ impl Tool for VpnConnectTool {
                         args: json!({}),
                     })
             }
-            Err(error) => {
-                let changed = connect_failure(&error);
-                ToolOutcome::fail(
-                    AivpnError::new("UPSTREAM_ERROR", error.to_string())
-                        .with_details(json!({ "hint": "换一个同地区节点，或运行 DiagRun 诊断" })),
-                )
-                .with_display(Vec::new(), changed)
-                .with_next(NextAction {
-                    label: "诊断一下".to_string(),
-                    tool: "DiagRun".to_string(),
-                    args: json!({}),
-                })
-            }
+            Err(error) => connect_failure_outcome(error),
         };
         envelope::finish(ctx, "VpnConnect", outcome)
     }
@@ -125,6 +113,55 @@ fn connect_failure(error: &anyhow::Error) -> Changed {
         Some("none") => Changed::None,
         _ => Changed::Unknown,
     }
+}
+
+/// 连接失败时把 `ServiceError` 的 code / retryable / details 原样交给模型：
+/// 全压成 `UPSTREAM_ERROR` 的话，「去批准助手」「先加节点」「组件不可用」就分不清了。
+fn connect_failure_outcome(error: anyhow::Error) -> ToolOutcome {
+    let changed = connect_failure(&error);
+    let Some(service) = error.downcast_ref::<ServiceError>() else {
+        return ToolOutcome::fail(
+            AivpnError::new("INTERNAL", error.to_string())
+                .with_details(json!({ "hint": "换一个同地区节点，或运行 DiagRun 诊断" })),
+        )
+        .with_display(Vec::new(), changed)
+        .with_next(NextAction {
+            label: "诊断一下".to_string(),
+            tool: "DiagRun".to_string(),
+            args: json!({}),
+        });
+    };
+    let mut mapped = AivpnError::new(&service.code, &service.message);
+    mapped.retryable = service.retryable;
+    // 技术类错误（START_TIMEOUT / EXITED）常带 runtime_log_tail：保留原键，只补通用下一步。
+    let mut details = service.details.clone();
+    match details.as_mut() {
+        None => details = Some(json!({ "hint": "换一个同地区节点，或运行 DiagRun 诊断" })),
+        Some(Value::Object(map)) if !map.contains_key("hint") => {
+            map.insert(
+                "hint".to_string(),
+                json!("换一个同地区节点，或运行 DiagRun 诊断"),
+            );
+        }
+        _ => {}
+    }
+    mapped.details = details;
+    let next = if service.code == "RUNTIME_NOT_INSTALLED" {
+        NextAction {
+            label: "检查后台组件版本".to_string(),
+            tool: "OpenSettings".to_string(),
+            args: json!({ "section": "advanced", "row": "advanced.core" }),
+        }
+    } else {
+        NextAction {
+            label: "诊断一下".to_string(),
+            tool: "DiagRun".to_string(),
+            args: json!({}),
+        }
+    };
+    ToolOutcome::fail(mapped)
+        .with_display(Vec::new(), changed)
+        .with_next(next)
 }
 
 /// 卡片上的事实。TUN 是否接管确不确认，由模型正文说；这里只给确定的机器值。
@@ -364,6 +401,76 @@ mod tests {
             connect_failure(&with(Some("unknown"))),
             Changed::Unknown
         );
+    }
+
+    /// 连接失败要把 ServiceError 的 code / details 原样带出去，别再压成 UPSTREAM_ERROR。
+    #[test]
+    fn a_connect_failure_keeps_the_service_code_and_details() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".to_string(),
+            message: "先添加节点".to_string(),
+            retryable: false,
+            details: Some(json!({ "reason": "no_config" })),
+        });
+        let outcome = connect_failure_outcome(error);
+        assert!(!outcome.ok);
+        let reported = outcome.error.as_ref().unwrap();
+        assert_eq!(reported.code, "PRECONDITION_FAILED");
+        assert_eq!(reported.message, "先添加节点");
+        assert!(!reported.retryable);
+        assert_eq!(reported.details.as_ref().unwrap()["reason"], "no_config");
+        assert_eq!(outcome.next_actions.len(), 1);
+        assert_eq!(outcome.next_actions[0].tool, "DiagRun");
+    }
+
+    /// 运行时没装不是「诊断一下」能解决的：直接带到高级设置的后台组件行。
+    #[test]
+    fn a_missing_runtime_points_at_the_core_row() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "RUNTIME_NOT_INSTALLED".to_string(),
+            message: "后台组件不可用".to_string(),
+            retryable: false,
+            details: None,
+        });
+        let outcome = connect_failure_outcome(error);
+        assert_eq!(
+            outcome.error.as_ref().unwrap().code,
+            "RUNTIME_NOT_INSTALLED"
+        );
+        assert_eq!(outcome.next_actions.len(), 1);
+        assert_eq!(outcome.next_actions[0].tool, "OpenSettings");
+        assert_eq!(outcome.next_actions[0].label, "检查后台组件版本");
+        assert_eq!(outcome.next_actions[0].args["section"], "advanced");
+        assert_eq!(outcome.next_actions[0].args["row"], "advanced.core");
+    }
+
+    /// 非结构化错误没有码可保留：报 INTERNAL，也要给出下一步。
+    #[test]
+    fn an_unstructured_connect_failure_stays_internal_with_a_hint() {
+        let outcome = connect_failure_outcome(anyhow::anyhow!("boom"));
+        let reported = outcome.error.as_ref().unwrap();
+        assert_eq!(reported.code, "INTERNAL");
+        assert_eq!(
+            reported.details.as_ref().unwrap()["hint"],
+            "换一个同地区节点，或运行 DiagRun 诊断"
+        );
+        assert_eq!(outcome.next_actions.len(), 1);
+        assert_eq!(outcome.next_actions[0].tool, "DiagRun");
+    }
+
+    /// 带日志尾的 details 不能被 hint 顶掉：原键保留，只补 hint。
+    #[test]
+    fn technical_details_keep_their_keys_and_gain_a_hint() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "RUNTIME_EXITED".to_string(),
+            message: "后台组件退出".to_string(),
+            retryable: false,
+            details: Some(json!({ "runtime_log_tail": "panic: boom" })),
+        });
+        let outcome = connect_failure_outcome(error);
+        let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
+        assert_eq!(details["runtime_log_tail"], "panic: boom");
+        assert_eq!(details["hint"], "换一个同地区节点，或运行 DiagRun 诊断");
     }
 
     /// 服务成功返回的是 `RuntimeStatus`：没有 `system_proxy_restored`，文案也不能依赖它。

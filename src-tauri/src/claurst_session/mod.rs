@@ -2296,7 +2296,6 @@ mod prompt_tests {
             "VpnConnect",
             "VpnDisconnect",
             "RuntimeStatus",
-            "RuntimeRestart",
             "CoreUpgrade",
             "NodeSwitch",
             "ConfigDetail",

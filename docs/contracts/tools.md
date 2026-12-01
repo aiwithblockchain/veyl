@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.51.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。**
+> 契约版本：`3.53.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。3.52.0 运行时与连接类：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（`installed` = `version`/`state`，`available` = `version`/`channel`/`license`，删掉未实现字段）；`RuntimeLogs` 一律说「后台组件日志」；`NodeSwitch` 补 `runtime_switch_failed` 两个子原因与「不重试」口径；`VpnConnect` 的 `TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`；`RuntimeStatus` 删掉 `next_actions` 表。工具面仍为 36。3.53.0 删除 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 组合重复；该命令从未注册，服务层一并删除），工具面 36 → 35。**
 >
-> ⚠️ 本文件 3.51.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.53.0 落地的工具面是 **35 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；3.53.0 再删 `RuntimeRestart`（36 → 35；`runtime_restart` 从未注册，服务层一并删除）；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -72,7 +72,6 @@ pub struct ToolResult {
 | 工具 | `content` 至少包含 |
 |---|---|
 | `RuntimeStatus` | 状态（中文）、后台组件版本与来源、出口 IP（未知写「还没测到」） |
-| `RuntimeRestart` | 最终状态；停止时系统代理是否已恢复 |
 | `RuntimeLogs` | 行数 + 脱敏后的日志正文；为空时说明为空 |
 | `CoreListVersions` | 当前生效版本、已安装版本、可安装版本 |
 | `CoreUpgrade` | 当前版本、目标版本、是否已开始、何时生效 |
@@ -110,7 +109,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.51.0";
+  contract_version: "3.53.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -293,7 +292,7 @@ type CallSource = "ui" | "agent";
 
 ```ts
 // src/components/toolDisplay.ts（设计文档里也称 TOOL_DISPLAY）
-export const TOOL_COPY: Record<string, ToolCopy>;   // 键集合必须与 §3 的 36 个工具名完全相等
+export const TOOL_COPY: Record<string, ToolCopy>;   // 键集合必须与 §3 的 35 个工具名完全相等
 ```
 
 进行中 / 兜底的静态文案来自这张表；完成与失败的具体文案、`changed` 来自 `tool-call-end.display`（`events.md` §3.4）。映射表必须**双向**相等：少一个名字，新工具就会露出原始名；多一个名字，说明工具已删除但文案还在。`AskUserQuestion` 是 36 个之一，但**渲染层必须跳过它的工具行**——提问由 `ask-user-question` 的问答浮层承担，两处说同一件事是重复。
@@ -329,43 +328,42 @@ export const TOOL_COPY: Record<string, ToolCopy>;   // 键集合必须与 §3 �
 | # | 模型可见名 | Rust 类型 | 用途 | PermissionLevel | 风险 |
 |---|---|---|---|---|---|
 | 1 | `RuntimeStatus` | `RuntimeStatusTool` | 运行时状态快照 | `ReadOnly` | 只读 |
-| 2 | `RuntimeRestart` | `RuntimeRestartTool` | 重启运行时进程 | `Write` | 中 |
-| 3 | `RuntimeLogs` | `RuntimeLogsTool` | 拉取脱敏日志 | `ReadOnly` | 只读 |
-| 4 | `CoreListVersions` | `CoreListVersionsTool` | 已安装/可安装版本 | `ReadOnly` | 只读 |
-| 5 | `CoreUpgrade` | `CoreUpgradeTool` | 检查并安装运行时更新（有确认点） | `Execute` | 高 |
-| 6 | `CatalogSearch` | `CatalogSearchTool` | 查询**远端**节点目录（不含本地导入） | `ReadOnly` | 只读 |
-| 7 | `ConfigDetail` | `ConfigDetailTool` | 一套配置的节点集、DNS、布局 | `ReadOnly` | 只读 |
-| 8 | `ConfigUpdate` | `ConfigUpdateTool` | 编辑配置（名称 / DNS / 节点集） | `Write` | 中 |
-| 9 | `NodeImport` | `NodeImportTool` | 从链接 / 粘贴文本 / 手动填写一次性导入节点（`source` 枚举） | `Write` | 中 |
-| 10 | `NodeSwitch` | `NodeSwitchTool` | 切换某套配置的当前节点 | `Execute` | 中 |
-| 11 | `NodeProbe` | `NodeProbeTool` | 测试单个节点连通性（D6） | `Write` | 中（探测只读；探不通时会停已停机销毁的隧道，2.45.2） |
-| 12 | `VpnConnect` | `VpnConnectTool` | 连接 + 设置系统代理 / TUN | `Execute` | 高 |
-| 13 | `VpnDisconnect` | `VpnDisconnectTool` | 断开 + 恢复系统代理 | `Write` | 中 |
-| 14 | `DiagRun` | `DiagRunTool` | 一键诊断 | `ReadOnly` | 只读 |
-| 15 | `JobGet` | `JobGetTool` | 查询长任务 | `ReadOnly` | 只读 |
-| 16 | `NetConfigGet` | `NetConfigGetTool` | 读取系统代理 / DNS / 路由 / 监听端口 | `ReadOnly` | 只读 |
-| 17 | `NetRepair` | `NetRepairTool` | 受限修复：恢复直连 / 刷 DNS / 只改 Veyl 自己的代理 | `Execute` | 高 |
-| 18 | `CatalogRefresh` | `CatalogRefreshTool` | 刷新免费节点（`veyl` 种子或 `community` 公开免费） | `Write` | 中 |
-| 19 | `DefaultProfileStatus` | `DefaultProfileStatusTool` | 免费节点、公开免费与我的服务器刷新的只读状态 | `ReadOnly` | 只读 |
-| 20 | `RouteGet` | `RouteGetTool` | 分流模式与生效状态 | `ReadOnly` | 只读 |
-| 21 | `RouteSetMode` | `RouteSetModeTool` | 切换分流模式（A↔B 热切） | `Execute` | 中 |
-| 22 | `IssueReport` | `IssueReportTool` | 生成问题报告文件夹（两阶段，仅写固定目录） | `Write` | 低（只写桌面报告目录） |
-| 23 | `SetUserRegion` | `SetUserRegionTool` | 记录用户所在地区（AI 唯一写入路径） | `Write` | 低（只写本地设置） |
-| 24 | `MyServers` | `MyServersTool` | 我的服务器列表与状态（只读） | `ReadOnly` | 只读 |
-| 25 | `ConfigSetMode` | `ConfigSetModeTool` | 在线切换接管方式（Tun 模式 ↔ Proxy 模式，**会断开重连**） | `Execute` | 高 |
-| 26 | `OpenSettings` | `OpenSettingsTool` | 打开设置并指向某段/某行（**不改值**） | `ReadOnly` | 只读 |
-| 27 | `MyServerFailure` | `MyServerFailureTool` | 某台服务器创建失败的详情与订单事件 | `ReadOnly` | 只读 |
-| 28 | `StageSelect` | `StageSelectTool` | 把地区/规格选进新建节点舞台（**只改界面选择**） | `Write` | 低（不建机、不扣费） |
-| 29 | `ServerOptions` | `ServerOptionsTool` | 建机目录：地区与套餐的 id / 名称 / 日价（只读） | `ReadOnly` | 只读 |
-| 30 | `HttpCheck` | `HttpCheckTool` | 访问一个网页地址，只读状态码与 Cloudflare 挑战标记 | `ReadOnly` | 只读 |
-| 31 | `NodeRotateCredentials` | `NodeRotateCredentialsTool` | 更换某台服务器的连接密码（**有确认点**，会重启节点） | `Execute` | 高 |
-| 32 | `submit_issue_to_public_wall` | `SubmitIssueToPublicWallTool` | 把问题发到公开问题墙（**有确认点**，提交即公开） | `Write` | 中（公开可见） |
-| 33 | `read_public_issue_wall` | `ReadPublicIssueWallTool` | 搜索 / 读取问题墙与运营答复（**无需登录**） | `ReadOnly` | 只读 |
-| 34 | `AskUserQuestion` | （Claurst 内置；`AskUserQuestionGuard` 包装） | 向用户提问 | `None` | 低 |
-| 35 | `MyServerWallet` | `MyServerWalletTool` | 读账户余额（最近一次快照） | `ReadOnly` | 只读 |
-| 36 | `LlmProviders` | `LlmProvidersTool` | 列出 AI 服务商并可选测试连接（永不返回 Key） | `ReadOnly` | 只读 |
+| 2 | `RuntimeLogs` | `RuntimeLogsTool` | 拉取脱敏日志 | `ReadOnly` | 只读 |
+| 3 | `CoreListVersions` | `CoreListVersionsTool` | 已安装/可安装版本 | `ReadOnly` | 只读 |
+| 4 | `CoreUpgrade` | `CoreUpgradeTool` | 检查并安装运行时更新（有确认点） | `Execute` | 高 |
+| 5 | `CatalogSearch` | `CatalogSearchTool` | 查询**远端**节点目录（不含本地导入） | `ReadOnly` | 只读 |
+| 6 | `ConfigDetail` | `ConfigDetailTool` | 一套配置的节点集、DNS、布局 | `ReadOnly` | 只读 |
+| 7 | `ConfigUpdate` | `ConfigUpdateTool` | 编辑配置（名称 / DNS / 节点集） | `Write` | 中 |
+| 8 | `NodeImport` | `NodeImportTool` | 从链接 / 粘贴文本 / 手动填写一次性导入节点（`source` 枚举） | `Write` | 中 |
+| 9 | `NodeSwitch` | `NodeSwitchTool` | 切换某套配置的当前节点 | `Execute` | 中 |
+| 10 | `NodeProbe` | `NodeProbeTool` | 测试单个节点连通性（D6） | `Write` | 中（探测只读；探不通时会停已停机销毁的隧道，2.45.2） |
+| 11 | `VpnConnect` | `VpnConnectTool` | 连接 + 设置系统代理 / TUN | `Execute` | 高 |
+| 12 | `VpnDisconnect` | `VpnDisconnectTool` | 断开 + 恢复系统代理 | `Write` | 中 |
+| 13 | `DiagRun` | `DiagRunTool` | 一键诊断 | `ReadOnly` | 只读 |
+| 14 | `JobGet` | `JobGetTool` | 查询长任务 | `ReadOnly` | 只读 |
+| 15 | `NetConfigGet` | `NetConfigGetTool` | 读取系统代理 / DNS / 路由 / 监听端口 | `ReadOnly` | 只读 |
+| 16 | `NetRepair` | `NetRepairTool` | 受限修复：恢复直连 / 刷 DNS / 只改 Veyl 自己的代理 | `Execute` | 高 |
+| 17 | `CatalogRefresh` | `CatalogRefreshTool` | 刷新免费节点（`veyl` 种子或 `community` 公开免费） | `Write` | 中 |
+| 18 | `DefaultProfileStatus` | `DefaultProfileStatusTool` | 免费节点、公开免费与我的服务器刷新的只读状态 | `ReadOnly` | 只读 |
+| 19 | `RouteGet` | `RouteGetTool` | 分流模式与生效状态 | `ReadOnly` | 只读 |
+| 20 | `RouteSetMode` | `RouteSetModeTool` | 切换分流模式（A↔B 热切） | `Execute` | 中 |
+| 21 | `IssueReport` | `IssueReportTool` | 生成问题报告文件夹（两阶段，仅写固定目录） | `Write` | 低（只写桌面报告目录） |
+| 22 | `SetUserRegion` | `SetUserRegionTool` | 记录用户所在地区（AI 唯一写入路径） | `Write` | 低（只写本地设置） |
+| 23 | `MyServers` | `MyServersTool` | 我的服务器列表与状态（只读） | `ReadOnly` | 只读 |
+| 24 | `ConfigSetMode` | `ConfigSetModeTool` | 在线切换接管方式（Tun 模式 ↔ Proxy 模式，**会断开重连**） | `Execute` | 高 |
+| 25 | `OpenSettings` | `OpenSettingsTool` | 打开设置并指向某段/某行（**不改值**） | `ReadOnly` | 只读 |
+| 26 | `MyServerFailure` | `MyServerFailureTool` | 某台服务器创建失败的详情与订单事件 | `ReadOnly` | 只读 |
+| 27 | `StageSelect` | `StageSelectTool` | 把地区/规格选进新建节点舞台（**只改界面选择**） | `Write` | 低（不建机、不扣费） |
+| 28 | `ServerOptions` | `ServerOptionsTool` | 建机目录：地区与套餐的 id / 名称 / 日价（只读） | `ReadOnly` | 只读 |
+| 29 | `HttpCheck` | `HttpCheckTool` | 访问一个网页地址，只读状态码与 Cloudflare 挑战标记 | `ReadOnly` | 只读 |
+| 30 | `NodeRotateCredentials` | `NodeRotateCredentialsTool` | 更换某台服务器的连接密码（**有确认点**，会重启节点） | `Execute` | 高 |
+| 31 | `submit_issue_to_public_wall` | `SubmitIssueToPublicWallTool` | 把问题发到公开问题墙（**有确认点**，提交即公开） | `Write` | 中（公开可见） |
+| 32 | `read_public_issue_wall` | `ReadPublicIssueWallTool` | 搜索 / 读取问题墙与运营答复（**无需登录**） | `ReadOnly` | 只读 |
+| 33 | `AskUserQuestion` | （Claurst 内置；`AskUserQuestionGuard` 包装） | 向用户提问 | `None` | 低 |
+| 34 | `MyServerWallet` | `MyServerWalletTool` | 读账户余额（最近一次快照） | `ReadOnly` | 只读 |
+| 35 | `LlmProviders` | `LlmProvidersTool` | 列出 AI 服务商并可选测试连接（永不返回 Key） | `ReadOnly` | 只读 |
 
-> 3.43.0 工具总数是 **36**：删掉 `DeepseekSetupKey` / `DeepseekSaveKey`（38 → 36）。更早的总数变化：3.32.0 第 5 组收口（3.31.0 新增 `MyServerWallet` 36 → 37、3.32.0 新增 `LlmProviders` 37 → 38）；3.30.0 删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`（38 → 36）并让 `ConfigUpdate` 去掉 `routing_mode`；3.29.0 的 `CatalogOptions` 改名 `ServerOptions`、3.27.0 删三个旧分流工具（43 → 40）、3.28.0 合并节点写入三工具（40 → 38）都仍有效。本节序号只是清单编号，§4 的章节号是稳定引用。
+> 3.43.0 工具总数是 **36**：删掉 `DeepseekSetupKey` / `DeepseekSaveKey`（38 → 36）。更早的总数变化：3.32.0 第 5 组收口（3.31.0 新增 `MyServerWallet` 36 → 37、3.32.0 新增 `LlmProviders` 37 → 38）；3.30.0 删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`（38 → 36）并让 `ConfigUpdate` 去掉 `routing_mode`；3.29.0 的 `CatalogOptions` 改名 `ServerOptions`、3.27.0 删三个旧分流工具（43 → 40）、3.28.0 合并节点写入三工具（40 → 38）都仍有效；3.53.0 删 `RuntimeRestart`（36 → 35）。本节序号只是清单编号，§4 的章节号是稳定引用。
 
 > `AskUserQuestion` 的 schema 与执行由 `claurst-tools` 提供；Veyl 用 `AskUserQuestionGuard` 包装（description 末尾加一行约束、校验 `options` 为字符串数组并过滤空白项），其余委托内置实现（§4.22）。它不是新工具：`name()` 仍是 `AskUserQuestion`，不占额外工具名额。**3.29.0 更正**：旧文「Veyl 不重写这个工具」与实现不符，实际是「不重写，但包装并补约束」。
 
@@ -382,7 +380,6 @@ export const TOOL_COPY: Record<string, ToolCopy>;   // 键集合必须与 §3 �
 let server_catalog = services.server_catalog();
 let tools: Vec<Box<dyn Tool>> = vec![
     Box::new(RuntimeStatusTool::new(rt.clone())),
-    Box::new(RuntimeRestartTool::new(rt.clone(), proxy.clone())),
     Box::new(RuntimeLogsTool::new(rt.clone())),
     Box::new(CoreListVersionsTool::new(installer.clone())),
     Box::new(CoreUpgradeTool::new(installer.clone())),
@@ -465,14 +462,7 @@ P1 移除审批后，`VpnConnect` 直接执行：它会修改系统代理，不�
 - 运行时安装不由 AI 触发（`CoreInstall` 已移除）：**不得**建议用户「先安装运行时」；需要处理时指向「设置 › 高级 › 更新与诊断 › 连接程序」。
 - **描述与文案（3.44.0）**：描述首行只承诺「连接状态、版本、来源、健康、出口 IP」；一律说「后台组件」，不出现 sing-box、运行时或进程名。
 
-`next_actions`：
-
-| 当前状态 | 建议动作 |
-|---|---|
-| `idle` | `VpnConnect`（池里已有节点时）/ `NodeImport`（`source = "url" / "text" / "manual"`，空池时） |
-| `running` | `VpnDisconnect` |
-| `failed` | `DiagRun` |
-| `starting` / `restarting` / `stopping` | 空 |
+- **不返回 `next_actions`（3.52.0）**：该字段只服务 UI，当前 UI 不依赖；界面用 `display.facts`，模型用 `content`。
 
 错误：`RUNTIME_*` 透传；`INTERNAL`。
 
@@ -484,7 +474,7 @@ P1 移除审批后，`VpnConnect` 直接执行：它会修改系统代理，不�
 
 - 连接：用 `VpnConnect`（会设置系统代理 / TUN，语义完整）。
 - Host 命令 `runtime_start` **保留给界面**，bridge 方法不变；这条命令的错误码与超时仍见 `commands.md` §7.1。
-- 工具侧不再有「只起运行时、不设置代理」的入口；`RuntimeRestart` 保留，仅用于重启后台组件。
+- 工具侧不再有「只起运行时、不设置代理」的入口；3.53.0 起 `RuntimeRestart` 也已删除（见 §4.4）。
 
 ---
 
@@ -498,34 +488,13 @@ P1 移除审批后，`VpnConnect` 直接执行：它会修改系统代理，不�
 
 ---
 
-### 4.4 `RuntimeRestart`
+### 4.4 `RuntimeRestart`（已删除，3.53.0）
 
-```json
-{
-  "type": "object",
-  "properties": {
-    "reason": { "type": "string", "maxLength": 120 }
-  },
-  "additionalProperties": false
-}
-```
+**`RuntimeRestart` 从 AI 工具集移除，不保留别名。** 它与 `VpnDisconnect` + `VpnConnect` 组合重复：恢复异常状态或应用配置变更都走一次重连即可，模型没有单独「重启」的需要；多一个入口只会让它绕过 `VpnConnect` 的连接语义。
 
-`data`：
-
-```ts
-type RuntimeRestartData = {
-  state: RuntimeState;
-  pid: number;
-  restarted_at: string;
-};
-```
-
-- `idle` 时只启动后台组件，不设置系统代理；用户要连接请用 `VpnConnect`。
-- **描述叫法（3.42.0）**：工具描述写「重启后台组件」，不出现 sing-box、运行时或进程名。
-- **`content` 固定句（3.44.0）**：成功写「后台组件已重启。」
-- `starting` / `restarting` 时返回 `RUNTIME_BUSY`。
-
-错误：`RUNTIME_BUSY`、`TIMEOUT`（`details.reason = "runtime_busy"`：运行期操作锁等待超时——重建或另一次运行期操作正在跑，这次没排到；不是重启失败，可重试）。
+- 重启后的状态：用 `RuntimeStatus` 读。
+- Host 侧没有 `runtime_restart` 命令，bridge 也没有对应方法；服务层方法已随工具删除。恢复异常或应用配置变更走 `VpnDisconnect` + `VpnConnect` 重连。
+- 旧 `RuntimeRestartData`（`state` / `pid` / `restarted_at`）随工具删除；`RuntimeStatus` 仍是状态的权威读取口。
 
 ---
 
@@ -553,6 +522,7 @@ type RuntimeLogsData = {
 ```
 
 - `content` 必须带脱敏后的日志正文（最多 `lines` 行），不能只写行数；为空时说明为空。
+- **文案叫法（3.52.0）**：`content` 一律说「后台组件日志」，不出现「运行时」「运行库」。
 
 脱敏规则见 `runtime.md` §5.6。
 
@@ -570,18 +540,14 @@ type RuntimeLogsData = {
 
 ```ts
 type InstalledRuntime = {
-  upstream_version: string;
-  state: "active" | "standby" | "quarantined";
-  installed_at: string;
-  path_hint: string;             // 只给目录名，不给绝对路径
+  version: string;
+  state: "active" | "installed" | "standby" | "quarantined" | "failed";
 };
 
 type AvailableRuntime = {
-  upstream_version: string;
-  platform: string;
-  arch: string;
-  size: number;
-  published_at: string;
+  version: string;
+  channel: string;
+  license: string;
 };
 
 type CoreListVersionsData = {
@@ -593,7 +559,7 @@ type CoreListVersionsData = {
 };
 ```
 
-- `content` 必须列出当前生效版本、已安装版本与可安装版本；只写数量不够。
+- `content` 必须列出当前生效版本、已安装版本与可安装版本；只写数量不够。**首行三态**（空串按无值处理）：`active_version` 有非空值 → 「当前生效：{version}」；无值且无安装记录 → 「当前生效：随包版本」；无值但有安装记录 → 「当前生效：没有激活版本（使用随包版本）」。
 - **路径与措辞（3.44.0）**：需要用户手动操作时写「设置 › 高级 › 更新与诊断 › 连接程序」；文案说「更新后台组件」，不出现「运行库」。
 
 > P1 清单内置在应用里，`manifest_source` 恒为 `bundled`；远程清单是 P2。
@@ -760,7 +726,7 @@ type VpnConnectData = RuntimeSnapshot & {
 ```
 
 ```ts
-// mode = "tun"：目前是单独手拼的一份窄对象，只有下面这些字段。
+// mode = "tun"：目前是单独手拼的一份窄对象，只有下面列出的这些字段（3.52.0 补 port_fallback / route_region / system_dns）。
 // **它不是 RuntimeSnapshot**：health / traffic / connections / latency_ms / node_latency_ms /
 // direct_ip / uptime_seconds 都不出现，读它们会拿到 undefined。
 // 这是已知缺口，等 TUN 接进 RuntimeManager 后统一；在此之前要查这些值请调 RuntimeStatus。
@@ -770,14 +736,17 @@ type TunConnectData = {
   mode: "tun";
   pid: number;
   mixed_port: null;
+  port_fallback: null;
   config_id: string;
   config_name: string;
   routing_mode: string;
   node_id: string;
   node_name: string;
   applied_route_revision: number | null;
+  route_region: string | null;
   connected_since: string;
   system_proxy_enabled: false;
+  system_dns: "tunnel" | "unchanged";
   tun_device_up: boolean;
   tun_default_route: boolean;
   exit_ip: null;
@@ -792,7 +761,7 @@ type TunConnectData = {
 
 1. 确保运行时可用；不可用 → `RUNTIME_NOT_INSTALLED`（**不自动安装、不自动下载**；`next_actions` 提示用户到设置页检查运行时版本）。
 2. 解析配置与节点。
-3. 生成配置 → `sing-box check`；`connection_mode = "tun"` 时先确认特权助手可用，否则 `PRECONDITION_FAILED`，`details.reason` 为 `tun_denied`（未批准 / 用户拒绝）或 `helper_missing`（未安装 / 安装失败 / 平台不支持，完整取值见 `commands.md` §7.1）。
+3. 生成配置 → `sing-box check`；`connection_mode = "tun"` 时先确认特权助手可用，否则返回顶层错误码 `tun_denied`（未批准 / 用户拒绝）/ `helper_missing`（未安装 / 安装失败 / 平台不支持）/ `tun_start_failed`（启动或接管失败），完整取值见 `commands.md` §7.1。
 4. 启动或热更新。
 5. 设置系统代理（`system_proxy` 模式；无确认点，直接执行）。
 6. 异步探测出口 IP（**不阻塞返回**；未测到时 `exit_ip` 为 `null`，后台测到后经健康事件推给 UI）。
@@ -814,9 +783,9 @@ type TunConnectData = {
 
 出口 IP 的探测方式：经本地 mixed 入站代理发一次 HTTP 请求，响应体必须是**合法 IP 字面量**才回填；门户页、错误串、`host:port`、多行内容一律丢弃，`exit_ip` 保持 `null`。探测失败只记日志，**不改运行时状态**。
 
-错误：`PRECONDITION_FAILED`、`NOT_FOUND`、`TIMEOUT`、`RUNTIME_CONFIG_INVALID`、`RUNTIME_PORT_UNAVAILABLE`、`UPSTREAM_ERROR`。
+失败保留服务层原码与 `details`；实际可能出现 `PRECONDITION_FAILED`（`no_config` / `no_nodes` 等）、`NOT_FOUND`、`TIMEOUT`、`RUNTIME_CONFIG_INVALID`、`RUNTIME_PORT_UNAVAILABLE`、`RUNTIME_NOT_INSTALLED`、`RUNTIME_BUSY`、`tun_denied`、`helper_missing`、`tun_start_failed`、`INTERNAL`。
 
-失败时的 `next_actions` 必须给出替代方案（同配置的其他节点 / `DiagRun`）。
+失败时的 `next_actions`：`RUNTIME_NOT_INSTALLED` → `OpenSettings { section: "advanced", row: "advanced.core" }`「检查后台组件版本」；其余失败 → `DiagRun`「诊断一下」。
 
 **无确认点**：直接修改系统代理或路由，没有确认卡。见 §2.1.1 的风险记录。
 
@@ -886,7 +855,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.51.0";
+  contract_version: "3.53.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -1023,7 +992,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.51.0";
+  contract_version: "3.53.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1303,7 +1272,7 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 
 工具实现与 schema 由 `claurst-tools` 提供（`crates/tools/src/lib.rs:109-116`）。Veyl 用 `AskUserQuestionGuard` 包一层：在 description 末尾加一行约束、校验 `options` 为字符串数组并过滤空白项，其余全部委托内置实现（`src-tauri/src/tools/mod.rs:51-98`）。**不改内置工具的 schema 与执行逻辑**。
 
-**它不是新工具**：`name()` 仍是 `AskUserQuestion`，与内置工具同名；§3 的 36 个工具名里有且只有 `AskUserQuestion` 这一个名字，包装不占额外名额。
+**它不是新工具**：`name()` 仍是 `AskUserQuestion`，与内置工具同名；§3 的 35 个工具名里有且只有 `AskUserQuestion` 这一个名字，包装不占额外名额。
 
 行为：
 
@@ -1460,7 +1429,10 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 - **「选中」不是「切换」**：模型不要为了「看看别的节点」调用本工具——那会真的改出口。
 - **`data` 带 `node_name`（3.44.0）**：服务层按当前配置 + `node_id` 查出节点名；查不到为 `null`。
 - **`content` 带名称（3.44.0）**：未变化 `当前节点「X」没有变化。`、已连接 `已切换到节点「X」（热切，连接未中断）。`、未连接 `已切换到节点「X」（未连接，下次连接生效）。`；名称缺失时退回旧文案。节点名只用于转述，不要念 `node_id`。
-- 热切换失败 → `PRECONDITION_FAILED / runtime_switch_failed`，`current_node_id` 不变。
+- 热切换失败 → `PRECONDITION_FAILED / runtime_switch_failed`，`current_node_id` 不变。按 `details.detail.reason` 处置（3.52.0）：
+  - `node_not_in_running_config`：连接后新增的节点还没进运行配置，重连一次即可用；**不重试、不自动重连**，转告用户「重新连接后再切」。
+  - `node_server_unresolved`：本次连接里该节点的服务器域名解析失败；建议换节点或检查网络，**不要重试**。
+  - **工具描述必须写这条口径**（两个子原因 + 不重试），否则模型会把一次可解释的拒绝当成故障反复重试。
 - 不要用 `VpnConnect` 表达切换：它没有 `node_id` 参数；换节点只走 `NodeSwitch`，未连接时不会启动 VPN。
 
 错误：`NOT_FOUND`、`PRECONDITION_FAILED`（`config_not_running` / `config_unknown` / `config_launching` / `runtime_switch_failed`）、`TIMEOUT`。
@@ -2453,6 +2425,25 @@ type LlmProvidersData = {
 
 ## 8. 变更记录
 
+### 3.53.0（未发布，2026-12-01：删除 `RuntimeRestart`）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 删除 AI 工具 `RuntimeRestart`（不保留别名）：它与 `VpnDisconnect` + `VpnConnect` 组合重复——恢复异常状态或应用配置变更都走一次重连，模型不需要单独的「重启」入口；多一个入口会绕过 `VpnConnect` 的连接语义。§3 工具表（工具面 **36 → 35**，序号顺延）、§3.1 注册清单、§1.2.1 的 `content` 验收行一并移除；§4.4 改为「已删除（3.53.0）」小节。Host 侧没有 `runtime_restart` 命令、bridge 也没有对应方法，服务层方法随工具一并删除（该命令从未注册） | 工具删除 | PMC 2026-12-01 |
+| 2 | §4.2 `RuntimeStart`（已删除）里「`RuntimeRestart` 保留」的旧句改为「3.53.0 起也已删除」；工具面总数以 §3 为准 | 文档收口 | 同上 |
+
+### 3.52.0（未发布，2026-12-01：运行时与连接类）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §4.6 `CoreListVersions`：`content` 首行三态（有值「当前生效：{version}」/ 无值且无安装记录「当前生效：随包版本」/ 无值但有安装记录「当前生效：没有激活版本（使用随包版本）」）；`data` 类型与实现对齐——`InstalledRuntime = { version, state }`（`state` 取值 `active` / `installed` / `standby` / `quarantined` / `failed`，按库 CHECK；实现目前只写前两种）、`AvailableRuntime = { version, channel, license }`，删掉未实现的 `upstream_version` / `installed_at` / `path_hint` / `platform` / `arch` / `size` / `published_at` | 类型对齐 | PMC 2026-12-01；实现 `services.rs::core_list_versions` |
+| 2 | §4.5 `RuntimeLogs`：`content` 一律说「后台组件日志」，不出现「运行时」「运行库」 | 文案口径 | 同上 |
+| 3 | §4.27 `NodeSwitch`：`runtime_switch_failed` 补 `details.detail.reason` 两个子原因与处置——`node_not_in_running_config`（连接后新增，重连一次即可用；不重试、不自动重连，转告用户）、`node_server_unresolved`（本次连接域名解析失败；建议换节点或检查网络，不重试）；并要求工具描述写死这条口径 | 语义补全 | 同上 |
+| 4 | §4.11 `VpnConnect` 的 `TunConnectData` 补实际返回字段 `port_fallback: null`、`route_region: string \| null`、`system_dns: "tunnel" \| "unchanged"`，「只有下面这些字段」的表述随之更新 | 字段补全 | 同上 |
+| 5 | §4.1 `RuntimeStatus`：删掉 `next_actions` 建议表，改为一句「本工具不返回 `next_actions`（只服务 UI，当前 UI 不依赖）；界面用 `display.facts`，模型用 `content`」 | 语义澄清 | 同上 |
+| 6 | 工具面仍为 **36** | 无变化 | — |
+| 7 | §4.11 `VpnConnect` 失败改为**保留服务层原码 / `retryable` / `details`**（不再压成 `UPSTREAM_ERROR`）：§4.11 错误行改为「失败保留服务层原码与 `details`」并补 `RUNTIME_NOT_INSTALLED` / `RUNTIME_BUSY` / `INTERNAL`；`next_actions` 明确为 `RUNTIME_NOT_INSTALLED` → `OpenSettings { section: "advanced", row: "advanced.core" }`「检查后台组件版本」、其余失败 → `DiagRun`「诊断一下」；`commands.md` §7.1 的错误口径同步；TUN 助手失败为顶层码 `tun_denied` / `helper_missing` / `tun_start_failed`（不是 `PRECONDITION_FAILED` 的子原因） | 错误语义 | PMC 2026-12-01；实现 `vpn.rs::connect_failure_outcome` |
+
 ### 3.51.0（未发布，2026-12-01：问题报告与问题墙）
 
 | # | 变更 | 类型 | 决议来源 |
@@ -2517,7 +2508,7 @@ type LlmProvidersData = {
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
 | 1 | 版本升到 `3.44.0`；§4.1 `RuntimeStatus`：schema 删死参数 `include_traffic`（改空对象）；描述首行只留「连接状态、版本、来源、健康、出口 IP」；`content` 状态映射为中文（idle→未连接 … failed→连接失败，未知原样），「运行时」改「后台组件」 | 接口收窄 / 内容口径 | 死参数无消费方；模型读英文状态无法直接转述 |
-| 2 | §4.4 `RuntimeRestart` 的成功 `content` 固定「后台组件已重启。」 | 内容口径 | 与统一叫法一致 |
+| 2 | §4.4 `RuntimeRestart`（3.53.0 起工具已删除）的成功 `content` 固定「后台组件已重启。」 | 内容口径 | 与统一叫法一致 |
 | 3 | §4.6 `CoreListVersions`：手动操作路径改「设置 › 高级 › 更新与诊断 › 连接程序」，「更新运行库」改「更新后台组件」；断言 content 不含「运行库」 | 文案 | 设置 IA 已改，旧路径点不到 |
 | 4 | §4.45 `CoreUpgrade`：description、成功 / 失败 / 取消文案与确认卡问题里的「运行库」全部改「后台组件」 | 文案 | 产品叫法统一 |
 | 5 | §4.8 `CatalogSearch` 的 `content` 每行补名称：`- {id} \| {name} \| {place} \| {protocol} \| {latency} \| {health}`，名称缺失或空写 `-` | 内容口径 | 描述承诺名称，content 却没给 |

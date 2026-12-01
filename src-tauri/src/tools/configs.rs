@@ -333,7 +333,11 @@ impl Tool for NodeSwitchTool {
 
     fn description(&self) -> &str {
         "切换当前配置的当前节点。未连接只改选择，不启动 VPN；\
-         已连接走 selector 热切，进程不重启、不断流。\n说节点名称，不说节点 ID。"
+         已连接走 selector 热切，进程不重启、不断流。\
+         已连接时若报 runtime_switch_failed，按错误信息处理：\
+         若说明这是连接后新增的节点，不要重试、不要自行重连，告诉用户重新连接一次就能用；\
+         若说明该节点服务器在本次连接里域名解析失败，建议换节点或检查网络，不要重试。\n\
+         说节点名称，不说节点 ID。"
     }
 
     fn permission_level(&self) -> PermissionLevel {

@@ -199,10 +199,6 @@ impl VpnToolServices for FakeServices {
         self.rec.record(format!("runtime_stop({force})"));
         Ok(self.data.clone())
     }
-    async fn runtime_restart(&self, reason: Option<String>) -> anyhow::Result<Value> {
-        self.rec.record(format!("runtime_restart({reason:?})"));
-        Ok(self.data.clone())
-    }
     async fn runtime_logs(&self, lines: u32, level: Option<String>) -> anyhow::Result<Value> {
         self.rec.record(format!("runtime_logs({lines},{level:?})"));
         Ok(self.data.clone())
@@ -639,7 +635,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.51.0",
+                env["contract_version"], "3.53.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -2078,9 +2074,6 @@ async fn service_failure_becomes_a_structured_error_with_next_actions() {
             Err(anyhow::anyhow!("磁盘满了"))
         }
         async fn runtime_stop(&self, _: bool) -> anyhow::Result<Value> {
-            Err(anyhow::anyhow!("磁盘满了"))
-        }
-        async fn runtime_restart(&self, _: Option<String>) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
         async fn runtime_logs(&self, _: u32, _: Option<String>) -> anyhow::Result<Value> {

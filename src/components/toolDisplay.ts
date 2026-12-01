@@ -91,13 +91,6 @@ export const TOOL_COPY: Record<string, ToolCopyKeys> = {
     "tool.advice.retryLater",
     true,
   ),
-  RuntimeRestart: entry(
-    "tool.RuntimeRestart.running",
-    "tool.RuntimeRestart.done",
-    "tool.RuntimeRestart.failed",
-    "tool.advice.retry",
-    false,
-  ),
   RuntimeLogs: entry(
     "tool.RuntimeLogs.running",
     "tool.RuntimeLogs.done",
