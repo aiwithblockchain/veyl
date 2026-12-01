@@ -3546,7 +3546,7 @@ body[data-resizing] {
 
 .first-run__submit:disabled {
   background: #E3E0D9;
-  color: var(--first-run-ink-3);
+  color: var(--first-run-ink-2);
   opacity: 1;
   cursor: not-allowed;
 }
@@ -3606,29 +3606,30 @@ body[data-resizing] {
   text-underline-offset: 3px;
 }
 
-/* 跳过入口单独一行，比链接更弱；ink-3 对画布约 5.2:1。 */
+/* 跳过入口：明确可见的次要按钮，但不铺满整行、不抢主按钮。 */
 .first-run__skip {
-  margin-top: 6px;
+  margin-top: 12px;
   display: flex;
   justify-content: center;
 }
 
 .first-run__skip button {
   min-height: 44px;
-  padding: 12px 0;
-  border: 0;
+  padding: 0 20px;
+  border: 1px solid rgba(20, 22, 28, 0.14);
+  border-radius: 10px;
   background: transparent;
-  color: var(--first-run-ink-3);
-  font-size: 12px;
+  color: var(--first-run-ink-2);
+  font-size: 13px;
+  font-weight: 500;
   line-height: 1.6;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
   cursor: pointer;
 }
 
 .first-run__skip button:hover {
-  color: var(--first-run-ink-2);
+  color: var(--first-run-ink);
+  border-color: rgba(20, 22, 28, 0.28);
+  background: rgba(20, 22, 28, 0.03);
 }
 
 .first-run__dots {
