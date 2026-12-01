@@ -1391,10 +1391,14 @@ export default function App() {
   };
 
   // 跳过 AI：只记「别再弹首启」，不展开右栏，也不发开场词。
+  // 跳过时右栏默认关闭，按用户这次的选择收起并持久化；右栏按钮仍可见可点。
   const skipOnboarding = () => {
     writeFlag(ONBOARDING_SKIPPED_KEY);
     setShowOnboarding(false);
     setOnboardingLoaded(true);
+    setPanelOpen(false);
+    panelOpenRef.current = false;
+    writePanelChoice(localStorage, false);
     void Promise.all([refreshDefaultProfile(), refreshAiStatus()]);
   };
 

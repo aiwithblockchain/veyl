@@ -207,6 +207,24 @@ describe("首启跳过", () => {
     await waitForShell();
     expect(screen.queryByLabelText("DeepSeek API Key")).toBeNull();
   }, 15_000);
+
+  it("宽屏跳过：右栏默认收起，按钮仍可展开配置引导", async () => {
+    setWidth(1600);
+    render(<App />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "我懂网络，不用 AI" }),
+    );
+    await waitForShell();
+
+    expect(
+      await screen.findByRole("button", { name: "展开助手" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("还没有配置 AI 服务")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "展开助手" }));
+    expect(await screen.findByText("还没有配置 AI 服务")).toBeTruthy();
+  }, 15_000);
 });
 
 describe("未配置 AI 的右栏", () => {
