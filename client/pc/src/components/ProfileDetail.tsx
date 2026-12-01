@@ -99,6 +99,24 @@ function formatUptime(seconds: number): string {
 }
 
 /** 速率：字节/秒 → B/s / KB/s / MB/s。没有数据时给一条横线。 */
+/**
+ * 窗口是否真的在用户眼前。
+ *
+ * 登录自启时窗口是隐藏的，webview 虽然还在跑，但在没人看的时候起一次测速内核
+ * 没有意义（还会占端口、跑网络）。等窗口露面再测。
+ */
+function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(
+    () => document.visibilityState !== "hidden",
+  );
+  useEffect(() => {
+    const onChange = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
+  return visible;
+}
+
 function useUptime(snapshot: ConnectionSnapshot | null): number {
   const base = snapshot?.state === "connected" ? (snapshot.uptime_seconds ?? 0) : 0;
   const startedAt = useRef(Date.now());
@@ -139,6 +157,7 @@ export function ProfileDetail({
   const connecting = state === "connecting";
   const disconnecting = state === "disconnecting";
   const uptime = useUptime(connection);
+  const pageVisible = usePageVisible();
   // 断开或换配置后，上一次的测速结果不再成立。
   useEffect(() => {
     if (!connected) setDelays({});
@@ -159,6 +178,7 @@ export function ProfileDetail({
   // 进入详情页自动测一次，与主客户端一致：每个配置在本次会话里只自动测一次。
   // 未连接时后端会用临时内核（probe）测，不需要先连接。
   useEffect(() => {
+    if (!pageVisible) return;
     if (nodes.length === 0) return;
     if (busy || connecting || disconnecting || testing) return;
     if (autoTested.current.has(profile.id)) return;
@@ -166,7 +186,7 @@ export function ProfileDetail({
     void testAll(true);
     // testAll 每次渲染都是新函数：靠 autoTested 守卫保证只跑一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile.id, nodes.length, busy, connecting, disconnecting, testing]);
+  }, [pageVisible, profile.id, nodes.length, busy, connecting, disconnecting, testing]);
   // 未连接时也要显示用户选过哪个节点（后端会把它带在快照里）。
   const currentNode =
     connection?.selected_node ??

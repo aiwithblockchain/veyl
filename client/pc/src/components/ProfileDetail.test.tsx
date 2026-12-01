@@ -246,6 +246,31 @@ describe("配置详情的连接入口", () => {
     expect(onTestNodes.mock.calls[1][0]).toBe(false);
   });
 
+  it("窗口不可见时不自动测速，露面后再测", async () => {
+    const onTestNodes = vi.fn(async (_silent?: boolean) => []);
+    const setVisibility = (value: "hidden" | "visible", notify = false) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => value,
+      });
+      if (notify) document.dispatchEvent(new Event("visibilitychange"));
+    };
+
+    setVisibility("hidden");
+    try {
+      renderDetail({ onTestNodes, autoTested: { current: new Set() } });
+      await Promise.resolve();
+      expect(onTestNodes).not.toHaveBeenCalled();
+
+      // 窗口露面：这时才自动测那一遍。
+      setVisibility("visible", true);
+      await waitFor(() => expect(onTestNodes).toHaveBeenCalledTimes(1));
+      expect(onTestNodes.mock.calls[0][0]).toBe(true);
+    } finally {
+      setVisibility("visible");
+    }
+  });
+
   it("未连接也能测速", async () => {
     const onTestNodes = vi.fn(async () => [
       { tag: "悉尼", delay_ms: 30, error: null },
