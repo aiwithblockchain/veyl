@@ -526,12 +526,15 @@ describe("查看健康面板", () => {
             last_ok_at: 0,
           },
           desired: { count: 1, last_at: 1_794_999_940, last_error: "期望配置校验失败" },
+          rotate: { count: 2, last_at: 1_794_999_940, last_error: "轮换失败：端口占用" },
         },
       }),
     );
 
     expect(text).toContain("期望配置");
     expect(text).toContain("期望配置校验失败");
+    expect(text).toContain("轮换");
+    expect(text).toContain("连续失败 2 次 · 最近错误：轮换失败：端口占用");
     // 来源行与健康键曾同名导致同一面板两行「期望配置」；现在来源叫「配置来源」。
     // 按标签元素计数，不用子串——错误原文里也可能出现这四个字。
     const labels = collectByClass(table, "k").map((el) => el.textContent);
@@ -551,6 +554,7 @@ describe("查看健康面板", () => {
     expect(text).not.toContain("identity_write");
     expect(text).not.toContain("traffic_deduped");
     expect(text).not.toContain("desired");
+    expect(text).not.toContain("rotate");
   });
 
   it("metering_error：计量块最上面一行 danger，原文原样显示", async () => {

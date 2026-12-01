@@ -144,6 +144,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     if (key === "identity_write") return "身份文件写入";
     if (key === "logging") return "日志文件";
     if (key === "singbox_apply") return "配置应用";
+    if (key === "rotate") return "轮换";
     if (key === "jti_read") return "重放集读取";
     if (key === "jti_write") return "重放集写入";
     if (key === "traffic_deduped") return "上报被去重";
