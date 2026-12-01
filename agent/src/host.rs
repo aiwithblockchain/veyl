@@ -302,51 +302,18 @@ impl Host for RealHost {
         if parsed.scheme() != "https" {
             anyhow::bail!("download URL must be https");
         }
-        tracing::debug!(host = %url_host(url), dest = %dest.display(), "download");
+        let label = url_host(url);
+        tracing::debug!(host = %label, dest = %dest.display(), "download");
         let mut resp = self
             .http
             .get(parsed)
             .send()
             .await
-            .with_context(|| format!("GET {}", url_host(url)))?
+            .with_context(|| format!("GET {label}"))?
             .error_for_status()
-            .with_context(|| format!("GET {}", url_host(url)))?;
-        if let Some(len) = resp.content_length() {
-            if len > MAX_DOWNLOAD_BYTES {
-                anyhow::bail!(
-                    "download from {} is {len} bytes, over the {MAX_DOWNLOAD_BYTES}-byte limit",
-                    url_host(url)
-                );
-            }
-        }
-        if let Some(parent) = dest.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let mut file = tokio::fs::File::create(dest)
-            .await
-            .with_context(|| format!("create {}", dest.display()))?;
-        use tokio::io::AsyncWriteExt;
-        let mut written: u64 = 0;
-        loop {
-            let chunk = resp.chunk().await.context("read download body")?;
-            let Some(chunk) = chunk else {
-                break;
-            };
-            written += chunk.len() as u64;
-            if written > MAX_DOWNLOAD_BYTES {
-                drop(file);
-                let _ = tokio::fs::remove_file(dest).await;
-                tracing::warn!(
-                    host = %url_host(url),
-                    limit_bytes = MAX_DOWNLOAD_BYTES,
-                    "download exceeded the size limit; partial file removed"
-                );
-                anyhow::bail!("download from {} exceeded the size limit", url_host(url));
-            }
-            file.write_all(&chunk).await.context("write download")?;
-        }
-        file.flush().await.context("flush download")?;
-        Ok(())
+            .with_context(|| format!("GET {label}"))?;
+        let content_length = resp.content_length();
+        save_body(dest, &label, content_length, MAX_DOWNLOAD_BYTES, &mut resp).await
     }
 
     async fn sha256_file(&self, path: &Path) -> Result<String> {
@@ -365,6 +332,71 @@ impl Host for RealHost {
         }
         Ok(crate::cert::hex(hasher.finalize().as_slice()))
     }
+}
+
+/// A byte source for `save_body`: the real one is the HTTP response, tests
+/// feed synthetic chunks. Kept as a trait so the size guard is exercised
+/// without a TLS server.
+trait ChunkSource {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>>;
+}
+
+impl ChunkSource for reqwest::Response {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .chunk()
+            .await
+            .context("read download body")?
+            .map(|bytes| bytes.to_vec()))
+    }
+}
+
+/// Write a download body to `dest`, refusing more than `limit` bytes.
+///
+/// The declared `Content-Length` is checked before anything touches the disk
+/// (no partial file). A chunked response without one is stopped mid-stream and
+/// the partial file is removed, so a failed download never leaves a truncated
+/// asset behind for a later step to trust.
+async fn save_body<C: ChunkSource>(
+    dest: &Path,
+    label: &str,
+    content_length: Option<u64>,
+    limit: u64,
+    source: &mut C,
+) -> Result<()> {
+    if let Some(len) = content_length {
+        if len > limit {
+            anyhow::bail!("download from {label} is {len} bytes, over the {limit}-byte limit");
+        }
+    }
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let mut file = tokio::fs::File::create(dest)
+        .await
+        .with_context(|| format!("create {}", dest.display()))?;
+    use tokio::io::AsyncWriteExt;
+    let mut written: u64 = 0;
+    loop {
+        let chunk = source.next_chunk().await?;
+        let Some(chunk) = chunk else {
+            break;
+        };
+        written += chunk.len() as u64;
+        if written > limit {
+            drop(file);
+            let _ = tokio::fs::remove_file(dest).await;
+            tracing::warn!(
+                host = %label,
+                limit_bytes = limit,
+                "download exceeded the size limit; partial file removed"
+            );
+            anyhow::bail!("download from {label} exceeded the size limit");
+        }
+        file.write_all(&chunk).await.context("write download")?;
+    }
+    file.flush().await.context("flush download")?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -458,6 +490,68 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("must be https"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    struct FakeChunks(std::collections::VecDeque<Vec<u8>>);
+
+    impl FakeChunks {
+        fn new(chunks: Vec<Vec<u8>>) -> Self {
+            Self(chunks.into())
+        }
+    }
+
+    impl ChunkSource for FakeChunks {
+        async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+            Ok(self.0.pop_front())
+        }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-agent-host-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_declared_size_over_the_limit_creates_no_file() {
+        let dir = scratch("download-length");
+        let dest = dir.join("asset.tar.gz");
+        let mut source = FakeChunks::new(vec![vec![0u8; 16]]);
+
+        let err = save_body(&dest, "example.com", Some(1_024), 1_023, &mut source)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("over the 1023-byte limit"));
+        assert!(
+            !dest.exists(),
+            "the declared size is checked before anything touches the disk"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_chunked_body_that_crosses_the_limit_is_removed() {
+        let dir = scratch("download-stream");
+        let dest = dir.join("asset.tar.gz");
+        // No Content-Length: only the running total can stop it.
+        let mut source = FakeChunks::new(vec![vec![0u8; 60], vec![0u8; 60]]);
+
+        let err = save_body(&dest, "example.com", None, 100, &mut source)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("exceeded the size limit"));
+        assert!(
+            !dest.exists(),
+            "a failed stream leaves no truncated asset behind"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

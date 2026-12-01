@@ -1016,6 +1016,20 @@ mod tests {
     }
 
     #[test]
+    fn no_log_file_means_the_logging_row_stays_unmeasured() {
+        let health = Arc::new(Health::new());
+        let opened = init("info", None, Some(health.clone()));
+        assert!(opened.is_none(), "stdout-only logging reports no path");
+        let entry = logging_row(&health);
+        assert_eq!(entry.count, 0);
+        assert_eq!(entry.total, 0);
+        assert_eq!(
+            entry.last_ok_at, 0,
+            "logging to stdout is not a file success; the row stays 'not used yet'"
+        );
+    }
+
+    #[test]
     fn opening_a_log_file_stamps_a_success() {
         let dir = tmpdir("open-health");
         let health = Arc::new(Health::new());

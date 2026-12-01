@@ -803,6 +803,53 @@ describe("GET /v1/agent/desired-state", () => {
     expect(res?.status).toBe(503);
     expect(((await res!.json()) as { reason: string }).reason).toBe("agent_config_invalid");
   });
+  it("未知令牌：401 unknown_token", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db, "active");
+    await seedAgentToken(db);
+
+    const res = await handleServers(
+      new Request("https://example.com/v1/agent/desired-state", {
+        headers: { authorization: "Bearer agt_not_a_known_token" },
+      }),
+      env as never,
+    );
+    expect(res?.status).toBe(401);
+    expect(((await res!.json()) as { reason: string }).reason).toBe("unknown_token");
+  });
+  it("机器已销毁：409 server_destroyed，不下发凭据", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db, "active");
+    const serverToken = await seedAgentToken(db);
+    db.rows("servers")[0].destroyed_at = Date.now();
+
+    const res = await handleServers(
+      new Request("https://example.com/v1/agent/desired-state", {
+        headers: { authorization: `Bearer ${serverToken}` },
+      }),
+      env as never,
+    );
+    expect(res?.status).toBe(409);
+    expect(((await res!.json()) as { reason: string }).reason).toBe("server_destroyed");
+  });
+  it("凭据未封存：409 no_credentials", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    // 没有走过 enroll，credentials 表里没有这一行。
+    seedServer(db, "active");
+    const serverToken = await seedAgentToken(db);
+
+    const res = await handleServers(
+      new Request("https://example.com/v1/agent/desired-state", {
+        headers: { authorization: `Bearer ${serverToken}` },
+      }),
+      env as never,
+    );
+    expect(res?.status).toBe(409);
+    expect(((await res!.json()) as { reason: string }).reason).toBe("no_credentials");
+  });
 });
 
 describe("POST /v1/agent/report · rotated", () => {
