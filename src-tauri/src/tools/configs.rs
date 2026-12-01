@@ -46,6 +46,7 @@ fn source_text(source: Option<&str>) -> Option<String> {
             "owned" => "托管",
             "manual" => "手动",
             "url" => "订阅",
+            "community" => "公开免费",
             "seed" => "试用",
             other => other,
         }
@@ -511,7 +512,7 @@ fn skip_reason_text(reason: &str) -> &str {
         "malformed" => "格式不合法",
         "unsupported_scheme" => "不支持的链接类型",
         "unsupported_method" => "不支持的加密方式",
-        "subscription_empty" => "订阅为空",
+        "subscription_empty" => "链接里没有可用的节点",
         other => other,
     }
 }
@@ -652,9 +653,10 @@ impl Tool for NodeImportTool {
 
     fn description(&self) -> &str {
         "把节点导入节点池，用 source 区分来源：\
-         url = HTTPS 订阅（base64 的 ss:// 列表，必填 url）；\
-         text = 粘贴的 ss:// 多行文本（必填 text，最多 64 KiB），坏行只跳过、不影响其余，重复节点会标出来；\
+         url = 从 HTTPS 链接一次性导入节点（base64 的 ss:// 列表、Clash 的 `proxies:` 块或 sing-box 的 `outbounds` 数组，只收 Shadowsocks 条目，必填 url）；\
+         text = 粘贴的节点列表，格式同上、ss:// 逐行（必填 text，最多 64 KiB），坏行只跳过、不影响其余，重复节点会标出来；\
          manual = 逐项填写一个节点（必填 name / server / port / method / password），密码只进本地加密文件。\
+         url 与 text 都只建节点、不创建订阅，也不会自动更新；用户需要持续更新时，引导到控制台「自定义节点」里的订阅分组。\
          只解析、不连接；返回值不含密码；\
          导入成功后要复述节点名、地址、端口与加密方式。"
     }
@@ -871,17 +873,19 @@ mod tests {
                   "source": "manual", "unavailable_reason": "server_destroyed" },
                 { "node_id": "n3", "name": "试用节点", "server": "9.9.9.9", "port": 443, "source": "seed" },
                 { "node_id": "n4", "name": "订阅节点", "server": "8.8.8.8", "port": 443, "source": "url" },
-                { "node_id": "n5", "name": "未知来源", "server": "7.7.7.7", "port": 443, "source": "other" }
+                { "node_id": "n5", "name": "未知来源", "server": "7.7.7.7", "port": 443, "source": "other" },
+                { "node_id": "n6", "name": "公开节点", "server": "6.6.6.6", "port": 443, "source": "community" }
             ]
         });
         let content = summarise_detail(&data);
-        assert!(content.starts_with("配置「东京」：5 个节点"), "{content}");
+        assert!(content.starts_with("配置「东京」：6 个节点"), "{content}");
         assert!(!content.contains("cfg_1"), "content 不应再带 config_id：{content}");
         assert!(content.contains("东京 01（托管）"), "{content}");
         assert!(content.contains("东京 02（手动，服务器已销毁）"), "{content}");
         assert!(content.contains("试用节点（试用）"), "{content}");
         assert!(content.contains("订阅节点（订阅）"), "{content}");
         assert!(content.contains("未知来源（other）"), "{content}");
+        assert!(content.contains("公开节点（公开免费）"), "{content}");
         assert!(content.contains("1.2.3.4:443 | 当前"), "{content}");
     }
 
@@ -959,7 +963,7 @@ mod tests {
             "格式不合法 × 1",
             "不支持的链接类型 × 1",
             "不支持的加密方式 × 1",
-            "订阅为空 × 1",
+            "链接里没有可用的节点 × 1",
             "weird × 1",
         ] {
             assert!(content.contains(expected), "缺少 {expected}：{content}");

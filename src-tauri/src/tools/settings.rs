@@ -13,11 +13,12 @@ use super::envelope::{self, AivpnError, ToolOutcome};
 use super::turn_guard;
 use crate::claurst_session::events::{self, EV_SETTINGS_POINT};
 
-/// 行 id 白名单（`tools.md` §4.50；与 `commands.md` §9.1.1 的 controls 同源）。
-pub const SETTINGS_ROWS: [&str; 9] = [
+/// 行 id 白名单（`tools.md` §4.50）。
+pub const SETTINGS_ROWS: [&str; 10] = [
     "connection.mode",
     "connection.scope",
     "connection.port",
+    "connection.sync",
     "ai.provider",
     "ai.other",
     "advanced.core",
@@ -332,5 +333,34 @@ mod tests {
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0]["row"], Value::Null);
         assert_eq!(emitted[0]["section"], "advanced");
+    }
+
+    /// `connection.sync` 在后端白名单里：row 原样带给前端，才算是命中了那一行。
+    #[tokio::test]
+    async fn connection_sync_row_is_accepted_and_passed_through() {
+        let request = parse_input(&json!({
+            "section": "connection",
+            "row": "connection.sync"
+        }))
+        .unwrap();
+        assert_eq!(request.row.as_deref(), Some("connection.sync"));
+
+        let (emit, events) = recorder();
+        let tool = OpenSettingsTool::with_emitter(emit);
+        let ctx = context(&format!("settings-sync-{:016x}", rand::random::<u64>()), 1);
+        let result = tool
+            .execute(
+                json!({ "section": "connection", "row": "connection.sync" }),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let emitted = events.lock().unwrap();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0]["row"], "connection.sync");
+        drop(emitted);
+        let meta = result.metadata.unwrap();
+        assert_eq!(meta["aivpn"]["data"]["row_matched"], true);
+        assert_eq!(meta["aivpn"]["data"]["row"], "connection.sync");
     }
 }

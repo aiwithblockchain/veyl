@@ -6843,14 +6843,14 @@ impl VpnToolServices for WiredServices {
         let parsed_url = reqwest::Url::parse(url).map_err(|_| {
             svc_error_with_details(
                 "INVALID_ARGUMENT",
-                "订阅地址无效",
+                "链接无效",
                 json!({ "reason": "invalid_url" }),
             )
         })?;
         if parsed_url.scheme() != "https" {
             return Err(svc_error_with_details(
                 "INVALID_ARGUMENT",
-                "订阅地址必须是 HTTPS",
+                "链接必须是 HTTPS",
                 json!({ "reason": "insecure_url" }),
             ));
         }

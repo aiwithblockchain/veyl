@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.49.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。**
+> 契约版本：`3.50.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。**
 >
-> ⚠️ 本文件 3.49.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.50.0 落地的工具面是 **36 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -110,7 +110,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.49.0";
+  contract_version: "3.50.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -336,7 +336,7 @@ export const TOOL_COPY: Record<string, ToolCopy>;   // 键集合必须与 §3 �
 | 6 | `CatalogSearch` | `CatalogSearchTool` | 查询**远端**节点目录（不含本地导入） | `ReadOnly` | 只读 |
 | 7 | `ConfigDetail` | `ConfigDetailTool` | 一套配置的节点集、DNS、布局 | `ReadOnly` | 只读 |
 | 8 | `ConfigUpdate` | `ConfigUpdateTool` | 编辑配置（名称 / DNS / 节点集） | `Write` | 中 |
-| 9 | `NodeImport` | `NodeImportTool` | 从订阅 URL / 粘贴文本 / 手动填写导入节点（`source` 枚举） | `Write` | 中 |
+| 9 | `NodeImport` | `NodeImportTool` | 从链接 / 粘贴文本 / 手动填写一次性导入节点（`source` 枚举） | `Write` | 中 |
 | 10 | `NodeSwitch` | `NodeSwitchTool` | 切换某套配置的当前节点 | `Execute` | 中 |
 | 11 | `NodeProbe` | `NodeProbeTool` | 测试单个节点连通性（D6） | `Write` | 中（探测只读；探不通时会停已停机销毁的隧道，2.45.2） |
 | 12 | `VpnConnect` | `VpnConnectTool` | 连接 + 设置系统代理 / TUN | `Execute` | 高 |
@@ -687,7 +687,7 @@ type CatalogSearchData = {
 
 | `source` | 必填 | 行为 |
 |---|---|---|
-| `url` | `url` | 仅 `https`；抓取并解析 base64 `ss://` 多节点列表、Clash 配置的 `proxies:` 子集，或 sing-box 配置的 `outbounds` 数组（原 `NodeImportUrl`） |
+| `url` | `url` | 仅 `https`；抓取并解析 base64 `ss://` 多节点列表、Clash 配置的 `proxies:` 子集，或 sing-box 配置的 `outbounds` 数组（原 `NodeImportUrl`）；**一次性导入，不创建订阅、不自动更新**（3.50.0） |
 | `text` | `text` | 不发网络请求，解析粘贴的 `ss://` 列表、Clash 或 sing-box 配置（原 `NodeImportText`，规则见 §4.10.1） |
 | `manual` | `name` / `server` / `port` / `method` / `password` | 手动创建一个 Shadowsocks 节点（原 `NodeCreate`，规则见 §4.26） |
 
@@ -698,7 +698,8 @@ type CatalogSearchData = {
 - `config_id` 已退出入参（3.45.0）：节点一律加入唯一的节点池；传入 → `INVALID_ARGUMENT / unknown_argument`。
 - 密码只进 `secrets.enc`，**不进 `data`、不进 `content`、不进 `args_preview`、不进日志**；`manual` 模式的 `password` 标 `sensitive`。**3.48.0**：`url` 与 `text` 同样标 `sensitive`——订阅地址与整段 `ss://` 文本常含密码，`args_preview` 与 `tool_calls.args_json` 里显示 `***`。
 - 只解析 / 只建节点，**不自动连接、不触发探测**。
-- **`content` 必须自足**：新增 / 跳过计数；每个新节点一行 `名称 | server:port | 加密方式`（不含密码）；跳过原因汇总（3.44.0 起翻译成中文：`duplicate`→重复、`malformed`→格式不合法、`unsupported_scheme`→不支持的链接类型、`unsupported_method`→不支持的加密方式、`subscription_empty`→订阅为空，未知原样）。手动模式给一行节点摘要。模型要复述的就是这些字段。**逐节点明细最多 20 行**，超出写「…还有 N 个未列出」；总数与跳过汇总照常给。
+- **一次性导入（3.50.0）**：`source = "url"` 是**一次性**行为——抓取链接、建节点，**不创建订阅实体、不会自动更新**。用户想要同一份节点列表持续自动刷新时，引导到控制台「自定义节点」分组里的「添加订阅」（订阅有独立的更新与定时刷新语义，见 `commands.md` §7.39）；`NodeImport` 本身没有订阅语义，导进来的节点与订阅节点也不是一回事。
+- **`content` 必须自足**：新增 / 跳过计数；每个新节点一行 `名称 | server:port | 加密方式`（不含密码）；跳过原因汇总（3.44.0 起翻译成中文：`duplicate`→重复、`malformed`→格式不合法、`unsupported_scheme`→不支持的链接类型、`unsupported_method`→不支持的加密方式、`subscription_empty`→链接里没有可用的节点，未知原样）。手动模式给一行节点摘要。模型要复述的就是这些字段。**逐节点明细最多 20 行**，超出写「…还有 N 个未列出」；总数与跳过汇总照常给。
 
 `data`：
 
@@ -885,7 +886,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.49.0";
+  contract_version: "3.50.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -1022,7 +1023,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.49.0";
+  contract_version: "3.50.0";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1341,8 +1342,8 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 - **`current_node_id` 可能为 `null`**：`source = "seed"` 的新建配置在用户点「连接」之前、或节点全部被删之后。这不等于「没有节点」——`nodes` 照实返回，`node_count` 照样准确；**不要把它说成「还没有节点」**，也不要替用户补一次 `NodeSwitch`。
 - **不含密码**；要判断连通性用 `NodeProbe`，不要试图从详情里推断。
 - **描述边界（3.44.0）**：描述只承诺「节点集与当前节点」；DNS 与布局只在 `data`，模型看不到，不得在描述里承诺。
-- **`content` 必须自足（3.41.0 / 3.45.0）**：首行 `配置「{name}」：N 个节点`；每个节点一行 `- {node_id} | {名称}（来源[，不可用原因]） | server:port[ | 当前]`。`source` 映射为中文：`owned`→托管、`manual`→手动、`url`→订阅、`seed`→试用，未知值原样保留；`unavailable_reason = "server_destroyed"` 补「服务器已销毁」，`null` 不补。只列名称与地址无法回答「哪个节点不能用、为什么」。
-- **节点问题的唯一口径（2.45.5）**：`nodes[].source` 区分 `seed` / `url` / `manual` / `owned`；`unavailable_reason = "server_destroyed"` 表示这条对应的服务器已停机销毁。回答「有几个节点 / 哪个节点能不能用」以本工具为准，`DefaultProfileStatus` 只代表免费节点缓存。
+- **`content` 必须自足（3.41.0 / 3.45.0）**：首行 `配置「{name}」：N 个节点`；每个节点一行 `- {node_id} | {名称}（来源[，不可用原因]） | server:port[ | 当前]`。`source` 映射为中文：`owned`→托管、`manual`→手动、`url`→订阅、`seed`→试用、`community`→公开免费，未知值原样保留；**`url` 同时涵盖订阅节点与一次性链接导入节点，content 统一显示「订阅」**——两者要区分时以 `NodeImport` 的口径为准（一次性导入不是订阅）。`unavailable_reason = "server_destroyed"` 补「服务器已销毁」，`null` 不补。只列名称与地址无法回答「哪个节点不能用、为什么」。
+- **节点问题的唯一口径（2.45.5）**：`nodes[].source` 区分 `seed` / `url` / `manual` / `owned` / `community`；`unavailable_reason = "server_destroyed"` 表示这条对应的服务器已停机销毁。回答「有几个节点 / 哪个节点能不能用」以本工具为准，`DefaultProfileStatus` 只代表免费节点缓存。
 - **`unavailable_reason` 的口径边界（3.21.3）**：它来自本地镜像，只能确定「服务器已销毁」，**分不清停机删除与用户自己销毁**——要说是哪一种，去看 `MyServers` 的 `destroyed_reason`。不要在这里猜。
 - 配置不存在 → `NOT_FOUND`。
 
@@ -1923,13 +1924,14 @@ type OpenSettingsData = {
 - `PermissionLevel::ReadOnly`；不写库、不发命令、不打开系统窗口。
 - **账户不在设置里**（2026-11-26）：设置只有 AI / 连接 / 高级三段；账户由左下角头像打开独立弹层。`section: "account"` 按 schema 拒绝（`INVALID_ARGUMENT`，`details.reason = "account_not_in_settings"`），工具不指路到账户。
 - **触发约束**：只在用户问「这个设置在哪里 / 怎么改」，或模型要边指边解释某个设置项时调用。**一轮对话最多一次**，不得为了「展示能力」连续调用，也不得在用户没问设置时顺手打开。
-- **行 id 登记表**（唯一来源；与 `commands.md` §9.1.1 的 `controls` 同源）：
+- **行 id 登记表**（唯一来源，仅属本工具；`commands.md` §9.1.1 的 `controls` 是 screen 级白名单，不含行 id）：
 
 | `row` | 对应行 |
 |---|---|
 | `connection.mode` | 接管方式 |
 | `connection.scope` | 流量范围 |
 | `connection.port` | 本地代理端口（仅代理配置出现） |
+| `connection.sync` | 节点刷新（刷新间隔与各类开关；公开免费按同意状态，无单独开关） |
 | `ai.provider` | 默认 AI |
 | `ai.other` | 其他 AI 服务 |
 | `advanced.core` | 运行时核心版本 |
@@ -2447,6 +2449,16 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.50.0（未发布，2026-12-01：节点来源与订阅引导）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §4.23 `ConfigDetail` 的 `source` 中文映射补 `community` → **公开免费**：`owned` / `manual` / `url` / `seed` / `community`；`nodes[].source` 枚举同步补 `community`。实现侧 `source_text` 此前漏了这一项，`content` 会把公开免费节点打印成英文枚举 | 内容口径 | 实现漏映射；PMC 2026-12-01 |
+| 2 | §4.10 `NodeImport` 明确为**一次性导入**：`source = "url"` 只抓取、建节点，**不创建订阅实体、不会自动更新**；需要持续更新时引导到控制台「自定义节点」分组里的「添加订阅」（`commands.md` §7.39）。§4.10 `url` 表行与 §3 工具表描述（「从订阅 URL / 粘贴文本 / 手动填写导入节点」→「从链接 / 粘贴文本 / 手动填写一次性导入节点」）同步收口，「url = 订阅」旧表述清掉 | 语义澄清 | 同上；Evan 同步改工具描述 |
+| 3 | §4.50 `OpenSettings` 的行 id 登记表新增 `connection.sync`（节点刷新，刷新间隔与每类开关）：界面锚点 `data-point="connection.sync"`、文案「节点刷新」已存在，后端 `row` 白名单此前没放行；本版放行。`commands.md` §9.1.1 的 `controls` 只登记 screen 级按钮，不新增 | 行注册 | 同上 |
+| 4 | 工具面仍为 **36**；§3 数字与描述同步 | 无变化 | — |
+| 5 | 评审 P2 收口：`NodeImport` 的 `subscription_empty` 译名改「链接里没有可用的节点」（wire reason 不变）；§4.23 补说明 `url` 同时涵盖订阅与一次性链接导入、区分以 `NodeImport` 口径为准；§4.50 `connection.sync` 说明补「公开免费按同意状态、无单独开关」；§4.50 表头改成「仅属本工具」，`§9.1.1 controls` 是 screen 级白名单、不含行 id；`data-model.md` 版本指针同步 3.50.0（schema 仍 12） | 内容口径 | Raul 评审 2026-12-01 |
 
 ### 3.49.0（未发布，2026-11-30：免费节点刷新的 AI 入口扩展）
 
