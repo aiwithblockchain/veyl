@@ -31,10 +31,12 @@ export const en: Record<MessageKey, string> = {
   "onboarding.modelPlaceholder": "e.g. gpt-4.1-mini",
   "onboarding.modelHint": "Use the model id from your provider's docs.",
   "onboarding.keyHint": "Stored on this device only. Not needed for local endpoints.",
-  "onboarding.connect": "Connect",
+  "onboarding.connect": "Save and verify",
+  "onboarding.aiOptionalHint":
+    "You can connect, switch nodes and create servers without AI; the AI handles chat and automation.",
   "onboarding.getKey": "Get a key",
   "onboarding.useOtherAi": "Use another AI service",
-  "onboarding.skip": "I know networking — skip AI",
+  "onboarding.skip": "I know networking — no AI needed",
 
   "assistant.panelAria": "AI chat",
   "assistant.backToChat": "Back to chat",
@@ -992,6 +994,7 @@ export const en: Record<MessageKey, string> = {
 
   // Default control labels sent to the AI
   "controls.connect": "Connect",
+  "controls.saveAndVerify": "Save and verify",
   "controls.otherProvider": "Use another AI service",
   "controls.getKey": "Get a key",
   "controls.nodePick": "Choose node",

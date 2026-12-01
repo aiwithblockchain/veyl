@@ -85,6 +85,21 @@ describe("Onboarding 原生表单与输入法", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it("默认态有可选说明；跳过入口在链接区之外，自定义表单不加说明", () => {
+    render(<Onboarding bridge={makeBridge()} onDone={() => {}} onSkip={() => {}} />);
+
+    const hint =
+      "不配置 AI 也能连接、切换节点、建服务器；AI 负责对话和自动操作。";
+    expect(screen.getByText(hint)).toBeTruthy();
+
+    const skip = screen.getByRole("button", { name: "我懂网络，不用 AI" });
+    expect(skip.closest(".first-run__links")).toBeNull();
+    expect(skip.closest(".first-run__skip")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /使用其他 AI 服务/ }));
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
   it("连接中的三点由真实请求决定，不会按固定时长自行结束", async () => {
     vi.useFakeTimers();
     let release: (state: DeepSeekKeyState) => void = () => {};
@@ -101,7 +116,7 @@ describe("Onboarding 原生表单与输入法", () => {
     fireEvent.change(screen.getByLabelText("DeepSeek API Key"), {
       target: { value: "sk-abcdefghijklmnopqrstuvwxyz" }, // check-secrets:allow 测试夹具：假令牌
     });
-    fireEvent.click(screen.getByRole("button", { name: "连接" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
 
     const dots = () => document.querySelectorAll(".first-run__dots span");
     expect(dots()).toHaveLength(3);
@@ -171,7 +186,7 @@ describe("Onboarding 原生表单与输入法", () => {
     }
   });
 
-  it("展开其他 AI 服务：Key 输入框收起，只留一个连接按钮", () => {
+  it("展开其他 AI 服务：Key 输入框收起，只留一个保存按钮", () => {
     render(<Onboarding bridge={makeBridge()} onDone={() => {}} onSkip={() => {}} />);
 
     fireEvent.click(screen.getByRole("button", { name: /使用其他 AI 服务/ }));
@@ -179,13 +194,13 @@ describe("Onboarding 原生表单与输入法", () => {
     expect(screen.queryByLabelText("DeepSeek API Key")).toBeNull();
     expect(screen.queryByRole("button", { name: /获取 Key/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /我懂网络/ })).toBeNull();
-    expect(screen.getAllByRole("button", { name: "连接" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "保存并验证" })).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: /使用 DeepSeek Key/ }));
 
     const input = screen.getByLabelText("DeepSeek API Key");
     expect(input).toBeTruthy();
-    expect(screen.getByRole("button", { name: "连接" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "保存并验证" })).toBeTruthy();
     expect(document.activeElement).toBe(input);
   });
 
@@ -204,7 +219,7 @@ describe("Onboarding 原生表单与输入法", () => {
     fireEvent.change(screen.getByLabelText("DeepSeek API Key"), {
       target: { value: "sk-test-123456" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "连接" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
 
     expect(screen.getByRole("button", { name: "校验中" })).toBeTruthy();
     expect(document.querySelectorAll(".first-run__dots span")).toHaveLength(3);
@@ -218,7 +233,7 @@ describe("Onboarding 原生表单与输入法", () => {
     const input = screen.getByLabelText("DeepSeek API Key");
 
     fireEvent.change(input, { target: { value: "not-a-key" } });
-    fireEvent.click(screen.getByRole("button", { name: "连接" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
 
     expect(screen.getByRole("alert").textContent).toContain("sk- 开头");
     expect((input as HTMLInputElement).value).toBe("not-a-key");
@@ -258,7 +273,7 @@ describe("Onboarding 原生表单与输入法", () => {
     fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "sk-1234567890" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "连接" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       "已保存，但没能设为当前 AI。请重试。",
@@ -301,7 +316,7 @@ describe("Onboarding 原生表单与输入法", () => {
     fireEvent.change(screen.getByLabelText("模型"), {
       target: { value: "llama" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "连接" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
 
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(screen.queryByRole("alert")).toBeNull();

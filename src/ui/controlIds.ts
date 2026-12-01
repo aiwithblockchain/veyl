@@ -14,7 +14,7 @@ interface StaticControl {
 }
 
 const STATIC_CONTROLS: StaticControl[] = [
-  { id: "onboarding.connect", screen: "onboarding", kind: "button", label: "controls.connect" },
+  { id: "onboarding.connect", screen: "onboarding", kind: "button", label: "controls.saveAndVerify" },
   {
     id: "onboarding.other_provider",
     screen: "onboarding",
