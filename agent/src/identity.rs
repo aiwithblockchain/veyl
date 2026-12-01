@@ -577,6 +577,15 @@ mod tests {
 
         assert_ne!(identity.leaf_fingerprint(), before);
         assert!(!identity.needs_new_cert());
+        // The root reported to the control plane and used by the desktop to
+        // build trust must be the one just installed, not the previous one.
+        assert_eq!(identity.ca_pem(), ca_pem);
+        let reloaded = Identity::load(&dir, &[], None).unwrap();
+        assert_eq!(
+            reloaded.ca_pem(),
+            ca_pem,
+            "a restart reads the same root back from disk"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

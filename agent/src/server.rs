@@ -1399,6 +1399,80 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    fn permissive_client() -> (
+        tokio_rustls::TlsConnector,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(CaptureCert(seen.clone())))
+            .with_no_client_auth();
+        (
+            tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)),
+            seen,
+        )
+    }
+
+    #[tokio::test]
+    async fn replacing_the_leaf_does_not_disturb_an_established_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        crate::init_crypto_provider();
+        let dir = tls_dir("tls-live-connection");
+        cert::ensure_dev_certs(&dir, &[]).unwrap();
+        let identity = std::sync::Arc::new(Identity::load(&dir, &[], None).unwrap());
+        let mut cache = TlsAcceptorCache::new(identity.clone()).unwrap();
+
+        // One server that completes the handshake once and then echoes bytes
+        // for as long as the connection stays up.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let acceptor = cache.acceptor().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(tcp).await.unwrap();
+            loop {
+                let mut buf = [0u8; 1];
+                if tls.read_exact(&mut buf).await.is_err() {
+                    break;
+                }
+                if tls.write_all(&buf).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let (connector, _seen) = permissive_client();
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut live = connector.connect(name, tcp).await.unwrap();
+        live.write_all(b"a").await.unwrap();
+        let mut echo = [0u8; 1];
+        live.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"a", "the connection is established");
+
+        // A replacement leaf lands while the session above stays open.
+        let req = cert::request_leaf(&identity.cert_hosts()).unwrap();
+        let (cert_pem, ca_pem) = cert::dev_sign(&req).unwrap();
+        cert::install_leaf(&dir, &req, &cert_pem, &ca_pem, None).unwrap();
+        identity.reload().unwrap();
+
+        live.write_all(b"b").await.unwrap();
+        live.read_exact(&mut echo).await.unwrap();
+        assert_eq!(
+            &echo, b"b",
+            "a leaf swap must not tear down live connections"
+        );
+
+        // The next connection is handed the new leaf.
+        assert_eq!(accept_once(&mut cache).await, identity.leaf_fingerprint());
+
+        drop(live);
+        let _ = server.await;
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[tokio::test]
     async fn get_status_reports_metering_and_the_health_table() {
         use crate::config::TrafficConfig;
