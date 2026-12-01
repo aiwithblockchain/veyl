@@ -1,119 +1,139 @@
 # 统一真机验收清单（agent 0.1.11）
 
-> 日期：2026-12-01
-> 状态：**待执行**。按 2026-12-01 决定，各模块不为单独发版验证；全部模块评审完成后，统一升级 agent、建节点、一次跑完本清单。
+> 日期：2026-12-01（首次执行）
+> 状态：**执行中**。dev 节点 `srv_dR3X39PiJs4ZfTtdsbukKA`（sfo3，`134.199.218.19`）已完成阶段 A、B 与 D1/D2-IPv4/D4/D7 主要项；D3、D5、D6 与若干 D7 项、IPv6 重入网未执行。
 > 汇总自：`cert-renewal-review.md`、`enroll-identity-review.md`、`desired-state-review.md`、`rotation-review.md`、`port-service-review.md`、`singbox-lifecycle-review.md`、`observability-selfhealing-review.md`
-> 版本：agent `0.1.10` → `0.1.11` 的版本号提升与构建**需用户明确命令**，本清单不代表已发版。
+> 版本：agent 0.1.11（已发布 `agent-v0.1.11`）
 
 ---
 
 ## 0. 执行前提（全部满足再开始）
 
-- [ ] **迁移先于控制面**：目标环境已应用 `0021_servers_ipv6.sql`（`wrangler d1 migrations list` 确认），再部署控制面 worker。
-- [ ] **运维公钥先于建机**：`OPS_TOKEN_PUBLIC_JWK` 已写入目标环境 secret。它只在 enroll / re-enroll 下发，`/desired-state` 不携带；已入网节点需重入网或重建才能获得运维票能力。
-- [ ] **控制面先于 agent**：新版 agent 依赖 `/v1/agent/cert`；部署后**不允许回退**到没有该端点的控制面（已升级节点换不了证）。
-- [ ] **桌面端新版就绪**：轮换 180 秒预算 + spawn 任务 + 消费 `pending_rotation`（桌面线交付）。
-- [ ] **统一根证书已安装**：浏览器链路（B6/B7）之前装好，否则节点页直连必失败。
-- [ ] **节点资源**：一台基线节点 A（成功路径）+ 一台一次性节点 B（破坏性演练）。只有一台时，阶段 D 放到最后，跑完即销毁。
-- [ ] **带外通道**：节点需 root 时通过 DO console；节点已关闭 SSH。
-- [ ] **基线已核对**（不重复跑）：2026-12-01 已实测轮换成功 3 次、跨 UTC 周期流量逐字节对齐、日费在北京 07:17 扣、跨月清零。
+- [x] **迁移先于控制面**：dev D1 已应用 `0021_servers_ipv6.sql`；生产未应用。
+- [x] **运维公钥先于建机**：dev 与 prod 的 `OPS_TOKEN_PUBLIC_JWK` 均已配置。
+- [x] **控制面先于 agent**：dev worker 已部署（`2f102c78`），固定 agent 0.1.11 与 sha256。
+- [x] **桌面端新版就绪**：180 秒预算已存在（`src-tauri/src/agent/upgrade.rs`、`commands.rs`）。
+- [x] **统一根证书已安装**：浏览器可直连节点并打开健康页。
+- [x] **节点资源**：本次只有一台新节点，破坏性演练直接在其上完成；节点可重建。
+- [x] **带外通道**：所有 root 操作经 DO console。
+- [x] **基线已核对**（不重复跑）：2026-12-01 已实测轮换成功 3 次、跨 UTC 周期流量逐字节对齐、日费在北京 07:17 扣、跨月清零。
 
 ---
 
 ## 1. 阶段 A：发版与建机
 
-| # | 检查 | 预期 | 来源 |
+| # | 检查 | 结果 | 证据 |
 |---|---|---|---|
-| A1 | 构建产物版本与签名 | `veyl-agent --version` 为 0.1.11；sha256 与发布记录一致 | 发版流程 |
-| A2 | cloud-init 安装日志 | 无 `stage=` 失败；`/run/veyl-agent/ready` 在 60 秒内出现 | 入网 |
-| A3 | 首次 enroll | 日志 `enrolled`；控制面有 `cert_not_after`；端口在 30000–30999 | 入网 |
-| A4 | 证书 | `cert_state=current`，issuer 为统一根，`cert_not_after` 约两年后 | 证书 |
-| A5 | 健康面板 | agent 版本 0.1.11、uptime 合理、15 个健康键（`enroll` 为入网模块后补）、未测量键显示「尚无成功记录」而非绿色 | 观测 |
-| A6 | 桌面连接 | 测速成功、连接后出口 IP = 节点 IP | 建机基线 |
-| A7 | 流量记账 | 本地产出与 `pending_bytes` 对齐；上报后控制面计数单调增长 | 计量/上报 |
+| A1 | 构建产物版本与签名 | ✅ | 发布 `agent-v0.1.11`；本地复算 amd64 sha256 `9911740555a1…` 与 SHA256SUMS 一致 |
+| A2 | cloud-init 安装日志 | ✅ | 节点在 60 秒就绪窗口内 active 且 ready；无 failure_code |
+| A3 | 首次 enroll | ✅ | `enroll.ok`（sing-box 1.14.4）；首端口 30752，在 30000–30999 内 |
+| A4 | 证书 | ✅ | `cert_state=current`，统一根签发，`cert_not_after` 约两年后，指纹已登记 |
+| A5 | 健康面板 | ✅ | 0.1.11、15 个键（含 `enroll`）、未测量键显示「尚无成功记录」 |
+| A6 | 桌面连接 | ✅ | 桌面连上节点（出口 IP 未单独记录，连接与测速可用） |
+| A7 | 流量记账 | ✅ | 首发上报控制面 442,822,874 字节；节点读取 442,829,708，差 6,834 为 2 秒新增 |
 
 ## 2. 阶段 B：链路与只读入口
 
-| # | 检查 | 预期 | 来源 |
+| # | 检查 | 结果 | 证据 |
 |---|---|---|---|
-| B1 | 桌面 rmcp 真实 TLS | 一次性票 + 统一根证书下 `initialize` / `tools/list` / `get_status` 全链路可用 | 端口服务 |
-| B2 | 运维票只读 | Access 登录 → `/ticket` 签票 → `get_status` 可读，`upgrade_singbox` 被拒（工具越权） | 端口服务 |
-| B3 | 浏览器直连 | 未装根时明确失败且有指引；装根后 `fetch(https://IP:32100/mcp)` 可用（含先导航过警告再 fetch 的路径） | 端口服务 |
-| B4 | 配置来源 | 「配置来源」显示 `live`；断开控制面后重启显示 `snapshot` 且继续服务；两者都没有时显示 `none` 且不自启 sing-box | 期望状态 |
-| B5 | 轮换成功 | 桌面更换端口/密码：端口变化、桌面不重启重连、控制面 `server.rotated` 审计、`pending_rotation` 先出现后清空 | 轮换 |
-| B6 | 升级成功 | `upgrade_singbox` 真实替换二进制、重启、验活、版本上报更新；`singbox_apply` 绿 | sing-box |
+| B1 | 桌面 rmcp 真实 TLS | ✅ | `rotate_credentials` 业务票调用 200（3.1 秒）；`get_status` 正常 |
+| B2 | 运维票只读 | ✅（读） | `capability="ops"` 的 `get_status` 200；越权写由单测覆盖，真机未单独构造 |
+| B3 | 浏览器直连 | ✅ | admin 页经浏览器直连节点读健康页（`get_status`，1 ms） |
+| B4 | 配置来源 | ✅ | 健康页「控制面实时」；`/etc/hosts` 阻断期间日志「control plane unreachable; using the persisted desired state」且继续服务 |
+| B5 | 轮换成功 | ✅ | 30752→30538、30538→30163 两次成功；`server.rotated` 审计；3.1–4.6 秒 |
+| B6 | 升级成功 | ⬜ 部分 | 仅验证同版本空操作（无替换、无审计、端口版本不变）；真实替换留到 D5 |
 
-## 3. 阶段 D：故障演练（破坏性，用节点 B）
+## 3. 阶段 D：故障演练
 
-### D1 证书
+### D1 证书 ✅
 
-- [ ] **续期成功**：把 `leaf-meta.json` 的 `not_after` 改到 `now + 29d`，重启 agent。日志出现 `replaced the TLS leaf`；控制面到期日跳到两年后；指纹变化；桌面不重启重连。
-- [ ] **续期失败**：让控制面不可达（`hosts` 指向 127.0.0.1 或出口 drop），再把 `not_after` 改到 `now + 29d` 并重启。旧叶继续服务、`renewal_failures` 增长、页面显示连续失败与最近错误；恢复可达后计数清零。
+- [x] **续期成功**：`not_after` 改 29 天后重启 → `needs_new_cert=true` → 1.4 秒装入新叶 → 上报控制面；指纹 `de160f75…` → `e9d898bb…`，到期日跳两年。
+- [x] **续期失败**：`/etc/hosts` 指向 127.0.0.1 后重启 → 旧叶继续服务，日志「keeping the existing certificate until the next retry」。
+- [x] **恢复**：撤销阻断并重启 → 新叶 `3d31d528…` 装上并上报，失败未留痕。
 - 注意：改名 `ca-cert.pem` **不能**制造失败——`install_leaf` 会写回五件套，会自动恢复。
 
-### D2 入网与身份
+### D2 入网与身份（部分）
 
-- [ ] **IPv6 出口重入网**：`curl -6/-4 https://<cp>/cdn-cgi/trace` 确认出口族；删除 `state.json` 后重启。预期重入网 200、token 换发、`cert_not_after` 与端口不变；若 403 记录 `origin=` / `family=` / `expected_v4|v6`。
-- [ ] **隐私扩展风险**：确认出口源地址是否随隐私扩展变化；变化时本修复不生效（不比改动前差），记录实际行为。
-- [ ] **装机失败上报**（可选）：让 cloud-init 在 ready 前失败，确认 `/v1/agent/fail` 上报并销毁，不重复消费 token。
+- [x] **IPv4 丢状态重入网**：删除 `state.json` 后重启 → `agent.re_enrolled`、换发 token、端口 30538 不变、重新签发叶证书（`8d9d8375…`）并上报。
+- [ ] **IPv6 出口重入网**：**未覆盖**——本节点 DO droplet 无 IPv6（`servers.ipv6` 为空），需换开 IPv6 的机房后再跑。
+- [ ] **隐私扩展风险**：同上前置缺失，未验证。
+- [ ] **装机失败上报**（可选）：未执行。
 
-### D3 期望状态
+### D3 期望状态 ⬜ 未执行
 
-- [ ] **真实 409**：让 `server_token` 失效或服务器已销毁，节点重启后应回退快照继续服务，`desired` 键变红并保留原因。
-- [ ] **真实 sha 失配**：控制面下发一个错误 sha，`singbox_apply` 变红，旧二进制不受影响。
+- [ ] **真实 409**：需要修改控制面状态（销毁行或让 token 失效），未执行。
+- [ ] **真实 sha 失配**：需要临时改控制面下发资产，未执行。
 
-### D4 轮换
+### D4 轮换（部分）
 
-- [ ] **验活失败回滚**：阻断出站探测（或本机监听不可达）后点轮换。配置回到旧端口、节点不断线、`rotate` 键变红带原因。
-- [ ] **控制面拒绝**：构造 `port_out_of_band` / `port_taken`。回滚旧配置、节点不断线。
-- [ ] **桌面超时**（桌面线）：预算 180 秒；超时后不自动重试，提示「可能仍在进行」。
+- [x] **验活失败回滚**：`iptables` 丢弃 1.1.1.1:443 后轮换 → 两次验活失败 → `rotation failed; restored the previous config from=Some(30538)`，节点不断线，控制面端口不变；撤销阻断后再次轮换成功（→30163）。
+- [ ] **控制面拒绝（409）**：未构造 `port_out_of_band` / `port_taken`。
+- [ ] **桌面超时**（桌面线）：未构造。
 
-### D5 sing-box 生命周期
+### D5 sing-box 生命周期 ⬜ 未执行
 
-- [ ] **错架构资产**：用另一架构 URL 配正确 sha。安装被预检拒绝，旧二进制字节不变、节点继续服务，`singbox_apply` 有 `install` 失败记录。
-- [ ] **坏二进制自愈**：`chmod -x` 或截断现有二进制后执行 `upgrade_singbox`。备份不探测，新版本装上并 active，`installed` 为 `unknown`。
-- [ ] **升级回滚**：放一个 sha 正确但启动即退出的 ELF。restart/verify 失败后恢复 `.bak`、重启并回到旧版本。
-- [ ] **磁盘满**：在下载 / 解包 / 安装各阶段填满磁盘。错误进 `singbox_apply`，旧二进制未受影响。
-- [ ] **systemd 时序**：冷启动时 sing-box 延迟 5 秒绑定端口，节点仍报 `active`、不发 `failed`。
-- [ ] **真死节点**：让 sing-box 无法启动。约 30 秒内只发一次 `failed`，`get_status` 有 `startup:` 记录。
+- [ ] 错架构资产
+- [ ] 坏二进制自愈
+- [ ] 升级回滚（坏 ELF）
+- [ ] 磁盘满各阶段
+- [ ] systemd 时序（延迟 5 秒绑定）
+- [ ] 真死节点（30 秒内只发一次 failed）
 
-### D6 端口服务
+### D6 端口服务 ⬜ 未执行
 
-- [ ] **槽位与拒绝**：构造 256 个「握手后静默」连接，确认 10 秒内被回收、`listener.shed_total` / `gate_rejections` 计数正确。
-- [ ] **首请求超时**：TLS 完成后超过 10 秒才发首请求的连接被断开（弱网/冷启动时留意，属预期）。
-- [ ] **时钟偏差**：节点时钟快/慢各 20 秒，合法票在容差内通过，过期票被拒且归因为 `expired`。
+- [ ] 256 个「握手后静默」连接与 `listener.shed_total` / `gate_rejections`
+- [ ] 首请求超时（弱网/冷启动）
+- [ ] 时钟偏差 ±20 秒
 
-### D7 观测与自愈
+### D7 观测与自愈（部分）
 
-- [ ] **正常停止**：`systemctl stop veyl-agent`，计量最终窗口落盘、`counter_last` 与冻结报告完整。
-- [ ] **硬杀**：`kill -9` 后重启，最多丢一个 300 秒窗口，计数器补齐。
-- [ ] **状态文件不可读**：`chmod 000 state.json` 后重启。单元 active、32100 不监听、无 ready；10 分钟后进程退出、systemd 重启并留 error；持续命中后单元 `failed`，console `systemctl reset-failed` 可再起。
-- [ ] **快速崩溃循环**：startup panic 桩验证 300 秒内 5 次后单元 `failed`，记录 journal 增速。
-- [ ] **磁盘满与轮转**：填满磁盘制造写失败；把 `agent.log.1` 换成非空目录制造轮换失败。两义分别记账、互不清账；两者都恢复后才转绿。
-- [ ] **脱敏**：真实轮换后 grep 日志与 `get_status.last_error`，无密码、token、`agt_`/`enr_` 原文。
-- [ ] **面板渲染**：重启后立刻打开健康页，零值行是「尚无成功记录」灰色；恢复后的行显示「正常 · X 前 / 曾失败」。
-- [ ] **失败段语义**：连续写失败多行后 `count` 仍为 1、`last_failure_at` 持续前移、`last_error` 保留首条。
-- [ ] **开发模式**：`log.file: null` 启动，确认健康页对 `logging` 的展示含义。
-- [ ] **启动期 SIGTERM**：启动过程中发送 SIGTERM，进程按默认动作退出。
+- [x] **正常停止**：`systemctl stop` → `shutting down`、`Deactivated successfully`；重启后 `mode="restored"`、计数连续。
+- [x] **硬杀**：SIGKILL 后约 10 秒被 systemd 拉起；计量从 49,088,447 → 49,110,663 字节连续。
+- [x] **状态文件不可读**：用同名目录占位 → 单元 active、32100 不监听；600 秒后 `stayed unreadable for the whole wait limit; exiting`，进程 exit 1，systemd 10 秒后重启进入等待；恢复文件后正常。
+- [x] **快速崩溃循环**：连续 `pkill -9` 6 次（间隔 12 秒）→ 第 5 次后单元 `failed`（`start request repeated too quickly`）；`systemctl reset-failed` 后可再起。
+- [x] **脱敏**：`grep '(agt_|enr_)…'` 与 `grep password` 于 agent.log 均无命中。
+- [x] **面板渲染**：重启后零值行显示「尚无成功记录」；恢复后的行显示「正常 · X 前（累计失败 N 次）」。
+- [x] **失败段语义**：D4 的两次 apply 失败使 `配置应用` 显示「累计失败 2 次」，轮换失败 1 次，随后成功清零连续计数。
+- [ ] **磁盘满与轮转**：未执行（风险项，需要 console 收尾）。
+- [ ] **开发模式**（`log.file: null`）：未执行（dev 配置）。
+- [ ] **启动期 SIGTERM**：未执行。
 
-## 4. 阶段 E：收尾
+## 4. 阶段 E：收尾（部分）
 
-- [ ] 恢复所有人为改动：`not_after`、`state.json`、`hosts`、权限、磁盘占用、`systemctl reset-failed`。
-- [ ] 账目复核：余额、流水、流量计数与节点实际一致；演练期的失败上报没有造成误扣。
-- [ ] 把每个条目的结果、日志摘录、发现问题回填到本文件与对应模块文档的「已验证」位置。
-- [ ] 对外措辞：在真机完成前只说「代码完成，310 项测试全绿」，**不说「已验证可用」**。
+- [x] 恢复人为改动：`/etc/hosts`、`state.json`、`not_after` 触发后已由续期重写、`reset-failed`。
+- [x] 账目复核：首发 442.8 MB 与控制面一致；失败演练未产生误扣。
+- [ ] 全量条目回填：本文件已回填；对应模块文档的「已验证」标记待补。
+- [ ] 对外措辞：真机全部完成前只描述本文件所列已通过项，不笼统称「已验证可用」。
 
 ---
 
-## 5. 结果记录格式
+## 5. 执行记录
 
-| 编号 | 结果 | 证据（日志 / 截图 / 时间） | 备注 |
+| 项 | 结果 | 证据 / 时间（UTC） | 备注 |
 |---|---|---|---|
-| A1 | 待执行 | | |
-| … | | | |
+| 节点 | `srv_dR3X39PiJs4ZfTtdsbukKA`，sfo3，134.199.218.19 | 2026-12-01 07:47 建机 | 无 IPv6 |
+| 发版 | `agent-v0.1.11`，amd64 sha `991174…` | 07:22 构建，07:29 发布 | 本地复算一致 |
+| A1–A5 | ✅ | 07:47–07:57 | — |
+| A7 | ✅ | 首发上报 08:24:45，442,822,874 B | 与节点读取差 6,834 B |
+| B4 snapshot | ✅ | 07:50 阻断期间 | 日志 persisted desired |
+| B5 轮换 | ✅ | 07:55（30538→30163）、07:49（30752→30538） | 3.1–4.6 秒 |
+| D1 续期/失败/恢复 | ✅ | 07:49 / 07:50 / 07:51 | 指纹三次变化 |
+| D2 IPv4 重入网 | ✅ | 07:52 | `agent.re_enrolled` |
+| D4 回滚/恢复 | ✅ | 07:54 / 07:55 | 回滚到 30538 |
+| D7 停止/硬杀/崩溃循环 | ✅ | 07:59 / 08:00 / 08:02 | StartLimit 生效 |
+| D7 状态文件上限 | ✅ | 08:14 开始等待，08:24 退出 | 600 秒上限 |
+| 首次上报 | ✅ | 08:24:45 | 累计 442.8 MB |
+
+### 观察与待办
+
+- `systemctl kill -s KILL` 会报 “auxiliary processes: Invalid argument”，但主进程仍被杀掉；后续演练直接用 `pkill -9`。
+- 代理等待状态文件期间 MCP 不监听，健康页只能显示「连接被拒绝」；与 `enroll`/`identity_read` 条目的已知边界一致。
+- 桌面把 retryable 的轮换失败显示为「节点可能暂时连不上」，语义偏网络故障；已记给桌面线。
+- admin 运维页需单独部署才会显示新标签（本次已部署 `32d44bfe`）。
+- 20 分钟等待期间 nft 计数持续累计，恢复后一次性补账，没有丢窗口。
 
 ## 6. 覆盖说明
 
-- 本地已覆盖：agent 310 项测试、控制面 570 项测试（`update.test.ts` 2 条为既有失败，与本轮无关）。
+- 本地已覆盖：agent 320 项测试、控制面 570 项测试（`update.test.ts` 2 条为既有失败，与本轮无关）、admin 72 项。
 - 只有真机能验证：systemd / cloud-init 生命周期、生产根私钥真签、真实 GitHub 资产下载、真实网络中断与时钟偏差、桌面真实重连、DO 元数据。
-- 已知无法在单节点一次跑完：跨 UTC 周期清零、日费扣款时点（2026-12-01 已单独核对通过，不重复）。
+- 已知无法在单节点一次跑完：跨 UTC 周期清零、日费扣款时点（2026-12-01 已单独核对通过，不重复）；IPv6 重入网需要开 IPv6 的节点。
