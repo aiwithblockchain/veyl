@@ -9,7 +9,6 @@ import { providerUsable } from "../config/onboarding";
 import { describeKeyError, describeProviderError } from "./Settings";
 import { isComposingEvent } from "../ui/ime";
 import { useT } from "../i18n";
-import { PRODUCT_NAME } from "../brand";
 import logoUrl from "../assets/logo.png";
 
 const PLATFORM_URL = "https://platform.deepseek.com/";
@@ -217,7 +216,6 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
       <div className="first-run__shell">
         <div className="first-run__brand">
           <img src={logoUrl} alt="" width={48} height={48} />
-          <span>{PRODUCT_NAME}</span>
         </div>
         <h1 className="first-run__title">
           Veyl keeps your line open.
