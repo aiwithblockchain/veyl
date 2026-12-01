@@ -43,7 +43,8 @@ impl Tool for CoreUpgradeTool {
 
     fn description(&self) -> &str {
         "仅在用户明确要求更新后台组件时使用：检查官方更新并弹确认卡，用户逐字选「升级」后才会下载安装。\
-询问版本、排查连接、给安装建议都不得调用本工具。\n说「新版本」「下次连接生效」，不出现清单、sha256、URL。"
+         任务进度可用 JobGet 查询。\
+         询问版本、排查连接、给安装建议都不得调用本工具。\n说「新版本」「下次连接生效」，不出现清单、sha256、URL。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -173,7 +174,7 @@ impl CoreUpgradeTool {
                 let effective = effective_text(restart_after, connected_after);
                 Ok(ToolOutcome::ok(
                     format!(
-                        "已开始升级到 {}（任务 {job_id}）。{effective}。",
+                        "已开始升级到 {}（任务 {job_id}）。{effective}。进度可用 JobGet 查询。",
                         target.version
                     ),
                     json!({

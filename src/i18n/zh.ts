@@ -1763,7 +1763,6 @@ export const zh = {
   "error.reason.titleTooLong": "标题最多 {max} 个字符。",
   "error.reason.invalidPayload": "请求内容不对。",
   "error.reason.invalidConfigId": "这套配置已经不在了。",
-  "error.reason.connectModeImmutable": "这个状态下不能改接管方式。",
   "error.reason.urlNotAllowed": "这个链接不允许打开。",
   "error.reason.noLogs": "还没有运行日志，先连接一次。",
   "error.reason.budgetExceeded": "这次请求超出了用量上限。",

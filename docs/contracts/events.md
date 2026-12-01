@@ -567,7 +567,7 @@ UI 处理：更新延迟/出口 IP/健康灯/流量/连接数；面板上给用�
 type JobProgressPayload = {
   contract_version: "2.30.0";
   job_id: string;
-  kind: "core_install" | "core_upgrade" | "diag" | "rules_update";
+  kind: "core_upgrade";        // 当前只会发这个（与 tools.md §4.16 对齐）；core_install / diag / rules_update 是保留值，实现不发
   origin: "ui" | "agent";       // 必填；第一帧也带，旧记录按 "ui"
   state: "queued" | "running" | "succeeded" | "failed" | "cancelled";
   stage: string;
@@ -1593,6 +1593,7 @@ PM 已决议：`src/agent/protocol.ts` 的 `AGENT_EVENTS` 是事件名的**唯�
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
 | 1 | `contract_version` 升到 `2.30.0`；全文 39 处字面量同步（含新增载荷；`routing.md` 三处副本随本文件）。新增 `node-refresh-progress`（§4.33）：一次运行内每类最多 `started` / `finished` 两条，订阅类只发类级；`skipped` 的七个 reason（含托管换号时的 `account_changed`）与 `commands.md` §7.40 同源；`source = "servers"` 的 `finished` 带 `changed` / `failed`（与 `ServerSyncData` 同形，可为空数组；`started` 与其它类不带），供定时轮做变化提示。不新增 `node-list-changed` reason | 新增事件 | `docs/design/node-refresh-unified.md` §6；`commands.md` 2.101.0 |
+| 2 | `job-progress` 的 `JobProgressPayload.kind` 收窄为 `"core_upgrade"`（其余 `core_install` / `diag` / `rules_update` 是保留值、实现不发），与 `tools.md` §4.16 对齐。**文档写实，不升版本**：载荷形状没变，实现一直只发 `core_upgrade` | 文档收窄 | Raul 评审 2026-12-01 |
 
 ### 2.29.0（未发布，2026-11-30：订阅实体化）
 

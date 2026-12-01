@@ -6,10 +6,32 @@ use serde_json::{json, Value};
 
 use super::display::{Fact, FactKey};
 use super::envelope::{self, AivpnError, ToolOutcome};
-use super::services::VpnToolServices;
+use super::services::{ServiceError, VpnToolServices};
 
 pub struct JobGetTool {
     services: Arc<dyn VpnToolServices>,
+}
+
+/// 结构化错误原样透出：真 NOT_FOUND 才报 NOT_FOUND，其余保留 code / retryable / details。
+fn failure(error: anyhow::Error) -> AivpnError {
+    if let Some(service) = error.downcast_ref::<ServiceError>() {
+        let mut mapped = AivpnError::new(&service.code, &service.message);
+        mapped.retryable = service.retryable;
+        mapped.details = service.details.clone();
+        return mapped;
+    }
+    let text = error.to_string();
+    match text.split_once(": ") {
+        Some((code, message))
+            if !code.is_empty()
+                && code
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c == '_') =>
+        {
+            AivpnError::new(code, message)
+        }
+        _ => AivpnError::new("INTERNAL", text),
+    }
 }
 
 fn state_text(state: &str) -> &str {
@@ -30,6 +52,7 @@ fn stage_text(stage: &str) -> &str {
         "verifying" => "校验中",
         "unpacking" => "解包中",
         "installing" => "安装中",
+        "activating" => "启用中",
         "done" => "完成",
         "failed" => "失败",
         "cancelled" => "已取消",
@@ -92,7 +115,7 @@ impl Tool for JobGetTool {
     }
 
     fn description(&self) -> &str {
-        "查询长任务（后台组件升级、安装、诊断）的状态、进度与发起方（origin）。\n说「进度」和阶段白话名；不出现 job id、stage 字段名。"
+        "查询后台组件升级任务的状态、进度与发起方（origin）。\n说「进度」和阶段白话名；不出现 job id、stage 字段名。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -136,7 +159,7 @@ impl Tool for JobGetTool {
                 }
                 ToolOutcome::ok(job_content(&data), data).with_facts(facts)
             }
-            Err(error) => ToolOutcome::fail(AivpnError::new("NOT_FOUND", error.to_string())),
+            Err(error) => ToolOutcome::fail(failure(error)),
         };
         envelope::finish(ctx, "JobGet", outcome)
     }
@@ -205,5 +228,30 @@ mod tests {
         // 未知值原样保留；状态与阶段同义时不重复写括号。
         assert_eq!(unknown, "任务paused。");
         assert!(!unknown.contains("发起"), "{unknown}");
+    }
+
+    #[test]
+    fn activating_stage_has_a_plain_label() {
+        let content = job_content(&job("running", "activating", 0.9, None, "ui"));
+        assert!(content.contains("启用中"), "{content}");
+    }
+
+    /// 服务错误原样透出，不能一律压成「NOT_FOUND: …」。
+    #[test]
+    fn a_job_error_keeps_the_service_code_without_a_prefix() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "NOT_FOUND".to_string(),
+            message: "任务不存在".to_string(),
+            retryable: false,
+            details: Some(json!({ "reason": "job_not_found" })),
+        });
+        let mapped = failure(error);
+        assert_eq!(mapped.code, "NOT_FOUND");
+        assert_eq!(mapped.message, "任务不存在");
+        assert_eq!(mapped.details.unwrap()["reason"], "job_not_found");
+
+        let mapped = failure(anyhow::anyhow!("boom"));
+        assert_eq!(mapped.code, "INTERNAL");
+        assert_eq!(mapped.message, "boom");
     }
 }

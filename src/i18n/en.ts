@@ -1845,7 +1845,6 @@ export const en: Record<MessageKey, string> = {
   "error.reason.titleTooLong": "Titles can be up to {max} characters.",
   "error.reason.invalidPayload": "That request wasn't valid.",
   "error.reason.invalidConfigId": "That configuration is gone.",
-  "error.reason.connectModeImmutable": "Capture mode can't be changed in this state.",
   "error.reason.urlNotAllowed": "That link isn't allowed.",
   "error.reason.noLogs": "No runtime logs yet. Connect once first.",
   "error.reason.budgetExceeded": "This request went over the usage limit.",

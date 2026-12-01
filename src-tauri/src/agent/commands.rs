@@ -2159,7 +2159,7 @@ pub async fn config_create(
         .map_err(error_value)
 }
 
-/// 就地更新一套配置。改连接方式必须新建，`connectMode` 会被拒绝。
+/// 就地更新一套配置。改接管方式用 config_set_mode，`connectMode` 会被拒绝。
 ///
 /// 用原始 `Request` 解析参数：`configId` / `name` 等允许缺省，未知字段忽略。
 #[tauri::command]
@@ -2198,9 +2198,28 @@ pub async fn config_update(
 
     if arg("connectMode", "connect_mode").is_some() {
         return Err(invalid(
-            "connect_mode_immutable",
-            "改连接方式必须新建一套配置",
+            "use_config_set_mode",
+            "改接管方式请到设置里切换",
         ));
+    }
+
+    // 非字符串元素不能被下面的 filter_map 静默丢掉：`[1, 2]` 会变成空集。
+    for (camel, snake, reason) in [
+        ("nodeIds", "node_ids", "invalid_node_ids"),
+        ("tunExcludes", "tun_excludes", "invalid_tun_excludes"),
+    ] {
+        if let Some(value) = arg(camel, snake) {
+            let valid = value
+                .as_array()
+                .map(|items| items.iter().all(Value::is_string))
+                .unwrap_or(false);
+            if !valid {
+                return Err(invalid(
+                    reason,
+                    &format!("{snake} 必须是字符串数组"),
+                ));
+            }
+        }
     }
 
     let name = arg("name", "name")
@@ -2228,16 +2247,6 @@ pub async fn config_update(
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         });
-    let targets = arg("targets", "targets")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        });
-
     state
         .services
         .config_update(
@@ -2249,7 +2258,7 @@ pub async fn config_update(
                 dns,
                 tun_excludes,
                 node_ids,
-                targets,
+                targets: None,
                 connect_mode: None,
             },
         )

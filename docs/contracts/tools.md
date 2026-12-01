@@ -1,9 +1,9 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.54.1`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。3.52.0 运行时与连接类：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（`installed` = `version`/`state`，`available` = `version`/`channel`/`license`，删掉未实现字段）；`RuntimeLogs` 一律说「后台组件日志」；`NodeSwitch` 补 `runtime_switch_failed` 两个子原因与「不重试」口径；`VpnConnect` 的 `TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`；`RuntimeStatus` 删掉 `next_actions` 表。工具面仍为 36。3.53.0 删除 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 组合重复；该命令从未注册，服务层一并删除），工具面 36 → 35。3.54.0 我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（排除的只是主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度单位改 GiB、`RouteGet` 描述去掉 selected-service categories；删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34。**
+> 契约版本：`3.55.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。3.52.0 运行时与连接类：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（`installed` = `version`/`state`，`available` = `version`/`channel`/`license`，删掉未实现字段）；`RuntimeLogs` 一律说「后台组件日志」；`NodeSwitch` 补 `runtime_switch_failed` 两个子原因与「不重试」口径；`VpnConnect` 的 `TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`；`RuntimeStatus` 删掉 `next_actions` 表。工具面仍为 36。3.53.0 删除 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 组合重复；该命令从未注册，服务层一并删除），工具面 36 → 35。3.54.0 我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（排除的只是主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度单位改 GiB、`RouteGet` 描述去掉 selected-service categories；删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34。3.55.0 全量收口：`ConfigUpdate` 校验与生效口径、`ConfigDetail` 未选定当前节点、`JobGet` 只留后台组件升级、`RouteGet` / `RouteSetMode` 未连接与幂等口径、`NodeImport` 手动重建与 userinfo 拒绝、`NodeProbe` 固定文案、`CoreUpgrade` 指向 `JobGet`；工具面仍为 34。**
 >
-> ⚠️ 本文件 3.54.0 落地的工具面是 **34 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；3.53.0 再删 `RuntimeRestart`（36 → 35；`runtime_restart` 从未注册，服务层一并删除）；3.54.0 再删 `CatalogSearch`（35 → 34，远端节点目录服务从未部署）；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
+> ⚠️ 本文件 3.55.0 落地的工具面是 **34 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；3.53.0 再删 `RuntimeRestart`（36 → 35；`runtime_restart` 从未注册，服务层一并删除）；3.54.0 删 `CatalogSearch`（35 → 34，远端节点目录服务从未部署）；3.54.1 凭据轮换预算 90 → 180 秒；3.55.0 只改内容口径与错误码，工具面仍为 34；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
 > 实现方：Rust（Host，实现 Claurst `Tool` trait）
 > 使用方：Agent（模型）与 UI（工具卡片渲染）
@@ -108,7 +108,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.54.1";
+  contract_version: "3.55.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -619,7 +619,7 @@ type CoreListVersionsData = {
 
 | `source` | 必填 | 行为 |
 |---|---|---|
-| `url` | `url` | 仅 `https`；抓取并解析 base64 `ss://` 多节点列表、Clash 配置的 `proxies:` 子集，或 sing-box 配置的 `outbounds` 数组（原 `NodeImportUrl`）；**一次性导入，不创建订阅、不自动更新**（3.50.0） |
+| `url` | `url` | 仅 `https`；抓取并解析 base64 `ss://` 多节点列表、Clash 配置的 `proxies:` 子集，或 sing-box 配置的 `outbounds` 数组（原 `NodeImportUrl`）；**一次性导入，不创建订阅、不自动更新**（3.50.0）；**地址带 userinfo（`user:pass@`）→ `INVALID_ARGUMENT / invalid_url`，不联网**（3.55.0） |
 | `text` | `text` | 不发网络请求，解析粘贴的 `ss://` 列表、Clash 或 sing-box 配置（原 `NodeImportText`，规则见 §4.10.1） |
 | `manual` | `name` / `server` / `port` / `method` / `password` | 手动创建一个 Shadowsocks 节点（原 `NodeCreate`，规则见 §4.26） |
 
@@ -630,13 +630,14 @@ type CoreListVersionsData = {
 - `config_id` 已退出入参（3.45.0）：节点一律加入唯一的节点池；传入 → `INVALID_ARGUMENT / unknown_argument`。
 - 密码只进 `secrets.enc`，**不进 `data`、不进 `content`、不进 `args_preview`、不进日志**；`manual` 模式的 `password` 标 `sensitive`。**3.48.0**：`url` 与 `text` 同样标 `sensitive`——订阅地址与整段 `ss://` 文本常含密码，`args_preview` 与 `tool_calls.args_json` 里显示 `***`。
 - 只解析 / 只建节点，**不自动连接、不触发探测**。
+- **手动导入会重建运行配置（3.55.0）**：`source = "manual"` 且当前已连接时，Host 会重建一次运行配置让新节点立即可用（**短暂断连**）；工具描述与 `content` 必须说明这一点，重建失败或跳过不影响节点已入池。`url` / `text` 不重建。
 - **一次性导入（3.50.0）**：`source = "url"` 是**一次性**行为——抓取链接、建节点，**不创建订阅实体、不会自动更新**。用户想要同一份节点列表持续自动刷新时，引导到控制台「自定义节点」分组里的「添加订阅」（订阅有独立的更新与定时刷新语义，见 `commands.md` §7.39）；`NodeImport` 本身没有订阅语义，导进来的节点与订阅节点也不是一回事。
 - **`content` 必须自足**：新增 / 跳过计数；每个新节点一行 `名称 | server:port | 加密方式`（不含密码）；跳过原因汇总（3.44.0 起翻译成中文：`duplicate`→重复、`malformed`→格式不合法、`unsupported_scheme`→不支持的链接类型、`unsupported_method`→不支持的加密方式、`subscription_empty`→链接里没有可用的节点，未知原样）。手动模式给一行节点摘要。模型要复述的就是这些字段。**逐节点明细最多 20 行**，超出写「…还有 N 个未列出」；总数与跳过汇总照常给。
 
 `data`：
 
 - `url` / `text`：`NodeImportResult`（`commands.md` §4.1）。
-- `manual`：沿用原 `NodeCreate` 的 `NodeSummary`（`commands.md` §3.0）。**统一包装后的最终形状待回填**（实现阶段确认是 `NodeSummary` 还是 `{ node: NodeSummary, imported: 1 }`）。
+- `manual`：`NodeSummary` + `runtime_rebuild`（`commands.md` §3.0 / §4.0.1；3.55.0 补齐，不再「待回填」）。**已连接时新增手动节点会重建一次运行配置**（briefly 断连，下一行说明），结果写在 `runtime_rebuild` 里——节点已进池，重建失败或跳过不影响导入本身。
 
 错误：`INVALID_ARGUMENT`（`insecure_url`、`invalid_url`、`not_subscription`、`not_node_text`、`invalid_argument`、`unsupported_method`、`missing_source_field`、`unknown_argument`）、`NOT_FOUND`、`UPSTREAM_ERROR`、`TIMEOUT`、`SECRET_STORE`。
 
@@ -821,7 +822,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.54.1";
+  contract_version: "3.55.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -958,9 +959,9 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.54.1";
+  contract_version: "3.55.0";
   job_id: string;
-  kind: "core_install" | "core_upgrade" | "diag";
+  kind: "core_upgrade";     // 3.55.0：只保留后台组件升级；core_install / diag 没有生产者
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
   state: "queued" | "running" | "succeeded" | "failed" | "cancelled";
   stage: string;            // core_upgrade: downloading|verifying|unpacking|installing|activating
@@ -975,13 +976,14 @@ type Job = {
 
 **`content` 是一段可直接转述的话（3.42.0）**：
 
+- **描述范围（3.55.0）**：只写「后台组件升级任务」的进度与结果；不承诺安装或诊断类任务（没有这两个生产者）。
 - `任务{state 白话}` + `（{stage 白话}，进度 N%）`（仅 `running` 且 `progress > 0` 时带进度）+ `：{message}`（`failed` 且有 `error.message` 时用它）+ `。` + `（由 AI 发起）` / `（由用户发起）`。
 - `state`：`queued`→排队中、`running`→进行中、`succeeded`→已完成、`failed`→失败、`cancelled`→已取消，未知原样。
-- `stage`：`queued`→排队、`downloading`→下载中、`verifying`→校验中、`unpacking`→解包中、`installing`→安装中、`done`→完成、`failed`→失败、`cancelled`→已取消，未知原样。阶段名与状态名同义时（`failed` / `cancelled`）不重复写括号；`message` 与状态名相同时也省略。
+- `stage`：`queued`→排队、`downloading`→下载中、`verifying`→校验中、`unpacking`→解包中、`installing`→安装中、`activating`→启用中、`done`→完成、`failed`→失败、`cancelled`→已取消，未知原样。阶段名与状态名同义时（`failed` / `cancelled`）不重复写括号；`message` 与状态名相同时也省略。
 - 例：`任务进行中（下载中，进度 42%）：正在下载更新。（由用户发起）`。
 - `job_id` 只供工具内部关联，不要念给用户，也不得出现在 `content`。
 
-错误：`NOT_FOUND`（job 不存在或已过期；job 保留 24 小时）。
+错误：失败保留服务层原码与 `details`；只有 job 不存在或已过期才是 `NOT_FOUND`（job 保留 24 小时）。
 
 ---
 
@@ -1274,7 +1276,7 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 - **没有 `config_id`**（3.45.0）：读取当前激活配置；传入被忽略。「我有几个节点」必须走这个入口；返回值里的 `config_id` 仍保留供内部使用，但不要念给用户。
 
 - 节点按配置内顺序返回，**不重排**。
-- **`current_node_id` 可能为 `null`**：`source = "seed"` 的新建配置在用户点「连接」之前、或节点全部被删之后。这不等于「没有节点」——`nodes` 照实返回，`node_count` 照样准确；**不要把它说成「还没有节点」**，也不要替用户补一次 `NodeSwitch`。
+- **`current_node_id` 可能为 `null`**：`source = "seed"` 的新建配置在用户点「连接」之前、或节点全部被删之后。这不等于「没有节点」——`nodes` 照实返回，`node_count` 照样准确；**不要把它说成「还没有节点」**，也不要替用户补一次 `NodeSwitch`。`content` 在 `current_node_id = null` 时补一行「当前节点：未选定」（3.55.0）。
 - **不含密码**；要判断连通性用 `NodeProbe`，不要试图从详情里推断。
 - **描述边界（3.44.0）**：描述只承诺「节点集与当前节点」；DNS 与布局只在 `data`，模型看不到，不得在描述里承诺。
 - **`content` 必须自足（3.41.0 / 3.45.0）**：首行 `配置「{name}」：N 个节点`；每个节点一行 `- {node_id} | {名称}（来源[，不可用原因]） | server:port[ | 当前]`。`source` 映射为中文：`owned`→托管、`manual`→手动、`url`→订阅、`seed`→试用、`community`→公开免费，未知值原样保留；**`url` 同时涵盖订阅节点与一次性链接导入节点，content 统一显示「订阅」**——两者要区分时以 `NodeImport` 的口径为准（一次性导入不是订阅）。`unavailable_reason = "server_destroyed"` 补「服务器已销毁」，`null` 不补。只列名称与地址无法回答「哪个节点不能用、为什么」。
@@ -1336,14 +1338,15 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 `data`：`ConfigDetail`。
 
 - **没有 `config_id`**（3.45.0）：编辑当前激活配置；传入 → `INVALID_ARGUMENT / unknown_argument`。
-- **没有 `connect_mode`**：传入 `connect_mode` → `INVALID_ARGUMENT / connect_mode_immutable`（`configs.rs` 的 `unknown_update_argument` 直接拒绝，单测 `connect_mode_is_rejected_as_immutable` 覆盖）；接管方式用 `ConfigSetMode` 在线切换。
+- **没有 `connect_mode`**：传入 `connect_mode` → `INVALID_ARGUMENT / use_config_set_mode`，消息「改接管方式请到设置里切换」；接管方式用 `ConfigSetMode` 在线切换。
+- **`node_ids` / `tun_excludes` 必须是字符串数组（3.55.0）**：任一元素不是字符串 → `INVALID_ARGUMENT / invalid_node_ids` / `invalid_tun_excludes`，整次拒绝、不写库（不得静默丢弃非字符串元素）。
 - **`routing_mode` 已删除（3.30.0）**：schema 不再接受；传入 → `INVALID_ARGUMENT / unknown_argument`。分流只留 `RouteSetMode` 一个写入口（`proxy_selected` 已下线，旧值仍可按 `RouteGet` 读取）。
 - `targets` **已删除（3.27.0）**：schema 不再接受；传入 → `INVALID_ARGUMENT / unknown_argument`。数据库列 `route_targets_json` 保留，供旧数据读取。
 - `node_ids` 是**整体替换**，不是增量追加；顺序即新顺序。
 - **`node_ids` 新增 seed 节点时受试用闸门约束（2.91.0）**：候选里含**未绑定的** `source="seed"` 且试用已到期 → `PRECONDITION_FAILED`（`details.reason = "trial_expired"`，`retryable = false`），整个命令不落改动。已绑定的 seed 可随改名 / 改 DNS 一起提交；`manual` / `owned` / `url` 不受影响。工具数与权限不变。
-- 修改不打断当前连接，下一次连接生效。
+- 修改不打断当前连接：**名称立即生效**；DNS / 内网排除 / 节点集只写库，下一次连接生效（3.55.0 起按字段说，不再笼统写「下次连接生效」）。
 - 意图是「换节点」而不是「换节点集」时，用 `NodeSwitch`，不要用本工具。
-- **`content` 必须说明改了哪些字段、值是什么、何时生效（3.44.0）**；只写「配置已更新」不够。按入参逐项列：`名称「{新值}」` / `DNS` / `内网排除` / `节点集（N 个）`，用「、」连接，后缀「，下一次连接生效。」；没有可更新字段时写「配置没有需要更新的字段，本次未改动。」。例：`已更新：名称「家里」、节点集（12 个），下一次连接生效。`
+- **`content` 只列实际变化（3.55.0）**：按入参逐项与当前配置比对，只列真正变了的字段——`名称「{新值}」` / `DNS` / `内网排除` / `节点集（N 个）`，用「、」连接；名称**立即生效**，DNS / 内网排除 / 节点集**下一次连接生效**（两类都出现时分别说明），当前节点因此变化时追加「当前节点已改为「{名称}」」（节点集清空时写「当前节点已清空」）；没有实际变化时写「参数与当前配置一致，本次未改动。」。只写「配置已更新」不够。例：`已更新：名称「家里」（立即生效）、节点集（12 个，下一次连接生效）。`
 
 错误：`INVALID_ARGUMENT`、`NOT_FOUND`、`CONFLICT`、`PRECONDITION_FAILED`（`trial_expired`）、`UNSUPPORTED`。
 
@@ -1421,7 +1424,7 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 - **唯一测得口径**：Clash `GET /proxies/node-<id>/delay`，经 sing-box 真实发一次 HTTP。已连接且测的是当前配置 → 复用运行中的 Clash API；完全空闲 → 先起临时探针运行时（8 秒启动上限，测完保留 60 秒复用）。不再有 TCP 握手。
 - `status` 三态：`ok` / `unreachable` / `untested`；`unreachable` 只在 Clash delay 真的失败时出现。
 - **`untested` 不是工具错误，也不是「连不通」**：工具返回 `ok: true`，`status = "untested"`、`reachable = null`、`error.code = "PROBE_UNAVAILABLE"` + `reason`。模型只能说「这次没测成」并转述原因，**不得说成节点不可达**。
-- **节点不可达也不是工具错误**：`ok: true` + `status = "unreachable"` + `reachable = false` + `error`。只有 `node_id` 不存在才是 `Err`；探测本身超过 15 秒（含探针运行时启动）返回 `TIMEOUT`，可重试。
+- **节点不可达也不是工具错误**：`ok: true` + `status = "unreachable"` + `reachable = false` + `error`。`content` 固定写「节点不可达。」，**不回显 Clash 的原始错误文本**（3.55.0）；该结局的 `changed` 记 `Unknown`（探不通时可能顺手停过已销毁服务器的隧道）。只有 `node_id` 不存在才是 `Err`；探测本身超过 15 秒（含探针运行时启动）返回 `TIMEOUT`，可重试。
 - **探不通时顺手检查服务器（2.45.2）**：`status` 不是 `ok`（含超时与工具报错）且节点是当前连接的自建服务器时，Host 会 `GET /v1/servers/{id}` 一次；判定最多等 5 秒，超时不停；控制面说已销毁（或 404）就把 `runtime_stop` 丢到后台任务，工具立即返回。检查自身失败一律吞掉，不影响探测结果返回。**因此本工具会停止运行时，不再算纯只读。**
 - 不登记问题（J1）：单节点手动测试失败不等于用户被阻断。
 - **一次只测一个**：批量测速是 UI 专用（`commands.md` §4.6–§4.8），没有对应工具；不要循环调用本工具模拟批量。
@@ -1481,7 +1484,7 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 { "type": "object", "properties": {}, "additionalProperties": false }
 ```
 
-`data`：`RouteState`（`commands.md` §10.0）。
+`data`：`RouteGetData` = `RouteState & { connected: boolean }`（`commands.md` §10.0 / §10.1，3.55.0 把 `connected` 放在这里而不是 `RouteState` 上）。
 
 - **没有 `config_id`**（3.45.0）：读取当前激活配置；传入的 `config_id` 被忽略。
 
@@ -1490,6 +1493,7 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 - **`content` 必须包含分流模式、当前生效模式与是否已应用**；只写「已读取」不够。
 - **模式枚举必须带界面标签**：`direct` 写成「direct（界面上的「智能」/ Smart）」，`proxy_all` 写成「proxy_all（界面上的「全局」/ Global）」。只给机器值会让模型自己猜，曾猜出「界面写智能、实际全部走 VPN」这种不存在的矛盾；写「界面上的」是为了让它知道两者是一回事。
 - **描述口径（3.54.0）**：英文描述不再提 selected-service categories（产品 3.27.0 起已无节点分类）；中英文描述同口径——只说「哪些软件走 VPN」与两种模式，不提分类 / 规则 / 分类 id。
+- **未连接与旧值（3.55.0）**：`data.connected = false` 时 `content` 写「当前未连接，下次连接生效」；**`connected = true` 但 `applied_mode = null` 时写「分流是否生效无法确认」，不要写「当前未连接」**（连接在跑，只是读不到运行配置）；读到旧版 `proxy_selected` 时写「旧版『指定服务走 VPN』」，**不列任何分类 id**。
 
 权限：`ReadOnly`。
 
@@ -1519,6 +1523,8 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 - 有连接在跑（含重启后接手的 TUN：单配置下按全局配置认定）→ 读得到 Clash 端点就走 selector 热切；读不到端点 → `PRECONDITION_FAILED / config_not_running`；只有连全局配置也复原不出配置 id（防御分支）才是 `config_unknown`，此时不写库、不热切，用一句话请用户先重连，**不得重试或改参数绕过**。
 - 该工具会改网络；即使没有确认点，模型也应在调用前用一句话说明会断一下（§2.1.1）。
 - 跨家族的确认一句话要包含两点：会断开并自动重连、**域名解析方式也会改变**（`routing.md` §6.4）。
+- **`data` 增加 `changed: boolean`（3.55.0）**：目标模式与当前一致时为 `false`（幂等，不发变更事件），实际改变为 `true`。
+- **`will_disconnect` 只在已连接时返回（3.55.0）**：未连接时跨家族切换不返回该错误，直接切并提示「下次连接生效」；旧配置的 `proxy_selected` 在 `content` 里写「旧版『指定服务走 VPN』」，**不列分类 id**。
 - **`content` 必须说明目标模式、是否热切、连接是否恢复**；失败时说明原模式仍是哪一个。
 
 错误：`INVALID_ARGUMENT`（`routing_mode_not_supported` / `invalid_routing_mode`）、`NOT_FOUND`、
@@ -1593,6 +1599,7 @@ type DefaultProfileStatusData = DefaultProfileResult & {
 - 参数**只有可选 `version`**。出现 `url` / `sha256` / `size` / `force` 或任何其它键 → `INVALID_ARGUMENT`（`details.reason = "unknown_argument"`）。下载源、校验值、大小全部由 Host 决定，模型无权指定。
 - **用户可见文案（3.44.0）**：description、成功 / 失败 / 取消文案与确认卡问题一律说「后台组件」，不出现「运行库」。
 - 省略 `version` 表示「装最新可用版本」。
+- **进度查询（3.55.0）**：返回 `job_id` 后用 `JobGet` 查进度与阶段；描述与 `content` 都要引导模型「稍后用 `JobGet` 看进度」，不要凭空猜「正在安装」。成功正文固定带「进度可用 JobGet 查询」。
 
 `data`：
 
@@ -2342,7 +2349,7 @@ type LlmProvidersData = {
 | `HttpCheck` | `timeout_ms`（默认 8s，最大 15s） |
 | `VpnConnect` | 30s |
 | `RouteGet` | 3s（本地读） |
-| `RouteSetMode` | 15s（热切 5s；跨家族含断开重连） |
+| `RouteSetMode` | 工具侧无超时包装：热切 5s；跨家族经 `runtime_start` 断开重连，TUN 冷启动最长 90 秒（与 `VpnConnect` 同一路径，3.55.0 更正原 15s 说法） |
 | `VpnDisconnect` | 10s |
 | `CoreUpgrade` | 网络检查 + 返回 `job_id`，≤10s |
 | `NodeRotateCredentials` | 190s（取令牌 10s + MCP 流程 180s，含 CA→指纹一次重试；确认卡等待不计入） |
@@ -2392,6 +2399,22 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.55.0（未发布，2026-12-01：AI 工具最后一批收口）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §4.25 `ConfigUpdate`：`node_ids` / `tun_excludes` 必须是字符串数组，否则 `invalid_node_ids` / `invalid_tun_excludes`；`connect_mode` 拒绝原因改为 `use_config_set_mode`（消息「改接管方式请到设置里切换」）；`content` 改为只列实际变化，名称立即生效、DNS / 内网排除 / 节点集下一次连接生效，无变化写「参数与当前配置一致，本次未改动。」，当前节点变化要说明 | 校验 + 内容口径 | PMC 2026-12-01 |
+| 2 | §4.23 `ConfigDetail`：`current_node_id = null` 时 `content` 补「当前节点：未选定」 | 内容口径 | 同上 |
+| 3 | §4.16 `JobGet`：`kind` 只保留 `core_upgrade`（`core_install` / `diag` 无生产者）；错误保留服务层原码、只有不存在/过期才是 `NOT_FOUND`；`stage` 补 `activating`→启用中；描述只写后台组件升级任务 | 类型 + 语义 | 同上 |
+| 4 | §4.36 / §4.37：未连接时写「当前未连接，下次连接生效」；旧 `proxy_selected` 写「旧版『指定服务走 VPN』」、不列分类 id；`will_disconnect` 只在已连接时返回；`RouteSetModeData` 增 `changed: boolean`（幂等 false）；§5.3 的 RouteSetMode 15s 预算改为实际口径（无工具超时包装，跨家族经 `runtime_start`，TUN 冷启动最长 90s） | 语义 + 数值 | 同上 |
+| 5 | §4.10 `NodeImport`：`manual` 已连接时会重建一次运行配置（`runtime_rebuild`，短暂断连），描述与 `content` 要说明；`url` 拒绝带 userinfo（`invalid_url`）；`manual` 的 `data` 补齐为 `NodeSummary` + `runtime_rebuild` | 语义 + 类型 | 同上 |
+| 6 | §4.28 `NodeProbe`：`unreachable` 的 `content` 固定「节点不可达。」、不回显 Clash 原文；该结局 `changed` 记 `Unknown` | 内容口径 | 同上 |
+| 7 | §4.45 `CoreUpgrade`：描述/指引补「进度可用 `JobGet` 查询」 | 描述口径 | 同上 |
+| 8 | `RouteGetData` = `RouteState & { connected: boolean }`（commands §10.1）：`applied_mode = null` 且 `connected = true` = 连接在跑但读不到配置，`RouteGet` 的 `content` 写「分流是否生效无法确认」，不得写「当前未连接」 | 语义补全 | 同上 |
+| 9 | `JobProgressPayload.kind` 收窄为 `core_upgrade`（其余为保留值、实现不发），与 §4.16 对齐；§4.45 的成功 `content` 固定带「进度可用 JobGet 查询」 | 类型 + 内容口径 | 同上 |
+| 10 | `commands.md` §4.0.1 的 `RuntimeRebuild` 新增 failed 原因 `replaced_by_new_connection`（重建期间被另一次启动 / 重启接管，**连接仍在**，不说「已按你的操作断开」）；前端不消费 `reason` | 语义补全 | Raul 评审 2026-12-01 |
+| 11 | 工具面仍为 **34** | 无变化 | — |
 
 ### 3.54.1（未发布，2026-12-01：轮换预算 90 → 180 秒）
 

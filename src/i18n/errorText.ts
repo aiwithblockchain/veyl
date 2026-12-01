@@ -123,7 +123,6 @@ export const ERROR_REASON_TEXT: Record<string, ReasonEntry> = {  // 登录 / 账
   },
   invalid_payload: "error.reason.invalidPayload",
   invalid_config_id: "error.reason.invalidConfigId",
-  connect_mode_immutable: "error.reason.connectModeImmutable",
   url_not_allowed: "error.reason.urlNotAllowed",
   no_logs: "error.reason.noLogs",
   budget_exceeded: "error.reason.budgetExceeded",

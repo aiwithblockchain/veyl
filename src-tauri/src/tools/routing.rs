@@ -8,9 +8,15 @@ use serde_json::{json, Value};
 
 use super::display::{Changed, Fact, FactKey};
 use super::envelope::{self, AivpnError, NextAction, ToolOutcome};
-use super::services::VpnToolServices;
+use super::services::{ServiceError, VpnToolServices};
 
 fn failure(error: anyhow::Error) -> AivpnError {
+    if let Some(service) = error.downcast_ref::<ServiceError>() {
+        let mut mapped = AivpnError::new(&service.code, &service.message);
+        mapped.retryable = service.retryable;
+        mapped.details = service.details.clone();
+        return mapped;
+    }
     let text = error.to_string();
     match text.split_once(": ") {
         Some((code, message))
@@ -33,6 +39,10 @@ fn summarise_route_change(data: &Value) -> String {
         .get("routing_mode")
         .and_then(Value::as_str)
         .unwrap_or("-");
+    let mode = mode_label(mode);
+    if data.get("changed").and_then(Value::as_bool) == Some(false) {
+        return format!("已经是「{mode}」，没有改动。");
+    }
     let targets = data
         .get("targets")
         .and_then(Value::as_array)
@@ -57,16 +67,16 @@ fn summarise_route_change(data: &Value) -> String {
     // 这条必须优先于热切换/重连文案，否则「连接未中断」会把不确定性盖掉。
     if data.get("runtime_state").and_then(Value::as_str) == Some("tun_unknown") {
         return format!(
-            "分流模式已切换为 {mode}{targets}，TUN 已启动，但当前平台未采集设备状态，\
+            "分流模式已切换为「{mode}」{targets}，TUN 已启动，但当前平台未采集设备状态，\
              无法确认是否接管，需要用系统命令确认。"
         );
     }
     if hot {
-        format!("分流模式已热切换为 {mode}{targets}，连接未中断。")
+        format!("分流模式已热切换为「{mode}」{targets}，连接未中断。")
     } else {
         match data.get("reconnect").and_then(Value::as_str) {
             Some("reconnected") => {
-                format!("分流模式已切换为 {mode}{targets}，已重新连接生效。")
+                format!("分流模式已切换为「{mode}」{targets}，已重新连接生效。")
             }
             Some("reconnect_failed") => {
                 // 切换后的重连失败不代表已经断开：`abort_connection` 只撤代理、
@@ -77,36 +87,40 @@ fn summarise_route_change(data: &Value) -> String {
                     .unwrap_or("unknown");
                 match state {
                     "running" | "degraded" | "starting" | "restarting" => format!(
-                        "分流模式已保存为 {mode}{targets}，但自动重连时报错；\
+                        "分流模式已保存为「{mode}」{targets}，但自动重连时报错；\
                          后台组件当前状态：{}，是否生效要用 RuntimeStatus 确认。",
                         backend_state_label(state)
                     ),
                     "idle" | "stopping" => format!(
-                        "分流模式已保存为 {mode}{targets}，自动重连失败，\
+                        "分流模式已保存为「{mode}」{targets}，自动重连失败，\
                          后台组件已停止，当前没有连上。"
                     ),
                     "failed" => format!(
-                        "分流模式已保存为 {mode}{targets}，自动重连失败，\
+                        "分流模式已保存为「{mode}」{targets}，自动重连失败，\
                          后台组件启动失败，当前没有连上。"
                     ),
                     // helper 接受了启动请求，但 TUN 设备没起来：接管可能根本没发生。
                     "tun_unconfirmed" => format!(
-                        "分流模式已保存为 {mode}{targets}，但 TUN 启动后没确认接管\
+                        "分流模式已保存为「{mode}」{targets}，但 TUN 启动后没确认接管\
                          （设备没起来），当前可能没有真正接管流量，需要重新连接。"
                     ),
                     _ => format!(
-                        "分流模式已保存为 {mode}{targets}，自动重连失败，\
+                        "分流模式已保存为「{mode}」{targets}，自动重连失败，\
                          后台组件状态未知，是否生效要用 RuntimeStatus 确认。"
                     ),
                 }
             }
-            _ => format!("分流模式已设为 {mode}{targets}，下一次连接生效。"),
+            _ => format!("分流模式已设为「{mode}」{targets}，下一次连接生效。"),
         }
     }
 }
 
 /// 分流模式本身没有闭集 key；这里表达接管状态、连接影响与服务数。
 fn route_change_facts(data: &Value) -> Vec<Fact> {
+    // 幂等切换什么都没发生：不能说「下次连接生效」，也不该有接管状态。
+    if data.get("changed").and_then(Value::as_bool) == Some(false) {
+        return Vec::new();
+    }
     let mut facts = Vec::new();
     match data.get("runtime_state").and_then(Value::as_str) {
         Some("tun_unconfirmed") => facts.push(Fact::with_params(
@@ -194,12 +208,22 @@ fn route_set_mode_outcome(data: Value) -> ToolOutcome {
     ToolOutcome::ok(summarise_route_change(&data), data).with_display(facts, Changed::None)
 }
 
+/// SetMode 的正文只用界面标签：直说「智能」/「全局」，机器值留给 data。
+fn mode_label(mode: &str) -> String {
+    match mode {
+        "direct" => "智能".to_string(),
+        "proxy_all" => "全局".to_string(),
+        _ => mode.to_string(),
+    }
+}
+
 /// 机器枚举之外补上界面标签：模型看到 `direct` / `proxy_all` 时要能和界面
 /// 上的「智能」/「全局」对上，否则只能猜。工具内容只有中文，中英标签一并写出。
 fn mode_with_label(mode: &str) -> String {
     match mode {
         "direct" => format!("{mode}（界面上的「智能」/ Smart）"),
         "proxy_all" => format!("{mode}（界面上的「全局」/ Global）"),
+        "proxy_selected" => format!("{mode}（旧版「指定服务走 VPN」）"),
         _ => mode.to_string(),
     }
 }
@@ -221,21 +245,42 @@ fn summarise_route(data: &Value) -> String {
         .get("routing_mode")
         .and_then(Value::as_str)
         .unwrap_or("-");
-    let applied = data
-        .get("applied_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("未生效");
-    let targets = data
-        .get("targets")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join("、")
-        })
-        .unwrap_or_default();
+    let applied = data.get("applied_mode").and_then(Value::as_str);
+    // 旧版配置的分类列表对模型只会变成一串 id：直接不列。
+    let targets = if mode == "proxy_selected" {
+        String::new()
+    } else {
+        let targets = data
+            .get("targets")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            })
+            .unwrap_or_default();
+        if targets.is_empty() {
+            String::new()
+        } else {
+            format!("，目标分类：{targets}")
+        }
+    };
+    let Some(applied) = applied else {
+        // applied_mode 为空有两种：真没连上，或连着但读不到用的是哪套配置。
+        if data.get("connected").and_then(Value::as_bool) == Some(true) {
+            return format!(
+                "分流模式 {}，连接在跑，但读不到它用的是这套配置，分流是否生效无法确认。",
+                mode_with_label(mode)
+            );
+        }
+        // 没有生效中的模式、也没有连接：别说成「当前生效 未生效」。
+        return format!(
+            "分流模式 {}，当前未连接，下次连接生效。",
+            mode_with_label(mode)
+        );
+    };
     let effective = data
         .get("effective")
         .and_then(Value::as_str)
@@ -249,11 +294,7 @@ fn summarise_route(data: &Value) -> String {
         "分流模式 {}，当前生效 {}{}。生效状态：{effective}。",
         mode_with_label(mode),
         mode_with_label(applied),
-        if targets.is_empty() {
-            String::new()
-        } else {
-            format!("，目标分类：{targets}")
-        }
+        targets
     )
 }
 
@@ -382,7 +423,17 @@ impl Tool for RouteSetModeTool {
             .await
         {
             Ok(data) => route_set_mode_outcome(data),
-            Err(error) => ToolOutcome::fail(failure(error)).with_changed(Changed::Unknown),
+            Err(error) => {
+                let mapped = failure(error);
+                // 参数/前置条件类的拒绝没有动过任何东西；其余状态未知。
+                let changed = match mapped.code.as_str() {
+                    "INVALID_ARGUMENT" | "PRECONDITION_FAILED" | "CONFLICT" | "NOT_FOUND" => {
+                        Changed::None
+                    }
+                    _ => Changed::Unknown,
+                };
+                ToolOutcome::fail(mapped).with_changed(changed)
+            }
         };
         envelope::finish(ctx, "RouteSetMode", outcome)
     }
@@ -419,8 +470,53 @@ mod tests {
     #[test]
     fn the_new_mode_is_always_named() {
         let text = changed(json!({ "reconnect": "not_running" }));
-        assert!(text.contains("proxy_all"), "{text}");
+        assert!(text.contains("分流模式已设为「全局」"), "{text}");
         assert!(text.contains("下一次连接生效"), "{text}");
+    }
+
+    /// 已经是目标模式时不能报「已切换」：changed=false 给固定说法。
+    #[test]
+    fn an_idempotent_set_mode_says_nothing_changed() {
+        let text = changed(json!({ "changed": false }));
+        assert_eq!(text, "已经是「全局」，没有改动。");
+
+        let outcome = route_set_mode_outcome(json!({
+            "routing_mode": "direct",
+            "targets": [],
+            "hot_switched": false,
+            "reconnect": null,
+            "changed": false,
+        }));
+        assert!(outcome.ok);
+        assert_eq!(outcome.summary, "已经是「智能」，没有改动。");
+        assert_eq!(outcome.display.changed, Changed::None);
+    }
+
+    /// 旧配置的分类列表对模型只是 id：只写旧版标签，不列 targets。
+    #[test]
+    fn route_get_does_not_list_legacy_category_ids() {
+        let text = summarise_route(&json!({
+            "routing_mode": "proxy_selected",
+            "applied_mode": "proxy_selected",
+            "effective": "current_connection",
+            "targets": ["social", "streaming"],
+        }));
+        assert!(text.contains("旧版「指定服务走 VPN」"), "{text}");
+        assert!(!text.contains("social"), "{text}");
+        assert!(!text.contains("目标分类"), "{text}");
+    }
+
+    /// 未连接时写「当前未连接，下次连接生效」，不能写「当前生效 未生效」。
+    #[test]
+    fn route_get_says_not_connected_when_nothing_is_applied() {
+        let text = summarise_route(&json!({
+            "routing_mode": "proxy_all",
+            "applied_mode": null,
+            "effective": "next_connection",
+            "targets": [],
+        }));
+        assert!(text.contains("当前未连接，下次连接生效"), "{text}");
+        assert!(!text.contains("当前生效"), "{text}");
     }
 
     #[test]
@@ -466,8 +562,24 @@ mod tests {
             text.contains("分流模式 proxy_all（界面上的「全局」/ Global）"),
             "{text}"
         );
-        assert!(text.contains("当前生效 未生效"), "{text}");
-        assert!(text.contains("生效状态：下次连接生效"), "{text}");
+        assert!(text.contains("当前未连接，下次连接生效"), "{text}");
+    }
+
+    /// 连着但读不到用的是哪套配置：不能误报「当前未连接」。
+    #[test]
+    fn route_get_says_unconfirmed_when_a_connection_is_running() {
+        let text = summarise_route(&json!({
+            "routing_mode": "proxy_all",
+            "applied_mode": null,
+            "connected": true,
+            "effective": "next_connection",
+            "targets": [],
+        }));
+        assert!(
+            text.contains("连接在跑，但读不到它用的是这套配置，分流是否生效无法确认"),
+            "{text}"
+        );
+        assert!(!text.contains("当前未连接"), "{text}");
     }
 
     /// 重连失败时 `abort_connection` 只撤代理、不停 runtime：

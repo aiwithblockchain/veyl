@@ -101,7 +101,7 @@ pub struct ConfigUpdateInput {
     pub node_ids: Option<Vec<String>>,
     /// 整体替换「指定服务」分类集合。
     pub targets: Option<Vec<String>>,
-    /// 契约里没有这个参数；带上它必须报 `connect_mode_immutable`。
+    /// 契约里没有这个参数；带上它必须报 `use_config_set_mode`。
     pub connect_mode: Option<String>,
 }
 
@@ -1224,6 +1224,7 @@ fn rebuild_unknown(cause: &RebuildCause<'_>) -> Value {
 fn rebuild_replaced_by_new_connection(cause: &RebuildCause<'_>) -> Value {
     let mut value = json!({
         "status": "failed",
+        "reason": "replaced_by_new_connection",
         "restored": false,
         "message": cause.replaced_message(),
     });
@@ -6602,8 +6603,8 @@ impl VpnToolServices for WiredServices {
         if input.connect_mode.is_some() {
             return Err(svc_error_with_details(
                 "INVALID_ARGUMENT",
-                "改连接方式必须新建一套配置",
-                json!({ "reason": "connect_mode_immutable" }),
+                "改接管方式请到设置里切换",
+                json!({ "reason": "use_config_set_mode" }),
             ));
         }
         let current = self.resolve_config(config_id.map(str::to_string))?;
@@ -6842,6 +6843,15 @@ impl VpnToolServices for WiredServices {
                 "INVALID_ARGUMENT",
                 "链接必须是 HTTPS",
                 json!({ "reason": "insecure_url" }),
+            ));
+        }
+
+        if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+            // 与订阅同一口径：userinfo 等于把凭据塞进地址，日志和错误文案都可能带出去。
+            return Err(svc_error_with_details(
+                "INVALID_ARGUMENT",
+                "链接里不能带用户名或密码",
+                json!({ "reason": "invalid_url" }),
             ));
         }
 
@@ -8169,13 +8179,16 @@ impl VpnToolServices for WiredServices {
         } else {
             None
         };
-        Ok(self.route_state_json(
+        let mut data = self.route_state_json(
             &config,
             applied_mode.as_deref(),
             applied_revision,
             running,
             applied_region.as_deref(),
-        ))
+        );
+        // applied_mode 为 null 有两种：真没连，或连着但读不到配置。给模型一个区分依据。
+        data["connected"] = json!(connection.connected);
+        Ok(data)
     }
 
     async fn system_region(&self) -> anyhow::Result<Value> {
@@ -8278,6 +8291,7 @@ impl VpnToolServices for WiredServices {
             );
             data["hot_switched"] = json!(false);
             data["reconnect"] = Value::Null;
+            data["changed"] = json!(false);
             return Ok(data);
         }
 
@@ -8346,6 +8360,7 @@ impl VpnToolServices for WiredServices {
             );
             data["hot_switched"] = json!(true);
             data["reconnect"] = Value::Null;
+            data["changed"] = json!(true);
             return Ok(data);
         }
 
@@ -8371,6 +8386,7 @@ impl VpnToolServices for WiredServices {
             let mut data = self.route_state_json(&updated, None, None, false, None);
             data["hot_switched"] = json!(false);
             data["reconnect"] = json!("not_running");
+            data["changed"] = json!(true);
             return Ok(data);
         }
 
@@ -8413,6 +8429,7 @@ impl VpnToolServices for WiredServices {
                     data["reconnect"] = json!("reconnect_failed");
                     data["runtime_state"] = json!("tun_unconfirmed");
                     data["connect_changed"] = json!(changed);
+                    data["changed"] = json!(true);
                     return Ok(data);
                 }
                 let after = self.connection_state().await;
@@ -8431,6 +8448,7 @@ impl VpnToolServices for WiredServices {
                     after.route_region.as_deref(),
                 );
                 data["reconnect"] = json!("reconnected");
+                data["changed"] = json!(true);
                 if takeover == TunTakeover::Unknown {
                     // 未采集不是失败：切换本身成功，只是无法确认接管。
                     // `hot_switched` 在这里仍是 true，与「发生过重启」的语义不符；
@@ -8462,6 +8480,7 @@ impl VpnToolServices for WiredServices {
                 data["reconnect"] = json!("reconnect_failed");
                 data["runtime_state"] = json!(status.state.as_str());
                 data["connect_changed"] = json!(changed);
+                data["changed"] = json!(true);
                 Ok(data)
             }
         }
@@ -12366,7 +12385,7 @@ mod config_service_tests {
         assert_eq!(service.code, "INVALID_ARGUMENT");
         assert_eq!(
             service.details.as_ref().unwrap()["reason"],
-            "connect_mode_immutable"
+            "use_config_set_mode"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -13810,7 +13829,7 @@ mod config_service_tests {
     fn the_replaced_rebuild_message_does_not_claim_a_user_disconnect() {
         let cause = RebuildCause::AddedNodes(&[]);
         let replaced = rebuild_replaced_by_new_connection(&cause);
-        assert!(replaced.get("reason").is_none(), "{replaced}");
+        assert_eq!(replaced["reason"], "replaced_by_new_connection", "{replaced}");
         assert_eq!(replaced["status"], "failed");
         assert_eq!(replaced["restored"], false);
         assert_eq!(replaced["new_nodes_available_next_connect"], true);
@@ -15783,6 +15802,28 @@ mod config_service_tests {
             .await
             .unwrap_err();
         assert_trial_expired(error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 链接里带 userinfo 等于把凭据写进地址：必须在联网前拒绝，且不回显。
+    #[tokio::test]
+    async fn importing_a_url_with_userinfo_is_rejected_before_the_request() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        let error = services
+            .node_import_url(None, "https://user:secret@example.com/sub")
+            .await
+            .unwrap_err();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert_eq!(service.code, "INVALID_ARGUMENT");
+        assert_eq!(service.details.as_ref().unwrap()["reason"], "invalid_url");
+        assert!(
+            !service.message.contains("secret"),
+            "不能回显凭据：{}",
+            service.message
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -18413,8 +18454,8 @@ mod main_flow_tests {
         restarted.expect("重启应当成功");
         let attached = attached.unwrap();
         let rebuild = &attached["runtime_rebuild"];
-        assert!(
-            rebuild.get("reason").is_none(),
+        assert_eq!(
+            rebuild["reason"], "replaced_by_new_connection",
             "回滚被新启动打断不是用户断开：{rebuild}"
         );
         assert_eq!(

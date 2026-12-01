@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::display::{self, Changed, Display, Fact};
 
-pub const CONTRACT_VERSION: &str = "3.54.1";
+pub const CONTRACT_VERSION: &str = "3.55.0";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AivpnError {

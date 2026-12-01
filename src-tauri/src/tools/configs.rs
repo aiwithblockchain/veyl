@@ -13,6 +13,7 @@ use super::services::{ConfigUpdateInput, NodeCreateInput, ServiceError, VpnToolS
 fn failure(error: anyhow::Error) -> AivpnError {
     if let Some(service) = error.downcast_ref::<ServiceError>() {
         let mut mapped = AivpnError::new(&service.code, &service.message);
+        mapped.retryable = service.retryable;
         mapped.details = service.details.clone();
         return mapped;
     }
@@ -84,32 +85,92 @@ fn summarise_detail(data: &Value) -> String {
             "- {id} | {node_name}{note} | {server}:{port}{mark}"
         ));
     }
+    if current.is_none() {
+        // 只说「未选定」，不能暗示池里没有节点。
+        lines.push("当前节点：未选定".to_string());
+    }
     lines.join("\n")
 }
 
-/// 模型只读 content：改了哪些字段必须在这里列出来，不能只说「已更新」。
-fn config_update_content(input: &Value) -> String {
-    let mut parts = Vec::new();
-    if let Some(name) = input.get("name").and_then(Value::as_str) {
-        parts.push(format!("名称「{name}」"));
+/// 模型只读 content：按更新前后的实际值列出哪些字段变了，不能照着入参瞎报。
+fn config_update_content(before: Option<&Value>, after: &Value, input: &Value) -> String {
+    let node_ids = |data: &Value| -> Vec<String> {
+        data.get("nodes")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|node| node.get("node_id").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut parts: Vec<String> = Vec::new();
+
+    let name_changed = match before.and_then(|value| value.get("name")).and_then(Value::as_str) {
+        Some(old) => after.get("name").and_then(Value::as_str) != Some(old),
+        None => input.get("name").is_some(),
+    };
+    if name_changed {
+        let name = after.get("name").and_then(Value::as_str).unwrap_or("");
+        parts.push(format!("名称「{name}」（立即生效）"));
     }
-    if input.get("dns").is_some_and(|value| !value.is_null()) {
-        parts.push("DNS".to_string());
+
+    let field_changed = |key: &str| match before {
+        Some(before) => before.get(key) != after.get(key),
+        None => input.get(key).is_some(),
+    };
+    if field_changed("dns") {
+        parts.push("DNS（下一次连接生效）".to_string());
     }
-    if input
-        .get("tun_excludes")
-        .is_some_and(|value| !value.is_null())
-    {
-        parts.push("内网排除".to_string());
+    if field_changed("tun_excludes") {
+        parts.push("内网排除（下一次连接生效）".to_string());
     }
-    if let Some(node_ids) = input.get("node_ids").and_then(Value::as_array) {
-        parts.push(format!("节点集（{} 个）", node_ids.len()));
+
+    let nodes_changed = match before {
+        Some(before) => node_ids(before) != node_ids(after),
+        None => input.get("node_ids").is_some(),
+    };
+    if nodes_changed {
+        let count = after
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        parts.push(format!("节点集（{count} 个，下一次连接生效）"));
     }
+
     if parts.is_empty() {
-        "配置没有需要更新的字段，本次未改动。".to_string()
-    } else {
-        format!("已更新：{}，下一次连接生效。", parts.join("、"))
+        return "参数与当前配置一致，本次未改动。".to_string();
     }
+    let mut text = format!("已更新：{}。", parts.join("、"));
+    // 节点集变化可能顺带换了当前节点：要说清新的是哪个，或已经清空。
+    if let Some(before) = before {
+        let old = before.get("current_node_id").and_then(Value::as_str);
+        let new = after.get("current_node_id").and_then(Value::as_str);
+        if old != new {
+            match new {
+                Some(id) => {
+                    let name = after
+                        .get("nodes")
+                        .and_then(Value::as_array)
+                        .and_then(|items| {
+                            items.iter().find(|node| {
+                                node.get("node_id").and_then(Value::as_str) == Some(id)
+                            })
+                        })
+                        .and_then(|node| node.get("name"))
+                        .and_then(Value::as_str);
+                    if let Some(name) = name {
+                        text.push_str(&format!("当前节点已改为「{name}」。"));
+                    }
+                }
+                None => text.push_str("当前节点已清空，连接前需要先选一个节点。"),
+            }
+        }
+    }
+    text
 }
 
 pub struct ConfigDetailTool {
@@ -234,6 +295,42 @@ impl Tool for ConfigUpdateTool {
                 ToolOutcome::fail(error).with_changed(Changed::None),
             );
         }
+        // 类型校验：`[1, 2]` 这类数组会被下面的 filter_map 过滤成空集，静默清空节点。
+        for (field, reason) in [
+            ("node_ids", "invalid_node_ids"),
+            ("tun_excludes", "invalid_tun_excludes"),
+        ] {
+            if let Some(value) = input.get(field) {
+                let valid = value
+                    .as_array()
+                    .map(|items| items.iter().all(Value::is_string))
+                    .unwrap_or(false);
+                if !valid {
+                    return envelope::finish(
+                        ctx,
+                        "ConfigUpdate",
+                        ToolOutcome::fail(invalid(
+                            reason,
+                            &format!("{field} 必须是字符串数组"),
+                        ))
+                        .with_changed(Changed::None),
+                    );
+                }
+            }
+        }
+        // 错类型不能触达服务层：先把所有入参类型校验完，再取快照。
+        let name = match super::optional_string(&input, "name") {
+            Ok(value) => value,
+            Err(error) => {
+                return envelope::finish(
+                    ctx,
+                    "ConfigUpdate",
+                    ToolOutcome::fail(error).with_changed(Changed::None),
+                )
+            }
+        };
+        // 更新前拿一份现状：content 只报真实变化，不照入参瞎报。拿不到就跳过比较。
+        let before = self.services.config_detail(None).await.ok();
         let node_ids = input.get("node_ids").and_then(Value::as_array).map(|items| {
             items
                 .iter()
@@ -246,16 +343,7 @@ impl Tool for ConfigUpdateTool {
             .config_update(
                 None,
                 ConfigUpdateInput {
-                    name: match super::optional_string(&input, "name") {
-                        Ok(value) => value,
-                        Err(error) => {
-                            return envelope::finish(
-                                ctx,
-                                "ConfigUpdate",
-                                ToolOutcome::fail(error).with_changed(Changed::None),
-                            )
-                        }
-                    },
+                    name,
                     routing_mode: None,
                     listen_port: None,
                     dns: input.get("dns").cloned(),
@@ -279,9 +367,20 @@ impl Tool for ConfigUpdateTool {
         {
             Ok(data) => {
                 let facts: Vec<Fact> = config_name_fact(&data).into_iter().collect();
-                ToolOutcome::ok(config_update_content(&input), data).with_facts(facts)
+                let content = config_update_content(before.as_ref(), &data, &input);
+                ToolOutcome::ok(content, data).with_facts(facts)
             }
-            Err(error) => ToolOutcome::fail(failure(error)).with_changed(Changed::Unknown),
+            Err(error) => {
+                let mapped = failure(error);
+                // 参数 / 前置条件 / 不存在 / 冲突：一个字段都没动；其余状态未知。
+                let changed = match mapped.code.as_str() {
+                    "INVALID_ARGUMENT" | "PRECONDITION_FAILED" | "NOT_FOUND" | "CONFLICT" => {
+                        Changed::None
+                    }
+                    _ => Changed::Unknown,
+                };
+                ToolOutcome::fail(mapped).with_changed(changed)
+            }
         };
         envelope::finish(ctx, "ConfigUpdate", outcome)
     }
@@ -393,6 +492,39 @@ impl Tool for NodeSwitchTool {
     }
 }
 
+/// 探测结果的正文：Clash 原文（含本地地址/端口与探测 URL）只留 data，不进 content。
+fn probe_result(status: &str, data: &Value) -> (String, Vec<Fact>, Changed) {
+    let message = data
+        .get("error")
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str);
+    match status {
+        "ok" => {
+            let latency = data.get("latency_ms").and_then(Value::as_u64).unwrap_or(0);
+            (
+                format!("节点可达，延迟 {latency} ms。"),
+                vec![Fact::with_params(
+                    FactKey::ProbeLatencyMs,
+                    json!({ "ms": latency }),
+                )],
+                Changed::None,
+            )
+        }
+        "unreachable" => (
+            "节点不可达。".to_string(),
+            vec![Fact::new(FactKey::ProbeUnreachable)],
+            // 探不通可能顺手停掉隧道：改动情况未知，不能报「没改动」。
+            Changed::Unknown,
+        ),
+        // 没测成不是「连不通」：ok 仍为 true，只说原因。
+        _ => (
+            message.unwrap_or("暂时测不了，稍后再试。").to_string(),
+            vec![Fact::new(FactKey::ProbeUntested)],
+            Changed::None,
+        ),
+    }
+}
+
 pub struct NodeProbeTool {
     services: Arc<dyn VpnToolServices>,
 }
@@ -456,32 +588,8 @@ impl Tool for NodeProbeTool {
                     .and_then(Value::as_str)
                     .unwrap_or("untested");
                 probed_ok = status == "ok";
-                let message = data
-                    .get("error")
-                    .and_then(|error| error.get("message"))
-                    .and_then(Value::as_str);
-                let (summary, facts) = match status {
-                    "ok" => {
-                        let latency = data.get("latency_ms").and_then(Value::as_u64).unwrap_or(0);
-                        (
-                            format!("节点可达，延迟 {latency} ms。"),
-                            vec![Fact::with_params(
-                                FactKey::ProbeLatencyMs,
-                                json!({ "ms": latency }),
-                            )],
-                        )
-                    }
-                    "unreachable" => (
-                        message.unwrap_or("节点不可达。").to_string(),
-                        vec![Fact::new(FactKey::ProbeUnreachable)],
-                    ),
-                    // 没测成不是「连不通」：ok 仍为 true，只说原因。
-                    _ => (
-                        message.unwrap_or("暂时测不了，稍后再试。").to_string(),
-                        vec![Fact::new(FactKey::ProbeUntested)],
-                    ),
-                };
-                ToolOutcome::ok(summary, data).with_display(facts, Changed::None)
+                let (summary, facts, changed) = probe_result(status, &data);
+                ToolOutcome::ok(summary, data).with_display(facts, changed)
             }
             Ok(Err(error)) => ToolOutcome::fail(failure(error)),
             Err(_) => ToolOutcome::fail(
@@ -577,6 +685,33 @@ fn import_outcome(data: Value) -> ToolOutcome {
     ToolOutcome::ok(lines.join("\n"), data).with_display(facts, Changed::None)
 }
 
+/// 连接中导入会重建运行配置：模型要能说清「短暂断连」、回滚失败与用户断开的差别。
+fn rebuild_note(data: &Value) -> Option<String> {
+    let rebuild = data
+        .get("runtime_rebuild")
+        .filter(|value| !value.is_null())?;
+    let status = rebuild.get("status").and_then(Value::as_str)?;
+    let restored = rebuild.get("restored").and_then(Value::as_bool);
+    let reason = rebuild.get("reason").and_then(Value::as_str);
+    match status {
+        "applied" => Some("已连接，运行配置已重建（连接可能短暂中断）。".to_string()),
+        "failed" if reason == Some("user_disconnected") => Some(
+            "重建被断开操作取消，未回滚；改动已落库，下次连接生效。".to_string(),
+        ),
+        "failed" if reason == Some("replaced_by_new_connection") => Some(
+            "重建期间连接被新的操作接管，连接仍在；改动已落库，下次连接生效。".to_string(),
+        ),
+        "failed" if restored == Some(true) => {
+            Some("重建失败，已回滚（连接可能短暂中断）。".to_string())
+        }
+        "failed" => Some(
+            "重建失败，当前连接状态无法确认；改动已落库，下次连接生效。".to_string(),
+        ),
+        "skipped" => Some("节点已入池，本次未重建运行配置，下次连接生效。".to_string()),
+        _ => None,
+    }
+}
+
 /// 节点名来自订阅的 `#fragment`：换行 / 控制字符 / 竖线会破坏行结构，统一折叠。
 fn content_text(value: &str) -> String {
     let folded: String = value
@@ -619,8 +754,8 @@ fn unknown_update_argument(input: &Value) -> Option<AivpnError> {
     // 契约给了专用错误码：字段名没写错，是这个键不归 ConfigUpdate 管。
     if object.contains_key("connect_mode") {
         return Some(invalid(
-            "connect_mode_immutable",
-            "接管方式用 ConfigSetMode 在线切换",
+            "use_config_set_mode",
+            "改接管方式请到设置里切换",
         ));
     }
     object
@@ -661,6 +796,7 @@ impl Tool for NodeImportTool {
          text = 粘贴的节点列表，格式同上、ss:// 逐行（必填 text，最多 64 KiB），坏行只跳过、不影响其余，重复节点会标出来；\
          manual = 逐项填写一个节点（必填 name / server / port / method / password），密码只进本地加密文件。\
          url 与 text 都只建节点、不创建订阅，也不会自动更新；用户需要持续更新时，引导到控制台「自定义节点」里的订阅分组。\
+         已连接时，手动添加会重建运行配置并可能短暂断连；链接与粘贴导入只写库，下次连接生效。\
          只解析、不连接；返回值不含密码；\
          导入成功后要复述节点名、地址、端口与加密方式。"
     }
@@ -817,16 +953,18 @@ impl Tool for NodeImportTool {
                             .and_then(Value::as_str)
                             .unwrap_or(&method)
                             .to_string();
-                        ToolOutcome::ok(
-                            format!(
-                                "节点「{}」已创建：{}:{} | {}。密码只进本地加密文件，未回显。",
-                                content_text(&shown_name),
-                                content_text(&shown_server),
-                                shown_port,
-                                content_text(&shown_method)
-                            ),
-                            data,
-                        )
+                        let mut summary = format!(
+                            "节点「{}」已创建：{}:{} | {}。密码只进本地加密文件，未回显。",
+                            content_text(&shown_name),
+                            content_text(&shown_server),
+                            shown_port,
+                            content_text(&shown_method)
+                        );
+                        if let Some(note) = rebuild_note(&data) {
+                            summary.push('\n');
+                            summary.push_str(&note);
+                        }
+                        ToolOutcome::ok(summary, data)
                         .with_facts(vec![Fact::with_params(
                             FactKey::NodeName,
                             json!({ "name": shown_name }),
@@ -893,25 +1031,187 @@ mod tests {
         assert!(content.contains("1.2.3.4:443 | 当前"), "{content}");
     }
 
-    /// ConfigUpdate 的 content 要列出改了什么，不能只说「已更新」。
+    /// ConfigUpdate 的 content 只报实际变化，并把生效时机分开说。
     #[test]
-    fn config_update_content_lists_the_fields_that_changed() {
+    fn config_update_content_lists_only_real_changes() {
+        let before = json!({
+            "name": "旧名字",
+            "dns": { "servers": ["1.1.1.1"] },
+            "tun_excludes": [],
+            "current_node_id": "a",
+            "nodes": [{ "node_id": "a", "name": "节点 A" }],
+        });
+        let after = json!({
+            "name": "家里",
+            "dns": { "servers": ["1.1.1.1"] },
+            "tun_excludes": [],
+            "current_node_id": "b",
+            "nodes": [
+                { "node_id": "a", "name": "节点 A" },
+                { "node_id": "b", "name": "节点 B" }
+            ],
+        });
         assert_eq!(
-            config_update_content(&json!({
-                "name": "家里", "node_ids": ["a", "b"]
-            })),
-            "已更新：名称「家里」、节点集（2 个），下一次连接生效。"
+            config_update_content(
+                Some(&before),
+                &after,
+                &json!({ "name": "家里", "node_ids": ["a", "b"] })
+            ),
+            "已更新：名称「家里」（立即生效）、节点集（2 个，下一次连接生效）。\
+             当前节点已改为「节点 B」。"
+        );
+
+        // 入参带了 DNS 但值没变：不能报「已更新 DNS」。
+        assert_eq!(
+            config_update_content(
+                Some(&before),
+                &before,
+                &json!({ "dns": { "servers": ["1.1.1.1"] } })
+            ),
+            "参数与当前配置一致，本次未改动。"
+        );
+
+        // 节点集换空：当前节点被清空要说清。
+        let cleared = json!({
+            "name": "旧名字",
+            "dns": { "servers": ["1.1.1.1"] },
+            "tun_excludes": [],
+            "current_node_id": null,
+            "nodes": [],
+        });
+        let content = config_update_content(Some(&before), &cleared, &json!({ "node_ids": [] }));
+        assert!(
+            content.contains("节点集（0 个，下一次连接生效）"),
+            "{content}"
+        );
+        assert!(
+            content.contains("当前节点已清空，连接前需要先选一个节点。"),
+            "{content}"
+        );
+    }
+
+    /// 拿不到更新前快照时退回按入参报告，不假装知道没变化。
+    #[test]
+    fn config_update_content_falls_back_to_the_input_without_a_snapshot() {
+        let after = json!({
+            "name": "家里",
+            "dns": null,
+            "tun_excludes": null,
+            "current_node_id": null,
+            "nodes": [{ "node_id": "a", "name": "节点 A" }],
+        });
+        assert_eq!(
+            config_update_content(None, &after, &json!({ "name": "家里" })),
+            "已更新：名称「家里」（立即生效）。"
+        );
+    }
+
+    /// `[1, 2]` 不能被过滤成空集静默清空节点。
+    #[tokio::test]
+    async fn config_update_rejects_non_string_arrays() {
+        let result = not_wired_update()
+            .execute(json!({ "node_ids": [1, 2] }), &context())
+            .await;
+        assert!(result.is_error);
+        let env = envelope_of(&result);
+        assert_eq!(
+            env["error"]["details"]["reason"], "invalid_node_ids",
+            "{env}"
+        );
+
+        let result = not_wired_update()
+            .execute(json!({ "tun_excludes": ["a", 1] }), &context())
+            .await;
+        let env = envelope_of(&result);
+        assert_eq!(
+            env["error"]["details"]["reason"], "invalid_tun_excludes",
+            "{env}"
+        );
+    }
+
+    /// 重建结果的分支文案：回滚失败与用户断开都不能说成「已回滚」。
+    #[test]
+    fn rebuild_notes_match_the_actual_outcome() {
+        let note = |rebuild: Value| rebuild_note(&json!({ "runtime_rebuild": rebuild }));
+        assert_eq!(
+            note(json!({ "status": "applied" })).unwrap(),
+            "已连接，运行配置已重建（连接可能短暂中断）。"
         );
         assert_eq!(
-            config_update_content(&json!({
-                "dns": {}, "tun_excludes": []
-            })),
-            "已更新：DNS、内网排除，下一次连接生效。"
+            note(json!({ "status": "failed", "restored": true })).unwrap(),
+            "重建失败，已回滚（连接可能短暂中断）。"
         );
         assert_eq!(
-            config_update_content(&json!({})),
-            "配置没有需要更新的字段，本次未改动。"
+            note(json!({
+                "status": "failed", "restored": false, "reason": "user_disconnected"
+            }))
+            .unwrap(),
+            "重建被断开操作取消，未回滚；改动已落库，下次连接生效。"
         );
+        assert_eq!(
+            note(json!({
+                "status": "failed", "restored": false, "reason": "replaced_by_new_connection"
+            }))
+            .unwrap(),
+            "重建期间连接被新的操作接管，连接仍在；改动已落库，下次连接生效。"
+        );
+        assert_eq!(
+            note(json!({ "status": "failed", "restored": false })).unwrap(),
+            "重建失败，当前连接状态无法确认；改动已落库，下次连接生效。"
+        );
+        for reason in ["switch_in_progress", "runtime_busy", "config_missing"] {
+            assert_eq!(
+                note(json!({ "status": "skipped", "reason": reason })).unwrap(),
+                "节点已入池，本次未重建运行配置，下次连接生效。"
+            );
+        }
+        assert!(note(Value::Null).is_none());
+    }
+
+    /// 没有当前节点只写「未选定」，不能暗示池里没有节点。
+    #[test]
+    fn a_config_without_a_current_node_says_it_is_not_chosen() {
+        let content = summarise_detail(&json!({
+            "name": "家里",
+            "nodes": [
+                { "node_id": "a", "name": "节点 A", "server": "1.2.3.4", "port": 443, "source": "manual" }
+            ],
+            "current_node_id": null,
+        }));
+        assert!(content.contains("当前节点：未选定"), "{content}");
+        assert!(!content.contains("没有节点"), "{content}");
+    }
+
+    /// 不可达固定一句话：Clash 原文带本地地址/端口与探测 URL，不能进 content。
+    #[test]
+    fn unreachable_probe_content_is_fixed_and_change_is_unknown() {
+        let (summary, facts, changed) = probe_result(
+            "unreachable",
+            &json!({
+                "status": "unreachable",
+                "error": { "message": "dial tcp 127.0.0.1:58432 -> https://example.com: timeout" },
+            }),
+        );
+        assert_eq!(summary, "节点不可达。");
+        assert!(!summary.contains("127.0.0.1"), "{summary}");
+        assert_eq!(facts, vec![Fact::new(FactKey::ProbeUnreachable)]);
+        assert_eq!(changed, Changed::Unknown);
+    }
+
+    /// 可达只报延迟；没测成如实给原因，两者都不算「改动了什么」。
+    #[test]
+    fn reachable_and_untested_probes_report_no_change() {
+        let (summary, _, changed) = probe_result("ok", &json!({ "latency_ms": 42 }));
+        assert_eq!(summary, "节点可达，延迟 42 ms。");
+        assert_eq!(changed, Changed::None);
+
+        let (summary, facts, changed) = probe_result(
+            "untested",
+            &json!({ "error": { "message": "没有可用的临时端口" } }),
+        );
+        assert_eq!(summary, "没有可用的临时端口");
+        assert_eq!(facts, vec![Fact::new(FactKey::ProbeUntested)]);
+        assert_eq!(changed, Changed::None);
     }
 
     /// NodeSwitch 的 content 带节点名称；名称缺失时退回旧文案。
@@ -1029,7 +1329,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connect_mode_is_rejected_as_immutable() {
+    async fn connect_mode_is_rejected_with_a_settings_pointer() {
         let result = not_wired_update()
             .execute(json!({ "connect_mode": "tun" }), &context())
             .await;
@@ -1037,10 +1337,10 @@ mod tests {
         let env = envelope_of(&result);
         assert_eq!(env["error"]["code"], "INVALID_ARGUMENT", "{env}");
         assert_eq!(
-            env["error"]["details"]["reason"], "connect_mode_immutable",
+            env["error"]["details"]["reason"], "use_config_set_mode",
             "{env}"
         );
-        assert_eq!(env["summary"], "接管方式用 ConfigSetMode 在线切换", "{env}");
+        assert_eq!(env["summary"], "改接管方式请到设置里切换", "{env}");
     }
 
     #[test]
