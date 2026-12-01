@@ -51,6 +51,12 @@
 		// 日价（USD 分/天）是唯一售价真源，月价 = 日价 × 30。
 		"PLAN_DAILY_PRICE_CENTS": "{\"s-1vcpu-512mb-10gb\":30,\"s-1vcpu-1gb\":40,\"s-1vcpu-2gb\":80}",
 		"APP_PAYMENT_RETURN_URL": "https://veyl.dessage.xyz/payment/return",
+		// 推荐奖励（referral-rewards.md §6）：默认关闭，上线时把 REFERRAL_ENABLED 置 "true"。
+		// 首充金额的 10%，双边各一份，单边封顶 $3，每个推荐人每月最多结算 10 次。
+		"REFERRAL_ENABLED": "false",
+		"REFERRAL_PERCENT": "10",
+		"REFERRAL_MAX_CENTS": "300",
+		"REFERRAL_MONTHLY_CAP": "10",
 		// 节点 agent（node-agent-mcp.md §4）：cloud-init 只下载、校验、安装。
 		// 发布 agent 时把版本、sha256、下载地址换成当次 release 的真实值。
 		// sha256 必须是 64 位十六进制：占位符对不上时建机请求直接失败（agent_unconfigured），
@@ -97,6 +103,11 @@
 				// 日价（USD 分/天）是唯一售价真源，月价 = 日价 × 30。
 				"PLAN_DAILY_PRICE_CENTS": "{\"s-1vcpu-512mb-10gb\":30,\"s-1vcpu-1gb\":40,\"s-1vcpu-2gb\":80}",
 				"APP_PAYMENT_RETURN_URL": "https://dev.veyl.dessage.xyz/payment/return",
+				// 同生产：推荐奖励默认关闭，打开开关前先跑全量测试。
+				"REFERRAL_ENABLED": "false",
+				"REFERRAL_PERCENT": "10",
+				"REFERRAL_MAX_CENTS": "300",
+				"REFERRAL_MONTHLY_CAP": "10",
 				// 同生产：发布 agent 时换成当次 release 的真实值（dev 可以先指向 pre-release）。
 				"AGENT_VERSION": "0.1.11",
 				"AGENT_SHA256": "9911740555a17eeaa8167929aea890638c318872ca3bf7efd90eae7714964f26",

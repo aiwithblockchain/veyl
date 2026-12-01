@@ -128,7 +128,11 @@ type IdentityCapable = AgentBridge & {
 type AccountCapable = AgentBridge & {
   myServerAccount?: () => Promise<MyServerAccount>;
   myServerLoginStart?: (email: string) => Promise<MyServerLoginTicket>;
-  myServerLoginVerify?: (email: string, code: string) => Promise<MyServerAccount>;
+  myServerLoginVerify?: (
+    email: string,
+    code: string,
+    referralCode?: string,
+  ) => Promise<MyServerAccount>;
   myServerLogout?: () => Promise<MyServerAccount>;
   myServersForgetOwned?: () => Promise<{ ok: boolean }>;
   myServerWallet?: () => Promise<MyServerWallet>;
@@ -949,12 +953,13 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
   const loginVerify = async (
     email: string,
     code: string,
+    referralCode?: string,
   ): Promise<MyServerAccount> => {
     const source = (bridge as AccountCapable).myServerLoginVerify;
     if (!source) {
       throw { code: "UNSUPPORTED", message: t("myservers.error.loginUnsupported"), retryable: false };
     }
-    const next = await source.call(bridge, email, code);
+    const next = await source.call(bridge, email, code, referralCode);
     const signedIn = isSignedIn(next);
     // 换了账户：上一个账户的余额与门禁时间都不能留；同一账户重登沿用缓存。
     if (signedIn && next.account_id !== account?.account_id) resetWallet();

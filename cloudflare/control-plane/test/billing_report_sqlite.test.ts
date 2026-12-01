@@ -26,13 +26,15 @@ function addLedger(
     amount_cents: number;
     created_at?: number;
     account_id?: string;
+    kind?: string;
   },
 ): void {
   db.run(
     "INSERT INTO wallet_ledger (id, account_id, kind, amount_cents, balance_after_cents, ref_type, ref_id, note, created_at) " +
-      "VALUES (?, ?, 'charge', ?, 0, ?, ?, NULL, ?)",
+      "VALUES (?, ?, ?, ?, 0, ?, ?, NULL, ?)",
     entry.id,
     entry.account_id ?? ACCOUNT,
+    entry.kind ?? "charge",
     entry.amount_cents,
     entry.ref_type,
     entry.ref_id,
@@ -174,6 +176,38 @@ describeSqlite("账单流水 · 真实 SQL（node:sqlite + 全部迁移）", () 
         "led_traffic",
       ]);
       expect(report.totals).toEqual({ topup_cents: 12_000, charge_cents: 294 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("referral 行归为充值：计入 topup_cents，不重复计入 charge_cents", async () => {
+    const db = await openDb();
+    try {
+      addLedger(db, {
+        id: "led_referee",
+        ref_type: "referral",
+        ref_id: "referee:acct_ledger_sql",
+        amount_cents: 60,
+        kind: "topup",
+      });
+      addLedger(db, {
+        id: "led_referrer",
+        ref_type: "referral",
+        ref_id: "referrer:acct_ledger_sql",
+        amount_cents: 60,
+        kind: "topup",
+      });
+      addLedger(db, { id: "led_day", ref_type: "server_day", ref_id: "srv_x:d1", amount_cents: -30 });
+
+      const report = await buildLedgerReport(db as unknown as D1Database, ACCOUNT, 30, NOW);
+      expect(Object.fromEntries(report.entries.map((entry) => [entry.id, entry.kind]))).toEqual({
+        led_referee: "topup",
+        led_referrer: "topup",
+        led_day: "machine_day",
+      });
+      // 两笔 +60 只进 topup；charge 只算负数那笔。
+      expect(report.totals).toEqual({ topup_cents: 120, charge_cents: 30 });
     } finally {
       db.close();
     }

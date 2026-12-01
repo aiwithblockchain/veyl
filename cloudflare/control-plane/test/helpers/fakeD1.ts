@@ -145,7 +145,12 @@ export class FakeD1 {
         if (!(Number(row.created_at) <= Number(now))) continue;
         const amount = Number(row.amount_cents);
         const refType = String(row.ref_type);
-        if (refType === "stripe_payment" || refType === "dodo_payment") topup += amount;
+        if (
+          refType === "stripe_payment" ||
+          refType === "dodo_payment" ||
+          refType === "referral"
+        )
+          topup += amount;
         if (amount < 0) charge -= amount;
       }
       return { topup_cents: topup, charge_cents: charge };
@@ -562,6 +567,69 @@ export class FakeD1 {
         account.status = "disabled";
       }
       return null;
+    }
+    if (sql.startsWith("select kind, referral_code from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account
+        ? { kind: account.kind, referral_code: account.referral_code ?? null }
+        : null;
+    }
+    if (sql.startsWith("select referral_code from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account ? { referral_code: account.referral_code ?? null } : null;
+    }
+    if (sql.startsWith("select id from accounts where referral_code")) {
+      const account = this.tables.accounts.find((x) => x.referral_code === a[0]);
+      return account ? { id: account.id } : null;
+    }
+    if (sql.startsWith("select id, kind, status, merged_into from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account
+        ? {
+            id: account.id,
+            kind: account.kind,
+            status: account.status,
+            merged_into: account.merged_into ?? null,
+          }
+        : null;
+    }
+    if (sql.startsWith("select id, kind, status, referred_by, referral_settled_at from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account
+        ? {
+            id: account.id,
+            kind: account.kind,
+            status: account.status,
+            referred_by: account.referred_by ?? null,
+            referral_settled_at: account.referral_settled_at ?? null,
+          }
+        : null;
+    }
+    if (sql.startsWith("update accounts set referral_code")) {
+      const account = this.tables.accounts.find((x) => x.id === a[1]);
+      if (account && (account.referral_code ?? null) === null) account.referral_code = a[0];
+      return null;
+    }
+    if (sql.startsWith("update accounts set referred_by")) {
+      const account = this.tables.accounts.find((x) => x.id === a[1]);
+      if (account && account.referred_by == null) account.referred_by = a[0];
+      return null;
+    }
+    if (sql.startsWith("update accounts set referral_settled_at")) {
+      const account = this.tables.accounts.find((x) => x.id === a[1]);
+      if (account && account.referral_settled_at == null) account.referral_settled_at = a[0];
+      return null;
+    }
+    if (sql.startsWith("select count(*) as n from wallet_ledger")) {
+      const [accountId, since] = a;
+      const n = this.tables.wallet_ledger.filter(
+        (row) =>
+          row.account_id === accountId &&
+          row.ref_type === "referral" &&
+          String(row.ref_id ?? "").startsWith("referrer:") &&
+          Number(row.created_at) >= Number(since),
+      ).length;
+      return { n };
     }
 
     if (sql.startsWith("select created_at from email_codes")) {
@@ -2687,6 +2755,12 @@ export class FakeStatement {
       const id = this.statement.args[2];
       const row = this.db.rows("servers").find((s) => s.id === id);
       changes = row && row.provider_gone_at == null ? 1 : 0;
+    } else if (sql.startsWith("update accounts set referral_code")) {
+      const row = this.db.rows("accounts").find((x) => x.id === this.statement.args[1]);
+      changes = row && (row.referral_code ?? null) === null ? 1 : 0;
+    } else if (sql.startsWith("update accounts set referral_settled_at")) {
+      const row = this.db.rows("accounts").find((x) => x.id === this.statement.args[1]);
+      changes = row && row.referral_settled_at == null ? 1 : 0;
     }
     this.db.exec(this.statement);
     return { success: true, meta: { changes } };

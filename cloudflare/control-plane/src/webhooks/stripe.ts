@@ -9,9 +9,10 @@ import { json } from "../lib/http";
 import { captureWebhookSample } from "../lib/webhook_sample";
 import { recoverExpiredServers } from "../billing";
 import { verifyStripeSignature } from "../payments/stripe";
+import { settleReferral, type ReferralEnv } from "../referral";
 import { recordLedgerEntry } from "../wallet";
 
-export interface StripeWebhookEnv {
+export interface StripeWebhookEnv extends ReferralEnv {
   DB?: D1Database;
   STRIPE_WEBHOOK_SECRET?: string;
   ENVIRONMENT?: string;
@@ -203,6 +204,9 @@ async function creditTopup(
       .prepare("UPDATE topups SET status = 'paid', paid_at = ? WHERE id = ? AND status != 'paid'")
       .bind(Date.now(), topup.id)
       .run();
+    // 首充奖励（referral-rewards.md §5.1）：duplicate 也要调，重投时正好由幂等补齐。
+    // 在 markEvent(processed) 之前调用：结算失败要让 Stripe 重投。
+    await settleReferral(env, topup.account_id, topup.denomination_cents);
     await markEvent(env, eventId, "processed", eventPaymentId);
 
     // 充值成功后尝试恢复停机中的机器（expired 只由充值拉回）。恢复失败只记日志，

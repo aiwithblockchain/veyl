@@ -144,6 +144,28 @@ describe("按天计费的归一化", () => {
     expect(empty.daily_cents).toBe(0);
     expect(empty.remaining_days).toBeNull();
   });
+
+  it("推荐码原样透传；旧 Host 缺字段时不补", async () => {
+    invoke.mockResolvedValueOnce({
+      balance_cents: 0,
+      currency: "USD",
+      denominations_cents: [1000],
+      referral_code: "ref_abc234de",
+      updated_at: new Date(0).toISOString(),
+    });
+    const wallet = await new TauriAgentBridge().myServerWallet();
+    expect(wallet.referral_code).toBe("ref_abc234de");
+
+    invoke.mockResolvedValueOnce({
+      balance_cents: 0,
+      currency: "USD",
+      denominations_cents: [1000],
+      referral_code: null,
+      updated_at: new Date(0).toISOString(),
+    });
+    const anonymous = await new TauriAgentBridge().myServerWallet();
+    expect("referral_code" in anonymous).toBe(false);
+  });
 });
 
 describe("流量四字段（2.78.0）与账号池（2.79.0）", () => {
@@ -479,6 +501,41 @@ describe("检查升级命令（2.75.0）", () => {
     expect(error).toMatchObject({
       code: "TIMEOUT",
       details: { reason: "agent_timeout" },
+    });
+  });
+});
+
+describe("登录邀请码桥接（2.104.0）", () => {
+  const ACCOUNT = {
+    logged_in: true,
+    email: "me@example.com",
+    account_id: "acct_1",
+    device_id: "dev_1",
+    account_kind: "email",
+    session_expires_at: null,
+  };
+
+  it("invoke 用 camelCase 的 referralCode，并去掉首尾空格", async () => {
+    invoke.mockResolvedValueOnce(ACCOUNT);
+    await new TauriAgentBridge().myServerLoginVerify(
+      "me@example.com",
+      "123456",
+      " ref_abc234de ",
+    );
+    expect(invoke).toHaveBeenCalledWith("my_server_login_verify", {
+      email: "me@example.com",
+      code: "123456",
+      referralCode: "ref_abc234de",
+    });
+  });
+
+  it("空串 / 纯空白归一化为 null", async () => {
+    invoke.mockResolvedValueOnce(ACCOUNT);
+    await new TauriAgentBridge().myServerLoginVerify("me@example.com", "123456", "   ");
+    expect(invoke).toHaveBeenCalledWith("my_server_login_verify", {
+      email: "me@example.com",
+      code: "123456",
+      referralCode: null,
     });
   });
 });

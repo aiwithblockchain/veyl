@@ -825,6 +825,7 @@ export class MockMyServerService {
       balance_cents: store.balance_cents,
       currency: "USD",
       denominations_cents: [...TOPUP_CENTS],
+      referral_code: "ref_abc234de",
       updated_at: new Date().toISOString(),
     };
   }

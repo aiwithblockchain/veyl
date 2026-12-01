@@ -1451,6 +1451,9 @@ function normalizeMyServerWallet(raw: unknown): MyServerWallet | null {
     ...(remaining === undefined || (remaining !== null && remaining < 0)
       ? {}
       : { remaining_days: remaining }),
+    ...(typeof value.referral_code === "string" && value.referral_code.trim() !== ""
+      ? { referral_code: value.referral_code }
+      : {}),
     updated_at: typeof value.updated_at === "string" ? value.updated_at : "",
   };
 }
@@ -2322,9 +2325,17 @@ export class TauriAgentBridge implements AgentBridge {
     return ticket;
   }
 
-  async myServerLoginVerify(email: string, code: string): Promise<MyServerAccount> {
+  async myServerLoginVerify(
+    email: string,
+    code: string,
+    referralCode?: string,
+  ): Promise<MyServerAccount> {
     const account = normalizeMyServerAccount(
-      await call<unknown>("my_server_login_verify", { email, code }),
+      await call<unknown>("my_server_login_verify", {
+        email,
+        code,
+        referralCode: referralCode?.trim() || null,
+      }),
     );
     if (!account) serverDataError();
     return account;

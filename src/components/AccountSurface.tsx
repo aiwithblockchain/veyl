@@ -106,6 +106,8 @@ export function AccountSurface({
   const dialogRef = useRef<HTMLDivElement>(null);
   const [copy, setCopy] = useState<"idle" | "ok" | "error">("idle");
   const copyTimerRef = useRef<number | null>(null);
+  const [referralCopy, setReferralCopy] = useState<"idle" | "ok" | "error">("idle");
+  const referralCopyTimerRef = useRef<number | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [reRegistering, setReRegistering] = useState(false);
@@ -274,6 +276,7 @@ export function AccountSurface({
     () => () => {
       if (pointTimerRef.current) window.clearTimeout(pointTimerRef.current);
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      if (referralCopyTimerRef.current) window.clearTimeout(referralCopyTimerRef.current);
     },
     [],
   );
@@ -288,6 +291,19 @@ export function AccountSurface({
         copyTimerRef.current = null;
         setCopy("idle");
       }, 1500);
+    });
+  };
+
+  const copyReferralCode = () => {
+    const value = wallet?.referral_code;
+    if (!value) return;
+    void copyText(value).then((ok) => {
+      setReferralCopy(ok ? "ok" : "error");
+      if (referralCopyTimerRef.current) window.clearTimeout(referralCopyTimerRef.current);
+      referralCopyTimerRef.current = window.setTimeout(() => {
+        referralCopyTimerRef.current = null;
+        setReferralCopy("idle");
+      }, 2000);
     });
   };
 
@@ -607,6 +623,43 @@ export function AccountSurface({
                         </div>
                       </div>
                     </div>
+                  ) : null}
+
+                  {!walletError && !walletStale && wallet?.referral_code ? (
+                    <>
+                      <div className="account-surface__hair" aria-hidden="true" />
+                      <div className="account-surface__referral">
+                        <div className="account-surface__balance-head">
+                          <span className="account-surface__label">
+                            {tr("referral.own.title")}
+                          </span>
+                        </div>
+                        <div className="account-surface__referral-row">
+                          <span
+                            className={`account-surface__referral-code num${
+                              referralCopy === "error" ? " is-selectable" : ""
+                            }`}
+                          >
+                            {wallet.referral_code}
+                          </span>
+                          <button
+                            type="button"
+                            className="settings-link"
+                            aria-label={tr("referral.copyAria")}
+                            onClick={copyReferralCode}
+                          >
+                            <span role="status">
+                              {referralCopy === "ok"
+                                ? tr("referral.copied")
+                                : referralCopy === "error"
+                                  ? tr("referral.copyFailed")
+                                  : tr("referral.copy")}
+                            </span>
+                          </button>
+                        </div>
+                        <p className="settings-note">{tr("referral.own.hint")}</p>
+                      </div>
+                    </>
                   ) : null}
                 </>
               )}

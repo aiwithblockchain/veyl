@@ -1004,6 +1004,16 @@ export const zh = {
   "account.logout": "退出登录",
   "account.logoutFailed": "没能退出登录，稍后再试。",
   "account.recoverFailed": "这一步没完成。检查网络后再试一次；账户和服务器都还在。",
+  "referral.loginToggle": "有邀请码？",
+  "referral.loginLabel": "邀请码（可选）",
+  "referral.loginPlaceholder": "ref_xxxxxxxx",
+  "referral.loginHint": "你和邀请你的好友各得首充金额的 10%，单边最高 $3",
+  "referral.own.title": "邀请码",
+  "referral.own.hint": "好友首次充值后，你们各得充值金额的 10%，单边最高 $3",
+  "referral.copy": "复制",
+  "referral.copyAria": "复制邀请码",
+  "referral.copied": "已复制",
+  "referral.copyFailed": "复制失败，请手动选择",
 
   // 建机进度
   "progress.groupAria": "建机进度",

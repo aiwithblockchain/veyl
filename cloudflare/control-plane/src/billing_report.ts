@@ -29,6 +29,8 @@ export type EntryKind = "topup" | "machine_day" | "traffic" | "refund" | "other"
 const KIND_BY_REF_TYPE: Record<string, EntryKind> = {
   stripe_payment: "topup",
   dodo_payment: "topup",
+  // 推荐奖励以余额入账，账单里归为「充值」：客户端与契约零改动（referral-rewards.md §7.4）。
+  referral: "topup",
   order: "machine_day",
   server_day: "machine_day",
   server_traffic: "traffic",
@@ -66,7 +68,7 @@ const LEDGER_SQL =
  */
 const TOTALS_SQL =
   "SELECT " +
-  "COALESCE(SUM(CASE WHEN ref_type IN ('stripe_payment', 'dodo_payment') THEN amount_cents ELSE 0 END), 0) AS topup_cents, " +
+  "COALESCE(SUM(CASE WHEN ref_type IN ('stripe_payment', 'dodo_payment', 'referral') THEN amount_cents ELSE 0 END), 0) AS topup_cents, " +
   "COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0) AS charge_cents " +
   "FROM wallet_ledger " +
   "WHERE account_id = ? AND ref_type <> 'snapshot' AND created_at > ? AND created_at <= ?";

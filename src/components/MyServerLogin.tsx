@@ -8,7 +8,8 @@ import { t, useT } from "../i18n";
 
 interface Props {
   onStart: (email: string) => Promise<MyServerLoginTicket>;
-  onVerify: (email: string, code: string) => Promise<unknown>;
+  /** `referralCode` 只在新建邮箱账户时绑定；不填不传。 */
+  onVerify: (email: string, code: string, referralCode?: string) => Promise<unknown>;
   /** 设备身份丢了：重新注册设备；返回是否恢复成功。 */
   onReRegister?: () => Promise<boolean>;
   onCancel: () => void;
@@ -151,6 +152,8 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
   const [step, setStep] = useState<"email" | "code">("email");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
+  const [referral, setReferral] = useState("");
+  const [referralOpen, setReferralOpen] = useState(false);
   const [error, setError] = useState<LoginError | null>(null);
   const [busy, setBusy] = useState(false);
   const [reRegistering, setReRegistering] = useState(false);
@@ -222,7 +225,7 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
     setBusy(true);
     setError(null);
     try {
-      await onVerify(value, input);
+      await onVerify(value, input, referral.trim() ? referral.trim() : undefined);
     } catch (err) {
       const mapped = verifyError(err);
       setError(mapped);
@@ -298,6 +301,31 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
                 onChange={(event) => setEmail(event.target.value)}
               />
             </label>
+            <button
+              type="button"
+              className="settings-link myservers-login__referral-toggle"
+              aria-expanded={referralOpen}
+              onClick={() => setReferralOpen((value) => !value)}
+            >
+              {tr("referral.loginToggle")}
+            </button>
+            {referralOpen ? (
+              <>
+                <label className="myservers__field">
+                  <span>{tr("referral.loginLabel")}</span>
+                  <input
+                    value={referral}
+                    maxLength={32}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={tr("referral.loginPlaceholder")}
+                    disabled={busy}
+                    onChange={(event) => setReferral(event.target.value)}
+                  />
+                </label>
+                <p className="myservers__hint">{tr("referral.loginHint")}</p>
+              </>
+            ) : null}
             {error ? (
               <>
                 <p className="myservers__error" role="alert">
