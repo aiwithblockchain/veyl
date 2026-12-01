@@ -294,6 +294,11 @@ fn status_payload(metering: Option<&dyn MeteringView>, identity: &Identity) -> V
         // current / legacy / broken: `cert: null` alone cannot say which.
         "cert_state": cert_state.as_str(),
         "cert": cert,
+        // Why replacement failed must not depend on the `cert` block existing:
+        // a legacy or broken node has no block, and migration failure is
+        // exactly the case an operator needs to see.
+        "cert_renewal_failures": identity.renewal_failures(),
+        "cert_last_renewal_error": identity.last_renewal_error(),
         "health": health,
     })
 }
@@ -1455,6 +1460,39 @@ mod tests {
             "a node without a current marker has no cert block"
         );
         assert_eq!(status_payload(None, &identity)["cert_state"], "stale");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn renewal_failures_are_visible_without_a_cert_block() {
+        let (dir, _) = identity_for_status("top-level-renewal");
+        cert::ensure_dev_certs(&dir, &[]).unwrap();
+        // A broken pair advertises no expiry, so `cert` is null from the start.
+        std::fs::remove_file(cert::paths(&dir).leaf_key).unwrap();
+        let identity = Identity::load(&dir, &[], None).unwrap();
+        assert_eq!(status_payload(None, &identity)["cert_state"], "broken");
+
+        let body = status_payload(None, &identity);
+        assert!(body["cert"].is_null());
+        assert_eq!(body["cert_renewal_failures"], 0);
+        assert!(body["cert_last_renewal_error"].is_null());
+
+        identity.record_renewal_failure("install the issued certificate: disk full");
+        let body = status_payload(None, &identity);
+        assert!(
+            body["cert"].is_null(),
+            "a broken pair still advertises no expiry"
+        );
+        assert_eq!(body["cert_renewal_failures"], 1);
+        assert_eq!(
+            body["cert_last_renewal_error"],
+            "install the issued certificate: disk full"
+        );
+
+        identity.record_renewal_success();
+        let body = status_payload(None, &identity);
+        assert_eq!(body["cert_renewal_failures"], 0);
+        assert!(body["cert_last_renewal_error"].is_null());
         std::fs::remove_dir_all(&dir).ok();
     }
 

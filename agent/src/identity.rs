@@ -290,6 +290,23 @@ impl Identity {
         Ok(())
     }
 
+    /// Adopt a leaf that is already on disk but not in memory. An install that
+    /// succeeded while `reload` failed leaves the marker current on disk, so
+    /// `needs_new_cert` never fires and the acceptor cache would keep serving
+    /// the old leaf. Returns true when the in-memory identity changed.
+    pub fn sync_from_disk(&self) -> Result<bool> {
+        let on_disk = cert::leaf_fingerprint(&self.certs.leaf_cert)?;
+        if on_disk == self.leaf_fingerprint() {
+            return Ok(false);
+        }
+        self.reload()?;
+        // The install itself succeeded; only the reload that followed it
+        // failed. Without clearing the count the page would keep saying the
+        // renewal fails for the two years this leaf now lives.
+        self.record_renewal_success();
+        Ok(true)
+    }
+
     /// Dynamic Host-header allow-list check. rmcp's static check is disabled;
     /// this one can learn the public IP later.
     pub fn host_allowed(&self, host_header: Option<&str>) -> bool {
@@ -560,6 +577,41 @@ mod tests {
 
         assert_ne!(identity.leaf_fingerprint(), before);
         assert!(!identity.needs_new_cert());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sync_from_disk_adopts_a_leaf_installed_without_a_reload() {
+        let dir = tmpdir("sync-from-disk");
+        cert::ensure_dev_certs(&dir, &[]).unwrap();
+        let identity = Identity::load(&dir, &[], None).unwrap();
+        let before = identity.leaf_fingerprint();
+
+        // The install reached the commit marker, then the reload that follows
+        // it failed: memory still holds the old leaf while the disk has the new
+        // one, and `needs_new_cert` (which reads the disk) no longer fires.
+        identity.record_renewal_failure("install the issued certificate: reload failed");
+        let hosts = identity.cert_hosts();
+        let req = cert::request_leaf(&hosts).unwrap();
+        let (cert_pem, ca_pem) = cert::dev_sign(&req).unwrap();
+        cert::install_leaf(&dir, &req, &cert_pem, &ca_pem, None).unwrap();
+        assert_eq!(identity.leaf_fingerprint(), before);
+        assert!(!identity.needs_new_cert());
+
+        assert!(identity.sync_from_disk().unwrap());
+        assert_eq!(
+            identity.renewal_failures(),
+            0,
+            "adopting the new leaf clears the failure count"
+        );
+        assert_eq!(identity.last_renewal_error(), None);
+        let on_disk = cert::leaf_fingerprint(&cert::paths(&dir).leaf_cert).unwrap();
+        assert_ne!(identity.leaf_fingerprint(), before);
+        assert_eq!(identity.leaf_fingerprint(), on_disk);
+        assert!(
+            !identity.sync_from_disk().unwrap(),
+            "a second sync has nothing left to adopt"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

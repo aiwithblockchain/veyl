@@ -675,6 +675,25 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
             // one the current root did not sign. The TLS acceptor cache picks up
             // the new fingerprint without a restart.
             _ = cert_tick.tick() => {
+                // An install can succeed while its reload fails: the marker on
+                // disk then says "current" and `needs_new_cert` never fires,
+                // while the acceptor cache keeps serving the old leaf. Checked
+                // before the issuance branch on every tick.
+                match identity.sync_from_disk() {
+                    Ok(true) => tracing::info!(
+                        fingerprint = %identity.leaf_fingerprint(),
+                        "picked up the leaf on disk"
+                    ),
+                    Ok(false) => {}
+                    Err(error) => {
+                        let message = format!("read the leaf on disk: {error:#}");
+                        identity.record_renewal_failure(&message);
+                        tracing::warn!(
+                            error = %message,
+                            "could not pick up the leaf on disk; keeping the current certificate"
+                        );
+                    }
+                }
                 if identity.needs_new_cert() {
                     match issue_leaf(&identity, &cert_plane, &cert_token).await {
                         Ok(fingerprint) => {
