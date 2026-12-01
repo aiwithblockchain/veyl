@@ -1530,4 +1530,16 @@ describe("POST /v1/servers/{id}/agent-token", () => {
     expect(body.code).toBe("INTERNAL");
     expect(body.details?.reason).toBe("agent_key_missing");
   });
+
+  it("无效访问令牌：401 UNAUTHENTICATED，不签发", async () => {
+    const { db, env } = await activatedEnv();
+
+    const res = await handleServers(tokenRequest("bogus-token"), env as never);
+
+    expect(res?.status).toBe(401);
+    const body = (await res!.json()) as { code: string; details?: { reason?: string } };
+    expect(body.code).toBe("UNAUTHENTICATED");
+    expect(body.details?.reason).toBe("token_invalid");
+    expect(db.rows("audit_log").some((row) => row.action === "agent.token_issued")).toBe(false);
+  });
 });
