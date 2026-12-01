@@ -135,7 +135,17 @@ pub fn probe_config(
         .and_then(|outbound| outbound.get("tag").and_then(Value::as_str))
         .ok_or_else(|| "outbounds 里没有可用的 tag".to_string())?;
 
-    Ok(json!({
+    let mut route = json!({ "final": final_tag });
+    // outbound 上的 `domain_resolver` 指向 dns 里的 tag：把那一块丢掉会让内核
+    // 直接报 "domain resolver not found" 起不来（真机用随包内核验过）。
+    if let Some(resolver) = config
+        .get("route")
+        .and_then(|route| route.get("default_domain_resolver"))
+    {
+        route["default_domain_resolver"] = resolver.clone();
+    }
+
+    let mut probe = json!({
         "log": {"level": "warn", "timestamp": false},
         "inbounds": [{
             "type": "mixed",
@@ -144,14 +154,31 @@ pub fn probe_config(
             "listen_port": mixed_port,
         }],
         "outbounds": outbounds,
-        "route": {"final": final_tag},
+        "route": route,
         "experimental": {
             "clash_api": {
                 "external_controller": format!("127.0.0.1:{clash_port}"),
                 "secret": secret,
             }
         },
-    }))
+    });
+    // dns 只留 servers/final：规则常引用 rule_set，测速不去下载；
+    // 而 servers 本身是 outbound 解析域名时要用的。
+    if let Some(dns) = probe_dns(config) {
+        probe["dns"] = dns;
+    }
+    Ok(probe)
+}
+
+fn probe_dns(config: &Value) -> Option<Value> {
+    let dns = config.get("dns")?.as_object()?;
+    let mut kept = serde_json::Map::new();
+    for key in ["servers", "final"] {
+        if let Some(value) = dns.get(key) {
+            kept.insert(key.to_string(), value.clone());
+        }
+    }
+    (!kept.is_empty()).then_some(Value::Object(kept))
 }
 
 fn free_port() -> u16 {
@@ -210,7 +237,10 @@ mod tests {
         assert_eq!(probe["inbounds"][0]["type"], "mixed");
         assert_eq!(probe["inbounds"][0]["listen_port"], 20001);
         assert_eq!(probe["route"], json!({"final": "proxy"}));
-        assert!(probe.get("dns").is_none(), "测速不需要 DNS 规则");
+        // dns 只留 servers/final：outbound 的 domain_resolver 要用它，
+        // 但规则引用 rule_set，测速不该去下载。
+        assert_eq!(probe["dns"]["servers"], sample()["dns"]["servers"]);
+        assert!(probe["dns"].get("rules").is_none(), "测速不需要 DNS 规则");
         assert!(probe["route"].get("rule_set").is_none(), "别去下载远程规则");
         assert_eq!(
             probe["experimental"]["clash_api"]["external_controller"],
@@ -229,6 +259,20 @@ mod tests {
         config["route"] = json!({});
         let probe = probe_config(&config, 1, 2, "s").unwrap();
         assert_eq!(probe["route"]["final"], "only");
+    }
+
+    /// outbound 上有 `domain_resolver` 时，它指向的 dns 必须留着，
+    /// 否则随包内核直接报 "domain resolver not found" 起不来。
+    #[test]
+    fn the_domain_resolver_survives() {
+        let mut config = sample();
+        config["route"]["default_domain_resolver"] = json!("d");
+
+        let probe = probe_config(&config, 1, 2, "s").unwrap();
+
+        assert_eq!(probe["route"]["default_domain_resolver"], "d");
+        assert_eq!(probe["dns"]["servers"], config["dns"]["servers"]);
+        assert!(probe["dns"].get("rules").is_none());
     }
 
     #[test]
