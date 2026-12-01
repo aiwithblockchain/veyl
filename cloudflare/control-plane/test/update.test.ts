@@ -64,8 +64,8 @@ describe("/v1/update/latest", () => {
     const body = (await res.json()) as ManifestBody;
     expect(body).toEqual(devManifest);
     expect(body.version).not.toBe(prodManifest.version);
-    // dev 清单只放了 darwin-aarch64：缺平台不报错，照常下发。
-    expect(Object.keys(body.platforms)).toEqual(["darwin-aarch64"]);
+    // dev 清单按文件原样下发，平台可以比 prod 少（缺平台不报错的语义见下一条）。
+    expect(Object.keys(body.platforms).sort()).toEqual(Object.keys(devManifest.platforms).sort());
   });
 
   it("prod 清单缺平台键时 500，绝不发残缺清单（dev 仍允许缺）", async () => {
@@ -172,16 +172,15 @@ describe("/v1/update/download/:asset", () => {
   });
 
   it("dev 环境按 dev 清单的版本拼地址，tag 用 update-dev-<version>", async () => {
-    const res = await fetchAs(
-      "dev",
-      "/v1/update/download/Veyl_0.0.1-dev.0_aarch64.app.tar.gz",
-    );
+    // 资产名必须含清单当前版本：版本变了，旧名的包本来就不该 302。
+    const asset = `Veyl_${devManifest.version}_aarch64.app.tar.gz`;
+    const res = await fetchAs("dev", `/v1/update/download/${asset}`);
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
-      "https://github.com/aiwithblockchain/veyl/releases/download/update-dev-0.0.1-dev.0/Veyl_0.0.1-dev.0_aarch64.app.tar.gz",
+      `https://github.com/aiwithblockchain/veyl/releases/download/update-dev-${devManifest.version}/${asset}`,
     );
     // dev 资产不能落进正式 release 页面。
-    expect(res.headers.get("location")).not.toContain("/download/v0.0.1-dev.0/");
+    expect(res.headers.get("location")).not.toContain(`/download/v${devManifest.version}/`);
   });
 
   it("HEAD 同样 302，无正文", async () => {
