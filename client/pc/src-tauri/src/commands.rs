@@ -725,10 +725,29 @@ pub async fn nodes_test(
     if nodes.is_empty() {
         return Ok(Vec::new());
     }
-    let api = state.connection.clash_api().ok_or_else(|| {
-        AppError::new("NOT_RUNNING", "连接后才能测速")
-            .with_hint("先点「启动 VPN」连接，再测速。")
-    })?;
+
+    // 已连接就用现有内核；未连接临时起一个只带控制口的随包内核。
+    let mut probe = None;
+    let (addr, secret) = match state.connection.clash_api() {
+        Some(api) => (api.addr, api.secret),
+        None => {
+            let started = crate::probe_kernel::ProbeKernel::start(
+                &state.sing_box,
+                &state.data_dir.join(crate::state::STAGING_DIR),
+                &config,
+                &state.http,
+            )
+            .await
+            .map_err(|message| {
+                AppError::new("PROBE_FAILED", message)
+                    .with_hint("也可以先连接，再用连接中的内核测速。")
+            })?;
+            let addr = started.addr.clone();
+            let secret = started.secret.clone();
+            probe = Some(started);
+            (addr, secret)
+        }
+    };
 
     const WORKERS: usize = 4;
     let mut results = Vec::with_capacity(nodes.len());
@@ -736,7 +755,7 @@ pub async fn nodes_test(
     let mut set = tokio::task::JoinSet::new();
     for _ in 0..WORKERS {
         if let Some((index, node)) = pending.next() {
-            spawn_delay(&mut set, &state.http, &api.addr, &api.secret, index, node);
+            spawn_delay(&mut set, &state.http, &addr, &secret, index, node);
         }
     }
     while let Some(joined) = set.join_next().await {
@@ -744,9 +763,10 @@ pub async fn nodes_test(
             results.push(item);
         }
         if let Some((index, node)) = pending.next() {
-            spawn_delay(&mut set, &state.http, &api.addr, &api.secret, index, node);
+            spawn_delay(&mut set, &state.http, &addr, &secret, index, node);
         }
     }
+    drop(probe);
     results.sort_by_key(|(index, _)| *index);
     let results: Vec<crate::speed::NodeDelay> =
         results.into_iter().map(|(_, delay)| delay).collect();
@@ -767,7 +787,7 @@ fn spawn_delay(
     let addr = addr.to_string();
     let secret = secret.to_string();
     set.spawn(async move {
-        let outcome = crate::speed::delay(&http, &addr, &secret, &node.tag).await;
+        let outcome = crate::speed::delay_with_retry(&http, &addr, &secret, &node.tag).await;
         let delay = crate::speed::NodeDelay {
             tag: node.tag,
             delay_ms: outcome.as_ref().ok().copied(),
@@ -1157,6 +1177,7 @@ mod tests {
         let http = crate::fetch::client().unwrap();
         let state = AppState {
             data_dir: data.path().to_path_buf(),
+            sing_box: std::path::PathBuf::from("/nonexistent/sing-box"),
             store: Store::new(data.path()).unwrap(),
             secrets: Arc::new(FailingStore),
             connection: Arc::new(crate::connection::ConnectionManager::for_tests(

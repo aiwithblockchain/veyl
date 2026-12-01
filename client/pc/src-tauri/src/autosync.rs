@@ -42,6 +42,22 @@ pub fn spawn(app: AppHandle) {
 
 /// 刷新所有该刷新的订阅。串行执行：一轮没跑完不会叠上一轮。
 pub async fn sync_once(app: &AppHandle) {
+    sync_matching(app, |_| true).await;
+}
+
+/// 连上之后补刷：只重试上次标记为失败的配置（启动时还没网的那种）。
+///
+/// 不要顺手刷健康的配置——刚连上时路由、DNS 还在收尾，这时候打接口很容易
+/// 失败，反而把一条好好的订阅写成 Failed（真机 16:30 撞到过）。
+pub async fn retry_failed(app: &AppHandle) {
+    sync_matching(app, should_retry).await;
+}
+
+fn should_retry(profile: &Profile) -> bool {
+    profile.sync_state == SyncState::Failed
+}
+
+async fn sync_matching(app: &AppHandle, keep: impl Fn(&Profile) -> bool) {
     let state = app.state::<AppState>();
     if state
         .shutdown_started
@@ -57,7 +73,11 @@ pub async fn sync_once(app: &AppHandle) {
         }
     };
 
-    for profile in profiles.into_iter().filter(should_auto_sync) {
+    for profile in profiles
+        .into_iter()
+        .filter(should_auto_sync)
+        .filter(|profile| keep(profile))
+    {
         match crate::commands::refresh(&state, &profile.id).await {
             Ok(updated) => {
                 log::info!(
@@ -122,6 +142,23 @@ mod tests {
                 name: "mine.json".into(),
             },
             SyncState::Never,
+        )));
+    }
+
+    /// 连上之后只补刷失败的：健康的配置不该被路由/ DNS 收尾窗口里的请求拖坏。
+    #[test]
+    fn only_failed_profiles_are_retried_after_connecting() {
+        let subscription = ProfileSource::Subscription {
+            host: "vpn.example.com".into(),
+        };
+        assert!(should_retry(&profile(
+            subscription.clone(),
+            SyncState::Failed
+        )));
+        assert!(!should_retry(&profile(subscription.clone(), SyncState::Ok)));
+        assert!(!should_retry(&profile(
+            subscription,
+            SyncState::Unauthorized
         )));
     }
 

@@ -6,7 +6,6 @@ import type {
   ConnectionSnapshot,
   NodeDelay,
   ProfileDetail as ProfileDetailData,
-  Traffic,
   TrafficScope,
 } from "../api";
 import { ProfileDetail } from "./ProfileDetail";
@@ -52,24 +51,22 @@ function renderDetail(overrides: {
   connection?: ConnectionSnapshot | null;
   nodeCount?: number;
   scopeSupported?: boolean;
-  traffic?: Traffic | null;
   onConnect?: () => void;
   onDisconnect?: () => void;
   onSwitchNode?: (tag: string) => void;
   onShowLogs?: () => void;
   onSetScope?: (scope: TrafficScope) => void;
   onSetMode?: (mode: ConnectMode) => void;
-  onTestNodes?: () => Promise<NodeDelay[]>;
+  onTestNodes?: (silent?: boolean) => Promise<NodeDelay[]>;
+  autoTested?: { current: Set<string> };
 } = {}) {
+  // 默认当成「已经自动测过」，免得多数的用例被自动测速干扰。
+  const autoTested = overrides.autoTested ?? { current: new Set(["p1"]) };
   return render(
     <ProfileDetail
       detail={detail(overrides.nodeCount, overrides.scopeSupported ?? true)}
       busy={false}
       connection={overrides.connection ?? idle}
-      traffic={overrides.traffic ?? null}
-      onRefresh={() => {}}
-      onRename={() => {}}
-      onDelete={() => {}}
       onConnect={overrides.onConnect ?? (() => {})}
       onDisconnect={overrides.onDisconnect ?? (() => {})}
       onSwitchNode={overrides.onSwitchNode ?? (() => {})}
@@ -77,6 +74,7 @@ function renderDetail(overrides: {
       onSetScope={overrides.onSetScope ?? (() => {})}
       onSetMode={overrides.onSetMode ?? (() => {})}
       onTestNodes={overrides.onTestNodes ?? (async () => [])}
+      autoTested={autoTested}
     />,
   );
 }
@@ -213,34 +211,76 @@ describe("配置详情的连接入口", () => {
     expect(chip.disabled).toBe(true);
   });
 
-  it("已连接时显示实时速率", () => {
-    renderDetail({
-      connection: connected,
-      traffic: { up: 1536, down: 3 * 1024 * 1024, up_total: 100, down_total: 200 },
-    });
-    const readout = screen.getByLabelText("实时速度");
-    expect(readout.textContent).toContain("↑ 1.5 KB/s");
-    expect(readout.textContent).toContain("↓ 3.0 MB/s");
-  });
-
-  it("测速把每个节点的延迟显示在行里", async () => {
+  it("测速把延迟、测不通与未测显示在行里", async () => {
     const onTestNodes = vi.fn(async () => [
       { tag: "悉尼", delay_ms: 42, error: null },
       { tag: "新加坡", delay_ms: null, error: "timeout" },
     ]);
     renderDetail({ connection: connected, onTestNodes });
 
+    expect(screen.getAllByText("未测")).toHaveLength(2);
+
     fireEvent.click(screen.getByRole("button", { name: "测速" }));
     await waitFor(() => expect(screen.getByText("42 ms")).toBeTruthy());
-    expect(screen.getByText("失败")).toBeTruthy();
+    expect(screen.getByText("测不通")).toBeTruthy();
+    expect(screen.queryByText("未测")).toBeNull();
     expect(onTestNodes).toHaveBeenCalled();
+    // 有失败时测速入口变成「再试一次」。
+    expect(screen.getByRole("button", { name: "测速" }).textContent).toBe(
+      "再试一次",
+    );
   });
 
-  it("未连接时不能测速", () => {
-    renderDetail();
+  it("进入详情页自动测一次（静默），手点那次才弹错误条", async () => {
+    const onTestNodes = vi.fn(async (_silent?: boolean) => [
+      { tag: "悉尼", delay_ms: 20, error: null },
+    ]);
+    renderDetail({ onTestNodes, autoTested: { current: new Set() } });
+
+    await waitFor(() => expect(onTestNodes).toHaveBeenCalledTimes(1));
+    expect(onTestNodes.mock.calls[0][0]).toBe(true);
+
+    // 同一配置不会再自动跑第二次；手动点的那次不走静默。
+    fireEvent.click(screen.getByRole("button", { name: "测速" }));
+    await waitFor(() => expect(onTestNodes).toHaveBeenCalledTimes(2));
+    expect(onTestNodes.mock.calls[1][0]).toBe(false);
+  });
+
+  it("窗口不可见时不自动测速，露面后再测", async () => {
+    const onTestNodes = vi.fn(async (_silent?: boolean) => []);
+    const setVisibility = (value: "hidden" | "visible", notify = false) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => value,
+      });
+      if (notify) document.dispatchEvent(new Event("visibilitychange"));
+    };
+
+    setVisibility("hidden");
+    try {
+      renderDetail({ onTestNodes, autoTested: { current: new Set() } });
+      await Promise.resolve();
+      expect(onTestNodes).not.toHaveBeenCalled();
+
+      // 窗口露面：这时才自动测那一遍。
+      setVisibility("visible", true);
+      await waitFor(() => expect(onTestNodes).toHaveBeenCalledTimes(1));
+      expect(onTestNodes.mock.calls[0][0]).toBe(true);
+    } finally {
+      setVisibility("visible");
+    }
+  });
+
+  it("未连接也能测速", async () => {
+    const onTestNodes = vi.fn(async () => [
+      { tag: "悉尼", delay_ms: 30, error: null },
+    ]);
+    renderDetail({ onTestNodes });
     const button = screen.getByRole("button", {
       name: "测速",
     }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(onTestNodes).toHaveBeenCalled());
   });
 });

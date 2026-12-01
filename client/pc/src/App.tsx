@@ -12,7 +12,6 @@ import {
   type NodeDelay,
   type Profile,
   type ProfileDetail,
-  type Traffic,
   type TrafficScope,
 } from "./api";
 import { ErrorNote } from "./components/ErrorNote";
@@ -26,7 +25,6 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProfileDetail | null>(null);
   const [connection, setConnection] = useState<ConnectionSnapshot | null>(null);
-  const [traffic, setTraffic] = useState<Traffic | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<CommandError | null>(null);
@@ -96,12 +94,6 @@ export default function App() {
         if (state === "connecting" || state === "connected") {
           setError(null);
         }
-        if (state !== "connected") {
-          setTraffic(null);
-        }
-      }),
-      listen<Traffic>("traffic-changed", (event) => {
-        setTraffic(event.payload);
       }),
       // 配置/同步状态可能在别处被改动（菜单栏、后台刷新）；订阅它们，
       // 界面才不会停在旧数据上。
@@ -147,13 +139,12 @@ export default function App() {
     await reload(profile.id);
   };
 
-  const refresh = async () => {
-    if (!activeId) return;
+  const refresh = async (id: string) => {
     setBusy(true);
     setError(null);
     try {
-      await api.refresh(activeId);
-      await reload(activeId);
+      await api.refresh(id);
+      await reload(id);
     } catch (failure) {
       setError(await toCommandError(failure));
     } finally {
@@ -250,12 +241,16 @@ export default function App() {
     }
   };
 
-  const testNodes = async (): Promise<NodeDelay[]> => {
+  /** 本次会话里已经自动测过的配置：进入详情页只自动跑一次。 */
+  const autoTestedRef = useRef(new Set<string>());
+
+  const testNodes = async (silent = false): Promise<NodeDelay[]> => {
     if (!activeId) return [];
     try {
       return await api.testNodes(activeId);
     } catch (failure) {
-      setError(await toCommandError(failure));
+      // 自动测速失败不打扰用户；手动点的那次才弹错误条。
+      if (!silent) setError(await toCommandError(failure));
       throw failure;
     }
   };
@@ -276,8 +271,10 @@ export default function App() {
         activeId={activeId}
         onSelect={(id) => void select(id)}
         onImport={openImport}
+        onRefresh={(id) => refresh(id)}
         onRename={(id, name) => void rename(id, name)}
         onDelete={(id) => void remove(id)}
+        busy={busy}
         settingsActive={view === "settings"}
         onOpenSettings={() => {
           setFocusLogs(false);
@@ -322,10 +319,6 @@ export default function App() {
                 detail={detail}
                 busy={busy}
                 connection={connection}
-                traffic={traffic}
-                onRefresh={() => void refresh()}
-                onRename={(name) => activeId && void rename(activeId, name)}
-                onDelete={() => activeId && void remove(activeId)}
                 onConnect={() => void connect()}
                 onDisconnect={() => void disconnect()}
                 onSwitchNode={(tag) => void switchNode(tag)}
@@ -333,6 +326,7 @@ export default function App() {
                 onSetScope={(scope) => void setScope(scope)}
                 onSetMode={(mode) => void setMode(mode)}
                 onTestNodes={testNodes}
+                autoTested={autoTestedRef}
               />
             )}
           </div>

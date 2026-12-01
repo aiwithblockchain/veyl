@@ -1,4 +1,9 @@
-import { useRef, useState, type MouseEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 
 import type { Profile, SyncState } from "../api";
 
@@ -15,28 +20,32 @@ function IconPlus() {
   );
 }
 
-function IconPencil() {
+function IconRefresh() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path
-        d="M10.8 2.9a1.4 1.4 0 0 1 2 2L6 11.7l-2.7.7.7-2.7 6.8-6.8Z"
+        d="M12.7 6.4A5 5 0 1 0 13 8"
         stroke="currentColor"
-        strokeWidth="1.3"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M13 3v3.5H9.5"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
         strokeLinejoin="round"
       />
     </svg>
   );
 }
 
-function IconClose() {
+function IconMore() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M4 4l8 8M12 4l-8 8"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3.5" cy="8" r="1.2" />
+      <circle cx="8" cy="8" r="1.2" />
+      <circle cx="12.5" cy="8" r="1.2" />
     </svg>
   );
 }
@@ -52,17 +61,24 @@ export function syncLabel(state: SyncState): string {
   return SYNC_LABEL[state];
 }
 
-export function sourceLabel(profile: Profile): string {
-  return profile.source.kind === "subscription" ? "订阅" : "本地文件";
+/** 同步时间：`YYYY-MM-DD HH:MM`，与左栏行宽匹配。 */
+function formatSyncTime(millis: number): string {
+  const date = new Date(millis);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
 }
 
 type Props = {
   profiles: Profile[];
   activeId: string | null;
   onSelect: (id: string) => void;
-  onImport: (event: MouseEvent<HTMLButtonElement>) => void;
+  onImport: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  onRefresh: (id: string) => Promise<void>;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
+  busy: boolean;
   settingsActive: boolean;
   onOpenSettings: () => void;
 };
@@ -72,8 +88,10 @@ export function ProfileList({
   activeId,
   onSelect,
   onImport,
+  onRefresh,
   onRename,
   onDelete,
+  busy,
   settingsActive,
   onOpenSettings,
 }: Props) {
@@ -82,6 +100,38 @@ export function ProfileList({
   // Esc 会先改状态、再让输入框失焦；失焦不能把按 Esc 前的内容当成新名字。
   const skipSave = useRef(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const menuWrapRef = useRef<HTMLDivElement>(null);
+
+  const refreshProfile = async (profile: Profile) => {
+    if (refreshingId) return;
+    setRefreshingId(profile.id);
+    try {
+      await onRefresh(profile.id);
+    } finally {
+      setRefreshingId(null);
+    }
+  };
+
+  // 点菜单外或按 Esc 收起「更多」菜单。
+  useEffect(() => {
+    if (!menuFor) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!menuWrapRef.current?.contains(event.target as Node)) {
+        setMenuFor(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuFor(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuFor]);
 
   const startEditing = (profile: Profile) => {
     skipSave.current = false;
@@ -126,14 +176,20 @@ export function ProfileList({
       ) : (
         <div className="rail__list">
           {profiles.map((profile) => (
-            <div key={profile.id}>
+            <div
+              key={profile.id}
+              ref={menuFor === profile.id ? menuWrapRef : undefined}
+            >
               <div
                 className="profile-row"
                 role="button"
                 tabIndex={0}
                 aria-label={profile.name}
                 aria-current={profile.id === activeId}
-                onClick={() => onSelect(profile.id)}
+                onClick={() => {
+                  setMenuFor(null);
+                  onSelect(profile.id);
+                }}
                 onKeyDown={(event) => {
                   if (event.target !== event.currentTarget) return;
                   if (event.key === "Enter" || event.key === " ") {
@@ -142,8 +198,7 @@ export function ProfileList({
                   }
                 }}
               >
-                <span className={`dot dot--${profile.sync_state}`} aria-hidden />
-                <span className="profile-row__body">
+                <span className="profile-row__top">
                   {editingId === profile.id ? (
                     <input
                       className="profile-row__input"
@@ -171,43 +226,85 @@ export function ProfileList({
                       {profile.name}
                     </span>
                   )}
-                  <span className="profile-row__meta">
-                    {profile.node_count} 个节点 · {sourceLabel(profile)} ·{" "}
-                    {profile.connect_mode === "system_proxy"
-                      ? "Proxy 模式"
-                      : "Tun 模式"}{" "}
-                    · {syncLabel(profile.sync_state)}
-                  </span>
+
+                  {editingId === profile.id ? null : (
+                    <span
+                      className="profile-row__actions"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      {profile.source.kind === "subscription" ? (
+                        <button
+                          type="button"
+                          className={`btn btn--icon profile-row__refresh${
+                            refreshingId === profile.id ? " is-spinning" : ""
+                          }`}
+                          aria-label={`刷新 ${profile.name}`}
+                          aria-busy={refreshingId === profile.id}
+                          title="刷新"
+                          disabled={busy || refreshingId !== null}
+                          onClick={() => void refreshProfile(profile)}
+                        >
+                          <IconRefresh />
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btn--icon"
+                        aria-label={`更多操作 ${profile.name}`}
+                        title="更多操作"
+                        aria-haspopup="menu"
+                        aria-expanded={menuFor === profile.id}
+                        onClick={() =>
+                          setMenuFor(
+                            menuFor === profile.id ? null : profile.id,
+                          )
+                        }
+                      >
+                        <IconMore />
+                      </button>
+                    </span>
+                  )}
                 </span>
-                <span className="profile-row__actions">
+
+                <span className="profile-row__meta">
+                  {syncLabel(profile.sync_state)}
+                  {profile.last_synced_at
+                    ? ` · ${formatSyncTime(profile.last_synced_at)}`
+                    : ""}
+                </span>
+              </div>
+
+              {menuFor === profile.id ? (
+                <div
+                  className="profile-row__menu"
+                  role="menu"
+                  aria-label={`${profile.name} 的操作`}
+                  onClick={(event) => event.stopPropagation()}
+                >
                   <button
                     type="button"
-                    className="btn btn--icon"
-                    aria-label={`重命名 ${profile.name}`}
-                    title="重命名"
-                    onClick={(event) => {
-                      event.stopPropagation();
+                    role="menuitem"
+                    className="profile-row__menu-item"
+                    onClick={() => {
+                      setMenuFor(null);
                       startEditing(profile);
                     }}
                   >
-                    <IconPencil />
+                    重命名
                   </button>
                   <button
                     type="button"
-                    className="btn btn--icon"
-                    aria-label={`删除 ${profile.name}`}
-                    title="删除"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setConfirmingId(
-                        confirmingId === profile.id ? null : profile.id,
-                      );
+                    role="menuitem"
+                    className="profile-row__menu-item is-danger"
+                    onClick={() => {
+                      setMenuFor(null);
+                      setConfirmingId(profile.id);
                     }}
                   >
-                    <IconClose />
+                    删除
                   </button>
-                </span>
-              </div>
+                </div>
+              ) : null}
 
               {confirmingId === profile.id ? (
                 <div

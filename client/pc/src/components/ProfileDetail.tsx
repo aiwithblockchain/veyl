@@ -5,26 +5,23 @@ import type {
   ConnectionSnapshot,
   NodeDelay,
   ProfileDetail as Detail,
-  Traffic,
   TrafficScope,
 } from "../api";
-import { syncLabel } from "./ProfileList";
 
 type Props = {
   detail: Detail;
   busy: boolean;
   connection: ConnectionSnapshot | null;
-  traffic: Traffic | null;
-  onRefresh: () => void;
-  onRename: (name: string) => void;
-  onDelete: () => void;
   onConnect: () => void;
   onDisconnect: () => void;
   onSwitchNode: (tag: string) => void;
   onShowLogs: () => void;
   onSetScope: (scope: TrafficScope) => void;
   onSetMode: (mode: ConnectMode) => void;
-  onTestNodes: () => Promise<NodeDelay[]>;
+  /** `silent` 为真时失败不弹错误条（自动测速用）。 */
+  onTestNodes: (silent?: boolean) => Promise<NodeDelay[]>;
+  /** 本次会话里已经自动测过的配置：进入详情页只自动跑一次。 */
+  autoTested: { current: Set<string> };
 };
 
 const MODE_OPTIONS = [
@@ -57,13 +54,38 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-function formatTime(millis: number | null): string {
-  if (!millis) return "从不同步";
-  const date = new Date(millis);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`;
+/** 测速入口的转速表（与主客户端同一套图形）。 */
+function ProbeIcon() {
+  return (
+    <svg
+      className="nodes__probe-icon"
+      viewBox="-86 89 769 480"
+      width="18"
+      height="12"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <g fill="currentColor">
+        <path d="M-59.7,529.3c-14.6,0-27.3-12.7-27.3-27.3s12.7-27.3,27.3-27.3H-5.1c14.6,0,27.3,12.7,27.3,27.3s-12.7,27.3-27.3,27.3h-54.6ZM599.3,529.3c-14.6,0-27.3-12.7-27.3-27.3s12.7-27.3,27.3-27.3h54.6c14.6,0,27.3,12.7,27.3,27.3s-12.7,27.3-27.3,27.3h-54.6ZM31.3,247.1c-10.9-10.9-10.9-27.3,0-38.2,10.9-10.9,27.3-10.9,38.2,0l27.3,27.3c10.9,10.9,10.9,27.3,0,38.2-10.9,10.9-27.3,10.9-38.2,0l-27.3-27.3ZM524.7,208.9c10.9-10.9,27.3-10.9,38.2,0,10.9,10.9,10.9,27.3,0,38.2l-27.3,27.3c-10.9,10.9-27.3,10.9-38.2,0-10.9-10.9-10.9-27.3,0-38.2l27.3-27.3ZM269.8,147c0-14.6,12.7-27.3,27.3-27.3s27.3,12.7,27.3,27.3v54.6c0,14.6-12.7,27.3-27.3,27.3s-27.3-12.7-27.3-27.3v-54.6Z" />
+        <path d="M-28.9,505.5c-1.1-10.8-1.6-21.7-1.6-32.6,0-182,145.6-329.5,327.7-329.5s329.5,147.5,329.5,329.5-.5,21.8-1.6,32.6h54.7c1-11.4,1.5-22.9,1.5-34.5-1.8-211.2-172.9-380.5-384.1-380.5S2.2,181.5-56.1,325.4c-24.4,58.4-33.5,120.1-28.4,180.1H-28.9Z" />
+      </g>
+      <path
+        className="nodes__probe-needle"
+        d="M318.1,427l-187.7-52.7c-10.1-2.8-20.9,1.4-26.3,10.3h0c-5.5,8.9-4.4,20.4,2.7,28.2l131.9,143.6c35.5,38.6,98,32.6,125.5-12.1h0c27.4-44.7,4.5-103.2-46-117.4Z"
+      />
+    </svg>
+  );
+}
+
+/** 延迟读数：未测 / 测不通是文字，成功才是 mono 数字。 */
+function delayText(delay: NodeDelay | undefined): { text: string; tone: string } {
+  if (!delay || (delay.delay_ms == null && !delay.error)) {
+    return { text: "未测", tone: " is-muted" };
+  }
+  if (delay.error) {
+    return { text: "测不通", tone: " is-muted is-bad" };
+  }
+  return { text: `${delay.delay_ms} ms`, tone: "" };
 }
 
 function formatUptime(seconds: number): string {
@@ -77,11 +99,22 @@ function formatUptime(seconds: number): string {
 }
 
 /** 速率：字节/秒 → B/s / KB/s / MB/s。没有数据时给一条横线。 */
-function formatRate(bytes: number | null | undefined): string {
-  if (bytes == null) return "—";
-  if (bytes < 1024) return `${bytes} B/s`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB/s`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB/s`;
+/**
+ * 窗口是否真的在用户眼前。
+ *
+ * 登录自启时窗口是隐藏的，webview 虽然还在跑，但在没人看的时候起一次测速内核
+ * 没有意义（还会占端口、跑网络）。等窗口露面再测。
+ */
+function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(
+    () => document.visibilityState !== "hidden",
+  );
+  useEffect(() => {
+    const onChange = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
+  return visible;
 }
 
 function useUptime(snapshot: ConnectionSnapshot | null): number {
@@ -105,10 +138,6 @@ export function ProfileDetail({
   detail,
   busy,
   connection,
-  traffic,
-  onRefresh,
-  onRename,
-  onDelete,
   onConnect,
   onDisconnect,
   onSwitchNode,
@@ -116,38 +145,48 @@ export function ProfileDetail({
   onSetScope,
   onSetMode,
   onTestNodes,
+  autoTested,
 }: Props) {
-  const { profile, nodes, source_label, scope_supported } = detail;
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(profile.name);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const { profile, nodes, scope_supported } = detail;
   const [delays, setDelays] = useState<Record<string, NodeDelay>>({});
   const [testing, setTesting] = useState(false);
-  // 回车与失焦都会触发保存；用 ref 保证只提交一次。
-  const savedRef = useRef(false);
+  const anyFailed = Object.values(delays).some((item) => item.error);
 
-  const isSubscription = profile.source.kind === "subscription";
   const state = connection?.state ?? "idle";
   const connected = state === "connected";
   const connecting = state === "connecting";
   const disconnecting = state === "disconnecting";
   const uptime = useUptime(connection);
+  const pageVisible = usePageVisible();
   // 断开或换配置后，上一次的测速结果不再成立。
   useEffect(() => {
     if (!connected) setDelays({});
   }, [connected, profile.id]);
 
-  const testAll = async () => {
+  const testAll = async (silent: boolean) => {
     setTesting(true);
     try {
-      const results = await onTestNodes();
+      const results = await onTestNodes(silent);
       setDelays(Object.fromEntries(results.map((item) => [item.tag, item])));
     } catch {
-      // 错误由 App 的错误条统一展示。
+      // 错误由 App 的错误条统一展示；自动测速的失败不打扰用户。
     } finally {
       setTesting(false);
     }
   };
+
+  // 进入详情页自动测一次，与主客户端一致：每个配置在本次会话里只自动测一次。
+  // 未连接时后端会用临时内核（probe）测，不需要先连接。
+  useEffect(() => {
+    if (!pageVisible) return;
+    if (nodes.length === 0) return;
+    if (busy || connecting || disconnecting || testing) return;
+    if (autoTested.current.has(profile.id)) return;
+    autoTested.current.add(profile.id);
+    void testAll(true);
+    // testAll 每次渲染都是新函数：靠 autoTested 守卫保证只跑一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageVisible, profile.id, nodes.length, busy, connecting, disconnecting, testing]);
   // 未连接时也要显示用户选过哪个节点（后端会把它带在快照里）。
   const currentNode =
     connection?.selected_node ??
@@ -195,30 +234,6 @@ export function ProfileDetail({
     if (layer === "scope" && value !== profile.traffic_scope) {
       onSetScope(value as TrafficScope);
     }
-  };
-
-  const startEditing = () => {
-    savedRef.current = false;
-    setDraft(profile.name);
-    setEditing(true);
-  };
-
-  const cancelEditing = () => {
-    savedRef.current = true;
-    setEditing(false);
-    setDraft(profile.name);
-  };
-
-  const saveName = () => {
-    if (savedRef.current) return;
-    savedRef.current = true;
-    const name = draft.trim();
-    setEditing(false);
-    if (name === "" || name === profile.name) {
-      setDraft(profile.name);
-      return;
-    }
-    onRename(name);
   };
 
   const statusWord =
@@ -273,13 +288,6 @@ export function ProfileDetail({
             </span>
           )}
         </div>
-
-        {connected ? (
-          <div className="hero__readout num" aria-label="实时速度">
-            <span>↑ {formatRate(traffic?.up)}</span>
-            <span>↓ {formatRate(traffic?.down)}</span>
-          </div>
-        ) : null}
 
         <button
           type="button"
@@ -397,91 +405,6 @@ export function ProfileDetail({
         </div>
       ) : null}
 
-      <header className="detail__head">
-        <div>
-          {editing ? (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                saveName();
-              }}
-            >
-              <input
-                className="field__input"
-                aria-label="配置名称"
-                autoFocus
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onBlur={saveName}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    cancelEditing();
-                  }
-                }}
-              />
-            </form>
-          ) : (
-            <h1 className="detail__title">{profile.name}</h1>
-          )}
-          <p className="detail__source num">{source_label}</p>
-        </div>
-
-        <div className="detail__actions">
-          {isSubscription ? (
-            <button type="button" className="btn" onClick={onRefresh} disabled={busy}>
-              刷新
-            </button>
-          ) : null}
-          <button type="button" className="btn" onClick={startEditing} disabled={busy}>
-            重命名
-          </button>
-          {confirmingDelete ? (
-            <>
-              <button
-                type="button"
-                className="btn btn--danger-ghost"
-                onClick={onDelete}
-                disabled={busy}
-              >
-                确认删除
-              </button>
-              <button
-                type="button"
-                className="btn btn--ghost"
-                onClick={() => setConfirmingDelete(false)}
-              >
-                取消
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="btn btn--danger-ghost"
-              onClick={() => setConfirmingDelete(true)}
-              disabled={busy}
-            >
-              删除
-            </button>
-          )}
-        </div>
-      </header>
-
-      <div className="detail__facts">
-        <div>
-          <div className="fact__label">节点</div>
-          <div className="fact__value num">{profile.node_count}</div>
-        </div>
-        <div>
-          <div className="fact__label">同步状态</div>
-          <div className="fact__value">{syncLabel(profile.sync_state)}</div>
-        </div>
-        <div>
-          <div className="fact__label">最近同步</div>
-          <div className="fact__value num">{formatTime(profile.last_synced_at)}</div>
-        </div>
-      </div>
-
       {profile.sync_error ? (
         <p className="notice notice--error">{profile.sync_error}</p>
       ) : null}
@@ -498,61 +421,62 @@ export function ProfileDetail({
         </p>
       ) : (
         <div className="nodes">
-          <div className="nodes__head">
-            <h2 className="nodes__title">
-              节点{connected ? "（点一行即可切换）" : ""}
-            </h2>
-            <button
-              type="button"
-              className="nodes__test"
-              onClick={() => void testAll()}
-              disabled={
-                !connected || busy || connecting || disconnecting || testing
-              }
-              title={connected ? undefined : "连接后可测速"}
-            >
-              {testing ? "测速中…" : "测速"}
-            </button>
-          </div>
-          <ul className="nodes__list">
-            {nodes.map((node) => {
-              const current = currentNode === node.tag;
-              const delay = delays[node.tag];
-              const delayLabel =
-                delay == null
-                  ? null
-                  : delay.delay_ms != null
-                    ? `${delay.delay_ms} ms`
-                    : "失败";
-              return (
-                <li key={node.tag}>
+          <section className="nodes__card" aria-label="节点">
+            <header className="nodes__head">
+              <div className="nodes__titlerow">
+                <h2 className="nodes__title">节点</h2>
+                <p className="nodes__sub">
+                  {nodes.length} 个节点{connected ? " · 点一行即可切换" : ""}
+                </p>
+                <div className="nodes__actions">
                   <button
                     type="button"
-                    className="nodes__row"
-                    aria-current={current}
-                    onClick={() => onSwitchNode(node.tag)}
-                    disabled={busy || connecting || disconnecting}
+                    className={`nodes__probe${
+                      testing || anyFailed ? " is-text" : ""
+                    }`}
+                    onClick={() => void testAll(false)}
+                    disabled={busy || connecting || disconnecting || testing}
+                    aria-label="测速"
+                    title="测速"
                   >
-                    <span className="nodes__name">
-                      {current ? <span className="dot dot--ok" aria-hidden /> : null}
-                      {node.tag}
-                    </span>
-                    <span className="nodes__facts">
-                      <span className="nodes__kind num">{node.kind}</span>
-                      {delayLabel ? (
-                        <span
-                          className={`nodes__delay num${delay?.error ? " is-timeout" : ""}`}
-                          title={delay?.error ?? undefined}
-                        >
-                          {delayLabel}
-                        </span>
-                      ) : null}
-                    </span>
+                    {testing ? (
+                      "测速中…"
+                    ) : anyFailed ? (
+                      "再试一次"
+                    ) : (
+                      <ProbeIcon />
+                    )}
                   </button>
-                </li>
-              );
-            })}
-          </ul>
+                </div>
+              </div>
+            </header>
+            <ul className="nodes__list">
+              {nodes.map((node) => {
+                const current = currentNode === node.tag;
+                const delay = delays[node.tag];
+                const { text, tone } = delayText(delay);
+                return (
+                  <li key={node.tag}>
+                    <button
+                      type="button"
+                      className="nodes__row"
+                      aria-current={current}
+                      onClick={() => onSwitchNode(node.tag)}
+                      disabled={busy || connecting || disconnecting}
+                    >
+                      <span className="nodes__name">{node.tag}</span>
+                      <span
+                        className={`nodes__ms num${tone}`}
+                        title={delay?.error ?? undefined}
+                      >
+                        {text}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
         </div>
       )}
     </section>

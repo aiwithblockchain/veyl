@@ -23,6 +23,12 @@ const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const READY_INTERVAL: Duration = Duration::from_millis(300);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(1);
 const STOP_DEADLINE: Duration = Duration::from_secs(10);
+/// 唤醒探活的尝试间隔：第一次立即，其余给网络就绪留时间。
+const WAKE_BACKOFF: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(4),
+    Duration::from_secs(10),
+];
 
 /// system proxy 模式装配完、起进程前需要的信息。
 struct PreparedProxy {
@@ -106,6 +112,10 @@ pub struct ConnectionManager {
     rules_sha: String,
     ready_timeout: Duration,
     ready_interval: Duration,
+    /// 唤醒探活的尝试间隔；测试用毫秒级。
+    wake_backoff: Vec<Duration>,
+    /// 连接探活的第二次尝试间隔；测试用毫秒级。
+    connect_probe_retry: Duration,
     inner: Mutex<Inner>,
     /// 连接/断开/切节点串行化，避免两次点击交叉执行。
     op: tokio::sync::Mutex<()>,
@@ -122,6 +132,15 @@ pub struct ConnectionManager {
     /// 连接期间每 2 秒一次的上/下行速率；断开时中止。
     traffic_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     traffic_observer: Mutex<Option<Arc<dyn Fn(Traffic) + Send + Sync>>>,
+}
+
+/// 唤醒探活的结果。`Recovered` 表示已经切到能用的节点。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WakeHealth {
+    Healthy,
+    Recovered { tag: String },
+    KernelDown,
+    AllNodesDown,
 }
 
 impl ConnectionManager {
@@ -148,6 +167,8 @@ impl ConnectionManager {
             rules_sha,
             ready_timeout: READY_TIMEOUT,
             ready_interval: READY_INTERVAL,
+            wake_backoff: WAKE_BACKOFF.to_vec(),
+            connect_probe_retry: Duration::from_millis(1500),
             inner: Mutex::new(Inner {
                 state: ConnectionState::Idle,
                 active_mode: None,
@@ -199,6 +220,12 @@ impl ConnectionManager {
             rules_sha: "b".repeat(64),
             ready_timeout: Duration::from_millis(400),
             ready_interval: Duration::from_millis(20),
+            wake_backoff: vec![
+                Duration::ZERO,
+                Duration::from_millis(5),
+                Duration::from_millis(10),
+            ],
+            connect_probe_retry: Duration::from_millis(10),
             inner: Mutex::new(Inner {
                 state: ConnectionState::Idle,
                 active_mode: None,
@@ -717,6 +744,22 @@ impl ConnectionManager {
                 node,
             };
         }
+        let allowed = config_node_tags(raw);
+        if let Err(error) = self
+            .verify_connected_node(&reply.clash_addr, &reply.clash_secret, &allowed)
+            .await
+        {
+            if let Err(cleanup) = self.disconnect_locked().await {
+                return Err(cleanup);
+            }
+            return Err(self.fail_with(
+                "连接",
+                error.code,
+                error.message.clone(),
+                error.reason.clone(),
+                error.hint.clone(),
+            ));
+        }
         log::info!(
             "已连接 profile={} mode=tun pid={} 耗时={}ms",
             profile.id,
@@ -904,6 +947,22 @@ impl ConnectionManager {
                 since: String::new(),
                 node,
             };
+        }
+        let allowed = config_node_tags(raw);
+        if let Err(error) = self
+            .verify_connected_node(&started.clash_addr, &started.clash_secret, &allowed)
+            .await
+        {
+            if let Err(cleanup) = self.disconnect_proxy_locked().await {
+                return Err(cleanup);
+            }
+            return Err(self.fail_with(
+                "连接",
+                error.code,
+                error.message.clone(),
+                error.reason.clone(),
+                error.hint.clone(),
+            ));
         }
         log::info!(
             "已连接 profile={} mode=system_proxy pid={} 耗时={}ms",
@@ -1112,15 +1171,7 @@ impl ConnectionManager {
             .ok_or_else(|| AppError::new("NOT_RUNNING", "隧道没有在运行，无法切换节点"))?;
         self.switch_live(&api.addr, &api.secret, tag).await?;
         log::info!("切换节点 tag={}", loggable_tag(tag));
-
-        {
-            let mut inner = self.inner.lock().unwrap();
-            inner.selected_node = Some(tag.to_string());
-            if let ConnectionState::Connected { node, .. } = &mut inner.state {
-                *node = Some(tag.to_string());
-            }
-        }
-        self.emit();
+        self.record_node(tag);
         Ok(self.snapshot())
     }
 
@@ -1226,6 +1277,187 @@ impl ConnectionManager {
         }
         Ok(())
     }
+
+    /// 控制口是否还在：唤醒探活先问内核，再问节点。
+    pub(crate) async fn kernel_alive(&self) -> bool {
+        let Some(api) = self.clash_api() else {
+            return false;
+        };
+        clash_version(&self.http, &api.addr, &api.secret).await
+    }
+
+    /// 节点组里的候选清单；读不到就是不知道。
+    pub(crate) async fn selector_members(&self) -> Option<Vec<String>> {
+        let api = self.clash_api()?;
+        let selector = self.inner.lock().unwrap().selector.clone()?;
+        clash_selector_all(&self.http, &api.addr, &api.secret, &selector).await
+    }
+
+    /// 让内核测一个节点的延迟；探活用，不写状态。
+    pub(crate) async fn probe_node_delay(&self, tag: &str) -> Result<u64, String> {
+        let api = self.clash_api().ok_or_else(|| "控制口不可用".to_string())?;
+        speed::delay(&self.http, &api.addr, &api.secret, tag).await
+    }
+
+    /// 记下当前节点：用户选择与「已连接」里的节点名一起更新。
+    fn record_node(&self, tag: &str) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.selected_node = Some(tag.to_string());
+            if let ConnectionState::Connected { node, .. } = &mut inner.state {
+                *node = Some(tag.to_string());
+            }
+        }
+        self.emit();
+    }
+
+    /// 连接成功后的节点探活：死节点必须让这次连接失败，不能留一个全网黑洞。
+    async fn verify_connected_node(
+        &self,
+        addr: &str,
+        secret: &str,
+        allowed: &[String],
+    ) -> AppResult<()> {
+        let current = self
+            .read_live_node(addr, secret)
+            .await
+            .or_else(|| self.selected_node());
+        let Some(current) = current else {
+            return Ok(());
+        };
+        for attempt in 0..2 {
+            if attempt > 0 {
+                tokio::time::sleep(self.connect_probe_retry).await;
+            }
+            if self.probe_node_delay(&current).await.is_ok() {
+                log::info!("连接探活：节点正常");
+                return Ok(());
+            }
+        }
+
+        // 当前节点不通：先试组内其他节点，和唤醒探活的处理保持一致。
+        let mut candidates = self.selector_members().await.unwrap_or_default();
+        if !allowed.is_empty() {
+            // 节点组可能含 DIRECT/REJECT 这类内建出站；只允许配置里的真实节点。
+            candidates.retain(|tag| allowed.iter().any(|node| node == tag));
+        }
+        candidates.retain(|tag| tag != &current);
+        for (tag, _) in self.probe_reachable(candidates).await {
+            if self.switch_live(addr, secret, &tag).await.is_ok() {
+                self.record_node(&tag);
+                log::info!("连接探活：已切换节点");
+                return Ok(());
+            }
+        }
+        Err(AppError::new("NODE_UNREACHABLE", "节点连不上，已断开")
+            .with_hint("换一个节点，或等网络恢复后再试。"))
+    }
+
+    /// 睡眠唤醒后的自检：内核活不活、当前节点通不通，不通就换一个能用的。
+    pub(crate) async fn probe_after_wake(&self, fallback: &[String]) -> WakeHealth {
+        if !matches!(self.snapshot().state, ConnectionState::Connected { .. }) {
+            return WakeHealth::Healthy;
+        }
+        let Some(api) = self.clash_api() else {
+            return WakeHealth::KernelDown;
+        };
+        let selector = { self.inner.lock().unwrap().selector.clone() };
+        let Some(selector) = selector else {
+            return WakeHealth::Healthy;
+        };
+
+        let mut kernel_seen = false;
+        for (index, wait) in self.wake_backoff.iter().enumerate() {
+            if index > 0 {
+                tokio::time::sleep(*wait).await;
+            }
+            if !self.kernel_alive().await {
+                continue;
+            }
+            kernel_seen = true;
+            if !matches!(self.snapshot().state, ConnectionState::Connected { .. }) {
+                return WakeHealth::Healthy;
+            }
+            if let Some(tag) = self.current_node(&api).await {
+                if self.probe_node_delay(&tag).await.is_ok() {
+                    return WakeHealth::Healthy;
+                }
+            }
+        }
+        if !kernel_seen {
+            return WakeHealth::KernelDown;
+        }
+
+        let current = self.current_node(&api).await;
+        let mut candidates = self.selector_members().await.unwrap_or_default();
+        if candidates.is_empty() {
+            candidates = fallback.to_vec();
+        } else if !fallback.is_empty() {
+            // 节点组可能含 DIRECT/REJECT 这类内建出站；只允许配置里的真实节点。
+            candidates.retain(|tag| fallback.iter().any(|node| node == tag));
+        }
+        candidates.retain(|tag| Some(tag) != current.as_ref());
+        if candidates.is_empty() {
+            return WakeHealth::AllNodesDown;
+        }
+
+        for (tag, _) in self.probe_reachable(candidates).await {
+            if !matches!(self.snapshot().state, ConnectionState::Connected { .. }) {
+                return WakeHealth::Healthy;
+            }
+            if self.inner.lock().unwrap().selector.as_deref() != Some(selector.as_str()) {
+                return WakeHealth::Healthy;
+            }
+            if self.switch_node(&tag).await.is_ok() {
+                return WakeHealth::Recovered { tag };
+            }
+        }
+        WakeHealth::AllNodesDown
+    }
+
+    async fn current_node(&self, api: &veyl_tun::backend::ClashApi) -> Option<String> {
+        self.read_live_node(&api.addr, &api.secret)
+            .await
+            .or_else(|| self.selected_node())
+    }
+
+    /// 并发测候选节点，只留成功的，按延迟升序。
+    async fn probe_reachable(&self, tags: Vec<String>) -> Vec<(String, u64)> {
+        const WORKERS: usize = 4;
+        let Some(api) = self.clash_api() else {
+            return Vec::new();
+        };
+        let mut pending = tags.into_iter();
+        let mut set = tokio::task::JoinSet::new();
+        let mut results = Vec::new();
+
+        let spawn =
+            |tag: String, set: &mut tokio::task::JoinSet<(String, Result<u64, String>)>| {
+                let http = self.http.clone();
+                let addr = api.addr.clone();
+                let secret = api.secret.clone();
+                set.spawn(async move {
+                    let outcome = speed::delay(&http, &addr, &secret, &tag).await;
+                    (tag, outcome)
+                });
+            };
+
+        for _ in 0..WORKERS {
+            if let Some(tag) = pending.next() {
+                spawn(tag, &mut set);
+            }
+        }
+        while let Some(joined) = set.join_next().await {
+            if let Ok((tag, Ok(ms))) = joined {
+                results.push((tag, ms));
+            }
+            if let Some(tag) = pending.next() {
+                spawn(tag, &mut set);
+            }
+        }
+        results.sort_by_key(|(_, ms)| *ms);
+        results
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1292,6 +1524,18 @@ fn loggable_tag(tag: &str) -> &str {
     } else {
         tag
     }
+}
+
+/// 配置里的真实节点标签（不含 selector / direct 这类内建出站）。
+fn config_node_tags(raw: &str) -> Vec<String> {
+    assemble::parse(raw)
+        .map(|config| {
+            assemble::nodes_of(&config)
+                .into_iter()
+                .map(|node| node.tag)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// selector 优先取 `route.final` 指向的那个；没有就用配置里第一个 selector。
@@ -1393,13 +1637,39 @@ async fn clash_put_selector(
     }
 }
 
+/// 读 selector 的候选清单（`all`）；任何一步失败或为空都返回 `None`。
+async fn clash_selector_all(
+    http: &reqwest::Client,
+    addr: &str,
+    secret: &str,
+    selector: &str,
+) -> Option<Vec<String>> {
+    let response = http
+        .get(format!("http://{addr}/proxies/{selector}"))
+        .bearer_auth(secret)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&response.text().await.ok()?).ok()?;
+    let members: Vec<String> = body
+        .get("all")?
+        .as_array()?
+        .iter()
+        .filter_map(|item| item.as_str().map(str::to_string))
+        .collect();
+    (!members.is_empty()).then_some(members)
+}
+
 async fn clash_get_selector(
     http: &reqwest::Client,
     addr: &str,
     secret: &str,
     selector: &str,
-) -> Result<Option<String>, String> {
-    let response = http
+) -> Result<Option<String>, String> {    let response = http
         .get(format!("http://{addr}/proxies/{selector}"))
         .bearer_auth(secret)
         .timeout(Duration::from_secs(3))
@@ -1452,6 +1722,7 @@ fn code_static(code: &str) -> &'static str {
         "READY_TIMEOUT" => "READY_TIMEOUT",
         "NOT_RUNNING" => "NOT_RUNNING",
         "NO_SELECTOR" => "NO_SELECTOR",
+        "NODE_UNREACHABLE" => "NODE_UNREACHABLE",
         "SWITCH_FAILED" => "SWITCH_FAILED",
         "BUSY" => "BUSY",
         "PROXY_START_FAILED" => "PROXY_START_FAILED",
@@ -1634,6 +1905,12 @@ mod tests {
         /// PUT 之后是否忽略写入（模拟「没生效」）。
         scope_stuck: Arc<AtomicBool>,
         puts: Arc<AtomicUsize>,
+        /// `/version` 的健康开关；测试中途可关掉，模拟内核退出。
+        health: Arc<AtomicBool>,
+        /// `GET /proxies/{tag}/delay` 的返回值；没有条目返回 404。
+        delays: Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+        /// selector 的 `all` 列表。
+        members: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     fn fake_clash(healthy: bool) -> FakeClash {
@@ -1644,12 +1921,18 @@ mod tests {
         let scope_now = Arc::new(std::sync::Mutex::new("direct".to_string()));
         let scope_stuck = Arc::new(AtomicBool::new(false));
         let puts = Arc::new(AtomicUsize::new(0));
-        let (h, n, s, stuck, p) = (
+        let delays = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        // 默认当前节点可达：连接探活会真的去测它。
+        delays.lock().unwrap().insert("悉尼".to_string(), 20);
+        let members = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (h, n, s, stuck, p, ds, ms) = (
             healthy.clone(),
             now.clone(),
             scope_now.clone(),
             scope_stuck.clone(),
             puts.clone(),
+            delays.clone(),
+            members.clone(),
         );
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -1661,6 +1944,23 @@ mod tests {
                         http_response("200 OK", "{\"version\":\"1.14.4\"}")
                     } else {
                         http_response("500 Internal Server Error", "")
+                    }
+                } else if first.starts_with("GET /proxies/") && first.contains("/delay") {
+                    let tag = percent_decode(
+                        first
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("")
+                            .split('?')
+                            .next()
+                            .unwrap_or("")
+                            .strip_prefix("/proxies/")
+                            .and_then(|rest| rest.strip_suffix("/delay"))
+                            .unwrap_or(""),
+                    );
+                    match ds.lock().unwrap().get(&tag).copied() {
+                        Some(ms) => http_response("200 OK", &format!("{{\"delay\":{ms}}}")),
+                        None => http_response("404 Not Found", ""),
                     }
                 } else if first.starts_with("GET /proxies/veyl-cli-local") {
                     let current = s.lock().unwrap().clone();
@@ -1678,7 +1978,11 @@ mod tests {
                     }
                     http_response("204 No Content", "")
                 } else if first.starts_with("GET /proxies/proxy") {
-                    http_response("200 OK", &format!("{{\"now\":\"{}\"}}", n.lock().unwrap()))
+                    let all = serde_json::to_string(&*ms.lock().unwrap()).unwrap();
+                    http_response(
+                        "200 OK",
+                        &format!("{{\"now\":\"{}\",\"all\":{all}}}", n.lock().unwrap()),
+                    )
                 } else if first.starts_with("GET /proxies") {
                     http_response(
                         "200 OK",
@@ -1710,7 +2014,30 @@ mod tests {
             scope_now,
             scope_stuck,
             puts,
+            health: healthy,
+            delays,
+            members,
         }
+    }
+
+    /// 测试桩用：把 `/delay` 路径里的百分号编码还原成节点名。
+    fn percent_decode(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' && index + 2 < bytes.len() {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
+                if let Some(value) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    out.push(value);
+                    index += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[index]);
+            index += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
     }
 
     fn read_request(stream: &mut TcpStream) -> String {
@@ -2147,6 +2474,158 @@ mod tests {
         assert_eq!(clash.now.lock().unwrap().as_str(), "新加坡");
     }
 
+    #[tokio::test]
+    async fn selector_members_read_the_groups_all_list() {
+        let clash = fake_clash(true);
+        *clash.members.lock().unwrap() = vec!["node-a".into(), "node-b".into()];
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+
+        assert_eq!(
+            manager.selector_members().await,
+            Some(vec!["node-a".to_string(), "node-b".to_string()])
+        );
+    }
+
+    #[tokio::test]
+    async fn node_delay_comes_from_the_kernel() {
+        let clash = fake_clash(true);
+        clash.delays.lock().unwrap().insert("node-a".into(), 42);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+
+        assert_eq!(manager.probe_node_delay("node-a").await, Ok(42));
+        assert!(manager.probe_node_delay("missing").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn kernel_alive_follows_the_control_port() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+
+        assert!(manager.kernel_alive().await);
+        clash.health.store(false, Ordering::SeqCst);
+        assert!(!manager.kernel_alive().await);
+    }
+
+    #[tokio::test]
+    async fn probing_outside_a_connection_does_nothing() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+
+        assert_eq!(manager.probe_after_wake(&[]).await, WakeHealth::Healthy);
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_healthy_node_keeps_the_connection() {
+        let clash = fake_clash(true);
+        clash.delays.lock().unwrap().insert("悉尼".into(), 30);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+
+        assert_eq!(manager.probe_after_wake(&[]).await, WakeHealth::Healthy);
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_dead_current_node_switches_to_a_reachable_one() {
+        let clash = fake_clash(true);
+        *clash.members.lock().unwrap() = vec!["悉尼".into(), "node-b".into(), "node-c".into()];
+        clash.delays.lock().unwrap().insert("node-b".into(), 40);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        // 连上之后节点才失效：连接探活不参与，唤醒探活负责处理。
+        clash.delays.lock().unwrap().remove("悉尼");
+
+        assert_eq!(
+            manager.probe_after_wake(&[]).await,
+            WakeHealth::Recovered {
+                tag: "node-b".into()
+            }
+        );
+        assert_eq!(manager.selected_node().as_deref(), Some("node-b"));
+        assert_eq!(clash.now.lock().unwrap().as_str(), "node-b");
+        assert_eq!(
+            clash.scope_now.lock().unwrap().as_str(),
+            "direct",
+            "不能碰流量范围选择器"
+        );
+    }
+
+    #[tokio::test]
+    async fn fallback_candidates_are_used_when_the_group_is_empty() {
+        let clash = fake_clash(true);
+        clash.delays.lock().unwrap().insert("node-b".into(), 50);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        clash.delays.lock().unwrap().remove("悉尼");
+
+        assert_eq!(
+            manager.probe_after_wake(&["node-b".to_string()]).await,
+            WakeHealth::Recovered {
+                tag: "node-b".into()
+            }
+        );
+    }
+
+    /// 订阅模板常把 DIRECT 塞进节点组；自动切换只能选配置里的真实节点。
+    #[tokio::test]
+    async fn a_builtin_outbound_in_the_group_is_never_picked() {
+        let clash = fake_clash(true);
+        *clash.members.lock().unwrap() = vec!["悉尼".into(), "direct".into()];
+        clash.delays.lock().unwrap().insert("direct".into(), 10);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        clash.delays.lock().unwrap().remove("悉尼");
+
+        assert_eq!(
+            manager
+                .probe_after_wake(&["悉尼".to_string(), "node-b".to_string()])
+                .await,
+            WakeHealth::AllNodesDown
+        );
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn all_nodes_down_reports_it_without_switching() {
+        let clash = fake_clash(true);
+        *clash.members.lock().unwrap() = vec!["悉尼".into(), "node-b".into()];
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        clash.delays.lock().unwrap().remove("悉尼");
+
+        assert_eq!(manager.probe_after_wake(&[]).await, WakeHealth::AllNodesDown);
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            manager.snapshot().state,
+            ConnectionState::Connected { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_dead_kernel_reports_kernel_down() {
+        let clash = fake_clash(true);
+        clash.delays.lock().unwrap().insert("悉尼".into(), 30);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        clash.health.store(false, Ordering::SeqCst);
+
+        assert_eq!(manager.probe_after_wake(&[]).await, WakeHealth::KernelDown);
+    }
+
     /// 用户没点过任何节点时，「现在连的是哪个」只能问控制口；
     /// 不问就只能显示「已连接」，界面和托盘都说不出节点名。
     #[tokio::test]
@@ -2164,6 +2643,75 @@ mod tests {
         }
         assert_eq!(snapshot.selected_node.as_deref(), Some("悉尼"));
         assert_eq!(manager.selected_node().as_deref(), Some("悉尼"));
+    }
+
+    #[tokio::test]
+    async fn connecting_to_a_dead_node_disconnects_instead_of_blackholing() {
+        let clash = fake_clash(true);
+        clash.delays.lock().unwrap().remove("悉尼");
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend.clone(), &clash);
+
+        let error = manager
+            .connect(&profile(), &raw_config())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "NODE_UNREACHABLE");
+        assert!(matches!(
+            manager.snapshot().state,
+            ConnectionState::Failed { .. }
+        ));
+        assert_eq!(backend.stops.load(Ordering::SeqCst), 1, "隧道必须被拆掉");
+    }
+
+    #[tokio::test]
+    async fn connecting_switches_to_a_reachable_member_when_the_node_is_dead() {
+        let clash = fake_clash(true);
+        *clash.members.lock().unwrap() = vec!["悉尼".into(), "node-b".into()];
+        clash.delays.lock().unwrap().remove("悉尼");
+        clash.delays.lock().unwrap().insert("node-b".into(), 40);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        let raw = serde_json::json!({
+            "outbounds": [
+                {"type": "selector", "tag": "proxy", "outbounds": ["悉尼", "node-b"], "default": "悉尼"},
+                {"type": "shadowsocks", "tag": "悉尼", "server": "a.example.com", "server_port": 443},
+                {"type": "shadowsocks", "tag": "node-b", "server": "b.example.com", "server_port": 443},
+                {"type": "direct", "tag": "direct"}
+            ],
+            "route": {"final": "proxy"}
+        })
+        .to_string();
+
+        let snapshot = manager.connect(&profile(), &raw).await.unwrap();
+        assert!(matches!(
+            snapshot.state,
+            ConnectionState::Connected { node: Some(ref tag), .. } if tag == "node-b"
+        ));
+        assert_eq!(clash.now.lock().unwrap().as_str(), "node-b");
+    }
+
+    #[tokio::test]
+    async fn connecting_never_picks_a_builtin_outbound() {
+        let clash = fake_clash(true);
+        *clash.members.lock().unwrap() = vec!["悉尼".into(), "direct".into()];
+        clash.delays.lock().unwrap().remove("悉尼");
+        clash.delays.lock().unwrap().insert("direct".into(), 10);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        let raw = serde_json::json!({
+            "outbounds": [
+                {"type": "selector", "tag": "proxy", "outbounds": ["悉尼", "direct"], "default": "悉尼"},
+                {"type": "shadowsocks", "tag": "悉尼", "server": "a.example.com", "server_port": 443},
+                {"type": "direct", "tag": "direct"}
+            ],
+            "route": {"final": "proxy"}
+        })
+        .to_string();
+
+        let error = manager.connect(&profile(), &raw).await.unwrap_err();
+        assert_eq!(error.code, "NODE_UNREACHABLE");
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

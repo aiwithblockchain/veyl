@@ -15,6 +15,7 @@ pub mod lifecycle;
 pub mod logging;
 pub mod models;
 pub mod platform;
+pub mod probe_kernel;
 pub mod proxy;
 pub mod proxy_ports;
 pub mod proxy_runtime;
@@ -24,6 +25,7 @@ pub mod speed;
 pub mod state;
 pub mod store;
 pub mod subscription_url;
+pub mod wake;
 mod tun_identity;
 
 // 看门狗二进制与 App 共用同一份源码；`guard.rs` 里写的是 `crate::lease` /
@@ -82,11 +84,30 @@ pub fn run() {
             {
                 // 连接状态一变就推给界面；命令层不再各自发事件。
                 let handle = app.handle().clone();
+                // 只在「从别的状态进入已连接」时补一次订阅刷新：启动时没有网络
+                // 而失败的配置，要在连上之后补同步回来。只重试失败的那些。
+                let was_connected = std::sync::atomic::AtomicBool::new(false);
                 state.connection.set_observer(std::sync::Arc::new(move |snapshot| {
                     let _ = handle.emit("connection-changed", snapshot.clone());
                     // 菜单栏与界面同源：同一个快照推图标与菜单可用状态。
                     lifecycle::apply_tray_state(&handle, lifecycle::tray_state_of(&snapshot.state));
                     lifecycle::apply_menu_state(&handle, &snapshot.state);
+
+                    let connected = matches!(
+                        &snapshot.state,
+                        connection::ConnectionState::Connected { .. }
+                    );
+                    if !connected {
+                        was_connected.store(false, std::sync::atomic::Ordering::SeqCst);
+                    } else if !was_connected.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        let handle = handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            // 刚连上时路由 / DNS 还在收尾：等几秒再补刷，
+                            // 否则请求立刻失败，反而把一条健康的订阅写成 Failed。
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                            crate::autosync::retry_failed(&handle).await;
+                        });
+                    }
                 }));
             }
             {
@@ -180,6 +201,8 @@ pub fn run() {
 
             // FR-5：启动后刷新一次订阅，之后每 60 分钟一次。
             autosync::spawn(app.handle().clone());
+            // 睡眠唤醒探活：5 秒一跳的墙钟检查，判定到唤醒才真正探活。
+            wake::spawn(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

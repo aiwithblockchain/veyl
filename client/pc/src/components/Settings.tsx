@@ -234,7 +234,7 @@ export function Settings({ focusLogs = false }: Props) {
         )}
       </div>
 
-      <div className="settings__section">
+      <div className="settings__section settings__section--divided">
         <h2 className="settings__heading">关于</h2>
         <dl className="about">
           <div className="about__row">
