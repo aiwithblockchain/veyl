@@ -5663,6 +5663,7 @@ body[data-resizing] {
   margin: 10px 0 0;
   font-size: 13px;
   line-height: 1.5;
+  text-wrap: pretty;
   color: var(--ink-3);
 }
 

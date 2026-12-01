@@ -545,7 +545,7 @@ export const en: Record<MessageKey, string> = {
   "trial.start.aria": "No nodes yet",
   "trial.start.title": "Where do you want to start?",
   "trial.start.noteGuest":
-    "Free nodes aren't guaranteed to be stable; the trial lasts 7 days and is one per person. Creating your own server requires signing in.",
+    "Free nodes aren't guaranteed stable: 7-day trial, one per person. Your own server needs signing in.",
   "trial.start.note":
     "Free nodes aren't guaranteed to be stable; the trial lasts 7 days and is one per person.",
   "trial.start.newNode": "New node",
