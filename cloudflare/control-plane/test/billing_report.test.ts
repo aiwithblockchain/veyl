@@ -223,7 +223,6 @@ describe("账单流水 · 接口", () => {
       ref_type: "referral",
       ref_id: "referee:acct_ledger00000000000000",
       amount_cents: 60,
-      kind: "topup",
     });
     addEntry(db, { id: "led_day", ref_type: "server_day", ref_id: "srv_1:2026-11-25", amount_cents: -30 });
 
