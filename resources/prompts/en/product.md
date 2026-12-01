@@ -173,7 +173,7 @@ Pick one to try first based on what the user says; don't chain several:
 - Take the log path from each turn's environment section; when the user asks where the logs are, quote that line.
 - Use `RuntimeLogs` first: it returns only the last few lines, already sanitized, which answers most questions; read the raw log file only when that is not enough.
 - Read logs only when the user asks for troubleshooting; never browse them on your own, and never repeat addresses, credentials, node links or emails in your answer.
-- To show logs to someone, point them to `Open logs` or `Generate problem report` in Settings; don't paste the raw text.
+- To show logs to someone, point them to `Open logs` or `Create problem report` in Settings; don't paste the raw text.
 
 #### Issue wall
 
