@@ -30,7 +30,7 @@
 | # | 界面位置 | 按钮文案 | 发送给 AI 的内容 | 附带上下文 | 代码 |
 |---|---|---|---|---|---|
 | 1 | 连接页 · 接管方式 / 流量范围旁边 | `问 AI` | 「我在 Veyl 的连接页看接管方式和流量范围。当前是 {Tun/Proxy} + {智能/全局}…」 | 当前接管方式、当前流量范围 | `StageQuickToggles.tsx:340`、`ai/advancedPrompts.ts:5` |
-| 2 | 连接失败时 · hero「智能诊断」打开的面板 · 「去问 AI」（2026-11-26 按现状改写：hero 本身不再直接发给 AI） | `去问 AI` | 「连接失败了，这是本地智能诊断收集到的信息…」+ 结构化清单 | 本地诊断清单（不含地址、端口与凭据） | `DiagnosisPanel.tsx`、`App.tsx:2581`、`ui/assistantPrompts.ts:16` |
+| 2 | 连接失败时 · hero「智能诊断」打开的面板 · 动作按钮旁 `问 AI`（主按钮本身是 `去问 AI` 时不重复；2026-11-26 按现状改写：hero 本身不再直接发给 AI） | `去问 AI` / `问 AI` | 「连接失败了，这是本地智能诊断收集到的信息…」+ 结构化清单 | 本地诊断清单（不含地址、端口与凭据） | `DiagnosisPanel.tsx`、`App.tsx:2581`、`ui/assistantPrompts.ts:16` |
 | 3 | 设置页 · 咨询 AI | `咨询 AI` | 带当前分区的实际值开口：先读 `product.md` 的设置部分，再用一两句话说明这一区最主要的两三项；跨分区时才提醒换过去 | 当前分区名 + 该区事实（不含 API Key） | `Settings.tsx`、`ai/settingsConsult.ts:7` |
 | 4 | 设置 › 高级 · 报告问题 | `报告问题` | 契约化开场：先说隐私声明，再问两个问题，然后调 `IssueReport` | 特殊会话标记 `report: true` | `App.tsx:1705`、`ui/issueReport.ts:10` |
 | 5 | 我的服务器 › 详情页 · 创建失败 | `AI 定位` | 「这台服务器创建失败了。请读取这次失败的结构化信息…」 | `serverId`，会话带 `lastAction: servers.ai_locate` | `MyServerDetail.tsx:598`、`App.tsx:2567`、`ui/assistantPrompts.ts:10` |

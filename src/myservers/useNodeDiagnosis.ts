@@ -429,6 +429,7 @@ function deriveAction(
   phase: DiagnosisPhase,
   configAttempts: number,
   postRotateRetests: number,
+  stillFailedRetests: number,
 ): DiagnosisAction | null {
   if (phase === "running" || phase === "confirming" || phase === "done") {
     return null;
@@ -474,10 +475,13 @@ function deriveAction(
     case "rotate-untested":
       // 更换后最多再测 2 次，仍没测成才交 AI；更换本身不再给第二次。
       return postRotateRetests < 2 ? "retest" : "askAi";
+    case "rotate-still-failed":
+      // 换密码后第一次仍不通：先让用户重测一次；再不通就交重建（B1/B2）。
+      // 重测算独立的 `stillFailedRetests`，不与 rotate-untested 的 2 次共用。
+      return stillFailedRetests < 1 ? "retest" : "goServers";
     case "rotate-failed":
     case "rotate-reconnect-failed":
     case "rotate-timeout":
-    case "rotate-still-failed":
       return "askAi";
     default:
       return null;
@@ -828,6 +832,10 @@ export function useNodeDiagnosis(deps: DiagnosisDeps): NodeDiagnosis {
   /** 同一轮的次数上限；mount 归零，关闭重开就是新的一轮。 */
   const configAttemptsRef = useRef(0);
   const postRotateRetestsRef = useRef(0);
+  /** 换密码后第一次仍不通的重测：与 `postRotateRetestsRef` 独立，只跑一次。 */
+  const stillFailedRetestsRef = useRef(0);
+  /** 本轮代理确定不通时的自动同步只跑一次，重复渲染不能重复触发。 */
+  const autoSyncRef = useRef(false);
   /** connection 档：一次诊断内收集的连接快照。 */
   const connRef = useRef<ConnCollected>(emptyConnCollected());
   const connStartedRef = useRef(false);
@@ -935,12 +943,22 @@ export function useNodeDiagnosis(deps: DiagnosisDeps): NodeDiagnosis {
         status: "failed",
         conclusion: { kind: "proxy-failed" },
       });
+      // 代理确定不通、且隧道没在跑这台：自动同步一次，不出现按钮。
+      // 隧道正跑这台时同步会 stop→start 打断连接，一次 Clash 失败不足以证明该断，
+      // 保留「同步配置」按钮由用户决定（A2）。autoSyncRef 保证本轮只自动一次（A3/A4）。
+      if (!depsRef.current.isTunnelRunning() && !autoSyncRef.current) {
+        autoSyncRef.current = true;
+        log("info", "action=auto-sync");
+        await runConfig({ skipReconnect: true });
+        return;
+      }
       updatePhase("awaiting");
     }
   };
 
   const startConnectivity = async () => {
     busyRef.current = true;
+    autoSyncRef.current = false;
     updatePhase("running");
     setSteps([
       { id: "connectivity", status: "running", conclusion: { kind: "connectivity-pending" } },
@@ -1032,7 +1050,7 @@ export function useNodeDiagnosis(deps: DiagnosisDeps): NodeDiagnosis {
     updatePhase("awaiting");
   };
 
-  const runConfig = async () => {
+  const runConfig = async (options: { skipReconnect?: boolean } = {}) => {
     const startedAt = Date.now();
     busyRef.current = true;
     configAttemptsRef.current += 1;
@@ -1130,7 +1148,9 @@ export function useNodeDiagnosis(deps: DiagnosisDeps): NodeDiagnosis {
     // 运行中的隧道可能拿着旧凭据（刚在别处更换过端口、另一台设备改了配置）：
     // 桌面端看不到运行配置里的端口，所以只要跑的就是这台，就先 stop → start 再测。
     // 端口没变也重连——「没变」只说明本机记录已是最新，不代表隧道里是新的。
-    const reconnect = runtimeLabel() === "this";
+    // 自动同步那次跳过重连：两条判断之间隧道可能被后台事件切到这台，
+    // 用户没预期，自动同步不该主动断开，只走复测。
+    const reconnect = !options.skipReconnect && runtimeLabel() === "this";
     if (reconnect) {
       let result: ReconnectOutcome;
       try {
@@ -1181,6 +1201,7 @@ export function useNodeDiagnosis(deps: DiagnosisDeps): NodeDiagnosis {
     }
 
     // 没变化（或隧道没在跑这台）也要重测一次，避免只比较端口漏掉「只改密码」。
+    // 自动同步跳过重连时也走这里：不再 stop → start，只复测。
     let ok: ProbeOutcome;
     try {
       ok = await nodeDeps().reprobe();
@@ -1392,7 +1413,12 @@ export function useNodeDiagnosis(deps: DiagnosisDeps): NodeDiagnosis {
   const runPostRotateRetest = async () => {
     const startedAt = Date.now();
     busyRef.current = true;
-    postRotateRetestsRef.current += 1;
+    // 按来源分账：still-failed 的重测只跑一次；untested 的两次另计。
+    const fromStillFailed =
+      stepsRef.current[stepsRef.current.length - 1]?.conclusion.kind ===
+      "rotate-still-failed";
+    if (fromStillFailed) stillFailedRetestsRef.current += 1;
+    else postRotateRetestsRef.current += 1;
     updatePhase("running");
     replaceLast({
       id: "rotate",
@@ -1759,6 +1785,7 @@ export function useNodeDiagnosis(deps: DiagnosisDeps): NodeDiagnosis {
           phaseRef.current,
           configAttemptsRef.current,
           postRotateRetestsRef.current,
+          stillFailedRetestsRef.current,
         );
     if (action === null) return;
     switch (action) {
@@ -1863,6 +1890,7 @@ export function useNodeDiagnosis(deps: DiagnosisDeps): NodeDiagnosis {
         phase,
         configAttemptsRef.current,
         postRotateRetestsRef.current,
+        stillFailedRetestsRef.current,
       );
   // 有可执行动作就顺手给一个次要出口：主按钮选什么，不应该决定能不能问 AI。
   // 没有动作（比如代理可用、只剩关闭）时不出现——那种情况下没什么要问的。

@@ -2035,7 +2035,7 @@ export const en: Record<MessageKey, string> = {
   "diagnosis.rotate.reconnectFailed":
     "Connection password changed, but reconnecting failed",
   "diagnosis.rotate.stillFailed":
-    "Connection password changed, but still unreachable",
+    "Connection password changed, but still unreachable. Credentials are ruled out, so it's likely this route. If you rebuild, pick another region; today's charge is not refunded.",
   "diagnosis.rotate.timeout":
     "Changing hasn't returned yet; it may still be running. Check the connection again later.",
   "diagnosis.rotate.untested":

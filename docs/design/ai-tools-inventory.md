@@ -309,7 +309,7 @@
 | 手机使用「不会操作？问 AI」 | `product.md:160`、`ai-docs-management.md:39` | 没有工具（见 G7） |
 | 右栏空态预设问题 | `product.md:161`、`ai-docs-management.md:40` | 没有固定工具 |
 | 节点测不通（只有自有节点有入口） | `product.md:187`、`ai-docs-management.md:39` | 自有可诊断：节点行 `智能诊断` 打开诊断面板，面板由 `myservers/useNodeDiagnosis.ts` 驱动（不是 `DiagRun`，它只是面板里的一项检查）；自有但服务器不可诊断（过期、欠费、出错）时行内「问 AI」；非自有与手动导入没有任何入口。`NodeRotateCredentials` 只在用户明确要求换密码时用 |
-| 诊断面板「去问 AI」 | `product.md:163`、`ai-docs-management.md:42` | `DiagRun` 的输出作为上下文 |
+| 诊断面板「问 AI」（主按钮为 `去问 AI` 时不重复） | `product.md:204`、`ai-docs-management.md:40` | 同上 |
 | 环境段（每轮注入） | `mod.rs:205-206`、`:225-226` | `SetUserRegion` |
 
 只有契约 + 设计文档、没有产品提示词或界面入口点名的工具：

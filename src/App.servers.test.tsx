@@ -1383,8 +1383,8 @@ describe("节点诊断入口（连接页）", () => {
     localPort = 9999;
 
     fireEvent.click(screen.getByRole("button", { name: "开始分析" }));
-    fireEvent.click(await screen.findByRole("button", { name: "同步配置" }));
 
+    // 隧道没在跑这台：代理不通后自动同步，直接等结果，不再手点按钮。
     expect(await screen.findByText("配置没有变化")).toBeTruthy();
     expect(screen.queryByText("配置已更新，重新连接后生效")).toBeNull();
   });

@@ -9096,6 +9096,9 @@ details[open] > .settings-fold__summary::before {
 
 .diagnosis {
   width: min(420px, calc(100vw - 48px));
+  /* 五步诊断在 600 高窗口里可能顶出按钮：整块限高并滚动，别动 .quit-dialog 本身。 */
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
 }
 
 .diagnosis__intro {

@@ -1938,7 +1938,8 @@ export const zh = {
   "diagnosis.rotate.pending": "正在更换连接密码…",
   "diagnosis.rotate.recovered": "连接密码已更换，连接已恢复",
   "diagnosis.rotate.reconnectFailed": "连接密码已更换，但没能重连",
-  "diagnosis.rotate.stillFailed": "连接密码已更换，但仍然不通",
+  "diagnosis.rotate.stillFailed":
+    "连接密码已更换，但仍然不通。凭据已经排除，问题多半在这条线路；重建建议换个地区，当天已扣的费用不退。",
   "diagnosis.rotate.timeout":
     "更换还没返回结果，可能仍在进行；稍后再看连接是否恢复。",
   "diagnosis.rotate.untested": "连接密码已更换，但这次没能重测。",
