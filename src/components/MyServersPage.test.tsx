@@ -262,6 +262,7 @@ function Harness({
         onRefreshAccount={() => void state.refreshAccount()}
         onRetry={() => void state.retry()}
         onChanged={() => void state.refresh()}
+        onCredentialsRefreshed={() => void state.refresh()}
         onGone={() => state.ordered(null)}
         onForget={async () => {}}
         onRebuilt={state.rebuilt}
@@ -727,6 +728,7 @@ describe("我的服务器 destination", () => {
         onRefreshAccount={vi.fn()}
         onRetry={onRetry}
         onChanged={vi.fn()}
+        onCredentialsRefreshed={vi.fn()}
         onGone={vi.fn()}
         onForget={async () => {}}
         onRebuilt={vi.fn()}
@@ -765,6 +767,7 @@ describe("我的服务器 destination", () => {
         onRefreshAccount={vi.fn()}
         onRetry={vi.fn()}
         onChanged={vi.fn()}
+        onCredentialsRefreshed={vi.fn()}
         onGone={vi.fn()}
         onForget={async () => {}}
         onRebuilt={vi.fn()}
