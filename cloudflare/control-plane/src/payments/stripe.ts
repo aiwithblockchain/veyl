@@ -8,6 +8,13 @@ import { siteBase } from "../issues";
 export interface StripeEnv extends PaymentConfigEnv {
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
+  /** 双账户并存（stripe-account-switch.md §3）：个人 / 公司各一套。 */
+  STRIPE_SECRET_KEY_PERSONAL?: string;
+  STRIPE_WEBHOOK_SECRET_PERSONAL?: string;
+  STRIPE_SECRET_KEY_COMPANY?: string;
+  STRIPE_WEBHOOK_SECRET_COMPANY?: string;
+  /** `personal` | `company`：只决定新建会话用哪套；未设置回落旧变量，其它值 fail closed。 */
+  STRIPE_ACTIVE_ACCOUNT?: string;
   /** 站点 origin；收银台 logo 跟随它，dev 不引用生产图。 */
   PUBLIC_SITE_URL?: string;
 }
@@ -32,24 +39,112 @@ function withSessionId(url: string): string {
   return withQuery(url, "session_id={CHECKOUT_SESSION_ID}");
 }
 
-/** Checkout 需要 secret key 与 webhook secret 同时存在；缺任一都 fail closed。 */
-export function stripeCheckoutProblem(
-  env: StripeEnv,
-): "missing_key" | "key_mismatch" | "missing_webhook_secret" | null {
-  if (!env.STRIPE_SECRET_KEY) return "missing_key";
+export type StripeAccount = "personal" | "company";
+
+interface StripeSecrets {
+  secretKey: string;
+  webhookSecret: string;
+}
+
+export type StripeConfigProblem =
+  | "missing_key"
+  | "key_mismatch"
+  | "missing_webhook_secret"
+  | "unknown_account";
+
+type ResolvedCheckoutSecrets =
+  | { ok: true; secrets: StripeSecrets }
+  | { ok: false; problem: StripeConfigProblem };
+
+function accountSecrets(env: StripeEnv, account: StripeAccount): StripeSecrets {
+  return account === "personal"
+    ? {
+        secretKey: env.STRIPE_SECRET_KEY_PERSONAL ?? "",
+        webhookSecret: env.STRIPE_WEBHOOK_SECRET_PERSONAL ?? "",
+      }
+    : {
+        secretKey: env.STRIPE_SECRET_KEY_COMPANY ?? "",
+        webhookSecret: env.STRIPE_WEBHOOK_SECRET_COMPANY ?? "",
+      };
+}
+
+function keyModeMatches(env: StripeEnv, key: string): boolean {
   const expected = env.ENVIRONMENT === "production" ? "sk_live_" : "sk_test_";
-  if (!env.STRIPE_SECRET_KEY.startsWith(expected)) {
+  return key.startsWith(expected);
+}
+
+/**
+ * 新建会话用哪套密钥（stripe-account-switch.md §3）：
+ * `STRIPE_ACTIVE_ACCOUNT` 只认小写 `personal` / `company`，未设置回落旧变量；
+ * 其它任何值（含大小写不符）fail closed，不悄悄回落到 personal。
+ * 该账户的 secret key 与 webhook secret 必须成对存在，缺一个都不建会话。
+ */
+function resolveCheckoutSecrets(env: StripeEnv): ResolvedCheckoutSecrets {
+  const active = env.STRIPE_ACTIVE_ACCOUNT?.trim();
+  let secrets: StripeSecrets;
+  if (active === "personal" || active === "company") {
+    secrets = accountSecrets(env, active);
+  } else if (!active) {
+    secrets = {
+      secretKey: env.STRIPE_SECRET_KEY ?? "",
+      webhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
+    };
+  } else {
+    // 值本身不是密钥，但拼错时也只记一条错，不回显配置内容。
+    console.error("[stripe] active_account_unknown");
+    return { ok: false, problem: "unknown_account" };
+  }
+
+  if (!secrets.secretKey) return { ok: false, problem: "missing_key" };
+  if (!keyModeMatches(env, secrets.secretKey)) {
+    const expected = env.ENVIRONMENT === "production" ? "sk_live_" : "sk_test_";
     console.error(
       `[stripe] key_mode_mismatch environment=${env.ENVIRONMENT ?? "unknown"} expected=${expected}`,
     );
-    return "key_mismatch";
+    return { ok: false, problem: "key_mismatch" };
   }
-  if (!env.STRIPE_WEBHOOK_SECRET) {
+  if (!secrets.webhookSecret) {
     // 没有 webhook secret 就不能验签：用户会被扣款却永远不入账，必须提前拒绝。
     console.error("[stripe] webhook_secret_missing");
-    return "missing_webhook_secret";
+    return { ok: false, problem: "missing_webhook_secret" };
   }
-  return null;
+  return { ok: true, secrets };
+}
+
+/** Checkout 需要 secret key 与 webhook secret 同时存在；缺任一都 fail closed。 */
+export function stripeCheckoutProblem(env: StripeEnv): StripeConfigProblem | null {
+  const resolved = resolveCheckoutSecrets(env);
+  return resolved.ok ? null : resolved.problem;
+}
+
+/**
+ * webhook 验签用的全部密钥：个人、公司、旧变量都收集，去空去重。
+ * 不记录「哪把验过」（stripe-account-switch.md §3）。
+ */
+export function stripeWebhookSecrets(env: StripeEnv): string[] {
+  const secrets: string[] = [];
+  for (const secret of [
+    env.STRIPE_WEBHOOK_SECRET_PERSONAL,
+    env.STRIPE_WEBHOOK_SECRET_COMPANY,
+    env.STRIPE_WEBHOOK_SECRET,
+  ]) {
+    if (secret && !secrets.includes(secret)) secrets.push(secret);
+  }
+  return secrets;
+}
+
+/**
+ * 回跳页只读查询可用的 secret key：先激活账户、再另一个账户、最后旧变量；
+ * 去空去重并过滤掉与环境模式不符的 key。查询不依赖 webhook secret 是否成对。
+ */
+function stripeRetrievalKeys(env: StripeEnv): string[] {
+  const active = env.STRIPE_ACTIVE_ACCOUNT?.trim();
+  const order: StripeAccount[] = active === "company" ? ["company", "personal"] : ["personal", "company"];
+  const keys: string[] = [];
+  for (const key of [...order.map((account) => accountSecrets(env, account).secretKey), env.STRIPE_SECRET_KEY ?? ""]) {
+    if (key && keyModeMatches(env, key) && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
 }
 
 async function stripeErrorCode(response: Response): Promise<string> {
@@ -71,9 +166,11 @@ export async function createCheckoutSession(
     metadata?: Record<string, string>;
   },
 ): Promise<CheckoutResult> {
-  if (!Number.isInteger(input.cents) || input.cents <= 0 || stripeCheckoutProblem(env)) {
+  if (!Number.isInteger(input.cents) || input.cents <= 0) {
     return { ok: false, reason: "not_configured" };
   }
+  const resolved = resolveCheckoutSecrets(env);
+  if (!resolved.ok) return { ok: false, reason: "not_configured" };
   if (!input.returnUrl.startsWith("https://")) {
     return { ok: false, reason: "upstream", detail: "invalid_return_url" };
   }
@@ -121,7 +218,7 @@ export async function createCheckoutSession(
     response = await fetch(STRIPE_API, {
       method: "POST",
       headers: {
-        authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
+        authorization: `Bearer ${resolved.secrets.secretKey}`,
         "content-type": "application/x-www-form-urlencoded",
         "stripe-version": STRIPE_VERSION,
         // 同一次充值重试只应该建出一个 Checkout Session。
@@ -161,43 +258,52 @@ export type CheckoutSessionLookup =
 /**
  * 回跳页只读查询：确认 session 的真实状态，避免仅凭 session_id 宣称支付完成。
  * 不写库；入账仍以 webhook 为唯一来源。
+ * 切换账户后 24 小时内的旧会话只在旧 key 下查得到，所以两把 key 依次试，第一把成功的为准。
  */
 export async function retrieveCheckoutSession(
   env: StripeEnv,
   sessionId: string,
 ): Promise<CheckoutSessionLookup> {
-  if (!env.STRIPE_SECRET_KEY) return { ok: false, reason: "not_configured" };
-  const expected = env.ENVIRONMENT === "production" ? "sk_live_" : "sk_test_";
-  if (!env.STRIPE_SECRET_KEY.startsWith(expected)) return { ok: false, reason: "not_configured" };
+  const keys = stripeRetrievalKeys(env);
+  if (keys.length === 0) return { ok: false, reason: "not_configured" };
   // 只接受 Checkout Session id 形状，避免把任意字符串拼进 Stripe 路径。
   if (!/^cs_[A-Za-z0-9_]{1,200}$/.test(sessionId)) return { ok: false, reason: "upstream" };
 
-  let response: Response;
-  try {
-    response = await fetch(`${STRIPE_API}/${sessionId}`, {
-      method: "GET",
-      headers: {
-        authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
-        "stripe-version": STRIPE_VERSION,
-      },
-      signal: AbortSignal.timeout(5_000),
-    });
-  } catch {
-    console.warn("[stripe] session_retrieve_failed network");
-    return { ok: false, reason: "upstream" };
-  }
-  if (!response.ok) {
-    console.warn(`[stripe] session_retrieve_failed status=${response.status}`);
-    return { ok: false, reason: "upstream" };
-  }
+  for (const key of keys) {
+    let response: Response;
+    try {
+      response = await fetch(`${STRIPE_API}/${sessionId}`, {
+        method: "GET",
+        headers: {
+          authorization: `Bearer ${key}`,
+          "stripe-version": STRIPE_VERSION,
+        },
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      console.warn("[stripe] session_retrieve_failed network");
+      continue;
+    }
+    if (!response.ok) {
+      // 跨账户回跳很常见：切换后 24 小时内，旧会话只能用旧 key 查到。
+      // 404 属于预期内的「这把 key 查不到」，降到 debug，别刷 warn。
+      if (response.status === 404) {
+        console.debug("[stripe] session_retrieve_miss status=404");
+      } else {
+        console.warn(`[stripe] session_retrieve_failed status=${response.status}`);
+      }
+      continue;
+    }
 
-  const body = (await response.json().catch(() => null)) as
-    | { status?: unknown; payment_status?: unknown }
-    | null;
-  const status = typeof body?.status === "string" ? body.status : "";
-  const paymentStatus = typeof body?.payment_status === "string" ? body.payment_status : "";
-  if (!status || !paymentStatus) return { ok: false, reason: "upstream" };
-  return { ok: true, status, paymentStatus };
+    const body = (await response.json().catch(() => null)) as
+      | { status?: unknown; payment_status?: unknown }
+      | null;
+    const status = typeof body?.status === "string" ? body.status : "";
+    const paymentStatus = typeof body?.payment_status === "string" ? body.payment_status : "";
+    if (!status || !paymentStatus) continue;
+    return { ok: true, status, paymentStatus };
+  }
+  return { ok: false, reason: "upstream" };
 }
 
 export interface StripeEventPayload {

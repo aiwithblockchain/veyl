@@ -8,13 +8,16 @@ import { sha256B64u } from "../lib/crypto";
 import { json } from "../lib/http";
 import { captureWebhookSample } from "../lib/webhook_sample";
 import { recoverExpiredServers } from "../billing";
-import { verifyStripeSignature } from "../payments/stripe";
+import { verifyStripeSignature, stripeWebhookSecrets, type StripeSignatureFailure, type StripeSignatureResult } from "../payments/stripe";
 import { settleReferral, type ReferralEnv } from "../referral";
 import { recordLedgerEntry } from "../wallet";
 
 export interface StripeWebhookEnv extends ReferralEnv {
   DB?: D1Database;
   STRIPE_WEBHOOK_SECRET?: string;
+  /** 双账户并存（stripe-account-switch.md §3）：两套 webhook secret 都参与验签。 */
+  STRIPE_WEBHOOK_SECRET_PERSONAL?: string;
+  STRIPE_WEBHOOK_SECRET_COMPANY?: string;
   ENVIRONMENT?: string;
 }
 
@@ -295,8 +298,12 @@ export async function handleStripeWebhook(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (url.pathname !== "/v1/webhooks/stripe" || request.method !== "POST") return null;
-  if (!env.DB || !env.STRIPE_WEBHOOK_SECRET) {
-    return json({ ok: false, error: "not_configured" }, 503);
+  if (!env.DB) return json({ ok: false, error: "not_configured" }, 503);
+  // 个人 / 公司 / 旧变量三把都收：切换后 24 小时内的旧账户回调仍要能入账。
+  const webhookSecrets = stripeWebhookSecrets(env);
+  if (webhookSecrets.length === 0) {
+    console.warn("[stripe-webhook] no_webhook_secret");
+    return json({ error: "invalid_signature", details: { reason: "no_webhook_secret" } }, 401);
   }
 
   // 先看声明长度，避免把超大 body 读进内存；没有 header 时读后再按 raw.length 兜底。
@@ -310,14 +317,21 @@ export async function handleStripeWebhook(
   const raw = await request.text();
   if (raw.length > MAX_BODY_BYTES) return json({ error: "payload_too_large" }, 413);
 
-  const verified = await verifyStripeSignature(
-    raw,
-    request.headers.get("stripe-signature"),
-    env.STRIPE_WEBHOOK_SECRET,
-  );
-  if (!verified.ok) {
-    console.warn(`[stripe-webhook] signature_invalid reason=${verified.reason}`);
-    return json({ error: "invalid_signature", details: { reason: verified.reason } }, 401);
+  const header = request.headers.get("stripe-signature");
+  let verified: StripeSignatureResult | null = null;
+  let failure: StripeSignatureFailure | null = null;
+  for (const secret of webhookSecrets) {
+    const attempt = await verifyStripeSignature(raw, header, secret);
+    if (attempt.ok) {
+      verified = attempt;
+      break;
+    }
+    failure ??= attempt.reason;
+  }
+  if (!verified) {
+    const reason: StripeSignatureFailure = failure ?? "mismatch";
+    console.warn(`[stripe-webhook] signature_invalid reason=${reason}`);
+    return json({ error: "invalid_signature", details: { reason } }, 401);
   }
 
   const payload = verified.payload;

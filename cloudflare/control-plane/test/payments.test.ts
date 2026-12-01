@@ -160,10 +160,14 @@ function walletRequest(env: TestEnv) {
   return new Request("https://example.com/v1/wallet", { headers: authed(env.token) });
 }
 
-async function signStripe(body: string, timestamp: string): Promise<string> {
+async function signStripe(
+  body: string,
+  timestamp: string,
+  secret = WEBHOOK_SECRET,
+): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
-    new TextEncoder().encode(WEBHOOK_SECRET),
+    new TextEncoder().encode(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
@@ -189,11 +193,11 @@ function stripeEvent(
 
 async function webhookRequest(
   payload: unknown,
-  options: { timestamp?: string; signature?: string; extraV0?: boolean } = {},
+  options: { timestamp?: string; signature?: string; extraV0?: boolean; secret?: string } = {},
 ): Promise<Request> {
   const body = JSON.stringify(payload);
   const timestamp = options.timestamp ?? String(Math.floor(Date.now() / 1000));
-  const v1 = await signStripe(body, timestamp);
+  const v1 = await signStripe(body, timestamp, options.secret);
   const signature =
     options.signature ??
     `t=${timestamp}${options.extraV0 ? ",v0=deadbeef" : ""},v1=${v1}`;
@@ -1681,5 +1685,228 @@ describe("钱包剩余天数（§5.4）", () => {
     // 1000 / 170 = 5.88 → 5 天。只报 70 会跟「还能用 5 天」自相矛盾（1000 / 70 = 14 天）。
     expect(wallet.daily_cents).toBe(170);
     expect(wallet.remaining_days).toBe(5);
+  });
+});
+
+describe("收款账户切换（stripe-account-switch.md §6）", () => {
+  const PERSONAL_KEY = "sk_test_personal";
+  const PERSONAL_WEBHOOK = "whsec_personal";
+  const COMPANY_KEY = "sk_test_company";
+  const COMPANY_WEBHOOK = "whsec_company";
+
+  /** 两套账户都在，旧变量清空：只有 ACTIVE 决定行为。 */
+  function dualEnv(base: TestEnv, active: string | undefined) {
+    return {
+      ...base,
+      STRIPE_SECRET_KEY: undefined,
+      STRIPE_WEBHOOK_SECRET: undefined,
+      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
+      STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
+      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
+      STRIPE_WEBHOOK_SECRET_COMPANY: COMPANY_WEBHOOK,
+      STRIPE_ACTIVE_ACCOUNT: active,
+    };
+  }
+
+  it("ACTIVE=personal / company 各用对应账户的 key 建会话", async () => {
+    for (const [active, expected] of [
+      ["personal", PERSONAL_KEY],
+      ["company", COMPANY_KEY],
+    ] as const) {
+      const db = new FakeD1();
+      const base = await makeEnv(db);
+      const upstream = stubUpstream();
+
+      const res = await handleTopups(
+        topupRequest(base, 2400),
+        dualEnv(base, active) as never,
+      );
+      expect(res?.status, active).toBe(200);
+      expect(upstream.checkoutHeaders?.get("authorization"), active).toBe(`Bearer ${expected}`);
+    }
+  });
+
+  it("ACTIVE 指向未配置的账户 → 502 checkout_unavailable，不建会话不落单", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    const upstream = stubUpstream();
+
+    const res = await handleTopups(
+      topupRequest(base, 2400),
+      {
+        ...base,
+        STRIPE_SECRET_KEY: undefined,
+        STRIPE_WEBHOOK_SECRET: undefined,
+        STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
+        STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
+        STRIPE_ACTIVE_ACCOUNT: "company",
+      } as never,
+    );
+    expect(res?.status).toBe(502);
+    const body = (await res!.json()) as { details: { reason: string } };
+    expect(body.details.reason).toBe("checkout_unavailable");
+    expect(upstream.checkoutHeaders).toBeNull();
+    expect(db.rows("topups")).toHaveLength(0);
+  });
+
+  it("未设置 ACTIVE 时走旧变量（新变量未配置）", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    const upstream = stubUpstream();
+    const env = { ...base, STRIPE_ACTIVE_ACCOUNT: undefined };
+
+    const res = await handleTopups(topupRequest(base, 2400), env as never);
+    expect(res?.status).toBe(200);
+    expect(upstream.checkoutHeaders?.get("authorization")).toBe("Bearer sk_test_wallet");
+  });
+
+  it("webhook 用个人 secret 签名、ACTIVE=company 时仍能入账", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    seedTopup(db);
+
+    const res = await handleStripeWebhook(
+      await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession()), {
+        secret: PERSONAL_WEBHOOK,
+      }),
+      dualEnv(base, "company") as never,
+    );
+    expect(res?.status).toBe(200);
+    expect(db.rows("accounts")[0].balance_cents).toBe(1200);
+    expect(db.rows("topups")[0].status).toBe("paid");
+  });
+
+  it("两套 secret 都验不过 → 401 invalid_signature", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    seedTopup(db);
+
+    const res = await handleStripeWebhook(
+      await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession()), {
+        secret: "whsec_wrong",
+      }),
+      dualEnv(base, "company") as never,
+    );
+    expect(res?.status).toBe(401);
+    const body = (await res!.json()) as { error: string; details: { reason: string } };
+    expect(body.error).toBe("invalid_signature");
+    expect(body.details.reason).toBe("mismatch");
+    expect(db.rows("accounts")[0].balance_cents).toBe(0);
+  });
+
+  it("只配置一套 secret 时，另一套为空不影响验签", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    seedTopup(db);
+
+    const res = await handleStripeWebhook(
+      await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession()), {
+        secret: PERSONAL_WEBHOOK,
+      }),
+      {
+        ...base,
+        STRIPE_WEBHOOK_SECRET: undefined,
+        STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
+      } as never,
+    );
+    expect(res?.status).toBe(200);
+    expect(db.rows("accounts")[0].balance_cents).toBe(1200);
+  });
+
+  it("激活账户只有 secret key、没有 webhook secret → 不建会话不落单", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    const upstream = stubUpstream();
+
+    const res = await handleTopups(
+      topupRequest(base, 2400),
+      {
+        ...dualEnv(base, "company"),
+        STRIPE_WEBHOOK_SECRET_COMPANY: undefined,
+      } as never,
+    );
+    expect(res?.status).toBe(502);
+    const body = (await res!.json()) as { details: { reason: string } };
+    expect(body.details.reason).toBe("checkout_unavailable");
+    expect(upstream.checkoutHeaders).toBeNull();
+    expect(db.rows("topups")).toHaveLength(0);
+  });
+
+  it("ACTIVE 是未知值（大小写不符）→ 502，不回落任何账户", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    const upstream = stubUpstream();
+
+    const res = await handleTopups(
+      topupRequest(base, 2400),
+      dualEnv(base, "Personal") as never,
+    );
+    expect(res?.status).toBe(502);
+    const body = (await res!.json()) as { details: { reason: string } };
+    expect(body.details.reason).toBe("checkout_unavailable");
+    expect(upstream.checkoutHeaders).toBeNull();
+    expect(db.rows("topups")).toHaveLength(0);
+  });
+
+  it("回跳页查旧账户的 session：先激活账户、再另一把，第二把查到", async () => {
+    const env = {
+      ENVIRONMENT: "dev",
+      PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
+      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
+      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
+      STRIPE_ACTIVE_ACCOUNT: "company",
+    } as unknown as Env;
+    const calls: Array<{ url: string; auth: string | null }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const auth = new Headers(init?.headers).get("authorization");
+        calls.push({ url: String(input), auth });
+        // 公司账户下没有这笔（切换前用个人账户建的会话）。
+        if (auth === `Bearer ${COMPANY_KEY}`) {
+          return new Response(JSON.stringify({ error: { code: "resource_missing" } }), {
+            status: 404,
+          });
+        }
+        return new Response(JSON.stringify({ status: "complete", payment_status: "paid" }));
+      }),
+    );
+
+    const res = await route(
+      new Request("https://control.example.com/payment/return?session_id=cs_old_account"),
+      env,
+    );
+    expect(res?.status).toBe(200);
+    expect(await res!.text()).toContain("Payment complete");
+    expect(calls.map((call) => call.auth)).toEqual([
+      `Bearer ${COMPANY_KEY}`,
+      `Bearer ${PERSONAL_KEY}`,
+    ]);
+  });
+
+  it("生产环境配 sk_test_（或 dev 配 sk_live_）视同未配置", async () => {
+    for (const [environment, key] of [
+      ["production", "sk_test_personal"],
+      ["dev", "sk_live_personal"],
+    ] as const) {
+      const db = new FakeD1();
+      const base = await makeEnv(db, environment);
+      const upstream = stubUpstream();
+
+      const res = await handleTopups(
+        topupRequest(base, 2400),
+        {
+          ...base,
+          STRIPE_SECRET_KEY: undefined,
+          STRIPE_WEBHOOK_SECRET: undefined,
+          STRIPE_SECRET_KEY_PERSONAL: key,
+          STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
+          STRIPE_ACTIVE_ACCOUNT: "personal",
+        } as never,
+      );
+      expect(res?.status, `${environment}/${key}`).toBe(502);
+      expect(upstream.checkoutHeaders).toBeNull();
+      expect(db.rows("topups")).toHaveLength(0);
+    }
   });
 });

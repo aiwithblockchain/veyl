@@ -45,6 +45,13 @@ export interface Env {
   RESEND_FROM_EMAIL?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
+  /** 双账户并存（stripe-account-switch.md §3）：个人 / 公司各一套，均可选。 */
+  STRIPE_SECRET_KEY_PERSONAL?: string;
+  STRIPE_WEBHOOK_SECRET_PERSONAL?: string;
+  STRIPE_SECRET_KEY_COMPANY?: string;
+  STRIPE_WEBHOOK_SECRET_COMPANY?: string;
+  /** `personal` | `company`：只决定新建会话用哪套。 */
+  STRIPE_ACTIVE_ACCOUNT?: string;
   /** 日价表（USD 分/天）：{"s-1vcpu-1gb":"30"}；唯一售价真源，月价由它派生。 */
   PLAN_DAILY_PRICE_CENTS?: string;
   /** UI 快捷充值档（USD 分）；不是支付白名单。 */
