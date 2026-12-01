@@ -727,7 +727,7 @@ export const zh = {
   "console.trial.startNote": "7 天试用，每人只有一次",
   "console.trial.preparing": "试用节点还没准备好",
   "console.community.warning":
-    "这些节点来自公开的第三方列表，运营者身份不明，能看到你的全部流量。别用来登录银行、邮箱等敏感账号，只做普通浏览。",
+    "这些节点由第三方公开维护，看网页、查资料够用。第三方能看到你访问了哪些网站，所以登录账号、支付时请换用你自己的节点。",
   "console.community.ack": "已知晓",
   "console.community.consenting": "正在获取…",
   "console.community.close": "关闭",

@@ -756,7 +756,7 @@ export const en: Record<MessageKey, string> = {
   "console.trial.startNote": "7-day trial, one per person",
   "console.trial.preparing": "Trial nodes aren't ready yet",
   "console.community.warning":
-    "These nodes come from a public third-party list. Their operators are unknown and can see all your traffic. Don't sign in to banks, email or other sensitive accounts over them; use them for ordinary browsing only.",
+    "These nodes are publicly maintained by third parties and are fine for browsing and research. Third parties can see which websites you visit, so switch to your own nodes before signing in to accounts or making payments.",
   "console.community.ack": "Got it",
   "console.community.consenting": "Fetching…",
   "console.community.close": "Turn off",

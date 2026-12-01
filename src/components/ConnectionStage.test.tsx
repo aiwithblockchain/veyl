@@ -2126,7 +2126,7 @@ describe("混池节点卡：试用 + 自建", () => {
     const group = screen.getByRole("group", { name: "公开免费节点" });
     expect(
       within(group).getByText(
-        "这些节点来自公开的第三方列表，运营者身份不明，能看到你的全部流量。别用来登录银行、邮箱等敏感账号，只做普通浏览。",
+        "这些节点由第三方公开维护，看网页、查资料够用。第三方能看到你访问了哪些网站，所以登录账号、支付时请换用你自己的节点。",
       ),
     ).toBeTruthy();
     expect(group.querySelector(".stage-node")).toBeNull();
