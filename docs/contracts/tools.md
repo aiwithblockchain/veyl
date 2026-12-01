@@ -1212,7 +1212,7 @@ community 的 `data` 只有 `updated` / `unchanged` / `offline` 三种 `state`�
 语义（`source = "community"`）：
 
 - **同意是硬前置**：`community_nodes_consent` 为假时立即返回 `PRECONDITION_FAILED`（`details.reason = "consent_required"`、`retryable = false`），不联网、不写库。固定 `message` 与实现一致：**「还没有同意使用公开免费节点，需要用户先在界面确认同意」**。
-- **已同意后允许刷新**（2026-11-30 产品拍板）：用户点过「已知晓」之后，AI 可以触发；同意状态本身只由用户在界面改。
+- **已同意后允许刷新**（2026-11-30 产品拍板）：用户点过「确认使用」之后，AI 可以触发；同意状态本身只由用户在界面改。
 - 已同意后的失败语义与 `community_nodes_refresh`（`commands.md` §7.38）一致：拉取 / 内容 / 写库失败**不报错**，返回 `state = "offline"`、`cached`、`reason` 与 `message`，有缓存时沿用旧节点。
 - 并发：刷新进行中时**阻塞排队等待**，不返回冲突错误；`Busy / in_flight` 只出现在聚合入口 `node_refresh_all`。
 - 只走公开免费节点的整组替换；`force` 对这条无意义，传了也忽略。

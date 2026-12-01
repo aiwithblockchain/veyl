@@ -1881,7 +1881,7 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(within(official).getByText("1 个节点 · 试用中")).toBeTruthy();
     const community = screen.getByRole("group", { name: "公开免费节点" });
     expect(
-      within(community).getByRole("button", { name: "已知晓" }),
+      within(community).getByRole("button", { name: "确认使用" }),
     ).toBeTruthy();
     expect(community.querySelector(".stage-node")).toBeNull();
   });
@@ -2107,7 +2107,7 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(screen.getByText("1 个节点")).toBeTruthy();
   });
 
-  it("公开节点未同意：只给风险提示与「已知晓」，没有行", () => {
+  it("公开节点未同意：只给风险提示与「确认使用」，没有行", () => {
     const onCommunityConsent = vi.fn();
     renderStage({
       config: configWith([OWNED]),
@@ -2126,11 +2126,11 @@ describe("混池节点卡：试用 + 自建", () => {
     const group = screen.getByRole("group", { name: "公开免费节点" });
     expect(
       within(group).getByText(
-        "这些节点由第三方公开维护，看网页、查资料够用。第三方能看到你访问了哪些网站，所以登录账号、支付时请换用你自己的节点。",
+        "这些节点来自网上的公开免费列表，与 Veyl 无关。对方能看到你访问的网站。建议只用来浏览网页、查资料；登录账号或支付可能有风险，请自行评估后使用。",
       ),
     ).toBeTruthy();
     expect(group.querySelector(".stage-node")).toBeNull();
-    const ack = within(group).getByRole("button", { name: "已知晓" });
+    const ack = within(group).getByRole("button", { name: "确认使用" });
     // 同意是这一组的唯一动作：用实心主按钮，不再是弱描边的 ghost。
     expect(ack.className).toContain("btn--primary");
     fireEvent.click(ack);

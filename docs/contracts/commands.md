@@ -2620,7 +2620,7 @@ type AppUpdateSnapshot = {
 
 ### 7.38 公开免费节点（仅 UI，2.98.0）
 
-设计：`docs/design/free-node-sources.md` §5–§7。用户在节点卡点「已知晓」后才导入；AI 不得代开，**不新增工具，但已同意后可由 `CatalogRefresh(source=community)` 触发刷新**。
+设计：`docs/design/free-node-sources.md` §5–§7。用户在节点卡点「确认使用」后才导入；AI 不得代开，**不新增工具，但已同意后可由 `CatalogRefresh(source=community)` 触发刷新**。
 
 ```ts
 type CommunityNodesStatus = {
@@ -2659,7 +2659,7 @@ type CommunityNodesRevokeData = {
 - 失败（离线 / 内容不合法 / 本地写入失败）保留旧集合，结局与种子刷新同构。
 - **已连接且有变化时重建运行配置（2.101.0）**：节点集合有变化且当前在连接（含 TUN）时，刷新成功后按 §4.0.1 重建一次运行配置（stop → start，短暂断连），让公开节点立即可测 / 可切；返回 `runtime_rebuild`（**只在 `updated` / `unchanged` 携带**，`offline` / `not_consented` 不带这个键）。**重建失败或跳过不影响刷新结果**：节点已写库，`state` 仍按刷新结局给，下次连接一定带上。没有变化时 `runtime_rebuild = null`；未连接但节点有变化时返回 `skipped / not_connected`（节点下次连接生效）。
 - **只有界面命令 `community_nodes_refresh` 会重建**（含同意后的首次导入与手动重试）：聚合入口 `node_refresh_all`（含后台定时）刷新公开节点**不重建**运行配置，只写库，节点下次连接生效——定时刷新不能自动断开用户，这是刻意取舍。AI 经 `CatalogRefresh(source=community)` 触发同样不重建。
-- 与试用无关：试用过期后仍可刷新；撤销后回到未同意态，再次开启需要重新点「已知晓」。
+- 与试用无关：试用过期后仍可刷新；撤销后回到未同意态，再次开启需要重新点「确认使用」。
 - 不注册新工具；**已同意后允许 AI 经 `CatalogRefresh(source=community)` 触发刷新**，未同意时该工具返回 `PRECONDITION_FAILED / consent_required`，任何情况下 AI 不得代开或改变同意状态（2026-11-30 产品拍板）。**并发（2.101.0）**：单类命令**阻塞排队等待**，不返回 `refresh_in_progress` 冲突错误；`Busy` 只可能出现在聚合入口 `node_refresh_all`（记 `skipped / in_flight`，§7.40）。
 
 ### 7.39 订阅（仅 UI，2.100.0）
@@ -3482,7 +3482,7 @@ type RulesStatus = {
 | `my_server_register_device` | **无**（UI 专用，见 §7.16；身份恢复只能由用户触发） | — |
 | `my_server_identity` | **无**（UI 专用，见 §7.17；只读本地身份状态） | — |
 | `my_servers_forget_owned` | **无**（UI 专用，2.93.0 新增；登录态结束后的本地清理，幂等） | — |
-| `community_nodes_status` / `community_nodes_consent_set` / `community_nodes_revoke` / `community_nodes_refresh` | **无**（UI 专用，2.98.0 新增；开启只能由用户点「已知晓」，AI 不得代开或改同意状态；**已同意后允许 AI 经 `CatalogRefresh(source=community)` 触发刷新**） | — |
+| `community_nodes_status` / `community_nodes_consent_set` / `community_nodes_revoke` / `community_nodes_refresh` | **无**（UI 专用，2.98.0 新增；开启只能由用户点「确认使用」，AI 不得代开或改同意状态；**已同意后允许 AI 经 `CatalogRefresh(source=community)` 触发刷新**） | — |
 | `subscription_list` / `subscription_get` / `subscription_create` / `subscription_update` / `subscription_set_enabled` / `subscription_refresh` / `subscription_delete` | **无**（UI 专用，2.100.0 新增；订阅地址本身是凭据，增删与开关只走界面） | — |
 | `node_refresh_all` | **无**（UI 专用，2.101.0 新增；刷新涉及账户、订阅地址与用户同意状态，AI 不得代触发） | — |
 | `node_refresh_settings_get` / `node_refresh_settings_set` | **无**（UI 专用，2.101.0 新增；用户自己的刷新偏好，AI 不改） | — |

@@ -2231,7 +2231,7 @@ export default function App() {
     }
   };
 
-  /** 关闭公开节点组：删节点、停止刷新，回到「已知晓」空态。 */
+  /** 关闭公开节点组：删节点、停止刷新，回到「确认使用」空态。 */
   const handleCommunityRevoke = async () => {
     if (communityPending !== null) return;
     setCommunityPending("revoke");

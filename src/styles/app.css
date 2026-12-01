@@ -7483,7 +7483,7 @@ details[open] > .settings-fold__summary::before {
 .stage-group-head__action:hover:not(:disabled) { color: var(--ink); }
 .stage-group-head__action:disabled { opacity: 0.6; cursor: default; }
 
-/* 公开免费节点未同意：风险提示 + 已知晓。组界限由两组之间的分隔线承担，这里不再画线。 */
+/* 公开免费节点未同意：风险提示 + 确认使用。组界限由两组之间的分隔线承担，这里不再画线。 */
 .stage-community-gate {
   display: flex;
   flex-direction: column;

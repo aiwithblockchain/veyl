@@ -795,7 +795,7 @@ describe("公开免费节点（App 接线）", () => {
     render(<App />);
     await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
     fireEvent.click(await screen.findByRole("tab", { name: /免费节点/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "已知晓" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认使用" }));
   }
 
   it("同意后刷新成功且确实断开：更新提示后追加断线提醒", async () => {

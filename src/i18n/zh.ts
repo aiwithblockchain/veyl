@@ -727,8 +727,8 @@ export const zh = {
   "console.trial.startNote": "7 天试用，每人只有一次",
   "console.trial.preparing": "试用节点还没准备好",
   "console.community.warning":
-    "这些节点由第三方公开维护，看网页、查资料够用。第三方能看到你访问了哪些网站，所以登录账号、支付时请换用你自己的节点。",
-  "console.community.ack": "已知晓",
+    "这些节点来自网上的公开免费列表，与 Veyl 无关。对方能看到你访问的网站。建议只用来浏览网页、查资料；登录账号或支付可能有风险，请自行评估后使用。",
+  "console.community.ack": "确认使用",
   "console.community.consenting": "正在获取…",
   "console.community.close": "关闭",
   "console.community.closeTitle": "关闭公开免费节点？",

@@ -129,7 +129,7 @@ interface Props {
   onOpenAccount: () => void;
   /** 公开免费节点：状态由 App 持有（含请求中与最近失败），组件只渲染。 */
   community?: CommunityNodesPanelState | null;
-  /** 点「已知晓」：App 写同意并立即刷新一次。 */
+  /** 点「确认使用」：App 写同意并立即刷新一次。 */
   onCommunityConsent?: () => void;
   /** 刷新失败时组内「重试」。 */
   onCommunityRefresh?: () => void;
