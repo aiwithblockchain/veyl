@@ -1173,6 +1173,8 @@ export const zh = {
   "detail.rotateRefreshFailed":
     "已更换，但本机数据没刷新。请重新连接，或刷新服务器数据。",
   "detail.rotateFailed": "没能更换。节点可能暂时连不上，稍后再试。",
+  "detail.rotateTimeout":
+    "更换还没返回结果，节点可能仍在进行；先不要重复更换，凭据最多会自动刷新两次（30 秒、120 秒）。",
   "detail.singboxUnknown": "未知",
   "detail.upgradeCheck": "检查升级",
   "detail.upgradeChecking": "正在升级…",

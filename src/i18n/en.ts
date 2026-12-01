@@ -1235,6 +1235,8 @@ export const en: Record<MessageKey, string> = {
     "Changed, but this device still has the old details. Reconnect, or refresh the server data.",
   "detail.rotateFailed":
     "Couldn't change it. The node may be temporarily unreachable; try again later.",
+  "detail.rotateTimeout":
+    "The change hasn't returned yet; the node may still be working. Don't change it again; credentials will refresh automatically at most twice (30s and 120s).",
   "detail.singboxUnknown": "Unknown",
   "detail.upgradeCheck": "Check for update",
   "detail.upgradeChecking": "Upgrading…",

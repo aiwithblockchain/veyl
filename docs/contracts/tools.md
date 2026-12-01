@@ -1,6 +1,6 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.54.0`
+> 契约版本：`3.54.1`
 > 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。3.52.0 运行时与连接类：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（`installed` = `version`/`state`，`available` = `version`/`channel`/`license`，删掉未实现字段）；`RuntimeLogs` 一律说「后台组件日志」；`NodeSwitch` 补 `runtime_switch_failed` 两个子原因与「不重试」口径；`VpnConnect` 的 `TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`；`RuntimeStatus` 删掉 `next_actions` 表。工具面仍为 36。3.53.0 删除 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 组合重复；该命令从未注册，服务层一并删除），工具面 36 → 35。3.54.0 我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（排除的只是主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度单位改 GiB、`RouteGet` 描述去掉 selected-service categories；删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34。**
 >
 > ⚠️ 本文件 3.54.0 落地的工具面是 **34 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；3.53.0 再删 `RuntimeRestart`（36 → 35；`runtime_restart` 从未注册，服务层一并删除）；3.54.0 再删 `CatalogSearch`（35 → 34，远端节点目录服务从未部署）；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
@@ -108,7 +108,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.54.0";
+  contract_version: "3.54.1";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -821,7 +821,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.54.0";
+  contract_version: "3.54.1";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -958,7 +958,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.54.0";
+  contract_version: "3.54.1";
   job_id: string;
   kind: "core_install" | "core_upgrade" | "diag";
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -2085,14 +2085,14 @@ type NodeRotateCredentialsData = {
 - 执行链路：Host 先向控制面取这台节点的 agent 端点与一次性令牌（`POST /v1/servers/{id}/agent-token`，60 秒、一次性），再连节点的 MCP 服务调用 `rotate_credentials`。**`endpoint` 是控制面下发的完整 MCP URL（带 `/mcp`），Host 不拼路径**——端点语义只在控制面定义一次。
 - **轮换成功后 Host 主动刷新本机凭据**：节点池只为「本地还没有这台服务器的节点行」取凭据，行还在就不会自动同步；因此工具在 agent 返回成功后立即调用 `POST /v1/servers/{id}/credentials`（按 `server_id` upsert 本地节点行，更新端口与密码并回填 `my_servers.node_id`），再发一次 `my-server-changed` 让界面重读。刷新失败**不影响成功结论**：`refreshed = false`，summary 追加「本机凭据刷新失败，请手动刷新服务器数据」。
 - TLS 信任：控制面给了 `ca_pem` 就 `add_root_certificate` 走正常链校验；**CA 路径失败（`agent_tls_untrusted`）时用同一张票的 `cert_fingerprint` pin 再试一次**（令牌一次性，不能重新开票），仍失败才报错。没有 CA 时直接用指纹 pin；明文 HTTP 的端点直接拒绝。
-- 超时：取令牌 10 秒；`initialize → tools/list → tools/call`（含 CA→指纹的一次重试）整体 90 秒（确认卡的等待不计入）。真实轮换要等节点重启与验活，20 秒会把「其实成功了」报成超时，导致用户再点一次二次轮换。
+- 超时：取令牌 10 秒；`initialize → tools/list → tools/call`（含 CA→指纹的一次重试）整体 180 秒（确认卡的等待不计入）。真实轮换要等节点重启与验活，20 秒会把「其实成功了」报成超时，导致用户再点一次二次轮换。
 - 令牌与密码不进日志、事件、模型上下文与工具返回值；密码由 agent 经自己的鉴权通道写回控制面，桌面靠同步拿新值。`server_id` 只接受 `srv_` + base64url 字符，挡住路径穿越。
 - 失败（`details.reason`）：
   - `agent_token_unavailable` — 控制面没给令牌（`TIMEOUT` / 网络错误）；控制面的 `PRECONDITION_FAILED` / `NOT_FOUND` 原码透传，reason 保持 `not_ready` / `agent_not_registered` 等；
   - `agent_tls_untrusted` — CA 与指纹两条路径都没通过校验，请求停在 TLS 阶段（令牌没有发出）；
   - `agent_token_rejected` — 节点 401 / 403（令牌过期、已用过或不匹配）；
   - `agent_tool_failed` — agent 回了 `{ok:false,error:{kind,message}}`，`retryable` 取 `kind == "retryable"`；
-  - `agent_timeout` — 90 秒内没跑完，`retryable = true`；
+  - `agent_timeout` — 180 秒内没跑完，`retryable = true`；
   - `agent_unreachable` — 连不上或连接中断，`retryable = true`；
   - `agent_bad_response` — 控制面或 agent 回包结构不对。
   - 用户取消 → `CANCELLED`；参数不合法 → `INVALID_ARGUMENT / invalid_server_id`。
@@ -2345,7 +2345,7 @@ type LlmProvidersData = {
 | `RouteSetMode` | 15s（热切 5s；跨家族含断开重连） |
 | `VpnDisconnect` | 10s |
 | `CoreUpgrade` | 网络检查 + 返回 `job_id`，≤10s |
-| `NodeRotateCredentials` | 100s（取令牌 10s + MCP 流程 90s，含 CA→指纹一次重试；确认卡等待不计入） |
+| `NodeRotateCredentials` | 190s（取令牌 10s + MCP 流程 180s，含 CA→指纹一次重试；确认卡等待不计入） |
 
 同步工具超过预算返回 `TIMEOUT` + `retryable: true`，不要无限等待。
 
@@ -2392,6 +2392,12 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.54.1（未发布，2026-12-01：轮换预算 90 → 180 秒）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.54.1`；§4.55 的 MCP 预算 90 → 180 秒（取令牌 10 秒不变，整链路 10 + 180 = 190 秒），§1.2 预算表与 `agent_timeout` 说明同步；`commands.md` 矩阵同步 | 数值同步 | 节点侧鉴活最坏约 160 秒，90 秒会被桌面提前判死；与升级 180 秒对齐 |
 
 ### 3.54.0（未发布，2026-12-01：我的服务器与建机组）
 

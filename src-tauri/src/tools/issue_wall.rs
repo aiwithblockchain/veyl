@@ -911,9 +911,9 @@ mod tests {
     fn valid_submit() -> Value {
         json!({
             "title": "重置端口这一步一直超时",
-            "summary": "节点连通正常，更新配置也没有变化；点重置端口以后等满 90 秒才提示失败。",
+            "summary": "节点连通正常，更新配置也没有变化；点重置端口以后等满 180 秒才提示失败。",
             "expected": "重置后自动重连并恢复",
-            "actual": "停在正在重置，90 秒后提示失败",
+            "actual": "停在正在重置，180 秒后提示失败",
             "repro": "连续两次触发智能分析",
             "diagnosis": {
                 "session_id": "diag_1",

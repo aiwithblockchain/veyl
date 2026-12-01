@@ -14,7 +14,7 @@ use crate::tools::node_rotate::{
 };
 
 const AGENT_TOOL: &str = "upgrade_singbox";
-/// 升级 = 下载 + 重启 + 自检，比轮换的 90 秒更长（任务文档 §3.1）。
+/// 升级 = 下载 + 重启 + 自检，预算与轮换一致（180 秒，任务文档 §3.1）。
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(180);
 /// 节点侧原文最多留这么多字符（契约 §7.35）。
 const FAILURE_DETAIL_LIMIT: usize = 300;
@@ -128,7 +128,10 @@ fn interpret_reply(is_error: bool, value: &Value) -> Result<UpgradeReport, Agent
 fn upgrade_error(failure: AgentFailure) -> AivpnError {
     match failure {
         AgentFailure::Timeout => {
-            let mut error = AivpnError::new("TIMEOUT", "节点在 180 秒内没有完成升级");
+            let mut error = AivpnError::new(
+                "TIMEOUT",
+                "节点在 180 秒内没有返回升级结果，可能仍在进行；不要立即重试，稍后确认节点状态",
+            );
             error.retryable = true;
             error.with_details(json!({ "reason": "agent_timeout" }))
         }

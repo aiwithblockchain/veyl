@@ -37,8 +37,12 @@ const CONFIRM_OPTION: &str = "更换";
 const CANCEL_OPTION: &str = "取消";
 /// 控制面令牌本身只有 60 秒寿命，取令牌再慢就没有意义了。
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
-/// 设计 §10 的 20 秒只够握手；真实轮换要等重启与验活，最坏 60 秒以上。
-const MCP_TIMEOUT: Duration = Duration::from_secs(90);
+/// 成功样本 5–13 秒，但节点侧鉴活最坏路径约 160 秒（本机探测 50 次 ≈ 60s +
+/// 出站 12s + 各阶段上报）；预算与升级一致给 180 秒，避免慢机器被桌面提前判死。
+const MCP_TIMEOUT: Duration = Duration::from_secs(180);
+/// spawn 出去的任务自己的硬上限。调用方预算（180 秒）只决定界面何时放弃；
+/// 任务被丢弃后仍要跑完，这里再兜一层，避免 agent 接了连接却不回包时永久挂着。
+const AGENT_TASK_HARD_TIMEOUT: Duration = Duration::from_secs(300);
 /// 连接阶段自己的上限：机器已被销毁时 reqwest 默认会跟着系统 SYN 重试等约 75 秒，
 /// 界面就一直转「正在升级」。活着的节点握手远快于 10 秒；真正的任务预算仍由调用方的
 /// `UPGRADE_TIMEOUT` / `MCP_TIMEOUT` 兜底。
@@ -64,7 +68,7 @@ pub(crate) enum AgentFailure {
     TlsUntrusted(String),
     /// agent 不认这次令牌（401 / 403）。
     TokenRejected,
-    /// 预算内没跑完（轮换 90 秒 / 升级 180 秒）。
+    /// 预算内没跑完（轮换与升级均为 180 秒）。
     Timeout,
     /// 连不上或连接中断。
     Transport(String),
@@ -122,7 +126,13 @@ impl AgentFailure {
                     .with_details(json!({ "reason": "agent_token_rejected" }))
             }
             Self::Timeout => {
-                let mut error = AivpnError::new("TIMEOUT", "节点在 90 秒内没有完成更换");
+                let mut error = AivpnError::new(
+                    "TIMEOUT",
+                    format!(
+                        "节点在 {} 秒内没有返回更换结果，可能仍在进行；不要立即重试，稍后确认连接或查看节点状态",
+                        MCP_TIMEOUT.as_secs()
+                    ),
+                );
                 error.retryable = true;
                 error.with_details(json!({ "reason": "agent_timeout" }))
             }
@@ -236,8 +246,9 @@ async fn with_ticket<T, F, Fut>(
     call: F,
 ) -> Result<T, AgentFailure>
 where
-    F: Fn(AgentTicket, TrustMode) -> Fut,
-    Fut: std::future::Future<Output = Result<T, AgentFailure>>,
+    T: Send + 'static,
+    F: Fn(AgentTicket, TrustMode) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<T, AgentFailure>> + Send + 'static,
 {
     let ticket = tickets.fetch(server_id).await?;
     let first_trust = if ticket.ca_pem.is_some() {
@@ -245,17 +256,47 @@ where
     } else {
         TrustMode::Fingerprint
     };
-    let attempt = async {
-        match call(ticket.clone(), first_trust).await {
-            Err(AgentFailure::TlsUntrusted(_)) if first_trust == TrustMode::Ca => {
-                log::info!("[{log_tag}] trust=ca_failed fallback=fingerprint");
-                call(ticket.clone(), TrustMode::Fingerprint).await
+    let log_tag = log_tag.to_string();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    // 真正发请求的这一层放进 spawn：调用方超时返回或界面切走后，本地这次等待不被取消。
+    // 只有接收端还在时才把结果送回去；送不到说明调用方已经放弃，补一条迟到结果——
+    // 桌面侧超时后，这是唯一能看出节点到底换没换成功的记录。
+    tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let attempt = async {
+            match call(ticket.clone(), first_trust).await {
+                Err(AgentFailure::TlsUntrusted(_)) if first_trust == TrustMode::Ca => {
+                    log::info!("[{log_tag}] trust=ca_failed fallback=fingerprint");
+                    call(ticket, TrustMode::Fingerprint).await
+                }
+                other => other,
             }
-            other => other,
+        };
+        // 与调用方的 `timeout` 是两层：外层到点就返回 Timeout，任务照样跑；
+        // 这一层保证任务自己不会因为 agent 不回包而永久挂着。
+        let result = match tokio::time::timeout(AGENT_TASK_HARD_TIMEOUT, attempt).await {
+            Ok(result) => result,
+            Err(_) => {
+                log::info!(
+                    "[{log_tag}] task hard cap reached elapsed_ms={}",
+                    started.elapsed().as_millis()
+                );
+                Err(AgentFailure::Timeout)
+            }
+        };
+        let elapsed_ms = started.elapsed().as_millis();
+        if let Err((result, elapsed_ms)) = done_tx.send((result, elapsed_ms)) {
+            let (ok, reason) = match &result {
+                Ok(_) => (true, "-".to_string()),
+                Err(failure) => (false, failure.reason_code().to_string()),
+            };
+            log::info!("[{log_tag}] late result ok={ok} reason={reason} elapsed_ms={elapsed_ms}");
         }
-    };
-    match tokio::time::timeout(timeout, attempt).await {
-        Ok(result) => result,
+    });
+    match tokio::time::timeout(timeout, done_rx).await {
+        Ok(Ok((result, _))) => result,
+        // 任务 panic 或提前退出：没有结果可比，按协议错误处理，不说成超时。
+        Ok(Err(_)) => Err(AgentFailure::BadResponse("后台更换任务没有返回".into())),
         Err(_) => Err(AgentFailure::Timeout),
     }
 }
@@ -281,7 +322,7 @@ impl RotateBackend for LiveBackend {
 /// 共享通道：取一次性门票 → 连 agent 控制端口 → 调一次工具 → 解析 JSON 回包。
 ///
 /// 轮换与升级共用取票、TLS 信任与 MCP 会话生命周期；成功信封的形状由调用方解读。
-/// `timeout` 是整次调用的预算（轮换 90 秒，升级 180 秒），`log_tag` 是日志前缀
+/// `timeout` 是整次调用的预算（轮换与升级均为 180 秒），`log_tag` 是日志前缀
 /// （`node_rotate` / `node_upgrade`）。失败分类与轮换同一套。
 pub(crate) async fn call_agent_tool(
     server_id: &str,
@@ -291,13 +332,15 @@ pub(crate) async fn call_agent_tool(
     log_tag: &str,
 ) -> Result<(Value, bool), AgentFailure> {
     let tickets = ControlPlaneTickets;
+    // spawn 需要 'static：把工具名与参数在闭包外就变成自有值。
+    let tool = tool.to_string();
     with_ticket(
         &tickets,
         server_id,
         log_tag,
         timeout,
         move |ticket, trust| {
-            let tool = tool.to_string();
+            let tool = tool.clone();
             let arguments = arguments.clone();
             async move {
                 let client = client_for(&ticket, trust)?;
@@ -748,6 +791,7 @@ impl Tool for NodeRotateCredentialsTool {
          会先弹确认卡；用户逐字选「更换」后才会让节点换端口与密码并重启。\
          成功后必须告诉用户：新端口和密码要断开并重新连接之后才会生效，当前连接仍在用旧端口。\
          不得为了排障、提速或推测性的原因自行调用，也不要在用户没提这件事时主动建议后自己执行。\n\
+         如果这次调用超时，不代表更换失败：节点可能仍在进行；不要立即重试，先让用户稍后确认连接或查看节点状态。\n\
          说「连接密码」「端口」「重新连接」，不出现 server_id、MCP、agent、令牌这些词。"
     }
 
@@ -868,7 +912,7 @@ impl NodeRotateCredentialsTool {
                 artifact_sha256: None,
             }),
         );
-        // 确认等待不计入 90 秒的 MCP 超时；questions 层超时后回空串。
+        // 确认等待不计入 180 秒的 MCP 超时；questions 层超时后回空串。
         let answer = rx.await.unwrap_or_default();
         if answer == CONFIRM_OPTION {
             Ok(())
@@ -879,7 +923,7 @@ impl NodeRotateCredentialsTool {
     }
 }
 
-/// 界面「智能修复」的执行入口：与 AI 工具共用 `execute_rotation`（含 90 秒超时与凭据刷新）。
+/// 界面「智能修复」的执行入口：与 AI 工具共用 `execute_rotation`（含 180 秒超时与凭据刷新）。
 ///
 /// 按钮本身就是用户确认，所以不再走确认卡；参数校验与失败 reason 与工具保持一致。
 pub(crate) async fn rotate_from_ui(server_id: Option<Value>) -> Result<Value, AivpnError> {
@@ -1646,16 +1690,58 @@ RQIgKRu7fnqRYfmbbDwQTMY55uP7fqGikGtELEYkQqfKk0gCIQDaf+68TPGDnsFU
         assert_eq!(calls[0].1, TrustMode::Fingerprint);
     }
 
+    /// 调用方超时返回后，spawn 出去的这次等待仍要跑完（迟到结果只写日志）。
+    #[tokio::test]
+    async fn a_timed_out_call_keeps_running_in_the_background() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&finished);
+        let tickets = FixedTickets(AgentTicket::parse(&ticket_json()).unwrap());
+
+        let result = with_ticket(
+            &tickets,
+            "srv_abc123",
+            "node_rotate_test",
+            Duration::from_millis(10),
+            move |_ticket, _trust| {
+                let flag = Arc::clone(&flag);
+                async move {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    flag.store(true, Ordering::SeqCst);
+                    Ok::<_, AgentFailure>(RotateReport { port: 32101 })
+                }
+            },
+        )
+        .await;
+
+        assert!(matches!(result, Err(AgentFailure::Timeout)));
+        // 给后台任务最多 2 秒完成；调用方早就不等了。
+        for _ in 0..100 {
+            if finished.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(finished.load(Ordering::SeqCst), "超时不该取消后台这次等待");
+    }
+
+    /// spawn 的任务比调用方预算活得久，但有自己的硬上限。
+    #[test]
+    fn the_background_task_outlives_the_caller_budget_but_not_forever() {
+        assert!(AGENT_TASK_HARD_TIMEOUT > MCP_TIMEOUT);
+        assert_eq!(AGENT_TASK_HARD_TIMEOUT, Duration::from_secs(300));
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn the_mcp_flow_times_out_after_ninety_seconds() {
-        // start_paused 下虚拟时间自动前进：90 秒超时必须先于 120 秒的慢任务触发。
+    async fn the_mcp_flow_times_out_after_three_minutes() {
+        // start_paused 下虚拟时间自动前进：180 秒超时必须先于 240 秒的慢任务触发。
         let slow = async {
-            tokio::time::sleep(Duration::from_secs(120)).await;
+            tokio::time::sleep(Duration::from_secs(240)).await;
             Ok::<_, AgentFailure>(RotateReport { port: 32101 })
         };
         let outcome = tokio::time::timeout(MCP_TIMEOUT, slow).await;
         assert!(matches!(outcome, Err(_)));
-        assert_eq!(MCP_TIMEOUT, Duration::from_secs(90));
+        assert_eq!(MCP_TIMEOUT, Duration::from_secs(180));
         assert!(matches!(
             AgentFailure::Timeout.into_aivpn().code.as_str(),
             "TIMEOUT"

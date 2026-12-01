@@ -49,7 +49,11 @@ import { collectPendingServerNodes } from "./myservers/pendingServerNodes";
 import { collectDanglingNodeIds } from "./myservers/tombstones";
 import { useNodeRefresh } from "./config/useNodeRefresh";
 import { uiLog } from "./log/uiLog";
-import { rotateFailureReason, rotateNodeCredentials } from "./myservers/rotateCredentials";
+import {
+  rotateFailureReason,
+  rotateNodeCredentials,
+  scheduleCredentialRefresh,
+} from "./myservers/rotateCredentials";
 import { staleConfigNodeId } from "./myservers/staleConfig";
 import type {
   ConnectionFacts,
@@ -2482,9 +2486,17 @@ export default function App() {
           void myServers.refresh();
           return { ok: true as const, port: result.port };
         } catch (error) {
+          const reason = rotateFailureReason(error);
+          // 超时可能是节点仍在换、控制面还没同步：30 秒后主动刷一次凭据，不重试轮换。
+          if (reason === "agent_timeout") {
+            scheduleCredentialRefresh(bridge, server.server_id, () => {
+              vpn.reload();
+              void myServers.refresh();
+            });
+          }
           return {
             ok: false as const,
-            reason: rotateFailureReason(error) ?? "unknown",
+            reason: reason ?? "unknown",
           };
         }
       },
@@ -3319,6 +3331,10 @@ export default function App() {
           onRefreshAccount={() => void myServers.refreshAccount()}
           onRetry={() => void myServers.retry()}
           onChanged={() => void myServers.refresh()}
+          onCredentialsRefreshed={() => {
+            vpn.reload();
+            void myServers.refresh();
+          }}
           onGone={() => myServers.clearSelection()}
           onRebuilt={myServers.rebuilt}
           onRetryDetail={myServers.retryDetail}
