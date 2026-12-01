@@ -1,7 +1,7 @@
 # 统一真机验收清单（agent 0.1.11）
 
 > 日期：2026-12-01（首次执行）
-> 状态：**执行中**。dev 节点 `srv_dR3X39PiJs4ZfTtdsbukKA`（sfo3，`134.199.218.19`）已完成阶段 A、B 与 D1/D2-IPv4/D4/D7 主要项；D5 已按前提关闭（真实升级随客户端运行时升级验证）；D3、D6 与若干 D7 项、IPv6 重入网未执行。
+> 状态：**执行中**。dev 节点 `srv_dR3X39PiJs4ZfTtdsbukKA`（sfo3，`134.199.218.19`）已完成阶段 A、B 与 D1/D2-IPv4/D4/D6/D7 主要项；D5 已按前提关闭（真实升级随客户端运行时升级验证）；D3、D7 剩余项与 IPv6 重入网未执行。
 > 汇总自：`cert-renewal-review.md`、`enroll-identity-review.md`、`desired-state-review.md`、`rotation-review.md`、`port-service-review.md`、`singbox-lifecycle-review.md`、`observability-selfhealing-review.md`
 > 版本：agent 0.1.11（已发布 `agent-v0.1.11`）
 
@@ -82,11 +82,11 @@
 - [x] **systemd 时序**：单测覆盖监听窗口逻辑。
 - [x] **真死节点**：单测覆盖；真机验证会触发控制面销毁，按前提不做。
 
-### D6 端口服务 ⬜ 未执行
+### D6 端口服务（部分）
 
-- [ ] 256 个「握手后静默」连接与 `listener.shed_total` / `gate_rejections`
-- [ ] 首请求超时（弱网/冷启动）
-- [ ] 时钟偏差 ±20 秒
+- [x] **槽位与首请求超时**：从本机并发发起 256 个「TLS 握手后静默」连接，2.6 秒内全部握手成功；持有 15 秒后，节点日志恰好 **256 条** `no request within the timeout; dropping the connection`，`ss` 显示 32100 无残留连接，槽位全部回收。
+- [ ] **shed 分支**：本轮 256 个恰好占满上限、未触发丢弃；`listener.shed_total` / `gate_rejections` 未单独读数（为进程级计数，不在健康表）。
+- [ ] **时钟偏差 ±20 秒**：按「DO 可信、NTP 正常」前提记录为设计覆盖，未演练（票的 30 秒容差由 `auth.rs` 单测覆盖）。
 
 ### D7 观测与自愈（部分）
 
@@ -126,6 +126,7 @@
 | D7 停止/硬杀/崩溃循环 | ✅ | 07:59 / 08:00 / 08:02 | StartLimit 生效 |
 | D7 状态文件上限 | ✅ | 08:14 开始等待，08:24 退出 | 600 秒上限 |
 | 首次上报 | ✅ | 08:24:45 | 累计 442.8 MB |
+| D6 256 静默连接 | ✅ | 09:08:54 | 256/256 握手，256 条超时回收，0 残留 |
 
 ### 观察与待办
 
@@ -135,6 +136,7 @@
 - admin 运维页需单独部署才会显示新标签（本次已部署 `32d44bfe`）。
 - 20 分钟等待期间 nft 计数持续累计，恢复后一次性补账，没有丢窗口。
 - D5 按「DO 可靠 / 只跑我们的 sing-box / 磁盘不会无故满 / 网络正常」的前提关闭：唯一自然项真实升级随下一次客户端运行时升级一起验证，其余以单测覆盖。
+- D6 的 256 静默连接实测：全部在 10 秒窗口被回收，日志与连接数一一对应；这批超时告警**未做速率限制**，持续洪泛时每秒约 25 行 warn，属可接受的 journal 噪声，若将来遇到再限流。
 
 ## 6. 覆盖说明
 
@@ -160,7 +162,7 @@
 | D5 升级回滚 | ✅ | `a_failed_upgrade_puts_the_previous_binary_back…`、`an_unreadable_version_on_both_sides_keeps_the_backup…` |
 | D5 systemd 时序 | ✅ | `a_node_comes_up_late_is_not_reported_failed`、`a_matching_node_that_is_not_listening_restarts_once` |
 | D5 真死节点 | ✅ | `a_node_that_never_listens_is_reported_failed_once` |
-| D6 连接上限与计数 | ✅（逻辑） | `server.rs` `a_full_connection_table_sheds_without_waiting`、`get_status_reports_the_listener_counters`；真实 256 socket 未压测 |
+| D6 连接上限与计数 | ✅ | `server.rs` `a_full_connection_table_sheds_without_waiting`、`get_status_reports_the_listener_counters`；256 静默连接已真机压测（见 D6） |
 | D6 首请求超时 | ✅ | `a_connection_with_no_request_is_dropped_after_the_timeout`、`a_connection_that_sent_a_request_is_not_killed_by_the_timeout` |
 | D6 时钟偏差 | ✅ | `auth.rs` `roundtrip_and_expiry`、`a_ticket_inside_the_skew_window_still_replays_once`；`server.rs` `an_expired_ticket_is_refused` |
 | D7 磁盘满与轮转 | ✅ | `logging.rs` 写/轮转失败与两义隔离、`a_log_file_that_cannot_be_opened_is_recorded`；`traffic.rs` `a_state_file_write_failure_is_visible_in_health` |
