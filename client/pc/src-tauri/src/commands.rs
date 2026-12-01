@@ -787,7 +787,7 @@ fn spawn_delay(
     let addr = addr.to_string();
     let secret = secret.to_string();
     set.spawn(async move {
-        let outcome = crate::speed::delay(&http, &addr, &secret, &node.tag).await;
+        let outcome = crate::speed::delay_with_retry(&http, &addr, &secret, &node.tag).await;
         let delay = crate::speed::NodeDelay {
             tag: node.tag,
             delay_ms: outcome.as_ref().ok().copied(),

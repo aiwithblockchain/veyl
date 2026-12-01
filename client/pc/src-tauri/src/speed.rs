@@ -14,6 +14,8 @@ const DELAY_PARAM_TIMEOUT_MS: u64 = 3000;
 /// 比探测超时长：给内核留出返回错误体的时间。
 const DELAY_REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
+/// 第一次探测失败后隔多久再试一次：刚连上时路由 / DNS 还在收尾。
+const RETRY_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NodeDelay {
@@ -69,6 +71,25 @@ pub async fn delay(
         .get("delay")
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| "测速响应缺少 delay".to_string())
+}
+
+/// 探一次延迟，失败隔一秒再试一次。
+///
+/// 刚连上时路由与 DNS 还在收尾，第一次探测失败很常见；两次都失败时保留
+/// 第一次的原因（那个更能说明问题）。
+pub async fn delay_with_retry(
+    http: &reqwest::Client,
+    addr: &str,
+    secret: &str,
+    tag: &str,
+) -> Result<u64, String> {
+    match delay(http, addr, secret, tag).await {
+        Ok(delay) => Ok(delay),
+        Err(first) => {
+            tokio::time::sleep(RETRY_DELAY).await;
+            delay(http, addr, secret, tag).await.map_err(|_| first)
+        }
+    }
 }
 
 /// 一次累计流量采样。缺字段（内核还没统计）返回 `None`，不要落成 0。
@@ -132,6 +153,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value, 42);
+    }
+
+    /// 按顺序回放响应；用完之后重复最后一个。
+    fn serve_script(responses: Vec<String>) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut queue: std::collections::VecDeque<String> =
+                responses.into_iter().collect();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 2048];
+                let _ = stream.read(&mut buffer);
+                let response = if queue.len() > 1 {
+                    queue.pop_front().unwrap_or_default()
+                } else {
+                    queue.front().cloned().unwrap_or_default()
+                };
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        addr
+    }
+
+    /// 刚连上时第一次探测常失败：重试一次就能拿到数字。
+    #[tokio::test]
+    async fn a_failed_probe_is_retried_once() {
+        let addr = serve_script(vec![
+            http("timeout", "504 Gateway Timeout"),
+            http("{\"delay\":7}", "200 OK"),
+        ]);
+        let value = delay_with_retry(&reqwest::Client::new(), &addr.to_string(), "s", "n")
+            .await
+            .unwrap();
+        assert_eq!(value, 7);
     }
 
     #[tokio::test]
