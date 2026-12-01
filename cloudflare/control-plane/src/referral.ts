@@ -1,7 +1,12 @@
 // 推荐奖励（referral-rewards.md）：只发余额，不建券、不绑机型、不过期。
 // 幂等靠现有账本原语：同一 (ref_type='referral', ref_id) 只会成功记一次。
 
-import { recordLedgerEntry, type WalletEnv } from "./wallet";
+import {
+  recordLedgerEntry,
+  type LedgerInput,
+  type LedgerResult,
+  type WalletEnv,
+} from "./wallet";
 
 export interface ReferralEnv extends WalletEnv {
   /** 总开关，默认关闭；上线时置 "true"。 */
@@ -12,6 +17,10 @@ export interface ReferralEnv extends WalletEnv {
   REFERRAL_MAX_CENTS?: string;
   /** 每个推荐人每月最多结算次数（软限制）。 */
   REFERRAL_MONTHLY_CAP?: string;
+  /** 全站每天最多发出多少推荐额度（分，两笔之和）。默认 10000（$100）。 */
+  REFERRAL_DAILY_BUDGET_CENTS?: string;
+  /** 全站每月最多发出多少推荐额度（分，两笔之和）。默认 100000（$1000）。 */
+  REFERRAL_MONTHLY_BUDGET_CENTS?: string;
 }
 
 export interface ReferralConfig {
@@ -19,11 +28,15 @@ export interface ReferralConfig {
   percent: number;
   maxCents: number;
   monthlyCap: number;
+  dailyBudgetCents: number;
+  monthlyBudgetCents: number;
 }
 
 const DEFAULT_PERCENT = 10;
 const DEFAULT_MAX_CENTS = 300;
 const DEFAULT_MONTHLY_CAP = 10;
+const DEFAULT_DAILY_BUDGET_CENTS = 10_000;
+const DEFAULT_MONTHLY_BUDGET_CENTS = 100_000;
 const CODE_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789";
 const CODE_LENGTH = 8;
 const CODE_ATTEMPTS = 3;
@@ -35,6 +48,12 @@ function readInt(raw: string | undefined, min: number): number | null {
   return Number.isSafeInteger(value) && value >= min ? value : null;
 }
 
+/** 预算缺省时用约定值；写了但非法则 fail closed（返回 null）。 */
+function readBudget(raw: string | undefined, fallback: number): number | null {
+  if (raw == null || raw.trim() === "") return fallback;
+  return readInt(raw, 1);
+}
+
 /** 开关不是 "true" 一律关闭；打开但数值配置非法时也关闭，不拿默认值兜底。 */
 export function readReferralConfig(env: ReferralEnv): ReferralConfig {
   const disabled: ReferralConfig = {
@@ -42,16 +61,28 @@ export function readReferralConfig(env: ReferralEnv): ReferralConfig {
     percent: DEFAULT_PERCENT,
     maxCents: DEFAULT_MAX_CENTS,
     monthlyCap: DEFAULT_MONTHLY_CAP,
+    dailyBudgetCents: DEFAULT_DAILY_BUDGET_CENTS,
+    monthlyBudgetCents: DEFAULT_MONTHLY_BUDGET_CENTS,
   };
   if (env.REFERRAL_ENABLED?.trim().toLowerCase() !== "true") return disabled;
   const percent = readInt(env.REFERRAL_PERCENT, 1);
   const maxCents = readInt(env.REFERRAL_MAX_CENTS, 1);
   const monthlyCap = readInt(env.REFERRAL_MONTHLY_CAP, 1);
-  if (percent === null || maxCents === null || monthlyCap === null) {
-    console.error("[referral] REFERRAL_PERCENT / REFERRAL_MAX_CENTS / REFERRAL_MONTHLY_CAP 非法，按关闭处理");
+  const dailyBudgetCents = readBudget(env.REFERRAL_DAILY_BUDGET_CENTS, DEFAULT_DAILY_BUDGET_CENTS);
+  const monthlyBudgetCents = readBudget(env.REFERRAL_MONTHLY_BUDGET_CENTS, DEFAULT_MONTHLY_BUDGET_CENTS);
+  if (
+    percent === null ||
+    maxCents === null ||
+    monthlyCap === null ||
+    dailyBudgetCents === null ||
+    monthlyBudgetCents === null
+  ) {
+    console.error(
+      "[referral] REFERRAL_PERCENT / REFERRAL_MAX_CENTS / REFERRAL_MONTHLY_CAP / REFERRAL_*_BUDGET_CENTS 非法，按关闭处理",
+    );
     return disabled;
   }
-  return { enabled: true, percent, maxCents, monthlyCap };
+  return { enabled: true, percent, maxCents, monthlyCap, dailyBudgetCents, monthlyBudgetCents };
 }
 
 /** `ref_` + 8 位小写字母数字，去掉 0/o/1/l；不用 base64url（混合大小写、含 `-`/`_`）。 */
@@ -170,17 +201,45 @@ async function countSettledThisMonth(
   return Number(row?.n ?? 0);
 }
 
+function dayStartUtc(now: number): number {
+  const date = new Date(now);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+}
+
+/** 全站已发出的推荐额度（分）：只算正向的 referral 入账，两笔都计。 */
+async function sumReferralSpend(db: D1Database, since: number): Promise<number> {
+  const row = await db
+    .prepare(
+      "SELECT COALESCE(SUM(amount_cents), 0) AS total FROM wallet_ledger " +
+        "WHERE ref_type = 'referral' AND amount_cents > 0 AND created_at >= ?",
+    )
+    .bind(since)
+    .first<{ total: number }>();
+  return Number(row?.total ?? 0);
+}
+
+async function markSettled(db: D1Database, accountId: string, now: number): Promise<void> {
+  await db
+    .prepare("UPDATE accounts SET referral_settled_at = ? WHERE id = ? AND referral_settled_at IS NULL")
+    .bind(now, accountId)
+    .run();
+}
+
+type LedgerWriter = (env: WalletEnv, input: LedgerInput) => Promise<LedgerResult>;
+
 /**
  * 被推荐人首充入账后结算（referral-rewards.md §5.2）。
  *
- * 先记账、后写 `referral_settled_at`：中途失败只会让 Stripe 重投，不会「标记已发但没发钱」。
- * 推荐人解析不出来 / 已停用 / 月上限已满时只跳过推荐人那笔，绝不把 webhook 打成 5xx。
+ * 先记账、后写 `referral_settled_at`：中途失败只会导致重跑，不会「标记已发但没发钱」。
+ * 任何一笔写不进去都只记日志、跳过并发完 `settled_at`，绝不把 webhook 打成 5xx——
+ * Stripe 对 5xx 会无限重投，而重投也解决不了缺账户 / 预算超限这类问题。
  */
 export async function settleReferral(
   env: ReferralEnv,
   accountId: string,
   topupCents: number,
   now = Date.now(),
+  writeLedger: LedgerWriter = recordLedgerEntry,
 ): Promise<void> {
   const db = env.DB;
   if (!db) return;
@@ -209,6 +268,24 @@ export async function settleReferral(
   );
   if (reward < 1) return;
 
+  // 全局预算按「本次两笔之和」计；超限只跳过本次结算，settled_at 照写，
+  // 避免预算恢复后补发一笔更大的。
+  const needed = reward * 2;
+  const [daySpent, monthSpent] = await Promise.all([
+    sumReferralSpend(db, dayStartUtc(now)),
+    sumReferralSpend(db, monthStartUtc(now)),
+  ]);
+  if (
+    daySpent + needed > config.dailyBudgetCents ||
+    monthSpent + needed > config.monthlyBudgetCents
+  ) {
+    console.warn(
+      `[referral] budget_exceeded referee=${referee.id} day=${daySpent} month=${monthSpent} need=${needed}`,
+    );
+    await markSettled(db, referee.id, now);
+    return;
+  }
+
   const referrer = await resolveTerminalAccount(db, referee.referred_by);
   const canPayReferrer =
     referrer !== null &&
@@ -217,24 +294,29 @@ export async function settleReferral(
     referrer.id !== referee.id &&
     (await countSettledThisMonth(db, referrer.id, now)) < config.monthlyCap;
 
-  const refereeWrite = await recordLedgerEntry(env, {
+  const refereeWrite = await writeLedger(env, {
     accountId: referee.id,
     kind: "topup",
     amountCents: reward,
     refType: "referral",
     refId: `referee:${referee.id}`,
+    note: "邀请奖励",
   });
   if (!refereeWrite.ok && refereeWrite.reason !== "duplicate") {
-    throw new Error(`referral_referee_failed reason=${refereeWrite.reason}`);
+    // 被推荐人写不进去（账户被删 / D1 不可用）：跳过整次结算，照常收尾。
+    console.warn(`[referral] referee_skipped referee=${referee.id} reason=${refereeWrite.reason}`);
+    await markSettled(db, referee.id, now);
+    return;
   }
 
   if (referrer && canPayReferrer) {
-    const referrerWrite = await recordLedgerEntry(env, {
+    const referrerWrite = await writeLedger(env, {
       accountId: referrer.id,
       kind: "topup",
       amountCents: reward,
       refType: "referral",
       refId: `referrer:${referee.id}`,
+      note: "邀请奖励（好友首充）",
     });
     if (!referrerWrite.ok && referrerWrite.reason !== "duplicate") {
       // 推荐人在解析与写入之间被清理：跳过这一笔，照常写 settled_at。
@@ -244,10 +326,7 @@ export async function settleReferral(
     console.log(`[referral] referrer_skipped referee=${referee.id} referrer=${referee.referred_by}`);
   }
 
-  await db
-    .prepare("UPDATE accounts SET referral_settled_at = ? WHERE id = ? AND referral_settled_at IS NULL")
-    .bind(now, referee.id)
-    .run();
+  await markSettled(db, referee.id, now);
 }
 
 /** 注册绑定（referral-rewards.md §4.2）：只在新邮箱账户上写一次；无效码静默忽略。 */

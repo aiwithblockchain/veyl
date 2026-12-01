@@ -976,6 +976,7 @@ export type BillingEntryKind =
   | "machine_day"
   | "traffic"
   | "refund"
+  | "referral"
   | "other";
 
 /** 账单里出现过的机器摘要；解析不出机器时条目里的 `server` 为 null。 */
@@ -1006,7 +1007,8 @@ export interface BillingLedger {
   window_days: number;
   /** 列表被 1000 条上限截断；`totals` 仍是全量。 */
   truncated: boolean;
-  totals: { topup_cents: number; charge_cents: number };
+  /** `bonus_cents` 是推荐奖励合计（2.105.0）；旧控制面缺省。 */
+  totals: { topup_cents: number; bonus_cents?: number; charge_cents: number };
   entries: BillingLedgerEntry[];
 }
 

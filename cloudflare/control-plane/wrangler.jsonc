@@ -57,6 +57,9 @@
 		"REFERRAL_PERCENT": "10",
 		"REFERRAL_MAX_CENTS": "300",
 		"REFERRAL_MONTHLY_CAP": "10",
+		// 全站止损：每天最多发出 $100、每月最多 $1000（两笔之和）。
+		"REFERRAL_DAILY_BUDGET_CENTS": "10000",
+		"REFERRAL_MONTHLY_BUDGET_CENTS": "100000",
 		// 节点 agent（node-agent-mcp.md §4）：cloud-init 只下载、校验、安装。
 		// 发布 agent 时把版本、sha256、下载地址换成当次 release 的真实值。
 		// sha256 必须是 64 位十六进制：占位符对不上时建机请求直接失败（agent_unconfigured），
@@ -108,6 +111,9 @@
 				"REFERRAL_PERCENT": "10",
 				"REFERRAL_MAX_CENTS": "300",
 				"REFERRAL_MONTHLY_CAP": "10",
+				// 同生产：每天 $100、每月 $1000 的全局止损。
+				"REFERRAL_DAILY_BUDGET_CENTS": "10000",
+				"REFERRAL_MONTHLY_BUDGET_CENTS": "100000",
 				// 同生产：发布 agent 时换成当次 release 的真实值（dev 可以先指向 pre-release）。
 				"AGENT_VERSION": "0.1.11",
 				"AGENT_SHA256": "9911740555a17eeaa8167929aea890638c318872ca3bf7efd90eae7714964f26",

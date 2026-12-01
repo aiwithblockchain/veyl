@@ -17,11 +17,14 @@ const MAX_ENTRIES = 1000;
 
 export type BillingReportEnv = MaybeAuthEnv;
 
-export type EntryKind = "topup" | "machine_day" | "traffic" | "refund" | "other";
+export type EntryKind = "topup" | "machine_day" | "traffic" | "refund" | "referral" | "other";
 
 /**
  * `order` 是建机第 0 天的扣费，和 `server_day` 一样要归到 `machine_day`；
  * 归不出来的 ref_type 一律 `other`，**不能丢行**，否则合计对不上。
+ *
+ * `referral` 是推荐奖励（2.105.0）：单独一类，金额只进 `bonus_cents`，
+ * 不进 `topup_cents`，这样充值合计与赠送额度能分开看。
  *
  * `other` 的钱**有意不进 `totals`**：它既不是入账（topup）也不是扣费（charge 只看负数），
  * 只是在明细里露个面。等 `manual` 真有人写入时再单独拍口径。
@@ -29,8 +32,7 @@ export type EntryKind = "topup" | "machine_day" | "traffic" | "refund" | "other"
 const KIND_BY_REF_TYPE: Record<string, EntryKind> = {
   stripe_payment: "topup",
   dodo_payment: "topup",
-  // 推荐奖励以余额入账，账单里归为「充值」：客户端与契约零改动（referral-rewards.md §7.4）。
-  referral: "topup",
+  referral: "referral",
   order: "machine_day",
   server_day: "machine_day",
   server_traffic: "traffic",
@@ -68,7 +70,8 @@ const LEDGER_SQL =
  */
 const TOTALS_SQL =
   "SELECT " +
-  "COALESCE(SUM(CASE WHEN ref_type IN ('stripe_payment', 'dodo_payment', 'referral') THEN amount_cents ELSE 0 END), 0) AS topup_cents, " +
+  "COALESCE(SUM(CASE WHEN ref_type IN ('stripe_payment', 'dodo_payment') THEN amount_cents ELSE 0 END), 0) AS topup_cents, " +
+  "COALESCE(SUM(CASE WHEN ref_type = 'referral' AND amount_cents > 0 THEN amount_cents ELSE 0 END), 0) AS bonus_cents, " +
   "COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0) AS charge_cents " +
   "FROM wallet_ledger " +
   "WHERE account_id = ? AND ref_type <> 'snapshot' AND created_at > ? AND created_at <= ?";
@@ -108,7 +111,7 @@ export interface LedgerReport {
   window_days: number;
   /** 窗口内超过 1000 笔时列表被截断，客户端据此提示「只显示最近 1000 笔」。 */
   truncated: boolean;
-  totals: { topup_cents: number; charge_cents: number };
+  totals: { topup_cents: number; bonus_cents: number; charge_cents: number };
   entries: LedgerEntry[];
 }
 
@@ -157,7 +160,7 @@ export async function buildLedgerReport(
   const totals = await db
     .prepare(TOTALS_SQL)
     .bind(accountId, cutoff, now)
-    .first<{ topup_cents: number; charge_cents: number }>();
+    .first<{ topup_cents: number; bonus_cents: number; charge_cents: number }>();
 
   return {
     balance_cents: await balanceCents({ DB: db }, accountId),
@@ -166,6 +169,7 @@ export async function buildLedgerReport(
     truncated: rows.length > MAX_ENTRIES,
     totals: {
       topup_cents: Number(totals?.topup_cents ?? 0),
+      bonus_cents: Number(totals?.bonus_cents ?? 0),
       charge_cents: Number(totals?.charge_cents ?? 0),
     },
     entries,

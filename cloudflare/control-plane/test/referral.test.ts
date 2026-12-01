@@ -1,5 +1,5 @@
 // 推荐奖励（referral-rewards.md §9）：直接跑真实 SQL 迁移，验证幂等键、封顶与终态解析。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { handleEmailAuth } from "../src/auth_email";
 import { buildLedgerReport } from "../src/billing_report";
@@ -12,6 +12,7 @@ import {
   type ReferralEnv,
 } from "../src/referral";
 import { handleTopups } from "../src/topups";
+import { recordLedgerEntry, type LedgerInput, type LedgerResult } from "../src/wallet";
 import { handleStripeWebhook } from "../src/webhooks/stripe";
 import { openMigratedDb, sqliteAvailable, type SqliteD1 } from "./helpers/sqliteD1";
 
@@ -210,6 +211,8 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
       percent: 10,
       maxCents: 300,
       monthlyCap: 10,
+      dailyBudgetCents: 10_000,
+      monthlyBudgetCents: 100_000,
     });
     expect(
       readReferralConfig({ REFERRAL_ENABLED: "true", REFERRAL_PERCENT: "x", REFERRAL_MAX_CENTS: "300", REFERRAL_MONTHLY_CAP: "10" }).enabled,
@@ -402,6 +405,117 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     db.close();
   });
 
+  it("被推荐人不是邮箱 / 已停用：不结算、不标记", async () => {
+    for (const seed of [
+      { kind: "device" as const, status: "active" },
+      { kind: "email" as const, status: "disabled" },
+    ]) {
+      const db = await openMigratedDb();
+      addAccount(db, "acct_ref");
+      addAccount(db, "acct_new", { ...seed, referredBy: "acct_ref" });
+      await settleReferral(referralEnv(db), "acct_new", 600, NOW);
+      expect(referralRows(db, "acct_new"), String(seed.status)).toHaveLength(0);
+      expect(referralRows(db, "acct_ref"), String(seed.status)).toHaveLength(0);
+      expect(accountRow(db, "acct_new").referral_settled_at).toBeNull();
+      db.close();
+    }
+  });
+
+  it("reward < 1（首充金额太小）：不发、不标记", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref");
+    addAccount(db, "acct_new", { referredBy: "acct_ref" });
+    await settleReferral(referralEnv(db), "acct_new", 5, NOW);
+    expect(referralRows(db, "acct_new")).toHaveLength(0);
+    expect(accountRow(db, "acct_new").referral_settled_at).toBeNull();
+    db.close();
+  });
+
+  it("被推荐人那笔写入失败（missing_account）：不抛错、照常收尾", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref");
+    addAccount(db, "acct_new", { referredBy: "acct_ref" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const writer = async (): Promise<LedgerResult> => ({ ok: false, reason: "missing_account" });
+      await expect(
+        settleReferral(referralEnv(db), "acct_new", 600, NOW, writer),
+      ).resolves.toBeUndefined();
+      expect(referralRows(db, "acct_new")).toHaveLength(0);
+      expect(referralRows(db, "acct_ref")).toHaveLength(0);
+      expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
+      expect(warn.mock.calls.some(([msg]) => String(msg).includes("referee_skipped"))).toBe(true);
+    } finally {
+      warn.mockRestore();
+      db.close();
+    }
+  });
+
+  it("瞬时故障：writer 抛错 → settleReferral reject，settled_at 保持 NULL", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref");
+    addAccount(db, "acct_new", { referredBy: "acct_ref" });
+    const writer = async (): Promise<LedgerResult> => {
+      throw new Error("d1 transient");
+    };
+    await expect(
+      settleReferral(referralEnv(db), "acct_new", 600, NOW, writer),
+    ).rejects.toThrow("d1 transient");
+    expect(referralRows(db, "acct_new")).toHaveLength(0);
+    expect(accountRow(db, "acct_new").referral_settled_at).toBeNull();
+    db.close();
+  });
+
+  it("推荐人那笔写入失败：只 warn、settled_at 照写", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref");
+    addAccount(db, "acct_new", { referredBy: "acct_ref" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let calls = 0;
+      const writer = async (
+        walletEnv: { DB?: D1Database },
+        input: LedgerInput,
+      ): Promise<LedgerResult> => {
+        calls += 1;
+        if (calls === 2) return { ok: false, reason: "missing_account" };
+        return recordLedgerEntry(walletEnv, input);
+      };
+      await settleReferral(referralEnv(db), "acct_new", 600, NOW, writer);
+      expect(referralRows(db, "acct_new")).toHaveLength(1);
+      expect(referralRows(db, "acct_ref")).toHaveLength(0);
+      expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
+      expect(warn.mock.calls.some(([msg]) => String(msg).includes("referrer_skipped"))).toBe(true);
+    } finally {
+      warn.mockRestore();
+      db.close();
+    }
+  });
+
+  it("预算超限（日 / 月）：双方都不发、settled_at 照写并记日志", async () => {
+    for (const overrides of [
+      { REFERRAL_DAILY_BUDGET_CENTS: "100" },
+      { REFERRAL_MONTHLY_BUDGET_CENTS: "100" },
+    ]) {
+      const db = await openMigratedDb();
+      addAccount(db, "acct_ref");
+      addAccount(db, "acct_new", { referredBy: "acct_ref" });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await settleReferral(referralEnv(db, overrides), "acct_new", 600, NOW);
+        expect(referralRows(db, "acct_new"), JSON.stringify(overrides)).toHaveLength(0);
+        expect(referralRows(db, "acct_ref"), JSON.stringify(overrides)).toHaveLength(0);
+        expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
+        expect(
+          warn.mock.calls.some(([msg]) => String(msg).includes("[referral] budget_exceeded")),
+        ).toBe(true);
+      } finally {
+        warn.mockRestore();
+        db.close();
+      }
+    }
+  });
+
   it("10/12. 邮箱账户读 wallet：惰性生成且唯一，重复读不变", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_mail", { email: "mail@example.com" });
@@ -433,7 +547,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     db.close();
   });
 
-  it("13. 账单里 referral 行显示为充值并计入顶部合计", async () => {
+  it("13. 账单里 referral 行独立成「推荐奖励」并计入 bonus_cents", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_mail", { email: "mail@example.com", balanceCents: 660 });
     db.run(
@@ -447,8 +561,8 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
       NOW - 1000,
     );
     const report = await buildLedgerReport(db as unknown as D1Database, "acct_mail", 30, NOW);
-    expect(report.entries.map((entry) => entry.kind)).toEqual(["topup", "topup"]);
-    expect(report.totals.topup_cents).toBe(660);
+    expect(report.entries.map((entry) => entry.kind)).toEqual(["referral", "topup"]);
+    expect(report.totals).toEqual({ topup_cents: 600, bonus_cents: 60, charge_cents: 0 });
     db.close();
   });
 

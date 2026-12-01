@@ -20,8 +20,14 @@ const KIND_LABELS: Record<BillingEntryKind, MessageKey> = {
   machine_day: "billing.kind.machine_day",
   traffic: "billing.kind.traffic",
   refund: "billing.kind.refund",
+  referral: "billing.kind.referral",
   other: "billing.kind.other",
 };
+
+/** 运行期也兜住认不出的类别：归一化已归 `other`，这里再保一层不空白。 */
+function kindLabel(kind: BillingEntryKind): MessageKey {
+  return KIND_LABELS[kind] ?? "billing.kind.other";
+}
 
 /** 行内补机器标识的类别；充值与其他行没有具体机器。 */
 const SERVER_KINDS: ReadonlySet<BillingEntryKind> = new Set([
@@ -125,10 +131,21 @@ export function BillingLedgerTable({
   };
   const summary =
     phase?.kind === "ready"
-      ? t("billing.summary", {
-          topup: formatUsdCents(phase.ledger.totals.topup_cents),
-          charge: formatUsdCents(phase.ledger.totals.charge_cents),
-        })
+      ? (() => {
+          const totals = phase.ledger.totals;
+          const bonus = totals.bonus_cents ?? 0;
+          // 旧控制面没有 bonus_cents、或本窗口内没有奖励：不出「邀请奖励」段。
+          return bonus > 0
+            ? t("billing.summary.bonus", {
+                topup: formatUsdCents(totals.topup_cents),
+                bonus: formatUsdCents(bonus),
+                charge: formatUsdCents(totals.charge_cents),
+              })
+            : t("billing.summary", {
+                topup: formatUsdCents(totals.topup_cents),
+                charge: formatUsdCents(totals.charge_cents),
+              });
+        })()
       : null;
 
   return (
@@ -249,7 +266,7 @@ function BillingLedgerBody({
             {shown.map((entry) => (
               <tr key={entry.id} data-entry-id={entry.id} tabIndex={-1}>
                 <td className="billing-table__kind">
-                  {t(KIND_LABELS[entry.kind])}
+                  {t(kindLabel(entry.kind))}
                   {entry.server && SERVER_KINDS.has(entry.kind) ? (
                     <>
                       {" "}

@@ -1724,7 +1724,9 @@ export const en: Record<MessageKey, string> = {
   "settings.account.bills": "Last 30 days",
   "settings.account.viewBills": "View bills",
   "settings.account.billingNote": "Balance is charged per day, separately for each server.",
-  "billing.summary": "Top-up {topup} · charges {charge}",
+  "billing.summary": "This period: {topup} top-up · {charge} charges",
+  "billing.summary.bonus":
+    "This period: {topup} top-up · {bonus} referral bonus · {charge} charges",
   "billing.column.kind": "Type",
   "billing.column.date": "Date",
   "billing.column.amount": "Amount",
@@ -1732,6 +1734,7 @@ export const en: Record<MessageKey, string> = {
   "billing.kind.machine_day": "Machine",
   "billing.kind.traffic": "Traffic overage",
   "billing.kind.refund": "Refund",
+  "billing.kind.referral": "Referral bonus",
   "billing.kind.other": "Other",
   "billing.loading": "Loading…",
   "billing.empty": "No charges in the last 30 days",

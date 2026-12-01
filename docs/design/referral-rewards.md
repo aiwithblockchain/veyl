@@ -136,7 +136,8 @@ canPayReferrer = referrer != null
   && referrer.id != row.id
   && countSettledThisMonth(referrer.id) < REFERRAL_MONTHLY_CAP   // 软限制，见 §8
 
-// 被推荐人那份先写；两笔都幂等，任一失败就抛出，让 Stripe 重投
+// 被推荐人那份先写；两笔都幂等。已知失败（missing_account / unavailable 等）只跳过，
+// 只有 D1 真正抛异常才上抛成 5xx，让 Stripe 重投。
 recordLedgerEntry(referee, +reward, kind='topup', refType='referral', refId='referee:' + refereeId)
 if (canPayReferrer) {
   recordLedgerEntry(referrer.id, +reward, kind='topup', refType='referral', refId='referrer:' + refereeId)
@@ -185,6 +186,14 @@ UPDATE accounts SET referral_settled_at = ? WHERE id = ? AND referral_settled_at
 | `REFERRAL_PERCENT` | `"10"` | 首充金额的百分比，双边各一份 |
 | `REFERRAL_MAX_CENTS` | `"300"` | 单边封顶（分） |
 | `REFERRAL_MONTHLY_CAP` | `"10"` | 每个推荐人每月最多结算次数 |
+| `REFERRAL_DAILY_BUDGET_CENTS` | `"10000"` | 全局每日发放上限（分），两笔合计 |
+| `REFERRAL_MONTHLY_BUDGET_CENTS` | `"100000"` | 全局每月发放上限（分），两笔合计 |
+
+预算超限时记 `budget_exceeded` 日志、跳过本次结算但照常写 `referral_settled_at`：不重试，也不让预算恢复后补发一笔更大的。
+
+- 预算与月上限都是**软限制**（先读后写），并发下可能略超一次，接受；
+- 预算按 `2 × reward` 预留：推荐人那笔不发放时实际只用一份，剩余预算会偏保守地跳过整次结算——宁可少发，不越过上限；
+- 任何一个预算变量写了非法值，**整体按关闭处理**（fail closed），与 `REFERRAL_PERCENT` 等变量一致；缺省则用默认值。
 
 **默认关闭**，避免合并即生效。
 
@@ -253,17 +262,18 @@ UPDATE accounts SET referral_settled_at = ? WHERE id = ? AND referral_settled_at
 - 账户面板：有码时显示并可复制，2 秒后恢复「复制」；无码时整块不渲染；
 - 剪贴板拒绝（权限被拒）→ 显示失败提示且不崩溃。
 
-### 7.4 账单
+### 7.4 账单（独立类别）
 
-`billing_report.ts` 的 `KIND_BY_REF_TYPE` 增加：
+推荐奖励在账单里**单独显示**，不与真实充值混在一起：
 
-```ts
-referral: "topup",
-```
+- `billing_report.ts` 的 `EntryKind` 增加 `"referral"`，`KIND_BY_REF_TYPE.referral = "referral"`；
+- `TOTALS_SQL`：`topup_cents` 只算 `stripe_payment` / `dodo_payment`；新增 `bonus_cents` 只算 `ref_type = 'referral'`；
+- 摘要行：`本期 充值 {topup} · 邀请奖励 {bonus} · 扣费 {charge}`；`bonus_cents = 0` 时不显示「邀请奖励」段，两种情形都带「本期」前缀；
+- 明细行类别显示「邀请奖励 / Referral bonus」；
+- 契约 `my_server_billing_ledger` 的 `totals` 增加可选 `bonus_cents?: number`，旧客户端忽略即可；
+- 旧客户端读到未知 `kind` 时按「其他」渲染，不报错——实现时确认客户端映射有兜底。
 
-并让 `TOTALS_SQL` 的 `topup_cents` 在 `sum` 中包含 `ref_type = 'referral'`。
-
-> 取舍：赠送额度在账单里归为「充值」，这样**客户端零改动、契约零改动**。代价是摘要里「充值 $X」含赠送部分。第一版接受这个简化；若后续需要区分，再单独加 `bonus_cents`。
+> 取舍：相对「并入充值」多一个契约字段和一段摘要文案，换来的是用户不会把邀请奖励误认成计费错误，客服也能直接对上账本。
 
 ---
 
@@ -280,8 +290,24 @@ referral: "topup",
 | 用匿名 device 账户当推荐人 | 推荐码只对邮箱账户生成，device 账户没有码 |
 | 月上限并发越界 | **软限制**：`countSettledThisMonth` 先读后写，两个被推荐人并发时可能多结算 1 次。接受，不做原子计数——上限的作用是压总量，不是精确计费 |
 | 码冲突 | 惰性生成时唯一索引冲突就重新生成，最多 3 次 |
+| 同一人开小号自荐 | **接受**：本质是「首单 20% 折扣」，额度成本约为面值一半，加手续费后仍为正毛利；靠全局预算与月上限封顶，不做支付工具去重（复杂度高、易误伤正常用户） |
+| 拒付（chargeback） | **已知缺口**：全站没有退款/拒付处理，奖励发出后银行仍可能划走本金并收争议费。当前靠预算封顶；运营收到 dispute 后人工记负账，自动回冲列入后续 |
+| 被刷时止血 | 关 `REFERRAL_ENABLED` 或调低预算；已发额度不回滚 |
 
-**最大敞口**：单个新账号被推荐并首充，最多送出 $6 额度（两边各 $3），其上游成本约 $3；靠月上限与封顶控制总量。
+**单次推荐的账面成本**（最低档 $6 首充，1GB 档 $0.40/天 vs 上游约 $0.20/天，即毛利约 50%）：
+
+| 项 | 金额 |
+|---|---|
+| 用户实付 | $6.00 |
+| Stripe 手续费（2.9% + $0.30） | −$0.47 |
+| 用户可用服务价值（$6.00 + 双方各 $0.60 中属于他的一侧） | $6.60 |
+| 上游成本（服务价值 × 50%） | −$3.30 |
+| 这一单加这一次推荐后的毛利 | **≈ $2.23（37%）** |
+
+- 额度成本 = 面值 × (1 − 毛利率)，不是面值；毛利假设变了，这个数要跟着改；
+- 双方各 $3 封顶时，毛利仍为正，不会出现「首单倒挂」。
+
+**最大敞口**：单个新账号被推荐并首充，最多送出 $6 额度（两边各 $3）；靠月上限、全局预算与开关控制总量。
 
 ---
 
@@ -373,3 +399,17 @@ referral: "topup",
 - 测试 15 / 16 标注为防御性手工构造用例。
 
 **结论：可进入实现。**
+
+### 第三轮（全量评审：代码 dvid / 设计 Alice，2026-12-01）
+
+代码层无阻断、无应改；设计层 5 条应改，处置如下：
+
+| 项 | 决定 |
+|---|---|
+| 双邮箱自荐 = 首单 20% 折扣 | **接受**：仍为正毛利，靠全局预算与月上限封顶，不做支付工具去重 |
+| 无退款/拒付处理 | 文档化缺口 + 运营人工记负账；自动回冲列入后续，不在本批 |
+| 成本写成固定 $3 | 改为按毛利推导的成本表（§8） |
+| 账单显示为「充值」 | 改为独立类别「推荐奖励」（阶段 5b） |
+| 只有全局开关 | 增加日/月预算上限（阶段 5a） |
+
+代码侧同时收掉：被推荐人写账失败不再抛 5xx、补 3 个未测分支、契约汇总格措辞。

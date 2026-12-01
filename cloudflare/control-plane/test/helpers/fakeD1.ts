@@ -138,6 +138,7 @@ export class FakeD1 {
       // 账单合计：与列表同条件、不受 LIMIT 影响。
       const [accountId, cutoff, now] = a;
       let topup = 0;
+      let bonus = 0;
       let charge = 0;
       for (const row of this.tables.wallet_ledger) {
         if (row.account_id !== accountId || row.ref_type === "snapshot") continue;
@@ -145,15 +146,11 @@ export class FakeD1 {
         if (!(Number(row.created_at) <= Number(now))) continue;
         const amount = Number(row.amount_cents);
         const refType = String(row.ref_type);
-        if (
-          refType === "stripe_payment" ||
-          refType === "dodo_payment" ||
-          refType === "referral"
-        )
-          topup += amount;
+        if (refType === "stripe_payment" || refType === "dodo_payment") topup += amount;
+        if (refType === "referral" && amount > 0) bonus += amount;
         if (amount < 0) charge -= amount;
       }
-      return { topup_cents: topup, charge_cents: charge };
+      return { topup_cents: topup, bonus_cents: bonus, charge_cents: charge };
     }
 
     if (sql.startsWith("insert or replace into webhook_samples")) {
