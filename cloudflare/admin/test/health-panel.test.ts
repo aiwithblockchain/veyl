@@ -345,6 +345,80 @@ describe("查看健康面板", () => {
     expect(quarantine?.className).not.toContain("missing");
   });
 
+  it("证书进入 30 天续期窗口：文案标出来并用 warn，不当作正常", async () => {
+    const { table } = await run(
+      installer({ ...STATUS, cert: { not_after: STATUS.now + 20 * 86_400 } }),
+    );
+
+    const text = table.textContent;
+    expect(text).toContain("剩余 20 天 · 续期窗口");
+    const value = collectByClass(table, "v").find((el) => el.textContent.includes("续期窗口"));
+    expect(value).toBeTruthy();
+    expect(value?.className).toContain("warntext");
+    expect(value?.className).not.toContain("missing");
+  });
+
+  it("证书已到期：文案标「已到期」并用 danger", async () => {
+    const { table } = await run(
+      installer({ ...STATUS, cert: { not_after: STATUS.now - 86_400 } }),
+    );
+
+    const value = collectByClass(table, "v").find((el) => el.textContent.includes("已到期"));
+    expect(value).toBeTruthy();
+    expect(value?.className).toContain("dangertext");
+  });
+
+  it("续期失败：非 0 时显示连续次数与截断后的最近错误，为 0 时不占行", async () => {
+    const longError = "E".repeat(200);
+    const failing = await run(
+      installer({
+        ...STATUS,
+        cert: {
+          not_after: STATUS.now + 20 * 86_400,
+          renewal_failures: 3,
+          last_renewal_error: longError,
+        },
+      }),
+    );
+
+    expect(failing.text).toContain("连续失败 3 次");
+    expect(failing.text).toContain("最近续期错误");
+    expect(failing.text).toContain("E".repeat(120));
+    expect(failing.text).not.toContain(longError);
+
+    // 0 次 / 字段缺失：老 agent 每天不该多出两行「0 次」。
+    // 用「续期」判定整段不出现——「连续失败」在健康行里本来就有，不能拿它当哨兵。
+    for (const cert of [STATUS.cert, { ...STATUS.cert, renewal_failures: 0 }]) {
+      const { text } = await run(installer({ ...STATUS, cert }));
+      expect(text).not.toContain("续期");
+    }
+  });
+
+  it("cert 块缺失时退回顶层字段：legacy / 损坏 / 未签发节点仍能看到失败原因", async () => {
+    const { text } = await run(
+      installer({
+        ...STATUS,
+        cert: null,
+        cert_renewal_failures: 2,
+        cert_last_renewal_error: "申请证书失败：acme 超时",
+      }),
+    );
+
+    expect(text).toContain("连续失败 2 次");
+    expect(text).toContain("申请证书失败：acme 超时");
+  });
+
+  it("证书剩余 3 天：标「即将过期」并用 danger", async () => {
+    const { table } = await run(
+      installer({ ...STATUS, cert: { not_after: STATUS.now + 3 * 86_400 } }),
+    );
+
+    const value = collectByClass(table, "v").find((el) => el.textContent.includes("即将过期"));
+    expect(value).toBeTruthy();
+    expect(value?.textContent).toContain("剩余 3 天");
+    expect(value?.className).toContain("dangertext");
+  });
+
   it("规则重建：非 0 时显示次数与最近时间", async () => {
     const { text } = await run(
       installer({
