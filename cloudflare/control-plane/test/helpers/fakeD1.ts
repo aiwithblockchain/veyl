@@ -1058,16 +1058,17 @@ export class FakeD1 {
     }
 
     if (sql.startsWith("update servers set provider_id")) {
-      const server = this.tables.servers.find((s) => s.id === a[5]);
+      const server = this.tables.servers.find((s) => s.id === a[6]);
       // `AND state NOT IN ('destroying','destroyed')`：建机写回期间行进入销毁流程时不能
       // 把 destroyed 改回 booting（真实 D1 的 affected rows 会是 0）。
       if (server && server.state !== "destroying" && server.state !== "destroyed") {
         server.provider_id = a[0];
         server.ip = a[1];
+        server.ipv6 = a[2];
         server.state = "booting";
-        server.enrollment_hash = a[2];
-        server.enrollment_expires_at = a[3];
-        server.updated_at = a[4];
+        server.enrollment_hash = a[3];
+        server.enrollment_expires_at = a[4];
+        server.updated_at = a[5];
       }
       return null;
     }
@@ -2439,7 +2440,7 @@ export class FakeStatement {
     } else if (sql.startsWith("update servers set provider_id")) {
       // 建机写回带销毁守卫：钩子在算 affected rows 之前触发，模拟 DO 建机期间行被销毁。
       this.db.beforeProvisionWrite?.();
-      const server = this.db.rows("servers").find((s) => s.id === this.statement.args[5]);
+      const server = this.db.rows("servers").find((s) => s.id === this.statement.args[6]);
       changes =
         server && server.state !== "destroying" && server.state !== "destroyed" ? 1 : 0;
     } else if (sql.startsWith("update servers set dismissed_at")) {

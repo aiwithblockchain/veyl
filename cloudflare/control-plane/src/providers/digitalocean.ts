@@ -73,18 +73,25 @@ export interface DropletSummary {
   providerId: string;
   status: string;
   ipv4: string | null;
+  /** 建机开了 IPv6：重入网校验可能只有这一侧能对上来源地址。 */
+  ipv6: string | null;
 }
 
 function summarise(droplet: {
   id: number;
   status?: string;
-  networks?: { v4?: Array<{ ip_address: string; type: string }> };
+  networks?: {
+    v4?: Array<{ ip_address: string; type: string }>;
+    v6?: Array<{ ip_address: string; type: string }>;
+  };
 }): DropletSummary {
   const publicV4 = droplet.networks?.v4?.find((entry) => entry.type === "public");
+  const publicV6 = droplet.networks?.v6?.find((entry) => entry.type === "public");
   return {
     providerId: String(droplet.id),
     status: droplet.status ?? "unknown",
     ipv4: publicV4?.ip_address ?? null,
+    ipv6: publicV6?.ip_address ?? null,
   };
 }
 

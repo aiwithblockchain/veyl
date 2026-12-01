@@ -319,7 +319,7 @@ describe("POST /v1/agent/enroll", () => {
       expect(logged).toContain("reason=origin_ip_mismatch");
       expect(logged).toContain(`server=${SERVER}`);
       expect(logged).toContain("198.51.100.9");
-      expect(logged).toContain(`expected=${SERVER_IP}`);
+      expect(logged).toContain(`expected_v4=${SERVER_IP}`);
     } finally {
       warn.mockRestore();
     }
@@ -346,6 +346,105 @@ describe("POST /v1/agent/enroll", () => {
 
     const res = await handleServers(enrollRequest(ENROLL_TOKEN, null), env as never);
     expect(res?.status).toBe(200);
+  });
+
+  it("来源 IPv6 与 servers.ipv6 相符：放行并换发 server_token", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    db.rows("servers")[0].ipv6 = "2001:db8::1";
+
+    // IPv4-mapped 写法与点分四段等价：::ffff:203.0.113.10 == servers.ip。
+    // 这里 v6 也已知，映射做错就会落到「两边都不等」直接 403。
+    const mapped = await handleServers(
+      enrollRequest(ENROLL_TOKEN, `::ffff:${SERVER_IP}`),
+      env as never,
+    );
+    expect(mapped?.status).toBe(200);
+
+    const before = db.rows("servers")[0].server_token_hash;
+
+    // 大小写不同也要能对上：比较前统一归一化。
+    const res = await handleServers(enrollRequest(ENROLL_TOKEN, "2001:DB8::1"), env as never);
+
+    expect(res?.status).toBe(200);
+    const body = (await res!.json()) as { server_token?: string };
+    expect(typeof body.server_token).toBe("string");
+    expect(db.rows("servers")[0].server_token_hash).not.toBe(before);
+    expect(db.rows("servers")[0].destroyed_at).toBeNull();
+  });
+
+  it("来源 IPv6 与 ipv4/ipv6 都不符：403，日志带地址族与两侧地址", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    db.rows("servers")[0].ipv6 = "2001:db8::1";
+    const before = db.rows("servers")[0].server_token_hash;
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handleServers(enrollRequest(ENROLL_TOKEN, "2001:db8::9"), env as never);
+      expect(res?.status).toBe(403);
+      expect(((await res!.json()) as { reason: string }).reason).toBe("origin_ip_mismatch");
+      expect(db.rows("servers")[0].server_token_hash).toBe(before);
+
+      const logged = warn.mock.calls.map(([line]) => String(line)).join("\n");
+      expect(logged).toContain("reason=origin_ip_mismatch");
+      expect(logged).toContain("origin=2001:db8::9");
+      expect(logged).toContain("family=v6");
+      expect(logged).toContain(`expected_v4=${SERVER_IP}`);
+      expect(logged).toContain("expected_v6=2001:db8::1");
+      // 日志不能带令牌。
+      expect(logged).not.toContain(ENROLL_TOKEN);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("存量行没有 ipv6、来源是 IPv6：无法判定，放行并留 origin_ipv6_unknown", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    expect(db.rows("servers")[0].ipv6 ?? null).toBeNull();
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handleServers(enrollRequest(ENROLL_TOKEN, "2001:db8::1"), env as never);
+      expect(res?.status).toBe(200);
+
+      const logged = warn.mock.calls.map(([line]) => String(line)).join("\n");
+      expect(logged).toContain("reason=origin_ipv6_unknown");
+      expect(logged).toContain("origin=2001:db8::1");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("缺来源 IP 或 servers.ip 为空：换成 IPv6 校验后仍放行", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+
+    expect((await handleServers(enrollRequest(ENROLL_TOKEN, null), env as never))?.status).toBe(200);
+
+    // 两个地址都空：没有可比的期望值，照旧放行（只在来源缺失/为空时成立）。
+    db.rows("servers")[0].ip = null;
+    db.rows("servers")[0].ipv6 = null;
+    expect(
+      (await handleServers(enrollRequest(ENROLL_TOKEN, "198.51.100.9"), env as never))?.status,
+    ).toBe(200);
   });
 
   it("未激活且 enrollment 过期：409 expired 并销毁（建机没成功的即时清理）", async () => {

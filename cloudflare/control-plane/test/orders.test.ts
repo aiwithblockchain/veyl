@@ -56,7 +56,11 @@ function stubCatalog() {
       if (href.endsWith("/droplets") && init?.method === "POST") {
         return new Response(
           JSON.stringify({
-            droplet: { id: 424242, status: "new", networks: { v4: [] } },
+            droplet: {
+              id: 424242,
+              status: "new",
+              networks: { v4: [], v6: [{ ip_address: "2001:db8::10", type: "public" }] },
+            },
           }),
           { status: 202 },
         );
@@ -308,6 +312,8 @@ describe("orders", () => {
     expect(server.node_port).toBeLessThanOrEqual(30999);
     expect(server.state).toBe("booting");
     expect(server.provider_id).toBe("424242");
+    // summarise 取 networks.v6 的 public 地址，建机写回落进新列。
+    expect(server.ipv6).toBe("2001:db8::10");
     expect(typeof server.enrollment_hash).toBe("string");
     // enrollment 有效期 20 分钟（建机正常 2–3 分钟；过期后 sweepExpiredEnrollments 销毁）。
     const enrollmentExpiresAt = Number(server.enrollment_expires_at);
