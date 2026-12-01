@@ -187,6 +187,7 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 | `logging` | 日志文件写入与轮转失败 |
 | `singbox_apply` | sing-box 配置应用失败，以及应用前的下载 / sha256 校验失败 |
 | `desired` | 期望状态拉取失败：重试耗尽或控制面 409；节点继续用旧配置服务 |
+| `rotate` | 凭据轮换整体失败（apply/verify 或控制面确认）；busy 拒绝不计入 |
 | `traffic_deduped` | 控制面回执为去重（这批字节未计费） |
 | `agent_auth` | 控制面不接受 `server_token`（HTTP 401） |
 
@@ -222,6 +223,7 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 
 - **`singbox_apply` 绿 ≠ 配置已收敛。** 它覆盖「下载 + 校验 + 安装 + 应用配置」这些步骤里任何一步的失败；但「配置已匹配但服务重启失败」不经过这一步，主信号是控制面把节点标成 `failed` 阶段。
 - **`desired` 绿只代表最近一次拉取成功。** 控制面不可达时节点回退到本地快照继续服务，`desired_source` 会显示 `snapshot`——配置是旧的，但节点没坏。
+- **`rotate` 绿 ≠ 每次轮换都成功过。** 它只看工具发起的轮换整体；另一个操作占着锁时的 busy 拒绝是工具层的结果（debug 日志），不算一次失败的轮换。
 - **`state_read` / `identity_read` / `jti_read` 绿 ≠ 文件一直是好的。** 损坏后重置、隔离、重新入网都是既定恢复行为，恢复后计数清零，靠 `total` / `last_failure_at` 与计量层的 `quarantines` 留下痕迹。
 - **`logging` 绿不代表日志内容完整。** 它记录写入与轮转失败；磁盘满时写不进去的这几天，日志里不会有证据。
 

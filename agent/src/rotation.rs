@@ -234,6 +234,9 @@ pub struct RotationEngine {
     /// never reports `failed` for a machine the control plane still considers
     /// mid-install (that report would destroy it).
     active_confirmed: AtomicBool,
+    /// Rotation outcome for `get_status`; `None` in tests that do not assert
+    /// the health row (and in paths with no table).
+    health: Option<Arc<crate::health::Health>>,
 }
 
 impl RotationEngine {
@@ -255,7 +258,13 @@ impl RotationEngine {
             busy: Arc::new(tokio::sync::Mutex::new(())),
             identity,
             active_confirmed: AtomicBool::new(false),
+            health: None,
         }
+    }
+
+    pub fn with_health(mut self, health: Arc<crate::health::Health>) -> Self {
+        self.health = Some(health);
+        self
     }
 
     pub fn state_handle(&self) -> Arc<Mutex<AgentState>> {
@@ -279,10 +288,6 @@ impl RotationEngine {
             .last_desired
             .as_ref()
             .map(StoredDesired::to_desired)
-    }
-
-    pub fn busy(&self) -> Arc<tokio::sync::Mutex<()>> {
-        self.busy.clone()
     }
 
     fn report(&self, stage: Stage, port: u16, control_port: u16) -> ReportRequest {
@@ -370,16 +375,16 @@ impl RotationEngine {
         let control_port = self.cfg.control_port;
         tracing::info!(port, from = ?current_port, "rotating sing-box credentials");
 
+        let version = self.current_version().await;
         self.control
             .report(
                 &self
                     .report(Stage::Installing, port, control_port)
-                    .with_singbox_version(self.current_version().await),
+                    .with_singbox_version(version.clone()),
             )
             .await
             .map_err(RotateError::from)?;
 
-        let version = self.current_version().await;
         let old_config = self
             .singbox
             .raw_config()
@@ -410,9 +415,22 @@ impl RotationEngine {
             }
         }
         if let Some(e) = last {
-            // Do not report `failed` for a rotation: `apply` has rolled back
-            // to the previous config and the node keeps serving. The caller
-            // gets the error and decides; the machine state stays untouched.
+            // The apply may have landed while the verify (local listener or
+            // egress probe) failed, leaving the new config on disk while the
+            // control plane still has the old port. Put the old config back;
+            // restore is idempotent. Failure to restore is logged, never
+            // hidden: the node then serves a pair the control plane does not
+            // know about.
+            match self.singbox.restore(old_config).await {
+                Ok(()) => tracing::info!(
+                    from = ?current_port,
+                    to = port,
+                    "rotation failed; restored the previous config"
+                ),
+                Err(rollback) => {
+                    tracing::error!(error = %rollback, "rollback after a failed rotation failed")
+                }
+            }
             return Err(e);
         }
 
@@ -1137,9 +1155,27 @@ impl RotationEngine {
 
 #[async_trait]
 impl Rotator for RotationEngine {
-    async fn rotate(&self, _reason: Option<String>) -> Result<u16, RotateError> {
+    async fn rotate(&self, reason: Option<String>) -> Result<u16, RotateError> {
+        tracing::info!(
+            reason = reason.as_deref().unwrap_or("<none>"),
+            "rotation requested"
+        );
         let _guard = self.busy.try_lock().map_err(|_| RotateError::busy())?;
-        self.rotate_inner().await
+        let result = self.rotate_inner().await;
+        if let Some(health) = &self.health {
+            let now = crate::auth::now_unix();
+            match &result {
+                Ok(_) => health.record_success(crate::health::HealthKey::Rotate, now),
+                // A busy engine never reaches this point; it is a tool-level
+                // refusal, not a rotation attempt.
+                Err(e) => health.record(
+                    crate::health::HealthKey::Rotate,
+                    now,
+                    &e.public_message(),
+                ),
+            }
+        }
+        result
     }
 
     async fn upgrade_singbox(&self) -> Result<UpgradeOutcome, RotateError> {
@@ -1475,6 +1511,76 @@ mod tests {
         assert_eq!(state.pending_rotation_report, None);
         assert_eq!(state.applied_port, None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_failed_verify_restores_the_old_config() {
+        let dir = tmpdir("verify-rollback");
+        let host = Arc::new(FakeHost::new());
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(desired(30412, "1.14.4")),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let (engine, cfg) = engine(&dir, host.clone(), control.clone());
+        let old = crate::singbox::render_config(30412, "old-password", "aes-256-gcm");
+        host.put_file(&cfg.singbox.config_path, old.clone().into_bytes());
+        // The local listener answers; egress does not. Apply succeeds, verify
+        // fails — previously the new config stayed on disk while the control
+        // plane kept the old port.
+        host.set_unreachable(cfg.egress_probe.parse().unwrap());
+
+        let err = engine.rotate(None).await.unwrap_err();
+        assert_eq!(err.kind, RotateErrorKind::Fatal);
+        assert_eq!(
+            host.file(&cfg.singbox.config_path),
+            Some(old.into_bytes()),
+            "the old config is restored byte-for-byte"
+        );
+        assert_eq!(engine.singbox.applied().await.unwrap().unwrap().port, 30412);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn rotate_health_tracks_failures_and_successes() {
+        let dir = tmpdir("rotate-health");
+        let host = Arc::new(FakeHost::new());
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(desired(30412, "1.14.4")),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(true),
+            lose_rotated: Mutex::new(false),
+        });
+        let (engine, _cfg) = engine(&dir, host, control.clone());
+        let health = Arc::new(crate::health::Health::new());
+        let engine = engine.with_health(health.clone());
+
+        let err = engine.rotate(Some("test".into())).await.unwrap_err();
+        assert!(err.public_message().contains("rejected"));
+        let entry = rotate_row(&health);
+        assert_eq!(entry.count, 1);
+        assert_eq!(entry.total, 1);
+        assert!(entry.last_error.contains("rejected"));
+
+        // A later rotation that lands clears the row.
+        *control.reject_rotated.lock().unwrap() = false;
+        engine.rotate(None).await.unwrap();
+        let entry = rotate_row(&health);
+        assert_eq!(entry.count, 0);
+        assert!(entry.last_ok_at > 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn rotate_row(health: &crate::health::Health) -> crate::health::HealthEntry {
+        health
+            .entries()
+            .into_iter()
+            .find(|(key, _)| *key == crate::health::HealthKey::Rotate)
+            .expect("rotate is wired")
+            .1
     }
 
     #[tokio::test]
@@ -1864,7 +1970,7 @@ mod tests {
             lose_rotated: Mutex::new(false),
         });
         let (engine, _cfg) = engine(&dir, host, control);
-        let guard = engine.busy().try_lock_owned().unwrap();
+        let guard = engine.busy.clone().try_lock_owned().unwrap();
         let err = engine.rotate(None).await.unwrap_err();
         assert_eq!(err.kind, RotateErrorKind::Retryable);
         drop(guard);
@@ -2101,7 +2207,7 @@ mod tests {
             lose_rotated: Mutex::new(false),
         });
         let (engine, _cfg) = engine(&dir, host, control);
-        let guard = engine.busy().try_lock_owned().unwrap();
+        let guard = engine.busy.clone().try_lock_owned().unwrap();
         let err = engine.upgrade_singbox().await.unwrap_err();
         assert_eq!(err.kind, RotateErrorKind::Retryable);
         // The envelope needs to say *why* it is retryable.

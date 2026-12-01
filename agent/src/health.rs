@@ -61,12 +61,16 @@ pub enum HealthKey {
     /// exhausted or a terminal 409). The node keeps serving what it has, so
     /// without this row the table stays green while the node runs stale.
     Desired,
+    /// A credential rotation failed as a whole (apply/verify or the control
+    /// plane's acknowledgement). A busy engine is a tool-level refusal, not a
+    /// rotation failure, and is not recorded here.
+    Rotate,
 }
 
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 13] = [
+    pub const ALL: [HealthKey; 14] = [
         Self::NftRead,
         Self::Report,
         Self::StateRead,
@@ -80,6 +84,7 @@ impl HealthKey {
         Self::SingboxApply,
         Self::Logging,
         Self::Desired,
+        Self::Rotate,
     ];
 
     /// Only keys that actually have a recorder. A key that is declared but not
@@ -100,6 +105,7 @@ impl HealthKey {
         Self::Logging,
         Self::SingboxApply,
         Self::Desired,
+        Self::Rotate,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -117,6 +123,7 @@ impl HealthKey {
             Self::SingboxApply => "singbox_apply",
             Self::Logging => "logging",
             Self::Desired => "desired",
+            Self::Rotate => "rotate",
         }
     }
 }

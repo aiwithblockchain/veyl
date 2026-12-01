@@ -215,7 +215,15 @@ impl ServerHandler for NodeAgentServer {
                         let body = json!({ "ok": true, "port": port });
                         Ok(self.success(body))
                     }
-                    Err(e) => Ok(self.failure(&e)),
+                    Err(e) => {
+                        if e.reason == Some("agent_busy") {
+                            tracing::debug!(
+                                tool = "rotate_credentials",
+                                "another node operation is already running"
+                            );
+                        }
+                        Ok(self.failure(&e))
+                    }
                 }
             }
             // `request.arguments` is deliberately ignored: the target comes from

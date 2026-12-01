@@ -461,14 +461,17 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         cfg.traffic.clone(),
         health.clone(),
     ));
-    let engine = Arc::new(RotationEngine::new(
-        Arc::new(cfg.clone()),
-        singbox,
-        control,
-        Arc::new(Mutex::new(state)),
-        store,
-        identity.clone(),
-    ));
+    let engine = Arc::new(
+        RotationEngine::new(
+            Arc::new(cfg.clone()),
+            singbox,
+            control,
+            Arc::new(Mutex::new(state)),
+            store,
+            identity.clone(),
+        )
+        .with_health(health.clone()),
+    );
 
     let bind_ip: IpAddr = cfg.control_bind.parse().context("control_bind")?;
     let addr = SocketAddr::new(bind_ip, cfg.control_port);

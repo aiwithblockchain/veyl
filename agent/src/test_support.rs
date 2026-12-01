@@ -21,6 +21,8 @@ pub struct FakeHost {
     download: Mutex<Vec<u8>>,
     hash: Mutex<String>,
     connects: Mutex<Vec<SocketAddr>>,
+    /// One address whose `connect` fails; every other address still succeeds.
+    unreachable: Mutex<Option<SocketAddr>>,
 }
 
 impl FakeHost {
@@ -41,6 +43,12 @@ impl FakeHost {
 
     pub fn set_hash(&self, hash: &str) {
         *self.hash.lock().unwrap() = hash.to_string();
+    }
+
+    /// Make `connect` to exactly this address fail; the liveness probe's
+    /// egress leg can then fail while its local-listener leg succeeds.
+    pub fn set_unreachable(&self, addr: SocketAddr) {
+        *self.unreachable.lock().unwrap() = Some(addr);
     }
 
     pub fn set_command_output(&self, program: &str, status: i32, stdout: &str, stderr: &str) {
@@ -172,6 +180,9 @@ impl Host for FakeHost {
 
     async fn connect(&self, addr: SocketAddr, _timeout: Duration) -> Result<()> {
         self.connects.lock().unwrap().push(addr);
+        if self.unreachable.lock().unwrap().as_ref() == Some(&addr) {
+            bail!("connection refused");
+        }
         Ok(())
     }
 
