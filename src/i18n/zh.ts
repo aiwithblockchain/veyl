@@ -737,6 +737,9 @@ export const zh = {
   "console.community.closing": "正在关闭…",
   "console.community.offline": "暂时获取不到公开节点，稍后会自动重试",
   "console.community.retry": "重试",
+  "console.community.onlyReachable": "只显示可用",
+  "console.community.onlyReachableEmpty":
+    "还没有测通的节点，先点测速，或者取消「只显示可用」。",
   "console.community.meta": "{count} 个 · {ago}更新",
   "console.community.metaStale": "{count} 个 · 上次更新 {ago}",
   "console.community.agoMinutes": "{count} 分钟前",

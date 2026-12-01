@@ -2164,6 +2164,154 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(onCommunityRevoke).toHaveBeenCalledTimes(1);
   });
 
+  it("公开组「只显示可用」：只留测通的节点，取消后恢复", () => {
+    const communityB = {
+      ...COMMUNITY,
+      node_id: "m10",
+      name: "美国 70",
+      server: "198.51.100.70",
+    };
+    renderStage({
+      config: configWith([COMMUNITY, communityB]),
+      community: {
+        consented: true,
+        nodeCount: 2,
+        checkedAt: new Date().toISOString(),
+        pending: null,
+        lastError: null,
+      },
+      nodeProbes: probes({
+        results: {
+          [COMMUNITY.node_id]: probeResult(COMMUNITY.node_id, 120),
+          [communityB.node_id]: failedProbe(communityB.node_id),
+        },
+      }),
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+
+    const group = screen.getByRole("group", { name: "公开免费节点" });
+    expect(within(group).getAllByRole("option")).toHaveLength(2);
+
+    const filter = within(group).getByRole("checkbox", {
+      name: "只显示可用",
+    });
+    fireEvent.click(filter);
+    expect(within(group).getAllByRole("option")).toHaveLength(1);
+    expect(within(group).getByText("美国 69")).toBeTruthy();
+    expect(within(group).queryByText("美国 70")).toBeNull();
+
+    // 取消过滤：测不通的那条回来，测速仍覆盖整组，不会漏测。
+    fireEvent.click(filter);
+    expect(within(group).getAllByRole("option")).toHaveLength(2);
+  });
+
+  it("公开组「只显示可用」且没有测通：给提示而不是空白列表", () => {
+    renderStage({
+      config: configWith([COMMUNITY]),
+      community: {
+        consented: true,
+        nodeCount: 1,
+        checkedAt: new Date().toISOString(),
+        pending: null,
+        lastError: null,
+      },
+      nodeProbes: probes({
+        results: { [COMMUNITY.node_id]: failedProbe(COMMUNITY.node_id) },
+      }),
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+
+    const group = screen.getByRole("group", { name: "公开免费节点" });
+    fireEvent.click(
+      within(group).getByRole("checkbox", { name: "只显示可用" }),
+    );
+    expect(within(group).queryAllByRole("option")).toHaveLength(0);
+    expect(
+      within(group).getByText(
+        "还没有测通的节点，先点测速，或者取消「只显示可用」。",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("「只显示可用」勾选后测速仍覆盖整组：被隐藏的节点也送去测", () => {
+    const onProbe = vi.fn();
+    const communityB = {
+      ...COMMUNITY,
+      node_id: "m10",
+      name: "美国 70",
+      server: "198.51.100.70",
+    };
+    renderStage({
+      config: configWith([COMMUNITY, communityB]),
+      community: {
+        consented: true,
+        nodeCount: 2,
+        checkedAt: new Date().toISOString(),
+        pending: null,
+        lastError: null,
+      },
+      nodeProbes: probes({
+        results: {
+          [COMMUNITY.node_id]: probeResult(COMMUNITY.node_id, 120),
+          [communityB.node_id]: failedProbe(communityB.node_id),
+        },
+      }),
+      onProbe,
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+
+    const group = screen.getByRole("group", { name: "公开免费节点" });
+    fireEvent.click(
+      within(group).getByRole("checkbox", { name: "只显示可用" }),
+    );
+    expect(within(group).getAllByRole("option")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "测速" }));
+    expect(onProbe).toHaveBeenCalledTimes(1);
+    const probed = onProbe.mock.calls[0][0] as string[];
+    expect([...probed].sort()).toEqual(
+      [COMMUNITY.node_id, communityB.node_id].sort(),
+    );
+  });
+
+  it("过滤把当前节点藏起来时，点状态行节点名会先取消过滤再定位", () => {
+    renderStage({
+      config: configWith([COMMUNITY]),
+      community: {
+        consented: true,
+        nodeCount: 1,
+        checkedAt: new Date().toISOString(),
+        pending: null,
+        lastError: null,
+      },
+      nodeProbes: probes({
+        results: { [COMMUNITY.node_id]: failedProbe(COMMUNITY.node_id) },
+      }),
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+
+    const group = screen.getByRole("group", { name: "公开免费节点" });
+    fireEvent.click(
+      within(group).getByRole("checkbox", { name: "只显示可用" }),
+    );
+    expect(within(group).queryAllByRole("option")).toHaveLength(0);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "当前节点「美国 69」，点击定位到所在分组",
+      }),
+    );
+    // 定位前先取消过滤：行回到列表，不会点了没反应。
+    expect(
+      (
+        within(group).getByRole("checkbox", {
+          name: "只显示可用",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false);
+    expect(within(group).getAllByRole("option")).toHaveLength(1);
+  });
+
   it("关闭失败：组内明确说节点仍在", () => {
     renderStage({
       config: configWith([COMMUNITY]),

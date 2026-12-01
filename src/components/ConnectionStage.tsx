@@ -275,6 +275,8 @@ export function ConnectionStage({
   /** 用户手动选的来源标签；null 跟随当前节点所在的组。 */
   const [pickedSource, setPickedSource] = useState<TabSource | null>(null);
   const [nodeQuery, setNodeQuery] = useState("");
+  /** 公开免费节点「只显示可用」：只看最近一次测速 ok 的行；测速仍覆盖整组，别漏测被藏起来的人。 */
+  const [onlyReachable, setOnlyReachable] = useState(false);
   /** 最近一次手动测速来自哪个栏目：反馈只落在发起的那一栏。 */
   const [probeScope, setProbeScope] = useState<TabSource | null>(null);
   /** 关闭公开节点组的二次确认。 */
@@ -1115,7 +1117,12 @@ export function ConnectionStage({
     matchesQuery(displayNames[index] ?? node.name) ||
     matchesQuery(node.name);
   const visibleSeed = seedEntries.filter(matchesEntry);
-  const visibleCommunity = communityEntries.filter(matchesEntry);
+  const visibleCommunity = communityEntries
+    .filter(matchesEntry)
+    .filter(
+      ({ node }) =>
+        !onlyReachable || nodeProbes.results[node.node_id]?.status === "ok",
+    );
   /** 「X 前更新」：分钟 / 小时 / 天，向下取整；拿不到时间就不写。 */
   const agoText = (iso: string | null): string | null => {
     if (iso === null) return null;
@@ -1148,9 +1155,12 @@ export function ConnectionStage({
         : t("console.nodes.count", { count: communityCount });
   const noMatches =
     normalizedQuery !== "" &&
-    visibleNodes.length === 0 &&
-    visiblePending.length === 0 &&
-    subscriptionVisibleIds.length === 0;
+    // 免费标签按两组各自过滤后的行算：搜索命中的行被「只显示可用」藏起来时，别留一片空白。
+    (activeSource === "free"
+      ? visibleSeed.length + visibleCommunity.length === 0
+      : visibleNodes.length === 0 &&
+        visiblePending.length === 0 &&
+        subscriptionVisibleIds.length === 0);
   const hasAnyNode = nodes.length > 0 || pendingEntries.length > 0;
   /** 空组：标签仍显示（让来源边界稳定），列表里给一句空态；免费栏自己处理空态。 */
   const emptyGroup =
@@ -1181,6 +1191,14 @@ export function ConnectionStage({
   const locateCurrent = () => {
     if (selectedNode === null) return;
     const source = sourceOfNode(selectedNode);
+    // 「只显示可用」可能把当前节点藏起来：先取消过滤，否则定位静默失效。
+    if (
+      selectedNode.source === "community" &&
+      onlyReachable &&
+      nodeProbes.results[selectedNode.node_id]?.status !== "ok"
+    ) {
+      setOnlyReachable(false);
+    }
     if (source !== activeSource) selectSource(source);
     else setNodeQuery("");
     window.requestAnimationFrame(() => {
@@ -2307,7 +2325,7 @@ export function ConnectionStage({
               {activeSource === "free" ? (
                 <>
                   <div
-                    className="stage-node-group"
+                    className="stage-node-group stage-node-group--free"
                     role="group"
                     aria-label={t("console.group.official")}
                   >
@@ -2351,7 +2369,7 @@ export function ConnectionStage({
                   </div>
 
                   <div
-                    className="stage-node-group"
+                    className="stage-node-group stage-node-group--free"
                     role="group"
                     aria-label={t("console.group.community")}
                   >
@@ -2363,6 +2381,18 @@ export function ConnectionStage({
                         <span className="stage-group-head__meta">
                           {communityMeta}
                         </span>
+                      ) : null}
+                      {communityConsented && communityEntries.length > 0 ? (
+                        <label className="stage-group-head__filter">
+                          <input
+                            type="checkbox"
+                            checked={onlyReachable}
+                            onChange={(event) =>
+                              setOnlyReachable(event.target.checked)
+                            }
+                          />
+                          {t("console.community.onlyReachable")}
+                        </label>
                       ) : null}
                       {communityConsented && onCommunityRevoke ? (
                         <button
@@ -2450,6 +2480,13 @@ export function ConnectionStage({
                             : t("console.community.ack")}
                         </button>
                       </div>
+                    ) : onlyReachable &&
+                      communityEntries.length > 0 &&
+                      visibleCommunity.length === 0 &&
+                      normalizedQuery === "" ? (
+                      <p className="stage-group-empty">
+                        {t("console.community.onlyReachableEmpty")}
+                      </p>
                     ) : community?.lastError != null &&
                       visibleCommunity.length === 0 ? (
                       <p className="stage-group-empty">

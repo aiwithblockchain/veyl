@@ -766,6 +766,9 @@ export const en: Record<MessageKey, string> = {
   "console.community.closing": "Turning off…",
   "console.community.offline": "Can't fetch public nodes right now; it will retry automatically",
   "console.community.retry": "Retry",
+  "console.community.onlyReachable": "Only reachable",
+  "console.community.onlyReachableEmpty":
+    'No reachable nodes yet. Run a speed test, or turn off "Only reachable".',
   "console.community.meta": "{count} · updated {ago}",
   "console.community.metaStale": "{count} · last updated {ago}",
   "console.community.agoMinutes": "{count} min ago",

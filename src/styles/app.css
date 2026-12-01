@@ -7441,10 +7441,10 @@ details[open] > .settings-fold__summary::before {
   flex-direction: column;
 }
 
-/* 免费标签内两组之间：一条比行分隔更重的发丝线，标题上方留白，界限一眼可见。 */
+/* 免费标签内两组之间：留白 + 一条比行分隔更重的发丝线，标题放大后界限一眼可见。 */
 .stage-node-group + .stage-node-group {
-  margin-top: 12px;
-  padding-top: 4px;
+  margin-top: 20px;
+  padding-top: 8px;
   border-top: 1px solid var(--hair-strong);
 }
 
@@ -7452,12 +7452,13 @@ details[open] > .settings-fold__summary::before {
 .stage-group-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  height: 24px;
-  padding: 0 16px;
-  color: var(--ink-3);
-  font-size: 12px;
-  font-weight: 500;
+  min-height: 32px;
+  padding: 2px 16px 4px;
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .stage-group-head__title {
@@ -7468,6 +7469,27 @@ details[open] > .settings-fold__summary::before {
 .stage-group-head__meta {
   font-size: 11px;
   font-weight: 400;
+  color: var(--ink-3);
+}
+
+/* 「只显示可用」：公开组的列表过滤，不是设置项，跟随组标题一行。 */
+.stage-group-head__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.stage-group-head__filter input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--ink);
+  cursor: pointer;
 }
 
 .stage-group-head__action {
@@ -7478,6 +7500,12 @@ details[open] > .settings-fold__summary::before {
   font: inherit;
   font-size: 11px;
   cursor: pointer;
+}
+
+/* 免费组标题是 14/600，标题右侧动作（关闭）单独压回 12/400；共享类在自定义标签保持原样。 */
+.stage-group-head > .stage-group-head__action {
+  font-size: 12px;
+  font-weight: 400;
 }
 
 .stage-group-head__action:hover:not(:disabled) { color: var(--ink); }
@@ -7785,6 +7813,19 @@ details[open] > .settings-fold__summary::before {
   margin-top: -4px;
   border-radius: 50%;
   background: var(--green);
+}
+
+/* 免费标签两组：行比其它标签紧凑一档（公开组可能上百条），标题与行的层级由字号拉开。 */
+.stage-node-group--free .stage-node {
+  height: 40px;
+  font-size: 13px;
+}
+
+.stage-node-group--free .stage-node__ms { font-size: 12px; }
+
+/* 组标题下直接接内容：组与组之间已经有一条线，第一行不再压一条线。 */
+.stage-node-group--free [role="listbox"] > .stage-node:first-child {
+  border-top: 0;
 }
 
 .stage-node__name {
