@@ -179,8 +179,7 @@ input {
 /* 设置页：同一条版心，并在主区里垂直居中。内容超过一屏时面板封顶、
    内部滚动——直接给 auto 边距会因溢出把顶部裁掉。 */
 .settings-page {
-  width: clamp(400px, 42%, 520px);
-  max-width: 100%;
+  width: min(100%, 560px);
   max-height: min(86vh, 780px);
   margin: auto;
   min-height: 0;
@@ -1047,6 +1046,10 @@ input {
   align-items: center;
   justify-content: space-between;
   gap: 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--hair);
+  border-radius: var(--r-md);
+  background: var(--card);
 }
 
 .settings__label {
