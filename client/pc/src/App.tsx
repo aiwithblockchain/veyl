@@ -12,7 +12,6 @@ import {
   type NodeDelay,
   type Profile,
   type ProfileDetail,
-  type Traffic,
   type TrafficScope,
 } from "./api";
 import { ErrorNote } from "./components/ErrorNote";
@@ -26,7 +25,6 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProfileDetail | null>(null);
   const [connection, setConnection] = useState<ConnectionSnapshot | null>(null);
-  const [traffic, setTraffic] = useState<Traffic | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<CommandError | null>(null);
@@ -96,12 +94,6 @@ export default function App() {
         if (state === "connecting" || state === "connected") {
           setError(null);
         }
-        if (state !== "connected") {
-          setTraffic(null);
-        }
-      }),
-      listen<Traffic>("traffic-changed", (event) => {
-        setTraffic(event.payload);
       }),
       // 配置/同步状态可能在别处被改动（菜单栏、后台刷新）；订阅它们，
       // 界面才不会停在旧数据上。
@@ -322,7 +314,6 @@ export default function App() {
                 detail={detail}
                 busy={busy}
                 connection={connection}
-                traffic={traffic}
                 onRefresh={() => void refresh()}
                 onRename={(name) => activeId && void rename(activeId, name)}
                 onDelete={() => activeId && void remove(activeId)}

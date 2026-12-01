@@ -5,7 +5,6 @@ import type {
   ConnectionSnapshot,
   NodeDelay,
   ProfileDetail as Detail,
-  Traffic,
   TrafficScope,
 } from "../api";
 import { syncLabel } from "./ProfileList";
@@ -14,7 +13,6 @@ type Props = {
   detail: Detail;
   busy: boolean;
   connection: ConnectionSnapshot | null;
-  traffic: Traffic | null;
   onRefresh: () => void;
   onRename: (name: string) => void;
   onDelete: () => void;
@@ -77,13 +75,6 @@ function formatUptime(seconds: number): string {
 }
 
 /** 速率：字节/秒 → B/s / KB/s / MB/s。没有数据时给一条横线。 */
-function formatRate(bytes: number | null | undefined): string {
-  if (bytes == null) return "—";
-  if (bytes < 1024) return `${bytes} B/s`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB/s`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB/s`;
-}
-
 function useUptime(snapshot: ConnectionSnapshot | null): number {
   const base = snapshot?.state === "connected" ? (snapshot.uptime_seconds ?? 0) : 0;
   const startedAt = useRef(Date.now());
@@ -105,7 +96,6 @@ export function ProfileDetail({
   detail,
   busy,
   connection,
-  traffic,
   onRefresh,
   onRename,
   onDelete,
@@ -117,7 +107,7 @@ export function ProfileDetail({
   onSetMode,
   onTestNodes,
 }: Props) {
-  const { profile, nodes, source_label, scope_supported } = detail;
+  const { profile, nodes, scope_supported } = detail;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(profile.name);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -274,13 +264,6 @@ export function ProfileDetail({
           )}
         </div>
 
-        {connected ? (
-          <div className="hero__readout num" aria-label="实时速度">
-            <span>↑ {formatRate(traffic?.up)}</span>
-            <span>↓ {formatRate(traffic?.down)}</span>
-          </div>
-        ) : null}
-
         <button
           type="button"
           className="btn btn--primary"
@@ -424,7 +407,6 @@ export function ProfileDetail({
           ) : (
             <h1 className="detail__title">{profile.name}</h1>
           )}
-          <p className="detail__source num">{source_label}</p>
         </div>
 
         <div className="detail__actions">

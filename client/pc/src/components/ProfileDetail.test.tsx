@@ -6,7 +6,6 @@ import type {
   ConnectionSnapshot,
   NodeDelay,
   ProfileDetail as ProfileDetailData,
-  Traffic,
   TrafficScope,
 } from "../api";
 import { ProfileDetail } from "./ProfileDetail";
@@ -52,7 +51,6 @@ function renderDetail(overrides: {
   connection?: ConnectionSnapshot | null;
   nodeCount?: number;
   scopeSupported?: boolean;
-  traffic?: Traffic | null;
   onConnect?: () => void;
   onDisconnect?: () => void;
   onSwitchNode?: (tag: string) => void;
@@ -66,7 +64,6 @@ function renderDetail(overrides: {
       detail={detail(overrides.nodeCount, overrides.scopeSupported ?? true)}
       busy={false}
       connection={overrides.connection ?? idle}
-      traffic={overrides.traffic ?? null}
       onRefresh={() => {}}
       onRename={() => {}}
       onDelete={() => {}}
@@ -211,16 +208,6 @@ describe("配置详情的连接入口", () => {
       name: "接管方式：Tun 模式",
     }) as HTMLButtonElement;
     expect(chip.disabled).toBe(true);
-  });
-
-  it("已连接时显示实时速率", () => {
-    renderDetail({
-      connection: connected,
-      traffic: { up: 1536, down: 3 * 1024 * 1024, up_total: 100, down_total: 200 },
-    });
-    const readout = screen.getByLabelText("实时速度");
-    expect(readout.textContent).toContain("↑ 1.5 KB/s");
-    expect(readout.textContent).toContain("↓ 3.0 MB/s");
   });
 
   it("测速把每个节点的延迟显示在行里", async () => {

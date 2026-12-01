@@ -420,12 +420,6 @@ input {
   margin: 0;
 }
 
-.detail__source {
-  color: var(--ink-3);
-  font-size: 12px;
-  margin: 4px 0 0;
-}
-
 .detail__actions {
   display: flex;
   gap: 8px;
@@ -740,14 +734,6 @@ input {
 }
 
 /* 实时速率：连接后显示在状态带下方。 */
-.hero__readout {
-  display: flex;
-  gap: 16px;
-  padding-top: 8px;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-
 .hero__label,
 .hero__word {
   display: inline-flex;
