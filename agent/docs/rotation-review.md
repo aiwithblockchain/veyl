@@ -20,7 +20,10 @@
 
 1. **P3-2**：重发 `rotated` 无 nonce，控制面按内容幂等，会多一条 `server.rotated` 审计（观感问题，未改）。
 2. **可选观测**：重发成功（`accept_rotation_report`）时顺手清 `rotate` 健康行，避免「本地已换、确认丢失」自愈后仍红到下一次成功轮换。
-3. **中间态查询**：桌面希望超时后能判断「是否处于轮换中间态」。冻结记录 `PendingRotationReport {port, password, control_port, singbox_version, at_unix}` 只在节点 `state.json`（0600），未对外。若用户批准，可在 `get_status` 增加 `pending_rotation: {port, at_unix} | null`（不含密码）。
+3. **中间态查询（已实现，`66be7b9`）**：`get_status` 顶层 `pending_rotation`（`null` 或 `{port, at_unix}`，不含密码）；共享视图在冻结/确认/回滚/清除时与持久化同步，启动时从磁盘冻结初始化，`get_status` 不锁 `AgentState`。
+   - 冻结期间再调 `rotate_credentials` **不会**返回 `agent_busy`（busy 只挡并发执行）：会开始一次新轮换，旧冻结在拒绝时恢复、成功则被新的一对取代。
+   - 冻结报告有后台自愈：计量 tick（30 秒）与 reannounce 会原样重发，多数情况无需用户操作。
+   - 控制面**没有**轮换中间态：只有 `rotated` 被接受才更新 `node_port` 与 credential；`pending_rotation` 是唯一来源，桌面超时后据此提示并拦住第二次轮换。
 
 ## 3. 真实耗时（dev 节点实测）
 
