@@ -65,6 +65,14 @@ const IP_CERT_RETRY_INTERVAL: Duration = Duration::from_secs(180);
 /// us into the same error every 10 seconds, and the file may be perfectly fine.
 const STATE_READ_RETRY: Duration = Duration::from_secs(30);
 
+/// How long startup waits for an unreadable `state.json` before giving up. A
+/// deterministic failure (wrong owner, a directory in place of the file) never
+/// heals on its own; waiting forever leaves the unit "active" with no node
+/// behind it. Ten minutes is long enough for a transient mount or a fix applied
+/// on the console. Exiting hands the decision to systemd, and the unit's
+/// `StartLimit*` bounds a fast crash loop.
+const STATE_READ_LIMIT: Duration = Duration::from_secs(600);
+
 /// How the n-th consecutive state-file read failure is logged. Same shape as
 /// traffic's state-error limiter: the first says what broke, then one line per
 /// ~30 minutes (60 retries); everything in between stays silent.
@@ -140,7 +148,17 @@ fn terminal_reason(err: &ControlError) -> String {
 /// Load persisted state, keeping the process alive until the file is readable.
 /// Only corruption (a parse error) resets the state and triggers a fresh
 /// enrollment; a permissions/IO error never backs the file up or re-enrolls.
-async fn load_state_or_wait(store: &StateStore, retry: Duration, health: &Health) -> AgentState {
+///
+/// Waiting is bounded by `limit`: a failure that never heals must end in an
+/// error the caller can exit with, not in a process that looks alive while the
+/// node is unreachable.
+async fn load_state_or_wait(
+    store: &StateStore,
+    retry: Duration,
+    limit: Duration,
+    health: &Health,
+) -> Result<AgentState> {
+    let deadline = tokio::time::Instant::now() + limit;
     let mut failures: u32 = 0;
     loop {
         match store.load_or_recover() {
@@ -162,13 +180,26 @@ async fn load_state_or_wait(store: &StateStore, retry: Duration, health: &Health
                     );
                 }
                 health.record_success(HealthKey::IdentityRead, auth::now_unix());
-                return recovered.state;
+                return Ok(recovered.state);
             }
             Err(error) => {
                 failures = failures.saturating_add(1);
                 // 最近一次的错误原文，用来让周期性那条 warn 自带线索。
                 let message = format!("{error:#}");
                 health.record(HealthKey::IdentityRead, auth::now_unix(), &message);
+                if tokio::time::Instant::now() >= deadline {
+                    tracing::error!(
+                        attempts = failures,
+                        limit_secs = limit.as_secs(),
+                        error = %message,
+                        "state file stayed unreadable for the whole wait limit; exiting so systemd can restart the agent"
+                    );
+                    return Err(anyhow::anyhow!(
+                        "state file {} stayed unreadable for {}s: {message}",
+                        store.path().display(),
+                        limit.as_secs()
+                    ));
+                }
                 match state_read_log(failures) {
                     StateReadLog::Error => tracing::error!(
                         error = %message,
@@ -211,7 +242,8 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
     // The same store goes to the rotation engine, which is why the write health
     // is recorded inside `StateStore::save` rather than at each call site.
     let store = StateStore::new(cfg.state_path()).with_health(health.clone());
-    let mut state = load_state_or_wait(&store, STATE_READ_RETRY, health.as_ref()).await;
+    let mut state =
+        load_state_or_wait(&store, STATE_READ_RETRY, STATE_READ_LIMIT, health.as_ref()).await?;
     let restored = state.server_id.is_some() && state.server_token.is_some();
     // Only builds an HTTP client; the metering probe needs it before enrollment.
     let host: Arc<dyn Host> = Arc::new(RealHost::new()?);
@@ -575,8 +607,9 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
             _ = shutdown_signal(&mut sigterm, &mut sigint) => {
                 tracing::info!("shutting down");
                 // systemd sends SIGTERM and then kills the process, so the
-                // last window gets one bounded attempt to reach the disk and a
-                // failing disk must not hold the shutdown open.
+                // last window gets one bounded attempt at the disk. The
+                // timeout bounds only the outer wait: the final save is a
+                // synchronous write, so a hung device still holds the exit.
                 if tokio::time::timeout(Duration::from_secs(10), meter.shutdown_flush())
                     .await
                     .is_err()
@@ -1308,7 +1341,7 @@ mod tests {
 
         let still_waiting = tokio::time::timeout(
             Duration::from_millis(60),
-            load_state_or_wait(&store, retry, &Health::new()),
+            load_state_or_wait(&store, retry, Duration::from_secs(60), &Health::new()),
         )
         .await;
         assert!(
@@ -1326,11 +1359,46 @@ mod tests {
         .unwrap();
         let state = tokio::time::timeout(
             Duration::from_secs(2),
-            load_state_or_wait(&store, retry, &Health::new()),
+            load_state_or_wait(&store, retry, Duration::from_secs(60), &Health::new()),
         )
         .await
-        .expect("continues once the file is readable");
+        .expect("continues once the file is readable")
+        .expect("the readable file is not an error");
         assert_eq!(state.server_id.as_deref(), Some("srv_1"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_state_file_that_never_heals_ends_startup_with_an_error() {
+        let dir = test_dir("state-limit");
+        let path = dir.join("state.json");
+        // A directory in the file's place: unreadable for good, no permissions
+        // needed (root ignores those).
+        std::fs::create_dir(&path).unwrap();
+        let store = StateStore::new(&path);
+        let health = Health::new();
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            // Injected limits keep the test fast; the production pair is
+            // STATE_READ_RETRY / STATE_READ_LIMIT.
+            load_state_or_wait(
+                &store,
+                Duration::from_millis(5),
+                Duration::from_millis(25),
+                &health,
+            ),
+        )
+        .await
+        .expect("the wait limit is enforced in-process, not by exiting");
+
+        assert!(
+            result.is_err(),
+            "a deterministic failure must not wait forever"
+        );
+        assert!(path.exists(), "the unreadable file is left where it is");
+        let read = health_row(&health, HealthKey::IdentityRead);
+        assert!(read.total > 0, "the failures that led here are on record");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1763,7 +1831,14 @@ mod tests {
         let store = StateStore::new(&path);
         let health = Health::new();
 
-        let state = load_state_or_wait(&store, Duration::from_millis(10), &health).await;
+        let state = load_state_or_wait(
+            &store,
+            Duration::from_millis(10),
+            Duration::from_secs(60),
+            &health,
+        )
+        .await
+        .expect("a corrupt file is still a successful read");
         assert_eq!(state, AgentState::default(), "a corrupt file starts over");
 
         let read = health_row(&health, HealthKey::IdentityRead);
@@ -1781,7 +1856,13 @@ mod tests {
         let store = StateStore::new(&path);
         let health = Health::new();
 
-        let _ = load_state_or_wait(&store, Duration::from_millis(10), &health).await;
+        let _ = load_state_or_wait(
+            &store,
+            Duration::from_millis(10),
+            Duration::from_secs(60),
+            &health,
+        )
+        .await;
         let read = health_row(&health, HealthKey::IdentityRead);
         assert_eq!(read.count, 0);
         assert_eq!(read.total, 0);

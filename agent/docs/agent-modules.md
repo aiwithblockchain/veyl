@@ -18,7 +18,7 @@
 | 6 | **端口服务** | `0.0.0.0:32100` TLS 监听；**每个请求（含 `initialize`）前置验 Ed25519 一次性票**；jti 重放集落盘；三个工具：`rotate_credentials`、`upgrade_singbox`、只读 `get_status`；监听端有连接上限与握手超时 | `server.rs`、`auth.rs` | 健康键 `jti_read` / `jti_write`；控制面 `agent.token_issued` 审计 |
 | 7 | **sing-box 生命周期** | 下载并校验 sha256（200 MiB 上限）、写配置、`sing-box check`、写 systemd unit、启停、验活（本机监听 + 出站探测）、安装前在临时副本上预检 `version`（并 `check` 现有配置）、升级与失败回滚（保留 `.bak`） | `singbox.rs`、`host.rs`、`rotation.rs` | 健康键 `singbox_apply`；阶段 `verifying/active` |
 | 8 | **轮换** | 在端口带 30000–30999 内选新端口、生成密码、应用并验活、向控制面确认；任何失败回滚旧配置；`rotated` 报告先冻结在盘上防丢 | `rotation.rs`、`state.rs` | 控制面 `server.rotated` 审计；健康键 `jti_write` |
-| 9 | **观测与自愈** | 健康表 14 键（连续失败 / 累计失败 / 最近成功与失败）、`get_status` 实时快照、文件日志与轮转、敏感信息脱敏、SIGTERM 收尾落盘、依赖 systemd `Restart=on-failure` | `health.rs`、`logging.rs`、`agent.rs` | 运维控制台与桌面 App 的「查看健康」；健康键 `logging` |
+| 9 | **观测与自愈** | 健康表 14 键（连续失败 / 累计失败 / 最近成功与失败）、`get_status` 实时快照、文件日志与轮转（写入与轮转共用 `logging` 行，两者都恢复才转绿）、敏感信息脱敏、SIGTERM 收尾落盘、状态文件等待上限 10 分钟（超时退出交给 systemd）、unit 启动限制（`StartLimitIntervalSec=300` / `StartLimitBurst=5`，只约束快速崩溃循环）、依赖 systemd `Restart=on-failure` | `health.rs`、`logging.rs`、`agent.rs` | 运维控制台与桌面 App 的「查看健康」；健康键 `logging` |
 
 横切模块：
 

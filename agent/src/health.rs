@@ -162,7 +162,7 @@ impl Health {
     /// Record one failure: bump the count, keep only the latest message.
     pub fn record(&self, key: HealthKey, now: u64, error: &str) {
         let message = truncate(&redact_sensitive(error), MAX_ERROR_CHARS);
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = entries.entry(key).or_default();
         entry.count = entry.count.saturating_add(1);
         entry.total = entry.total.saturating_add(1);
@@ -171,11 +171,25 @@ impl Health {
         entry.last_error = message;
     }
 
+    /// Move the failure clocks of an ongoing run without changing anything
+    /// else. A run of failures records once (`count`) and keeps the first
+    /// message; this is how "last failure" stays current for a dashboard
+    /// without turning one incident into dozens of counted failures.
+    pub fn touch_failure(&self, key: HealthKey, now: u64) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        // Never invent an entry: a touch without a preceding `record` would
+        // show a red row with no reason on it.
+        if let Some(entry) = entries.get_mut(&key) {
+            entry.last_at = now;
+            entry.last_failure_at = now;
+        }
+    }
+
     /// Record one success: clear the failure evidence and stamp the success.
     /// "Failure evidence" includes `last_at`, otherwise a dashboard that keys
     /// off it would keep showing red while `count` says zero.
     pub fn record_success(&self, key: HealthKey, now: u64) {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = entries.entry(key).or_default();
         entry.count = 0;
         entry.last_at = 0;
@@ -186,7 +200,7 @@ impl Health {
     /// Every **wired** key in a fixed order, with a zeroed entry for keys that
     /// have not failed. Unwired keys are absent on purpose: see `WIRED`.
     pub fn entries(&self) -> Vec<(HealthKey, HealthEntry)> {
-        let entries = self.entries.lock().unwrap();
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         HealthKey::WIRED
             .iter()
             .map(|key| (*key, entries.get(key).cloned().unwrap_or_default()))
@@ -308,6 +322,42 @@ mod tests {
         assert!(HealthKey::WIRED.contains(&HealthKey::IdentityWrite));
         assert!(HealthKey::WIRED.contains(&HealthKey::StateWrite));
         assert!(HealthKey::WIRED.contains(&HealthKey::TrafficDeduped));
+    }
+
+    #[test]
+    fn touching_a_failure_moves_only_the_clocks() {
+        let health = Health::new();
+        health.record(HealthKey::Logging, 1_000, "write: disk full");
+        health.touch_failure(HealthKey::Logging, 1_030);
+
+        let entry = health
+            .entries()
+            .into_iter()
+            .find(|(key, _)| *key == HealthKey::Logging)
+            .map(|(_, entry)| entry)
+            .unwrap();
+        assert_eq!(
+            entry.count, 1,
+            "one run of failures stays one counted failure"
+        );
+        assert_eq!(entry.total, 1);
+        assert_eq!(entry.last_at, 1_030);
+        assert_eq!(entry.last_failure_at, 1_030);
+        assert_eq!(
+            entry.last_error, "write: disk full",
+            "the reason is not rewritten"
+        );
+
+        // A key that was never recorded stays a zeroed row, not a red one with
+        // no message.
+        health.touch_failure(HealthKey::Report, 2_000);
+        let entry = health
+            .entries()
+            .into_iter()
+            .find(|(key, _)| *key == HealthKey::Report)
+            .map(|(_, entry)| entry)
+            .unwrap();
+        assert_eq!(entry, HealthEntry::default());
     }
 
     #[test]
