@@ -1,5 +1,37 @@
 import type { NodeSummary } from "../agent/protocol";
 import { t } from "../i18n";
+import type { MessageKey } from "../i18n";
+
+/**
+ * 种子名里的中文地区 → 地区码。界面按当前语言显示（`美国 01` / `United States 01`），
+ * 没收录的地区保持原文。
+ */
+const REGION_BY_NAME: Record<string, string> = {
+  中国大陆: "cn",
+  中国: "cn",
+  大陆: "cn",
+  中国香港: "hk",
+  香港: "hk",
+  中国台湾: "tw",
+  台湾: "tw",
+  中国澳门: "mo",
+  澳门: "mo",
+  日本: "jp",
+  美国: "us",
+  新加坡: "sg",
+  英国: "gb",
+  德国: "de",
+  法国: "fr",
+  加拿大: "ca",
+  澳大利亚: "au",
+  澳洲: "au",
+  韩国: "kr",
+};
+
+function localizeCountry(country: string): string {
+  const code = REGION_BY_NAME[country];
+  return code ? t(`labels.region.${code}` as MessageKey) : country;
+}
 
 export function formatLatency(ms: number | null): string {
   return ms === null ? "—" : t("node.latencyMs", { value: Math.round(ms) });
@@ -23,7 +55,7 @@ export function displayNodeNames(
     if (!country) return node.name;
     const next = (counters.get(country) ?? 0) + 1;
     counters.set(country, next);
-    return `${country} ${String(next).padStart(2, "0")}`;
+    return `${localizeCountry(country)} ${String(next).padStart(2, "0")}`;
   });
 }
 

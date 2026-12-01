@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { NodeSummary } from "../agent/protocol";
+import { setLanguage } from "../i18n";
 import { displayNodeNames, formatLatency, nextProbing } from "./nodeList";
+
+afterEach(() => setLanguage("zh"));
 
 function node(id: string, name: string, server = `${id}.example.com`): NodeSummary {
   return {
@@ -59,5 +62,26 @@ describe("节点显示名", () => {
         node("c", "meshflux1 [美国2]"),
       ]),
     ).toEqual(["美国 01", "日本 01", "美国 02"]);
+  });
+
+  it("英文界面按地区标签显示，未收录的地区保持原文", () => {
+    setLanguage("en");
+    expect(
+      displayNodeNames([
+        node("a", "meshflux69 [美国]"),
+        node("b", "meshflux10 [日本]"),
+        node("c", "meshflux1 [火星]"),
+      ]),
+    ).toEqual(["United States 01", "Japan 01", "火星 01"]);
+  });
+
+  it("香港跟随地区标签：中文「中国香港」，英文 Hong Kong", () => {
+    expect(displayNodeNames([node("a", "meshflux69 [香港]")])).toEqual([
+      "中国香港 01",
+    ]);
+    setLanguage("en");
+    expect(displayNodeNames([node("b", "meshflux69 [香港]")])).toEqual([
+      "Hong Kong 01",
+    ]);
   });
 });
