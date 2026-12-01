@@ -4099,9 +4099,37 @@ body[data-resizing] {
   padding: 18px 20px;
 }
 
+/* 邀请码：次要入口 + 自成一组，不与邮箱字段的说明混排 */
+.myservers-login__email {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.myservers-login__referral {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.myservers-login__referral-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .myservers-login__referral-toggle {
   align-self: flex-start;
   font-size: 12px;
+}
+
+/* 可选入口用正文灰；品红只留给真正的文字链接（与节点卡 2026-11-26 同一判断） */
+.settings-link.myservers-login__referral-toggle {
+  color: var(--ink-2);
+}
+
+.settings-link.myservers-login__referral-toggle:hover {
+  color: var(--ink);
 }
 
 .myservers-topup {

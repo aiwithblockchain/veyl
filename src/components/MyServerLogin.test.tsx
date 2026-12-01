@@ -46,25 +46,49 @@ describe("登录弹窗", () => {
 
   it("邀请码默认收起：点「有邀请码？」才出现输入框", () => {
     const { dialog } = setup(vi.fn<StartFn>());
-    expect(within(dialog).queryByLabelText("邀请码（可选）")).toBeNull();
+    expect(within(dialog).queryByLabelText("邀请码")).toBeNull();
 
     const toggle = within(dialog).getByRole("button", { name: "有邀请码？" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);
 
-    expect(within(dialog).getByLabelText("邀请码（可选）")).toBeTruthy();
+    expect(within(dialog).getByLabelText("邀请码")).toBeTruthy();
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("展开邀请码输入框不抢焦点", () => {
+  it("展开后焦点落到邀请码输入框，按钮改为收起", () => {
     const { dialog } = setup(vi.fn<StartFn>());
     const emailInput = within(dialog).getByLabelText("邮箱");
     emailInput.focus();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "有邀请码？" }));
 
-    expect(within(dialog).getByLabelText("邀请码（可选）")).toBeTruthy();
-    expect(document.activeElement).toBe(emailInput);
+    const input = within(dialog).getByLabelText("邀请码");
+    expect(document.activeElement).toBe(input);
+    // 状态要看得出来：展开后同一个按钮变成「收起邀请码」。
+    expect(within(dialog).getByRole("button", { name: "收起邀请码" })).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "有邀请码？" })).toBeNull();
+  });
+
+  it("邮箱说明紧跟邮箱框，邀请码提示不夹在中间", () => {
+    const { dialog } = setup(vi.fn<StartFn>());
+    fireEvent.click(within(dialog).getByRole("button", { name: "有邀请码？" }));
+
+    const emailInput = within(dialog).getByLabelText("邮箱");
+    const emailHint = within(dialog).getByText("发一个 6 位验证码到这个邮箱。");
+    const referralHint = within(dialog).getByText(/各得首充金额的 10%/);
+    const referralInput = within(dialog).getByLabelText("邀请码");
+
+    // 邮箱提示在邮箱框与邀请码入口之间；邀请码提示在邀请码框之后。
+    expect(
+      emailInput.compareDocumentPosition(emailHint) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      emailHint.compareDocumentPosition(referralInput) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      referralInput.compareDocumentPosition(referralHint) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("邀请码只随验证码提交，不随发码提交；切步骤再退回仍保留", async () => {
@@ -73,7 +97,7 @@ describe("登录弹窗", () => {
     const { dialog } = setup(onStart, onVerify);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "有邀请码？" }));
-    fireEvent.change(within(dialog).getByLabelText("邀请码（可选）"), {
+    fireEvent.change(within(dialog).getByLabelText("邀请码"), {
       target: { value: " ref_abc234de " },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "发送验证码" }));
@@ -89,7 +113,7 @@ describe("登录弹窗", () => {
 
     fireEvent.click(within(dialog).getByRole("button", { name: "换一个邮箱" }));
     await waitFor(() => {
-      const input = within(dialog).getByLabelText("邀请码（可选）") as HTMLInputElement;
+      const input = within(dialog).getByLabelText("邀请码") as HTMLInputElement;
       expect(input.value).toBe(" ref_abc234de ");
     });
   });

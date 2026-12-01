@@ -223,12 +223,14 @@ UPDATE accounts SET referral_settled_at = ? WHERE id = ? AND referral_settled_at
 
 #### 7.3.1 填写邀请码（`MyServerLogin.tsx`，第一步「邮箱」）
 
-- 位置：邮箱输入框下方，一行**文字按钮**「有邀请码？」（`settings-link` 样式），默认收起；
-- 点击后在邮箱与操作按钮之间展开一个输入框，label「邀请码（可选）」，placeholder `ref_xxxxxxxx`；
-- 展开后不再自动收起（避免用户填完又消失）；切到验证码步骤再退回邮箱，已填内容保留；
+- 位置：邮箱输入框**和它的说明之后**，一行**文字按钮**「有邀请码？」（`settings-link` + `--ink-2`），默认收起；
+- 点击后在按钮下方展开输入框，label「邀请码」，placeholder `ref_xxxxxxxx`，紧跟一行 12px 说明；同一个按钮变成「收起邀请码」；
+- 展开时焦点直接落到邀请码输入框（用户点这个按钮就是为了填码）；收起不自动发生，切到验证码步骤再退回邮箱，已填内容保留；
+- **说明分组**：邮箱说明紧跟邮箱框（6px），邀请码说明紧跟邀请码框（6px），两组之间留 10px——两句说明不能连成一段；
+- **颜色**：可选入口用正文灰 `--ink-2`（hover `--ink`），不用 `--link` 品红；品红只留给真正的文字链接，否则在单色表单里会读成报错，还会压过主按钮；
 - **只在 `my_server_login_verify` 时随请求提交**，不放进发码请求；
 - 客户端只做 `trim()` 和 32 字符上限，不做格式校验——填错由服务端静默忽略，不阻断登录；
-- 无障碍：按钮带 `aria-expanded`，输入框有 `<label>` 关联；展开时焦点不强制跳转，用户自己点。
+- 无障碍：按钮带 `aria-expanded` + `aria-controls`，输入框有 `<label>` 关联。
 
 #### 7.3.2 展示自己的邀请码（`AccountSurface.tsx`）
 
@@ -244,7 +246,8 @@ UPDATE accounts SET referral_settled_at = ? WHERE id = ? AND referral_settled_at
 | key | 中文 | English |
 |---|---|---|
 | `referral.loginToggle` | 有邀请码？ | Have an invite code? |
-| `referral.loginLabel` | 邀请码（可选） | Invite code (optional) |
+| `referral.loginToggleOpen` | 收起邀请码 | Hide invite code |
+| `referral.loginLabel` | 邀请码 | Invite code |
 | `referral.loginPlaceholder` | `ref_xxxxxxxx` | `ref_xxxxxxxx` |
 | `referral.loginHint` | 你和邀请你的好友各得首充金额的 10%，单边最高 $3 | You and your friend each get 10% of the first top-up, up to $3 each |
 | `referral.own.title` | 邀请码 | Invite code |
@@ -256,7 +259,8 @@ UPDATE accounts SET referral_settled_at = ? WHERE id = ? AND referral_settled_at
 
 #### 7.3.4 界面测试要点
 
-- 登录第一步默认看不到输入框；点「有邀请码？」后出现，且焦点行为不变；
+- 登录第一步默认看不到输入框；点「有邀请码？」后出现，按钮变为「收起邀请码」，焦点落在邀请码框；
+- 邮箱说明在邮箱框与邀请码入口之间，邀请码说明在邀请码框之后——两句不连成一段；
 - 填了码、切到验证码步骤、再退回邮箱，码仍在；
 - 不填码登录 → 请求体不带该字段（或为空），与现行为一致；
 - 账户面板：有码时显示并可复制，2 秒后恢复「复制」；无码时整块不渲染；
@@ -413,3 +417,16 @@ UPDATE accounts SET referral_settled_at = ? WHERE id = ? AND referral_settled_at
 | 只有全局开关 | 增加日/月预算上限（阶段 5a） |
 
 代码侧同时收掉：被推荐人写账失败不再抛 5xx、补 3 个未测分支、契约汇总格措辞。
+
+### 第四轮（界面复核，2026-12-01）
+
+登录弹层截图复核后发现四个问题，已改（§7.3.1 同步更新）：
+
+| 问题 | 处置 |
+|---|---|
+| 两句说明连成一段：「发 6 位验证码」与「各得首充 10%」并排，读成一条 | 邮箱说明移回邮箱框正下方，邀请码说明跟着邀请码框，各自 6px、组间 10px |
+| 展开后按钮文案不变，看不出是开关、也收不回去 | 展开态文案改为「收起邀请码」 |
+| 品红下划线读成报错，还压过主按钮 | 可选入口改 `--ink-2`，hover `--ink`；与节点卡 2026-11-26 同一判断 |
+| 展开后还要再点一次输入框 | 展开时焦点直接落到邀请码框 |
+
+标签去掉「（可选）」：入口默认收起本身就说明可选。

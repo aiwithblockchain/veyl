@@ -159,6 +159,12 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
   const [reRegistering, setReRegistering] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const busyRef = useRef(false);
+  const referralInput = useRef<HTMLInputElement>(null);
+
+  // 展开后直接把光标放进邀请码输入框，省掉一次点击。
+  useEffect(() => {
+    if (referralOpen) referralInput.current?.focus();
+  }, [referralOpen]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -290,52 +296,58 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
 
         {step === "email" ? (
           <form className="myservers__login-form myservers-login__body" onSubmit={sendCode}>
-            <label className="myservers__field">
-              <span>{tr("login.email")}</span>
-              <input
-                type="email"
-                value={email}
-                autoFocus
-                placeholder="you@example.com"
-                disabled={busy}
-                onChange={(event) => setEmail(event.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              className="settings-link myservers-login__referral-toggle"
-              aria-expanded={referralOpen}
-              onClick={() => setReferralOpen((value) => !value)}
-            >
-              {tr("referral.loginToggle")}
-            </button>
-            {referralOpen ? (
-              <>
-                <label className="myservers__field">
-                  <span>{tr("referral.loginLabel")}</span>
-                  <input
-                    value={referral}
-                    maxLength={32}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder={tr("referral.loginPlaceholder")}
-                    disabled={busy}
-                    onChange={(event) => setReferral(event.target.value)}
-                  />
-                </label>
-                <p className="myservers__hint">{tr("referral.loginHint")}</p>
-              </>
-            ) : null}
-            {error ? (
-              <>
-                <p className="myservers__error" role="alert">
-                  {error.message}
-                </p>
-                {error.hint ? <p className="myservers__hint">{error.hint}</p> : null}
-              </>
-            ) : (
-              <p className="myservers__hint">{tr("login.sendHint")}</p>
-            )}
+            <div className="myservers-login__email">
+              <label className="myservers__field">
+                <span>{tr("login.email")}</span>
+                <input
+                  type="email"
+                  value={email}
+                  autoFocus
+                  placeholder="you@example.com"
+                  disabled={busy}
+                  onChange={(event) => setEmail(event.target.value)}
+                />
+              </label>
+              {error ? (
+                <>
+                  <p className="myservers__error" role="alert">
+                    {error.message}
+                  </p>
+                  {error.hint ? <p className="myservers__hint">{error.hint}</p> : null}
+                </>
+              ) : (
+                <p className="myservers__hint">{tr("login.sendHint")}</p>
+              )}
+            </div>
+            <div className="myservers-login__referral">
+              <button
+                type="button"
+                className="settings-link myservers-login__referral-toggle"
+                aria-expanded={referralOpen}
+                aria-controls="myservers-login-referral"
+                onClick={() => setReferralOpen((value) => !value)}
+              >
+                {referralOpen ? tr("referral.loginToggleOpen") : tr("referral.loginToggle")}
+              </button>
+              {referralOpen ? (
+                <div id="myservers-login-referral" className="myservers-login__referral-field">
+                  <label className="myservers__field">
+                    <span>{tr("referral.loginLabel")}</span>
+                    <input
+                      ref={referralInput}
+                      value={referral}
+                      maxLength={32}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={tr("referral.loginPlaceholder")}
+                      disabled={busy}
+                      onChange={(event) => setReferral(event.target.value)}
+                    />
+                  </label>
+                  <p className="myservers__hint">{tr("referral.loginHint")}</p>
+                </div>
+              ) : null}
+            </div>
             <div className="myservers__login-actions">
               <button
                 type="submit"

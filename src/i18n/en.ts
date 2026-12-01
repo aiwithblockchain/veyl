@@ -1058,7 +1058,8 @@ export const en: Record<MessageKey, string> = {
   "account.recoverFailed":
     "This step didn't finish. Check your network and try again; your account and servers are intact.",
   "referral.loginToggle": "Have an invite code?",
-  "referral.loginLabel": "Invite code (optional)",
+  "referral.loginToggleOpen": "Hide invite code",
+  "referral.loginLabel": "Invite code",
   "referral.loginPlaceholder": "ref_xxxxxxxx",
   "referral.loginHint":
     "You and your friend each get 10% of the first top-up, up to $3 each",
