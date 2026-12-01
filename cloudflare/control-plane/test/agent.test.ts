@@ -368,7 +368,7 @@ describe("POST /v1/agent/enroll", () => {
     expect(db.rows("servers")[0].destroyed_at).toBeNull();
   });
 
-  it("来源 IPv6 与 ipv4/ipv6 都不符：403，日志带地址族与两侧地址", async () => {
+  it("来源 IPv6 与 ipv4/ipv6 都不符：403，日志带来源与两侧地址", async () => {
     const db = new FakeD1();
     const env = await envWith(db, await signingJwk());
     seedServer(db);
