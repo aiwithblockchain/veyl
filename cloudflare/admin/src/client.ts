@@ -142,6 +142,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     if (key === "state_write") return "状态文件写入";
     if (key === "identity_read") return "身份文件读取";
     if (key === "identity_write") return "身份文件写入";
+    if (key === "enroll") return "入网登记";
     if (key === "logging") return "日志文件";
     if (key === "singbox_apply") return "配置应用";
     if (key === "rotate") return "轮换";

@@ -32,8 +32,13 @@ use crate::{start_agent_with_certs, AgentHandle};
 /// Production builds compile the control plane's Ed25519 public key in.
 const BUILTIN_SIGNER_PUBKEY: Option<&str> = option_env!("VEYL_AGENT_SIGNER_PUBKEY");
 
-/// How long to wait before touching the control plane again after a 409.
-const TERMINAL_BACKOFF: Duration = Duration::from_secs(600);
+/// How long to wait before touching the control plane again after an answer a
+/// quick retry cannot change: 409 (token spent / server destroyed), 403 (IP
+/// binding or token rejected) and 404 (the control plane does not know this
+/// enrollment token: the server was destroyed or cleaned up, or the token is
+/// wrong). Retrying every few seconds only burns requests and buries the cause
+/// in log noise.
+const LONG_BACKOFF: Duration = Duration::from_secs(600);
 
 /// A leaf that still needs replacing (or is inside the 30-day renewal window)
 /// is re-requested this often; a failed round never stops the node serving
@@ -340,6 +345,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         &mut state,
         &store,
         enroll_request.as_ref().map(|req| req.csr_b64()),
+        health.as_ref(),
     )
     .await?;
     let Enrolled {
@@ -1014,14 +1020,56 @@ fn finish_enrollment(enrollment: Enrollment) -> Enrolled {
     }
 }
 
+fn status_of(err: &ControlError) -> Option<u16> {
+    match err {
+        ControlError::Status { status, .. } => Some(*status),
+        ControlError::Transport(_) | ControlError::Decode(_) => None,
+    }
+}
+
+/// The operator-facing line for an answer that a quick retry cannot change.
+/// The control-plane log carries the client IP and address family on a 403, so
+/// point at it instead of duplicating those fields here.
+fn log_enroll_long_backoff(e: &ControlError) {
+    let reason = terminal_reason(e);
+    match status_of(e) {
+        Some(403) => tracing::error!(
+            status = 403,
+            reason = %reason,
+            retry_in_secs = LONG_BACKOFF.as_secs(),
+            "the control plane rejected enrollment (IP binding or token); see its log for origin/family; retrying in 10 minutes"
+        ),
+        Some(404) => tracing::error!(
+            status = 404,
+            reason = %reason,
+            retry_in_secs = LONG_BACKOFF.as_secs(),
+            "the control plane does not know this enrollment token (the server was destroyed or cleaned up); this node cannot heal itself and should be rebuilt; retrying in 10 minutes"
+        ),
+        Some(409) => tracing::error!(
+            status = 409,
+            reason = %reason,
+            retry_in_secs = LONG_BACKOFF.as_secs(),
+            "enrollment returned 409: the token expired or the server was destroyed; rebuild this node; retrying in 10 minutes"
+        ),
+        _ => tracing::error!(
+            reason = %reason,
+            retry_in_secs = LONG_BACKOFF.as_secs(),
+            "enrollment returned a terminal answer; retrying in 10 minutes"
+        ),
+    }
+}
+
 async fn ensure_identity(
     cfg: &AgentConfig,
-    plane: &ControlPlane,
+    plane: &dyn EnrollApi,
     state: &mut AgentState,
     store: &StateStore,
     csr_b64: Option<&str>,
+    health: &Health,
 ) -> Result<Enrolled> {
     if let (Some(id), Some(token)) = (&state.server_id, &state.server_token) {
+        // Nothing was requested this process, so nothing is stamped: a success
+        // here would be green for a request that never happened.
         return Ok(Enrolled {
             server_id: id.clone(),
             server_token: token.clone(),
@@ -1035,16 +1083,23 @@ async fn ensure_identity(
         bail!("not enrolled and no enrollment_token in the config");
     };
 
-    // A 409 is terminal for this token: it was already consumed, its TTL
-    // expired, or the server was destroyed. Retrying quickly (and letting
-    // systemd restart every 10 s) only burns requests, so back off for 10
-    // minutes and say what the operator has to do.
+    // Two shapes of long backoff, deliberately different:
+    // - 409 is terminal for this token (spent, expired, destroyed): the first
+    //   answer already decides it, so wait 10 minutes immediately.
+    // - 403 (IP binding rejected) and 404 (the control plane does not know the
+    //   token: the server was destroyed or cleaned up) take one round of three
+    //   quick retries first, then the same 10-minute wait. Do not merge the
+    //   two paths: moving 409 into the round would burn three doomed requests,
+    //   and moving 403/404 out of it would drop the retry that a transient
+    //   race can still resolve.
+    // 429/5xx/transport keep the short exponential retry.
     let mut backoff = ENROLL_BACKOFF_START;
     'enroll: loop {
-        let mut last = String::new();
+        let mut last: Option<ControlError> = None;
         for attempt in 1..=3 {
             match plane.enroll(enrollment_token, csr_b64).await {
                 Ok(enrollment) => {
+                    health.record_success(HealthKey::Enroll, auth::now_unix());
                     tracing::info!(
                         server_id = %enrollment.server_id,
                         port = enrollment.desired.port,
@@ -1059,35 +1114,71 @@ async fn ensure_identity(
                     apply_enrollment(state, store, &enrollment);
                     return Ok(finish_enrollment(enrollment));
                 }
-                Err(e) if is_terminal_control_error(&e) => {
-                    tracing::error!(
-                        status = 409,
-                        reason = %terminal_reason(&e),
-                        error = %e,
-                        "enrollment returned 409: the token expired or the server was destroyed; rebuild this node; retrying in 10 minutes"
-                    );
-                    tokio::time::sleep(TERMINAL_BACKOFF).await;
-                    continue 'enroll;
-                }
                 Err(e) => {
-                    last = redact_sensitive(&e.to_string());
-                    tracing::warn!(attempt, error = %last, "enrollment failed");
+                    // One record per failed request: the row counts failed
+                    // enroll requests since the last success.
+                    health.record(HealthKey::Enroll, auth::now_unix(), &format!("enroll: {e}"));
+                    if is_terminal_control_error(&e) {
+                        log_enroll_long_backoff(&e);
+                        tokio::time::sleep(LONG_BACKOFF).await;
+                        continue 'enroll;
+                    }
+                    let message = redact_sensitive(&e.to_string());
+                    tracing::warn!(attempt, error = %message, "enrollment failed");
                     if attempt < 3 {
                         tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
                     }
+                    last = Some(e);
                 }
             }
+        }
+        // The round of quick retries is spent. 403/404 will not change on a
+        // short timescale, so pay the long wait and say why.
+        if let Some(e) = last
+            .as_ref()
+            .filter(|e| matches!(status_of(e), Some(403 | 404)))
+        {
+            log_enroll_long_backoff(e);
+            tokio::time::sleep(LONG_BACKOFF).await;
+            continue 'enroll;
         }
         // A cold node has no certificate and no token; exiting would leave
         // systemd to crash-loop it. Back off and keep trying while the control
         // plane is unreachable.
+        let message = last
+            .as_ref()
+            .map(|e| redact_sensitive(&e.to_string()))
+            .unwrap_or_default();
         tracing::error!(
-            error = %last,
+            error = %message,
             retry_in_secs = backoff.as_secs(),
             "enrollment failed; the node keeps retrying"
         );
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(ENROLL_BACKOFF_MAX);
+    }
+}
+
+/// The one control-plane call the enrollment loop makes. A narrow seam so tests
+/// can drive the documented outcomes (fresh, re-enroll, expired, destroyed,
+/// 403, 404, 429) without a network or a running control plane.
+#[async_trait::async_trait]
+pub(crate) trait EnrollApi: Send + Sync {
+    async fn enroll(
+        &self,
+        token: &str,
+        csr_b64: Option<&str>,
+    ) -> std::result::Result<Enrollment, ControlError>;
+}
+
+#[async_trait::async_trait]
+impl EnrollApi for ControlPlane {
+    async fn enroll(
+        &self,
+        token: &str,
+        csr_b64: Option<&str>,
+    ) -> std::result::Result<Enrollment, ControlError> {
+        ControlPlane::enroll(self, token, csr_b64).await
     }
 }
 
@@ -1399,6 +1490,338 @@ mod tests {
         assert!(path.exists(), "the unreadable file is left where it is");
         let read = health_row(&health, HealthKey::IdentityRead);
         assert!(read.total > 0, "the failures that led here are on record");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A config that only carries what `ensure_identity` reads.
+    fn enroll_config(dir: &Path) -> AgentConfig {
+        let path = dir.join("agent.json");
+        std::fs::write(
+            &path,
+            // secret-scan:allow 测试夹具
+            br#"{"control_plane_url":"https://cp.example.com","enrollment_token":"enr_test"}"#,
+        )
+        .unwrap();
+        AgentConfig::load(&path).unwrap()
+    }
+
+    /// Scripted `EnrollApi`: one outcome per request, and the paused-clock time
+    /// each request was made at, so backoff lengths are measurable.
+    struct ScriptedEnroll {
+        outcomes: Mutex<std::collections::VecDeque<std::result::Result<Enrollment, ControlError>>>,
+        calls: Mutex<Vec<tokio::time::Instant>>,
+    }
+
+    impl ScriptedEnroll {
+        fn new(outcomes: Vec<std::result::Result<Enrollment, ControlError>>) -> Self {
+            Self {
+                outcomes: Mutex::new(outcomes.into()),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+
+        fn calls_at(&self) -> Vec<tokio::time::Instant> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl EnrollApi for ScriptedEnroll {
+        async fn enroll(
+            &self,
+            _token: &str,
+            _csr_b64: Option<&str>,
+        ) -> std::result::Result<Enrollment, ControlError> {
+            self.calls.lock().unwrap().push(tokio::time::Instant::now());
+            match self.outcomes.lock().unwrap().pop_front() {
+                Some(outcome) => outcome,
+                None => Err(ControlError::Transport(
+                    "no more scripted enroll outcomes".into(),
+                )),
+            }
+        }
+    }
+
+    fn enroll_status(status: u16, reason: &str) -> ControlError {
+        ControlError::Status {
+            status,
+            body: format!(r#"{{"ok":false,"reason":"{reason}"}}"#),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cold_node_enrolls_once() {
+        let dir = test_dir("enroll-fresh");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![Ok(enrollment())]);
+        let mut state = AgentState::default();
+
+        let enrolled = ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("a 200 enroll completes startup");
+        assert_eq!(enrolled.server_id, "srv_1");
+        assert_eq!(plane.call_count(), 1);
+        assert_eq!(state.server_token.as_deref(), Some("agt_secret"));
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.count, 0);
+        assert_eq!(row.total, 0);
+        assert!(row.last_ok_at > 0, "a request succeeded in this process");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restored_identity_makes_no_request_and_stays_unmeasured() {
+        let dir = test_dir("enroll-restored");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![]);
+        let mut state = AgentState {
+            server_id: Some("srv_1".into()),
+            server_token: Some("agt_secret".into()), // secret-scan:allow 测试夹具
+            ..AgentState::default()
+        };
+
+        let enrolled = ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("a restored identity starts without the control plane");
+        assert_eq!(enrolled.server_id, "srv_1");
+        assert_eq!(plane.call_count(), 0, "no request is worth making");
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.total, 0);
+        assert_eq!(row.count, 0);
+        assert_eq!(
+            row.last_ok_at, 0,
+            "no request this process, so no success stamp"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_lost_its_token_re_enrolls() {
+        let dir = test_dir("enroll-reenroll");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![Ok(enrollment())]);
+        // The id survived, the token did not: this is the re-enroll path.
+        let mut state = AgentState {
+            server_id: Some("srv_1".into()),
+            ..AgentState::default()
+        };
+
+        let enrolled = ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("re-enrollment issues a new token");
+        assert_eq!(plane.call_count(), 1);
+        assert_eq!(enrolled.server_token, "agt_secret");
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.count, 0);
+        assert!(row.last_ok_at > 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_409_waits_ten_minutes_before_asking_again() {
+        let dir = test_dir("enroll-expired");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![Err(enroll_status(409, "expired")), Ok(enrollment())]);
+        let mut state = AgentState::default();
+
+        let enrolled = ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("the loop keeps retrying instead of giving up");
+        assert_eq!(enrolled.server_id, "srv_1");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 2);
+        assert!(
+            times[1] - times[0] >= Duration::from_secs(600),
+            "a 409 is terminal for the token: only a long wait makes sense"
+        );
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.total, 1, "the failed request is on record");
+        assert_eq!(
+            row.count, 0,
+            "the later success clears the consecutive count"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_destroyed_server_keeps_retrying_at_the_long_interval() {
+        let dir = test_dir("enroll-destroyed");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(enroll_status(409, "destroyed")),
+            Err(enroll_status(409, "destroyed")),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("a destroyed server still retries; the operator decides");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 3);
+        assert!(times[1] - times[0] >= Duration::from_secs(600));
+        assert!(times[2] - times[1] >= Duration::from_secs(600));
+        assert_eq!(health_row(&health, HealthKey::Enroll).total, 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_429_keeps_the_short_retry() {
+        let dir = test_dir("enroll-429");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(enroll_status(429, "rate_limited")),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("the second attempt succeeds");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 2);
+        let waited = times[1] - times[0];
+        assert!(waited >= Duration::from_secs(2));
+        assert!(
+            waited < Duration::from_secs(60),
+            "429 is a quick retry, far below the long backoff"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_round_of_transport_errors_ends_with_the_round_backoff() {
+        let dir = test_dir("enroll-5xx");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(ControlError::Transport("connection refused".into())),
+            Err(enroll_status(503, "unavailable")),
+            Err(ControlError::Transport("connection reset".into())),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("the next round succeeds");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 4, "three retries in the round, then a new one");
+        assert!(
+            times[2] - times[0] < Duration::from_secs(60),
+            "retries inside a round use the short steps"
+        );
+        assert!(
+            times[3] - times[2] >= Duration::from_secs(60),
+            "the round backoff starts at ENROLL_BACKOFF_START"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_enroll_error_body_never_keeps_a_token_in_the_health_row() {
+        let dir = test_dir("enroll-redact");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![Err(ControlError::Status {
+            status: 409,
+            // secret-scan:allow 测试夹具
+            body: r#"{"reason":"agt_SUPERSECRET"}"#.into(),
+        })]);
+        let mut state = AgentState::default();
+
+        // The 409 sleeps for the long backoff; the paused clock jumps to this
+        // timeout first, so the row can be read without waiting.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(1),
+            ensure_identity(&cfg, &plane, &mut state, &store, None, &health),
+        )
+        .await;
+
+        let row = health_row(&health, HealthKey::Enroll);
+        assert_eq!(row.count, 1);
+        assert!(row.last_error.contains("409"));
+        assert!(
+            !row.last_error.contains("agt_SUPERSECRET"),
+            "a token echoed in the error body must be redacted: {}",
+            row.last_error
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_403_waits_ten_minutes_before_the_next_round() {
+        let dir = test_dir("enroll-403");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(enroll_status(403, "origin_ip_mismatch")),
+            Err(enroll_status(403, "origin_ip_mismatch")),
+            Err(enroll_status(403, "origin_ip_mismatch")),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("the node keeps trying");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 4, "three quick retries, then a new round");
+        assert!(
+            times[2] - times[0] < Duration::from_secs(60),
+            "the retries inside a round stay quick"
+        );
+        assert!(
+            times[3] - times[2] >= Duration::from_secs(600),
+            "a rejected origin cannot fix itself in seconds"
+        );
+        assert_eq!(health_row(&health, HealthKey::Enroll).total, 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_404_waits_ten_minutes_before_the_next_round() {
+        let dir = test_dir("enroll-404");
+        let cfg = enroll_config(&dir);
+        let store = StateStore::new(dir.join("state.json"));
+        let health = Health::new();
+        let plane = ScriptedEnroll::new(vec![
+            Err(enroll_status(404, "unknown_token")),
+            Err(enroll_status(404, "unknown_token")),
+            Err(enroll_status(404, "unknown_token")),
+            Ok(enrollment()),
+        ]);
+        let mut state = AgentState::default();
+
+        ensure_identity(&cfg, &plane, &mut state, &store, None, &health)
+            .await
+            .expect("an old control plane does not stop the node");
+        let times = plane.calls_at();
+        assert_eq!(times.len(), 4);
+        assert!(times[2] - times[0] < Duration::from_secs(60));
+        assert!(
+            times[3] - times[2] >= Duration::from_secs(600),
+            "404 means the control plane does not know this enrollment token, not that it is slow"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

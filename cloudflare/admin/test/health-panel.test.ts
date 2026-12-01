@@ -519,6 +519,13 @@ describe("查看健康面板", () => {
           state_write: { count: 0, last_ok_at: 1_794_999_982 },
           identity_read: { count: 0, last_ok_at: 1_794_999_982 },
           identity_write: { count: 0, last_ok_at: 1_794_999_982 },
+          enroll: {
+            count: 2,
+            last_at: 1_794_999_940,
+            last_error: "enroll: control-plane HTTP 429",
+            // 成功早于失败：count>0 时不会再有更晚的成功（成功会清零）。
+            last_ok_at: 1_794_999_900,
+          },
           traffic_deduped: {
             count: 1,
             last_at: 1_794_999_940,
@@ -544,6 +551,9 @@ describe("查看健康面板", () => {
     expect(text).toContain("状态文件写入");
     expect(text).toContain("身份文件读取");
     expect(text).toContain("身份文件写入");
+    // 入网键有中文标签，不回落成原始 key（错误原文里会出现 "enroll:"，所以按标签行断言）。
+    expect(labels).toContain("入网登记");
+    expect(labels).not.toContain("enroll");
     expect(text).toContain("正常 · 18 秒前");
     expect(text).toContain("上报被去重");
     expect(text).toContain("连续失败 1 次 · 最近错误：seq 1 已入账");

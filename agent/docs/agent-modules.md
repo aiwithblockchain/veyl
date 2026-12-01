@@ -10,7 +10,7 @@
 
 | # | 模块 | 负责什么 | 代码 | 外部可见信号 |
 |---|---|---|---|---|
-| 1 | **入网与身份** | 用 enrollment token 换长期 `server_token`；`state.json` 原子落盘（0600）；丢状态后重入网（已激活机器不因过期销毁，重入网要求 `CF-Connecting-IP` 与 `servers.ip` 一致）；每次重入网换发新 token、旧的立即失效 | `agent.rs`、`state.rs`、`control.rs` | 控制面 `enroll.ok` / `agent.re_enrolled` 审计；健康键 `identity_read` / `identity_write` / `agent_auth` |
+| 1 | **入网与身份** | 用 enrollment token 换长期 `server_token`；`state.json` 原子落盘（0600）；丢状态后重入网（已激活机器不因过期销毁，重入网要求 `CF-Connecting-IP` 与 `servers.ip` 一致）；每次重入网换发新 token、旧的立即失效；403/404/409 一轮快重试后改 10 分钟长退避 | `agent.rs`、`state.rs`、`control.rs` | 控制面 `enroll.ok` / `agent.re_enrolled` 审计；健康键 `identity_read` / `identity_write` / `enroll` / `agent_auth` |
 | 2 | **期望状态** | 启动与升级时拉 desired-state（端口、密码、sing-box 版本与 sha256）；离线时用本地快照继续服务；版本/哈希不一致显式失败，不静默跑旧版 | `control.rs`、`state.rs`、`agent.rs` | 阶段上报 `installing/verifying/active/failed` |
 | 3 | **计量** | 专用 nft 表 `veyl_meter` 统计出站字节；每 30 秒读一次；每 300 秒落盘；`seq` 去重；冷启动基线（宁可少算不重复算）；损坏状态文件隔离 | `traffic.rs` | 健康键 `nft_read`、`state_read` / `state_write`；计量层 `rebuilds` / `quarantines` |
 | 4 | **上报** | 256 MB 或 30 分钟空闲窗口上报；`pending_attempt` 先落盘再发（响应丢失可原样重发）；处理 `deduped` 回执；阶段上报与失败日志摘要（最后 30 行） | `traffic.rs`、`control.rs` | 健康键 `report` / `traffic_deduped` / `agent_auth` |
@@ -18,7 +18,7 @@
 | 6 | **端口服务** | `0.0.0.0:32100` TLS 监听；**每个请求（含 `initialize`）前置验 Ed25519 一次性票**；jti 重放集落盘；三个工具：`rotate_credentials`、`upgrade_singbox`、只读 `get_status`；监听端有连接上限与握手超时 | `server.rs`、`auth.rs` | 健康键 `jti_read` / `jti_write`；控制面 `agent.token_issued` 审计 |
 | 7 | **sing-box 生命周期** | 下载并校验 sha256（200 MiB 上限）、写配置、`sing-box check`、写 systemd unit、启停、验活（本机监听 + 出站探测）、安装前在临时副本上预检 `version`（并 `check` 现有配置）、升级与失败回滚（保留 `.bak`） | `singbox.rs`、`host.rs`、`rotation.rs` | 健康键 `singbox_apply`；阶段 `verifying/active` |
 | 8 | **轮换** | 在端口带 30000–30999 内选新端口、生成密码、应用并验活、向控制面确认；任何失败回滚旧配置；`rotated` 报告先冻结在盘上防丢 | `rotation.rs`、`state.rs` | 控制面 `server.rotated` 审计；健康键 `jti_write` |
-| 9 | **观测与自愈** | 健康表 14 键（连续失败 / 累计失败 / 最近成功与失败）、`get_status` 实时快照、文件日志与轮转（写入与轮转共用 `logging` 行，两者都恢复才转绿）、敏感信息脱敏、SIGTERM 收尾落盘、状态文件等待上限 10 分钟（超时退出交给 systemd）、unit 启动限制（`StartLimitIntervalSec=300` / `StartLimitBurst=5`，只约束快速崩溃循环）、依赖 systemd `Restart=on-failure` | `health.rs`、`logging.rs`、`agent.rs` | 运维控制台与桌面 App 的「查看健康」；健康键 `logging` |
+| 9 | **观测与自愈** | 健康表 15 键（连续失败 / 累计失败 / 最近成功与失败）、`get_status` 实时快照、文件日志与轮转（写入与轮转共用 `logging` 行，两者都恢复才转绿）、敏感信息脱敏、SIGTERM 收尾落盘、状态文件等待上限 10 分钟（超时退出交给 systemd）、unit 启动限制（`StartLimitIntervalSec=300` / `StartLimitBurst=5`，只约束快速崩溃循环）、依赖 systemd `Restart=on-failure` | `health.rs`、`logging.rs`、`agent.rs` | 运维控制台与桌面 App 的「查看健康」；健康键 `logging` |
 
 横切模块：
 
@@ -38,7 +38,7 @@
 
 | 模块 | 健康键 |
 |---|---|
-| 入网与身份 | `identity_read`、`identity_write`、`agent_auth` |
+| 入网与身份 | `identity_read`、`identity_write`、`enroll`、`agent_auth` |
 | 期望状态 / 配置 | `singbox_apply` |
 | 计量 | `nft_read`、`state_read`、`state_write` |
 | 上报 | `report`、`traffic_deduped` |
@@ -60,7 +60,7 @@
 
 | 模块 | 已有统计 | 缺什么 | 建议优先级 |
 |---|---|---|---|
-| 入网与身份 | `identity_read` / `identity_write`、`agent_auth`；控制面 `enroll.ok` / `agent.re_enrolled` 审计 | 启动期 enroll 失败次数与最近错误、重入网次数 | 中 |
+| 入网与身份 | `identity_read` / `identity_write`、`enroll`、`agent_auth`；控制面 `enroll.ok` / `agent.re_enrolled` 审计 | 已覆盖：enroll/重入网的失败次数与最近错误、一轮内快速重试的计数、403/404/409 长退避 | 已完成（2026-12-01） |
 | 期望状态 | `desired`（拉取失败/成功）、`singbox_apply`（含下载与 sha 校验、应用失败） | 同版本不同 sha 不检查属已知假设；运行期对账为设计选择 | 已完成（2026-12-01） |
 | 计量 | `nft_read`、`state_read` / `state_write`、`rebuilds`、`quarantines`、`observed`、`pending_bytes`、`last_read_at` | 基本齐全；nft 表重建原因可选 | 低 |
 | 上报 | `report`、`traffic_deduped`、`agent_auth`、`pending_bytes`、`last_ok_at` | 基本齐全 | 低 |

@@ -14,7 +14,7 @@
   1. **`logging` 一个键两套失败，成功路径互相清账**：`failing`（写）与 `rotate_failing`（轮转）各自调用 `record_success` 清整行。轮转持续失败时，只要出现一次写失败再恢复，整行变绿，此后轮转失败永久不可见。现在成功只在另一义也绿时才清行。
   2. **确定性失败静默无限挂起**：`state.json` 读不了时启动循环永远等待，MCP 不绑定、`get_status` 不可达、systemd 认为进程健康。现在等待上限 10 分钟后记 error 并退出，由 systemd 接手；unit 同时补 `StartLimitIntervalSec=300` / `StartLimitBurst=5`，让快速崩溃循环进入 `failed`。
 - **复核后 P2（Clara）：** 日志失败段的「最近失败」时间冻结在第一条。新增 `Health::touch_failure`，重复失败只前移 `last_at` / `last_failure_at`，不涨 `count` / `total`、不改写错误原文。
-- **Clara：无过度设计。** 14 键 × 6 字段、轮转五条边界、五套脱敏规则、`TeeWriter` 按行缓冲、收尾 10 秒窗口、`supervise_mcp` 均判定值得保留；WatchdogSec 明确判定暂不需要。
+- **Clara：无过度设计。** 15 键 × 6 字段（`enroll` 为入网模块后补）、轮转五条边界、五套脱敏规则、`TeeWriter` 按行缓冲、收尾 10 秒窗口、`supervise_mcp` 均判定值得保留；WatchdogSec 明确判定暂不需要。
 - 结论：观测与自愈模块可进入面板重设计阶段；剩余三条 P3 见 §4。
 
 ## 2. 本轮改动（`d53cd39`）
@@ -70,7 +70,7 @@
 
 ## 6. 观测口径
 
-健康表仍为 14 键，未新增。`logging` 一行同时表达「文件写入」与「轮转」两类失败：
+健康表现为 15 键（观测与自愈批未新增；`enroll` 由入网模块后补）。`logging` 一行同时表达「文件写入」与「轮转」两类失败：
 
 | 字段 | 含义 |
 |---|---|

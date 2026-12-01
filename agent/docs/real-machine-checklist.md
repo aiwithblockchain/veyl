@@ -28,7 +28,7 @@
 | A2 | cloud-init 安装日志 | 无 `stage=` 失败；`/run/veyl-agent/ready` 在 60 秒内出现 | 入网 |
 | A3 | 首次 enroll | 日志 `enrolled`；控制面有 `cert_not_after`；端口在 30000–30999 | 入网 |
 | A4 | 证书 | `cert_state=current`，issuer 为统一根，`cert_not_after` 约两年后 | 证书 |
-| A5 | 健康面板 | agent 版本 0.1.11、uptime 合理、14 个健康键、未测量键显示「尚无成功记录」而非绿色 | 观测 |
+| A5 | 健康面板 | agent 版本 0.1.11、uptime 合理、15 个健康键（`enroll` 为入网模块后补）、未测量键显示「尚无成功记录」而非绿色 | 观测 |
 | A6 | 桌面连接 | 测速成功、连接后出口 IP = 节点 IP | 建机基线 |
 | A7 | 流量记账 | 本地产出与 `pending_bytes` 对齐；上报后控制面计数单调增长 | 计量/上报 |
 

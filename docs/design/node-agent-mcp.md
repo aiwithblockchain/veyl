@@ -90,6 +90,7 @@ agent 随后：
 - `token_public_key` 是**字符串**形式的 Ed25519 公钥 JWK（只含 `kty` / `crv` / `x`），agent 用它离线验证桌面端的令牌，不需要再回调控制面。
 - `server_token` 只在 enroll 响应里出现；控制面只存哈希（`servers.server_token_hash`）。
 - **重放语义（2026-11-22 定）**：enrollment token 已消费、仍在 `enrollment_expires_at` 内、服务器未销毁时，再次 enroll 会换发新的 `server_token`（旧 token 立即失效）、按旧凭据重封（同一 host / 端口 / 密码，不重新生成），并写 `agent.re_enrolled` 审计；同一服务器 5 分钟内最多 3 次，超出 `429 rate_limited`。这是 agent 丢 `state.json` 或首次 enroll 响应丢失后的恢复路径。
+- **403 / 404 的长退避（2026-12-01）**：agent 一轮 3 次快重试后，若最后一次是 `403`（来源 IP 不符，控制面日志带 `origin` / `family`）或 `404`（控制面查不到该 enrollment token——服务器已销毁并清理，或 token 不对；这台机器无法自愈，应重建），改等 10 分钟再开下一轮，日志写明原因；**403 不轮换令牌、不销毁服务器**。`429` / 5xx / 传输错误仍走 60→240 秒的快退避。`409` 是终态，第一次应答就等 10 分钟。
 - 已销毁返回 `409 destroyed`；**未激活且已过期**返回 `409 expired`（并销毁服务器——这是"建机没成功"的清理）。这两个是终态，agent 应写明确日志并长退避，不要短时间内反复重试。**已激活的服务器不会因过期被销毁**：它走重入网换发新令牌（见上文重入网约束）。
 - 密码 32 位十六进制（16 字节随机），端口取 `servers.node_port`，host 取 `servers.ip`；三者封存进 `credentials`，也是 `desired-state` 的真源。
 - `node_id` 在 enroll 时由控制面生成并写回 `servers.node_id`；`report active` 只沿用它，不再另外生成。
@@ -276,13 +277,13 @@ flowchart TD
     F -->|是| FD["消费 token → 销毁 → agent.install_failed"]
     F -->|"否 409"| FX["不重复销毁（already_used / server_destroyed）"]
 
-    E["agent 启动 enroll<br/>agent/src/agent.rs:393"] --> R{"enroll 响应"}
+    E["agent 启动 enroll<br/>agent/src/agent.rs:340（ensure_identity @1060）"] --> R{"enroll 响应"}
     R -->|200| OK["持有 server_token"]
     R -->|409 destroyed| T1["终态：重建；退避 10 分钟"]
     R -->|409 expired（未激活）| T2["控制面已销毁：重建；退避 10 分钟"]
     R -->|"已激活，或 TTL 内重放 200"| RE["换发 server_token，复用凭据<br/>5 分钟最多 3 次"]
     R -->|429| RL["rate_limited：退避后重试"]
-    R -->|404 unknown_token| N["3 次退避后退出 → systemd 重启"]
+    R -->|404 unknown_token| N["长退避 10 分钟后继续重试<br/>token 未知＝已销毁/清理，节点无法自愈，应重建"]
 
     P["report failed<br/>servers.ts:1201"] --> PS{"当前 state"}
     PS -->|"booting / installing / verifying"| PD["写失败码 → 销毁 → 409"]

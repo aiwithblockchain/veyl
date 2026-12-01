@@ -32,6 +32,10 @@ pub enum HealthKey {
     /// `state.json` could not be written. The run continues on memory, but a
     /// restart loses the identity and may have to re-enroll.
     IdentityWrite,
+    /// An enrollment request to the control plane failed (agent.rs). `count` is
+    /// the number of failed requests since the last success, including the
+    /// quick retries inside one round.
+    Enroll,
     /// `jtis.json` (the consumed business-ticket replay set) could not be
     /// loaded: the file is corrupt or unreadable. The set starts empty, so the
     /// 60-second replay window reopens silently unless this row shows it.
@@ -70,13 +74,14 @@ pub enum HealthKey {
 impl HealthKey {
     /// Every key this table can hold, wired or not. Kept as the checklist for
     /// when a module gets connected.
-    pub const ALL: [HealthKey; 14] = [
+    pub const ALL: [HealthKey; 15] = [
         Self::NftRead,
         Self::Report,
         Self::StateRead,
         Self::StateWrite,
         Self::IdentityRead,
         Self::IdentityWrite,
+        Self::Enroll,
         Self::JtiRead,
         Self::JtiWrite,
         Self::TrafficDeduped,
@@ -98,6 +103,7 @@ impl HealthKey {
         Self::StateWrite,
         Self::IdentityRead,
         Self::IdentityWrite,
+        Self::Enroll,
         Self::JtiRead,
         Self::JtiWrite,
         Self::TrafficDeduped,
@@ -116,6 +122,7 @@ impl HealthKey {
             Self::StateWrite => "state_write",
             Self::IdentityRead => "identity_read",
             Self::IdentityWrite => "identity_write",
+            Self::Enroll => "enroll",
             Self::JtiRead => "jti_read",
             Self::JtiWrite => "jti_write",
             Self::TrafficDeduped => "traffic_deduped",
@@ -300,6 +307,7 @@ mod tests {
         );
         assert_eq!(HealthKey::SingboxApply.as_str(), "singbox_apply");
         assert_eq!(HealthKey::Logging.as_str(), "logging");
+        assert_eq!(HealthKey::Enroll.as_str(), "enroll");
     }
 
     #[test]

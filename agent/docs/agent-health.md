@@ -193,6 +193,7 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 | `report` | 上报控制面失败 |
 | `state_read` / `state_write` | 计量状态文件 `traffic.json` 读 / 写失败 |
 | `identity_read` / `identity_write` | 身份状态文件 `state.json` 读 / 写失败（含轮换引擎） |
+| `enroll` | 入网 / 重入网请求失败。`count` 是**上次成功以来失败的 enroll 请求数**（含一轮内的快速重试）；只有本次进程真的发过请求并有 200 才有成功记录——用盘上旧身份直接启动不记成功。MCP 端点在入网之后才监听，enroll 卡住时面板看不到这一行；恢复后可凭 `total` / `last_failure_at` 回看 |
 | `jti_read` / `jti_write` | 业务票重放集 `jtis.json` 加载 / 持久化失败 |
 | `logging` | 日志文件写入与轮转失败 |
 | `singbox_apply` | sing-box 生命周期失败：下载 / sha256 校验、安装前预检、应用配置、重启（`restart:`）、验活（`verify:`）以及启动快路径的收敛（`startup:`） |
@@ -235,6 +236,7 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 - **`desired` 绿只代表最近一次拉取成功。** 控制面不可达时节点回退到本地快照继续服务，`desired_source` 会显示 `snapshot`——配置是旧的，但节点没坏。
 - **`rotate` 绿 ≠ 每次轮换都成功过。** 它只看工具发起的轮换整体；另一个操作占着锁时的 busy 拒绝是工具层的结果（debug 日志），不算一次失败的轮换。
 - **`state_read` / `identity_read` / `jti_read` 绿 ≠ 文件一直是好的。** 损坏后重置、隔离、重新入网都是既定恢复行为，恢复后计数清零，靠 `total` / `last_failure_at` 与计量层的 `quarantines` 留下痕迹。
+- **`enroll` 绿 ≠ 入网路径已走通。** 用盘上已有身份启动时一个请求都不发，这一行保持「尚未用到」而不是绿；只有本次进程真正发过 enroll 并成功才记成功。
 - **`logging` 绿不代表日志内容完整。** 这一行有两个含义——「写文件」与「轮转」——各自记自己的失败，**只有两者都恢复才会转绿**；写恢复不会清掉仍在失败的轮转，反之亦然。`count` 数的是失败**段数**：一段连续失败只记一次，段内重复失败只前移 `last_at` / `last_failure_at`，不改写 `last_error`。磁盘满时写不进去的这几天，日志里不会有证据。
 
 ---
