@@ -16,9 +16,9 @@
 | 4 | **上报** | 256 MB 或 30 分钟空闲窗口上报；`pending_attempt` 先落盘再发（响应丢失可原样重发）；处理 `deduped` 回执；阶段上报与失败日志摘要（最后 30 行） | `traffic.rs`、`control.rs` | 健康键 `report` / `traffic_deduped` / `agent_auth` |
 | 5 | **证书** | 本地生成 ECDSA P-256 私钥与 CSR，**leaf 由控制面统一根签发**（CA 私钥永不下发）；到期前 30 天续期；SAN 覆盖当前 IP/Host；指纹与根证书上报控制面 | `cert.rs`、`identity.rs` | 面板「证书状态 / 到期」；控制面 `agent.cert.issued` 审计 |
 | 6 | **端口服务** | `0.0.0.0:32100` TLS 监听；**每个请求（含 `initialize`）前置验 Ed25519 一次性票**；jti 重放集落盘；三个工具：`rotate_credentials`、`upgrade_singbox`、只读 `get_status`；监听端有连接上限与握手超时 | `server.rs`、`auth.rs` | 健康键 `jti_read` / `jti_write`；控制面 `agent.token_issued` 审计 |
-| 7 | **sing-box 生命周期** | 下载并校验 sha256（200 MiB 上限）、写配置、`sing-box check`、写 systemd unit、启停、验活（本机监听 + 出站探测）、升级与失败回滚（保留 `.bak`） | `singbox.rs`、`host.rs`、`rotation.rs` | 健康键 `singbox_apply`；阶段 `verifying/active` |
+| 7 | **sing-box 生命周期** | 下载并校验 sha256（200 MiB 上限）、写配置、`sing-box check`、写 systemd unit、启停、验活（本机监听 + 出站探测）、安装前在临时副本上预检 `version`（并 `check` 现有配置）、升级与失败回滚（保留 `.bak`） | `singbox.rs`、`host.rs`、`rotation.rs` | 健康键 `singbox_apply`；阶段 `verifying/active` |
 | 8 | **轮换** | 在端口带 30000–30999 内选新端口、生成密码、应用并验活、向控制面确认；任何失败回滚旧配置；`rotated` 报告先冻结在盘上防丢 | `rotation.rs`、`state.rs` | 控制面 `server.rotated` 审计；健康键 `jti_write` |
-| 9 | **观测与自愈** | 健康表 12 键（连续失败 / 累计失败 / 最近成功与失败）、`get_status` 实时快照、文件日志与轮转、敏感信息脱敏、SIGTERM 收尾落盘、依赖 systemd `Restart=on-failure` | `health.rs`、`logging.rs`、`agent.rs` | 运维控制台与桌面 App 的「查看健康」；健康键 `logging` |
+| 9 | **观测与自愈** | 健康表 14 键（连续失败 / 累计失败 / 最近成功与失败）、`get_status` 实时快照、文件日志与轮转、敏感信息脱敏、SIGTERM 收尾落盘、依赖 systemd `Restart=on-failure` | `health.rs`、`logging.rs`、`agent.rs` | 运维控制台与桌面 App 的「查看健康」；健康键 `logging` |
 
 横切模块：
 
@@ -66,7 +66,7 @@
 | 上报 | `report`、`traffic_deduped`、`agent_auth`、`pending_bytes`、`last_ok_at` | 基本齐全 | 低 |
 | 证书 | `cert_state`、`not_after`、`renewal_failures`（status 的 cert 块，不在健康表） | 纳入面板分组；续期最近错误；证书读取失败（`broken`）的显式统计 | 高 |
 | 端口服务 | `jti_read` / `jti_write` | 连接数、TLS 握手失败、令牌拒绝次数、连接上限 shed 次数 | 中 |
-| sing-box 生命周期 | `singbox_apply` | 下载/校验失败、`check` 失败、重启失败、验活失败（现在混在 apply 或阶段 failed 里） | 中 |
+| sing-box 生命周期 | `singbox_apply` | 已覆盖：下载/校验、安装前预检、`check`、应用、重启、验活、启动快路径收敛；解包目录已清理 | 已完成（2026-12-01） |
 | 轮换 | `rotate`（失败/成功计数）；控制面 `server.rotated` 审计 | busy 拒绝与回滚次数可选 | 已完成（2026-12-01） |
 | 观测与自愈 | `logging` | SIGTERM 收尾结果（成功/超时/丢批）、日志轮转失败细分 | 低 |
 | 横切 | 无 | 节点时钟与控制面的偏差（影响所有时间判断） | 低 |

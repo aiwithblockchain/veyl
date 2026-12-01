@@ -195,7 +195,7 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 | `identity_read` / `identity_write` | 身份状态文件 `state.json` 读 / 写失败（含轮换引擎） |
 | `jti_read` / `jti_write` | 业务票重放集 `jtis.json` 加载 / 持久化失败 |
 | `logging` | 日志文件写入与轮转失败 |
-| `singbox_apply` | sing-box 配置应用失败，以及应用前的下载 / sha256 校验失败 |
+| `singbox_apply` | sing-box 生命周期失败：下载 / sha256 校验、安装前预检、应用配置、重启（`restart:`）、验活（`verify:`）以及启动快路径的收敛（`startup:`） |
 | `desired` | 期望状态拉取失败：重试耗尽或控制面 409；节点继续用旧配置服务 |
 | `rotate` | 凭据轮换整体失败（apply/verify 或控制面确认）；busy 拒绝不计入 |
 | `traffic_deduped` | 控制面回执为去重（这批字节未计费） |
@@ -231,7 +231,7 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 
 少数 key 的绿灯有明确边界，读的人必须知道：
 
-- **`singbox_apply` 绿 ≠ 配置已收敛。** 它覆盖「下载 + 校验 + 安装 + 应用配置」这些步骤里任何一步的失败；但「配置已匹配但服务重启失败」不经过这一步，主信号是控制面把节点标成 `failed` 阶段。
+- **`singbox_apply` 绿 ≠ 配置已收敛。** 它覆盖下载 / 校验 / 安装预检 / 应用配置 / 重启 / 验活，以及启动快路径上「配置匹配但没在监听」的收敛失败；但出站探测只证明机器有出网，不是穿隧验证，最终是否收敛仍以控制面的 `active` 阶段为准。
 - **`desired` 绿只代表最近一次拉取成功。** 控制面不可达时节点回退到本地快照继续服务，`desired_source` 会显示 `snapshot`——配置是旧的，但节点没坏。
 - **`rotate` 绿 ≠ 每次轮换都成功过。** 它只看工具发起的轮换整体；另一个操作占着锁时的 busy 拒绝是工具层的结果（debug 日志），不算一次失败的轮换。
 - **`state_read` / `identity_read` / `jti_read` 绿 ≠ 文件一直是好的。** 损坏后重置、隔离、重新入网都是既定恢复行为，恢复后计数清零，靠 `total` / `last_failure_at` 与计量层的 `quarantines` 留下痕迹。

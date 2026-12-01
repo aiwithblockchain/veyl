@@ -102,14 +102,11 @@ impl std::error::Error for RotateError {}
 
 impl From<ApplyError> for RotateError {
     fn from(e: ApplyError) -> Self {
-        // Decision 2026-11-21: any apply/verify step failure is fatal; only a
-        // busy engine (another apply already running) is retryable.
-        let _ = e.kind;
-        Self {
-            kind: RotateErrorKind::Fatal,
-            message: e.message,
-            status: None,
-            reason: None,
+        // Contract §8: a restart failure can be retried once (the caller does
+        // that in-process before this point), a broken config cannot.
+        match e.kind {
+            ApplyErrorKind::Retryable => Self::retryable(e.message),
+            ApplyErrorKind::Fatal => Self::fatal(e.message),
         }
     }
 }
@@ -120,8 +117,23 @@ impl From<ControlError> for RotateError {
             ControlError::Status { status, .. } => Some(*status),
             _ => None,
         };
+        // Contract §8: transport errors and 5xx are "try again later"; a 4xx
+        // means this node's request was refused and retrying will not help.
+        let retryable = match &e {
+            ControlError::Transport(_) => true,
+            // 408/429 are the "we do not know whether it was applied" answers
+            // the freeze logic already treats as retryable.
+            ControlError::Status { status, .. } => {
+                *status >= 500 || matches!(*status, 408 | 429)
+            }
+            ControlError::Decode(_) => false,
+        };
         Self {
-            kind: RotateErrorKind::Fatal,
+            kind: if retryable {
+                RotateErrorKind::Retryable
+            } else {
+                RotateErrorKind::Fatal
+            },
             message: e.to_string(),
             status,
             reason: None,
@@ -239,6 +251,10 @@ pub struct RotationEngine {
     health: Option<Arc<crate::health::Health>>,
     /// Publishable view of the frozen rotation, shared with `get_status`.
     rotation_view: Option<crate::state::PendingRotationHandle>,
+    /// How many 1-second listener probes the startup fast path allows before
+    /// calling the node broken. `Type=simple` makes systemd say active before
+    /// the port can be bound, so this is a window, not a single check.
+    listen_attempts: u32,
 }
 
 impl RotationEngine {
@@ -262,11 +278,20 @@ impl RotationEngine {
             active_confirmed: AtomicBool::new(false),
             health: None,
             rotation_view: None,
+            listen_attempts: 15,
         }
     }
 
     pub fn with_health(mut self, health: Arc<crate::health::Health>) -> Self {
         self.health = Some(health);
+        self
+    }
+
+    /// Tests shorten the 15-second listener window; production always uses
+    /// the default so a slow boot is not mistaken for a broken node.
+    #[cfg(test)]
+    pub fn with_listen_attempts(mut self, attempts: u32) -> Self {
+        self.listen_attempts = attempts;
         self
     }
 
@@ -431,8 +456,17 @@ impl RotationEngine {
                         error = %e.public_message(),
                         "rotation apply failed"
                     );
+                    // Same budget rule as `apply_desired`: one in-process retry
+                    // for a retryable failure, then it counts as final.
+                    if retryable && attempt == APPLY_ATTEMPTS {
+                        last = Some(RotateError {
+                            kind: RotateErrorKind::Fatal,
+                            ..e
+                        });
+                        break;
+                    }
                     last = Some(e);
-                    if !retryable || attempt == APPLY_ATTEMPTS {
+                    if !retryable {
                         break;
                     }
                     tokio::time::sleep(APPLY_RETRY_DELAY).await;
@@ -828,12 +862,7 @@ impl RotationEngine {
         self.singbox
             .ensure_binary(&desired.singbox, &self.cfg.download_dir)
             .await
-            .map_err(|e| {
-                (
-                    e.kind == ApplyErrorKind::Retryable,
-                    RotateError::fatal(e.message),
-                )
-            })
+            .map_err(|e| (e.kind == ApplyErrorKind::Retryable, RotateError::from(e)))
     }
 
     /// Apply + `verifying` report + verify. The bool is whether the failure is
@@ -846,10 +875,7 @@ impl RotationEngine {
         version: &str,
     ) -> Result<(), (bool, RotateError)> {
         if let Err(e) = self.singbox.apply(port, password).await {
-            return Err((
-                e.kind == ApplyErrorKind::Retryable,
-                RotateError::fatal(e.message),
-            ));
+            return Err((e.kind == ApplyErrorKind::Retryable, RotateError::from(e)));
         }
         if let Err(e) = self
             .control
@@ -867,10 +893,7 @@ impl RotationEngine {
             .verify(port, self.cfg.egress_probe.parse().expect("validated"))
             .await
         {
-            return Err((
-                e.kind == ApplyErrorKind::Retryable,
-                RotateError::fatal(e.message),
-            ));
+            return Err((e.kind == ApplyErrorKind::Retryable, RotateError::from(e)));
         }
         Ok(())
     }
@@ -916,8 +939,18 @@ impl RotationEngine {
                 }
                 Err((retryable, e)) => {
                     tracing::warn!(attempt, error = %e.public_message(), "apply failed");
+                    // The in-process retry is the whole budget for a retryable
+                    // failure (contract §8: "a failed restart may be tried
+                    // once"). Once it is spent, the same failure is final.
+                    if retryable && attempt == APPLY_ATTEMPTS {
+                        last = Some(RotateError {
+                            kind: RotateErrorKind::Fatal,
+                            ..e
+                        });
+                        break;
+                    }
                     last = Some(e);
-                    if !retryable || attempt == APPLY_ATTEMPTS {
+                    if !retryable {
                         break;
                     }
                     tokio::time::sleep(APPLY_RETRY_DELAY).await;
@@ -986,25 +1019,21 @@ impl RotationEngine {
     /// the agent applies a desired state on a timer any more.
     pub async fn apply_if_needed(&self, desired: &DesiredState) -> Result<(), RotateError> {
         if self.desired_matches(desired).await {
-            // The config can match while the unit is dead (OOM, manual stop,
-            // crash). Check before reporting active and retry once.
-            if !matches!(self.singbox.is_active().await, Ok(true)) {
-                tracing::warn!(
-                    port = desired.port,
-                    "sing-box is not active although the config matches; restarting once"
-                );
-                if let Err(e) = self.singbox.restart().await {
-                    let message = format!(
-                        "sing-box is not running: {}",
-                        truncate(&redact_sensitive(&e.message), 300)
-                    );
-                    tracing::error!(error = %message, "sing-box did not come back after a restart");
-                    self.report_failed(desired.port, desired.control_port, &message)
-                        .await;
-                    return Err(RotateError::retryable(message));
+            let result = self.confirm_running(desired).await;
+            if let Some(health) = &self.health {
+                let now = crate::auth::now_unix();
+                match &result {
+                    Ok(()) => {
+                        health.record_success(crate::health::HealthKey::SingboxApply, now)
+                    }
+                    Err(e) => health.record(
+                        crate::health::HealthKey::SingboxApply,
+                        now,
+                        &format!("startup: {}", e.public_message()),
+                    ),
                 }
-                tracing::info!(port = desired.port, "sing-box restarted after a liveness check");
             }
+            result?;
             if let Err(e) = self.report_active(desired, false).await {
                 tracing::warn!(error = %e.public_message(), "active report failed");
             }
@@ -1015,6 +1044,75 @@ impl RotationEngine {
             "desired state changed, applying"
         );
         self.apply_desired(desired, false).await
+    }
+
+    /// The config and version already match; make sure the process really
+    /// serves them. The config can match while the unit is dead (OOM, manual
+    /// stop, crash) or, after a crash between the config rename and the
+    /// restart, while the process still runs the *old* config — in both cases
+    /// the unit reports active, so only a listener probe can tell.
+    async fn confirm_running(&self, desired: &DesiredState) -> Result<(), RotateError> {
+        let mut restarted = false;
+        if !matches!(self.singbox.is_active().await, Ok(true)) {
+            tracing::warn!(
+                port = desired.port,
+                "sing-box is not active although the config matches; restarting once"
+            );
+            if let Err(e) = self.singbox.restart().await {
+                let message = format!(
+                    "sing-box is not running: {}",
+                    truncate(&redact_sensitive(&e.message), 300)
+                );
+                tracing::error!(error = %message, "sing-box did not come back after a restart");
+                self.report_failed(desired.port, desired.control_port, &message)
+                    .await;
+                return Err(RotateError::retryable(message));
+            }
+            restarted = true;
+            tracing::info!(port = desired.port, "sing-box restarted after a liveness check");
+        }
+        // A `Type=simple` unit is active before the port is bound, so this is
+        // a window, not one probe: a false negative here sends `failed` to a
+        // control plane that destroys machines that never became active.
+        if self
+            .singbox
+            .wait_listening(desired.port, self.listen_attempts)
+            .await
+        {
+            return Ok(());
+        }
+        if !restarted {
+            tracing::warn!(
+                port = desired.port,
+                "sing-box is active but not listening on the configured port; restarting once"
+            );
+            if let Err(e) = self.singbox.restart().await {
+                let message = format!(
+                    "sing-box is not listening: {}",
+                    truncate(&redact_sensitive(&e.message), 300)
+                );
+                tracing::error!(error = %message, "sing-box did not come back after a restart");
+                self.report_failed(desired.port, desired.control_port, &message)
+                    .await;
+                return Err(RotateError::retryable(message));
+            }
+            if self
+                .singbox
+                .wait_listening(desired.port, self.listen_attempts)
+                .await
+            {
+                tracing::info!(port = desired.port, "sing-box is listening after the restart");
+                return Ok(());
+            }
+        }
+        let message = format!(
+            "sing-box is active but not listening on port {}",
+            desired.port
+        );
+        tracing::error!(port = desired.port, "{message}");
+        self.report_failed(desired.port, desired.control_port, &message)
+            .await;
+        Err(RotateError::retryable(message))
     }
 
     /// Install the sing-box version the control plane currently ships.
@@ -1083,7 +1181,7 @@ impl RotationEngine {
         .await;
 
         if let Err(e) = applied_ok {
-            let mut err = RotateError::fatal(e.message);
+            let mut err: RotateError = e.into();
             if let Some(backup) = &backup {
                 let after = self.singbox.installed_version().await.ok().flatten();
                 match (&current, &after) {
@@ -1126,6 +1224,9 @@ impl RotationEngine {
                                     backup = %backup.display(),
                                     "restoring the previous sing-box binary failed; the backup is kept"
                                 );
+                                // The node may now be down with no good binary
+                                // in place; retrying will not fix that.
+                                err.kind = RotateErrorKind::Fatal;
                                 err.message = format!(
                                     "{}; restoring the previous binary failed, the backup is kept at {}",
                                     err.message,
@@ -2240,6 +2341,10 @@ mod tests {
                 (0, "sing-box version 1.15.0\n", ""),
             ],
         );
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box.tmp",
+            &[(0, "sing-box version 1.15.0\n", "")],
+        );
 
         let outcome = engine.upgrade_singbox().await.unwrap();
         assert_eq!(
@@ -2374,11 +2479,17 @@ mod tests {
                 (0, "sing-box version 1.15.0\n", ""),
             ],
         );
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box.tmp",
+            &[(0, "sing-box version 1.15.0\n", "")],
+        );
         // The new binary does not come up.
         host.set_command_output("systemctl", 1, "", "restart failed");
 
         let err = engine.upgrade_singbox().await.unwrap_err();
-        assert_eq!(err.kind, RotateErrorKind::Fatal);
+        // The restart was the failing step and the old binary is serving again:
+        // this is the "try again later" case, not a broken node.
+        assert_eq!(err.kind, RotateErrorKind::Retryable);
 
         let binary_str = cfg.singbox.binary_path.to_string_lossy().to_string();
         let backup = cfg.singbox.binary_path.with_extension("bak");
@@ -2442,10 +2553,14 @@ mod tests {
                 (0, "sing-box version 1.15.0\n", ""),
             ],
         );
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box.tmp",
+            &[(0, "sing-box version 1.15.0\n", "")],
+        );
         host.set_command_output("systemctl", 1, "", "restart failed");
 
         let err = engine.upgrade_singbox().await.unwrap_err();
-        assert_eq!(err.kind, RotateErrorKind::Fatal);
+        assert_eq!(err.kind, RotateErrorKind::Retryable);
 
         // The control plane still considers this node mid-install: a `failed`
         // report would destroy it, so the tool error is all that goes out.
@@ -2597,6 +2712,10 @@ mod tests {
                 (0, "sing-box version 1.15.0\n", ""),
                 (0, "sing-box version 1.15.0\n", ""),
             ],
+        );
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box.tmp",
+            &[(0, "sing-box version 1.15.0\n", "")],
         );
         host.set_command_output("systemctl", 1, "", "restart failed");
         // Installing the new binary works; putting the backup back does not.
@@ -2762,6 +2881,215 @@ mod tests {
         assert!(
             entry.last_ok_at > 0,
             "a node whose config already matched must still show a success"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn failure_kinds_follow_the_contract() {
+        use crate::control::ControlError;
+        let transport = RotateError::from(ControlError::Transport("down".into()));
+        assert_eq!(transport.kind, RotateErrorKind::Retryable);
+        let server_error = RotateError::from(ControlError::Status {
+            status: 503,
+            body: String::new(),
+        });
+        assert_eq!(server_error.kind, RotateErrorKind::Retryable);
+        // The freeze logic treats these two as "unknown whether applied"; the
+        // tool envelope must not call them fatal.
+        for status in [408, 429] {
+            let uncertain = RotateError::from(ControlError::Status {
+                status,
+                body: String::new(),
+            });
+            assert_eq!(uncertain.kind, RotateErrorKind::Retryable, "{status}");
+        }
+        let refused = RotateError::from(ControlError::Status {
+            status: 403,
+            body: String::new(),
+        });
+        assert_eq!(refused.kind, RotateErrorKind::Fatal);
+        assert_eq!(refused.status, Some(403));
+
+        let config = RotateError::from(ApplyError::fatal("check failed"));
+        assert_eq!(config.kind, RotateErrorKind::Fatal);
+        let restart = RotateError::from(ApplyError::retryable("systemctl restart"));
+        assert_eq!(restart.kind, RotateErrorKind::Retryable);
+    }
+
+    #[tokio::test]
+    async fn a_matching_node_that_is_not_listening_restarts_once() {
+        let dir = tmpdir("not-listening");
+        let host = Arc::new(FakeHost::new());
+        let d = desired(30412, "1.14.4");
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(d.clone()),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let health = Arc::new(crate::health::Health::new());
+        let (engine, cfg) = engine(&dir, host.clone(), control.clone());
+        let engine = engine.with_health(health.clone()).with_listen_attempts(2);
+        host.put_file(
+            &cfg.singbox.config_path,
+            crate::singbox::render_config(30412, &d.password, "aes-256-gcm").into_bytes(),
+        );
+        // The unit says active, the config matches, but nothing answers on the
+        // port — the window where the agent died between the config rename and
+        // the restart. A restart cannot fix it here, so the node reports failed.
+        host.set_unreachable("127.0.0.1:30412".parse().unwrap());
+
+        let err = engine.apply_if_needed(&d).await.unwrap_err();
+        assert_eq!(err.kind, RotateErrorKind::Retryable);
+        assert!(
+            err.public_message().contains("not listening"),
+            "{err:?}"
+        );
+        let restarts = host
+            .commands()
+            .iter()
+            .filter(|(program, args)| program == "systemctl" && args.first().is_some_and(|a| a == "restart"))
+            .count();
+        assert_eq!(restarts, 1, "exactly one restart attempt");
+        let reports = control.reports.lock().unwrap();
+        assert_eq!(reports.last().map(|r| r.stage), Some(Stage::Failed));
+
+        let entry = health
+            .entries()
+            .into_iter()
+            .find(|(k, _)| *k == crate::health::HealthKey::SingboxApply)
+            .map(|(_, entry)| entry)
+            .expect("singbox_apply is wired");
+        assert!(entry.last_error.contains("startup:"), "{}", entry.last_error);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_node_that_comes_up_late_is_not_reported_failed() {
+        let dir = tmpdir("late-listener");
+        let host = Arc::new(FakeHost::new());
+        let d = desired(30412, "1.14.4");
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(d.clone()),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let (engine, cfg) = engine(&dir, host.clone(), control.clone());
+        let engine = engine.with_listen_attempts(5);
+        host.put_file(
+            &cfg.singbox.config_path,
+            crate::singbox::render_config(30412, &d.password, "aes-256-gcm").into_bytes(),
+        );
+        // `Type=simple`: the unit is active before the port is bound. The
+        // listener only answers on the fourth probe, so a single check would
+        // have sent `failed` to a control plane that destroys such nodes.
+        host.fail_connects("127.0.0.1:30412".parse().unwrap(), 3);
+
+        engine.apply_if_needed(&d).await.unwrap();
+
+        let stages: Vec<Stage> = control
+            .reports
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.stage)
+            .collect();
+        assert_eq!(stages, vec![Stage::Active], "no failed report was sent");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_node_that_never_listens_is_reported_failed_once() {
+        let dir = tmpdir("never-listening");
+        let host = Arc::new(FakeHost::new());
+        let d = desired(30412, "1.14.4");
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(d.clone()),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let (engine, cfg) = engine(&dir, host.clone(), control.clone());
+        let engine = engine.with_listen_attempts(2);
+        host.put_file(
+            &cfg.singbox.config_path,
+            crate::singbox::render_config(30412, &d.password, "aes-256-gcm").into_bytes(),
+        );
+        host.set_unreachable("127.0.0.1:30412".parse().unwrap());
+
+        let err = engine.apply_if_needed(&d).await.unwrap_err();
+        assert_eq!(err.kind, RotateErrorKind::Retryable);
+        let failed = control
+            .reports
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.stage == Stage::Failed)
+            .count();
+        assert_eq!(failed, 1, "exactly one failed report");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_heals_a_node_whose_binary_cannot_run() {
+        let dir = tmpdir("upgrade-heal");
+        let host = Arc::new(FakeHost::new());
+        let control = Arc::new(FakeControl {
+            reports: Mutex::new(vec![]),
+            desired: Mutex::new(desired(30412, "1.15.0")),
+            fail_report: Mutex::new(false),
+            reject_rotated: Mutex::new(false),
+            lose_rotated: Mutex::new(false),
+        });
+        let (engine, cfg) = engine(&dir, host.clone(), control.clone());
+        host.put_file(
+            &cfg.singbox.config_path,
+            crate::singbox::render_config(30412, "current-password", "aes-256-gcm").into_bytes(),
+        );
+        // The installed binary is there but cannot be executed — exactly the
+        // state P1-1 leaves behind. `upgrade_singbox` is the heal path and must
+        // not be blocked by probing the backup copy of that broken file.
+        host.put_file(&cfg.singbox.binary_path, b"broken-elf".to_vec());
+        host.queue_run_errors(
+            cfg.singbox.binary_path.to_str().unwrap(),
+            &["Exec format error"],
+        );
+        host.queue_command_outputs(
+            cfg.singbox.binary_path.to_str().unwrap(),
+            &[
+                (0, "", ""),
+                (0, "sing-box version 1.15.0\n", ""),
+            ],
+        );
+        host.queue_command_outputs(
+            "/usr/local/bin/sing-box.tmp",
+            &[(0, "sing-box version 1.15.0\n", "")],
+        );
+        host.set_download(vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        host.set_hash(&"f".repeat(64));
+        host.set_command_output("tar", 0, "-rwxr-xr-x 0/0 3 2024-01-01 00:00 sing-box\n", "");
+        host.put_file(
+            &cfg.download_dir.join("extract-1.15.0/sing-box"),
+            b"new-elf".to_vec(),
+        );
+
+        let outcome = engine.upgrade_singbox().await.unwrap();
+        assert_eq!(
+            outcome,
+            UpgradeOutcome {
+                installed: "unknown".into(),
+                target: "1.15.0".into(),
+                upgraded: true,
+            }
+        );
+        assert_eq!(
+            host.file(&cfg.singbox.binary_path),
+            Some(b"new-elf".to_vec())
         );
         std::fs::remove_dir_all(&dir).ok();
     }

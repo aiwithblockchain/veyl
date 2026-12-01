@@ -82,6 +82,7 @@ pub trait Host: Send + Sync {
     async fn write(&self, path: &Path, bytes: &[u8], mode: u32) -> Result<()>;
     async fn rename(&self, from: &Path, to: &Path) -> Result<()>;
     async fn remove(&self, path: &Path) -> Result<()>;
+    async fn remove_dir_all(&self, path: &Path) -> Result<()>;
     async fn create_dir_all(&self, path: &Path) -> Result<()>;
     async fn is_file(&self, path: &Path) -> Result<bool>;
     async fn canonicalize(&self, path: &Path) -> Result<std::path::PathBuf>;
@@ -214,6 +215,11 @@ impl Host for RealHost {
                 .await
                 .with_context(|| format!("write {}", path.display()))?;
             file.flush().await?;
+            // Same rule as the state file: a power cut right after the write
+            // must not leave a zero-length config or unit.
+            file.sync_all()
+                .await
+                .with_context(|| format!("fsync {}", path.display()))?;
         }
         // `mode` only applies at creation, so a pre-existing file keeps whatever
         // mode it had. Tighten it unconditionally: probing `existed` first would
@@ -228,6 +234,12 @@ impl Host for RealHost {
         }
         #[cfg(not(unix))]
         let _ = mode;
+        // The rename that installs this file is atomic, but the rename itself
+        // is only durable once the directory is on disk. Best effort, like the
+        // state file: a failed dir fsync is not worth failing the write over.
+        if let Some(parent) = path.parent() {
+            crate::state::sync_dir(parent);
+        }
         Ok(())
     }
 
@@ -235,6 +247,14 @@ impl Host for RealHost {
         tokio::fs::rename(from, to)
             .await
             .with_context(|| format!("rename {} -> {}", from.display(), to.display()))
+    }
+
+    async fn remove_dir_all(&self, path: &Path) -> Result<()> {
+        match tokio::fs::remove_dir_all(path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("remove dir {}", path.display())),
+        }
     }
 
     async fn remove(&self, path: &Path) -> Result<()> {

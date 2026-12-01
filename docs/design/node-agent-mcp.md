@@ -195,7 +195,7 @@ MCP 远端传输用 Streamable HTTP。节点没有域名、也拿不到 Let's En
 
 - 返回体**不含密码、URL 或哈希**；锁定目标版本只由控制面的 desired-state 决定，调用方无法指定。
 - `upgrade_singbox` 失败时把旧二进制换回并重启，不销毁机器、不清凭据；**restore 失败时保留 `.bak` 供下次恢复**；与轮换共用同一把 busy 锁，后到返回 `agent_busy`。
-- 轮换失败分两类：`retryable`（重启失败可再试一次）与 `fatal`（配置写坏、sing-box 起不来）——后者 UI 引导重建。升级的 `retryable` 主要是 `agent_busy`（稍后再试）；回滚也失败时才是 `fatal`，UI 引导重建。
+- 轮换失败分两类：`retryable`（重启、验活、控制面不可达或 5xx 这类瞬时失败；进程内重试一次后仍失败即按 `fatal` 处理）与 `fatal`（配置写坏、`check` 失败、sing-box 起不来）——后者 UI 引导重建。升级的 `retryable` 包括 `agent_busy`、控制面瞬时错误与重启/验活失败；回滚也失败时才是 `fatal`，UI 引导重建。
 - 不做任意命令执行、不做参数化的路径/端口选择（端口由 agent 在带内选，密码由 agent 生成）。
 
 ## 9. 端到端流程
