@@ -2,7 +2,7 @@
 
 > **Readers**: Veyl's AI assistant. Read this when the user asks what Veyl is, how a feature works, or what a setting does.
 > **Not here**: troubleshooting network problems — see `faq.md` in the same directory.
-> **Doc version**: 1.1 · **Updated**: 2026-11-30
+> **Doc version**: 1.2 · **Updated**: 2026-12-01
 
 ---
 
@@ -72,7 +72,7 @@ Running a node on your own server gives you a dedicated, stable exit.
 ### 3.4 Account and sign-in
 
 - Two identities: **email sign-in code**, or **device identity** (this device only).
-- **Sign-in is only required for buying servers and viewing bills**; connecting, switching nodes and asking the AI to diagnose need no sign-in.
+- **Sign-in is only required for buying servers, viewing bills and exporting to other devices**; connecting, switching nodes and asking the AI to diagnose need no sign-in.
 - Email, balance, top-up, **this month's traffic** and sign out are all in the Account panel opened from the bottom-left avatar. "Use on other devices" is not there — it is in the My servers rail (§3.5).
 - This month's traffic is an **account-level** pool: never add up the individual servers, and do not estimate how many days are left.
 - Traffic runs on the UTC calendar month and resets at 00:00 UTC on the 1st (08:00 Beijing time); capacity accumulates day by day for each day the server exists, so it does not arrive all at once at the start of the month.
@@ -84,11 +84,12 @@ Running a node on your own server gives you a dedicated, stable exit.
 
 ### 3.5 Use on other devices
 
-- Entry: Settings › Account › `Use on other devices`.
+- Entry: the `Use on other devices` row in the My servers rail. It appears only when you are signed in (email account, session not expired) and at least one server node is ready; without either the row is absent and the export page cannot be opened.
 - Only **paid nodes** are exported; free and trial nodes are never included.
-- The list has two kinds: **phones** use third-party apps (sing-box and others) and import by scanning a QR code; **computers** use veyl-cli and import by pasting the link. Installing sing-box on iPhone requires an Apple account outside mainland China.
-- Each app has its own code; switching apps means scanning that app's own row — they do not share one code.
-- You must be signed in and have at least one ready paid server; without either, no code appears.
+- The list has six rows: sing-box (marked `Recommended`), Shadowrocket, Clash Meta for Android, Hiddify, veyl-cli, and `My app isn't listed`. The first four apps expand to a download link and an import code (installing sing-box on iPhone requires an Apple account outside mainland China); veyl-cli offers copy-link and export-config-file; the last row only notes that the nodes are the same set, so switching apps or devices loses nothing.
+- sing-box and Hiddify scan the same code (the configuration they import is the same one); each app has its own download button, so switching apps only means downloading a different one.
+- The veyl-cli row offers a copy-link button and `Export profile`, which writes a config file for the user to import. **The file contains the node password** — delete it after importing.
+- `Regenerate`: after confirming, the configuration is regenerated and old configs on every device stop working at their next update; if regeneration fails, the old code keeps working.
 - Export links use Veyl's own domain, not a third-party default one, and never contain your email or device id.
 - One import covers one configuration; nodes added or removed later sync automatically.
 
@@ -100,7 +101,7 @@ Settings is where the advanced configuration lives: there is normally no reason 
 |---|---|
 | `AI` | Which AI service answers the user, and how to add another |
 | `Connection` | Capture mode, traffic scope, local proxy port, free nodes, importing nodes |
-| `Account` | Sign-in state, balance and top-up, use on other devices |
+| `Account` | Sign-in state, balance and top-up |
 | `Advanced` | Language, repair network, problem report, connection program and logs, diagnostics |
 
 #### AI
@@ -120,7 +121,7 @@ Settings is where the advanced configuration lives: there is normally no reason 
 These switches are the same state as the top of the console (§3.1); changing them here is changing them there.
 
 - `Capture mode`: `Proxy mode` / `Tun mode`, see §3.1. While connected, switching asks for confirmation and then disconnects briefly.
-- `Traffic scope`: `Smart` / `Global`, see §3.1. The AI changes it directly (`RouteSetMode`); while connected it hot-switches without dropping the connection. Only the legacy `proxy_selected` value would require a reconnect, and writing that value is already rejected. Don't say you're switching it in the UI for the user — that makes them think they have to click it themselves.
+- `Traffic scope`: `Smart` / `Global`, see §3.1. The AI changes it directly (`RouteSetMode`); while connected it hot-switches without dropping the connection. Only the legacy `proxy_selected` value would require a reconnect (**which also changes how domain names are resolved**), and writing that value is already rejected. Don't say you're switching it in the UI for the user — that makes them think they have to click it themselves.
 - `Local proxy port`: shown only in `Proxy mode`, an address like `127.0.0.1:7890`. It is the proxy address other apps fill in; `Edit` changes the port. If it is taken or needs admin rights, connecting picks another free port automatically; a saved value applies from the next connection. Explain what it is; never change it for the user.
 - `Refresh nodes`: the "Refresh interval" in Settings decides how often hosted servers, trial nodes, public free nodes and subscriptions refresh automatically; with "Manual only" nothing refreshes at startup either. `Sync now` in the same row refreshes all four at once; subscriptions can also be updated with `Update now` in the console.
 - `Add node`: only for typing a single node by hand (name, address, port, cipher, password); it joins the same node pool (§3.2). There is no share-link or file import here.
@@ -132,7 +133,6 @@ These switches are the same state as the top of the console (§3.1); changing th
 - Signed out: `Not signed in` and a `Sign in` button, with a note that signing in is needed to top up and buy servers. Sign-in itself is in §3.4.
 - Signed in: email, balance, `Top up`, `Refresh`, and the line "Balance is charged daily, per server."
 - The balance is a snapshot from an external system and can go stale: if a refresh fails, the last amount stays on screen and is labelled "showing the last known balance" — it is never replaced with `—`. Answer from what the screen shows; do not compute a balance yourself.
-- `Use on other devices`: opens the export page (§3.5); only paid nodes are exported.
 - **There is no `Sign out` here**: it lives in the account menu on the avatar. Signing out does not affect an active connection.
 
 #### Advanced
@@ -162,6 +162,7 @@ Pick one to try first based on what the user says; don't chain several:
 | The user says | Start with |
 |---|---|
 | Can't connect, unclear where it fails | `DiagRun` |
+| Whether one node is reachable | `NodeProbe` (one node only; use `DiagRun` for a whole-connection diagnosis) |
 | Whether a website is reachable | `HttpCheck` |
 | What the network settings are now | `NetConfigGet` |
 | Whether it is actually connected | `RuntimeStatus` |
@@ -196,7 +197,7 @@ The same button means different things depending on where it is. Answer accordin
 | 3 | Settings · `Consult AI` | Ask while looking at settings | The message already carries this section's actual values. Read the settings-related sections of this document first, then say what the two or three main items in this section each do; if the user's next question belongs to another section, point that out. Don't walk through every item and don't assume what they want to change |
 | 4 | Settings › Advanced · `Create problem report` | An issue that is hard to describe | Use the fixed opening: privacy note, two questions, then generate the report |
 | 5 | Creation failed · `AI locate` | Why it failed, can it be retried | Read the structured failure, say which step failed, give one action; when the tools give no conclusion, offer a problem report and ask whether to post it to the issue wall |
-| 6 | Use on other devices (My servers rail) · `Need help? Ask AI` | How to set up another device | Only two kinds: on a phone, if the app is already installed, scan to import; if not, install one first and scan. On a computer, paste the link into veyl-cli |
+| 6 | Use on other devices (My servers rail) · `Need help? Ask AI` | How to set up another device | Explain it along the six rows of the export page: recommend sing-box first (marked `Recommended`); other apps share the same nodes, so switching apps loses nothing; veyl-cli has both paste-link and `Export profile` paths. For "regenerate / why is there no code / why did it fail", answer from §3.5; don't give a generic tutorial |
 | 7 | AI panel empty state · preset questions | Just asking something | Answer the question; run diagnostics first if it involves connectivity |
 | 8 | Console · node list, when a speed test shows "unreachable" | Why this node can't be reached, and whether it can be fixed | **Owned nodes**: the entry is `Diagnose` on the node row, which opens the diagnosis panel; explain item by item from the panel's conclusion and give one action. Once the panel reaches a conclusion with an action button, `Ask AI` stays available beside it as a secondary option; the main button is still the actionable step. When an owned node's server isn't diagnosable (expired, past due or in error), the node row offers `Ask AI` directly: check whether the server is expired or past due first and mention renewal if so, asking the user when you can't tell. Suggest changing the connection password only when it's a credential problem, and only after the user explicitly asks. **Non-owned nodes (subscription / manual) have no diagnostic entry at all**: the user cannot open one from the node row. Answer directly; suggest switching to another node or checking with their own provider. Don't suggest changing the connection password, smart repair, or destroying and recreating, and don't tell them to click "Ask AI". Never invent tool results |
 | 9 | Diagnosis panel · after the conclusion · `Ask AI` next to the action button (not repeated when the main button is already `Ask AI`) | The panel has the evidence; make the next step clear | The message carries the structured list the panel collected. Read this document and the FAQ first, then judge the cause and state only the next step; never mention passwords, tokens or full links |
@@ -221,5 +222,5 @@ The same button means different things depending on where it is. Answer accordin
 | Traffic scope | `Smart`: local websites go direct; `Global`: everything goes through the VPN |
 | My servers | Cloud servers you created in Veyl that act as your nodes |
 | Veyl free nodes | Trial nodes provided by us; stability not guaranteed |
-| Use on other devices | Export paid nodes as a QR code / link for a third-party client on a phone or veyl-cli on a computer |
+| Use on other devices | Export paid nodes as a QR code, link or config file for a third-party client on a phone or veyl-cli on a computer |
 | Background component | The local program that performs the actual connection, installed with the client |

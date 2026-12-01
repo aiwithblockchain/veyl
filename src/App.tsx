@@ -3667,11 +3667,11 @@ export default function App() {
             changeDestination("servers");
             refreshServersOnce();
           }}
-          onAskAi={() => {
+          onAskAi={(state) => {
             if (!requireAi()) return;
             closeMobileExport(false);
             closeSettings();
-            askAiInPanel(mobileExportPrompt());
+            askAiInPanel(mobileExportPrompt(state));
           }}
         />
       ) : null}

@@ -874,6 +874,54 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       within(dialog).getByRole("button", { name: "不会操作？问 AI" }),
     );
     expect(onAskAi).toHaveBeenCalledTimes(1);
+    expect(onAskAi).toHaveBeenCalledWith("ok");
+  });
+
+  it("底部问 AI：未登录时带上登录态", async () => {
+    const bridge = makeBridge(async () => ({ state: "login_required" }));
+    const { dialog, onAskAi } = setup(bridge);
+    fireEvent.click(row(dialog, "sing-box"));
+    await waitFor(() => expect(within(dialog).getByText("先登录。")).toBeTruthy());
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "不会操作？问 AI" }),
+    );
+    expect(onAskAi).toHaveBeenCalledWith("login_required");
+  });
+
+  it("底部问 AI：没有可导出的服务器时带上该状态", async () => {
+    const bridge = makeBridge(async () => ({ state: "no_ready_server" }));
+    const { dialog, onAskAi } = setup(bridge);
+    fireEvent.click(row(dialog, "Hiddify"));
+    await waitFor(() =>
+      expect(
+        within(dialog).getAllByText(
+          "客户端只导出你自己创建的付费节点。免费和试用节点不包含。",
+        ).length,
+      ).toBeGreaterThan(0),
+    );
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "不会操作？问 AI" }),
+    );
+    expect(onAskAi).toHaveBeenCalledWith("no_ready_server");
+  });
+
+  it("底部问 AI：生成失败时带上错误态", async () => {
+    const get = vi
+      .fn<() => Promise<MobileExportData>>()
+      .mockRejectedValue({ code: "TIMEOUT", message: "超时" });
+    const bridge = makeBridge(get);
+    const { dialog, onAskAi } = setup(bridge);
+    fireEvent.click(row(dialog, "sing-box"));
+    await waitFor(() =>
+      expect(within(dialog).getByText("暂时生成不了。")).toBeTruthy(),
+    );
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "不会操作？问 AI" }),
+    );
+    expect(onAskAi).toHaveBeenCalledWith("error");
   });
 
   it("复制成功：同一位置变「已复制」", async () => {
