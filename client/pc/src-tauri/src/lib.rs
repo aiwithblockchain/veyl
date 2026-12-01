@@ -83,8 +83,8 @@ pub fn run() {
             {
                 // 连接状态一变就推给界面；命令层不再各自发事件。
                 let handle = app.handle().clone();
-                // 只在「从别的状态进入已连接」时补一次订阅刷新：启动时的自动
-                // 刷新可能在没有网络时失败，把「连不上服务器」留在界面上。
+                // 只在「从别的状态进入已连接」时补一次订阅刷新：启动时没有网络
+                // 而失败的配置，要在连上之后补同步回来。只重试失败的那些。
                 let was_connected = std::sync::atomic::AtomicBool::new(false);
                 state.connection.set_observer(std::sync::Arc::new(move |snapshot| {
                     let _ = handle.emit("connection-changed", snapshot.clone());
@@ -101,7 +101,10 @@ pub fn run() {
                     } else if !was_connected.swap(true, std::sync::atomic::Ordering::SeqCst) {
                         let handle = handle.clone();
                         tauri::async_runtime::spawn(async move {
-                            crate::autosync::sync_once(&handle).await;
+                            // 刚连上时路由 / DNS 还在收尾：等几秒再补刷，
+                            // 否则请求立刻失败，反而把一条健康的订阅写成 Failed。
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                            crate::autosync::retry_failed(&handle).await;
                         });
                     }
                 }));
