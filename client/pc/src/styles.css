@@ -167,11 +167,12 @@ input {
 }
 
 /* 连接页版心：与主客户端 connection-stage__col 同一口径，
-   clamp(400, 42%, 520) 居中；卡片不随窗口拉成一条长条。 */
+   clamp(400, 42%, 520) 居中；卡片不随窗口拉成一条长条。
+   顶部 56 + 主区 32 = 88，与主客户端连接页的顶部留白一致。 */
 .page {
   width: clamp(400px, 42%, 520px);
   max-width: 100%;
-  margin: 0 auto;
+  margin: 56px auto 0;
   flex: none;
 }
 
