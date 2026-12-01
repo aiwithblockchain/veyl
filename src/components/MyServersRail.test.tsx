@@ -115,7 +115,7 @@ describe("左栏底部的「新建节点」入口", () => {
 
   it("有服务器：试用行在上、入口在下", () => {
     const { container } = renderCta({
-      trialHint: "还有 2 个免费节点可用，6 天后到期。",
+      trialHint: "还有 2 个免费节点可用，剩 6 天。",
     });
     const hint = container.querySelector(".myservers__trial-hint--rail");
     const cta = container.querySelector(".rail-build");

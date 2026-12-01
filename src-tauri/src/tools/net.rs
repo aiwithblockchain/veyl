@@ -379,7 +379,7 @@ impl Tool for CatalogRefreshTool {
 
     fn description(&self) -> &str {
         "拉取并应用免费节点，`source` 选来源（默认 veyl）：\
-         veyl = 官方试用节点（veyl_seed.json），有本地缓存时离线不算错误，\
+         veyl = Veyl 试用节点（veyl_seed.json），有本地缓存时离线不算错误，\
          按内容哈希判断是否变化，不依赖 version 字段；\
          community = 公开免费节点，需要用户先在界面确认同意，未同意返回 PRECONDITION_FAILED，\
          本工具不会代开同意。\

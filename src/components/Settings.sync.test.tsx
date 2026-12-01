@@ -156,7 +156,7 @@ describe("设置 › 节点刷新", () => {
       "24 小时",
     ]);
     expect(screen.getByRole("switch", { name: "我的服务器" })).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "试用节点" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Veyl 节点" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "订阅" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "立即同步" })).toBeTruthy();
   });
@@ -309,7 +309,7 @@ describe("设置 › 节点刷新", () => {
   it("试用已结束：试用开关置灰并说明", () => {
     renderSettings({ trialExpired: true });
 
-    const seed = screen.getByRole("switch", { name: "试用节点" }) as HTMLButtonElement;
+    const seed = screen.getByRole("switch", { name: "Veyl 节点" }) as HTMLButtonElement;
     expect(seed.disabled).toBe(true);
     expect(screen.getByText("试用已结束")).toBeTruthy();
   });

@@ -1864,7 +1864,7 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(screen.queryByRole("heading", { name: "免费节点" })).toBeNull();
   });
 
-  it("免费节点是第三个标签：官方试用与公开节点同栏", () => {
+  it("免费节点是第三个标签：Veyl 试用与公开节点同栏", () => {
     renderStage({ config: configWith([FREE, OWNED]) });
 
     const tabs = screen.getAllByRole("tab");
@@ -1875,10 +1875,11 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    // 官方组：标题、到期文案与行；公开组未同意时只有提示与按钮。
-    const official = screen.getByRole("group", { name: "官方试用" });
+    // Veyl 试用组：标题、到期文案与行；公开组未同意时只有提示与按钮。
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
     expect(within(official).getByText("洛杉矶 02")).toBeTruthy();
-    expect(within(official).getByText("1 个节点 · 试用中")).toBeTruthy();
+    expect(within(official).getByText("试用中")).toBeTruthy();
+    expect(within(official).getByText("（1）")).toBeTruthy();
     const community = screen.getByRole("group", { name: "公开免费节点" });
     expect(
       within(community).getByRole("button", { name: "确认使用" }),
@@ -1992,7 +1993,7 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(
       screen.getByRole("tab", { name: /免费节点/ }).getAttribute("aria-selected"),
     ).toBe("true");
-    const official = screen.getByRole("group", { name: "官方试用" });
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
     expect(within(official).getAllByRole("option")).toHaveLength(2);
 
     // 没有试用节点也没有其它来源：免费标签仍在（计数 0），默认回到我的服务器。
@@ -2065,7 +2066,7 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(within(custom).getByText("自定义")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    const official = screen.getByRole("group", { name: "官方试用" });
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
     expect(within(official).getByText("洛杉矶 02")).toBeTruthy();
     expect(within(official).queryByText("自定义")).toBeNull();
   });
@@ -2156,9 +2157,8 @@ describe("混池节点卡：试用 + 自建", () => {
 
     const group = screen.getByRole("group", { name: "公开免费节点" });
     expect(within(group).getByText("美国 69")).toBeTruthy();
-    expect(
-      within(group).getByText("1 个 · 2 小时前更新"),
-    ).toBeTruthy();
+    expect(within(group).getByText("2 小时前")).toBeTruthy();
+    expect(within(group).getByText("（1）")).toBeTruthy();
     // 开启后风险提示仍在：品红小字常驻，不随同意消失。
     expect(
       within(group).getByText("网上公开免费节点，风险与 Veyl 无关。"),
@@ -2169,6 +2169,67 @@ describe("混池节点卡：试用 + 自建", () => {
     const dialog = screen.getByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
     expect(onCommunityRevoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("更新时间边界：59 秒内写「刚刚」，满 1 分钟写「1 分钟前」", () => {
+    const base = {
+      consented: true,
+      nodeCount: 1,
+      pending: null,
+      lastError: null,
+    };
+    const { rerender } = renderStage({
+      config: configWith([COMMUNITY]),
+      community: {
+        ...base,
+        checkedAt: new Date(Date.now() - 59_000).toISOString(),
+      },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+    const group = screen.getByRole("group", { name: "公开免费节点" });
+    expect(within(group).getByText("刚刚")).toBeTruthy();
+
+    rerender(
+      stageElement({
+        config: configWith([COMMUNITY]),
+        community: {
+          ...base,
+          checkedAt: new Date(Date.now() - 60_500).toISOString(),
+        },
+      }),
+    );
+    expect(within(group).getByText("1 分钟前")).toBeTruthy();
+  });
+
+  it("上次失败但有旧结果：写「上次 X 前」；刚刚成功过就只说「刚刚」", () => {
+    const base = {
+      consented: true,
+      nodeCount: 1,
+      pending: null,
+      lastError: "offline" as const,
+    };
+    const { rerender } = renderStage({
+      config: configWith([COMMUNITY]),
+      community: {
+        ...base,
+        checkedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+    const group = screen.getByRole("group", { name: "公开免费节点" });
+    expect(within(group).getByText("上次 2 小时前")).toBeTruthy();
+
+    rerender(
+      stageElement({
+        config: configWith([COMMUNITY]),
+        community: {
+          ...base,
+          checkedAt: new Date(Date.now() - 30_000).toISOString(),
+        },
+      }),
+    );
+    expect(within(group).getByText("刚刚")).toBeTruthy();
+    expect(within(group).queryByText("上次 刚刚")).toBeNull();
   });
 
   it("公开组「只显示可用」：只留测通的节点，取消后恢复", () => {
@@ -2362,13 +2423,13 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(onCommunityRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it("免费标签零节点：不出现卡级空态，由官方组自己的说明承担", () => {
+  it("免费标签零节点：不出现卡级空态，由Veyl 试用组自己的说明承担", () => {
     renderStage({ config: configWith([]), trialState: "expired" });
 
     expect(screen.queryByText("这条配置没有节点了")).toBeNull();
     expect(
-      within(screen.getByRole("group", { name: "官方试用" })).getByText(
-        "免费试用已过期",
+      within(screen.getByRole("group", { name: "Veyl 试用" })).getByText(
+        "已过期",
       ),
     ).toBeTruthy();
   });
@@ -2424,7 +2485,7 @@ describe("混池节点卡：试用 + 自建", () => {
     });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
 
-    const official = screen.getByRole("group", { name: "官方试用" });
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
     expect(within(official).getByText("7 天试用，每人只有一次")).toBeTruthy();
     fireEvent.click(within(official).getByRole("button", { name: "开始试用" }));
     expect(onTrialStart).toHaveBeenCalledTimes(1);
@@ -2434,20 +2495,20 @@ describe("混池节点卡：试用 + 自建", () => {
     renderStage({ config: configWith([]), trialState: "available" });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
 
-    const official = screen.getByRole("group", { name: "官方试用" });
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
     expect(within(official).getByText("7 天试用，每人只有一次")).toBeTruthy();
     expect(
       within(official).queryByRole("button", { name: "开始试用" }),
     ).toBeNull();
   });
 
-  it("试用进行中但还没有试用行：官方组说明节点还没准备好", () => {
+  it("试用进行中但还没有试用行：Veyl 试用组说明节点还没准备好", () => {
     renderStage({ config: configWith([]), trialState: "active" });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
 
-    const official = screen.getByRole("group", { name: "官方试用" });
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
     expect(
-      within(official).getByText("试用节点还没准备好"),
+      within(official).getByText("节点还没准备好"),
     ).toBeTruthy();
   });
 
@@ -2459,9 +2520,9 @@ describe("混池节点卡：试用 + 自建", () => {
     });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
 
-    const official = screen.getByRole("group", { name: "官方试用" });
-    expect(within(official).getByText("免费试用已过期")).toBeTruthy();
-    expect(within(official).queryByText("试用节点还没准备好")).toBeNull();
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
+    expect(within(official).getByText("已过期")).toBeTruthy();
+    expect(within(official).queryByText("节点还没准备好")).toBeNull();
   });
 
   it("空池首次导入：自动切到自定义标签", () => {
@@ -2517,7 +2578,7 @@ describe("混池节点卡：试用 + 自建", () => {
     ).toBe("true");
   });
 
-  it("官方试用组标题共用到期口径：倒计时 / 试用中 / 过期说明", () => {
+  it("Veyl 试用组标题共用到期口径：倒计时 / 试用中 / 过期说明", () => {
     const inDays = (days: number) =>
       new Date(Date.now() + days * 86_400_000).toISOString();
     const hintText = () =>
@@ -2529,15 +2590,15 @@ describe("混池节点卡：试用 + 自建", () => {
       trialExpiresAt: inDays(3.2),
     });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    expect(hintText()).toBe("1 个节点 · 3 天后到期");
+    expect(hintText()).toBe("剩 3 天");
     expect(hintText()).not.toContain("试用中");
     expect(hintText()).not.toContain("已到期");
 
     rerender(
       stageElement({ config: configWith([OWNED, FREE]), trialExpiresAt: null }),
     );
-    expect(hintText()).toBe("1 个节点 · 试用中");
-    expect(hintText()).not.toContain("天后到期");
+    expect(hintText()).toBe("试用中");
+    expect(hintText()).not.toContain("剩");
 
     rerender(
       stageElement({
@@ -2545,7 +2606,7 @@ describe("混池节点卡：试用 + 自建", () => {
         trialExpiresAt: "not-a-date",
       }),
     );
-    expect(hintText()).toBe("1 个节点 · 试用中");
+    expect(hintText()).toBe("试用中");
 
     rerender(
       stageElement({
@@ -2555,11 +2616,11 @@ describe("混池节点卡：试用 + 自建", () => {
     );
     // 到期后组标题不再有倒计时，组内换成一句过期说明。
     expect(hintText()).toBeUndefined();
-    const official = screen.getByRole("group", { name: "官方试用" });
-    expect(within(official).getByText("免费试用已过期")).toBeTruthy();
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
+    expect(within(official).getByText("已过期")).toBeTruthy();
   });
 
-  it("最快标记仍在官方组的行内，不进组标题", () => {
+  it("最快标记仍在Veyl 试用组的行内，不进组标题", () => {
     renderStage({
       config: configWith([OWNED, FREE]),
       nodeProbes: probes({
@@ -2569,7 +2630,7 @@ describe("混池节点卡：试用 + 自建", () => {
     });
 
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    const freeGroup = screen.getByRole("group", { name: "官方试用" });
+    const freeGroup = screen.getByRole("group", { name: "Veyl 试用" });
     expect(freeGroup.querySelector(".stage-node-group__head .stage-node__fastest")).toBeNull();
     expect(
       within(freeGroup as HTMLElement)
@@ -2754,7 +2815,7 @@ describe("免费节点到期后就地拒绝", () => {
   const inHours = (hours: number) =>
     new Date(Date.now() + hours * 3_600_000).toISOString();
 
-  it("试用到期：官方组保留标题与过期说明，不再有确认按钮", () => {
+  it("试用到期：Veyl 试用组保留标题与过期说明，不再有确认按钮", () => {
     const onSwitchNode = vi.fn(async () => ({ ok: true as const }));
     const onStart = vi.fn();
     renderStage({
@@ -2765,8 +2826,8 @@ describe("免费节点到期后就地拒绝", () => {
     });
 
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    const official = screen.getByRole("group", { name: "官方试用" });
-    expect(within(official).getByText("免费试用已过期")).toBeTruthy();
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
+    expect(within(official).getByText("已过期")).toBeTruthy();
     // 到期后不再列可点行，也没有「知道了」。
     expect(official.querySelector(".stage-node")).toBeNull();
     expect(screen.queryByRole("button", { name: "知道了" })).toBeNull();
@@ -2828,10 +2889,10 @@ describe("免费节点到期后就地拒绝", () => {
       screen.getByRole("group", { name: "我的服务器" }),
     ).getByRole("option");
     expect(ownedRow.getAttribute("aria-disabled")).toBeNull();
-    // 到期的免费节点不再列成可选行，官方组只留过期说明。
+    // 到期的免费节点不再列成可选行，Veyl 试用组只留过期说明。
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    const official = screen.getByRole("group", { name: "官方试用" });
-    expect(within(official).getByText("免费试用已过期")).toBeTruthy();
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
+    expect(within(official).getByText("已过期")).toBeTruthy();
     expect(official.querySelector(".stage-node")).toBeNull();
     expect(onSwitchNode).not.toHaveBeenCalled();
     expect(
@@ -2894,7 +2955,7 @@ describe("免费节点到期后就地拒绝", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
     const freeRow = within(
-      screen.getByRole("group", { name: "官方试用" }),
+      screen.getByRole("group", { name: "Veyl 试用" }),
     ).getByRole("option") as HTMLElement;
     expect(freeRow.getAttribute("aria-disabled")).toBeNull();
     expect(freeRow.classList.contains("is-expired")).toBe(false);
@@ -2972,7 +3033,7 @@ describe("待接入的服务器节点", () => {
     expect(within(nodeCard).getByText("2 个节点")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
     expect(
-      within(screen.getByRole("group", { name: "官方试用" })).getByText(
+      within(screen.getByRole("group", { name: "Veyl 试用" })).getByText(
         "洛杉矶 02",
       ),
     ).toBeTruthy();
@@ -3342,7 +3403,7 @@ describe("测不通时的智能诊断入口", () => {
 
     // 免费节点在免费标签里：那里也不给智能诊断。
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    const freeGroup = screen.getByRole("group", { name: "官方试用" });
+    const freeGroup = screen.getByRole("group", { name: "Veyl 试用" });
     expect(
       within(freeGroup).queryByRole("button", { name: /智能诊断/ }),
     ).toBeNull();

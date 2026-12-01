@@ -1278,6 +1278,25 @@ export default function App() {
     };
   }, [bridge]);
 
+  // 设置页同步（含 304 未变化）也会推进 checked_at，但 304 不产生 node-list-changed；
+  // 每轮刷新结束补读一次，连接页的「X 前更新」才不会停在旧时间。
+  const refreshRunId = nodeRefresh.report?.run_id ?? null;
+  useEffect(() => {
+    if (refreshRunId === null) return;
+    let cancelled = false;
+    void bridge
+      .communityNodesStatus()
+      .then((status) => {
+        if (!cancelled) setCommunity(status);
+      })
+      .catch(() => {
+        // 读不到就维持现状；下一次事件或启动会再读。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshRunId, bridge]);
+
   // 「已更新 / 已关闭」只留 8 秒，不堆通知。
   useEffect(() => {
     if (communityNotice === null) return;

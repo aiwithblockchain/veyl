@@ -882,16 +882,9 @@ export function ConnectionStage({
 
   /** 免费组标题右侧：与「我的服务器」空态共用同一条取整规则；已过期与无时间分开说。 */
   const trialHint = trialGroupHint(trialState, trialExpiresAt, now);
-  /** 官方试用组标题右侧：节点数 + 到期文案；过期由组内说明承担，标题不再写。 */
-  const trialMeta = (() => {
-    if (trialEnded) return null;
-    const parts: string[] = [];
-    if (seedEntries.length > 0) {
-      parts.push(t("console.nodes.count", { count: seedEntries.length }));
-    }
-    if (trialState !== "available") parts.push(trialHint);
-    return parts.length > 0 ? parts.join(" · ") : null;
-  })();
+  /** Veyl 试用组标题右侧：只剩到期时间；数量跟标题显示，过期由组内说明承担。 */
+  const trialMeta =
+    trialEnded || trialState === "available" ? null : trialHint;
 
   /** 试用到期但 Host 还没清池（最多约 5 分钟）：免费行就地拒绝，避免先连上再被断开。 */
   const isExpiredSeed = (node: { source: string }) =>
@@ -970,7 +963,7 @@ export function ConnectionStage({
       `unknown`（没时间可判）仍然不算已开始。 */
   const communityConsented = community?.consented === true;
 
-  /** 三个来源并存；免费标签常驻，标签里再按「官方试用 / 公开免费节点」分两组。 */
+  /** 三个来源并存；免费标签常驻，标签里再按「Veyl 试用 / 公开免费节点」分两组。 */
   const sourceGroups = [
     {
       key: "owned" as const,
@@ -1003,7 +996,7 @@ export function ConnectionStage({
     selectedSource === "owned" || selectedSource === "custom"
       ? selectedSource
       : null;
-  /** 没有任何行时：池里没有其它来源就落到免费（官方试用 / 公开入口都在那里）。 */
+  /** 没有任何行时：池里没有其它来源就落到免费（Veyl 试用 / 公开入口都在那里）。 */
   const firstNonEmpty =
     sourceGroups.find(
       (group) => group.nodes.length + group.pending.length > 0,
@@ -1111,7 +1104,7 @@ export function ConnectionStage({
     normalizedQuery !== "" && activeGroup
       ? activeGroup.pending.filter((pending) => matchesQuery(pending.name))
       : (activeGroup?.pending ?? []);
-  /** 免费标签内两组各自的可见行：搜索同时过滤官方试用与公开节点。 */
+  /** 免费标签内两组各自的可见行：搜索同时过滤 Veyl 试用与公开节点。 */
   const matchesEntry = ({ node, index }: (typeof nodeEntries)[number]) =>
     normalizedQuery === "" ||
     matchesQuery(displayNames[index] ?? node.name) ||
@@ -1123,12 +1116,17 @@ export function ConnectionStage({
       ({ node }) =>
         !onlyReachable || nodeProbes.results[node.node_id]?.status === "ok",
     );
-  /** 「X 前更新」：分钟 / 小时 / 天，向下取整；拿不到时间就不写。 */
-  const agoText = (iso: string | null): string | null => {
+  /** 「X 前更新」：刚刚 / 分钟 / 小时 / 天，向下取整；拿不到时间就不写。 */
+  const minutesSince = (iso: string | null): number | null => {
     if (iso === null) return null;
     const at = Date.parse(iso);
     if (!Number.isFinite(at)) return null;
-    const minutes = Math.max(0, Math.floor((now - at) / 60_000));
+    return Math.max(0, Math.floor((now - at) / 60_000));
+  };
+  const agoText = (iso: string | null): string | null => {
+    const minutes = minutesSince(iso);
+    if (minutes === null) return null;
+    if (minutes < 1) return t("console.community.agoJustNow");
     if (minutes < 60) {
       return t("console.community.agoMinutes", { count: Math.max(1, minutes) });
     }
@@ -1137,22 +1135,19 @@ export function ConnectionStage({
     return t("console.community.agoDays", { count: Math.floor(hours / 24) });
   };
   const communityCount = Math.max(community?.nodeCount ?? 0, communityEntries.length);
+  const communityMinutes = minutesSince(community?.checkedAt ?? null);
   const communityUpdated = agoText(community?.checkedAt ?? null);
+  /** 组标题右侧只留新鲜度：数量已经跟在标题里。 */
   const communityMeta: string | null = !communityConsented
     ? null
-    : community?.lastError !== null && community?.lastError !== undefined
-      ? communityUpdated !== null
-        ? t("console.community.metaStale", {
-            count: communityCount,
-            ago: communityUpdated,
-          })
-        : t("console.nodes.count", { count: communityCount })
-      : communityUpdated !== null
-        ? t("console.community.meta", {
-            count: communityCount,
-            ago: communityUpdated,
-          })
-        : t("console.nodes.count", { count: communityCount });
+    : communityUpdated === null
+      ? null
+      : community?.lastError !== null &&
+          community?.lastError !== undefined &&
+          communityMinutes !== null &&
+          communityMinutes >= 1
+        ? t("console.community.metaStale", { ago: communityUpdated })
+        : communityUpdated;
   const noMatches =
     normalizedQuery !== "" &&
     // 免费标签按两组各自过滤后的行算：搜索命中的行被「只显示可用」藏起来时，别留一片空白。
@@ -2332,6 +2327,13 @@ export function ConnectionStage({
                     <header className="stage-group-head">
                       <h3 className="stage-group-head__title">
                         {t("console.group.official")}
+                        {!trialEnded && seedEntries.length > 0 ? (
+                          <span className="stage-group-head__count">
+                            {t("console.group.count", {
+                              count: seedEntries.length,
+                            })}
+                          </span>
+                        ) : null}
                       </h3>
                       {trialMeta !== null ? (
                         <span className="stage-group-head__meta">
@@ -2376,6 +2378,13 @@ export function ConnectionStage({
                     <header className="stage-group-head">
                       <h3 className="stage-group-head__title">
                         {t("console.group.community")}
+                        {communityConsented ? (
+                          <span className="stage-group-head__count">
+                            {t("console.group.count", {
+                              count: communityCount,
+                            })}
+                          </span>
+                        ) : null}
                       </h3>
                       {communityMeta ? (
                         <span className="stage-group-head__meta">

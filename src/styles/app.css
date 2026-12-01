@@ -7448,7 +7448,7 @@ details[open] > .settings-fold__summary::before {
   border-top: 1px solid var(--hair-strong);
 }
 
-/* 免费标签内的分组标题：官方试用 / 公开免费节点。 */
+/* 免费标签内的分组标题：Veyl 试用 / 公开免费节点。 */
 .stage-group-head {
   display: flex;
   align-items: center;
@@ -7464,6 +7464,14 @@ details[open] > .settings-fold__summary::before {
 .stage-group-head__title {
   margin: 0;
   font: inherit;
+}
+
+/* 标题后的数量：弱化一档，读作标题的注释而不是第二个标题。 */
+.stage-group-head__count {
+  margin-left: 2px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 400;
 }
 
 .stage-group-head__meta {

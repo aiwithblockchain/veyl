@@ -1007,7 +1007,7 @@ describe("停机删除的墓碑与空态", () => {
 
     // 没有节点也不再退回 StartChoice：这一页是唯一的断开入口。
     // 空态的说明由免费组承担（试用已过期），不再叠一条卡级空态。
-    expect(await screen.findByText("免费试用已过期")).toBeTruthy();
+    expect(await screen.findByText("已过期")).toBeTruthy();
     expect(screen.queryByText("这条配置没有节点了")).toBeNull();
     const disconnect = (await screen.findByRole("button", {
       name: "断开连接",

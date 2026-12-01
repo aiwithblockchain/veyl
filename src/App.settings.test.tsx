@@ -677,6 +677,32 @@ describe("节点刷新（App 接线，统一入口）", () => {
     expect(within(refreshRow()).getByText("本轮更新了 2 个节点")).toBeTruthy();
   }, 15_000);
 
+  it("同步完成后补读公开节点状态：304 也把「X 前」刷新成刚刚", async () => {
+    mockRefresh();
+    const status = vi.spyOn(bridge, "communityNodesStatus");
+    // 启动时读到的是三小时前的旧时间；同步后补读（304 不产生 node-list-changed）。
+    status.mockResolvedValueOnce({
+      consented: true,
+      node_count: 179,
+      checked_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+      source: "https://radarhub.top/sing-box.json",
+    });
+    status.mockResolvedValue({
+      consented: true,
+      node_count: 179,
+      checked_at: new Date().toISOString(),
+      source: "https://radarhub.top/sing-box.json",
+    });
+
+    render(<App />);
+    fireEvent.click(await openRefresh());
+
+    await waitFor(() => expect(status.mock.calls.length).toBeGreaterThanOrEqual(2));
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+    const group = await screen.findByRole("group", { name: "公开免费节点" });
+    expect(await within(group).findByText("刚刚")).toBeTruthy();
+  }, 15_000);
+
   it("全部跳过：总结不能落成「已是最新」", async () => {
     const refresh = mockRefresh();
     refresh.mockResolvedValue(
