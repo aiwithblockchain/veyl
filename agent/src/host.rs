@@ -554,4 +554,17 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    #[tokio::test]
+    async fn a_body_exactly_at_the_limit_is_accepted() {
+        let dir = scratch("download-exact");
+        let dest = dir.join("asset.tar.gz");
+        let mut source = FakeChunks::new(vec![vec![0u8; 50], vec![0u8; 50]]);
+
+        save_body(&dest, "example.com", None, 100, &mut source)
+            .await
+            .expect("the limit is inclusive: 100 bytes fit a 100-byte budget");
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), 100);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

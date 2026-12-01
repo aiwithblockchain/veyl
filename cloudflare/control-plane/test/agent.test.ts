@@ -832,7 +832,9 @@ describe("GET /v1/agent/desired-state", () => {
       env as never,
     );
     expect(res?.status).toBe(409);
-    expect(((await res!.json()) as { reason: string }).reason).toBe("server_destroyed");
+    const body = (await res!.json()) as Record<string, unknown>;
+    expect(body.reason).toBe("server_destroyed");
+    expect(body).not.toHaveProperty("desired");
   });
   it("凭据未封存：409 no_credentials", async () => {
     const db = new FakeD1();
