@@ -288,7 +288,7 @@ base64url({"alg":"EdDSA","typ":"JWT"}) . base64url({"server_id","jti","exp"}) . 
 
 签名覆盖 `header.payload`。每次请求都验签、`server_id`、`exp`；`jti` 只在 `tools/call` 到达 handler 前原子消费。因此一张令牌最多授权一次工具执行（MCP 会话的 `initialize/initialized/tools/list` 不消费），重放第二次 `tools/call` 返回 401 `replayed`。
 
-**批量请求**：请求体是 JSON-RPC 数组时，若包含多个 `tools/call`，直接返回 400 `batch_tool_calls_rejected`，避免一个 jti 下执行多次工具；只含一个 `tools/call` 的数组正常消费 jti。
+**批量请求**：请求体是 JSON-RPC 数组时一律返回 400 `batch_rejected`，避免一个 jti 下执行多次工具。
 
 **Host 校验**：rmcp 自带的静态 Host 白名单已关闭，改由 agent 的验签中间件检查动态白名单（`localhost / 127.0.0.1 / ::1` + 配置 + 公网 IP）。这样公网 IP 后补探测成功后无需重启服务。
 

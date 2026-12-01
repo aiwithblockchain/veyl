@@ -127,6 +127,8 @@ async fn main() -> Result<()> {
                 veyl_agent::server::DesiredView::default(),
                 // Nor a rotation engine: nothing is ever frozen here.
                 Default::default(),
+                // The dev config's CORS origin.
+                cfg.admin_origin.clone(),
             )
             .await?;
             eprintln!("press Ctrl-C to stop {}", handle.mcp_url());

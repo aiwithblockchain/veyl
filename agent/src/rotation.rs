@@ -277,7 +277,7 @@ impl RotationEngine {
         let pending = self
             .state
             .lock()
-            .expect("state poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .pending_rotation_report
             .clone();
         self.rotation_view = Some(view);
@@ -287,7 +287,7 @@ impl RotationEngine {
 
     fn publish_rotation_view(&self, pending: Option<&crate::state::PendingRotationReport>) {
         if let Some(view) = &self.rotation_view {
-            *view.write().expect("rotation view poisoned") = pending
+            *view.write().unwrap_or_else(|e| e.into_inner()) = pending
                 .map(crate::state::PendingRotationView::from_report);
         }
     }
@@ -297,7 +297,7 @@ impl RotationEngine {
     }
 
     pub fn record_cert_fingerprint(&self, fingerprint: &str) {
-        let mut state = self.state.lock().expect("state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.cert_fingerprint.as_deref() != Some(fingerprint) {
             state.cert_fingerprint = Some(fingerprint.to_string());
             if let Err(e) = self.store.save(&state) {
@@ -309,7 +309,7 @@ impl RotationEngine {
     fn last_desired(&self) -> Option<DesiredState> {
         self.state
             .lock()
-            .expect("state poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .last_desired
             .as_ref()
             .map(StoredDesired::to_desired)
@@ -380,7 +380,7 @@ impl RotationEngine {
         let applied = self.singbox.applied().await.unwrap_or(None);
         let current_port = applied.as_ref().map(|a| a.port);
         let recent = {
-            let state = self.state.lock().expect("state poisoned");
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.recent_ports.clone()
         };
         let mut exclude: BTreeSet<u16> = recent.into_iter().collect();
@@ -544,7 +544,7 @@ impl RotationEngine {
         &self,
         report: &PendingRotationReport,
     ) -> Option<PendingRotationReport> {
-        let mut state = self.state.lock().expect("state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let previous = state.pending_rotation_report.replace(report.clone());
         if let Err(e) = self.store.save(&state) {
             tracing::error!(error = %e, "failed to persist the frozen rotation report");
@@ -562,7 +562,7 @@ impl RotationEngine {
         rejected: &PendingRotationReport,
         previous: Option<PendingRotationReport>,
     ) {
-        let mut state = self.state.lock().expect("state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.pending_rotation_report.as_ref() != Some(rejected) {
             return;
         }
@@ -579,7 +579,7 @@ impl RotationEngine {
     /// and the freeze is cleared.
     fn accept_rotation_report(&self, report: &PendingRotationReport) {
         let now = crate::auth::now_unix();
-        let mut state = self.state.lock().expect("state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.remember_port(report.port, self.cfg.recent_ports_keep);
         let stored = state
             .last_desired
@@ -613,7 +613,7 @@ impl RotationEngine {
     }
 
     fn clear_pending_rotation(&self, report: &PendingRotationReport) {
-        let mut state = self.state.lock().expect("state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.pending_rotation_report.as_ref() == Some(report) {
             state.pending_rotation_report = None;
             if let Err(e) = self.store.save(&state) {
@@ -638,7 +638,7 @@ impl RotationEngine {
         let Some(pending) = self
             .state
             .lock()
-            .expect("state poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .pending_rotation_report
             .clone()
         else {
@@ -934,7 +934,7 @@ impl RotationEngine {
 
         let active = self.report_active(desired, upload_password).await;
 
-        let mut state = self.state.lock().expect("state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.remember_port(desired.port, self.cfg.recent_ports_keep);
         state.last_desired = Some(StoredDesired::from_desired(
             desired,
@@ -1169,7 +1169,7 @@ impl RotationEngine {
             self.active_confirmed.store(true, Ordering::SeqCst);
         }
 
-        let mut state = self.state.lock().expect("state poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.last_desired = Some(StoredDesired::from_desired(
             &desired,
             crate::auth::now_unix(),
@@ -1338,6 +1338,7 @@ mod tests {
             metadata_url: "http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address".into(),
             control_bind: "127.0.0.1".into(),
             control_port: 32100,
+            admin_origin: crate::config::DEFAULT_ADMIN_ORIGIN.into(),
             allowed_hosts: vec![],
             public_host: None,
             cert_dir: dir.join("certs"),
@@ -1640,7 +1641,7 @@ mod tests {
         });
 
         let view = crate::state::PendingRotationHandle::default();
-        let engine = engine.with_rotation_view(view.clone());
+        let _engine = engine.with_rotation_view(view.clone());
         assert_eq!(
             *view.read().unwrap(),
             Some(crate::state::PendingRotationView {

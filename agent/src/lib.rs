@@ -90,7 +90,9 @@ pub async fn start_agent_with_certs(
     metering: Option<Arc<dyn MeteringView>>,
     desired: server::DesiredView,
     rotation: crate::state::PendingRotationHandle,
+    admin_origin: String,
 ) -> Result<AgentHandle> {
+    server::validate_admin_origin(&admin_origin)?;
     let listener = server::bind(addr).await?;
     let addr = listener.local_addr()?;
     let auth = match replay_path {
@@ -111,6 +113,7 @@ pub async fn start_agent_with_certs(
         metering,
         desired,
         rotation,
+        admin_origin,
     );
     let certs = identity.certs().clone();
     let ct = CancellationToken::new();

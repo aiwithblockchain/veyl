@@ -134,13 +134,13 @@ impl Identity {
     }
 
     pub fn snapshot(&self) -> IdentitySnapshot {
-        self.snapshot.read().expect("identity poisoned").clone()
+        self.snapshot.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn leaf_fingerprint(&self) -> String {
         self.snapshot
             .read()
-            .expect("identity poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .leaf_fingerprint
             .clone()
     }
@@ -148,13 +148,13 @@ impl Identity {
     pub fn public_host(&self) -> Option<String> {
         self.snapshot
             .read()
-            .expect("identity poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .public_host
             .clone()
     }
 
     pub fn ca_pem(&self) -> String {
-        self.ca_pem.read().expect("ca_pem poisoned").clone()
+        self.ca_pem.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Hosts the next CSR must cover (contract §4: localhost, 127.0.0.1, the
@@ -162,7 +162,7 @@ impl Identity {
     pub fn cert_hosts(&self) -> Vec<String> {
         self.snapshot
             .read()
-            .expect("identity poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .cert_hosts
             .clone()
     }
@@ -224,7 +224,7 @@ impl Identity {
     pub fn last_renewal_error(&self) -> Option<String> {
         self.last_renewal_error
             .read()
-            .expect("renewal error poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 
@@ -233,7 +233,7 @@ impl Identity {
         *self
             .last_renewal_error
             .write()
-            .expect("renewal error poisoned") = None;
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Count a failed replacement round and keep its redacted cause for
@@ -243,7 +243,7 @@ impl Identity {
         *self
             .last_renewal_error
             .write()
-            .expect("renewal error poisoned") = Some(crate::logging::truncate(
+            .unwrap_or_else(|e| e.into_inner()) = Some(crate::logging::truncate(
             &crate::logging::redact_sensitive(error),
             300,
         ));
@@ -252,7 +252,7 @@ impl Identity {
     /// Record an address discovered after startup. Returns true when the leaf's
     /// host list changed, i.e. the certificate has to be re-issued.
     pub fn note_public_host(&self, ip: &str) -> bool {
-        let mut snapshot = self.snapshot.write().expect("identity poisoned");
+        let mut snapshot = self.snapshot.write().unwrap_or_else(|e| e.into_inner());
         if snapshot.public_host.as_deref() == Some(ip) {
             return false;
         }
@@ -282,10 +282,10 @@ impl Identity {
         let ca_pem = std::fs::read_to_string(&self.certs.ca_cert)
             .with_context(|| format!("read {}", self.certs.ca_cert.display()))?;
         let leaf_fingerprint = cert::leaf_fingerprint(&self.certs.leaf_cert)?;
-        *self.ca_pem.write().expect("ca_pem poisoned") = ca_pem;
+        *self.ca_pem.write().unwrap_or_else(|e| e.into_inner()) = ca_pem;
         self.snapshot
             .write()
-            .expect("identity poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .leaf_fingerprint = leaf_fingerprint;
         Ok(())
     }
@@ -314,7 +314,7 @@ impl Identity {
             return false;
         };
         let host = strip_port(raw);
-        let snapshot = self.snapshot.read().expect("identity poisoned");
+        let snapshot = self.snapshot.read().unwrap_or_else(|e| e.into_inner());
         snapshot
             .allowed_hosts
             .iter()

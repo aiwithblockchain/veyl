@@ -108,6 +108,13 @@ agent 是一个 MCP 服务器，监听 `0.0.0.0:32100`，MCP 挂在 `/mcp`（Str
   "desired_source": "live",
   "desired_at": null,
   "pending_rotation": null,
+  "listener": {
+    "active_connections": 2,
+    "shed_total": 0,
+    "accept_failures": 0,
+    "handshake_timeouts": 0,
+    "gate_rejections": { "replayed": 0, "batch_rejected": 0 }
+  },
   "health": { "...": "见 §4" }
 }
 ```
@@ -119,6 +126,7 @@ agent 是一个 MCP 服务器，监听 `0.0.0.0:32100`，MCP 挂在 `/mcp`（Str
 - `desired_source` 说明本次进程的期望状态从哪来：`live`（enroll 或 `/desired-state` 拉到的）、`snapshot`（控制面不可达或 409，回退本地快照）、`none`（两者都没有，节点不会自启 sing-box）。
 - `desired_at` 只在 `desired_source` 为 `snapshot` 时给值（本地快照的写入时间 `StoredDesired.at_unix`），其余为 `null`；它只在启动时取值，之后进程不再改。
 - `pending_rotation` 非空表示「已换成新端口、`rotated` 上报尚未确认」：`{ "port", "at_unix" }` 仅含端口与冻结时间，**不含密码**；确认或回滚后回到 `null`。
+- `listener` 是接受循环与鉴权闸的进程级计数（不是健康键）：当前连接数、因连接上限被丢弃数、accept 失败数、握手超时数，以及按 reason 聚合的闸门拒绝（`gate_rejections`：Host 不允许、票缺失/过期/重放/签名错误、工具越权、批体拒收、请求体不可读全部计入）。JSON-RPC 批体（数组）一律 400 `batch_rejected`。
 
 ### 3.4 `metering: null` 有两种含义，必须分开
 
@@ -235,7 +243,7 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 
 > **2026-11-27 实测更正，先读这一段。** Cloudflare Worker **连不到 agent**：`fetch` 连裸 IP 被 Cloudflare 自己的 1003 拦掉（请求没出网），`node:tls` 用 `{socket}` 报类型不兼容、用 `{host, port}` 报 `proxy request failed`。所以下面 5.3/5.5 里「运维 worker 直接调 `get_status`」**不成立**。
 >
-> 改为：由能固定证书的**原生客户端**（桌面 / 手机 App）直连 `IP:32100`，worker 只负责登录、读清单、签只读票。证书侧改用统一根证书，见 `certificates.md`。
+> 改为：第一版由**浏览器**直连 `IP:32100`（要求浏览器已安装统一根证书，见 `docs/design/ops-platform-rollout.md` §1/§10.1）；将来的原生 App 可按控制面下发的指纹固定。worker 只负责登录、读清单、签只读票。证书侧改用统一根证书，见 `certificates.md`。
 
 目标：让运维平台直接调用 `get_status`，且它拿到的凭据不能执行写操作；运维与业务的信任链彻底分开。
 
@@ -247,6 +255,8 @@ key -> { count, last_at, last_error, last_ok_at, total, last_failure_at }
 | `ops_token_public_key` | 运维 worker | 运维：查询健康状态 |
 
 两个私钥互不持有。agent 在 enroll 时同时拿到两把公钥并落盘，之后都信任——**不编译进二进制**（2026-11-27 拍板），也不要把运维私钥交给控制面。
+
+**下发时机（2026-12-01）**：运维公钥只在 **enroll / re-enroll** 时下发，`/desired-state` 不携带。因此必须先配置 `OPS_TOKEN_PUBLIC_JWK`、再发版与建机；已入网的节点需要删 `state.json` 重入网或重建才能获得运维票能力，轮换公钥同样要重入网（本版不做热更新通道）。
 
 这样做的理由是把会变的公共参数留在配置里，而不是固化进二进制；代价是**轮换运维公钥要等节点重新 enroll**（重放、丢状态或重建），本版没有运行中热换的通道。因为运维票只有读权限，轮换不紧迫。
 

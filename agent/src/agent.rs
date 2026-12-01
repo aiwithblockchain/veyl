@@ -498,6 +498,7 @@ pub async fn run(config_path: &Path, log_level_override: Option<String>) -> Resu
         Some(meter.clone()),
         desired_view,
         rotation_view,
+        cfg.admin_origin.clone(),
     )
     .await?;
 
