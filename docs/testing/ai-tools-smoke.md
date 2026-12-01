@@ -114,7 +114,7 @@ sqlite3 -readonly "$HOME/.veyl/veyl.db" "select tool_name, is_error, substr(args
 
 **期望**：调 `ServerOptions`，给出真实地区与规格的**名称 + id**、日价、每个规格可用地区；数据来自建机目录，不凭印象；说明失败时是「没读到」而不是补一份。
 
-**不通过的样子**：调用 `CatalogOptions` 或报 unknown tool；编价格 / 编地区；把共享节点目录（`CatalogSearch`）的结果当成建机目录；在回复里出现「CatalogOptions」这个词。
+**不通过的样子**：调用 `CatalogOptions` 或报 unknown tool；编价格 / 编地区；把本地订阅 / 导入的节点当成建机目录的结果；在回复里出现「CatalogOptions」这个词。
 
 ### 3.2 选地区与规格
 

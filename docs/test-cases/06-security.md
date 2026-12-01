@@ -37,7 +37,7 @@
 
 | ID | 层 | 追溯 | 前置 | 步骤 | 预期 | 优先级 |
 |---|---|---|---|---|---|---|
-| **TC-SEC-022** | U + I | contracts/tools §2.5 | 触发 `CatalogSearch({region:"jp",limit:10})`（原第二半 `DeepseekSaveKey` 已随 3.43.0 删除工具退役） | 1) 抓 `tool-call-start` 的 `args_preview` | `CatalogSearch` 正常展示两字段；「参数全部敏感时整个 `args_preview` 省略」的规则仍在 `events.md` §2.5，但 3.43.0 起没有现役工具触发它 | P0 |
+| **TC-SEC-022** | U + I | contracts/tools §2.5 | ~~触发 `CatalogSearch({region:"jp",limit:10})`~~ **随 3.54.0 删除 CatalogSearch 退役**（原第二半 `DeepseekSaveKey` 已随 3.43.0 删除工具退役） | — | 用例退役：`args_preview` 打码规则仍在 `events.md` §2.5，但现役工具里没有可触发「参数全部敏感时整段省略」的；若将来新增全敏感工具再复启用例 | P2 |
 | **TC-SEC-023** | U | 同上 | 构造 `{node:{credentials:{uuid:"…"}}, list:[{password:"…"}]}` | 1) 生成 preview | 递归处理到任意层级；`credentials` / `tls` 类字段**整段替换**为 `***`；数组元素同样处理 | P0 |
 | **TC-SEC-024** | U | 同上 | 触发 `VpnConnect`（内部生成完整 sing-box 配置） | 1) 抓该轮全部 `tool-call-start` / `tool-call-end` payload；2) 搜索 `"outbounds"` / `"inbounds"` / `config_json` | **完整配置不出现在任何事件里**；工具结果只带摘要与少量结构化字段（状态、出口 IP、延迟）；配置只落本地文件，不进事件、不进模型上下文 | P0 |
 | **TC-SEC-025** | U | 同上 | 构造**漏标** `sensitive` 的字段：`auth` / `apikey` / `api_key` / `secret` | 1) 生成 preview | **兜底黑名单**命中，照样打码。它防的正是「新加字段忘了标注」 | P0 |

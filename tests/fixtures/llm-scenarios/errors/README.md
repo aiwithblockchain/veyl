@@ -1,6 +1,6 @@
 # 工具错误路径剧本
 
-10 条失败剧本，覆盖 `docs/contracts/tools.md` 3.53.0 里常见的工具失败路径。用途：让 E2E 能稳定复现「工具失败 → Agent 给出可执行建议」这条路径，而不是靠手工制造故障。
+9 条失败剧本，覆盖 `docs/contracts/tools.md` 3.54.0 里常见的工具失败路径。用途：让 E2E 能稳定复现「工具失败 → Agent 给出可执行建议」这条路径，而不是靠手工制造故障。
 
 ## 怎么用
 
@@ -12,7 +12,7 @@ curl -s -X POST http://127.0.0.1:18091/v1/chat/completions \
   -d '{"model":"deepseek-chat","stream":false,"messages":[{"role":"user","content":"[scenario:err-VpnConnect]"}]}'
 ```
 
-剧本本身只负责「发出这次工具调用」。**工具是否真的失败，取决于被测环境**——例如 `err-VpnConnect` 要求还没有该节点的本地配置，`err-CatalogSearch` 需要 `?_fault=500` 或停掉目录服务。前置条件写在下表。
+剧本本身只负责「发出这次工具调用」。**工具是否真的失败，取决于被测环境**——例如 `err-VpnConnect` 要求还没有该节点的本地配置，前置条件写在下表。
 
 ## 字段
 
@@ -29,13 +29,12 @@ curl -s -X POST http://127.0.0.1:18091/v1/chat/completions \
 | 1 | `RuntimeStatus` | `INTERNAL` | §4.1 | 快照损坏/权限不足（需故障注入） |
 | 2 | `RuntimeLogs` | `INTERNAL` | **无** | 日志文件缺失 |
 | 3 | `CoreListVersions` | `INTERNAL` | **无** | 内置清单损坏 |
-| 4 | `CatalogSearch` | `CATALOG_UNAVAILABLE` | §4.8 | 目录服务不可达 |
-| 5 | `NodeImport`（`source = "url"`） | `UPSTREAM_ERROR` | §4.10 | 订阅地址当前拉不到 |
-| 6 | `VpnConnect` | `PRECONDITION_FAILED` | §4.11 | 未导入配置就连接 |
-| 7 | `VpnDisconnect` | `PRECONDITION_FAILED` | **无** | 未连接时断开 |
-| 8 | `DiagRun` | `INTERNAL` | **无** | 诊断内部失败 |
-| 9 | `JobGet` | `NOT_FOUND` | §4.16 | 查询不存在或过期的 job |
-| 10 | `AskUserQuestion` | `USER_DISMISSED` | **无**（Claurst 内置） | 用户关闭提问 |
+| 4 | `NodeImport`（`source = "url"`） | `UPSTREAM_ERROR` | §4.10 | 订阅地址当前拉不到 |
+| 5 | `VpnConnect` | `PRECONDITION_FAILED` | §4.11 | 未导入配置就连接 |
+| 6 | `VpnDisconnect` | `PRECONDITION_FAILED` | **无** | 未连接时断开 |
+| 7 | `DiagRun` | `INTERNAL` | **无** | 诊断内部失败 |
+| 8 | `JobGet` | `NOT_FOUND` | §4.16 | 查询不存在或过期的 job |
+| 9 | `AskUserQuestion` | `USER_DISMISSED` | **无**（Claurst 内置） | 用户关闭提问 |
 
 ## 需要架构师补契约的 5 处
 
@@ -49,4 +48,4 @@ curl -s -X POST http://127.0.0.1:18091/v1/chat/completions \
 | `DiagRun` | 错误码列表（部分检查失败算 `ok:false` 还是 `ok:true` + 明细） |
 | `AskUserQuestion` | 用户忽略提问时的语义（Claurst 内置，需确认其 `ToolResult` 形状） |
 
-> 本目录只收失败剧本：上面 10 条全部期望工具返回错误（`expect_ok: false`）。成功路径由正常 E2E 覆盖。
+> 本目录只收失败剧本：上面 9 条全部期望工具返回错误（`expect_ok: false`）。成功路径由正常 E2E 覆盖。

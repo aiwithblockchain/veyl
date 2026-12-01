@@ -3,7 +3,6 @@
 //! 每个工具实现 Claurst 的 `Tool` trait，直接跑在主进程里（不走 MCP）。
 //! 结果信封、权限级别、错误码见 `docs/contracts/tools.md`。
 
-pub mod catalog;
 pub mod config_mode;
 pub mod configs;
 pub mod core;
@@ -164,7 +163,6 @@ pub fn vpn_tools(services: Arc<dyn VpnToolServices>) -> Vec<Box<dyn Tool>> {
         // CoreInstall 已移除；CoreUpgrade 只做「检查 → 确认卡 → 调用 core_upgrade」，
         // 没有确认就不能下载。
         Box::new(core_upgrade::CoreUpgradeTool::new(Arc::clone(&services))),
-        Box::new(catalog::CatalogSearchTool::new(Arc::clone(&services))),
         // 全局单配置（tools.md 3.18.0）：ConfigList / ConfigCreate / ConfigDelete
         // 已退出工具集，只保留命令层入口。
         Box::new(configs::ConfigDetailTool::new(Arc::clone(&services))),

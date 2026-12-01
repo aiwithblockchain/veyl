@@ -249,7 +249,6 @@ pub fn is_readonly(tool: &str) -> bool {
         "RuntimeStatus"
             | "RuntimeLogs"
             | "CoreListVersions"
-            | "CatalogSearch"
             | "ConfigDetail"
             | "RouteGet"
             | "DiagRun"

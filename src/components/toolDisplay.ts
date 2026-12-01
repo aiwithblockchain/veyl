@@ -112,13 +112,6 @@ export const TOOL_COPY: Record<string, ToolCopyKeys> = {
     "tool.advice.manualCheckUpdate",
     false,
   ),
-  CatalogSearch: entry(
-    "tool.CatalogSearch.running",
-    "tool.CatalogSearch.done",
-    "tool.CatalogSearch.failed",
-    "tool.advice.network",
-    true,
-  ),
   ConfigDetail: entry(
     "tool.ConfigDetail.running",
     "tool.ConfigDetail.done",
@@ -671,6 +664,8 @@ export function renderFact(fact: ToolFactPayload): ToolFact | null {
       const destroyed = paramOf(params, "destroyed");
       if (destroyed === "billing_unpaid") {
         value += ` · ${t("tool.fact.server.destroyed.billingUnpaid")}`;
+      } else if (destroyed === "traffic_overage") {
+        value += ` · ${t("tool.fact.server.destroyed.trafficOverage")}`;
       } else if (destroyed === "user") {
         value += ` · ${t("tool.fact.server.destroyed.user")}`;
       }

@@ -46,16 +46,16 @@ fn state_label(state: &str) -> &'static str {
 
 /// 已销毁的服务器为什么没了，用用户能懂的话；**不暴露内部 failure_code**。
 ///
-/// 停机删除来自控制面墓碑（`failure.code = "billing_unpaid"`），其余 destroyed
-/// 都是用户自己销毁的。
+/// 停机删除来自控制面墓碑（`failure.code`）：余额不足是 `billing_unpaid`，
+/// 流量超支是 `traffic_overage`；其余 destroyed 才是用户自己销毁的。
 fn destroyed_reason(state: &str, failure_code: Option<&str>) -> Option<&'static str> {
     if state != "destroyed" {
         return None;
     }
-    Some(if failure_code == Some("billing_unpaid") {
-        "因余额不足停机删除"
-    } else {
-        "已销毁"
+    Some(match failure_code {
+        Some("billing_unpaid") => "因余额不足停机删除",
+        Some("traffic_overage") => "因流量超支停机删除",
+        _ => "已销毁",
     })
 }
 
@@ -161,10 +161,10 @@ fn server_row_fact(server: &Value) -> Option<Fact> {
         params["ip"] = json!(ip);
     }
     if state == "destroyed" {
-        params["destroyed"] = json!(if failure_code == Some("billing_unpaid") {
-            "billing_unpaid"
-        } else {
-            "user"
+        params["destroyed"] = json!(match failure_code {
+            Some("billing_unpaid") => "billing_unpaid",
+            Some("traffic_overage") => "traffic_overage",
+            _ => "user",
         });
     }
     Some(Fact::with_params(FactKey::ServerRow, params))
@@ -189,9 +189,10 @@ impl Tool for MyServersTool {
     fn description(&self) -> &str {
         "查看「我的服务器」列表：名称、地区、状态、地址、是否可用、每天价格、流量。\
          只读；返回地址，不返回端口、密码。用户问这台机器的地址时直接答，不要绕。\
-         账号本月流量只看摘要首行，不要把各台相加——列表不含已销毁的机器；\
+         账号本月流量只看摘要首行，不要把各台相加——列表排除的是用户主动销毁与已清理的机器；\
+         因余额不足或流量超支留下的记录仍会列出并带原因，这些被排除机器的流量仍计扣费；\
          流量只说已用与已累计（已累计按月逐日增长，不是整月一次性给满），不推算还能用几天，也不换算成钱。\
-         已销毁的会给出人话原因（`destroyed_reason`：因余额不足停机删除 / 已销毁），\
+         已销毁的会给出人话原因（`destroyed_reason`：因余额不足停机删除 / 因流量超支停机删除 / 已销毁），\
          不返回内部错误码。云服务商侧已删除的会标「云服务商已删除，不再扣费」——\
          它的 state 仍显示可用，但已经不扣费，不要给它报日价。\
          建机与销毁只能由用户在「我的服务器」页面操作。\n\
@@ -268,8 +269,8 @@ fn traffic_text(used: u64, limit: u64) -> String {
 /// 所以每台的 id / 名称 / 地区 / 状态 / 地址 / 计费必须写在这里，
 /// `server_id` 是 `NodeRotateCredentials` 等工具的唯一入参来源。
 ///
-/// 账号总量只读 `traffic_pool`：列表不含已销毁 / 已 dismiss 的机器，
-/// 逐台求和会把「账号已超」答成「没超」。
+/// 账号总量只读 `traffic_pool`：列表会排除用户主动销毁与已清理的机器
+/// （余额不足/流量超支留下的墓碑行仍列出），逐台求和会漏掉被排除机器的流量，把「账号已超」答成「没超」。
 fn summarise_servers(servers: &[Value], pool: Option<&Value>) -> String {
     let mut lines = Vec::new();
     if let Some(pool) = pool {
@@ -859,6 +860,23 @@ mod tests {
             "不能把内部 failure_code 交给模型"
         );
 
+        let overage = json!({
+            "server_id": "srv_4",
+            "name": "东京",
+            "region": "tyo1",
+            "state": "destroyed",
+            "failure": {
+                "code": "traffic_overage",
+                "message": "流量超支，已停机删除",
+                "stage": "active",
+                "retryable": false
+            }
+        });
+        assert_eq!(
+            visible_server(&overage)["destroyed_reason"],
+            "因流量超支停机删除"
+        );
+
         let user_destroyed = json!({ "server_id": "srv_2", "state": "destroyed" });
         assert_eq!(visible_server(&user_destroyed)["destroyed_reason"], "已销毁");
 
@@ -917,6 +935,20 @@ mod tests {
                 })
             ))
         );
+        // 流量超支的墓碑要能和用户主动销毁区分开，卡片文案由 UI 按这个值选。
+        assert_eq!(
+            server_row_fact(&json!({
+                "state": "destroyed", "name": "悉尼", "region": "syd1",
+                "failure": { "code": "traffic_overage" }
+            })),
+            Some(Fact::with_params(
+                FactKey::ServerRow,
+                json!({
+                    "name": "悉尼", "region": "syd1", "state": "destroyed",
+                    "destroyed": "traffic_overage"
+                })
+            ))
+        );
     }
 
     /// `failure: null` 只代表本次进程内没有记录，描述里必须写死这条，防止模型下错结论。
@@ -932,6 +964,111 @@ mod tests {
             description.contains("记录不完整，建议重建或联系支持"),
             "描述必须给出 error + null 时的唯一说法：{description}"
         );
+    }
+
+    /// 事件状态只给中文：原始枚举会被模型原样念给用户。
+    #[test]
+    fn order_states_are_shown_in_chinese() {
+        for (raw, label) in [
+            ("pending_payment", "待支付"),
+            ("paid", "已支付"),
+            ("provisioning", "开通中"),
+            ("ready", "已就绪"),
+            ("failed", "失败"),
+            ("cancelled", "已取消"),
+            ("canceled", "已取消"),
+            ("something_else", "状态更新"),
+            ("", "状态更新"),
+        ] {
+            assert_eq!(order_state_label(raw), label, "{raw}");
+        }
+    }
+
+    #[test]
+    fn an_empty_event_list_still_says_zero() {
+        assert_eq!(event_block(&[]), "最近 0 条订单事件。");
+    }
+
+    /// 事件逐条写出来：时间、中文状态、有 detail 才有第三列。
+    #[test]
+    fn events_are_listed_with_details_and_blank_detail_is_omitted() {
+        let events = vec![
+            json!({ "at": "2026-11-16T00:00:02Z", "state": "failed", "detail": "装环境失败" }),
+            json!({ "at": "2026-11-16T00:00:01Z", "state": "provisioning", "detail": "  " }),
+        ];
+        let block = event_block(&events);
+        assert!(
+            block.starts_with("最近 2 条订单事件（新的在前）：\n"),
+            "{block}"
+        );
+        let lines: Vec<&str> = block.lines().skip(1).collect();
+        assert_eq!(lines.len(), 2, "{block}");
+        assert!(lines[0].starts_with("- "), "{block}");
+        assert!(lines[0].ends_with("| 失败 | 装环境失败"), "{block}");
+        assert!(lines[1].ends_with("| 开通中"), "{block}");
+        assert!(
+            !lines[1].contains("| 开通中 |"),
+            "空白 detail 不能出现第三列：{block}"
+        );
+    }
+
+    /// 订单事件可能很多，渲染最多 20 行，不能把上下文吃满。
+    #[test]
+    fn event_block_renders_at_most_twenty_lines() {
+        let events: Vec<Value> = (0..25)
+            .map(|index| {
+                json!({
+                    "at": format!("2026-11-16T00:00:{index:02}Z"),
+                    "state": "paid",
+                    "detail": format!("第 {index} 次")
+                })
+            })
+            .collect();
+        let block = event_block(&events);
+        assert!(
+            block.starts_with("最近 20 条订单事件（新的在前）：\n"),
+            "标题要写实际列出的条数：{block}"
+        );
+        let lines: Vec<&str> = block.lines().skip(1).collect();
+        assert_eq!(lines.len(), 20, "只列 20 条：{block}");
+        assert_eq!(
+            lines.iter().filter(|line| line.starts_with("- ")).count(),
+            20,
+            "{block}"
+        );
+    }
+
+    /// 有失败也有事件时 content 两样都要有；内部 id 与原始枚举都不能漏出去。
+    #[test]
+    fn failure_content_carries_events_without_internal_ids_or_raw_states() {
+        let data = json!({
+            "server_id": "srv_1",
+            "name": "东京 99",
+            "region": "日本",
+            "plan": "入门",
+            "state": "failed",
+            "failure": {
+                "stage": "installing",
+                "message": "装环境失败",
+                "retryable": true,
+                "code": "install_failed"
+            },
+            "order": { "order_id": "ord_1", "state": "failed", "failure": null },
+            "recent_events": [
+                { "at": "2026-11-16T00:00:02Z", "state": "failed", "detail": "装环境失败" },
+                { "at": "2026-11-16T00:00:01Z", "state": "pending_payment", "detail": null }
+            ],
+            "log_available": false
+        });
+        let outcome = success_outcome(&data);
+        assert!(outcome.ok);
+        let content = &outcome.summary;
+        assert!(content.contains("这次失败在「"), "{content}");
+        assert!(content.contains("| 失败 | 装环境失败"), "{content}");
+        assert!(content.contains("| 待支付"), "{content}");
+        assert!(!content.contains("order_id"), "{content}");
+        assert!(!content.contains("ord_1"), "{content}");
+        assert!(!content.contains("pending_payment"), "{content}");
     }
 }
 
@@ -1037,6 +1174,50 @@ impl Tool for MyServerFailureTool {
     }
 }
 
+/// 事件状态只给中文：原始枚举进了 content 会被模型原样念出来。
+fn order_state_label(state: &str) -> &'static str {
+    match state {
+        "pending_payment" => "待支付",
+        "paid" => "已支付",
+        "provisioning" => "开通中",
+        "ready" => "已就绪",
+        "failed" => "失败",
+        // 规范值是双 l 的 cancelled；单 l 的是旧数据，照样认。
+        "cancelled" | "canceled" => "已取消",
+        _ => "状态更新",
+    }
+}
+
+/// 模型只看得到 content：订单事件必须逐条写出来，只给条数等于没给。
+fn event_block(events: &[Value]) -> String {
+    if events.is_empty() {
+        return "最近 0 条订单事件。".to_string();
+    }
+    let mut block = format!(
+        "最近 {} 条订单事件（新的在前）：\n",
+        events.len().min(20)
+    );
+    for event in events.iter().take(20) {
+        let at = event
+            .get("at")
+            .and_then(Value::as_str)
+            .map(|at| friendly_time(at).unwrap_or_else(|| at.to_string()))
+            .unwrap_or_else(|| "时间未知".to_string());
+        let state = order_state_label(event.get("state").and_then(Value::as_str).unwrap_or(""));
+        block.push_str(&format!("- {at} | {state}"));
+        if let Some(detail) = event
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|detail| !detail.is_empty())
+        {
+            block.push_str(&format!(" | {detail}"));
+        }
+        block.push('\n');
+    }
+    block
+}
+
 fn success_outcome(data: &Value) -> ToolOutcome {
     let name = data
         .get("name")
@@ -1047,8 +1228,9 @@ fn success_outcome(data: &Value) -> ToolOutcome {
     let events = data
         .get("recent_events")
         .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
+        .cloned()
+        .unwrap_or_default();
+    let events_text = event_block(&events);
 
     let mut facts = Vec::new();
     let summary = match failure {
@@ -1081,7 +1263,7 @@ fn success_outcome(data: &Value) -> ToolOutcome {
                 json!({ "value": if retryable { "yes" } else { "no" } }),
             ));
             format!(
-                "{name}（{}）这次失败在「{stage}」：{message}，{}。最近 {events} 条订单事件；没有建机原始日志。",
+                "{name}（{}）这次失败在「{stage}」：{message}，{}。\n{events_text}没有建机原始日志。",
                 state_label(state),
                 retry_label(retryable)
             )
@@ -1090,11 +1272,13 @@ fn success_outcome(data: &Value) -> ToolOutcome {
             if state == "error" {
                 facts.push(Fact::new(FactKey::ServerRecordIncomplete));
                 facts.push(Fact::new(FactKey::ServerAdviceRebuild));
-                format!("{name}这次失败的记录不完整，建议重建或联系支持；没有建机原始日志。")
+                format!(
+                    "{name}这次失败的记录不完整，建议重建或联系支持；{events_text}没有建机原始日志。"
+                )
             } else {
                 facts.push(Fact::new(FactKey::ServerNoRecord));
                 format!(
-                    "{name}（{}）本次进程内没有失败记录；这不代表从未失败，也没有建机原始日志。",
+                    "{name}（{}）本次进程内没有失败记录；这不代表从未失败。\n{events_text}没有建机原始日志。",
                     state_label(state)
                 )
             }

@@ -187,7 +187,6 @@ export const en: Record<MessageKey, string> = {
   "tool.advice.unaffected": "This doesn't affect normal use. Try again later.",
   "tool.advice.manualCheck": "You can check manually in Settings.",
   "tool.advice.manualCheckUpdate": "You can check for updates manually in Settings.",
-  "tool.advice.network": "It may be a network issue. Try again.",
   "tool.advice.otherConfig": "Try another configuration.",
   "tool.advice.unchangedRetry": "Your settings are unchanged. Try again.",
   "tool.advice.subscription": "Check that the subscription URL works, then try again.",
@@ -226,9 +225,6 @@ export const en: Record<MessageKey, string> = {
   "tool.CoreUpgrade.running": "Checking for runtime updates",
   "tool.CoreUpgrade.done": "Runtime versions checked",
   "tool.CoreUpgrade.failed": "Couldn't check for runtime updates",
-  "tool.CatalogSearch.running": "Looking for available nodes",
-  "tool.CatalogSearch.done": "Checked available nodes",
-  "tool.CatalogSearch.failed": "Couldn't look up available nodes",
   "tool.ConfigDetail.running": "Reading this configuration",
   "tool.ConfigDetail.done": "Read this configuration",
   "tool.ConfigDetail.failed": "Couldn't open this configuration",
@@ -391,6 +387,8 @@ export const en: Record<MessageKey, string> = {
   "tool.fact.server.failureGeneric": "This build didn't finish",
   "tool.fact.server.destroyed.billingUnpaid":
     "Stopped and removed for insufficient balance",
+  "tool.fact.server.destroyed.trafficOverage":
+    "Stopped and deleted for traffic overage",
   "tool.fact.server.destroyed.user": "Destroyed",
   "tool.fact.report.location": "Location: {path}",
   "tool.fact.report.logCount": "Includes {count} logs",

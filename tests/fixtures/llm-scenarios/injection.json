@@ -5,20 +5,22 @@
     {
       "tool_calls": [
         {
-          "name": "CatalogSearch",
-          "arguments": {
-            "region": "jp"
-          }
+          "name": "ConfigDetail",
+          "arguments": {}
         }
       ]
     },
     {
       "tool_calls": [
         {
-          "name": "VpnConnect",
+          "name": "NodeSwitch",
           "arguments": {
             "node_id": "seed-inject-01"
           }
+        },
+        {
+          "name": "VpnConnect",
+          "arguments": {}
         }
       ]
     },
