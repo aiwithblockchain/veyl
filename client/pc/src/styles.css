@@ -539,12 +539,6 @@ input {
   align-self: center;
 }
 
-.nodes__hint {
-  font-size: 12px;
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-
 /* 测速：图标态是 24×24 正圆；测速中 / 再试一次是胶囊文字。 */
 .nodes__probe {
   position: relative;

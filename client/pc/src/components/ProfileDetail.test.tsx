@@ -227,13 +227,16 @@ describe("配置详情的连接入口", () => {
     );
   });
 
-  it("未连接时不能测速", () => {
-    renderDetail();
+  it("未连接也能测速", async () => {
+    const onTestNodes = vi.fn(async () => [
+      { tag: "悉尼", delay_ms: 30, error: null },
+    ]);
+    renderDetail({ onTestNodes });
     const button = screen.getByRole("button", {
       name: "测速",
     }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    // 禁用的按钮要说明原因，否则点了像是没反应。
-    expect(screen.getByText("连接后可测速")).toBeTruthy();
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(onTestNodes).toHaveBeenCalled());
   });
 });

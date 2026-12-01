@@ -15,6 +15,8 @@ pub const STAGING_DIR: &str = "staging";
 
 pub struct AppState {
     pub data_dir: PathBuf,
+    /// 随包 sing-box 的路径：代理模式与未连接时的测速都用它。
+    pub sing_box: PathBuf,
     pub store: Store,
     pub secrets: Arc<dyn SecretStore>,
     pub http: reqwest::Client,
@@ -36,7 +38,7 @@ impl AppState {
         let settings = SettingsStore::load(&data_dir);
         let session = Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select()));
         let runtime = Arc::new(crate::proxy_runtime::ProxyRuntime::new(
-            sing_box,
+            sing_box.clone(),
             data_dir.clone(),
         ));
         let proxy = Arc::new(crate::proxy::ProxyController::new(&proxy_data_dir(&data_dir)));
@@ -48,6 +50,7 @@ impl AppState {
         ));
         Ok(Self {
             data_dir,
+            sing_box,
             store,
             secrets,
             http,
@@ -65,6 +68,7 @@ impl AppState {
         let session = Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select()));
         Self {
             store: Store::new(&data_dir).expect("测试目录可写"),
+            sing_box: PathBuf::from("/nonexistent/sing-box"),
             secrets: Arc::new(secrets::MemoryStore::new()),
             connection: Arc::new(ConnectionManager::for_tests(session, http.clone())),
             http,

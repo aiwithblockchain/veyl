@@ -393,20 +393,15 @@ export function ProfileDetail({
                   {nodes.length} 个节点{connected ? " · 点一行即可切换" : ""}
                 </p>
                 <div className="nodes__actions">
-                  {connected ? null : (
-                    <span className="nodes__hint">连接后可测速</span>
-                  )}
                   <button
                     type="button"
                     className={`nodes__probe${
                       testing || anyFailed ? " is-text" : ""
                     }`}
                     onClick={() => void testAll()}
-                    disabled={
-                      !connected || busy || connecting || disconnecting || testing
-                    }
+                    disabled={busy || connecting || disconnecting || testing}
                     aria-label="测速"
-                    title={connected ? "测速" : "连接后可测速"}
+                    title="测速"
                   >
                     {testing ? (
                       "测速中…"

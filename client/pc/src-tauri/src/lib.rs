@@ -15,6 +15,7 @@ pub mod lifecycle;
 pub mod logging;
 pub mod models;
 pub mod platform;
+pub mod probe_kernel;
 pub mod proxy;
 pub mod proxy_ports;
 pub mod proxy_runtime;
