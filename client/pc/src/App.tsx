@@ -241,12 +241,16 @@ export default function App() {
     }
   };
 
-  const testNodes = async (): Promise<NodeDelay[]> => {
+  /** 本次会话里已经自动测过的配置：进入详情页只自动跑一次。 */
+  const autoTestedRef = useRef(new Set<string>());
+
+  const testNodes = async (silent = false): Promise<NodeDelay[]> => {
     if (!activeId) return [];
     try {
       return await api.testNodes(activeId);
     } catch (failure) {
-      setError(await toCommandError(failure));
+      // 自动测速失败不打扰用户；手动点的那次才弹错误条。
+      if (!silent) setError(await toCommandError(failure));
       throw failure;
     }
   };
@@ -322,6 +326,7 @@ export default function App() {
                 onSetScope={(scope) => void setScope(scope)}
                 onSetMode={(mode) => void setMode(mode)}
                 onTestNodes={testNodes}
+                autoTested={autoTestedRef}
               />
             )}
           </div>

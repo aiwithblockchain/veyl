@@ -18,7 +18,10 @@ type Props = {
   onShowLogs: () => void;
   onSetScope: (scope: TrafficScope) => void;
   onSetMode: (mode: ConnectMode) => void;
-  onTestNodes: () => Promise<NodeDelay[]>;
+  /** `silent` 为真时失败不弹错误条（自动测速用）。 */
+  onTestNodes: (silent?: boolean) => Promise<NodeDelay[]>;
+  /** 本次会话里已经自动测过的配置：进入详情页只自动跑一次。 */
+  autoTested: { current: Set<string> };
 };
 
 const MODE_OPTIONS = [
@@ -124,6 +127,7 @@ export function ProfileDetail({
   onSetScope,
   onSetMode,
   onTestNodes,
+  autoTested,
 }: Props) {
   const { profile, nodes, scope_supported } = detail;
   const [delays, setDelays] = useState<Record<string, NodeDelay>>({});
@@ -140,17 +144,29 @@ export function ProfileDetail({
     if (!connected) setDelays({});
   }, [connected, profile.id]);
 
-  const testAll = async () => {
+  const testAll = async (silent: boolean) => {
     setTesting(true);
     try {
-      const results = await onTestNodes();
+      const results = await onTestNodes(silent);
       setDelays(Object.fromEntries(results.map((item) => [item.tag, item])));
     } catch {
-      // 错误由 App 的错误条统一展示。
+      // 错误由 App 的错误条统一展示；自动测速的失败不打扰用户。
     } finally {
       setTesting(false);
     }
   };
+
+  // 进入详情页自动测一次，与主客户端一致：每个配置在本次会话里只自动测一次。
+  // 未连接时后端会用临时内核（probe）测，不需要先连接。
+  useEffect(() => {
+    if (nodes.length === 0) return;
+    if (busy || connecting || disconnecting || testing) return;
+    if (autoTested.current.has(profile.id)) return;
+    autoTested.current.add(profile.id);
+    void testAll(true);
+    // testAll 每次渲染都是新函数：靠 autoTested 守卫保证只跑一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile.id, nodes.length, busy, connecting, disconnecting, testing]);
   // 未连接时也要显示用户选过哪个节点（后端会把它带在快照里）。
   const currentNode =
     connection?.selected_node ??
@@ -398,7 +414,7 @@ export function ProfileDetail({
                     className={`nodes__probe${
                       testing || anyFailed ? " is-text" : ""
                     }`}
-                    onClick={() => void testAll()}
+                    onClick={() => void testAll(false)}
                     disabled={busy || connecting || disconnecting || testing}
                     aria-label="测速"
                     title="测速"

@@ -57,8 +57,11 @@ function renderDetail(overrides: {
   onShowLogs?: () => void;
   onSetScope?: (scope: TrafficScope) => void;
   onSetMode?: (mode: ConnectMode) => void;
-  onTestNodes?: () => Promise<NodeDelay[]>;
+  onTestNodes?: (silent?: boolean) => Promise<NodeDelay[]>;
+  autoTested?: { current: Set<string> };
 } = {}) {
+  // 默认当成「已经自动测过」，免得多数的用例被自动测速干扰。
+  const autoTested = overrides.autoTested ?? { current: new Set(["p1"]) };
   return render(
     <ProfileDetail
       detail={detail(overrides.nodeCount, overrides.scopeSupported ?? true)}
@@ -71,6 +74,7 @@ function renderDetail(overrides: {
       onSetScope={overrides.onSetScope ?? (() => {})}
       onSetMode={overrides.onSetMode ?? (() => {})}
       onTestNodes={overrides.onTestNodes ?? (async () => [])}
+      autoTested={autoTested}
     />,
   );
 }
@@ -225,6 +229,21 @@ describe("配置详情的连接入口", () => {
     expect(screen.getByRole("button", { name: "测速" }).textContent).toBe(
       "再试一次",
     );
+  });
+
+  it("进入详情页自动测一次（静默），手点那次才弹错误条", async () => {
+    const onTestNodes = vi.fn(async (_silent?: boolean) => [
+      { tag: "悉尼", delay_ms: 20, error: null },
+    ]);
+    renderDetail({ onTestNodes, autoTested: { current: new Set() } });
+
+    await waitFor(() => expect(onTestNodes).toHaveBeenCalledTimes(1));
+    expect(onTestNodes.mock.calls[0][0]).toBe(true);
+
+    // 同一配置不会再自动跑第二次；手动点的那次不走静默。
+    fireEvent.click(screen.getByRole("button", { name: "测速" }));
+    await waitFor(() => expect(onTestNodes).toHaveBeenCalledTimes(2));
+    expect(onTestNodes.mock.calls[1][0]).toBe(false);
   });
 
   it("未连接也能测速", async () => {
