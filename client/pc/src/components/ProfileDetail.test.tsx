@@ -210,17 +210,24 @@ describe("配置详情的连接入口", () => {
     expect(chip.disabled).toBe(true);
   });
 
-  it("测速把每个节点的延迟显示在行里", async () => {
+  it("测速把延迟、测不通与未测显示在行里", async () => {
     const onTestNodes = vi.fn(async () => [
       { tag: "悉尼", delay_ms: 42, error: null },
       { tag: "新加坡", delay_ms: null, error: "timeout" },
     ]);
     renderDetail({ connection: connected, onTestNodes });
 
+    expect(screen.getAllByText("未测")).toHaveLength(2);
+
     fireEvent.click(screen.getByRole("button", { name: "测速" }));
     await waitFor(() => expect(screen.getByText("42 ms")).toBeTruthy());
-    expect(screen.getByText("失败")).toBeTruthy();
+    expect(screen.getByText("测不通")).toBeTruthy();
+    expect(screen.queryByText("未测")).toBeNull();
     expect(onTestNodes).toHaveBeenCalled();
+    // 有失败时测速入口变成「再试一次」。
+    expect(screen.getByRole("button", { name: "测速" }).textContent).toBe(
+      "再试一次",
+    );
   });
 
   it("未连接时不能测速", () => {

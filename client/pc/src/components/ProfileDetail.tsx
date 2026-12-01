@@ -55,6 +55,40 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
+/** 测速入口的转速表（与主客户端同一套图形）。 */
+function ProbeIcon() {
+  return (
+    <svg
+      className="nodes__probe-icon"
+      viewBox="-86 89 769 480"
+      width="18"
+      height="12"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <g fill="currentColor">
+        <path d="M-59.7,529.3c-14.6,0-27.3-12.7-27.3-27.3s12.7-27.3,27.3-27.3H-5.1c14.6,0,27.3,12.7,27.3,27.3s-12.7,27.3-27.3,27.3h-54.6ZM599.3,529.3c-14.6,0-27.3-12.7-27.3-27.3s12.7-27.3,27.3-27.3h54.6c14.6,0,27.3,12.7,27.3,27.3s-12.7,27.3-27.3,27.3h-54.6ZM31.3,247.1c-10.9-10.9-10.9-27.3,0-38.2,10.9-10.9,27.3-10.9,38.2,0l27.3,27.3c10.9,10.9,10.9,27.3,0,38.2-10.9,10.9-27.3,10.9-38.2,0l-27.3-27.3ZM524.7,208.9c10.9-10.9,27.3-10.9,38.2,0,10.9,10.9,10.9,27.3,0,38.2l-27.3,27.3c-10.9,10.9-27.3,10.9-38.2,0-10.9-10.9-10.9-27.3,0-38.2l27.3-27.3ZM269.8,147c0-14.6,12.7-27.3,27.3-27.3s27.3,12.7,27.3,27.3v54.6c0,14.6-12.7,27.3-27.3,27.3s-27.3-12.7-27.3-27.3v-54.6Z" />
+        <path d="M-28.9,505.5c-1.1-10.8-1.6-21.7-1.6-32.6,0-182,145.6-329.5,327.7-329.5s329.5,147.5,329.5,329.5-.5,21.8-1.6,32.6h54.7c1-11.4,1.5-22.9,1.5-34.5-1.8-211.2-172.9-380.5-384.1-380.5S2.2,181.5-56.1,325.4c-24.4,58.4-33.5,120.1-28.4,180.1H-28.9Z" />
+      </g>
+      <path
+        className="nodes__probe-needle"
+        d="M318.1,427l-187.7-52.7c-10.1-2.8-20.9,1.4-26.3,10.3h0c-5.5,8.9-4.4,20.4,2.7,28.2l131.9,143.6c35.5,38.6,98,32.6,125.5-12.1h0c27.4-44.7,4.5-103.2-46-117.4Z"
+      />
+    </svg>
+  );
+}
+
+/** 延迟读数：未测 / 测不通是文字，成功才是 mono 数字。 */
+function delayText(delay: NodeDelay | undefined): { text: string; tone: string } {
+  if (!delay || (delay.delay_ms == null && !delay.error)) {
+    return { text: "未测", tone: " is-muted" };
+  }
+  if (delay.error) {
+    return { text: "测不通", tone: " is-muted is-bad" };
+  }
+  return { text: `${delay.delay_ms} ms`, tone: "" };
+}
+
 function formatTime(millis: number | null): string {
   if (!millis) return "从不同步";
   const date = new Date(millis);
@@ -113,6 +147,7 @@ export function ProfileDetail({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [delays, setDelays] = useState<Record<string, NodeDelay>>({});
   const [testing, setTesting] = useState(false);
+  const anyFailed = Object.values(delays).some((item) => item.error);
   // 回车与失焦都会触发保存；用 ref 保证只提交一次。
   const savedRef = useRef(false);
 
@@ -480,61 +515,64 @@ export function ProfileDetail({
         </p>
       ) : (
         <div className="nodes">
-          <div className="nodes__head">
-            <h2 className="nodes__title">
-              节点{connected ? "（点一行即可切换）" : ""}
-            </h2>
-            <button
-              type="button"
-              className="nodes__test"
-              onClick={() => void testAll()}
-              disabled={
-                !connected || busy || connecting || disconnecting || testing
-              }
-              title={connected ? undefined : "连接后可测速"}
-            >
-              {testing ? "测速中…" : "测速"}
-            </button>
-          </div>
-          <ul className="nodes__list">
-            {nodes.map((node) => {
-              const current = currentNode === node.tag;
-              const delay = delays[node.tag];
-              const delayLabel =
-                delay == null
-                  ? null
-                  : delay.delay_ms != null
-                    ? `${delay.delay_ms} ms`
-                    : "失败";
-              return (
-                <li key={node.tag}>
+          <section className="nodes__card" aria-label="节点">
+            <header className="nodes__head">
+              <div className="nodes__titlerow">
+                <h2 className="nodes__title">节点</h2>
+                <p className="nodes__sub">
+                  {nodes.length} 个节点{connected ? " · 点一行即可切换" : ""}
+                </p>
+                <div className="nodes__actions">
                   <button
                     type="button"
-                    className="nodes__row"
-                    aria-current={current}
-                    onClick={() => onSwitchNode(node.tag)}
-                    disabled={busy || connecting || disconnecting}
+                    className={`nodes__probe${
+                      testing || anyFailed ? " is-text" : ""
+                    }`}
+                    onClick={() => void testAll()}
+                    disabled={
+                      !connected || busy || connecting || disconnecting || testing
+                    }
+                    aria-label="测速"
+                    title={connected ? "测速" : "连接后可测速"}
                   >
-                    <span className="nodes__name">
-                      {current ? <span className="dot dot--ok" aria-hidden /> : null}
-                      {node.tag}
-                    </span>
-                    <span className="nodes__facts">
-                      <span className="nodes__kind num">{node.kind}</span>
-                      {delayLabel ? (
-                        <span
-                          className={`nodes__delay num${delay?.error ? " is-timeout" : ""}`}
-                          title={delay?.error ?? undefined}
-                        >
-                          {delayLabel}
-                        </span>
-                      ) : null}
-                    </span>
+                    {testing ? (
+                      "测速中…"
+                    ) : anyFailed ? (
+                      "再试一次"
+                    ) : (
+                      <ProbeIcon />
+                    )}
                   </button>
-                </li>
-              );
-            })}
-          </ul>
+                </div>
+              </div>
+            </header>
+            <ul className="nodes__list">
+              {nodes.map((node) => {
+                const current = currentNode === node.tag;
+                const delay = delays[node.tag];
+                const { text, tone } = delayText(delay);
+                return (
+                  <li key={node.tag}>
+                    <button
+                      type="button"
+                      className="nodes__row"
+                      aria-current={current}
+                      onClick={() => onSwitchNode(node.tag)}
+                      disabled={busy || connecting || disconnecting}
+                    >
+                      <span className="nodes__name">{node.tag}</span>
+                      <span
+                        className={`nodes__ms num${tone}`}
+                        title={delay?.error ?? undefined}
+                      >
+                        {text}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
         </div>
       )}
     </section>

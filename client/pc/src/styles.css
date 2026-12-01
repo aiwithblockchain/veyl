@@ -488,90 +488,191 @@ input {
   margin-top: 24px;
 }
 
+/* 节点卡：标题与列表同一张卡（与主客户端 stage-card 同口径）。 */
+.nodes__card {
+  border: 1px solid var(--hair);
+  border-radius: var(--r-md);
+  background: var(--card);
+  overflow: hidden;
+}
+
 .nodes__head {
+  padding: 18px 16px 14px;
+}
+
+.nodes__titlerow {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .nodes__title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-2);
-  margin: 0 0 12px;
-}
-
-.nodes__head .nodes__title {
   margin: 0;
-}
-
-.nodes__test {
-  border: none;
-  background: none;
-  padding: 0;
-  font-size: 12px;
-  color: var(--ink-2);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.nodes__test:hover {
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--ink);
 }
 
-.nodes__test:disabled {
+.nodes__sub {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.45;
   color: var(--ink-3);
-  text-decoration: none;
+}
+
+.nodes__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+  align-self: center;
+}
+
+/* 测速：图标态是 24×24 正圆；测速中 / 再试一次是胶囊文字。 */
+.nodes__probe {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.nodes__probe.is-text {
+  width: auto;
+  padding: 0 8px;
+  border-radius: 999px;
+}
+
+.nodes__probe:hover:not(:disabled),
+.nodes__probe:focus-visible {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+
+.nodes__probe:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.nodes__probe:disabled {
+  color: var(--ink-3);
   cursor: default;
+}
+
+.nodes__probe-icon {
+  display: block;
+  width: 18px;
+  height: 12px;
+}
+
+.nodes__probe-needle {
+  fill: var(--focus);
 }
 
 .nodes__list {
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--hair);
-  border-radius: var(--r-md);
-  background: var(--card);
   max-height: 320px;
   overflow-y: auto;
 }
 
+/* 节点行：48 高、15px，选中靠左侧绿点 + 4% 墨灰底 + 500 字重。 */
 .nodes__row {
+  position: relative;
+  width: 100%;
+  height: 48px;
+  padding: 0 16px 0 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 8px 16px;
+  border: 0;
+  border-top: 1px solid var(--hair);
+  background: transparent;
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms;
+}
+
+.nodes__row:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.nodes__row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.nodes__row[aria-current="true"] {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  font-weight: 500;
+}
+
+/* hover 选中行时保持 4% 底，不回落到 hover 的 5%。 */
+.nodes__row[aria-current="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.nodes__row[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+.nodes__row:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.nodes__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 延迟读数：mono 13，右端对齐；未测 / 测不通是文字，小一档。 */
+.nodes__ms {
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
-  border-bottom: 1px solid var(--hair);
-}
-
-.nodes__row:last-child {
-  border-bottom: none;
-}
-
-.nodes__kind {
-  font-size: 11px;
   color: var(--ink-3);
 }
 
-.nodes__facts {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 12px;
-  flex: none;
+.nodes__ms.is-muted {
+  font-size: 12px;
+  color: var(--ink-3);
 }
 
-.nodes__delay {
-  min-width: 44px;
-  text-align: right;
-  font-size: 11px;
-  color: var(--ink-2);
-}
-
-.nodes__delay.is-timeout {
+.nodes__ms.is-bad {
   color: var(--red);
 }
 
@@ -887,52 +988,6 @@ input {
   color: var(--link);
 }
 
-/* 节点行是按钮：整行可点，已连接时直接热切。 */
-.nodes__row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 16px;
-  font-size: 14px;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--hair);
-  text-align: left;
-  transition: background-color 120ms;
-}
-
-.nodes__row:last-child {
-  border-bottom: none;
-}
-
-.nodes__row:hover {
-  background: var(--hair);
-}
-
-.nodes__row:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-
-/* 与 rail 的选中条同一语义，但节点行用「当前节点」的绿色底，弱到不抢正文。 */
-.nodes__row[aria-current="true"] {
-  background: rgba(27, 122, 78, 0.06);
-}
-
-.nodes__row:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.nodes__name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
 /* ---- 设置 ---- */
 
 .settings {
@@ -1171,11 +1226,6 @@ input {
   /* 浅色遮罩压在深色纸面上几乎看不见。 */
   .overlay {
     background: rgba(0, 0, 0, 0.55);
-  }
-
-  /* 选中节点的绿底要跟着深色主题的绿走。 */
-  .nodes__row[aria-current="true"] {
-    background: rgba(95, 191, 138, 0.1);
   }
 
   .dialog {
