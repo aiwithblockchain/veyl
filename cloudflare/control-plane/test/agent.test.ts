@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handleServers } from "../src/servers";
 import { openSecret, sha256B64u, signAccessToken } from "../src/lib/crypto";
@@ -144,6 +144,21 @@ async function enrollAndGetToken(env: never): Promise<string> {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+beforeEach(() => {
+  // enroll 会顺带 GET droplet 补 v6：默认给「有机器、没有地址」，别让测试打真实网络。
+  // 需要特定响应的用例自己再 stubGlobal 覆盖。
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ droplet: { id: 4242, status: "active", networks: {} } }),
+          { status: 200 },
+        ),
+    ),
+  );
 });
 
 describe("POST /v1/agent/enroll", () => {
@@ -435,6 +450,126 @@ describe("POST /v1/agent/enroll", () => {
     expect(
       (await handleServers(enrollRequest(ENROLL_TOKEN, "198.51.100.9"), env as never))?.status,
     ).toBe(200);
+  });
+
+  it("建机响应缺 v6：enroll 先补查 DO 并把 ipv6 落库", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              droplet: {
+                id: 4242,
+                status: "active",
+                networks: {
+                  v4: [{ ip_address: SERVER_IP, type: "public" }],
+                  v6: [{ ip_address: "2604:a880::1", type: "public" }],
+                },
+              },
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+
+    const res = await handleServers(enrollRequest(), env as never);
+
+    expect(res?.status).toBe(200);
+    expect(db.rows("servers")[0].ip).toBe(SERVER_IP);
+    expect(db.rows("servers")[0].ipv6).toBe("2604:a880::1");
+  });
+
+  it("DO 补查没有 v6：不覆盖已有的 servers.ipv6", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    db.rows("servers")[0].ip = null;
+    db.rows("servers")[0].ipv6 = "2001:db8::1";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              droplet: {
+                id: 4242,
+                status: "active",
+                networks: { v4: [{ ip_address: SERVER_IP, type: "public" }] },
+              },
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+
+    const res = await handleServers(enrollRequest(), env as never);
+
+    expect(res?.status).toBe(200);
+    expect(db.rows("servers")[0].ip).toBe(SERVER_IP);
+    // COALESCE：本次没拿到 v6，不能把库里已有的值抹掉。
+    // 生产 SQL 文本未断言，「v6 为空不覆盖」由 fakeD1 模拟 COALESCE 语义。
+    expect(db.rows("servers")[0].ipv6).toBe("2001:db8::1");
+  });
+
+  it("已激活存量行没有 v6：重入网顺带补查并落库，本次仍 200", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    expect(db.rows("servers")[0].ipv6 ?? null).toBeNull();
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              droplet: {
+                id: 4242,
+                status: "active",
+                networks: {
+                  v4: [{ ip_address: SERVER_IP, type: "public" }],
+                  v6: [{ ip_address: "2604:a880::2", type: "public" }],
+                },
+              },
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+
+    const res = await handleServers(enrollRequest(), env as never);
+
+    expect(res?.status).toBe(200);
+    expect(db.rows("servers")[0].ipv6).toBe("2604:a880::2");
+  });
+
+  it("重入网补 v6 时 DO 失败：仍 200、不写库，只留日志", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db);
+    await seedEnrollment(db);
+    expect((await handleServers(enrollRequest(), env as never))?.status).toBe(200);
+    db.rows("servers")[0].enrollment_expires_at = Date.now() - 1;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 500 })));
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handleServers(enrollRequest(), env as never);
+      expect(res?.status).toBe(200);
+      expect(db.rows("servers")[0].ipv6 ?? null).toBeNull();
+      const logged = warn.mock.calls.map(([line]) => String(line)).join("\n");
+      expect(logged).toContain("ipv6_backfill_skipped");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("未激活且 enrollment 过期：409 expired 并销毁（建机没成功的即时清理）", async () => {

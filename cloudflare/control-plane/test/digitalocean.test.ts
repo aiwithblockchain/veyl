@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ensureSharedFirewall,
+  getDroplet,
   SHARED_FIREWALL_NAME,
   SHARED_FIREWALL_TAG,
 } from "../src/providers/digitalocean";
@@ -154,5 +155,15 @@ describe("ensureSharedFirewall", () => {
       expect(result.reason).toBe("upstream_403");
       expect(result.retryable).toBe(false);
     }
+  });
+});
+
+describe("getDroplet", () => {
+  it("2xx 但没有 JSON / droplet：返回 bad_response，不抛 TypeError", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+
+    const result = await getDroplet("tok", "4242");
+
+    expect(result).toEqual({ ok: false, status: 0, reason: "bad_response", retryable: true });
   });
 });

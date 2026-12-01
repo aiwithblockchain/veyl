@@ -1862,24 +1862,45 @@ export class FakeD1 {
       }
       return null;
     }
-    if (sql.startsWith("update servers set ip = ?, updated_at = ?") && sql.includes("installing_at")) {
-      const row = this.tables.servers.find((server) => server.id === a[3]);
+    if (
+      sql.startsWith("update servers set ip = ?, ipv6 = coalesce(?, ipv6), updated_at = ?") &&
+      sql.includes("installing_at")
+    ) {
+      // refreshBooting 补 IP / v6：bind(ip, ipv6, updated_at, advance, advance, installing_at, id)。
       // `AND destroyed_at IS NULL`：查询快照之后被销毁的行不能补写 ip / installing_at。
+      const [ip, ipv6, updatedAt, advance, , installingAt, id] = a;
+      const row = this.tables.servers.find((server) => server.id === id);
       if (row && row.destroyed_at == null) {
-        row.ip = a[0];
-        row.updated_at = a[1];
-        if (row.state === "booting") {
+        row.ip = ip;
+        if (ipv6 != null) row.ipv6 = ipv6;
+        row.updated_at = updatedAt;
+        // 状态迁移只由「ip 原本为空」触发（advance = 1），补 v6 不改变进度。
+        if (Number(advance) === 1 && row.state === "booting") {
           row.state = "installing";
-          row.installing_at = a[2];
+          row.installing_at = installingAt;
         }
       }
       return null;
     }
-    if (sql.startsWith("update servers set ip = ?, updated_at = ?")) {
-      const row = this.tables.servers.find((server) => server.id === a[2]);
-      if (row) {
-        row.ip = a[0];
-        row.updated_at = a[1];
+    if (sql.startsWith("update servers set ipv6 = coalesce(?, ipv6), updated_at = ?")) {
+      // reEnroll 给存量行补 v6：bind(ipv6, updated_at, id)。只写 v6，不碰 ip。
+      const [ipv6, updatedAt, id] = a;
+      const row = this.tables.servers.find((server) => server.id === id);
+      if (row && ipv6 != null) {
+        row.ipv6 = ipv6;
+        row.updated_at = updatedAt;
+      }
+      return null;
+    }
+    if (sql.startsWith("update servers set ip = ?, ipv6 = coalesce(?, ipv6), updated_at = ?")) {
+      // enroll / agentEnroll / 签证书前的补查：bind(ip, ipv6, updated_at, id)。
+      const [ip, ipv6, updatedAt, id] = a;
+      const row = this.tables.servers.find((server) => server.id === id);
+      const guarded = sql.includes("destroyed_at is null");
+      if (row && (!guarded || row.destroyed_at == null)) {
+        row.ip = ip;
+        if (ipv6 != null) row.ipv6 = ipv6;
+        row.updated_at = updatedAt;
       }
       return null;
     }

@@ -977,15 +977,18 @@ async function enroll(request: Request, env: ServersEnv, token: string): Promise
   if (!env.CREDENTIAL_ENC_KEY) return json({ ok: false, reason: "storage_unavailable" }, 503);
   // enroll 通常比 DO 分配 IP 更早返回，这时 row.ip 还是 null，必须先补，
   // 否则封存进凭据的 host 就是空，客户端拿到的节点地址不可用。
+  // IPv6 也在这里补：建机响应往往还没有 v6，不补的话重入网的 v6 校验永远「无法判定」。
   let host = row.ip;
-  if (!host && env.DO_API_TOKEN && row.provider_id) {
+  if ((!host || !row.ipv6) && env.DO_API_TOKEN && row.provider_id) {
     const droplet = await getDroplet(env.DO_API_TOKEN, row.provider_id);
-    if (droplet.ok && droplet.value.ipv4) {
-      host = droplet.value.ipv4;
-      await db
-        .prepare("UPDATE servers SET ip = ?, updated_at = ? WHERE id = ?")
-        .bind(host, Date.now(), row.id)
-        .run();
+    if (droplet.ok) {
+      if (!host && droplet.value.ipv4) host = droplet.value.ipv4;
+      if (droplet.value.ipv4 || droplet.value.ipv6) {
+        await db
+          .prepare("UPDATE servers SET ip = ?, ipv6 = COALESCE(?, ipv6), updated_at = ? WHERE id = ?")
+          .bind(host, droplet.value.ipv6, Date.now(), row.id)
+          .run();
+      }
     }
   }
   if (!host) return json({ ok: false, reason: "host_unavailable" }, 503);
@@ -1285,6 +1288,25 @@ async function reEnroll(
     return agentJson({ ok: false, reason: "rate_limited" }, 429);
   }
 
+  // 已激活的存量行（迁移前建的机器）没有 ipv6：借重入网补一次，下次来源校验才能按 v6 绑定。
+  // 只写 v6、不碰 ip；DO 拿不到或写库失败都只留日志——补查不能把恢复路径变成失败。
+  // 本次仍按 origin_ipv6_unknown 放行，收紧从下一次起生效。
+  if (!row.ipv6 && env.DO_API_TOKEN && row.provider_id) {
+    const droplet = await getDroplet(env.DO_API_TOKEN, row.provider_id, 4_000);
+    const fetchedV6 = droplet.ok ? droplet.value.ipv6 : null;
+    if (fetchedV6) {
+      await db
+        .prepare("UPDATE servers SET ipv6 = COALESCE(?, ipv6), updated_at = ? WHERE id = ?")
+        .bind(fetchedV6, Date.now(), row.id)
+        .run()
+        .catch((error) =>
+          console.warn(`[servers] ipv6_backfill_failed server=${row.id} error=${String(error)}`),
+        );
+    } else if (!droplet.ok) {
+      console.warn(`[servers] ipv6_backfill_skipped server=${row.id} reason=${droplet.reason}`);
+    }
+  }
+
   const stored = await db
     .prepare("SELECT iv, ciphertext FROM credentials WHERE server_id = ? AND destroyed_at IS NULL")
     .bind(row.id)
@@ -1486,15 +1508,18 @@ async function agentEnroll(request: Request, env: ServersEnv): Promise<Response>
   }
 
   // 机器已建好，IP 通常已回填；极端情况下补查一次，别让凭据里的 host 为空。
+  // 与 enroll 同一口径：IPv6 缺了也补，重入网的 v6 校验才有东西可比。
   let host = row.ip;
-  if (!host && env.DO_API_TOKEN && row.provider_id) {
+  if ((!host || !row.ipv6) && env.DO_API_TOKEN && row.provider_id) {
     const droplet = await getDroplet(env.DO_API_TOKEN, row.provider_id);
-    if (droplet.ok && droplet.value.ipv4) {
-      host = droplet.value.ipv4;
-      await db
-        .prepare("UPDATE servers SET ip = ?, updated_at = ? WHERE id = ?")
-        .bind(host, Date.now(), row.id)
-        .run();
+    if (droplet.ok) {
+      if (!host && droplet.value.ipv4) host = droplet.value.ipv4;
+      if (droplet.value.ipv4 || droplet.value.ipv6) {
+        await db
+          .prepare("UPDATE servers SET ip = ?, ipv6 = COALESCE(?, ipv6), updated_at = ? WHERE id = ?")
+          .bind(host, droplet.value.ipv6, Date.now(), row.id)
+          .run();
+      }
     }
   }
   if (!host) return agentJson({ ok: false, reason: "host_unavailable" }, 503);
@@ -1975,15 +2000,17 @@ async function agentCert(request: Request, env: ServersEnv): Promise<Response> {
 
   // 与 enroll 同一口径：IP 还没回填时向 DO 补查一次；仍为空就报错，别静默签一张只有 localhost 的证书。
   let host = row.ip;
-  if (!host && env.DO_API_TOKEN && row.provider_id) {
+  if ((!host || !row.ipv6) && env.DO_API_TOKEN && row.provider_id) {
     const droplet = await getDroplet(env.DO_API_TOKEN, row.provider_id);
-    if (droplet.ok && droplet.value.ipv4) {
-      host = droplet.value.ipv4;
-      await env.DB.prepare(
-        "UPDATE servers SET ip = ?, updated_at = ? WHERE id = ? AND destroyed_at IS NULL",
-      )
-        .bind(host, Date.now(), row.id)
-        .run();
+    if (droplet.ok) {
+      if (!host && droplet.value.ipv4) host = droplet.value.ipv4;
+      if (droplet.value.ipv4 || droplet.value.ipv6) {
+        await env.DB.prepare(
+          "UPDATE servers SET ip = ?, ipv6 = COALESCE(?, ipv6), updated_at = ? WHERE id = ? AND destroyed_at IS NULL",
+        )
+          .bind(host, droplet.value.ipv6, Date.now(), row.id)
+          .run();
+      }
     }
   }
   if (!host) return agentJson({ ok: false, reason: "host_unavailable" }, 503);
@@ -2140,25 +2167,37 @@ async function refreshBooting(env: ServersEnv, rows: ServerRow[]): Promise<void>
       continue;
     }
 
-    // 建机响应里没有 IP（DO 异步分配），active 之后同样要补——否则凭据里的 host 是 null。
-    if (row.ip || !row.provider_id) continue;
+    // 建机响应里没有 IP（DO 异步分配），active 之前要补；v6 同理。
+    // 只对进度中的行补：active 存量行缺 v6 不该让每次列表都打一次 DO。
+    if (!PROGRESS_STATES.includes(row.state) || (row.ip && row.ipv6) || !row.provider_id) continue;
+    const hostMissingBeforeLookup = !row.ip;
     const droplet = await getDroplet(env.DO_API_TOKEN, row.provider_id);
-    if (!droplet.ok || !droplet.value.ipv4) continue;
-    row.ip = droplet.value.ipv4;
+    if (!droplet.ok || (!droplet.value.ipv4 && !droplet.value.ipv6)) continue;
+    if (!row.ip && droplet.value.ipv4) row.ip = droplet.value.ipv4;
     // 有地址说明机器已经在跑，接下来就是装服务端（cloud-init 下载 agent →
     // agent 装 sing-box）。让 installing 覆盖这一段，否则界面会一直停在
     // 「等待开机」，真正的安装过程反而看不见。
-    if (row.state === "booting") {
+    // 状态迁移只由「ip 原本为空」触发：单纯补 v6 不改变建机进度。
+    const advanced = hostMissingBeforeLookup && row.state === "booting";
+    if (advanced) {
       row.state = "installing";
       row.installing_at = Date.now();
     }
     await env.DB.prepare(
-      "UPDATE servers SET ip = ?, updated_at = ?, " +
-        "state = CASE WHEN state = 'booting' THEN 'installing' ELSE state END, " +
-        "installing_at = CASE WHEN state = 'booting' THEN ? ELSE installing_at END " +
+      "UPDATE servers SET ip = ?, ipv6 = COALESCE(?, ipv6), updated_at = ?, " +
+        "state = CASE WHEN ? = 1 AND state = 'booting' THEN 'installing' ELSE state END, " +
+        "installing_at = CASE WHEN ? = 1 AND state = 'booting' THEN ? ELSE installing_at END " +
         "WHERE id = ? AND destroyed_at IS NULL",
     )
-      .bind(row.ip, Date.now(), row.installing_at ?? Date.now(), row.id)
+      .bind(
+        row.ip,
+        droplet.value.ipv6,
+        Date.now(),
+        advanced ? 1 : 0,
+        advanced ? 1 : 0,
+        row.installing_at ?? Date.now(),
+        row.id,
+      )
       .run();
   }
 }

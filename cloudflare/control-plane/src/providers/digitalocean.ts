@@ -20,9 +20,10 @@ async function call<T>(
   token: string,
   path: string,
   init: RequestInit = {},
+  timeoutMs = TIMEOUT_MS,
 ): Promise<ProviderResult<T>> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${API}${path}`, {
       ...init,
@@ -126,12 +127,19 @@ export async function createDroplet(
 export async function getDroplet(
   token: string,
   providerId: string,
+  timeoutMs?: number,
 ): Promise<ProviderResult<DropletSummary>> {
   const result = await call<{ droplet: Parameters<typeof summarise>[0] }>(
     token,
     `/droplets/${encodeURIComponent(providerId)}`,
+    {},
+    timeoutMs,
   );
   if (!result.ok) return result;
+  // 2xx 但没有 JSON（空 body / 缺 droplet）：不能靠解构去撞 TypeError。
+  if (!result.value?.droplet) {
+    return { ok: false, status: 0, reason: "bad_response", retryable: true };
+  }
   return { ok: true, value: summarise(result.value.droplet) };
 }
 

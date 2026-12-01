@@ -420,6 +420,13 @@ describe("就绪后结算（2.39.0）", () => {
       "fetch",
       vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         calls.push({ url: String(input), method: init?.method });
+        // enroll 顺带补 v6 会先 GET 一次 droplet：给一个「没有地址」的正常响应。
+        if (String(input).includes("/droplets/") && init?.method !== "DELETE") {
+          return new Response(
+            JSON.stringify({ droplet: { id: 4242, status: "active", networks: {} } }),
+            { status: 200 },
+          );
+        }
         return new Response(null, { status: 204 });
       }),
     );
@@ -727,6 +734,13 @@ describe("enroll 激活守卫", () => {
           calls.push(href);
           // droplet 已被并发销毁删掉；不存在单机防火墙需要删。
           return new Response(null, { status: href.includes("/droplets/4242") ? 404 : 204 });
+        }
+        if (href.includes("/droplets/")) {
+          // enroll 补 v6 的 GET：有机器、没有地址。
+          return new Response(
+            JSON.stringify({ droplet: { id: 4242, status: "active", networks: {} } }),
+            { status: 200 },
+          );
         }
         return new Response(JSON.stringify({}), { status: 200 });
       }),
@@ -1130,7 +1144,10 @@ describe("阶段超时清理（列表/详情入口）", () => {
               droplet: {
                 id: 4242,
                 status: "active",
-                networks: { v4: [{ ip_address: "198.51.100.7", type: "public" }] },
+                networks: {
+                  v4: [{ ip_address: "198.51.100.7", type: "public" }],
+                  v6: [{ ip_address: "2604:a880::7", type: "public" }],
+                },
               },
             }),
             { status: 200, headers: { "content-type": "application/json" } },
@@ -1151,6 +1168,54 @@ describe("阶段超时清理（列表/详情入口）", () => {
     expect(body.ip).toBe("198.51.100.7");
     expect(db.rows("servers")[0].state).toBe("installing");
     expect(db.rows("servers")[0].installing_at).toBeTruthy();
+    // 同一笔补查顺带把 v6 落库：重入网的 v6 绑定校验才有东西可比。
+    expect(db.rows("servers")[0].ipv6).toBe("2604:a880::7");
+  });
+
+  it("已有 ip 的进度行只补 v6：状态与 installing_at 不变", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db, await signingJwk());
+    seedServer(db, "installing");
+    const installingAt = Date.now() - 30_000;
+    Object.assign(db.rows("servers")[0], {
+      ip: "198.51.100.7",
+      ipv6: null,
+      installing_at: installingAt,
+      enrollment_expires_at: Date.now() + 600_000,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              droplet: {
+                id: 4242,
+                status: "active",
+                networks: {
+                  v4: [{ ip_address: "198.51.100.7", type: "public" }],
+                  v6: [{ ip_address: "2604:a880::8", type: "public" }],
+                },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      ),
+    );
+
+    const res = await handleServers(
+      new Request(`https://example.com/v1/servers/${SERVER}`, {
+        headers: { authorization: `Bearer ${env.token}` },
+      }),
+      env as never,
+    );
+
+    expect(res?.status).toBe(200);
+    const row = db.rows("servers")[0];
+    // 生产 SQL 文本未断言，COALESCE 语义由 fakeD1 模拟。
+    expect(row.ipv6).toBe("2604:a880::8");
+    expect(row.state).toBe("installing");
+    expect(row.installing_at).toBe(installingAt);
   });
 });
 
