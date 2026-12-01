@@ -288,8 +288,8 @@ input {
 
 .profile-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 2px;
   padding: 8px;
   border-radius: var(--r-sm);
   border-left: 2px solid transparent;
@@ -317,12 +317,17 @@ input {
   border-left-color: var(--link);
 }
 
-.profile-row__body {
-  flex: 1;
+/* 标题行：名称 + 刷新 / 更多。 */
+.profile-row__top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
 }
 
 .profile-row__name {
+  flex: 1;
+  min-width: 0;
   font-size: 14px;
   white-space: nowrap;
   overflow: hidden;
@@ -333,26 +338,63 @@ input {
   font-weight: 600;
 }
 
+/* 第二行：同步状态 · 同步时间；数字用等宽宽度，状态变化时不抖动。 */
 .profile-row__meta {
   display: block;
   font-size: 12px;
   color: var(--ink-3);
   line-height: 1.45;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* 动作常驻占位、悬停才可见：避免 hover 时把名称挤到换行。 */
 .profile-row__actions {
   display: flex;
   gap: 2px;
-  visibility: hidden;
+  flex: none;
 }
 
-.profile-row:hover .profile-row__actions,
-.profile-row:focus-within .profile-row__actions {
-  visibility: visible;
+/* 「更多」菜单：就地展开，不做浮层，最后一行也不会被列表裁掉。 */
+.profile-row__menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 8px;
+  padding: 4px;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(20, 22, 28, 0.1);
+}
+
+.profile-row__menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--ink);
+  text-align: left;
+}
+
+.profile-row__menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.profile-row__menu-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.profile-row__menu-item.is-danger {
+  color: var(--red);
 }
 
 /* ---- 状态点 ---- */
@@ -1182,6 +1224,10 @@ input {
   }
 
   .chip-menu {
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  }
+
+  .profile-row__menu {
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   }
 }

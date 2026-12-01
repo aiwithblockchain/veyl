@@ -139,6 +139,19 @@ export default function App() {
     await reload(profile.id);
   };
 
+  const refresh = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.refresh(id);
+      await reload(id);
+    } catch (failure) {
+      setError(await toCommandError(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const rename = async (id: string, name: string) => {
     setBusy(true);
     try {
@@ -254,8 +267,10 @@ export default function App() {
         activeId={activeId}
         onSelect={(id) => void select(id)}
         onImport={openImport}
+        onRefresh={(id) => void refresh(id)}
         onRename={(id, name) => void rename(id, name)}
         onDelete={(id) => void remove(id)}
+        busy={busy}
         settingsActive={view === "settings"}
         onOpenSettings={() => {
           setFocusLogs(false);

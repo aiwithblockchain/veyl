@@ -30,8 +30,10 @@ function renderList(
       activeId={null}
       onSelect={() => {}}
       onImport={() => {}}
+      onRefresh={() => {}}
       onRename={() => {}}
       onDelete={() => {}}
+      busy={false}
       settingsActive={false}
       onOpenSettings={() => {}}
       {...props}
@@ -45,14 +47,33 @@ describe("配置列表", () => {
     expect(screen.getByText("还没有配置")).toBeTruthy();
   });
 
-  it("每行显示名称、节点数、来源与同步状态", () => {
+  it("每行显示名称、同步状态与同步时间", () => {
     renderList({ profiles: [profile({})], activeId: "p1" });
     expect(screen.getByText("配置一")).toBeTruthy();
     const row = screen.getByRole("button", { name: "配置一" });
-    expect(row.textContent).toContain("3 个节点");
-    expect(row.textContent).toContain("订阅");
-    expect(row.textContent).toContain("已同步");
+    expect(row.textContent).toMatch(/已同步 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
     expect(row.getAttribute("aria-current")).toBe("true");
+  });
+
+  it("本地文件没有刷新入口", () => {
+    renderList({
+      profiles: [
+        profile({
+          source: { kind: "file", path: "profiles/p1/raw.json", name: "a.json" },
+          sync_state: "never",
+          last_synced_at: null,
+        }),
+      ],
+      activeId: "p1",
+    });
+    expect(screen.queryByRole("button", { name: /刷新/ })).toBeNull();
+  });
+
+  it("点刷新把这条配置交给后端", () => {
+    const onRefresh = vi.fn();
+    renderList({ profiles: [profile({})], activeId: "p1", onRefresh });
+    fireEvent.click(screen.getByRole("button", { name: "刷新 配置一" }));
+    expect(onRefresh).toHaveBeenCalledWith("p1");
   });
 
   it("点击一行会把它选为当前", () => {
@@ -78,9 +99,10 @@ describe("配置列表", () => {
     expect(onRename).toHaveBeenCalledWith("p1", "新名字");
   });
 
-  it("悬停出现的重命名按钮同样进入编辑", () => {
+  it("更多菜单里的重命名进入编辑", () => {
     renderList({ profiles: [profile({})], activeId: "p1" });
-    fireEvent.click(screen.getByRole("button", { name: "重命名 配置一" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作 配置一" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
     expect(screen.getByLabelText("配置名称")).toBeTruthy();
   });
 
@@ -88,7 +110,8 @@ describe("配置列表", () => {
     const onDelete = vi.fn();
     renderList({ profiles: [profile({})], activeId: "p1", onDelete });
 
-    fireEvent.click(screen.getByRole("button", { name: "删除 配置一" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作 配置一" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
     const confirm = screen.getByRole("group", { name: "确认删除 配置一" });
     expect(confirm.textContent).toContain("本机副本");
     expect(onDelete).not.toHaveBeenCalled();
@@ -113,7 +136,8 @@ describe("配置列表", () => {
     const onDelete = vi.fn();
     renderList({ profiles: [profile({})], activeId: "p1", onDelete });
 
-    fireEvent.click(screen.getByRole("button", { name: "删除 配置一" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作 配置一" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(onDelete).not.toHaveBeenCalled();
     expect(screen.queryByRole("group", { name: "确认删除 配置一" })).toBeNull();
