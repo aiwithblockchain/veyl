@@ -61,7 +61,7 @@
 | 模块 | 已有统计 | 缺什么 | 建议优先级 |
 |---|---|---|---|
 | 入网与身份 | `identity_read` / `identity_write`、`agent_auth`；控制面 `enroll.ok` / `agent.re_enrolled` 审计 | 启动期 enroll 失败次数与最近错误、重入网次数 | 中 |
-| 期望状态 | `singbox_apply`（只覆盖「应用」这一步） | desired-state 拉取失败、版本/sha 不匹配事件 | 中 |
+| 期望状态 | `desired`（拉取失败/成功）、`singbox_apply`（含下载与 sha 校验、应用失败） | 同版本不同 sha 不检查属已知假设；运行期对账为设计选择 | 已完成（2026-12-01） |
 | 计量 | `nft_read`、`state_read` / `state_write`、`rebuilds`、`quarantines`、`observed`、`pending_bytes`、`last_read_at` | 基本齐全；nft 表重建原因可选 | 低 |
 | 上报 | `report`、`traffic_deduped`、`agent_auth`、`pending_bytes`、`last_ok_at` | 基本齐全 | 低 |
 | 证书 | `cert_state`、`not_after`、`renewal_failures`（status 的 cert 块，不在健康表） | 纳入面板分组；续期最近错误；证书读取失败（`broken`）的显式统计 | 高 |
