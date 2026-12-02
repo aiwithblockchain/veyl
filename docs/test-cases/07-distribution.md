@@ -56,6 +56,13 @@ Windows 签名一旦启用，本文件 §3 的用例从 P2 升级为 P0。
 | **TC-DIST-017** | D | 9.4 | `Get-FileHash Veyl_<ver>_x64-setup.exe -Algorithm SHA256` 与 `SHA256SUMS` 比对 | 一致 | P0 |
 | **TC-DIST-018** | M | 已知限制 | 1) 在启用 AppLocker/WDAC 策略的机器上安装 | 记录实际表现（预期：可能被拦截）。这是**已知限制**，需写进文档，不作为 P1 缺陷 | P2 |
 | **TC-DIST-019** | M | P5（签名启用后） | `signtool verify /pa /v Veyl_<ver>_x64-setup.exe` 及 `veyl.exe` | 均通过；安装时显示公司发布者名称 | P2 → 启用签名后升 P0 |
+| **TC-DIST-020** | M | `windows-handover.md` §9 | 1) 用**标准用户**（无内建管理员）安装；2) 首次切「全部流量」，UAC 里输入普通账号（被拒）或直接取消 | 界面提示服务未安装、仍可用 Proxy 模式、可重试；不假装连上；没有卡住的提权进程 | P1 |
+| **TC-DIST-021** | M | `windows-handover.md` §9 | 用组策略关闭 UAC 提权（如「用户账户控制: 管理员批准模式」禁用后无法提权），首次切「全部流量」 | 提示可理解（说明需要管理员权限、服务未安装），关掉提示后界面照常，Proxy 模式可用；不反复弹窗、不死循环 | P1 |
+| **TC-DIST-022** | M | `windows-handover.md` §9 | 1) 禁用 `VeylService`（`sc config VeylService start= disabled`）；2) 另起一轮用杀软隔离 `veyl-service.exe`；3) 再制造崩溃循环（反复结束服务或换成坏二进制） | 界面显示具体错误（服务未运行 / 启动失败 / 安装被打断），可切回 Proxy；不静默当作已连接；排障看 `%ProgramData%\Veyl\logs\install.log`（安装卸载；该日志待实现，见 `windows-handover.md` §9）与运行日志；记录杀软的拦截文案 | P2 |
+| **TC-DIST-023** | M | `windows-handover.md` §9 | 1) 装旧版并切一次「全部流量」（服务 v1）；2) 覆盖安装新版（静默 `/S` 与交互各一次）；3) 再降级回旧版 | **已知缺口：静默升级不换服务二进制**。应用应通过 `tun_service_status.stale` 触发一次重装或明确提示；降级后 `stale` 反向成立并重装；最后服务版本与应用随包 sidecar 一致 | P1 |
+| **TC-DIST-024** | M | `windows-handover.md` §9 | 1) 连上 Tun 后**应用仍在运行**直接执行卸载器；2) 记录进程、Wintun 适配器、系统代理、DNS、目录 | 卸载先停服务与 sing-box、删适配器、清代理/DNS，再删目录；应用被结束或提示先退出；服务正忙时等待而不是静默跳过；卸载后无残留 | P0 |
+| **TC-DIST-025** | M | `windows-handover.md` §9 | 用户 A 安装并使用 Tun；用户 B 登录后安装、再卸载；切回 A 连接 | 记录实际行为（预期：B 卸载停掉全机服务并删 `%ProgramData%\Veyl`，A 下次连接需重装）；不出现权限错误卡死；结论回填「多用户共享服务」条 | P2 |
+| **TC-DIST-026** | M | `windows-handover.md` §9 | 1) 安装服务后重启；2) 卸载后**不重启**查看 `%ProgramFiles%\Veyl`，再重启查看 | 卸载走 `PendingFileRename` 的目录在重启后消失；服务自启动类型为 Automatic，随重启自动运行；无孤儿 sing-box 进程与 `tun0` 适配器 | P1 |
 
 ---
 

@@ -153,9 +153,11 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 | 码 | 含义 |
 |---|---|
 | 0 | 成功（含「本来就没装」的卸载） |
-| 1 | 未提权 |
+| 1 | 未提权 / 用户取消 UAC |
 | 2 | 参数错误 |
-| 3 | 操作失败（SCM/复制/删除/启动失败；已按范围回滚） |
+| 3 | 安装失败，或卸载时停止/删除服务失败（已按范围回滚/中止） |
+| 4 | 卸载时服务已删除，但数据目录或二进制清理失败 |
+| 5 | 另一个安装/卸载正在进行（跨进程命名互斥未取到） |
 
 ### 真机验证清单（管理员 PowerShell）
 
@@ -210,10 +212,13 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
    不静默当作「没装」。
 2. 服务存在则 `ExecWait` 运行 `veyl-service.exe --uninstall`：优先
    `%ProgramFiles%\Veyl\veyl-service.exe`，缺失才回退 `$INSTDIR`。
-   `--uninstall` 检测到自己不是管理员时，用 `ShellExecuteEx(runas)` 重新拉起
-   自身（带隐藏参数 `--elevated` 防止递归）并透传退出码；NSIS 只等 `ExecWait`，
-   不依赖任何自定义 NSIS 命令；
+   `--uninstall` 检测到自己不是管理员时，先用当前（普通用户）的 HKCU 清一次
+   仍在指向本机回环的系统代理，再用 `ShellExecuteEx(runas)` 重新拉起自身
+   （带隐藏参数 `--elevated` 防止递归）并透传退出码；提权子进程里还会再清一次
+   作为兜底。NSIS 只等 `ExecWait`，不依赖任何自定义 NSIS 命令；
    成功后每秒轮询 `sc query` 直到服务消失（最多 30 秒）。
+   退出码 1/3/4/5 分别提示「取消授权」「停止或删除服务失败」
+   「服务已删但数据清理失败」「另一个安装/卸载正在进行」。
 3. `--uninstall` 内部：停/删服务 → 清理遗留 sing-box → 等待并删 Wintun 适配器
    → 关闭仍指向本机回环、且端口已无人监听（500ms 后复查）的系统代理
    （复用 `veyl_tun::windows::proxy`，主程序同一份实现；`ProxyEnable=0` 但
@@ -229,7 +234,10 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 5. 服务在但两个候选都缺 `veyl-service.exe`：提示 `sc delete VeylService`
    并手工删 `%ProgramData%\Veyl`。
 6. **静默卸载**（自动更新复用旧卸载器）先跳过服务清理，避免无界面时弹 UAC
-   卡死；这是已知限制，真机确认自动升级行为后再决定处理方式。
+   卡死；这是已知限制。后果是升级后服务仍运行 `%ProgramFiles%` 里的旧二进制：
+   `tun_service_status` 会比较已安装 exe 与随包 sidecar 的大小/SHA-256 并返回
+   `stale`，界面据此重新走一次 `--install` 替换。`%ProgramFiles%` 里的旧副本
+   由覆盖安装替换；若确实无法替换，按已知限制记录。
 
 ### 真机验证清单
 
@@ -247,4 +255,33 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 5. 卸载时取消 UAC：弹窗说明 + `%TEMP%\veyl-service-uninstall.exe` 存在；
    应用被卸载，但服务与 `%ProgramData%\Veyl` 保留（按提示手工补完）。
 6. 静默升级：服务处于 `RUNNING` 时执行新版本 setup `/S`，确认不卡 UAC；
-   记录服务与 `%ProgramData%\Veyl` 的实际状态（当前设计是跳过清理，见上）。
+   升级后首次连接应因 `stale=true` 弹一次安装、替换 `%ProgramFiles%` 旧二进制，
+   再查 `tun_service_status` 应为 `stale=false`。记录服务与 `%ProgramData%\Veyl`
+   的实际状态（当前设计是跳过清理，见上）。
+
+更全的失败矩阵（标准用户、组策略、杀软、多用户、重启残留）见
+`test-cases/07-distribution.md` TC-DIST-020 ~ 026。
+
+### 已知取舍与 W6 前置（2026-12-02 评审）
+
+- **多用户共享服务**：应用是 per-user 安装（`%LOCALAPPDATA%`），但 `VeylService`
+  与 `%ProgramData%\Veyl` 是全机共享的。任一用户卸载应用都会停掉所有人的服务、
+  删除共享数据（运行时、日志、遗留配置），其他用户要到下次连接时才会被要求重装。
+  这是当前设计取舍，不做按用户的服务隔离。管理员或多用户机器上建议：指定一人负责
+  安装/卸载，卸载前确认没有其他用户在用；共享数据需要保留就先复制出去。
+- **W6 开工前必须补：验签**。提权安装器当前会执行用户可写目录里的
+  `veyl-service.exe`（currentUser 安装的 `$INSTDIR`），同账户的其它进程可以先替换它，
+  再借用户的 UAC 批准以管理员身份执行。W6 必须做到：在把该文件复制到
+  `%ProgramFiles%\Veyl` 之前先校验 Authenticode 签名与哈希，校验不过即中止、不执行；
+  通过后优先运行 ProgramFiles 里已校验的副本。**未签名版本只能停留在开发渠道。
+  没补这一步之前，W6 不算开工。**
+- **安装日志**：提权安装/卸载会把步骤写到
+  `%ProgramData%\Veyl\logs\install.log`；数据目录不可写时退到
+  `%ProgramData%\Veyl-install.log`（管理员可写、用户可读），再不行才 `%TEMP%\veyl-install.log`。
+  每行带时间、步骤、路径与结果码。卸载删数据目录**之前**会把日志复制到
+  `%ProgramData%\Veyl-uninstall-<yyyyMMdd-HHmmss>.log`，后续终态写进副本；
+  原日志随目录删除。NSIS 的失败提示里同时列出这三个位置，排障先看这里。
+- **跨进程互斥**：`--install` / `--uninstall` 在提权进程里取
+  `Local\VeylServiceInstall` 命名互斥；同一会话内的两个实例、或安装器与卸载器
+  同时改服务时，后到者立即以退出码 5 失败。非提权的卸载父进程**不持有**该互斥
+  （它要等待提权子进程，持有会自锁）；真正做事的提权子进程才取锁。
