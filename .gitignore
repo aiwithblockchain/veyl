@@ -72,3 +72,12 @@ src-tauri/icons/AppIcon.iconset/
 
 # Playwright MCP 的抓包与页面快照（本地调试用，不入库）
 .playwright-mcp/
+
+# Windows sidecar 暂存目录（scripts/windows/stage-service-sidecar.ps1 生成）
+/src-tauri/binaries/
+
+# Tauri 构建生成的权限清单与配置 schema（tauri-build 每次构建重新生成）
+/src-tauri/gen/schemas/
+
+# veyl-tun 独立测试 crate 的锁文件（CI 未使用 --locked；本地跑 cargo 时会重新生成）
+/crates/veyl-tun/Cargo.lock

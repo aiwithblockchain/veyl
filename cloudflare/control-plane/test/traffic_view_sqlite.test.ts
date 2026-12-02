@@ -52,6 +52,7 @@ interface ServerSpec {
   billingAnchorAt?: number;
   createdAt?: number;
   port?: number;
+  paidUntil?: number | null;
 }
 
 function addServer(db: SqliteD1, spec: ServerSpec): void {
@@ -77,7 +78,7 @@ function addServer(db: SqliteD1, spec: ServerSpec): void {
     spec.destroyedAt ?? null,
     spec.dismissedAt ?? null,
     spec.providerGoneAt ?? null,
-    NOW + DAY_MS,
+    spec.paidUntil === undefined ? NOW + DAY_MS : spec.paidUntil,
   );
 }
 
@@ -405,6 +406,33 @@ describeSqlite("MyServer 流量四字段 · 真实 SQL", () => {
         used_bytes: totals.used,
         limit_bytes: totals.released,
       });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("未结算的 error 行不进账号池：只按已结算的机器放额度", async () => {
+    const { db } = await setup();
+    try {
+      // 正常机器：11 月 1 日就绪、已扣首日 → 26 天份。
+      addServer(db, { id: "srv_paid", transferGib: 100, port: 30021 });
+      // 建机失败停在 error：没有 destroyed_at，也从没结算过（paid_until 为空）。
+      // 旧口径会给它一份 1/28 额度，而账号池是共享的——等于没付钱也能用。
+      addServer(db, {
+        id: "srv_error",
+        transferGib: 100,
+        state: "error",
+        readyAt: null,
+        billingAnchorAt: 0,
+        failureCode: "settle_insufficient",
+        createdAt: NOW - 3 * DAY_MS,
+        paidUntil: null,
+        port: 30022,
+      });
+
+      const totals = await accountTotals(db as unknown as D1Database, ACCOUNT, CYCLE, NOW);
+      expect(totals.released).toBe(LIMIT_100GIB_NOV26);
+      expect(totals.used).toBe(0);
     } finally {
       db.close();
     }

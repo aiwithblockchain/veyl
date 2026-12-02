@@ -23,6 +23,8 @@ async function makeEnv(db: FakeD1, ip = "203.0.113.1") {
     RESEND_API_KEY: "re_test",
     RESEND_FROM_EMAIL: "Veyl <no-reply@dessage.xyz>",
     ENVIRONMENT: "dev",
+    // 打开推荐开关：验证登录路径确实不再读它（关着会让相关断言空转）。
+    REFERRAL_ENABLED: "true",
     ip,
   };
 }
@@ -307,5 +309,64 @@ describe("校验验证码", () => {
     expect(res?.status).toBe(409);
     const body = (await res!.json()) as { details: { reason: string } };
     expect(body.details.reason).toBe("account_conflict");
+  });
+
+  it("新邮箱账户登录时带 referral_code：成功但不写 referred_by", async () => {
+    const db = new FakeD1();
+    const env = await makeEnv(db);
+    const mail = stubEmail();
+    db.rows("accounts").push({
+      id: "acct_referrer",
+      kind: "email",
+      email: "referrer@example.com",
+      status: "active",
+      merged_into: null,
+      created_at: 0,
+      referral_code: "ref_abc234de",
+    });
+
+    await handleEmailAuth(startRequest(env), env as never);
+    const res = await handleEmailAuth(
+      verifyRequest(env, mail.code(), { referral_code: "ref_abc234de" }),
+      env as never,
+    );
+    expect(res?.status).toBe(200);
+    const account = db.rows("accounts").find((row) => row.email === EMAIL)!;
+    expect(account.referred_by ?? null).toBeNull();
+  });
+
+  it("老邮箱账户登录时带 referral_code：成功且不写 referred_by", async () => {
+    const db = new FakeD1();
+    const env = await makeEnv(db);
+    const mail = stubEmail();
+    db.rows("accounts").push({
+      id: "acct_referrer",
+      kind: "email",
+      email: "referrer@example.com",
+      status: "active",
+      merged_into: null,
+      created_at: 0,
+      referral_code: "ref_abc234de",
+    });
+    db.rows("accounts").push({
+      id: "acct_old",
+      kind: "email",
+      email: EMAIL,
+      status: "active",
+      merged_into: null,
+      created_at: 0,
+    });
+
+    await handleEmailAuth(startRequest(env), env as never);
+    const res = await handleEmailAuth(
+      verifyRequest(env, mail.code(), { referral_code: "ref_abc234de" }),
+      env as never,
+    );
+    expect(res?.status).toBe(200);
+    const tokens = (await res!.json()) as { account_id: string };
+    expect(tokens.account_id).toBe("acct_old");
+    expect(
+      db.rows("accounts").find((row) => row.id === "acct_old")!.referred_by ?? null,
+    ).toBeNull();
   });
 });

@@ -13,6 +13,7 @@ import type {
 import { createMockConfig, MOCK_CONFIG_STORAGE_KEY, rememberMockNode, resolveMockNodes, summarizeConfig } from "./model";
 import { createRuntimeAuthority, runtimePhase } from "./runtimeAuthority";
 import type { RuntimeAuthority } from "./runtimeAuthority";
+import { uiLog } from "../log/uiLog";
 import { deleteConfigWithDisconnect, shouldDisconnectOnDelete, withoutConfig } from "./deleteConfig";
 
 export type VpnConnectionState = "idle" | "starting" | "connected" | "stopping";
@@ -181,14 +182,46 @@ function isHelperAdminFailure(error: unknown): boolean {
 }
 
 /**
- * `helper_missing` 只在一种情况下值得引导：后台助手已注册、等用户在系统设置里批准。
+ * `helper_missing` 只在一种情况下值得引导：
+ * macOS 是后台助手已注册、等用户在系统设置里批准；
+ * Windows 是后台服务未安装或未运行，需要管理员权限装一次。
  * 读不到状态按否处理；文件校验失败只能重装，也不弹授权引导。
  */
 async function helperAwaitingApproval(bridge: AgentBridge): Promise<boolean> {
+  let platform: string | null = null;
   try {
-    const info = await bridge.tunHelperInfo();
-    return info.registration === "requires_approval" && info.state !== "file_invalid";
+    platform = await bridge.osPlatform();
   } catch {
+    // 取不到平台（旧 Host 没有这条命令）：按 macOS 的旧判断继续，别把引导丢掉。
+    platform = null;
+  }
+  try {
+    if (platform === "windows") {
+      const status = await bridge.tunServiceStatus();
+      // stale：静默升级只跑了旧卸载器，服务仍是旧二进制，需要重装替换。
+      const guide = !status.installed || !status.running || status.stale;
+      uiLog(
+        "debug",
+        `helper_missing platform=windows installed=${status.installed} running=${status.running} stale=${status.stale} decision=${guide ? "guide" : "error"}`,
+        "tun-service",
+      );
+      return guide;
+    }
+    const info = await bridge.tunHelperInfo();
+    const guide =
+      info.registration === "requires_approval" && info.state !== "file_invalid";
+    uiLog(
+      "debug",
+      `helper_missing platform=${platform ?? "unknown"} registration=${info.registration} state=${info.state} decision=${guide ? "guide" : "error"}`,
+      "tun-service",
+    );
+    return guide;
+  } catch {
+    uiLog(
+      "debug",
+      `helper_missing platform=${platform ?? "unknown"} decision=error query_failed`,
+      "tun-service",
+    );
     return false;
   }
 }

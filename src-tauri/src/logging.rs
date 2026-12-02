@@ -56,21 +56,39 @@ pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// 每天除当前文件外最多保留的轮转文件数。
 pub const MAX_ROTATED_PER_DAY: u32 = 2;
 
+/// debug 专用文件只收我们自己 target 的 DEBUG/TRACE；仅 debug 构建创建。
+#[cfg(debug_assertions)]
+const DEBUG_FILE_LEVEL: LevelFilter = LevelFilter::Debug;
+
+/// debug 专用文件的单文件上限。与主日志独立轮转。
+#[cfg(debug_assertions)]
+pub const DEBUG_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// debug 专用文件每天除当前文件外保留的轮转文件数。
+#[cfg(debug_assertions)]
+pub const DEBUG_MAX_ROTATED_PER_DAY: u32 = 2;
+
 struct Logger {
     inner: Mutex<Inner>,
     file_level: LevelFilter,
     console_level: LevelFilter,
     /// 第三方 target 的封顶；生产从环境变量读一次，测试直接注入。
     third_party_cap: LevelFilter,
+    /// release 构建没有这个字段：零文件、零写入开销。
+    #[cfg(debug_assertions)]
+    debug: Mutex<Inner>,
 }
 
 struct Inner {
     dir: PathBuf,
+    prefix: &'static str,
     date: chrono::NaiveDate,
     file: Option<File>,
     written: u64,
-    /// 测试里会调小；生产用 `MAX_FILE_BYTES`。
+    /// 测试里会调小；生产用 `MAX_FILE_BYTES` / `DEBUG_MAX_FILE_BYTES`。
     max_bytes: u64,
+    /// 每天保留的轮转文件数。
+    keep_rotated: u32,
 }
 
 impl Logger {
@@ -86,36 +104,51 @@ impl Logger {
         let Ok(mut inner) = self.inner.lock() else {
             return;
         };
+        inner.write_line(line);
+    }
 
-        let today = chrono::Local::now().date_naive();
-        if inner.date != today {
-            // 只在跨天时清一次：这样「连续开几周不重启」也不会无限涨，
-            // 7 天上限才是真的上限，而不是「每次重启后的上限」。
-            cleanup_old_logs(&inner.dir, LOG_KEEP_DAYS);
-        }
-        if inner.date != today || inner.file.is_none() {
-            inner.open(today);
-        }
-
-        // **写之前判断**：先轮转，别写完再截断。
-        if inner.written + line.len() as u64 > inner.max_bytes {
-            inner.rotate();
-        }
-
-        if let Some(file) = inner.file.as_mut() {
-            if file.write_all(line.as_bytes()).is_ok() {
-                let _ = file.flush();
-                inner.written += line.len() as u64;
-            }
-        }
+    #[cfg(debug_assertions)]
+    fn write_debug(&self, line: &str) {
+        let Ok(mut inner) = self.debug.lock() else {
+            return;
+        };
+        inner.write_line(line);
     }
 }
 
 impl Inner {
+    fn write_line(&mut self, line: &str) {
+        let today = chrono::Local::now().date_naive();
+        if self.date != today {
+            // 只在跨天时清一次：这样「连续开几周不重启」也不会无限涨，
+            // 7 天上限才是真的上限，而不是「每次重启后的上限」。
+            cleanup_prefixed(&self.dir, self.prefix, LOG_KEEP_DAYS);
+        }
+        if self.date != today || self.file.is_none() {
+            self.open(today);
+        }
+
+        // **写之前判断**：先轮转，别写完再截断。
+        if self.written + line.len() as u64 > self.max_bytes {
+            self.rotate();
+        }
+
+        if let Some(file) = self.file.as_mut() {
+            if file.write_all(line.as_bytes()).is_ok() {
+                let _ = file.flush();
+                self.written += line.len() as u64;
+            }
+        }
+    }
+
     fn open(&mut self, date: chrono::NaiveDate) {
         self.date = date;
-        let path = log_path_for(&self.dir, date);
-        self.file = OpenOptions::new().create(true).append(true).open(&path).ok();
+        let path = crate::log_paths::dated_log_path(&self.dir, self.prefix, date);
+        self.file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
         self.written = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
     }
 
@@ -124,15 +157,22 @@ impl Inner {
         self.file = None;
 
         // 丢掉最老的一份，其余依次后移。
-        let _ = std::fs::remove_file(rotated_path_for(&self.dir, self.date, MAX_ROTATED_PER_DAY));
-        for index in (1..MAX_ROTATED_PER_DAY).rev() {
-            let from = rotated_path_for(&self.dir, self.date, index);
-            let to = rotated_path_for(&self.dir, self.date, index + 1);
+        let keep = self.keep_rotated.max(1);
+        let _ = std::fs::remove_file(crate::log_paths::rotated_log_path(
+            &self.dir,
+            self.prefix,
+            self.date,
+            keep,
+        ));
+        for index in (1..keep).rev() {
+            let from = crate::log_paths::rotated_log_path(&self.dir, self.prefix, self.date, index);
+            let to =
+                crate::log_paths::rotated_log_path(&self.dir, self.prefix, self.date, index + 1);
             let _ = std::fs::rename(from, to);
         }
         let _ = std::fs::rename(
-            log_path_for(&self.dir, self.date),
-            rotated_path_for(&self.dir, self.date, 1),
+            crate::log_paths::dated_log_path(&self.dir, self.prefix, self.date),
+            crate::log_paths::rotated_log_path(&self.dir, self.prefix, self.date, 1),
         );
 
         self.open(self.date);
@@ -142,7 +182,17 @@ impl Inner {
 
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.level() <= self.file_level || metadata.level() <= self.console_level
+        if metadata.level() <= self.file_level || metadata.level() <= self.console_level {
+            return true;
+        }
+        #[cfg(debug_assertions)]
+        {
+            debug_file_wants(metadata.level(), metadata.target())
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            false
+        }
     }
 
     fn log(&self, record: &Record<'_>) {
@@ -153,7 +203,11 @@ impl Log for Logger {
         }
         let write_file = level <= self.file_level;
         let write_console = level <= self.console_level;
-        if !write_file && !write_console {
+        #[cfg(debug_assertions)]
+        let write_debug = debug_file_wants(level, record.target());
+        #[cfg(not(debug_assertions))]
+        let write_debug = false;
+        if !write_file && !write_console && !write_debug {
             return;
         }
 
@@ -169,6 +223,11 @@ impl Log for Logger {
             self.write_file(&line);
         }
 
+        #[cfg(debug_assertions)]
+        if write_debug {
+            self.write_debug(&line);
+        }
+
         // 同一行也写 stderr：`npm run app:dev 2>&1 | tee` 就能直接抓到应用日志。
         // 不用 stdout——它会被程序自己的输出和缓冲干扰。
         // 这条路不写盘，所以 DEBUG 全打也不占空间。
@@ -178,6 +237,14 @@ impl Log for Logger {
     }
 
     fn flush(&self) {}
+}
+
+/// debug 专用文件只收我们自己 target 的 DEBUG/TRACE。
+#[cfg(debug_assertions)]
+fn debug_file_wants(level: Level, target: &str) -> bool {
+    // LevelFilter 的序：Off < Error < Warn < Info < Debug < Trace；
+    // `>= Debug` 才是「Debug 及更详细」，不是 `<=`。
+    level.to_level_filter() >= DEBUG_FILE_LEVEL && is_our_target(target)
 }
 
 /// 初始化文件日志；返回日志文件路径。
@@ -193,6 +260,7 @@ pub fn init(data_dir: &Path) -> Option<PathBuf> {
 fn init_in(log_dir: &Path) -> Option<PathBuf> {
     let level = level_from_env();
     let path = log_path(log_dir);
+    let today = chrono::Local::now().date_naive();
 
     let _ = std::fs::create_dir_all(&log_dir);
     // 按天轮转：只清 `app-*.log`，不碰 runtime-<版本>.log / runtime-events.log。
@@ -205,31 +273,69 @@ fn init_in(log_dir: &Path) -> Option<PathBuf> {
         .ok();
 
     static INSTALLED: Mutex<bool> = Mutex::new(false);
-    let mut installed = INSTALLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut installed = INSTALLED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if *installed {
         return None;
     }
 
     let inner = Inner {
         dir: log_dir.to_path_buf(),
-        date: chrono::Local::now().date_naive(),
+        prefix: "app",
+        date: today,
         written: std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
         file,
         max_bytes: MAX_FILE_BYTES,
+        keep_rotated: MAX_ROTATED_PER_DAY,
     };
-    if log::set_boxed_logger(Box::new(Logger {
+
+    #[cfg(debug_assertions)]
+    let debug = {
+        // 只清 debug 自己的文件，主日志与 runtime 日志都不碰。
+        cleanup_prefixed(log_dir, "debug", LOG_KEEP_DAYS);
+        let debug_path = debug_log_path(log_dir);
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&debug_path)
+            .ok();
+        Mutex::new(Inner {
+            dir: log_dir.to_path_buf(),
+            prefix: "debug",
+            date: today,
+            written: std::fs::metadata(&debug_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0),
+            file,
+            max_bytes: DEBUG_MAX_FILE_BYTES,
+            keep_rotated: DEBUG_MAX_ROTATED_PER_DAY,
+        })
+    };
+
+    let logger = Logger {
         inner: Mutex::new(inner),
         file_level: level,
         console_level: console_level(),
         third_party_cap: third_party_cap(),
-    }))
-    .is_err()
-    {
+        #[cfg(debug_assertions)]
+        debug,
+    };
+    if log::set_boxed_logger(Box::new(logger)).is_err() {
         return None;
     }
 
+    // debug 构建把上限放到 TRACE：主日志仍按等级过滤，debug 文件只收我们自己
+    // target 的 DEBUG/TRACE。否则默认 INFO 下 `log::debug!` 到不了 logger。
+    #[cfg(debug_assertions)]
+    log::set_max_level(LevelFilter::Trace);
     // 取两路里更宽松的那个，否则 debug 级记录根本到不了 logger。
-    log::set_max_level(if level > console_level() { level } else { console_level() });
+    #[cfg(not(debug_assertions))]
+    log::set_max_level(if level > console_level() {
+        level
+    } else {
+        console_level()
+    });
     *installed = true;
     Some(path)
 }
@@ -260,9 +366,24 @@ pub fn rotated_path_for(log_dir: &Path, date: chrono::NaiveDate, index: u32) -> 
     crate::log_paths::rotated_log_path(log_dir, "app", date, index)
 }
 
+/// `<log_dir>/debug-YYYY-MM-DD.log`（仅 debug 构建）
+#[cfg(debug_assertions)]
+pub fn debug_log_path(log_dir: &Path) -> PathBuf {
+    debug_log_path_for(log_dir, chrono::Local::now().date_naive())
+}
+
+#[cfg(debug_assertions)]
+fn debug_log_path_for(log_dir: &Path, date: chrono::NaiveDate) -> PathBuf {
+    crate::log_paths::dated_log_path(log_dir, "debug", date)
+}
+
 /// 删除 `app-YYYY-MM-DD.log` 里早于 `keep_days` 的文件；返回删除数量。
 /// 文件名解析不出来的一律不动（例如 `runtime-1.14.4.log`）。
 pub fn cleanup_old_logs(dir: &Path, keep_days: i64) -> usize {
+    cleanup_prefixed(dir, "app", keep_days)
+}
+
+fn cleanup_prefixed(dir: &Path, prefix: &str, keep_days: i64) -> usize {
     let keep_days = keep_days.max(1);
     let cutoff = chrono::Local::now().date_naive() - chrono::Duration::days(keep_days - 1);
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -272,7 +393,7 @@ pub fn cleanup_old_logs(dir: &Path, keep_days: i64) -> usize {
     let mut removed = 0;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(date) = parse_log_date(&name) else {
+        let Some(date) = parse_prefixed(&name, prefix) else {
             continue;
         };
         if date < cutoff && std::fs::remove_file(entry.path()).is_ok() {
@@ -282,8 +403,17 @@ pub fn cleanup_old_logs(dir: &Path, keep_days: i64) -> usize {
     removed
 }
 
+/// 仅测试使用：cleanup 走通用的 parse_prefixed。
+#[cfg(test)]
 fn parse_log_date(name: &str) -> Option<chrono::NaiveDate> {
-    let stem = name.strip_prefix("app-")?.strip_suffix(".log")?;
+    parse_prefixed(name, "app")
+}
+
+fn parse_prefixed(name: &str, prefix: &str) -> Option<chrono::NaiveDate> {
+    let stem = name
+        .strip_prefix(prefix)?
+        .strip_prefix('-')?
+        .strip_suffix(".log")?;
     // 轮转文件形如 `app-2026-11-04.1`：日期取最后一个点之前的部分。
     let date = stem.split('.').next().unwrap_or(stem);
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
@@ -315,9 +445,7 @@ fn third_party_cap() -> LevelFilter {
     // 高频记录每行都读环境变量会加锁并分配；进程起来后再改它本来也不会生效，
     // 所以首次读到的值缓存下来。
     static CAP: std::sync::OnceLock<LevelFilter> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| {
-        third_party_cap_from(std::env::var(THIRD_PARTY_DEBUG_ENV).ok().as_deref())
-    })
+    *CAP.get_or_init(|| third_party_cap_from(std::env::var(THIRD_PARTY_DEBUG_ENV).ok().as_deref()))
 }
 
 /// 第三方依赖的 TRACE/DEBUG 封顶；`veyl*` / `claurst*` 仍跟全局级别走。
@@ -400,9 +528,17 @@ fn level_from_name(name: &str) -> Option<LevelFilter> {
 /// 靠这个函数，**而不是靠写日志的人记得别写**——记不住的。
 fn is_secret_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
-    ["key", "password", "passwd", "secret", "token", "credential", "authorization"]
-        .iter()
-        .any(|needle| key.contains(needle))
+    [
+        "key",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "credential",
+        "authorization",
+    ]
+    .iter()
+    .any(|needle| key.contains(needle))
 }
 
 /// 自由文本（用户输入、提示词）：只记长度和开头一点点。
@@ -535,9 +671,12 @@ fn redact_json_at(value: &serde_json::Value, depth: usize) -> serde_json::Value 
             }
             Value::Object(out)
         }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| redact_json_at(item, depth + 1)).collect())
-        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| redact_json_at(item, depth + 1))
+                .collect(),
+        ),
         Value::String(text) => Value::String(truncate_for_log(text)),
         other => other.clone(),
     }
@@ -590,10 +729,7 @@ mod tests {
             Some(LevelFilter::Debug)
         );
         // 没有 target 的全局级别是兜底，但仍优先作用于本 crate 的指令。
-        assert_eq!(
-            parse_level("trace,veyl=warn"),
-            Some(LevelFilter::Warn)
-        );
+        assert_eq!(parse_level("trace,veyl=warn"), Some(LevelFilter::Warn));
         assert_eq!(parse_level("trace"), Some(LevelFilter::Trace));
     }
 
@@ -601,19 +737,22 @@ mod tests {
     fn the_log_path_is_daily() {
         let logs = std::env::temp_dir().join("veyl-logs");
         let date = dated("2026-11-02");
-        assert_eq!(
-            log_path_for(&logs, date),
-            logs.join("app-2026-11-02.log")
-        );
+        assert_eq!(log_path_for(&logs, date), logs.join("app-2026-11-02.log"));
     }
 
     #[test]
     fn only_dated_app_logs_are_parsed() {
-        assert_eq!(parse_log_date("app-2026-11-02.log"), Some(dated("2026-11-02")));
+        assert_eq!(
+            parse_log_date("app-2026-11-02.log"),
+            Some(dated("2026-11-02"))
+        );
         assert_eq!(parse_log_date("runtime-1.14.4.log"), None);
         assert_eq!(parse_log_date("runtime-events.log"), None);
         assert_eq!(parse_log_date("app-nonsense.log"), None);
-        assert_eq!(parse_log_date("app-2026-11-02.1.log"), Some(dated("2026-11-02")));
+        assert_eq!(
+            parse_log_date("app-2026-11-02.1.log"),
+            Some(dated("2026-11-02"))
+        );
     }
 
     #[test]
@@ -648,18 +787,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn inner_for(dir: &Path, prefix: &'static str, max_bytes: u64, keep_rotated: u32) -> Inner {
+        Inner {
+            dir: dir.to_path_buf(),
+            prefix,
+            date: chrono::Local::now().date_naive(),
+            file: None,
+            written: 0,
+            max_bytes,
+            keep_rotated,
+        }
+    }
+
     fn test_logger(dir: &Path, file_level: LevelFilter, console: LevelFilter) -> Logger {
+        let logs = dir.join("logs");
         Logger {
-            inner: Mutex::new(Inner {
-                dir: dir.join("logs"),
-                date: chrono::Local::now().date_naive(),
-                file: None,
-                written: 0,
-                max_bytes: MAX_FILE_BYTES,
-            }),
+            inner: Mutex::new(inner_for(&logs, "app", MAX_FILE_BYTES, MAX_ROTATED_PER_DAY)),
             file_level,
             console_level: console,
             third_party_cap: LevelFilter::Info,
+            #[cfg(debug_assertions)]
+            debug: Mutex::new(inner_for(
+                &logs,
+                "debug",
+                DEBUG_MAX_FILE_BYTES,
+                DEBUG_MAX_ROTATED_PER_DAY,
+            )),
         }
     }
 
@@ -698,14 +851,16 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("veyl-third-party-{:016x}", rand::random::<u64>()));
         std::fs::create_dir_all(dir.join("logs")).unwrap();
-        let logger =
-            test_logger(&dir, LevelFilter::Debug, LevelFilter::Debug)
-                .with_third_party_cap(LevelFilter::Info);
+        let logger = test_logger(&dir, LevelFilter::Debug, LevelFilter::Debug)
+            .with_third_party_cap(LevelFilter::Info);
 
         logger.log(&record_for(Level::Debug, "reqwest::connect"));
         logger.log(&record_for(Level::Trace, "rustls::client::hs"));
         let content = std::fs::read_to_string(log_path(&dir.join("logs"))).unwrap_or_default();
-        assert!(!content.contains("probe"), "第三方 DEBUG 不该进文件：{content:?}");
+        assert!(
+            !content.contains("probe"),
+            "第三方 DEBUG 不该进文件：{content:?}"
+        );
 
         // 第三方 INFO 仍要保留，不能把整条链路都吞掉。
         logger.log(&record_for(Level::Info, "reqwest::connect"));
@@ -731,6 +886,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// debug 构建：我们自己的 DEBUG 进 debug 文件，第三方 DEBUG 与主日志都不写。
+    #[cfg(debug_assertions)]
+    #[test]
+    fn our_debug_records_go_to_the_debug_file_only() {
+        let dir =
+            std::env::temp_dir().join(format!("veyl-debug-file-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let logger = test_logger(&dir, FILE_LEVEL, LevelFilter::Off);
+
+        logger.log(&record_for(Level::Debug, "veyl_lib::w5::install"));
+        logger.log(&record_for(Level::Debug, "reqwest::connect"));
+
+        let debug_path = debug_log_path(&dir.join("logs"));
+        let debug = std::fs::read_to_string(&debug_path).unwrap_or_default();
+        assert!(debug.contains("veyl_lib::w5::install"), "{debug}");
+        assert!(debug.contains("DEBUG"), "{debug}");
+        assert!(
+            !debug.contains("reqwest::connect"),
+            "第三方 DEBUG 不该进 debug 文件：{debug}"
+        );
+
+        let app = std::fs::read_to_string(log_path(&dir.join("logs"))).unwrap_or_default();
+        assert!(
+            !app.contains("veyl_lib::w5::install"),
+            "DEBUG 不该进主日志：{app}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// debug 文件的轮转参数独立于主日志：8 MiB、每天 2 个轮转文件。
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_debug_file_has_independent_rotation_limits() {
+        assert_eq!(DEBUG_MAX_FILE_BYTES, 8 * 1024 * 1024);
+        assert_eq!(DEBUG_MAX_ROTATED_PER_DAY, 2);
+        assert_ne!(DEBUG_MAX_FILE_BYTES, MAX_FILE_BYTES);
+    }
+
     /// `VEYL_LOG_THIRD_PARTY=debug` 时放行第三方 DEBUG；非法值回落 INFO。
     #[test]
     fn third_party_cap_follows_the_env_override() {
@@ -745,19 +939,13 @@ mod tests {
             "reqwest::connect",
             LevelFilter::Info
         ));
-        assert_eq!(
-            third_party_cap_from(Some("debug")),
-            LevelFilter::Debug
-        );
+        assert_eq!(third_party_cap_from(Some("debug")), LevelFilter::Debug);
         assert!(!third_party_suppressed(
             Level::Debug,
             "reqwest::connect",
             LevelFilter::Debug
         ));
-        assert_eq!(
-            third_party_cap_from(Some("nonsense")),
-            LevelFilter::Info
-        );
+        assert_eq!(third_party_cap_from(Some("nonsense")), LevelFilter::Info);
         // 我们自己的 target 不受这条限制。
         assert!(!third_party_suppressed(
             Level::Debug,
@@ -815,7 +1003,12 @@ mod tests {
             "应该产生 .1 轮转文件"
         );
         assert!(
-            !rotated_path_for(&dir.join("logs"), chrono::Local::now().date_naive(), MAX_ROTATED_PER_DAY + 1).exists(),
+            !rotated_path_for(
+                &dir.join("logs"),
+                chrono::Local::now().date_naive(),
+                MAX_ROTATED_PER_DAY + 1
+            )
+            .exists(),
             "轮转文件数不能超过上限"
         );
 
@@ -824,20 +1017,11 @@ mod tests {
 
     #[test]
     fn a_failed_file_never_panics() {
-        let logger = Logger {
-            inner: Mutex::new(Inner {
-                dir: std::env::temp_dir(),
-                date: chrono::Local::now().date_naive(),
-                file: None,
-                written: 0,
-                max_bytes: MAX_FILE_BYTES,
-            }),
-            file_level: LevelFilter::Trace,
-            console_level: LevelFilter::Off,
-            third_party_cap: LevelFilter::Info,
-        };
+        let dir = std::env::temp_dir().join(format!("veyl-fail-{:016x}", rand::random::<u64>()));
+        let logger = test_logger(&dir, LevelFilter::Trace, LevelFilter::Off);
         logger.log(&record(Level::Error));
         logger.flush();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -869,7 +1053,10 @@ mod tests {
         assert!(!redacted.contains("sk-abcdef"), "API Key 泄漏：{redacted}");
         assert!(!redacted.contains("hunter2"), "密码泄漏：{redacted}");
         assert!(!redacted.contains("topsecret"), "secret 泄漏：{redacted}");
-        assert!(!redacted.contains(&"x".repeat(50)), "长文本没有截断：{redacted}");
+        assert!(
+            !redacted.contains(&"x".repeat(50)),
+            "长文本没有截断：{redacted}"
+        );
         assert!(redacted.contains("8388"), "非敏感字段不该被吃掉");
         assert!(redacted.contains("东京"));
     }
@@ -880,7 +1067,10 @@ mod tests {
     fn a_short_password_in_free_text_is_never_written() {
         let value = serde_json::json!({ "text": "我的密码是 abc12345xyz" });
         let redacted = redact_json(&value).to_string();
-        assert!(!redacted.contains("abc12345xyz"), "密码进日志了：{redacted}");
+        assert!(
+            !redacted.contains("abc12345xyz"),
+            "密码进日志了：{redacted}"
+        );
         assert!(redacted.contains("共"), "自由文本应只留长度：{redacted}");
     }
 
@@ -899,7 +1089,10 @@ mod tests {
         for (text, leaked) in [
             ("https://user:hunter2@example.com/sub", "hunter2"),
             ("token sk-abcdefghijklmnopqrst", "sk-abcdefghijklmnopqrst"), // check-secrets:allow 测试假值
-            ("key AKIAIOSFODNN7EXAMPLE0123456789", "AKIAIOSFODNN7EXAMPLE0123456789"),
+            (
+                "key AKIAIOSFODNN7EXAMPLE0123456789",
+                "AKIAIOSFODNN7EXAMPLE0123456789",
+            ),
         ] {
             let out = truncate_for_log(text);
             assert!(!out.contains(leaked), "{text} 泄漏了 {leaked}：{out}");
@@ -915,10 +1108,12 @@ mod tests {
 
         let mut inner = Inner {
             dir: data.join("logs"),
+            prefix: "app",
             date: chrono::Local::now().date_naive(),
             file: None,
             written: 0,
             max_bytes: MAX_FILE_BYTES,
+            keep_rotated: MAX_ROTATED_PER_DAY,
         };
         inner.open(chrono::Local::now().date_naive());
 

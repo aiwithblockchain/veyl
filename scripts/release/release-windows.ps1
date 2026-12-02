@@ -4,16 +4,18 @@
 #   pwsh scripts/release/release-windows.ps1 -Upload -Confirm 0.1.0
 #
 # 产物：
-#   prod  build\packages\<Product>-<version>.msi                   手动安装（照旧）
-#         bundle\nsis\Veyl_<version>_x64-setup.exe + .sig         自动更新（NSIS）
+#   prod  bundle\nsis\Veyl_<version>_x64-setup.exe + .sig         发布与自动更新（NSIS）
 #   dev   仅 NSIS 更新包（dev-channel 构建）
+#
+# Windows 发布物统一为 NSIS：卸载钩子只在 NSIS 生效，MSI 不再发布。
+# 需要本机调试 MSI 时手工跑 `tauri build --bundles msi`，那份包不含服务清理。
 #
 # release 约定（与控制面 Worker 的 302 一致）：
 #   prod  tag v<version>，草稿，由 PM 手动发布
 #   dev   tag update-dev-<version>，已发布的 pre-release
 #
 # 前置：
-#   build-msi.ps1 能跑通；签名私钥在 TAURI_SIGNING_PRIVATE_KEY
+#   build-msi.ps1（NSIS）能跑通；签名私钥在 TAURI_SIGNING_PRIVATE_KEY
 #   （未设置时读 %USERPROFILE%\.tauri\veyl-updater.key，密码交互输入）
 #   -Upload 还需要 gh 已登录且有 contents: write
 #
@@ -39,6 +41,22 @@ $ErrorActionPreference = "Stop"
 
 function Fail([string]$message) {
     throw $message
+}
+
+# W5-05 回归断言：安装器里 File /oname=veyl-service.exe 必须恰好 1 条，且来自
+# externalBin 暂存的 binaries\ sidecar。Tauri 会按 [[bin]] 再打一份 cargo 产物；
+# 若 required-features 语义变化，这里会重新出现第二条并覆盖暂存产物，构建必须失败。
+function Assert-ServiceSidecarOnly([string]$NsiPath) {
+    if (-not (Test-Path $NsiPath)) {
+        Fail "找不到 installer.nsi：$NsiPath"
+    }
+    $lines = @(Select-String -Path $NsiPath -Pattern '^\s*File\b.*?/oname=veyl-service\.exe')
+    if ($lines.Count -ne 1) {
+        Fail "installer.nsi 里 File /oname=veyl-service.exe 有 $($lines.Count) 条（应为 1 条）：$NsiPath。Tauri 可能又自动打包了 veyl-service，检查 required-features 语义"
+    }
+    if (-not $lines[0].Line.Contains('binaries\')) {
+        Fail "veyl-service.exe 不是来自 binaries\ 暂存的 sidecar：$($lines[0].Line.Trim())。Tauri 可能又自动打包了 veyl-service，检查 required-features 语义"
+    }
 }
 
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -70,15 +88,13 @@ if ($pkg.version -ne $conf.version) { Fail "版本号不一致：package.json $(
 $version = $pkg.version
 $productName = $conf.productName
 $tag = if ($Channel -eq "dev") { "update-dev-$version" } else { "v$version" }
-$msi = Join-Path $root ("build/packages/{0}-{1}.msi" -f $productName, $version)
 $nsisDir = Join-Path $root "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis"
 $setupName = "Veyl_${version}_x64-setup.exe"
 
 Write-Host "== $productName 发布（Windows，$Channel）=="
 Write-Host "版本：$version"
 Write-Host "标签：$tag"
-if ($Channel -eq "prod") { Write-Host "产物：$msi" }
-Write-Host "更新包：$(Join-Path $nsisDir $setupName) + .sig"
+Write-Host "安装包：$(Join-Path $nsisDir $setupName) + .sig"
 Write-Host ""
 
 if (-not $AllowDirty) {
@@ -103,11 +119,7 @@ $nsisBuildArgs = @(
 )
 if ($Channel -eq "dev") { $nsisBuildArgs += @("--features", "dev-channel") }
 
-# 两次构建的输出目录不同，互不覆盖：
-#   NSIS 带 --target → src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
-#   MSI（build-msi.ps1）不带 --target → src-tauri/target/release/bundle/msi，
-#   由 build-msi.ps1 复制到 build/packages/<Product>-<version>.msi。
-$msiBuildCmd = "pwsh -NoProfile -File `"$root/scripts/packaging/build-msi.ps1`""
+# NSIS 带 --target，输出在 src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis。
 $nsisBuildCmd = "npm $($nsisBuildArgs -join ' ')"
 
 $releaseExists = $false
@@ -119,7 +131,6 @@ if (Get-Command gh -ErrorAction SilentlyContinue) {
 $setupPath = Join-Path $nsisDir $setupName
 $nsisSigPath = "$setupPath.sig"
 $uploadAssets = @($setupPath, $nsisSigPath)
-if ($Channel -eq "prod") { $uploadAssets += $msi }
 
 $ghArgs = @("release", "create", $tag) + $uploadAssets
 if ($Channel -eq "prod") {
@@ -134,8 +145,8 @@ if ($DryRun) {
     Write-Host "将要执行："
     Write-Host "  从 TAURI_SIGNING_PRIVATE_KEY（或 %USERPROFILE%\.tauri\veyl-updater.key）加载签名私钥"
     Write-Host "  准备规则数据（verify-rules.mjs --required 或 fetch-rules.mjs）"
+    Write-Host "  pwsh scripts/windows/stage-service-sidecar.ps1"
     Write-Host "  $nsisBuildCmd"
-    if ($Channel -eq "prod") { Write-Host "  $msiBuildCmd" }
     if ($Upload) { Write-Host "  $ghCmd" }
     Write-Host ""
     Write-Host "-DryRun：未构建、未上传、未改动任何文件"
@@ -179,7 +190,7 @@ try {
     Write-Host "签名私钥：已就位（$($env:TAURI_SIGNING_PRIVATE_KEY.Length) 字节，$passwordState）"
 
     # 用签名一个临时文件验证密码，避免构建到最后才发现签不了。
-    Write-Host "[0/4] 验证签名密码"
+    Write-Host "[0/3] 验证签名密码"
     Push-Location $root
     try {
         $testFile = Join-Path $env:TEMP "veyl-sign-test.txt"
@@ -196,7 +207,7 @@ try {
     Write-Host "  签名密码验证通过"
 
     # ── 规则数据 ────────────────────────────────────────────────────────────
-    Write-Host "[1/4] 准备规则数据"
+    Write-Host "[1/3] 准备规则数据"
     $rulesArchive = Get-ChildItem (Join-Path $root "src-tauri/resources/rules") -Filter "veyl-rules-*.tar.zst" -ErrorAction SilentlyContinue
     Push-Location $root
     try {
@@ -212,8 +223,14 @@ try {
         Pop-Location
     }
 
-    # ── NSIS 更新包 ─────────────────────────────────────────────────────────
-    Write-Host "[2/4] 构建 NSIS 更新包（自动更新只认 NSIS）"
+    # ── NSIS 安装包 ─────────────────────────────────────────────────────────
+    Write-Host "[2/3] 暂存 sidecar 并构建 NSIS 安装包（发布与自动更新统一用它）"
+    # binaries/ 已 gitignore：干净机器/CI 上必须先暂存，否则 externalBin 缺失直接构建失败。
+    $pwshExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { "pwsh" } else { "powershell" }
+    & $pwshExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "scripts/windows/stage-service-sidecar.ps1")
+    if ($LASTEXITCODE -ne 0) {
+        Fail "veyl-service sidecar 暂存失败；安装包必须带 veyl-service.exe。检查 Rust MSVC 工具链后重跑 scripts/windows/stage-service-sidecar.ps1"
+    }
     Push-Location $root
     try {
         & npm @nsisBuildArgs
@@ -222,6 +239,9 @@ try {
     finally {
         Pop-Location
     }
+
+    # W5-05 回归断言：带 --target 时 nsi 在 target/<triple>/release/nsis/x64/。
+    Assert-ServiceSidecarOnly (Join-Path $root "src-tauri/target/x86_64-pc-windows-msvc/release/nsis/x64/installer.nsi")
 
     $setup = Get-ChildItem $nsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime | Select-Object -Last 1
@@ -235,17 +255,6 @@ try {
     if ($sigHead -ne "dW50") { Fail "NSIS 签名格式异常（应为 minisign base64）；内容不打印" }
     Write-Host "  $($setup.FullName)"
     Write-Host "  $nsisSig"
-
-    # ── MSI（仅 prod，手动安装用）───────────────────────────────────────────
-    if ($Channel -eq "prod") {
-        Write-Host "[3/4] 构建 MSI（手动安装用）"
-        & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "scripts/packaging/build-msi.ps1")
-        if ($LASTEXITCODE -ne 0) { Fail "MSI 构建失败" }
-        if (-not (Test-Path $msi)) { Fail "缺少 MSI：$msi" }
-    }
-    else {
-        Write-Host "[3/4] 跳过 MSI（dev 只验证自动更新）"
-    }
 
     if (-not $Upload) {
         Write-Host ""
@@ -267,7 +276,7 @@ try {
     }
 
     Write-Host ""
-    Write-Host "[4/4] 上传 release"
+    Write-Host "[3/3] 上传 release"
     Write-Host "  $ghCmd"
 
     Push-Location $root

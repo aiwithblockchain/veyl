@@ -12,10 +12,20 @@ name = "veyl_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-default = []
+# `service-bin` 只为把 veyl-service 从 tauri 的「外置二进制」自动收集里排除：
+# Tauri 会把 crate 里 required-features 已显式启用的 [[bin]] 再按 cargo 产物打一份，
+# 和 externalBin 暂存的 sidecar 同名（W5-05：installer.nsi 里两条
+# File /oname=veyl-service.exe，后者把前者覆盖掉）。tauri build 不显式传这个特性，
+# 于是不再重复打包，veyl-service.exe 只来自 binaries/ 暂存。
+# 留在 default 里是为了这些裸跑 `cargo build --bin veyl-service`（不传 --features）
+# 的调用点：scripts/packaging/build-dmg.sh、scripts/release/build-macos-updater.sh、
+# scripts/dev/tun-dev.ps1。删掉它会让它们报 "target requires the features" 而失败；
+# scripts/windows/stage-service-sidecar.ps1 显式传了 --features，不依赖这里。
+default = ["service-bin"]
 # 只在本地/CI 的自测二进制里打开：保留旧的联网下载安装路径做回归。
 # 发布构建不启用，避免出现绕过升级验签的旁路。
 runtime-selftest = []
+service-bin = []
 # 自动升级端点编译期定死（见 src/update/mod.rs）：打开时连 dev 清单，
 # 只允许发布脚本为 dev 验证包启用；正式发行物不启用。
 dev-channel = []
@@ -48,6 +58,8 @@ path = "src/bin/veyl-proxy-guard/main.rs"
 [[bin]]
 name = "veyl-service"
 path = "src/bin/veyl-service/main.rs"
+# 见 [features] service-bin：阻止 tauri 打包器把 cargo 产物当成第二份 veyl-service.exe。
+required-features = ["service-bin"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -183,13 +195,16 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security_Cryptography_Sip",
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_RemoteDesktop",
+    "Win32_System_Registry",
     "Win32_System_Services",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
 ] }
 
 # 注意：release profile 不要设置 panic = "abort"。

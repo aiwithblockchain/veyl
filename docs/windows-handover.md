@@ -111,3 +111,177 @@
 1. **代码作者从未在 Windows 上运行过**，所有「通过标准」都还没有实际结果；不要在报告里写「已验证」。
 2. **真机验证由产品负责人执行**，开发侧只提供可复制的命令与判定标准，不远程操作。
 3. **签名证书未确认**，它只阻塞分发（W6），不阻塞实现与真机验证。
+
+---
+
+## 8. W5 第一批：服务自装卸（2026-12-02）
+
+`veyl-service.exe` 自己负责安装与卸载服务，安装器与脚本只是调用方。
+代码在 `src-tauri/src/bin/veyl-service/install.rs`（Windows 调用）与 `plan.rs`
+（参数、路径、幂等与回滚的纯逻辑，macOS 可测）。
+
+### 用法
+
+```
+veyl-service --install              # 需要管理员；装好并启动
+veyl-service --install --no-start   # 需要管理员；只注册，不启动（开发用）
+veyl-service --uninstall            # 需要管理员；停/删服务并清理
+```
+
+- `--install`：复制自身到 `%ProgramFiles%\Veyl\veyl-service.exe`（同目录临时文件 +
+  `MoveFileEx` 原子替换）；创建并收紧 `%ProgramData%\Veyl`（SDDL 写明所有者为
+  Administrators，SYSTEM/Administrators 全控，`logs` 额外给 Users 只读；用 SID，
+  不依赖本地化组名）；注册 `VeylService`（LocalSystem、自动启动，恢复策略同旧脚本）。
+  已存在则先停、换二进制、再启动；不带 `--no-start` 时无论原本是否在运行，
+  装完都必须让服务处于运行状态（界面按退出码判成功，装完仍停着会被反复重试）；
+  `--no-start` 才保持停止。失败回滚仍只恢复原本在运行的服务。
+- `--uninstall`：停服务 → 删服务 → 清理遗留 sing-box（pid + 镜像核对）→
+  等待并尽力删 Wintun 适配器（失败写日志并打印警告，不静默）→
+  删服务二进制与空安装目录 → 删 `%ProgramData%\Veyl`（含日志；reparse point 拒绝删除）。
+  若卸载程序正从安装目录运行，二进制与空目录登记到下次重启时删除。
+
+安装/卸载使用 KnownFolder（`FOLDERID_ProgramFiles` / `FOLDERID_ProgramData`），
+不读可被提权发起方指定的环境变量。注意：本批 `--install` **不投放** `runtime\`
+（sing-box / wintun.dll）与规则集；单独安装后连 TUN 会报 `runtime_missing`，
+运行时投放与规则集属于 W5 第二批。
+
+开发脚本 `dev-install-service.ps1`（保留 `-Binary`、`-NoStart`）与
+`dev-uninstall-service.ps1` 已改成薄封装，实际动作与产品路径一致。
+
+### 退出码
+
+| 码 | 含义 |
+|---|---|
+| 0 | 成功（含「本来就没装」的卸载） |
+| 1 | 未提权 / 用户取消 UAC |
+| 2 | 参数错误 |
+| 3 | 安装失败，或卸载时停止/删除服务失败（已按范围回滚/中止） |
+| 4 | 卸载时服务已删除，但数据目录或二进制清理失败 |
+| 5 | 另一个安装/卸载正在进行（跨进程命名互斥未取到） |
+
+### 真机验证清单（管理员 PowerShell）
+
+1. `veyl-service.exe --install` → 退出码 0；`sc query VeylService` 为 `RUNNING`；
+   `(Get-Acl "$env:ProgramData\Veyl").Owner` 是 `BUILTIN\Administrators` 或 `NT AUTHORITY\SYSTEM`。
+2. 再跑一次 `--install` → 幂等，仍为 `RUNNING`，二进制时间戳更新；
+   先 `Stop-Service VeylService` 再 `--install` → 重新变为 `RUNNING`；
+   加 `--no-start` 时保持 `Stopped`。
+3. `--uninstall` → 退出码 0；`sc query VeylService` 报服务不存在；
+   `%ProgramFiles%\Veyl` 无 `veyl-service.exe`；`%ProgramData%\Veyl` 已删除。
+   若卸载用的是安装目录里的 exe，二进制要重启后才会消失（PendingFileRenameOperations）。
+4. 普通用户运行 `--install` → 退出码 1，提示需要管理员。
+5. 连过 TUN 后卸载：任务管理器/设备管理器无残留 Wintun 适配器（`tun0`）。
+
+### 不在本批
+
+应用安装器、首次 TUN 的提权触发与分平台文案（第二批）；NSIS 卸载钩子、
+规则集投放与完整残留校验（第三批）。
+
+---
+
+## 9. W5 第三批：安装器与卸载钩子（2026-12-02）
+
+### 产物与路径
+
+- 服务二进制通过 Tauri `externalBin` 分发（配置在 `src-tauri/tauri.windows.conf.json`，
+  避免影响 macOS 打包）：
+  - 打包前必须暂存：`pwsh scripts\windows\stage-service-sidecar.ps1`
+    → 产出 `src-tauri\binaries\veyl-service-x86_64-pc-windows-msvc.exe`；
+  - Tauri 打包时去掉三元组，安装到主程序同目录 `veyl-service.exe`
+    （`tun_service.rs` 的 release 定位路径；同时保留带三元组后缀的候选，
+    以防打包工具改名行为变化）；
+  - `scripts/packaging/build-msi.ps1` 已自动调用暂存脚本；直接跑
+    `npm run tauri -- build` 前也要先跑一次。
+- **发布物统一为 NSIS**：`tauri.windows.conf.json` 显式 `bundle.targets: ["nsis"]`，
+  `build-msi.ps1`（文件名保留）与 `release-windows.ps1` 都只产
+  `Veyl_<version>_x64-setup.exe` + `.sig`；MSI 不再发布，仅本机调试时手工
+  `tauri build --bundles msi`，且明确**不含服务清理**（清理钩子只在 NSIS 生效）。
+- NSIS：`src-tauri/tauri.conf.json` 的 `bundle.windows.nsis` 显式
+  `installMode: "currentUser"`，`installerHooks: windows/installer-hooks.nsh`。
+  产物在 `src-tauri\target\release\bundle\nsis\Veyl_<version>_x64-setup.exe`。
+- 安装阶段不装服务、不弹 UAC；首次切到「全部流量」时由应用提权安装
+  （`tun_service::install_tun_service`）。
+
+### 卸载行为
+
+顺序由 NSIS 卸载钩子（`src-tauri/windows/installer-hooks.nsh`）与
+`veyl-service --uninstall` 共同完成：
+
+1. 钩子先用绝对路径 `$SYSDIR\sc.exe query VeylService`：
+   返回 **1060**（服务不存在）直接跳过，**不弹 UAC**；其它非 0 退出码弹提示，
+   不静默当作「没装」。
+2. 服务存在则 `ExecWait` 运行 `veyl-service.exe --uninstall`：优先
+   `%ProgramFiles%\Veyl\veyl-service.exe`，缺失才回退 `$INSTDIR`。
+   `--uninstall` 检测到自己不是管理员时，先用当前（普通用户）的 HKCU 清一次
+   仍在指向本机回环的系统代理，再用 `ShellExecuteEx(runas)` 重新拉起自身
+   （带隐藏参数 `--elevated` 防止递归）并透传退出码；提权子进程里还会再清一次
+   作为兜底。NSIS 只等 `ExecWait`，不依赖任何自定义 NSIS 命令；
+   成功后每秒轮询 `sc query` 直到服务消失（最多 30 秒）。
+   退出码 1/3/4/5 分别提示「取消授权」「停止或删除服务失败」
+   「服务已删但数据清理失败」「另一个安装/卸载正在进行」。
+3. `--uninstall` 内部：停/删服务 → 清理遗留 sing-box → 等待并删 Wintun 适配器
+   → 关闭仍指向本机回环、且端口已无人监听（500ms 后复查）的系统代理
+   （复用 `veyl_tun::windows::proxy`，主程序同一份实现；`ProxyEnable=0` 但
+   `ProxyServer` 仍是回环残值也清掉；端口仍被监听时不改动并告警）
+   → 用 `%SystemRoot%\System32\ipconfig.exe` 的绝对路径刷新 DNS 缓存
+   → 删 `%ProgramFiles%\Veyl` 与 `%ProgramData%\Veyl`。
+4. **用户取消 UAC**：弹窗说明服务未卸载，把 `veyl-service.exe` 先
+   `CopyFiles` 到 `%TEMP%`、再 `Rename` 成 `veyl-service-uninstall.exe`，
+   并检查两步结果；复制失败时优先提示以管理员身份运行
+   `%ProgramFiles%\Veyl\veyl-service.exe --uninstall`；若只有安装目录里的副本，
+   提示卸载完成后目录会被删除、要先复制出来。`%ProgramData%\Veyl` 保留。
+   超时（30 秒）或其它失败走同一提示。
+5. 服务在但两个候选都缺 `veyl-service.exe`：提示 `sc delete VeylService`
+   并手工删 `%ProgramData%\Veyl`。
+6. **静默卸载**（自动更新复用旧卸载器）先跳过服务清理，避免无界面时弹 UAC
+   卡死；这是已知限制。后果是升级后服务仍运行 `%ProgramFiles%` 里的旧二进制：
+   `tun_service_status` 会比较已安装 exe 与随包 sidecar 的大小/SHA-256 并返回
+   `stale`，界面据此重新走一次 `--install` 替换。`%ProgramFiles%` 里的旧副本
+   由覆盖安装替换；若确实无法替换，按已知限制记录。
+
+### 真机验证清单
+
+1. 打包：`pwsh scripts\packaging\build-msi.ps1`（内部先跑 stage 脚本）成功，
+   产出 `build\packages\Veyl-<version>-x64-setup.exe`；安装包内能看到
+   `veyl-service.exe` 与主程序同目录。
+2. 安装：双击 setup，**不弹 UAC**；安装目录里 `Veyl.exe` 与 `veyl-service.exe` 同在；
+   `sc query VeylService` 为「服务不存在」。
+3. 首次切「全部流量」：弹一次 UAC；同意后 `sc query VeylService` 为 `RUNNING`；
+   取消后应用提示未安装，仍可用代理模式，可重试。
+4. 卸载（设置 › 应用）：弹一次 UAC（服务在时）；完成后：
+   `sc query VeylService` 不存在、`%ProgramFiles%\Veyl` 与 `%ProgramData%\Veyl` 均删除、
+   系统代理不再指向 `127.0.0.1`、`ipconfig /displaydns` 无已删适配器残留、
+   设备管理器无 `tun0`。
+5. 卸载时取消 UAC：弹窗说明 + `%TEMP%\veyl-service-uninstall.exe` 存在；
+   应用被卸载，但服务与 `%ProgramData%\Veyl` 保留（按提示手工补完）。
+6. 静默升级：服务处于 `RUNNING` 时执行新版本 setup `/S`，确认不卡 UAC；
+   升级后首次连接应因 `stale=true` 弹一次安装、替换 `%ProgramFiles%` 旧二进制，
+   再查 `tun_service_status` 应为 `stale=false`。记录服务与 `%ProgramData%\Veyl`
+   的实际状态（当前设计是跳过清理，见上）。
+
+更全的失败矩阵（标准用户、组策略、杀软、多用户、重启残留）见
+`test-cases/07-distribution.md` TC-DIST-020 ~ 026。
+
+### 已知取舍与 W6 前置（2026-12-02 评审）
+
+- **多用户共享服务**：应用是 per-user 安装（`%LOCALAPPDATA%`），但 `VeylService`
+  与 `%ProgramData%\Veyl` 是全机共享的。任一用户卸载应用都会停掉所有人的服务、
+  删除共享数据（运行时、日志、遗留配置），其他用户要到下次连接时才会被要求重装。
+  这是当前设计取舍，不做按用户的服务隔离。管理员或多用户机器上建议：指定一人负责
+  安装/卸载，卸载前确认没有其他用户在用；共享数据需要保留就先复制出去。
+- **W6 开工前必须补：验签**。提权安装器当前会执行用户可写目录里的
+  `veyl-service.exe`（currentUser 安装的 `$INSTDIR`），同账户的其它进程可以先替换它，
+  再借用户的 UAC 批准以管理员身份执行。W6 必须做到：在把该文件复制到
+  `%ProgramFiles%\Veyl` 之前先校验 Authenticode 签名与哈希，校验不过即中止、不执行；
+  通过后优先运行 ProgramFiles 里已校验的副本。**未签名版本只能停留在开发渠道。
+  没补这一步之前，W6 不算开工。**
+- **安装日志**：提权安装/卸载会把步骤写到
+  `%ProgramData%\Veyl\logs\install.log`；数据目录不可写时退到
+  `%ProgramData%\Veyl-install.log`（管理员可写、用户可读），再不行才 `%TEMP%\veyl-install.log`。
+  每行带时间、步骤、路径与结果码。卸载删数据目录**之前**会把日志复制到
+  `%ProgramData%\Veyl-uninstall-<yyyyMMdd-HHmmss>.log`，后续终态写进副本；
+  原日志随目录删除。NSIS 的失败提示里同时列出这三个位置，排障先看这里。
+- **跨进程互斥**：`--install` / `--uninstall` 在提权进程里取
+  `Local\VeylServiceInstall` 命名互斥；同一会话内的两个实例、或安装器与卸载器
+  同时改服务时，后到者立即以退出码 5 失败。非提权的卸载父进程**不持有**该互斥
+  （它要等待提权子进程，持有会自锁）；真正做事的提权子进程才取锁。

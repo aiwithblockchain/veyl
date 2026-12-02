@@ -296,7 +296,7 @@ Get-Process sing-box -ErrorAction SilentlyContinue
 ### 4.11 卸载清干净
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "$repo\scripts\windows\dev-uninstall-service.ps1" -RemoveData
+powershell -ExecutionPolicy Bypass -File "$repo\scripts\windows\dev-uninstall-service.ps1"
 powershell -ExecutionPolicy Bypass -File "$repo\scripts\windows\dev-sign.ps1" -Remove
 ```
 

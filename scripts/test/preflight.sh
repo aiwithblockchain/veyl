@@ -116,17 +116,9 @@ check_artifact() {
 
 case "$PLATFORM" in
   macos)   check_artifact "$PKG_DIR/Veyl-$VERSION.dmg" ;;
-  windows) if [ -f "$PKG_DIR/Veyl-$VERSION.msi" ]; then
-             check_artifact "$PKG_DIR/Veyl-$VERSION.msi"
-           else
-             check_artifact "$PKG_DIR/Veyl-$VERSION-x64.msi"
-           fi ;;
+  windows) check_artifact "$PKG_DIR/Veyl-$VERSION-x64-setup.exe" ;;
   all)     check_artifact "$PKG_DIR/Veyl-$VERSION.dmg"
-           if [ -f "$PKG_DIR/Veyl-$VERSION.msi" ]; then
-             check_artifact "$PKG_DIR/Veyl-$VERSION.msi"
-           else
-             check_artifact "$PKG_DIR/Veyl-$VERSION-x64.msi"
-           fi ;;
+           check_artifact "$PKG_DIR/Veyl-$VERSION-x64-setup.exe" ;;
 esac
 
 # --- 4. SHA256SUMS ---

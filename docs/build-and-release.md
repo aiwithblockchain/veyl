@@ -33,7 +33,7 @@
 | 版本唯一来源 | `src-tauri/tauri.conf.json` 的 `version` |
 | 技术栈 | Tauri 2 + Rust + TypeScript |
 | macOS | universal（arm64 + x86_64），Developer ID + notarytool + staple |
-| Windows | P1/P2 只构建 MSI **不签名**；脚本预留签名 hook，P5 启用 |
+| Windows | P1/P2 只构建 NSIS 安装包 **不签名**；脚本预留签名 hook，P5 启用；MSI 仅供本机调试，不含服务清理 |
 | 发布渠道 | GitHub Releases；P1 无 updater（批 7 再加，见 `docs/upgrade.md`）、无 Cloudflare Worker、无官网同步 |
 | **构建期网络** | 规则数据走 `api.github.com` + `codeload.github.com`，运行时走 `api.github.com` + `release-assets.githubusercontent.com`。GitHub IP 时通时不通，脚本每次重试重新解析 DNS；不依赖 `github.com` / `raw.githubusercontent.com`。上游信任模型见 §4.10 |
 | 密钥 | 一律从 keychain profile / 环境变量读，**不落仓库、不落文档、不落日志**；详见 §5.2（硬约束） |
@@ -49,9 +49,9 @@
 | 参考脚本 | 作用 | Veyl 处置 | 理由 |
 |---|---|---|---|
 | `packaging/build-dmg.sh` | macOS universal + 嵌套签名 + 公证 + staple + DMG | **改造采用** | 流程完全适用；改应用名、证书环境变量名、产物命名 |
-| `packaging/build-msi.ps1` | 只构建 MSI，不签名 | **改造采用** | 结构可用；补签名 hook（默认关闭）、去掉「忽略签名失败」 |
-| `release.sh` | 构建 + 上传 GitHub Release（含 updater 资产 + Worker URL） | **改造采用（砍掉 updater）** | P1 无 updater；只保留「构建 → 打 tag → 上传 DMG/MSI → 写 release notes」 |
-| `release-windows.ps1` | Windows 构建 + 上传 | **改造采用** | 同上；Windows 侧只产 MSI |
+| `packaging/build-msi.ps1` | 只构建 NSIS 安装包（文件名保留），不签名 | **改造采用** | 结构可用；补签名 hook（默认关闭）、去掉「忽略签名失败」 |
+| `release.sh` | 构建 + 上传 GitHub Release（含 updater 资产 + Worker URL） | **改造采用（砍掉 updater）** | P1 无 updater；只保留「构建 → 打 tag → 上传 DMG/NSIS 安装包 → 写 release notes」 |
+| `release-windows.ps1` | Windows 构建 + 上传 | **改造采用** | 同上；Windows 侧只产 NSIS 安装包 |
 | `publish-dmg.sh` / `publish-msi.ps1` | 复制产物到 `website/`、改 `index.html` 版本号 | **丢弃** | Veyl P1 没有官网目录，也不做静态站版本号 |
 | `bump-version.sh` / `.ps1` | 同步 `package.json` / `Cargo.toml` / `tauri.conf.json` | **改造采用** | 逻辑照搬，改文件路径与错误提示；加 `--dry-run` |
 | `assemble-update-manifest.py` | 双平台资产齐全后组装更新清单、部署 Worker | **丢弃** | 绑定 updater + license worker；Veyl P1 无此概念 |
@@ -67,7 +67,7 @@
 
 ### 2.1 三个必须改掉的参考实现缺陷
 
-1. **`build-msi.ps1` 里有「忽略退出码 —— 签名失败也能出 MSI」**。Veyl 接入签名后必须删掉这行，否则会出现「CI 绿了但产物没签」。
+1. **`build-msi.ps1` 里有「忽略退出码 —— 签名失败也能出包」**。Veyl 接入签名后必须删掉这行，否则会出现「CI 绿了但产物没签」。
 2. **`release.sh` 假设存在 updater 与 Worker URL**。Veyl P1 直接砍掉，不要留空壳变量。
 3. **版本号三处同步没有校验回读**。`bump-version` 写完要重新读一遍三个文件确认一致，不一致就退出非零。
 
@@ -93,7 +93,7 @@ scripts/
     bump-version.ps1           # Windows 版（Bob）
   packaging/
     build-dmg.sh               # macOS 流水线（Bob）
-    build-msi.ps1              # Windows MSI（Bob）
+    build-msi.ps1              # Windows NSIS（Bob）
     lib/
       sign-macos.sh            # 签名 + 公证封装（Bob）
       sign-windows.ps1         # 签名 hook，P5 启用（Bob）
@@ -109,7 +109,7 @@ cloudflare/edge/public/        # 官网静态页（Cloudflare Pages，_routes.js
 dist/                          # Vite 产物（已 gitignore）
 src-tauri/target/              # Rust 产物（已 gitignore）
 build/                         # 脚本自产出的中间物（gitignore）
-  packages/                    # DMG / MSI
+  packages/                    # DMG / NSIS 安装包
   logs/
   icons/                       # 图标母版，便于排障
 ```
@@ -243,7 +243,9 @@ pwsh scripts/packaging/build-msi.ps1
 pwsh scripts/packaging/build-msi.ps1 -Sign
 ```
 
-- 默认：`tauri build --bundles msi`，产物复制到 `build\packages\Veyl-<version>.msi`。
+- 默认：`tauri build --bundles nsis`，产物复制到 `build\packages\Veyl-<version>-x64-setup.exe`。
+  Windows 发布物统一为 NSIS（卸载钩子只在 NSIS 生效）；MSI 不再发布，仅本机调试时手工
+  `tauri build --bundles msi`，那份包不含服务清理。
 - `-Sign`：调用 `sign-windows.ps1`；**签名失败必须让整个脚本失败**（`$ErrorActionPreference = "Stop"`，删除参考实现里的「忽略退出码」逻辑）。
 - `-Sign` 但没配置凭据时：直接报错退出，不要静默出未签名包。
 
@@ -256,7 +258,7 @@ pwsh scripts/packaging/build-msi.ps1 -Sign
 | 云 HSM | 设置 `VEYL_WIN_SIGN_CMD` | Azure Trusted Signing / DigiCert KeyLocker / SSL.com eSigner 的 CLI |
 | 本地证书 | 设置 `VEYL_WIN_CERT_THUMBPRINT` | 有硬件令牌的机器 |
 
-顺序固定：**签 exe → 打包 MSI → 签 MSI**。时间戳必须加（`/tr http://timestamp.digicert.com /td SHA256`）。
+顺序固定：**签 exe → 打包 NSIS → 签安装包**。时间戳必须加（`/tr http://timestamp.digicert.com /td SHA256`）。
 
 只签 Veyl 自己构建的二进制，**不签 bundled 的 sing-box**。
 
@@ -329,7 +331,7 @@ npm run icons
 
 - **发布前必须重跑一次**，放在 `bump-version` 之后、`build-dmg` / `build-msi` 之前。
 - `tauri.conf.json` 的 `bundle.icon` 已经指向 `icon.icns` / `icon.ico` / 多尺寸 png，重新生成后**不需要改配置**。
-- 打包后要抽查产物里的图标是新的：macOS 解包 `.app` 看 `Contents/Resources/icon.icns` 的修改时间；Windows 直接看 MSI 安装后的快捷方式。
+- 打包后要抽查产物里的图标是新的：macOS 解包 `.app` 看 `Contents/Resources/icon.icns` 的修改时间；Windows 直接看 NSIS 安装后的快捷方式。
 
 ---
 
@@ -531,7 +533,7 @@ jobs:
   package-windows:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
-    # build-msi.ps1（P1 不签名）
+    # build-msi.ps1（NSIS，P1 不签名）
 ```
 
 要点：
@@ -562,7 +564,7 @@ jobs:
 
 **下载链接**指向 GitHub Releases，不在 Pages 上托管安装包：
 
-- DMG / MSI 有几十 MB，Pages 单文件与带宽都有上限。
+- DMG / NSIS 安装包 有几十 MB，Pages 单文件与带宽都有上限。
 - Releases 自带版本归档与校验和，更适合放二进制。
 - 站点上的按钮在**有正式 release 之前显示「即将发布」**，不要放死链。
 
@@ -572,7 +574,7 @@ jobs:
 
 | 项 | 做法 |
 |---|---|
-| 二进制分发 | `gh release create v<version> --draft`，上传 DMG / MSI |
+| 二进制分发 | `gh release create v<version> --draft`，上传 DMG / NSIS 安装包 |
 | 版本标识 | 必须打 tag `v<version>`，与 `tauri.conf.json` 的 `version` 一致 |
 | 宣传与下载入口 | Cloudflare Pages（`cloudflare/edge/public/`），下载按钮指向 Releases |
 | 域名 | `veyl.dessage.xyz`（GoDaddy CNAME 指向 `veyl-edge.pages.dev`） |
@@ -617,7 +619,7 @@ jobs:
 |---|---|---|---|---|
 | B1 | `bump-version.sh` / `.ps1` | `scripts/version/**` | 三处同步 + 回读校验；`--dry-run` 不落盘；非 semver 拒绝 | P1 |
 | B2 | `build-dmg.sh` | `scripts/packaging/build-dmg.sh`、`scripts/packaging/lib/sign-macos.sh` | 本地 `--skip-notarize` 能出 DMG；有证书时 `spctl -a -vv` 通过 | P1 |
-| B3 | `build-msi.ps1` + 签名 hook | `scripts/packaging/build-msi.ps1`、`scripts/packaging/lib/sign-windows.ps1` | 默认出未签名 MSI；`-Sign` 无凭据时报错退出；签名失败阻断 | P1（hook 先空实现） |
+| B3 | `build-msi.ps1` + 签名 hook | `scripts/packaging/build-msi.ps1`、`scripts/packaging/lib/sign-windows.ps1` | 默认出未签名 NSIS 安装包；`-Sign` 无凭据时报错退出；签名失败阻断 | P1（hook 先空实现） |
 | B4 | `release.sh` / `release-windows.ps1` | `scripts/release/**` | 无参数时**零远程操作**；`--upload` 必须配 `--confirm <version>`；**脚本内不出现 `git push`**；一律 `--draft`；工作区不干净时拒绝 | P1-后置 |
 | B5 | 图标：接入 `npm run icons` | `package.json`（仅 `scripts.icons` 一行）、`scripts/generate_icons.py`（已存在，仅排障） | `npm run icons` 能重生成 `src-tauri/icons/`；发布流程里排在 `bump-version` 之后、打包之前；打包产物里是**新**图标 | P1 |
 | B6 | `.github/workflows/ci.yml` | `.github/workflows/ci.yml` | 双平台 test job 通过 | P1-后置 |

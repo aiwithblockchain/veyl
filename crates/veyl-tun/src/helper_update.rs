@@ -463,6 +463,7 @@ impl HelperUpdater {
         self.flags.lock().unwrap().last_failure = Some((message.into(), reason));
     }
 
+    #[cfg(target_os = "macos")]
     fn take_failure(&self) -> Option<(String, &'static str)> {
         self.flags.lock().unwrap().last_failure.take()
     }

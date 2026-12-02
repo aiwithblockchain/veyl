@@ -52,6 +52,9 @@ import type {
   TunHelperRegistration,
   TunHelperRestartResult,
   TunHelperState,
+  TunServiceInstallResult,
+  TunServiceStatus,
+  OsPlatform,
   TunProbeData,
 } from "./bridge";
 import { DEFAULT_PROXY_PORT, isLocalEndpoint, maskKey } from "./bridge";
@@ -1324,8 +1327,8 @@ export class MockAgentBridge implements AgentBridge {
     return this.myServers.billingLedger(days);
   }
 
-  async myServerTopup(denomination: number) {
-    return this.myServers.topup(denomination);
+  async myServerTopup(denomination: number, referralCode?: string) {
+    return this.myServers.topup(denomination, referralCode);
   }
 
   async mobileExportGet(): Promise<MobileExportData> {
@@ -1656,6 +1659,7 @@ export class MockAgentBridge implements AgentBridge {
       state,
       needsAdminRestart: mockFlag("veyl.mock.helper.admin") === "1",
       registration,
+      proxyGuardRegistration: registration,
     };
   }
 
@@ -1689,6 +1693,34 @@ export class MockAgentBridge implements AgentBridge {
 
   async tunHelperOpenSettings(): Promise<void> {
     await sleep(40);
+  }
+
+  async tunServiceStatus(): Promise<TunServiceStatus> {
+    await sleep(40);
+    const mode = mockFlag("veyl.mock.tunService");
+    if (mode === "missing") {
+      return { installed: false, running: false, stale: false };
+    }
+    if (mode === "stale") {
+      return { installed: true, running: true, stale: true };
+    }
+    return { installed: true, running: mode !== "stopped", stale: false };
+  }
+
+  async installTunService(): Promise<TunServiceInstallResult> {
+    await sleep(900);
+    const mode = mockFlag("veyl.mock.tunService");
+    if (mode === "cancelled") {
+      throw { code: "cancelled", message: "已取消管理员授权，后台服务未安装" };
+    }
+    if (mode === "fail") {
+      throw { code: "install_failed", message: "启动安装程序失败" };
+    }
+    return { ok: true, installed: true, running: true, exitCode: 0 };
+  }
+
+  async osPlatform(): Promise<OsPlatform> {
+    return mockFlag("veyl.mock.platform") === "windows" ? "windows" : "macos";
   }
 
   private async runMockUpgrade(

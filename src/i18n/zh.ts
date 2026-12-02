@@ -866,6 +866,27 @@ export const zh = {
   "helper.error": "没能打开系统设置，请手动打开「系统设置 › 通用 › 登录项与扩展」。",
   "helper.openSettings": "打开系统设置",
 
+  // 后台服务授权（Windows）
+  "helper.win.title": "需要管理员授权",
+  "helper.win.body":
+    "Tun 模式依赖 Veyl 的后台服务。安装时 Windows 会请求一次管理员权限。",
+  "helper.win.install": "以管理员身份安装",
+  "helper.win.installing": "正在安装…",
+  "helper.win.cancelled": "已取消，可以再试一次。",
+  "helper.win.installFailed": "安装失败，请再试一次。",
+  "helper.win.installFailedCode": "安装失败（exitCode {code}），请再试一次。",
+  "helper.win.notRunning": "服务已安装但没有运行，请重试或重启电脑后再试。",
+  "helper.win.proxyHint":
+    "不想授权也可以关闭窗口，先用 Proxy 模式；Tun 才需要后台服务。",
+  "helper.win.installBusy": "另一个安装或卸载正在进行，请稍后再试。",
+
+  // 设置 › 高级：后台服务状态（Windows）
+  "tunHelper.win.running": "后台服务已安装，运行中。",
+  "tunHelper.win.stale": "需要更新。",
+  "tunHelper.win.stopped": "后台服务已安装，但没有运行。",
+  "tunHelper.win.missing": "后台服务未安装。",
+  "tunHelper.win.installedHint": "后台服务已安装。",
+
   // 界面代用户发给 AI 的固定问题
   "assistant.prompt.serverFailure":
     "这台服务器创建失败了。请读取这次失败的结构化信息，说明卡在哪一步、能不能重试，只给一个我能点的动作，不要猜，也不要让我上传日志。",
@@ -1006,17 +1027,21 @@ export const zh = {
   "account.logout": "退出登录",
   "account.logoutFailed": "没能退出登录，稍后再试。",
   "account.recoverFailed": "这一步没完成。检查网络后再试一次；账户和服务器都还在。",
-  "referral.loginToggle": "有邀请码？",
-  "referral.loginToggleOpen": "收起邀请码",
-  "referral.loginLabel": "邀请码",
-  "referral.loginPlaceholder": "ref_xxxxxxxx",
-  "referral.loginHint": "你和邀请你的好友各得首充金额的 10%，单边最高 $3",
-  "referral.own.title": "邀请码",
-  "referral.own.hint": "好友首次充值后，你们各得充值金额的 10%，单边最高 $3",
+  "referral.own.title": "我的邀请码",
+  "referral.own.hint": "好友用你的码付款后，你得 $2.10（最低档 7 天），好友得 $0.30（最低档 1 天）",
   "referral.copy": "复制",
   "referral.copyAria": "复制邀请码",
   "referral.copied": "已复制",
   "referral.copyFailed": "复制失败，请手动选择",
+  "referral.code.label": "邀请码",
+  "referral.code.placeholder": "ref_xxxxxxxx",
+  "referral.dialog.title": "有好友的邀请码吗？",
+  "referral.dialog.hint": "付款成功后，你的余额会多 $0.30（够最低档用 1 天）。",
+  "referral.dialog.skip": "跳过，直接支付",
+  "referral.dialog.submit": "使用邀请码并支付",
+  "referral.dialog.neverAsk": "下次不再提醒",
+  "referral.dialog.invalid": "邀请码无效，请检查后重试。",
+  "referral.dialog.tooMany": "操作太频繁，稍后再试。",
 
   // 建机进度
   "progress.groupAria": "建机进度",
@@ -1532,6 +1557,7 @@ export const zh = {
   "tunHelper.latest": "已是最新",
   "tunHelper.notRunning": "现在没有运行，连接时会自动启动。",
   "tunHelper.awaitingApproval": "等你在系统设置里允许后台助手。",
+  "tunHelper.proxyGuardAwaitingApproval": "代理崩溃恢复待批准。",
   "tunHelper.updateDisconnect": "有更新，断开后自动完成。",
   "tunHelper.updateNextConnect": "有更新，下次连接时自动完成。",
   "tunHelper.unavailable": "暂时读不到后台组件状态。",
@@ -1655,6 +1681,8 @@ export const zh = {
   "billing.kind.traffic": "流量超支",
   "billing.kind.refund": "退款",
   "billing.kind.referral": "邀请奖励",
+  "billing.kind.referralReferrer": "邀请好友所得",
+  "billing.kind.referralReferee": "被邀请奖励",
   "billing.kind.other": "其他",
   "billing.loading": "读取中…",
   "billing.empty": "最近 30 天没有消费",

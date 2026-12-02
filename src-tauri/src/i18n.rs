@@ -139,6 +139,7 @@ fn env_language_tag() -> String {
 }
 
 /// 取第一对引号里的内容：`("zh-Hans-CN", "en-US")` → `zh-Hans-CN`。
+#[cfg(any(target_os = "macos", test))]
 fn first_quoted(text: &str) -> Option<String> {
     let start = text.find('"')? + 1;
     let rest = &text[start..];

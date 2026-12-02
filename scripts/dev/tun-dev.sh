@@ -287,6 +287,12 @@ chmod 755 "$APP_SRC/Contents/MacOS/veyl-helper"
 cp "$GUARD_SRC" "$APP_SRC/Contents/MacOS/veyl-proxy-guard"
 chmod 755 "$APP_SRC/Contents/MacOS/veyl-proxy-guard"
 
+# 看门狗用用户级 LaunchAgent（SMAppService.agent）：plist 必须在包内。
+LAUNCH_AGENTS_SRC="$ROOT/src-tauri/resources/launchd/com.veyl.proxyguard.plist"
+[ -f "$LAUNCH_AGENTS_SRC" ] || die "缺少 $LAUNCH_AGENTS_SRC"
+mkdir -p "$APP_SRC/Contents/Library/LaunchAgents"
+cp "$LAUNCH_AGENTS_SRC" "$APP_SRC/Contents/Library/LaunchAgents/com.veyl.proxyguard.plist"
+
 LAUNCHD_SRC="$ROOT/src-tauri/resources/launchd/com.veyl.helper.plist"
 [ -f "$LAUNCHD_SRC" ] || die "缺少 $LAUNCHD_SRC"
 mkdir -p "$APP_SRC/Contents/Library/LaunchDaemons"
@@ -303,7 +309,7 @@ RULES_IN_APP="$(ls "$APP_SRC"/Contents/Resources/resources/rules/veyl-rules-*.ta
 [ -n "$RULES_IN_APP" ] || die "包内没有规则归档：$APP_SRC/Contents/Resources/resources/rules/
   Tauri 的 resources 映射与预期不符，TUN 的分流会起不来。检查 tauri.conf.json 的 bundle.resources。"
 
-printf '  helper / plist / 运行时 / 规则归档 就位\n'
+printf '  helper / LaunchDaemon / LaunchAgent / 运行时 / 规则归档 就位\n'
 
 # ---- 4. 签名：与发布包同一套嵌套签名逻辑，只是不公证 ----
 printf '\n[4/5] 签名\n'

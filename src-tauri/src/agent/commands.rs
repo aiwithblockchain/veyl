@@ -560,10 +560,14 @@ pub async fn my_server_billing_ledger(days: Option<i64>) -> Result<Value, Value>
     }
 }
 
-/// 创建充值会话并在系统浏览器打开（仅 UI）。
+/// 创建充值会话并在系统浏览器打开（仅 UI）。`referralCode` 可选（2.112.0）。
 #[tauri::command]
-pub async fn my_server_topup(app: tauri::AppHandle, denomination: i64) -> Result<Value, Value> {
-    match crate::control_plane::servers::topup(denomination).await {
+pub async fn my_server_topup(
+    app: tauri::AppHandle,
+    denomination: i64,
+    referral_code: Option<String>,
+) -> Result<Value, Value> {
+    match crate::control_plane::servers::topup(denomination, referral_code.as_deref()).await {
         Ok(topup) => {
             log::info!(
                 "我的服务器：充值会话创建 denomination_cents={} topup={} checkout_url={}",
@@ -680,12 +684,8 @@ pub async fn my_server_login_start(email: String) -> Result<Value, Value> {
 
 /// 校验验证码并登录（仅 UI）；设备证明由 Host 自动带。
 #[tauri::command]
-pub async fn my_server_login_verify(
-    email: String,
-    code: String,
-    referral_code: Option<String>,
-) -> Result<Value, Value> {
-    match crate::control_plane::auth::login_verify(&email, &code, referral_code.as_deref()).await {
+pub async fn my_server_login_verify(email: String, code: String) -> Result<Value, Value> {
+    match crate::control_plane::auth::login_verify(&email, &code).await {
         Ok(account) => {
             log::info!(
                 "登录：验证码校验成功 logged_in={} account_kind={} account={}",
@@ -2091,6 +2091,12 @@ pub async fn core_rollback(state: State<'_, Arc<AppState>>) -> Result<Value, Val
 #[tauri::command]
 pub async fn tun_helper_info(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
     state.services.tun_helper_info().await.map_err(error_value)
+}
+
+/// 提前注册后台组件（切到 Tun 模式时调用）。仅 UI；不打开系统设置。
+#[tauri::command]
+pub async fn tun_helper_prepare(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
+    state.services.tun_helper_prepare().await.map_err(error_value)
 }
 
 /// 换新后台组件映像。仅 UI；TUN 在跑时拒绝。
@@ -5251,7 +5257,7 @@ mod deepseek_save_key_tests {
         crate::llm::ensure_migrated(&store);
         crate::secrets::set_secret(
             &crate::llm::secret_key(crate::llm::PROVIDER_DEEPSEEK),
-            "sk-test-abcdefghijklmnopqrstuvwxyz",
+            "sk-test-abcdefghijklmnopqrstuvwxyz", // check-secrets:allow 测试用假 Key，只写进临时 store
         )
         .unwrap();
         apply_saved_deepseek_key(&store, "ok").unwrap();

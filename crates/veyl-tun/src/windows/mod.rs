@@ -17,6 +17,7 @@ pub mod log;
 pub mod peer;
 pub mod pipe;
 pub mod process;
+pub mod proxy;
 pub mod runtime;
 pub mod scm;
 pub mod server;

@@ -1,5 +1,5 @@
 # 用法：
-#   pwsh scripts/packaging/lib/sign-windows.ps1 -Path build\packages\Veyl-0.1.0.msi
+#   pwsh scripts/packaging/lib/sign-windows.ps1 -Path build\packages\Veyl-0.1.0-x64-setup.exe
 #   由 build-msi.ps1 -Sign 调用，一般不需要手工执行。
 #
 # 凭据二选一（都没有就直接报错，不会静默出未签名产物）：

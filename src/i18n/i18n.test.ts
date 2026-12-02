@@ -47,6 +47,18 @@ describe("字典", () => {
       expect(CJK.test(value), key).toBe(false);
     }
   });
+
+  it("邀请奖励文案：对话框只讲填码人自己的 $0.30，码主卡片 $2.10 在前", () => {
+    for (const dict of [zh, en]) {
+      const dialog = dict["referral.dialog.hint"];
+      expect(dialog.indexOf("$0.30")).toBeGreaterThanOrEqual(0);
+      // 对话框只讲填码人自己得多少，不再出现码主的 $2.10。
+      expect(dialog).not.toContain("$2.10");
+      const own = dict["referral.own.hint"];
+      expect(own.indexOf("$2.10")).toBeGreaterThanOrEqual(0);
+      expect(own.indexOf("$2.10")).toBeLessThan(own.indexOf("$0.30"));
+    }
+  });
 });
 
 describe("语言 store", () => {

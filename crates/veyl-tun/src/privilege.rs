@@ -111,6 +111,49 @@ pub fn unregister_helper() -> Result<(), PrivilegeError> {
     select().unregister()
 }
 
+/// 切到 Tun 模式前提前注册后台助手（`tun_helper_prepare`）：只补「注册」这一件事。
+///
+/// 不能复用 `ensure_registered_with`：它在 `RequiresApproval` 分支会打开系统设置，
+/// 那是连接路径的引导行为。提前准备不弹任何东西，也绝不重复注册已注册的服务；
+/// 注册失败只记日志，返回重读后的状态，由界面自己决定下一步。
+pub fn prepare() -> HelperStatus {
+    #[cfg(target_os = "macos")]
+    {
+        let registration = select();
+        prepare_with(
+            registration.status(),
+            smappservice::register_once,
+            || registration.status(),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        HelperStatus::Unsupported
+    }
+}
+
+/// 提前注册的判定接缝（与 `ensure_registered_with` 平行，便于用伪造状态单测）。
+///
+/// 只有「没注册」才会调一次 `register`；`RequiresApproval` / `Enabled` /
+/// `Unsupported` 都是直接返回，既不注册也不打开系统设置。
+/// 注册前读到的状态不能复用，所以无论注册成功与否都重读一次。
+#[cfg(any(target_os = "macos", test))]
+fn prepare_with(
+    initial: HelperStatus,
+    register: impl FnOnce() -> Result<(), String>,
+    recheck: impl FnOnce() -> HelperStatus,
+) -> HelperStatus {
+    match initial {
+        HelperStatus::NotRegistered | HelperStatus::NotFound => {
+            if let Err(detail) = register() {
+                log::warn!("提前注册后台助手失败：{detail}");
+            }
+            recheck()
+        }
+        other => other,
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 pub struct Unsupported;
 
@@ -145,6 +188,8 @@ pub fn app_location_hint() -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
+pub mod agent;
+#[cfg(target_os = "macos")]
 pub mod smappservice;
 
 #[cfg(test)]
@@ -173,5 +218,71 @@ mod tests {
         // 测试二进制在 target/ 下，必然不是 /Applications。
         let hint = app_location_hint().expect("测试运行时不在 /Applications");
         assert!(hint.contains("应用程序"));
+    }
+
+    /// 待批准时提前准备只回状态：不重复注册，也不打开系统设置。
+    #[test]
+    fn prepare_never_registers_or_opens_settings_while_waiting_for_approval() {
+        // 两个闭包会同时被传入，不能用 `&mut` 共享计数；`Cell` 只借不可变引用。
+        let calls = std::cell::Cell::new(0u32);
+        let status = prepare_with(
+            HelperStatus::RequiresApproval,
+            || {
+                calls.set(calls.get() + 1);
+                Ok(())
+            },
+            || {
+                calls.set(calls.get() + 1);
+                HelperStatus::Enabled
+            },
+        );
+        assert_eq!(status, HelperStatus::RequiresApproval);
+        assert_eq!(calls.get(), 0);
+    }
+
+    /// 没注册时调一次 register，并返回重读后的状态（可能停在待批准）。
+    #[test]
+    fn prepare_registers_once_and_returns_the_reread_status() {
+        let mut registered = 0;
+        let status = prepare_with(
+            HelperStatus::NotRegistered,
+            || {
+                registered += 1;
+                Ok(())
+            },
+            || HelperStatus::RequiresApproval,
+        );
+        assert_eq!(status, HelperStatus::RequiresApproval);
+        assert_eq!(registered, 1);
+    }
+
+    /// 注册抛错不 panic：仍返回重读状态，让界面按真实状态引导。
+    #[test]
+    fn prepare_survives_a_failed_registration() {
+        let status = prepare_with(
+            HelperStatus::NotFound,
+            || Err("bundle 不在 /Applications".into()),
+            || HelperStatus::NotFound,
+        );
+        assert_eq!(status, HelperStatus::NotFound);
+    }
+
+    /// 已经可用时零调用：不注册、不重读。
+    #[test]
+    fn prepare_does_nothing_when_already_enabled() {
+        let calls = std::cell::Cell::new(0u32);
+        let status = prepare_with(
+            HelperStatus::Enabled,
+            || {
+                calls.set(calls.get() + 1);
+                Ok(())
+            },
+            || {
+                calls.set(calls.get() + 1);
+                HelperStatus::Enabled
+            },
+        );
+        assert_eq!(status, HelperStatus::Enabled);
+        assert_eq!(calls.get(), 0);
     }
 }

@@ -31,6 +31,7 @@ pub mod subscriptions;
 pub mod tools;
 pub mod trial;
 pub mod tun;
+pub mod tun_service;
 pub mod update;
 mod tun_identity;
 
@@ -476,6 +477,10 @@ pub fn run() {
                 agent::commands::core_cancel_upgrade,
                 agent::commands::core_rollback,
                 agent::commands::tun_helper_info,
+                agent::commands::tun_helper_prepare,
+                tun_service::tun_service_status,
+                tun_service::install_tun_service,
+                tun_service::os_platform,
                 agent::commands::tun_helper_restart,
                 agent::commands::config_list,
                 agent::commands::config_detail,
@@ -600,6 +605,10 @@ pub fn run() {
                 agent::commands::core_cancel_upgrade,
                 agent::commands::core_rollback,
                 agent::commands::tun_helper_info,
+                agent::commands::tun_helper_prepare,
+                tun_service::tun_service_status,
+                tun_service::install_tun_service,
+                tun_service::os_platform,
                 agent::commands::tun_helper_restart,
                 agent::commands::config_list,
                 agent::commands::config_detail,

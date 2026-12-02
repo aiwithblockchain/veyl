@@ -31,12 +31,13 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::{last_error, wide};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 
-/// 只允许 SYSTEM 与 Administrators 完全控制；`P` 表示不继承父目录的 ACE。
-const PRIVATE_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+/// 所有者固定为 Administrators，只允许 SYSTEM 与 Administrators 完全控制；
+/// `P` 表示不继承父目录的 ACE。所有者必须写明：提权进程的默认所有者未必是 BA。
+const PRIVATE_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 /// `logs` 额外允许 Users 只读 + 执行（0x1200a9 = FILE_GENERIC_READ |
 /// FILE_GENERIC_EXECUTE）。不含任何写位。
-const LOGS_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+const LOGS_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 
 // ACE 类型是 ABI 常量。windows-sys 把它们放在 `Win32_System_SystemServices`
 // 特性里，这里只用到四个值，就不为一个常量多开一个特性。
@@ -72,6 +73,34 @@ pub fn ensure_data_layout(root: &Path) -> Result<(), String> {
     ensure_dir(&root.join("runtime"), "运行时目录", PRIVATE_SDDL)?;
     ensure_dir(&root.join("tun"), "配置目录", PRIVATE_SDDL)?;
     ensure_dir(&root.join("logs"), "日志目录", LOGS_SDDL)?;
+    Ok(())
+}
+
+/// 安装器启动阶段用：只创建数据目录与 `logs`，让安装日志先落下来。
+///
+/// 必须发生在 `ensure_data_layout` 之前：干净机器上 `%ProgramData%\Veyl`
+/// 还不存在，而 `C:\ProgramData` 默认给 `BUILTIN\Users` 继承的写 ACE
+/// (`(CI)(AD)`)。用 `create_dir_all` 建出来的目录会继承它，随后
+/// `verify_no_user_writes` 按设计失败关闭（W5-01）。这里改走
+/// `create_protected`，用受保护 DACL 创建，不继承父目录的 ACE。
+///
+/// 已存在的目录不改 ACL：历史安装遗留的不合规 DACL 仍由
+/// `ensure_data_layout` 校验并以 exit 3 失败关闭——**有意不在此修复**，
+/// 落日志阶段不应悄悄改写既有目录的安全边界。
+pub fn create_data_root_for_logging(root: &Path) -> Result<(), String> {
+    create_protected(root, "数据目录", PRIVATE_SDDL)?;
+    if !root.is_dir() {
+        // 同名文件会顶替目录：create_protected 把 ERROR_ALREADY_EXISTS 当成功，
+        // 这里必须显式失败，调用方才能退回日志回退路径。
+        return Err("数据目录被同名文件占用，拒绝使用".into());
+    }
+    let logs = root.join("logs");
+    create_protected(&logs, "日志目录", LOGS_SDDL)?;
+    if !logs.is_dir() {
+        // 同上：logs 被普通文件占位时不能返回 Ok，否则安装日志会落到
+        // 一个打不开的路径，跳过 %ProgramData%\Veyl-install.log 回退。
+        return Err("日志目录被同名文件占用，拒绝使用".into());
+    }
     Ok(())
 }
 
@@ -380,6 +409,38 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// 安装器启动阶段必须用受保护 DACL 建日志目录（W5-01）：退回
+    /// `create_dir_all` 会继承父目录对普通用户可写的 ACE，这里直接抓住。
+    #[test]
+    fn logging_root_is_created_with_a_protected_acl() {
+        if !running_elevated() {
+            eprintln!("跳过 logging-root：需要管理员权限设置目录所有者与 DACL");
+            return;
+        }
+        let root = temp("logging-root");
+        create_data_root_for_logging(&root).expect("创建日志数据目录失败");
+        verify_no_user_writes(&root, "测试数据目录").expect("数据目录必须是受保护 DACL");
+        verify_no_user_writes(&root.join("logs"), "测试日志目录")
+            .expect("日志目录必须是受保护 DACL");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// logs 被普通文件占位时必须返回失败（S1）：否则调用方会返回一个
+    /// 打不开的日志路径，跳过 `%ProgramData%\Veyl-install.log` 回退。
+    #[test]
+    fn a_file_where_logs_belongs_is_refused() {
+        if !running_elevated() {
+            eprintln!("跳过 logs-file：需要管理员权限设置目录所有者与 DACL");
+            return;
+        }
+        let root = temp("logs-file");
+        create_data_root_for_logging(&root).expect("创建日志数据目录失败");
+        std::fs::remove_dir(root.join("logs")).expect("删除 logs 目录");
+        std::fs::write(root.join("logs"), b"x").expect("用文件顶替 logs");
+        assert!(create_data_root_for_logging(&root).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn every_way_to_rewrite_the_directory_is_in_the_mask() {
         for bit in [
@@ -406,8 +467,8 @@ mod tests {
     fn the_logs_directory_is_the_only_one_with_users_access() {
         assert!(!PRIVATE_SDDL.contains(";;;BU)"));
         assert!(LOGS_SDDL.contains(";;;BU)"));
-        // 两者都必须是受保护 DACL，否则父目录的 ACE 会漏进来。
-        assert!(PRIVATE_SDDL.starts_with("D:P"));
-        assert!(LOGS_SDDL.starts_with("D:P"));
+        // 两者都必须是受保护 DACL，且所有者写明为 Administrators。
+        assert!(PRIVATE_SDDL.starts_with("O:BAD:P"));
+        assert!(LOGS_SDDL.starts_with("O:BAD:P"));
     }
 }

@@ -218,6 +218,14 @@ else
   die "缺少 universal 的 veyl-proxy-guard，无法打包代理看门狗"
 fi
 
+# 看门狗用用户级 LaunchAgent（SMAppService.agent）：plist 必须在包内，
+# 不能在运行时写进 ~/Library/LaunchAgents，否则系统会按开发者证书名归因。
+LAUNCH_AGENTS_SRC="$ROOT/src-tauri/resources/launchd/com.veyl.proxyguard.plist"
+[ -f "$LAUNCH_AGENTS_SRC" ] || die "缺少 $LAUNCH_AGENTS_SRC"
+mkdir -p "$APP_PATH/Contents/Library/LaunchAgents"
+cp "$LAUNCH_AGENTS_SRC" "$APP_PATH/Contents/Library/LaunchAgents/com.veyl.proxyguard.plist"
+printf '  已安装 LaunchAgent plist：com.veyl.proxyguard.plist\n'
+
 # SMAppService 只认 Contents/Library/LaunchDaemons/ 下的 plist。
 LAUNCHD_SRC="$ROOT/src-tauri/resources/launchd/com.veyl.helper.plist"
 [ -f "$LAUNCHD_SRC" ] || die "缺少 $LAUNCHD_SRC"

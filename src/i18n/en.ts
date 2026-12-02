@@ -909,6 +909,30 @@ export const en: Record<MessageKey, string> = {
     "Couldn't open System Settings. Open System Settings › General › Login Items & Extensions manually.",
   "helper.openSettings": "Open System Settings",
 
+  // Background service permission (Windows)
+  "helper.win.title": "Administrator permission required",
+  "helper.win.body":
+    "Tun mode relies on Veyl's background service. Windows will ask for administrator permission once during installation.",
+  "helper.win.install": "Install as administrator",
+  "helper.win.installing": "Installing…",
+  "helper.win.cancelled": "Cancelled — you can try again.",
+  "helper.win.installFailed": "Installation failed. Try again.",
+  "helper.win.installFailedCode":
+    "Installation failed (exitCode {code}). Try again.",
+  "helper.win.notRunning":
+    "The service is installed but not running. Try again, or restart your computer.",
+  "helper.win.proxyHint":
+    "If you'd rather not authorize it, close this window and use Proxy mode; only Tun needs the background service.",
+  "helper.win.installBusy":
+    "Another install or uninstall is in progress. Try again later.",
+
+  // Settings › Advanced: background service status (Windows)
+  "tunHelper.win.running": "Background service installed and running.",
+  "tunHelper.win.stale": "Update required.",
+  "tunHelper.win.stopped": "Background service installed but not running.",
+  "tunHelper.win.missing": "Background service is not installed.",
+  "tunHelper.win.installedHint": "Background service installed.",
+
   // Fixed questions the UI sends to the AI on the user's behalf
   "assistant.prompt.serverFailure":
     "This server failed to create. Read the structured failure information, explain which step failed and whether it can be retried, and give me exactly one action I can click. Don't guess, and don't ask me to upload logs.",
@@ -1057,19 +1081,24 @@ export const en: Record<MessageKey, string> = {
   "account.logoutFailed": "Couldn't sign out. Try again later.",
   "account.recoverFailed":
     "This step didn't finish. Check your network and try again; your account and servers are intact.",
-  "referral.loginToggle": "Have an invite code?",
-  "referral.loginToggleOpen": "Hide invite code",
-  "referral.loginLabel": "Invite code",
-  "referral.loginPlaceholder": "ref_xxxxxxxx",
-  "referral.loginHint":
-    "You and your friend each get 10% of the first top-up, up to $3 each",
-  "referral.own.title": "Invite code",
+  "referral.own.title": "My invite code",
   "referral.own.hint":
-    "When a friend makes their first top-up, you both get 10% of it, up to $3 each",
+    "When a friend pays with your code, you get $2.10 (7 days on the cheapest plan) and they get $0.30 (1 day).",
   "referral.copy": "Copy",
   "referral.copyAria": "Copy invite code",
   "referral.copied": "Copied",
   "referral.copyFailed": "Couldn't copy — select it manually",
+  "referral.code.label": "Invite code",
+  "referral.code.placeholder": "ref_xxxxxxxx",
+  "referral.dialog.title": "Have a friend's invite code?",
+  "referral.dialog.hint":
+    "After you pay, you get an extra $0.30 in balance (1 day on the cheapest plan).",
+  "referral.dialog.skip": "Skip and pay",
+  "referral.dialog.submit": "Use code and pay",
+  "referral.dialog.neverAsk": "Don't ask again",
+  "referral.dialog.invalid":
+    "That invite code isn't valid. Check it and try again.",
+  "referral.dialog.tooMany": "Too many attempts. Try again later.",
 
   // Server setup progress
   "progress.groupAria": "Server setup progress",
@@ -1616,6 +1645,7 @@ export const en: Record<MessageKey, string> = {
   "tunHelper.latest": "Up to date",
   "tunHelper.notRunning": "Not running now; it starts automatically when you connect.",
   "tunHelper.awaitingApproval": "Waiting for you to allow the background helper in System Settings.",
+  "tunHelper.proxyGuardAwaitingApproval": "Proxy crash recovery is waiting for approval.",
   "tunHelper.updateDisconnect": "An update is ready; it installs after you disconnect.",
   "tunHelper.updateNextConnect": "An update is ready; it installs on the next connection.",
   "tunHelper.unavailable": "Background helper status is unavailable right now.",
@@ -1740,6 +1770,8 @@ export const en: Record<MessageKey, string> = {
   "billing.kind.traffic": "Traffic overage",
   "billing.kind.refund": "Refund",
   "billing.kind.referral": "Referral bonus",
+  "billing.kind.referralReferrer": "Referral reward earned",
+  "billing.kind.referralReferee": "Welcome referral bonus",
   "billing.kind.other": "Other",
   "billing.loading": "Loading…",
   "billing.empty": "No charges in the last 30 days",

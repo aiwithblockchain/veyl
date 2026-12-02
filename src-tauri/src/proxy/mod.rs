@@ -207,7 +207,7 @@ impl ProxyController {
             }
             #[cfg(target_os = "macos")]
             if self.install_guard {
-                if let Err(error) = guard_launch::ensure_running(paths.dir()) {
+                if let Err(error) = guard_launch::ensure_running() {
                     log::warn!("注册代理看门狗失败，崩溃后只能等下次启动恢复：{error}");
                 }
             }

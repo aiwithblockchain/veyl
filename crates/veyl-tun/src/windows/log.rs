@@ -25,8 +25,8 @@ impl ServiceLog {
         }
     }
 
-    /// 测试用：不写文件、不碰 ProgramData，只让调用方拿到一个可用的日志对象。
-    #[cfg(test)]
+    /// 测试/测试钩子用：不写文件、不碰 ProgramData，只让调用方拿到一个可用的日志对象。
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn disabled() -> Self {
         Self {
             file: Mutex::new(None),

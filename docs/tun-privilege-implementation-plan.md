@@ -111,7 +111,7 @@ Windows 是重做，不是移植。顺序不可颠倒：先能编译，再有服
 | W2 | **双向对端认证**：服务端取客户端 PID → 持有句柄 → `WinVerifyTrust` 校验发布者与证书指纹；客户端连上后先查 SCM 服务 PID、与管道服务端 PID 比对，再发送配置 | 两端都先验后读；双向超时；路径白名单只约束服务执行/加载的文件 | 未签名或他签客户端被拒；抢占管道时客户端快速失败；服务端不回包不会永久挂起 |
 | W3 | **TUN 竖切**：服务 staging `sing-box.exe` + `wintun.dll` 到 `%ProgramData%\Veyl\runtime\<sha256>\`，启动/停止、pid 管理、孤儿回收 | 服务不读任何用户可写路径 | 管理员安装后，界面以普通用户连上 TUN，出口 IP 改变 |
 | W4 | **平台配置差异**：TUN 地址段改为不与 `172.16.0.0/12` 重叠（建议 `198.18.0.1/15` 并从 `FIXED_EXCLUDES` 移除）；新增「TUN 地址 ∩ 排除段」启动即失败校验；评估 `strict_route`、`stack`、IPv6 | `tun-windows-notes.md` §5.1 | 重叠配置被拒绝；DNS 不黑洞 |
-| W5 | **安装/卸载**：per-user 应用安装器（NSIS currentUser，不弹 UAC）；首次 TUN 时启动已签名的提权安装器注册服务；卸载停服务 → 删适配器 → 清代理/DNS → 删目录；与 E3 共用清理代码 | `windows-tun.md` §3.4 | 安装不弹 UAC；首次连接弹一次；卸载无残留 |
+| W5 | **安装/卸载**：per-user 应用安装器（NSIS currentUser，不弹 UAC）；首次 TUN 时启动已签名的提权安装器注册服务；卸载停服务 → 删适配器 → 清代理/DNS → 删目录；与 E3 共用清理代码。**W6 前置**：提权安装器在把用户可写目录（`$INSTDIR`）里的 `veyl-service.exe` 复制到 `%ProgramFiles%` 之前，必须先验 Authenticode 签名与哈希，不过即中止；未签名版本只能停留开发渠道。**W6 开工前必须补**（`windows-handover.md` §9） | `windows-tun.md` §3.4 | 安装不弹 UAC；首次连接弹一次；卸载无残留；验签不过时不执行用户可写目录里的二进制 |
 | W6 | **签名与分发**：Authenticode + 时间戳；服务、提权安装器、主程序、安装包都签 | 外部依赖：证书 | `signtool verify /pa /v` 全通过 |
 
 **Windows 前置条件**（不阻塞写代码，阻塞验收）：
