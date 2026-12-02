@@ -63,9 +63,7 @@ export interface Env {
   APP_PAYMENT_RETURN_URL?: string;
   /** 推荐奖励（referral-rewards.md §6）：默认关闭。 */
   REFERRAL_ENABLED?: string;
-  REFERRAL_PERCENT?: string;
-  REFERRAL_MAX_CENTS?: string;
-  REFERRAL_MONTHLY_CAP?: string;
+  REFERRAL_REWARD_CENTS?: string;
   REFERRAL_DAILY_BUDGET_CENTS?: string;
   REFERRAL_MONTHLY_BUDGET_CENTS?: string;
   /** 官网站点地址：问题墙帖子链接与允许的跨域来源。 */
