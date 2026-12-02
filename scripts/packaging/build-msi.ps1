@@ -1,12 +1,16 @@
 # 用法：
-#   pwsh scripts/packaging/build-msi.ps1           只构建未签名 MSI
+#   pwsh scripts/packaging/build-msi.ps1           只构建未签名 NSIS 安装包
 #   pwsh scripts/packaging/build-msi.ps1 -Sign     构建并签名（没有凭据直接失败）
 #
-# 前置：Windows、node/npm、cargo、Rust MSVC toolchain、WiX（Tauri 会自动下载）
-# 产物：build\packages\<Product>-<version>.msi
-# 日志：build\logs\build-msi-<timestamp>.log
+# 文件名保留 build-msi.ps1 兼容旧命令，产物已改为 NSIS：
+# Windows 发布物统一为 NSIS（卸载钩子只在 NSIS 生效）；MSI 不再发布，
+# 仅本机调试时可以手工打，且明确不含服务清理。
 #
-# 签名顺序固定：签 exe → 打包 MSI → 签 MSI。
+# 前置：Windows、node/npm、cargo、Rust MSVC toolchain、NSIS（Tauri 会自动下载）
+# 产物：build\packages\<Product>-<version>-x64-setup.exe
+# 日志：build\logs\build-nsis-<timestamp>.log
+#
+# 签名顺序固定：签 exe → 打包 NSIS → 签安装包。
 # 签名失败必须让整个脚本失败——不存在「忽略退出码继续出包」的分支。
 
 [CmdletBinding()]
@@ -18,7 +22,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ($Help) {
-    Get-Content $PSCommandPath | Select-Object -First 8 | ForEach-Object { $_ -replace '^#\s?', '' }
+    Get-Content $PSCommandPath | Select-Object -First 14 | ForEach-Object { $_ -replace '^#\s?', '' }
     exit 0
 }
 
@@ -30,7 +34,7 @@ $logsDir = Join-Path $buildDir "logs"
 New-Item -ItemType Directory -Force -Path $packagesDir | Out-Null
 New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
 
-$logPath = Join-Path $logsDir ("build-msi-{0}.log" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
+$logPath = Join-Path $logsDir ("build-nsis-{0}.log" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
 Start-Transcript -Path $logPath -Force | Out-Null
 
 function Fail([string]$message) {
@@ -42,7 +46,7 @@ try {
         Fail "build-msi.ps1 只能在 Windows 上运行"
     }
 
-    Write-Host "== Veyl Windows 打包 =="
+    Write-Host "== Veyl Windows 打包（NSIS）=="
     Write-Host "仓库：$root"
     Write-Host "日志：$logPath"
 
@@ -102,12 +106,12 @@ try {
         Write-Host ("  VEYL_WIN_SIGN_CMD        {0}" -f $(if ($hasCloud) { "已设置" } else { "未设置" }))
         Write-Host ("  VEYL_WIN_CERT_THUMBPRINT {0}" -f $(if ($hasThumbprint) { "已设置" } else { "未设置" }))
         if (-not $hasCloud -and -not $hasThumbprint) {
-            Fail "指定了 -Sign 但未配置签名凭据；请设置 VEYL_WIN_SIGN_CMD 或 VEYL_WIN_CERT_THUMBPRINT，或去掉 -Sign 只出一份未签名 MSI"
+            Fail "指定了 -Sign 但未配置签名凭据；请设置 VEYL_WIN_SIGN_CMD 或 VEYL_WIN_CERT_THUMBPRINT，或去掉 -Sign 只出一份未签名安装包"
         }
-        Write-Host "-Sign：先签 exe，再打 MSI，最后签 MSI"
+        Write-Host "-Sign：先签 exe，再打 NSIS，最后签安装包"
     }
     else {
-        Write-Host "未指定 -Sign：产出未签名 MSI（仅限内测）"
+        Write-Host "未指定 -Sign：产出未签名安装包（仅限内测）"
     }
 
     $signTool = Join-Path $PSScriptRoot "lib/sign-windows.ps1"
@@ -118,6 +122,12 @@ try {
         Write-Host "`n[1/5] 构建前端"
         & npm run build
         if ($LASTEXITCODE -ne 0) { throw "npm run build 失败" }
+
+        # 安装包必须带特权服务；没暂存 sidecar 时 tauri build 会直接失败，
+        # 这里提前构建，并把失败原因说清楚。
+        Write-Host "`n[1.5/5] 构建并暂存 veyl-service sidecar"
+        & $pwshExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "..\windows\stage-service-sidecar.ps1")
+        if ($LASTEXITCODE -ne 0) { throw "veyl-service sidecar 暂存失败" }
 
         if ($Sign) {
             Write-Host "`n[2/5] 构建可执行文件（不打包）"
@@ -131,13 +141,13 @@ try {
             & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $signTool -Path $exePath
             if ($LASTEXITCODE -ne 0) { throw "签名 exe 失败，终止构建" }
 
-            Write-Host "`n[4/5] 打包 MSI"
-            & npm run tauri -- bundle --bundles msi
+            Write-Host "`n[4/5] 打包 NSIS 安装包"
+            & npm run tauri -- bundle --bundles nsis
             if ($LASTEXITCODE -ne 0) { throw "tauri bundle 失败" }
         }
         else {
-            Write-Host "`n[2/5] 构建并打包 MSI"
-            & npm run tauri -- build --bundles msi
+            Write-Host "`n[2/5] 构建并打包 NSIS 安装包"
+            & npm run tauri -- build --bundles nsis
             if ($LASTEXITCODE -ne 0) { throw "tauri build 失败" }
             Write-Host "`n[3/5] 跳过签名"
             Write-Host "`n[4/5] 已完成打包"
@@ -148,24 +158,24 @@ try {
     }
 
     Write-Host "`n[5/5] 收集产物"
-    $msiDir = Join-Path $root "src-tauri/target/release/bundle/msi"
-    if (-not (Test-Path $msiDir)) { Fail "找不到 MSI 目录：$msiDir" }
+    $nsisDir = Join-Path $root "src-tauri/target/release/bundle/nsis"
+    if (-not (Test-Path $nsisDir)) { Fail "找不到 NSIS 目录：$nsisDir" }
 
-    $msi = Get-ChildItem -Path $msiDir -Filter *.msi |
+    $setup = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" |
         Sort-Object LastWriteTime |
         Select-Object -Last 1
-    if (-not $msi) { Fail "MSI 目录里没有 .msi 文件：$msiDir" }
+    if (-not $setup) { Fail "NSIS 目录里没有 *-setup.exe：$nsisDir" }
 
-    $target = Join-Path $packagesDir ("{0}-{1}.msi" -f $productName, $version)
-    Copy-Item -Path $msi.FullName -Destination $target -Force
+    $target = Join-Path $packagesDir ("{0}-{1}-x64-setup.exe" -f $productName, $version)
+    Copy-Item -Path $setup.FullName -Destination $target -Force
     Write-Host "  $target"
 
     if ($Sign) {
-        Write-Host "`n签名 MSI"
+        Write-Host "`n签名安装包"
         & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $signTool -Path $target
         if ($LASTEXITCODE -ne 0) {
             Remove-Item -Path $target -Force -ErrorAction SilentlyContinue
-            throw "签名 MSI 失败，已删除未签名产物"
+            throw "签名安装包失败，已删除未签名产物"
         }
     }
 

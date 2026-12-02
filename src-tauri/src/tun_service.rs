@@ -26,7 +26,11 @@ pub fn platform() -> &'static str {
 /// 查找顺序：主程序同目录（打包形态）→ 开发构建的 `target/debug|release`
 /// （仅 debug 构建）→ 已安装目录 `%ProgramFiles%\Veyl`。只在真实存在里挑。
 fn service_exe_candidates(main_dir: &Path, installed_dir: Option<&Path>) -> Vec<PathBuf> {
-    let mut candidates = vec![main_dir.join("veyl-service.exe")];
+    let mut candidates = vec![
+        main_dir.join("veyl-service.exe"),
+        // 打包工具若保留了目标三元组后缀，也认这个名字。
+        main_dir.join("veyl-service-x86_64-pc-windows-msvc.exe"),
+    ];
     // release 二进制不引用构建机路径：开发候选只编进 debug。
     #[cfg(debug_assertions)]
     {

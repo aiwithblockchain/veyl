@@ -49,8 +49,8 @@ if (version !== pkgVersion || version !== tauriVersion) {
   );
 }
 
-function row({ name, label, meta, ext }) {
-  const artifact = `${RELEASES}/download/v${version}/Veyl-${version}.${ext}`;
+function row({ name, label, meta, file }) {
+  const artifact = `${RELEASES}/download/v${version}/${file}`;
   return [
     `        <div class="dl__row">`,
     `          <div>`,
@@ -73,13 +73,13 @@ const block = [
     name: "macOS",
     label: "下载 macOS 版",
     meta: "Apple Silicon 与 Intel 通用 · DMG",
-    ext: "dmg",
+    file: `Veyl-${version}.dmg`,
   }),
   row({
     name: "Windows",
     label: "下载 Windows 版",
-    meta: "Windows 10 / 11 · x64 · MSI",
-    ext: "msi",
+    meta: "Windows 10 / 11 · x64 · NSIS 安装包",
+    file: `Veyl_${version}_x64-setup.exe`,
   }),
   `        ${END}`,
 ].join("\n");
@@ -101,7 +101,7 @@ if (next === source) {
 console.log(`下一步（先确认再部署）：`);
 console.log(
   `  1) 确认 GitHub 上 v${version} 的 release 已发布（不是草稿），` +
-    `且 Veyl-${version}.dmg 与 Veyl-${version}.msi 两个产物都在；`,
+    `且 Veyl-${version}.dmg 与 Veyl_${version}_x64-setup.exe 两个产物都在；`,
 );
 console.log(`  2) cd cloudflare/edge && npm run deploy`);
 console.log("草稿未发布时直链必然 404，脚本跑完不等于能下载。");

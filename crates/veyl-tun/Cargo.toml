@@ -48,6 +48,7 @@ objc2-service-management = { version = "0.3", default-features = false, features
 ] }
 
 [target.'cfg(windows)'.dependencies]
+winreg = "0.52"
 windows-sys = { version = "0.59", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",

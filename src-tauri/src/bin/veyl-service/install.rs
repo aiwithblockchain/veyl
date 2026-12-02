@@ -53,14 +53,109 @@ pub fn run(args: &[String]) -> i32 {
     };
 
     if !running_elevated() {
-        eprintln!("需要管理员权限：请以管理员身份运行（UAC 提权后重试）");
-        return plan::EXIT_NOT_ELEVATED;
+        // 卸载可以由安装器（非提权）直接调用：自己用 UAC 重新拉起并透传退出码。
+        return match command {
+            Command::Uninstall {
+                already_elevated: false,
+            } => elevate_self(args),
+            Command::Uninstall {
+                already_elevated: true,
+            } => {
+                eprintln!("提权重启后仍没有管理员权限，已中止");
+                plan::EXIT_NOT_ELEVATED
+            }
+            Command::Install { .. } => {
+                eprintln!("需要管理员权限：请以管理员身份运行（UAC 提权后重试）");
+                plan::EXIT_NOT_ELEVATED
+            }
+        };
     }
 
     match command {
         Command::Install { start } => install(start),
-        Command::Uninstall => uninstall(),
+        Command::Uninstall { .. } => uninstall(),
     }
+}
+
+/// 以管理员身份重新运行自己（带 `--elevated` 防递归），等待并透传退出码。
+/// 用户取消 UAC 时返回「未提权」而不是普通失败。
+#[cfg(target_os = "windows")]
+fn elevate_self(args: &[String]) -> i32 {
+    use std::mem::size_of;
+
+    use windows_sys::Win32::Foundation::{GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+
+    let exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("读取自身路径失败：{error}");
+            return plan::EXIT_FAILED;
+        }
+    };
+    let verb = crate::win::wide("runas");
+    let file = crate::win::wide(&exe.to_string_lossy());
+    let mut parameters = args.join(" ");
+    parameters.push_str(" --elevated");
+    let parameters = crate::win::wide(&parameters);
+
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.hwnd = std::ptr::null_mut();
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    // SW_SHOWNORMAL
+    info.nShow = 1;
+
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok == 0 {
+        let code = unsafe { GetLastError() };
+        if code == 1223 {
+            // ERROR_CANCELLED
+            eprintln!("已取消管理员授权，后台服务未卸载");
+        } else {
+            eprintln!("无法请求管理员权限（Win32 {code}）");
+        }
+        return plan::EXIT_NOT_ELEVATED;
+    }
+    if info.hProcess.is_null() {
+        eprintln!("提权进程没有返回句柄");
+        return plan::EXIT_FAILED;
+    }
+
+    let waited = unsafe { WaitForSingleObject(info.hProcess, 10 * 60 * 1000) };
+    let mut exit_code = 0u32;
+    let read = unsafe { GetExitCodeProcess(info.hProcess, &mut exit_code) };
+    unsafe { CloseHandle(info.hProcess) };
+    match waited {
+        WAIT_OBJECT_0 if read != 0 => exit_code as i32,
+        WAIT_OBJECT_0 => {
+            eprintln!("读取提权进程退出码失败（Win32 {}）", unsafe {
+                GetLastError()
+            });
+            plan::EXIT_FAILED
+        }
+        WAIT_TIMEOUT => {
+            eprintln!("等待提权进程超时（10 分钟）");
+            plan::EXIT_FAILED
+        }
+        _ => {
+            eprintln!("等待提权进程失败（Win32 {}）", unsafe {
+                GetLastError()
+            });
+            plan::EXIT_FAILED
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn elevate_self(_args: &[String]) -> i32 {
+    plan::EXIT_NOT_ELEVATED
 }
 
 // ---------------------------------------------------------------------------
@@ -520,7 +615,7 @@ fn uninstall() -> i32 {
     let target = plan::install_target(&files_root);
     let install_dir = plan::install_dir(&files_root);
 
-    println!("[1/7] 停止并删除服务");
+    println!("[1/8] 停止并删除服务");
     let state = match service_state() {
         Ok(state) => state,
         Err(error) => {
@@ -547,11 +642,11 @@ fn uninstall() -> i32 {
     let log = Arc::new(ServiceLog::open(false));
 
     // 服务被强杀时 sing-box 可能还活着：按 pid + 镜像核对后收掉，再动适配器。
-    println!("[2/7] 清理遗留 sing-box");
+    println!("[2/8] 清理遗留 sing-box");
     crate::server::Server::new(Arc::clone(&log)).sweep_stale();
     println!("      已按 pid 记录核对并清理");
 
-    println!("[3/7] 检查 Wintun 适配器残留");
+    println!("[3/8] 检查 Wintun 适配器残留");
     let present = crate::win::wintun::adapter_present(crate::win::wintun::ADAPTER_NAME);
     // 设备删除是异步的：先给它一点时间自己消失，再按标记清 phantom 设备。
     let _ = crate::win::wintun::wait_until_gone(
@@ -576,7 +671,32 @@ fn uninstall() -> i32 {
         }
     }
 
-    println!("[4/7] 删除服务二进制与空安装目录");
+    println!("[4/8] 清理系统代理与 DNS 缓存");
+    match crate::win::proxy::reset_loopback_proxy() {
+        Ok(crate::win::proxy::LoopbackReset::Cleared) => {
+            println!("      已关闭仍指向本机回环的系统代理");
+            log.warn("卸载：已清理残留的系统代理");
+        }
+        Ok(crate::win::proxy::LoopbackReset::NotApplicable) => {
+            println!("      没有指向本机回环的系统代理")
+        }
+        Ok(crate::win::proxy::LoopbackReset::PortStillListening) => {
+            println!("      系统代理指向的本机端口仍有进程监听，未改动");
+            log.warn("卸载：系统代理指向的本机端口仍被占用，代理设置保留未动");
+            eprintln!(
+                "警告：系统代理仍指向本机端口，可能有残留；确认该端口不是其它代理后再手工关闭"
+            );
+        }
+        Err(error) => {
+            println!("      清理系统代理失败：{error}");
+            log.error(format!("卸载：清理系统代理失败：{error}"));
+            eprintln!("警告：系统代理可能仍有残留：{error}");
+        }
+    }
+    // 适配器删掉后刷新解析缓存：避免已删网卡的地址在缓存里短暂残留。
+    flush_dns_cache(&log);
+
+    println!("[5/8] 删除服务二进制与空安装目录");
     let mut pending_reboot = false;
     if target.exists() {
         match remove_image(&target) {
@@ -607,7 +727,7 @@ fn uninstall() -> i32 {
         ),
     }
 
-    println!("[5/7] 删除数据目录（含日志）");
+    println!("[6/8] 删除数据目录（含日志）");
     // 不跟随 reparse point：junction / symlink 会把删除指到别处。
     if is_reparse_point(&data) {
         eprintln!(
@@ -625,9 +745,50 @@ fn uninstall() -> i32 {
         println!("      已删除 {}", data.display());
     }
 
-    println!("[6/7] 卸载完成");
-    println!("[7/7] 后续：应用本身的卸载由应用安装器负责（第二批）");
+    println!("[7/8] 卸载完成");
+    println!("[8/8] 应用目录与快捷方式由 NSIS 卸载器删除；服务、代理与数据目录已在此清理");
     plan::EXIT_OK
+}
+
+fn flush_dns_cache(log: &ServiceLog) {
+    use std::os::windows::process::CommandExt;
+
+    // 提权进程里不能依赖 PATH：固定 System32\ipconfig.exe。
+    let Some(system_dir) = system_directory() else {
+        log.warn("卸载：无法定位系统目录，跳过刷新 DNS 缓存");
+        eprintln!("警告：无法定位系统目录，跳过刷新 DNS 缓存");
+        return;
+    };
+
+    match std::process::Command::new(system_dir.join("ipconfig.exe"))
+        .arg("/flushdns")
+        .creation_flags(crate::win::CREATE_NO_WINDOW)
+        .status()
+    {
+        Ok(status) if status.success() => println!("      已刷新 DNS 解析缓存"),
+        Ok(status) => {
+            let code = status.code();
+            log.warn(format!("卸载：刷新 DNS 缓存失败（退出码 {code:?}）"));
+            eprintln!("警告：刷新 DNS 缓存失败（退出码 {code:?}）");
+        }
+        Err(error) => {
+            log.warn(format!("卸载：无法执行 ipconfig /flushdns：{error}"));
+            eprintln!("警告：无法刷新 DNS 缓存：{error}");
+        }
+    }
+}
+
+fn system_directory() -> Option<PathBuf> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut buffer = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if len == 0 || len as usize >= buffer.len() {
+        return None;
+    }
+    Some(PathBuf::from(veyl_tun::windows::from_wide(
+        &buffer[..len as usize],
+    )))
 }
 
 fn is_reparse_point(path: &Path) -> bool {

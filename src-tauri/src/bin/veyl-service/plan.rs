@@ -18,10 +18,10 @@ const SERVICE_EXE_NAME: &str = "veyl-service.exe";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     /// `start = false` 对应 `--no-start`（开发脚本的 `-NoStart`）。
-    Install {
-        start: bool,
-    },
-    Uninstall,
+    Install { start: bool },
+    /// `already_elevated` 是自提权重启时带上的隐藏参数：再次未被提权就失败，
+    /// 不再递归拉起自己。
+    Uninstall { already_elevated: bool },
 }
 
 /// 解析完整的参数列表（含子命令本身）。
@@ -37,8 +37,16 @@ pub fn parse_command(args: &[String]) -> Result<Command, String> {
             [other] => Err(format!("--install 不支持参数 {other}")),
             _ => Err("--install 参数过多".into()),
         },
-        "--uninstall" if rest.is_empty() => Ok(Command::Uninstall),
-        "--uninstall" => Err("--uninstall 不接受参数".into()),
+        "--uninstall" => match rest {
+            [] => Ok(Command::Uninstall {
+                already_elevated: false,
+            }),
+            [flag] if flag == "--elevated" => Ok(Command::Uninstall {
+                already_elevated: true,
+            }),
+            [other] => Err(format!("--uninstall 不支持参数 {other}")),
+            _ => Err("--uninstall 参数过多".into()),
+        },
         other => Err(format!("未知子命令：{other}")),
     }
 }
@@ -122,7 +130,15 @@ mod tests {
         );
         assert_eq!(
             parse_command(&args(&["--uninstall"])),
-            Ok(Command::Uninstall)
+            Ok(Command::Uninstall {
+                already_elevated: false
+            })
+        );
+        assert_eq!(
+            parse_command(&args(&["--uninstall", "--elevated"])),
+            Ok(Command::Uninstall {
+                already_elevated: true
+            })
         );
     }
 

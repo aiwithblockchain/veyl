@@ -50,12 +50,12 @@ Windows 签名一旦启用，本文件 §3 的用例从 P2 升级为 P0。
 
 | ID | 层 | 追溯 | 步骤 | 预期 | 优先级 |
 |---|---|---|---|---|---|
-| **TC-DIST-014** | M | 9.4 | 1) 干净 Win10 / Win11 从浏览器下载 MSI；2) 双击安装 | 安装可完成；出现 SmartScreen「Windows 已保护你的电脑」时，按文档步骤「更多信息 → 仍要运行」可继续 | P0 |
+| **TC-DIST-014** | M | 9.4 | 1) 干净 Win10 / Win11 从浏览器下载 NSIS 安装包（`Veyl_<ver>_x64-setup.exe`）；2) 双击安装 | 安装可完成；出现 SmartScreen「Windows 已保护你的电脑」时，按文档步骤「更多信息 → 仍要运行」可继续 | P0 |
 | **TC-DIST-015** | M | 9.4 | 检查发布文档 | 文档中**存在**「更多信息 → 仍要运行」的图文说明；存在 `SHA256SUMS` 并提供校验命令 | P0 |
 | **TC-DIST-016** | M | 9.4 | 1) 安装后启动；2) 完成一次连接 | 功能与 macOS 一致（单测覆盖不到的路径在这里发现） | P0 |
-| **TC-DIST-017** | D | 9.4 | `Get-FileHash Veyl-<ver>-x64.msi -Algorithm SHA256` 与 `SHA256SUMS` 比对 | 一致 | P0 |
+| **TC-DIST-017** | D | 9.4 | `Get-FileHash Veyl_<ver>_x64-setup.exe -Algorithm SHA256` 与 `SHA256SUMS` 比对 | 一致 | P0 |
 | **TC-DIST-018** | M | 已知限制 | 1) 在启用 AppLocker/WDAC 策略的机器上安装 | 记录实际表现（预期：可能被拦截）。这是**已知限制**，需写进文档，不作为 P1 缺陷 | P2 |
-| **TC-DIST-019** | M | P5（签名启用后） | `signtool verify /pa /v Veyl-<ver>-x64.msi` 及 `veyl.exe` | 均通过；安装时显示公司发布者名称 | P2 → 启用签名后升 P0 |
+| **TC-DIST-019** | M | P5（签名启用后） | `signtool verify /pa /v Veyl_<ver>_x64-setup.exe` 及 `veyl.exe` | 均通过；安装时显示公司发布者名称 | P2 → 启用签名后升 P0 |
 
 ---
 

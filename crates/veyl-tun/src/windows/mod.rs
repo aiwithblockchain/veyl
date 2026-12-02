@@ -14,6 +14,7 @@ pub mod log;
 pub mod peer;
 pub mod pipe;
 pub mod process;
+pub mod proxy;
 pub mod runtime;
 pub mod scm;
 // 只有服务端在 `start` 前用；主程序编译这份模块时是死代码。

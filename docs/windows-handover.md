@@ -174,3 +174,77 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 
 应用安装器、首次 TUN 的提权触发与分平台文案（第二批）；NSIS 卸载钩子、
 规则集投放与完整残留校验（第三批）。
+
+---
+
+## 9. W5 第三批：安装器与卸载钩子（2026-12-02）
+
+### 产物与路径
+
+- 服务二进制通过 Tauri `externalBin` 分发（配置在 `src-tauri/tauri.windows.conf.json`，
+  避免影响 macOS 打包）：
+  - 打包前必须暂存：`pwsh scripts\windows\stage-service-sidecar.ps1`
+    → 产出 `src-tauri\binaries\veyl-service-x86_64-pc-windows-msvc.exe`；
+  - Tauri 打包时去掉三元组，安装到主程序同目录 `veyl-service.exe`
+    （`tun_service.rs` 的 release 定位路径；同时保留带三元组后缀的候选，
+    以防打包工具改名行为变化）；
+  - `scripts/packaging/build-msi.ps1` 已自动调用暂存脚本；直接跑
+    `npm run tauri -- build` 前也要先跑一次。
+- **发布物统一为 NSIS**：`tauri.windows.conf.json` 显式 `bundle.targets: ["nsis"]`，
+  `build-msi.ps1`（文件名保留）与 `release-windows.ps1` 都只产
+  `Veyl_<version>_x64-setup.exe` + `.sig`；MSI 不再发布，仅本机调试时手工
+  `tauri build --bundles msi`，且明确**不含服务清理**（清理钩子只在 NSIS 生效）。
+- NSIS：`src-tauri/tauri.conf.json` 的 `bundle.windows.nsis` 显式
+  `installMode: "currentUser"`，`installerHooks: windows/installer-hooks.nsh`。
+  产物在 `src-tauri\target\release\bundle\nsis\Veyl_<version>_x64-setup.exe`。
+- 安装阶段不装服务、不弹 UAC；首次切到「全部流量」时由应用提权安装
+  （`tun_service::install_tun_service`）。
+
+### 卸载行为
+
+顺序由 NSIS 卸载钩子（`src-tauri/windows/installer-hooks.nsh`）与
+`veyl-service --uninstall` 共同完成：
+
+1. 钩子先用绝对路径 `$SYSDIR\sc.exe query VeylService`：
+   返回 **1060**（服务不存在）直接跳过，**不弹 UAC**；其它非 0 退出码弹提示，
+   不静默当作「没装」。
+2. 服务存在则 `ExecWait` 运行 `veyl-service.exe --uninstall`：优先
+   `%ProgramFiles%\Veyl\veyl-service.exe`，缺失才回退 `$INSTDIR`。
+   `--uninstall` 检测到自己不是管理员时，用 `ShellExecuteEx(runas)` 重新拉起
+   自身（带隐藏参数 `--elevated` 防止递归）并透传退出码；NSIS 只等 `ExecWait`，
+   不依赖任何自定义 NSIS 命令；
+   成功后每秒轮询 `sc query` 直到服务消失（最多 30 秒）。
+3. `--uninstall` 内部：停/删服务 → 清理遗留 sing-box → 等待并删 Wintun 适配器
+   → 关闭仍指向本机回环、且端口已无人监听（500ms 后复查）的系统代理
+   （复用 `veyl_tun::windows::proxy`，主程序同一份实现；`ProxyEnable=0` 但
+   `ProxyServer` 仍是回环残值也清掉；端口仍被监听时不改动并告警）
+   → 用 `%SystemRoot%\System32\ipconfig.exe` 的绝对路径刷新 DNS 缓存
+   → 删 `%ProgramFiles%\Veyl` 与 `%ProgramData%\Veyl`。
+4. **用户取消 UAC**：弹窗说明服务未卸载，把 `veyl-service.exe` 先
+   `CopyFiles` 到 `%TEMP%`、再 `Rename` 成 `veyl-service-uninstall.exe`，
+   并检查两步结果；复制失败时优先提示以管理员身份运行
+   `%ProgramFiles%\Veyl\veyl-service.exe --uninstall`；若只有安装目录里的副本，
+   提示卸载完成后目录会被删除、要先复制出来。`%ProgramData%\Veyl` 保留。
+   超时（30 秒）或其它失败走同一提示。
+5. 服务在但两个候选都缺 `veyl-service.exe`：提示 `sc delete VeylService`
+   并手工删 `%ProgramData%\Veyl`。
+6. **静默卸载**（自动更新复用旧卸载器）先跳过服务清理，避免无界面时弹 UAC
+   卡死；这是已知限制，真机确认自动升级行为后再决定处理方式。
+
+### 真机验证清单
+
+1. 打包：`pwsh scripts\packaging\build-msi.ps1`（内部先跑 stage 脚本）成功，
+   产出 `build\packages\Veyl-<version>-x64-setup.exe`；安装包内能看到
+   `veyl-service.exe` 与主程序同目录。
+2. 安装：双击 setup，**不弹 UAC**；安装目录里 `Veyl.exe` 与 `veyl-service.exe` 同在；
+   `sc query VeylService` 为「服务不存在」。
+3. 首次切「全部流量」：弹一次 UAC；同意后 `sc query VeylService` 为 `RUNNING`；
+   取消后应用提示未安装，仍可用代理模式，可重试。
+4. 卸载（设置 › 应用）：弹一次 UAC（服务在时）；完成后：
+   `sc query VeylService` 不存在、`%ProgramFiles%\Veyl` 与 `%ProgramData%\Veyl` 均删除、
+   系统代理不再指向 `127.0.0.1`、`ipconfig /displaydns` 无已删适配器残留、
+   设备管理器无 `tun0`。
+5. 卸载时取消 UAC：弹窗说明 + `%TEMP%\veyl-service-uninstall.exe` 存在；
+   应用被卸载，但服务与 `%ProgramData%\Veyl` 保留（按提示手工补完）。
+6. 静默升级：服务处于 `RUNNING` 时执行新版本 setup `/S`，确认不卡 UAC；
+   记录服务与 `%ProgramData%\Veyl` 的实际状态（当前设计是跳过清理，见上）。
