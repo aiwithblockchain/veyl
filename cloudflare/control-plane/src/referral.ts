@@ -13,7 +13,7 @@ import {
 export interface ReferralEnv extends WalletEnv {
   /** 总开关，默认关闭；上线时置 "true"。 */
   REFERRAL_ENABLED?: string;
-  /** 双方各自的固定奖励（分）。默认 300（$0.30）。 */
+  /** 双方各自的固定奖励（分）。默认 30（$0.30）。 */
   REFERRAL_REWARD_CENTS?: string;
   /** 全站每天最多发出多少推荐额度（分，两笔之和）。默认 10000（$100）。 */
   REFERRAL_DAILY_BUDGET_CENTS?: string;
@@ -28,7 +28,7 @@ export interface ReferralConfig {
   monthlyBudgetCents: number;
 }
 
-const DEFAULT_REWARD_CENTS = 300;
+const DEFAULT_REWARD_CENTS = 30;
 const DEFAULT_DAILY_BUDGET_CENTS = 10_000;
 const DEFAULT_MONTHLY_BUDGET_CENTS = 100_000;
 const CODE_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789";
@@ -250,7 +250,7 @@ export async function settleReferral(
   const reward = config.rewardCents;
 
   // 全局预算按「本次两笔之和」计；超限只跳过本次、不写 settled_at——
-  // 奖励已是固定 300 分，下次付款重试不会补发更大一笔。
+  // 奖励已是固定 30 分，下次付款重试不会补发更大一笔。
   const needed = reward * 2;
   const [daySpent, monthSpent] = await Promise.all([
     sumReferralSpend(db, dayStartUtc(now)),

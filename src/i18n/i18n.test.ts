@@ -47,6 +47,17 @@ describe("字典", () => {
       expect(CJK.test(value), key).toBe(false);
     }
   });
+
+  it("邀请奖励的对外承诺是 $0.30", () => {
+    for (const key of [
+      "referral.bind.bound",
+      "referral.invite.hint",
+      "referral.own.hint",
+    ] as const) {
+      expect(zh[key], key).toContain("$0.30");
+      expect(en[key], key).toContain("$0.30");
+    }
+  });
 });
 
 describe("语言 store", () => {

@@ -10,7 +10,7 @@
 |---|---|---|
 | 1 | 奖励形式 | **余额额度**，不是「节点使用权」。不引入券、不绑定机型、不过期 |
 | 2 | 触发条件 | 被推荐人**绑定推荐码之后的第一笔付费充值**入账成功时，且该账号从未结算过推荐奖励 |
-| 3 | 奖励金额 | **固定 300 分（$0.30）**，双方各一份，不随充值金额变化 |
+| 3 | 奖励金额 | **固定 30 分（$0.30）**，双方各一份，不随充值金额变化 |
 | 4 | 绑定入口 | **只在充值流程内**（点 `Top up` 之后、付款之前）；每个账号一生一次 |
 | 5 | 数据模型 | `accounts` 表三列（`referral_code` / `referred_by` / `referral_settled_at`），已在迁移 0022 |
 | 6 | 正确性 | 账本幂等键 `(ref_type='referral', ref_id)` + Stripe webhook 重试；先记账后标记 |
@@ -145,7 +145,7 @@ if (!row || !row.referred_by || row.referral_settled_at != null) return
 if (row.kind != 'email' || row.status != 'active') return
 if (row.referred_by == row.id) return
 
-reward = REFERRAL_REWARD_CENTS              // 默认 300
+reward = REFERRAL_REWARD_CENTS              // 默认 30
 needed = reward * 2
 
 if (daySpent + needed > 日预算 || monthSpent + needed > 月预算) {
@@ -199,11 +199,13 @@ markSettled()
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `REFERRAL_ENABLED` | `"false"` | 总开关；上线时置 `"true"` |
-| `REFERRAL_REWARD_CENTS` | `"300"` | 双方各自的固定奖励（分） |
+| `REFERRAL_REWARD_CENTS` | `"30"` | 双方各自的固定奖励（分，30 = $0.30） |
 | `REFERRAL_DAILY_BUDGET_CENTS` | `"10000"` | 全局每日发放上限（分），两笔合计 |
 | `REFERRAL_MONTHLY_BUDGET_CENTS` | `"100000"` | 全局每月发放上限（分），两笔合计 |
 
 删除：`REFERRAL_PERCENT`、`REFERRAL_MAX_CENTS`、`REFERRAL_MONTHLY_CAP`。
+
+**金额的真源只有 `REFERRAL_REWARD_CENTS`（单位：分）**：文档、配置、界面文案里的美元数字都必须由它换算（30 分 = $0.30），不得各自独立书写；控制面测试有一道守卫，会把 wrangler 两个环境的值与界面文案里的 `$0.30` 逐一对上。
 
 - 预算按 `2 × reward` 预留：推荐人那笔没发时也用两份判断——宁可少发，不越过上限；
 - 任一变量写了非法值 → **整体按关闭处理**（fail closed）；缺省用默认值；
@@ -320,14 +322,14 @@ markSettled()
 
 控制面：
 
-1. 绑定后首次充值 $6 → 双方各 +300 分，`referral_settled_at` 写入；
+1. 绑定后首次充值 $6 → 双方各 +30 分，`referral_settled_at` 写入；
 2. 同一账号第二次充值 → 不再发；
 3. 同一 webhook 重投两次 → 只入账一次；
 4. 推荐人不存在 / 已合并 → 按终态解析，解不出只发被推荐人那份且 webhook 2xx；
 5. 自荐 → `invalid`；
 6. 码不存在 → `invalid`；
 7. `REFERRAL_ENABLED=false` → 绑定 `disabled`、发奖不执行；
-8. 充值 $500 → 仍是 300 分（不随金额）；
+8. 充值 $500 → 仍是 30 分（不随金额）；
 9. 已绑定的账号再次绑定 → `not_eligible`；
 10. 绑定后未付款 → 不结算；下次付款时结算一次且只一次；
 11. 预算超限 → 跳过本次、不写 `settled_at`、记日志；预算恢复后的下一次付款成功发放且只发一次；

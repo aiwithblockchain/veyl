@@ -2897,7 +2897,7 @@ type MyServerReferralBindResult = { status: ReferralBindStatus };
 
 | status | 含义 |
 |---|---|
-| `bound` | 绑定成功，`referred_by` 已写入；绑定后的第一笔付费充值入账时双方各得固定 $0.30（300 分） |
+| `bound` | 绑定成功，`referred_by` 已写入；绑定后的第一笔付费充值入账时双方各得固定 $0.30（30 分） |
 | `invalid` | 码不存在、码属于自己、或码为空 |
 | `not_eligible` | 不可绑定：已绑定过任何码（含已结算），或不是邮箱账户（device 恒此值） |
 | `disabled` | `REFERRAL_ENABLED=false`，整块功能关闭 |
@@ -3661,7 +3661,7 @@ type RulesStatus = {
 |---|---|---|---|
 | 1 | 本文件版本升到 `2.110.0`；邀请码入口移到充值流程：`my_server_login_verify` 移除 `referralCode` 入参，登录不再绑定（旧客户端仍传时 Host 忽略、不报错）；`my_server_referral_bind` 保留，`not_eligible` 收窄为「已绑定过任何码 / 非邮箱账户」 | 语义 | `docs/design/referral-rewards.md` §7.1 |
 | 2 | `MyServerWallet.referral_bindable` 语义改为「还没绑定过任何码（仅邮箱账户）」：未绑定且未结算为 true，不再看是否充过值；device 恒 `false`；§2 第 90 行、§7.18 类型块与说明同步 | 语义 | 同上 |
-| 3 | 奖励改为固定 $0.30（300 分）：绑定后的第一笔付费充值入账时双方各一笔，不随充值金额变化；取消单推荐人月上限，保留全局日 / 月预算；§7.42 同步 | 行为 | `docs/design/referral-rewards.md` §5 |
+| 3 | 奖励改为固定 $0.30（30 分）：绑定后的第一笔付费充值入账时双方各一笔，不随充值金额变化；取消单推荐人月上限，保留全局日 / 月预算；§7.42 同步 | 行为 | `docs/design/referral-rewards.md` §5 |
 
 ### 2.109.0（未发布，2026-12-02：推荐码绑定窗口放宽到首充之前）
 
