@@ -5257,7 +5257,7 @@ mod deepseek_save_key_tests {
         crate::llm::ensure_migrated(&store);
         crate::secrets::set_secret(
             &crate::llm::secret_key(crate::llm::PROVIDER_DEEPSEEK),
-            "sk-test-abcdefghijklmnopqrstuvwxyz",
+            "sk-test-abcdefghijklmnopqrstuvwxyz", // check-secrets:allow 测试用假 Key，只写进临时 store
         )
         .unwrap();
         apply_saved_deepseek_key(&store, "ok").unwrap();
