@@ -1,16 +1,26 @@
 # 用法（Windows 上，普通用户 PowerShell 即可）：
 #   pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <指纹>
-#       正式构建：必须注入对端校验策略，见下。
+#       正式构建：必须注入对端校验策略，且必须能签名（见下）。
 #   pwsh client\pc\scripts\release-windows.ps1 -DryRun
-#
+#       只打印会做什么，不校验策略/凭据、不构建。
 #   pwsh client\pc\scripts\release-windows.ps1 -AllowUnsignedDev
 #       本机没有签名环境时的**开发**构建：debug 版 + VEYL_WIN_ALLOW_UNSIGNED_DEV=1，
 #       只能用来验证打包流程与真机清单，不可分发（release 版服务会拒绝未签名客户端）。
 #
 # 产物：client\pc\src-tauri\target\x86_64-pc-windows-msvc\<debug|release>\bundle\nsis\veyl-cli_<版本>_x64-setup.exe
 #
-# 顺序（照 scripts\release-dmg.sh）：准备运行时与规则 → 确定对端校验策略 → 构建
-# veyl-cli-service / veyl-cli-proxy-guard → 暂存成 externalBin → tauri build --bundles nsis。
+# 顺序（照主客户端 scripts\packaging\build-msi.ps1 的两段式）：准备运行时与规则 →
+# 构建 veyl-cli-service / veyl-cli-proxy-guard → 暂存 externalBin → 构建未打包的 App →
+# **签三个 exe** → 打 NSIS 包 → 签安装器。
+#
+# 为什么必须两段式、为什么签在打包之前：策略固定（见下）后，服务会对客户端做
+# Authenticode 校验；而安装器里的 exe 是打包那一刻的字节——**事后签安装器不会改变
+# 里面已嵌入的 exe**。所以顺序不能反，也不存在「先出包再补签」。
+#
+# 签名凭据（第二段用，缺了就失败；校验工具是主客户端 scripts\packaging\lib\sign-windows.ps1）：
+#   VEYL_WIN_SIGN_CMD         云 HSM 签名 CLI，脚本把文件路径作为最后一个参数追加
+#   VEYL_WIN_CERT_THUMBPRINT  本地证书指纹，走 signtool /sha1
+# 服务实际核验的是连上管道的客户端，也就是 veyl-cli.exe；另两个一起签是为了整包一致。
 #
 # externalBin 为什么放在**单独的** tauri.release-windows.conf.json 而不是 tauri.windows.conf.json：
 # tauri-build 在每次 cargo 编译（含 cargo check / cargo test）时都会按当前目标三元组校验
@@ -22,10 +32,6 @@
 #   VEYL_WIN_CERT_THUMBPRINTS  允许的证书指纹，逗号分隔（可省，但两者至少给一个）
 # 参数优先，其次读同名环境变量。两者都没有时 release 版服务**失败关闭**，连自己的
 # 客户端都拒——所以正式构建这里会直接失败。
-#
-# 注意：本脚本只注入**策略**，不代签二进制。证书指纹固定之后，随包的
-# veyl-cli.exe / veyl-cli-service.exe / veyl-cli-proxy-guard.exe 必须用同一张证书签，
-# 否则服务仍会按策略拒连（签名工具见主客户端 scripts\packaging\lib\sign-windows.ps1）。
 #
 # 前置：Windows 10/11 x64、node/npm、cargo（MSVC）、Rust 目标 x86_64-pc-windows-msvc；
 #       先在 client\pc 执行过 npm install。
@@ -48,7 +54,7 @@ function Fail([string]$message) {
 }
 
 if ($Help) {
-    Get-Content $PSCommandPath | Select-Object -First 31 | ForEach-Object {
+    Get-Content $PSCommandPath | Select-Object -First 37 | ForEach-Object {
         $_ -replace '^# ?', ''
     }
     exit 0
@@ -56,10 +62,47 @@ if ($Help) {
 
 $root = Split-Path -Parent $PSScriptRoot
 
-if ($env:OS -ne "Windows_NT") { Fail "release-windows.ps1 只能在 Windows 上运行" }
-
 if (-not $Publisher) { $Publisher = $env:VEYL_WIN_PUBLISHER }
 if (-not $CertThumbprints) { $CertThumbprints = $env:VEYL_WIN_CERT_THUMBPRINTS }
+
+$target = "x86_64-pc-windows-msvc"
+$profile = if ($AllowUnsignedDev) { "debug" } else { "release" }
+$targetDir = Join-Path $root "src-tauri\target\$target\$profile"
+$nsisDir = Join-Path $targetDir "bundle\nsis"
+
+# -DryRun 先于策略与工具校验：它只打印计划，不该因为缺策略/缺凭据而失败。
+if ($DryRun) {
+    Write-Host "== veyl-cli Windows 打包（DryRun）=="
+    Write-Host "目录：$root"
+    Write-Host "目标：$target（$profile）"
+    if ($AllowUnsignedDev) {
+        Write-Host "策略：VEYL_WIN_ALLOW_UNSIGNED_DEV=1（debug，未签名放行；不签名）"
+    } else {
+        Write-Host ("策略：Publisher={0}，指纹{1}，签名凭据{2}" -f `
+            $(if ($Publisher) { $Publisher } else { "（未设）" }), `
+            $(if ($CertThumbprints) { "已设置（不打印）" } else { "（未设）" }), `
+            $(if ($env:VEYL_WIN_SIGN_CMD -or $env:VEYL_WIN_CERT_THUMBPRINT) { "已设置" } else { "（未设）" }))
+    }
+    Write-Host ""
+    Write-Host "将要执行："
+    Write-Host "  [1] 准备随包运行时（sing-box.exe + wintun.dll）与规则归档"
+    Write-Host "  [2] 构建 veyl-cli-service / veyl-cli-proxy-guard（$target，$profile）"
+    Write-Host "  [3] 暂存到 src-tauri\binaries\<名字>-$target.exe（externalBin）"
+    Write-Host "  [4] npm run tauri -- build --target $target --no-bundle --config src-tauri/tauri.release-windows.conf.json$(if ($AllowUnsignedDev) { ' --debug' })"
+    if (-not $AllowUnsignedDev) {
+        Write-Host "  [5] 签三个 exe：veyl-cli.exe 与暂存的两个 sidecar"
+    } else {
+        Write-Host "  [5] 跳过签名（-AllowUnsignedDev）"
+    }
+    Write-Host "  [6] npm run tauri -- bundle --bundles nsis --target $target --config src-tauri/tauri.release-windows.conf.json$(if ($AllowUnsignedDev) { ' --debug' })$(if (-not $AllowUnsignedDev) { ' → 签安装器' })"
+    Write-Host "     产物：$nsisDir\*-setup.exe"
+    Write-Host ""
+    Write-Host "-DryRun：未构建、未改动任何文件"
+    exit 0
+}
+
+# -DryRun 之后才是真构建，从这一步起必须在 Windows 上。
+if ($env:OS -ne "Windows_NT") { Fail "release-windows.ps1 只能在 Windows 上运行" }
 
 if ($AllowUnsignedDev -and ($Publisher -or $CertThumbprints)) {
     Fail "-AllowUnsignedDev 不能与签名策略同时使用：固定了指纹/发布者就不再放宽未签名客户端"
@@ -70,6 +113,21 @@ if (-not $AllowUnsignedDev -and -not $Publisher -and -not $CertThumbprints) {
 不注入的话 release 版服务会失败关闭，连自己的客户端都拒。
 本机没有签名环境、只想验证打包流程时，显式加 -AllowUnsignedDev（debug 版，不可分发）。
 "@
+}
+
+# 签名凭据也要在构建之前就查：不允许「先构建、最后发现签不了」。
+$signTool = Join-Path (Split-Path -Parent (Split-Path -Parent $root)) "scripts\packaging\lib\sign-windows.ps1"
+if (-not $AllowUnsignedDev) {
+    $hasCloud = [bool]$env:VEYL_WIN_SIGN_CMD
+    $hasThumbprint = [bool]$env:VEYL_WIN_CERT_THUMBPRINT
+    if (-not $hasCloud -and -not $hasThumbprint) {
+        Fail @"
+缺少签名凭据：设 VEYL_WIN_SIGN_CMD（云 HSM）或 VEYL_WIN_CERT_THUMBPRINT（本地证书）。
+策略固定后服务会校验客户端签名；不签名出来的包装上连不上。
+本机没有签名环境时改用 -AllowUnsignedDev（debug 版，不可分发）。
+"@
+    }
+    if (-not (Test-Path $signTool)) { Fail "找不到签名工具：$signTool" }
 }
 
 foreach ($tool in @("node", "npm", "cargo", "rustc")) {
@@ -84,27 +142,23 @@ $pkg = Get-Content (Join-Path $root "package.json") -Raw | ConvertFrom-Json
 $conf = Get-Content (Join-Path $root "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
 
 $cargoVersion = $null
+$cargoName = $null
 $section = $null
 foreach ($line in Get-Content (Join-Path $root "src-tauri\Cargo.toml")) {
     $trimmed = $line.Trim()
     if ($trimmed -match '^\[.+\]$') { $section = $trimmed; continue }
-    if ($section -eq '[package]' -and $trimmed -match '^version\s*=\s*"([^"]+)"') {
-        $cargoVersion = $Matches[1]
-        break
-    }
+    if ($section -ne '[package]') { continue }
+    if (-not $cargoName -and $trimmed -match '^name\s*=\s*"([^"]+)"') { $cargoName = $Matches[1] }
+    if ($trimmed -match '^version\s*=\s*"([^"]+)"') { $cargoVersion = $Matches[1]; break }
 }
 
 $version = $pkg.version
 $productName = $conf.productName
 if (-not $version) { Fail "读取版本号失败" }
 if (-not $productName) { Fail "读取 productName 失败" }
+if (-not $cargoName) { Fail "读取 Cargo 包名失败" }
 if ($version -ne $conf.version) { Fail "版本号不一致：package.json $version，tauri.conf.json $($conf.version)" }
 if ($version -ne $cargoVersion) { Fail "版本号不一致：package.json $version，Cargo.toml $cargoVersion" }
-
-$target = "x86_64-pc-windows-msvc"
-$profile = if ($AllowUnsignedDev) { "debug" } else { "release" }
-$targetDir = Join-Path $root "src-tauri\target\$target\$profile"
-$nsisDir = Join-Path $targetDir "bundle\nsis"
 
 Write-Host "== veyl-cli Windows 打包 =="
 Write-Host "目录：$root"
@@ -112,7 +166,7 @@ Write-Host "版本：$version"
 Write-Host "产品名：$productName"
 Write-Host "目标：$target（$profile）"
 if ($AllowUnsignedDev) {
-    Write-Host "策略：VEYL_WIN_ALLOW_UNSIGNED_DEV=1（debug，未签名放行；不可分发）"
+    Write-Host "策略：VEYL_WIN_ALLOW_UNSIGNED_DEV=1（debug，未签名放行；不签名）"
 } else {
     Write-Host ("策略：Publisher={0}，指纹{1}" -f `
         $(if ($Publisher) { $Publisher } else { "（未设）" }), `
@@ -121,18 +175,7 @@ if ($AllowUnsignedDev) {
 Write-Host ""
 
 . (Join-Path $root "scripts\lib\runtime-windows.ps1")
-
-if ($DryRun) {
-    Write-Host "将要执行："
-    Write-Host "  [1] 准备随包运行时（sing-box.exe + wintun.dll）与规则归档"
-    Write-Host "  [2] 构建 veyl-cli-service / veyl-cli-proxy-guard（$target，$profile）"
-    Write-Host "  [3] 暂存到 src-tauri\binaries\<名字>-$target.exe（externalBin）"
-    Write-Host "  [4] npm run tauri -- build --target $target --bundles nsis --config src-tauri/tauri.release-windows.conf.json$(if ($AllowUnsignedDev) { ' --debug' })"
-    Write-Host "  [5] 收集产物：$nsisDir\*-setup.exe"
-    Write-Host ""
-    Write-Host "-DryRun：未构建、未改动任何文件"
-    exit 0
-}
+$pwshExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { "pwsh" } else { "powershell" }
 
 $envSetHere = @()
 try {
@@ -150,13 +193,13 @@ try {
         if ($CertThumbprints) { $envSetHere += "VEYL_WIN_CERT_THUMBPRINTS" }
     }
 
-    Write-Host "[1/5] 准备随包运行时与规则"
+    Write-Host "[1/6] 准备随包运行时与规则"
     $runtimeSource = Get-VeylCliRuntime -PcRoot $root
     Write-Host "  运行时：$runtimeSource"
     $rulesDir = Get-VeylCliRules -PcRoot $root
     Write-Host "  规则：$rulesDir`n"
 
-    Write-Host "[2/5] 构建特权服务与代理看门狗"
+    Write-Host "[2/6] 构建特权服务与代理看门狗"
     $cargoArgs = @(
         "build", "--manifest-path", "src-tauri\Cargo.toml",
         "--target", $target,
@@ -171,31 +214,70 @@ try {
         Pop-Location
     }
 
-    Write-Host "`n[3/5] 暂存 externalBin"
-    Stage-VeylCliSidecars -PcRoot $root -TargetTriple $target -SourceDir $targetDir | Out-Null
+    Write-Host "`n[3/6] 暂存 externalBin"
+    $binariesDir = Stage-VeylCliSidecars -PcRoot $root -TargetTriple $target -SourceDir $targetDir
     Write-Host ""
 
-    Write-Host "[4/5] 打包 NSIS"
-    $tauriArgs = @(
+    Write-Host "[4/6] 构建未打包的 App"
+    $buildArgs = @(
         "run", "tauri", "--", "build",
         "--target", $target,
-        "--bundles", "nsis",
+        "--no-bundle",
         "--config", "src-tauri/tauri.release-windows.conf.json"
     )
-    if ($AllowUnsignedDev) { $tauriArgs += "--debug" }
+    if ($AllowUnsignedDev) { $buildArgs += "--debug" }
     Push-Location $root
     try {
-        & npm @tauriArgs
-        if ($LASTEXITCODE -ne 0) { Fail "tauri 打包失败（退出码 $LASTEXITCODE）" }
+        & npm @buildArgs
+        if ($LASTEXITCODE -ne 0) { Fail "tauri build 失败（退出码 $LASTEXITCODE）" }
     } finally {
         Pop-Location
     }
 
-    Write-Host "`n[5/5] 收集产物"
+    if ($AllowUnsignedDev) {
+        Write-Host "`n[5/6] 跳过签名（-AllowUnsignedDev）"
+    } else {
+        Write-Host "`n[5/6] 签三个 exe（必须在打包之前）"
+        # 必须签「会被打包的那份」：sidecar 打包时取自 src-tauri\binaries\，
+        # 所以签的是暂存副本，不是 target 里的原件。
+        $signTargets = @(
+            (Join-Path $targetDir "$cargoName.exe"),
+            (Join-Path $binariesDir "veyl-cli-service-$target.exe"),
+            (Join-Path $binariesDir "veyl-cli-proxy-guard-$target.exe")
+        )
+        foreach ($file in $signTargets) {
+            if (-not (Test-Path $file)) { Fail "找不到待签文件：$file" }
+            & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $signTool -Path $file
+            if ($LASTEXITCODE -ne 0) { Fail "签名失败：$file" }
+        }
+    }
+
+    Write-Host "`n[6/6] 打包 NSIS"
+    $bundleArgs = @(
+        "run", "tauri", "--", "bundle",
+        "--target", $target,
+        "--bundles", "nsis",
+        "--config", "src-tauri/tauri.release-windows.conf.json"
+    )
+    if ($AllowUnsignedDev) { $bundleArgs += "--debug" }
+    Push-Location $root
+    try {
+        & npm @bundleArgs
+        if ($LASTEXITCODE -ne 0) { Fail "tauri bundle 失败（退出码 $LASTEXITCODE）" }
+    } finally {
+        Pop-Location
+    }
+
     if (-not (Test-Path $nsisDir)) { Fail "找不到 NSIS 目录：$nsisDir" }
     $setup = Get-ChildItem $nsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime | Select-Object -Last 1
     if (-not $setup) { Fail "NSIS 目录里没有 *-setup.exe：$nsisDir" }
+
+    if (-not $AllowUnsignedDev) {
+        Write-Host "`n签安装器"
+        & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $signTool -Path $setup.FullName
+        if ($LASTEXITCODE -ne 0) { Fail "签名安装器失败：$($setup.FullName)" }
+    }
 
     Write-Host ""
     Write-Host "完成"
@@ -204,9 +286,6 @@ try {
     Write-Host "  摘要：$((Get-FileHash -Path $setup.FullName -Algorithm SHA256).Hash.ToLower())"
     if ($AllowUnsignedDev) {
         Write-Host "  提示：debug 未签名包，只能验证打包流程与真机清单，不可分发"
-    } else {
-        Write-Host "  提示：随包三个 exe 必须用与策略一致的证书签名，否则服务会拒连"
-        Write-Host "        签名工具：scripts\packaging\lib\sign-windows.ps1（主客户端）"
     }
     Write-Host "  真机验收：client\pc\docs\windows-verification.md §3"
 }

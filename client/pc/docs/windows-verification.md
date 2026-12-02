@@ -84,19 +84,19 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
 正式安装包由 `client\pc\scripts\release-windows.ps1` 产出（在 Windows 上跑）：
 
 ```powershell
-# 正式构建：必须注入对端校验策略，否则 release 版服务失败关闭、连自己的客户端都拒
+# 正式构建：必须注入对端校验策略，且必须能签名（VEYL_WIN_SIGN_CMD 或 VEYL_WIN_CERT_THUMBPRINT）
 pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <证书指纹>
 
 # 本机没有签名环境、只验证打包流程：debug 版 + 未签名放行，不可分发
 pwsh client\pc\scripts\release-windows.ps1 -AllowUnsignedDev
 
-# 只看会做什么，不构建
+# 只看会做什么，不校验策略/凭据、不构建
 pwsh client\pc\scripts\release-windows.ps1 -DryRun
 ```
 
 产物：`src-tauri\target\x86_64-pc-windows-msvc\<debug|release>\bundle\nsis\veyl-cli_<版本>_x64-setup.exe`。
 
-脚本按顺序做四件事，每一件都是坑，别绕过：
+脚本按顺序做这几件事，每一步都是坑，别绕过：
 
 1. **先准备随包运行时与规则归档**（`resources\runtime\`、`resources\rules\*.tar.zst`
    都被 gitignore）。规则归档缺了**不报错**，只在运行时表现为 `rule_set_missing`。
@@ -110,11 +110,19 @@ pwsh client\pc\scripts\release-windows.ps1 -DryRun
    编译（包括 `cargo check` / `cargo test`）时都会按当前目标三元组校验 externalBin
    是否存在，放进平台配置会让 Windows 上所有 cargo 命令都因缺那两个文件而失败。
 3. **注入对端校验策略**（编译期）：`VEYL_WIN_PUBLISHER` / `VEYL_WIN_CERT_THUMBPRINTS`。
-   服务把策略编进二进制，构建之后再设无效。本脚本只注入**策略**、不代签；固定指纹后
-   随包三个 exe 必须用同一张证书签（主客户端 `scripts\packaging\lib\sign-windows.ps1`），
-   否则服务仍按策略拒连。
-4. **打包 NSIS**：`npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
-   --config src-tauri/tauri.release-windows.conf.json`。
+   服务把策略编进二进制，构建之后再设无效。
+4. **两段式构建，签名必须在打包之前**（照主客户端 `scripts\packaging\build-msi.ps1`）：
+   `tauri build --no-bundle` → **签三个 exe** → `tauri bundle --bundles nsis` → 签安装器。
+   顺序不能反：策略固定后服务对客户端做 Authenticode 校验，而安装器里的 exe 是打包
+   那一刻的字节——**事后签安装器不会改变里面已嵌入的 exe**，只会得到「脚本成功、装上
+   连不上」的包。签的是**会被打包的那份 sidecar**（`src-tauri\binaries\` 的暂存副本），
+   不是 `target` 里的原件；`tauri bundle` 不重编译，签名不会被冲掉。
+   签名凭据：`VEYL_WIN_SIGN_CMD`（云 HSM）或 `VEYL_WIN_CERT_THUMBPRINT`（本地证书），
+   工具是主客户端 `scripts\packaging\lib\sign-windows.ps1`。服务实际核验的是连上管道的
+   客户端（也就是 `veyl-cli.exe`），另两个一起签是为了整包一致。
+   正式构建缺凭据直接失败；`-AllowUnsignedDev` 走 debug 放行、不签名。
+5. **打包与收集**：`npm run tauri -- bundle --bundles nsis --target x86_64-pc-windows-msvc
+   --config src-tauri/tauri.release-windows.conf.json`，然后签 `*-setup.exe`。
 
 安装后布局（对应 §3 的 T0；**预期**，externalBin 的落点要在真机上确认）：
 
