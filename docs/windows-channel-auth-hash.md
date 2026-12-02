@@ -1,7 +1,7 @@
 # Windows 通道鉴权：安装时钉住客户端哈希（设计稿）
 
 > 日期：2026-12-02
-> 状态：已实现（2026-12-02），待机器验证
+> 状态：已实现并验证（2026-12-02）
 > 范围：Windows 的 `veyl.exe ↔ veyl-service.exe` 命名管道对端认证；macOS 不变
 > 相关：`docs/tun-privilege.md`（macOS XPC 对端验签）、`docs/windows-tun.md`、`crates/veyl-tun/src/windows/peer.rs`、`crates/veyl-tun/src/windows/pipe.rs`
 
@@ -142,12 +142,19 @@ macOS 回归：CI `cargo check`（XPC 路径未动）。
 3. **Authenticode**：Windows 通道鉴权停用验签；`check_signature` / `verify_authenticode` 与 `VEYL_WIN_CERT_THUMBPRINTS` / `VEYL_WIN_PUBLISHER` 相关代码保留（标注 W6 备用，允许 dead_code），不删除。
 4. **多用户版本偏差**：接受现状，与「服务/数据目录全机共享」的既有取舍一致；不额外加策略。
 
-## 9. 实现涉及文件（下一批）
+## 9. 实现涉及文件（本批已落地）
 
-- `crates/veyl-tun/src/windows/peer.rs`（哈希校验替换签名校验）
-- `crates/veyl-tun/src/windows/acl.rs`（新增 `state` 目录）
-- `src-tauri/src/bin/veyl-service/install.rs`（写入钉住值）
+- `crates/veyl-tun/src/windows/peer.rs`（哈希校验替换签名校验；Authenticode 代码保留供 W6）
+- `crates/veyl-tun/src/windows/acl.rs`（新增 `state` 目录与 `create_private_dir`）
+- `src-tauri/src/bin/veyl-service/install.rs`（写入钉住值；移除安装器管道探活）
 - `src-tauri/src/bin/veyl-service/plan.rs`（路径/格式/测试）
 - `src-tauri/src/tun_service.rs`（stale 判定）
-- 可能：`crates/veyl-tun/src/identity.rs`、`src-tauri/build.rs`（清理停用的 cert pin 字段）
-- 文档/契约：`docs/contracts/tun-backend.md`（对端认证一节）加 Windows 注记
+- 文档/契约：`docs/contracts/tun-backend.md`（对端认证一节）后续补 Windows 注记
+
+## 10. 机器级验证（2026-12-02）
+
+- `--install` 输出 `[5/8] 钉住客户端哈希 … 完成（16db72d278c9…）`；`state/client.sha256` 内容为 `v1 16db72d2…`，与安装后的 `veyl.exe` SHA-256 完全一致。
+- 新服务启动后 `service.log` 持续记录 `接受客户端 … image=D:\Users\A\AppData\Local\Veyl\veyl.exe 签名=<hash-pin>`，不再出现 Authenticode 拒绝。
+- 运行时与规则集同时就位：`sing-box` 从 `%ProgramData%\Veyl\runtime\8f30682e…\sing-box.exe` 启动；`rules` 2240 项。
+- 连接成功：`tun0`（sing-tun Tunnel）Up；App 日志 `TUN 已连接 pid=3636`，托盘 `Connected`；出口 IP 已变为节点地址。
+- 旧测试二进制（`veyl_tun-*.exe`）在 19:17 的拒绝属于更新前的旧服务，与本实现无关。
