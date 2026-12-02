@@ -54,6 +54,7 @@ pub fn run() {
             lifecycle::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             // 身份最先注入：连接路径一碰 TUN 就会读它。
             tun_identity::install();
@@ -214,6 +215,8 @@ pub fn run() {
             commands::profile_select,
             commands::profile_import_url,
             commands::profile_import_file,
+            commands::profile_find_duplicate_file,
+            commands::profile_find_duplicate_url,
             commands::profile_refresh,
             commands::profile_rename,
             commands::profile_set_traffic_scope,

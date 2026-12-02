@@ -1,12 +1,17 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 import { Settings } from "./Settings";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: vi.fn(async () => {}),
+}));
 
 const invokeMock = vi.mocked(invoke);
+const writeTextMock = vi.mocked(writeText);
 
 const info = {
   version: "0.1.0",
@@ -118,20 +123,39 @@ describe("设置页", () => {
     });
   });
 
-  it("默认选中最新的一份日志并显示尾部内容", async () => {
+  it("列着日志但不替用户选中任何一份", async () => {
     mockBackend();
     render(<Settings />);
+
+    // 内核日志里有节点服务器地址，进设置页就把它贴出来不合适：先只列文件名。
+    expect(
+      await screen.findByRole("button", { name: /sing-box\.log/ }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("日志内容")).toBeNull();
+    expect(screen.getByText("选一份日志看内容。")).toBeTruthy();
+    expect(screen.queryByText(/会记录节点服务器地址/)).toBeNull();
+    expect(invokeMock).not.toHaveBeenCalledWith("logs_tail", expect.anything());
+  });
+
+  it("点一份日志才读取并显示内容", async () => {
+    mockBackend();
+    render(<Settings />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /sing-box\.log/ }));
     const view = (await screen.findByLabelText("日志内容")) as HTMLElement;
     expect(view.textContent).toContain("sing-box.log 的第一行");
-    expect(screen.getByRole("button", { name: /sing-box\.log/ })).toBeTruthy();
+    expect(invokeMock).toHaveBeenCalledWith("logs_tail", {
+      source: "singbox",
+      name: "sing-box.log",
+      lines: undefined,
+    });
   });
 
   it("切到另一份日志会重新读取", async () => {
     mockBackend();
     render(<Settings />);
-    await screen.findByLabelText("日志内容");
 
-    fireEvent.click(screen.getByRole("button", { name: /helper\.log/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /helper\.log/ }));
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("logs_tail", {
         source: "helper",
@@ -143,10 +167,11 @@ describe("设置页", () => {
     expect(view.textContent).toContain("helper.log 的第一行");
   });
 
-  it("从「查看日志」进来时优先打开 sing-box 日志", async () => {
+  it("从「查看日志」进来时预先选中 sing-box 日志", async () => {
     mockBackend();
     render(<Settings focusLogs />);
-    await screen.findByLabelText("日志内容");
+    const view = await screen.findByLabelText("日志内容");
+    expect(view.textContent).toContain("sing-box.log 的第一行");
     expect(invokeMock).toHaveBeenCalledWith("logs_tail", {
       source: "singbox",
       name: "sing-box.log",
@@ -157,7 +182,8 @@ describe("设置页", () => {
   it("选中内核日志时提示里面含节点地址与连接目标", async () => {
     mockBackend();
     render(<Settings />);
-    // 默认选中的是第一份（sing-box）：提示要在，应用日志不该有。
+
+    fireEvent.click(await screen.findByRole("button", { name: /sing-box\.log/ }));
     await screen.findByLabelText("日志内容");
     expect(screen.getByText(/会记录节点服务器地址和连接目标/)).toBeTruthy();
 
@@ -175,5 +201,54 @@ describe("设置页", () => {
     const button = await screen.findByRole("button", { name: "打开登录项设置" });
     fireEvent.click(button);
     expect(invokeMock).toHaveBeenCalledWith("settings_open_login_items");
+  });
+
+  it("Proxy 模式连上后给出本机代理地址", () => {
+    mockBackend();
+    render(
+      <Settings
+        connection={{
+          state: "connected",
+          config_id: "p1",
+          pid: 42,
+          node: null,
+          uptime_seconds: 5,
+          proxy_endpoint: "127.0.0.1:17890",
+        }}
+      />,
+    );
+    expect(screen.getByText("本机代理地址")).toBeTruthy();
+    expect(screen.getByText("127.0.0.1:17890")).toBeTruthy();
+    expect(screen.getByText(/不认系统代理的工具/)).toBeTruthy();
+  });
+
+  it("没有本机代理地址时整段不出现", () => {
+    mockBackend();
+    render(<Settings />);
+    expect(screen.queryByText("本机代理地址")).toBeNull();
+  });
+
+  it("复制按钮把地址交给剪贴板，并给一句回执", async () => {
+    mockBackend();
+    writeTextMock.mockClear();
+    render(
+      <Settings
+        connection={{
+          state: "connected",
+          config_id: "p1",
+          pid: 42,
+          node: null,
+          uptime_seconds: 5,
+          proxy_endpoint: "127.0.0.1:17890",
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "复制" }));
+    await waitFor(() =>
+      expect(writeTextMock).toHaveBeenCalledWith("127.0.0.1:17890"),
+    );
+    // 按钮说的词与结果一致：按「复制」，回执就是「已复制」。
+    expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
   });
 });

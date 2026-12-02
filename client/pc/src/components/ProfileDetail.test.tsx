@@ -80,11 +80,11 @@ function renderDetail(overrides: {
 }
 
 describe("配置详情的连接入口", () => {
-  it("未连接时给「启动 VPN」", () => {
+  it("未连接时给「连接」", () => {
     const onConnect = vi.fn();
     renderDetail({ onConnect });
     expect(screen.getByText("未连接")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "启动 VPN" }));
+    fireEvent.click(screen.getByRole("button", { name: "连接" }));
     expect(onConnect).toHaveBeenCalled();
   });
 
@@ -97,9 +97,9 @@ describe("配置详情的连接入口", () => {
     expect(onDisconnect).toHaveBeenCalled();
   });
 
-  it("零节点时不能启动", () => {
+  it("零节点时不能连接", () => {
     renderDetail({ nodeCount: 0 });
-    const start = screen.getByRole("button", { name: "启动 VPN" }) as HTMLButtonElement;
+    const start = screen.getByRole("button", { name: "连接" }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     expect(screen.getByText(/没有可用节点/)).toBeTruthy();
   });
@@ -187,7 +187,7 @@ describe("配置详情的连接入口", () => {
     expect(onSetMode).toHaveBeenCalledWith("system_proxy");
   });
 
-  it("Proxy 模式连接后显示本机代理地址", () => {
+  it("Proxy 模式连接后不显示本机代理地址", () => {
     renderDetail({
       connection: {
         state: "connected",
@@ -198,7 +198,8 @@ describe("配置详情的连接入口", () => {
         proxy_endpoint: "127.0.0.1:17890",
       },
     });
-    expect(screen.getByText(/127\.0\.0\.1:17890/)).toBeTruthy();
+    // 后端还在这个字段里给地址，但界面上不摆出来。
+    expect(screen.queryByText(/127\.0\.0\.1:17890/)).toBeNull();
   });
 
   it("连接过程中不能切接管方式", () => {

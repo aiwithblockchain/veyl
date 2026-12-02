@@ -34,6 +34,9 @@ path = "src/bin/veyl-cli-service/main.rs"
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
+# 复制「本机代理地址」这类文本：WKWebView 跑在自定义协议下，navigator.clipboard
+# 不保证可用，所以走官方插件而不是浏览器 API。
+tauri-plugin-clipboard-manager = "2"
 # 再次启动时唤回已有窗口，而不是起第二个进程（技术设计 §3.4）。
 tauri-plugin-single-instance = "2"
 # 应用日志：写数据目录，供设置页的日志视图读取。

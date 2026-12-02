@@ -22,9 +22,17 @@ pub fn should_probe(state: &ConnectionState) -> bool {
     matches!(state, ConnectionState::Connected { .. })
 }
 
-/// 节点组读不到候选时的兜底：当前配置里的节点名。
-pub fn fallback_candidates(state: &AppState) -> Vec<String> {
-    let Some(id) = state.store.active_id().ok().flatten() else {
+/// 节点组读不到候选时的兜底，以及切换候选的白名单：**被连的那套配置**里的节点名。
+///
+/// 必须是「连着的」而不是「选中的」：两者可以不同，用错一套会把正常连接判成
+/// 全部不可用。传空 id（接手来的隧道记不住是哪套）时退回当前选中。
+pub fn fallback_candidates(state: &AppState, config_id: &str) -> Vec<String> {
+    let id = if config_id.is_empty() {
+        state.store.active_id().ok().flatten()
+    } else {
+        Some(config_id.to_string())
+    };
+    let Some(id) = id else {
         return Vec::new();
     };
     let Some(raw) = state.store.read_raw(&id).ok().flatten() else {
@@ -70,16 +78,17 @@ pub fn spawn(app: AppHandle) {
 }
 
 async fn on_wake(app: &AppHandle, state: &AppState) {
-    let fallback = fallback_candidates(state);
+    // 探活要几十秒；期间用户可能断开或换了配置，恢复动作必须只作用于
+    // 「探活开始时那条连接」，否则会把用户新连上的那条拆掉。
+    let ConnectionState::Connected { config_id, .. } = state.connection.snapshot().state else {
+        return;
+    };
+    let fallback = fallback_candidates(state, &config_id);
     match state.connection.probe_after_wake(&fallback).await {
         WakeHealth::Healthy => log::info!("唤醒探活：节点正常"),
         WakeHealth::Recovered { .. } => log::info!("唤醒探活：已自动切换节点"),
         WakeHealth::KernelDown => {
-            // 探活期间用户可能已经手动断开；这时不能把连接“复活”。
-            if !matches!(
-                state.connection.snapshot().state,
-                ConnectionState::Connected { .. }
-            ) {
+            if !same_connection(state, &config_id) {
                 return;
             }
             log::warn!("唤醒探活：内核已退出，尝试重连");
@@ -87,7 +96,13 @@ async fn on_wake(app: &AppHandle, state: &AppState) {
                 report(app, &error);
                 return;
             }
-            match commands::connect_active(state).await {
+            // 重连「当时连的那一套」，不是「现在选中的那一套」：两者可以不同。
+            let reconnected = if config_id.is_empty() {
+                commands::connect_active(state).await
+            } else {
+                commands::connect_profile(state, &config_id).await
+            };
+            match reconnected {
                 Ok(snapshot) if !matches!(snapshot.state, ConnectionState::Failed { .. }) => {
                     log::info!("唤醒探活：已重连");
                 }
@@ -97,14 +112,30 @@ async fn on_wake(app: &AppHandle, state: &AppState) {
             }
         }
         WakeHealth::AllNodesDown => {
-            log::warn!("唤醒探活：所有节点都不可用");
+            if !same_connection(state, &config_id) {
+                return;
+            }
+            // 一个能用的节点都没有：继续挂着 TUN 只会把整机流量黑洞掉。
+            log::warn!("唤醒探活：所有节点都不可用，断开以恢复网络");
+            if let Err(error) = state.connection.disconnect().await {
+                report(app, &error);
+                return;
+            }
             report(
                 app,
-                &AppError::new("WAKE_UNREACHABLE", "唤醒后所有节点都不可用")
-                    .with_hint("检查网络后切换节点，或等网络恢复再重试。"),
+                &AppError::new("WAKE_UNREACHABLE", "唤醒后所有节点都不可用，已断开")
+                    .with_hint("检查网络或换个节点后再连接。"),
             );
         }
     }
+}
+
+/// 现在连着的还是不是探活开始时那条（配置 id 相同）。
+fn same_connection(state: &AppState, config_id: &str) -> bool {
+    matches!(
+        &state.connection.snapshot().state,
+        ConnectionState::Connected { config_id: current, .. } if current == config_id
+    )
 }
 
 fn report(app: &AppHandle, error: &AppError) {
@@ -190,7 +221,52 @@ mod tests {
             .unwrap();
         state.store.set_active("p1").unwrap();
 
-        assert_eq!(fallback_candidates(&state), vec!["node-a".to_string()]);
+        assert_eq!(
+            fallback_candidates(&state, ""),
+            vec!["node-a".to_string()],
+            "空 id 时退回当前选中的配置"
+        );
+    }
+
+    /// 连着的可能是另一套配置；候选必须按「连的那套」取，否则会把正常连接
+    /// 判成全部不可用。
+    #[test]
+    fn fallback_candidates_follow_the_connected_profile_not_the_active_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::for_tests(dir.path().to_path_buf());
+        for (id, tag) in [("p1", "node-a"), ("p2", "node-b")] {
+            state
+                .store
+                .upsert(&crate::models::Profile {
+                    id: id.into(),
+                    name: id.into(),
+                    source: crate::models::ProfileSource::File {
+                        path: format!("{id}/raw.json"),
+                        name: "test.json".into(),
+                    },
+                    node_count: 1,
+                    last_synced_at: None,
+                    sync_state: crate::models::SyncState::Never,
+                    sync_error: None,
+                    created_at: 0,
+                    kernel_check: crate::models::KernelCheck::Unavailable,
+                    connect_mode: crate::models::ConnectMode::Tun,
+                    traffic_scope: crate::models::TrafficScope::Smart,
+                })
+                .unwrap();
+            state
+                .store
+                .write_raw(
+                    id,
+                    &format!(
+                        r#"{{"outbounds":[{{"type":"vless","tag":"{tag}","server":"a.example.com","server_port":443}},{{"type":"selector","tag":"proxy","outbounds":["{tag}"],"default":"{tag}"}},{{"type":"direct","tag":"direct"}}],"route":{{"final":"proxy"}}}}"#
+                    ),
+                )
+                .unwrap();
+        }
+        state.store.set_active("p1").unwrap();
+
+        assert_eq!(fallback_candidates(&state, "p2"), vec!["node-b".to_string()]);
     }
 
     #[test]
@@ -198,6 +274,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::state::AppState::for_tests(dir.path().to_path_buf());
 
-        assert!(fallback_candidates(&state).is_empty());
+        assert!(fallback_candidates(&state, "").is_empty());
     }
 }

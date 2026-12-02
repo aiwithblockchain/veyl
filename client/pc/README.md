@@ -12,12 +12,12 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 
 - 独立工程：自己的 `package.json`、`src-tauri`、bundle id（`io.github.aiwithblockchain.veyl.cli`）、数据目录；
 - 独立的应用图标：母版为 `src-tauri/icons/source/app-icon.png`，各平台尺寸由 `npm run tauri icon` 生成；
-- **订阅导入**：粘贴 `https://veyl:<令牌>@主机/v1/mobile/profile` 或选本地 sing-box JSON；拉取按 §6.2（Basic 认证、10s/20s 超时、512 KiB 上限、不跟随重定向），401/403/429/5xx 映射成同步状态；启动时与运行期每 60 分钟自动刷新（FR-5），失败保留旧配置并标记，令牌失效后停止自动刷新；
+- **订阅导入**：粘贴 `https://veyl:<令牌>@主机/v1/mobile/profile` 或选本地 sing-box JSON；拉取按 §6.2（Basic 认证、10s/20s 超时、512 KiB 上限、不跟随重定向），401/403/429/5xx 映射成同步状态；启动时与运行期每 60 分钟自动刷新（FR-5），失败保留旧配置并标记，令牌失效后停止自动刷新。选中的文件与已经导入过的那份**逐字节相同**、或粘贴的链接与已导入的那条**是同一个订阅**时，先问一句再导（文件按内容比，改动过就不算重复；订阅按「主机 + 令牌」比，结尾多一个斜杠之类的写法差别不算另一条。反过来说，导入时逐条读钥匙串去比对太慢、还可能弹系统授权框，所以走的是指纹文件）；
 - **配置装配**：按技术设计 §3.2 只改 `inbounds` / `experimental` / `log`，其余字段原样保留；结构校验 + 有内核时跑 `sing-box check`；
 - **持久化**：`profiles.json` 存元数据（不含链接），原始配置与装配预览存 `profiles/<id>/`，均 0600 原子写；令牌进系统钥匙串（debug 默认本地加密文件，可用 `VEYL_CLI_SECRET_BACKEND` 切换）；
 - **界面**：配置列表（同名配置会多带一个创建时间来区分）+ 导入弹层 + 配置详情（节点列表、同步状态、重命名 / 删除 / 刷新）+ 连接台（主按钮、状态 / 节点 / 计时器、实时上/下行速率、流量范围与接管方式、节点卡与测速）+ 设置页；沿用主客户端的 token 与字号。
 
-- **连接**：随包 sing-box 与规则归档、特权组件（macOS 是 helper + LaunchDaemon，Windows 是 LocalSystem 服务 + 命名管道）、连接 / 断开 / 就绪判定 / 状态与计时器、节点热切；
+- **连接**：随包 sing-box 与规则归档、特权组件（macOS 是 helper + LaunchDaemon，Windows 是 LocalSystem 服务 + 命名管道）、连接 / 断开 / 就绪判定 / 状态与计时器、节点热切；连 TUN 时若系统没放行后台助手（「登录项与扩展」里的开关没打开），弹一个引导框直接把人送到系统设置——**启动时、切到 Tun 模式时、连接失败时**三个入口都对齐主客户端，且**不给重试按钮**（开关没打开之前重试还是同一个结果）；只有「压根没装」才照旧报错，免得指错路；
 - **接管方式**：`Tun 模式`（macOS 由 helper 建 utun；Windows 由随包内核用服务投放的 `wintun.dll` 建 Wintun 适配器，服务在启动前负责清掉残留与幽灵设备，让那次创建能成功）与 `Proxy 模式`（以当前用户跑随包内核，设置系统代理）；Proxy 模式带备份、退出还原与崩溃看门狗（`veyl-cli-proxy-guard`；macOS 由用户级 LaunchAgent `com.veyl.cli.proxyguard` 拉起，Windows 是 App 起的 detached 进程加一条登录 RunOnce 兜底），与主客户端互不抢系统代理；
 - **流量范围**：`智能`（服务端分流）与 `全局`（所有流量走当前节点），已连接时用 Clash API 热切、不断流；
 - **节点测速**：随时可测——连接中用现有内核，未连接时临时起一个只带控制口的随包内核（mixed 回环 + Clash API，测完即停）；一次测完所有节点，显示毫秒数或失败（`GET /proxies/{tag}/delay`，4 路并发）；
@@ -62,9 +62,10 @@ bash client/pc/scripts/dev.sh
 
 构建 debug `.app` → 安装到 `/Applications` → 前台启动。可选 `--detach` / `--no-open` / `--kill-existing`。
 
-- 默认 ad-hoc 签名；需要证书时设 `VEYL_CLI_SIGN_IDENTITY`。
-- 日志：`client/pc/build/logs/dev-<时间戳>.log`。
+- 签名身份按证书主体的 OU 自动挑（默认 Team `2XYK8RBB6M`）；没有匹配的证书时退回 ad-hoc——那种构建 TUN 连不上。可用 `VEYL_CLI_SIGN_IDENTITY` 指定。
+- 日志：`client/pc/build/logs/dev-<时间戳>.log`（里面是 **App 自己的输出**，不是构建日志）。
 - 安装目录可用 `VEYL_CLI_INSTALL_DIR` 覆盖。
+- **一次只能跑一个构建**：`dev.sh` 与 `release-dmg.sh` 共用一把锁（`build/build.lock`，目录 + PID，见 `scripts/lib/build-lock.sh`）。两者共用 `target/` 又各自往 bundle 目录里组装 `.app`，同时跑时后一个会失败，而且失败得很没道理（`install` 报 `rename: … No such file or directory`，因为目标目录正被另一个进程整个换掉）。持有者进程不在了就自动接管，所以 `kill -9` 不会留下死锁；`release-dmg.sh` 在签名完 DMG 后就放开——之后只剩公证，它不碰这些目录。
 
 ### 开发（Windows）
 
@@ -114,7 +115,7 @@ pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <�
 client/pc/
   src/                      React 界面（配置列表、连接台、设置）
   src-tauri/                Tauri 工程
-    capabilities/           窗口权限（core:default + dialog:default，文件选择器用后者）
+    capabilities/           窗口权限（core:default + dialog:default，文件选择器用后者；clipboard-manager 只开 allow-write-text，写文本不给读）
     icons/                  应用图标（source/ 为母版）
     src/bin/                特权 helper、代理看门狗、Windows 服务（实现都在 crates/veyl-tun，这里只是注入身份的壳）
     tauri.windows.conf.json Windows 专属打包（把随包运行时落到 App 同级）
@@ -149,4 +150,4 @@ client/pc/
 - 本目录是独立应用：不要从仓库根目录的 `src/`、`src-tauri/` 直接 import；共享只通过仓库内 crate 与复制静态资源。
 - **Windows 发布脚本已提供但未验证**：`release-windows.ps1` 与 `tauri.release-windows.conf.json` 都只在本机做过脚本解析与交叉编译检查，NSIS 打包、Authenticode 校验、安装后布局一次都没在 Windows 上跑过。
 - `node_modules/`、`dist/`、`src-tauri/target/`、`build/` 都不入库。
-- 验证到哪一步：macOS 上 `dev.sh` 的「构建 / 签名 / 安装 / 启动」冒烟在本机复跑通过（装入了 helper / 代理看门狗 / LaunchDaemon / 随包运行时，签名校验通过）；单元测试 `cargo test --lib` 203 条全绿、`cargo check --all-targets` 零告警。`release-dmg.sh` 的完整路径最后一次跑通是 2026-11-25，此后包内容变过（多了代理看门狗、签名改成两段式），**尚未重新验证**。**Windows 侧只有脚本解析与交叉编译检查，没有任何真机证据**——那笔账在 [`docs/windows-verification.md`](docs/windows-verification.md)。首次构建如遇依赖版本问题，只改本目录的 `Cargo.toml` / `package.json`，不要改动主客户端。
+- 验证到哪一步：macOS 上 `dev.sh` 的「构建 / 签名 / 安装 / 启动」冒烟在本机复跑通过（装入了 helper / 代理看门狗 / LaunchDaemon / 随包运行时，签名校验通过）；单元测试 `cargo test --lib` 213 条全绿、`cargo check --all-targets` 零告警。`release-dmg.sh` 的**两条路**都在 2026-12-02 重新跑通（`--current-arch` 出 76 MB、universal 出 84 MB，挂载逐项核对过包内布局）。**Windows 侧只有脚本解析与交叉编译检查，没有任何真机证据**——那笔账在 [`docs/windows-verification.md`](docs/windows-verification.md)。首次构建如遇依赖版本问题，只改本目录的 `Cargo.toml` / `package.json`，不要改动主客户端。

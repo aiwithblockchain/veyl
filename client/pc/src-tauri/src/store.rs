@@ -5,6 +5,7 @@
 //! <root>/profiles.json               # 元数据数组，绝不含 URL 或令牌
 //! <root>/profiles/<id>/profile.json  # 原始 sing-box JSON（重新装配的唯一来源）
 //! <root>/profiles/<id>/runtime.json  # 装配后的预览（M1-B 连接时重新装配）
+//! <root>/profiles/<id>/source.sha256 # 文件导入的来源指纹（查重用，可缺）
 //! ```
 //!
 //! 一切写入都是 0600 原子写。id 只允许 `[A-Za-z0-9-]`，避免被拼成路径穿越。
@@ -21,6 +22,7 @@ use crate::models::Profile;
 pub const PROFILE_LIST_FILE: &str = "profiles.json";
 pub const RAW_FILE: &str = "profile.json";
 pub const RUNTIME_FILE: &str = "runtime.json";
+const SOURCE_HASH_FILE: &str = "source.sha256";
 const PROFILES_DIR: &str = "profiles";
 const LIST_VERSION: u32 = 1;
 
@@ -139,7 +141,13 @@ impl Store {
         let mut file = self.read_file()?;
         file.profiles.retain(|profile| profile.id != id);
         if file.active_id.as_deref() == Some(id) {
-            file.active_id = file.profiles.first().map(|profile| profile.id.clone());
+            // 界面把新加的排在最上面，这里就选最新的那条：删掉当前配置后高亮落在
+            // 列表顶部。按数组顺序取第一条会落到最老的那一行（数组是加入顺序）。
+            file.active_id = file
+                .profiles
+                .iter()
+                .max_by_key(|profile| profile.created_at)
+                .map(|profile| profile.id.clone());
         }
         self.write_file(&file)?;
         fsutil::remove_dir_if_exists(&self.profile_dir(id)?)?;
@@ -189,6 +197,28 @@ impl Store {
         fsutil::remove_file_if_exists(&self.runtime_path(id)?)?;
         Ok(())
     }
+
+    /// 记下文件导入的来源指纹，供下次导入同一份文件时先问一句。
+    ///
+    /// 单独一个文件，不塞进 `Profile`：只为一项比对能力不值得让
+    /// `profiles.json` 换一版结构，而目录本身跟着配置走——删除配置时它一起消失。
+    pub fn write_source_hash(&self, id: &str, hash: &str) -> AppResult<()> {
+        self.prepare_dir(id)?;
+        fsutil::write_private(&self.source_hash_path(id)?, hash.as_bytes())?;
+        Ok(())
+    }
+
+    /// 读不到就当作没有：这是「提示重复」用的辅助信息，不该因为它读不出来
+    /// 就让导入失败。
+    pub fn source_hash(&self, id: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.source_hash_path(id).ok()?).ok()?;
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    fn source_hash_path(&self, id: &str) -> AppResult<PathBuf> {
+        Ok(self.profile_dir(id)?.join(SOURCE_HASH_FILE))
+    }
 }
 
 fn validate_id(id: &str) -> AppResult<()> {
@@ -236,6 +266,24 @@ mod tests {
             connect_mode: crate::models::ConnectMode::Tun,
             traffic_scope: crate::models::TrafficScope::Smart,
         }
+    }
+
+    /// 删掉当前配置后选中最新的一条：界面把新加的排在最上面，高亮该落在那里，
+    /// 而不是落回最老的那一行（数组是加入顺序，最早的在最前）。
+    #[test]
+    fn removing_the_active_profile_selects_the_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+
+        for (id, created) in [("a", 100_i64), ("b", 200), ("c", 300)] {
+            let mut item = profile(id);
+            item.created_at = created;
+            store.upsert(&item).unwrap();
+        }
+        store.set_active("a").unwrap();
+
+        store.remove("a").unwrap();
+        assert_eq!(store.active_id().unwrap().as_deref(), Some("c"));
     }
 
     #[test]

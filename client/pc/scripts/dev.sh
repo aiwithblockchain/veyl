@@ -27,11 +27,17 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_DIR="${VEYL_CLI_INSTALL_DIR:-/Applications}"
+BUILD_DIR="$ROOT/build"
 NO_OPEN=0
 DETACH=0
 KILL_EXISTING=0
 
+# 建锁要早于任何 die()：die 里会还锁，函数得先在。
+# shellcheck source=lib/build-lock.sh
+source "$ROOT/scripts/lib/build-lock.sh"
+
 die() {
+  release_build_lock
   printf '错误：%s\n' "$*" >&2
   exit 1
 }
@@ -125,6 +131,7 @@ printf '== veyl-cli 开发包 ==\n'
 printf '目录：%s\n' "$ROOT"
 printf '安装：%s\n\n' "$APP_DEST"
 
+acquire_build_lock "$BUILD_DIR/build.lock"
 printf '[准备] 随包运行时与规则\n'
 prepare_tun_artifacts || die "准备随包运行时/规则失败"
 CLI_SIGN_ID="${CLI_SIGN_ID:-}"
@@ -180,7 +187,8 @@ cleanup_staging() {
     mv "$BACKUP" "$APP_DEST" 2>/dev/null || true
   fi
 }
-trap cleanup_staging EXIT
+# 这里会顶掉 build-lock.sh 挂的 EXIT 清理，所以要把还锁也接上。
+trap 'cleanup_staging; release_build_lock' EXIT
 
 rm -rf "$STAGING" 2>/dev/null || true
 ditto "$APP_SRC" "$STAGING"
@@ -196,6 +204,7 @@ if ! mv "$STAGING" "$APP_DEST"; then
 fi
 rm -rf "$BACKUP" 2>/dev/null || true
 trap - EXIT
+release_build_lock
 printf '  已安装：%s\n' "$APP_DEST"
 
 # 构建产物被 LaunchServices 注册后，启动台会出现第二个 veyl-cli。
@@ -205,7 +214,7 @@ printf '\n[4/4] 启动\n'
 BIN="$APP_DEST/Contents/MacOS/$EXECUTABLE"
 [ -x "$BIN" ] || die "找不到可执行文件：$BIN"
 
-LOG_DIR="$ROOT/build/logs"
+LOG_DIR="$BUILD_DIR/logs"
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/dev-$(date +%Y%m%d-%H%M%S).log"
 

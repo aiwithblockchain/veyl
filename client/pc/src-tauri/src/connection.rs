@@ -977,7 +977,7 @@ impl ConnectionManager {
                 || self.closing.load(std::sync::atomic::Ordering::SeqCst)
             {
                 return Err(AppError::new("CANCELED", "连接已取消")
-                    .with_hint("再点一次「启动 VPN」即可重连。"));
+                    .with_hint("再点一次「连接」即可重连。"));
             }
             if !alive() {
                 return Err(AppError::new("TUN_EXITED", "内核进程启动后又退出了")
@@ -1004,7 +1004,7 @@ impl ConnectionManager {
                 || self.closing.load(std::sync::atomic::Ordering::SeqCst)
             {
                 return Err(AppError::new("CANCELED", "连接已取消")
-                    .with_hint("再点一次「启动 VPN」即可重连。"));
+                    .with_hint("再点一次「连接」即可重连。"));
             }
             if !matches!(self.session.status(), TunState::Running { .. }) {
                 return Err(AppError::new("TUN_EXITED", "隧道进程启动后又退出了")
