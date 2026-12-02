@@ -7320,12 +7320,21 @@ details[open] > .settings-fold__summary::before {
   border-radius: 999px;
 }
 
-/* 图标态固定 24×24 正圆；文字态（测速中 / 再试一次）仍是胶囊。 */
+/* 图标态固定 24×24 正圆。 */
 .stage-card__actions .stage-probe:has(.stage-probe__icon) {
   width: 24px;
   padding: 0;
   justify-content: center;
   border-radius: 50%;
+}
+
+/* 文字动作（停止测速 / 再试一次）是 ghost 按钮：1px 边框让它在卡片头里看得出能点。
+   禁用的「测速中」只是状态，保持无边框的弱化文字。 */
+.stage-card__actions .stage-probe:not(:has(.stage-probe__icon)):not(:disabled) {
+  padding: 0 10px;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
 }
 
 /* 点击区约 44px 高；横向不再外扩，按钮不会互相盖住。 */
