@@ -8,9 +8,9 @@
   复制到 C:\Program Files\Veyl\、收紧 %ProgramData%\Veyl 的 ACL、
   注册 LocalSystem 自动启动服务并启动。已安装时先停、换二进制、再启动。
 
-  对端认证默认要求客户端有可验证的 Authenticode 签名，**与客户端路径无关**。
-  本机没有签名环境时，可以用编译期开关 VEYL_WIN_ALLOW_UNSIGNED_DEV=1 构建
-  debug 版（默认关闭、仅 debug、每次放行写 warn）；该构建不能用于 W2 验收。
+  对端认证为安装时哈希钉住：--install 把客户端 veyl.exe 的 SHA-256 写入
+  %ProgramData%\Veyl\state\client.sha256，服务端只放行哈希一致的客户端。
+  验证请用 App 的 Tun 流程；--client 调试工具会被哈希鉴权拒绝。
 #>
 param(
   [string]$Binary = (Join-Path $PSScriptRoot "..\..\src-tauri\target\debug\veyl-service.exe"),
@@ -23,6 +23,11 @@ if (-not (Test-Path $Binary)) {
   throw "找不到 $Binary。先在 src-tauri 下执行: cargo build --bin veyl-service"
 }
 
+$Client = Join-Path (Split-Path $Binary) "veyl.exe"
+if (-not (Test-Path $Client)) {
+  throw "找不到 $Client。--install 需要与 veyl-service.exe 同目录的 veyl.exe 来钉住客户端哈希；先在 src-tauri 下执行: cargo build --bin veyl --bin veyl-service"
+}
+
 $cliArgs = @("--install")
 if ($NoStart) { $cliArgs += "--no-start" }
 
@@ -32,10 +37,10 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host ""
-Write-Host "下一步（普通用户 PowerShell，不要用管理员）："
-Write-Host "  & '$env:ProgramFiles\Veyl\veyl-service.exe' --client status"
-Write-Host "  & '$env:ProgramFiles\Veyl\veyl-service.exe' --client ping   # 仅 debug 构建"
-Write-Host "对端认证要求签名：先跑 dev-sign.ps1，或用 VEYL_WIN_ALLOW_UNSIGNED_DEV=1 的 debug 构建"
+Write-Host "Windows TUN 通道鉴权使用安装时钉住的 veyl.exe 哈希（--install 已写入"
+Write-Host "$env:ProgramData\Veyl\state\client.sha256）。"
+Write-Host "本次钉住的是 $Client；请用该目录的开发版 App 验证 Tun，其它副本哈希不同会被拒绝。"
+Write-Host "--client 调试工具会被哈希鉴权拒绝。"
 Write-Host ""
 Write-Host "服务日志：$env:ProgramData\Veyl\logs\service.log"
 Write-Host "失败时先看：sc.exe query VeylService / 事件查看器 → Windows 日志 → 系统"

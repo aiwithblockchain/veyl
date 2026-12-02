@@ -1,6 +1,6 @@
 # 契约：TUN 特权后端
 
-> 契约版本：`1.8.1`
+> 契约版本：`1.9.0`
 > 状态：**已定稿，实现已落地**（2026-11-05 定稿；macOS 已上线，Windows 后端已接入，真机待验收）
 > 定位：`TunBackend` 抽象、请求/回复信封、错误码、快照形状、四条不变式。**只定契约，不含实现。**
 > 上游：[`../tun-privilege-implementation-plan.md`](../tun-privilege-implementation-plan.md)（双平台计划）、[`../tun-privilege.md`](../tun-privilege.md)（macOS 信任模型）、[`../windows-tun.md`](../windows-tun.md)（Windows 设计）、[`../tun-mode.md`](../tun-mode.md)（连接语义与失败处理）
@@ -74,9 +74,11 @@ type TunReply =
 | 承载 | XPC Mach service `com.veyl.helper` | 命名管道 `\\.\pipe\veyl-helper` |
 | 请求编码 | XPC dictionary：`method`（string）、`config`（data，UTF-8 字节） | 长度前缀帧（u32 小端，不含自身 4 字节）+ 与 §1.1 同构的 JSON 对象 |
 | 回复编码 | XPC dictionary：`ok`（bool）、`code` / `message`（string）、`result` 展开为 `pid` / `clash_addr` / `clash_secret` / `since` / `running` / `last_error` / `helper_build` / `helper_version` | 长度前缀帧 + 与 macOS **同名同值**的 JSON 对象 |
-| 服务端验客户端 | 连接建立时由 libxpc 完成：`xpc_connection_set_peer_code_signing_requirement`（anchor + bundle id + Team ID） | 连接后、首次 `ReadFile` 之前：`GetNamedPipeClientProcessId` → 持有进程句柄 → `WinVerifyTrust` 校验发布者与证书指纹（**路径只写日志，不参与判定**） |
+| 服务端验客户端 | 连接建立时由 libxpc 完成：`xpc_connection_set_peer_code_signing_requirement`（anchor + bundle id + Team ID） | 连接后、首次 `ReadFile` 之前：`GetNamedPipeClientProcessId` → 持有进程句柄 → 与服务端记录的钉住 SHA-256 比对（`%ProgramData%\Veyl\state\client.sha256`，安装时由 `--install` 写入） |
 | 客户端验服务端 | 由 launchd 的 Mach 服务命名空间保证：未注册进程无法在系统命名空间占用该名字，连上的必是已注册 helper（可选 `SecCodeCheckValidity` 作纵深防御） | **连接后、发送任何字节之前**：`OpenSCManager` / `OpenService` → `QueryServiceStatusEx` 取 `dwProcessId` → 与 `GetNamedPipeServerProcessId` 比对；服务未运行或 PID 不一致 → 关闭，**不发送配置** |
 | 管道/连接属性 | `MACH_SERVICE` 名字由 App 与 helper 各自常量引用 | `FILE_FLAG_FIRST_PIPE_INSTANCE` + 严格 ACL + `PIPE_REJECT_REMOTE_CLIENTS` |
+
+**注（2026-12-02）**：Windows 的 Authenticode 验签代码保留给 W6，当前不参与准入。
 
 **两端可以做到内容同形**：同一组 `method`、同一段配置文本、同一组回复键、同一套错误码。差异只在承载与对端校验方式，见 §6。
 
@@ -410,15 +412,15 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 
 | | macOS | Windows |
 |---|---|---|
-| 服务端验客户端 | 连接建立时由 libxpc 完成（代码签名要求：`anchor apple generic` + bundle id + Team ID） | 连接后、首次 `ReadFile` 之前：客户端 PID → 持有进程句柄 → Authenticode 发布者 + 证书指纹（**不看路径**） |
+| 服务端验客户端 | 连接建立时由 libxpc 完成（代码签名要求：`anchor apple generic` + bundle id + Team ID） | 连接后、首次 `ReadFile` 之前：客户端 PID → 持有进程句柄 → 镜像 SHA-256 与安装时钉住值比对（**不看路径**；Authenticode 代码保留给 W6，不参与准入） |
 | 客户端验服务端 | 由 launchd 的 Mach 服务命名空间保证：未注册进程无法占用系统命名空间里的该名字 | **发送前**：`QueryServiceStatusEx` 的服务 PID 与 `GetNamedPipeServerProcessId` 比对；不一致或服务未运行 → `peer_unverified`，不发送配置 |
 | 失败表现 | 连接被拒 | 服务端 `DisconnectNamedPipe`；客户端直接关闭 `peer_unverified` |
 
 机制细节见 §1.2。
 
-**信任根是「谁签名谁可信」，不是「谁在哪个目录」。** 客户端路径**不参与**身份判定：Windows 应用按 per-user 安装在 `%LOCALAPPDATA%\Programs\Veyl`，若要求客户端位于 `Program Files\Veyl`，我们自己的 App 会被自己的服务拒绝。客户端镜像路径只用于日志与诊断（`windows-tun.md` §3.2，2026-11-05 更正）。
+**信任根是「谁被安装时钉住谁可信」（原为「谁签名谁可信」），不是「谁在哪个目录」。** 客户端路径**不参与**身份判定：Windows 应用按 per-user 安装在 `%LOCALAPPDATA%\Programs\Veyl`，若要求客户端位于 `Program Files\Veyl`，我们自己的 App 会被自己的服务拒绝。客户端镜像路径只用于日志与诊断（`windows-tun.md` §3.2，2026-11-05 更正；哈希钉住 2026-12-02）。
 
-**路径白名单只约束特权侧自己执行或加载的文件**：服务二进制、`sing-box.exe`、`wintun.dll`、规则归档、staging 与状态目录。一端是「进来的请求」（只看签名），另一端是「自己要读的文件」（必须锁路径），两者不是同一条规则，不要混用。
+**路径白名单只约束特权侧自己执行或加载的文件**：服务二进制、`sing-box.exe`、`wintun.dll`、规则归档、staging 与状态目录。一端是「进来的请求」（只看钉住哈希），另一端是「自己要读的文件」（必须锁路径），两者不是同一条规则，不要混用。
 
 ---
 
@@ -430,7 +432,7 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 |---|---|---|---|---|
 | 1 | 帧 | XPC 自带消息边界 | 字节流，需要长度前缀（u32 小端） | 否（仅此一项涉及编码） |
 | 2 | 连接生命周期 | create → call → release | connect → write → read → disconnect | **是**：都定成「一次连接一问一答」 |
-| 3 | 对端校验（**双向**） | 两侧都由系统兜住：服务端由 libxpc 验签，客户端由 launchd 的服务命名空间保证 | 两侧都要自己写：服务端验客户端签名，客户端把 SCM 的服务 PID 与 `GetNamedPipeServerProcessId` 比对 | 否（机制不同，顺序不变量相同） |
+| 3 | 对端校验（**双向**） | 两侧都由系统兜住：服务端由 libxpc 验签，客户端由 launchd 的服务命名空间保证 | 两侧都要自己写：服务端验客户端镜像哈希（安装时钉住），客户端把 SCM 的服务 PID 与 `GetNamedPipeServerProcessId` 比对 | 否（机制不同，顺序不变量相同） |
 | 4 | 请求内容 | `method` + `config` 文本 | 同左 | **是** |
 | 5 | 回复内容 | 同一组键 | 同左 | **是** |
 | 6 | 配置值 | `interface_name` 留空；`stack: "gvisor"` / `mtu: 9000` | `strict_route` 额外为 `true`，Wintun 由 sing-box 自带；`stack` / `mtu` 同值 | **是**（信封同形，值不同；都过同一份 allowlist） |
@@ -486,13 +488,20 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 
 | # | 风险 | 影响 | 为什么不修 | 可能的收口 |
 |---|---|---|---|---|
-| R1 | **验签与运行镜像之间的 TOCTOU**：`WinVerifyTrust` 验的是路径**当下**的磁盘文件。同用户在进程启动后删掉/改名自己的镜像，换上与我们同一签名者的副本，验签就会对上一份并不在运行的文件通过 | 影响限于「未签名代码借用签名身份连上服务」。服务不向客户端回传任何凭据，配置仍受 allowlist 与固定路径约束，所以拿不到凭据、也读不到别的配置 | 这类攻击的前提是攻击者已能在该用户会话里执行代码，那时它能做的比这更多。根治要读进程内映射的镜像并自行算哈希，还要跨 x64/arm64 各写一遍，成本高于收益 | 从进程句柄读已映射的镜像区段再验；或用受保护进程（`PROTECTED_PROCESS_LIGHT`，需 EV 证书与微软流程）。M5 / W2 真机验证时一并评估 |
-| R2 | **`WTD_REVOKE_NONE` 的吊销语义**：验签不查 CRL/OCSP，已吊销的证书在本地仍会通过 | 证书吊销后，用旧签名签出的副本仍能连上服务，直到我们换证书 | 有意为之：吊销检查要联网，离线时会让 TUN 直接不可用——而 TUN 恰恰常在网络异常时最需要 | 改 `WTD_REVOKE_WHOLECHAIN` 并配缓存式检查；或在服务里内置「接受的最早签名时间」下限 |
+| R1 | **验签与运行镜像之间的 TOCTOU**：`WinVerifyTrust` 验的是路径**当下**的磁盘文件。同用户在进程启动后删掉/改名自己的镜像，换上与我们同一签名者的副本，验签就会对上一份并不在运行的文件通过（2026-12-02 起准入改为哈希钉住，面对同一 TOCTOU：比对的仍是镜像路径当下的磁盘字节，见 `windows-channel-auth-hash.md` §4） | 影响限于「其它代码借用已钉住客户端的字节身份连上服务」。服务不向客户端回传任何凭据，配置仍受 allowlist 与固定路径约束，所以拿不到凭据、也读不到别的配置 | 这类攻击的前提是攻击者已能在该用户会话里执行代码，那时它能做的比这更多。根治要读进程内映射的镜像并自行算哈希，还要跨 x64/arm64 各写一遍，成本高于收益 | 从进程句柄读已映射的镜像区段再验；或用受保护进程（`PROTECTED_PROCESS_LIGHT`，需 EV 证书与微软流程）。M5 / W2 真机验证时一并评估 |
+| R2 | **`WTD_REVOKE_NONE` 的吊销语义**：验签不查 CRL/OCSP，已吊销的证书在本地仍会通过（2026-12-02 起仅适用于保留给 W6 的验签代码，不参与当前准入） | 证书吊销后，用旧签名签出的副本仍能连上服务，直到我们换证书 | 有意为之：吊销检查要联网，离线时会让 TUN 直接不可用——而 TUN 恰恰常在网络异常时最需要 | 改 `WTD_REVOKE_WHOLECHAIN` 并配缓存式检查；或在服务里内置「接受的最早签名时间」下限 |
 | R3 | **客户端验服务端只到进程粒度**：PID 比对挡得住「冒充服务」，挡不住服务进程本身被管理员侧替换 | 无额外暴露：能替换 LocalSystem 服务的本来就是管理员 | 接受。威胁模型里管理员不是防御对象 | — |
 
 macOS 侧没有 R1 / R2：XPC 的对端校验由 libxpc 基于连接上的审计令牌完成，不读路径、不依赖磁盘状态；签名有效性由系统在加载时判定。这也是 §6 第 3 项「机制不同」的实际含义——Windows 自己实现的那一侧，把 macOS 由系统兜住的保证接管过来，也就接管了它的边界。
 
 ## 10. 变更记录
+
+### 1.9.0（2026-12-02，Windows 通道鉴权改为安装时钉住客户端哈希）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §1.2 / §5.4 / §6 第 3 项：Windows 服务端对客户端由 Authenticode 验签改为安装时钉住的 SHA-256 比对（`%ProgramData%\Veyl\state\client.sha256`）；Authenticode 代码保留给 W6，不参与准入；macOS 不变 | 行为变更（仅 Windows 准入机制） | `windows-channel-auth-hash.md`（2026-12-02 已机器验证） |
+| 2 | 本文件版本升到 `1.9.0` | 元数据 | — |
 
 ### 1.8.1（2026-11-27，实现迁移到共享 crate）
 

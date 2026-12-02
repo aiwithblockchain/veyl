@@ -206,13 +206,29 @@ fn client_pin_is_stale() -> bool {
     )
     .ok()
     .and_then(|text| parse_client_pin(&text));
-    let actual = current_client_exe().and_then(|path| file_sha256_hex(&path).ok());
-    !client_pin_matches(pin.as_deref(), actual.as_deref())
+    let actual = current_client_hash();
+    !client_pin_matches(pin.as_deref(), actual)
 }
 
 #[cfg(not(target_os = "windows"))]
 fn client_pin_is_stale() -> bool {
     false
+}
+
+/// 当前客户端镜像的 SHA-256（小写 hex），进程级缓存。
+///
+/// App 运行期间自身镜像不会变：首次计算成功后复用（约 57 MB，只读一次盘）。
+/// 失败（取不到 exe / 哈希出错）**不写缓存**，下次调用重试；由
+/// `client_pin_matches` 按 stale 处理，不会把临时失败钉死到进程结束。
+#[cfg(target_os = "windows")]
+fn current_client_hash() -> Option<&'static str> {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(hash) = CACHE.get() {
+        return Some(hash.as_str());
+    }
+    let hash = current_client_exe().and_then(|path| file_sha256_hex(&path).ok())?;
+    let _ = CACHE.set(hash);
+    CACHE.get().map(String::as_str)
 }
 
 /// 当前客户端镜像：优先进程自身；取不到时退回 sidecar 同目录的 `veyl.exe`。

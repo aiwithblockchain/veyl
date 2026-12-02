@@ -20,7 +20,7 @@
 | 平台门控 | `src-tauri/Cargo.toml` 的 `[[bin]]` 门控、`tun/session.rs`、`tun/backend.rs` | 完成 |
 | 常驻服务 | `src-tauri/src/bin/veyl-service/` | 代码完成，未运行 |
 | 命名管道 / 帧 / ACL | `tun/windows/pipe.rs`、`ipc.rs`、`acl.rs` | 代码完成，未运行 |
-| 对端认证 | `tun/windows/peer.rs`（PID → 句柄 → `WinVerifyTrust`） | 代码完成，只用自签证书试过静态逻辑，未真机 |
+| 对端认证 | `tun/windows/peer.rs`（PID → 句柄 → 镜像 SHA-256 与安装时钉住值比对；2026-12-02 起取代 `WinVerifyTrust`，见 §9.1） | 代码完成，只用自签证书试过静态逻辑，未真机 |
 | TUN 竖切 | `tun/windows/backend.rs`、`runtime.rs`、`process.rs`、`scm.rs` | 代码完成，未运行 |
 | 平台配置差异 | `config/builder.rs`（`198.18.0.1/15`、排除段校验、`strict_route`、`gvisor`、`ipv4_only`） | 完成 |
 | 代理模式 | `src-tauri/src/proxy/windows.rs`、`backup.rs`、`netcfg.rs` | 已存在，CI 有类型检查 |
@@ -38,7 +38,7 @@
 `docs/windows-tun-w3-handover.md` §6 已经列出这些，这里只强调顺序：
 
 1. **服务安装与启动**（`dev-install-service.ps1` → `sc query`）。这是所有后续步骤的前提。
-2. **管道与对端认证**：非管理员客户端能连上；未签名/他签客户端被拒；抢占管道快速失败。
+2. **管道与对端认证**：非管理员客户端能连上；镜像哈希与钉住值不一致的客户端被拒（2026-12-02 起判据为哈希，见 §9.1）；抢占管道快速失败。
 3. **TUN 竖切**：服务 staging `sing-box.exe` + `wintun.dll` → 拉起 → 界面（普通用户）连上 → 出口 IP 改变 → 断开无残留。
 4. **`strict_route` 与其它 VPN / 安全软件共存**：这是最容易在真机上翻车的一条，翻车了先记录现象，不要当场改设计。
 
@@ -81,7 +81,7 @@
 - **TUN 地址必须与排除段不重叠**：Windows 用 `198.18.0.1/15`，而 macOS 用 `172.19.0.1/30` 且排除段里含 `172.16.0.0/12`。两套地址不能互换。生成阶段与服务端各有一道校验，谁改排除表都要过这两道。
 - **`strict_route = true`** 是防泄漏的，代价是与其它 VPN / 安全软件冲突。降级前先有真机证据。
 - **`stack = gvisor`**：纯用户态，和系统网络栈共存问题最少，但性能不如 system 栈。别为了性能随手换。
-- **对端认证只看签名、不看客户端路径**；两侧读写都有超时。这条不要为了「方便调试」放宽。
+- **对端认证只看钉住哈希、不看客户端路径**（Windows，2026-12-02 起；macOS 仍由 XPC 验签）；两侧读写都有超时。这条不要为了「方便调试」放宽。
 - **服务不读任何用户可写路径**（staging 目录固定、文件名按 sha256 命名）。
 
 ---
@@ -287,3 +287,12 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
   `Local\VeylServiceInstall` 命名互斥；同一会话内的两个实例、或安装器与卸载器
   同时改服务时，后到者立即以退出码 5 失败。非提权的卸载父进程**不持有**该互斥
   （它要等待提权子进程，持有会自锁）；真正做事的提权子进程才取锁。
+
+### 9.1 通道鉴权改为哈希钉住（2026-12-02）
+
+因暂不采购代码签名证书，Windows TUN 通道的对端认证由 Authenticode 验签改为**安装时哈希钉住**：
+`veyl-service --install` 把 sidecar 同目录 `veyl.exe` 的 SHA-256 写入
+`%ProgramData%\Veyl\state\client.sha256`（单行 `v1 <64 位小写 hex>`）；服务端在首次读取请求前，
+对管道客户端进程的镜像算 SHA-256 并与该值比对，不一致即断开；`--client` 调试工具因哈希不符会被
+拒绝，验证请用 App 的 Tun 流程。macOS 不变（XPC `set_peer_code_signing_requirement`）。
+设计与边界见 `docs/windows-channel-auth-hash.md`。

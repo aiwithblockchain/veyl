@@ -1,5 +1,10 @@
 # Windows TUN · W3 真机交接与验证清单
 
+> **历史提示（2026-12-02）**：Windows 对端认证已改为**安装时哈希钉住**，见
+> `docs/windows-channel-auth-hash.md`。本文提到的 Authenticode 验签、`VEYL_WIN_ALLOW_UNSIGNED_DEV`
+> 放宽、`veyl-service --client start/status/stop` 等步骤只适用于历史版本；当前服务会拒绝未钉住的
+> 客户端。验证请用 App 的 Tun 流程（当前说明见 `docs/windows-handover.md` §9.1）。
+
 > 日期：2026-11-05
 > 范围：W3 —— `WinPipeBackend`、服务端真正拉起 sing-box、Windows 平台配置差异
 > 契约：`docs/contracts/tun-backend.md` **1.0.6**
