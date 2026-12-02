@@ -1114,7 +1114,35 @@ describe("账号流量（2.79.0）", () => {
     ).toBeNull();
   });
 
-  it("跳过邀请码：本会话不再弹，换账户后恢复", async () => {
+  it("跳过（未勾不再提醒）：下一次点档位还会弹", async () => {
+    window.localStorage.removeItem("veyl.referral.inviteNever.acct_1");
+    const onTopUp = vi.fn(async () => TOPUP);
+    const base: ComponentProps<typeof AccountSurface> = {
+      open: true,
+      bridge: makeBridge(),
+      account: ACCOUNT,
+      wallet: { ...WALLET, referral_used: false },
+      onTopUp,
+      onClose: () => {},
+    };
+    render(<AccountSurface {...base} />);
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    fireEvent.click(screen.getByRole("button", { name: "跳过，直接支付" }));
+
+    // 无码下单 → 等待态；改金额回选择后再点档位，仍然问一次。
+    fireEvent.click(await screen.findByRole("button", { name: "改金额" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(
+      screen.getByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeTruthy();
+    expect(
+      window.localStorage.getItem("veyl.referral.inviteNever.acct_1"),
+    ).toBeNull();
+  });
+
+  it("勾「下次不再提醒」后跳过：本机记住、不再弹，换账户恢复", async () => {
+    window.localStorage.removeItem("veyl.referral.inviteNever.acct_1");
     const onTopUp = vi.fn(async () => TOPUP);
     const base: ComponentProps<typeof AccountSurface> = {
       open: true,
@@ -1127,16 +1155,13 @@ describe("账号流量（2.79.0）", () => {
     const view = render(<AccountSurface {...base} />);
     fireEvent.click(screen.getByRole("button", { name: "充值" }));
     fireEvent.click(screen.getByRole("button", { name: "$6" }));
-    expect(
-      screen.getByRole("dialog", { name: "有好友的邀请码吗？" }),
-    ).toBeTruthy();
-
+    fireEvent.click(screen.getByRole("checkbox", { name: "下次不再提醒" }));
     fireEvent.click(screen.getByRole("button", { name: "跳过，直接支付" }));
     expect(
-      window.sessionStorage.getItem("veyl.referral.inviteSkip.acct_1"),
+      window.localStorage.getItem("veyl.referral.inviteNever.acct_1"),
     ).toBe("1");
 
-    // 无码下单 → 等待态；改金额回选择后再点档位，不再弹。
+    // 改金额回选择后再点档位：不再弹，直接下单。
     fireEvent.click(await screen.findByRole("button", { name: "改金额" }));
     fireEvent.click(screen.getByRole("button", { name: "$6" }));
     expect(
@@ -1156,6 +1181,7 @@ describe("账号流量（2.79.0）", () => {
     expect(
       screen.getByRole("dialog", { name: "有好友的邀请码吗？" }),
     ).toBeTruthy();
+    window.localStorage.removeItem("veyl.referral.inviteNever.acct_1");
   });
 
   it("邀请码对话框打开时按 Esc 只关对话框，账户面板不收", async () => {

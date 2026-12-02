@@ -228,7 +228,7 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 - 两个按钮都是明确动作：跳过＝不带码下单，提交＝带码下单，选完直接进收银台；
 - 无效码：对话框**不关闭**，就地显示错误，可改正后重试或直接跳过；
 - 关对话框（Esc / 关闭）＝不下单；
-- 用户点过「跳过」后，本 App 会话内不再弹（按账户记，重启 App 恢复）——避免反复打扰；
+- 「跳过」默认只影响这一次（下次点金额还问）；勾上「下次不再提醒」再跳过，才按账户记在本机，之后不再弹（重启也保留）——是否被打扰由用户自己决定；
 - 只有 `referral_used === false` 才弹；`true`（用过、开关关闭）与**缺省**（旧 Host / 旧控制面，无法确认）都不弹——避免把码发给不认它的控制面、静默丢奖励；
 - 对话框复用现有 `modal` 样式与焦点陷阱，不新增 CSS。
 
@@ -244,6 +244,7 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 | `referral.dialog.hint` | 付款成功后，你的余额会多 $0.30（够最低档用 1 天）。 | After you pay, you get an extra $0.30 in balance (1 day on the cheapest plan). |
 | `referral.dialog.skip` | 跳过，直接支付 | Skip and pay |
 | `referral.dialog.submit` | 使用邀请码并支付 | Use code and pay |
+| `referral.dialog.neverAsk` | 下次不再提醒 | Don't ask again |
 | `referral.dialog.invalid` | 邀请码无效，请检查后重试。 | That invite code isn't valid. Check it and try again. |
 | `referral.dialog.tooMany` | 操作太频繁，稍后再试。 | Too many attempts. Try again later. |
 | `referral.code.label` | 邀请码 | Invite code |
@@ -273,14 +274,15 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 
 12. 带码提交时 `myServerTopup` 收到 code；不带码只走「跳过」；`referral_used !== false` 时点金额不弹框；
 13. 无效码 → 对话框不关闭、就地提示，可改正或跳过；
-14. 对话框只讲填码人自己的 $0.30，不出现码主的 $2.10。
+14. 对话框只讲填码人自己的 $0.30，不出现码主的 $2.10；
+15. 跳过默认不记忆（下次点金额还弹）；勾「下次不再提醒」后按账户持久化，同账户不再弹。
 
 ---
 
 ## 10. 验收
 
 1. 新账号点金额弹出对话框；填 A 的码 → 付款 $6 → A +$2.10、本人 +$0.30；
-2. 同一账号再充值（或本会话点过跳过）后不再弹；
+2. 同一账号再充值：只点跳过还会弹，勾过「下次不再提醒」才不再弹；
 3. 带码但放弃付款 → 码没被消耗，下次付款仍可领；
 4. 关闭开关 → 不弹，带码也不发。
 

@@ -30,7 +30,7 @@ function renderPanel(
   wallet: MyServerWallet | null = WALLET,
   open = true,
   inviteAvailable?: boolean,
-  onInviteSkipped?: () => void,
+  onInviteSkipped?: (neverAsk: boolean) => void,
 ) {
   return render(
     <MyServerTopUp
@@ -490,7 +490,7 @@ describe("充值面板（账户弹层内嵌）", () => {
     await waitFor(() => expect(onTopUp).toHaveBeenCalledTimes(1));
     expect(onTopUp.mock.calls[0][0]).toBe(600);
     expect(onTopUp.mock.calls[0][1]).toBeUndefined();
-    expect(onInviteSkipped).toHaveBeenCalledTimes(1);
+    expect(onInviteSkipped).toHaveBeenCalledWith(false);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 

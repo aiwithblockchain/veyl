@@ -1095,6 +1095,7 @@ export const en: Record<MessageKey, string> = {
     "After you pay, you get an extra $0.30 in balance (1 day on the cheapest plan).",
   "referral.dialog.skip": "Skip and pay",
   "referral.dialog.submit": "Use code and pay",
+  "referral.dialog.neverAsk": "Don't ask again",
   "referral.dialog.invalid":
     "That invite code isn't valid. Check it and try again.",
   "referral.dialog.tooMany": "Too many attempts. Try again later.",

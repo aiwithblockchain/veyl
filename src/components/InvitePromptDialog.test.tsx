@@ -73,6 +73,11 @@ describe("邀请码小对话框", () => {
       (screen.getByRole("button", { name: "跳过，直接支付" }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
+    expect(
+      (
+        screen.getByRole("checkbox", { name: "下次不再提醒" }) as HTMLInputElement
+      ).disabled,
+    ).toBe(true);
 
     // 提交中不许关：Esc、背景点击、关闭按钮都无效。
     const close = screen.getByRole("button", { name: "关闭" }) as HTMLButtonElement;
@@ -98,9 +103,32 @@ describe("邀请码小对话框", () => {
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("点跳过触发 onSkip", () => {
+  it("点跳过触发 onSkip，默认不带「不再提醒」", () => {
     const { props } = renderDialog();
     fireEvent.click(screen.getByRole("button", { name: "跳过，直接支付" }));
-    expect(props.onSkip).toHaveBeenCalledTimes(1);
+    expect(props.onSkip).toHaveBeenCalledWith(false);
+  });
+
+  it("勾上「下次不再提醒」再跳过，onSkip 带上 true；重开恢复未勾选", () => {
+    const { props, view } = renderDialog();
+    const never = screen.getByRole("checkbox", {
+      name: "下次不再提醒",
+    }) as HTMLInputElement;
+    expect(never.checked).toBe(false);
+
+    fireEvent.click(never);
+    fireEvent.click(screen.getByRole("button", { name: "跳过，直接支付" }));
+    expect(props.onSkip).toHaveBeenCalledWith(true);
+
+    // 关掉再开：记忆由父层决定，弹层自己的勾选回到默认。
+    view.rerender(<InvitePromptDialog {...props} open={false} />);
+    view.rerender(<InvitePromptDialog {...props} open />);
+    expect(
+      (
+        screen.getByRole("checkbox", {
+          name: "下次不再提醒",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false);
   });
 });

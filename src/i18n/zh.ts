@@ -1039,6 +1039,7 @@ export const zh = {
   "referral.dialog.hint": "付款成功后，你的余额会多 $0.30（够最低档用 1 天）。",
   "referral.dialog.skip": "跳过，直接支付",
   "referral.dialog.submit": "使用邀请码并支付",
+  "referral.dialog.neverAsk": "下次不再提醒",
   "referral.dialog.invalid": "邀请码无效，请检查后重试。",
   "referral.dialog.tooMany": "操作太频繁，稍后再试。",
 

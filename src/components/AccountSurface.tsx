@@ -26,35 +26,26 @@ import { IconClose } from "./icons";
 
 const GIB = 1024 ** 3;
 
-/** 邀请码对话框「本会话已跳过」标记：按账户存，换账户重读、登出清除。 */
-function inviteSkipStorageKey(accountId: string): string {
-  return `veyl.referral.inviteSkip.${accountId}`;
+/** 邀请码对话框「下次不再提醒」：按账户记在本机，重启 App 也保留。 */
+function inviteNeverStorageKey(accountId: string): string {
+  return `veyl.referral.inviteNever.${accountId}`;
 }
 
-function readInviteSkip(accountId: string | null | undefined): boolean {
+function readInviteNever(accountId: string | null | undefined): boolean {
   if (!accountId) return false;
   try {
-    return window.sessionStorage.getItem(inviteSkipStorageKey(accountId)) === "1";
+    return window.localStorage.getItem(inviteNeverStorageKey(accountId)) === "1";
   } catch {
     return false;
   }
 }
 
-function writeInviteSkip(accountId: string | null | undefined): void {
+function writeInviteNever(accountId: string | null | undefined): void {
   if (!accountId) return;
   try {
-    window.sessionStorage.setItem(inviteSkipStorageKey(accountId), "1");
+    window.localStorage.setItem(inviteNeverStorageKey(accountId), "1");
   } catch {
-    // 无 sessionStorage 时只影响本实例的记忆，不阻塞流程。
-  }
-}
-
-function clearInviteSkip(accountId: string | null | undefined): void {
-  if (!accountId) return;
-  try {
-    window.sessionStorage.removeItem(inviteSkipStorageKey(accountId));
-  } catch {
-    // 同上。
+    // 无 localStorage 时只影响本实例的记忆，不阻塞流程。
   }
 }
 
@@ -154,9 +145,9 @@ export function AccountSurface({
   const [topupOpen, setTopupOpen] = useState(false);
   /** 邀请码对话框开着时，本层不抢 Esc。 */
   const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
-  /** 本会话点过「跳过」：这个账户不再弹邀请码对话框。 */
-  const [inviteSkipped, setInviteSkipped] = useState(() =>
-    readInviteSkip(account?.account_id),
+  /** 勾过「下次不再提醒」：这个账户不再弹邀请码对话框。 */
+  const [inviteNever, setInviteNever] = useState(() =>
+    readInviteNever(account?.account_id),
   );
   const topupRef = useRef<HTMLDivElement>(null);
   const topupButtonRef = useRef<HTMLButtonElement>(null);
@@ -286,9 +277,9 @@ export function AccountSurface({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, trapPaused, inviteDialogOpen, onClose, topupOpen]);
 
-  // 换账户 / 登出：跳过记忆按新账户重读。
+  // 换账户：不再提醒的标记按新账户重读。
   useEffect(() => {
-    setInviteSkipped(readInviteSkip(account?.account_id));
+    setInviteNever(readInviteNever(account?.account_id));
   }, [account?.account_id]);
 
   // 展开后焦点进第一个档位；收起由 Esc 或主按钮负责送回。
@@ -385,7 +376,6 @@ export function AccountSurface({
     const result = await onLogout();
     setLoggingOut(false);
     if (result.ok) {
-      clearInviteSkip(account?.account_id);
       onClose();
       return;
     }
@@ -666,11 +656,12 @@ export function AccountSurface({
                             wallet={wallet}
                             open={topupOpen}
                             inviteAvailable={
-                              wallet?.referral_used === false && !inviteSkipped
+                              wallet?.referral_used === false && !inviteNever
                             }
-                            onInviteSkipped={() => {
-                              setInviteSkipped(true);
-                              writeInviteSkip(account?.account_id);
+                            onInviteSkipped={(neverAsk) => {
+                              if (!neverAsk) return;
+                              setInviteNever(true);
+                              writeInviteNever(account?.account_id);
                             }}
                             onInviteDialogOpenChange={setInviteDialogOpen}
                             onTopUp={onTopUp}

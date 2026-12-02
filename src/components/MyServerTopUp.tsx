@@ -19,8 +19,8 @@ interface Props {
   open?: boolean;
   /** 充值面板可带邀请码：点档位先弹对话框补码，缺省隐藏。 */
   inviteAvailable?: boolean;
-  /** 对话框里点了「跳过，直接支付」；调用方可用于一次性隐藏入口。 */
-  onInviteSkipped?: () => void;
+  /** 对话框里点了「跳过，直接支付」；勾了「下次不再提醒」时 neverAsk 为 true。 */
+  onInviteSkipped?: (neverAsk: boolean) => void;
   /** 邀请码对话框开关变化；外层据此暂停自己的 Esc 处理。 */
   onInviteDialogOpenChange?: (open: boolean) => void;
 }
@@ -458,11 +458,11 @@ export function MyServerTopUp({
         open={invitePromptCents !== null}
         busy={busy}
         error={inviteError}
-        onSkip={() => {
+        onSkip={(neverAsk) => {
           const cents = invitePromptCents;
           closeInvitePrompt();
           if (cents !== null) {
-            onInviteSkipped?.();
+            onInviteSkipped?.(neverAsk);
             void start(cents);
           }
         }}

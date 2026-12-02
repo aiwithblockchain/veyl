@@ -7,7 +7,8 @@ interface Props {
   open: boolean;
   busy?: boolean;
   error?: "invalid" | "tooMany" | null;
-  onSkip: () => void;
+  /** 跳过时带上用户是否勾了「下次不再提醒」。 */
+  onSkip: (neverAsk: boolean) => void;
   onSubmit: (code: string) => void;
   onClose: () => void;
   /** 输入框内容变化：让父层清掉旧错误。 */
@@ -28,6 +29,8 @@ export function InvitePromptDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [code, setCode] = useState("");
+  /** 跳过时是否连这个账户的入口一起关掉；默认只跳过这一次。 */
+  const [neverAsk, setNeverAsk] = useState(false);
   useFocusTrap(open, dialogRef);
 
   // 排队在 trap 之后：Trap 先把焦点移入，这里再落到输入框上。
@@ -35,6 +38,7 @@ export function InvitePromptDialog({
     if (!open) return;
     inputRef.current?.focus();
     setCode("");
+    setNeverAsk(false);
   }, [open]);
 
   useEffect(() => {
@@ -119,12 +123,21 @@ export function InvitePromptDialog({
                 : t("referral.dialog.tooMany")}
             </p>
           ) : null}
+          <label className="invite-prompt__never">
+            <input
+              type="checkbox"
+              checked={neverAsk}
+              disabled={busy}
+              onChange={(event) => setNeverAsk(event.target.checked)}
+            />
+            <span>{t("referral.dialog.neverAsk")}</span>
+          </label>
           <div className="invite-prompt__actions">
             <button
               type="button"
               className="btn btn--ghost"
               disabled={busy}
-              onClick={onSkip}
+              onClick={() => onSkip(neverAsk)}
             >
               {t("referral.dialog.skip")}
             </button>
