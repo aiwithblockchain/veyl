@@ -126,6 +126,7 @@
   @media (max-width: 700px) {
     .site-head .wrap { flex-wrap: wrap; row-gap: 14px; }
     .site-nav { width: 100%; margin-left: 0; gap: 8px 20px; font-size: 13px; }
+    .site-nav .lang { margin-left: auto; }
   }
   @media (max-width: 420px) {
     .site-nav { gap: 8px 16px; }
@@ -270,6 +271,43 @@
     .cap { padding: 26px 0; border-left: 0; border-top: 1px solid var(--hair); }
     .cap:first-child { padding-top: 0; border-top: 0; }
     .cap:last-child { padding-bottom: 0; }
+  }
+
+  /* own client */
+  .platforms { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
+  .platform {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 0 28px; border-left: 1px solid var(--hair);
+  }
+  .platform:first-child { padding-left: 0; border-left: 0; }
+  .platform:last-child { padding-right: 0; }
+  .platform__name { font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
+  .platform__state { font: 500 11.5px/1.5 var(--mono); color: var(--ink-3); }
+  @media (max-width: 820px) {
+    .platforms { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 0; }
+    .platform { padding: 0 20px; }
+    .platform:nth-child(odd) { padding-left: 0; border-left: 0; }
+    .platform:nth-child(even) { padding-right: 0; }
+  }
+
+  /* free */
+  .free-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }
+  .free-card { display: flex; flex-direction: column; padding: 0 32px; border-left: 1px solid var(--hair); }
+  .free-card:first-child { padding-left: 0; border-left: 0; }
+  .free-card:last-child { padding-right: 0; }
+  .free-card h3 { margin: 0 0 10px; font-size: 20px; line-height: 1.4; font-weight: 600; letter-spacing: -.01em; }
+  .free-card p { margin: 0; color: var(--ink-2); font-size: 15px; line-height: 1.75; text-wrap: pretty; }
+  .free-card .free-warn { margin-top: 12px; color: var(--ink-3); font-size: 13.5px; line-height: 1.7; }
+  .free-card b { font-weight: 600; color: var(--ink); }
+  .free-meta {
+    display: block; margin-top: auto; padding-top: 18px;
+    font: 500 11.5px/1.5 var(--mono); color: var(--ink-3);
+  }
+  @media (max-width: 760px) {
+    .free-grid { grid-template-columns: 1fr; }
+    .free-card { padding: 26px 0; border-left: 0; border-top: 1px solid var(--hair); }
+    .free-card:first-child { padding-top: 0; border-top: 0; }
+    .free-card:last-child { padding-bottom: 0; }
   }
 
   /* mobile */
@@ -430,6 +468,8 @@
     <nav class="site-nav" aria-label="页面导航">
       <a href="#difference">不一样的地方</a>
       <a href="#capabilities">能力</a>
+      <a href="#client">客户端</a>
+      <a href="#free">免费</a>
       <a href="#pricing">价格</a>
       <a href="#download">下载</a>
       <a href="issues.html">问题墙</a>
@@ -539,7 +579,7 @@
   <section class="sec" id="mobile" aria-labelledby="mobile-title">
     <div class="wrap">
       <h2 class="sec__title" id="mobile-title">手机上也能用</h2>
-      <p class="sec__intro">Veyl 不提供手机客户端。桌面端导出<span class="nowrap">导入码</span>，手机上的第三方客户端扫码就能用。</p>
+      <p class="sec__intro">Veyl 的手机客户端还在计划中。现在用桌面端导出<span class="nowrap">导入码</span>，手机上的第三方客户端扫码就能用。</p>
 
       <div class="mobile-grid">
         <div>
@@ -585,6 +625,43 @@
       </div>
 
       <p class="mobile-note">只导出你自己创建的付费节点，免费试用节点不包含。</p>
+    </div>
+  </section>
+
+  <section class="sec" id="client" aria-labelledby="client-title">
+    <div class="wrap">
+      <h2 class="sec__title" id="client-title">还有一个自己的客户端</h2>
+      <p class="sec__intro">veyl-cli 是我们自己的轻量客户端：只做导入配置和连接，登录、购买和 AI 留在主应用里。</p>
+
+      <div class="platforms" role="list" aria-label="veyl-cli 支持的平台">
+        <div class="platform" role="listitem"><span class="platform__name">macOS</span><span class="platform__state">即将推出</span></div>
+        <div class="platform" role="listitem"><span class="platform__name">Windows</span><span class="platform__state">即将推出</span></div>
+        <div class="platform" role="listitem"><span class="platform__name">iOS</span><span class="platform__state">计划中</span></div>
+        <div class="platform" role="listitem"><span class="platform__name">Android</span><span class="platform__state">计划中</span></div>
+      </div>
+
+      <p class="fineprint">导出的是你付费的节点：在桌面端生成订阅链接，粘进 veyl-cli 就能导入；Tun / Proxy 两种接管方式都在。</p>
+    </div>
+  </section>
+
+  <section class="sec" id="free" aria-labelledby="free-title">
+    <div class="wrap">
+      <h2 class="sec__title" id="free-title">不花钱也有两条路</h2>
+      <p class="sec__intro">一条是网上公开的免费节点，一条是把邀请码发给朋友。</p>
+
+      <div class="free-grid">
+        <article class="free-card">
+          <h3>公开免费节点</h3>
+          <p>控制台里可以打开一组网上公开的免费节点：第三方维护的公开列表，整组导入，定时自动更新。开启前要先确认风险，随时能关掉；关掉后这些节点会被删除。</p>
+          <p class="free-warn">这些节点由第三方运营，我们无法审计。运营方能看到你访问的网站——用它们时不要登录账号或付款。</p>
+          <span class="free-meta">设置 › 连接 › 节点刷新</span>
+        </article>
+        <article class="free-card">
+          <h3>邀请码</h3>
+          <p>把你的邀请码发给朋友，朋友充值付款时填入。付款成功后，你得 <b>$2.10</b>（512 MB 档 7 天），朋友得 <b>$0.30</b>（1 天），直接进服务额度。</p>
+          <span class="free-meta">账户 › 我的邀请码</span>
+        </article>
+      </div>
     </div>
   </section>
 
