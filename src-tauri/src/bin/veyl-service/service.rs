@@ -45,6 +45,9 @@ pub fn main() {
             std::process::exit(2);
         }
         Some("--help") | Some("-h") => print_help(),
+        Some("--install") | Some("--uninstall") => {
+            std::process::exit(super::install::run(&args));
+        }
         Some("--service") | None => run_service(),
         Some(other) => {
             eprintln!("未知参数：{other}");
@@ -61,6 +64,8 @@ fn print_help() {
          用法：\n\
            veyl-service                          由 SCM 启动（LocalSystem）\n\
            veyl-service --console                前台运行，开发/验证用\n\
+           veyl-service --install [--no-start]   安装服务（需管理员）\n\
+           veyl-service --uninstall              卸载服务与数据目录（需管理员）\n\
            veyl-service --help"
     );
     #[cfg(debug_assertions)]
@@ -95,7 +100,7 @@ fn run_console() {
     log.info(format!(
         "控制台模式启动，pid={}；管道 {}",
         std::process::id(),
-        super::win::PIPE_NAME
+        super::defaults::PIPE_NAME
     ));
     let server = Arc::new(server::Server::new(log.clone()));
     server.sweep_stale();
@@ -179,7 +184,7 @@ fn run_client(args: &[String]) {
 // ---------------------------------------------------------------------------
 
 fn run_service() {
-    let name = super::win::wide(super::win::SERVICE_NAME);
+    let name = super::win::wide(super::defaults::SERVICE_NAME);
     let mut table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: name.as_ptr() as PWSTR,
@@ -209,7 +214,7 @@ fn run_service() {
 unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     // 必须在注册控制回调之前清停止标志：回调一旦注册，STOP 可能随时到达。
     pipe::reset_stop();
-    let name = super::win::wide(super::win::SERVICE_NAME);
+    let name = super::win::wide(super::defaults::SERVICE_NAME);
     let handle = unsafe {
         RegisterServiceCtrlHandlerExW(
             name.as_ptr(),

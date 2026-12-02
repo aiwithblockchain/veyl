@@ -111,3 +111,64 @@
 1. **代码作者从未在 Windows 上运行过**，所有「通过标准」都还没有实际结果；不要在报告里写「已验证」。
 2. **真机验证由产品负责人执行**，开发侧只提供可复制的命令与判定标准，不远程操作。
 3. **签名证书未确认**，它只阻塞分发（W6），不阻塞实现与真机验证。
+
+---
+
+## 8. W5 第一批：服务自装卸（2026-12-02）
+
+`veyl-service.exe` 自己负责安装与卸载服务，安装器与脚本只是调用方。
+代码在 `src-tauri/src/bin/veyl-service/install.rs`（Windows 调用）与 `plan.rs`
+（参数、路径、幂等与回滚的纯逻辑，macOS 可测）。
+
+### 用法
+
+```
+veyl-service --install              # 需要管理员；装好并启动
+veyl-service --install --no-start   # 需要管理员；只注册，不启动（开发用）
+veyl-service --uninstall            # 需要管理员；停/删服务并清理
+```
+
+- `--install`：复制自身到 `%ProgramFiles%\Veyl\veyl-service.exe`（同目录临时文件 +
+  `MoveFileEx` 原子替换）；创建并收紧 `%ProgramData%\Veyl`（SDDL 写明所有者为
+  Administrators，SYSTEM/Administrators 全控，`logs` 额外给 Users 只读；用 SID，
+  不依赖本地化组名）；注册 `VeylService`（LocalSystem、自动启动，恢复策略同旧脚本）。
+  已存在则先停、换二进制、再启动；原本停着的服务保持停止。
+  失败时只回滚本次创建的东西，并尽力恢复原有服务。
+- `--uninstall`：停服务 → 删服务 → 清理遗留 sing-box（pid + 镜像核对）→
+  等待并尽力删 Wintun 适配器（失败写日志并打印警告，不静默）→
+  删服务二进制与空安装目录 → 删 `%ProgramData%\Veyl`（含日志；reparse point 拒绝删除）。
+  若卸载程序正从安装目录运行，二进制与空目录登记到下次重启时删除。
+
+安装/卸载使用 KnownFolder（`FOLDERID_ProgramFiles` / `FOLDERID_ProgramData`），
+不读可被提权发起方指定的环境变量。注意：本批 `--install` **不投放** `runtime\`
+（sing-box / wintun.dll）与规则集；单独安装后连 TUN 会报 `runtime_missing`，
+运行时投放与规则集属于 W5 第二批。
+
+开发脚本 `dev-install-service.ps1`（保留 `-Binary`、`-NoStart`）与
+`dev-uninstall-service.ps1` 已改成薄封装，实际动作与产品路径一致。
+
+### 退出码
+
+| 码 | 含义 |
+|---|---|
+| 0 | 成功（含「本来就没装」的卸载） |
+| 1 | 未提权 |
+| 2 | 参数错误 |
+| 3 | 操作失败（SCM/复制/删除/启动失败；已按范围回滚） |
+
+### 真机验证清单（管理员 PowerShell）
+
+1. `veyl-service.exe --install` → 退出码 0；`sc query VeylService` 为 `RUNNING`；
+   `(Get-Acl "$env:ProgramData\Veyl").Owner` 是 `BUILTIN\Administrators` 或 `NT AUTHORITY\SYSTEM`。
+2. 再跑一次 `--install` → 幂等，仍为 `RUNNING`，二进制时间戳更新；
+   先 `Stop-Service VeylService` 再 `--install` → 仍为 `Stopped`（不擅自拉起）。
+3. `--uninstall` → 退出码 0；`sc query VeylService` 报服务不存在；
+   `%ProgramFiles%\Veyl` 无 `veyl-service.exe`；`%ProgramData%\Veyl` 已删除。
+   若卸载用的是安装目录里的 exe，二进制要重启后才会消失（PendingFileRenameOperations）。
+4. 普通用户运行 `--install` → 退出码 1，提示需要管理员。
+5. 连过 TUN 后卸载：任务管理器/设备管理器无残留 Wintun 适配器（`tun0`）。
+
+### 不在本批
+
+应用安装器、首次 TUN 的提权触发与分平台文案（第二批）；NSIS 卸载钩子、
+规则集投放与完整残留校验（第三批）。

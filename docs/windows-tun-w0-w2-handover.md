@@ -233,7 +233,7 @@ sc.exe query VeylService
 **先卸载服务，再删证书**（否则服务会拒绝已签名的客户端）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "$repo\scripts\windows\dev-uninstall-service.ps1" -RemoveData
+powershell -ExecutionPolicy Bypass -File "$repo\scripts\windows\dev-uninstall-service.ps1"
 powershell -ExecutionPolicy Bypass -File "$repo\scripts\windows\dev-sign.ps1" -Remove
 ```
 
