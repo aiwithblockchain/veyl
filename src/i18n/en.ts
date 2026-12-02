@@ -909,6 +909,19 @@ export const en: Record<MessageKey, string> = {
     "Couldn't open System Settings. Open System Settings › General › Login Items & Extensions manually.",
   "helper.openSettings": "Open System Settings",
 
+  // Background service permission (Windows)
+  "helper.win.title": "Administrator permission required",
+  "helper.win.body":
+    "Tun mode relies on Veyl's background service. Windows will ask for administrator permission once during installation.",
+  "helper.win.install": "Install as administrator",
+  "helper.win.installing": "Installing…",
+  "helper.win.cancelled": "Cancelled — you can try again.",
+  "helper.win.installFailed": "Installation failed. Try again.",
+  "helper.win.installFailedCode":
+    "Installation failed (exitCode {code}). Try again.",
+  "helper.win.notRunning":
+    "The service is installed but not running. Try again, or restart your computer.",
+
   // Fixed questions the UI sends to the AI on the user's behalf
   "assistant.prompt.serverFailure":
     "This server failed to create. Read the structured failure information, explain which step failed and whether it can be retried, and give me exactly one action I can click. Don't guess, and don't ask me to upload logs.",

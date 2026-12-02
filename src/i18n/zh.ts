@@ -866,6 +866,17 @@ export const zh = {
   "helper.error": "没能打开系统设置，请手动打开「系统设置 › 通用 › 登录项与扩展」。",
   "helper.openSettings": "打开系统设置",
 
+  // 后台服务授权（Windows）
+  "helper.win.title": "需要管理员授权",
+  "helper.win.body":
+    "Tun 模式依赖 Veyl 的后台服务。安装时 Windows 会请求一次管理员权限。",
+  "helper.win.install": "以管理员身份安装",
+  "helper.win.installing": "正在安装…",
+  "helper.win.cancelled": "已取消，可以再试一次。",
+  "helper.win.installFailed": "安装失败，请再试一次。",
+  "helper.win.installFailedCode": "安装失败（exitCode {code}），请再试一次。",
+  "helper.win.notRunning": "服务已安装但没有运行，请重试或重启电脑后再试。",
+
   // 界面代用户发给 AI 的固定问题
   "assistant.prompt.serverFailure":
     "这台服务器创建失败了。请读取这次失败的结构化信息，说明卡在哪一步、能不能重试，只给一个我能点的动作，不要猜，也不要让我上传日志。",

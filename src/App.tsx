@@ -2075,11 +2075,14 @@ export default function App() {
     }
   };
 
-  const handleVpnStart = (): Promise<boolean> => {
+  const handleVpnStart = (options?: {
+    /** 装完后台服务后的自动重试：只重试一次，再失败按普通错误显示。 */
+    retryOnly?: boolean;
+  }): Promise<boolean> => {
     lastActionRef.current = { id: "client.primary" };
     stoppingRef.current = false;
     return vpn.start().then((result) => {
-      if (!result.ok && isHelperPermissionReason(result.reason)) {
+      if (!result.ok && !options?.retryOnly && isHelperPermissionReason(result.reason)) {
         setHelperGuideOpen(true);
         return false;
       }
@@ -3617,9 +3620,15 @@ export default function App() {
       />
 
       <HelperPermissionDialog
+        bridge={bridge}
         open={helperGuideOpen}
         onClose={() => setHelperGuideOpen(false)}
         onOpenSettings={() => bridge.tunHelperOpenSettings()}
+        onInstalled={() => {
+          setHelperGuideOpen(false);
+          // 后台服务装好后自动重试一次；再失败按普通错误显示，不再弹引导。
+          void handleVpnStart({ retryOnly: true });
+        }}
       />
 
       <AiRequiredDialog

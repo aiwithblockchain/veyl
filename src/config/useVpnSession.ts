@@ -181,11 +181,24 @@ function isHelperAdminFailure(error: unknown): boolean {
 }
 
 /**
- * `helper_missing` 只在一种情况下值得引导：后台助手已注册、等用户在系统设置里批准。
+ * `helper_missing` 只在一种情况下值得引导：
+ * macOS 是后台助手已注册、等用户在系统设置里批准；
+ * Windows 是后台服务未安装或未运行，需要管理员权限装一次。
  * 读不到状态按否处理；文件校验失败只能重装，也不弹授权引导。
  */
 async function helperAwaitingApproval(bridge: AgentBridge): Promise<boolean> {
+  let platform: string | null = null;
   try {
+    platform = await bridge.osPlatform();
+  } catch {
+    // 取不到平台（旧 Host 没有这条命令）：按 macOS 的旧判断继续，别把引导丢掉。
+    platform = null;
+  }
+  try {
+    if (platform === "windows") {
+      const status = await bridge.tunServiceStatus();
+      return !status.installed || !status.running;
+    }
     const info = await bridge.tunHelperInfo();
     return info.registration === "requires_approval" && info.state !== "file_invalid";
   } catch {

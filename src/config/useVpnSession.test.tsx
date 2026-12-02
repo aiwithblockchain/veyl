@@ -396,6 +396,8 @@ function makeStartBridge(
       needsAdminRestart: needsAdmin,
       registration: "enabled" as const,
     })),
+    osPlatform: vi.fn(async () => "macos" as const),
+    tunServiceStatus: vi.fn(async () => ({ installed: true, running: true })),
   } as unknown as AgentBridge;
 }
 
@@ -662,6 +664,102 @@ describe("连接前告知后台组件授权", () => {
     expect(result_?.ok).toBe(false);
     expect(result_?.reason).toBe("helper_missing");
     expect(isHelperPermissionReason(result_?.reason)).toBe(false);
+  });
+
+  it("Windows：后台服务未运行也切成授权引导", async () => {
+    const bridge = makeStartBridge("tun", {
+      runtimeStart: async () => {
+        throw {
+          code: "PRECONDITION_FAILED",
+          message: "安装后台助手失败",
+          details: { reason: "helper_missing" },
+        };
+      },
+    });
+    (bridge as unknown as { osPlatform: unknown }).osPlatform = vi.fn(
+      async () => "windows",
+    );
+    (bridge as unknown as { tunServiceStatus: unknown }).tunServiceStatus = vi.fn(
+      async () => ({ installed: true, running: false }),
+    );
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.activeConfig).not.toBeNull());
+
+    let result_: ActionResult | undefined;
+    await act(async () => {
+      result_ = await result.current.start();
+    });
+
+    expect(result_).toEqual({ ok: false, reason: "helper_requires_approval" });
+    expect(bridge.tunServiceStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("取不到平台：回退 macOS 的注册判断，引导不丢", async () => {
+    const bridge = makeStartBridge("tun", {
+      runtimeStart: async () => {
+        throw {
+          code: "PRECONDITION_FAILED",
+          message: "安装后台助手失败",
+          details: { reason: "helper_missing" },
+        };
+      },
+    });
+    (bridge as unknown as { osPlatform: unknown }).osPlatform = vi.fn(
+      async () => {
+        throw { code: "INTERNAL", message: "unknown command os_platform" };
+      },
+    );
+    (bridge as unknown as { tunHelperInfo: unknown }).tunHelperInfo = vi.fn(
+      async () => ({
+        runningBuild: null,
+        expectedBuild: "2026.11.1",
+        stale: false,
+        state: "not_running" as const,
+        needsAdminRestart: false,
+        registration: "requires_approval" as const,
+      }),
+    );
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.activeConfig).not.toBeNull());
+
+    let result_: ActionResult | undefined;
+    await act(async () => {
+      result_ = await result.current.start();
+    });
+
+    expect(result_).toEqual({ ok: false, reason: "helper_requires_approval" });
+  });
+
+  it("Windows：服务状态查询失败按普通错误，不弹引导", async () => {
+    const bridge = makeStartBridge("tun", {
+      runtimeStart: async () => {
+        throw {
+          code: "PRECONDITION_FAILED",
+          message: "安装后台助手失败",
+          details: { reason: "helper_missing" },
+        };
+      },
+    });
+    (bridge as unknown as { osPlatform: unknown }).osPlatform = vi.fn(
+      async () => "windows",
+    );
+    (bridge as unknown as { tunServiceStatus: unknown }).tunServiceStatus = vi.fn(
+      async () => {
+        throw { code: "INTERNAL", message: "状态查询不可用" };
+      },
+    );
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.activeConfig).not.toBeNull());
+
+    let result_: ActionResult | undefined;
+    await act(async () => {
+      result_ = await result.current.start();
+    });
+
+    expect(result_?.ok).toBe(false);
+    expect(result_?.reason).toBe("helper_missing");
+    expect(isHelperPermissionReason(result_?.reason)).toBe(false);
+    expect(result_?.message).toContain("安装后台助手失败");
   });
 });
 
