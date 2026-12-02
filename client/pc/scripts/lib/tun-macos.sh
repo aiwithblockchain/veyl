@@ -125,6 +125,9 @@ assemble_tun_bundle() {
   mkdir -p "$app/Contents/Library/LaunchDaemons" "$app/Contents/Resources/runtime"
   install -m 755 "$helper" "$app/Contents/MacOS/$CLI_HELPER_NAME" || return 1
   install -m 755 "$guard" "$app/Contents/MacOS/$CLI_GUARD_NAME" || return 1
+  # Tauri 会把工程里所有 [[bin]] 都拷进 Contents/MacOS。veyl-cli-service 是 Windows 专用
+  # 的空壳（在这边只会打印一行「这个平台没有 Windows 特权服务」就退出），不该进 Mac 包。
+  rm -f "$app/Contents/MacOS/veyl-cli-service"
   install -m 644 "$CLI_RESOURCES/launchd/$CLI_PLIST_NAME" \
     "$app/Contents/Library/LaunchDaemons/$CLI_PLIST_NAME" || return 1
   install -m 755 "$CLI_RUNTIME" "$app/Contents/Resources/runtime/sing-box" || return 1
