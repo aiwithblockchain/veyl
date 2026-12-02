@@ -49,9 +49,13 @@ impl ProxyBackend for WindowsProxy {
             .map_err(|error| format!("写 ProxyEnable 失败：{error}"))?;
         key.set_value("ProxyServer", &format!("127.0.0.1:{port}"))
             .map_err(|error| format!("写 ProxyServer 失败：{error}"))?;
-        // PAC 压过手动代理：不清掉它，上面写进去的端点等于没写。
-        if let Err(error) = key.delete_value("AutoConfigURL") {
-            log::warn!("清 AutoConfigURL 失败（PAC 可能会盖住我们的代理）：{error}");
+        // PAC 压过手动代理：不清掉它，上面写进去的端点等于没写。删失败不能咽下去，
+        // 否则就退回「界面显示已连接、流量却没走我们」的静默状态。
+        match key.delete_value("AutoConfigURL") {
+            Ok(()) => {}
+            // 本来就没有 PAC 是最常见的情况，不算失败。
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("清 AutoConfigURL 失败（PAC 会盖住我们的代理）：{error}")),
         }
         notify_settings_changed();
         Ok(())
@@ -104,6 +108,9 @@ impl ProxyBackend for WindowsProxy {
     /// 一个永远连不上、也解释不通的状态里（macOS 上撞到过同一条路径）。
     fn clear_stale_endpoints(&self) -> Result<usize, String> {
         let key = open()?;
+        // 这里读失败一律当「不是我们的」处理：与 `capture` 的严格口径**故意不同**。
+        // capture 要把值记下来供还原，读错就必须中止；这里只是在找残留，认不出来
+        // 就什么都不动——少清一次不会坏事，清错一次会动到用户的设置。
         let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
         if enabled == 0 {
             return Ok(0);
