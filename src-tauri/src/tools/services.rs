@@ -7350,8 +7350,13 @@ impl VpnToolServices for WiredServices {
         // 这段空档里绑进来的节点会被紧接着的启动渲染带上。不放行的话，客户端在这次
         // 切换里的那次绑会被拒，之后连接一直不空闲，节点只能等下一次断开才重绑，
         // 界面就停在「重新连接后可用」（2026-12-02 切 TUN→Proxy 实测）。
+        // 用缓存口径（`status_cached`）：`status()` 在缓存过期时会做最长 10 秒的后端探测，
+        // 绑定路径不能因此变慢；粗判偏保守，最坏退回「等下一次断开」的老行为。
         let pool_is_quiet = matches!(runtime.state, crate::runtime::RuntimeState::Idle)
-            && matches!(self.tun.status(), crate::tun::session::TunState::Stopped);
+            && matches!(
+                self.tun.status_cached(),
+                crate::tun::session::TunState::Stopped
+            );
         // 同一套配置正在切换接管方式：两边一起改池子会让「界面看到的」与「正在起的」分叉。
         // 已经有一套配置时先拿守卫；空库没有可冲突的切换，懒创建之后再补拿。
         let existing_global = {
