@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 import {
   settingsApi,
   toCommandError,
   type CommandError,
+  type ConnectionSnapshot,
   type LogFile,
   type LogSource,
   type SettingsInfo,
@@ -40,26 +42,34 @@ function formatTime(millis: number): string {
 }
 
 type Props = {
-  /** 从「查看日志」进来时直接展开日志区，并选中最近的一份。 */
+  /** 从「查看日志」进来时预先选中内核那一份；平时不替用户挑。 */
   focusLogs?: boolean;
+  /**
+   * 当前连接快照。本机代理地址由它带进来：Proxy 模式连上之前端口还没定，
+   * 所以这一段只在连上、且拿到了地址时出现。
+   */
+  connection?: ConnectionSnapshot | null;
 };
 
-export function Settings({ focusLogs = false }: Props) {
+export function Settings({ focusLogs = false, connection = null }: Props) {
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   const [logs, setLogs] = useState<LogFile[]>([]);
   const [selected, setSelected] = useState<LogFile | null>(null);
   const [tail, setTail] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<CommandError | null>(null);
+  /** 刚复制过：按钮上给两秒回执，免得用户不确定按到没有。 */
+  const [copied, setCopied] = useState(false);
 
   const loadLogs = useCallback(async (prefer?: LogSource) => {
     try {
       const files = await settingsApi.logs();
       setLogs(files);
-      const wanted =
-        (prefer
-          ? files.find((file) => file.source === prefer)
-          : undefined) ?? files[0] ?? null;
+      // 不自动替用户挑一份：内核日志里有节点服务器地址和连接目标，进设置页就把它
+      // 贴出来不合适。只有「查看日志」那条路（prefer）才预先选中。
+      const wanted = prefer
+        ? files.find((file) => file.source === prefer) ?? null
+        : null;
       setSelected(wanted);
       setTail(wanted ? await settingsApi.tail(wanted.source, wanted.name) : []);
       setError(null);
@@ -129,6 +139,18 @@ export function Settings({ focusLogs = false }: Props) {
     }
   };
 
+  const copyProxyAddress = async () => {
+    const address = connection?.proxy_endpoint;
+    if (!address) return;
+    try {
+      await writeText(address);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch (failure) {
+      setError(await toCommandError(failure));
+    }
+  };
+
   return (
     <section className="settings" aria-label="设置">
       <h1 className="settings__title">设置</h1>
@@ -176,6 +198,33 @@ export function Settings({ focusLogs = false }: Props) {
           </label>
         </div>
       </div>
+
+      {connection?.proxy_endpoint ? (
+        <div className="settings__section">
+          <h2 className="settings__heading">连接</h2>
+          <div className="settings__row">
+            <div>
+              <div className="settings__label">本机代理地址</div>
+              <p className="settings__note">
+                系统代理已经指向这里；不认系统代理的工具（部分命令行程序）
+                要手动填这个地址。
+              </p>
+            </div>
+            <div className="settings__value-row">
+              <span className="settings__value num">
+                {connection.proxy_endpoint}
+              </span>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void copyProxyAddress()}
+              >
+                {copied ? "已复制" : "复制"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div className="settings__section">
         <div className="settings__section-head">
@@ -227,9 +276,13 @@ export function Settings({ focusLogs = false }: Props) {
                 发给别人前先确认。
               </p>
             ) : null}
-            <pre className="logs__view num" aria-label="日志内容">
-              {tail.length ? tail.join("\n") : "（这个文件是空的）"}
-            </pre>
+            {selected ? (
+              <pre className="logs__view num" aria-label="日志内容">
+                {tail.length ? tail.join("\n") : "（这个文件是空的）"}
+              </pre>
+            ) : (
+              <p className="settings__note">选一份日志看内容。</p>
+            )}
           </>
         )}
       </div>

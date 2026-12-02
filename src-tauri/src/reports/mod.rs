@@ -286,6 +286,7 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn restrict_dir(dir: &Path) {
     #[cfg(unix)]
     {
@@ -413,7 +414,7 @@ fn log_sources(data_dir: &Path) -> Vec<LogSource> {
             path: helper_dir.join("sing-box.log"),
         });
     }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = &helper_dir;
     }

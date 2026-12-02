@@ -4,7 +4,9 @@
 //! 退出流程严格按序：撤系统代理并校验 → 停运行时 → 删明文配置 → 退出。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 

@@ -3,3 +3,7 @@
 # 与仓库根对 src-tauri/resources/{runtime,rules} 的处理保持一致：只入库许可证与来源说明。
 src-tauri/resources/runtime/*
 src-tauri/resources/rules/*.tar.zst
+
+# externalBin 暂存目录：发布脚本把 [[bin]] 产物按 <名字>-<三元组>.exe 放到这里，
+# tauri.release-windows.conf.json 的 bundle.externalBin 指过来（见 scripts/release-windows.ps1）。
+src-tauri/binaries/

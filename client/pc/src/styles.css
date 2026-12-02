@@ -772,6 +772,32 @@ input {
   margin-top: 8px;
 }
 
+/* 只有右侧按钮的那种弹层（引导类）：把按钮推到底。 */
+.dialog__actions--end {
+  justify-content: flex-end;
+}
+
+/* ---- 导入前的重复确认：整块替掉表单，屏上只留一个主按钮 ---- */
+
+.dialog__confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.dialog__confirm-text {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.dialog__confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* ---- 左栏行内编辑与删除确认 ---- */
 
 .profile-row {
@@ -1063,6 +1089,18 @@ input {
   line-height: 1.5;
   margin: 4px 0 0;
   max-width: 56ch;
+}
+
+.settings__value {
+  font-size: 13px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.settings__value-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* 开关：描边式，选中只加深描边与滑钮颜色，不做大块实心填充（主按钮色留给主按钮）。 */

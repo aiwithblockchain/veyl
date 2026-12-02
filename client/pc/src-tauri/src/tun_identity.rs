@@ -30,10 +30,12 @@ pub fn build() -> Identity {
         tun_address_windows: crate::platform::TUN_ADDRESS_WINDOWS,
         runtime_sha256: env!("VEYL_RUNTIME_SHA256"),
         rules_archive_sha256: env!("VEYL_RULES_ARCHIVE_SHA256"),
-        wintun_sha256: "",
-        win_cert_thumbprints: None,
-        win_publisher: None,
-        win_allow_unsigned_dev: None,
+        wintun_sha256: env!("VEYL_WINTUN_SHA256"),
+        // 对端签名策略：由发布脚本注入。**不设就是失败关闭**——release 构建里
+        // 服务会拒绝包括本客户端在内的所有连接（见 veyl-tun 的 windows/peer.rs）。
+        win_cert_thumbprints: option_env!("VEYL_WIN_CERT_THUMBPRINTS"),
+        win_publisher: option_env!("VEYL_WIN_PUBLISHER"),
+        win_allow_unsigned_dev: option_env!("VEYL_WIN_ALLOW_UNSIGNED_DEV"),
     }
 }
 
@@ -59,7 +61,11 @@ mod tests {
         assert_eq!(id.daemon_plist, "com.veyl.cli.helper.plist");
         assert_eq!(id.trust_root, "/Library/Application Support/veyl-cli");
         assert_eq!(id.pipe_name, r"\\.\pipe\veyl-cli-helper");
+        // 这三个同时写死在 scripts/windows/dev-install-service.ps1 里——PowerShell
+        // 读不到 Rust 侧的身份，只能各写一份。改一边就必须改另一边，所以在这里锁死，
+        // 漂移会在测试里炸，而不是等到真机上「服务起不来 / App 找不到服务」。
         assert_eq!(id.service_name, "VeylCliService");
+        assert_eq!(id.service_display_name, "veyl-cli Privileged Service");
         assert_eq!(id.install_dir_name, "veyl-cli");
         assert_eq!(id.data_dir_name, ".veyl-cli");
         assert_eq!(id.dns_forwarder_ip, "127.0.0.2");

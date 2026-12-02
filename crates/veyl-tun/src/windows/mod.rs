@@ -1,7 +1,10 @@
 //! Windows 特权通道：命名管道 + 客户端进程校验。
 //!
 //! 主程序（普通用户）与服务（LocalSystem）共用这里的线协议与路径规则；
-//! 服务端入口在 `src/bin/veyl-service/`。
+//! 服务端实现就在本目录（`server.rs` 请求分发、`service.rs` 的 SCM 入口），
+//! 各 APP 的服务二进制只是一层壳：注入自己的身份，再调
+//! [`service::main`]。放在这里而不是各 APP 里，是因为这份代码一行 APP 专属
+//! 逻辑都没有（身份全从 [`crate::identity`] 取），两份拷贝只会各自漂移。
 //!
 //! 与 macOS 的 XPC 通道没有任何可复用代码，但四条原则相同：
 //! 请求里没有路径、配置走 allowlist、先验对端再读消息、失败关闭。
@@ -17,6 +20,8 @@ pub mod process;
 pub mod proxy;
 pub mod runtime;
 pub mod scm;
+pub mod server;
+pub mod service;
 // 只有服务端在 `start` 前用；主程序编译这份模块时是死代码。
 #[allow(dead_code)]
 pub mod wintun;

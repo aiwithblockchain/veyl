@@ -242,6 +242,7 @@ pub async fn install_tun_service(app: tauri::AppHandle) -> Result<Value, Value> 
 /// UAC 框挂在 App 主窗口上；拿不到就保持 null，不阻断安装。
 #[cfg(target_os = "windows")]
 fn main_window_handle(app: &tauri::AppHandle) -> isize {
+    use tauri::Manager;
     app.get_webview_window("main")
         .and_then(|window| window.hwnd().ok())
         .map(|hwnd| hwnd.0 as isize)

@@ -75,6 +75,8 @@ pub struct ServiceState {
     pub running: bool,
 }
 
+// 生产安装流程在 install.rs 里内联了相同的判断；这两个只被本文件的单测使用。
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallPlan {
     /// 没有同名服务：新建。
@@ -83,6 +85,7 @@ pub enum InstallPlan {
     Replace,
 }
 
+#[cfg(test)]
 pub fn plan_install(state: ServiceState) -> InstallPlan {
     if state.installed {
         InstallPlan::Replace
@@ -112,6 +115,13 @@ pub fn rollback(target_existed: bool, created_service: bool) -> Rollback {
         remove_binary: !target_existed,
         delete_service: created_service,
     }
+}
+
+/// `MoveFileExW(REPLACE_EXISTING)` 的重试判定：服务进程还没完全退出时，
+/// 内核仍引用旧映像，替换会短暂返回「拒绝访问」(5) 或「共享冲突」(32)。
+/// 只有这两个错误值得退避重试；其余错误重试也不会变。
+pub fn replace_retryable(code: u32) -> bool {
+    matches!(code, 5 | 32)
 }
 
 #[cfg(test)]
@@ -256,6 +266,16 @@ mod tests {
         let existing_service_kept = rollback(true, true);
         assert!(!existing_service_kept.remove_binary);
         assert!(existing_service_kept.delete_service);
+    }
+
+    #[test]
+    fn replace_retries_only_access_denied_and_sharing_violation() {
+        for code in [5u32, 32] {
+            assert!(replace_retryable(code), "Win32 {code} 应可重试");
+        }
+        for code in [0u32, 2, 3, 6, 87, 123] {
+            assert!(!replace_retryable(code), "Win32 {code} 不应重试");
+        }
     }
 
     #[test]

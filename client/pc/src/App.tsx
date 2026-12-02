@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   api,
   connectionApi,
+  settingsApi,
   toCommandError,
   type CommandError,
   type ConnectionSnapshot,
@@ -15,10 +16,37 @@ import {
   type TrafficScope,
 } from "./api";
 import { ErrorNote } from "./components/ErrorNote";
+import { HelperPermissionDialog } from "./components/HelperPermissionDialog";
 import { ImportDialog } from "./components/ImportDialog";
 import { ProfileDetail as DetailView } from "./components/ProfileDetail";
 import { ProfileList } from "./components/ProfileList";
 import { Settings } from "./components/Settings";
+
+/**
+ * 列表按创建时间倒序：新加入的排最上面。
+ *
+ * 存储里是按加入顺序追加的（早的在前），排序放在这里而不是存储层：重命名、
+ * 刷新、切换接管方式都不动 `created_at`，所以行不会因为改个名字就跳位置。
+ */
+function newestFirst(list: Profile[]): Profile[] {
+  return [...list].sort((a, b) => b.created_at - a.created_at);
+}
+
+/**
+ * 这次连接失败，是不是「后台助手没被系统放行」。
+ *
+ * `HELPER_MISSING` 有两种可能——压根没装，或者装了在等用户批准——所以要再查一次
+ * 注册状态；只有确实在等批准才把人往系统设置引，否则会指错路。
+ */
+async function helperNeedsPermission(error: CommandError): Promise<boolean> {
+  if (error.code === "TUN_DENIED") return true;
+  if (error.code !== "HELPER_MISSING") return false;
+  try {
+    return (await settingsApi.get()).helper_status === "requires_approval";
+  } catch {
+    return false;
+  }
+}
 
 export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -32,6 +60,8 @@ export default function App() {
   const [importing, setImporting] = useState(false);
   const [view, setView] = useState<"config" | "settings">("config");
   const [focusLogs, setFocusLogs] = useState(false);
+  /** 后台助手被系统拦下时弹的引导框。 */
+  const [helperGuideOpen, setHelperGuideOpen] = useState(false);
   // 打开导入弹层的那个按钮：关闭（Esc / 取消 / 导入成功）后把焦点还回去。
   const importTrigger = useRef<HTMLElement | null>(null);
 
@@ -62,7 +92,8 @@ export default function App() {
 
   const reload = useCallback(async (preferId?: string | null) => {
     try {
-      const [list, active] = await Promise.all([api.list(), api.active()]);
+      const [raw, active] = await Promise.all([api.list(), api.active()]);
+      const list = newestFirst(raw);
       setProfiles(list);
       const target = preferId ?? active ?? list[0]?.id ?? null;
       setActiveId(target);
@@ -159,7 +190,7 @@ export default function App() {
       if (id === activeId) {
         await reload(id);
       } else {
-        setProfiles(await api.list());
+        setProfiles(newestFirst(await api.list()));
       }
     } catch (failure) {
       setError(await toCommandError(failure));
@@ -181,6 +212,36 @@ export default function App() {
     }
   };
 
+  /**
+   * 切到 Tun 模式前、启动时各用一次的预查：只有「装着在等批准」才弹引导。
+   *
+   * 未注册 / 找不到 / 不支持都照常放行——注册发生在连接路径里，那时系统设置里
+   * 还没有可批准的东西，拦下来只会把人导向一个空列表。
+   */
+  const helperAwaitingApproval = useCallback(async (): Promise<boolean> => {
+    try {
+      const info = await settingsApi.get();
+      if (info.helper_status !== "requires_approval") return false;
+      setHelperGuideOpen(true);
+      return true;
+    } catch {
+      // 查不到就不拦：预查是锦上添花，不能因为它挡住正常操作。
+      return false;
+    }
+  }, []);
+
+  // 启动预查：当前这套已经是 Tun 模式时，只在「等批准」时弹一次引导。整个会话
+  // 只查一次——用户在引导之外另有安排时，不该每次刷新都被拦一遍。
+  const startupHelperCheckedRef = useRef(false);
+  useEffect(() => {
+    if (startupHelperCheckedRef.current) return;
+    const mode = detail?.profile.connect_mode;
+    if (!mode) return;
+    startupHelperCheckedRef.current = true;
+    if (mode !== "tun") return;
+    void helperAwaitingApproval();
+  }, [detail, helperAwaitingApproval]);
+
   const connect = async () => {
     if (!activeId) return;
     setBusy(true);
@@ -188,7 +249,13 @@ export default function App() {
     try {
       setConnection(await connectionApi.connect(activeId));
     } catch (failure) {
-      setError(await toCommandError(failure));
+      const commandError = await toCommandError(failure);
+      // 系统没放行后台助手：给引导，而不是丢一行错误了事。
+      if (await helperNeedsPermission(commandError)) {
+        setHelperGuideOpen(true);
+      } else {
+        setError(commandError);
+      }
     } finally {
       setBusy(false);
     }
@@ -229,6 +296,9 @@ export default function App() {
 
   const setMode = async (mode: ConnectMode) => {
     if (!activeId) return;
+    // 切到 Tun 模式前先查一次：只在「装着在等批准」时弹引导、模式不动。
+    // 后续再连也连不上，先把人送去系统设置比让他白试一次强。
+    if (mode === "tun" && (await helperAwaitingApproval())) return;
     setBusy(true);
     setError(null);
     try {
@@ -287,7 +357,7 @@ export default function App() {
           <div className="settings-page">
             {/* 托盘触发的失败在设置页也要看得见，不能只挂在配置视图上。 */}
             <ErrorNote error={error} onShowLogs={showLogs} />
-            <Settings focusLogs={focusLogs} />
+            <Settings focusLogs={focusLogs} connection={connection} />
           </div>
         ) : (
           <div className="page">
@@ -304,7 +374,9 @@ export default function App() {
               <div className="empty">
                 <h1 className="empty__title">还没有配置</h1>
                 <p className="empty__body">
-                  粘贴桌面端给出的订阅链接，或者导入一份本地的 sing-box 配置文件。
+                  粘贴主客户端给出的订阅链接
+                  <br />
+                  或者导入一份本地的 sing-box 配置文件。
                 </p>
                 <button
                   type="button"
@@ -339,9 +411,17 @@ export default function App() {
           onImported={(profile) => void afterImport(profile)}
           importUrl={api.importUrl}
           pickFile={pickFile}
+          findDuplicateUrl={api.findDuplicateUrl}
+          findDuplicate={api.findDuplicateFile}
           importFile={api.importFile}
         />
       ) : null}
+
+      <HelperPermissionDialog
+        open={helperGuideOpen}
+        onClose={() => setHelperGuideOpen(false)}
+        onOpenSettings={() => settingsApi.openLoginItems()}
+      />
     </div>
   );
 }

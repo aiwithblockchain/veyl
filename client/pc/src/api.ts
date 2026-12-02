@@ -79,7 +79,13 @@ export const api = {
   active: () => invoke<string | null>("profiles_active"),
   select: (id: string) => invoke<void>("profile_select", { id }),
   importUrl: (url: string) => invoke<Profile>("profile_import_url", { url }),
+  /** 这条链接是否已经导入过；是就返回那条配置，让界面先问一句。 */
+  findDuplicateUrl: (url: string) =>
+    invoke<Profile | null>("profile_find_duplicate_url", { url }),
   importFile: (path: string) => invoke<Profile>("profile_import_file", { path }),
+  /** 这份文件是否已经导入过；是就返回那条配置，让界面先问一句。 */
+  findDuplicateFile: (path: string) =>
+    invoke<Profile | null>("profile_find_duplicate_file", { path }),
   refresh: (id: string) => invoke<Profile>("profile_refresh", { id }),
   rename: (id: string, name: string) =>
     invoke<Profile>("profile_rename", { id, name }),

@@ -26,9 +26,9 @@ use windows_sys::Win32::System::Services::{
 
 use super::server;
 #[cfg(debug_assertions)]
-use super::win::ipc::Request;
-use super::win::log::ServiceLog;
-use super::win::pipe;
+use crate::windows::ipc::Request;
+use crate::windows::log::ServiceLog;
+use crate::windows::pipe;
 
 static STATUS_HANDLE: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_STATE: AtomicU32 = AtomicU32::new(SERVICE_STOPPED);
@@ -45,9 +45,6 @@ pub fn main() {
             std::process::exit(2);
         }
         Some("--help") | Some("-h") => print_help(),
-        Some("--install") | Some("--uninstall") => {
-            std::process::exit(super::install::run(&args));
-        }
         Some("--service") | None => run_service(),
         Some(other) => {
             eprintln!("未知参数：{other}");
@@ -57,16 +54,29 @@ pub fn main() {
     }
 }
 
+/// 诊断文本里的二进制名：取当前进程自己的名字。
+///
+/// 共享 crate 里不写死任何一个 APP 的名字——veyl 是 `veyl-service`，
+/// veyl-cli 是 `veyl-cli-service`，同一份实现两边都对。
+fn binary_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| crate::identity::service_name().to_string())
+}
+
 fn print_help() {
+    let name = binary_name();
     println!(
-        "veyl-service — Veyl Windows 特权服务\n\
+        "{name} — Veyl Windows 特权服务\n\
          \n\
          用法：\n\
-           veyl-service                          由 SCM 启动（LocalSystem）\n\
-           veyl-service --console                前台运行，开发/验证用\n\
-           veyl-service --install [--no-start]   安装服务（需管理员）\n\
-           veyl-service --uninstall              卸载服务与数据目录（需管理员）\n\
-           veyl-service --help"
+           {name}                          由 SCM 启动（LocalSystem）\n\
+           {name} --console                前台运行，开发/验证用\n\
+           {name} --help"
     );
     #[cfg(debug_assertions)]
     print_client_help();
@@ -75,11 +85,12 @@ fn print_help() {
 /// release 构建里这个函数不存在，帮助文本也就不会列出 `--client`。
 #[cfg(debug_assertions)]
 fn print_client_help() {
+    let name = binary_name();
     println!(
-        "  veyl-service --client ping            仅 debug：探活\n\
-         \x20 veyl-service --client status\n\
-         \x20 veyl-service --client stop\n\
-         \x20 veyl-service --client start <config.json>"
+        "  {name} --client ping            仅 debug：探活\n\
+         \x20 {name} --client status\n\
+         \x20 {name} --client stop\n\
+         \x20 {name} --client start <config.json>"
     );
 }
 
@@ -90,9 +101,12 @@ fn print_client_help() {
 fn run_console() {
     // 先建/校验数据目录，再创建日志文件：否则日志目录会以默认继承 ACL 被创建，
     // 后面再收紧就晚了。普通用户跑 --console 会在这里直接失败。
-    if let Err(error) = super::win::acl::ensure_data_layout(&super::win::program_data_dir()) {
+    if let Err(error) = crate::windows::acl::ensure_data_layout(&crate::windows::program_data_dir()) {
         eprintln!("数据目录权限不合规：{error}");
-        eprintln!("%ProgramData%\\Veyl 必须只允许 SYSTEM/Administrators 写");
+        eprintln!(
+            "{} 必须只允许 SYSTEM/Administrators 写",
+            crate::windows::program_data_dir().display()
+        );
         std::process::exit(1);
     }
     let log = Arc::new(ServiceLog::open(true));
@@ -100,7 +114,7 @@ fn run_console() {
     log.info(format!(
         "控制台模式启动，pid={}；管道 {}",
         std::process::id(),
-        super::defaults::PIPE_NAME
+        crate::identity::pipe_name()
     ));
     let server = Arc::new(server::Server::new(log.clone()));
     server.sweep_stale();
@@ -184,7 +198,7 @@ fn run_client(args: &[String]) {
 // ---------------------------------------------------------------------------
 
 fn run_service() {
-    let name = super::win::wide(super::defaults::SERVICE_NAME);
+    let name = crate::windows::wide(crate::identity::service_name());
     let mut table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: name.as_ptr() as PWSTR,
@@ -200,9 +214,10 @@ fn run_service() {
     if ok == 0 {
         let code = unsafe { GetLastError() };
         if code == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT {
+            let name = binary_name();
             eprintln!(
-                "veyl-service 不是由服务控制管理器启动。\n\
-                 开发时用 `veyl-service --console`；安装服务见 scripts/windows/dev-install-service.ps1。"
+                "{name} 不是由服务控制管理器启动。\n\
+                 开发时用 `{name} --console`；安装服务见该 APP 的 scripts/windows 下的装服务脚本。"
             );
             std::process::exit(2);
         }
@@ -214,7 +229,7 @@ fn run_service() {
 unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     // 必须在注册控制回调之前清停止标志：回调一旦注册，STOP 可能随时到达。
     pipe::reset_stop();
-    let name = super::win::wide(super::defaults::SERVICE_NAME);
+    let name = crate::windows::wide(crate::identity::service_name());
     let handle = unsafe {
         RegisterServiceCtrlHandlerExW(
             name.as_ptr(),
@@ -230,11 +245,14 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     report(SERVICE_START_PENDING, 0, 10_000);
     // 先建/校验数据目录，再创建日志文件：否则日志目录会以默认（可能宽松的）
     // 继承 ACL 被创建。staged 的 sing-box.exe 会从这里执行，这一步失败即拒绝启动。
-    if let Err(error) = super::win::acl::ensure_data_layout(&super::win::program_data_dir()) {
+    if let Err(error) = crate::windows::acl::ensure_data_layout(&crate::windows::program_data_dir()) {
         // 失败路径**不碰日志文件**：logs 可能是预置的软链，SYSTEM 会往目标追加。
         // SCM 收不到 stderr，但 `sc.exe query` 会显示服务没有起来，排障看事件日志。
         eprintln!("数据目录权限不合规：{error}");
-        eprintln!("%ProgramData%\\Veyl 必须只允许 SYSTEM/Administrators 写；服务拒绝启动");
+        eprintln!(
+            "{} 必须只允许 SYSTEM/Administrators 写；服务拒绝启动",
+            crate::windows::program_data_dir().display()
+        );
         report_failure();
         return;
     }
@@ -353,12 +371,12 @@ fn harden_process(log: &ServiceLog) {
         );
     }
 
-    let install = super::win::install_dir();
+    let install = crate::windows::install_dir();
     if let Ok(exe) = std::env::current_exe() {
         log.info(format!(
             "服务镜像 {}（位于安装目录：{}）",
             exe.display(),
-            super::win::path_within(&install, &exe)
+            crate::windows::path_within(&install, &exe)
         ));
     }
 

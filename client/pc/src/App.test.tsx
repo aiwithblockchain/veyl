@@ -135,4 +135,238 @@ describe("主界面", () => {
       }),
     );
   });
+
+  it("新加的配置排在列表最上面", async () => {
+    const older = { ...profile, id: "old", name: "早先的" };
+    const newer = {
+      ...profile,
+      id: "new",
+      name: "新加的",
+      created_at: profile.created_at + 900_000,
+    };
+    invokeMock.mockImplementation(async (command: string) => {
+      switch (command) {
+        // 存储里是加入顺序（早的在前面），界面要按创建时间倒过来。
+        case "profiles_list":
+          return [older, newer];
+        case "profiles_active":
+          return older.id;
+        case "profile_detail":
+          return {
+            profile: older,
+            source_label: older.source.host,
+            nodes: [],
+            scope_supported: true,
+          };
+        case "connection_status":
+          return { state: "idle", uptime_seconds: null, selected_node: null };
+        default:
+          return null;
+      }
+    });
+
+    render(<App />);
+    const rows = await screen.findAllByRole("button", {
+      name: /^(早先的|新加的)$/,
+    });
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+      "新加的",
+      "早先的",
+    ]);
+  });
+
+  it("后台助手被系统拦下时给引导，而不是丢一行错误", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "profiles_list":
+          return [profile];
+        case "profiles_active":
+          return profile.id;
+        case "profile_detail":
+          return {
+            profile,
+            source_label: profile.source.host,
+            nodes: [],
+            scope_supported: true,
+          };
+        case "connection_status":
+          return { state: "idle", uptime_seconds: null, selected_node: null };
+        case "connect":
+          throw {
+            code: "TUN_DENIED",
+            message: "系统拦下了后台助手",
+            reason: "",
+            hint: "",
+          };
+        default:
+          return null;
+      }
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "连接" }));
+
+    expect(
+      await screen.findByRole("dialog", { name: "需要允许后台助手" }),
+    ).toBeTruthy();
+    // 引导接管了这次失败，不再额外挂一条错误条。
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("助手装在等批准时（HELPER_MISSING）走引导", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "profiles_list":
+          return [profile];
+        case "profiles_active":
+          return profile.id;
+        case "profile_detail":
+          return {
+            profile,
+            source_label: profile.source.host,
+            nodes: [],
+            scope_supported: true,
+          };
+        case "connection_status":
+          return { state: "idle", uptime_seconds: null, selected_node: null };
+        case "connect":
+          throw {
+            code: "HELPER_MISSING",
+            message: "找不到后台助手",
+            reason: "",
+            hint: "",
+          };
+        case "settings_get":
+          return { helper_status: "requires_approval" };
+        default:
+          return null;
+      }
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "连接" }));
+    expect(
+      await screen.findByRole("dialog", { name: "需要允许后台助手" }),
+    ).toBeTruthy();
+  });
+
+  it("助手压根没装时不给引导，照旧给错误条", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "profiles_list":
+          return [profile];
+        case "profiles_active":
+          return profile.id;
+        case "profile_detail":
+          return {
+            profile,
+            source_label: profile.source.host,
+            nodes: [],
+            scope_supported: true,
+          };
+        case "connection_status":
+          return { state: "idle", uptime_seconds: null, selected_node: null };
+        case "connect":
+          throw {
+            code: "HELPER_MISSING",
+            message: "找不到后台助手",
+            reason: "随包助手不在",
+            hint: "重新安装应用。",
+          };
+        // 同是 HELPER_MISSING，但这次只是「没装」：不能把人往系统设置引。
+        case "settings_get":
+          return { helper_status: "not_registered" };
+        default:
+          return null;
+      }
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "连接" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("找不到后台助手");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  /** 按「当前这套的接管方式」和「助手状态」搭一个后台。 */
+  function backendWith(mode: "tun" | "system_proxy", helperStatus: string) {
+    const current = { ...profile, connect_mode: mode };
+    invokeMock.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "profiles_list":
+          return [current];
+        case "profiles_active":
+          return current.id;
+        case "profile_detail":
+          return {
+            profile: current,
+            source_label: current.source.host,
+            nodes: [],
+            scope_supported: true,
+          };
+        case "connection_status":
+          return { state: "idle", uptime_seconds: null, selected_node: null };
+        case "settings_get":
+          return { helper_status: helperStatus };
+        default:
+          return null;
+      }
+    });
+    return current;
+  }
+
+  it("启动时选中的是 Tun 模式且助手在等批准，直接给引导", async () => {
+    backendWith("tun", "requires_approval");
+    render(<App />);
+    expect(
+      await screen.findByRole("dialog", { name: "需要允许后台助手" }),
+    ).toBeTruthy();
+  });
+
+  it("助手已就绪时启动不打扰", async () => {
+    backendWith("tun", "enabled");
+    render(<App />);
+    await screen.findByRole("button", { name: "连接" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("切到 Tun 模式时若助手在等批准，先给引导、模式不动", async () => {
+    backendWith("system_proxy", "requires_approval");
+    render(<App />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "接管方式：Proxy 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+
+    expect(
+      await screen.findByRole("dialog", { name: "需要允许后台助手" }),
+    ).toBeTruthy();
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "profile_set_connect_mode",
+      expect.anything(),
+    );
+  });
+
+  it("切到 Proxy 模式不受这个预查影响", async () => {
+    backendWith("tun", "requires_approval");
+    render(<App />);
+
+    // 启动预查会弹引导，先关掉，再验切换本身。
+    fireEvent.click(
+      await screen.findByRole("button", { name: "取消" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "接管方式：Tun 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Proxy 模式" }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("profile_set_connect_mode", {
+        id: "p1",
+        mode: "system_proxy",
+      }),
+    );
+  });
 });

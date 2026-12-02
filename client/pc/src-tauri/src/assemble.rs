@@ -138,7 +138,7 @@ pub fn validate_structure(config: &Value) -> AppResult<()> {
             "CONFIG_INVALID",
             "没有可用节点，但配置里带了 DNS",
         )
-        .with_hint("回桌面端确认账户下还有可用服务器。"));
+        .with_hint("回主客户端确认账户下还有可用服务器。"));
     }
 
     Ok(())
@@ -175,7 +175,7 @@ pub fn assemble(config: &Value, params: &ConnectParams) -> AppResult<Assembled> 
     let nodes = nodes_of(config);
     if nodes.is_empty() {
         return Err(AppError::new("NO_NODES", "这套配置里没有可用节点")
-            .with_hint("回桌面端确认账户下还有可用服务器，然后刷新。"));
+            .with_hint("回主客户端确认账户下还有可用服务器，然后刷新。"));
     }
 
     let mut runtime = config.clone();
@@ -897,7 +897,7 @@ pub fn sanitize_for_helper(assembled: Assembled) -> AppResult<Value> {
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
                         AppError::new("CONFIG_INVALID", "rule_set 缺少 tag")
-                            .with_hint("重新导入配置；反复出现就回桌面端重新导出。")
+                            .with_hint("重新导入配置；反复出现就回主客户端重新导出。")
                     })?
                     .to_string();
                 rewritten.push(json!({ "tag": tag }));
@@ -915,7 +915,7 @@ pub fn sanitize_for_helper(assembled: Assembled) -> AppResult<Value> {
                 "CONFIG_FORBIDDEN",
                 format!("路由里有这一版客户端还不支持的字段：{unknown}"),
             )
-            .with_hint("更新客户端，或回桌面端重新导出配置。"));
+            .with_hint("更新客户端，或回主客户端重新导出配置。"));
         }
     }
 
@@ -935,7 +935,7 @@ pub fn sanitize_for_helper(assembled: Assembled) -> AppResult<Value> {
             "CONFIG_FORBIDDEN",
             format!("配置顶层有这一版客户端还不支持的字段：{unknown}"),
         )
-        .with_hint("更新客户端，或回桌面端重新导出配置。"));
+        .with_hint("更新客户端，或回主客户端重新导出配置。"));
     }
 
     Ok(out)

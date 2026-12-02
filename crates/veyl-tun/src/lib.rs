@@ -35,7 +35,7 @@ pub mod xpc;
 
 // Windows 的通道是命名管道 + 服务，与 XPC 没有可复用的代码。
 // 主程序侧用 `windows::pipe::call`（对端校验在服务端做），
-// 服务端在 `src/bin/veyl-service/`。
+// 服务端实现就在 `windows::{server, service}`，各 APP 的 service 二进制只是壳。
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -605,6 +605,7 @@ pub fn try_collect() -> Result<Vec<LocalAddr>, String> {
 /// inet 192.168.1.23 netmask 0xffffff00 broadcast 192.168.1.255
 /// inet6 fe80::1c2b:3f4e%en0 prefixlen 64 secured scopeid 0xd
 /// ```
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_ifconfig(output: &str) -> Vec<LocalAddr> {
     let mut out = Vec::new();
     let mut iface = String::new();
@@ -671,6 +672,7 @@ pub(crate) fn parse_ifconfig(output: &str) -> Vec<LocalAddr> {
     out
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn netmask_prefix(value: &str) -> u8 {
     if let Some(hex) = value.strip_prefix("0x") {
         let bits = u32::from_str_radix(hex, 16).unwrap_or(0);

@@ -43,6 +43,22 @@ function Fail([string]$message) {
     throw $message
 }
 
+# W5-05 回归断言：安装器里 File /oname=veyl-service.exe 必须恰好 1 条，且来自
+# externalBin 暂存的 binaries\ sidecar。Tauri 会按 [[bin]] 再打一份 cargo 产物；
+# 若 required-features 语义变化，这里会重新出现第二条并覆盖暂存产物，构建必须失败。
+function Assert-ServiceSidecarOnly([string]$NsiPath) {
+    if (-not (Test-Path $NsiPath)) {
+        Fail "找不到 installer.nsi：$NsiPath"
+    }
+    $lines = @(Select-String -Path $NsiPath -Pattern '^\s*File\b.*?/oname=veyl-service\.exe')
+    if ($lines.Count -ne 1) {
+        Fail "installer.nsi 里 File /oname=veyl-service.exe 有 $($lines.Count) 条（应为 1 条）：$NsiPath。Tauri 可能又自动打包了 veyl-service，检查 required-features 语义"
+    }
+    if (-not $lines[0].Line.Contains('binaries\')) {
+        Fail "veyl-service.exe 不是来自 binaries\ 暂存的 sidecar：$($lines[0].Line.Trim())。Tauri 可能又自动打包了 veyl-service，检查 required-features 语义"
+    }
+}
+
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
 if ($Upload -and -not $Confirm) {
@@ -223,6 +239,9 @@ try {
     finally {
         Pop-Location
     }
+
+    # W5-05 回归断言：带 --target 时 nsi 在 target/<triple>/release/nsis/x64/。
+    Assert-ServiceSidecarOnly (Join-Path $root "src-tauri/target/x86_64-pc-windows-msvc/release/nsis/x64/installer.nsi")
 
     $setup = Get-ChildItem $nsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime | Select-Object -Last 1

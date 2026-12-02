@@ -14,9 +14,20 @@ use sha2::{Digest, Sha256};
 
 const DEFAULT_TEAM_ID: &str = "2XYK8RBB6M";
 
+/// build script 编译给**宿主**跑，所以不能用 `cfg!(target_os)`，要读 cargo 注入的
+/// 目标平台。
+fn target_is_windows() -> bool {
+    env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+}
+
 fn main() {
+    let windows = target_is_windows();
+    let runtime_binary = format!(
+        "resources/runtime/{}",
+        if windows { "sing-box.exe" } else { "sing-box" }
+    );
     println!("cargo:rerun-if-changed=tauri.conf.json");
-    println!("cargo:rerun-if-changed=resources/runtime/sing-box");
+    println!("cargo:rerun-if-changed={runtime_binary}");
     println!("cargo:rerun-if-changed=resources/rules");
     println!("cargo:rerun-if-env-changed=VEYL_TEAM_ID");
 
@@ -30,16 +41,44 @@ fn main() {
     );
     println!("cargo:rustc-env=VEYL_TEAM_ID={team_id}");
 
-    let runtime_sha = match sha256_file(Path::new("resources/runtime/sing-box")) {
+    let runtime_sha = match sha256_file(Path::new(&runtime_binary)) {
         Some(digest) => digest,
         None => {
             println!(
-                "cargo:warning=resources/runtime/sing-box 不存在：这次构建没有随包运行时，TUN 连接会报 runtime_missing"
+                "cargo:warning={runtime_binary} 不存在：这次构建没有随包运行时，TUN 连接会报 runtime_missing"
             );
             String::new()
         }
     };
     println!("cargo:rustc-env=VEYL_RUNTIME_SHA256={runtime_sha}");
+
+    // Windows 的 TUN 还要随包 wintun.dll；其它平台没有这个概念，给空串。
+    let wintun_sha = if windows {
+        println!("cargo:rerun-if-changed=resources/runtime/wintun.dll");
+        match sha256_file(Path::new("resources/runtime/wintun.dll")) {
+            Some(digest) => digest,
+            None => {
+                println!(
+                    "cargo:warning=resources/runtime/wintun.dll 不存在：Windows 上建 TUN 会报 runtime_missing"
+                );
+                String::new()
+            }
+        }
+    } else {
+        String::new()
+    };
+    println!("cargo:rustc-env=VEYL_WINTUN_SHA256={wintun_sha}");
+
+    // Windows 的签名策略：服务按这两个值判断「对端是不是我们签名的客户端」。
+    // **不设就是失败关闭**：发布构建里服务会拒绝包括自己客户端在内的所有连接。
+    // 发布脚本注入它们；本地开发用 VEYL_WIN_ALLOW_UNSIGNED_DEV 显式放行（仅 debug）。
+    for key in [
+        "VEYL_WIN_PUBLISHER",
+        "VEYL_WIN_CERT_THUMBPRINTS",
+        "VEYL_WIN_ALLOW_UNSIGNED_DEV",
+    ] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
 
     let rules_sha = match newest_rules_archive() {
         Some(path) => sha256_file(&path).unwrap_or_default(),

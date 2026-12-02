@@ -25,9 +25,18 @@ path = "src/bin/veyl-cli-helper/main.rs"
 name = "veyl-cli-proxy-guard"
 path = "src/bin/veyl-cli-proxy-guard/main.rs"
 
+# Windows 特权服务：LocalSystem 下建 TUN。实现全在 veyl_tun::windows，
+# 这里只有身份注入。其它平台是空壳，但 [[bin]] 声明必须跨平台存在。
+[[bin]]
+name = "veyl-cli-service"
+path = "src/bin/veyl-cli-service/main.rs"
+
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
+# 复制「本机代理地址」这类文本：WKWebView 跑在自定义协议下，navigator.clipboard
+# 不保证可用，所以走官方插件而不是浏览器 API。
+tauri-plugin-clipboard-manager = "2"
 # 再次启动时唤回已有窗口，而不是起第二个进程（技术设计 §3.4）。
 tauri-plugin-single-instance = "2"
 # 应用日志：写数据目录，供设置页的日志视图读取。
@@ -68,6 +77,13 @@ keyring = { version = "3", default-features = false, features = [
 # 本地加密凭据文件的密钥派生要用机器标识。
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+# 系统代理（WinINet 刷新通知）与代理租约锁（LockFileEx）。
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinInet",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
 
 [dev-dependencies]
 tempfile = "3"

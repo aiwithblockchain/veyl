@@ -25,12 +25,12 @@ impl SubscriptionUrl {
     pub fn parse(raw: &str) -> AppResult<Self> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            return Err(AppError::invalid("订阅链接是空的").with_hint("粘贴桌面端给出的完整链接。"));
+            return Err(AppError::invalid("订阅链接是空的").with_hint("粘贴主客户端给出的完整链接。"));
         }
 
         let mut url = url::Url::parse(trimmed).map_err(|_| {
             AppError::invalid("这不是一个合法的链接")
-                .with_hint("链接应该以 https:// 开头，从桌面端直接复制。")
+                .with_hint("链接应该以 https:// 开头，从主客户端直接复制。")
         })?;
 
         match url.scheme() {
@@ -44,7 +44,7 @@ impl SubscriptionUrl {
             }
             _ => {
                 return Err(AppError::invalid("只支持 http(s) 链接")
-                    .with_hint("从桌面端复制以 https:// 开头的订阅链接。"));
+                    .with_hint("从主客户端复制以 https:// 开头的订阅链接。"));
             }
         }
 
@@ -58,19 +58,19 @@ impl SubscriptionUrl {
         let token = url.password().map(str::to_string).unwrap_or_default();
         if token.is_empty() {
             return Err(AppError::invalid("链接里没有令牌")
-                .with_reason("桌面端给出的链接形如 https://veyl:<令牌>@主机/v1/mobile/profile")
-                .with_hint("回桌面端重新复制一次完整链接。"));
+                .with_reason("主客户端给出的链接形如 https://veyl:<令牌>@主机/v1/mobile/profile")
+                .with_hint("回主客户端重新复制一次完整链接。"));
         }
         if !valid_token(&token) {
             return Err(AppError::invalid("链接里的令牌形态不对")
-                .with_hint("回桌面端重新复制一次完整链接，不要手动改动。"));
+                .with_hint("回主客户端重新复制一次完整链接，不要手动改动。"));
         }
 
         let path = url.path().trim_end_matches('/');
         if path != PROFILE_PATH {
             return Err(AppError::invalid("这不是 Veyl 的订阅链接")
                 .with_reason(format!("路径应当以 {PROFILE_PATH} 结尾"))
-                .with_hint("从桌面端「在其它设备上使用」里复制 veyl-cli 那一行。"));
+                .with_hint("从主客户端「在其它设备上使用」里复制 veyl-cli 那一行。"));
         }
 
         // 服务端只校验密码，用户名归一化即可（§1.2）。

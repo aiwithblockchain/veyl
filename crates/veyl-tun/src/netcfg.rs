@@ -155,6 +155,7 @@ fn is_local_dns(server: &str) -> bool {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_dns_servers(output: &str) -> Vec<String> {
     let mut servers: Vec<String> = Vec::new();
     for line in output.lines() {
