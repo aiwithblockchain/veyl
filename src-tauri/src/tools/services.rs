@@ -6179,9 +6179,12 @@ impl VpnToolServices for WiredServices {
         let info = tokio::task::spawn_blocking(move || helper.info())
             .await
             .map_err(|error| svc_error("INTERNAL", format!("读取后台组件状态失败：{error}")))?;
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut value =
             serde_json::to_value(info).map_err(|error| svc_error("INTERNAL", error))?;
         // 代理看门狗也是后台助手，设置页同一行显示它的注册态。
+        // Windows 没有 proxy-guard；字段缺省时前端按 unsupported 处理。
+        #[cfg(target_os = "macos")]
         if let Value::Object(map) = &mut value {
             map.insert(
                 "proxy_guard_registration".into(),

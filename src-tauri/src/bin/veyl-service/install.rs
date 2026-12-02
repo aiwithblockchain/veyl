@@ -43,6 +43,11 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// 停服务只保证 SCM 状态到 STOPPED，旧进程可能还没完全退出（映像仍被引用）。
+/// 替换二进制遇到 ACCESS_DENIED/SHARING_VIOLATION 时按 200ms × 25 退避重试。
+const REPLACE_MAX_RETRIES: u32 = 25;
+const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(200);
+
 /// 提权进程的 stdout/stderr 随控制台消失；安装/卸载过程落一份持久日志。
 struct InstallLog {
     path: Mutex<PathBuf>,
@@ -128,7 +133,11 @@ fn install_log_path() -> PathBuf {
         if let Ok(root) = known_folder(&FOLDERID_ProgramData) {
             let data_root = plan::data_dir(&root);
             let logs = data_root.join("logs");
-            if std::fs::create_dir_all(&logs).is_ok()
+            // 不能用 create_dir_all：ProgramData 默认给 Users 继承写 ACE，
+            // 裸建出来的目录随后会被 ACL 校验失败关闭（W5-01）。用受保护
+            // DACL 创建；已存在的目录不改 ACL。
+            if crate::win::acl::create_data_root_for_logging(&data_root).is_ok()
+                && logs.is_dir()
                 && !is_reparse_point(&data_root)
                 && !is_reparse_point(&logs)
                 && !is_reparse_point(&logs.join("install.log"))
@@ -552,7 +561,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
             log.line("install-ping", "ok");
             log::debug!("install: 服务管道探活成功")
         }
-        Ok(response) => {
+        Ok(_) => {
             log.line("install-ping", "ok=false");
             log::debug!("install: 服务管道探活返回 ok=false");
             eprintln!("提示：服务已启动，但管道探活返回失败；稍后连接会重试");
@@ -674,19 +683,29 @@ fn copy_self(source: &Path, target: &Path) -> Result<(), String> {
 
     let from = crate::win::wide(&temp.to_string_lossy());
     let to = crate::win::wide(&target.to_string_lossy());
-    let ok = unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if ok == 0 {
-        let code = unsafe { GetLastError() };
-        let _ = std::fs::remove_file(&temp);
-        return Err(format!("替换目标文件失败（Win32 {code}）"));
+    // 停服务只等到 SCM 状态 STOPPED，旧进程可能还没完全退出：映像仍被引用时
+    // MoveFileExW 会短暂返回 ACCESS_DENIED(5)/SHARING_VIOLATION(32)（W5-07）。
+    // 每次失败都保留 `.new`，重试成功时随 Move 消费，最终失败时清理。
+    let mut code = 0u32;
+    for retry in 0..=REPLACE_MAX_RETRIES {
+        let ok = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        code = unsafe { GetLastError() };
+        if !plan::replace_retryable(code) || retry == REPLACE_MAX_RETRIES {
+            break;
+        }
+        std::thread::sleep(REPLACE_RETRY_DELAY);
     }
-    Ok(())
+    let _ = std::fs::remove_file(&temp);
+    Err(format!("替换目标文件失败（Win32 {code}）"))
 }
 
 fn same_file(left: &Path, right: &Path) -> bool {

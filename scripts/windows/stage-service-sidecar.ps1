@@ -23,7 +23,10 @@ $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $manifest = Join-Path $root "src-tauri/Cargo.toml"
 $targetDir = Join-Path $root "src-tauri/target/$Profile"
 
-$cargoArgs = @("build", "--manifest-path", $manifest, "--bin", "veyl-service")
+# veyl-service 带 required-features = service-bin（见 src-tauri/Cargo.toml）：这里显式传入，
+# 脚本不依赖 default 特性列表。排除安装包里重复打包起作用的是 Cargo.toml 的
+# required-features（tauri build 不会显式传这个特性），不是这里的 --features。
+$cargoArgs = @("build", "--manifest-path", $manifest, "--bin", "veyl-service", "--features", "service-bin")
 if ($Profile -eq "release") {
   $cargoArgs += "--release"
 }
@@ -34,8 +37,8 @@ if ($LASTEXITCODE -ne 0) {
   throw "cargo build --bin veyl-service 失败。安装包必须包含特权服务，构建已中止。"
 }
 
-$host = (& rustc -vV | Select-String -Pattern '^host:').ToString()
-$triple = ($host -split ':', 2)[1].Trim()
+$hostLine = (& rustc -vV | Select-String -Pattern '^host:').ToString()
+$triple = ($hostLine -split ':', 2)[1].Trim()
 if ($triple -notmatch '^x86_64-pc-windows-msvc$') {
   throw "Tauri sidecar 需要 x86_64-pc-windows-msvc 目标，当前 rustc host=$triple"
 }
