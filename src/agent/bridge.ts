@@ -993,27 +993,12 @@ export interface MyServerWallet {
   /** 自己的推荐码（2.104.0）；只有邮箱账户有，旧 Host 缺省。 */
   referral_code?: string | null;
   /**
-   * 首充前还能绑邀请码（2.109.0）：控制面算好的状态。
-   * 缺省 = 旧 Host，界面不显示绑定入口。
-   * C 批随界面一起删除。
-   */
-  referral_bindable?: boolean;
-  /**
-   * 可绑定且从未付费充值（2.111.0）：首次充值才把邀请码做成步骤。
-   * 缺省 = 旧 Host，客户端只显示安静入口。
-   * C 批随界面一起删除。
-   */
-  referral_invite_step?: boolean;
-  /**
    * 已经用过邀请码（2.112.0）：用过或开关关闭为 true，界面据此隐藏输入行。
    * 缺省 = 旧 Host，客户端不显示输入行。
    */
   referral_used?: boolean;
   updated_at: string;
 }
-
-/** 补绑邀请码的结果（referral-binding-window.md §3.1）；四态都是 200 的正常返回。 */
-export type ReferralBindStatus = "bound" | "invalid" | "not_eligible" | "disabled";
 
 /** 充值收银台会话（2.27.0）。 */
 export interface MyServerTopup {
@@ -1398,8 +1383,6 @@ export interface AgentBridge {
   myServersForgetOwned?(): Promise<{ ok: boolean }>;
   /** 余额与充值档位（2.28.1）；前端不做金额运算。 */
   myServerWallet(): Promise<MyServerWallet>;
-  /** 补绑邀请码（2.109.0，仅 UI）：登录后、首充前调用；四态是正常返回，429 走错误通道。C 批随界面一起删除。 */
-  myServerReferralBind(code: string): Promise<{ status: ReferralBindStatus }>;
   /** 近 N 天账单流水（2.76.0，仅 UI）；`days` 缺省 30，越界由控制面回落。 */
   myServerBillingLedger(days?: number): Promise<BillingLedger>;
   /** 创建充值收银台会话（2.28.0）；`referralCode` 可选（2.112.0 优惠券模型），Host 负责用系统浏览器打开。 */

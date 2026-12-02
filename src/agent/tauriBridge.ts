@@ -79,7 +79,6 @@ import type {
   ProxyPortSaveResult,
   ProxyPortSettings,
   ProxyRecoveryReportData,
-  ReferralBindStatus,
   RenamedSession,
   RuntimeStartResult,
   NodeRefreshClassResult,
@@ -1489,12 +1488,6 @@ function normalizeMyServerWallet(raw: unknown): MyServerWallet | null {
     ...(remaining === undefined || (remaining !== null && remaining < 0)
       ? {}
       : { remaining_days: remaining }),
-    ...(typeof value.referral_bindable === "boolean"
-      ? { referral_bindable: value.referral_bindable }
-      : {}),
-    ...(typeof value.referral_invite_step === "boolean"
-      ? { referral_invite_step: value.referral_invite_step }
-      : {}),
     ...(typeof value.referral_used === "boolean"
       ? { referral_used: value.referral_used }
       : {}),
@@ -2413,18 +2406,6 @@ export class TauriAgentBridge implements AgentBridge {
     );
     if (!wallet) serverDataError();
     return wallet;
-  }
-
-  async myServerReferralBind(code: string): Promise<{ status: ReferralBindStatus }> {
-    // C 批随界面一起删除：2.112.0 起控制面已没有 /v1/referral/bind，这里只是过渡兼容。
-    const raw = await call<{ status?: unknown }>("my_server_referral_bind", { code });
-    const value = raw?.status;
-    const status: ReferralBindStatus | null =
-      value === "bound" || value === "invalid" || value === "not_eligible" || value === "disabled"
-        ? value
-        : null;
-    if (status === null) serverDataError();
-    return { status };
   }
 
   async myServerBillingLedger(days?: number): Promise<BillingLedger> {

@@ -1323,10 +1323,6 @@ export class MockAgentBridge implements AgentBridge {
     return this.myServers.wallet();
   }
 
-  async myServerReferralBind(code: string) {
-    return this.myServers.referralBind(code);
-  }
-
   async myServerBillingLedger(days?: number) {
     return this.myServers.billingLedger(days);
   }
