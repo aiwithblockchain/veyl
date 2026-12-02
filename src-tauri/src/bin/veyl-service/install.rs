@@ -1606,7 +1606,7 @@ fn uninstall(install_log: &InstallLog) -> i32 {
     // 服务被强杀时 sing-box 可能还活着：按 pid + 镜像核对后收掉，再动适配器。
     println!("[2/8] 清理遗留 sing-box");
     log::debug!("uninstall: step=清理遗留 sing-box");
-    crate::server::Server::new(Arc::clone(&log)).sweep_stale();
+    crate::win::server::Server::new(Arc::clone(&log)).sweep_stale();
     install_log.line("uninstall-sweep", "ok");
     log::debug!("uninstall: 遗留 sing-box 清理完成");
     println!("      已按 pid 记录核对并清理");
