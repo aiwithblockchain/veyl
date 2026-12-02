@@ -272,7 +272,7 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
   let referralCode: string | null = null;
   if (rawReferralCode != null && readReferralConfig(env).enabled) {
     const invalidCode = () =>
-      apiError("REFERRAL_CODE_INVALID", "邀请码无效", {
+      apiError("INVALID_ARGUMENT", "邀请码无效", {
         status: 400,
         reason: "referral_code_invalid",
       });

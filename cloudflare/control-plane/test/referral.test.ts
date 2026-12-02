@@ -314,7 +314,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励（优惠券模型）", () => {
     const env = { ...referralEnv(db), ...(await authedEnv(db, "acct_new", "email")) };
     const result = await postTopup(env, { denomination_cents: 600, referral_code: REF_CODE });
     expect(result.status).toBe(400);
-    expect(result.body.code).toBe("REFERRAL_CODE_INVALID");
+    expect(result.body.code).toBe("INVALID_ARGUMENT");
     expect((result.body.details as { reason?: string }).reason).toBe("referral_code_invalid");
     db.close();
   });
@@ -327,7 +327,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励（优惠券模型）", () => {
     for (const code of ["ref_selffeed", "ref_nosuch00"]) {
       const result = await postTopup(env, { denomination_cents: 600, referral_code: code });
       expect(result.status, code).toBe(400);
-      expect(result.body.code, code).toBe("REFERRAL_CODE_INVALID");
+      expect(result.body.code, code).toBe("INVALID_ARGUMENT");
     }
     db.close();
   });

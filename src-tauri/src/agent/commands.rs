@@ -534,15 +534,6 @@ pub async fn my_server_wallet() -> Result<Value, Value> {
     }
 }
 
-/// 补绑邀请码（仅 UI，2.109.0）。业务四态是正常返回；429 保留 `bind_rate_limited`。
-#[tauri::command]
-pub async fn my_server_referral_bind(code: String) -> Result<Value, Value> {
-    match crate::control_plane::auth::referral_bind(&code).await {
-        Ok(result) => Ok(result),
-        Err(error) => Err(error.envelope()),
-    }
-}
-
 /// 近 N 天账单流水（仅 UI，2.76.0）。
 #[tauri::command]
 pub async fn my_server_billing_ledger(days: Option<i64>) -> Result<Value, Value> {
@@ -569,10 +560,14 @@ pub async fn my_server_billing_ledger(days: Option<i64>) -> Result<Value, Value>
     }
 }
 
-/// 创建充值会话并在系统浏览器打开（仅 UI）。
+/// 创建充值会话并在系统浏览器打开（仅 UI）。`referralCode` 可选（2.112.0）。
 #[tauri::command]
-pub async fn my_server_topup(app: tauri::AppHandle, denomination: i64) -> Result<Value, Value> {
-    match crate::control_plane::servers::topup(denomination).await {
+pub async fn my_server_topup(
+    app: tauri::AppHandle,
+    denomination: i64,
+    referral_code: Option<String>,
+) -> Result<Value, Value> {
+    match crate::control_plane::servers::topup(denomination, referral_code.as_deref()).await {
         Ok(topup) => {
             log::info!(
                 "我的服务器：充值会话创建 denomination_cents={} topup={} checkout_url={}",

@@ -86,7 +86,7 @@ ALTER TABLE topups ADD COLUMN referral_code TEXT;   -- 下单时携带的邀请�
 | 条件 | 不满足时 |
 |---|---|
 | 开关打开 | 忽略该字段（不报错），按无码下单 |
-| 码存在 | `400 REFERRAL_CODE_INVALID`（`reason=referral_code_invalid`） |
+| 码存在 | `400 INVALID_ARGUMENT`（`details.reason = "referral_code_invalid"`，不新增错误码） |
 | 不是自己的码 | 同上 |
 | 该账号还没用过码（`referral_settled_at IS NULL`） | 同上 |
 
@@ -182,7 +182,7 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 |---|---|
 | `my_server_topup` | 入参增加可选 `referralCode?: string`；控制面返回 400 `referral_code_invalid` 时透传 |
 | `my_server_referral_bind` | **删除**（命令、§2 矩阵行、§7 小节） |
-| `my_server_wallet` | **删除** `referral_bindable`、`referral_invite_step`；**新增** `referral_used?: boolean`（这个账号是否已经用过邀请码）；`referral_code` 保留 |
+| `my_server_wallet` | **删除** `referral_bindable`、`referral_invite_step`；**新增** `referral_used?: boolean`（**用过邀请码或开关关闭**都为 true——界面据此隐藏输入行）；`referral_code` 保留 |
 | §16 | 2.112.0 |
 
 ### 7.2 Host
@@ -216,7 +216,7 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 - **没有「绑定」按钮**：填了码，点档位或 Other 时随下单一起提交；
 - 无效码：就地提示「邀请码无效，可去掉后继续付款」，不阻断；
 - 码只在内存里，关面板即丢；
-- 用过一次后（`referral_used === true`）整行不渲染。
+- 用过一次后（`referral_used === true`）整行不渲染；开关关闭同样视为已用，不渲染。
 
 ### 8.2 展示自己的邀请码
 

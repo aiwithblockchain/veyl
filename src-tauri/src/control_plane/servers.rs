@@ -282,14 +282,10 @@ pub struct MyServerWallet {
     /// 自己的推荐码（2.104.0）：只有邮箱账户有；旧控制面缺省。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub referral_code: Option<String>,
-    /// 首充前还能绑邀请码（2.109.0）：控制面算好的状态；旧控制面缺省，
-    /// 界面据此不显示绑定入口。
+    /// 已经用过邀请码（2.112.0）：用过或开关关闭都为 true，界面据此隐藏输入行。
+    /// 旧控制面缺省，客户端不显示输入行。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub referral_bindable: Option<bool>,
-    /// 可绑定且从未有过付费充值（2.111.0）：首次充值才把邀请码做成步骤；
-    /// 旧控制面缺省，客户端只显示安静入口。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub referral_invite_step: Option<bool>,
+    pub referral_used: Option<bool>,
     /// 控制面不给时间，由 Host 补本地时间。
     #[serde(default)]
     pub updated_at: String,
@@ -968,7 +964,7 @@ fn parse_wallet(raw: Value) -> Result<MyServerWallet, CpError> {
 }
 
 /// 创建充值会话（`POST /v1/topups`）。面额是整数美分；只有 Dodo 一条通道。
-pub async fn topup(denomination_cents: i64) -> Result<MyServerTopup, CpError> {
+pub async fn topup(denomination_cents: i64, referral_code: Option<&str>) -> Result<MyServerTopup, CpError> {
     if denomination_cents <= 0 {
         return Err(CpError::new(
             "PRECONDITION_FAILED",
@@ -978,7 +974,11 @@ pub async fn topup(denomination_cents: i64) -> Result<MyServerTopup, CpError> {
         ));
     }
     let client = ControlPlane::new()?;
-    let body = json!({ "denomination_cents": denomination_cents });
+    let mut body = json!({ "denomination_cents": denomination_cents });
+    // 邀请码是优惠券（referral-rewards.md §4.1）：空字符串等同不带。
+    if let Some(code) = referral_code.map(str::trim).filter(|code| !code.is_empty()) {
+        body["referral_code"] = json!(code);
+    }
     let raw = client.post("/v1/topups", Some(&body), Some(&new_idempotency_key())).await?;
     parse_topup(raw, denomination_cents)
 }

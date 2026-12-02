@@ -680,30 +680,6 @@ pub async fn login_verify(email: &str, code: &str) -> Result<AccountState, CpErr
     Ok(account_state())
 }
 
-/// 补绑邀请码（`POST /v1/referral/bind`，referral-binding-window.md §3.1）。
-///
-/// 业务四态（`bound` / `invalid` / `not_eligible` / `disabled`）是 200 的正常返回，
-/// 原样透传；429 由通用映射保留 `details.reason = bind_rate_limited` 与
-/// `retry_after_seconds`，界面据此区分「太频繁」。
-pub async fn referral_bind(code: &str) -> Result<Value, CpError> {
-    let client = super::client::ControlPlane::new()?;
-    let body = json!({ "code": code.trim() });
-    let raw = client.post("/v1/referral/bind", Some(&body), None).await?;
-    parse_referral_bind_status(&raw)
-}
-
-/// 绑定响应只认四态：认不出的状态是**上游格式错误**，不能静默当成某一态。
-fn parse_referral_bind_status(raw: &Value) -> Result<Value, CpError> {
-    let status = raw
-        .get("status")
-        .and_then(Value::as_str)
-        .ok_or_else(|| CpError::invalid_response("绑定响应格式不正确"))?;
-    match status {
-        "bound" | "invalid" | "not_eligible" | "disabled" => Ok(json!({ "status": status })),
-        _ => Err(CpError::invalid_response("绑定响应状态不合法")),
-    }
-}
-
 /// 服务端登出（`POST /v1/auth/logout`）：作废 refresh 并把设备解绑到匿名账户。
 ///
 /// 只在服务端成功后才写本地令牌；离线失败原样上报，不允许本地假装已退出（§2.4）。
@@ -1691,24 +1667,5 @@ mod session_epoch_tests {
         let after_anonymous = session_epoch();
         store_tokens(&tokens_for("acct_a")).unwrap();
         assert!(session_epoch() > after_anonymous, "B → A 要换代次");
-    }
-
-    /// 绑定响应的四种状态原样透传，不做二次解释。
-    #[test]
-    fn referral_bind_statuses_are_passed_through_verbatim() {
-        for status in ["bound", "invalid", "not_eligible", "disabled"] {
-            let parsed = parse_referral_bind_status(&json!({ "status": status })).unwrap();
-            assert_eq!(parsed["status"], status);
-        }
-    }
-
-    /// 认不出的状态是上游格式错误（`invalid_response`），不能静默凑一个默认值。
-    #[test]
-    fn an_unknown_referral_bind_status_is_an_invalid_response() {
-        for raw in [json!({ "status": "weird" }), json!({}), json!({ "status": 1 })] {
-            let error = parse_referral_bind_status(&raw).unwrap_err();
-            assert_eq!(error.code, "UPSTREAM_ERROR");
-            assert_eq!(error.reason(), Some("invalid_response"));
-        }
     }
 }
