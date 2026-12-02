@@ -881,6 +881,8 @@ impl TunSession {
     /// 锁内的决策段做粗判，**不能用于对外状态**——对外一律走 `status()`。
     /// 存在的理由：`status()` 在缓存过期时会做一次最长 10 秒的后端探测，
     /// 决策段在锁内叠加 `stop_for_rebuild` 的等待会把 20 秒的用户侧上限顶穿。
+    /// 另有一处锁外使用：Host 的 `node_attach` 判「切换停住空档」时只作粗判，
+    /// 偏保守（宁可多拒一次）即可。
     pub fn status_cached(&self) -> TunState {
         match *self.pid.lock().unwrap() {
             Some(pid) => TunState::Running { pid },

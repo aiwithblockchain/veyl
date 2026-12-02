@@ -7347,9 +7347,10 @@ impl VpnToolServices for WiredServices {
             ));
         }
         // 切换接管方式是「停 → 写 → 起」：停住之后、起来之前没有任何隧道在读配置，
-        // 这段空档里绑进来的节点会被紧接着的启动渲染带上。不放行的话，客户端在这次
-        // 切换里的那次绑会被拒，之后连接一直不空闲，节点只能等下一次断开才重绑，
-        // 界面就停在「重新连接后可用」（2026-12-02 切 TUN→Proxy 实测）。
+        // 这段空档里绑进来的节点通常会随紧接着的启动渲染进配置。没有同步保证：启动若
+        // 已经读过池子（极窄窗口），本次不会带上，等下一次断开，与不放行时相同。
+        // 不放行的话，客户端在这次切换里的那次绑会被拒，之后连接一直不空闲，节点只能
+        // 等下一次断开才重绑，界面就停在「重新连接后可用」（2026-12-02 切 TUN→Proxy 实测）。
         // 用缓存口径（`status_cached`）：`status()` 在缓存过期时会做最长 10 秒的后端探测，
         // 绑定路径不能因此变慢；粗判偏保守，最坏退回「等下一次断开」的老行为。
         let pool_is_quiet = matches!(runtime.state, crate::runtime::RuntimeState::Idle)
@@ -15029,9 +15030,11 @@ mod config_service_tests {
             .unwrap_err();
         assert_eq!(reason(error), "not_global_config");
 
-        // 同一套配置正在切接管方式、运行时也还没停（TUN 在途）：直接拒绝，不排队。
+        // 同一套配置正在切接管方式、运行时也还没停（TUN 还在跑）：直接拒绝，不排队。
+        // 用 `force_running` 而不是 `force_launching`：后者会先被上面的运行态守卫拦下，
+        // 这条用例就测不到切换锁本身了。
         let held = services.mode_switches.try_begin(&_config_id).unwrap();
-        services.tun.force_launching_for_test(&_config_id);
+        services.tun.force_running_for_test(4242, Some(&_config_id));
         let error = services
             .node_attach(None, Some(vec!["node_missing".into()]), None)
             .await

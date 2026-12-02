@@ -648,11 +648,11 @@ type NodeAttachData = {
 - **服务器节点静默入池（2026-11-19 起，替代原「去连接」）**：删掉连接按钮后本地节点行没人创建，改由界面自动完成。
   - **触发**：服务器状态为 `healthy` 或 `active`、且**本地还没有这台服务器的节点行**时，静默调 `my_server_credentials` 注册本地节点。判定用 `MyServer.local_node_id`（本地 `nodes.id`，§7.15）：为空即本地还没有节点行；**不要用 `node_id`**——那是控制面 id（`nd_…`），结算时就已写入，拿它判断会永远认为「已注册」。`local_node_id` 非空但没绑过时直接进 attach 队列。
   - **绑定**：注册成功后进待绑队列；`connection == idle` 时调 `node_attach({ nodeIds: [本地节点 id] })` 并进全局配置；**非 idle（已连接 / 连接中 / 断开中）时挂起**，等下一次回到 idle 再绑——连接中 attach 会触发 `runtime_rebuild`（§4.0.1，stop → start 断流）。
-  - **切换接管方式的停住空档也算 idle（2026-12-02 起）**：`config_set_mode` 是「停 → 写 → 起」，运行时停住、TUN 也停了的那一瞬没有任何隧道在读配置，此时放行的 `node_attach` 会被紧接着的新模式启动渲染带上，不需要用户再多断一次。只有切换已经进入 `Starting` / `Stopping` / `Restarting` 或 TUN 在途时才拒绝。
+  - **切换接管方式的停住空档也算 idle（2026-12-02 起）**：`config_set_mode` 是「停 → 写 → 起」，运行时停住、TUN 也停了的那一瞬没有任何隧道在读配置，此时放行的 `node_attach` 通常会随紧接着的启动渲染进配置，不需要用户再多断一次。只有切换已经进入 `Starting` / `Stopping` / `Restarting` 或 TUN 在途时才拒绝。**没有同步保证**：若启动渲染已经读过池子（极窄窗口），节点进库但不在本次运行配置里，等下一次断开入池——与不放行时相同，不会更差。
   - **全程无提示**：不弹窗、不发通知、不写聊天；失败静默重试，**同一台 10 秒内不重试**（取凭据与 `node_attach` 各自冷却 10 秒）。
   - **不改 `current_node_id`**：入池只进节点池，连哪台由用户在控制台选（§3.2 预选不写库）。
   - 静默入池**不产生 `runtime_rebuild`**：attach 只在 idle 发起；若在排队期间用户连上，等下次 idle。
-- **与切换接管方式互斥**：同一配置正有 `config_set_mode` 在跑 → `CONFLICT / switch_in_progress`，`retryable: true`。**例外**：运行时已经停住（`Idle` 且 TUN 已停）的那段空档放行——此时没有运行中的隧道会与库分叉，节点由切换自己的启动渲染带上（2026-12-02）。
+- **与切换接管方式互斥**：同一配置正有 `config_set_mode` 在跑 → `CONFLICT / switch_in_progress`，`retryable: true`。**例外**：运行时已经停住（`Idle` 且 TUN 已停）的那段空档放行——留一个极窄的时序窗口：写入若落在启动渲染读池之后，节点只进库、不在本次运行配置里，等下一次断开（与不放行时相同）。同一把锁的其他持有者（节点新建/编辑、社区刷新）在同样的停住空档也适用（2026-12-02）。
 - 成功且确有新增时发 `node-list-changed`（`reason = "bindings_changed"`，`config_id` = 全局配置）+ `config-changed(change = "updated")`；全部跳过时不发事件。
 
 错误：`INVALID_ARGUMENT`（`source_required` / `source_and_node_ids_conflict` / `invalid_source`）、`NOT_FOUND`（`node_not_found`，`details.node_ids` 一次列全）、`PRECONDITION_FAILED`（`seed_unavailable` / `trial_expired`）、`CONFLICT`（`not_global_config` / `switch_in_progress`）、`INTERNAL`。
