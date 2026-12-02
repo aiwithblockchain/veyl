@@ -62,6 +62,8 @@ pub async fn run(binary: &Path, config: &Path) -> KernelCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 只有 unix 的假内核脚本要写文件；Windows 上没有这条路径。
+    #[cfg(unix)]
     use std::io::Write;
 
     #[test]

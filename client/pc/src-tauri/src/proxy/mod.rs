@@ -7,16 +7,22 @@
 //!
 //! 两个 APP 的隔离靠路径与标签：数据在 `~/.veyl-cli`，LaunchAgent 是
 //! `com.veyl.cli.proxyguard`，混合端口段 17890–17899（主客户端 7890–7899）。
+//! Windows 上没有 launchd：看门狗由 App 打开系统代理时拉起一个 detached 进程，
+//! 判活同样靠租约锁（那边是 `LockFileEx`）。
 
 pub mod guard;
 #[cfg(target_os = "macos")]
 pub mod guard_launch;
+#[cfg(windows)]
+pub mod guard_launch_win;
 pub mod lease;
 pub mod macos;
 pub mod macos_wire;
 pub mod recovery;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_wire;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -69,6 +75,37 @@ impl ProxyBackend for MacProxy {
     }
 }
 
+#[cfg(windows)]
+impl ProxyBackend for windows::WindowsProxy {
+    fn capture(&self) -> Result<Value, String> {
+        windows::WindowsProxy::capture(self)
+    }
+
+    fn apply(&self, port: u16) -> Result<(), String> {
+        windows::WindowsProxy::apply(self, port)
+    }
+
+    fn restore(&self, payload: &Value) -> Result<(), String> {
+        windows::WindowsProxy::restore(self, payload)
+    }
+
+    fn current(&self) -> Result<Option<String>, String> {
+        windows::WindowsProxy::current(self)
+    }
+
+    fn active_endpoints(&self) -> Result<Vec<String>, String> {
+        windows::WindowsProxy::active_endpoints(self)
+    }
+
+    fn original_endpoint(&self, payload: &Value) -> Option<String> {
+        windows::WindowsProxy::original_endpoint(self, payload)
+    }
+
+    fn clear_stale_endpoints(&self) -> Result<usize, String> {
+        windows::WindowsProxy::clear_stale_endpoints(self)
+    }
+}
+
 /// 本平台要用的后端。macOS 走 `networksetup`，Windows 走注册表。
 fn platform_backend() -> Box<dyn ProxyBackend> {
     #[cfg(windows)]
@@ -91,8 +128,7 @@ fn platform_name() -> &'static str {
 }
 
 pub struct ProxyController {
-    /// 只有 macOS 的看门狗注册要用它（Windows 没有看门狗）。
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// 拉起看门狗时要用（macOS 的 LaunchAgent 与 Windows 的 detached 进程都读它）。
     data_dir: PathBuf,
     paths: LeasePaths,
     backend: Box<dyn ProxyBackend>,
@@ -142,6 +178,14 @@ impl ProxyController {
         if let Err(error) = guard_launch::ensure_running(&self.data_dir) {
             log::warn!("代理看门狗没起来（异常退出时只能等下次启动还原）：{error}");
         }
+        #[cfg(windows)]
+        if let Err(error) = guard_launch_win::ensure_running(&self.data_dir) {
+            log::warn!("代理看门狗没起来（异常退出时只能等下次启动还原）：{error}");
+        }
+        #[cfg(windows)]
+        if let Err(error) = guard_launch_win::register_logon_recovery() {
+            log::warn!("注册登录兜底失败（重启后只能等下次启动应用还原）：{error}");
+        }
         *held = Some(lock);
         Ok(())
     }
@@ -152,6 +196,9 @@ impl ProxyController {
         // 租约锁就在自己手里：同一进程换个 fd 再 flock 会冲突，不能再拿一次。
         let result = self.recover_inner(held.is_some());
         if result.is_ok() {
+            // 干净收尾了：把登录兜底撤掉，免得下次登录白跑一个看门狗。
+            #[cfg(windows)]
+            guard_launch_win::clear_logon_recovery();
             *held = None;
         }
         result
