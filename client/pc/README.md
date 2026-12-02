@@ -6,7 +6,7 @@ Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧�
 
 ## 当前状态
 
-macOS 的功能已就位，只差 FR-6 的展示细节：同名配置允许并存，但列表里没有用时间戳区分显示（见下方「尚待完成」）。Windows 侧的代码同样就位（系统代理、特权服务、崩溃看门狗、开发与发布脚本），但**还没有在 Windows 机器上跑过**——真机验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)，在跑通之前不要把它当成「已验证」。
+macOS 的功能已全部就位。Windows 侧的代码同样就位（系统代理、特权服务、崩溃看门狗、开发与发布脚本），但**还没有在 Windows 机器上跑过**——真机验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)，在跑通之前不要把它当成「已验证」。
 
 这是一个**可独立构建、可独立启动**的 Tauri 2 应用。已实现：
 
@@ -15,7 +15,7 @@ macOS 的功能已就位，只差 FR-6 的展示细节：同名配置允许并�
 - **订阅导入**：粘贴 `https://veyl:<令牌>@主机/v1/mobile/profile` 或选本地 sing-box JSON；拉取按 §6.2（Basic 认证、10s/20s 超时、512 KiB 上限、不跟随重定向），401/403/429/5xx 映射成同步状态；启动时与运行期每 60 分钟自动刷新（FR-5），失败保留旧配置并标记，令牌失效后停止自动刷新；
 - **配置装配**：按技术设计 §3.2 只改 `inbounds` / `experimental` / `log`，其余字段原样保留；结构校验 + 有内核时跑 `sing-box check`；
 - **持久化**：`profiles.json` 存元数据（不含链接），原始配置与装配预览存 `profiles/<id>/`，均 0600 原子写；令牌进系统钥匙串（debug 默认本地加密文件，可用 `VEYL_CLI_SECRET_BACKEND` 切换）；
-- **界面**：配置列表 + 导入弹层 + 配置详情（节点列表、同步状态、重命名 / 删除 / 刷新）+ 连接台（主按钮、状态与计时器、流量与出口读数、节点卡与测速）+ 设置页；沿用主客户端的 token 与字号。
+- **界面**：配置列表（同名配置会多带一个创建时间来区分）+ 导入弹层 + 配置详情（节点列表、同步状态、重命名 / 删除 / 刷新）+ 连接台（主按钮、状态与计时器、流量与出口读数、节点卡与测速）+ 设置页；沿用主客户端的 token 与字号。
 
 - **连接**：随包 sing-box 与规则归档、特权组件（macOS 是 helper + LaunchDaemon，Windows 是 LocalSystem 服务 + 命名管道）、连接 / 断开 / 就绪判定 / 状态与计时器、节点热切；
 - **接管方式**：`Tun 模式`（macOS 由 helper 建 utun；Windows 由随包内核用服务投放的 `wintun.dll` 建 Wintun 适配器，服务在启动前负责清掉残留与幽灵设备，让那次创建能成功）与 `Proxy 模式`（以当前用户跑随包内核，设置系统代理）；Proxy 模式带备份、退出还原与崩溃看门狗（`veyl-cli-proxy-guard`；macOS 由用户级 LaunchAgent `com.veyl.cli.proxyguard` 拉起，Windows 是 App 起的 detached 进程加一条登录 RunOnce 兜底），与主客户端互不抢系统代理；
@@ -34,7 +34,6 @@ macOS 的功能已就位，只差 FR-6 的展示细节：同名配置允许并�
 
 **尚待完成**：
 
-- **FR-6 的展示细节（macOS）**：同名配置允许并存，但列表行只显示名称、同步状态与最近同步时间，没有创建时间，所以两个同名的本地文件配置会长得一模一样。`created_at` 已经在模型里，补一处 UI 即可；
 - **Windows 真机验收**：代码就位，但一次都没在 Windows 上跑过，逐条验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)；
 - **Windows TUN 的规则集投放**：特权服务从 `%ProgramData%\veyl-cli\rules\` 取规则，而目前没有任何东西往那里写，带 `rule_set` 的配置会以 `rule_set_missing` 失败（清单的「已知阻塞」第 1 条）；
 - **可分发的 macOS 安装包**：`release-dmg.sh` 的流程是完整的，但需要 Developer ID Application 证书与 `VEYL_CLI_NOTARY_PROFILE`；本机只有 Apple Development 证书，只能 ad-hoc 签名，产物不可分发。
