@@ -992,6 +992,11 @@ export interface MyServerWallet {
   remaining_days?: number | null;
   /** 自己的推荐码（2.104.0）；只有邮箱账户有，旧 Host 缺省。 */
   referral_code?: string | null;
+  /**
+   * 已经用过邀请码（2.112.0）：用过或开关关闭为 true，界面据此隐藏输入行。
+   * device 恒 true（不能充值，同样隐藏输入行）；缺省 = 旧 Host，客户端不显示输入行。
+   */
+  referral_used?: boolean;
   updated_at: string;
 }
 
@@ -1029,6 +1034,8 @@ export interface BillingLedgerEntry {
   at: number;
   server: BillingLedgerServer | null;
   note: string | null;
+  /** 仅 referral 行（2.112.0）：推荐人 / 充值人；旧 Host 与旧数据缺省。 */
+  role?: "referrer" | "referee";
 }
 
 /** 近 N 天账单（2.76.0，仅 UI）。 */
@@ -1366,12 +1373,8 @@ export interface AgentBridge {
   myServerIdentity(): Promise<MyServerIdentity>;
   /** 发邮箱验证码（2.27.0）；60 秒冷却由控制面决定。 */
   myServerLoginStart(email: string): Promise<MyServerLoginTicket>;
-  /** 校验验证码并登录；Host 自动带设备证明。`referralCode` 只在新建邮箱账户时生效。 */
-  myServerLoginVerify(
-    email: string,
-    code: string,
-    referralCode?: string,
-  ): Promise<MyServerAccount>;
+  /** 校验验证码并登录；Host 自动带设备证明。登录不再处理邀请码（2.110.0）。 */
+  myServerLoginVerify(email: string, code: string): Promise<MyServerAccount>;
   /** 只读本地登录态：不联网、不刷新令牌。 */
   myServerAccount(): Promise<MyServerAccount>;
   /** 服务端登出；失败原样上报，界面不假装已退出。 */
@@ -1382,8 +1385,8 @@ export interface AgentBridge {
   myServerWallet(): Promise<MyServerWallet>;
   /** 近 N 天账单流水（2.76.0，仅 UI）；`days` 缺省 30，越界由控制面回落。 */
   myServerBillingLedger(days?: number): Promise<BillingLedger>;
-  /** 创建充值收银台会话；Host 负责用系统浏览器打开。 */
-  myServerTopup(denominationCents: number): Promise<MyServerTopup>;
+  /** 创建充值收银台会话（2.28.0）；`referralCode` 可选（2.112.0 优惠券模型），Host 负责用系统浏览器打开。 */
+  myServerTopup(denominationCents: number, referralCode?: string): Promise<MyServerTopup>;
   /** 手机端导出（2.46.0）；Host 未接入时不实现，界面按生成失败处理。 */
   mobileExportGet?(): Promise<MobileExportData>;
   /** 重新生成手机端导出令牌；确认由界面负责。 */

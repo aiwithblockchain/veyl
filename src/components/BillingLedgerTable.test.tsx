@@ -15,6 +15,18 @@ const SERVER = {
   region: "sgp1",
 };
 
+function referralEntry(id: string, role?: "referrer" | "referee") {
+  return {
+    id,
+    kind: "referral" as const,
+    amount_cents: 60,
+    at: AT,
+    server: null,
+    note: null,
+    ...(role ? { role } : {}),
+  };
+}
+
 function ledger(over: Partial<BillingLedger> = {}): BillingLedger {
   return {
     balance_cents: 11806,
@@ -180,6 +192,32 @@ describe("近 30 天账单", () => {
     const labels = rows.map((row) => within(row).getAllByRole("cell")[0].textContent);
     expect(labels[0]).toContain("邀请奖励");
     expect(labels[1]).toContain("其他");
+  });
+
+  it("邀请奖励：referrer 行显示「邀请好友所得」", async () => {
+    renderTable(
+      makeBridge(async () => ledger({ entries: [referralEntry("r1", "referrer")] })),
+    );
+    await expandAndWait();
+    expect(screen.getByText("邀请好友所得")).toBeTruthy();
+  });
+
+  it("邀请奖励：referee 行显示「被邀请奖励」", async () => {
+    renderTable(
+      makeBridge(async () => ledger({ entries: [referralEntry("r2", "referee")] })),
+    );
+    await expandAndWait();
+    expect(screen.getByText("被邀请奖励")).toBeTruthy();
+  });
+
+  it("邀请奖励：缺 role 的旧行仍是「邀请奖励」", async () => {
+    renderTable(
+      makeBridge(async () => ledger({ entries: [referralEntry("r3")] })),
+    );
+    await expandAndWait();
+    expect(screen.getByText("邀请奖励")).toBeTruthy();
+    expect(screen.queryByText("邀请好友所得")).toBeNull();
+    expect(screen.queryByText("被邀请奖励")).toBeNull();
   });
 
   it("同一打开周期内折叠再展开不重取", async () => {

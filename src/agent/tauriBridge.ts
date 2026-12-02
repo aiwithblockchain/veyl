@@ -1412,14 +1412,18 @@ function normalizeBillingLedgerEntry(raw: unknown): BillingLedgerEntry | null {
     };
   }
 
+  const kind: BillingEntryKind = isBillingEntryKind(value.kind) ? value.kind : "other";
   return {
     id: value.id,
     // 认不出的类别归 other：钱照样在明细里，不丢行。
-    kind: isBillingEntryKind(value.kind) ? value.kind : "other",
+    kind,
     amount_cents: amount,
     at,
     server,
     note: typeof value.note === "string" ? value.note : null,
+    ...(kind === "referral" && (value.role === "referrer" || value.role === "referee")
+      ? { role: value.role }
+      : {}),
   };
 }
 
@@ -1484,6 +1488,9 @@ function normalizeMyServerWallet(raw: unknown): MyServerWallet | null {
     ...(remaining === undefined || (remaining !== null && remaining < 0)
       ? {}
       : { remaining_days: remaining }),
+    ...(typeof value.referral_used === "boolean"
+      ? { referral_used: value.referral_used }
+      : {}),
     ...(typeof value.referral_code === "string" && value.referral_code.trim() !== ""
       ? { referral_code: value.referral_code }
       : {}),
@@ -2361,13 +2368,11 @@ export class TauriAgentBridge implements AgentBridge {
   async myServerLoginVerify(
     email: string,
     code: string,
-    referralCode?: string,
   ): Promise<MyServerAccount> {
     const account = normalizeMyServerAccount(
       await call<unknown>("my_server_login_verify", {
         email,
         code,
-        referralCode: referralCode?.trim() || null,
       }),
     );
     if (!account) serverDataError();
@@ -2414,9 +2419,13 @@ export class TauriAgentBridge implements AgentBridge {
     return ledger;
   }
 
-  async myServerTopup(denominationCents: number): Promise<MyServerTopup> {
+  async myServerTopup(denominationCents: number, referralCode?: string): Promise<MyServerTopup> {
+    const code = referralCode?.trim();
     const topup = normalizeMyServerTopup(
-      await call<unknown>("my_server_topup", { denomination: denominationCents }),
+      await call<unknown>("my_server_topup", {
+        denomination: denominationCents,
+        ...(code ? { referralCode: code } : {}),
+      }),
     );
     if (!topup) serverDataError();
     return topup;

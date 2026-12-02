@@ -1081,19 +1081,24 @@ export const en: Record<MessageKey, string> = {
   "account.logoutFailed": "Couldn't sign out. Try again later.",
   "account.recoverFailed":
     "This step didn't finish. Check your network and try again; your account and servers are intact.",
-  "referral.loginToggle": "Have an invite code?",
-  "referral.loginToggleOpen": "Hide invite code",
-  "referral.loginLabel": "Invite code",
-  "referral.loginPlaceholder": "ref_xxxxxxxx",
-  "referral.loginHint":
-    "You and your friend each get 10% of the first top-up, up to $3 each",
-  "referral.own.title": "Invite code",
+  "referral.own.title": "My invite code",
   "referral.own.hint":
-    "When a friend makes their first top-up, you both get 10% of it, up to $3 each",
+    "When a friend pays with your code, you get $2.10 (7 days on the cheapest plan) and they get $0.30 (1 day).",
   "referral.copy": "Copy",
   "referral.copyAria": "Copy invite code",
   "referral.copied": "Copied",
   "referral.copyFailed": "Couldn't copy — select it manually",
+  "referral.code.label": "Invite code",
+  "referral.code.placeholder": "ref_xxxxxxxx",
+  "referral.dialog.title": "Have a friend's invite code?",
+  "referral.dialog.hint":
+    "After you pay, you get an extra $0.30 in balance (1 day on the cheapest plan).",
+  "referral.dialog.skip": "Skip and pay",
+  "referral.dialog.submit": "Use code and pay",
+  "referral.dialog.neverAsk": "Don't ask again",
+  "referral.dialog.invalid":
+    "That invite code isn't valid. Check it and try again.",
+  "referral.dialog.tooMany": "Too many attempts. Try again later.",
 
   // Server setup progress
   "progress.groupAria": "Server setup progress",
@@ -1765,6 +1770,8 @@ export const en: Record<MessageKey, string> = {
   "billing.kind.traffic": "Traffic overage",
   "billing.kind.refund": "Refund",
   "billing.kind.referral": "Referral bonus",
+  "billing.kind.referralReferrer": "Referral reward earned",
+  "billing.kind.referralReferee": "Welcome referral bonus",
   "billing.kind.other": "Other",
   "billing.loading": "Loading…",
   "billing.empty": "No charges in the last 30 days",

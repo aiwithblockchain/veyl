@@ -530,7 +530,7 @@ describe("检查升级命令（2.75.0）", () => {
   });
 });
 
-describe("登录邀请码桥接（2.104.0）", () => {
+describe("登录桥接（2.110.0：不再带邀请码）", () => {
   const ACCOUNT = {
     logged_in: true,
     email: "me@example.com",
@@ -540,27 +540,12 @@ describe("登录邀请码桥接（2.104.0）", () => {
     session_expires_at: null,
   };
 
-  it("invoke 用 camelCase 的 referralCode，并去掉首尾空格", async () => {
+  it("invoke 只传 email 与 code，不再带 referralCode", async () => {
     invoke.mockResolvedValueOnce(ACCOUNT);
-    await new TauriAgentBridge().myServerLoginVerify(
-      "me@example.com",
-      "123456",
-      " ref_abc234de ",
-    );
+    await new TauriAgentBridge().myServerLoginVerify("me@example.com", "123456");
     expect(invoke).toHaveBeenCalledWith("my_server_login_verify", {
       email: "me@example.com",
       code: "123456",
-      referralCode: "ref_abc234de",
-    });
-  });
-
-  it("空串 / 纯空白归一化为 null", async () => {
-    invoke.mockResolvedValueOnce(ACCOUNT);
-    await new TauriAgentBridge().myServerLoginVerify("me@example.com", "123456", "   ");
-    expect(invoke).toHaveBeenCalledWith("my_server_login_verify", {
-      email: "me@example.com",
-      code: "123456",
-      referralCode: null,
     });
   });
 });

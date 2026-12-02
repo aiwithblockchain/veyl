@@ -22,8 +22,9 @@ import alignBillingSql from "../../migrations/0018_align_billing_to_utc_day.sql?
 import serverCertSql from "../../migrations/0020_server_cert_not_after.sql?raw";
 import serversIpv6Sql from "../../migrations/0021_servers_ipv6.sql?raw";
 import referralSql from "../../migrations/0022_referral.sql?raw";
+import topupReferralSql from "../../migrations/0023_topup_referral.sql?raw";
 
-const allSchemaSql = `${schemaSql}\n${catalogCacheSql}\n${readyAtSql}\n${progressStagesSql}\n${serverPortSql}\n${webhookSamplesSql}\n${atReadySql}\n${tombstoneDismissSql}\n${mobileTokensSql}\n${nodeAgentSql}\n${issuesSql}\n${refreshGraceSql}\n${auditIndexSql}\n${serverTrafficSql}\n${retentionIndexSql}\n${serversAccountIndexSql}\n${providerGoneSql}\n${alignBillingSql}\n${serverCertSql}\n${serversIpv6Sql}\n${referralSql}`;
+const allSchemaSql = `${schemaSql}\n${catalogCacheSql}\n${readyAtSql}\n${progressStagesSql}\n${serverPortSql}\n${webhookSamplesSql}\n${atReadySql}\n${tombstoneDismissSql}\n${mobileTokensSql}\n${nodeAgentSql}\n${issuesSql}\n${refreshGraceSql}\n${auditIndexSql}\n${serverTrafficSql}\n${retentionIndexSql}\n${serversAccountIndexSql}\n${providerGoneSql}\n${alignBillingSql}\n${serverCertSql}\n${serversIpv6Sql}\n${referralSql}\n${topupReferralSql}`;
 
 interface TableShape {
   columns: Set<string>;

@@ -5,7 +5,7 @@ import type { MyServerLoginTicket } from "../agent/bridge";
 import { MyServerLogin } from "./MyServerLogin";
 
 type StartFn = (email: string) => Promise<MyServerLoginTicket>;
-type VerifyFn = (email: string, code: string, referralCode?: string) => Promise<unknown>;
+type VerifyFn = (email: string, code: string) => Promise<unknown>;
 
 function setup(onStart: StartFn, onVerify: VerifyFn = vi.fn(async () => undefined)) {
   const onCancel = vi.fn();
@@ -44,81 +44,17 @@ describe("登录弹窗", () => {
     expect((resend as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("邀请码默认收起：点「有邀请码？」才出现输入框", () => {
+  it("登录弹层没有邀请码入口", () => {
     const { dialog } = setup(vi.fn<StartFn>());
-    expect(within(dialog).queryByLabelText("邀请码")).toBeNull();
-
-    const toggle = within(dialog).getByRole("button", { name: "有邀请码？" });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(toggle);
-
-    expect(within(dialog).getByLabelText("邀请码")).toBeTruthy();
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  });
-
-  it("展开后焦点落到邀请码输入框，按钮改为收起", () => {
-    const { dialog } = setup(vi.fn<StartFn>());
-    const emailInput = within(dialog).getByLabelText("邮箱");
-    emailInput.focus();
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "有邀请码？" }));
-
-    const input = within(dialog).getByLabelText("邀请码");
-    expect(document.activeElement).toBe(input);
-    // 状态要看得出来：展开后同一个按钮变成「收起邀请码」。
-    expect(within(dialog).getByRole("button", { name: "收起邀请码" })).toBeTruthy();
+    // 文本入口、输入框、指向邀请码容器的 aria-controls / id 都不该存在。
     expect(within(dialog).queryByRole("button", { name: "有邀请码？" })).toBeNull();
+    expect(within(dialog).queryByText("有邀请码？")).toBeNull();
+    expect(within(dialog).queryByLabelText("邀请码")).toBeNull();
+    expect(dialog.querySelector("[aria-controls='myservers-login-referral']")).toBeNull();
+    expect(dialog.querySelector("#myservers-login-referral")).toBeNull();
   });
 
-  it("邮箱说明紧跟邮箱框，邀请码提示不夹在中间", () => {
-    const { dialog } = setup(vi.fn<StartFn>());
-    fireEvent.click(within(dialog).getByRole("button", { name: "有邀请码？" }));
-
-    const emailInput = within(dialog).getByLabelText("邮箱");
-    const emailHint = within(dialog).getByText("发一个 6 位验证码到这个邮箱。");
-    const referralHint = within(dialog).getByText(/各得首充金额的 10%/);
-    const referralInput = within(dialog).getByLabelText("邀请码");
-
-    // 邮箱提示在邮箱框与邀请码入口之间；邀请码提示在邀请码框之后。
-    expect(
-      emailInput.compareDocumentPosition(emailHint) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      emailHint.compareDocumentPosition(referralInput) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      referralInput.compareDocumentPosition(referralHint) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-  });
-
-  it("邀请码只随验证码提交，不随发码提交；切步骤再退回仍保留", async () => {
-    const onStart = vi.fn<StartFn>().mockResolvedValue({ sent: true, cooldown_seconds: 60 });
-    const onVerify = vi.fn<VerifyFn>().mockResolvedValue(undefined);
-    const { dialog } = setup(onStart, onVerify);
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "有邀请码？" }));
-    fireEvent.change(within(dialog).getByLabelText("邀请码"), {
-      target: { value: " ref_abc234de " },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "发送验证码" }));
-    await waitFor(() => expect(onStart).toHaveBeenCalledWith("me@example.com"));
-
-    fireEvent.change(await within(dialog).findByLabelText("验证码"), {
-      target: { value: "123456" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "登录" }));
-    await waitFor(() =>
-      expect(onVerify).toHaveBeenCalledWith("me@example.com", "123456", "ref_abc234de"),
-    );
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "换一个邮箱" }));
-    await waitFor(() => {
-      const input = within(dialog).getByLabelText("邀请码") as HTMLInputElement;
-      expect(input.value).toBe(" ref_abc234de ");
-    });
-  });
-
-  it("不填邀请码时验证码照常提交", async () => {
+  it("验证码提交只带邮箱和码", async () => {
     const onStart = vi.fn<StartFn>().mockResolvedValue({ sent: true, cooldown_seconds: 60 });
     const onVerify = vi.fn<VerifyFn>().mockResolvedValue(undefined);
     const { dialog } = setup(onStart, onVerify);
@@ -129,9 +65,7 @@ describe("登录弹窗", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "登录" }));
 
-    await waitFor(() =>
-      expect(onVerify).toHaveBeenCalledWith("me@example.com", "123456", undefined),
-    );
+    await waitFor(() => expect(onVerify).toHaveBeenCalledWith("me@example.com", "123456"));
   });
 
   it("code_expired：留在验证码步骤，提示重新发送", async () => {

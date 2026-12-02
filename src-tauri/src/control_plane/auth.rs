@@ -653,24 +653,18 @@ pub async fn login_start(email: &str) -> Result<LoginTicket, CpError> {
 }
 
 /// 校验验证码并登录（`POST /v1/auth/email/verify`）：Host 自动带设备证明。
-pub async fn login_verify(
-    email: &str,
-    code: &str,
-    referral_code: Option<&str>,
-) -> Result<AccountState, CpError> {
+/// 登录不再处理邀请码（2.110.0）：请求体不带 `referral_code`。
+pub async fn login_verify(email: &str, code: &str) -> Result<AccountState, CpError> {
     let device = device_for_login()?;
     let base_url = crate::control_plane::env::current().base_url;
     let http = super::client::http_client(Duration::from_secs(10))?;
     let path = "/v1/auth/email/verify";
-    let mut body = json!({
+    let body = json!({
         "email": email,
         "code": code,
         "device_id": device.device_id,
         "secret_hash": secret_hash(&device.device_secret),
     });
-    if let Some(referral) = referral_code.map(str::trim).filter(|value| !value.is_empty()) {
-        body["referral_code"] = json!(referral);
-    }
     let (status, text) = send_json(&http, &endpoint(&base_url, path), path, &body).await?;
     if !(200..=299).contains(&status) {
         let error = error::from_response(status, &text);

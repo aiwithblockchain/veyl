@@ -131,12 +131,11 @@ type AccountCapable = AgentBridge & {
   myServerLoginVerify?: (
     email: string,
     code: string,
-    referralCode?: string,
   ) => Promise<MyServerAccount>;
   myServerLogout?: () => Promise<MyServerAccount>;
   myServersForgetOwned?: () => Promise<{ ok: boolean }>;
   myServerWallet?: () => Promise<MyServerWallet>;
-  myServerTopup?: (denominationCents: number) => Promise<MyServerTopup>;
+  myServerTopup?: (denominationCents: number, referralCode?: string) => Promise<MyServerTopup>;
 };
 
 export interface LogoutResult {
@@ -953,13 +952,12 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
   const loginVerify = async (
     email: string,
     code: string,
-    referralCode?: string,
   ): Promise<MyServerAccount> => {
     const source = (bridge as AccountCapable).myServerLoginVerify;
     if (!source) {
       throw { code: "UNSUPPORTED", message: t("myservers.error.loginUnsupported"), retryable: false };
     }
-    const next = await source.call(bridge, email, code, referralCode);
+    const next = await source.call(bridge, email, code);
     const signedIn = isSignedIn(next);
     // 换了账户：上一个账户的余额与门禁时间都不能留；同一账户重登沿用缓存。
     if (signedIn && next.account_id !== account?.account_id) resetWallet();
@@ -1010,12 +1008,12 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     }
   };
 
-  const topup = async (denominationCents: number): Promise<MyServerTopup> => {
+  const topup = async (denominationCents: number, referralCode?: string): Promise<MyServerTopup> => {
     const source = (bridge as AccountCapable).myServerTopup;
     if (!source) {
       throw { code: "UNSUPPORTED", message: t("myservers.error.topupUnsupported"), retryable: false };
     }
-    const result = await source.call(bridge, denominationCents);
+    const result = await source.call(bridge, denominationCents, referralCode);
     // 服务端一定返回 checkout_url，Host 已用系统浏览器打开。
     return result;
   };

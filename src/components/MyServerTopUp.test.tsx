@@ -29,6 +29,8 @@ function renderPanel(
   onCheckoutOpened: () => void = () => {},
   wallet: MyServerWallet | null = WALLET,
   open = true,
+  inviteAvailable?: boolean,
+  onInviteSkipped?: (neverAsk: boolean) => void,
 ) {
   return render(
     <MyServerTopUp
@@ -36,11 +38,19 @@ function renderPanel(
       open={open}
       onTopUp={onTopUp}
       onCheckoutOpened={onCheckoutOpened}
+      inviteAvailable={inviteAvailable}
+      onInviteSkipped={onInviteSkipped}
     />,
   );
 }
 
 describe("充值面板（账户弹层内嵌）", () => {
+  it("档位就是面板第一块，没有空行", () => {
+    const { container } = renderPanel();
+    const panel = container.querySelector(".myservers-topup") as HTMLElement;
+    expect(panel.firstElementChild?.className).toBe("myservers-topup__grid");
+  });
+
   it("5 个价格档位都在，另有「其他」入口，档位是整美元", () => {
     renderPanel();
     for (const name of ["$6", "$10", "$25", "$50", "$100", "其他"]) {
@@ -455,5 +465,139 @@ describe("充值面板（账户弹层内嵌）", () => {
     expect(other.disabled).toBe(true);
     fireEvent.click(other);
     expect(screen.queryByLabelText("自定义金额")).toBeNull();
+  });
+
+  it("可带邀请码：点 $6 先弹对话框，不下单", () => {
+    const onTopUp = vi.fn(async (): Promise<MyServerTopup> => TOPUP);
+    renderPanel(onTopUp, () => {}, WALLET, true, true);
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+
+    expect(
+      screen.getByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeTruthy();
+    expect(onTopUp).not.toHaveBeenCalled();
+  });
+
+  it("对话框点跳过：回调 onInviteSkipped，无码下单", async () => {
+    const onTopUp = vi.fn(
+      async (_cents: number, _code?: string): Promise<MyServerTopup> => TOPUP,
+    );
+    const onInviteSkipped = vi.fn();
+    renderPanel(onTopUp, () => {}, WALLET, true, true, onInviteSkipped);
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    fireEvent.click(screen.getByRole("button", { name: "跳过，直接支付" }));
+
+    await waitFor(() => expect(onTopUp).toHaveBeenCalledTimes(1));
+    expect(onTopUp.mock.calls[0][0]).toBe(600);
+    expect(onTopUp.mock.calls[0][1]).toBeUndefined();
+    expect(onInviteSkipped).toHaveBeenCalledWith(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("对话框提交：trim 后的码作为第二参下单，成功后关闭对话框", async () => {
+    const onTopUp = vi.fn(
+      async (_cents: number, _code?: string): Promise<MyServerTopup> => TOPUP,
+    );
+    renderPanel(onTopUp, () => {}, WALLET, true, true);
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: " ref_x " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "使用邀请码并支付" }));
+
+    await waitFor(() => expect(onTopUp).toHaveBeenCalledWith(600, "ref_x"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("已在浏览器打开收付款页")).toBeTruthy();
+  });
+
+  it("对话框里码无效：保持打开并显示错误，输入不清", async () => {
+    const onTopUp = vi.fn(async (): Promise<MyServerTopup> => {
+      throw {
+        code: "INVALID_ARGUMENT",
+        message: "bad code",
+        details: { reason: "referral_code_invalid" },
+        retryable: false,
+      };
+    });
+    renderPanel(onTopUp, () => {}, WALLET, true, true);
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_bad" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "使用邀请码并支付" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("邀请码无效，请检查后重试。");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(
+      (screen.getByRole("textbox", { name: "邀请码" }) as HTMLInputElement)
+        .value,
+    ).toBe("ref_bad");
+
+    // 改输入即清掉旧错误。
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_other" },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("跳过邀请码后限流：错误显示在面板，不写进已关闭的对话框", async () => {
+    const onTopUp = vi.fn(async (): Promise<MyServerTopup> => {
+      throw new BridgeError(
+        "RATE_LIMITED",
+        "",
+        { reason: "topup_rate_limited" },
+        true,
+      );
+    });
+    renderPanel(onTopUp, () => {}, WALLET, true, true);
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    fireEvent.click(screen.getByRole("button", { name: "跳过，直接支付" }));
+
+    expect(
+      await screen.findByText("充值太频繁，请一小时后再试。"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("inviteAvailable=false：点 $6 不弹对话框，直接下单", async () => {
+    const onTopUp = vi.fn(async (): Promise<MyServerTopup> => TOPUP);
+    renderPanel(onTopUp, () => {}, WALLET, true, false);
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    await waitFor(() => expect(onTopUp).toHaveBeenCalledWith(600));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("邀请码对话框开合如实回调：打开 true，跳过与 Esc 关闭 false", async () => {
+    const onChange = vi.fn();
+    render(
+      <MyServerTopUp
+        wallet={WALLET}
+        open
+        onTopUp={async () => TOPUP}
+        onCheckoutOpened={() => {}}
+        inviteAvailable
+        onInviteDialogOpenChange={onChange}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(onChange).toHaveBeenLastCalledWith(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "跳过，直接支付" }));
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(false));
+
+    // 回到选择态再开一次；Esc 关闭同样要回调。
+    fireEvent.click(await screen.findByRole("button", { name: "改金额" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(onChange).toHaveBeenLastCalledWith(true);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(false));
+
+    expect(onChange.mock.calls.map((call) => call[0])).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
   });
 });

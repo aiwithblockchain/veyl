@@ -52,11 +52,18 @@ export function cycleStartOf(cycleId: string): number {
  *
  * 额度天数再被**已付天数**封顶：付 1 天只给 1 份，零点到下一次扣费之间不能白拿。
  *
+ * 未结算（`paid_until` 为空 / 0）返回 0：没扣费就没有额度，待建机与建机失败的 error 行都算。
+ *
  * 额度未知（旧行 / 目录缺 transfer）返回 0：不释放额度，也不据此扣费。
  */
 export function releasedBytes(server: ReleasedRow, cycleId: string, now: number): number {
   const monthly = Math.round(Math.max(0, Number(server.transfer_gib ?? 0)) * GIB);
   if (monthly <= 0) return 0;
+  // 未结算 = 没扣过费 = 不给任何额度：建机中、建机失败后停在 error 的行都算。
+  // 额度是账号池共享的，给这些行留一份就是「没付钱也能用」——造 28 台建机失败的机器
+  // 就能凑出一个月额度。首日费用在 ready 结算时扣，额度也在那一刻出现。
+  const paidUntil = server.paid_until == null ? 0 : Number(server.paid_until);
+  if (paidUntil <= 0) return 0;
   const cycleStart = cycleStartOf(cycleId);
   const destroyedAt = server.destroyed_at == null ? null : Number(server.destroyed_at);
   const goneAt = server.provider_gone_at == null ? null : Number(server.provider_gone_at);
@@ -69,6 +76,8 @@ export function releasedBytes(server: ReleasedRow, cycleId: string, now: number)
   const settled = pick(server.ready_at) ?? pick(server.billing_anchor_at);
   // 建机阶段就能销（destroy 只拦 destroyed），而 `+1` 的预付天会让每一台「从未结算就被销毁」的
   // 机器白拿 monthly/28：造 28 台再立刻销毁 = 一个月的额度。没有结算记录就不该有额度。
+  // 上面的 paid_until 早退之后这一支已不可达（paid_until > 0 必然意味着结算写过 anchor），
+  // 保留作防御：数据被写脏时仍按「没结算就没额度」收口。
   if (destroyedAt !== null && settled === null) return 0;
   // `created_at` 同样要跳过 0：真落成 0 时锚点退到 end，只剩一天份额，不会变回整月。
   const anchor = settled ?? pick(server.created_at) ?? end;
@@ -79,11 +88,7 @@ export function releasedBytes(server: ReleasedRow, cycleId: string, now: number)
   // **额度天数不能超过已付天数**：`+1` 是预付的那一天，付 1 天就只能拿 1 份。
   // 没有这道上限，00:00 到下一次计费 Cron 之间有一个窗口——机器 23:17 之后建（赶不上当天那轮）、
   // 00:05 销毁，会付 1 天拿 2 份，每天可重复，28 台就是一个月额度。
-  const paidUntil = server.paid_until == null ? 0 : Number(server.paid_until);
-  // 未结算（paid_until 为空 / 0）的机器按 1 份算：那是待建机的展示口径；
-  // 「从未结算就被销毁」的机器已经在上面归零，不会走这里。
-  const paidDays =
-    paidUntil > 0 ? Math.max(0, Math.floor((paidUntil - anchorDay) / DAY_MS)) : 1;
+  const paidDays = Math.max(0, Math.floor((paidUntil - anchorDay) / DAY_MS));
   const quotaDays = Math.min(endedDays + 1, paidDays);
   return Math.min(monthly, Math.floor((monthly / RELEASE_DAYS) * quotaDays));
 }

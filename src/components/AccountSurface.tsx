@@ -26,6 +26,29 @@ import { IconClose } from "./icons";
 
 const GIB = 1024 ** 3;
 
+/** 邀请码对话框「下次不再提醒」：按账户记在本机，重启 App 也保留。 */
+function inviteNeverStorageKey(accountId: string): string {
+  return `veyl.referral.inviteNever.${accountId}`;
+}
+
+function readInviteNever(accountId: string | null | undefined): boolean {
+  if (!accountId) return false;
+  try {
+    return window.localStorage.getItem(inviteNeverStorageKey(accountId)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeInviteNever(accountId: string | null | undefined): void {
+  if (!accountId) return;
+  try {
+    window.localStorage.setItem(inviteNeverStorageKey(accountId), "1");
+  } catch {
+    // 无 localStorage 时只影响本实例的记忆，不阻塞流程。
+  }
+}
+
 /** 脏值不往下传：一台 NaN 不能让整段上限消失。 */
 function safeBytes(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
@@ -64,8 +87,11 @@ interface Props {
   onRefreshWallet?: (trigger: WalletTrigger) => void;
   /** 余额行的「刷新」：强制刷新，不受 30 秒门禁限制。 */
   onForceRefresh?: () => void;
-  /** 就地充值：建单成功后收银台已在外部浏览器打开。 */
-  onTopUp?: (denominationCents: number) => Promise<MyServerTopup>;
+  /** 就地充值：建单成功后收银台已在外部浏览器打开；邀请码随单透传。 */
+  onTopUp?: (
+    denominationCents: number,
+    referralCode?: string,
+  ) => Promise<MyServerTopup>;
   /** 收银台已在外部浏览器打开：面板留在原地显示等待态，App 只安排回焦时补刷余额。 */
   onCheckoutOpened?: () => void;
   onLogin?: () => void;
@@ -117,6 +143,12 @@ export function AccountSurface({
   const pointTimerRef = useRef<number | null>(null);
   /** 充值档位默认收起；主按钮在余额行，展开后才出现。 */
   const [topupOpen, setTopupOpen] = useState(false);
+  /** 邀请码对话框开着时，本层不抢 Esc。 */
+  const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
+  /** 勾过「下次不再提醒」：这个账户不再弹邀请码对话框。 */
+  const [inviteNever, setInviteNever] = useState(() =>
+    readInviteNever(account?.account_id),
+  );
   const topupRef = useRef<HTMLDivElement>(null);
   const topupButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -230,7 +262,8 @@ export function AccountSurface({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (trapPaused || event.key !== "Escape") return;
+      // 邀请码对话框开着时 Esc 归它，本层不处理。
+      if (trapPaused || inviteDialogOpen || event.key !== "Escape") return;
       // 充值展开时 Esc 只收面板；再按一次才关账户层。
       if (topupOpen) {
         event.preventDefault();
@@ -242,7 +275,12 @@ export function AccountSurface({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, trapPaused, onClose, topupOpen]);
+  }, [open, trapPaused, inviteDialogOpen, onClose, topupOpen]);
+
+  // 换账户：不再提醒的标记按新账户重读。
+  useEffect(() => {
+    setInviteNever(readInviteNever(account?.account_id));
+  }, [account?.account_id]);
 
   // 展开后焦点进第一个档位；收起由 Esc 或主按钮负责送回。
   useEffect(() => {
@@ -617,6 +655,15 @@ export function AccountSurface({
                           <MyServerTopUp
                             wallet={wallet}
                             open={topupOpen}
+                            inviteAvailable={
+                              wallet?.referral_used === false && !inviteNever
+                            }
+                            onInviteSkipped={(neverAsk) => {
+                              if (!neverAsk) return;
+                              setInviteNever(true);
+                              writeInviteNever(account?.account_id);
+                            }}
+                            onInviteDialogOpenChange={setInviteDialogOpen}
                             onTopUp={onTopUp}
                             onCheckoutOpened={() => onCheckoutOpened?.()}
                           />

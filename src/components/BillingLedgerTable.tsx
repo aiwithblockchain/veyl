@@ -3,6 +3,7 @@ import type {
   AgentBridge,
   BillingEntryKind,
   BillingLedger,
+  BillingLedgerEntry,
   BillingLedgerServer,
 } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
@@ -24,9 +25,13 @@ const KIND_LABELS: Record<BillingEntryKind, MessageKey> = {
   other: "billing.kind.other",
 };
 
-/** 运行期也兜住认不出的类别：归一化已归 `other`，这里再保一层不空白。 */
-function kindLabel(kind: BillingEntryKind): MessageKey {
-  return KIND_LABELS[kind] ?? "billing.kind.other";
+/** 邀请奖励按角色拆文案；旧 Host 没有 role 时仍是「邀请奖励」。 */
+function kindLabel(entry: BillingLedgerEntry): MessageKey {
+  if (entry.kind === "referral") {
+    if (entry.role === "referrer") return "billing.kind.referralReferrer";
+    if (entry.role === "referee") return "billing.kind.referralReferee";
+  }
+  return KIND_LABELS[entry.kind] ?? "billing.kind.other";
 }
 
 /** 行内补机器标识的类别；充值与其他行没有具体机器。 */
@@ -266,7 +271,7 @@ function BillingLedgerBody({
             {shown.map((entry) => (
               <tr key={entry.id} data-entry-id={entry.id} tabIndex={-1}>
                 <td className="billing-table__kind">
-                  {t(kindLabel(entry.kind))}
+                  {t(kindLabel(entry))}
                   {entry.server && SERVER_KINDS.has(entry.kind) ? (
                     <>
                       {" "}

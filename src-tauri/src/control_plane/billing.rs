@@ -47,6 +47,9 @@ pub struct BillingLedgerEntry {
     pub server: Option<BillingLedgerServer>,
     #[serde(default)]
     pub note: Option<String>,
+    /// 仅 referral 行（2.112.0）：`referrer` / `referee`；旧控制面/旧数据缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,6 +205,27 @@ mod tests {
         assert_eq!(ledger.totals.bonus_cents, None);
         let back = serde_json::to_value(&ledger.totals).unwrap();
         assert!(back.get("bonus_cents").is_none());
+    }
+
+    #[test]
+    fn referral_role_roundtrips_when_present() {
+        let mut raw = sample();
+        raw["entries"][0]["kind"] = json!("referral");
+        raw["entries"][0]["role"] = json!("referrer");
+        let ledger = parse_ledger(raw).unwrap();
+        assert_eq!(ledger.entries[0].role.as_deref(), Some("referrer"));
+
+        let back = serde_json::to_value(&ledger.entries[0]).unwrap();
+        assert_eq!(back["role"], "referrer");
+    }
+
+    #[test]
+    fn role_is_omitted_when_missing() {
+        let ledger = parse_ledger(sample()).unwrap();
+        assert!(ledger.entries[0].role.is_none());
+
+        let back = serde_json::to_value(&ledger.entries[0]).unwrap();
+        assert!(back.get("role").is_none());
     }
 
     #[test]

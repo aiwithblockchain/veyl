@@ -2408,7 +2408,7 @@ export function ConnectionStage({
                       {communityConsented && onCommunityRevoke ? (
                         <button
                           type="button"
-                          className="stage-group-head__action"
+                          className="stage-group-head__action stage-community-close"
                           disabled={community?.pending != null}
                           onClick={() => setRevokeConfirm(true)}
                         >

@@ -12,7 +12,10 @@ import type {
 } from "../agent/bridge";
 import { AccountSurface } from "./AccountSurface";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.sessionStorage.clear();
+});
 
 const WALLET: MyServerWallet = {
   balance_cents: 920,
@@ -163,9 +166,13 @@ describe("账户弹层", () => {
       });
       renderSurface({ wallet: { ...WALLET, referral_code: "ref_abc234de" } });
 
-      expect(screen.getByText("邀请码")).toBeTruthy();
+      expect(screen.getByText("我的邀请码")).toBeTruthy();
       expect(screen.getByText("ref_abc234de")).toBeTruthy();
-      expect(screen.getByText(/各得充值金额的 10%/)).toBeTruthy();
+      expect(
+        screen.getByText(
+          "好友用你的码付款后，你得 $2.10（最低档 7 天），好友得 $0.30（最低档 1 天）",
+        ),
+      ).toBeTruthy();
 
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "复制邀请码" }));
@@ -199,7 +206,7 @@ describe("账户弹层", () => {
 
   it("没有推荐码（旧 Host / 匿名账户）不渲染推荐码这一段", () => {
     renderSurface();
-    expect(screen.queryByText("邀请码")).toBeNull();
+    expect(screen.queryByText("我的邀请码")).toBeNull();
   });
 
   it("余额读取中显示「读取中」，失败显示同一句话与重试", () => {
@@ -1079,5 +1086,118 @@ describe("账号流量（2.79.0）", () => {
     await waitFor(() => expect(myServerList).toHaveBeenCalled());
     expect(screen.queryByText("本月流量")).toBeNull();
     expect(screen.getByRole("dialog", { name: "账户" })).toBeTruthy();
+  });
+
+  it("referral_used=false：点档位先弹邀请码对话框", () => {
+    renderSurface({ wallet: { ...WALLET, referral_used: false } });
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(
+      screen.getByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeTruthy();
+  });
+
+  it("referral_used 为 true 或未下发：点档位直接下单，不弹对话框", () => {
+    const used = renderSurface({ wallet: { ...WALLET, referral_used: true } });
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(
+      screen.queryByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeNull();
+    used.unmount();
+
+    renderSurface();
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(
+      screen.queryByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeNull();
+  });
+
+  it("跳过（未勾不再提醒）：下一次点档位还会弹", async () => {
+    window.localStorage.removeItem("veyl.referral.inviteNever.acct_1");
+    const onTopUp = vi.fn(async () => TOPUP);
+    const base: ComponentProps<typeof AccountSurface> = {
+      open: true,
+      bridge: makeBridge(),
+      account: ACCOUNT,
+      wallet: { ...WALLET, referral_used: false },
+      onTopUp,
+      onClose: () => {},
+    };
+    render(<AccountSurface {...base} />);
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    fireEvent.click(screen.getByRole("button", { name: "跳过，直接支付" }));
+
+    // 无码下单 → 等待态；改金额回选择后再点档位，仍然问一次。
+    fireEvent.click(await screen.findByRole("button", { name: "改金额" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(
+      screen.getByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeTruthy();
+    expect(
+      window.localStorage.getItem("veyl.referral.inviteNever.acct_1"),
+    ).toBeNull();
+  });
+
+  it("勾「下次不再提醒」后跳过：本机记住、不再弹，换账户恢复", async () => {
+    window.localStorage.removeItem("veyl.referral.inviteNever.acct_1");
+    const onTopUp = vi.fn(async () => TOPUP);
+    const base: ComponentProps<typeof AccountSurface> = {
+      open: true,
+      bridge: makeBridge(),
+      account: ACCOUNT,
+      wallet: { ...WALLET, referral_used: false },
+      onTopUp,
+      onClose: () => {},
+    };
+    const view = render(<AccountSurface {...base} />);
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "下次不再提醒" }));
+    fireEvent.click(screen.getByRole("button", { name: "跳过，直接支付" }));
+    expect(
+      window.localStorage.getItem("veyl.referral.inviteNever.acct_1"),
+    ).toBe("1");
+
+    // 改金额回选择后再点档位：不再弹，直接下单。
+    fireEvent.click(await screen.findByRole("button", { name: "改金额" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(
+      screen.queryByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeNull();
+    expect(onTopUp).toHaveBeenCalledTimes(2);
+
+    // 换账户：按新 key 重读，恢复弹。
+    view.rerender(
+      <AccountSurface
+        {...base}
+        account={{ ...ACCOUNT, account_id: "acct_2" }}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "改金额" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(
+      screen.getByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeTruthy();
+    window.localStorage.removeItem("veyl.referral.inviteNever.acct_1");
+  });
+
+  it("邀请码对话框打开时按 Esc 只关对话框，账户面板不收", async () => {
+    renderSurface({ wallet: { ...WALLET, referral_used: false } });
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    expect(
+      screen.getByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "有好友的邀请码吗？" }),
+    ).toBeNull();
+    expect(screen.getByRole("dialog", { name: "账户" })).toBeTruthy();
+    // 充值区也还开着。
+    expect(screen.getByRole("button", { name: "收起" })).toBeTruthy();
   });
 });
