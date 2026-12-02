@@ -94,6 +94,9 @@ import type {
   TunHelperRegistration,
   TunHelperRestartResult,
   TunHelperState,
+  TunServiceInstallResult,
+  TunServiceStatus,
+  OsPlatform,
   TunProbeData,
 } from "./bridge";
 import { DEFAULT_PROXY_PORT, readQuestionDetail } from "./bridge";
@@ -632,11 +635,15 @@ function normalizeHelperInfo(raw: {
   state?: unknown;
   needs_admin_restart?: unknown;
   registration?: unknown;
+  proxy_guard_registration?: unknown;
 }): TunHelperInfo {
   const state = HELPER_STATES.find((item) => item === raw.state) ?? "unknown";
   // 旧 Host 没有这个字段：按 unsupported 处理，不抛错。
   const registration =
     HELPER_REGISTRATIONS.find((item) => item === raw.registration) ?? "unsupported";
+  const proxyGuardRegistration =
+    HELPER_REGISTRATIONS.find((item) => item === raw.proxy_guard_registration) ??
+    "unsupported";
   return {
     runningBuild: typeof raw.running_build === "string" && raw.running_build ? raw.running_build : null,
     helperVersion:
@@ -647,6 +654,7 @@ function normalizeHelperInfo(raw: {
     state,
     needsAdminRestart: raw.needs_admin_restart === true,
     registration,
+    proxyGuardRegistration,
   };
 }
 
@@ -2558,6 +2566,34 @@ export class TauriAgentBridge implements AgentBridge {
 
   async tunHelperOpenSettings(): Promise<void> {
     await call("tun_helper_open_settings");
+  }
+
+  async tunServiceStatus(): Promise<TunServiceStatus> {
+    const raw = await call<{ installed?: unknown; running?: unknown }>("tun_service_status");
+    return {
+      installed: raw.installed === true,
+      running: raw.running === true,
+    };
+  }
+
+  async installTunService(): Promise<TunServiceInstallResult> {
+    const raw = await call<{
+      ok?: unknown;
+      installed?: unknown;
+      running?: unknown;
+      exitCode?: unknown;
+    }>("install_tun_service");
+    return {
+      ok: raw.ok === true,
+      installed: raw.installed === true,
+      running: raw.running === true,
+      exitCode: typeof raw.exitCode === "number" ? raw.exitCode : -1,
+    };
+  }
+
+  async osPlatform(): Promise<OsPlatform> {
+    const raw = await call<unknown>("os_platform");
+    return raw === "macos" || raw === "windows" ? raw : "other";
   }
 
   async openLogDir(): Promise<void> {

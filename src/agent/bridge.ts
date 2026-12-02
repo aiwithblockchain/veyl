@@ -569,6 +569,8 @@ export interface TunHelperInfo {
   needsAdminRestart: boolean;
   /** 注册状态；`requires_approval` 表示等用户在系统设置里批准。 */
   registration: TunHelperRegistration;
+  /** 代理崩溃恢复（用户级 LaunchAgent）的注册态；旧 Host 缺省按 `unsupported`。 */
+  proxyGuardRegistration?: TunHelperRegistration;
 }
 
 export interface TunHelperRestartResult {
@@ -576,6 +578,21 @@ export interface TunHelperRestartResult {
   restarted: boolean;
   needsAdminRestart: boolean;
 }
+
+/** Windows 后台（TUN 特权）服务状态；macOS 恒为已安装、运行中。 */
+export interface TunServiceStatus {
+  installed: boolean;
+  running: boolean;
+}
+
+export interface TunServiceInstallResult extends TunServiceStatus {
+  /** 安装进程是否成功（`exitCode === 0`）。 */
+  ok: boolean;
+  /** 安装进程退出码（0 成功；非 0 见 veyl-service 的退出码表）。 */
+  exitCode: number;
+}
+
+export type OsPlatform = "macos" | "windows" | "other";
 
 /** 模型端点配置（R32）。线格式 snake_case，由 bridge 转成 camelCase。 */
 export type LlmProtocol = "openai" | "anthropic";
@@ -1396,6 +1413,13 @@ export interface AgentBridge {
   tunHelperRestart(): Promise<TunHelperRestartResult>;
   /** 把用户送到「系统设置 › 通用 › 登录项与扩展」，由用户自己允许后台助手。 */
   tunHelperOpenSettings(): Promise<void>;
+
+  /** Windows 后台服务状态（只读）。macOS 返回恒定的已安装、运行中。 */
+  tunServiceStatus(): Promise<TunServiceStatus>;
+  /** 以管理员身份运行 veyl-service --install；UAC 取消以 code "cancelled" 拒绝。 */
+  installTunService(): Promise<TunServiceInstallResult>;
+  /** 给界面分平台用。 */
+  osPlatform(): Promise<OsPlatform>;
   /** 用系统文件管理器定位日志文件。 */
   openLogDir(): Promise<void>;
   /** 在文件管理器中显示问题报告目录；只认 Host 登记过的 reportId。 */
