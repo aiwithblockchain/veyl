@@ -10,8 +10,8 @@
 # 产物：client\pc\src-tauri\target\x86_64-pc-windows-msvc\<debug|release>\bundle\nsis\veyl-cli_<版本>_x64-setup.exe
 #
 # 顺序（照主客户端 scripts\packaging\build-msi.ps1 的两段式）：准备运行时与规则 →
-# 构建 veyl-cli-service / veyl-cli-proxy-guard → 暂存 externalBin → 构建未打包的 App →
-# **签三个 exe** → 打 NSIS 包 → 签安装器。
+# 构建 veyl-cli-service / veyl-cli-proxy-guard → 暂存 externalBin 并签两个 sidecar →
+# 构建未打包的 App → 签 App → 打 NSIS 包 → 签安装器。
 #
 # 为什么必须两段式、为什么签在打包之前：策略固定（见下）后，服务会对客户端做
 # Authenticode 校验；而安装器里的 exe 是打包那一刻的字节——**事后签安装器不会改变
@@ -20,7 +20,8 @@
 # 签名凭据（第二段用，缺了就失败；校验工具是主客户端 scripts\packaging\lib\sign-windows.ps1）：
 #   VEYL_WIN_SIGN_CMD         云 HSM 签名 CLI，脚本把文件路径作为最后一个参数追加
 #   VEYL_WIN_CERT_THUMBPRINT  本地证书指纹，走 signtool /sha1
-# 服务实际核验的是连上管道的客户端，也就是 veyl-cli.exe；另两个一起签是为了整包一致。
+# 服务实际核验的是连上管道的客户端，也就是 veyl-cli.exe；sidecar 一起签是为了整包一致，
+# 也为了分发信誉 / SmartScreen，以及将来若加核验不用回头补。
 #
 # externalBin 为什么放在**单独的** tauri.release-windows.conf.json 而不是 tauri.windows.conf.json：
 # tauri-build 在每次 cargo 编译（含 cargo check / cargo test）时都会按当前目标三元组校验
@@ -54,7 +55,7 @@ function Fail([string]$message) {
 }
 
 if ($Help) {
-    Get-Content $PSCommandPath | Select-Object -First 37 | ForEach-Object {
+    Get-Content $PSCommandPath | Select-Object -First 38 | ForEach-Object {
         $_ -replace '^# ?', ''
     }
     exit 0
@@ -87,10 +88,10 @@ if ($DryRun) {
     Write-Host "将要执行："
     Write-Host "  [1] 准备随包运行时（sing-box.exe + wintun.dll）与规则归档"
     Write-Host "  [2] 构建 veyl-cli-service / veyl-cli-proxy-guard（$target，$profile）"
-    Write-Host "  [3] 暂存到 src-tauri\binaries\<名字>-$target.exe（externalBin）"
+    Write-Host "  [3] 暂存到 src-tauri\binaries\<名字>-$target.exe（externalBin）$(if (-not $AllowUnsignedDev) { '并签两个 sidecar' })"
     Write-Host "  [4] npm run tauri -- build --target $target --no-bundle --config src-tauri/tauri.release-windows.conf.json$(if ($AllowUnsignedDev) { ' --debug' })"
     if (-not $AllowUnsignedDev) {
-        Write-Host "  [5] 签三个 exe：veyl-cli.exe 与暂存的两个 sidecar"
+        Write-Host "  [5] 签 App：veyl-cli.exe"
     } else {
         Write-Host "  [5] 跳过签名（-AllowUnsignedDev）"
     }
@@ -214,8 +215,19 @@ try {
         Pop-Location
     }
 
-    Write-Host "`n[3/6] 暂存 externalBin"
+    Write-Host "`n[3/6] 暂存 externalBin$(if (-not $AllowUnsignedDev) { ' 并签两个 sidecar' })"
     $binariesDir = Stage-VeylCliSidecars -PcRoot $root -TargetTriple $target -SourceDir $targetDir
+    if (-not $AllowUnsignedDev) {
+        # 签在 [4] 之前：sidecar 有两个可能的来源——src-tauri\binaries\ 的暂存副本，
+        # 与 tauri-build 的 copy_binaries 在 [4] 里拷出的「去三元组后缀」副本。先签暂存
+        # 副本，copy_binaries 拷出来的那份就必然也已签名，两种假设都覆盖——这个不变式
+        # 就不再依赖「bundler 到底读哪份」这个读不到证据的行为。
+        foreach ($name in @("veyl-cli-service", "veyl-cli-proxy-guard")) {
+            $file = Join-Path $binariesDir "$name-$target.exe"
+            & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $signTool -Path $file
+            if ($LASTEXITCODE -ne 0) { Fail "签名失败：$file" }
+        }
+    }
     Write-Host ""
 
     Write-Host "[4/6] 构建未打包的 App"
@@ -237,19 +249,11 @@ try {
     if ($AllowUnsignedDev) {
         Write-Host "`n[5/6] 跳过签名（-AllowUnsignedDev）"
     } else {
-        Write-Host "`n[5/6] 签三个 exe（必须在打包之前）"
-        # 必须签「会被打包的那份」：sidecar 打包时取自 src-tauri\binaries\，
-        # 所以签的是暂存副本，不是 target 里的原件。
-        $signTargets = @(
-            (Join-Path $targetDir "$cargoName.exe"),
-            (Join-Path $binariesDir "veyl-cli-service-$target.exe"),
-            (Join-Path $binariesDir "veyl-cli-proxy-guard-$target.exe")
-        )
-        foreach ($file in $signTargets) {
-            if (-not (Test-Path $file)) { Fail "找不到待签文件：$file" }
-            & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $signTool -Path $file
-            if ($LASTEXITCODE -ne 0) { Fail "签名失败：$file" }
-        }
+        Write-Host "`n[5/6] 签 App（必须在打包之前）"
+        $appExe = Join-Path $targetDir "$cargoName.exe"
+        if (-not (Test-Path $appExe)) { Fail "找不到待签文件：$appExe" }
+        & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $signTool -Path $appExe
+        if ($LASTEXITCODE -ne 0) { Fail "签名失败：$appExe" }
     }
 
     Write-Host "`n[6/6] 打包 NSIS"
@@ -276,7 +280,11 @@ try {
     if (-not $AllowUnsignedDev) {
         Write-Host "`n签安装器"
         & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $signTool -Path $setup.FullName
-        if ($LASTEXITCODE -ne 0) { Fail "签名安装器失败：$($setup.FullName)" }
+        if ($LASTEXITCODE -ne 0) {
+            # 不能留下未签名的安装器：它可能被当成正式产物取走。
+            Remove-Item -LiteralPath $setup.FullName -Force -ErrorAction SilentlyContinue
+            Fail "签名安装器失败，已删除未签名产物：$($setup.FullName)"
+        }
     }
 
     Write-Host ""

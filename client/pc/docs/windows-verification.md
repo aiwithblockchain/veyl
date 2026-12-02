@@ -96,33 +96,40 @@ pwsh client\pc\scripts\release-windows.ps1 -DryRun
 
 产物：`src-tauri\target\x86_64-pc-windows-msvc\<debug|release>\bundle\nsis\veyl-cli_<版本>_x64-setup.exe`。
 
-脚本按顺序做这几件事，每一步都是坑，别绕过：
+脚本按顺序做六件事（与脚本里的 `[1/6]`…`[6/6]` 一一对应），每一步都是坑，别绕过：
 
 1. **先准备随包运行时与规则归档**（`resources\runtime\`、`resources\rules\*.tar.zst`
    都被 gitignore）。规则归档缺了**不报错**，只在运行时表现为 `rule_set_missing`。
-2. **先构建 `veyl-cli-service` 与 `veyl-cli-proxy-guard`**（照 `release-dmg.sh` 的顺序），
-   再暂存成 `src-tauri\binaries\<名字>-x86_64-pc-windows-msvc.exe`。服务与看门狗走
-   `bundle.externalBin`（不是 resources 映射）：装完它们落在 **App 同级的安装根**，
-   而看门狗的 `guard_binary()` 取的正是 `current_exe()` 的目录，必须同级。打包阶段找不到
-   会直接报 `... does not exist`。
+2. **先构建 `veyl-cli-service` 与 `veyl-cli-proxy-guard`**（照 `release-dmg.sh` 的顺序）。
+3. **暂存成 `src-tauri\binaries\<名字>-x86_64-pc-windows-msvc.exe`，并签两个 sidecar**。
+   服务与看门狗走 `bundle.externalBin`（不是 resources 映射）：装完它们落在 **App 同级的
+   安装根**，而看门狗的 `guard_binary()` 取的正是 `current_exe()` 的目录，必须同级。
+   打包阶段找不到会直接报 `... does not exist`。
    `externalBin` 写在**单独的** `src-tauri\tauri.release-windows.conf.json`，由脚本用
    `--config` 合进来，**不放进** `tauri.windows.conf.json`：tauri-build 在每次 cargo
    编译（包括 `cargo check` / `cargo test`）时都会按当前目标三元组校验 externalBin
    是否存在，放进平台配置会让 Windows 上所有 cargo 命令都因缺那两个文件而失败。
-3. **注入对端校验策略**（编译期）：`VEYL_WIN_PUBLISHER` / `VEYL_WIN_CERT_THUMBPRINTS`。
-   服务把策略编进二进制，构建之后再设无效。
-4. **两段式构建，签名必须在打包之前**（照主客户端 `scripts\packaging\build-msi.ps1`）：
-   `tauri build --no-bundle` → **签三个 exe** → `tauri bundle --bundles nsis` → 签安装器。
-   顺序不能反：策略固定后服务对客户端做 Authenticode 校验，而安装器里的 exe 是打包
-   那一刻的字节——**事后签安装器不会改变里面已嵌入的 exe**，只会得到「脚本成功、装上
-   连不上」的包。签的是**会被打包的那份 sidecar**（`src-tauri\binaries\` 的暂存副本），
-   不是 `target` 里的原件；`tauri bundle` 不重编译，签名不会被冲掉。
-   签名凭据：`VEYL_WIN_SIGN_CMD`（云 HSM）或 `VEYL_WIN_CERT_THUMBPRINT`（本地证书），
-   工具是主客户端 `scripts\packaging\lib\sign-windows.ps1`。服务实际核验的是连上管道的
-   客户端（也就是 `veyl-cli.exe`），另两个一起签是为了整包一致。
-   正式构建缺凭据直接失败；`-AllowUnsignedDev` 走 debug 放行、不签名。
-5. **打包与收集**：`npm run tauri -- bundle --bundles nsis --target x86_64-pc-windows-msvc
-   --config src-tauri/tauri.release-windows.conf.json`，然后签 `*-setup.exe`。
+   **sidecar 的签名就在这一步、早于 [4]**：sidecar 有两个可能的来源——`binaries\` 的
+   暂存副本，与 tauri-build 在 [4] 里 `copy_binaries` 拷出的「去三元组后缀」副本；
+   先签暂存副本，拷出来的那份就必然也已签名，于是这个不变式不再依赖「bundler 读哪份」
+   这个读不到证据的行为。
+4. **构建未打包的 App**：`tauri build --no-bundle`（策略已在编译前注入，见下）。
+5. **签 App**：`veyl-cli.exe`（`target\<三元组>\<profile>\`）。**必须在 [6] 之前**——
+   安装器里的 exe 是打包那一刻的字节，事后签安装器不会改变里面已嵌入的 exe，
+   顺序反了只会得到「脚本成功、装上连不上」的包。
+6. **打包与签安装器**：`npm run tauri -- bundle --bundles nsis --target <三元组>
+   --config src-tauri/tauri.release-windows.conf.json`，再签 `*-setup.exe`；签失败会
+   把未签名的安装器删掉，避免被误当正式产物取走。`tauri bundle` 只跑
+   `beforeBundleCommand`（help 原文「already built by `tauri build`」），**不重编译**，
+   所以 [3]/[5] 的签名不会被冲掉。
+
+- **注入对端校验策略**（编译期，贯穿 [2]–[4]）：`VEYL_WIN_PUBLISHER` /
+  `VEYL_WIN_CERT_THUMBPRINTS`。服务把策略编进二进制，构建之后再设无效。
+- 签名凭据：`VEYL_WIN_SIGN_CMD`（云 HSM）或 `VEYL_WIN_CERT_THUMBPRINT`（本地证书），
+  工具是主客户端 `scripts\packaging\lib\sign-windows.ps1`。正式构建缺凭据在构建前就
+  失败；`-AllowUnsignedDev` 走 debug 放行、全程不签名。服务实际核验的是连上管道的
+  客户端（`veyl-cli.exe`）；sidecar 一起签是为整包一致、分发信誉 / SmartScreen，
+  以及将来若加核验不用回头补。
 
 安装后布局（对应 §3 的 T0；**预期**，externalBin 的落点要在真机上确认）：
 
@@ -137,6 +144,17 @@ pwsh client\pc\scripts\release-windows.ps1 -DryRun
 
 > 服务注册（`New-Service`）仍走 `scripts\windows\dev-install-service.ps1`；NSIS 安装器
 > 本身**不注册服务**，正式安装器的服务注册是后续的事。
+
+真机验收打包时的建议顺序（成本从低到高，前一步过了再走下一步）：
+
+1. `-AllowUnsignedDev` 先跑一遍完整脚本：不签名，但走同一套 `[1]`–`[6]`，能一次验掉
+   externalBin 落点、`tauri bundle` 是否真的不重编译、NSIS 产物路径与安装后布局。
+2. 再跑带策略与凭据的正式构建。
+3. 对 `<安装根>\veyl-cli.exe`、`veyl-cli-service.exe`、`veyl-cli-proxy-guard.exe` 与
+   安装器 `*-setup.exe` 各跑一次 `Get-AuthenticodeSignature`，应当都是 `Valid`——
+   这也顺带回答「bundler 读的是不是你签的那份 sidecar」。
+4. `& "<安装根>\veyl-cli-service.exe" --client status` 返回 `ok=true`：这一步同时验
+   管道名、服务名与签名策略。
 
 ## 6. 记录
 
