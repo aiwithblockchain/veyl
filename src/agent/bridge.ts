@@ -1374,12 +1374,8 @@ export interface AgentBridge {
   myServerIdentity(): Promise<MyServerIdentity>;
   /** 发邮箱验证码（2.27.0）；60 秒冷却由控制面决定。 */
   myServerLoginStart(email: string): Promise<MyServerLoginTicket>;
-  /** 校验验证码并登录；Host 自动带设备证明。`referralCode` 在首充前均可绑定（2.109.0）。 */
-  myServerLoginVerify(
-    email: string,
-    code: string,
-    referralCode?: string,
-  ): Promise<MyServerAccount>;
+  /** 校验验证码并登录；Host 自动带设备证明。登录不再处理邀请码（2.110.0）。 */
+  myServerLoginVerify(email: string, code: string): Promise<MyServerAccount>;
   /** 只读本地登录态：不联网、不刷新令牌。 */
   myServerAccount(): Promise<MyServerAccount>;
   /** 服务端登出；失败原样上报，界面不假装已退出。 */

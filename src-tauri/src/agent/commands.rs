@@ -689,12 +689,8 @@ pub async fn my_server_login_start(email: String) -> Result<Value, Value> {
 
 /// 校验验证码并登录（仅 UI）；设备证明由 Host 自动带。
 #[tauri::command]
-pub async fn my_server_login_verify(
-    email: String,
-    code: String,
-    referral_code: Option<String>,
-) -> Result<Value, Value> {
-    match crate::control_plane::auth::login_verify(&email, &code, referral_code.as_deref()).await {
+pub async fn my_server_login_verify(email: String, code: String) -> Result<Value, Value> {
+    match crate::control_plane::auth::login_verify(&email, &code).await {
         Ok(account) => {
             log::info!(
                 "登录：验证码校验成功 logged_in={} account_kind={} account={}",

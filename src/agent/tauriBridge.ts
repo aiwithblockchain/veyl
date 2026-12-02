@@ -2365,13 +2365,11 @@ export class TauriAgentBridge implements AgentBridge {
   async myServerLoginVerify(
     email: string,
     code: string,
-    referralCode?: string,
   ): Promise<MyServerAccount> {
     const account = normalizeMyServerAccount(
       await call<unknown>("my_server_login_verify", {
         email,
         code,
-        referralCode: referralCode?.trim() || null,
       }),
     );
     if (!account) serverDataError();
