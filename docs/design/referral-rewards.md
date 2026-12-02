@@ -182,7 +182,7 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 |---|---|
 | `my_server_topup` | 入参增加可选 `referralCode?: string`；控制面返回 400 `referral_code_invalid` 时透传 |
 | `my_server_referral_bind` | **删除**（命令、§2 矩阵行、§7 小节） |
-| `my_server_wallet` | **删除** `referral_bindable`、`referral_invite_step`；**新增** `referral_used?: boolean`（**用过邀请码或开关关闭**都为 true——界面据此隐藏输入行）；`referral_code` 保留 |
+| `my_server_wallet` | **删除** `referral_bindable`、`referral_invite_step`；**新增** `referral_used?: boolean`（**用过邀请码、开关关闭、或 device 账户**都为 true——界面据此隐藏输入行）；`referral_code` 保留 |
 | §16 | 2.112.0 |
 
 ### 7.2 Host
@@ -249,7 +249,7 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 7. 预算超限 → 不认领、不写 `settled_at`，下次仍可发；
 8. 推荐人合并 / 停用 → 按终态发或只发充值人；
 9. 开关关闭 → 忽略码、不发奖；
-10. `wallet.referral_used`：用过 true、没用过 false、device false；
+10. `wallet.referral_used`：用过 true、没用过 false、**device 恒 true**（没有码可用，界面隐藏输入行）；
 11. 配置守卫：wrangler 两处 210/30，与界面文案 `$2.10` / `$0.30` 互相钉住。
 
 界面：

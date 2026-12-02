@@ -204,9 +204,10 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
     // 推荐码只属于邮箱账户；惰性生成（referral-rewards.md §3.1）。
     const referralCode =
       identity.kind === "email" ? await ensureReferralCode(env, identity.accountId) : null;
-    // 用过邀请码后，充值面板不再显示输入行（referral-rewards.md §7.1）；device 恒 false。
+    // 用过邀请码后，充值面板不再显示输入行（referral-rewards.md §7.1）。
+    // 非邮箱账户根本不能充值，也按「已用」处理，让它看到的是同一个隐藏结果。
     const used =
-      identity.kind === "email" ? await referralUsed(env, identity.accountId) : false;
+      identity.kind === "email" ? await referralUsed(env, identity.accountId) : true;
     return json({
       balance_cents: balance,
       daily_cents: summary.daily_cents,

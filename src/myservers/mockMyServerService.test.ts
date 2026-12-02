@@ -79,6 +79,57 @@ describe("mock 默认数据", () => {
   });
 });
 
+describe("mock 邀请码（优惠券模型）", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  function signedIn() {
+    const service = new MockMyServerService();
+    service.loginVerify("buyer@example.com", "123456");
+    return service;
+  }
+
+  it("有效演示码：充值被接受，钱包 referral_used 变 true；同一账户再用码回 invalid", () => {
+    const service = signedIn();
+    expect(service.wallet().referral_used).toBe(false);
+    service.topup(1000, "ref_azv8w7yp");
+    expect(service.wallet().referral_used).toBe(true);
+
+    let failure: unknown;
+    try {
+      service.topup(1000, "ref_azv8w7yp");
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({
+      code: "INVALID_ARGUMENT",
+      details: { reason: "referral_code_invalid" },
+    });
+  });
+
+  it("未知码：充值被拒，账户保持未用", () => {
+    const service = signedIn();
+    let failure: unknown;
+    try {
+      service.topup(1000, "ref_unknown");
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({
+      code: "INVALID_ARGUMENT",
+      details: { reason: "referral_code_invalid" },
+    });
+    expect(service.wallet().referral_used).toBe(false);
+  });
+
+  it("不带码：照常充值，不置已用", () => {
+    const service = signedIn();
+    service.topup(1000);
+    expect(service.wallet().referral_used).toBe(false);
+  });
+});
+
 describe("流量样例（第三段验界面）", () => {
   beforeEach(() => {
     localStorage.clear();

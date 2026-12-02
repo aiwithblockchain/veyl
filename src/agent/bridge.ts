@@ -994,7 +994,7 @@ export interface MyServerWallet {
   referral_code?: string | null;
   /**
    * 已经用过邀请码（2.112.0）：用过或开关关闭为 true，界面据此隐藏输入行。
-   * 缺省 = 旧 Host，客户端不显示输入行。
+   * device 恒 true（不能充值，同样隐藏输入行）；缺省 = 旧 Host，客户端不显示输入行。
    */
   referral_used?: boolean;
   updated_at: string;

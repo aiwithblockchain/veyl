@@ -90,6 +90,8 @@ const ACCOUNT_KEY = "veyl.mock.account";
 /** 内部固定值；mock 不发邮件，也不在任何界面上提示这个验证码。 */
 const MOCK_LOGIN_CODE = "123456";
 const TOPUP_CENTS = [1000, 2000, 5000, 10_000];
+/** 演示用有效邀请码：充值流程填它才会被接受，其余码按无效处理。 */
+const MOCK_INVITE_CODE = "ref_azv8w7yp";
 
 const PHASE_MS: Record<string, number> = {
   creating: 700,
@@ -117,6 +119,19 @@ function readFlag(key: string): string | null {
   } catch {
     return null;
   }
+}
+
+function writeFlag(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(key, value);
+  } catch {
+    // mock 存储不可用就当作没配：只影响演示，不影响真实链路。
+  }
+}
+
+/** 已用邀请码标记按账户（邮箱）分开：与真实链路「一生一次」同口径。 */
+function referralUsedKey(email: string | null): string {
+  return `veyl.mock.myServers.referralUsed:${email ?? ""}`;
 }
 
 interface StoredAccount {
@@ -827,16 +842,17 @@ export class MockMyServerService {
       currency: "USD",
       denominations_cents: [...TOPUP_CENTS],
       referral_code: "ref_abc234de",
-      // mock 没有「用过邀请码」的状态；恒 false（开关关闭场景由测试构造）。
-      referral_used: false,
+      // 演示「用过即隐藏」：充值流程里接受过邀请码后为 true。
+      referral_used: readFlag(referralUsedKey(account.email)) === "1",
       updated_at: new Date().toISOString(),
     };
   }
 
   /**
-   * 近 N 天账单样例：20 笔、覆盖五类，既有 null 机器也有正负金额。
+   * 近 N 天账单样例：22 笔、覆盖六类，既有 null 机器也有正负金额；
+   * 推荐奖励两笔分别带 referrer / referee 的 role。
    * `totals` 与控制面同一口径（充值只算 topup、扣费算所有负数），所以与逐行求和一致；
-   * 样例 20 笔，`truncated` 恒为 false。
+   * `truncated` 恒为 false。
    */
   billingLedger(days?: number): BillingLedger {
     if (readFlag(DOWN_KEY) === "1") providerDown();
@@ -930,9 +946,10 @@ export class MockMyServerService {
     };
   }
 
-  topup(denominationCents: number, _referralCode?: string): MyServerTopup {
+  topup(denominationCents: number, referralCode?: string): MyServerTopup {
     if (readFlag(DOWN_KEY) === "1") providerDown();
-    if (!readAccount().logged_in) {
+    const account = readAccount();
+    if (!account.logged_in) {
       loginError("UNAUTHENTICATED", "需要先登录。", "auth_required", true);
     }
     if (!TOPUP_CENTS.includes(denominationCents)) {
@@ -942,6 +959,14 @@ export class MockMyServerService {
         "invalid_denomination",
         false,
       );
+    }
+    // 优惠券模型：只认演示码，且一个账户只能用一次；与真实链路的 400 行为一致。
+    const code = referralCode?.trim();
+    if (code) {
+      if (code !== MOCK_INVITE_CODE || readFlag(referralUsedKey(account.email)) === "1") {
+        loginError("INVALID_ARGUMENT", "邀请码无效。", "referral_code_invalid", false);
+      }
+      writeFlag(referralUsedKey(account.email), "1");
     }
     const store = readStore();
     store.balance_cents += denominationCents;

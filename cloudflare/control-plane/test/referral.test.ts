@@ -130,8 +130,6 @@ async function walletBody(env: { DB: unknown; token: string } & Record<string, u
     balance_cents: number;
     referral_code?: string;
     referral_used?: boolean;
-    referral_bindable?: boolean;
-    referral_invite_step?: boolean;
   };
 }
 
@@ -428,7 +426,18 @@ describe.skipIf(!sqliteAvailable())("推荐奖励（优惠券模型）", () => {
     db.close();
   });
 
-  it("10. wallet.referral_used：用过 true、没用过 false、device false", async () => {
+  it("9b. 开关关闭：/v1/wallet 的 referral_used 也是 true（界面隐藏输入行）", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_new");
+    const env = {
+      ...referralEnv(db, { REFERRAL_ENABLED: "false" }),
+      ...(await authedEnv(db, "acct_new", "email")),
+    };
+    expect((await walletBody(env)).referral_used).toBe(true);
+    db.close();
+  });
+
+  it("10. wallet.referral_used：用过 true、没用过 false、device true（不能充值）", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_used", { code: REF_CODE, referredBy: "acct_ref", settledAt: NOW });
     addAccount(db, "acct_fresh");
@@ -441,10 +450,8 @@ describe.skipIf(!sqliteAvailable())("推荐奖励（优惠券模型）", () => {
 
     expect(usedBody.referral_used).toBe(true);
     expect(freshBody.referral_used).toBe(false);
-    expect(deviceBody.referral_used).toBe(false);
-    // 旧的两个字段已经删掉，不再出现在钱包响应里。
-    expect("referral_bindable" in freshBody).toBe(false);
-    expect("referral_invite_step" in freshBody).toBe(false);
+    // device 不能充值，也按「已用」处理，界面不显示输入行。
+    expect(deviceBody.referral_used).toBe(true);
     expect(await referralUsed(referralEnv(db), "acct_used")).toBe(true);
     db.close();
   });
