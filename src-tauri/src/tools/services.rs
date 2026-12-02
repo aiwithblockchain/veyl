@@ -7346,6 +7346,12 @@ impl VpnToolServices for WiredServices {
                 json!({ "reason": "switch_in_progress" }),
             ));
         }
+        // 切换接管方式是「停 → 写 → 起」：停住之后、起来之前没有任何隧道在读配置，
+        // 这段空档里绑进来的节点会被紧接着的启动渲染带上。不放行的话，客户端在这次
+        // 切换里的那次绑会被拒，之后连接一直不空闲，节点只能等下一次断开才重绑，
+        // 界面就停在「重新连接后可用」（2026-12-02 切 TUN→Proxy 实测）。
+        let pool_is_quiet = matches!(runtime.state, crate::runtime::RuntimeState::Idle)
+            && matches!(self.tun.status(), crate::tun::session::TunState::Stopped);
         // 同一套配置正在切换接管方式：两边一起改池子会让「界面看到的」与「正在起的」分叉。
         // 已经有一套配置时先拿守卫；空库没有可冲突的切换，懒创建之后再补拿。
         let existing_global = {
@@ -7353,15 +7359,18 @@ impl VpnToolServices for WiredServices {
             configs::global(&conn).map_err(|error| svc_error(error.code(), error))?
         };
         let held = match &existing_global {
-            Some(existing) => {
-                Some(self.mode_switches.try_begin(&existing.id).ok_or_else(|| {
-                    svc_error_retryable(
+            Some(existing) => match self.mode_switches.try_begin(&existing.id) {
+                Some(guard) => Some(guard),
+                // 唯一的例外：切换已经把运行时停住，见上面的 `pool_is_quiet`。
+                None if pool_is_quiet => None,
+                None => {
+                    return Err(svc_error_retryable(
                         "CONFLICT",
                         "这套配置正在切换接管方式，等它结束再试",
                         json!({ "reason": "switch_in_progress" }),
-                    )
-                })?)
-            }
+                    ))
+                }
+            },
             None => None,
         };
 
@@ -7379,14 +7388,18 @@ impl VpnToolServices for WiredServices {
             }
         }
         let _attach = match held {
-            Some(guard) => guard,
-            None => self.mode_switches.try_begin(&global.id).ok_or_else(|| {
-                svc_error_retryable(
-                    "CONFLICT",
-                    "这套配置正在切换接管方式，等它结束再试",
-                    json!({ "reason": "switch_in_progress" }),
-                )
-            })?,
+            Some(guard) => Some(guard),
+            None => match self.mode_switches.try_begin(&global.id) {
+                Some(guard) => Some(guard),
+                None if pool_is_quiet => None,
+                None => {
+                    return Err(svc_error_retryable(
+                        "CONFLICT",
+                        "这套配置正在切换接管方式，等它结束再试",
+                        json!({ "reason": "switch_in_progress" }),
+                    ))
+                }
+            },
         };
 
         // upsert、来源判定与绑定放在同一个连接守卫与同一个事务里：
@@ -15011,8 +15024,9 @@ mod config_service_tests {
             .unwrap_err();
         assert_eq!(reason(error), "not_global_config");
 
-        // 同一套配置正在切接管方式：直接拒绝，不排队。
+        // 同一套配置正在切接管方式、运行时也还没停（TUN 在途）：直接拒绝，不排队。
         let held = services.mode_switches.try_begin(&_config_id).unwrap();
+        services.tun.force_launching_for_test(&_config_id);
         let error = services
             .node_attach(None, Some(vec!["node_missing".into()]), None)
             .await
@@ -15043,6 +15057,43 @@ mod config_service_tests {
         assert_eq!(
             service.details.as_ref().unwrap()["reason"],
             "switch_in_progress"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 切换接管方式把运行时停住后（idle、TUN 已停）：放行 `node_attach`。
+    /// 这是切换「停 → 写 → 起」的空档，绑进来的节点会被紧接着的启动渲染带上；
+    /// 否则客户端在这次切换里的绑定会被拒，之后连接一直不空闲，只能等下一次断开。
+    #[tokio::test]
+    async fn node_attach_is_allowed_in_the_stopped_window_of_a_mode_switch() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        let created = services.config_create(create_input("全局")).await.unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        insert_node(
+            &services,
+            "node_own",
+            "旧金山",
+            "142.93.89.189",
+            configs::SOURCE_MANUAL,
+        );
+
+        // 切换正在持锁，但运行时已经停住：这条 attach 应当照常绑上。
+        let held = services.mode_switches.try_begin(&config_id).unwrap();
+        let attached = services
+            .node_attach(None, Some(vec!["node_own".into()]), None)
+            .await
+            .unwrap();
+        drop(held);
+
+        assert_eq!(attached["attached_node_ids"], json!(["node_own"]));
+        let conn = services.store.conn();
+        let bound = configs::list_nodes(&conn, &config_id).unwrap();
+        assert!(
+            bound.iter().any(|node| node.id == "node_own"),
+            "停住的空档里绑进来的节点必须进池"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
