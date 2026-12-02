@@ -24,6 +24,18 @@ pub struct ServiceState {
     pub http: Setting,
     pub https: Setting,
     pub socks: Setting,
+    /// 自动代理（PAC）。老备份里没有这一项：解析成 `None`，还原时不动它
+    /// ——那时我们也没关过它。
+    #[serde(default)]
+    pub auto_proxy: Option<AutoProxy>,
+}
+
+/// 自动代理配置：URL 与开关。连接期间我们会临时关掉它（PAC 压过手动代理），
+/// 断开照备份还回。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoProxy {
+    pub enabled: bool,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -81,6 +93,7 @@ pub fn capture() -> WireResult<serde_json::Value> {
             http: read(&service, Kind::Http)?,
             https: read(&service, Kind::Https)?,
             socks: read(&service, Kind::Socks)?,
+            auto_proxy: Some(read_auto_proxy(&service)?),
             service,
         });
     }
@@ -93,6 +106,9 @@ pub fn apply(port: u16) -> WireResult<()> {
         for kind in KINDS {
             write(&service, kind, "127.0.0.1", port)?;
         }
+        // PAC 压过手动代理：留着它，上面写进去的端点等于没写（界面显示已连接、
+        // 流量却没走我们）。放在手动代理之后，这样中途失败也还有路可走。
+        set_auto_proxy_state(&service, false)?;
     }
     Ok(())
 }
@@ -126,6 +142,7 @@ pub fn restore(payload: &serde_json::Value) -> WireResult<()> {
         restore_one(&state.service, Kind::Http, &state.http)?;
         restore_one(&state.service, Kind::Https, &state.https)?;
         restore_one(&state.service, Kind::Socks, &state.socks)?;
+        restore_auto_proxy(&state.service, state.auto_proxy.as_ref())?;
     }
     Ok(())
 }
@@ -209,6 +226,32 @@ fn read(service: &str, kind: Kind) -> WireResult<Setting> {
     Ok(setting)
 }
 
+fn read_auto_proxy(service: &str) -> WireResult<AutoProxy> {
+    let output = run(&["-getautoproxyurl", service])?;
+    Ok(parse_auto_proxy(&output))
+}
+
+/// `-getautoproxyurl` 的输出就两行：`URL: …` 与 `Enabled: Yes|No`。
+/// 没配过时 URL 是字面量 `(null)`，当空串处理。
+fn parse_auto_proxy(text: &str) -> AutoProxy {
+    let mut auto = AutoProxy {
+        enabled: false,
+        url: String::new(),
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("URL:") {
+            let value = value.trim();
+            if value != "(null)" {
+                auto.url = value.to_string();
+            }
+        } else if let Some(value) = line.strip_prefix("Enabled:") {
+            auto.enabled = value.trim().eq_ignore_ascii_case("yes");
+        }
+    }
+    auto
+}
+
 /// 只写 server/port，不动开关。
 fn set_endpoint(service: &str, kind: Kind, server: &str, port: u16) -> WireResult<()> {
     run(&[kind.set_arg(), service, server, &port.to_string()])?;
@@ -217,6 +260,21 @@ fn set_endpoint(service: &str, kind: Kind, server: &str, port: u16) -> WireResul
 
 fn set_state(service: &str, kind: Kind, on: bool) -> WireResult<()> {
     run(&[kind.state_arg(), service, if on { "on" } else { "off" }])?;
+    Ok(())
+}
+
+/// 写自动代理的 URL。man 里写明这一步会顺带把它打开。
+fn set_auto_proxy_url(service: &str, url: &str) -> WireResult<()> {
+    run(&["-setautoproxyurl", service, url])?;
+    Ok(())
+}
+
+/// 自动代理的开关。`-setautoproxystate` 没写进本机 man，但 `networksetup` 认它：
+/// 用不存在的服务名探过（报「参数不合法」而不是用法），本机三个服务上对已经关着的
+/// 状态调用也都是 rc=0、无输出、URL 原样保留。关掉 PAC 只有这一条路，所以失败
+/// 要如实报出来，不能咽下去。
+fn set_auto_proxy_state(service: &str, on: bool) -> WireResult<()> {
+    run(&["-setautoproxystate", service, if on { "on" } else { "off" }])?;
     Ok(())
 }
 
@@ -249,6 +307,55 @@ pub fn plan_restore(setting: &Setting) -> RestorePlan {
         enable: setting.enabled,
         clear: !has_endpoint && !setting.enabled,
         incomplete: !has_endpoint && setting.enabled,
+    }
+}
+
+/// 自动代理的还原动作。`None` 的字段意思是「这一项不动」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoProxyPlan {
+    pub url: Option<String>,
+    pub enable: Option<bool>,
+    pub incomplete: bool,
+}
+
+/// 备份说开着（且有 URL）→ 写回 URL（man：写 URL 即启用）；
+/// 备份说关着 → 只确保它是关的，URL 原样留在系统里，不去动它；
+/// 老备份里没有这一项 → 什么都不做（那时我们也没关过它）。
+pub fn plan_restore_auto_proxy(captured: Option<&AutoProxy>) -> AutoProxyPlan {
+    match captured {
+        None => AutoProxyPlan {
+            url: None,
+            enable: None,
+            incomplete: false,
+        },
+        Some(state) if state.enabled && state.url.is_empty() => AutoProxyPlan {
+            url: None,
+            enable: Some(true),
+            incomplete: true,
+        },
+        Some(state) => AutoProxyPlan {
+            url: (state.enabled && !state.url.is_empty()).then(|| state.url.clone()),
+            enable: Some(state.enabled),
+            incomplete: false,
+        },
+    }
+}
+
+fn restore_auto_proxy(service: &str, captured: Option<&AutoProxy>) -> WireResult<()> {
+    let plan = plan_restore_auto_proxy(captured);
+    if let Some(url) = &plan.url {
+        return set_auto_proxy_url(service, url);
+    }
+    match plan.enable {
+        Some(on) => {
+            if plan.incomplete {
+                log::warn!(
+                    "{service} 的自动代理备份不完整（Enabled: Yes 但没有 URL），只按原状态打开开关"
+                );
+            }
+            set_auto_proxy_state(service, on)
+        }
+        None => Ok(()),
     }
 }
 
@@ -401,12 +508,14 @@ mod tests {
                     http: setting(false, "", 0),
                     https: setting(false, "", 0),
                     socks: setting(false, "", 0),
+                    auto_proxy: None,
                 },
                 ServiceState {
                     service: "Ethernet".into(),
                     http: setting(false, "", 0),
                     https: setting(true, "10.0.0.2", 8080),
                     socks: setting(false, "", 0),
+                    auto_proxy: None,
                 },
             ],
         })
@@ -422,5 +531,107 @@ mod tests {
         let payload = serde_json::to_value(MacPayload::default()).unwrap();
         assert_eq!(original_endpoint(&payload), None);
         assert_eq!(original_endpoint(&serde_json::json!({ "bogus": 1 })), None);
+    }
+
+    // ---- 自动代理（PAC） ----
+
+    #[test]
+    fn parses_the_real_getautoproxyurl_shapes() {
+        // 本机实测的两种输出：没配过是字面量 `(null)`；配过但关着时 URL 还在。
+        assert_eq!(
+            parse_auto_proxy("URL: (null)\nEnabled: No"),
+            AutoProxy {
+                enabled: false,
+                url: String::new()
+            }
+        );
+        assert_eq!(
+            parse_auto_proxy("URL: http://127.0.0.1:33331/commands/pac\nEnabled: No"),
+            AutoProxy {
+                enabled: false,
+                url: "http://127.0.0.1:33331/commands/pac".into()
+            }
+        );
+        assert_eq!(
+            parse_auto_proxy("URL: http://corp.example/proxy.pac\nEnabled: Yes"),
+            AutoProxy {
+                enabled: true,
+                url: "http://corp.example/proxy.pac".into()
+            }
+        );
+    }
+
+    /// 开着且有 URL：按 URL 写回去（man 说这一步顺带启用），不用碰开关。
+    #[test]
+    fn an_enabled_pac_is_restored_by_writing_its_url() {
+        let captured = AutoProxy {
+            enabled: true,
+            url: "http://corp.example/proxy.pac".into(),
+        };
+        assert_eq!(
+            plan_restore_auto_proxy(Some(&captured)),
+            AutoProxyPlan {
+                url: Some("http://corp.example/proxy.pac".into()),
+                enable: Some(true),
+                incomplete: false,
+            }
+        );
+    }
+
+    /// 关着（但 URL 还在系统里）：只确保开关是关的，不去动用户那个 URL。
+    #[test]
+    fn a_disabled_pac_is_only_switched_off() {
+        let captured = AutoProxy {
+            enabled: false,
+            url: "http://127.0.0.1:33331/commands/pac".into(),
+        };
+        assert_eq!(
+            plan_restore_auto_proxy(Some(&captured)),
+            AutoProxyPlan {
+                url: None,
+                enable: Some(false),
+                incomplete: false,
+            }
+        );
+    }
+
+    /// 备份说开着却没有 URL：不伪造地址，只按原状态打开开关并告警。
+    #[test]
+    fn an_enabled_pac_without_a_url_is_incomplete() {
+        let captured = AutoProxy {
+            enabled: true,
+            url: String::new(),
+        };
+        assert_eq!(
+            plan_restore_auto_proxy(Some(&captured)),
+            AutoProxyPlan {
+                url: None,
+                enable: Some(true),
+                incomplete: true,
+            }
+        );
+    }
+
+    /// 老备份里没有这一项：解析成 None，还原时什么都不动。
+    #[test]
+    fn an_old_backup_leaves_the_auto_proxy_alone() {
+        assert_eq!(
+            plan_restore_auto_proxy(None),
+            AutoProxyPlan {
+                url: None,
+                enable: None,
+                incomplete: false,
+            }
+        );
+        let old = serde_json::json!({
+            "services": [{
+                "service": "Wi-Fi",
+                "http": {"enabled": false, "server": "", "port": 0},
+                "https": {"enabled": false, "server": "", "port": 0},
+                "socks": {"enabled": false, "server": "", "port": 0}
+            }]
+        });
+        let payload: MacPayload = serde_json::from_value(old).unwrap();
+        assert_eq!(payload.services[0].auto_proxy, None);
     }
 }
