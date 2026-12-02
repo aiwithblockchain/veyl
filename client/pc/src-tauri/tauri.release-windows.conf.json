@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": [
+      "binaries/veyl-cli-service",
+      "binaries/veyl-cli-proxy-guard"
+    ]
+  }
+}

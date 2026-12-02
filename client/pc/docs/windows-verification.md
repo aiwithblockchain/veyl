@@ -72,23 +72,65 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
    由安装器解包，然后补齐。补的时候注意两点：`ensure_data_layout` 现在只建
    `runtime`/`tun`/`logs`，**没有 `rules`**，得一并建并上 `PRIVATE_SDDL`；归档在
    Windows 上会落在 `<安装目录>\resources\rules\veyl-rules-*.tar.zst`。
-2. **release 构建的对端校验**。`VEYL_WIN_PUBLISHER` / `VEYL_WIN_CERT_THUMBPRINTS` 没注入时
-   服务**失败关闭**，连自己的客户端都拒。`build.rs` 已经转发这两个变量，但**发布脚本
-   还没注入**——不补这一步，release 包连不上。
-3. **正式安装包**（NSIS）还没做。`tauri.windows.conf.json` 只把运行时映射到 App 同级的
-   `runtime\`；映射语义已按 Tauri 文档定死（map 的值就是相对 `$RESOURCES` 的目标路径，
-   `$RESOURCES` 在 Windows 就是 exe 所在目录），但 bundler 的实际行为仍要真机确认。
-   写发布脚本时有三条具体的坑：
+   **产品负责人明确说了「先记着」，本批只记录，不实现。**
 
-   - 走 bundling 前**必须先构建 `veyl-cli-service` 与 `veyl-cli-proxy-guard`**（照
-     `scripts/release-dmg.sh` 的顺序），否则 tauri 的打包阶段会报 `... does not exist`。
-   - 服务与看门狗**不在** resources 映射里，要进包得走 `bundle.externalBin`（文件名必须
-     带 `-x86_64-pc-windows-msvc` 后缀，装完才会落成基名），或另补两条映射。
-     **看门狗必须落在安装根**——`guard_binary()` 取的是 `current_exe()` 的目录。
-   - 打包前必须先抓规则归档（`resources/rules/*.tar.zst` 被 gitignore）。缺了**不会报错**，
-     只表现为运行时 `rule_set_missing`。
+> 之前列在这里的「release 对端校验变量没注入」与「正式安装包（NSIS）没做」两条，
+> 已由 `scripts\release-windows.ps1` 与 `src-tauri\tauri.release-windows.conf.json` 的
+> `externalBin` 补齐——见 §5。它们**依然没有在 Windows 上跑过**，真机验收后若通过，
+> 才能从这份清单里划掉。
 
-## 5. 记录
+## 5. 打包与发布（NSIS）
+
+正式安装包由 `client\pc\scripts\release-windows.ps1` 产出（在 Windows 上跑）：
+
+```powershell
+# 正式构建：必须注入对端校验策略，否则 release 版服务失败关闭、连自己的客户端都拒
+pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <证书指纹>
+
+# 本机没有签名环境、只验证打包流程：debug 版 + 未签名放行，不可分发
+pwsh client\pc\scripts\release-windows.ps1 -AllowUnsignedDev
+
+# 只看会做什么，不构建
+pwsh client\pc\scripts\release-windows.ps1 -DryRun
+```
+
+产物：`src-tauri\target\x86_64-pc-windows-msvc\<debug|release>\bundle\nsis\veyl-cli_<版本>_x64-setup.exe`。
+
+脚本按顺序做四件事，每一件都是坑，别绕过：
+
+1. **先准备随包运行时与规则归档**（`resources\runtime\`、`resources\rules\*.tar.zst`
+   都被 gitignore）。规则归档缺了**不报错**，只在运行时表现为 `rule_set_missing`。
+2. **先构建 `veyl-cli-service` 与 `veyl-cli-proxy-guard`**（照 `release-dmg.sh` 的顺序），
+   再暂存成 `src-tauri\binaries\<名字>-x86_64-pc-windows-msvc.exe`。服务与看门狗走
+   `bundle.externalBin`（不是 resources 映射）：装完它们落在 **App 同级的安装根**，
+   而看门狗的 `guard_binary()` 取的正是 `current_exe()` 的目录，必须同级。打包阶段找不到
+   会直接报 `... does not exist`。
+   `externalBin` 写在**单独的** `src-tauri\tauri.release-windows.conf.json`，由脚本用
+   `--config` 合进来，**不放进** `tauri.windows.conf.json`：tauri-build 在每次 cargo
+   编译（包括 `cargo check` / `cargo test`）时都会按当前目标三元组校验 externalBin
+   是否存在，放进平台配置会让 Windows 上所有 cargo 命令都因缺那两个文件而失败。
+3. **注入对端校验策略**（编译期）：`VEYL_WIN_PUBLISHER` / `VEYL_WIN_CERT_THUMBPRINTS`。
+   服务把策略编进二进制，构建之后再设无效。本脚本只注入**策略**、不代签；固定指纹后
+   随包三个 exe 必须用同一张证书签（主客户端 `scripts\packaging\lib\sign-windows.ps1`），
+   否则服务仍按策略拒连。
+4. **打包 NSIS**：`npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
+   --config src-tauri/tauri.release-windows.conf.json`。
+
+安装后布局（对应 §3 的 T0；**预期**，externalBin 的落点要在真机上确认）：
+
+```
+<安装根>\veyl-cli.exe
+<安装根>\veyl-cli-service.exe          ← externalBin
+<安装根>\veyl-cli-proxy-guard.exe      ← externalBin，必须与 App 同级
+<安装根>\runtime\sing-box.exe
+<安装根>\runtime\wintun.dll
+<安装根>\resources\rules\veyl-rules-*.tar.zst
+```
+
+> 服务注册（`New-Service`）仍走 `scripts\windows\dev-install-service.ps1`；NSIS 安装器
+> 本身**不注册服务**，正式安装器的服务注册是后续的事。
+
+## 6. 记录
 
 每条结果写清：命令、期望、实际、日志位置。失败先看
 `%ProgramData%\veyl-cli\logs\service.log`、`%USERPROFILE%\.veyl-cli\logs\proxy-guard.log`

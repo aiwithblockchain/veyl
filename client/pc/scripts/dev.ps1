@@ -101,6 +101,7 @@ try {
 if (-not (Test-Path $exe)) { Fail "找不到构建产物：$exe" }
 
 # 服务与看门狗是独立的 [[bin]]，`tauri build` 只构建应用本体。
+# 正式包的 externalBin 暂存只在 release-windows.ps1 里做；开发构建用不到。
 Write-Host "  构建特权服务与代理看门狗"
 Push-Location $root
 try {

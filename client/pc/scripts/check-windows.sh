@@ -77,6 +77,7 @@ PS1
     pwsh -NoProfile -File "$wrapper_dir/parse.ps1" -Path "$script" || exit 1
   done <<EOF
 $root/scripts/dev.ps1
+$root/scripts/release-windows.ps1
 $root/scripts/lib/runtime-windows.ps1
 $root/scripts/windows/dev-install-service.ps1
 $root/scripts/windows/dev-uninstall-service.ps1
