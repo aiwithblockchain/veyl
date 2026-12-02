@@ -8,7 +8,7 @@ import {
   ensureReferralCode,
   handleReferralBind,
   readReferralConfig,
-  referralBindable,
+  referralWalletState,
   settleReferral,
   type ReferralEnv,
 } from "../src/referral";
@@ -131,6 +131,7 @@ async function walletBody(env: { DB: unknown; token: string } & Record<string, u
     balance_cents: number;
     referral_code?: string;
     referral_bindable?: boolean;
+    referral_invite_step?: boolean;
   };
 }
 
@@ -809,13 +810,14 @@ describe.skipIf(!sqliteAvailable())("推荐码绑定（referral-rewards.md §4�
     db.close();
   });
 
-  it("12. wallet.referral_bindable：未绑定 true、已绑定 false、已付款未绑定 true、device false", async () => {
+  it("12. wallet：referral_bindable 只看绑没绑过；referral_invite_step 还要没付过款", async () => {
     const db = await openMigratedDb();
-    const cases: Array<[string, Parameters<typeof addAccount>[2], boolean]> = [
-      ["acct_fresh", { email: "fresh@example.com" }, true],
-      ["acct_bound", { email: "bound@example.com", referredBy: "acct_ref" }, false],
-      ["acct_settled", { email: "settled@example.com", referredBy: "acct_ref", settledAt: NOW }, false],
-      ["acct_paid", { email: "paid@example.com" }, true],
+    const cases: Array<[string, Parameters<typeof addAccount>[2], boolean, boolean]> = [
+      // [id, seed, referral_bindable, referral_invite_step]
+      ["acct_fresh", { email: "fresh@example.com" }, true, true],
+      ["acct_bound", { email: "bound@example.com", referredBy: "acct_ref" }, false, false],
+      ["acct_settled", { email: "settled@example.com", referredBy: "acct_ref", settledAt: NOW }, false, false],
+      ["acct_paid", { email: "paid@example.com" }, true, false],
     ];
     addAccount(db, "acct_ref", { code: "ref_abc234de" });
     for (const [id, seed] of cases) addAccount(db, id, seed);
@@ -823,20 +825,25 @@ describe.skipIf(!sqliteAvailable())("推荐码绑定（referral-rewards.md §4�
     db.run("UPDATE topups SET status = 'paid' WHERE id = 'top_paid'");
     addAccount(db, "acct_dev", { kind: "device", email: null });
 
-    for (const [id, , expected] of cases) {
+    for (const [id, , expectedBindable, expectedStep] of cases) {
       const env = await envFor(db, id);
       const body = await walletBody(env);
-      expect(body.referral_bindable, id).toBe(expected);
+      expect(body.referral_bindable, id).toBe(expectedBindable);
+      expect(body.referral_invite_step, id).toBe(expectedStep);
     }
     const deviceBody = await walletBody(await envFor(db, "acct_dev", "device"));
     expect(deviceBody.referral_bindable).toBe(false);
+    expect(deviceBody.referral_invite_step).toBe(false);
     db.close();
   });
 
-  it("12b. 已结算但 referred_by 为 NULL（脏数据）：referral_bindable 为 false", async () => {
+  it("12b. 已结算但 referred_by 为 NULL（脏数据）：bindable 与 inviteStep 都是 false", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_dirty", { email: "dirty@example.com", settledAt: NOW });
-    await expect(referralBindable(referralEnv(db), "acct_dirty")).resolves.toBe(false);
+    await expect(referralWalletState(referralEnv(db), "acct_dirty")).resolves.toEqual({
+      bindable: false,
+      inviteStep: false,
+    });
     db.close();
   });
 

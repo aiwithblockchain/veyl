@@ -357,19 +357,39 @@ export async function bindReferral(
   return Number(result.meta?.changes ?? 0) === 1 ? "bound" : "not_eligible";
 }
 
+export interface ReferralWalletState {
+  bindable: boolean;
+  inviteStep: boolean;
+}
+
 /**
- * 当前是否还能绑定推荐码（referral-rewards.md §7.1）：语义是「还没绑定过任何码」，
- * 与写库同一组条件，只读判断、不写库。device 账户恒 false。给 `wallet.referral_bindable` 用。
+ * 钱包里的两个推荐状态（referral-rewards.md §7.1 / §7.3.1），一条查询算完：
+ * `bindable` 语义是「还没绑定过任何码」，与绑定写库同一组条件；
+ * `inviteStep` 额外要求「从没付过款」——只有首次充值才把邀请码做成步骤，
+ * 付过款但还没绑的用户在金额页只看到安静入口。device 账户两者恒 false。
  */
-export async function referralBindable(env: ReferralEnv, accountId: string): Promise<boolean> {
+export async function referralWalletState(
+  env: ReferralEnv,
+  accountId: string,
+): Promise<ReferralWalletState> {
   const db = env.DB;
-  if (!db || !readReferralConfig(env).enabled) return false;
+  if (!db || !readReferralConfig(env).enabled) return { bindable: false, inviteStep: false };
   const row = await db
-    .prepare("SELECT kind, referred_by, referral_settled_at FROM accounts WHERE id = ?")
+    .prepare(
+      "SELECT a.kind, a.referred_by, a.referral_settled_at, " +
+        "EXISTS(SELECT 1 FROM topups t WHERE t.account_id = a.id AND t.status = 'paid') AS has_paid " +
+        "FROM accounts a WHERE a.id = ?",
+    )
     .bind(accountId)
-    .first<{ kind: string; referred_by: string | null; referral_settled_at: number | null }>();
-  if (!row || row.kind !== "email") return false;
-  return row.referred_by === null && row.referral_settled_at === null;
+    .first<{
+      kind: string;
+      referred_by: string | null;
+      referral_settled_at: number | null;
+      has_paid: number;
+    }>();
+  if (!row || row.kind !== "email") return { bindable: false, inviteStep: false };
+  const bindable = row.referred_by === null && row.referral_settled_at === null;
+  return { bindable, inviteStep: bindable && Number(row.has_paid) === 0 };
 }
 
 export interface ReferralRouteEnv extends ReferralEnv, MaybeAuthEnv {}

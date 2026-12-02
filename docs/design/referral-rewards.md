@@ -213,32 +213,54 @@ markSettled()
 
 ## 7. 契约与客户端
 
-### 7.1 契约（`docs/contracts/commands.md` 升至 `2.110.0`）
+### 7.1 契约（`docs/contracts/commands.md` 升至 `2.111.0`）
 
 | 位置 | 变化 |
 |---|---|
 | `my_server_login_verify` | **移除** `referral_code` 入参（服务端忽略旧客户端传来的该字段） |
-| `my_server_wallet` | `referral_bindable?: boolean` 语义改为「还没绑定过任何码」；`referral_code` 不变 |
+| `my_server_wallet` | `referral_bindable?: boolean` 语义改为「还没绑定过任何码」；**新增 `referral_invite_step?: boolean`**（可绑定且从未付费充值，用于首次充值的邀请码步骤；缺省 = 旧 Host，只显示安静入口）；`referral_code` 不变 |
 | `my_server_referral_bind` | 保留；`not_eligible` 的含义收窄为「已绑定过 / 非邮箱账户」 |
-| §16 | 2.110.0 |
+| §16 | 2.111.0 |
 
 ### 7.2 Host（`src-tauri`）
 
 - `login_verify` 不再构造 `referral_code`；
-- `my_server_referral_bind` 与 `MyServerWallet.referral_bindable` 不变，只是字段语义变化。
+- `MyServerWallet` 增加 `referral_invite_step?: boolean` 并原样透传；
+- `my_server_referral_bind` 与 `referral_bindable` 不变，只是字段语义变化。
 
 ### 7.3 界面
 
-#### 7.3.1 充值流程内的邀请码（`AccountSurface.tsx` 的充值面板）
+#### 7.3.1 充值流程里的邀请码（两档：首次充值做步骤，其余做安静入口）
 
-- 点 `Top up` 打开面板后，若 `wallet.referral_bindable === true`，面板第一行是「有邀请码？」+ 输入框 + 「绑定」按钮，下方一行 12px 说明；**可以跳过**，不阻断充值；
-- 提交后就地显示结果：`bound` →「已绑定邀请码，双方各得 $0.30（付款时到账）」；`invalid` →「邀请码无效」；`not_eligible` →「这个账号已经绑定过邀请码」；429 →「操作太频繁，稍后再试」；
-- 绑定成功后本次会话内收起输入区，只留成功一行；钱包刷新把它变成 false 时，**成功提示不能被刷新吃掉**（结果行不受 `referral_bindable` 约束）；
-- 换账户 / 登出时清空表单与结果。
+**A. 首次充值（`wallet.referral_invite_step === true`）**
 
-#### 7.3.2 展示自己的邀请码（不变）
+点 `Top up` 后，面板第一屏就是邀请码步骤，金额档位在它之后：
 
-账户面板保留「邀请码 + 复制」一块，说明文案改为「好友在充值流程里填你的码，付款后你们各得 $0.30」。
+```
+有好友的邀请码吗？
+填写后，你和好友在付款后各得 $0.30。
+
+[ ref_xxxxxxxx ]  [ 绑定 ]
+
+没有邀请码，直接充值 →
+```
+
+- 标题 15px、说明 12px muted；「绑定」是主按钮，「没有邀请码，直接充值」是文字按钮，键盘可达；
+- 进入步骤时焦点落在输入框；跳过或绑定成功后进入金额页；
+- 错误（`invalid` / 限流）就近显示在输入框下方，`role="alert"`，不弹 toast；
+- 这是面板内的第一屏，**不再叠一层 modal**。
+
+**B. 已付过款但还没绑（`referral_invite_step === false` 且 `referral_bindable === true`）**
+
+金额页上方一条安静的文字入口「有好友的邀请码？」，点开就地展开输入框与「绑定」，不阻断选额度。入口仍可用（随时可绑），但不每次充值都拦一步。
+
+**C. 已绑定 / 不可绑定**：金额页不出现任何邀请码入口。
+
+**结果与状态**：`bound` →「已绑定邀请码，双方各得 $0.30（付款时到账）」，停在本会话；`invalid` →「邀请码无效」；`not_eligible` →「这个账号已经绑定过邀请码」；429 →「操作太频繁，稍后再试」。结果行不受钱包刷新影响（`referral_bindable` 变 false 后仍在）；换账户 / 登出清空。
+
+#### 7.3.2 展示自己的邀请码
+
+标题「我的邀请码」，**只在金额页渲染**（邀请码步骤里不显示），说明：「好友在充值流程里填你的码，付款后你们各得 $0.30」。
 
 #### 7.3.3 删除
 
@@ -250,13 +272,19 @@ markSettled()
 
 | key | 中文 | English |
 |---|---|---|
-| `referral.bind.toggle` | 有邀请码？（可跳过） | Have an invite code? (optional) |
+| `referral.invite.title` | 有好友的邀请码吗？ | Have a friend's invite code? |
+| `referral.invite.hint` | 填写后，你和好友在付款后各得 $0.30。 | Enter it and you both get $0.30 after you pay. |
+| `referral.invite.skip` | 没有邀请码，直接充值 | Continue without a code |
+| `referral.bind.toggle` | 有好友的邀请码？ | Have a friend's invite code? |
+| `referral.bind.label` | 邀请码 | Invite code |
+| `referral.bind.placeholder` | `ref_xxxxxxxx` | `ref_xxxxxxxx` |
 | `referral.bind.submit` | 绑定 | Bind |
 | `referral.bind.bound` | 已绑定邀请码，双方各得 $0.30（付款时到账） | Invite code linked — you each get $0.30 (credited when you pay). |
 | `referral.bind.invalid` | 邀请码无效 | That invite code isn't valid. |
 | `referral.bind.notEligible` | 这个账号已经绑定过邀请码 | This account already has an invite code linked. |
 | `referral.bind.tooMany` | 操作太频繁，稍后再试 | Too many attempts. Try again later. |
 | `referral.bind.failed` | 绑定没成功，稍后再试 | Couldn't link the invite code. Try again later. |
+| `referral.own.title` | 我的邀请码 | My invite code |
 | `referral.own.hint` | 好友在充值流程里填你的码，付款后你们各得 $0.30 | When a friend enters your code at top-up, you each get $0.30 after they pay. |
 
 ---
