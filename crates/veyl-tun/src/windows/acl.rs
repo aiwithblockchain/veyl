@@ -30,12 +30,13 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::{last_error, wide};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 
-/// 只允许 SYSTEM 与 Administrators 完全控制；`P` 表示不继承父目录的 ACE。
-const PRIVATE_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+/// 所有者固定为 Administrators，只允许 SYSTEM 与 Administrators 完全控制；
+/// `P` 表示不继承父目录的 ACE。所有者必须写明：提权进程的默认所有者未必是 BA。
+const PRIVATE_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 /// `logs` 额外允许 Users 只读 + 执行（0x1200a9 = FILE_GENERIC_READ |
 /// FILE_GENERIC_EXECUTE）。不含任何写位。
-const LOGS_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+const LOGS_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 
 // ACE 类型是 ABI 常量。windows-sys 把它们放在 `Win32_System_SystemServices`
 // 特性里，这里只用到四个值，就不为一个常量多开一个特性。
@@ -405,8 +406,8 @@ mod tests {
     fn the_logs_directory_is_the_only_one_with_users_access() {
         assert!(!PRIVATE_SDDL.contains(";;;BU)"));
         assert!(LOGS_SDDL.contains(";;;BU)"));
-        // 两者都必须是受保护 DACL，否则父目录的 ACE 会漏进来。
-        assert!(PRIVATE_SDDL.starts_with("D:P"));
-        assert!(LOGS_SDDL.starts_with("D:P"));
+        // 两者都必须是受保护 DACL，且所有者写明为 Administrators。
+        assert!(PRIVATE_SDDL.starts_with("O:BAD:P"));
+        assert!(LOGS_SDDL.starts_with("O:BAD:P"));
     }
 }

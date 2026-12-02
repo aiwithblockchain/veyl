@@ -39,7 +39,7 @@
 #   %ProgramData%\Veyl\logs\service.log 服务日志
 #   %ProgramData%\Veyl\logs\sing-box.log 运行时日志
 #
-# 卸载：scripts\windows\dev-uninstall-service.ps1 -RemoveData
+# 卸载：scripts\windows\dev-uninstall-service.ps1
 #       scripts\windows\dev-sign.ps1 -Remove
 
 [CmdletBinding()]

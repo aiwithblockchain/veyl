@@ -79,6 +79,13 @@ pub fn plan_install(state: ServiceState) -> InstallPlan {
     }
 }
 
+/// 安装成功后的启动决策：`--install`（不带 `--no-start`）必须让服务最终在运行，
+/// 不论它原本是否存在、是否停着——否则界面按退出码判成功、后台却仍不可用，
+/// 会反复重试。原本是否运行只影响**失败回滚**，不影响成功路径。
+pub fn starts_after_install(start_requested: bool, _state_before: ServiceState) -> bool {
+    start_requested
+}
+
 /// 失败时的回滚范围：别把用户原本就有的东西删掉。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rollback {
@@ -185,6 +192,32 @@ mod tests {
                 running: false
             }),
             InstallPlan::Replace
+        );
+    }
+
+    #[test]
+    fn install_starts_even_when_the_service_was_stopped() {
+        let stopped = ServiceState {
+            installed: true,
+            running: false,
+        };
+        assert!(starts_after_install(true, stopped), "原本停着也要启动");
+        assert!(starts_after_install(
+            true,
+            ServiceState {
+                installed: false,
+                running: false
+            }
+        ));
+        assert!(
+            !starts_after_install(
+                false,
+                ServiceState {
+                    installed: true,
+                    running: true
+                }
+            ),
+            "--no-start 不启动"
         );
     }
 

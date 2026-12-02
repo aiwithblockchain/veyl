@@ -15,14 +15,13 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiCallClassInstaller, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
     SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiRemoveDevice,
-    SetupDiSetClassInstallParamsW, DIF_REMOVE, DI_REMOVEDEVICE_GLOBAL, HDEVINFO,
-    SP_DEVINFO_DATA, SP_REMOVEDEVICE_PARAMS, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME,
-    GUID_DEVCLASS_NET,
+    SetupDiSetClassInstallParamsW, DIF_REMOVE, DI_REMOVEDEVICE_GLOBAL, GUID_DEVCLASS_NET, HDEVINFO,
+    SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SP_DEVINFO_DATA, SP_REMOVEDEVICE_PARAMS,
 };
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_BUFFER_OVERFLOW, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
-    GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+    IP_ADAPTER_ADDRESSES_LH,
 };
 use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
 
@@ -122,40 +121,34 @@ pub fn remove_adapter() -> Result<bool, String> {
             }
         }
 
-        for info in &matches {
+        let found = !matches.is_empty();
+        for mut info in matches {
             let mut params: SP_REMOVEDEVICE_PARAMS = std::mem::zeroed();
-            params.ClassInstallHeader.cbSize =
-                std::mem::size_of::<SP_REMOVEDEVICE_PARAMS>() as u32;
+            params.ClassInstallHeader.cbSize = std::mem::size_of::<SP_REMOVEDEVICE_PARAMS>() as u32;
             params.ClassInstallHeader.InstallFunction = DIF_REMOVE;
             params.Scope = DI_REMOVEDEVICE_GLOBAL;
             let set_params = SetupDiSetClassInstallParamsW(
                 set,
-                info,
+                &info,
                 &params.ClassInstallHeader,
                 std::mem::size_of::<SP_REMOVEDEVICE_PARAMS>() as u32,
             );
-            if set_params != 0
-                && SetupDiCallClassInstaller(DIF_REMOVE, set, info) != 0
-            {
+            if set_params != 0 && SetupDiCallClassInstaller(DIF_REMOVE, set, &info) != 0 {
                 continue;
             }
             // 非 present / 半删除的设备走不通类安装器，退回直接移除。
-            if SetupDiRemoveDevice(set, info as *const _ as *mut _) == 0 {
+            if SetupDiRemoveDevice(set, &mut info) == 0 {
                 let code = GetLastError();
                 SetupDiDestroyDeviceInfoList(set);
                 return Err(format!("移除 Wintun 设备失败（Win32 {code}）"));
             }
         }
         SetupDiDestroyDeviceInfoList(set);
-        Ok(!matches.is_empty())
+        Ok(found)
     }
 }
 
-unsafe fn device_property(
-    set: HDEVINFO,
-    info: &SP_DEVINFO_DATA,
-    property: u32,
-) -> Option<String> {
+unsafe fn device_property(set: HDEVINFO, info: &SP_DEVINFO_DATA, property: u32) -> Option<String> {
     let mut buffer = [0u16; 512];
     let mut kind = 0u32;
     let mut required = 0u32;
@@ -171,7 +164,10 @@ unsafe fn device_property(
     if ok == 0 {
         return None;
     }
-    let len = buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len());
+    let len = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
     Some(String::from_utf16_lossy(&buffer[..len]))
 }
 

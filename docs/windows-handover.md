@@ -132,8 +132,9 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
   `MoveFileEx` 原子替换）；创建并收紧 `%ProgramData%\Veyl`（SDDL 写明所有者为
   Administrators，SYSTEM/Administrators 全控，`logs` 额外给 Users 只读；用 SID，
   不依赖本地化组名）；注册 `VeylService`（LocalSystem、自动启动，恢复策略同旧脚本）。
-  已存在则先停、换二进制、再启动；原本停着的服务保持停止。
-  失败时只回滚本次创建的东西，并尽力恢复原有服务。
+  已存在则先停、换二进制、再启动；不带 `--no-start` 时无论原本是否在运行，
+  装完都必须让服务处于运行状态（界面按退出码判成功，装完仍停着会被反复重试）；
+  `--no-start` 才保持停止。失败回滚仍只恢复原本在运行的服务。
 - `--uninstall`：停服务 → 删服务 → 清理遗留 sing-box（pid + 镜像核对）→
   等待并尽力删 Wintun 适配器（失败写日志并打印警告，不静默）→
   删服务二进制与空安装目录 → 删 `%ProgramData%\Veyl`（含日志；reparse point 拒绝删除）。
@@ -161,7 +162,8 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 1. `veyl-service.exe --install` → 退出码 0；`sc query VeylService` 为 `RUNNING`；
    `(Get-Acl "$env:ProgramData\Veyl").Owner` 是 `BUILTIN\Administrators` 或 `NT AUTHORITY\SYSTEM`。
 2. 再跑一次 `--install` → 幂等，仍为 `RUNNING`，二进制时间戳更新；
-   先 `Stop-Service VeylService` 再 `--install` → 仍为 `Stopped`（不擅自拉起）。
+   先 `Stop-Service VeylService` 再 `--install` → 重新变为 `RUNNING`；
+   加 `--no-start` 时保持 `Stopped`。
 3. `--uninstall` → 退出码 0；`sc query VeylService` 报服务不存在；
    `%ProgramFiles%\Veyl` 无 `veyl-service.exe`；`%ProgramData%\Veyl` 已删除。
    若卸载用的是安装目录里的 exe，二进制要重启后才会消失（PendingFileRenameOperations）。

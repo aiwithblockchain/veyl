@@ -149,20 +149,17 @@ fn install(start: bool) -> i32 {
     };
     println!("完成");
 
-    // 原本就停着的服务保持停止：只替换二进制，不擅自改变它的运行状态。
-    let should_start = start && (!state.installed || state.running);
-    if !start {
+    // 不带 --no-start 时，安装成功的定义就是「服务在跑」：界面按退出码判成功，
+    // 装完仍停着会被当成失败反复重试。原本停着的也在这里启动。
+    if !plan::starts_after_install(start, state) {
         println!("已安装但未启动（--no-start）");
-        return plan::EXIT_OK;
-    }
-    if !should_start {
-        println!("已安装；服务原本是停止状态，保持停止");
         return plan::EXIT_OK;
     }
 
     print!("      启动服务 … ");
     if let Err(error) = start_service() {
         println!("失败：{error}");
+        // 失败回滚仍按「原本是否在运行」：别把原本停着的服务拉起来。
         return fail_install(target_existed, created, &target, state.running);
     }
     println!("运行中");
