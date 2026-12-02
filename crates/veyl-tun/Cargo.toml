@@ -48,6 +48,8 @@ objc2-service-management = { version = "0.3", default-features = false, features
 ] }
 
 [target.'cfg(windows)'.dependencies]
+# 服务端生成 Clash API 的随机 secret（十六进制文本）。
+hex = "0.4"
 windows-sys = { version = "0.59", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",

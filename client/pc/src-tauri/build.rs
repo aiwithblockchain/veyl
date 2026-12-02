@@ -52,6 +52,23 @@ fn main() {
     };
     println!("cargo:rustc-env=VEYL_RUNTIME_SHA256={runtime_sha}");
 
+    // Windows 的 TUN 还要随包 wintun.dll；其它平台没有这个概念，给空串。
+    let wintun_sha = if runtime_binary_name() == "sing-box.exe" {
+        println!("cargo:rerun-if-changed=resources/runtime/wintun.dll");
+        match sha256_file(Path::new("resources/runtime/wintun.dll")) {
+            Some(digest) => digest,
+            None => {
+                println!(
+                    "cargo:warning=resources/runtime/wintun.dll 不存在：Windows 上建 TUN 会报 runtime_missing"
+                );
+                String::new()
+            }
+        }
+    } else {
+        String::new()
+    };
+    println!("cargo:rustc-env=VEYL_WINTUN_SHA256={wintun_sha}");
+
     let rules_sha = match newest_rules_archive() {
         Some(path) => sha256_file(&path).unwrap_or_default(),
         None => {

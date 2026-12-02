@@ -30,7 +30,7 @@ pub fn build() -> Identity {
         tun_address_windows: crate::platform::TUN_ADDRESS_WINDOWS,
         runtime_sha256: env!("VEYL_RUNTIME_SHA256"),
         rules_archive_sha256: env!("VEYL_RULES_ARCHIVE_SHA256"),
-        wintun_sha256: "",
+        wintun_sha256: env!("VEYL_WINTUN_SHA256"),
         win_cert_thumbprints: None,
         win_publisher: None,
         win_allow_unsigned_dev: None,

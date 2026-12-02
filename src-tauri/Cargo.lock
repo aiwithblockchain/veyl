@@ -5975,6 +5975,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "chrono",
+ "hex",
  "libc",
  "log",
  "objc2",

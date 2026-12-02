@@ -25,6 +25,12 @@ path = "src/bin/veyl-cli-helper/main.rs"
 name = "veyl-cli-proxy-guard"
 path = "src/bin/veyl-cli-proxy-guard/main.rs"
 
+# Windows 特权服务：LocalSystem 下建 TUN。实现全在 veyl_tun::windows，
+# 这里只有身份注入。其它平台是空壳，但 [[bin]] 声明必须跨平台存在。
+[[bin]]
+name = "veyl-cli-service"
+path = "src/bin/veyl-cli-service/main.rs"
+
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"

@@ -35,7 +35,7 @@ pub mod xpc;
 
 // Windows 的通道是命名管道 + 服务，与 XPC 没有可复用的代码。
 // 主程序侧用 `windows::pipe::call`（对端校验在服务端做），
-// 服务端在 `src/bin/veyl-service/`。
+// 服务端实现就在 `windows::{server, service}`，各 APP 的 service 二进制只是壳。
 #[cfg(target_os = "windows")]
 pub mod windows;
 
