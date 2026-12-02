@@ -63,6 +63,32 @@ pub fn install_dir(program_files: &Path) -> PathBuf {
     program_files.join(INSTALL_DIR_NAME)
 }
 
+/// 随包运行时文件名：`--install` 把它们从 App 目录的 `resources/runtime`
+/// 复制到安装目录的 `runtime`。安装阶段不做哈希校验——TUN 启动时
+/// （`runtime::resolve` 只在 `start` 请求里调用）会按编译进二进制的哈希核对，
+/// 对不上就失败关闭。
+pub const RUNTIME_FILES: [&str; 2] = ["sing-box.exe", "wintun.dll"];
+
+/// `--install` 的运行时来源：sidecar 旁边的 `resources/runtime`。
+/// NSIS 把 `resources/` 与 `veyl-service.exe` 装进同一个 App 目录；
+/// `target/debug` 的开发安装没有这个目录（debug 构建跳过，release 视为包装残缺）。
+pub fn runtime_source_dir(source_sidecar: &Path) -> PathBuf {
+    source_sidecar
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join("resources")
+        .join("runtime")
+}
+
+/// 运行时安装目标：sidecar 所在目录下的 `runtime`（即 `%ProgramFiles%\Veyl\runtime`）。
+/// 服务 `runtime::resolve` 只从安装目录的 `runtime` 读运行时。
+pub fn runtime_target_dir(target_sidecar: &Path) -> PathBuf {
+    target_sidecar
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join("runtime")
+}
+
 /// `program_data` 是 **ProgramData 根目录**，返回值才是 Veyl 数据目录。
 /// 全仓只允许经由这里得到数据目录，避免把已经含 `Veyl` 的路径再拼一次。
 pub fn data_dir(program_data: &Path) -> PathBuf {
@@ -198,6 +224,69 @@ mod tests {
             .filter(|part| part.as_os_str() == "Veyl")
             .count();
         assert_eq!(veyl_components, 1, "{}", data_dir.display());
+    }
+
+    /// 运行时目录按 sidecar 位置推导；用多组件路径构造，任何平台语义一致。
+    #[test]
+    fn runtime_dirs_are_derived_from_the_sidecar_location() {
+        // 安装目录带空格（Program Files 的真实形态）。
+        let install = Path::new("C:").join("Program Files").join("Veyl");
+        let sidecar = install.join("veyl-service.exe");
+        assert_eq!(
+            runtime_source_dir(&sidecar),
+            install.join("resources").join("runtime")
+        );
+        assert_eq!(runtime_target_dir(&sidecar), install.join("runtime"));
+
+        // 应用目录同样按 sidecar 位置推导，与应用装在哪个盘/目录无关。
+        let app = Path::new("C:")
+            .join("Users")
+            .join("Some User")
+            .join("AppData")
+            .join("Local")
+            .join("Veyl");
+        let sidecar = app.join("veyl-service.exe");
+        assert_eq!(
+            runtime_source_dir(&sidecar),
+            app.join("resources").join("runtime")
+        );
+        assert_eq!(runtime_target_dir(&sidecar), app.join("runtime"));
+
+        // 开发安装：sidecar 在 target/debug 下；来源目录不存在时由 install.rs
+        // 处理（debug 构建跳过，release 按安装失败回滚）。
+        let dev = Path::new("target").join("debug").join("veyl-service.exe");
+        assert_eq!(
+            runtime_source_dir(&dev),
+            Path::new("target")
+                .join("debug")
+                .join("resources")
+                .join("runtime")
+        );
+        assert_eq!(
+            runtime_target_dir(&dev),
+            Path::new("target").join("debug").join("runtime")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn runtime_file_list_covers_what_the_service_expects() {
+        use veyl_tun::windows::runtime::{SING_BOX, WINTUN};
+
+        assert_eq!(RUNTIME_FILES, [SING_BOX, WINTUN]);
+    }
+
+    /// `C:\` 这类没有父目录的输入退化为相对名；调用方只拿它做存在性判断。
+    #[cfg(windows)]
+    #[test]
+    fn runtime_dirs_fall_back_to_relative_names_without_a_parent() {
+        let root = Path::new("C:\\");
+        assert_eq!(root.parent(), None);
+        assert_eq!(
+            runtime_source_dir(root),
+            Path::new("resources").join("runtime")
+        );
+        assert_eq!(runtime_target_dir(root), Path::new("runtime"));
     }
 
     #[test]

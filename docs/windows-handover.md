@@ -224,7 +224,8 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
    （复用 `veyl_tun::windows::proxy`，主程序同一份实现；`ProxyEnable=0` 但
    `ProxyServer` 仍是回环残值也清掉；端口仍被监听时不改动并告警）
    → 用 `%SystemRoot%\System32\ipconfig.exe` 的绝对路径刷新 DNS 缓存
-   → 删 `%ProgramFiles%\Veyl` 与 `%ProgramData%\Veyl`。
+   → 删 `%ProgramFiles%\Veyl`（含 `runtime\` 里的 `sing-box.exe` / `wintun.dll`）
+   与 `%ProgramData%\Veyl`。
 4. **用户取消 UAC**：弹窗说明服务未卸载，把 `veyl-service.exe` 先
    `CopyFiles` 到 `%TEMP%`、再 `Rename` 成 `veyl-service-uninstall.exe`，
    并检查两步结果；复制失败时优先提示以管理员身份运行
@@ -249,7 +250,8 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 3. 首次切「全部流量」：弹一次 UAC；同意后 `sc query VeylService` 为 `RUNNING`；
    取消后应用提示未安装，仍可用代理模式，可重试。
 4. 卸载（设置 › 应用）：弹一次 UAC（服务在时）；完成后：
-   `sc query VeylService` 不存在、`%ProgramFiles%\Veyl` 与 `%ProgramData%\Veyl` 均删除、
+   `sc query VeylService` 不存在、`%ProgramFiles%\Veyl`（含 `runtime\` 里的
+   `sing-box.exe` / `wintun.dll`）与 `%ProgramData%\Veyl` 均删除、
    系统代理不再指向 `127.0.0.1`、`ipconfig /displaydns` 无已删适配器残留、
    设备管理器无 `tun0`。
 5. 卸载时取消 UAC：弹窗说明 + `%TEMP%\veyl-service-uninstall.exe` 存在；

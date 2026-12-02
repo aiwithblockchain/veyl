@@ -452,7 +452,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
         &format!("installed={} running={}", state.installed, state.running),
     );
     println!(
-        "[1/5] 服务状态：{}",
+        "[1/6] 服务状态：{}",
         if state.installed {
             if state.running {
                 "已安装、运行中"
@@ -465,7 +465,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     );
 
     if state.installed {
-        print!("[2/5] 停止现有服务 … ");
+        print!("[2/6] 停止现有服务 … ");
         log::debug!("install: step=停止现有服务");
         log.line("install-step", "stop-existing");
         if let Err(error) = stop_service() {
@@ -478,11 +478,11 @@ fn install(start: bool, log: &InstallLog) -> i32 {
         log.line("install-stop", "stopped");
         println!("已停止");
     } else {
-        println!("[2/5] 没有现有服务，跳过停止");
+        println!("[2/6] 没有现有服务，跳过停止");
     }
 
     let target_existed = target.is_file();
-    print!("[3/5] 复制 {} → {} … ", source.display(), target.display());
+    print!("[3/6] 复制 {} → {} … ", source.display(), target.display());
     log::debug!(
         "install: step=复制 source={} target={} target_existed={target_existed}",
         source.display(),
@@ -505,7 +505,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     log.line("install-copy", "ok");
     println!("完成");
 
-    print!("[4/5] 收紧数据目录 ACL … ");
+    print!("[4/6] 收紧数据目录 ACL … ");
     log::debug!("install: step=ACL {}", data_dir.display());
     if let Err(error) = crate::win::acl::ensure_data_layout(&data_dir) {
         println!("失败：{error}");
@@ -517,7 +517,72 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     log::debug!("install: ACL 完成");
     println!("完成");
 
-    print!("[5/5] 注册服务 … ");
+    // 服务 `runtime::resolve` 只从安装目录的 `runtime` 读 sing-box.exe / wintun.dll；
+    // NSIS 把随包运行时放在 sidecar 旁边的 `resources/runtime`，这里搬到位。
+    // 不做哈希校验：TUN 启动时（`runtime::resolve`）会按编译进二进制的哈希核对，
+    // 对不上就失败关闭。
+    let runtime_source = plan::runtime_source_dir(&source);
+    let runtime_target = plan::runtime_target_dir(&target);
+    print!(
+        "[5/6] 投放运行时 {} → {} … ",
+        runtime_source.display(),
+        runtime_target.display()
+    );
+    log::debug!(
+        "install: step=投放运行时 source={} target={}",
+        runtime_source.display(),
+        runtime_target.display()
+    );
+    log.line(
+        "install-runtime",
+        &format!(
+            "source={} target={}",
+            runtime_source.display(),
+            runtime_target.display()
+        ),
+    );
+    if !runtime_source.is_dir() {
+        if cfg!(debug_assertions) {
+            // dev 安装（target/debug）旁边没有 resources/：兼容跳过。
+            log.line("install-runtime", "skipped（运行时未随包提供）");
+            log::debug!(
+                "install: {} 不存在（运行时未随包提供），跳过",
+                runtime_source.display()
+            );
+            println!("跳过（运行时未随包提供）");
+        } else {
+            // release 安装包必须携带运行时；目录缺失说明包装残缺，不能放行。
+            println!(
+                "失败：安装包里没有运行时目录（{}）",
+                runtime_source.display()
+            );
+            log.line(
+                "install-runtime",
+                &format!("failed: 运行时未随包提供（{}）", runtime_source.display()),
+            );
+            log::debug!(
+                "install: release 安装缺少运行时 {}，回滚",
+                runtime_source.display()
+            );
+            return fail_install(target_existed, false, &target, state.running, log);
+        }
+    } else {
+        match copy_runtime(&runtime_source, &runtime_target) {
+            Ok(()) => {
+                log.line("install-runtime", "ok");
+                log::debug!("install: 运行时已投放到 {}", runtime_target.display());
+                println!("完成");
+            }
+            Err(error) => {
+                println!("失败：{error}");
+                log.line("install-runtime", &format!("failed: {error}"));
+                log::debug!("install: 投放运行时失败，回滚：{error}");
+                return fail_install(target_existed, false, &target, state.running, log);
+            }
+        }
+    }
+
+    print!("[6/6] 注册服务 … ");
     log::debug!("install: step=注册服务");
     let created = match ensure_service(&target) {
         Ok(created) => created,
@@ -706,6 +771,31 @@ fn copy_self(source: &Path, target: &Path) -> Result<(), String> {
     }
     let _ = std::fs::remove_file(&temp);
     Err(format!("替换目标文件失败（Win32 {code}）"))
+}
+
+/// 把随包运行时复制进安装目录；目标已有旧文件时直接覆盖（升级场景）。
+/// 先核对两个文件都在，避免复制一半才发现包装不完整。
+fn copy_runtime(source_dir: &Path, target_dir: &Path) -> Result<(), String> {
+    for name in plan::RUNTIME_FILES {
+        let source = source_dir.join(name);
+        if !source.is_file() {
+            return Err(format!("随包运行时缺少 {}", source.display()));
+        }
+    }
+    std::fs::create_dir_all(target_dir)
+        .map_err(|error| format!("创建 {} 失败：{error}", target_dir.display()))?;
+    for name in plan::RUNTIME_FILES {
+        let source = source_dir.join(name);
+        let target = target_dir.join(name);
+        std::fs::copy(&source, &target).map_err(|error| {
+            format!(
+                "复制 {} → {} 失败：{error}",
+                source.display(),
+                target.display()
+            )
+        })?;
+    }
+    Ok(())
 }
 
 fn same_file(left: &Path, right: &Path) -> bool {
@@ -1161,11 +1251,45 @@ fn uninstall(install_log: &InstallLog) -> i32 {
         // 重启时的删除操作按登记顺序执行：先删文件，再删空目录。
         schedule_delete_at_reboot(&install_dir);
     }
+    // `--install` 投放到安装目录的运行时（约 78 MB）也要清掉；删除前拒绝
+    // reparse point，避免顺着 junction/symlink 删到别处。
+    let runtime_dir = install_dir.join("runtime");
+    if runtime_dir.exists() {
+        if is_reparse_point(&runtime_dir) {
+            install_log.line("uninstall-runtime", "refused_reparse_point");
+            log::debug!(
+                "uninstall: 拒绝删除 reparse point {}",
+                runtime_dir.display()
+            );
+            eprintln!(
+                "拒绝删除 reparse point {}：请人工确认后处理",
+                runtime_dir.display()
+            );
+            return plan::EXIT_DATA_FAILED;
+        }
+        match std::fs::remove_dir_all(&runtime_dir) {
+            Ok(()) => {
+                install_log.line(
+                    "uninstall-runtime",
+                    &format!("removed {}", runtime_dir.display()),
+                );
+                log::debug!("uninstall: 已删除 {}", runtime_dir.display());
+                println!("      已删除 {}", runtime_dir.display());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                install_log.line("uninstall-runtime", &format!("failed: {error}"));
+                log::debug!("uninstall: 删除 {} 失败：{error}", runtime_dir.display());
+                eprintln!("删除 {} 失败：{error}", runtime_dir.display());
+                return plan::EXIT_DATA_FAILED;
+            }
+        }
+    }
     match std::fs::remove_dir(&install_dir) {
         Ok(()) => println!("      已删除空目录 {}", install_dir.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => println!(
-            "      目录非空（可能残留 runtime 或待重启删除的二进制），保留：{}",
+            "      目录仍非空（可能是待重启删除的二进制），保留：{}",
             install_dir.display()
         ),
     }

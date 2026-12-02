@@ -93,7 +93,7 @@ try {
     Write-Host "版本：$version"
     Write-Host "产品名：$productName"
 
-    Write-Host "`n[0/5] 规则数据与图标"
+    Write-Host "`n[0/5] 规则数据、运行时与图标"
     $rulesArchive = Get-ChildItem (Join-Path $root "src-tauri/resources/rules") -Filter "veyl-rules-*.tar.zst" -ErrorAction SilentlyContinue
     if ($rulesArchive) {
         & node (Join-Path $root "scripts/rules/verify-rules.mjs") --required
@@ -102,6 +102,24 @@ try {
         & node (Join-Path $root "scripts/rules/fetch-rules.mjs")
     }
     if ($LASTEXITCODE -ne 0) { throw "规则数据准备失败" }
+
+    # 运行时（sing-box.exe + wintun.dll）随安装包分发，服务 --install 会把它
+    # 投放到 %ProgramFiles%\Veyl\runtime；干净环境先抓取，抓不到必须失败，
+    # 不允许只靠 .gitkeep 出残缺包。
+    $runtimeFiles = @("sing-box.exe", "wintun.dll") | ForEach-Object {
+        Join-Path $root "src-tauri/resources/runtime/$_"
+    }
+    $missingRuntime = @($runtimeFiles | Where-Object { -not (Test-Path $_) })
+    if ($missingRuntime.Count -gt 0) {
+        Write-Host "  运行时缺失，执行 scripts/runtime/fetch-runtime.mjs --platform=windows"
+        & node (Join-Path $root "scripts/runtime/fetch-runtime.mjs") --platform=windows
+        if ($LASTEXITCODE -ne 0) { Fail "运行时准备失败（fetch-runtime.mjs --platform=windows）" }
+    }
+    foreach ($file in $runtimeFiles) {
+        if (-not (Test-Path $file)) {
+            Fail "运行时文件缺失：$file；发布包必须带 sing-box.exe 与 wintun.dll"
+        }
+    }
 
     $iconSource = Join-Path $root "veyl.png"
     $iconIco = Join-Path $root "src-tauri/icons/icon.ico"
