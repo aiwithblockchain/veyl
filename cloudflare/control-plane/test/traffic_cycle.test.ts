@@ -28,14 +28,26 @@ function server(overrides: Partial<Parameters<typeof releasedBytes>[0]> = {}) {
 }
 
 describe("releasedBytes · 起算点", () => {
-  it("结算前的 pending 机器：billing_anchor_at = 0 必须当缺失，按建机时刻只给一天份", () => {
-    // orders.ts 建 pending 行时 daily_price_cents / billing_anchor_at 都是 0，ready_at 为 null。
+  it("结算前的 pending 机器：没扣费就不给额度", () => {
+    // orders.ts 建 pending 行时 billing_anchor_at = 0、paid_until = NULL、ready_at 为 null。
     const pending = server({
       ready_at: null,
       billing_anchor_at: 0,
+      paid_until: null,
       created_at: Date.parse("2026-11-26T10:00:00Z"),
     });
-    expect(releasedBytes(pending, CYCLE, NOW)).toBe(ONE_DAY_100GIB);
+    expect(releasedBytes(pending, CYCLE, NOW)).toBe(0);
+  });
+
+  it("建机失败、几天都没销毁：没有结算记录就不随存活天数涨额度", () => {
+    // 失败行停在 error 但不写 destroyed_at；余额没扣过，额度必须一直是 0。
+    const stuck = server({
+      ready_at: null,
+      billing_anchor_at: 0,
+      paid_until: null,
+      created_at: Date.parse("2026-11-23T10:00:00Z"),
+    });
+    expect(releasedBytes(stuck, CYCLE, NOW)).toBe(0);
   });
 
   it("billing_anchor_at = 0 但 ready_at 有值：用 ready_at，不受 0 影响", () => {
