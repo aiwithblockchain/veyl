@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Veyl 的代理看门狗（用户级 LaunchAgent）。
+
+  由 App 通过 SMAppService.agent(plistName: "com.veyl.proxyguard.plist")
+  注册。plist 必须放在 App 包内 Contents/Library/LaunchAgents/，归属随 App，
+  系统设置里显示「Veyl」，不再回退到开发者证书名。
+
+  BundleProgram 用相对包内的路径，不能写绝对路径——App 可能被拖到任何位置。
+  这里没有 WatchPaths / StandardOutPath：包内 plist 不能写死用户家目录，
+  启动点由 App 在写租约后 launchctl kickstart 提供，日志由看门狗自己写。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.veyl.proxyguard</string>
+
+  <key>BundleProgram</key>
+  <string>Contents/MacOS/veyl-proxy-guard</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>ThrottleInterval</key>
+  <integer>1</integer>
+</dict>
+</plist>

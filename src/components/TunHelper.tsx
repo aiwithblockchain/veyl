@@ -235,7 +235,18 @@ export function TunHelperRow({ controller, activeConnection }: RowProps) {
     available &&
     info !== null &&
     (["not_running", "start_failed"].includes(info.state) ||
+      info.proxyGuardRegistration === "requires_approval" ||
       (info.registration === "requires_approval" && info.state !== "file_invalid"));
+
+  // helper 本身就在等批准时，第一行已经说明去哪放行；代理看门狗单独一句只在
+  // 它自己待批准、而 helper 没在等的时候出现，避免同一行重复两遍。
+  // 「没在等」的判定与状态行一致：文件校验失败时授权帮不上忙，不算在等批准。
+  const helperAwaitingApproval =
+    info?.registration === "requires_approval" && info?.state !== "file_invalid";
+  const proxyGuardPending =
+    !loading &&
+    info?.proxyGuardRegistration === "requires_approval" &&
+    !helperAwaitingApproval;
 
   return (
     <div className="settings-row settings-row--stack">
@@ -249,6 +260,10 @@ export function TunHelperRow({ controller, activeConnection }: RowProps) {
         ) : null}
         {!loading && !info ? (
           <p className="settings-note tun-helper__status">{t("tunHelper.unavailable")}</p>
+        ) : null}
+
+        {proxyGuardPending ? (
+          <p className="settings-note">{t("tunHelper.proxyGuardAwaitingApproval")}</p>
         ) : null}
 
         {showAdmin ? (

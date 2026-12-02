@@ -164,7 +164,19 @@ fn service() -> Option<Retained<SMAppService>> {
     Some(unsafe { SMAppService::daemonServiceWithPlistName(&name) })
 }
 
-fn map_status(status: SMAppServiceStatus) -> HelperStatus {
+/// 只调一次系统的 `register()`：不做状态判定、不打开系统设置。
+///
+/// 给提前注册用（`privilege::prepare`）；连接路径仍走 `ensure_registered_with`，
+/// 那条会在待批准时把用户送去系统设置。
+pub(super) fn register_once() -> Result<(), String> {
+    let Some(service) = service() else {
+        return Err("SMAppService 需要 macOS 13 或更高".into());
+    };
+    unsafe { service.registerAndReturnError() }
+        .map_err(|error| error.localizedDescription().to_string())
+}
+
+pub(super) fn map_status(status: SMAppServiceStatus) -> HelperStatus {
     match status {
         SMAppServiceStatus::Enabled => HelperStatus::Enabled,
         SMAppServiceStatus::RequiresApproval => HelperStatus::RequiresApproval,

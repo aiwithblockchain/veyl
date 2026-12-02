@@ -260,6 +260,10 @@ impl VpnToolServices for FakeServices {
         self.rec.record("tun_helper_info");
         Ok(self.data.clone())
     }
+    async fn tun_helper_prepare(&self) -> anyhow::Result<Value> {
+        self.rec.record("tun_helper_prepare");
+        Ok(self.data.clone())
+    }
     async fn tun_helper_restart(&self) -> anyhow::Result<Value> {
         self.rec.record("tun_helper_restart");
         Ok(self.data.clone())
@@ -2098,6 +2102,9 @@ async fn service_failure_becomes_a_structured_error_with_next_actions() {
             Err(anyhow::anyhow!("磁盘满了"))
         }
         async fn tun_helper_info(&self) -> anyhow::Result<Value> {
+            Err(anyhow::anyhow!("磁盘满了"))
+        }
+        async fn tun_helper_prepare(&self) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
         async fn tun_helper_restart(&self) -> anyhow::Result<Value> {

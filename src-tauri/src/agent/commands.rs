@@ -2093,6 +2093,12 @@ pub async fn tun_helper_info(state: State<'_, Arc<AppState>>) -> Result<Value, V
     state.services.tun_helper_info().await.map_err(error_value)
 }
 
+/// 提前注册后台组件（切到 Tun 模式时调用）。仅 UI；不打开系统设置。
+#[tauri::command]
+pub async fn tun_helper_prepare(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
+    state.services.tun_helper_prepare().await.map_err(error_value)
+}
+
 /// 换新后台组件映像。仅 UI；TUN 在跑时拒绝。
 #[tauri::command]
 pub async fn tun_helper_restart(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {

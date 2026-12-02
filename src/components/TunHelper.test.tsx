@@ -130,6 +130,34 @@ describe("TunHelperRow", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("文件校验失败不算 helper 在等批准，代理看门狗提示仍然显示", async () => {
+    harness(
+      helperInfo("file_invalid", {
+        registration: "requires_approval",
+        proxyGuardRegistration: "requires_approval",
+      }),
+    );
+    expect(await screen.findByText("文件校验失败，重新安装 Veyl 可以修复。")).toBeTruthy();
+    expect(screen.getByText("代理崩溃恢复待批准。")).toBeTruthy();
+  });
+
+  it("代理崩溃恢复待批准时单独提示，并给系统设置入口", async () => {
+    harness(helperInfo("running", { proxyGuardRegistration: "requires_approval" }));
+    expect(await screen.findByText("代理崩溃恢复待批准。")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开系统设置" })).toBeTruthy();
+  });
+
+  it("helper 本身也在等批准时不重复代理看门狗提示", async () => {
+    harness(
+      helperInfo("not_running", {
+        registration: "requires_approval",
+        proxyGuardRegistration: "requires_approval",
+      }),
+    );
+    expect(await screen.findByText("等你在系统设置里允许后台助手。")).toBeTruthy();
+    expect(screen.queryByText("代理崩溃恢复待批准。")).toBeNull();
+  });
+
   it("需要授权时给一句说明和一个更新按钮", async () => {
     harness(helperInfo("not_running", { needsAdminRestart: true }));
     expect(

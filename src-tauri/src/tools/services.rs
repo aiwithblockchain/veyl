@@ -186,6 +186,8 @@ pub trait VpnToolServices: Send + Sync {
 
     /// 仅 UI：后台组件（TUN helper）的构建与运行状态。只读。
     async fn tun_helper_info(&self) -> anyhow::Result<Value>;
+    /// 仅 UI：提前注册 helper（切到 Tun 模式时用）。不打开系统设置。
+    async fn tun_helper_prepare(&self) -> anyhow::Result<Value>;
     /// 仅 UI：换新 helper 映像。TUN 在跑时必须先拒绝。
     async fn tun_helper_restart(&self) -> anyhow::Result<Value>;
 
@@ -532,7 +534,12 @@ impl VpnToolServices for NotWiredServices {
             "state": "not_running",
             "needs_admin_restart": false,
             "registration": "unsupported",
+            "proxy_guard_registration": "unsupported",
         }))
+    }
+
+    async fn tun_helper_prepare(&self) -> anyhow::Result<Value> {
+        Ok(json!({ "registration": "unsupported" }))
     }
 
     async fn tun_helper_restart(&self) -> anyhow::Result<Value> {
@@ -6172,7 +6179,24 @@ impl VpnToolServices for WiredServices {
         let info = tokio::task::spawn_blocking(move || helper.info())
             .await
             .map_err(|error| svc_error("INTERNAL", format!("读取后台组件状态失败：{error}")))?;
-        serde_json::to_value(info).map_err(|error| svc_error("INTERNAL", error))
+        let mut value =
+            serde_json::to_value(info).map_err(|error| svc_error("INTERNAL", error))?;
+        // 代理看门狗也是后台助手，设置页同一行显示它的注册态。
+        if let Value::Object(map) = &mut value {
+            map.insert(
+                "proxy_guard_registration".into(),
+                Value::String(crate::proxy::guard_launch::registration_status().into()),
+            );
+        }
+        Ok(value)
+    }
+
+    async fn tun_helper_prepare(&self) -> anyhow::Result<Value> {
+        // 只做注册，不弹系统设置；失败以状态本身表达（仍是待批准 / 未注册）。
+        let status = tokio::task::spawn_blocking(veyl_tun::privilege::prepare)
+            .await
+            .map_err(|error| svc_error("INTERNAL", format!("提前注册后台组件失败：{error}")))?;
+        Ok(json!({ "registration": status.as_str() }))
     }
 
     async fn tun_helper_restart(&self) -> anyhow::Result<Value> {
