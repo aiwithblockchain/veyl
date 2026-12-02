@@ -1092,7 +1092,7 @@ export const en: Record<MessageKey, string> = {
   "referral.code.placeholder": "ref_xxxxxxxx",
   "referral.dialog.title": "Have a friend's invite code?",
   "referral.dialog.hint":
-    "After you pay, you get $0.30 (1 day on the cheapest plan); your friend gets $2.10 (7 days).",
+    "After you pay, you get an extra $0.30 in balance (1 day on the cheapest plan).",
   "referral.dialog.skip": "Skip and pay",
   "referral.dialog.submit": "Use code and pay",
   "referral.dialog.invalid":

@@ -1036,7 +1036,7 @@ export const zh = {
   "referral.code.label": "邀请码",
   "referral.code.placeholder": "ref_xxxxxxxx",
   "referral.dialog.title": "有好友的邀请码吗？",
-  "referral.dialog.hint": "付款后你得 $0.30（最低档 1 天），好友得 $2.10（最低档 7 天）。",
+  "referral.dialog.hint": "付款成功后，你的余额会多 $0.30（够最低档用 1 天）。",
   "referral.dialog.skip": "跳过，直接支付",
   "referral.dialog.submit": "使用邀请码并支付",
   "referral.dialog.invalid": "邀请码无效，请检查后重试。",

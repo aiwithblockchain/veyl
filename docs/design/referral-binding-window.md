@@ -28,13 +28,16 @@
 点任意档位/Other 后：
 
 ┌ 有好友的邀请码吗？ ─────────────┐
-│ 付款后你得 $0.30（最低档 1 天），  │
-│ 好友得 $2.10（最低档 7 天）。      │
-│ [ ref_xxxxxxxx ]                  │
-│ [ 跳过，直接支付 ] [ 使用邀请码并支付 ] │
-└──────────────────────────────────┘
+│ 付款成功后，你的余额会多 $0.30    │
+│ （够最低档用 1 天）。             │
+│                                   │
+│ 邀请码                            │
+│ [ ref_xxxxxxxx                  ] │
+│      [ 跳过，直接支付 ] [ 使用邀请码并支付 ] │
+└───────────────────────────────────┘
 ```
 
+- 只讲填码人自己得多少：对话框里不出现码主的 $2.10（在「我的邀请码」那张卡片里讲）；
 - 复用现有 `modal-backdrop--top` / `modal--confirm` 与焦点陷阱，**不新增 CSS**；
 - 打开时焦点落在输入框；Esc / 关闭 = 取消，不下单；
 - 主按钮在输入为空时禁用；提交时 trim；付款进行中两个按钮都禁用；
@@ -61,7 +64,7 @@
 | key | 中文 | English |
 |---|---|---|
 | `referral.dialog.title` | 有好友的邀请码吗？ | Have a friend's invite code? |
-| `referral.dialog.hint` | 付款后你得 $0.30（最低档 1 天），好友得 $2.10（最低档 7 天）。 | After you pay, you get $0.30 (1 day on the cheapest plan) and your friend gets $2.10 (7 days). |
+| `referral.dialog.hint` | 付款成功后，你的余额会多 $0.30（够最低档用 1 天）。 | After you pay, you get an extra $0.30 in balance (1 day on the cheapest plan). |
 | `referral.dialog.skip` | 跳过，直接支付 | Skip and pay |
 | `referral.dialog.submit` | 使用邀请码并支付 | Use code and pay |
 | `referral.dialog.invalid` | 邀请码无效，请检查后重试。 | That invite code isn't valid. Check it and try again. |

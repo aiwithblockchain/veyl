@@ -3827,6 +3827,68 @@ body[data-resizing] {
   margin: 18px 20px 0;
 }
 
+/* ---------- 邀请码对话框 ---------- */
+
+/* 弹层挂在账户面板（.account-surface）里，会连带吃到面板那套 28px 头部内边距：
+   这里收回到 20px，标题、说明、字段、按钮走同一条竖线。 */
+.modal.invite-prompt .modal__head {
+  padding: 16px 20px 0;
+  border-bottom: 0;
+}
+
+.invite-prompt__form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 20px 0;
+}
+
+.invite-prompt__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.invite-prompt__label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.invite-prompt__input {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-raise);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.invite-prompt__input::placeholder {
+  color: var(--ink-3);
+}
+
+.invite-prompt__input:focus {
+  outline: 0;
+  border-color: var(--link);
+}
+
+.invite-prompt__error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--err-text);
+}
+
+.invite-prompt__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 /* ---------- 我的服务器（destination：左栏列表 + 中间详情） ---------- */
 
 .myservers {

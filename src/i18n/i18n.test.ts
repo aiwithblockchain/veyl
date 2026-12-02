@@ -48,11 +48,12 @@ describe("字典", () => {
     }
   });
 
-  it("邀请奖励的金额顺序：填码人 $0.30 在前，码主 $2.10 在前", () => {
+  it("邀请奖励文案：对话框只讲填码人自己的 $0.30，码主卡片 $2.10 在前", () => {
     for (const dict of [zh, en]) {
-      const code = dict["referral.dialog.hint"];
-      expect(code.indexOf("$0.30")).toBeGreaterThanOrEqual(0);
-      expect(code.indexOf("$0.30")).toBeLessThan(code.indexOf("$2.10"));
+      const dialog = dict["referral.dialog.hint"];
+      expect(dialog.indexOf("$0.30")).toBeGreaterThanOrEqual(0);
+      // 对话框只讲填码人自己得多少，不再出现码主的 $2.10。
+      expect(dialog).not.toContain("$2.10");
       const own = dict["referral.own.hint"];
       expect(own.indexOf("$2.10")).toBeGreaterThanOrEqual(0);
       expect(own.indexOf("$2.10")).toBeLessThan(own.indexOf("$0.30"));

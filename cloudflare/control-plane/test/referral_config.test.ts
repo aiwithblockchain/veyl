@@ -46,15 +46,14 @@ describe("推荐奖励配置守卫", () => {
       ["zh", ZH],
       ["en", EN],
     ] as const) {
-      // 邀请码对话框：自己先得 $0.30，好友后得 $2.10。
-      const codeHint = amountsAfter(source, "referral.dialog.hint");
-      expect(codeHint, lang).toEqual(["0.30", "2.10"]);
+      // 邀请码对话框：只讲填码人自己得 $0.30（$2.10 是码主的，不出现在这里）。
+      const dialogHint = amountsAfter(source, "referral.dialog.hint");
+      expect(dialogHint, lang).toEqual(["0.30"]);
       // 自己的推荐码卡片：好友先用码，自己得 $2.10，好友得 $0.30——方向反过来。
       const ownHint = amountsAfter(source, "referral.own.hint");
       expect(ownHint, lang).toEqual(["2.10", "0.30"]);
 
-      expect(Number(codeHint[0]) * 100, lang).toBe(Number(refereeCents));
-      expect(Number(codeHint[1]) * 100, lang).toBe(Number(referrerCents));
+      expect(Number(dialogHint[0]) * 100, lang).toBe(Number(refereeCents));
       expect(Number(ownHint[0]) * 100, lang).toBe(Number(referrerCents));
       expect(Number(ownHint[1]) * 100, lang).toBe(Number(refereeCents));
     }

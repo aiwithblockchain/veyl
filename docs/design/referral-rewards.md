@@ -216,10 +216,14 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 
 ```
 有好友的邀请码吗？
-付款后你得 $0.30（最低档 1 天），好友得 $2.10（最低档 7 天）。
+付款成功后，你的余额会多 $0.30（够最低档用 1 天）。
+
+邀请码
 [ ref_xxxxxxxx ]
-[ 跳过，直接支付 ]   [ 使用邀请码并支付 ]
+              [ 跳过，直接支付 ]   [ 使用邀请码并支付 ]
 ```
+
+- 对话框只讲填码人自己得多少；码主的 $2.10 在 §8.2 的「我的邀请码」卡片里讲，两边不混；
 
 - 两个按钮都是明确动作：跳过＝不带码下单，提交＝带码下单，选完直接进收银台；
 - 无效码：对话框**不关闭**，就地显示错误，可改正后重试或直接跳过；
@@ -236,11 +240,14 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 
 | key | 中文 | English |
 |---|---|---|
-| `referral.code.toggle` | 有好友的邀请码？（可选） | Have a friend's invite code? (optional) |
+| `referral.dialog.title` | 有好友的邀请码吗？ | Have a friend's invite code? |
+| `referral.dialog.hint` | 付款成功后，你的余额会多 $0.30（够最低档用 1 天）。 | After you pay, you get an extra $0.30 in balance (1 day on the cheapest plan). |
+| `referral.dialog.skip` | 跳过，直接支付 | Skip and pay |
+| `referral.dialog.submit` | 使用邀请码并支付 | Use code and pay |
+| `referral.dialog.invalid` | 邀请码无效，请检查后重试。 | That invite code isn't valid. Check it and try again. |
+| `referral.dialog.tooMany` | 操作太频繁，稍后再试。 | Too many attempts. Try again later. |
 | `referral.code.label` | 邀请码 | Invite code |
 | `referral.code.placeholder` | `ref_xxxxxxxx` | `ref_xxxxxxxx` |
-| `referral.code.invalid` | 邀请码无效，可去掉后继续付款 | That invite code isn't valid. You can remove it and continue. |
-| `referral.code.tooMany` | 操作太频繁，稍后再试 | Too many attempts. Try again later. |
 | `referral.own.title` | 我的邀请码 | My invite code |
 | `referral.own.hint` | 好友用你的码付款后，你得 $2.10（最低档 7 天），好友得 $0.30（最低档 1 天） | When a friend pays with your code, you get $2.10 (7 days on the cheapest plan) and they get $0.30 (1 day). |
 
@@ -259,23 +266,23 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 7. 预算超限 → 不认领、不写 `settled_at`，下次仍可发；
 8. 推荐人合并 / 停用 → 按终态发或只发充值人；
 9. 开关关闭 → 忽略码、不发奖；
-10. `wallet.referral_used`：用过 true、没用过 false、**device 恒 true**（没有码可用，界面隐藏输入行）；
-11. 配置守卫：wrangler 两处 210/30，与界面文案 `$2.10` / `$0.30` 互相钉住。
+10. `wallet.referral_used`：用过 true、没用过 false、**device 恒 true**（没有码可用，界面不弹对话框）；
+11. 配置守卫：wrangler 两处 210/30，与界面文案互相钉住（对话框只出现 `$0.30`，码主卡片 `$2.10` 在前）。
 
 界面：
 
-12. 带码提交时 `myServerTopup` 收到 code；不带码时字段不出现；
-13. 无效码就地提示且可继续付款；
-14. `referral_used` 为 true 时不渲染输入行。
+12. 带码提交时 `myServerTopup` 收到 code；不带码只走「跳过」；`referral_used !== false` 时点金额不弹框；
+13. 无效码 → 对话框不关闭、就地提示，可改正或跳过；
+14. 对话框只讲填码人自己的 $0.30，不出现码主的 $2.10。
 
 ---
 
 ## 10. 验收
 
-1. 新账号充值面板出现可选邀请码字段；填 A 的码 → 付款 $6 → A +$2.10、本人 +$0.30；
-2. 同一账号再充值时字段消失；
-3. 带码但放弃付款 → 字段还在，重新付款仍可领；
-4. 关闭开关 → 字段不出现，带码也不发。
+1. 新账号点金额弹出对话框；填 A 的码 → 付款 $6 → A +$2.10、本人 +$0.30；
+2. 同一账号再充值（或本会话点过跳过）后不再弹；
+3. 带码但放弃付款 → 码没被消耗，下次付款仍可领；
+4. 关闭开关 → 不弹，带码也不发。
 
 ---
 
@@ -285,7 +292,7 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 |---|---|---|
 | A | 控制面：下单带码、结算认领、配置、钱包字段、删 bind | `topups.ts`、`referral.ts`、`webhooks/stripe.ts`、`wrangler.jsonc`、`index.ts`、测试 |
 | B | 契约 2.112.0 + Host：删 bind 命令、topup 带 code、钱包字段 | `commands.md`、`src-tauri/*`、`src/agent/*` |
-| C | 界面：面板可选字段、删步骤/安静入口/绑定按钮、文案 | `AccountSurface.tsx`、`MyServerTopUp.tsx`、`i18n/*`、测试 |
+| C | 界面：点金额后的小对话框、删内联字段/绑定按钮、文案 | `InvitePromptDialog.tsx`、`MyServerTopUp.tsx`、`AccountSurface.tsx`、`i18n/*`、测试 |
 
 ---
 

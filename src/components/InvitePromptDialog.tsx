@@ -64,7 +64,7 @@ export function InvitePromptDialog({
     >
       <div
         ref={dialogRef}
-        className="modal modal--confirm"
+        className="modal modal--confirm invite-prompt"
         role="dialog"
         aria-modal="true"
         aria-labelledby="invite-prompt-title"
@@ -86,39 +86,40 @@ export function InvitePromptDialog({
         </header>
         <p className="confirm__text">{t("referral.dialog.hint")}</p>
         <form
+          className="invite-prompt__form"
           onSubmit={(event) => {
             event.preventDefault();
             submit();
           }}
         >
-          <div className="settings-input">
+          <label className="invite-prompt__field">
+            <span className="invite-prompt__label">
+              {t("referral.code.label")}
+            </span>
             <input
               ref={inputRef}
+              className="invite-prompt__input"
               type="text"
               value={code}
               maxLength={32}
               autoComplete="off"
               spellCheck={false}
               placeholder={t("referral.code.placeholder")}
-              aria-label={t("referral.code.label")}
               readOnly={busy}
               onChange={(event) => {
                 setCode(event.target.value);
                 onCodeChange?.();
               }}
             />
-          </div>
+          </label>
           {error ? (
-            <p
-              className="settings-note settings-feedback--error"
-              role="alert"
-            >
+            <p className="invite-prompt__error" role="alert">
               {error === "invalid"
                 ? t("referral.dialog.invalid")
                 : t("referral.dialog.tooMany")}
             </p>
           ) : null}
-          <div className="confirm__actions">
+          <div className="invite-prompt__actions">
             <button
               type="button"
               className="btn btn--ghost"

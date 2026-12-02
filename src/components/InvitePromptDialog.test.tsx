@@ -24,9 +24,7 @@ describe("邀请码小对话框", () => {
       screen.getByRole("dialog", { name: "有好友的邀请码吗？" }),
     ).toBeTruthy();
     expect(
-      screen.getByText(
-        "付款后你得 $0.30（最低档 1 天），好友得 $2.10（最低档 7 天）。",
-      ),
+      screen.getByText("付款成功后，你的余额会多 $0.30（够最低档用 1 天）。"),
     ).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "邀请码" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "跳过，直接支付" })).toBeTruthy();
