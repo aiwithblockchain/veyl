@@ -3,7 +3,7 @@
 //! 不碰任何 Windows API，macOS 上也能编译与测试；真正的 SCM 调用在
 //! `install.rs`（`cfg(windows)`）。
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_NOT_ELEVATED: i32 = 1;
@@ -87,6 +87,93 @@ pub fn runtime_target_dir(target_sidecar: &Path) -> PathBuf {
         .parent()
         .unwrap_or(Path::new(""))
         .join("runtime")
+}
+
+/// 随包规则归档所在目录：sidecar 旁边的 `resources/rules`（与运行时同源，
+/// NSIS 把 `resources/` 与 `veyl-service.exe` 装进同一个 App 目录）。
+pub fn rules_source_dir(source_sidecar: &Path) -> PathBuf {
+    source_sidecar
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join("resources")
+        .join("rules")
+}
+
+/// 选出随包规则归档：`veyl-rules-*.tar.zst` 里按文件名最新的一份。
+///
+/// 无归档（例如 `target/debug` 的开发安装）返回 `None`；debug/release 的
+/// 差异处理在 install.rs（debug 跳过，release 失败关闭）。
+pub fn bundled_rules_archive(source_sidecar: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(rules_source_dir(source_sidecar)).ok()?;
+    let mut archives: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .map(|name| {
+                        let name = name.to_string_lossy();
+                        name.starts_with("veyl-rules-") && name.ends_with(".tar.zst")
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    archives.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+    archives.pop()
+}
+
+/// 归档文件名里的版本段（`veyl-rules-<version>.tar.zst`），用于安装日志。
+pub fn rules_archive_version(archive: &Path) -> Option<String> {
+    let name = archive.file_name()?.to_str()?;
+    let version = name.strip_prefix("veyl-rules-")?.strip_suffix(".tar.zst")?;
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// 服务端规则集目录：`<Veyl 数据目录>/rules`。
+/// 服务端 `rule_index()` 非递归读取 `*.srs`，文件名 stem 即配置里的 `rule_set` tag。
+pub fn rules_target_dir(data_root: &Path) -> PathBuf {
+    data_root.join("rules")
+}
+
+/// 安装期间的规则 staging 根目录：位于数据目录内（继承受保护 DACL），
+/// 解压与平铺都在其下，成败都会整体清理。
+pub fn rules_staging_dir(data_root: &Path, pid: u32) -> PathBuf {
+    data_root.join(format!("rules.staging-{pid}"))
+}
+
+/// 规则 id → 平铺文件名 `<id>.srs`。
+///
+/// id 会直接成为文件名：拒绝空串、`/`、`\`、`..`、`.`、盘符/ADS 的 `:`，
+/// 以及其它任何非普通路径成分（绝对路径、前缀）。另外拒绝尾点/尾空格
+/// （Win32 会静默去掉它们）与 Windows 保留设备名（`CON.srs` 也会被解析成
+/// 设备）；随包 manifest 没有这类 id，属防御纵深。
+pub fn rule_file_name(id: &str) -> Option<String> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains(':') {
+        return None;
+    }
+    if id.ends_with('.') || id.ends_with(' ') || is_reserved_device_name(id) {
+        return None;
+    }
+    let mut components = Path::new(id).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Some(format!("{id}.srs")),
+        _ => None,
+    }
+}
+
+/// Windows 保留设备名（大小写不敏感）。Win32 只看第一个点之前的部分，
+/// 所以 `CON.txt` 同样命中；比较前去掉尾部空格（Win32 会忽略它们）。
+fn is_reserved_device_name(id: &str) -> bool {
+    let base = id.split('.').next().unwrap_or(id).trim_end_matches(' ');
+    let upper = base.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    bytes.len() == 4
+        && (bytes.starts_with(b"COM") || bytes.starts_with(b"LPT"))
+        && matches!(bytes[3], b'1'..=b'9')
 }
 
 /// `program_data` 是 **ProgramData 根目录**，返回值才是 Veyl 数据目录。
@@ -287,6 +374,115 @@ mod tests {
             Path::new("resources").join("runtime")
         );
         assert_eq!(runtime_target_dir(root), Path::new("runtime"));
+    }
+
+    /// 规则归档按 sidecar 位置推导；多版本时取文件名最新的一份。
+    #[test]
+    fn bundled_rules_archive_prefers_the_newest_file() {
+        let root =
+            std::env::temp_dir().join(format!("veyl-rules-plan-{:016x}", rand::random::<u64>()));
+        let sidecar = root.join("veyl-service.exe");
+        let rules = rules_source_dir(&sidecar);
+        std::fs::create_dir_all(&rules).unwrap();
+        assert_eq!(bundled_rules_archive(&sidecar), None, "无归档必须返回 None");
+
+        for name in [
+            "veyl-rules-2026-01-01.1.tar.zst",
+            "veyl-rules-2026-11-20.1.tar.zst",
+            "veyl-rules-2026-02-01.1.tar.zst",
+            "SOURCE.txt",
+            "veyl-rules-2026-12-01.1.tar.gz",
+        ] {
+            std::fs::write(rules.join(name), b"x").unwrap();
+        }
+        assert_eq!(
+            bundled_rules_archive(&sidecar),
+            Some(rules.join("veyl-rules-2026-11-20.1.tar.zst"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rules_paths_are_derived_from_the_sidecar_and_data_root() {
+        let install = Path::new("C:").join("Program Files").join("Veyl");
+        let sidecar = install.join("veyl-service.exe");
+        assert_eq!(
+            rules_source_dir(&sidecar),
+            install.join("resources").join("rules")
+        );
+
+        let data = Path::new("C:").join("ProgramData").join("Veyl");
+        assert_eq!(rules_target_dir(&data), data.join("rules"));
+        for pid in [0u32, 4242] {
+            let staging = rules_staging_dir(&data, pid);
+            assert_eq!(staging, data.join(format!("rules.staging-{pid}")));
+            assert_eq!(
+                staging.parent(),
+                Some(data.as_path()),
+                "staging 必须位于数据目录内"
+            );
+        }
+    }
+
+    #[test]
+    fn rule_ids_map_to_flat_srs_file_names() {
+        assert_eq!(
+            rule_file_name("geosite-cn"),
+            Some("geosite-cn.srs".to_string())
+        );
+        assert_eq!(
+            rule_file_name("geoip_cn.2"),
+            Some("geoip_cn.2.srs".to_string())
+        );
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "/etc/passwd",
+            "C:",
+            "C:\\x",
+            "a:b",
+            // 尾点/尾空格会被 Win32 静默去掉，可能与别的 id 撞名。
+            "cn.",
+            "cn ",
+            // 保留设备名（大小写不敏感，带扩展名也算）。
+            "con",
+            "CON",
+            "Prn",
+            "aux",
+            "nul",
+            "com1",
+            "COM9",
+            "lpt1",
+            "LPT9",
+            "con.txt",
+        ] {
+            assert_eq!(rule_file_name(bad), None, "{bad:?} 必须被拒绝");
+        }
+        // 只是以保留前缀开头的普通名字仍然合法。
+        for good in ["console", "com0", "com10", "lpt0", "geosite-cn"] {
+            assert!(
+                rule_file_name(good).is_some(),
+                "{good:?} 不应被当成保留设备名"
+            );
+        }
+    }
+
+    #[test]
+    fn archive_version_comes_from_the_file_name() {
+        let archive = Path::new("rules").join("veyl-rules-2026-11-20.1.tar.zst");
+        assert_eq!(
+            rules_archive_version(&archive).as_deref(),
+            Some("2026-11-20.1")
+        );
+        assert_eq!(
+            rules_archive_version(Path::new("veyl-rules-.tar.zst")),
+            None
+        );
+        assert_eq!(rules_archive_version(Path::new("rules.tar.zst")), None);
     }
 
     #[test]

@@ -71,6 +71,9 @@ pub fn ensure_data_layout(root: &Path) -> Result<(), String> {
     ensure_dir(root, "数据目录", PRIVATE_SDDL)?;
     ensure_dir(&root.join("runtime"), "运行时目录", PRIVATE_SDDL)?;
     ensure_dir(&root.join("tun"), "配置目录", PRIVATE_SDDL)?;
+    // 服务端 `rule_index()` 只从这个目录取规则集（.srs，文件名 stem 即 tag）。
+    // 由安装器投放，必须与 runtime/tun 同级受保护：普通用户不可改写分流规则。
+    ensure_dir(&root.join("rules"), "规则目录", PRIVATE_SDDL)?;
     ensure_dir(&root.join("logs"), "日志目录", LOGS_SDDL)?;
     Ok(())
 }
@@ -99,6 +102,19 @@ pub fn create_data_root_for_logging(root: &Path) -> Result<(), String> {
         // 同上：logs 被普通文件占位时不能返回 Ok，否则安装日志会落到
         // 一个打不开的路径，跳过 %ProgramData%\Veyl-install.log 回退。
         return Err("日志目录被同名文件占用，拒绝使用".into());
+    }
+    Ok(())
+}
+
+/// 安装器用：在受保护数据目录内创建 staging 等中间目录。
+///
+/// 显式带 `PRIVATE_SDDL` 创建而不是 `create_dir_all`：有些机器的安全策略把
+/// 新对象所有者设成「创建者」而非 Administrators，裸建出来的目录随后会被
+/// `verify_no_user_writes` 拒绝。这里在创建时就钉住所有者；同名文件不能顶替。
+pub fn create_private_dir(path: &Path, label: &str) -> Result<(), String> {
+    create_protected(path, label, PRIVATE_SDDL)?;
+    if !path.is_dir() {
+        return Err(format!("{label}不是目录，拒绝使用"));
     }
     Ok(())
 }
@@ -438,6 +454,43 @@ mod tests {
         std::fs::write(root.join("logs"), b"x").expect("用文件顶替 logs");
         assert!(create_data_root_for_logging(&root).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 规则目录与 runtime/tun 同级：受保护 DACL，Users 不可写（否则普通用户
+    /// 能改写服务端读取的分流规则）。
+    #[test]
+    fn ensure_data_layout_makes_the_rules_directory_private() {
+        if !running_elevated() {
+            eprintln!("跳过 rules-dir：需要管理员权限设置目录所有者与 DACL");
+            return;
+        }
+        let root = temp("layout");
+        ensure_data_layout(&root).expect("创建数据目录布局失败");
+        let rules = root.join("rules");
+        assert!(rules.is_dir(), "规则目录必须被创建");
+        verify_no_user_writes(&rules, "测试规则目录").expect("规则目录必须是受保护 DACL");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 安装器的 staging 目录用 `create_private_dir` 创建：所有者钉成
+    /// Administrators 且 DACL 受保护，`rules` 从 staging 改名后仍能通过复核。
+    #[test]
+    fn create_private_dir_makes_a_protected_directory() {
+        if !running_elevated() {
+            eprintln!("跳过 private-dir：需要管理员权限设置目录所有者与 DACL");
+            return;
+        }
+        let path = temp("private-dir");
+        create_private_dir(&path, "测试目录").expect("创建受保护目录失败");
+        assert!(path.is_dir());
+        verify_no_user_writes(&path, "测试目录").expect("必须是受保护 DACL");
+
+        // 同名文件不能顶替目录。
+        let file = temp("private-dir-file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(create_private_dir(&file, "测试目录").is_err());
+        let _ = std::fs::remove_dir_all(&path);
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

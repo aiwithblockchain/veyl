@@ -4,11 +4,13 @@
 //! 清理安装目录与数据目录、尽力删除 Wintun 适配器。应用安装器、提权触发与
 //! NSIS 钩子都不在这里（第二、三批）。
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
 use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
@@ -452,7 +454,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
         &format!("installed={} running={}", state.installed, state.running),
     );
     println!(
-        "[1/6] 服务状态：{}",
+        "[1/7] 服务状态：{}",
         if state.installed {
             if state.running {
                 "已安装、运行中"
@@ -465,7 +467,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     );
 
     if state.installed {
-        print!("[2/6] 停止现有服务 … ");
+        print!("[2/7] 停止现有服务 … ");
         log::debug!("install: step=停止现有服务");
         log.line("install-step", "stop-existing");
         if let Err(error) = stop_service() {
@@ -478,11 +480,11 @@ fn install(start: bool, log: &InstallLog) -> i32 {
         log.line("install-stop", "stopped");
         println!("已停止");
     } else {
-        println!("[2/6] 没有现有服务，跳过停止");
+        println!("[2/7] 没有现有服务，跳过停止");
     }
 
     let target_existed = target.is_file();
-    print!("[3/6] 复制 {} → {} … ", source.display(), target.display());
+    print!("[3/7] 复制 {} → {} … ", source.display(), target.display());
     log::debug!(
         "install: step=复制 source={} target={} target_existed={target_existed}",
         source.display(),
@@ -505,7 +507,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     log.line("install-copy", "ok");
     println!("完成");
 
-    print!("[4/6] 收紧数据目录 ACL … ");
+    print!("[4/7] 收紧数据目录 ACL … ");
     log::debug!("install: step=ACL {}", data_dir.display());
     if let Err(error) = crate::win::acl::ensure_data_layout(&data_dir) {
         println!("失败：{error}");
@@ -524,7 +526,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     let runtime_source = plan::runtime_source_dir(&source);
     let runtime_target = plan::runtime_target_dir(&target);
     print!(
-        "[5/6] 投放运行时 {} → {} … ",
+        "[5/7] 投放运行时 {} → {} … ",
         runtime_source.display(),
         runtime_target.display()
     );
@@ -582,7 +584,77 @@ fn install(start: bool, log: &InstallLog) -> i32 {
         }
     }
 
-    print!("[6/6] 注册服务 … ");
+    // 服务端 `rule_index()` 只从 `%ProgramData%\Veyl\rules\*.srs` 取规则集（非递归，
+    // 文件名 stem 就是配置里的 rule_set tag）；随包归档在 sidecar 旁边的
+    // `resources/rules`。整包 sha256 校验后解压到数据目录内的 staging，
+    // 逐项核对 manifest 再原子替换规则目录。
+    print!("[6/7] 投放规则集 … ");
+    log::debug!("install: step=投放规则集");
+    // 上一轮中断可能留下 staging/备份目录：先清掉，免得与新一次投放混在一起。
+    clean_stale_rules_dirs(&data_dir, log);
+    let rules_target = plan::rules_target_dir(&data_dir);
+    match plan::bundled_rules_archive(&source) {
+        Some(archive) => {
+            log.line(
+                "install-rules",
+                &format!(
+                    "archive={} target={}",
+                    archive.display(),
+                    rules_target.display()
+                ),
+            );
+            log::debug!(
+                "install: 规则归档={} 目标={}",
+                archive.display(),
+                rules_target.display()
+            );
+            match install_rules(&archive, &data_dir) {
+                Ok((version, count)) => {
+                    log.line(
+                        "install-rules",
+                        &format!("ok version={version} count={count}"),
+                    );
+                    log::debug!(
+                        "install: 规则集已投放到 {}（version={version} count={count}）",
+                        rules_target.display()
+                    );
+                    println!("完成（{count} 项，版本 {version}）");
+                }
+                Err(error) => {
+                    println!("失败：{error}");
+                    log.line("install-rules", &format!("failed: {error}"));
+                    log::debug!("install: 投放规则集失败，回滚：{error}");
+                    return fail_install(target_existed, false, &target, state.running, log);
+                }
+            }
+        }
+        None => {
+            let source_dir = plan::rules_source_dir(&source);
+            if cfg!(debug_assertions) {
+                // dev 安装（target/debug）旁边没有 resources/：兼容跳过。
+                log.line("install-rules", "skipped（规则归档未随包提供）");
+                log::debug!(
+                    "install: {} 下没有规则归档（dev 安装），跳过",
+                    source_dir.display()
+                );
+                println!("跳过（规则归档未随包提供）");
+            } else {
+                // release 安装包必须携带规则归档：缺失说明包装残缺，不能放行。
+                println!("失败：安装包里没有规则归档（{}）", source_dir.display());
+                log.line(
+                    "install-rules",
+                    &format!("failed: 规则归档未随包提供（{}）", source_dir.display()),
+                );
+                log::debug!(
+                    "install: release 安装缺少规则归档 {}，回滚",
+                    source_dir.display()
+                );
+                return fail_install(target_existed, false, &target, state.running, log);
+            }
+        }
+    }
+
+    print!("[7/7] 注册服务 … ");
     log::debug!("install: step=注册服务");
     let created = match ensure_service(&target) {
         Ok(created) => created,
@@ -796,6 +868,336 @@ fn copy_runtime(source_dir: &Path, target_dir: &Path) -> Result<(), String> {
         })?;
     }
     Ok(())
+}
+
+/// 随包规则归档的 manifest 条目。归档由 `scripts/rules/fetch-rules.mjs` 生成，
+/// `id` 即服务端配置里的 rule_set tag，`file` 是归档内相对路径。
+#[derive(serde::Deserialize)]
+struct RulesManifest {
+    items: Vec<RulesManifestItem>,
+}
+
+#[derive(serde::Deserialize)]
+struct RulesManifestItem {
+    id: String,
+    file: String,
+    sha256: String,
+    bytes: u64,
+}
+
+/// 把随包规则归档投放到 `<data>/rules/`（平铺 `<id>.srs`）并原子替换旧目录。
+///
+/// 安全链路：整包 sha256（SOURCE.txt + 编译期锚点）→ 解压到数据目录内的
+/// staging（只接受普通文件/目录条目，拒绝绝对路径与 `..`）→ 逐项核对
+/// manifest 的 id、文件路径、字节数与 sha256 → 平铺后改名替换，最后复核
+/// 数据目录的所有者/ACL。任何一步失败都清理 staging 并上报，由调用方按
+/// 安装失败回滚（release 下 fail-closed）。
+fn install_rules(archive: &Path, data_dir: &Path) -> Result<(String, usize), String> {
+    let version = plan::rules_archive_version(archive)
+        .ok_or_else(|| format!("规则归档文件名不合法：{}", archive.display()))?;
+    verify_archive_sha256(archive)?;
+    let count = deploy_rules(archive, data_dir)?;
+    Ok((version, count))
+}
+
+/// 解压、逐项校验、平铺与原子替换；不含整包哈希/SOURCE.txt 校验。
+/// 独立成函数是为了让合成归档的单测能跳过「编译期锚点」。
+fn deploy_rules(archive: &Path, data_dir: &Path) -> Result<usize, String> {
+    let staging = plan::rules_staging_dir(data_dir, std::process::id());
+    let result = deploy_rules_staged(archive, data_dir, &staging);
+    // 无论成败都清理 staging（成功时只剩解压目录；失败时可能还有半成品）。
+    if let Err(error) = remove_tree(&staging) {
+        log::debug!(
+            "install: 清理规则 staging {} 失败：{error}",
+            staging.display()
+        );
+    }
+    result
+}
+
+fn deploy_rules_staged(archive: &Path, data_dir: &Path, staging: &Path) -> Result<usize, String> {
+    // 上一轮中断留下的 staging（同一 pid）先清掉，避免混入旧内容。
+    remove_tree(staging).map_err(|error| format!("清理旧规则 staging 失败：{error}"))?;
+    // 所有者钉成 Administrators：staging 里的 flat 会改名为 rules，若机器策略
+    // 把所有者设成创建者，服务启动时的 ACL 复核才会失败（安装却已报成功）。
+    crate::win::acl::create_private_dir(staging, "规则 staging 目录")?;
+    let extract = staging.join("extract");
+    let flat = staging.join("flat");
+    std::fs::create_dir_all(&extract)
+        .map_err(|error| format!("创建规则 staging 失败（{}）：{error}", staging.display()))?;
+    crate::win::acl::create_private_dir(&flat, "规则 staging 目录")?;
+
+    extract_rules_archive(archive, &extract)?;
+    let count = build_flat_rules(&extract, &flat)?;
+    swap_rules_dir(&flat, &plan::rules_target_dir(data_dir))?;
+
+    // 改名后复核整个布局（所有者 + DACL）：宁可安装失败，也不要服务启动时
+    // 才发现规则目录不合规。
+    crate::win::acl::ensure_data_layout(data_dir)?;
+    Ok(count)
+}
+
+/// 清理上一轮中断留下的规则 staging/备份目录（只认这两个前缀，别的目录不碰）。
+fn clean_stale_rules_dirs(data_dir: &Path, log: &InstallLog) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("rules.staging-") && !name.starts_with("rules.old-") {
+            continue;
+        }
+        let path = entry.path();
+        // 不跟随 reparse point：链接可能指向别处，宁可留着人工处理。
+        if is_reparse_point(&path) {
+            log.line(
+                "install-rules",
+                &format!("stale_refused_reparse={}", path.display()),
+            );
+            continue;
+        }
+        match remove_tree(&path) {
+            Ok(()) => {
+                log.line(
+                    "install-rules",
+                    &format!("stale_removed={}", path.display()),
+                );
+                log::debug!("install: 已清理规则残留 {}", path.display());
+            }
+            Err(error) => {
+                log.line(
+                    "install-rules",
+                    &format!("stale_failed={} error={error}", path.display()),
+                );
+                log::debug!("install: 清理规则残留 {} 失败：{error}", path.display());
+            }
+        }
+    }
+}
+
+/// 校验归档整包 sha256：同目录 `SOURCE.txt` 的 `archive_sha256:` 与编译期
+/// 锚点（构建时编进二进制的值）都必须与归档一致。
+///
+/// 锚点挡住「归档与 SOURCE.txt 一起被替换」的场景；dev 构建没带归档时
+/// 锚点为空，跳过。
+fn verify_archive_sha256(archive: &Path) -> Result<(), String> {
+    let actual = archive_sha256(archive)?;
+    verify_source_hash(archive, &actual)?;
+    // 锚点最后取：先让 SOURCE.txt 与归档互证，再要求与编译期值一致。
+    verify_anchor(veyl_tun::identity::rules_archive_sha256(), &actual)
+}
+
+/// 流式计算归档 sha256。
+fn archive_sha256(archive: &Path) -> Result<String, String> {
+    let mut file = File::open(archive).map_err(|error| format!("打开规则归档失败：{error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("读取规则归档失败：{error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn verify_source_hash(archive: &Path, actual: &str) -> Result<(), String> {
+    let source_path = archive
+        .parent()
+        .ok_or_else(|| "规则归档没有父目录".to_string())?
+        .join("SOURCE.txt");
+    let source = std::fs::read_to_string(&source_path)
+        .map_err(|error| format!("读取 {} 失败：{error}", source_path.display()))?;
+    let recorded = source
+        .lines()
+        .find_map(|line| line.strip_prefix("archive_sha256:"))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "SOURCE.txt 缺少 archive_sha256".to_string())?;
+    if !recorded.eq_ignore_ascii_case(actual) {
+        return Err(format!(
+            "规则归档 sha256 不匹配：SOURCE.txt {recorded}，实际 {actual}"
+        ));
+    }
+    Ok(())
+}
+
+/// 编译期锚点只在非空且是 64 位 hex 时生效（空串 = dev 构建没带归档）。
+fn verify_anchor(anchor: &str, actual: &str) -> Result<(), String> {
+    let anchor = anchor.trim();
+    if is_sha256_hex(anchor) && !anchor.eq_ignore_ascii_case(actual) {
+        return Err(format!(
+            "规则归档 sha256 与编译期锚点不一致：锚点 {anchor}，实际 {actual}"
+        ));
+    }
+    Ok(())
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// 解压归档到 staging。只接受普通文件与目录条目；symlink/hardlink 等其它
+/// 类型一律拒绝。条目路径必须落在 staging 内（`unpack_in` 的返回值也要检查）。
+fn extract_rules_archive(archive: &Path, staging: &Path) -> Result<(), String> {
+    let file = File::open(archive).map_err(|error| format!("打开规则归档失败：{error}"))?;
+    let decoder = zstd::stream::read::Decoder::new(file)
+        .map_err(|error| format!("解压规则归档失败：{error}"))?;
+    let mut tar = tar::Archive::new(decoder);
+    let entries = tar
+        .entries()
+        .map_err(|error| format!("读取规则归档失败：{error}"))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|error| format!("读取规则归档条目失败：{error}"))?;
+        let kind = entry.header().entry_type();
+        if !kind.is_file() && !kind.is_dir() {
+            return Err(format!(
+                "规则归档含不允许的条目类型，拒绝解压：{}",
+                String::from_utf8_lossy(&entry.path_bytes())
+            ));
+        }
+        let path = entry
+            .path()
+            .map_err(|error| format!("规则归档条目路径非法：{error}"))?
+            .into_owned();
+        if !is_safe_archive_path(&path) {
+            return Err(format!("规则归档条目路径不安全：{}", path.display()));
+        }
+        let unpacked = entry
+            .unpack_in(staging)
+            .map_err(|error| format!("展开 {} 失败：{error}", path.display()))?;
+        if !unpacked {
+            return Err(format!("规则归档条目越出 staging：{}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// 归档条目路径只允许普通成分与 `.`：绝对路径、盘符前缀、`..` 都拒绝。
+fn is_safe_archive_path(path: &Path) -> bool {
+    let mut saw_normal = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => saw_normal = true,
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir => return false,
+        }
+    }
+    saw_normal
+}
+
+/// manifest 的 `file` 必须是 staging 内的相对路径：只允许普通路径成分。
+fn is_safe_relative_file(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let mut saw_normal = false;
+    for component in Path::new(path).components() {
+        match component {
+            Component::Normal(_) => saw_normal = true,
+            _ => return false,
+        }
+    }
+    saw_normal
+}
+
+/// 读 staging 里的 `manifest.json`，逐项校验后把规则平铺成 `<id>.srs`。
+fn build_flat_rules(extract: &Path, flat: &Path) -> Result<usize, String> {
+    let manifest_bytes = std::fs::read(extract.join("manifest.json"))
+        .map_err(|error| format!("读取 manifest.json 失败：{error}"))?;
+    let manifest: RulesManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|error| format!("解析 manifest.json 失败：{error}"))?;
+    if manifest.items.is_empty() {
+        return Err("manifest.json 没有任何规则项".into());
+    }
+    // flat 由调用方用 create_private_dir 建好（所有者/ACL 已钉住）。
+    for item in &manifest.items {
+        let file_name = plan::rule_file_name(&item.id)
+            .ok_or_else(|| format!("manifest 里的规则 id 不合法：{:?}", item.id))?;
+        if !is_safe_relative_file(&item.file) {
+            return Err(format!(
+                "manifest 里 {} 的文件路径不安全：{:?}",
+                item.id, item.file
+            ));
+        }
+        let path = extract.join(&item.file);
+        let bytes = std::fs::read(&path)
+            .map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+        if bytes.len() as u64 != item.bytes {
+            return Err(format!(
+                "{} 大小不匹配：manifest {}，实际 {}",
+                item.id,
+                item.bytes,
+                bytes.len()
+            ));
+        }
+        if !sha256_hex(&bytes).eq_ignore_ascii_case(&item.sha256) {
+            return Err(format!("{} sha256 不匹配", item.id));
+        }
+        std::fs::write(flat.join(&file_name), &bytes)
+            .map_err(|error| format!("写入 {file_name} 失败：{error}"))?;
+    }
+    Ok(manifest.items.len())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+/// 用 staging 里的平铺目录原子替换 `<data>/rules`：旧目录改名备份 →
+/// 新目录改名就位 → 删除备份。前两步失败都尽力恢复旧目录原名。
+fn swap_rules_dir(flat: &Path, rules: &Path) -> Result<(), String> {
+    let parent = rules
+        .parent()
+        .ok_or_else(|| format!("{} 没有父目录", rules.display()))?;
+    let backup = parent.join(format!("rules.old-{}", std::process::id()));
+    remove_tree(&backup)
+        .map_err(|error| format!("清理旧规则备份 {} 失败：{error}", backup.display()))?;
+
+    // symlink_metadata 不跟随链接：rules 是 junction/symlink 时移动的是链接本身。
+    let had_old = std::fs::symlink_metadata(rules).is_ok();
+    if had_old {
+        std::fs::rename(rules, &backup)
+            .map_err(|error| format!("备份旧规则目录 {} 失败：{error}", rules.display()))?;
+    }
+    if let Err(error) = std::fs::rename(flat, rules) {
+        if had_old {
+            let _ = std::fs::rename(&backup, rules);
+        }
+        return Err(format!("切换规则目录 {} 失败：{error}", rules.display()));
+    }
+    if had_old {
+        if let Err(error) = remove_tree(&backup) {
+            // 旧目录还没删干净：把新目录退回 staging，旧目录恢复原名。
+            let rollback =
+                std::fs::rename(rules, flat).and_then(|()| std::fs::rename(&backup, rules));
+            return Err(match rollback {
+                Ok(()) => format!("删除旧规则备份失败：{error}"),
+                Err(restore) => {
+                    format!("删除旧规则备份失败：{error}；恢复旧规则目录也失败：{restore}")
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+/// 删除文件、目录或符号链接本身（不跟随链接）；不存在视为成功。
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn same_file(left: &Path, right: &Path) -> bool {
@@ -1456,4 +1858,261 @@ fn running_elevated() -> bool {
         )
     };
     ok != 0 && elevation.TokenIsElevated != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn temp(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("veyl-install-{tag}-{:016x}", rand::random::<u64>()))
+    }
+
+    /// staging/flat 用 `create_private_dir` 创建（所有者钉成 Administrators），
+    /// 非提权进程做不到；与 acl 测试同一策略：非提权跳过，不静默放行。
+    fn require_elevated(tag: &str) -> bool {
+        if running_elevated() {
+            return true;
+        }
+        eprintln!("跳过 {tag}：需要管理员权限设置目录所有者与 DACL");
+        false
+    }
+
+    /// 在 `dir` 下生成一个最小规则归档（manifest.json + 条目 + SOURCE.txt）。
+    fn write_archive(dir: &Path, items: &[(&str, &str, &[u8])]) -> PathBuf {
+        write_archive_with(dir, items, |_| {}, &[])
+    }
+
+    /// `mutate` 在写 manifest 前改 JSON（模拟被篡改的 manifest）；
+    /// `links` 追加 symlink/hardlink 条目（模拟恶意归档）。
+    fn write_archive_with(
+        dir: &Path,
+        items: &[(&str, &str, &[u8])],
+        mutate: impl FnOnce(&mut serde_json::Value),
+        links: &[(&str, &str, tar::EntryType)],
+    ) -> PathBuf {
+        let payload = dir.join("payload");
+        std::fs::create_dir_all(&payload).unwrap();
+        let mut manifest_items = Vec::new();
+        for (id, relative, bytes) in items {
+            let path = payload.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            manifest_items.push(json!({
+                "id": id,
+                "kind": "geosite",
+                "file": relative,
+                "sha256": sha256_hex(bytes),
+                "bytes": bytes.len(),
+            }));
+        }
+        let mut manifest = json!({"schema": 1, "version": "2026-01-01.1", "items": manifest_items});
+        mutate(&mut manifest);
+        let manifest_path = payload.join("manifest.json");
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        let archive = dir.join("veyl-rules-2026-01-01.1.tar.zst");
+        let file = File::create(&archive).unwrap();
+        let encoder = zstd::Encoder::new(file, 3).unwrap();
+        let mut builder = tar::Builder::new(encoder);
+        builder
+            .append_path_with_name(&manifest_path, "manifest.json")
+            .unwrap();
+        for (_, relative, _) in items {
+            builder
+                .append_path_with_name(payload.join(relative), relative)
+                .unwrap();
+        }
+        for (path, target, kind) in links {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*kind);
+            header.set_size(0);
+            header.set_mode(0o777);
+            builder.append_link(&mut header, path, target).unwrap();
+        }
+        let encoder = builder.into_inner().unwrap();
+        encoder.finish().unwrap();
+
+        let hash = sha256_hex(&std::fs::read(&archive).unwrap());
+        std::fs::write(dir.join("SOURCE.txt"), format!("archive_sha256: {hash}\n")).unwrap();
+        archive
+    }
+
+    /// 端到端：解压 → 逐项校验 → 平铺 `<id>.srs` → 原子替换旧目录 →
+    /// 复核数据目录 ACL；成功/失败都不留 staging 与备份。
+    #[test]
+    fn deploy_rules_replaces_the_rules_directory_with_flat_srs() {
+        if !require_elevated("deploy-rules") {
+            return;
+        }
+        let dir = temp("rules-ok");
+        let archive = write_archive(
+            &dir,
+            &[
+                ("geosite-cn", "geosite/cn.srs", b"geosite"),
+                ("geoip-cn", "geoip/cn.srs", b"geoip"),
+            ],
+        );
+        let data = dir.join("data");
+        crate::win::acl::ensure_data_layout(&data).expect("准备数据目录布局失败");
+        std::fs::write(data.join("rules/stale.srs"), b"old").unwrap();
+
+        let count = deploy_rules(&archive, &data).expect("投放规则集失败");
+        assert_eq!(count, 2);
+        assert_eq!(
+            std::fs::read(data.join("rules/geosite-cn.srs")).unwrap(),
+            b"geosite"
+        );
+        assert_eq!(
+            std::fs::read(data.join("rules/geoip-cn.srs")).unwrap(),
+            b"geoip"
+        );
+        assert!(!data.join("rules/stale.srs").exists(), "旧规则必须被替换");
+        assert!(!data.join("rules/geosite").exists(), "规则必须平铺");
+        let leftovers: Vec<String> = std::fs::read_dir(&data)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| !matches!(name.as_str(), "rules" | "runtime" | "tun" | "logs"))
+            .collect();
+        assert!(leftovers.is_empty(), "staging/备份未清理：{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_rules_refuses_a_tampered_source_hash() {
+        let dir = temp("rules-tampered");
+        let archive = write_archive(&dir, &[("geosite-cn", "geosite/cn.srs", b"geosite")]);
+        std::fs::write(dir.join("SOURCE.txt"), "archive_sha256: 00\n").unwrap();
+        let data = dir.join("data");
+        std::fs::create_dir_all(data.join("rules")).unwrap();
+        std::fs::write(data.join("rules/keep.srs"), b"keep").unwrap();
+
+        let error = install_rules(&archive, &data).unwrap_err();
+        assert!(error.contains("sha256 不匹配"), "{error}");
+        assert_eq!(
+            std::fs::read(data.join("rules/keep.srs")).unwrap(),
+            b"keep",
+            "失败时旧规则必须保持原样"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_rules_refuses_a_missing_source_txt() {
+        let dir = temp("rules-no-source");
+        let archive = write_archive(&dir, &[("geosite-cn", "geosite/cn.srs", b"geosite")]);
+        std::fs::remove_file(dir.join("SOURCE.txt")).unwrap();
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+
+        let error = install_rules(&archive, &data).unwrap_err();
+        assert!(error.contains("SOURCE.txt"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 编译期锚点：非空且是 64 位 hex 时必须与归档一致（挡住归档与
+    /// SOURCE.txt 一起被替换）；空/非法值视为 dev 构建没有锚点，跳过。
+    #[test]
+    fn the_compile_time_anchor_must_match_the_archive() {
+        let actual = "ab".repeat(32);
+        assert!(verify_anchor("", &actual).is_ok(), "空锚点跳过");
+        assert!(
+            verify_anchor(&actual.to_uppercase(), &actual).is_ok(),
+            "大小写不敏感"
+        );
+        let wrong = "00".repeat(32);
+        let error = verify_anchor(&wrong, &actual).unwrap_err();
+        assert!(error.contains("锚点"), "{error}");
+        assert!(verify_anchor("not-a-sha256", &actual).is_ok(), "非法值跳过");
+        assert!(
+            verify_anchor(&"z".repeat(64), &actual).is_ok(),
+            "非 hex 不算锚点"
+        );
+    }
+
+    /// 合成归档的普通 staging（不需要提权；生产 staging 的 ACL 由
+    /// `deploy_rules_replaces_the_rules_directory_with_flat_srs` 覆盖）。
+    fn staging_dirs(dir: &Path) -> (PathBuf, PathBuf) {
+        let extract = dir.join("extract");
+        let flat = dir.join("flat");
+        std::fs::create_dir_all(&extract).unwrap();
+        std::fs::create_dir_all(&flat).unwrap();
+        (extract, flat)
+    }
+
+    /// manifest 的 id 会直接成为文件名：路径成分一律失败关闭。
+    #[test]
+    fn build_flat_rules_refuses_unsafe_manifest_ids() {
+        let dir = temp("rules-id");
+        let archive = write_archive(&dir, &[("../evil", "geosite/cn.srs", b"geosite")]);
+        let (extract, flat) = staging_dirs(&dir);
+        extract_rules_archive(&archive, &extract).unwrap();
+        let error = build_flat_rules(&extract, &flat).unwrap_err();
+        assert!(error.contains("id 不合法"), "{error}");
+        assert!(!dir.join("evil.srs").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// manifest 的 sha256/bytes 被篡改、但归档整包哈希与 SOURCE.txt 一致：
+    /// 逐项校验必须失败关闭（依赖的正是这两道独立的校验）。
+    #[test]
+    fn build_flat_rules_refuses_tampered_manifest_entries() {
+        for (field, value, expected) in [
+            ("sha256", json!("00".repeat(32)), "sha256 不匹配"),
+            ("bytes", json!(999), "大小不匹配"),
+        ] {
+            let dir = temp("rules-manifest");
+            let archive = write_archive_with(
+                &dir,
+                &[("geosite-cn", "geosite/cn.srs", b"geosite")],
+                |manifest| manifest["items"][0][field] = value.clone(),
+                &[],
+            );
+            let (extract, flat) = staging_dirs(&dir);
+            extract_rules_archive(&archive, &extract).unwrap();
+            let error = build_flat_rules(&extract, &flat).unwrap_err();
+            assert!(error.contains(expected), "{field} 篡改：{error}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// manifest 的 file 必须是 staging 内的相对路径：`..` 一律失败关闭。
+    #[test]
+    fn build_flat_rules_refuses_manifest_file_traversal() {
+        let dir = temp("rules-file");
+        let archive = write_archive_with(
+            &dir,
+            &[("geosite-cn", "geosite/cn.srs", b"geosite")],
+            |manifest| manifest["items"][0]["file"] = json!("../escape.srs"),
+            &[],
+        );
+        let (extract, flat) = staging_dirs(&dir);
+        extract_rules_archive(&archive, &extract).unwrap();
+        let error = build_flat_rules(&extract, &flat).unwrap_err();
+        assert!(error.contains("文件路径不安全"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// symlink/hardlink 条目一律拒绝解压。
+    #[test]
+    fn extract_rules_archive_refuses_link_entries() {
+        for (tag, kind) in [
+            ("symlink", tar::EntryType::Symlink),
+            ("hardlink", tar::EntryType::Link),
+        ] {
+            let dir = temp(&format!("rules-{tag}"));
+            let archive = write_archive_with(
+                &dir,
+                &[("geosite-cn", "geosite/cn.srs", b"geosite")],
+                |_| {},
+                &[("geosite/evil", "cn.srs", kind)],
+            );
+            let (extract, _) = staging_dirs(&dir);
+            let error = extract_rules_archive(&archive, &extract).unwrap_err();
+            assert!(error.contains("不允许的条目类型"), "{tag}：{error}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
