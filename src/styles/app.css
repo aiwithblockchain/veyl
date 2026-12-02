@@ -7628,6 +7628,14 @@ details[open] > .settings-fold__summary::before {
 .stage-group-head__action:hover:not(:disabled) { color: var(--ink); }
 .stage-group-head__action:disabled { opacity: 0.6; cursor: default; }
 
+/* 撤销同意是这一组唯一的退出动作，必须看起来可点：下划线 + 常规灰，hover 加深。
+   标题右侧其余动作保持原样，只有这一处加。 */
+.stage-group-head > .stage-community-close {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* 公开免费节点未同意：风险提示 + 确认使用。组界限由两组之间的分隔线承担，这里不再画线。 */
 .stage-community-gate {
   display: flex;
