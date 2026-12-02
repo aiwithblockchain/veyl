@@ -1766,6 +1766,8 @@ export const en: Record<MessageKey, string> = {
   "billing.kind.traffic": "Traffic overage",
   "billing.kind.refund": "Refund",
   "billing.kind.referral": "Referral bonus",
+  "billing.kind.referralReferrer": "Referral reward earned",
+  "billing.kind.referralReferee": "Welcome referral bonus",
   "billing.kind.other": "Other",
   "billing.loading": "Loading…",
   "billing.empty": "No charges in the last 30 days",

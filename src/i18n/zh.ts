@@ -1677,6 +1677,8 @@ export const zh = {
   "billing.kind.traffic": "流量超支",
   "billing.kind.refund": "退款",
   "billing.kind.referral": "邀请奖励",
+  "billing.kind.referralReferrer": "邀请好友所得",
+  "billing.kind.referralReferee": "被邀请奖励",
   "billing.kind.other": "其他",
   "billing.loading": "读取中…",
   "billing.empty": "最近 30 天没有消费",
