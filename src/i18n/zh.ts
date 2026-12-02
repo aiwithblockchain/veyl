@@ -876,6 +876,16 @@ export const zh = {
   "helper.win.installFailed": "安装失败，请再试一次。",
   "helper.win.installFailedCode": "安装失败（exitCode {code}），请再试一次。",
   "helper.win.notRunning": "服务已安装但没有运行，请重试或重启电脑后再试。",
+  "helper.win.proxyHint":
+    "不想授权也可以关闭窗口，先用 Proxy 模式；Tun 才需要后台服务。",
+  "helper.win.installBusy": "另一个安装或卸载正在进行，请稍后再试。",
+
+  // 设置 › 高级：后台服务状态（Windows）
+  "tunHelper.win.running": "后台服务已安装，运行中。",
+  "tunHelper.win.stale": "需要更新。",
+  "tunHelper.win.stopped": "后台服务已安装，但没有运行。",
+  "tunHelper.win.missing": "后台服务未安装。",
+  "tunHelper.win.installedHint": "后台服务已安装。",
 
   // 界面代用户发给 AI 的固定问题
   "assistant.prompt.serverFailure":

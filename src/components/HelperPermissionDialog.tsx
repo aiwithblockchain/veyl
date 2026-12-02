@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentBridge, OsPlatform } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
+import { cachedPlatform, rememberPlatform } from "../agent/platform";
 import { useT } from "../i18n";
+import { uiLog } from "../log/uiLog";
 import { IconClose } from "./icons";
 
 interface Props {
@@ -13,8 +15,7 @@ interface Props {
   onInstalled?: () => void;
 }
 
-/** 平台只会变一次（运行中不会换系统）：按桥缓存，避免每次打开都走 IPC。 */
-const platformCache = new WeakMap<AgentBridge, OsPlatform>();
+/** 平台解析：与设置页共用缓存，取不到不缓存。 */
 
 /**
  * 后台助手没被系统允许时的引导。
@@ -41,8 +42,9 @@ export function HelperPermissionDialog({
     busyRef.current = false;
     setBusy(false);
     setError(null);
-    const cached = platformCache.get(bridge);
+    const cached = cachedPlatform(bridge);
     if (cached) {
+      uiLog("debug", `helper_dialog platform=${cached} cached=true`, "tun-service");
       setPlatform(cached);
       return;
     }
@@ -51,11 +53,13 @@ export function HelperPermissionDialog({
     void bridge
       .osPlatform()
       .then((value) => {
-        platformCache.set(bridge, value);
+        rememberPlatform(bridge, value);
+        uiLog("debug", `helper_dialog platform=${value}`, "tun-service");
         if (!cancelled) setPlatform(value);
       })
       .catch(() => {
         // 取不到平台：按 macOS 的既有引导处理；失败不缓存，下次重新问。
+        uiLog("debug", "helper_dialog platform=unknown fallback=macos", "tun-service");
         if (!cancelled) setPlatform("macos");
       });
     return () => {
@@ -100,27 +104,44 @@ export function HelperPermissionDialog({
     busyRef.current = true;
     setBusy(true);
     setError(null);
+    uiLog("debug", "install click", "tun-service");
     try {
       const result = await bridge.installTunService();
+      uiLog(
+        "debug",
+        `install result ok=${result.ok} installed=${result.installed} running=${result.running} exitCode=${result.exitCode}`,
+        "tun-service",
+      );
       if (result.ok && result.installed && result.running) {
+        uiLog("debug", "install decision=installed onInstalled=true", "tun-service");
         onInstalled?.();
         return;
       }
       if (result.ok && result.installed) {
         // 装上了但服务没起来：留在原地，用户可以重试或重启电脑。
+        uiLog("debug", "install decision=not_running notify=error", "tun-service");
         setError(t("helper.win.notRunning"));
         return;
       }
+      uiLog("debug", "install decision=failed notify=error", "tun-service");
       setError(
-        result.exitCode > 0
-          ? t("helper.win.installFailedCode", { code: result.exitCode })
-          : t("helper.win.installFailed"),
+        result.exitCode === 5
+          ? t("helper.win.installBusy")
+          : result.exitCode > 0
+            ? t("helper.win.installFailedCode", { code: result.exitCode })
+            : t("helper.win.installFailed"),
       );
     } catch (installError) {
       const problem = toBridgeError(installError);
       const code = problem.code.toLowerCase();
+      const cancelledInstall = code === "cancelled" || code === "user_cancelled";
+      uiLog(
+        "debug",
+        `install decision=${cancelledInstall ? "cancelled" : "error"} code=${problem.code}`,
+        "tun-service",
+      );
       setError(
-        code === "cancelled" || code === "user_cancelled"
+        cancelledInstall
           ? t("helper.win.cancelled")
           : problem.message || t("helper.win.installFailed"),
       );
@@ -161,6 +182,9 @@ export function HelperPermissionDialog({
         <p className="confirm__text">
           {isWindows ? t("helper.win.body") : t("helper.body")}
         </p>
+        {isWindows ? (
+          <p className="confirm__text">{t("helper.win.proxyHint")}</p>
+        ) : null}
         {error ? (
           <p className="confirm__error" role="alert">
             {error}

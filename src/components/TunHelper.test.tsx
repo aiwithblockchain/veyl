@@ -283,3 +283,124 @@ describe("TunHelperRow", () => {
     expect(screen.getByText("已是最新（2026.11.1）")).toBeTruthy();
   });
 });
+
+describe("TunHelperRow：Windows", () => {
+  function windowsOverrides(extra: Record<string, unknown> = {}) {
+    return {
+      osPlatform: vi.fn(async () => "windows"),
+      tunServiceStatus: vi.fn(async () => ({
+        installed: true,
+        running: true,
+        stale: false,
+      })),
+      installTunService: vi.fn(async () => ({
+        ok: true,
+        installed: true,
+        running: true,
+        exitCode: 0,
+      })),
+      ...extra,
+    };
+  }
+
+  it("平台未解析前不渲染 macOS 行，只放占位", () => {
+    harness(helperInfo("running"), {
+      overrides: windowsOverrides({
+        osPlatform: vi.fn(() => new Promise(() => {})),
+      }),
+    });
+    expect(screen.getByText("正在读取状态…")).toBeTruthy();
+    expect(screen.queryByText("已是最新（2026.11.1）")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("服务是旧版本时显示需要更新，并可点安装替换", async () => {
+    const { bridge } = harness(helperInfo("running"), {
+      overrides: windowsOverrides({
+        tunServiceStatus: vi
+          .fn()
+          .mockResolvedValueOnce({ installed: true, running: true, stale: true })
+          .mockResolvedValue({ installed: true, running: true, stale: false }),
+      }),
+    });
+
+    expect(await screen.findByText("需要更新。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "以管理员身份安装" }));
+
+    await waitFor(() => expect(bridge.installTunService).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("后台服务已安装，运行中。")).toBeTruthy();
+  });
+
+  it("exitCode 5 映射成「另一个安装或卸载正在进行」", async () => {
+    harness(helperInfo("running"), {
+      overrides: windowsOverrides({
+        tunServiceStatus: vi.fn(async () => ({
+          installed: false,
+          running: false,
+          stale: false,
+        })),
+        installTunService: vi.fn(async () => ({
+          ok: false,
+          installed: false,
+          running: false,
+          exitCode: 5,
+        })),
+      }),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "以管理员身份安装" }));
+
+    expect(await screen.findByText(/另一个安装或卸载正在进行/)).toBeTruthy();
+  });
+
+  it("未安装时给安装按钮，成功后刷新为运行中", async () => {
+    const { bridge } = harness(helperInfo("running"), {
+      overrides: windowsOverrides({
+        tunServiceStatus: vi
+          .fn()
+          .mockResolvedValueOnce({ installed: false, running: false })
+          .mockResolvedValue({ installed: true, running: true }),
+      }),
+    });
+
+    expect(await screen.findByText("后台服务未安装。")).toBeTruthy();
+    expect(screen.queryByText(/系统设置/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "以管理员身份安装" }));
+
+    expect(await screen.findByText("后台服务已安装，运行中。")).toBeTruthy();
+    expect(screen.getByText("后台服务已安装。")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(bridge.installTunService).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows 不显示 macOS 的授权与系统设置文案", async () => {
+    harness(helperInfo("not_running", {
+      registration: "requires_approval",
+      needsAdminRestart: true,
+    }), {
+      overrides: windowsOverrides(),
+    });
+
+    expect(await screen.findByText("后台服务已安装，运行中。")).toBeTruthy();
+    expect(screen.queryByText(/系统设置/)).toBeNull();
+    expect(screen.queryByText(/等你在系统设置里允许后台助手/)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("安装失败显示后端 message，按钮留着再试", async () => {
+    harness(helperInfo("running"), {
+      overrides: windowsOverrides({
+        tunServiceStatus: vi.fn(async () => ({ installed: false, running: false })),
+        installTunService: vi.fn(async () => {
+          throw { code: "install_failed", message: "启动安装程序失败" };
+        }),
+      }),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "以管理员身份安装" }));
+
+    expect(await screen.findByText(/启动安装程序失败/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "以管理员身份安装" })).toBeTruthy();
+  });
+});

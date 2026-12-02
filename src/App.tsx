@@ -2082,6 +2082,13 @@ export default function App() {
     lastActionRef.current = { id: "client.primary" };
     stoppingRef.current = false;
     return vpn.start().then((result) => {
+      if (options?.retryOnly) {
+        uiLog(
+          "debug",
+          `tun_service retry result ok=${result.ok}${result.reason ? ` reason=${result.reason}` : ""}`,
+          "tun-service",
+        );
+      }
       if (!result.ok && !options?.retryOnly && isHelperPermissionReason(result.reason)) {
         setHelperGuideOpen(true);
         return false;
@@ -3627,6 +3634,7 @@ export default function App() {
         onInstalled={() => {
           setHelperGuideOpen(false);
           // 后台服务装好后自动重试一次；再失败按普通错误显示，不再弹引导。
+          uiLog("debug", "tun_service retry start", "tun-service");
           void handleVpnStart({ retryOnly: true });
         }}
       />

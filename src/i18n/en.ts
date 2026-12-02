@@ -921,6 +921,17 @@ export const en: Record<MessageKey, string> = {
     "Installation failed (exitCode {code}). Try again.",
   "helper.win.notRunning":
     "The service is installed but not running. Try again, or restart your computer.",
+  "helper.win.proxyHint":
+    "If you'd rather not authorize it, close this window and use Proxy mode; only Tun needs the background service.",
+  "helper.win.installBusy":
+    "Another install or uninstall is in progress. Try again later.",
+
+  // Settings › Advanced: background service status (Windows)
+  "tunHelper.win.running": "Background service installed and running.",
+  "tunHelper.win.stale": "Update required.",
+  "tunHelper.win.stopped": "Background service installed but not running.",
+  "tunHelper.win.missing": "Background service is not installed.",
+  "tunHelper.win.installedHint": "Background service installed.",
 
   // Fixed questions the UI sends to the AI on the user's behalf
   "assistant.prompt.serverFailure":

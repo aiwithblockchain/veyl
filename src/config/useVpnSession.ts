@@ -13,6 +13,7 @@ import type {
 import { createMockConfig, MOCK_CONFIG_STORAGE_KEY, rememberMockNode, resolveMockNodes, summarizeConfig } from "./model";
 import { createRuntimeAuthority, runtimePhase } from "./runtimeAuthority";
 import type { RuntimeAuthority } from "./runtimeAuthority";
+import { uiLog } from "../log/uiLog";
 import { deleteConfigWithDisconnect, shouldDisconnectOnDelete, withoutConfig } from "./deleteConfig";
 
 export type VpnConnectionState = "idle" | "starting" | "connected" | "stopping";
@@ -197,11 +198,30 @@ async function helperAwaitingApproval(bridge: AgentBridge): Promise<boolean> {
   try {
     if (platform === "windows") {
       const status = await bridge.tunServiceStatus();
-      return !status.installed || !status.running;
+      // stale：静默升级只跑了旧卸载器，服务仍是旧二进制，需要重装替换。
+      const guide = !status.installed || !status.running || status.stale;
+      uiLog(
+        "debug",
+        `helper_missing platform=windows installed=${status.installed} running=${status.running} stale=${status.stale} decision=${guide ? "guide" : "error"}`,
+        "tun-service",
+      );
+      return guide;
     }
     const info = await bridge.tunHelperInfo();
-    return info.registration === "requires_approval" && info.state !== "file_invalid";
+    const guide =
+      info.registration === "requires_approval" && info.state !== "file_invalid";
+    uiLog(
+      "debug",
+      `helper_missing platform=${platform ?? "unknown"} registration=${info.registration} state=${info.state} decision=${guide ? "guide" : "error"}`,
+      "tun-service",
+    );
+    return guide;
   } catch {
+    uiLog(
+      "debug",
+      `helper_missing platform=${platform ?? "unknown"} decision=error query_failed`,
+      "tun-service",
+    );
     return false;
   }
 }

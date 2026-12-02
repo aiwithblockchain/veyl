@@ -397,7 +397,7 @@ function makeStartBridge(
       registration: "enabled" as const,
     })),
     osPlatform: vi.fn(async () => "macos" as const),
-    tunServiceStatus: vi.fn(async () => ({ installed: true, running: true })),
+    tunServiceStatus: vi.fn(async () => ({ installed: true, running: true, stale: false })),
   } as unknown as AgentBridge;
 }
 
@@ -680,7 +680,35 @@ describe("连接前告知后台组件授权", () => {
       async () => "windows",
     );
     (bridge as unknown as { tunServiceStatus: unknown }).tunServiceStatus = vi.fn(
-      async () => ({ installed: true, running: false }),
+      async () => ({ installed: true, running: false, stale: false }),
+    );
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.activeConfig).not.toBeNull());
+
+    let result_: ActionResult | undefined;
+    await act(async () => {
+      result_ = await result.current.start();
+    });
+
+    expect(result_).toEqual({ ok: false, reason: "helper_requires_approval" });
+    expect(bridge.tunServiceStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows：服务在跑但二进制过期也切成授权引导", async () => {
+    const bridge = makeStartBridge("tun", {
+      runtimeStart: async () => {
+        throw {
+          code: "PRECONDITION_FAILED",
+          message: "安装后台助手失败",
+          details: { reason: "helper_missing" },
+        };
+      },
+    });
+    (bridge as unknown as { osPlatform: unknown }).osPlatform = vi.fn(
+      async () => "windows",
+    );
+    (bridge as unknown as { tunServiceStatus: unknown }).tunServiceStatus = vi.fn(
+      async () => ({ installed: true, running: true, stale: true }),
     );
     const { result } = renderHook(() => useVpnSession(bridge, false));
     await waitFor(() => expect(result.current.activeConfig).not.toBeNull());

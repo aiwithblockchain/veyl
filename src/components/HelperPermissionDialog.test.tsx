@@ -161,7 +161,7 @@ describe("HelperPermissionDialog", () => {
       />,
     );
     expect(await screen.findByRole("dialog", { name: "需要管理员授权" })).toBeTruthy();
-    expect(screen.getByText(/后台服务/)).toBeTruthy();
+    expect(screen.getByText(/Tun 模式依赖 Veyl 的后台服务/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "以管理员身份安装" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "打开系统设置" })).toBeNull();
   });
@@ -263,6 +263,8 @@ describe("HelperPermissionDialog", () => {
     );
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("已取消，可以再试一次");
+    // 不想授权也有出口：关窗用 Proxy，不是只有「再试一次」一条路。
+    expect(screen.getByText(/先用 Proxy 模式/)).toBeTruthy();
     expect(onInstalled).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "以管理员身份安装" })).toBeTruthy();
   });
@@ -286,6 +288,7 @@ describe("HelperPermissionDialog", () => {
     );
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("启动安装程序失败");
+    expect(screen.getByText(/先用 Proxy 模式/)).toBeTruthy();
   });
 
   it("Windows：安装进程非 0 退出时带 exitCode", async () => {
@@ -297,7 +300,7 @@ describe("HelperPermissionDialog", () => {
             ok: false,
             installed: false,
             running: false,
-            exitCode: 5,
+            exitCode: 7,
           })),
         })}
         onClose={vi.fn()}
@@ -309,6 +312,6 @@ describe("HelperPermissionDialog", () => {
       await screen.findByRole("button", { name: "以管理员身份安装" }),
     );
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("exitCode 5");
+    expect(alert.textContent).toContain("exitCode 7");
   });
 });

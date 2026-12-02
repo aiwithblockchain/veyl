@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentBridge, TunHelperInfo } from "../agent/bridge";
+import type {
+  AgentBridge,
+  OsPlatform,
+  TunHelperInfo,
+  TunServiceStatus,
+} from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
+import { cachedPlatform, rememberPlatform } from "../agent/platform";
 import { useT } from "../i18n";
 
 export interface TunHelperController {
@@ -11,7 +17,12 @@ export interface TunHelperController {
   failure: string | null;
   hint: string | null;
   adminHint: boolean;
+  /** 为空表示还没解析出来（按 macOS 旧路径渲染）。 */
+  platform: OsPlatform | null;
+  /** Windows 的后台服务状态；macOS 为 null。 */
+  service: TunServiceStatus | null;
   restart: () => void;
+  install: () => void;
   openSettings: () => void;
 }
 
@@ -59,6 +70,10 @@ export function useTunHelper({
   const [failure, setFailure] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const [adminHint, setAdminHint] = useState(false);
+  const [platform, setPlatform] = useState<OsPlatform | null>(
+    cachedPlatform(bridge) ?? null,
+  );
+  const [service, setService] = useState<TunServiceStatus | null>(null);
 
   const mounted = useRef(true);
   const seq = useRef(0);
@@ -76,6 +91,27 @@ export function useTunHelper({
       const id = ++seq.current;
       if (showLoading) setLoading(true);
       try {
+        let os = cachedPlatform(bridge);
+        if (!os) {
+          try {
+            os = await bridge.osPlatform();
+            rememberPlatform(bridge, os);
+          } catch {
+            // 取不到平台（旧 Host）：按 macOS 的旧路径继续。
+            os = "macos";
+          }
+        }
+        if (!mounted.current || id !== seq.current) return;
+        setPlatform(os);
+        if (os === "windows") {
+          const status = await bridge.tunServiceStatus();
+          if (!mounted.current || id !== seq.current) return;
+          setService(status);
+          setInfo(null);
+          setAvailable(true);
+          setAdminHint(false);
+          return;
+        }
         const next = await bridge.tunHelperInfo();
         if (!mounted.current || id !== seq.current) return;
         setInfo(next);
@@ -155,6 +191,47 @@ export function useTunHelper({
     }
   }, [bridge]);
 
+  /** Windows：装后台服务。成功判定与授权引导一致：ok 且已安装且在运行。 */
+  const install = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setFailure(null);
+    setHint(null);
+    try {
+      const result = await bridge.installTunService();
+      if (!mounted.current) return;
+      if (result.ok && result.installed && result.running) {
+        setHint(t("tunHelper.win.installedHint"));
+        await load(false);
+        return;
+      }
+      if (result.ok && result.installed) {
+        setFailure(t("helper.win.notRunning"));
+        return;
+      }
+      setFailure(
+        result.exitCode === 5
+          ? t("helper.win.installBusy")
+          : result.exitCode > 0
+            ? t("helper.win.installFailedCode", { code: result.exitCode })
+            : t("helper.win.installFailed"),
+      );
+    } catch (error) {
+      if (!mounted.current) return;
+      const problem = toBridgeError(error);
+      const code = problem.code.toLowerCase();
+      setFailure(
+        code === "cancelled" || code === "user_cancelled"
+          ? t("helper.win.cancelled")
+          : problem.message || t("helper.win.installFailed"),
+      );
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }, [bridge, load]);
+
   return {
     loading,
     info,
@@ -163,7 +240,10 @@ export function useTunHelper({
     failure,
     hint,
     adminHint,
+    platform,
+    service,
     restart,
+    install: () => void install(),
     openSettings: () => void openSettings(),
   };
 }
@@ -217,15 +297,93 @@ function StatusLine({
   }
 }
 
+function WindowsStatus({ service }: { service: TunServiceStatus }) {
+  const t = useT();
+  // 静默升级后二进制换了、服务还是旧 exe：先报需要更新，别显示成一切正常。
+  if (service.installed && service.stale) {
+    return <p className="tun-helper__status is-error">{t("tunHelper.win.stale")}</p>;
+  }
+  if (service.installed && service.running) {
+    return <p className="tun-helper__status">{t("tunHelper.win.running")}</p>;
+  }
+  if (service.installed) {
+    return <p className="tun-helper__status is-error">{t("tunHelper.win.stopped")}</p>;
+  }
+  return <p className="tun-helper__status is-error">{t("tunHelper.win.missing")}</p>;
+}
+
 interface RowProps {
   controller: TunHelperController;
   activeConnection: boolean;
 }
 
 export function TunHelperRow({ controller, activeConnection }: RowProps) {
-  const { loading, info, available, busy, failure, hint, adminHint, restart, openSettings } =
-    controller;
+  const {
+    loading,
+    info,
+    available,
+    busy,
+    failure,
+    hint,
+    adminHint,
+    platform,
+    service,
+    restart,
+    install,
+    openSettings,
+  } = controller;
   const t = useT();
+
+  // 平台还没解析出来：只放占位，先不渲染 macOS 的状态行，免得 Windows 闪一下错文案。
+  if (platform === null) {
+    return (
+      <div className="settings-row settings-row--stack">
+        <div className="tun-helper">
+          <div className="settings-row__label">{t("tunHelper.label")}</div>
+          <div className="settings-row__value">{t("tunHelper.help")}</div>
+          <p className="settings-note tun-helper__status">{t("tunHelper.loading")}</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Windows：没有 SMAppService 那套注册/批准，只报服务状态、按需装一次。
+  if (platform === "windows") {
+    return (
+      <div className="settings-row settings-row--stack">
+        <div className="tun-helper">
+          <div className="settings-row__label">{t("tunHelper.label")}</div>
+          <div className="settings-row__value">{t("tunHelper.help")}</div>
+          {loading ? (
+            <p className="settings-note tun-helper__status">{t("tunHelper.loading")}</p>
+          ) : service ? (
+            <WindowsStatus service={service} />
+          ) : (
+            <p className="settings-note tun-helper__status">{t("tunHelper.unavailable")}</p>
+          )}
+          {failure ? (
+            <p className="settings-feedback settings-feedback--error" role="alert">
+              {failure}
+            </p>
+          ) : null}
+          {hint ? <p className="settings-feedback settings-feedback--ok">{hint}</p> : null}
+        </div>
+        {!loading && service && (!(service.installed && service.running) || service.stale) ? (
+          <div className="settings-row__aside">
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={busy}
+              onClick={install}
+            >
+              {busy ? t("helper.win.installing") : t("helper.win.install")}
+            </button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   const showAdmin = adminHint && available && !loading && info?.state !== "file_invalid";
   // 「已是最新」和「文件校验失败」不需要这个入口：前者没事可做，后者只能重装。
   // stale 也不给：它已经有「下次连接自动完成」的说明，再放跳转入口语义冲突。
