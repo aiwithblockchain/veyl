@@ -69,7 +69,12 @@
 - 对镜像文件流式计算 SHA-256（64 KiB 缓冲）；
 - 与钉住值比较；不匹配 → `PeerError::Policy`（服务直接断开，不回复明细；客户端表现为 `transport_error`，见 §5）。
 
-性能：`veyl.exe` 约 57 MB，每次连接哈希一次约 0.1–0.3 s（SSD）。先按“每次连接都算”实现；实测若影响启用速度，再评估按文件身份缓存（volume serial + file index + size + mtime；替换文件会产生新 file index，仅伪造 mtime 不足以绕过）。
+性能：`veyl.exe` 约 57 MB，哈希一次约 0.1–0.3 s（SSD）；App 每 6 秒的状态轮询会反复连接，已按**进程级缓存**避免重复哈希：
+
+- 缓存键 `(pid, 进程创建时间, 镜像路径, 钉住值)`。进程运行期间 Windows 锁定镜像文件，同一进程的哈希不会变；PID 复用会带来不同的创建时间；钉住值更新（重装/升级）让旧条目不再命中。
+- 创建时间用 `GetProcessTimes` 在已打开的客户端进程句柄上取（FILETIME 高低 32 位拼成 u64）；取不到就跳过缓存、照常哈希。
+- 全局缓存容量 16 条，超出整体清空（App 通常只有一个客户端进程）；锁中毒按 miss 处理，只失去加速，不放松校验。
+- 首次连接哈希一次，之后同一进程的连接直接命中；哈希不符（镜像被替换）不写缓存。
 
 ### 3.5 stale 检测与「需要更新」
 
@@ -122,7 +127,8 @@
 
 - 钉住文件格式解析（合法/缺失/错误 hex/多余内容）；
 - `state` 目录 ACL 创建与校验；
-- stale 判定的纯函数（与文件哈希解耦）。
+- stale 判定的纯函数（与文件哈希解耦）；
+- 进程级缓存纯逻辑：键命中/失配、容量清空、锁中毒与缺创建时间的降级。
 
 机器：
 
@@ -131,7 +137,7 @@
 3. 更新 App（新哈希）但不更新服务 → 设置页「需要更新」→ 更新后连接恢复；
 4. 删除 `state/client.sha256` → 连接被拒 + 「需要更新」；
 5. 普通用户可读钉住文件、不可写；
-6. 连续 Status/Start 调用延迟可接受；超预算则启用文件身份缓存。
+6. 连续 Status/Start 调用延迟可接受；同一客户端进程的重复连接命中进程级缓存（§3.4）。
 
 macOS 回归：CI `cargo check`（XPC 路径未动）。
 
@@ -139,6 +145,7 @@ macOS 回归：CI `cargo check`（XPC 路径未动）。
 
 1. **钉住文件目录**：新建 `%ProgramData%\Veyl\state`，ACL 与 `logs` 同级（SYSTEM/Administrators 全控，Users 只读）。不复用 `logs`。
 2. **哈希时机**：每次连接都对客户端镜像计算 SHA-256；先实测 Status/Start 的延迟，若超出预算再引入「volume serial + file index + size + mtime」缓存（替换文件会产生新 file index）。
+   - 2026-12-02 修订：改为进程级缓存，键 (pid, 创建时间, 镜像路径, 钉住值)；文件身份缓存未采用。
 3. **Authenticode**：Windows 通道鉴权停用验签；`check_signature` / `verify_authenticode` 与 `VEYL_WIN_CERT_THUMBPRINTS` / `VEYL_WIN_PUBLISHER` 相关代码保留（标注 W6 备用，允许 dead_code），不删除。
 4. **多用户版本偏差**：接受现状，与「服务/数据目录全机共享」的既有取舍一致；不额外加策略。
 
@@ -157,4 +164,5 @@ macOS 回归：CI `cargo check`（XPC 路径未动）。
 - 新服务启动后 `service.log` 持续记录 `接受客户端 … image=D:\Users\A\AppData\Local\Veyl\veyl.exe 签名=<hash-pin>`，不再出现 Authenticode 拒绝。
 - 运行时与规则集同时就位：`sing-box` 从 `%ProgramData%\Veyl\runtime\8f30682e…\sing-box.exe` 启动；`rules` 2240 项。
 - 连接成功：`tun0`（sing-tun Tunnel）Up；App 日志 `TUN 已连接 pid=3636`，托盘 `Connected`；出口 IP 已变为节点地址。
+- 状态轮询不再重复哈希：状态连接来自同一 `veyl.exe` 进程，首次连接流式哈希一次（约 0.1–0.3 s）后命中进程级缓存（§3.4），之后每 6 秒的轮询不再读取约 57 MB 镜像；重装/升级改变钉住值（进程运行期间替换镜像本身不改变钉住值），旧条目自动失效。
 - 旧测试二进制（`veyl_tun-*.exe`）在 19:17 的拒绝属于更新前的旧服务，与本实现无关。
