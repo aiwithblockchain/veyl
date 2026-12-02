@@ -7,6 +7,7 @@ import type {
   TrafficPool,
 } from "../agent/bridge";
 import type { WalletTrigger } from "../myservers/useMyServers";
+import { toBridgeError } from "../agent/errors";
 import { getLanguage, t, useT } from "../i18n";
 import { formatUsdCents } from "../myservers/labels";
 import { copyText } from "../ui/clipboard";
@@ -108,6 +109,14 @@ export function AccountSurface({
   const copyTimerRef = useRef<number | null>(null);
   const [referralCopy, setReferralCopy] = useState<"idle" | "ok" | "error">("idle");
   const referralCopyTimerRef = useRef<number | null>(null);
+  /** 补绑邀请码：默认收起，结果就地一行；换账户时整组状态作废。 */
+  const [bindOpen, setBindOpen] = useState(false);
+  const [bindCode, setBindCode] = useState("");
+  const [bindBusy, setBindBusy] = useState(false);
+  const [bindResult, setBindResult] = useState<
+    "idle" | "bound" | "invalid" | "not_eligible" | "tooMany" | "failed"
+  >("idle");
+  const bindEpochRef = useRef(0);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [reRegistering, setReRegistering] = useState(false);
@@ -255,6 +264,15 @@ export function AccountSurface({
     if (wallet === null) setTopupOpen(false);
   }, [wallet]);
 
+  // 换账户 / 登出：补绑表单与上一次的结果不带到下一个账户。
+  useEffect(() => {
+    bindEpochRef.current += 1;
+    setBindOpen(false);
+    setBindCode("");
+    setBindResult("idle");
+    setBindBusy(false);
+  }, [account?.account_id]);
+
   // AI 指路：滚到目标块并高亮 2 秒。
   useEffect(() => {
     if (!open || !point?.row) return;
@@ -305,6 +323,44 @@ export function AccountSurface({
         setReferralCopy("idle");
       }, 2000);
     });
+  };
+
+  const submitReferralBind = async () => {
+    const code = bindCode.trim();
+    if (bindBusy || !code) return;
+    const epoch = bindEpochRef.current;
+    setBindBusy(true);
+    setBindResult("idle");
+    try {
+      const { status } = await bridge.myServerReferralBind(code);
+      if (bindEpochRef.current !== epoch) return;
+      if (status === "bound") {
+        setBindResult("bound");
+        setBindCode("");
+        setBindOpen(false);
+        // 入口由 referral_bindable 驱动：刷新后它自然消失。
+        onForceRefresh?.();
+        return;
+      }
+      setBindResult(
+        status === "invalid"
+          ? "invalid"
+          : status === "not_eligible"
+            ? "not_eligible"
+            : "failed",
+      );
+    } catch (error) {
+      if (bindEpochRef.current !== epoch) return;
+      const problem = toBridgeError(error);
+      setBindResult(
+        problem.code === "RATE_LIMITED" &&
+          problem.details?.reason === "bind_rate_limited"
+          ? "tooMany"
+          : "failed",
+      );
+    } finally {
+      if (bindEpochRef.current === epoch) setBindBusy(false);
+    }
   };
 
   const blockedIdentity =
@@ -658,6 +714,81 @@ export function AccountSurface({
                           </button>
                         </div>
                         <p className="settings-note">{tr("referral.own.hint")}</p>
+                      </div>
+                    </>
+                  ) : null}
+
+                  {/* 补绑邀请码：入口由控制面算好的 referral_bindable 驱动，默认收起；
+                      结果行独立保留——bound 后钱包刷新把入口收走，成功文案仍在。 */}
+                  {!walletError &&
+                  !walletStale &&
+                  (wallet?.referral_bindable === true || bindResult !== "idle") ? (
+                    <>
+                      <div className="account-surface__hair" aria-hidden="true" />
+                      <div className="account-surface__referral">
+                        {wallet?.referral_bindable === true ? (
+                          <>
+                            <button
+                              type="button"
+                              className="settings-link"
+                              aria-expanded={bindOpen}
+                              aria-controls="account-referral-bind"
+                              onClick={() => setBindOpen((value) => !value)}
+                            >
+                              {tr("referral.bind.toggle")}
+                            </button>
+                            {bindOpen ? (
+                              <div
+                                id="account-referral-bind"
+                                className="settings-input account-surface__referral-row"
+                              >
+                                <input
+                                  type="text"
+                                  value={bindCode}
+                                  maxLength={32}
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                  placeholder={tr("referral.loginPlaceholder")}
+                                  aria-label={tr("referral.loginLabel")}
+                                  readOnly={bindBusy}
+                                  onChange={(event) => {
+                                    setBindCode(event.target.value);
+                                    setBindResult("idle");
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn--ghost"
+                                  disabled={bindBusy || bindCode.trim() === ""}
+                                  aria-busy={bindBusy || undefined}
+                                  onClick={() => void submitReferralBind()}
+                                >
+                                  {tr("referral.bind.submit")}
+                                </button>
+                              </div>
+                            ) : null}
+                          </>
+                        ) : null}
+                        {bindResult !== "idle" ? (
+                          <p
+                            className={`settings-note ${
+                              bindResult === "bound"
+                                ? "settings-feedback--ok"
+                                : "settings-feedback--error"
+                            }`}
+                            role={bindResult === "bound" ? "status" : "alert"}
+                          >
+                            {bindResult === "bound"
+                              ? tr("referral.bind.bound")
+                              : bindResult === "invalid"
+                                ? tr("referral.bind.invalid")
+                                : bindResult === "not_eligible"
+                                  ? tr("referral.bind.notEligible")
+                                  : bindResult === "tooMany"
+                                    ? tr("referral.bind.tooMany")
+                                    : tr("referral.bind.failed")}
+                          </p>
+                        ) : null}
                       </div>
                     </>
                   ) : null}

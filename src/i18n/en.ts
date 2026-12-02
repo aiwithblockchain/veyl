@@ -1094,6 +1094,15 @@ export const en: Record<MessageKey, string> = {
   "referral.copyAria": "Copy invite code",
   "referral.copied": "Copied",
   "referral.copyFailed": "Couldn't copy — select it manually",
+  "referral.bind.toggle": "Have an invite code?",
+  "referral.bind.submit": "Bind",
+  "referral.bind.bound":
+    "Linked. After your first top-up, you and your friend each get 10%.",
+  "referral.bind.invalid": "That invite code isn't valid.",
+  "referral.bind.notEligible":
+    "This account can no longer be linked to an invite code.",
+  "referral.bind.tooMany": "Too many attempts. Try again later.",
+  "referral.bind.failed": "Couldn't link the invite code. Try again later.",
 
   // Server setup progress
   "progress.groupAria": "Server setup progress",

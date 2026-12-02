@@ -1038,6 +1038,13 @@ export const zh = {
   "referral.copyAria": "复制邀请码",
   "referral.copied": "已复制",
   "referral.copyFailed": "复制失败，请手动选择",
+  "referral.bind.toggle": "有邀请码？",
+  "referral.bind.submit": "绑定",
+  "referral.bind.bound": "已绑定，首次充值后你和好友各得 10%",
+  "referral.bind.invalid": "邀请码无效",
+  "referral.bind.notEligible": "这个账号已经不能再绑定邀请码",
+  "referral.bind.tooMany": "操作太频繁，稍后再试",
+  "referral.bind.failed": "绑定没成功，稍后再试",
 
   // 建机进度
   "progress.groupAria": "建机进度",

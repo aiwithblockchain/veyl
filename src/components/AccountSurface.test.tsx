@@ -202,6 +202,167 @@ describe("账户弹层", () => {
     expect(screen.queryByText("邀请码")).toBeNull();
   });
 
+  it("补绑入口：referral_bindable 缺省或 false 不渲染，true 才出现", () => {
+    const missing = renderSurface();
+    expect(screen.queryByRole("button", { name: "有邀请码？" })).toBeNull();
+    missing.unmount();
+
+    const off = renderSurface({
+      wallet: { ...WALLET, referral_code: "ref_abc234de", referral_bindable: false },
+    });
+    expect(screen.queryByRole("button", { name: "有邀请码？" })).toBeNull();
+    off.unmount();
+
+    renderSurface({ wallet: { ...WALLET, referral_bindable: true } });
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    expect(screen.getByRole("textbox", { name: "邀请码" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "绑定" })).toBeTruthy();
+  });
+
+  it("补绑成功：显示已绑定、刷新钱包并收起输入框", async () => {
+    const bind = vi.fn(async () => ({ status: "bound" as const }));
+    const force = vi.fn();
+    renderSurface({
+      bridge: makeBridge({ myServerReferralBind: bind }),
+      wallet: { ...WALLET, referral_bindable: true },
+      onForceRefresh: force,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: " ref_azv8w7yp " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "绑定" }));
+
+    expect(
+      await screen.findByText("已绑定，首次充值后你和好友各得 10%"),
+    ).toBeTruthy();
+    expect(bind).toHaveBeenCalledWith("ref_azv8w7yp");
+    expect(force).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
+  });
+
+  it("补绑成功后被刷新的钱包回收入口：已绑定文案保留", async () => {
+    const base: ComponentProps<typeof AccountSurface> = {
+      open: true,
+      bridge: makeBridge({
+        myServerReferralBind: vi.fn(async () => ({ status: "bound" as const })),
+      }),
+      account: ACCOUNT,
+      onTopUp: async () => TOPUP,
+      onClose: () => {},
+    };
+    const view = render(
+      <AccountSurface {...base} wallet={{ ...WALLET, referral_bindable: true }} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_azv8w7yp" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "绑定" }));
+    await screen.findByText("已绑定，首次充值后你和好友各得 10%");
+
+    // 钱包刷新后 referral_bindable 变 false（这里用字段缺失的旧 Host 形态）。
+    view.rerender(<AccountSurface {...base} wallet={WALLET} />);
+    expect(
+      screen.getByText("已绑定，首次充值后你和好友各得 10%"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "有邀请码？" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
+  });
+
+  it("补绑失败：invalid / not_eligible 各自显示文案，输入框保留", async () => {
+    for (const [status, copy] of [
+      ["invalid", "邀请码无效"],
+      ["not_eligible", "这个账号已经不能再绑定邀请码"],
+    ] as const) {
+      const view = renderSurface({
+        bridge: makeBridge({
+          myServerReferralBind: vi.fn(async () => ({ status })),
+        }),
+        wallet: { ...WALLET, referral_bindable: true },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+        target: { value: "ref_bad" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "绑定" }));
+
+      expect(await screen.findByText(copy)).toBeTruthy();
+      expect(screen.getByRole("textbox", { name: "邀请码" })).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("补绑限流：429 + bind_rate_limited 显示「太频繁」，其它错误走通用失败", async () => {
+    const limited = vi.fn(async () => {
+      throw { code: "RATE_LIMITED", details: { reason: "bind_rate_limited" } };
+    });
+    const first = renderSurface({
+      bridge: makeBridge({ myServerReferralBind: limited }),
+      wallet: { ...WALLET, referral_bindable: true },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_abc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "绑定" }));
+
+    expect(await screen.findByText("操作太频繁，稍后再试")).toBeTruthy();
+    expect(screen.queryByText("绑定没成功，稍后再试")).toBeNull();
+    first.unmount();
+
+    // 服务端不会返回 disabled（入口不渲染）；真到了这里、或其它错误，都按通用失败处理。
+    for (const bind of [
+      vi.fn(async () => ({ status: "disabled" as const })),
+      vi.fn(async () => {
+        throw { code: "INTERNAL", message: "" };
+      }),
+    ]) {
+      const view = renderSurface({
+        bridge: makeBridge({ myServerReferralBind: bind }),
+        wallet: { ...WALLET, referral_bindable: true },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+        target: { value: "ref_abc" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "绑定" }));
+      expect(await screen.findByText("绑定没成功，稍后再试")).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("补绑进行中：按钮禁用、输入框只读", async () => {
+    let resolve!: (value: { status: "bound" }) => void;
+    const pending = new Promise<{ status: "bound" }>((done) => {
+      resolve = done;
+    });
+    renderSurface({
+      bridge: makeBridge({ myServerReferralBind: vi.fn(() => pending) }),
+      wallet: { ...WALLET, referral_bindable: true },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    const input = screen.getByRole("textbox", {
+      name: "邀请码",
+    }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "ref_abc" } });
+    fireEvent.click(screen.getByRole("button", { name: "绑定" }));
+
+    const button = screen.getByRole("button", { name: "绑定" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(input.readOnly).toBe(true);
+
+    await act(async () => {
+      resolve({ status: "bound" });
+    });
+    expect(
+      await screen.findByText("已绑定，首次充值后你和好友各得 10%"),
+    ).toBeTruthy();
+  });
+
   it("余额读取中显示「读取中」，失败显示同一句话与重试", () => {
     const first = renderSurface({ wallet: null, walletLoading: true });
     expect(screen.getByText("读取中")).toBeTruthy();
