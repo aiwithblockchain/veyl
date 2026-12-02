@@ -135,7 +135,7 @@ type AccountCapable = AgentBridge & {
   myServerLogout?: () => Promise<MyServerAccount>;
   myServersForgetOwned?: () => Promise<{ ok: boolean }>;
   myServerWallet?: () => Promise<MyServerWallet>;
-  myServerTopup?: (denominationCents: number) => Promise<MyServerTopup>;
+  myServerTopup?: (denominationCents: number, referralCode?: string) => Promise<MyServerTopup>;
 };
 
 export interface LogoutResult {
@@ -1008,12 +1008,12 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     }
   };
 
-  const topup = async (denominationCents: number): Promise<MyServerTopup> => {
+  const topup = async (denominationCents: number, referralCode?: string): Promise<MyServerTopup> => {
     const source = (bridge as AccountCapable).myServerTopup;
     if (!source) {
       throw { code: "UNSUPPORTED", message: t("myservers.error.topupUnsupported"), retryable: false };
     }
-    const result = await source.call(bridge, denominationCents);
+    const result = await source.call(bridge, denominationCents, referralCode);
     // 服务端一定返回 checkout_url，Host 已用系统浏览器打开。
     return result;
   };

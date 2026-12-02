@@ -1413,14 +1413,18 @@ function normalizeBillingLedgerEntry(raw: unknown): BillingLedgerEntry | null {
     };
   }
 
+  const kind: BillingEntryKind = isBillingEntryKind(value.kind) ? value.kind : "other";
   return {
     id: value.id,
     // 认不出的类别归 other：钱照样在明细里，不丢行。
-    kind: isBillingEntryKind(value.kind) ? value.kind : "other",
+    kind,
     amount_cents: amount,
     at,
     server,
     note: typeof value.note === "string" ? value.note : null,
+    ...(kind === "referral" && (value.role === "referrer" || value.role === "referee")
+      ? { role: value.role }
+      : {}),
   };
 }
 
@@ -1490,6 +1494,9 @@ function normalizeMyServerWallet(raw: unknown): MyServerWallet | null {
       : {}),
     ...(typeof value.referral_invite_step === "boolean"
       ? { referral_invite_step: value.referral_invite_step }
+      : {}),
+    ...(typeof value.referral_used === "boolean"
+      ? { referral_used: value.referral_used }
       : {}),
     ...(typeof value.referral_code === "string" && value.referral_code.trim() !== ""
       ? { referral_code: value.referral_code }
@@ -2409,6 +2416,7 @@ export class TauriAgentBridge implements AgentBridge {
   }
 
   async myServerReferralBind(code: string): Promise<{ status: ReferralBindStatus }> {
+    // C 批随界面一起删除：2.112.0 起控制面已没有 /v1/referral/bind，这里只是过渡兼容。
     const raw = await call<{ status?: unknown }>("my_server_referral_bind", { code });
     const value = raw?.status;
     const status: ReferralBindStatus | null =
@@ -2430,9 +2438,13 @@ export class TauriAgentBridge implements AgentBridge {
     return ledger;
   }
 
-  async myServerTopup(denominationCents: number): Promise<MyServerTopup> {
+  async myServerTopup(denominationCents: number, referralCode?: string): Promise<MyServerTopup> {
+    const code = referralCode?.trim();
     const topup = normalizeMyServerTopup(
-      await call<unknown>("my_server_topup", { denomination: denominationCents }),
+      await call<unknown>("my_server_topup", {
+        denomination: denominationCents,
+        ...(code ? { referralCode: code } : {}),
+      }),
     );
     if (!topup) serverDataError();
     return topup;

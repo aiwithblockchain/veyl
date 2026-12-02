@@ -321,35 +321,39 @@ describe("账单流水样例", () => {
     );
   });
 
-  it("20 笔、五类齐全，totals 与逐行求和一致", () => {
+  it("22 笔、六类齐全，推荐奖拆成推荐人 / 充值人，totals 与逐行求和一致", () => {
     const ledger = new MockMyServerService().billingLedger();
 
-    expect(ledger.entries).toHaveLength(20);
+    expect(ledger.entries).toHaveLength(22);
     expect(new Set(ledger.entries.map((entry) => entry.kind))).toEqual(
-      new Set(["topup", "machine_day", "traffic", "refund", "other"]),
+      new Set(["topup", "machine_day", "traffic", "refund", "referral", "other"]),
     );
     expect(ledger.entries.some((entry) => entry.server === null)).toBe(true);
     expect(ledger.entries.some((entry) => entry.server !== null)).toBe(true);
     expect(ledger.entries.some((entry) => entry.amount_cents > 0)).toBe(true);
     expect(ledger.entries.some((entry) => entry.amount_cents < 0)).toBe(true);
+    // referral 两笔各带 role，界面据此拆两行。
+    const referral = ledger.entries.filter((entry) => entry.kind === "referral");
+    expect(referral.map((entry) => entry.role).sort()).toEqual(["referee", "referrer"]);
     // other 类也要一正一负：否则界面里认不出的类别永远测不到正负号。
     const other = ledger.entries.filter((entry) => entry.kind === "other");
     expect(other.some((entry) => entry.amount_cents > 0)).toBe(true);
     expect(other.some((entry) => entry.amount_cents < 0)).toBe(true);
     expect(ledger.truncated).toBe(false);
-    // totals 与控制面同口径：充值只合计 topup，扣费合计所有负数。
+    // totals 与控制面同口径：充值只合计 topup，推荐奖单独进 bonus，扣费合计所有负数。
     expect(ledger.totals.topup_cents).toBe(
       ledger.entries
         .filter((entry) => entry.kind === "topup")
         .reduce((sum, entry) => sum + entry.amount_cents, 0),
     );
+    expect(ledger.totals.bonus_cents).toBe(240);
     expect(ledger.totals.charge_cents).toBe(
       -ledger.entries
         .filter((entry) => entry.amount_cents < 0)
         .reduce((sum, entry) => sum + entry.amount_cents, 0),
     );
     // 倒序：第一条最新；时间都是毫秒且落在窗口内。
-    expect(ledger.entries[0].at).toBeGreaterThan(ledger.entries[19].at);
+    expect(ledger.entries[0].at).toBeGreaterThan(ledger.entries[21].at);
     expect(ledger.entries[0].at).toBeGreaterThan(Date.now() - 86_400_000);
     expect(ledger.balance_cents).toBe(420);
   });

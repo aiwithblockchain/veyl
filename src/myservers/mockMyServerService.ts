@@ -852,6 +852,8 @@ export class MockMyServerService {
       referral_bindable: bindable,
       // mock 没有付费历史：可绑定即视为可展示首充邀请码步骤。
       referral_invite_step: bindable,
+      // mock 没有「用过邀请码」的状态；新流程下恒 false（开关关闭场景由测试构造）。
+      referral_used: false,
       updated_at: new Date().toISOString(),
     };
   }
@@ -916,8 +918,11 @@ export class MockMyServerService {
         number,
         BillingLedgerEntry["server"],
         string | null,
+        BillingLedgerEntry["role"]?,
       ]
     > = [
+      ["referral", 210, null, "好友充值奖励", "referrer"],
+      ["referral", 30, null, "邀请奖励", "referee"],
       ["topup", 1200, null, "充值"],
       ["machine_day", -20, sgp, null],
       ["machine_day", -20, sgp, null],
@@ -940,13 +945,14 @@ export class MockMyServerService {
       ["machine_day", -20, nyc, null],
     ];
     const entries: BillingLedgerEntry[] = rows.map(
-      ([kind, amount, server, note], index) => ({
+      ([kind, amount, server, note, role], index) => ({
         id: `wl_mock_${String(index + 1).padStart(2, "0")}`,
         kind,
         amount_cents: amount,
         at: now - index * 3_600_000,
         server,
         note,
+        ...(role ? { role } : {}),
       }),
     );
     return {
@@ -958,6 +964,9 @@ export class MockMyServerService {
         topup_cents: entries
           .filter((entry) => entry.kind === "topup")
           .reduce((sum, entry) => sum + entry.amount_cents, 0),
+        bonus_cents: entries
+          .filter((entry) => entry.kind === "referral")
+          .reduce((sum, entry) => sum + entry.amount_cents, 0),
         charge_cents: entries
           .filter((entry) => entry.amount_cents < 0)
           .reduce((sum, entry) => sum - entry.amount_cents, 0),
@@ -966,7 +975,7 @@ export class MockMyServerService {
     };
   }
 
-  topup(denominationCents: number): MyServerTopup {
+  topup(denominationCents: number, _referralCode?: string): MyServerTopup {
     if (readFlag(DOWN_KEY) === "1") providerDown();
     if (!readAccount().logged_in) {
       loginError("UNAUTHENTICATED", "需要先登录。", "auth_required", true);

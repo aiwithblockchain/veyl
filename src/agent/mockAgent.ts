@@ -1331,8 +1331,8 @@ export class MockAgentBridge implements AgentBridge {
     return this.myServers.billingLedger(days);
   }
 
-  async myServerTopup(denomination: number) {
-    return this.myServers.topup(denomination);
+  async myServerTopup(denomination: number, referralCode?: string) {
+    return this.myServers.topup(denomination, referralCode);
   }
 
   async mobileExportGet(): Promise<MobileExportData> {
