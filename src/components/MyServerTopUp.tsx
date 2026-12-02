@@ -16,6 +16,8 @@ interface Props {
   open?: boolean;
   /** 可选的额外一步（邀请码），渲染在档位之前；状态与提交都由调用方管。 */
   invite?: ReactNode;
+  /** 邀请码第一步：非空时整块替换「选择金额」档位区；何时显示由调用方管。 */
+  inviteStep?: ReactNode;
 }
 
 /** 已在收银台打开、等余额变大的一单。 */
@@ -61,6 +63,7 @@ export function MyServerTopUp({
   onCheckoutOpened,
   open = true,
   invite,
+  inviteStep,
 }: Props) {
   const tr = useT();
   const [busyCents, setBusyCents] = useState<number | null>(null);
@@ -189,7 +192,7 @@ export function MyServerTopUp({
 
   return (
     <div className="myservers-topup">
-      {invite}
+      {inviteStep ? null : invite}
       {checkout && paid ? (
         <p
           ref={paidRef}
@@ -246,6 +249,8 @@ export function MyServerTopUp({
             </button>
           </div>
         </div>
+      ) : inviteStep ? (
+        inviteStep
       ) : (
         <>
           <div ref={gridRef} className="myservers-topup__grid" tabIndex={-1}>
