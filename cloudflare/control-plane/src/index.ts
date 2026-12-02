@@ -5,7 +5,6 @@ import { runBilling } from "./billing";
 import { handleOrders } from "./orders";
 import { handleTopups } from "./topups";
 import { handleBillingLedger } from "./billing_report";
-import { handleReferralBind } from "./referral";
 import { handleServers } from "./servers";
 import { handleTraffic } from "./traffic";
 import { handleMobile } from "./mobile";
@@ -63,7 +62,8 @@ export interface Env {
   APP_PAYMENT_RETURN_URL?: string;
   /** 推荐奖励（referral-rewards.md §6）：默认关闭。 */
   REFERRAL_ENABLED?: string;
-  REFERRAL_REWARD_CENTS?: string;
+  REFERRAL_REFERRER_REWARD_CENTS?: string;
+  REFERRAL_REFEREE_REWARD_CENTS?: string;
   REFERRAL_DAILY_BUDGET_CENTS?: string;
   REFERRAL_MONTHLY_BUDGET_CENTS?: string;
   /** 官网站点地址：问题墙帖子链接与允许的跨域来源。 */
@@ -498,10 +498,6 @@ ${check}
   // 钱包与充值（login-and-payment.md §4.2–§4.3）。
   const topupResponse = await handleTopups(request, env);
   if (topupResponse) return topupResponse;
-
-  // 推荐码补绑（referral-binding-window.md §3.1）：登录后、首充前可绑一次。
-  const referralBindResponse = await handleReferralBind(request, env);
-  if (referralBindResponse) return referralBindResponse;
 
   // 账单流水：账户级只读，给 App 账单页（与 /v1/wallet 是两个接口，互不影响）。
   const ledgerResponse = await handleBillingLedger(request, env);

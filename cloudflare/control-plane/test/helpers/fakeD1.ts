@@ -602,6 +602,36 @@ export class FakeD1 {
           }
         : null;
     }
+    if (sql.startsWith("select kind, referral_settled_at from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account
+        ? { kind: account.kind, referral_settled_at: account.referral_settled_at ?? null }
+        : null;
+    }
+    if (sql.startsWith("select referral_settled_at from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account ? { referral_settled_at: account.referral_settled_at ?? null } : null;
+    }
+    if (sql.startsWith("select id, kind, status, referral_settled_at from accounts")) {
+      const account = this.tables.accounts.find((x) => x.id === a[0]);
+      return account
+        ? {
+            id: account.id,
+            kind: account.kind,
+            status: account.status,
+            referral_settled_at: account.referral_settled_at ?? null,
+          }
+        : null;
+    }
+    if (sql.startsWith("update accounts set referred_by = ?, referral_settled_at")) {
+      // 优惠券认领：referred_by 与 settled_at 在同一条 UPDATE 里、带 IS NULL 守卫。
+      const account = this.tables.accounts.find((x) => x.id === a[2]);
+      if (account && account.referred_by == null && account.referral_settled_at == null) {
+        account.referred_by = a[0];
+        account.referral_settled_at = a[1];
+      }
+      return null;
+    }
     if (sql.startsWith("update accounts set referral_code")) {
       const account = this.tables.accounts.find((x) => x.id === a[1]);
       if (account && (account.referral_code ?? null) === null) account.referral_code = a[0];
@@ -1763,7 +1793,7 @@ export class FakeD1 {
       sql.includes("select ?, ?, ?, null, 'pending', ?")
     ) {
       // 条件 INSERT：计数和写入在同一条语句里，超限时 0 行。
-      const [id, accountId, cents, createdAt, , since, maxActive] = a;
+      const [id, accountId, cents, createdAt, referralCode, , since, maxActive] = a;
       const active = this.tables.topups.filter(
         (row) =>
           row.account_id === accountId &&
@@ -1781,6 +1811,7 @@ export class FakeD1 {
           status: "pending",
           created_at: createdAt,
           paid_at: null,
+          referral_code: (referralCode as string | null) ?? null,
         });
       }
       return null;
@@ -1821,12 +1852,17 @@ export class FakeD1 {
       if (row) row.status = "failed";
       return null;
     }
-    if (sql.startsWith("select id, account_id, denomination_cents from topups")) {
+    if (sql.startsWith("select id, account_id, denomination_cents, referral_code from topups")) {
       const row = sql.includes("checkout_session_id")
         ? this.tables.topups.find((t) => t.checkout_session_id === a[0])
         : this.tables.topups.find((t) => t.id === a[0]);
       return row
-        ? { id: row.id, account_id: row.account_id, denomination_cents: row.denomination_cents }
+        ? {
+            id: row.id,
+            account_id: row.account_id,
+            denomination_cents: row.denomination_cents,
+            referral_code: row.referral_code ?? null,
+          }
         : null;
     }
     if (sql.startsWith("update topups set status")) {
@@ -2727,7 +2763,7 @@ export class FakeStatement {
       sql.startsWith("insert into topups") &&
       sql.includes("select ?, ?, ?, null, 'pending', ?")
     ) {
-      const [, accountId, , , , since, maxActive] = this.statement.args;
+      const [, accountId, , , , , since, maxActive] = this.statement.args;
       const active = this.db
         .rows("topups")
         .filter(
@@ -2773,6 +2809,9 @@ export class FakeStatement {
       const id = this.statement.args[2];
       const row = this.db.rows("servers").find((s) => s.id === id);
       changes = row && row.provider_gone_at == null ? 1 : 0;
+    } else if (sql.startsWith("update accounts set referred_by = ?, referral_settled_at")) {
+      const row = this.db.rows("accounts").find((x) => x.id === this.statement.args[2]);
+      changes = row && row.referred_by == null && row.referral_settled_at == null ? 1 : 0;
     } else if (sql.startsWith("update accounts set referral_code")) {
       const row = this.db.rows("accounts").find((x) => x.id === this.statement.args[1]);
       changes = row && (row.referral_code ?? null) === null ? 1 : 0;

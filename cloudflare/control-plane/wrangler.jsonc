@@ -57,8 +57,10 @@
 		// 推荐奖励（referral-rewards.md §6）：2026-12-02 生产打开，供发布版实测。
 		// 全局止损仍在：每天 $100、每月 $1000（两笔之和）。
 		"REFERRAL_ENABLED": "true",
-		"REFERRAL_REWARD_CENTS": "30",
-		// 全站止损：每天最多发出 $100、每月最多 $1000（两笔之和）。
+		// 好友用码付款后：推荐人 $2.10（最低档 7 天），充值人 $0.30（最低档 1 天）。
+		"REFERRAL_REFERRER_REWARD_CENTS": "210",
+		"REFERRAL_REFEREE_REWARD_CENTS": "30",
+		// 全站止损：每天最多发出 $100、每月最多 $1000（一笔券两笔之和）。
 		"REFERRAL_DAILY_BUDGET_CENTS": "10000",
 		"REFERRAL_MONTHLY_BUDGET_CENTS": "100000",
 		// 节点 agent（node-agent-mcp.md §4）：cloud-init 只下载、校验、安装。
@@ -109,7 +111,9 @@
 				"APP_PAYMENT_RETURN_URL": "https://dev.veyl.dessage.xyz/payment/return",
 				// dev 打开做真机验证；生产保持关闭，验证通过后再单独打开。
 				"REFERRAL_ENABLED": "true",
-				"REFERRAL_REWARD_CENTS": "30",
+				// 好友用码付款后：推荐人 $2.10（最低档 7 天），充值人 $0.30（最低档 1 天）。
+				"REFERRAL_REFERRER_REWARD_CENTS": "210",
+				"REFERRAL_REFEREE_REWARD_CENTS": "30",
 				// 同生产：每天 $100、每月 $1000 的全局止损。
 				"REFERRAL_DAILY_BUDGET_CENTS": "10000",
 				"REFERRAL_MONTHLY_BUDGET_CENTS": "100000",

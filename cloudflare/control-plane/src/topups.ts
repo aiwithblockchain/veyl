@@ -7,10 +7,10 @@ import { apiError, json } from "./lib/http";
 import { paymentReturnUrl, readTopupDenominations, readTopupRange } from "./lib/config";
 import { idempotencyKey, requestHashOf, withIdempotency, type StoredResponse } from "./lib/idempotency";
 import { createCheckoutSession, stripeCheckoutProblem, type StripeEnv } from "./payments/stripe";
-import { ensureReferralCode, referralWalletState } from "./referral";
+import { ensureReferralCode, normaliseReferralCode, readReferralConfig, referralUsed, type ReferralEnv } from "./referral";
 import { balanceCents, type WalletEnv } from "./wallet";
 
-export interface TopupEnv extends MaybeAuthEnv, StripeEnv {}
+export interface TopupEnv extends MaybeAuthEnv, StripeEnv, ReferralEnv {}
 
 export type TopupStart =
   | { ok: true; topupId: string; checkoutUrl: string; denominationCents: number }
@@ -31,7 +31,7 @@ export type TopupStart =
 /** 开一笔充值：范围内的整美元金额 → Stripe Checkout 会话。只有这一条路径。 */
 export async function startTopupSession(
   env: TopupEnv,
-  input: { accountId: string; email: string; cents: number },
+  input: { accountId: string; email: string; cents: number; referralCode?: string | null },
   minCents: number,
   maxCents: number,
   maxActive: number,
@@ -66,8 +66,8 @@ export async function startTopupSession(
   // 计数与写入在同一条语句里，D1 串行执行，并发请求不会同时读到 4 再各插一笔。
   const inserted = await db
     .prepare(
-      "INSERT INTO topups (id, account_id, denomination_cents, product_id, status, created_at) " +
-        "SELECT ?, ?, ?, NULL, 'pending', ? " +
+      "INSERT INTO topups (id, account_id, denomination_cents, product_id, status, created_at, referral_code) " +
+        "SELECT ?, ?, ?, NULL, 'pending', ?, ? " +
         "WHERE (SELECT COUNT(*) FROM topups " +
         "WHERE account_id = ? AND created_at >= ? AND status IN ('pending','paid')) < ?",
     )
@@ -76,6 +76,7 @@ export async function startTopupSession(
       input.accountId,
       input.cents,
       now,
+      input.referralCode ?? null,
       input.accountId,
       now - 60 * 60 * 1000,
       maxActive,
@@ -203,11 +204,9 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
     // 推荐码只属于邮箱账户；惰性生成（referral-rewards.md §3.1）。
     const referralCode =
       identity.kind === "email" ? await ensureReferralCode(env, identity.accountId) : null;
-    // 语义见 referral-rewards.md §7.1 / §7.3.1；device 恒 false。
-    const referralState =
-      identity.kind === "email"
-        ? await referralWalletState(env, identity.accountId)
-        : { bindable: false, inviteStep: false };
+    // 用过邀请码后，充值面板不再显示输入行（referral-rewards.md §7.1）；device 恒 false。
+    const used =
+      identity.kind === "email" ? await referralUsed(env, identity.accountId) : false;
     return json({
       balance_cents: balance,
       daily_cents: summary.daily_cents,
@@ -216,8 +215,7 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
       denominations_cents: denominations,
       min_topup_cents: range.minCents,
       max_topup_cents: range.maxCents,
-      referral_bindable: referralState.bindable,
-      referral_invite_step: referralState.inviteStep,
+      referral_used: used,
       ...(referralCode ? { referral_code: referralCode } : {}),
     });
   }
@@ -268,6 +266,35 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
     return apiError("UNAUTHENTICATED", "登录后才能充值", { retryable: true, reason: "auth_required" });
   }
 
+  // 邀请码（referral-rewards.md §4.2）：开关关着就忽略该字段，按无码下单。
+  // 开着则码必须存在、不是自己的、本账号还没用过；只把码写进 topup 行，不写账户状态。
+  const rawReferralCode = (parsed as { referral_code?: unknown }).referral_code;
+  let referralCode: string | null = null;
+  if (rawReferralCode != null && readReferralConfig(env).enabled) {
+    const invalidCode = () =>
+      apiError("REFERRAL_CODE_INVALID", "邀请码无效", {
+        status: 400,
+        reason: "referral_code_invalid",
+      });
+    const code = normaliseReferralCode(rawReferralCode);
+    if (!code) return invalidCode();
+    const referrer = await env.DB.prepare("SELECT id FROM accounts WHERE referral_code = ?")
+      .bind(code)
+      .first<{ id: string }>();
+    const referee = await env.DB.prepare("SELECT referral_settled_at FROM accounts WHERE id = ?")
+      .bind(identity.accountId)
+      .first<{ referral_settled_at: number | null }>();
+    if (
+      !referrer ||
+      referrer.id === identity.accountId ||
+      !referee ||
+      referee.referral_settled_at != null
+    ) {
+      return invalidCode();
+    }
+    referralCode = code;
+  }
+
   // 连点、重试都只应该产生一个充值单：有幂等键就按 key 回放。
   const create = async (): Promise<StoredResponse> => {
     const started = await startTopupSession(
@@ -276,6 +303,7 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
         accountId: identity.accountId,
         email: account.email as string,
         cents,
+        referralCode,
       },
       range.minCents,
       range.maxCents,
@@ -316,5 +344,5 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
     const stored = await create();
     return json(stored.body, stored.status);
   }
-  return withIdempotency(db, identity.accountId, "topups.create", key, await requestHashOf({ cents }), create);
+  return withIdempotency(db, identity.accountId, "topups.create", key, await requestHashOf({ cents, referralCode }), create);
 }

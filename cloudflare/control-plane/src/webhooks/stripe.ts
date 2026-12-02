@@ -40,6 +40,7 @@ interface TopupRow {
   id: string;
   account_id: string;
   denomination_cents: number;
+  referral_code: string | null;
 }
 
 async function markEvent(
@@ -114,7 +115,7 @@ async function findTopup(
   }
   for (const candidate of candidates) {
     const row = await db
-      .prepare("SELECT id, account_id, denomination_cents FROM topups WHERE id = ?")
+      .prepare("SELECT id, account_id, denomination_cents, referral_code FROM topups WHERE id = ?")
       .bind(candidate)
       .first<TopupRow>();
     if (row) return row;
@@ -123,7 +124,7 @@ async function findTopup(
   if (id) {
     const row = await db
       .prepare(
-        "SELECT id, account_id, denomination_cents FROM topups WHERE checkout_session_id = ?",
+        "SELECT id, account_id, denomination_cents, referral_code FROM topups WHERE checkout_session_id = ?",
       )
       .bind(id)
       .first<TopupRow>();
@@ -209,7 +210,7 @@ async function creditTopup(
       .run();
     // 首充奖励（referral-rewards.md §5.1）：duplicate 也要调，重投时正好由幂等补齐。
     // 在 markEvent(processed) 之前调用：结算失败要让 Stripe 重投。
-    await settleReferral(env, topup.account_id);
+    await settleReferral(env, topup);
     await markEvent(env, eventId, "processed", eventPaymentId);
 
     // 充值成功后尝试恢复停机中的机器（expired 只由充值拉回）。恢复失败只记日志，
