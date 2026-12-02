@@ -219,13 +219,10 @@ type LedgerWriter = (env: WalletEnv, input: LedgerInput) => Promise<LedgerResult
  * 先记账、后写 `referral_settled_at`：中途失败只会导致重跑，不会「标记已发但没发钱」。
  * 已知失败（`missing_account` / `unavailable` 等）只记日志、跳过并发完 `settled_at`；
  * D1 真抛异常仍会上抛成 5xx，让 Stripe 重投。
- *
- * `_topupCents` 只为保持调用方签名：奖励是固定的，与充值金额无关。
  */
 export async function settleReferral(
   env: ReferralEnv,
   accountId: string,
-  _topupCents: number,
   now = Date.now(),
   writeLedger: LedgerWriter = recordLedgerEntry,
 ): Promise<void> {

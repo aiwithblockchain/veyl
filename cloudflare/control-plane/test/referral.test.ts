@@ -227,7 +227,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_ref");
     addAccount(db, "acct_new", { referredBy: "acct_ref" });
-    await settleReferral(referralEnv(db), "acct_new", 600, NOW);
+    await settleReferral(referralEnv(db), "acct_new", NOW);
     expect(referralRows(db, "acct_new")).toEqual([
       expect.objectContaining({ amount_cents: 300, ref_id: "referee:acct_new", kind: "topup" }),
     ]);
@@ -242,8 +242,8 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_ref");
     addAccount(db, "acct_new", { referredBy: "acct_ref" });
-    await settleReferral(referralEnv(db), "acct_new", 600, NOW);
-    await settleReferral(referralEnv(db), "acct_new", 1000, NOW + 1000);
+    await settleReferral(referralEnv(db), "acct_new", NOW);
+    await settleReferral(referralEnv(db), "acct_new", NOW + 1000);
     expect(referralRows(db, "acct_new")).toHaveLength(1);
     expect(referralRows(db, "acct_ref")).toHaveLength(1);
     expect(accountRow(db, "acct_ref").balance_cents).toBe(300);
@@ -275,7 +275,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
   it("4. 推荐人不存在：被推荐人照常得奖、settled_at 仍写入", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_new", { referredBy: "acct_missing" });
-    await expect(settleReferral(referralEnv(db), "acct_new", 600, NOW)).resolves.toBeUndefined();
+    await expect(settleReferral(referralEnv(db), "acct_new", NOW)).resolves.toBeUndefined();
     expect(referralRows(db, "acct_new")).toHaveLength(1);
     expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
     db.close();
@@ -288,7 +288,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     expect(accountRow(db, "acct_self").referred_by).toBeNull();
 
     db.run("UPDATE accounts SET referred_by = id WHERE id = 'acct_self'");
-    await settleReferral(referralEnv(db), "acct_self", 600, NOW);
+    await settleReferral(referralEnv(db), "acct_self", NOW);
     expect(referralRows(db, "acct_self")).toHaveLength(0);
     db.close();
   });
@@ -301,19 +301,21 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     await bindReferral(env, "acct_new", "ref_abc234de");
     expect(accountRow(db, "acct_new").referred_by).toBeNull();
     db.run("UPDATE accounts SET referred_by = 'acct_ref' WHERE id = 'acct_new'");
-    await settleReferral(env, "acct_new", 600, NOW);
+    await settleReferral(env, "acct_new", NOW);
     expect(referralRows(db, "acct_new")).toHaveLength(0);
     expect(accountRow(db, "acct_new").referral_settled_at).toBeNull();
     db.close();
   });
 
-  it("8. 固定 300 分：首充 $100 也不随金额变化", async () => {
+  it("奖励固定 300 分，与充值金额无关", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_ref");
     addAccount(db, "acct_new", { referredBy: "acct_ref" });
-    await settleReferral(referralEnv(db), "acct_new", 10_000, NOW);
+    // 奖励与充值金额无关：结算已不接收金额参数，固定 300 分。
+    await settleReferral(referralEnv(db), "acct_new", NOW);
     expect(referralRows(db, "acct_new")[0].amount_cents).toBe(300);
     expect(referralRows(db, "acct_ref")[0].amount_cents).toBe(300);
+    expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
     db.close();
   });
 
@@ -323,7 +325,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     for (let i = 0; i < 11; i++) {
       const id = `acct_friend_${i}`;
       addAccount(db, id, { referredBy: "acct_ref" });
-      await settleReferral(referralEnv(db), id, 600, NOW);
+      await settleReferral(referralEnv(db), id, NOW);
       expect(referralRows(db, id), id).toHaveLength(1);
     }
     expect(referralRows(db, "acct_ref")).toHaveLength(11);
@@ -339,23 +341,12 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
       const db = await openMigratedDb();
       addAccount(db, "acct_ref");
       addAccount(db, "acct_new", { ...seed, referredBy: "acct_ref" });
-      await settleReferral(referralEnv(db), "acct_new", 600, NOW);
+      await settleReferral(referralEnv(db), "acct_new", NOW);
       expect(referralRows(db, "acct_new"), String(seed.status)).toHaveLength(0);
       expect(referralRows(db, "acct_ref"), String(seed.status)).toHaveLength(0);
       expect(accountRow(db, "acct_new").referral_settled_at).toBeNull();
       db.close();
     }
-  });
-
-  it("8b. 首次付款金额很小：照发 300，不设门槛", async () => {
-    const db = await openMigratedDb();
-    addAccount(db, "acct_ref");
-    addAccount(db, "acct_new", { referredBy: "acct_ref" });
-    await settleReferral(referralEnv(db), "acct_new", 1, NOW);
-    expect(referralRows(db, "acct_new")[0].amount_cents).toBe(300);
-    expect(referralRows(db, "acct_ref")[0].amount_cents).toBe(300);
-    expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
-    db.close();
   });
 
   it("被推荐人那笔写入失败（missing_account）：不抛错、照常收尾", async () => {
@@ -366,7 +357,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     try {
       const writer = async (): Promise<LedgerResult> => ({ ok: false, reason: "missing_account" });
       await expect(
-        settleReferral(referralEnv(db), "acct_new", 600, NOW, writer),
+        settleReferral(referralEnv(db), "acct_new", NOW, writer),
       ).resolves.toBeUndefined();
       expect(referralRows(db, "acct_new")).toHaveLength(0);
       expect(referralRows(db, "acct_ref")).toHaveLength(0);
@@ -386,7 +377,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
       throw new Error("d1 transient");
     };
     await expect(
-      settleReferral(referralEnv(db), "acct_new", 600, NOW, writer),
+      settleReferral(referralEnv(db), "acct_new", NOW, writer),
     ).rejects.toThrow("d1 transient");
     expect(referralRows(db, "acct_new")).toHaveLength(0);
     expect(accountRow(db, "acct_new").referral_settled_at).toBeNull();
@@ -408,7 +399,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
         if (calls === 2) return { ok: false, reason: "missing_account" };
         return recordLedgerEntry(walletEnv, input);
       };
-      await settleReferral(referralEnv(db), "acct_new", 600, NOW, writer);
+      await settleReferral(referralEnv(db), "acct_new", NOW, writer);
       expect(referralRows(db, "acct_new")).toHaveLength(1);
       expect(referralRows(db, "acct_ref")).toHaveLength(0);
       expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
@@ -429,7 +420,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
       addAccount(db, "acct_new", { referredBy: "acct_ref" });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
-        await settleReferral(referralEnv(db, overrides), "acct_new", 600, NOW);
+        await settleReferral(referralEnv(db, overrides), "acct_new", NOW);
         expect(referralRows(db, "acct_new"), JSON.stringify(overrides)).toHaveLength(0);
         expect(referralRows(db, "acct_ref"), JSON.stringify(overrides)).toHaveLength(0);
         expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
@@ -447,7 +438,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_ref", { status: "disabled" });
     addAccount(db, "acct_new", { referredBy: "acct_ref" });
-    await settleReferral(referralEnv(db), "acct_new", 600, NOW);
+    await settleReferral(referralEnv(db), "acct_new", NOW);
     expect(referralRows(db, "acct_new")).toHaveLength(1);
     expect(referralRows(db, "acct_ref")).toHaveLength(0);
     expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
@@ -461,13 +452,13 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     addAccount(db, "acct_new_b", { referredBy: "acct_ref" });
     const env = referralEnv(db, { REFERRAL_DAILY_BUDGET_CENTS: "1000" });
 
-    await settleReferral(env, "acct_new_a", 600, NOW);
+    await settleReferral(env, "acct_new_a", NOW);
     expect(referralRows(db, "acct_new_a")).toHaveLength(1);
     expect(referralRows(db, "acct_ref")).toHaveLength(1);
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      await settleReferral(env, "acct_new_b", 600, NOW);
+      await settleReferral(env, "acct_new_b", NOW);
       expect(referralRows(db, "acct_new_b")).toHaveLength(0);
       expect(referralRows(db, "acct_ref")).toHaveLength(1);
       expect(accountRow(db, "acct_new_b").referral_settled_at).toBe(NOW);
@@ -506,7 +497,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
       if (calls === 1) return { ok: false, reason: "duplicate" };
       return recordLedgerEntry(walletEnv, input);
     };
-    await settleReferral(referralEnv(db), "acct_new", 10_000, NOW, writer);
+    await settleReferral(referralEnv(db), "acct_new", NOW, writer);
 
     expect(referralRows(db, "acct_new")).toEqual([
       expect.objectContaining({ amount_cents: 60, ref_id: "referee:acct_new" }),
@@ -597,7 +588,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     addAccount(db, "acct_old", { mergedInto: "acct_terminal", status: "disabled" });
     addAccount(db, "acct_terminal");
     addAccount(db, "acct_new", { referredBy: "acct_old" });
-    await settleReferral(referralEnv(db), "acct_new", 600, NOW);
+    await settleReferral(referralEnv(db), "acct_new", NOW);
     expect(referralRows(db, "acct_terminal")).toEqual([
       expect.objectContaining({ amount_cents: 300, ref_id: "referrer:acct_new" }),
     ]);
@@ -609,7 +600,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_broken", { mergedInto: "acct_ghost", status: "disabled" });
     addAccount(db, "acct_new", { referredBy: "acct_broken" });
-    await expect(settleReferral(referralEnv(db), "acct_new", 600, NOW)).resolves.toBeUndefined();
+    await expect(settleReferral(referralEnv(db), "acct_new", NOW)).resolves.toBeUndefined();
     expect(referralRows(db, "acct_new")).toHaveLength(1);
     expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
     db.close();
@@ -827,8 +818,8 @@ describe.skipIf(!sqliteAvailable())("推荐码绑定（referral-rewards.md §4�
     expect(accountRow(db, "acct_old").referral_settled_at).toBeNull();
 
     // 下一次付款入账时结算，且只结算一次。
-    await settleReferral(env, "acct_old", 600, NOW);
-    await settleReferral(env, "acct_old", 600, NOW + 1000);
+    await settleReferral(env, "acct_old", NOW);
+    await settleReferral(env, "acct_old", NOW + 1000);
     expect(referralRows(db, "acct_old")).toEqual([
       expect.objectContaining({ amount_cents: 300, ref_id: "referee:acct_old" }),
     ]);

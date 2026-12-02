@@ -311,7 +311,7 @@ describe("校验验证码", () => {
     expect(body.details.reason).toBe("account_conflict");
   });
 
-  it("新邮箱账户登录时带 referral_code：成功但不写 referred_by、不记 referral 账本", async () => {
+  it("新邮箱账户登录时带 referral_code：成功但不写 referred_by", async () => {
     const db = new FakeD1();
     const env = await makeEnv(db);
     const mail = stubEmail();
