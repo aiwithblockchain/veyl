@@ -188,6 +188,70 @@ fn file_sha256(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(hasher.finalize().to_vec())
 }
 
+#[cfg(target_os = "windows")]
+fn file_sha256_hex(path: &Path) -> std::io::Result<String> {
+    file_sha256(path).map(|digest| hex::encode(digest))
+}
+
+/// 客户端钉住是否过期（`docs/windows-channel-auth-hash.md` §3.5）：
+/// `state/client.sha256` 缺失/格式错，或与当前客户端镜像的 SHA-256 不同。
+///
+/// 这个命令由非提权 App 调用；`state` 目录对 Users 只读，读取应成功。
+#[cfg(target_os = "windows")]
+fn client_pin_is_stale() -> bool {
+    let pin = std::fs::read_to_string(
+        veyl_tun::windows::program_data_dir()
+            .join("state")
+            .join("client.sha256"),
+    )
+    .ok()
+    .and_then(|text| parse_client_pin(&text));
+    let actual = current_client_exe().and_then(|path| file_sha256_hex(&path).ok());
+    !client_pin_matches(pin.as_deref(), actual.as_deref())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn client_pin_is_stale() -> bool {
+    false
+}
+
+/// 当前客户端镜像：优先进程自身；取不到时退回 sidecar 同目录的 `veyl.exe`。
+#[cfg(target_os = "windows")]
+fn current_client_exe() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            sidecar_exe().and_then(|sidecar| {
+                let client = sidecar.parent()?.join("veyl.exe");
+                client.is_file().then_some(client)
+            })
+        })
+}
+
+/// 严格解析钉住文件：只接受单行 `v1 <64 位 hex>`（可带一个结尾换行），
+/// 大小写均可、返回小写 hex；缺失前缀 / 长度不符 / 非 hex / 多余行 → `None`。
+/// 与服务端 `peer::parse_client_pin`、安装器的 `plan::parse_client_pin` 同一契约。
+fn parse_client_pin(text: &str) -> Option<String> {
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    if line.contains('\n') || line.contains('\r') {
+        return None;
+    }
+    let hash = line.strip_prefix("v1 ")?;
+    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hash.to_ascii_lowercase())
+}
+
+/// 钉住值与实际哈希是否一致；任一侧缺失都按不一致（stale）处理。
+fn client_pin_matches(pinned: Option<&str>, actual: Option<&str>) -> bool {
+    matches!(
+        (pinned, actual),
+        (Some(pinned), Some(actual)) if pinned.eq_ignore_ascii_case(actual)
+    )
+}
+
 /// UAC 取消是单独一种结果，不能混进普通失败。
 fn shell_error(code: u32) -> (&'static str, String) {
     if code == 1223 {
@@ -210,7 +274,8 @@ pub fn os_platform() -> &'static str {
 pub fn tun_service_status() -> Result<Value, Value> {
     match service_state() {
         Ok((installed, running)) => {
-            let stale = installed && installed_binary_is_stale();
+            // stale = 服务二进制与随包 sidecar 不同，或客户端哈希钉住过期。
+            let stale = installed && (installed_binary_is_stale() || client_pin_is_stale());
             log::debug!(
                 "tun_service_status: installed={installed} running={running} stale={stale}"
             );
@@ -490,5 +555,45 @@ mod tests {
     #[test]
     fn platform_is_one_of_the_three_known_values() {
         assert!(["macos", "windows", "other"].contains(&platform()));
+    }
+
+    /// 钉住文件解析：单行 `v1 <64 位 hex>`，大写归一为小写，其余一律拒绝。
+    #[test]
+    fn client_pin_parses_only_a_single_well_formed_line() {
+        let hash = "ab".repeat(32);
+        assert_eq!(
+            parse_client_pin(&format!("v1 {hash}\n")).as_deref(),
+            Some(hash.as_str())
+        );
+        assert_eq!(
+            parse_client_pin(&format!("v1 {}\n", hash.to_uppercase())).as_deref(),
+            Some(hash.as_str())
+        );
+        for bad in [
+            String::new(),
+            hash.clone(),
+            format!("v2 {hash}\n"),
+            format!("v1{}\n", hash),
+            format!("v1  {hash}\n"),
+            format!("v1 {}\n", "ab".repeat(31)),
+            format!("v1 {}\n", "ab".repeat(33)),
+            format!("v1 {}\n", "zz".repeat(32)),
+            format!("v1 {hash}\nv1 {hash}\n"),
+            format!("v1 {hash}\r\n"),
+            format!("v1 {hash} \n"),
+        ] {
+            assert_eq!(parse_client_pin(&bad), None, "{bad:?} 必须被拒绝");
+        }
+    }
+
+    /// 缺失钉住值或两侧不同都按 stale 处理；大小写不算差异。
+    #[test]
+    fn a_missing_or_different_pin_is_stale() {
+        let hash = "ab".repeat(32);
+        assert!(client_pin_matches(Some(&hash), Some(&hash)));
+        assert!(client_pin_matches(Some(&hash), Some(&hash.to_uppercase())));
+        assert!(!client_pin_matches(None, Some(&hash)));
+        assert!(!client_pin_matches(Some(&hash), None));
+        assert!(!client_pin_matches(Some(&hash), Some(&"cd".repeat(32))));
     }
 }

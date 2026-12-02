@@ -454,7 +454,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
         &format!("installed={} running={}", state.installed, state.running),
     );
     println!(
-        "[1/7] 服务状态：{}",
+        "[1/8] 服务状态：{}",
         if state.installed {
             if state.running {
                 "已安装、运行中"
@@ -467,7 +467,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     );
 
     if state.installed {
-        print!("[2/7] 停止现有服务 … ");
+        print!("[2/8] 停止现有服务 … ");
         log::debug!("install: step=停止现有服务");
         log.line("install-step", "stop-existing");
         if let Err(error) = stop_service() {
@@ -480,11 +480,11 @@ fn install(start: bool, log: &InstallLog) -> i32 {
         log.line("install-stop", "stopped");
         println!("已停止");
     } else {
-        println!("[2/7] 没有现有服务，跳过停止");
+        println!("[2/8] 没有现有服务，跳过停止");
     }
 
     let target_existed = target.is_file();
-    print!("[3/7] 复制 {} → {} … ", source.display(), target.display());
+    print!("[3/8] 复制 {} → {} … ", source.display(), target.display());
     log::debug!(
         "install: step=复制 source={} target={} target_existed={target_existed}",
         source.display(),
@@ -502,22 +502,52 @@ fn install(start: bool, log: &InstallLog) -> i32 {
         println!("失败：{error}");
         log.line("install-copy", &format!("failed: {error}"));
         log::debug!("install: 复制失败，回滚：{error}");
-        return fail_install(target_existed, false, &target, state.running, log);
+        return fail_install(target_existed, false, &target, state.running, true, log);
     }
     log.line("install-copy", "ok");
     println!("完成");
 
-    print!("[4/7] 收紧数据目录 ACL … ");
+    print!("[4/8] 收紧数据目录 ACL … ");
     log::debug!("install: step=ACL {}", data_dir.display());
     if let Err(error) = crate::win::acl::ensure_data_layout(&data_dir) {
         println!("失败：{error}");
         log.line("install-acl", &format!("failed: {error}"));
         log::debug!("install: ACL 失败，回滚：{error}");
-        return fail_install(target_existed, false, &target, state.running, log);
+        return fail_install(target_existed, false, &target, state.running, true, log);
     }
     log.line("install-acl", "ok");
     log::debug!("install: ACL 完成");
     println!("完成");
+
+    // 哈希钉住（`docs/windows-channel-auth-hash.md` §3.3）：把 sidecar 同目录
+    // 客户端 `veyl.exe` 的 SHA-256 写进受保护的 `state/client.sha256`。之后
+    // 服务端只接受字节与钉住值一致的客户端。失败即中止：服务起来了却谁都
+    // 连不上，不如保持安装失败、让界面重试。
+    print!("[5/8] 钉住客户端哈希 … ");
+    log::debug!("install: step=钉住客户端哈希");
+    let client = plan::client_exe_beside(&source);
+    match pin_client_hash(&client, &data_dir) {
+        Ok(hash) => {
+            let short = &hash[..12];
+            log.line(
+                "install-client-pin",
+                &format!("ok source={} hash={short}…", client.display()),
+            );
+            log::debug!("install: 客户端哈希已钉住（{short}…）");
+            println!("完成（{short}…）");
+        }
+        Err(error) => {
+            println!("失败：{error}");
+            log.line(
+                "install-client-pin",
+                &format!("failed source={} error={error}", client.display()),
+            );
+            log::debug!("install: 钉住客户端哈希失败，回滚：{error}");
+            // 升级场景下新服务二进制已覆盖旧文件，但钉住值还是旧的/缺失；
+            // 重启服务只会让它拒绝所有客户端，保持停止，别留下一个谁也连不上的服务。
+            return fail_install(target_existed, false, &target, state.running, false, log);
+        }
+    }
 
     // 服务 `runtime::resolve` 只从安装目录的 `runtime` 读 sing-box.exe / wintun.dll；
     // NSIS 把随包运行时放在 sidecar 旁边的 `resources/runtime`，这里搬到位。
@@ -526,7 +556,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     let runtime_source = plan::runtime_source_dir(&source);
     let runtime_target = plan::runtime_target_dir(&target);
     print!(
-        "[5/7] 投放运行时 {} → {} … ",
+        "[6/8] 投放运行时 {} → {} … ",
         runtime_source.display(),
         runtime_target.display()
     );
@@ -566,7 +596,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
                 "install: release 安装缺少运行时 {}，回滚",
                 runtime_source.display()
             );
-            return fail_install(target_existed, false, &target, state.running, log);
+            return fail_install(target_existed, false, &target, state.running, true, log);
         }
     } else {
         match copy_runtime(&runtime_source, &runtime_target) {
@@ -579,7 +609,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
                 println!("失败：{error}");
                 log.line("install-runtime", &format!("failed: {error}"));
                 log::debug!("install: 投放运行时失败，回滚：{error}");
-                return fail_install(target_existed, false, &target, state.running, log);
+                return fail_install(target_existed, false, &target, state.running, true, log);
             }
         }
     }
@@ -588,7 +618,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     // 文件名 stem 就是配置里的 rule_set tag）；随包归档在 sidecar 旁边的
     // `resources/rules`。整包 sha256 校验后解压到数据目录内的 staging，
     // 逐项核对 manifest 再原子替换规则目录。
-    print!("[6/7] 投放规则集 … ");
+    print!("[7/8] 投放规则集 … ");
     log::debug!("install: step=投放规则集");
     // 上一轮中断可能留下 staging/备份目录：先清掉，免得与新一次投放混在一起。
     clean_stale_rules_dirs(&data_dir, log);
@@ -624,7 +654,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
                     println!("失败：{error}");
                     log.line("install-rules", &format!("failed: {error}"));
                     log::debug!("install: 投放规则集失败，回滚：{error}");
-                    return fail_install(target_existed, false, &target, state.running, log);
+                    return fail_install(target_existed, false, &target, state.running, true, log);
                 }
             }
         }
@@ -649,12 +679,12 @@ fn install(start: bool, log: &InstallLog) -> i32 {
                     "install: release 安装缺少规则归档 {}，回滚",
                     source_dir.display()
                 );
-                return fail_install(target_existed, false, &target, state.running, log);
+                return fail_install(target_existed, false, &target, state.running, true, log);
             }
         }
     }
 
-    print!("[7/7] 注册服务 … ");
+    print!("[8/8] 注册服务 … ");
     log::debug!("install: step=注册服务");
     let created = match ensure_service(&target) {
         Ok(created) => created,
@@ -662,7 +692,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
             println!("失败：{error}");
             log.line("install-service", &format!("failed: {error}"));
             log::debug!("install: 注册服务失败，回滚：{error}");
-            return fail_install(target_existed, false, &target, state.running, log);
+            return fail_install(target_existed, false, &target, state.running, true, log);
         }
     };
     log.line("install-service", &format!("ok created={created}"));
@@ -686,29 +716,17 @@ fn install(start: bool, log: &InstallLog) -> i32 {
         log.line("install-start", &format!("failed: {error}"));
         log::debug!("install: 启动失败，回滚：{error}");
         // 失败回滚仍按「原本是否在运行」：别把原本停着的服务拉起来。
-        return fail_install(target_existed, created, &target, state.running, log);
+        return fail_install(target_existed, created, &target, state.running, true, log);
     }
     log.line("install-start", "ok");
     println!("运行中");
 
-    // 服务刚 RUNNING 时管道可能还没建好；探一次会阻塞等到管道可用（最多 5 秒），
-    // 避免界面马上重试又撞上同一个窗口。探活失败不改退出码：服务确实在跑。
-    match crate::win::pipe::call(&crate::win::ipc::Request::Status) {
-        Ok(response) if response.ok => {
-            log.line("install-ping", "ok");
-            log::debug!("install: 服务管道探活成功")
-        }
-        Ok(_) => {
-            log.line("install-ping", "ok=false");
-            log::debug!("install: 服务管道探活返回 ok=false");
-            eprintln!("提示：服务已启动，但管道探活返回失败；稍后连接会重试");
-        }
-        Err(error) => {
-            log.line("install-ping", &format!("failed: {error}"));
-            log::debug!("install: 服务管道探活失败：{error}");
-            eprintln!("提示：服务已启动，但管道暂不可用（{error}）；稍后连接会重试");
-        }
-    }
+    // 哈希鉴权生效后不再做管道探活：`--install` 的调用方是 `veyl-service.exe`
+    // 自身（提权重启的安装进程），不是被钉住的 `veyl.exe`；服务端会按哈希
+    // 拒绝它，探活必然失败，打印「管道暂不可用」只会误导用户。首次连接由
+    // 界面自己的请求完成（那时调用方才是 `veyl.exe`）。
+    log.line("install-ping", "skipped（哈希鉴权）");
+    log::debug!("install: 跳过服务管道探活（调用方不是被钉住的 veyl.exe）");
 
     log.line(
         "install-done",
@@ -728,23 +746,28 @@ fn install(start: bool, log: &InstallLog) -> i32 {
 }
 
 /// 失败回滚：只删除本次创建的东西；原本在运行的服务才恢复运行。
+///
+/// `restart_existing = false` 用于「新二进制已就位、但客户端钉住值没写成」
+/// 的路径：此时重启服务只会拒绝所有客户端，保持停止比留下一个谁也连不上的
+/// 服务好。其余失败路径传 `true`（若服务原本在运行则恢复运行）。
 fn fail_install(
     target_existed: bool,
     created_service: bool,
     target: &Path,
     was_running: bool,
+    restart_existing: bool,
     log: &InstallLog,
 ) -> i32 {
     let rollback = plan::rollback(target_existed, created_service);
     log.line(
         "rollback",
         &format!(
-            "remove_binary={} delete_service={} was_running={was_running}",
+            "remove_binary={} delete_service={} was_running={was_running} restart={restart_existing}",
             rollback.remove_binary, rollback.delete_service
         ),
     );
     log::debug!(
-        "fail_install: 回滚 remove_binary={} delete_service={} was_running={was_running}",
+        "fail_install: 回滚 remove_binary={} delete_service={} was_running={was_running} restart={restart_existing}",
         rollback.remove_binary,
         rollback.delete_service
     );
@@ -778,7 +801,7 @@ fn fail_install(
         }
     }
     // 二进制被回滚删掉时不再拉起：服务指向的文件已经不在，启动只会再报一次错。
-    if was_running && target.is_file() {
+    if restart_existing && was_running && target.is_file() {
         match start_service() {
             Ok(()) => {
                 log::debug!("fail_install: 已重新启动原有服务");
@@ -843,6 +866,49 @@ fn copy_self(source: &Path, target: &Path) -> Result<(), String> {
     }
     let _ = std::fs::remove_file(&temp);
     Err(format!("替换目标文件失败（Win32 {code}）"))
+}
+
+/// 计算客户端镜像的 SHA-256，并按 `v1 <hex>` 格式原子写入钉住文件。
+/// 返回小写 hex 供日志打印短前缀。
+fn pin_client_hash(client: &Path, data_dir: &Path) -> Result<String, String> {
+    if !client.is_file() {
+        return Err(format!("找不到客户端镜像 {}", client.display()));
+    }
+    let hash = client_sha256_hex(client)?;
+    let content = plan::format_client_pin(&hash).ok_or_else(|| "客户端哈希格式非法".to_string())?;
+    write_client_pin(&plan::client_pin_path(data_dir), content.as_bytes())?;
+    Ok(hash)
+}
+
+/// 流式计算客户端镜像的 SHA-256（64 KiB 缓冲），返回小写 hex。
+fn client_sha256_hex(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|error| format!("打开客户端镜像失败：{error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("读取客户端镜像失败：{error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// 同目录 `.tmp` + rename：读者永远看到完整的一行，不会读到半截值。
+fn write_client_pin(pin: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = pin
+        .parent()
+        .ok_or_else(|| "钉住文件没有父目录".to_string())?;
+    let temp = parent.join("client.sha256.tmp");
+    let _ = std::fs::remove_file(&temp);
+    std::fs::write(&temp, bytes).map_err(|error| format!("写入临时钉住文件失败：{error}"))?;
+    std::fs::rename(&temp, pin).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        format!("替换钉住文件失败：{error}")
+    })
 }
 
 /// 把随包运行时复制进安装目录；目标已有旧文件时直接覆盖（升级场景）。
@@ -1974,7 +2040,12 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().to_string())
-            .filter(|name| !matches!(name.as_str(), "rules" | "runtime" | "tun" | "logs"))
+            .filter(|name| {
+                !matches!(
+                    name.as_str(),
+                    "rules" | "runtime" | "tun" | "logs" | "state"
+                )
+            })
             .collect();
         assert!(leftovers.is_empty(), "staging/备份未清理：{leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);

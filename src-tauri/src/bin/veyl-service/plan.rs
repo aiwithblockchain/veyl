@@ -18,6 +18,8 @@ pub const EXIT_BUSY: i32 = 5;
 /// 纯逻辑模块要在 macOS 上独立编译。
 const INSTALL_DIR_NAME: &str = "Veyl";
 const SERVICE_EXE_NAME: &str = "veyl-service.exe";
+const CLIENT_EXE_NAME: &str = "veyl.exe";
+const CLIENT_PIN_FILE_NAME: &str = "client.sha256";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -182,6 +184,46 @@ pub fn data_dir(program_data: &Path) -> PathBuf {
     program_data.join(INSTALL_DIR_NAME)
 }
 
+/// 安装器来源：sidecar 同目录的 `veyl.exe`（被钉住的客户端镜像）。
+pub fn client_exe_beside(sidecar: &Path) -> PathBuf {
+    sidecar
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join(CLIENT_EXE_NAME)
+}
+
+/// 客户端哈希钉住文件：`<Veyl 数据目录>/state/client.sha256`。
+/// 目录由 `ensure_data_layout` 创建：Users 只读，只有 SYSTEM/Administrators 能写。
+pub fn client_pin_path(data_root: &Path) -> PathBuf {
+    data_root.join("state").join(CLIENT_PIN_FILE_NAME)
+}
+
+/// 钉住文件的规范内容：单行 `v1 <64 位小写 hex>` + 换行；非法哈希返回 `None`。
+pub fn format_client_pin(hash_hex: &str) -> Option<String> {
+    if hash_hex.len() != 64 || !hash_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("v1 {}\n", hash_hex.to_ascii_lowercase()))
+}
+
+/// 严格解析钉住文件：只接受单行 `v1 <64 位 hex>`（可带一个结尾换行），
+/// 大小写均可、返回小写 hex；缺失前缀 / 长度不符 / 非 hex / 多余行 → `None`。
+///
+/// 生产安装流程只写不读；服务端 `peer::check_client_hash` 与 App 的 stale
+/// 判定各有一份读取实现（分属不同 crate）。这里保留一份并配单测，锁定格式契约。
+#[cfg(test)]
+pub fn parse_client_pin(text: &str) -> Option<String> {
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    if line.contains('\n') || line.contains('\r') {
+        return None;
+    }
+    let hash = line.strip_prefix("v1 ")?;
+    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hash.to_ascii_lowercase())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServiceState {
     pub installed: bool,
@@ -311,6 +353,71 @@ mod tests {
             .filter(|part| part.as_os_str() == "Veyl")
             .count();
         assert_eq!(veyl_components, 1, "{}", data_dir.display());
+    }
+
+    /// 客户端哈希钉住值放在数据目录的 `state` 下；客户端镜像与 sidecar 同目录。
+    #[test]
+    fn client_pin_and_client_exe_live_where_the_installer_expects() {
+        let data = Path::new("C:").join("ProgramData").join("Veyl");
+        let pin = client_pin_path(&data);
+        assert_eq!(pin, data.join("state").join("client.sha256"));
+        assert_eq!(pin.parent(), Some(data.join("state").as_path()));
+
+        let app = Path::new("C:").join("Users").join("Some User").join("Veyl");
+        let sidecar = app.join("veyl-service.exe");
+        assert_eq!(client_exe_beside(&sidecar), app.join("veyl.exe"));
+    }
+
+    /// 格式契约：`v1 <64 位小写 hex>` + 换行；大小写输入都归一为小写。
+    #[test]
+    fn client_pin_format_round_trips_and_normalizes_case() {
+        let hash = "ab".repeat(32);
+        let text = format_client_pin(&hash).expect("合法哈希");
+        assert_eq!(text, format!("v1 {hash}\n"));
+        assert_eq!(parse_client_pin(&text).as_deref(), Some(hash.as_str()));
+
+        let upper = hash.to_uppercase();
+        assert_eq!(format_client_pin(&upper).unwrap(), format!("v1 {hash}\n"));
+        assert_eq!(
+            parse_client_pin(&format!("v1 {upper}\n")).as_deref(),
+            Some(hash.as_str())
+        );
+        // 没有结尾换行也接受（writer 总会写，读取端不必卡死）。
+        assert_eq!(
+            parse_client_pin(&format!("v1 {hash}")).as_deref(),
+            Some(hash.as_str())
+        );
+    }
+
+    /// 非法哈希不能生成钉住内容；严格解析拒绝所有偏离格式的文本。
+    #[test]
+    fn malformed_client_pins_are_refused() {
+        let hash = "ab".repeat(32);
+        for bad in [
+            String::new(),
+            "ab".repeat(31),
+            "ab".repeat(33),
+            "zz".repeat(32),
+            format!("{hash}\n"),
+        ] {
+            assert_eq!(format_client_pin(&bad), None, "{bad:?} 必须被拒绝");
+        }
+        for bad in [
+            String::new(),
+            hash.clone(),
+            format!("v2 {hash}\n"),
+            format!("v1{}\n", hash),
+            format!("v1  {hash}\n"),
+            format!("v1 {}\n", "ab".repeat(31)),
+            format!("v1 {}\n", "ab".repeat(33)),
+            format!("v1 {}\n", "zz".repeat(32)),
+            format!("v1 {hash}\nv1 {hash}\n"),
+            format!("v1 {hash}\r\n"),
+            format!("v1 {hash} \n"),
+            format!(" v1 {hash}\n"),
+        ] {
+            assert_eq!(parse_client_pin(&bad), None, "{bad:?} 必须被拒绝");
+        }
     }
 
     /// 运行时目录按 sidecar 位置推导；用多组件路径构造，任何平台语义一致。
