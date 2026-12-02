@@ -99,13 +99,13 @@
 | G2 | 节点名脱敏 | 像主机名/地址的 tag 记成「(已隐去)」 | ✅ 已验证（单测） |
 | G3 | 内核日志 | **会**含节点服务器地址与连接目标（设置页有提示，勿外发）——这是有意的，不是泄漏 | ✅ 已验证 |
 
-## 8. 打包与分发（这一节的账还没结）
+## 8. 打包与分发（还剩 universal 与可分发包）
 
 | # | 操作 | 判定 | 现状 |
 |---|---|---|---|
-| H1 | `bash client/pc/scripts/release-dmg.sh --skip-notarize --current-arch` | 产出 `build/packages/veyl-cli-<版本>.dmg`；装上去界面可用（ad-hoc → TUN 连不上是**预期**） | ⬜ 待复核（最后一次跑通记的是 2026-11-25，之后包内容变过：多了看门狗、签名顺序也改过） |
+| H1 | `bash client/pc/scripts/release-dmg.sh --skip-notarize --current-arch` | 产出 `build/packages/veyl-cli-<版本>.dmg`；装上去界面可用（ad-hoc → TUN 连不上是**预期**） | ✅ 已验证（2026-12-02：`veyl-cli-0.1.0.dmg` 76 MB，sha256 `7893749…`；`codesign --verify` 报 `valid on disk` + `satisfies its Designated Requirement`） |
 | H2 | universal 路径 | 先 `rustup target add x86_64-apple-darwin`，再不带 `--current-arch` 跑；`lipo` 出的两个辅助二进制都在 | ⬜ 待复核 |
-| H3 | 包内布局 | `.app/Contents/MacOS/{veyl-cli,veyl-cli-helper,veyl-cli-proxy-guard}`、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box`、规则归档 | ⬜ 待复核 |
+| H3 | 包内布局 | `.app/Contents/MacOS/{veyl-cli,veyl-cli-helper,veyl-cli-proxy-guard}`、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box`、规则归档 | ✅ 已验证（2026-12-02：挂载 DMG 逐个核对，五个组件齐全，规则归档在 `Contents/Resources/resources/rules/veyl-rules-*.tar.zst`） |
 | H4 | 可分发包 | 需要 Developer ID Application 证书 + `VEYL_CLI_NOTARY_PROFILE`（公证）。**本机只有 Apple Development 证书，做不了** | 🚫 阻塞：缺证书 |
 
 ## 9. 与主客户端共存
