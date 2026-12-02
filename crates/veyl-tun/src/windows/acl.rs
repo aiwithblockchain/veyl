@@ -9,7 +9,8 @@
 //! 2. 目录已存在 → 枚举 DACL，任何非 SYSTEM/Administrators 的写权限都失败关闭；
 //! 3. 拒绝 reparse point（junction / symlink 可以把目录指到别处）。
 //!
-//! `logs` 是唯一允许 Users 只读的子目录（排障要能看日志），且只给读+执行。
+//! `logs` 与 `state` 是仅有的允许 Users 只读的子目录（排障要能看日志；
+//! 非提权 App 要能读客户端哈希钉住值做「需要更新」判断），且只给读+执行。
 //! W5 的提权安装器复用同一段（`ensure_data_layout`）。
 
 use std::ffi::c_void;
@@ -35,7 +36,7 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 /// `P` 表示不继承父目录的 ACE。所有者必须写明：提权进程的默认所有者未必是 BA。
 const PRIVATE_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
-/// `logs` 额外允许 Users 只读 + 执行（0x1200a9 = FILE_GENERIC_READ |
+/// `logs` / `state` 额外允许 Users 只读 + 执行（0x1200a9 = FILE_GENERIC_READ |
 /// FILE_GENERIC_EXECUTE）。不含任何写位。
 const LOGS_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 
@@ -72,7 +73,13 @@ pub fn ensure_data_layout(root: &Path) -> Result<(), String> {
     ensure_dir(root, "数据目录", PRIVATE_SDDL)?;
     ensure_dir(&root.join("runtime"), "运行时目录", PRIVATE_SDDL)?;
     ensure_dir(&root.join("tun"), "配置目录", PRIVATE_SDDL)?;
+    // 服务端 `rule_index()` 只从这个目录取规则集（.srs，文件名 stem 即 tag）。
+    // 由安装器投放，必须与 runtime/tun 同级受保护：普通用户不可改写分流规则。
+    ensure_dir(&root.join("rules"), "规则目录", PRIVATE_SDDL)?;
     ensure_dir(&root.join("logs"), "日志目录", LOGS_SDDL)?;
+    // 客户端哈希钉住值（`peer::check_client_hash` 每次连接读取）。Users 只读：
+    // 非提权 App 要读它判断「需要更新」，但只有 SYSTEM/Administrators 能写。
+    ensure_dir(&root.join("state"), "状态目录", LOGS_SDDL)?;
     Ok(())
 }
 
@@ -100,6 +107,19 @@ pub fn create_data_root_for_logging(root: &Path) -> Result<(), String> {
         // 同上：logs 被普通文件占位时不能返回 Ok，否则安装日志会落到
         // 一个打不开的路径，跳过 %ProgramData%\Veyl-install.log 回退。
         return Err("日志目录被同名文件占用，拒绝使用".into());
+    }
+    Ok(())
+}
+
+/// 安装器用：在受保护数据目录内创建 staging 等中间目录。
+///
+/// 显式带 `PRIVATE_SDDL` 创建而不是 `create_dir_all`：有些机器的安全策略把
+/// 新对象所有者设成「创建者」而非 Administrators，裸建出来的目录随后会被
+/// `verify_no_user_writes` 拒绝。这里在创建时就钉住所有者；同名文件不能顶替。
+pub fn create_private_dir(path: &Path, label: &str) -> Result<(), String> {
+    create_protected(path, label, PRIVATE_SDDL)?;
+    if !path.is_dir() {
+        return Err(format!("{label}不是目录，拒绝使用"));
     }
     Ok(())
 }
@@ -441,6 +461,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 规则目录与 runtime/tun 同级：受保护 DACL，Users 不可写（否则普通用户
+    /// 能改写服务端读取的分流规则）。
+    #[test]
+    fn ensure_data_layout_makes_the_rules_directory_private() {
+        if !running_elevated() {
+            eprintln!("跳过 rules-dir：需要管理员权限设置目录所有者与 DACL");
+            return;
+        }
+        let root = temp("layout");
+        ensure_data_layout(&root).expect("创建数据目录布局失败");
+        let rules = root.join("rules");
+        assert!(rules.is_dir(), "规则目录必须被创建");
+        verify_no_user_writes(&rules, "测试规则目录").expect("规则目录必须是受保护 DACL");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 安装器的 staging 目录用 `create_private_dir` 创建：所有者钉成
+    /// Administrators 且 DACL 受保护，`rules` 从 staging 改名后仍能通过复核。
+    #[test]
+    fn create_private_dir_makes_a_protected_directory() {
+        if !running_elevated() {
+            eprintln!("跳过 private-dir：需要管理员权限设置目录所有者与 DACL");
+            return;
+        }
+        let path = temp("private-dir");
+        create_private_dir(&path, "测试目录").expect("创建受保护目录失败");
+        assert!(path.is_dir());
+        verify_no_user_writes(&path, "测试目录").expect("必须是受保护 DACL");
+
+        // 同名文件不能顶替目录。
+        let file = temp("private-dir-file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(create_private_dir(&file, "测试目录").is_err());
+        let _ = std::fs::remove_dir_all(&path);
+        let _ = std::fs::remove_file(&file);
+    }
+
     #[test]
     fn every_way_to_rewrite_the_directory_is_in_the_mask() {
         for bit in [
@@ -464,11 +521,27 @@ mod tests {
     }
 
     #[test]
-    fn the_logs_directory_is_the_only_one_with_users_access() {
+    fn only_logs_and_state_allow_users_read_access() {
         assert!(!PRIVATE_SDDL.contains(";;;BU)"));
         assert!(LOGS_SDDL.contains(";;;BU)"));
         // 两者都必须是受保护 DACL，且所有者写明为 Administrators。
         assert!(PRIVATE_SDDL.starts_with("O:BAD:P"));
         assert!(LOGS_SDDL.starts_with("O:BAD:P"));
+    }
+
+    /// `state`（客户端哈希钉住值）与 logs 同级：随 `ensure_data_layout` 创建，
+    /// 普通用户不可写——否则同用户攻击者能改钉住值放行任意镜像。
+    #[test]
+    fn ensure_data_layout_makes_the_state_directory_private() {
+        if !running_elevated() {
+            eprintln!("跳过 state-dir：需要管理员权限设置目录所有者与 DACL");
+            return;
+        }
+        let root = temp("state-dir");
+        ensure_data_layout(&root).expect("创建数据目录布局失败");
+        let state = root.join("state");
+        assert!(state.is_dir(), "状态目录必须被创建");
+        verify_no_user_writes(&state, "测试状态目录").expect("状态目录必须禁止普通用户写入");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

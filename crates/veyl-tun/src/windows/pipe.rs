@@ -498,9 +498,18 @@ where
                         peer.pid, peer.image
                     ));
                 }
+                // 哈希钉住时 thumbprint 为空；非空才追加，避免日志尾部出现空的 ` / `。
+                let signature = if peer.signature.thumbprint.is_empty() {
+                    format!("签名={}", peer.signature.subject)
+                } else {
+                    format!(
+                        "签名={} / {}",
+                        peer.signature.subject, peer.signature.thumbprint
+                    )
+                };
                 log.info(format!(
-                    "接受客户端 pid={} image={} 签名={} / {}",
-                    peer.pid, peer.image, peer.signature.subject, peer.signature.thumbprint
+                    "接受客户端 pid={} image={} {signature}",
+                    peer.pid, peer.image
                 ));
                 // `peer` 持有客户端进程句柄到会话结束，防止 pid 在验证后被复用。
                 if let Err(error) = session(&pipe, &log, &dispatch, &on_reply_failed, &peer) {

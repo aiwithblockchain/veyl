@@ -145,6 +145,7 @@ if ($DryRun) {
     Write-Host "将要执行："
     Write-Host "  从 TAURI_SIGNING_PRIVATE_KEY（或 %USERPROFILE%\.tauri\veyl-updater.key）加载签名私钥"
     Write-Host "  准备规则数据（verify-rules.mjs --required 或 fetch-rules.mjs）"
+    Write-Host "  准备运行时（fetch-runtime.mjs --platform=windows，缺失时）"
     Write-Host "  pwsh scripts/windows/stage-service-sidecar.ps1"
     Write-Host "  $nsisBuildCmd"
     if ($Upload) { Write-Host "  $ghCmd" }
@@ -207,7 +208,7 @@ try {
     Write-Host "  签名密码验证通过"
 
     # ── 规则数据 ────────────────────────────────────────────────────────────
-    Write-Host "[1/3] 准备规则数据"
+    Write-Host "[1/3] 准备规则数据与运行时"
     $rulesArchive = Get-ChildItem (Join-Path $root "src-tauri/resources/rules") -Filter "veyl-rules-*.tar.zst" -ErrorAction SilentlyContinue
     Push-Location $root
     try {
@@ -221,6 +222,30 @@ try {
     }
     finally {
         Pop-Location
+    }
+
+    # ── 运行时（sing-box.exe + wintun.dll）──────────────────────────────────
+    # resources/runtime/* 已 gitignore：干净机器/CI 上必须现场抓取；发布必须
+    # fail-closed，不能只靠 .gitkeep 出一份没有运行时的安装包。
+    $runtimeFiles = @("sing-box.exe", "wintun.dll") | ForEach-Object {
+        Join-Path $root "src-tauri/resources/runtime/$_"
+    }
+    $missingRuntime = @($runtimeFiles | Where-Object { -not (Test-Path $_) })
+    if ($missingRuntime.Count -gt 0) {
+        Write-Host "  运行时缺失，执行 scripts/runtime/fetch-runtime.mjs --platform=windows"
+        Push-Location $root
+        try {
+            & node scripts/runtime/fetch-runtime.mjs --platform=windows
+            if ($LASTEXITCODE -ne 0) { Fail "运行时准备失败（fetch-runtime.mjs --platform=windows）" }
+        }
+        finally {
+            Pop-Location
+        }
+    }
+    foreach ($file in $runtimeFiles) {
+        if (-not (Test-Path $file)) {
+            Fail "运行时文件缺失：$file；发布包必须带 sing-box.exe 与 wintun.dll"
+        }
     }
 
     # ── NSIS 安装包 ─────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 # Windows 通道鉴权：安装时钉住客户端哈希（设计稿）
 
 > 日期：2026-12-02
-> 状态：已确认（2026-12-02），待实现
+> 状态：已实现并验证（2026-12-02）
 > 范围：Windows 的 `veyl.exe ↔ veyl-service.exe` 命名管道对端认证；macOS 不变
 > 相关：`docs/tun-privilege.md`（macOS XPC 对端验签）、`docs/windows-tun.md`、`crates/veyl-tun/src/windows/peer.rs`、`crates/veyl-tun/src/windows/pipe.rs`
 
@@ -57,6 +57,8 @@
 4. **计算并写入客户端哈希**：来源为 `source.parent()/veyl.exe`（与 sidecar 同目录的客户端）；失败即中止安装并回滚（日志 `install-client-pin failed`）；
 5. 注册并启动服务（现有）。
 
+哈希鉴权生效后，安装器的管道探活不再可用：`--install` 的调用方是 `veyl-service.exe` 自身，不是被钉住的 `veyl.exe`，探活连接会被服务端按哈希拒绝。安装流程跳过该探活，安装日志记一行 `install-ping skipped（哈希鉴权）`。
+
 更新：任何 `--install` 都重写钉住值（幂等）。App 静默升级后，服务二进制与钉住哈希都可能过期，由 stale 检测引导用户点「更新」。
 
 ### 3.4 服务端校验
@@ -65,9 +67,14 @@
 
 - 读 `state/client.sha256`；
 - 对镜像文件流式计算 SHA-256（64 KiB 缓冲）；
-- 与钉住值比较；不匹配 → `PeerError::Policy`（对外仍是 `peer_unverified` 的通用文案）。
+- 与钉住值比较；不匹配 → `PeerError::Policy`（服务直接断开，不回复明细；客户端表现为 `transport_error`，见 §5）。
 
-性能：`veyl.exe` 约 57 MB，每次连接哈希一次约 0.1–0.3 s（SSD）。先按“每次连接都算”实现；实测若影响启用速度，再评估按文件身份缓存（volume serial + file index + size + mtime；替换文件会产生新 file index，仅伪造 mtime 不足以绕过）。
+性能：`veyl.exe` 约 57 MB，哈希一次约 0.1–0.3 s（SSD）；App 每 6 秒的状态轮询会反复连接，已按**进程级缓存**避免重复哈希：
+
+- 缓存键 `(pid, 进程创建时间, 镜像路径, 钉住值)`。进程运行期间 Windows 锁定镜像文件，同一进程的哈希不会变；PID 复用会带来不同的创建时间；钉住值更新（重装/升级）让旧条目不再命中。
+- 创建时间用 `GetProcessTimes` 在已打开的客户端进程句柄上取（FILETIME 高低 32 位拼成 u64）；取不到就跳过缓存、照常哈希。
+- 全局缓存容量 16 条，超出整体清空（App 通常只有一个客户端进程）；锁中毒按 miss 处理，只失去加速，不放松校验。
+- 首次连接哈希一次，之后同一进程的连接直接命中；哈希不符（镜像被替换）不写缓存。
 
 ### 3.5 stale 检测与「需要更新」
 
@@ -94,6 +101,7 @@
 不保护：
 
 - 复制正版 `veyl.exe`（哈希相同）后自行启动/注入；哈希钉住不防注入。
+- 验签与运行镜像之间的 TOCTOU（同 `docs/contracts/tun-backend.md` 的 R1，WinVerifyTrust 的同类问题）：校验的是镜像路径**当下**的磁盘字节，不是进程内已映射的镜像；同用户可以在进程启动后改名正在运行的镜像、在原路径放一份正版 `veyl.exe` 通过校验，再让那份已映射的旧镜像继续指挥服务。修法与 R1 相同（从进程内映射取字节），本方案不处理，代码不改。
 - 安装前的 TOFU 窗口：`--install` 钉住的是提权那一刻 App 目录里的 `veyl.exe`；同用户攻击者若能在 UAC 批准前替换它，钉住的也会是替换后的字节。这是 W6「提权安装器执行用户可写目录文件」问题的一部分，本方案不解决。
 - 无发布者身份：只能证明“字节与安装时一致”，不能证明是谁构建的。
 - 多用户/版本偏差：服务与钉住值全机共享，App 是 per-user；不同用户装不同版本会互相触发「需要更新」（与现有共享服务限制同类，接受）。
@@ -102,8 +110,8 @@
 ## 5. 失败模式与日志
 
 - `--install`：`install-client-pin ok|failed`（含来源路径与短哈希前缀）。
-- 服务端：`拒绝客户端：客户端哈希与安装时钉住的值不符` / `客户端哈希未钉住`（不打印完整哈希与路径）。
-- 对外错误码不变：`peer_unverified`（界面沿用现有文案）。
+- 服务端：`拒绝客户端：客户端哈希与安装时钉住的值不符` / `客户端哈希未钉住`（不打印完整哈希与钉住文件路径；客户端镜像路径沿用既有拒绝日志）。
+- 对外错误码不变：服务端拒绝在客户端表现为 `transport_error`（连上后被断开），不是 `peer_unverified`（后者仍是客户端校验服务端失败的本地码）。
 - 回滚：钉住写入失败按安装失败处理（exit 3），避免服务起来却谁也连不上。
 
 ## 6. 迁移与兼容
@@ -119,7 +127,8 @@
 
 - 钉住文件格式解析（合法/缺失/错误 hex/多余内容）；
 - `state` 目录 ACL 创建与校验；
-- stale 判定的纯函数（与文件哈希解耦）。
+- stale 判定的纯函数（与文件哈希解耦）；
+- 进程级缓存纯逻辑：键命中/失配、容量清空、锁中毒与缺创建时间的降级。
 
 机器：
 
@@ -128,7 +137,7 @@
 3. 更新 App（新哈希）但不更新服务 → 设置页「需要更新」→ 更新后连接恢复；
 4. 删除 `state/client.sha256` → 连接被拒 + 「需要更新」；
 5. 普通用户可读钉住文件、不可写；
-6. 连续 Status/Start 调用延迟可接受；超预算则启用文件身份缓存。
+6. 连续 Status/Start 调用延迟可接受；同一客户端进程的重复连接命中进程级缓存（§3.4）。
 
 macOS 回归：CI `cargo check`（XPC 路径未动）。
 
@@ -136,15 +145,24 @@ macOS 回归：CI `cargo check`（XPC 路径未动）。
 
 1. **钉住文件目录**：新建 `%ProgramData%\Veyl\state`，ACL 与 `logs` 同级（SYSTEM/Administrators 全控，Users 只读）。不复用 `logs`。
 2. **哈希时机**：每次连接都对客户端镜像计算 SHA-256；先实测 Status/Start 的延迟，若超出预算再引入「volume serial + file index + size + mtime」缓存（替换文件会产生新 file index）。
+   - 2026-12-02 修订：改为进程级缓存，键 (pid, 创建时间, 镜像路径, 钉住值)；文件身份缓存未采用。
 3. **Authenticode**：Windows 通道鉴权停用验签；`check_signature` / `verify_authenticode` 与 `VEYL_WIN_CERT_THUMBPRINTS` / `VEYL_WIN_PUBLISHER` 相关代码保留（标注 W6 备用，允许 dead_code），不删除。
 4. **多用户版本偏差**：接受现状，与「服务/数据目录全机共享」的既有取舍一致；不额外加策略。
 
-## 9. 实现涉及文件（下一批）
+## 9. 实现涉及文件（本批已落地）
 
-- `crates/veyl-tun/src/windows/peer.rs`（哈希校验替换签名校验）
-- `crates/veyl-tun/src/windows/acl.rs`（新增 `state` 目录）
-- `src-tauri/src/bin/veyl-service/install.rs`（写入钉住值）
+- `crates/veyl-tun/src/windows/peer.rs`（哈希校验替换签名校验；Authenticode 代码保留供 W6）
+- `crates/veyl-tun/src/windows/acl.rs`（新增 `state` 目录与 `create_private_dir`）
+- `src-tauri/src/bin/veyl-service/install.rs`（写入钉住值；移除安装器管道探活）
 - `src-tauri/src/bin/veyl-service/plan.rs`（路径/格式/测试）
 - `src-tauri/src/tun_service.rs`（stale 判定）
-- 可能：`crates/veyl-tun/src/identity.rs`、`src-tauri/build.rs`（清理停用的 cert pin 字段）
-- 文档/契约：`docs/contracts/tun-backend.md`（对端认证一节）加 Windows 注记
+- 文档/契约：`docs/contracts/tun-backend.md`（对端认证一节）后续补 Windows 注记
+
+## 10. 机器级验证（2026-12-02）
+
+- `--install` 输出 `[5/8] 钉住客户端哈希 … 完成（16db72d278c9…）`；`state/client.sha256` 内容为 `v1 16db72d2…`，与安装后的 `veyl.exe` SHA-256 完全一致。
+- 新服务启动后 `service.log` 持续记录 `接受客户端 … image=D:\Users\A\AppData\Local\Veyl\veyl.exe 签名=<hash-pin>`，不再出现 Authenticode 拒绝。
+- 运行时与规则集同时就位：`sing-box` 从 `%ProgramData%\Veyl\runtime\8f30682e…\sing-box.exe` 启动；`rules` 2240 项。
+- 连接成功：`tun0`（sing-tun Tunnel）Up；App 日志 `TUN 已连接 pid=3636`，托盘 `Connected`；出口 IP 已变为节点地址。
+- 状态轮询不再重复哈希：状态连接来自同一 `veyl.exe` 进程，首次连接流式哈希一次（约 0.1–0.3 s）后命中进程级缓存（§3.4），之后每 6 秒的轮询不再读取约 57 MB 镜像；重装/升级改变钉住值（进程运行期间替换镜像本身不改变钉住值），旧条目自动失效。
+- 旧测试二进制（`veyl_tun-*.exe`）在 19:17 的拒绝属于更新前的旧服务，与本实现无关。

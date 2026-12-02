@@ -1,18 +1,25 @@
 //! 对端认证（`docs/contracts/tun-backend.md` §5.4）。
 //!
 //! 顺序固定：`GetNamedPipeClientProcessId` → `OpenProcess` 并**持有句柄到会话结束**
-//! → `QueryFullProcessImageNameW` → `WinVerifyTrust` 校验发布者 / 证书指纹。
+//! → `QueryFullProcessImageNameW` → 与安装时钉住的客户端 SHA-256 比对。
+//!
+//! 哈希钉住（`docs/windows-channel-auth-hash.md`）：`--install` 把 sidecar 同目录
+//! `veyl.exe` 的 SHA-256 写进 `%ProgramData%\Veyl\state\client.sha256`；服务端
+//! 对客户端镜像流式算 SHA-256，结果按进程身份缓存（同一进程只算一次），不符
+//! 即断开。Authenticode 验签（`check_signature` / `verify_authenticode`）
+//! **当前不参与**通道鉴权，连同证书指纹/发布者相关代码保留给 W6，标注 `dead_code`。
 //!
 //! **客户端路径只写日志，不参与准入**。应用是 per-user 安装，路径限制会拒掉
-//! 我们自己的 App；信任根是「谁签名谁可信」。路径白名单只约束服务自己
+//! 我们自己的 App；信任根是「字节与安装时一致」。路径白名单只约束服务自己
 //! 执行或加载的文件（`sing-box.exe` / `wintun.dll` / 规则 / staging），见 `harden_process`。
 //!
 //! 任何一步失败都断开，**不读请求体**，也不回错误明细。
 
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND};
 use windows_sys::Win32::Security::Cryptography::{
     CertGetCertificateContextProperty, CertGetNameStringW, CERT_CONTEXT,
     CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_SHA1_HASH_PROP_ID,
@@ -28,15 +35,12 @@ use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-/// 允许的证书指纹 / 发布者由各 APP 的 build script 算好后随身份注入
-/// （[`crate::identity`]）。
-///
-/// 开发开关（`win_allow_unsigned_dev`）：允许未签名客户端连接，**默认关闭、
-/// 只在 debug 构建生效**；发布构建即使设置也无效。每次放行都会写 warn 日志。
-
+/// 对端身份信息。Windows 通道当前用哈希钉住：`subject` 固定为
+/// `<hash-pin>`，`thumbprint` 为空，`debug_relaxation` 恒为 `None`。
+/// 证书字段保留给 W6 的 Authenticode 备用实现（`check_signature`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureInfo {
     pub subject: String,
@@ -103,7 +107,7 @@ impl std::fmt::Display for PeerError {
                 write!(f, "客户端签名校验失败：{image}：{reason}")
             }
             PeerError::Policy { image, reason } => {
-                write!(f, "客户端签名者不被允许：{image}：{reason}")
+                write!(f, "客户端不被允许：{image}：{reason}")
             }
         }
     }
@@ -154,7 +158,7 @@ pub fn verify(pipe: HANDLE) -> Result<PeerSession, PeerError> {
     let process = ProcessHandle(process);
 
     let image = query_image(process.0, pid)?;
-    let signature = check_signature(&image, Path::new(&image))?;
+    let signature = check_client_hash(process.0, pid, &image)?;
 
     Ok(PeerSession {
         info: PeerInfo {
@@ -178,6 +182,183 @@ fn query_image(process: HANDLE, pid: u32) -> Result<String, PeerError> {
     Ok(super::from_wide(&buffer[..length as usize]))
 }
 
+/// 客户端镜像必须与安装时钉住的 SHA-256 一致
+/// （`docs/windows-channel-auth-hash.md` §3.4）。
+///
+/// 哈希结果按进程身份缓存：进程运行期间 Windows 锁定镜像文件，同一进程的
+/// 字节不会变，算过一次即可。缓存键带 pid、创建时间、镜像路径与钉住值：
+/// PID 复用会带来不同的创建时间，重装/升级改变钉住值，都会让旧条目不再命中。
+///
+/// 失败原因不含完整哈希与路径，对外只给通用文案（契约 §1.1）；
+/// 路径本身只出现在 `PeerError` 现有的 `image` 字段里。
+fn check_client_hash(process: HANDLE, pid: u32, image: &str) -> Result<SignatureInfo, PeerError> {
+    let policy = |reason: &str| PeerError::Policy {
+        image: image.to_string(),
+        reason: reason.to_string(),
+    };
+
+    let pinned = std::fs::read_to_string(client_pin_path())
+        .ok()
+        .and_then(|text| parse_client_pin(&text))
+        .ok_or_else(|| policy("客户端哈希未钉住（请重新安装服务）"))?;
+
+    // 取不到创建时间时键为 None：跳过缓存，照常哈希。
+    let key = cache_key(pid, process_creation_time(process), image, &pinned);
+    if key.as_ref().is_some_and(cache_lookup) {
+        return Ok(hash_pin_signature());
+    }
+
+    let actual = file_sha256_hex(Path::new(image))
+        .map_err(|_| policy("读取客户端镜像失败，无法校验哈希"))?;
+
+    if actual != pinned {
+        return Err(policy("客户端哈希与安装时钉住的值不符"));
+    }
+
+    // 只在成功后写缓存；被拒绝的镜像不得进入。
+    if let Some(key) = key {
+        cache_store(key);
+    }
+
+    Ok(hash_pin_signature())
+}
+
+fn hash_pin_signature() -> SignatureInfo {
+    SignatureInfo {
+        subject: "<hash-pin>".into(),
+        thumbprint: String::new(),
+        debug_relaxation: None,
+    }
+}
+
+/// 进程级哈希缓存键。同一进程运行期间镜像字节不变，`(pid, 创建时间)` 即可
+/// 代表「算过的那个进程」；镜像路径与钉住值一并参与，消除 pid 复用与
+/// 重装/升级后的旧条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CacheKey {
+    pid: u32,
+    created: u64,
+    image: String,
+    pinned: String,
+}
+
+/// App 通常只有一个客户端进程；超过容量就整体清空，不做逐条淘汰。
+const CACHE_CAPACITY: usize = 16;
+
+/// 全局缓存。锁中毒一律按 miss 处理：只失去加速，校验照常执行。
+static CACHE: OnceLock<Mutex<Vec<CacheKey>>> = OnceLock::new();
+
+fn cache_lookup(key: &CacheKey) -> bool {
+    cache_lookup_in(cache(), key)
+}
+
+fn cache_store(key: CacheKey) {
+    cache_store_in(cache(), key);
+}
+
+fn cache() -> &'static Mutex<Vec<CacheKey>> {
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 缓存操作拆成接收 `&Mutex` 的纯逻辑，便于单测（含锁中毒降级）。
+fn cache_lookup_in(cache: &Mutex<Vec<CacheKey>>, key: &CacheKey) -> bool {
+    match cache.lock() {
+        Ok(entries) => entries.contains(key),
+        Err(_) => false,
+    }
+}
+
+fn cache_store_in(cache: &Mutex<Vec<CacheKey>>, key: CacheKey) {
+    let Ok(mut entries) = cache.lock() else {
+        return;
+    };
+    if entries.len() >= CACHE_CAPACITY {
+        entries.clear();
+    }
+    entries.push(key);
+}
+
+/// `created` 缺失（`GetProcessTimes` 失败）时返回 None，跳过缓存。
+fn cache_key(pid: u32, created: Option<u64>, image: &str, pinned: &str) -> Option<CacheKey> {
+    Some(CacheKey {
+        pid,
+        created: created?,
+        image: image.to_string(),
+        pinned: pinned.to_string(),
+    })
+}
+
+/// 取进程创建时间（FILETIME 高低 32 位拼成 u64）。句柄就是 `verify` 里
+/// `OpenProcess` 拿到的那个，不再按 pid 二次打开。
+fn process_creation_time(process: HANDLE) -> Option<u64> {
+    let mut creation: FILETIME = unsafe { std::mem::zeroed() };
+    let mut exit: FILETIME = unsafe { std::mem::zeroed() };
+    let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    let mut user: FILETIME = unsafe { std::mem::zeroed() };
+    if unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return None;
+    }
+    Some(((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64)
+}
+
+/// 钉住文件：`%ProgramData%\Veyl\state\client.sha256`（安装器写入）。
+fn client_pin_path() -> std::path::PathBuf {
+    super::program_data_dir()
+        .join("state")
+        .join("client.sha256")
+}
+
+/// 严格解析钉住文件：只接受单行 `v1 <64 位 hex>`（可带一个结尾换行），
+/// 大小写均可、返回小写 hex；缺失前缀 / 长度不符 / 非 hex / 多余行 → `None`。
+fn parse_client_pin(text: &str) -> Option<String> {
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    if line.contains('\n') || line.contains('\r') {
+        return None;
+    }
+    let hash = line.strip_prefix("v1 ")?;
+    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hash.to_ascii_lowercase())
+}
+
+/// 流式计算镜像文件的 SHA-256（64 KiB 缓冲），返回小写 hex。
+///
+/// `veyl.exe` 约 57 MB；只在进程级缓存未命中时计算（设计稿 §3.4）。
+fn file_sha256_hex(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+
+    use sha2::{Digest, Sha256};
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// W6 备用：Authenticode 对端验签。Windows 通道鉴权已改用哈希钉住
+// （`docs/windows-channel-auth-hash.md` §3.6），以下整组函数当前不参与判定，
+// 与 `VEYL_WIN_CERT_THUMBPRINTS` / `VEYL_WIN_PUBLISHER` 一起保留，供 W6
+// （提权安装器执行用户可写目录文件）复用；不要删除。
+// ---------------------------------------------------------------------------
+
+/// Authenticode 验签 + 可选证书指纹/发布者钉住。**当前 dead_code（W6 备用）。**
+///
+/// 开发开关（`veyl_tun::identity` 的 `win_allow_unsigned_dev`）：允许未签名
+/// 客户端连接，默认关闭、只在 debug 构建生效；发布构建即使设置也无效。
+#[allow(dead_code)]
 fn check_signature(image: &str, path: &Path) -> Result<SignatureInfo, PeerError> {
     let pins = crate::identity::win_cert_thumbprints().unwrap_or_default();
     // 证书的 simple display name 通常只有 CN 的值（不含 "CN="），两种写法都接受。
@@ -245,18 +426,21 @@ fn check_signature(image: &str, path: &Path) -> Result<SignatureInfo, PeerError>
     Ok(info)
 }
 
+#[allow(dead_code)] // W6 备用（见上方 Authenticode 注释）。
 fn normalize_publisher(value: &str) -> &str {
     let trimmed = value.trim();
     let trimmed = trimmed.strip_prefix("CN=").unwrap_or(trimmed);
     trimmed.trim_matches('"').trim()
 }
 
+#[allow(dead_code)] // W6 备用（见上方 Authenticode 注释）。
 fn dev_unsigned_enabled() -> bool {
     crate::identity::win_allow_unsigned_dev()
         .map(|value| value.trim().to_ascii_lowercase())
         .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes"))
 }
 
+#[allow(dead_code)] // W6 备用（见上方 Authenticode 注释）。
 fn verify_authenticode(path: &Path) -> Result<SignatureInfo, String> {
     let path_wide = super::wide(&path.to_string_lossy());
 
@@ -307,6 +491,7 @@ fn verify_authenticode(path: &Path) -> Result<SignatureInfo, String> {
     extracted
 }
 
+#[allow(dead_code)] // W6 备用（见上方 Authenticode 注释）。
 fn close_state(window: HWND, action: &mut windows_sys::core::GUID, data: &mut WINTRUST_DATA) {
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe {
@@ -314,6 +499,7 @@ fn close_state(window: HWND, action: &mut windows_sys::core::GUID, data: &mut WI
     }
 }
 
+#[allow(dead_code)] // W6 备用（见上方 Authenticode 注释）。
 unsafe fn extract_signer(state: HANDLE) -> Result<SignatureInfo, String> {
     if state.is_null() {
         return Err("WinVerifyTrust 没有返回状态句柄".into());
@@ -343,6 +529,7 @@ unsafe fn extract_signer(state: HANDLE) -> Result<SignatureInfo, String> {
     })
 }
 
+#[allow(dead_code)] // W6 备用（见上方 Authenticode 注释）。
 unsafe fn cert_subject(context: *const CERT_CONTEXT) -> String {
     let length = unsafe {
         CertGetNameStringW(
@@ -374,6 +561,7 @@ unsafe fn cert_subject(context: *const CERT_CONTEXT) -> String {
     super::from_wide(&buffer)
 }
 
+#[allow(dead_code)] // W6 备用（见上方 Authenticode 注释）。
 unsafe fn cert_thumbprint(context: *const CERT_CONTEXT) -> String {
     let mut length = 0u32;
     unsafe {
@@ -404,4 +592,157 @@ unsafe fn cert_thumbprint(context: *const CERT_CONTEXT) -> String {
         .take(length as usize)
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::{
+        cache_key, cache_lookup_in, cache_store_in, parse_client_pin, CacheKey, CACHE_CAPACITY,
+    };
+
+    fn hash() -> String {
+        "ab".repeat(32)
+    }
+
+    /// 合法：`v1 <64 hex>`，大写返回小写；writer 的结尾换行可有可无。
+    #[test]
+    fn a_well_formed_pin_parses_and_normalizes_to_lowercase() {
+        let lower = hash();
+        assert_eq!(
+            parse_client_pin(&format!("v1 {lower}\n")).as_deref(),
+            Some(lower.as_str())
+        );
+        assert_eq!(
+            parse_client_pin(&format!("v1 {}\n", lower.to_uppercase())).as_deref(),
+            Some(lower.as_str())
+        );
+        assert_eq!(
+            parse_client_pin(&format!("v1 {lower}")).as_deref(),
+            Some(lower.as_str())
+        );
+    }
+
+    /// 严格解析：前缀、长度、hex、多余行、CRLF、行列空白一律拒绝。
+    #[test]
+    fn malformed_pins_are_refused() {
+        let lower = hash();
+        for bad in [
+            String::new(),
+            lower.clone(),
+            format!("v1 {lower}\r\n"),
+            format!("v2 {lower}\n"),
+            format!("v1{} \n", lower),
+            format!("v1  {lower}\n"),
+            format!("v1 {}\n", "ab".repeat(31)),
+            format!("v1 {}\n", "ab".repeat(33)),
+            format!("v1 {}\n", "zz".repeat(32)),
+            format!("v1 {lower}\nv1 {lower}\n"),
+            format!("v1 {lower}\n\n"),
+            format!("v1 {lower} \n"),
+            format!(" v1 {lower}\n"),
+        ] {
+            assert_eq!(parse_client_pin(&bad), None, "{bad:?} 必须被拒绝");
+        }
+    }
+
+    fn key(pid: u32, created: u64, image: &str, pinned: &str) -> CacheKey {
+        CacheKey {
+            pid,
+            created,
+            image: image.into(),
+            pinned: pinned.into(),
+        }
+    }
+
+    /// 同键命中；pid / 创建时间 / 镜像路径 / 钉住值任一不同都必须 miss。
+    #[test]
+    fn the_cache_hits_only_the_exact_process_identity() {
+        let cache = Mutex::new(Vec::new());
+        let pinned = hash();
+        let base = key(4321, 133_000_000_000_000_000, r"C:\Veyl\veyl.exe", &pinned);
+
+        assert!(!cache_lookup_in(&cache, &base), "空缓存必须 miss");
+        cache_store_in(&cache, base.clone());
+        assert!(cache_lookup_in(&cache, &base), "同键必须命中");
+
+        for other in [
+            // 另一个进程。
+            key(4322, base.created, &base.image, &base.pinned),
+            // pid 相同、创建时间不同：pid 被复用。
+            key(
+                base.pid,
+                base.created.wrapping_add(1),
+                &base.image,
+                &base.pinned,
+            ),
+            // 镜像路径不同。
+            key(base.pid, base.created, r"C:\Other\veyl.exe", &base.pinned),
+            // 钉住值不同：重装/升级后旧条目不得命中。
+            key(base.pid, base.created, &base.image, &"cd".repeat(32)),
+        ] {
+            assert!(!cache_lookup_in(&cache, &other), "{other:?} 不得命中");
+        }
+    }
+
+    /// 容量以内逐条保留；再插一条超出容量即整体清空。
+    #[test]
+    fn the_cache_clears_itself_once_full() {
+        let cache = Mutex::new(Vec::new());
+        let pinned = hash();
+        let keys: Vec<CacheKey> = (0..CACHE_CAPACITY as u32)
+            .map(|pid| key(pid, 1, r"C:\Veyl\veyl.exe", &pinned))
+            .collect();
+        for key in &keys {
+            cache_store_in(&cache, key.clone());
+        }
+        assert!(
+            keys.iter().all(|key| cache_lookup_in(&cache, key)),
+            "容量以内必须全部保留"
+        );
+
+        let overflow = key(9999, 2, r"C:\Veyl\veyl.exe", &pinned);
+        cache_store_in(&cache, overflow.clone());
+        assert!(cache_lookup_in(&cache, &overflow), "新条目必须写入");
+        assert!(
+            keys.iter().all(|key| !cache_lookup_in(&cache, key)),
+            "超出容量必须整体清空"
+        );
+    }
+
+    /// 取不到进程创建时间就不构造键：跳过缓存（照常哈希）。
+    #[test]
+    fn a_missing_creation_time_skips_the_cache() {
+        assert_eq!(cache_key(4321, None, r"C:\Veyl\veyl.exe", &hash()), None);
+        assert!(cache_key(4321, Some(1), r"C:\Veyl\veyl.exe", &hash()).is_some());
+    }
+
+    /// 锁中毒：查询按 miss、写入直接放弃——只降速，不放松校验。
+    #[test]
+    fn a_poisoned_lock_degrades_to_miss() {
+        let cache = Mutex::new(Vec::new());
+        let base = key(4321, 1, r"C:\Veyl\veyl.exe", &hash());
+        cache_store_in(&cache, base.clone());
+        assert!(cache_lookup_in(&cache, &base));
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = cache.lock().expect("首次加锁不会中毒");
+            panic!("故意让缓存锁中毒");
+        }));
+        assert!(panicked.is_err());
+
+        assert!(!cache_lookup_in(&cache, &base), "锁中毒必须按 miss 处理");
+        let extra = key(4322, 2, r"C:\Veyl\veyl.exe", &hash());
+        cache_store_in(&cache, extra.clone());
+        assert!(!cache_lookup_in(&cache, &extra), "中毒后写入必须放弃");
+
+        // 直接检查锁内的 Vec：确认是「放弃写入」，而不是「写进去但查不到」。
+        let entries = match cache.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        assert_eq!(entries.len(), 1, "中毒后不得写入新条目");
+        assert!(!entries.contains(&extra), "extra 不得进入缓存");
+    }
 }
