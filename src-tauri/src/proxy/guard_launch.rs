@@ -5,8 +5,10 @@
 //! 不再回退到开发者证书名。
 //!
 //! 每次 `enable()` 调一次：先迁移旧版写在 `~/Library/LaunchAgents` 的任务，
-//! 再注册（幂等），最后 `kickstart` 拉起看门狗。任何失败都只回报给调用方
-//! 记日志，不阻断代理连接。
+//! 再注册（幂等），最后 `kickstart -k` 重启看门狗。`-k` 是必须的：切渠道时
+//! 旧看门狗可能还活着并持有另一份 `proxy-lease.lock`，不重启会继续按旧目录
+//! 判活、把新渠道刚设好的系统代理还原掉。任何失败都只回报给调用方记日志，
+//! 不阻断代理连接。
 
 use std::path::{Path, PathBuf};
 
@@ -91,12 +93,12 @@ pub fn ensure_running() -> Result<(), String> {
 
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let output = Command::new("/bin/launchctl")
-        .args(["kickstart", &format!("{domain}/{LABEL}")])
+        .args(["kickstart", "-k", &format!("{domain}/{LABEL}")])
         .output()
-        .map_err(|e| format!("执行 launchctl kickstart 失败：{e}"))?;
+        .map_err(|e| format!("执行 launchctl kickstart -k 失败：{e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "launchctl kickstart 未成功：{}",
+            "launchctl kickstart -k 未成功：{}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }

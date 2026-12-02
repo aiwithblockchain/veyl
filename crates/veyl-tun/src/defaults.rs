@@ -37,4 +37,36 @@ pub const TUN_ADDRESS_WINDOWS: &str = "198.18.0.1/15";
 pub const HELPER_BINARY_NAME: &str = "veyl-helper";
 
 /// 家目录下的数据目录名。
-pub const DATA_DIR_NAME: &str = ".veyl";
+///
+/// debug 构建与 `dev-channel` 发布构建都连 dev，用独立目录：dev 的登录令牌、
+/// 设备身份、节点与配置不能带进正式包，正式包的本机状态也不能被测试包复用。
+pub const fn data_dir_name() -> &'static str {
+    data_dir_name_for(cfg!(debug_assertions) || cfg!(feature = "dev-channel"))
+}
+
+/// 纯函数，便于两个分支都被测试覆盖。
+pub const fn data_dir_name_for(dev: bool) -> &'static str {
+    if dev {
+        ".veyl-dev"
+    } else {
+        ".veyl"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_and_release_use_different_data_dirs() {
+        assert_eq!(data_dir_name_for(true), ".veyl-dev");
+        assert_eq!(data_dir_name_for(false), ".veyl");
+        assert_ne!(data_dir_name_for(true), data_dir_name_for(false));
+    }
+
+    #[test]
+    fn the_build_picks_the_matching_default() {
+        let dev = cfg!(debug_assertions) || cfg!(feature = "dev-channel");
+        assert_eq!(data_dir_name(), data_dir_name_for(dev));
+    }
+}

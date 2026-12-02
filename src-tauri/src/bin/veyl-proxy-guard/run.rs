@@ -108,7 +108,7 @@ pub fn run() {
     let home = match std::env::var_os("HOME") {
         Some(home) => home,
         None => {
-            eprintln!("veyl-proxy-guard: HOME 未设置，无法定位 ~/.veyl");
+            eprintln!("veyl-proxy-guard: HOME 未设置，无法定位数据目录（.veyl 或 .veyl-dev）");
             return;
         }
     };

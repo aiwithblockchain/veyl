@@ -28,7 +28,8 @@ runtime-selftest = []
 service-bin = []
 # 自动升级端点编译期定死（见 src/update/mod.rs）：打开时连 dev 清单，
 # 只允许发布脚本为 dev 验证包启用；正式发行物不启用。
-dev-channel = []
+# 同时透传给 veyl-tun：数据目录也按它切到 .veyl-dev。
+dev-channel = ["veyl-tun/dev-channel"]
 
 [[bin]]
 name = "veyl-runtime-selftest"

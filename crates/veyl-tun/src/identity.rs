@@ -25,7 +25,7 @@ pub struct Identity {
     pub helper_version: &'static str,
     /// 产品显示名，用于 helper 的用户可见文案。
     pub app_display_name: &'static str,
-    /// 家目录下的数据目录名（`.veyl` / `.veyl-cli`），helper 日志写在这里。
+    /// 家目录下的数据目录名（`.veyl` / `.veyl-dev` / `.veyl-cli`），helper 日志写在这里。
     pub data_dir_name: &'static str,
     /// DNS 转发器绑定的回环地址。两套 APP 同时接管时不能都占 53 端口。
     pub dns_forwarder_ip: &'static str,
@@ -115,7 +115,7 @@ mod test_fixture {
                 helper_binary_name: crate::defaults::HELPER_BINARY_NAME,
                 helper_version: "0.0.0-test",
                 app_display_name: "Veyl",
-                data_dir_name: crate::defaults::DATA_DIR_NAME,
+                data_dir_name: crate::defaults::data_dir_name(),
                 dns_forwarder_ip: "127.0.0.1",
                 pipe_name: crate::defaults::PIPE_NAME,
                 service_name: crate::defaults::SERVICE_NAME,

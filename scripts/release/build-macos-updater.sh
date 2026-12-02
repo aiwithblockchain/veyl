@@ -206,14 +206,31 @@ print(" ".join(names))
 PY
 )"
 
+if [ "$DEV_CHANNEL" -eq 1 ]; then
+  # 数据目录守卫：dev-channel 必须透传到 veyl-tun，否则 app 用 .veyl-dev、
+  # helper/看门狗用 .veyl。只有 release 构建能暴露（debug 的 debug_assertions
+  # 会把问题掩盖掉），所以放在发布脚本里当门禁；排在辅助二进制编译之前，
+  # 漏传时不用先白跑几轮 cargo build。
+  printf '\n[guard] dev-channel 数据目录 feature 透传检查\n'
+  (cd "$ROOT/src-tauri" && cargo test --release --features dev-channel --lib \
+    veyl_paths::tests::the_helper_crate_sees_the_same_channel -- --exact) \
+    || die "dev-channel 数据目录守卫失败：veyl-tun 没有收到 dev-channel feature"
+fi
+
 if [ -n "$EXTRA_BINS" ]; then
   printf '  辅助二进制：%s\n' "$EXTRA_BINS"
+  # dev-channel 必须同时传给辅助二进制：它们各算各的数据目录，漏传会让
+  # app 用 .veyl-dev、helper/看门狗用 .veyl，日志与代理恢复状态被拆到两处。
+  FEATURE_ARGS=()
+  if [ "$DEV_CHANNEL" -eq 1 ]; then
+    FEATURE_ARGS+=(--features dev-channel)
+  fi
   for extra_bin in $EXTRA_BINS; do
     # 自测二进制需要可选 feature（`runtime-selftest`），发布包不构建、不携带。
     if [ "$extra_bin" = "veyl-runtime-selftest" ]; then
       continue
     fi
-    (cd "$ROOT/src-tauri" && cargo build --release --bin "$extra_bin" --target "$TARGET_TRIPLE")
+    (cd "$ROOT/src-tauri" && cargo build --release --bin "$extra_bin" --target "$TARGET_TRIPLE" ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"})
   done
 fi
 

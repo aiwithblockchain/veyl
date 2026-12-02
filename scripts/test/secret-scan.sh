@@ -145,6 +145,7 @@ cb_seeds_path() {
   case "$line" in
     *"Application Support/Veyl/"*seeds.json*) return 0 ;;
     *"/.veyl/"*seeds.json*) return 0 ;;
+    *"/.veyl-dev/"*seeds.json*) return 0 ;;
   esac
   path="$(printf '%s\n' "$line" | grep -oE "$SEEDS_PATH_RE" | head -n1)"
   [ -n "$path" ] || return 0

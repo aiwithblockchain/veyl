@@ -2981,7 +2981,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// 用户目录日志：~/.veyl/helper-logs/{helper,sing-box}.log
+// 用户目录日志：<data_dir>/helper-logs/{helper,sing-box}.log（`.veyl` 或 `.veyl-dev`）
 //
 // helper 是 root，写用户目录必须防软链与替换：逐级 openat(O_DIRECTORY|O_NOFOLLOW)、
 // 校验属主与写权限，文件 O_CREAT|O_APPEND|O_NOFOLLOW + 0644。

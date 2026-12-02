@@ -3,7 +3,7 @@
 #
 # 用法：
 #   bash scripts/dev/update-keys.sh gen
-#       在 ~/.veyl/dev-keys/ 生成 Ed25519 私钥（0600），并打印构建时要设的
+#       在 ~/.veyl-dev/dev-keys/ 生成 Ed25519 私钥（0600），并打印构建时要设的
 #       VEYL_UPDATE_PUBKEYS。
 #   bash scripts/dev/update-keys.sh sign payload.json > envelope.json
 #       用该私钥签 payload.json，输出清单信封。
@@ -17,7 +17,7 @@
 
 set -euo pipefail
 
-KEY_DIR="${VEYL_UPDATE_KEY_DIR:-$HOME/.veyl/dev-keys}"
+KEY_DIR="${VEYL_UPDATE_KEY_DIR:-$HOME/.veyl-dev/dev-keys}"
 KEY="$KEY_DIR/updates.key"
 KEY_ID="${VEYL_UPDATE_KEY_ID:-dev}"
 

@@ -150,7 +150,7 @@ impl ProxyController {
         }
     }
 
-    /// 生产路径：租约与恢复报告落在 `~/.veyl`。
+    /// 生产路径：租约与恢复报告落在数据目录（`.veyl` 或 `.veyl-dev`）。
     pub fn with_lease(mut self, app_data_dir: impl Into<PathBuf>) -> Self {
         self.lease = Some(LeasePaths::in_dir(app_data_dir));
         self
