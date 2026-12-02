@@ -54,9 +54,9 @@
 		// 收款账户（stripe-account-switch.md）：personal | company。
 		// 当前用个人账户；EIN 到位、公司账户配好后改成 "company" 并重发即可切换。
 		"STRIPE_ACTIVE_ACCOUNT": "personal",
-		// 推荐奖励（referral-rewards.md §6）：默认关闭，上线时把 REFERRAL_ENABLED 置 "true"。
-		// 首充金额的 10%，双边各一份，单边封顶 $3，每个推荐人每月最多结算 10 次。
-		"REFERRAL_ENABLED": "false",
+		// 推荐奖励（referral-rewards.md §6）：2026-12-02 生产打开，供发布版实测。
+		// 全局止损仍在：每天 $100、每月 $1000（两笔之和）。
+		"REFERRAL_ENABLED": "true",
 		"REFERRAL_PERCENT": "10",
 		"REFERRAL_MAX_CENTS": "300",
 		"REFERRAL_MONTHLY_CAP": "10",
