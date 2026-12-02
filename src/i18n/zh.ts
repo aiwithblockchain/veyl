@@ -1030,7 +1030,7 @@ export const zh = {
   "referral.bind.label": "邀请码",
   "referral.bind.placeholder": "ref_xxxxxxxx",
   "referral.own.title": "我的邀请码",
-  "referral.own.hint": "好友在充值流程里填你的码，付款后你们各得 $0.30",
+  "referral.own.hint": "好友用你的码付款后，你得 $2.10（最低档 7 天），好友得 $0.30（最低档 1 天）",
   "referral.copy": "复制",
   "referral.copyAria": "复制邀请码",
   "referral.copied": "已复制",
@@ -1045,6 +1045,11 @@ export const zh = {
   "referral.bind.notEligible": "这个账号已经绑定过邀请码",
   "referral.bind.tooMany": "操作太频繁，稍后再试",
   "referral.bind.failed": "绑定没成功，稍后再试",
+  "referral.code.toggle": "有好友的邀请码？（可选）",
+  "referral.code.label": "邀请码",
+  "referral.code.placeholder": "ref_xxxxxxxx",
+  "referral.code.hint": "付款后你得 $0.30（最低档 1 天），好友得 $2.10（最低档 7 天）",
+  "referral.code.invalid": "邀请码无效，可去掉后继续付款",
 
   // 建机进度
   "progress.groupAria": "建机进度",

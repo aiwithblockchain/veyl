@@ -1085,7 +1085,7 @@ export const en: Record<MessageKey, string> = {
   "referral.bind.placeholder": "ref_xxxxxxxx",
   "referral.own.title": "My invite code",
   "referral.own.hint":
-    "When a friend enters your code at top-up, you each get $0.30 after they pay.",
+    "When a friend pays with your code, you get $2.10 (7 days on the cheapest plan) and they get $0.30 (1 day).",
   "referral.copy": "Copy",
   "referral.copyAria": "Copy invite code",
   "referral.copied": "Copied",
@@ -1100,6 +1100,13 @@ export const en: Record<MessageKey, string> = {
   "referral.bind.notEligible": "This account already has an invite code linked.",
   "referral.bind.tooMany": "Too many attempts. Try again later.",
   "referral.bind.failed": "Couldn't link the invite code. Try again later.",
+  "referral.code.toggle": "Have a friend's invite code? (optional)",
+  "referral.code.label": "Invite code",
+  "referral.code.placeholder": "ref_xxxxxxxx",
+  "referral.code.hint":
+    "After you pay, you get $0.30 (1 day on the cheapest plan) and your friend gets $2.10 (7 days).",
+  "referral.code.invalid":
+    "That invite code isn't valid. You can remove it and continue.",
 
   // Server setup progress
   "progress.groupAria": "Server setup progress",

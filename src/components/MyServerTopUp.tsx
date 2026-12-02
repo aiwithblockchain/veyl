@@ -9,7 +9,10 @@ import { t, useT } from "../i18n";
 
 interface Props {
   wallet: MyServerWallet | null;
-  onTopUp: (denominationCents: number) => Promise<MyServerTopup>;
+  onTopUp: (
+    denominationCents: number,
+    referralCode?: string,
+  ) => Promise<MyServerTopup>;
   /** 收银台已在外部浏览器打开：App 安排回焦时补刷余额；面板留在原地显示等待态。 */
   onCheckoutOpened: () => void;
   /** 外层充值区是否展开：收起后再展开回到「选择」态。 */
@@ -18,6 +21,8 @@ interface Props {
   invite?: ReactNode;
   /** 邀请码第一步：非空时整块替换「选择金额」档位区；何时显示由调用方管。 */
   inviteStep?: ReactNode;
+  /** 充值面板里的邀请码可选字段；只有显式传 true 才显示（缺省隐藏）。 */
+  inviteAvailable?: boolean;
 }
 
 /** 已在收银台打开、等余额变大的一单。 */
@@ -64,6 +69,7 @@ export function MyServerTopUp({
   open = true,
   invite,
   inviteStep,
+  inviteAvailable,
 }: Props) {
   const tr = useT();
   const [busyCents, setBusyCents] = useState<number | null>(null);
@@ -81,6 +87,10 @@ export function MyServerTopUp({
     cents: number;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  /** 邀请码可选字段：码只在内存里，收起面板即丢。 */
+  const [referralOpen, setReferralOpen] = useState(false);
+  const [referralCode, setReferralCode] = useState("");
+  const [referralInvalid, setReferralInvalid] = useState(false);
   const busyRef = useRef(false);
   const openRef = useRef(open);
   const customInputRef = useRef<HTMLInputElement>(null);
@@ -128,16 +138,21 @@ export function MyServerTopUp({
     setCustomOpen(false);
     setCustom("");
     setTouched(false);
+    setReferralOpen(false);
+    setReferralCode("");
+    setReferralInvalid(false);
   }, [open]);
 
-  const start = async (cents: number) => {
+  const start = async (cents: number, referralCodeArg?: string) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusyCents(cents);
     setNotice(null);
     setFailure(null);
+    setReferralInvalid(false);
     try {
-      const result = await onTopUp(cents);
+      const code = referralCodeArg?.trim() ?? "";
+      const result = code ? await onTopUp(cents, code) : await onTopUp(cents);
       // 收起后到达的响应整体丢弃：别把等待态写回已收起的面板。
       if (!openRef.current) return;
       if (result.checkout_url) {
@@ -158,7 +173,18 @@ export function MyServerTopUp({
       );
     } catch (err) {
       if (!openRef.current) return;
-      const details = toBridgeError(err).details;
+      const problem = toBridgeError(err);
+      const details = problem.details;
+      if (
+        problem.code === "INVALID_ARGUMENT" &&
+        details?.reason === "referral_code_invalid"
+      ) {
+        // 码错不关面板、不清输入：去掉码就能直接再点一次。
+        setCheckout(null);
+        setReferralOpen(true);
+        setReferralInvalid(true);
+        return;
+      }
       const raw = details?.checkout_url;
       const url = typeof raw === "string" && raw.startsWith("https://") ? raw : null;
       // 重开失败也回选择态，网格留着可重选，焦点落回网格。
@@ -261,7 +287,7 @@ export function MyServerTopUp({
                 className="myservers-topup__denom num"
                 disabled={busy}
                 aria-busy={busyCents === cents || undefined}
-                onClick={() => void start(cents)}
+                onClick={() => void start(cents, referralCode)}
               >
                 {wholeDollar(cents)}
               </button>
@@ -310,13 +336,62 @@ export function MyServerTopUp({
                   aria-busy={busyCents === customCents || undefined}
                   onClick={() => {
                     setTouched(true);
-                    if (customValid) void start(customCents);
+                    if (customValid) void start(customCents, referralCode);
                   }}
                 >
                   {customSubmitLabel}
                 </button>
               </div>
             </div>
+          ) : null}
+
+          {/* 邀请码可选字段：默认收起，码只随本次提交带走。 */}
+          {inviteAvailable === true ? (
+            <>
+              <button
+                type="button"
+                className="settings-link"
+                aria-expanded={referralOpen}
+                aria-controls={
+                  referralOpen ? "myservers-topup-referral" : undefined
+                }
+                onClick={() => setReferralOpen((value) => !value)}
+              >
+                {tr("referral.code.toggle")}
+              </button>
+              {referralOpen ? (
+                <div
+                  id="myservers-topup-referral"
+                  className="myservers-topup__custom"
+                >
+                  <div className="settings-input">
+                    <input
+                      type="text"
+                      value={referralCode}
+                      maxLength={32}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={tr("referral.code.placeholder")}
+                      aria-label={tr("referral.code.label")}
+                      readOnly={busy}
+                      onChange={(event) => {
+                        setReferralCode(event.target.value);
+                        setReferralInvalid(false);
+                      }}
+                    />
+                  </div>
+                  <p className="settings-note">{tr("referral.code.hint")}</p>
+                  {referralInvalid ? (
+                    <p
+                      className="settings-note settings-feedback--error"
+                      role="alert"
+                    >
+                      {tr("referral.code.invalid")}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
           ) : null}
 
           <p

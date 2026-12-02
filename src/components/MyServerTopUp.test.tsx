@@ -29,6 +29,7 @@ function renderPanel(
   onCheckoutOpened: () => void = () => {},
   wallet: MyServerWallet | null = WALLET,
   open = true,
+  inviteAvailable?: boolean,
 ) {
   return render(
     <MyServerTopUp
@@ -36,6 +37,7 @@ function renderPanel(
       open={open}
       onTopUp={onTopUp}
       onCheckoutOpened={onCheckoutOpened}
+      inviteAvailable={inviteAvailable}
     />,
   );
 }
@@ -506,5 +508,201 @@ describe("充值面板（账户弹层内嵌）", () => {
     expect(other.disabled).toBe(true);
     fireEvent.click(other);
     expect(screen.queryByLabelText("自定义金额")).toBeNull();
+  });
+
+  it("邀请码可选字段：默认收起，展开后才出现输入框与说明", () => {
+    renderPanel(undefined, undefined, WALLET, true, true);
+    const toggle = screen.getByRole("button", {
+      name: "有好友的邀请码？（可选）",
+    });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("textbox", { name: "邀请码" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "付款后你得 $0.30（最低档 1 天），好友得 $2.10（最低档 7 天）",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("填了邀请码：点档位时作为第二参传给 onTopUp（去掉首尾空白）", async () => {
+    const onTopUp = vi.fn(async (): Promise<MyServerTopup> => TOPUP);
+    renderPanel(onTopUp, () => {}, WALLET, true, true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "有好友的邀请码？（可选）" }),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: " ref_x " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+
+    await waitFor(() => expect(onTopUp).toHaveBeenCalledWith(600, "ref_x"));
+  });
+
+  it("没填邀请码：onTopUp 的第二参是 undefined", async () => {
+    const onTopUp = vi.fn(
+      async (_cents: number, _code?: string): Promise<MyServerTopup> => TOPUP,
+    );
+    renderPanel(onTopUp, () => {}, WALLET, true, true);
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    await waitFor(() => expect(onTopUp).toHaveBeenCalledTimes(1));
+    expect(onTopUp.mock.calls[0][1]).toBeUndefined();
+  });
+
+  it("inviteAvailable=false：邀请码整行不渲染", () => {
+    render(
+      <MyServerTopUp
+        wallet={WALLET}
+        open
+        onTopUp={async () => TOPUP}
+        onCheckoutOpened={() => {}}
+        inviteAvailable={false}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "有好友的邀请码？（可选）" }),
+    ).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
+  });
+
+  it("邀请码无效（400 referral_code_invalid）：就地报错、保留输入、面板不关", async () => {
+    const onTopUp = vi.fn(
+      async (_cents: number, _code?: string): Promise<MyServerTopup> => {
+        throw {
+          code: "INVALID_ARGUMENT",
+          message: "bad code",
+          details: { reason: "referral_code_invalid" },
+          retryable: false,
+        };
+      },
+    );
+    const onCheckoutOpened = vi.fn();
+    renderPanel(onTopUp, onCheckoutOpened, WALLET, true, true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "有好友的邀请码？（可选）" }),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_bad" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+
+    const error = await screen.findByText("邀请码无效，可去掉后继续付款");
+    expect(error.getAttribute("role")).toBe("alert");
+    expect(onCheckoutOpened).not.toHaveBeenCalled();
+    const input = screen.getByRole("textbox", {
+      name: "邀请码",
+    }) as HTMLInputElement;
+    expect(input.value).toBe("ref_bad");
+
+    // 去掉码可以直接再点；错误随输入清空。
+    fireEvent.change(input, { target: { value: "" } });
+    expect(screen.queryByText("邀请码无效，可去掉后继续付款")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    await waitFor(() => expect(onTopUp).toHaveBeenCalledTimes(2));
+    expect(onTopUp.mock.calls[1][1]).toBeUndefined();
+  });
+
+  it("自定义金额带邀请码：onTopUp 收到码", async () => {
+    const onTopUp = vi.fn(
+      async (_cents: number, _code?: string): Promise<MyServerTopup> => TOPUP,
+    );
+    renderPanel(onTopUp, () => {}, WALLET, true, true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "有好友的邀请码？（可选）" }),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_x" },
+    });
+    openCustom();
+    fireEvent.change(screen.getByLabelText("自定义金额"), {
+      target: { value: "36" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "充值 $36" }));
+
+    await waitFor(() => expect(onTopUp).toHaveBeenCalledWith(3600, "ref_x"));
+  });
+
+  it("收起面板：邀请码与错误一并清空", async () => {
+    const onTopUp = vi.fn(async (): Promise<MyServerTopup> => {
+      throw {
+        code: "INVALID_ARGUMENT",
+        message: "bad code",
+        details: { reason: "referral_code_invalid" },
+        retryable: false,
+      };
+    });
+    const view = renderPanel(onTopUp, () => {}, WALLET, true, true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "有好友的邀请码？（可选）" }),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_bad" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+    await screen.findByText("邀请码无效，可去掉后继续付款");
+
+    view.rerender(
+      <MyServerTopUp
+        wallet={WALLET}
+        open={false}
+        onTopUp={onTopUp}
+        onCheckoutOpened={() => {}}
+        inviteAvailable
+      />,
+    );
+    view.rerender(
+      <MyServerTopUp
+        wallet={WALLET}
+        open
+        onTopUp={onTopUp}
+        onCheckoutOpened={() => {}}
+        inviteAvailable
+      />,
+    );
+    const toggle = screen.getByRole("button", {
+      name: "有好友的邀请码？（可选）",
+    });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(
+      (screen.getByRole("textbox", {
+        name: "邀请码",
+      }) as HTMLInputElement).value,
+    ).toBe("");
+    expect(screen.queryByText("邀请码无效，可去掉后继续付款")).toBeNull();
+  });
+
+  it("邀请码无效时字段自动展开，错误可见", async () => {
+    const onTopUp = vi.fn(async (): Promise<MyServerTopup> => {
+      throw {
+        code: "INVALID_ARGUMENT",
+        message: "bad code",
+        details: { reason: "referral_code_invalid" },
+        retryable: false,
+      };
+    });
+    renderPanel(onTopUp, () => {}, WALLET, true, true);
+    const toggle = screen.getByRole("button", {
+      name: "有好友的邀请码？（可选）",
+    });
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_bad" },
+    });
+    // 收起后点档位：码还在状态里，随提交带走。
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "$6" }));
+
+    await screen.findByText("邀请码无效，可去掉后继续付款");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      (screen.getByRole("textbox", {
+        name: "邀请码",
+      }) as HTMLInputElement).value,
+    ).toBe("ref_bad");
   });
 });

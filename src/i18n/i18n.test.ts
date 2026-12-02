@@ -58,6 +58,17 @@ describe("字典", () => {
       expect(en[key], key).toContain("$0.30");
     }
   });
+
+  it("邀请奖励的金额顺序：填码人 $0.30 在前，码主 $2.10 在前", () => {
+    for (const dict of [zh, en]) {
+      const code = dict["referral.code.hint"];
+      expect(code.indexOf("$0.30")).toBeGreaterThanOrEqual(0);
+      expect(code.indexOf("$0.30")).toBeLessThan(code.indexOf("$2.10"));
+      const own = dict["referral.own.hint"];
+      expect(own.indexOf("$2.10")).toBeGreaterThanOrEqual(0);
+      expect(own.indexOf("$2.10")).toBeLessThan(own.indexOf("$0.30"));
+    }
+  });
 });
 
 describe("语言 store", () => {

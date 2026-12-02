@@ -168,7 +168,11 @@ describe("账户弹层", () => {
 
       expect(screen.getByText("我的邀请码")).toBeTruthy();
       expect(screen.getByText("ref_abc234de")).toBeTruthy();
-      expect(screen.getByText("好友在充值流程里填你的码，付款后你们各得 $0.30")).toBeTruthy();
+      expect(
+        screen.getByText(
+          "好友用你的码付款后，你得 $2.10（最低档 7 天），好友得 $0.30（最低档 1 天）",
+        ),
+      ).toBeTruthy();
 
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "复制邀请码" }));
