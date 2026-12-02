@@ -76,6 +76,8 @@ export function releasedBytes(server: ReleasedRow, cycleId: string, now: number)
   const settled = pick(server.ready_at) ?? pick(server.billing_anchor_at);
   // 建机阶段就能销（destroy 只拦 destroyed），而 `+1` 的预付天会让每一台「从未结算就被销毁」的
   // 机器白拿 monthly/28：造 28 台再立刻销毁 = 一个月的额度。没有结算记录就不该有额度。
+  // 上面的 paid_until 早退之后这一支已不可达（paid_until > 0 必然意味着结算写过 anchor），
+  // 保留作防御：数据被写脏时仍按「没结算就没额度」收口。
   if (destroyedAt !== null && settled === null) return 0;
   // `created_at` 同样要跳过 0：真落成 0 时锚点退到 end，只剩一天份额，不会变回整月。
   const anchor = settled ?? pick(server.created_at) ?? end;
