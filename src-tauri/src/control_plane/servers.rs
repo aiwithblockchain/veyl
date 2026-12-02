@@ -286,6 +286,10 @@ pub struct MyServerWallet {
     /// 界面据此不显示绑定入口。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub referral_bindable: Option<bool>,
+    /// 可绑定且从未有过付费充值（2.111.0）：首次充值才把邀请码做成步骤；
+    /// 旧控制面缺省，客户端只显示安静入口。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referral_invite_step: Option<bool>,
     /// 控制面不给时间，由 Host 补本地时间。
     #[serde(default)]
     pub updated_at: String,
