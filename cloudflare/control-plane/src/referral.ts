@@ -249,8 +249,8 @@ export async function settleReferral(
 
   const reward = config.rewardCents;
 
-  // 全局预算按「本次两笔之和」计；超限只跳过本次结算，settled_at 照写，
-  // 避免预算恢复后补发一笔更大的。
+  // 全局预算按「本次两笔之和」计；超限只跳过本次、不写 settled_at——
+  // 奖励已是固定 300 分，下次付款重试不会补发更大一笔。
   const needed = reward * 2;
   const [daySpent, monthSpent] = await Promise.all([
     sumReferralSpend(db, dayStartUtc(now)),
@@ -263,7 +263,6 @@ export async function settleReferral(
     console.warn(
       `[referral] budget_exceeded referee=${referee.id} day=${daySpent} month=${monthSpent} need=${needed}`,
     );
-    await markSettled(db, referee.id, now);
     return;
   }
 

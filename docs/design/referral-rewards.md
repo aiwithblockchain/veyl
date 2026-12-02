@@ -149,7 +149,7 @@ reward = REFERRAL_REWARD_CENTS              // 默认 300
 needed = reward * 2
 
 if (daySpent + needed > 日预算 || monthSpent + needed > 月预算) {
-  log('budget_exceeded'); markSettled(); return
+  log('budget_exceeded'); return          // 不写 settled_at：固定金额，下次付款重试
 }
 
 referrer = resolveTerminalAccount(referred_by)   // 沿 merged_into 走到底，可能为 null
@@ -163,6 +163,7 @@ markSettled()
 ```
 
 - 被推荐人那份先写；两笔都幂等；
+- **预算超限不写 `settled_at`**（2026-12-02 改）：奖励已固定，预算恢复后补发也不会「更大的」；跳过本次、下次付款重试，避免用户看到「各得 $0.30」却永久拿不到；
 - 推荐人解析失败或不可用：**只跳过推荐人那笔**，绝不继续解引用，照常写 `referral_settled_at` 并让 webhook 返回 2xx；
 - 并发结算：另一笔已写被推荐人那份时，以账本里的实际金额为准，推荐人拿同样多（现有实现保留）；
 - 已知失败（`missing_account` / `unavailable` 等）只记日志、跳过并照常收尾；只有 D1 真抛异常才上抛 5xx 让 Stripe 重投。
@@ -231,7 +232,7 @@ markSettled()
 #### 7.3.1 充值流程内的邀请码（`AccountSurface.tsx` 的充值面板）
 
 - 点 `Top up` 打开面板后，若 `wallet.referral_bindable === true`，面板第一行是「有邀请码？」+ 输入框 + 「绑定」按钮，下方一行 12px 说明；**可以跳过**，不阻断充值；
-- 提交后就地显示结果：`bound` →「已绑定，付款后你和好友各得 $0.30」；`invalid` →「邀请码无效」；`not_eligible` →「这个账号已经绑定过邀请码」；429 →「操作太频繁，稍后再试」；
+- 提交后就地显示结果：`bound` →「已绑定邀请码，双方各得 $0.30」；`invalid` →「邀请码无效」；`not_eligible` →「这个账号已经绑定过邀请码」；429 →「操作太频繁，稍后再试」；
 - 绑定成功后本次会话内收起输入区，只留成功一行；钱包刷新把它变成 false 时，**成功提示不能被刷新吃掉**（结果行不受 `referral_bindable` 约束）；
 - 换账户 / 登出时清空表单与结果。
 
@@ -251,7 +252,7 @@ markSettled()
 |---|---|---|
 | `referral.bind.toggle` | 有邀请码？（可跳过） | Have an invite code? (optional) |
 | `referral.bind.submit` | 绑定 | Bind |
-| `referral.bind.bound` | 已绑定，付款后你和好友各得 $0.30 | Linked. After you pay, you and your friend each get $0.30. |
+| `referral.bind.bound` | 已绑定邀请码，双方各得 $0.30 | Invite code linked — you each get $0.30. |
 | `referral.bind.invalid` | 邀请码无效 | That invite code isn't valid. |
 | `referral.bind.notEligible` | 这个账号已经绑定过邀请码 | This account already has an invite code linked. |
 | `referral.bind.tooMany` | 操作太频繁，稍后再试 | Too many attempts. Try again later. |
@@ -271,7 +272,7 @@ markSettled()
 | 码被猜中 | 码空间 32⁸，且限流（IP 30/h、账户 10/h）只为防刷日志 |
 | 开关失效 | `REFERRAL_ENABLED` 默认关闭；关闭时绑定与发奖都短路 |
 | 用匿名 device 账户当推荐人 | 推荐码只对邮箱账户生成 |
-| 预算被刷爆 | 全局日/月预算（默认 $100 / $1000），超限只跳过本次、不重试 |
+| 预算被刷爆 | 全局日/月预算（默认 $100 / $1000），超限只跳过本次、不写 `settled_at`，下次付款重试 |
 
 **单笔账**（最低档 $6 首充、毛利约 50%）：
 
@@ -301,7 +302,7 @@ markSettled()
 8. 充值 $500 → 仍是 300 分（不随金额）；
 9. 已绑定的账号再次绑定 → `not_eligible`；
 10. 绑定后未付款 → 不结算；下次付款时结算一次且只一次；
-11. 预算超限 → 跳过本次、写 `settled_at`、记日志；
+11. 预算超限 → 跳过本次、不写 `settled_at`、记日志；预算恢复后的下一次付款成功发放且只发一次；
 12. 匿名 device 账户调用绑定 → `not_eligible`；
 13. IP 第 31 次 / 账户第 11 次 → 429 `bind_rate_limited`；
 14. 绑定与结算并发 → 两种交错都只有一种结果（绑定先落则发奖，结算先落则不绑定）；

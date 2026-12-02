@@ -410,7 +410,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     }
   });
 
-  it("预算超限（日 / 月）：双方都不发、settled_at 照写并记日志", async () => {
+  it("预算超限（日 / 月）：双方都不发、不写 settled_at，只记日志", async () => {
     for (const overrides of [
       { REFERRAL_DAILY_BUDGET_CENTS: "100" },
       { REFERRAL_MONTHLY_BUDGET_CENTS: "100" },
@@ -423,7 +423,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
         await settleReferral(referralEnv(db, overrides), "acct_new", NOW);
         expect(referralRows(db, "acct_new"), JSON.stringify(overrides)).toHaveLength(0);
         expect(referralRows(db, "acct_ref"), JSON.stringify(overrides)).toHaveLength(0);
-        expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW);
+        expect(accountRow(db, "acct_new").referral_settled_at).toBeNull();
         expect(
           warn.mock.calls.some(([msg]) => String(msg).includes("[referral] budget_exceeded")),
         ).toBe(true);
@@ -461,7 +461,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
       await settleReferral(env, "acct_new_b", NOW);
       expect(referralRows(db, "acct_new_b")).toHaveLength(0);
       expect(referralRows(db, "acct_ref")).toHaveLength(1);
-      expect(accountRow(db, "acct_new_b").referral_settled_at).toBe(NOW);
+      expect(accountRow(db, "acct_new_b").referral_settled_at).toBeNull();
       expect(
         warn.mock.calls.some(([msg]) => String(msg).includes("[referral] budget_exceeded")),
       ).toBe(true);
@@ -469,6 +469,39 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
       warn.mockRestore();
       db.close();
     }
+  });
+
+  it("预算超限跳过：预算恢复后的下一次付款正常发放，只发一次", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref");
+    addAccount(db, "acct_new", { referredBy: "acct_ref" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // 日预算 100 小于两笔 300：本次被拦，不写 settled_at。
+      await settleReferral(
+        referralEnv(db, { REFERRAL_DAILY_BUDGET_CENTS: "100" }),
+        "acct_new",
+        NOW,
+      );
+      expect(referralRows(db, "acct_new")).toHaveLength(0);
+      expect(accountRow(db, "acct_new").referral_settled_at).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+
+    // 预算恢复后的下一次付款：正常发放，settled_at 此时才写。
+    await settleReferral(referralEnv(db), "acct_new", NOW + 1000);
+    expect(referralRows(db, "acct_new")).toEqual([
+      expect.objectContaining({ amount_cents: 300, ref_id: "referee:acct_new" }),
+    ]);
+    expect(referralRows(db, "acct_ref")).toHaveLength(1);
+    expect(accountRow(db, "acct_new").referral_settled_at).toBe(NOW + 1000);
+
+    // 再付一次也不会重复发。
+    await settleReferral(referralEnv(db), "acct_new", NOW + 2000);
+    expect(referralRows(db, "acct_new")).toHaveLength(1);
+    expect(referralRows(db, "acct_ref")).toHaveLength(1);
+    db.close();
   });
 
   it("并发错额：被推荐人已是 duplicate 时，推荐人按账本实际金额写", async () => {
