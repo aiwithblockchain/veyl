@@ -1,4 +1,4 @@
-# 用法：
+﻿# 用法：
 #   powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1
 #       构建 debug 版 → 前台启动
 #   powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1 -Detach
@@ -9,8 +9,12 @@
 #       启动前结束正在运行的 veyl-cli 实例
 #   powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1 -Help
 #
-# 当前是骨架：没有特权服务、没有 TUN、没有运行时与规则。
-# 接入隧道层（M0 之后）时，在标了 TODO(TUN) 的位置补回签名、装服务与投放资源。
+# 会顺手做好随包运行时（sing-box.exe + wintun.dll）：必须在构建前就位，
+# build.rs 要算它们的哈希编进二进制。
+#
+# TUN 还需要特权服务，那一步要管理员权限，单独跑：
+#   scripts\windows\dev-install-service.ps1
+# Proxy 模式不需要服务，构建完就能用。
 #
 # 前置：Windows 10/11 x64、node/npm、cargo（MSVC）；
 #       先在本目录执行过 npm install。
@@ -73,11 +77,19 @@ foreach ($tool in @("node", "npm", "cargo")) {
     }
 }
 
+. (Join-Path $root "scripts\lib\runtime-windows.ps1")
+
 Write-Host "== veyl-cli 开发包（Windows）=="
 Write-Host "目录：$root"
 Write-Host "产物：$exe`n"
 
-Write-Host "[1/3] 构建 debug 版"
+# 运行时必须在构建**之前**就位：build.rs 会把 sing-box.exe 与 wintun.dll 的哈希
+# 编进二进制，服务按哈希核对后才执行——构建完再换文件就对不上了。
+Write-Host "[1/4] 准备运行时（sing-box.exe + wintun.dll）"
+$runtimeSource = Get-VeylCliRuntime -PcRoot $root
+Write-Host "  $runtimeSource`n"
+
+Write-Host "[2/4] 构建 debug 版"
 Push-Location $root
 try {
     & npm run tauri -- build --debug --no-bundle
@@ -88,10 +100,22 @@ try {
 
 if (-not (Test-Path $exe)) { Fail "找不到构建产物：$exe" }
 
-# TODO(TUN)：接入隧道层后，在这里构建并签名 veyl-cli-service.exe、
-# 投放 sing-box 运行时与规则、安装 LocalSystem 服务——照 scripts/dev/tun-dev.ps1。
+# 服务与看门狗是独立的 [[bin]]，`tauri build` 只构建应用本体。
+Write-Host "  构建特权服务与代理看门狗"
+Push-Location $root
+try {
+    & cargo build --manifest-path "src-tauri\Cargo.toml" --bin veyl-cli-service --bin veyl-cli-proxy-guard
+    if ($LASTEXITCODE -ne 0) { Fail "构建服务/看门狗失败（退出码 $LASTEXITCODE）" }
+} finally {
+    Pop-Location
+}
 
-Write-Host "`n[2/3] 结束旧实例"
+# Proxy 模式从应用可执行文件同级的 runtime\ 读内核；TUN 还要装服务才有。
+$staged = Copy-VeylCliRuntime -Source $runtimeSource -DestinationRoot (Split-Path -Parent $exe)
+Write-Host "  运行时已就位：$staged"
+Write-Host "  TUN 需要先装服务（管理员）：scripts\windows\dev-install-service.ps1"
+
+Write-Host "`n[3/4] 结束旧实例"
 if ($KillExisting) {
     $running = Get-Process -Name $cargoName -ErrorAction SilentlyContinue
     if ($running) {
@@ -109,7 +133,7 @@ if ($KillExisting) {
     Write-Host "  没有正在运行的实例"
 }
 
-Write-Host "`n[3/3] 启动"
+Write-Host "`n[4/4] 启动"
 New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
 
 if ($NoOpen) {

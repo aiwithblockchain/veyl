@@ -53,3 +53,35 @@ env \
   "CXX_$env_key=$wrapper_dir/zigcxx" \
   "AR_$env_key=zig ar" \
   cargo check --manifest-path "$root/src-tauri/Cargo.toml" --target "$TARGET" "$@"
+
+# Windows 侧的脚本也校验一下：它们在这台机器上跑不了，至少保证解析得过。
+# 没有 pwsh 就跳过（装它只为这个检查：brew install powershell）。
+if command -v pwsh >/dev/null 2>&1; then
+  echo
+  echo "== PowerShell 解析检查 =="
+  cat > "$wrapper_dir/parse.ps1" <<'PS1'
+param([string]$Path)
+$errors = $null
+[System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors) | Out-Null
+if ($errors.Count -gt 0) {
+  Write-Host "FAIL $Path"
+  foreach ($e in $errors) {
+    Write-Host ("   第 " + $e.Extent.StartLineNumber + " 行：" + $e.Message)
+  }
+  exit 1
+}
+Write-Host "OK   $Path"
+PS1
+  while IFS= read -r script; do
+    [ -f "$script" ] || continue
+    pwsh -NoProfile -File "$wrapper_dir/parse.ps1" -Path "$script" || exit 1
+  done <<EOF
+$root/scripts/dev.ps1
+$root/scripts/lib/runtime-windows.ps1
+$root/scripts/windows/dev-install-service.ps1
+$root/scripts/windows/dev-uninstall-service.ps1
+EOF
+else
+  echo
+  echo "（没有 pwsh，跳过 .ps1 解析检查：brew install powershell）"
+fi
