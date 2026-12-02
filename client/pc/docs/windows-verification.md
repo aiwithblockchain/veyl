@@ -113,6 +113,8 @@ pwsh client\pc\scripts\release-windows.ps1 -DryRun
    暂存副本，与 tauri-build 在 [4] 里 `copy_binaries` 拷出的「去三元组后缀」副本；
    先签暂存副本，拷出来的那份就必然也已签名，于是这个不变式不再依赖「bundler 读哪份」
    这个读不到证据的行为。
+   （签名会改 `binaries\` 里 sidecar 的 mtime，tauri-build 对它 `rerun-if-changed`，
+   所以接下来那次 cargo build 会多跑一次 build.rs——一次重编译，无害。）
 4. **构建未打包的 App**：`tauri build --no-bundle`（策略已在编译前注入，见下）。
 5. **签 App**：`veyl-cli.exe`（`target\<三元组>\<profile>\`）。**必须在 [6] 之前**——
    安装器里的 exe 是打包那一刻的字节，事后签安装器不会改变里面已嵌入的 exe，
@@ -149,6 +151,8 @@ pwsh client\pc\scripts\release-windows.ps1 -DryRun
 
 1. `-AllowUnsignedDev` 先跑一遍完整脚本：不签名，但走同一套 `[1]`–`[6]`，能一次验掉
    externalBin 落点、`tauri bundle` 是否真的不重编译、NSIS 产物路径与安装后布局。
+   验「不重编译」的办法：`[5]` 后记下 App exe 的 SHA256（或 `Get-AuthenticodeSignature`），
+   `[6]` 后再比一次——没变就说明 `tauri bundle` 确实没重链、签名不会被冲掉。
 2. 再跑带策略与凭据的正式构建。
 3. 对 `<安装根>\veyl-cli.exe`、`veyl-cli-service.exe`、`veyl-cli-proxy-guard.exe` 与
    安装器 `*-setup.exe` 各跑一次 `Get-AuthenticodeSignature`，应当都是 `Valid`——
