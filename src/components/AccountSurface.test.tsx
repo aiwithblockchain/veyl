@@ -267,7 +267,7 @@ describe("账户弹层", () => {
     fireEvent.click(screen.getByRole("button", { name: "绑定" }));
 
     expect(
-      await screen.findByText("已绑定邀请码，双方各得 $0.30"),
+      await screen.findByText("已绑定邀请码，双方各得 $0.30（付款时到账）"),
     ).toBeTruthy();
     expect(bind).toHaveBeenCalledWith("ref_azv8w7yp");
     expect(force).toHaveBeenCalledTimes(1);
@@ -294,14 +294,14 @@ describe("账户弹层", () => {
       target: { value: "ref_azv8w7yp" },
     });
     fireEvent.click(screen.getByRole("button", { name: "绑定" }));
-    const bound = await screen.findByText("已绑定邀请码，双方各得 $0.30");
+    const bound = await screen.findByText("已绑定邀请码，双方各得 $0.30（付款时到账）");
     expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
     // 结果行在邀请码块下面（不是散在面板别处）。
     expect(bound.closest(".account-surface__topup-invite")).toBeTruthy();
 
     // 钱包刷新后 referral_bindable 变 false（这里用字段缺失的旧 Host 形态）。
     view.rerender(<AccountSurface {...base} wallet={WALLET} />);
-    expect(screen.getByText("已绑定邀请码，双方各得 $0.30")).toBeTruthy();
+    expect(screen.getByText("已绑定邀请码，双方各得 $0.30（付款时到账）")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "有邀请码？（可跳过）" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
   });
@@ -429,7 +429,7 @@ describe("账户弹层", () => {
       resolve({ status: "bound" });
     });
     expect(
-      await screen.findByText("已绑定邀请码，双方各得 $0.30"),
+      await screen.findByText("已绑定邀请码，双方各得 $0.30（付款时到账）"),
     ).toBeTruthy();
   });
 

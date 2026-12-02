@@ -232,7 +232,7 @@ markSettled()
 #### 7.3.1 充值流程内的邀请码（`AccountSurface.tsx` 的充值面板）
 
 - 点 `Top up` 打开面板后，若 `wallet.referral_bindable === true`，面板第一行是「有邀请码？」+ 输入框 + 「绑定」按钮，下方一行 12px 说明；**可以跳过**，不阻断充值；
-- 提交后就地显示结果：`bound` →「已绑定邀请码，双方各得 $0.30」；`invalid` →「邀请码无效」；`not_eligible` →「这个账号已经绑定过邀请码」；429 →「操作太频繁，稍后再试」；
+- 提交后就地显示结果：`bound` →「已绑定邀请码，双方各得 $0.30（付款时到账）」；`invalid` →「邀请码无效」；`not_eligible` →「这个账号已经绑定过邀请码」；429 →「操作太频繁，稍后再试」；
 - 绑定成功后本次会话内收起输入区，只留成功一行；钱包刷新把它变成 false 时，**成功提示不能被刷新吃掉**（结果行不受 `referral_bindable` 约束）；
 - 换账户 / 登出时清空表单与结果。
 
@@ -252,7 +252,7 @@ markSettled()
 |---|---|---|
 | `referral.bind.toggle` | 有邀请码？（可跳过） | Have an invite code? (optional) |
 | `referral.bind.submit` | 绑定 | Bind |
-| `referral.bind.bound` | 已绑定邀请码，双方各得 $0.30 | Invite code linked — you each get $0.30. |
+| `referral.bind.bound` | 已绑定邀请码，双方各得 $0.30（付款时到账） | Invite code linked — you each get $0.30 (credited when you pay). |
 | `referral.bind.invalid` | 邀请码无效 | That invite code isn't valid. |
 | `referral.bind.notEligible` | 这个账号已经绑定过邀请码 | This account already has an invite code linked. |
 | `referral.bind.tooMany` | 操作太频繁，稍后再试 | Too many attempts. Try again later. |

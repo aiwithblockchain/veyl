@@ -1092,7 +1092,7 @@ export const en: Record<MessageKey, string> = {
   "referral.copyFailed": "Couldn't copy — select it manually",
   "referral.bind.toggle": "Have an invite code? (optional)",
   "referral.bind.submit": "Bind",
-  "referral.bind.bound": "Invite code linked — you each get $0.30.",
+  "referral.bind.bound": "Invite code linked — you each get $0.30 (credited when you pay).",
   "referral.bind.invalid": "That invite code isn't valid.",
   "referral.bind.notEligible": "This account already has an invite code linked.",
   "referral.bind.tooMany": "Too many attempts. Try again later.",

@@ -1037,7 +1037,7 @@ export const zh = {
   "referral.copyFailed": "复制失败，请手动选择",
   "referral.bind.toggle": "有邀请码？（可跳过）",
   "referral.bind.submit": "绑定",
-  "referral.bind.bound": "已绑定邀请码，双方各得 $0.30",
+  "referral.bind.bound": "已绑定邀请码，双方各得 $0.30（付款时到账）",
   "referral.bind.invalid": "邀请码无效",
   "referral.bind.notEligible": "这个账号已经绑定过邀请码",
   "referral.bind.tooMany": "操作太频繁，稍后再试",
