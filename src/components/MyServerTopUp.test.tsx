@@ -41,6 +41,31 @@ function renderPanel(
 }
 
 describe("充值面板（账户弹层内嵌）", () => {
+  it("传入 invite 时渲染在档位之前", () => {
+    const { container } = render(
+      <MyServerTopUp
+        wallet={WALLET}
+        open
+        onTopUp={async () => TOPUP}
+        onCheckoutOpened={() => {}}
+        invite={<p>绑定邀请码</p>}
+      />,
+    );
+    const invite = screen.getByText("绑定邀请码");
+    const firstTier = screen.getByRole("button", { name: "$6" });
+    expect(
+      invite.compareDocumentPosition(firstTier) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const panel = container.querySelector(".myservers-topup") as HTMLElement;
+    expect(panel.firstElementChild).toBe(invite);
+  });
+
+  it("不传 invite 时面板与现状一致：档位就是第一块，没有空行", () => {
+    const { container } = renderPanel();
+    const panel = container.querySelector(".myservers-topup") as HTMLElement;
+    expect(panel.firstElementChild?.className).toBe("myservers-topup__grid");
+  });
+
   it("5 个价格档位都在，另有「其他」入口，档位是整美元", () => {
     renderPanel();
     for (const name of ["$6", "$10", "$25", "$50", "$100", "其他"]) {
