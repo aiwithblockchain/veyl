@@ -43,55 +43,10 @@ function renderPanel(
 }
 
 describe("充值面板（账户弹层内嵌）", () => {
-  it("传入 invite 时渲染在档位之前", () => {
-    const { container } = render(
-      <MyServerTopUp
-        wallet={WALLET}
-        open
-        onTopUp={async () => TOPUP}
-        onCheckoutOpened={() => {}}
-        invite={<p>绑定邀请码</p>}
-      />,
-    );
-    const invite = screen.getByText("绑定邀请码");
-    const firstTier = screen.getByRole("button", { name: "$6" });
-    expect(
-      invite.compareDocumentPosition(firstTier) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    const panel = container.querySelector(".myservers-topup") as HTMLElement;
-    expect(panel.firstElementChild).toBe(invite);
-  });
-
-  it("不传 invite 时面板与现状一致：档位就是第一块，没有空行", () => {
+  it("档位就是面板第一块，没有空行", () => {
     const { container } = renderPanel();
     const panel = container.querySelector(".myservers-topup") as HTMLElement;
     expect(panel.firstElementChild?.className).toBe("myservers-topup__grid");
-  });
-
-  it("传入 inviteStep 时「选择金额」整块换成该节点：档位与「其他」都不出现", () => {
-    render(
-      <MyServerTopUp
-        wallet={WALLET}
-        open
-        onTopUp={async () => TOPUP}
-        onCheckoutOpened={() => {}}
-        invite={<p>绑定邀请码</p>}
-        inviteStep={<p>填写邀请码</p>}
-      />,
-    );
-    expect(screen.getByText("填写邀请码")).toBeTruthy();
-    // 两个都传时邀请码步骤优先，invite 不再渲染，避免出现两次。
-    expect(screen.queryByText("绑定邀请码")).toBeNull();
-    for (const name of ["$6", "$10", "$25", "$50", "$100", "其他"]) {
-      expect(screen.queryByRole("button", { name }), name).toBeNull();
-    }
-    expect(screen.queryByLabelText("自定义金额")).toBeNull();
-  });
-
-  it("不传 inviteStep 时档位照常渲染", () => {
-    renderPanel();
-    expect(screen.getByRole("button", { name: "$6" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "其他" })).toBeTruthy();
   });
 
   it("5 个价格档位都在，另有「其他」入口，档位是整美元", () => {

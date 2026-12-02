@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
 import type { MyServerTopup, MyServerWallet } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
 import { errorText } from "../i18n/errorText";
@@ -17,10 +16,6 @@ interface Props {
   onCheckoutOpened: () => void;
   /** 外层充值区是否展开：收起后再展开回到「选择」态。 */
   open?: boolean;
-  /** 可选的额外一步（邀请码），渲染在档位之前；状态与提交都由调用方管。 */
-  invite?: ReactNode;
-  /** 邀请码第一步：非空时整块替换「选择金额」档位区；何时显示由调用方管。 */
-  inviteStep?: ReactNode;
   /** 充值面板里的邀请码可选字段；只有显式传 true 才显示（缺省隐藏）。 */
   inviteAvailable?: boolean;
 }
@@ -67,8 +62,6 @@ export function MyServerTopUp({
   onTopUp,
   onCheckoutOpened,
   open = true,
-  invite,
-  inviteStep,
   inviteAvailable,
 }: Props) {
   const tr = useT();
@@ -218,7 +211,6 @@ export function MyServerTopUp({
 
   return (
     <div className="myservers-topup">
-      {inviteStep ? null : invite}
       {checkout && paid ? (
         <p
           ref={paidRef}
@@ -275,8 +267,6 @@ export function MyServerTopUp({
             </button>
           </div>
         </div>
-      ) : inviteStep ? (
-        inviteStep
       ) : (
         <>
           <div ref={gridRef} className="myservers-topup__grid" tabIndex={-1}>
