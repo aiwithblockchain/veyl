@@ -6,7 +6,7 @@ Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧�
 
 ## 当前状态
 
-macOS 的功能已全部就位。Windows 侧的代码同样就位（系统代理、特权服务、崩溃看门狗、开发与发布脚本），但**还没有在 Windows 机器上跑过**——真机验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)，在跑通之前不要把它当成「已验证」。
+macOS 的功能已就位，只差 FR-6 的展示细节：同名配置允许并存，但列表里没有用时间戳区分显示（见下方「尚待完成」）。Windows 侧的代码同样就位（系统代理、特权服务、崩溃看门狗、开发与发布脚本），但**还没有在 Windows 机器上跑过**——真机验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)，在跑通之前不要把它当成「已验证」。
 
 这是一个**可独立构建、可独立启动**的 Tauri 2 应用。已实现：
 
@@ -18,22 +18,23 @@ macOS 的功能已全部就位。Windows 侧的代码同样就位（系统代理
 - **界面**：配置列表 + 导入弹层 + 配置详情（节点列表、同步状态、重命名 / 删除 / 刷新）+ 连接台（主按钮、状态与计时器、流量与出口读数、节点卡与测速）+ 设置页；沿用主客户端的 token 与字号。
 
 - **连接**：随包 sing-box 与规则归档、特权组件（macOS 是 helper + LaunchDaemon，Windows 是 LocalSystem 服务 + 命名管道）、连接 / 断开 / 就绪判定 / 状态与计时器、节点热切；
-- **接管方式**：`Tun 模式`（macOS 由 helper 建 utun，Windows 由特权服务建 Wintun 适配器）与 `Proxy 模式`（以当前用户跑随包内核，设置系统代理）；Proxy 模式带备份、退出还原与崩溃看门狗（`veyl-cli-proxy-guard`；macOS 由用户级 LaunchAgent `com.veyl.cli.proxyguard` 拉起，Windows 是 App 起的 detached 进程加一条登录 RunOnce 兜底），与主客户端互不抢系统代理；
+- **接管方式**：`Tun 模式`（macOS 由 helper 建 utun；Windows 由随包内核用服务投放的 `wintun.dll` 建 Wintun 适配器，服务在启动前负责清掉残留与幽灵设备，让那次创建能成功）与 `Proxy 模式`（以当前用户跑随包内核，设置系统代理）；Proxy 模式带备份、退出还原与崩溃看门狗（`veyl-cli-proxy-guard`；macOS 由用户级 LaunchAgent `com.veyl.cli.proxyguard` 拉起，Windows 是 App 起的 detached 进程加一条登录 RunOnce 兜底），与主客户端互不抢系统代理；
 - **流量范围**：`智能`（服务端分流）与 `全局`（所有流量走当前节点），已连接时用 Clash API 热切、不断流；
 - **节点测速**：随时可测——连接中用现有内核，未连接时临时起一个只带控制口的随包内核（mixed 回环 + Clash API，测完即停）；一次测完所有节点，显示毫秒数或失败（`GET /proxies/{tag}/delay`，4 路并发）；
 - **实时速率**：连接中 hero 显示 ↑/↓（轮询 Clash `/connections`，2 秒采样、差值算速率）；
 - **菜单栏常驻与后台运行**：关窗只隐藏、托盘菜单（显示 / 连接 / 断开 / 退出）、托盘图标跟随连接状态、再次启动会唤回已有窗口（隐藏后从菜单栏「显示主界面」唤回）；显式退出前先拆隧道；
 - **设置页**：开机自启（macOS 写 `~/Library/LaunchAgents/<bundle-id>.plist`，Windows 写 `HKCU\...\Run`；默认关）、启动时自动连接（FR-9，默认关）、日志（应用 / 助手 / sing-box 三个来源的列表与尾部内容，可打开日志目录）、关于（版本、标识、数据目录、后台助手状态）；连接失败处有「查看日志」直达；
-- macOS 的 `dev.sh` / `release-dmg.sh` 会把 helper、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box` 与规则装进包，并按「嵌套 Mach-O → .app」签名。
+- macOS 的 `dev.sh` / `release-dmg.sh` 会把 helper 与代理看门狗（都进 `Contents/MacOS/`）、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box` 与规则装进包，并按「嵌套 Mach-O → .app」签名。
 
 **TUN 需要真实签名证书**：SMAppService 只认签名 `.app`；helper 验对端签名，随包 runtime 也必须由同一 Team 签过。脚本会按证书主体的 OU 选证书（默认 Team `2XYK8RBB6M`），没有匹配证书时退回 ad-hoc——那种构建能看界面，但连不上。
 
-**Proxy 模式与主客户端共存**：系统代理同一时刻只能有一个主人。veyl-cli 在启用前会检查：若系统代理指向主客户端的 7890–7899 或本客户端残留的 17890–17899 段，会拒绝并提示；普通公司代理会被捕获并在断开时原样还原。混合端口固定段 17890–17899，与主客户端错开。
+**Proxy 模式与主客户端共存**：系统代理同一时刻只能有一个主人。启用前的判定有三种：指向 **7890–7899**（主客户端或本机另一个代理）→ 拒绝并提示；指向 **17890–17899 的残留、且没有租约**（本客户端上次没清干净）→ **先清掉再继续**，不会卡在一个永久连不上的状态里；租约正被**另一个存活的 veyl-cli** 持有 → 拒绝。普通公司代理会被捕获并在断开时原样还原。混合端口固定段 17890–17899，与主客户端错开。
 
 **范围说明**：`client/docs/client-apps.md` §4.4 原本把「测速、流量统计」列为不做；按产品要求现已补上节点延迟测试与连接中的实时速率显示。
 
 **尚待完成**：
 
+- **FR-6 的展示细节（macOS）**：同名配置允许并存，但列表行只显示名称、同步状态与最近同步时间，没有创建时间，所以两个同名的本地文件配置会长得一模一样。`created_at` 已经在模型里，补一处 UI 即可；
 - **Windows 真机验收**：代码就位，但一次都没在 Windows 上跑过，逐条验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)；
 - **Windows TUN 的规则集投放**：特权服务从 `%ProgramData%\veyl-cli\rules\` 取规则，而目前没有任何东西往那里写，带 `rule_set` 的配置会以 `rule_set_missing` 失败（清单的「已知阻塞」第 1 条）；
 - **可分发的 macOS 安装包**：`release-dmg.sh` 的流程是完整的，但需要 Developer ID Application 证书与 `VEYL_CLI_NOTARY_PROFILE`；本机只有 Apple Development 证书，只能 ad-hoc 签名，产物不可分发。
@@ -92,8 +93,8 @@ bash client/pc/scripts/release-dmg.sh
 
 默认 universal（arm64 + x86_64）；本机没装 x86_64 target 时加 `--current-arch`。
 
-- 自动挑 `Developer ID Application` 证书；没有则 ad-hoc 并跳过公证。
-- 公证需要 `VEYL_CLI_NOTARY_PROFILE`；只签名不公证用 `--skip-notarize`。
+- 自动挑 `Developer ID Application` 证书；本机没有就报错并提示加 `--skip-notarize`——那条路走 ad-hoc 签名、跳过公证，产物只能本机运行、不可分发。
+- 公证需要 `VEYL_CLI_NOTARY_PROFILE`。
 - 产物：`client/pc/build/packages/veyl-cli-<version>.dmg`。
 
 ### 发布（Windows）
@@ -114,7 +115,7 @@ pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <�
 client/pc/
   src/                      React 界面（配置列表、连接台、设置）
   src-tauri/                Tauri 工程
-    capabilities/           窗口权限（core:default）
+    capabilities/           窗口权限（core:default + dialog:default，文件选择器用后者）
     icons/                  应用图标（source/ 为母版）
     src/bin/                特权 helper、代理看门狗、Windows 服务（实现都在 crates/veyl-tun，这里只是注入身份的壳）
     tauri.windows.conf.json Windows 专属打包（把随包运行时落到 App 同级）
@@ -148,4 +149,4 @@ client/pc/
 - 本目录是独立应用：不要从仓库根目录的 `src/`、`src-tauri/` 直接 import；共享只通过仓库内 crate 与复制静态资源。
 - **Windows 发布脚本已提供但未验证**：`release-windows.ps1` 与 `tauri.release-windows.conf.json` 都只在本机做过脚本解析与交叉编译检查，NSIS 打包、Authenticode 校验、安装后布局一次都没在 Windows 上跑过。
 - `node_modules/`、`dist/`、`src-tauri/target/`、`build/` 都不入库。
-- 验证到哪一步：macOS 上 `dev.sh` 的「构建 / 签名 / 安装 / 启动」冒烟与 `release-dmg.sh` 的本机（ad-hoc）路径都跑通过；单元测试 `cargo test --lib` 203 条全绿、`cargo check --all-targets` 零告警。**Windows 侧只有脚本解析与交叉编译检查，没有任何真机证据**——那笔账在 [`docs/windows-verification.md`](docs/windows-verification.md)。首次构建如遇依赖版本问题，只改本目录的 `Cargo.toml` / `package.json`，不要改动主客户端。
+- 验证到哪一步：macOS 上 `dev.sh` 的「构建 / 签名 / 安装 / 启动」冒烟在本机复跑通过（装入了 helper / 代理看门狗 / LaunchDaemon / 随包运行时，签名校验通过）；单元测试 `cargo test --lib` 203 条全绿、`cargo check --all-targets` 零告警。`release-dmg.sh` 的完整路径最后一次跑通是 2026-11-25，此后包内容变过（多了代理看门狗、签名改成两段式），**尚未重新验证**。**Windows 侧只有脚本解析与交叉编译检查，没有任何真机证据**——那笔账在 [`docs/windows-verification.md`](docs/windows-verification.md)。首次构建如遇依赖版本问题，只改本目录的 `Cargo.toml` / `package.json`，不要改动主客户端。
