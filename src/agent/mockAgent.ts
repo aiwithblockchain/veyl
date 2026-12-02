@@ -1699,9 +1699,12 @@ export class MockAgentBridge implements AgentBridge {
     await sleep(40);
     const mode = mockFlag("veyl.mock.tunService");
     if (mode === "missing") {
-      return { installed: false, running: false };
+      return { installed: false, running: false, stale: false };
     }
-    return { installed: true, running: mode !== "stopped" };
+    if (mode === "stale") {
+      return { installed: true, running: true, stale: true };
+    }
+    return { installed: true, running: mode !== "stopped", stale: false };
   }
 
   async installTunService(): Promise<TunServiceInstallResult> {

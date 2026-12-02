@@ -17,6 +17,8 @@
 ;      卡死；这是已知限制，真机确认后再处理。
 ;
 ; 所有系统命令都用绝对路径（$SYSDIR\sc.exe），不依赖 PATH。
+
+!define VEYL_LOG_HINT "日志：%ProgramData%\Veyl\logs\install.log（缺失时看 %ProgramData%\Veyl-install.log 或 %TEMP%\veyl-install.log）；卸载后的副本：%ProgramData%\Veyl-uninstall-*.log"
 ;
 ; `--uninstall` 自己负责：停服务 → 清 sing-box → 删 Wintun → 清系统代理与
 ; DNS 缓存 → 删 %ProgramFiles%\Veyl 与 %ProgramData%\Veyl。
@@ -55,16 +57,33 @@
   ExecWait '"$R1" --uninstall' $0
   StrCmp $0 "0" veyl_service_poll
   StrCmp $0 "1" veyl_service_cancelled
+  StrCmp $0 "3" veyl_service_service_failed
+  StrCmp $0 "4" veyl_service_data_failed
+  StrCmp $0 "5" veyl_service_busy
   Goto veyl_service_error
 
   veyl_service_cancelled:
     !insertmacro VeylCopyUninstallFallback
-    MessageBox MB_ICONSTOP|MB_OK "已取消管理员授权，Veyl 后台服务没有卸载。$\r$\n$\r$\n请稍后以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n它会停止并删除服务和 %ProgramData%\Veyl。"
+    MessageBox MB_ICONSTOP|MB_OK "已取消管理员授权，Veyl 后台服务没有卸载。$\r$\n$\r$\n请稍后以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n它会停止并删除服务和 %ProgramData%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
+    Goto veyl_service_done
+
+  veyl_service_busy:
+    MessageBox MB_ICONEXCLAMATION|MB_OK "另一个 Veyl 后台服务安装/卸载正在进行，本次卸载跳过服务清理。$\r$\n请稍后重新卸载，或手动运行 veyl-service.exe --uninstall。$\r$\n$\r$\n${VEYL_LOG_HINT}"
+    Goto veyl_service_done
+
+  veyl_service_service_failed:
+    !insertmacro VeylCopyUninstallFallback
+    MessageBox MB_ICONEXCLAMATION|MB_OK "停止或删除 Veyl 后台服务失败（退出码 3）。$\r$\n服务可能仍在运行并指向旧二进制。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n完成后再手动删除 %ProgramData%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
+    Goto veyl_service_done
+
+  veyl_service_data_failed:
+    !insertmacro VeylCopyUninstallFallback
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Veyl 后台服务已删除，但数据目录或二进制清理失败（退出码 4）。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n补完清理；若仍失败，请手动删除 %ProgramData%\Veyl 与 %ProgramFiles%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
     Goto veyl_service_done
 
   veyl_service_error:
     !insertmacro VeylCopyUninstallFallback
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Veyl 后台服务卸载没有成功（退出码 $0）。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n完成后再手动删除 %ProgramData%\Veyl。"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Veyl 后台服务卸载没有成功（退出码 $0）。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n完成后再手动删除 %ProgramData%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
     Goto veyl_service_done
 
   veyl_service_poll:
@@ -80,7 +99,7 @@
 
   veyl_service_timeout:
     !insertmacro VeylCopyUninstallFallback
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Veyl 后台服务没有在 30 秒内卸载完成。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n完成后再手动删除 %ProgramData%\Veyl。"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Veyl 后台服务没有在 30 秒内卸载完成。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n完成后再手动删除 %ProgramData%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
     Goto veyl_service_done
 
   veyl_service_skip_silent:
@@ -88,7 +107,7 @@
     Goto veyl_service_done
 
   veyl_service_query_failed:
-    MessageBox MB_ICONEXCLAMATION|MB_OK "查询 Veyl 后台服务失败（sc 退出码 $0）。$\r$\n$\r$\n请以管理员身份运行 $SYSDIR\sc.exe query VeylService 检查服务状态。"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "查询 Veyl 后台服务失败（sc 退出码 $0）。$\r$\n$\r$\n请以管理员身份运行 $SYSDIR\sc.exe query VeylService 检查服务状态。$\r$\n$\r$\n${VEYL_LOG_HINT}"
     Goto veyl_service_done
 
   veyl_service_copy_failed:

@@ -9,6 +9,10 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_NOT_ELEVATED: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_FAILED: i32 = 3;
+/// 卸载：服务已删掉，但数据目录/二进制清理失败（安装器据此给不同提示）。
+pub const EXIT_DATA_FAILED: i32 = 4;
+/// 另一个安装/卸载正在进行（跨进程命名互斥没取到）。
+pub const EXIT_BUSY: i32 = 5;
 
 /// 目录名与 `veyl_tun::identity::install_dir_name()` 一致；这里不依赖它，
 /// 纯逻辑模块要在 macOS 上独立编译。
@@ -256,7 +260,14 @@ mod tests {
 
     #[test]
     fn exit_codes_are_distinct() {
-        let codes = [EXIT_OK, EXIT_NOT_ELEVATED, EXIT_USAGE, EXIT_FAILED];
+        let codes = [
+            EXIT_OK,
+            EXIT_NOT_ELEVATED,
+            EXIT_USAGE,
+            EXIT_FAILED,
+            EXIT_DATA_FAILED,
+            EXIT_BUSY,
+        ];
         for (index, code) in codes.iter().enumerate() {
             assert!(!codes[..index].contains(code), "退出码重复：{code}");
         }

@@ -2569,10 +2569,15 @@ export class TauriAgentBridge implements AgentBridge {
   }
 
   async tunServiceStatus(): Promise<TunServiceStatus> {
-    const raw = await call<{ installed?: unknown; running?: unknown }>("tun_service_status");
+    const raw = await call<{
+      installed?: unknown;
+      running?: unknown;
+      stale?: unknown;
+    }>("tun_service_status");
     return {
       installed: raw.installed === true,
       running: raw.running === true,
+      stale: raw.stale === true,
     };
   }
 

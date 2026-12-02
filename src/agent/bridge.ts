@@ -583,9 +583,11 @@ export interface TunHelperRestartResult {
 export interface TunServiceStatus {
   installed: boolean;
   running: boolean;
+  /** 已安装二进制与随包 sidecar 不一致（静默升级后服务仍是旧 exe）。 */
+  stale: boolean;
 }
 
-export interface TunServiceInstallResult extends TunServiceStatus {
+export interface TunServiceInstallResult extends Omit<TunServiceStatus, "stale"> {
   /** 安装进程是否成功（`exitCode === 0`）。 */
   ok: boolean;
   /** 安装进程退出码（0 成功；非 0 见 veyl-service 的退出码表）。 */

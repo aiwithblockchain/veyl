@@ -4,8 +4,9 @@
 //! 清理安装目录与数据目录、尽力删除 Wintun 适配器。应用安装器、提权触发与
 //! NSIS 钩子都不在这里（第二、三批）。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows_sys::core::PWSTR;
@@ -42,6 +43,143 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// 提权进程的 stdout/stderr 随控制台消失；安装/卸载过程落一份持久日志。
+struct InstallLog {
+    path: Mutex<PathBuf>,
+    file: Mutex<Option<std::fs::File>>,
+}
+
+fn open_append(path: &Path) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+}
+
+impl InstallLog {
+    fn open(args: &[String]) -> Self {
+        let mut path = install_log_path();
+        let mut file = open_append(&path);
+        if file.is_none() {
+            // 首选路径不可写时再退一次；路径与提示保持一致。
+            let fallback = std::env::temp_dir().join("veyl-install.log");
+            if fallback != path {
+                if let Some(handle) = open_append(&fallback) {
+                    path = fallback;
+                    file = Some(handle);
+                }
+            }
+        }
+        let log = Self {
+            path: Mutex::new(path),
+            file: Mutex::new(file),
+        };
+        log.line("start", &format!("args={args:?}"));
+        log
+    }
+
+    fn path(&self) -> PathBuf {
+        self.path
+            .lock()
+            .map(|path| path.clone())
+            .unwrap_or_else(|_| PathBuf::from("%ProgramData%\\Veyl\\logs\\install.log"))
+    }
+
+    fn line(&self, step: &str, detail: &str) {
+        // 日志写失败不能影响安装/卸载。
+        let Ok(mut guard) = self.file.lock() else {
+            return;
+        };
+        let Some(file) = guard.as_mut() else {
+            return;
+        };
+        let _ = writeln!(
+            file,
+            "{} {step} {detail}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f")
+        );
+        let _ = file.flush();
+    }
+
+    /// 卸载删数据目录前，把日志复制到 `%ProgramData%\Veyl-uninstall-<时间>.log`
+    /// 并把后续写入切到副本；原日志随目录删除。
+    fn persist_before_data_removal(&self) -> Option<PathBuf> {
+        let source = self.path();
+        let root = known_folder(&FOLDERID_ProgramData).ok()?;
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let target = root.join(format!("Veyl-uninstall-{stamp}.log"));
+        std::fs::copy(&source, &target).ok()?;
+        let file = open_append(&target);
+        if let Ok(mut path) = self.path.lock() {
+            *path = target.clone();
+        }
+        if let Ok(mut guard) = self.file.lock() {
+            *guard = file;
+        }
+        Some(target)
+    }
+}
+
+fn install_log_path() -> PathBuf {
+    // 只有提权进程写共享目录：普通用户不该预先创建 %ProgramData%\Veyl，
+    // 也避免用户预先放一个 reparse point 让管理员进程跟着写。
+    if running_elevated() {
+        if let Ok(root) = known_folder(&FOLDERID_ProgramData) {
+            let data_root = plan::data_dir(&root);
+            let logs = data_root.join("logs");
+            if std::fs::create_dir_all(&logs).is_ok()
+                && !is_reparse_point(&data_root)
+                && !is_reparse_point(&logs)
+                && !is_reparse_point(&logs.join("install.log"))
+            {
+                return logs.join("install.log");
+            }
+            // 数据目录还没建/不可写时退到 ProgramData 根：管理员可写、用户可读；
+            // 不落到管理员自己的 %TEMP%，否则 NSIS 提示的用户看不到。
+            let fallback = root.join("Veyl-install.log");
+            if !is_reparse_point(&fallback) {
+                return fallback;
+            }
+        }
+    }
+    std::env::temp_dir().join("veyl-install.log")
+}
+
+/// 跨进程互斥：同一会话内两个实例、或安装器与卸载器同时改服务时只放一个进来。
+///
+/// 用 `Local\` 而不是 `Global\`：Global 需要管理员权限创建，而所有相关进程
+/// （应用、提权安装器、NSIS 卸载器）都在同一交互会话里。非提权的卸载父进程
+/// **不持有**它——它要等提权子进程结束，持有会自锁；真正做事的子进程取锁。
+struct InstanceGuard(windows_sys::Win32::Foundation::HANDLE);
+
+impl InstanceGuard {
+    /// `Err("busy")` = 已有进程持有；其它错误值是 CreateMutexW 失败。
+    fn acquire() -> Result<Self, &'static str> {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+
+        let name = crate::win::wide(r"Local\VeylServiceInstall");
+        let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err("create_failed");
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe { CloseHandle(handle) };
+            return Err("busy");
+        }
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
     let command = match plan::parse_command(args) {
         Ok(command) => command,
@@ -51,36 +189,100 @@ pub fn run(args: &[String]) -> i32 {
             return plan::EXIT_USAGE;
         }
     };
+    let log = InstallLog::open(args);
 
-    if !running_elevated() {
+    let elevated = running_elevated();
+    log.line(
+        "env",
+        &format!(
+            "elevated={elevated} command={command:?} log={}",
+            log.path().display()
+        ),
+    );
+    log::debug!(
+        "veyl-service: 参数={args:?} 已提权={elevated} elevated_flag={}",
+        matches!(
+            command,
+            Command::Uninstall {
+                already_elevated: true
+            }
+        )
+    );
+
+    if !elevated {
         // 卸载可以由安装器（非提权）直接调用：自己用 UAC 重新拉起并透传退出码。
         return match command {
             Command::Uninstall {
                 already_elevated: false,
-            } => elevate_self(args),
+            } => {
+                // HKCU 必须属于发起卸载的普通用户。提权子进程若由另一管理员凭据
+                // 启动，它的 HKCU 是那个管理员的；代理清理必须在父进程先做一次。
+                log::debug!("veyl-service: 父进程先清理当前用户 HKCU 的系统代理");
+                match crate::win::proxy::reset_loopback_proxy() {
+                    Ok(crate::win::proxy::LoopbackReset::Cleared) => {
+                        log.line("proxy", "parent=Cleared");
+                        log::debug!("veyl-service: 父进程代理清理=Cleared")
+                    }
+                    Ok(crate::win::proxy::LoopbackReset::NotApplicable) => {
+                        log.line("proxy", "parent=NotApplicable");
+                        log::debug!("veyl-service: 父进程代理清理=NotApplicable")
+                    }
+                    Ok(crate::win::proxy::LoopbackReset::PortStillListening) => {
+                        log.line("proxy", "parent=PortStillListening");
+                        log::debug!("veyl-service: 父进程代理清理=PortStillListening")
+                    }
+                    Err(error) => {
+                        log.line("proxy", &format!("parent=failed: {error}"));
+                        log::debug!("veyl-service: 父进程代理清理失败：{error}")
+                    }
+                }
+                elevate_self(args, &log)
+            }
             Command::Uninstall {
                 already_elevated: true,
             } => {
+                log.line("abort", "elevated_flag_but_not_elevated");
+                log::debug!("veyl-service: 提权重启后仍未提权，中止");
                 eprintln!("提权重启后仍没有管理员权限，已中止");
                 plan::EXIT_NOT_ELEVATED
             }
             Command::Install { .. } => {
+                log.line("abort", "not_elevated_install");
+                log::debug!("veyl-service: 未提权，拒绝安装");
                 eprintln!("需要管理员权限：请以管理员身份运行（UAC 提权后重试）");
                 plan::EXIT_NOT_ELEVATED
             }
         };
     }
 
+    // 非提权父进程（卸载）不取锁：它要等提权子进程，持有会自锁。
+    let _guard = match InstanceGuard::acquire() {
+        Ok(guard) => guard,
+        Err("busy") => {
+            log.line("busy", "Local\\VeylServiceInstall 已被占用");
+            eprintln!("另一个 Veyl 后台服务安装/卸载正在进行，请稍后再试");
+            eprintln!("日志：{}", log.path().display());
+            return plan::EXIT_BUSY;
+        }
+        Err(reason) => {
+            log.line("mutex", &format!("acquire_failed: {reason}"));
+            eprintln!("无法创建安装互斥（{reason}），已中止");
+            eprintln!("日志：{}", log.path().display());
+            return plan::EXIT_FAILED;
+        }
+    };
+    log.line("mutex", "acquired Local\\VeylServiceInstall");
+
     match command {
-        Command::Install { start } => install(start),
-        Command::Uninstall { .. } => uninstall(),
+        Command::Install { start } => install(start, &log),
+        Command::Uninstall { .. } => uninstall(&log),
     }
 }
 
 /// 以管理员身份重新运行自己（带 `--elevated` 防递归），等待并透传退出码。
 /// 用户取消 UAC 时返回「未提权」而不是普通失败。
 #[cfg(target_os = "windows")]
-fn elevate_self(args: &[String]) -> i32 {
+fn elevate_self(args: &[String], log: &InstallLog) -> i32 {
     use std::mem::size_of;
 
     use windows_sys::Win32::Foundation::{GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -92,6 +294,7 @@ fn elevate_self(args: &[String]) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(path) => path,
         Err(error) => {
+            log::debug!("elevate_self: 读取自身路径失败：{error}");
             eprintln!("读取自身路径失败：{error}");
             return plan::EXIT_FAILED;
         }
@@ -100,6 +303,11 @@ fn elevate_self(args: &[String]) -> i32 {
     let file = crate::win::wide(&exe.to_string_lossy());
     let mut parameters = args.join(" ");
     parameters.push_str(" --elevated");
+    log::debug!("elevate_self: {} {parameters}", exe.display());
+    log.line(
+        "elevate",
+        &format!("relaunch={} params={parameters}", exe.display()),
+    );
     let parameters = crate::win::wide(&parameters);
 
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
@@ -117,34 +325,48 @@ fn elevate_self(args: &[String]) -> i32 {
         let code = unsafe { GetLastError() };
         if code == 1223 {
             // ERROR_CANCELLED
+            log.line("elevate", "uac_cancelled");
+            log::debug!("elevate_self: 用户取消 UAC");
             eprintln!("已取消管理员授权，后台服务未卸载");
         } else {
+            log.line("elevate", &format!("shell_execute_failed win32={code}"));
+            log::debug!("elevate_self: ShellExecuteEx 失败 Win32={code}");
             eprintln!("无法请求管理员权限（Win32 {code}）");
         }
         return plan::EXIT_NOT_ELEVATED;
     }
     if info.hProcess.is_null() {
+        log.line("elevate", "no_process_handle");
+        log::debug!("elevate_self: 提权进程没有返回句柄");
         eprintln!("提权进程没有返回句柄");
         return plan::EXIT_FAILED;
     }
 
+    log::debug!("elevate_self: 已拉起提权进程，等待结束");
     let waited = unsafe { WaitForSingleObject(info.hProcess, 10 * 60 * 1000) };
     let mut exit_code = 0u32;
     let read = unsafe { GetExitCodeProcess(info.hProcess, &mut exit_code) };
     unsafe { CloseHandle(info.hProcess) };
     match waited {
-        WAIT_OBJECT_0 if read != 0 => exit_code as i32,
+        WAIT_OBJECT_0 if read != 0 => {
+            log.line("elevate", &format!("child_exit={exit_code}"));
+            log::debug!("elevate_self: 子进程退出码 {exit_code}");
+            exit_code as i32
+        }
         WAIT_OBJECT_0 => {
+            log::debug!("elevate_self: 读取子进程退出码失败");
             eprintln!("读取提权进程退出码失败（Win32 {}）", unsafe {
                 GetLastError()
             });
             plan::EXIT_FAILED
         }
         WAIT_TIMEOUT => {
+            log::debug!("elevate_self: 等待子进程超时（10 分钟）");
             eprintln!("等待提权进程超时（10 分钟）");
             plan::EXIT_FAILED
         }
         _ => {
+            log::debug!("elevate_self: 等待子进程失败");
             eprintln!("等待提权进程失败（Win32 {}）", unsafe {
                 GetLastError()
             });
@@ -154,7 +376,7 @@ fn elevate_self(args: &[String]) -> i32 {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn elevate_self(_args: &[String]) -> i32 {
+fn elevate_self(_args: &[String], _log: &InstallLog) -> i32 {
     plan::EXIT_NOT_ELEVATED
 }
 
@@ -162,7 +384,7 @@ fn elevate_self(_args: &[String]) -> i32 {
 // 安装
 // ---------------------------------------------------------------------------
 
-fn install(start: bool) -> i32 {
+fn install(start: bool, log: &InstallLog) -> i32 {
     let source = match std::env::current_exe() {
         Ok(path) => path,
         Err(error) => {
@@ -186,6 +408,23 @@ fn install(start: bool) -> i32 {
     };
     let target = plan::install_target(&files_root);
     let data_dir = plan::data_dir(&data_root);
+    log::debug!(
+        "install: ProgramFiles={} ProgramData={} target={} data={}",
+        files_root.display(),
+        data_root.display(),
+        target.display(),
+        data_dir.display()
+    );
+    log.line(
+        "install-paths",
+        &format!(
+            "program_files={} program_data={} target={} data={}",
+            files_root.display(),
+            data_root.display(),
+            target.display(),
+            data_dir.display()
+        ),
+    );
 
     let state = match service_state() {
         Ok(state) => state,
@@ -194,6 +433,15 @@ fn install(start: bool) -> i32 {
             return plan::EXIT_FAILED;
         }
     };
+    log::debug!(
+        "install: 初始状态 installed={} running={}",
+        state.installed,
+        state.running
+    );
+    log.line(
+        "install-state",
+        &format!("installed={} running={}", state.installed, state.running),
+    );
     println!(
         "[1/5] 服务状态：{}",
         if state.installed {
@@ -209,11 +457,16 @@ fn install(start: bool) -> i32 {
 
     if state.installed {
         print!("[2/5] 停止现有服务 … ");
+        log::debug!("install: step=停止现有服务");
+        log.line("install-step", "stop-existing");
         if let Err(error) = stop_service() {
             println!("失败：{error}");
+            log.line("install-stop", &format!("failed: {error}"));
+            log::debug!("install: 停止旧服务失败，中止：{error}");
             eprintln!("安装中止：旧服务没有停下来，不能替换二进制");
             return plan::EXIT_FAILED;
         }
+        log.line("install-stop", "stopped");
         println!("已停止");
     } else {
         println!("[2/5] 没有现有服务，跳过停止");
@@ -221,44 +474,105 @@ fn install(start: bool) -> i32 {
 
     let target_existed = target.is_file();
     print!("[3/5] 复制 {} → {} … ", source.display(), target.display());
+    log::debug!(
+        "install: step=复制 source={} target={} target_existed={target_existed}",
+        source.display(),
+        target.display()
+    );
+    log.line(
+        "install-copy",
+        &format!(
+            "source={} target={} target_existed={target_existed}",
+            source.display(),
+            target.display()
+        ),
+    );
     if let Err(error) = copy_self(&source, &target) {
         println!("失败：{error}");
-        return fail_install(target_existed, false, &target, state.running);
+        log.line("install-copy", &format!("failed: {error}"));
+        log::debug!("install: 复制失败，回滚：{error}");
+        return fail_install(target_existed, false, &target, state.running, log);
     }
+    log.line("install-copy", "ok");
     println!("完成");
 
     print!("[4/5] 收紧数据目录 ACL … ");
+    log::debug!("install: step=ACL {}", data_dir.display());
     if let Err(error) = crate::win::acl::ensure_data_layout(&data_dir) {
         println!("失败：{error}");
-        return fail_install(target_existed, false, &target, state.running);
+        log.line("install-acl", &format!("failed: {error}"));
+        log::debug!("install: ACL 失败，回滚：{error}");
+        return fail_install(target_existed, false, &target, state.running, log);
     }
+    log.line("install-acl", "ok");
+    log::debug!("install: ACL 完成");
     println!("完成");
 
     print!("[5/5] 注册服务 … ");
+    log::debug!("install: step=注册服务");
     let created = match ensure_service(&target) {
         Ok(created) => created,
         Err(error) => {
             println!("失败：{error}");
-            return fail_install(target_existed, false, &target, state.running);
+            log.line("install-service", &format!("failed: {error}"));
+            log::debug!("install: 注册服务失败，回滚：{error}");
+            return fail_install(target_existed, false, &target, state.running, log);
         }
     };
+    log.line("install-service", &format!("ok created={created}"));
+    log::debug!("install: 服务注册完成 created={created}");
     println!("完成");
 
     // 不带 --no-start 时，安装成功的定义就是「服务在跑」：界面按退出码判成功，
     // 装完仍停着会被当成失败反复重试。原本停着的也在这里启动。
     if !plan::starts_after_install(start, state) {
+        log.line("install-done", "--no-start exit=0");
+        log::debug!("install: --no-start，注册后保持停止");
         println!("已安装但未启动（--no-start）");
         return plan::EXIT_OK;
     }
 
     print!("      启动服务 … ");
+    log::debug!("install: step=启动服务");
+    log.line("install-start", "starting");
     if let Err(error) = start_service() {
         println!("失败：{error}");
+        log.line("install-start", &format!("failed: {error}"));
+        log::debug!("install: 启动失败，回滚：{error}");
         // 失败回滚仍按「原本是否在运行」：别把原本停着的服务拉起来。
-        return fail_install(target_existed, created, &target, state.running);
+        return fail_install(target_existed, created, &target, state.running, log);
     }
+    log.line("install-start", "ok");
     println!("运行中");
 
+    // 服务刚 RUNNING 时管道可能还没建好；探一次会阻塞等到管道可用（最多 5 秒），
+    // 避免界面马上重试又撞上同一个窗口。探活失败不改退出码：服务确实在跑。
+    match crate::win::pipe::call(&crate::win::ipc::Request::Status) {
+        Ok(response) if response.ok => {
+            log.line("install-ping", "ok");
+            log::debug!("install: 服务管道探活成功")
+        }
+        Ok(response) => {
+            log.line("install-ping", "ok=false");
+            log::debug!("install: 服务管道探活返回 ok=false");
+            eprintln!("提示：服务已启动，但管道探活返回失败；稍后连接会重试");
+        }
+        Err(error) => {
+            log.line("install-ping", &format!("failed: {error}"));
+            log::debug!("install: 服务管道探活失败：{error}");
+            eprintln!("提示：服务已启动，但管道暂不可用（{error}）；稍后连接会重试");
+        }
+    }
+
+    log.line(
+        "install-done",
+        &format!(
+            "exit=0 target={} data_logs={}",
+            target.display(),
+            data_dir.join("logs").display()
+        ),
+    );
+    log::debug!("install: 完成 target={}", target.display());
     println!(
         "完成：服务 {} 已安装并在运行；日志 {}\\service.log",
         crate::defaults::SERVICE_NAME,
@@ -273,29 +587,65 @@ fn fail_install(
     created_service: bool,
     target: &Path,
     was_running: bool,
+    log: &InstallLog,
 ) -> i32 {
     let rollback = plan::rollback(target_existed, created_service);
+    log.line(
+        "rollback",
+        &format!(
+            "remove_binary={} delete_service={} was_running={was_running}",
+            rollback.remove_binary, rollback.delete_service
+        ),
+    );
+    log::debug!(
+        "fail_install: 回滚 remove_binary={} delete_service={} was_running={was_running}",
+        rollback.remove_binary,
+        rollback.delete_service
+    );
 
     if rollback.delete_service {
         match delete_service() {
-            Ok(()) => eprintln!("回滚：已删除本次注册的服务"),
-            Err(error) => eprintln!("回滚：删除服务失败：{error}"),
+            Ok(()) => {
+                log::debug!("fail_install: 已删除本次注册的服务");
+                eprintln!("回滚：已删除本次注册的服务");
+            }
+            Err(error) => {
+                log::debug!("fail_install: 删除服务失败：{error}");
+                eprintln!("回滚：删除服务失败：{error}");
+            }
         }
     }
     if rollback.remove_binary {
         match std::fs::remove_file(target) {
-            Ok(()) => eprintln!("回滚：已删除本次复制的二进制"),
+            Ok(()) => {
+                log::debug!("fail_install: 已删除本次复制的二进制");
+                eprintln!("回滚：已删除本次复制的二进制");
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("回滚：删除二进制失败（{}）：{error}", target.display()),
+            Err(error) => {
+                log::debug!(
+                    "fail_install: 删除二进制失败（{}）：{error}",
+                    target.display()
+                );
+                eprintln!("回滚：删除二进制失败（{}）：{error}", target.display());
+            }
         }
     }
     // 二进制被回滚删掉时不再拉起：服务指向的文件已经不在，启动只会再报一次错。
     if was_running && target.is_file() {
         match start_service() {
-            Ok(()) => eprintln!("回滚：已重新启动原有服务"),
-            Err(error) => eprintln!("回滚：原有服务未能重新启动：{error}"),
+            Ok(()) => {
+                log::debug!("fail_install: 已重新启动原有服务");
+                eprintln!("回滚：已重新启动原有服务");
+            }
+            Err(error) => {
+                log::debug!("fail_install: 原有服务未能重新启动：{error}");
+                eprintln!("回滚：原有服务未能重新启动：{error}");
+            }
         }
     }
+    log::debug!("fail_install: 回滚完成");
+    log.line("install-failed", "exit=3");
     eprintln!("安装失败，已按上述范围回滚");
     plan::EXIT_FAILED
 }
@@ -596,7 +946,7 @@ fn known_folder(id: &windows_sys::core::GUID) -> Result<PathBuf, String> {
 // 卸载
 // ---------------------------------------------------------------------------
 
-fn uninstall() -> i32 {
+fn uninstall(install_log: &InstallLog) -> i32 {
     let files_root = match known_folder(&FOLDERID_ProgramFiles) {
         Ok(path) => path,
         Err(error) => {
@@ -614,6 +964,25 @@ fn uninstall() -> i32 {
     let data = plan::data_dir(&data_root);
     let target = plan::install_target(&files_root);
     let install_dir = plan::install_dir(&files_root);
+    log::debug!(
+        "uninstall: ProgramFiles={} ProgramData={} target={} data={} install_dir={}",
+        files_root.display(),
+        data_root.display(),
+        target.display(),
+        data.display(),
+        install_dir.display()
+    );
+    install_log.line(
+        "uninstall-paths",
+        &format!(
+            "program_files={} program_data={} target={} data={} install_dir={}",
+            files_root.display(),
+            data_root.display(),
+            target.display(),
+            data.display(),
+            install_dir.display()
+        ),
+    );
 
     println!("[1/8] 停止并删除服务");
     let state = match service_state() {
@@ -623,16 +992,32 @@ fn uninstall() -> i32 {
             return plan::EXIT_FAILED;
         }
     };
+    log::debug!(
+        "uninstall: step=服务状态 installed={} running={}",
+        state.installed,
+        state.running
+    );
+    install_log.line(
+        "uninstall-state",
+        &format!("installed={} running={}", state.installed, state.running),
+    );
     if state.installed {
         if let Err(error) = stop_service() {
+            install_log.line("uninstall-stop", &format!("failed: {error}"));
+            log::debug!("uninstall: 停止服务失败，中止：{error}");
             eprintln!("停止服务失败：{error}");
             eprintln!("卸载中止：服务仍在运行，不能删除二进制");
             return plan::EXIT_FAILED;
         }
+        install_log.line("uninstall-stop", "ok");
         if let Err(error) = delete_service() {
+            install_log.line("uninstall-delete-service", &format!("failed: {error}"));
+            log::debug!("uninstall: 删除服务失败，中止：{error}");
             eprintln!("删除服务失败：{error}");
             return plan::EXIT_FAILED;
         }
+        install_log.line("uninstall-delete-service", "ok");
+        log::debug!("uninstall: 已停止并删除服务");
         println!("      已停止并删除 {}", crate::defaults::SERVICE_NAME);
     } else {
         println!("      服务未安装，跳过");
@@ -643,11 +1028,16 @@ fn uninstall() -> i32 {
 
     // 服务被强杀时 sing-box 可能还活着：按 pid + 镜像核对后收掉，再动适配器。
     println!("[2/8] 清理遗留 sing-box");
+    log::debug!("uninstall: step=清理遗留 sing-box");
     crate::server::Server::new(Arc::clone(&log)).sweep_stale();
+    install_log.line("uninstall-sweep", "ok");
+    log::debug!("uninstall: 遗留 sing-box 清理完成");
     println!("      已按 pid 记录核对并清理");
 
     println!("[3/8] 检查 Wintun 适配器残留");
+    log::debug!("uninstall: step=Wintun 适配器");
     let present = crate::win::wintun::adapter_present(crate::win::wintun::ADAPTER_NAME);
+    log::debug!("uninstall: Wintun 适配器存在={present}");
     // 设备删除是异步的：先给它一点时间自己消失，再按标记清 phantom 设备。
     let _ = crate::win::wintun::wait_until_gone(
         crate::win::wintun::ADAPTER_NAME,
@@ -655,16 +1045,26 @@ fn uninstall() -> i32 {
     );
     match crate::win::wintun::remove_adapter() {
         Ok(true) => {
+            install_log.line("uninstall-wintun", "removed");
+            log::debug!("uninstall: 已移除残留的 Wintun 适配器");
             println!("      已移除残留的 Wintun 适配器");
             log.warn("卸载：已移除残留的 Wintun 适配器");
         }
         Ok(false) if present => {
+            install_log.line("uninstall-wintun", "still_present");
+            log::debug!("uninstall: Wintun 适配器仍在，PnP 移除未命中");
             println!("      适配器仍存在，但没能从 PnP 列表移除");
             log.warn("卸载：Wintun 适配器仍在，PnP 移除未命中");
             eprintln!("警告：Wintun 适配器可能残留（tun0）");
         }
-        Ok(false) => println!("      没有残留"),
+        Ok(false) => {
+            install_log.line("uninstall-wintun", "absent");
+            log::debug!("uninstall: 没有 Wintun 残留");
+            println!("      没有残留");
+        }
         Err(error) => {
+            install_log.line("uninstall-wintun", &format!("failed: {error}"));
+            log::debug!("uninstall: Wintun 适配器移除失败：{error}");
             println!("      移除失败：{error}");
             log.error(format!("卸载：Wintun 适配器移除失败，可能残留：{error}"));
             eprintln!("警告：Wintun 适配器可能残留：{error}");
@@ -672,15 +1072,22 @@ fn uninstall() -> i32 {
     }
 
     println!("[4/8] 清理系统代理与 DNS 缓存");
+    log::debug!("uninstall: step=系统代理与 DNS");
     match crate::win::proxy::reset_loopback_proxy() {
         Ok(crate::win::proxy::LoopbackReset::Cleared) => {
+            install_log.line("uninstall-proxy", "child=Cleared");
+            log::debug!("uninstall: 系统代理已清理");
             println!("      已关闭仍指向本机回环的系统代理");
             log.warn("卸载：已清理残留的系统代理");
         }
         Ok(crate::win::proxy::LoopbackReset::NotApplicable) => {
+            install_log.line("uninstall-proxy", "child=NotApplicable");
+            log::debug!("uninstall: 没有指向本机回环的系统代理");
             println!("      没有指向本机回环的系统代理")
         }
         Ok(crate::win::proxy::LoopbackReset::PortStillListening) => {
+            install_log.line("uninstall-proxy", "child=PortStillListening");
+            log::debug!("uninstall: 系统代理端口仍被监听，保留未动");
             println!("      系统代理指向的本机端口仍有进程监听，未改动");
             log.warn("卸载：系统代理指向的本机端口仍被占用，代理设置保留未动");
             eprintln!(
@@ -688,29 +1095,46 @@ fn uninstall() -> i32 {
             );
         }
         Err(error) => {
+            install_log.line("uninstall-proxy", &format!("child_failed: {error}"));
+            log::debug!("uninstall: 清理系统代理失败：{error}");
             println!("      清理系统代理失败：{error}");
             log.error(format!("卸载：清理系统代理失败：{error}"));
             eprintln!("警告：系统代理可能仍有残留：{error}");
         }
     }
     // 适配器删掉后刷新解析缓存：避免已删网卡的地址在缓存里短暂残留。
-    flush_dns_cache(&log);
+    flush_dns_cache(&log, install_log);
 
     println!("[5/8] 删除服务二进制与空安装目录");
+    log::debug!("uninstall: step=删除服务二进制与空安装目录");
     let mut pending_reboot = false;
     if target.exists() {
         match remove_image(&target) {
-            Ok(Removal::Deleted) => println!("      已删除 {}", target.display()),
+            Ok(Removal::Deleted) => {
+                install_log.line("uninstall-image", &format!("deleted {}", target.display()));
+                log::debug!("uninstall: 已删除 {}", target.display());
+                println!("      已删除 {}", target.display());
+            }
             Ok(Removal::PendingReboot) => {
                 pending_reboot = true;
+                install_log.line(
+                    "uninstall-image",
+                    &format!("pending_reboot {}", target.display()),
+                );
+                log::debug!("uninstall: 文件占用，登记重启删除 {}", target.display());
                 println!(
                     "      文件正在使用（卸载程序自身），已安排在下次重启时删除：{}",
                     target.display()
                 );
             }
             Err(error) => {
+                install_log.line(
+                    "uninstall-image",
+                    &format!("failed {}: {error}", target.display()),
+                );
+                log::debug!("uninstall: 删除 {} 失败：{error}", target.display());
                 eprintln!("删除 {} 失败：{error}", target.display());
-                return plan::EXIT_FAILED;
+                return plan::EXIT_DATA_FAILED;
             }
         }
     }
@@ -728,33 +1152,55 @@ fn uninstall() -> i32 {
     }
 
     println!("[6/8] 删除数据目录（含日志）");
+    log::debug!("uninstall: step=删除数据目录 {}", data.display());
+    // 日志在数据目录里，删目录会一起消失：先复制到 ProgramData 根，后续终态
+    // 写进副本，用户卸载后仍能看到。原日志随目录删除是可接受的。
+    if let Some(copy) = install_log.persist_before_data_removal() {
+        install_log.line("uninstall-copy", &format!("log_copy={}", copy.display()));
+        println!("      安装日志副本：{}", copy.display());
+    }
+    install_log.line(
+        "uninstall-final",
+        &format!(
+            "about_to_delete data={} pending_reboot={pending_reboot} exit=0",
+            data.display()
+        ),
+    );
     // 不跟随 reparse point：junction / symlink 会把删除指到别处。
     if is_reparse_point(&data) {
+        install_log.line("uninstall-data", "refused_reparse_point");
+        log::debug!("uninstall: 拒绝删除 reparse point {}", data.display());
         eprintln!(
             "拒绝删除 reparse point {}：请人工确认后处理",
             data.display()
         );
-        return plan::EXIT_FAILED;
+        return plan::EXIT_DATA_FAILED;
     }
     if let Err(error) = std::fs::remove_dir_all(&data) {
         if error.kind() != std::io::ErrorKind::NotFound {
+            install_log.line("uninstall-data", &format!("failed: {error}"));
+            log::debug!("uninstall: 删除 {} 失败：{error}", data.display());
             eprintln!("删除 {} 失败：{error}", data.display());
-            return plan::EXIT_FAILED;
+            return plan::EXIT_DATA_FAILED;
         }
     } else {
+        log::debug!("uninstall: 已删除 {}", data.display());
         println!("      已删除 {}", data.display());
     }
 
     println!("[7/8] 卸载完成");
+    log::debug!("uninstall: 完成");
+    install_log.line("uninstall-done", "exit=0");
     println!("[8/8] 应用目录与快捷方式由 NSIS 卸载器删除；服务、代理与数据目录已在此清理");
     plan::EXIT_OK
 }
 
-fn flush_dns_cache(log: &ServiceLog) {
+fn flush_dns_cache(log: &ServiceLog, install_log: &InstallLog) {
     use std::os::windows::process::CommandExt;
 
     // 提权进程里不能依赖 PATH：固定 System32\ipconfig.exe。
     let Some(system_dir) = system_directory() else {
+        install_log.line("uninstall-dns", "system_dir_missing");
         log.warn("卸载：无法定位系统目录，跳过刷新 DNS 缓存");
         eprintln!("警告：无法定位系统目录，跳过刷新 DNS 缓存");
         return;
@@ -765,13 +1211,21 @@ fn flush_dns_cache(log: &ServiceLog) {
         .creation_flags(crate::win::CREATE_NO_WINDOW)
         .status()
     {
-        Ok(status) if status.success() => println!("      已刷新 DNS 解析缓存"),
+        Ok(status) if status.success() => {
+            install_log.line("uninstall-dns", "ok");
+            log::debug!("uninstall: DNS 缓存已刷新");
+            println!("      已刷新 DNS 解析缓存")
+        }
         Ok(status) => {
             let code = status.code();
+            install_log.line("uninstall-dns", &format!("failed exit={code:?}"));
+            log::debug!("uninstall: 刷新 DNS 缓存失败（退出码 {code:?}）");
             log.warn(format!("卸载：刷新 DNS 缓存失败（退出码 {code:?}）"));
             eprintln!("警告：刷新 DNS 缓存失败（退出码 {code:?}）");
         }
         Err(error) => {
+            install_log.line("uninstall-dns", &format!("exec_failed: {error}"));
+            log::debug!("uninstall: 无法执行 ipconfig /flushdns：{error}");
             log.warn(format!("卸载：无法执行 ipconfig /flushdns：{error}"));
             eprintln!("警告：无法刷新 DNS 缓存：{error}");
         }

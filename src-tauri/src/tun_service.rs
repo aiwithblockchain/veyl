@@ -61,6 +61,7 @@ fn service_exe_candidates(main_dir: &Path, installed_dir: Option<&Path>) -> Vec<
     unique
 }
 
+#[cfg(test)]
 fn pick_existing(candidates: &[PathBuf], exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     candidates.iter().find(|path| exists(path)).cloned()
 }
@@ -72,10 +73,24 @@ fn locate_service_exe() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法定位主程序目录".to_string())?;
     let installed = installed_service_dir();
     let candidates = service_exe_candidates(&main_dir, installed.as_deref());
-    // 路径只进本地日志，不进给界面的错误串（release 里可能有构建机路径）。
-    log::debug!("后台服务二进制候选：{candidates:?}");
-    pick_existing(&candidates, |path| path.is_file())
-        .ok_or_else(|| "找不到随包的 veyl-service.exe；请重新安装 Veyl，或确认安装目录完整".into())
+    let mut checked = Vec::with_capacity(candidates.len());
+    for candidate in &candidates {
+        let exists = candidate.is_file();
+        // 路径只进本地日志，不进给界面的错误串（release 里可能有构建机路径）。
+        log::debug!("后台服务候选：{} 存在={exists}", candidate.display());
+        checked.push(candidate.clone());
+        if exists {
+            log::debug!("后台服务选中：{}", candidate.display());
+            return Ok(candidate.clone());
+        }
+    }
+    let visited = checked
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    log::debug!("找不到 veyl-service.exe；已检查：{visited}");
+    Err("找不到随包的 veyl-service.exe；请重新安装 Veyl，或确认安装目录完整".into())
 }
 
 #[cfg(target_os = "windows")]
@@ -107,6 +122,72 @@ fn installed_service_dir() -> Option<PathBuf> {
     None
 }
 
+/// 随包 sidecar（主程序同目录），不带日志、不碰已安装目录。
+fn sidecar_exe() -> Option<PathBuf> {
+    let main_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))?;
+    service_exe_candidates(&main_dir, None)
+        .into_iter()
+        .find(|path| path.is_file())
+}
+
+/// 已安装的服务二进制是否与随包 sidecar 不同。
+///
+/// 先比文件大小（不同即 stale，成本一次 metadata）；大小相同再流式比 SHA-256。
+/// `sha2` 已是直接依赖；状态只在连接前查一次，不轮询。找不到 sidecar 时按
+/// 不 stale 处理——真正的缺失由安装流程报 `service_binary_not_found`。
+#[cfg(target_os = "windows")]
+fn installed_binary_is_stale() -> bool {
+    let Some(installed) = installed_service_dir().map(|dir| dir.join("veyl-service.exe")) else {
+        return false;
+    };
+    if !installed.is_file() {
+        return false;
+    }
+    let Some(sidecar) = sidecar_exe() else {
+        return false;
+    };
+    if installed == sidecar {
+        return false;
+    }
+    if let (Ok(installed), Ok(sidecar)) =
+        (std::fs::metadata(&installed), std::fs::metadata(&sidecar))
+    {
+        if installed.len() != sidecar.len() {
+            return true;
+        }
+    }
+    match (file_sha256(&installed), file_sha256(&sidecar)) {
+        (Ok(installed), Ok(sidecar)) => installed != sidecar,
+        _ => false,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn installed_binary_is_stale() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn file_sha256(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+
+    use sha2::{Digest, Sha256};
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().to_vec())
+}
+
 /// UAC 取消是单独一种结果，不能混进普通失败。
 fn shell_error(code: u32) -> (&'static str, String) {
     if code == 1223 {
@@ -128,10 +209,17 @@ pub fn os_platform() -> &'static str {
 #[tauri::command]
 pub fn tun_service_status() -> Result<Value, Value> {
     match service_state() {
-        Ok((installed, running)) => Ok(json!({
-            "installed": installed,
-            "running": running,
-        })),
+        Ok((installed, running)) => {
+            let stale = installed && installed_binary_is_stale();
+            log::debug!(
+                "tun_service_status: installed={installed} running={running} stale={stale}"
+            );
+            Ok(json!({
+                "installed": installed,
+                "running": running,
+                "stale": stale,
+            }))
+        }
         Err((code, message)) => Err(json!({ "code": code, "message": message })),
     }
 }
@@ -139,12 +227,16 @@ pub fn tun_service_status() -> Result<Value, Value> {
 #[tauri::command]
 pub async fn install_tun_service(app: tauri::AppHandle) -> Result<Value, Value> {
     let hwnd = main_window_handle(&app);
+    log::debug!("install_tun_service: 平台={} hwnd={hwnd}", platform());
+    let started = std::time::Instant::now();
     // 同步命令跑在主线程：UAC + 安装可能要几十秒，放到阻塞线程里等。
-    tauri::async_runtime::spawn_blocking(move || install_impl(hwnd))
+    let result = tauri::async_runtime::spawn_blocking(move || install_impl(hwnd))
         .await
         .map_err(
             |error| json!({ "code": "INTERNAL", "message": format!("安装任务失败：{error}") }),
-        )?
+        )?;
+    log::debug!("install_tun_service: 总耗时={:?}", started.elapsed());
+    result
 }
 
 /// UAC 框挂在 App 主窗口上；拿不到就保持 null，不阻断安装。
@@ -189,6 +281,7 @@ impl Drop for InstallGuard {
 
 #[cfg(target_os = "windows")]
 fn install_impl(hwnd: isize) -> Result<Value, Value> {
+    let started = std::time::Instant::now();
     let Some(_guard) = InstallGuard::acquire() else {
         return Err(json!({
             "code": "install_in_progress",
@@ -197,10 +290,23 @@ fn install_impl(hwnd: isize) -> Result<Value, Value> {
     };
     let exe = locate_service_exe()
         .map_err(|message| json!({ "code": "service_binary_not_found", "message": message }))?;
-    let exit_code = run_elevated_install(&exe, hwnd)
-        .map_err(|(code, message)| json!({ "code": code, "message": message }))?;
+    log::debug!("install_impl: 使用 {}", exe.display());
+    let exit_code = match run_elevated_install(&exe, hwnd) {
+        Ok(code) => {
+            log::debug!("install_impl: 安装进程退出码 {code}");
+            code
+        }
+        Err((code, message)) => {
+            log::debug!("install_impl: 拉起安装失败 code={code} message={message}");
+            return Err(json!({ "code": code, "message": message }));
+        }
+    };
     let (installed, running) =
         service_state().map_err(|(code, message)| json!({ "code": code, "message": message }))?;
+    log::debug!(
+        "install_impl: 完成 installed={installed} running={running} exitCode={exit_code} 耗时={:?}",
+        started.elapsed()
+    );
     Ok(json!({
         "ok": exit_code == 0,
         "installed": installed,
@@ -264,16 +370,23 @@ fn run_elevated_install(exe: &Path, hwnd: isize) -> Result<u32, (&'static str, S
 
     let ok = unsafe { ShellExecuteExW(&mut info) };
     if ok == 0 {
-        return Err(shell_error(unsafe { GetLastError() }));
+        let error = unsafe { GetLastError() };
+        let (code, message) = shell_error(error);
+        log::debug!("run_elevated_install: ShellExecuteEx 失败 Win32={error} code={code}");
+        return Err((code, message));
     }
     if info.hProcess.is_null() {
         return Err(("INTERNAL", "安装进程没有返回句柄".into()));
     }
     let process = ProcessHandle(info.hProcess);
+    log::debug!("run_elevated_install: 已拉起提权安装进程，等待结束");
 
     match unsafe { WaitForSingleObject(process.0, INSTALL_TIMEOUT_MS) } {
         WAIT_OBJECT_0 => {}
-        WAIT_TIMEOUT => return Err(("install_timeout", "等待安装程序结束超时（10 分钟）".into())),
+        WAIT_TIMEOUT => {
+            log::debug!("run_elevated_install: 等待超时（10 分钟）");
+            return Err(("install_timeout", "等待安装程序结束超时（10 分钟）".into()));
+        }
         _ => {
             return Err((
                 "INTERNAL",
@@ -294,6 +407,7 @@ fn run_elevated_install(exe: &Path, hwnd: isize) -> Result<u32, (&'static str, S
             }),
         ));
     }
+    log::debug!("run_elevated_install: 退出码 {exit_code}");
     Ok(exit_code)
 }
 
