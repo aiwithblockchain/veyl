@@ -7,7 +7,7 @@ import { apiError, json } from "./lib/http";
 import { paymentReturnUrl, readTopupDenominations, readTopupRange } from "./lib/config";
 import { idempotencyKey, requestHashOf, withIdempotency, type StoredResponse } from "./lib/idempotency";
 import { createCheckoutSession, stripeCheckoutProblem, type StripeEnv } from "./payments/stripe";
-import { ensureReferralCode } from "./referral";
+import { ensureReferralCode, referralBindable } from "./referral";
 import { balanceCents, type WalletEnv } from "./wallet";
 
 export interface TopupEnv extends MaybeAuthEnv, StripeEnv {}
@@ -203,6 +203,9 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
     // 推荐码只属于邮箱账户；惰性生成（referral-rewards.md §3.1）。
     const referralCode =
       identity.kind === "email" ? await ensureReferralCode(env, identity.accountId) : null;
+    // 首充之前都能补绑（referral-binding-window.md §2）；device 恒 false。
+    const bindable =
+      identity.kind === "email" ? await referralBindable(env, identity.accountId) : false;
     return json({
       balance_cents: balance,
       daily_cents: summary.daily_cents,
@@ -211,6 +214,7 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
       denominations_cents: denominations,
       min_topup_cents: range.minCents,
       max_topup_cents: range.maxCents,
+      referral_bindable: bindable,
       ...(referralCode ? { referral_code: referralCode } : {}),
     });
   }

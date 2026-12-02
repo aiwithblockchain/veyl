@@ -1,6 +1,8 @@
 // 推荐奖励（referral-rewards.md）：只发余额，不建券、不绑机型、不过期。
 // 幂等靠现有账本原语：同一 (ref_type='referral', ref_id) 只会成功记一次。
 
+import { authenticate, bumpRateLimit, isResponse, type MaybeAuthEnv } from "./auth";
+import { apiError, json } from "./lib/http";
 import {
   recordLedgerEntry,
   type LedgerInput,
@@ -351,24 +353,112 @@ export async function settleReferral(
   await markSettled(db, referee.id, now);
 }
 
-/** 注册绑定（referral-rewards.md §4.2）：只在新邮箱账户上写一次；无效码静默忽略。 */
+export type ReferralBindStatus = "bound" | "invalid" | "not_eligible" | "disabled";
+
+/**
+ * 绑定推荐码（referral-binding-window.md §2）：窗口是「首次付费充值之前」。
+ *
+ * 资格判断与写入必须是**同一条 UPDATE 的条件**（§2.2）：先 SELECT 再 UPDATE 时，
+ * 两次语句之间首充可能被标 paid 并完成结算，随后绑定写成功——结果是「已绑定
+ * 但没发奖」。这里以 `changes` 判定：1 = bound，0 = not_eligible。
+ *
+ * 返回四态给登录路径与 `/v1/referral/bind` 共用；调用方一律不因失败阻断登录。
+ */
 export async function bindReferral(
   env: ReferralEnv,
   accountId: string,
   rawCode: unknown,
-): Promise<void> {
+): Promise<ReferralBindStatus> {
   const db = env.DB;
-  if (!db) return;
-  if (!readReferralConfig(env).enabled) return;
+  // 没有 DB 时这里什么都做不了；路由层已先返回 503，登录路径只是静默跳过。
+  if (!db) return "not_eligible";
+  if (!readReferralConfig(env).enabled) return "disabled";
   const code = normaliseReferralCode(rawCode);
-  if (!code) return;
+  if (!code) return "invalid";
   const referrer = await db
     .prepare("SELECT id FROM accounts WHERE referral_code = ?")
     .bind(code)
     .first<{ id: string }>();
-  if (!referrer || referrer.id === accountId) return;
-  await db
-    .prepare("UPDATE accounts SET referred_by = ? WHERE id = ? AND referred_by IS NULL")
-    .bind(referrer.id, accountId)
+  if (!referrer || referrer.id === accountId) return "invalid";
+  const result = await db
+    .prepare(
+      "UPDATE accounts SET referred_by = ? " +
+        "WHERE id = ? " +
+        "AND kind = 'email' " +
+        "AND referred_by IS NULL " +
+        "AND referral_settled_at IS NULL " +
+        "AND NOT EXISTS (SELECT 1 FROM topups WHERE account_id = ? AND status = 'paid')",
+    )
+    .bind(referrer.id, accountId, accountId)
     .run();
+  return Number(result.meta?.changes ?? 0) === 1 ? "bound" : "not_eligible";
+}
+
+/**
+ * 当前是否还能绑定推荐码（referral-binding-window.md §2）：与写库同一组条件，
+ * 只读判断、不写库。device 账户恒 false。给 `wallet.referral_bindable` 用。
+ */
+export async function referralBindable(env: ReferralEnv, accountId: string): Promise<boolean> {
+  const db = env.DB;
+  if (!db || !readReferralConfig(env).enabled) return false;
+  const row = await db
+    .prepare(
+      "SELECT kind, referred_by, referral_settled_at, " +
+        "EXISTS (SELECT 1 FROM topups WHERE account_id = ? AND status = 'paid') AS has_paid " +
+        "FROM accounts WHERE id = ?",
+    )
+    .bind(accountId, accountId)
+    .first<{
+      kind: string;
+      referred_by: string | null;
+      referral_settled_at: number | null;
+      has_paid: number;
+    }>();
+  if (!row || row.kind !== "email") return false;
+  return (
+    row.referred_by === null && row.referral_settled_at === null && Number(row.has_paid) === 0
+  );
+}
+
+export interface ReferralRouteEnv extends ReferralEnv, MaybeAuthEnv {}
+
+/** `POST /v1/referral/bind`（referral-binding-window.md §3.1）：登录后补绑推荐码。 */
+export async function handleReferralBind(
+  request: Request,
+  env: ReferralRouteEnv,
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (url.pathname !== "/v1/referral/bind") return null;
+  if (request.method !== "POST") {
+    return apiError("PRECONDITION_FAILED", "方法不允许", { status: 405 });
+  }
+  const db = env.DB;
+  if (!db) return apiError("INTERNAL", "服务还没准备好", { retryable: true, status: 503 });
+
+  const identity = await authenticate(request, env);
+  if (isResponse(identity)) return identity;
+
+  // 先过限流再查码：码空间 32^8，猜码不可行，限流只为防脚本刷日志。
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const limited = () =>
+    apiError("RATE_LIMITED", "操作太频繁，稍后再试", {
+      status: 429,
+      retryable: true,
+      reason: "bind_rate_limited",
+      details: { retry_after_seconds: 3600 },
+    });
+  if (!(await bumpRateLimit(db, `referral-bind-ip:${ip}`, 30, 3_600_000))) return limited();
+  if (!(await bumpRateLimit(db, `referral-bind-acct:${identity.accountId}`, 10, 3_600_000))) {
+    return limited();
+  }
+
+  let code: unknown;
+  try {
+    const body = (await request.json()) as unknown;
+    code = body && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
+  } catch {
+    code = undefined;
+  }
+  // 业务结果一律 200：这些是「这次绑定成不成」，不是请求失败。
+  return json({ status: await bindReferral(env, identity.accountId, code) });
 }

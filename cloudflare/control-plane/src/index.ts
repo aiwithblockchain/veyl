@@ -5,6 +5,7 @@ import { runBilling } from "./billing";
 import { handleOrders } from "./orders";
 import { handleTopups } from "./topups";
 import { handleBillingLedger } from "./billing_report";
+import { handleReferralBind } from "./referral";
 import { handleServers } from "./servers";
 import { handleTraffic } from "./traffic";
 import { handleMobile } from "./mobile";
@@ -499,6 +500,10 @@ ${check}
   // 钱包与充值（login-and-payment.md §4.2–§4.3）。
   const topupResponse = await handleTopups(request, env);
   if (topupResponse) return topupResponse;
+
+  // 推荐码补绑（referral-binding-window.md §3.1）：登录后、首充前可绑一次。
+  const referralBindResponse = await handleReferralBind(request, env);
+  if (referralBindResponse) return referralBindResponse;
 
   // 账单流水：账户级只读，给 App 账单页（与 /v1/wallet 是两个接口，互不影响）。
   const ledgerResponse = await handleBillingLedger(request, env);

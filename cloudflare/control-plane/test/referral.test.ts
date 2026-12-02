@@ -1,5 +1,5 @@
 // 推荐奖励（referral-rewards.md §9）：直接跑真实 SQL 迁移，验证幂等键、封顶与终态解析。
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handleEmailAuth } from "../src/auth_email";
 import { buildLedgerReport } from "../src/billing_report";
@@ -7,6 +7,7 @@ import { sha256B64u, signAccessToken } from "../src/lib/crypto";
 import {
   bindReferral,
   ensureReferralCode,
+  handleReferralBind,
   readReferralConfig,
   settleReferral,
   type ReferralEnv,
@@ -18,6 +19,17 @@ import { openMigratedDb, sqliteAvailable, type SqliteD1 } from "./helpers/sqlite
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
 const WEBHOOK_SECRET = "whsec_referral_test";
+
+// token 的 iat/exp 与邮件码有效期都基于固定 NOW 签，而 authenticate 读真实时钟；
+// 不钉住系统时钟的话，过了 NOW 当天整份用例都会 401（同 billing_report.test.ts 的写法）。
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 type Env = ReferralEnv & Record<string, unknown>;
 
@@ -121,6 +133,7 @@ async function walletBody(env: { DB: unknown; token: string } & Record<string, u
   return (await response!.json()) as {
     balance_cents: number;
     referral_code?: string;
+    referral_bindable?: boolean;
   };
 }
 
@@ -277,10 +290,10 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     db.close();
   });
 
-  it("5. 自荐：绑定忽略，结算也不发", async () => {
+  it("5. 自荐：绑定返回 invalid，结算也不发", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_self", { code: "ref_selffeed" });
-    await bindReferral(referralEnv(db), "acct_self", "ref_selffeed");
+    await expect(bindReferral(referralEnv(db), "acct_self", "ref_selffeed")).resolves.toBe("invalid");
     expect(accountRow(db, "acct_self").referred_by).toBeNull();
 
     db.run("UPDATE accounts SET referred_by = id WHERE id = 'acct_self'");
@@ -313,7 +326,7 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     db.close();
   });
 
-  it("绑定：老邮箱账户再带码 → 忽略，不补绑", async () => {
+  it("绑定：老邮箱账户（无 paid 充值）再带码 → 首充前可补绑", async () => {
     const db = await openMigratedDb();
     addAccount(db, "acct_ref", { code: "ref_abc234de" });
     addAccount(db, "acct_old", { email: "old@example.com" });
@@ -330,7 +343,30 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
       env as never,
     );
     expect(response?.status).toBe(200);
-    expect(accountRow(db, "acct_old").referred_by).toBeNull();
+    expect(accountRow(db, "acct_old").referred_by).toBe("acct_ref");
+    db.close();
+  });
+
+  it("绑定：老邮箱账户已有 paid 充值再带码 → 登录成功、不绑、不报错", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    addAccount(db, "acct_paid", { email: "paid@example.com" });
+    addTopup(db, "top_paid", "acct_paid", 600);
+    db.run("UPDATE topups SET status = 'paid' WHERE id = 'top_paid'");
+    await seedEmailCode(db, "paid@example.com", "123456");
+    const env = {
+      ...referralEnv(db),
+      TOKEN_SIGNING_JWK: await signingJwk(),
+      RESEND_API_KEY: "re_test",
+      RESEND_FROM_EMAIL: "Veyl <no-reply@dessage.xyz>",
+      ENVIRONMENT: "dev",
+    };
+    const response = await handleEmailAuth(
+      verifyRequest("paid@example.com", "123456", { referral_code: "ref_abc234de" }),
+      env as never,
+    );
+    expect(response?.status).toBe(200);
+    expect(accountRow(db, "acct_paid").referred_by).toBeNull();
     db.close();
   });
 
@@ -687,6 +723,204 @@ describe.skipIf(!sqliteAvailable())("推荐奖励", () => {
     const code = await ensureReferralCode(referralEnv(db), "acct_mail", () => attempts[index++] ?? "ref_cccccccc");
     expect(code).toBe("ref_bbbbbbbb");
     expect(accountRow(db, "acct_mail").referral_code).toBe("ref_bbbbbbbb");
+    db.close();
+  });
+});
+
+describe.skipIf(!sqliteAvailable())("推荐码绑定窗口（referral-binding-window.md）", () => {
+  function bindRequest(token: string, code?: unknown, ip = "203.0.113.9") {
+    return new Request("https://example.com/v1/referral/bind", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "CF-Connecting-IP": ip,
+      },
+      body: JSON.stringify(code === undefined ? {} : { code }),
+    });
+  }
+
+  async function routeBind(
+    env: Record<string, unknown> & { token: string },
+    code?: unknown,
+    ip = "203.0.113.9",
+  ) {
+    const response = await handleReferralBind(bindRequest(env.token, code, ip), env as never);
+    expect(response).not.toBeNull();
+    return { status: response!.status, body: (await response!.json()) as { status: string; details?: { reason?: string } } };
+  }
+
+  async function envFor(db: SqliteD1, accountId: string, kind: "email" | "device" = "email") {
+    return { ...referralEnv(db), ...(await authedEnv(db, accountId, kind)) };
+  }
+
+  it("1. 老账户、无 paid 充值、有效码 → bound 且写库", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    addAccount(db, "acct_old", { email: "old@example.com" });
+    const env = await envFor(db, "acct_old");
+    const result = await routeBind(env, "ref_abc234de");
+    expect(result.status).toBe(200);
+    expect(result.body.status).toBe("bound");
+    expect(accountRow(db, "acct_old").referred_by).toBe("acct_ref");
+    db.close();
+  });
+
+  it("2. 已有 paid 充值 → not_eligible，不写库、不改 settled_at", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    addAccount(db, "acct_paid", { email: "paid@example.com" });
+    addTopup(db, "top_paid", "acct_paid", 600);
+    db.run("UPDATE topups SET status = 'paid' WHERE id = 'top_paid'");
+    const env = await envFor(db, "acct_paid");
+    const result = await routeBind(env, "ref_abc234de");
+    expect(result.body.status).toBe("not_eligible");
+    expect(accountRow(db, "acct_paid").referred_by).toBeNull();
+    expect(accountRow(db, "acct_paid").referral_settled_at).toBeNull();
+    db.close();
+  });
+
+  it("7/8. 并发绑两次：一次 bound、一次 not_eligible；已 paid 后绑不改 settled_at", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    addAccount(db, "acct_old", { email: "old@example.com" });
+    const env = referralEnv(db);
+    const results = await Promise.all([
+      bindReferral(env, "acct_old", "ref_abc234de"),
+      bindReferral(env, "acct_old", "ref_abc234de"),
+    ]);
+    expect(results.sort()).toEqual(["bound", "not_eligible"]);
+    expect(accountRow(db, "acct_old").referred_by).toBe("acct_ref");
+
+    const db2 = await openMigratedDb();
+    addAccount(db2, "acct_ref", { code: "ref_abc234de" });
+    addAccount(db2, "acct_paid", { settledAt: NOW });
+    addTopup(db2, "top_paid", "acct_paid", 600);
+    db2.run("UPDATE topups SET status = 'paid' WHERE id = 'top_paid'");
+    await expect(bindReferral(referralEnv(db2), "acct_paid", "ref_abc234de")).resolves.toBe(
+      "not_eligible",
+    );
+    expect(accountRow(db2, "acct_paid").referred_by).toBeNull();
+    expect(accountRow(db2, "acct_paid").referral_settled_at).toBe(NOW);
+    db.close();
+    db2.close();
+  });
+
+  it("9. device 账户调用绑定 → not_eligible", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    addAccount(db, "acct_dev", { kind: "device", email: null });
+    const env = await envFor(db, "acct_dev", "device");
+    const result = await routeBind(env, "ref_abc234de");
+    expect(result.body.status).toBe("not_eligible");
+    expect(accountRow(db, "acct_dev").referred_by).toBeNull();
+    db.close();
+  });
+
+  it("5/6. 码不存在 / 自荐 → invalid；开关关闭 → disabled", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    addAccount(db, "acct_old", { email: "old@example.com" });
+    addAccount(db, "acct_self", { email: "self@example.com", code: "ref_selffeed" });
+    const env = await envFor(db, "acct_old");
+    expect((await routeBind(env, "ref_missing1")).body.status).toBe("invalid");
+    const selfEnv = await envFor(db, "acct_self");
+    expect((await routeBind(selfEnv, "ref_selffeed")).body.status).toBe("invalid");
+
+    const disabled = { ...env, REFERRAL_ENABLED: "false" };
+    expect((await routeBind(disabled, "ref_abc234de")).body.status).toBe("disabled");
+    expect(accountRow(db, "acct_old").referred_by).toBeNull();
+    db.close();
+  });
+
+  it("10. 账户维度第 11 次 → 429 bind_rate_limited", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    addAccount(db, "acct_old", { email: "old@example.com" });
+    const env = await envFor(db, "acct_old");
+    // 显式 IP：这条只测账户桶，不依赖默认值或别的用例残留。
+    const ip = "test-ip-account-bucket";
+    for (let i = 0; i < 10; i += 1) {
+      expect((await routeBind(env, "ref_abc234de", ip)).status).toBe(200);
+    }
+    const blocked = await routeBind(env, "ref_abc234de", ip);
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.details?.reason).toBe("bind_rate_limited");
+    db.close();
+  });
+
+  it("10. IP 维度第 31 次 → 429 bind_rate_limited", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    const envs: Array<Record<string, unknown> & { token: string }> = [];
+    for (const id of ["acct_a", "acct_b", "acct_c"]) {
+      addAccount(db, id, { email: `${id}@example.com` });
+      envs.push(await envFor(db, id));
+    }
+    // 同一个显式 IP 桶：3 个账户各 10 次（账户维度都没超），合计 30 次 200。
+    const ip = "test-ip-bucket-31";
+    for (const env of envs) {
+      for (let i = 0; i < 10; i += 1) {
+        expect((await routeBind(env, "ref_abc234de", ip)).status).toBe(200);
+      }
+    }
+    const blocked = await routeBind(envs[0], "ref_abc234de", ip);
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.details?.reason).toBe("bind_rate_limited");
+
+    // 同一 IP 换个从没调用过的账户仍然被拦：证明拦在 IP 桶上，不是账户桶。
+    addAccount(db, "acct_d", { email: "acct_d@example.com" });
+    const fresh = await envFor(db, "acct_d");
+    expect((await routeBind(fresh, "ref_abc234de", ip)).body.details?.reason).toBe(
+      "bind_rate_limited",
+    );
+
+    // 换一个 IP 的新账户可以正常绑定：桶按 IP 隔离。
+    addAccount(db, "acct_e", { email: "acct_e@example.com" });
+    const other = await envFor(db, "acct_e");
+    const allowed = await routeBind(other, "ref_abc234de", "test-ip-bucket-other");
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.status).toBe("bound");
+    db.close();
+  });
+
+  it("12. wallet.referral_bindable 四态 + device 恒 false", async () => {
+    const db = await openMigratedDb();
+    const cases: Array<[string, Parameters<typeof addAccount>[2], boolean]> = [
+      ["acct_fresh", { email: "fresh@example.com" }, true],
+      ["acct_bound", { email: "bound@example.com", referredBy: "acct_ref" }, false],
+      ["acct_settled", { email: "settled@example.com", settledAt: NOW }, false],
+      ["acct_paid", { email: "paid@example.com" }, false],
+    ];
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    for (const [id, seed] of cases) addAccount(db, id, seed);
+    addTopup(db, "top_paid", "acct_paid", 600);
+    db.run("UPDATE topups SET status = 'paid' WHERE id = 'top_paid'");
+    addAccount(db, "acct_dev", { kind: "device", email: null });
+
+    for (const [id, , expected] of cases) {
+      const env = await envFor(db, id);
+      const body = await walletBody(env);
+      expect(body.referral_bindable, id).toBe(expected);
+    }
+    const deviceBody = await walletBody(await envFor(db, "acct_dev", "device"));
+    expect(deviceBody.referral_bindable).toBe(false);
+    db.close();
+  });
+
+  it("11. 绑定后首充 → 双方各 10%", async () => {
+    const db = await openMigratedDb();
+    addAccount(db, "acct_ref", { code: "ref_abc234de" });
+    addAccount(db, "acct_old", { email: "old@example.com" });
+    const env = referralEnv(db);
+    await expect(bindReferral(env, "acct_old", "ref_abc234de")).resolves.toBe("bound");
+    await settleReferral(env, "acct_old", 600, NOW);
+    expect(referralRows(db, "acct_old")).toEqual([
+      expect.objectContaining({ amount_cents: 60, ref_id: "referee:acct_old" }),
+    ]);
+    expect(referralRows(db, "acct_ref")).toEqual([
+      expect.objectContaining({ amount_cents: 60, ref_id: "referrer:acct_old" }),
+    ]);
     db.close();
   });
 });

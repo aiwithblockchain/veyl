@@ -218,7 +218,6 @@ async function verify(request: Request, env: EmailAuthEnv): Promise<Response> {
     .first<{ id: string; kind: string }>();
 
   let emailAccountId = existingAccount?.id ?? null;
-  const createdAccount = !existingAccount;
   const statements: D1PreparedStatement[] = [];
   if (!emailAccountId) {
     // 一个邮箱只能对应一个账户：靠 accounts_email 唯一索引兜住并发，插入被忽略时重新读出真实 id。
@@ -284,8 +283,9 @@ async function verify(request: Request, env: EmailAuthEnv): Promise<Response> {
   );
   await db.batch(statements);
 
-  // 推荐码只在新邮箱账户上绑定一次；无效码 / 自荐 / 开关关闭都静默忽略。
-  if (createdAccount) {
+  // 推荐码在首充之前都能补绑（referral-binding-window.md §2）；老账户同样走这条判定。
+  // 登录照常成功：绑定失败（无效码 / 已首充 / 开关关闭）都静默。
+  if (body.referral_code) {
     try {
       await bindReferral(env, emailAccountId, body.referral_code);
     } catch (error) {
