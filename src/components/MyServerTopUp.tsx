@@ -5,6 +5,7 @@ import { errorText } from "../i18n/errorText";
 import { formatUsdCents } from "../myservers/labels";
 import { copyText } from "../ui/clipboard";
 import { t, useT } from "../i18n";
+import { InvitePromptDialog } from "./InvitePromptDialog";
 
 interface Props {
   wallet: MyServerWallet | null;
@@ -16,8 +17,12 @@ interface Props {
   onCheckoutOpened: () => void;
   /** 外层充值区是否展开：收起后再展开回到「选择」态。 */
   open?: boolean;
-  /** 充值面板里的邀请码可选字段；只有显式传 true 才显示（缺省隐藏）。 */
+  /** 充值面板可带邀请码：点档位先弹对话框补码，缺省隐藏。 */
   inviteAvailable?: boolean;
+  /** 对话框里点了「跳过，直接支付」；调用方可用于一次性隐藏入口。 */
+  onInviteSkipped?: () => void;
+  /** 邀请码对话框开关变化；外层据此暂停自己的 Esc 处理。 */
+  onInviteDialogOpenChange?: (open: boolean) => void;
 }
 
 /** 已在收银台打开、等余额变大的一单。 */
@@ -63,6 +68,8 @@ export function MyServerTopUp({
   onCheckoutOpened,
   open = true,
   inviteAvailable,
+  onInviteSkipped,
+  onInviteDialogOpenChange,
 }: Props) {
   const tr = useT();
   const [busyCents, setBusyCents] = useState<number | null>(null);
@@ -80,12 +87,14 @@ export function MyServerTopUp({
     cents: number;
   } | null>(null);
   const [copied, setCopied] = useState(false);
-  /** 邀请码可选字段：码只在内存里，收起面板即丢。 */
-  const [referralOpen, setReferralOpen] = useState(false);
-  const [referralCode, setReferralCode] = useState("");
-  const [referralInvalid, setReferralInvalid] = useState(false);
+  /** 待补邀请码的金额：非空时对话框打开；码只随这一次下单带走。 */
+  const [invitePromptCents, setInvitePromptCents] = useState<number | null>(null);
+  const [inviteError, setInviteError] = useState<"invalid" | "tooMany" | null>(
+    null,
+  );
   const busyRef = useRef(false);
   const openRef = useRef(open);
+  const inviteDialogOpenRef = useRef(false);
   const customInputRef = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const waitingRef = useRef<HTMLDivElement>(null);
@@ -131,18 +140,26 @@ export function MyServerTopUp({
     setCustomOpen(false);
     setCustom("");
     setTouched(false);
-    setReferralOpen(false);
-    setReferralCode("");
-    setReferralInvalid(false);
+    setInvitePromptCents(null);
+    setInviteError(null);
   }, [open]);
 
-  const start = async (cents: number, referralCodeArg?: string) => {
+  const closeInvitePrompt = () => {
+    setInvitePromptCents(null);
+    setInviteError(null);
+  };
+
+  const start = async (
+    cents: number,
+    referralCodeArg?: string,
+    fromDialog = false,
+  ) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusyCents(cents);
     setNotice(null);
     setFailure(null);
-    setReferralInvalid(false);
+    setInviteError(null);
     try {
       const code = referralCodeArg?.trim() ?? "";
       const result = code ? await onTopUp(cents, code) : await onTopUp(cents);
@@ -154,11 +171,13 @@ export function MyServerTopUp({
           cents: result.denomination_cents,
           baselineCents: wallet?.balance_cents ?? null,
         });
+        closeInvitePrompt();
         onCheckoutOpened();
         return;
       }
       // 直接到账：离开等待态回到选择（原有 notice 路径）。
       setCheckout(null);
+      closeInvitePrompt();
       setNotice(
         tr("topup.charged", {
           amount: formatUsdCents(result.denomination_cents),
@@ -169,15 +188,26 @@ export function MyServerTopUp({
       const problem = toBridgeError(err);
       const details = problem.details;
       if (
+        fromDialog &&
         problem.code === "INVALID_ARGUMENT" &&
         details?.reason === "referral_code_invalid"
       ) {
-        // 码错不关面板、不清输入：去掉码就能直接再点一次。
+        // 码错留在对话框里改，不清输入。
         setCheckout(null);
-        setReferralOpen(true);
-        setReferralInvalid(true);
+        setInviteError("invalid");
         return;
       }
+      if (
+        fromDialog &&
+        problem.code === "RATE_LIMITED" &&
+        details?.reason === "topup_rate_limited"
+      ) {
+        setCheckout(null);
+        setInviteError("tooMany");
+        return;
+      }
+      // 其它失败按面板原有逻辑：关对话框，回选择态给原因与重试。
+      closeInvitePrompt();
       const raw = details?.checkout_url;
       const url = typeof raw === "string" && raw.startsWith("https://") ? raw : null;
       // 重开失败也回选择态，网格留着可重选，焦点落回网格。
@@ -193,6 +223,24 @@ export function MyServerTopUp({
       setBusyCents(null);
     }
   };
+
+  /** 点档位 / 「其他」：可带邀请码时先弹对话框，否则直接下单。 */
+  const begin = (cents: number) => {
+    if (inviteAvailable === true) {
+      setInviteError(null);
+      setInvitePromptCents(cents);
+      return;
+    }
+    void start(cents);
+  };
+
+  // 对话框开关如实上报一次：打开、跳过、提交、Esc、关闭、面板收起都走这里。
+  const inviteDialogOpen = invitePromptCents !== null;
+  useEffect(() => {
+    if (inviteDialogOpenRef.current === inviteDialogOpen) return;
+    inviteDialogOpenRef.current = inviteDialogOpen;
+    onInviteDialogOpenChange?.(inviteDialogOpen);
+  }, [inviteDialogOpen, onInviteDialogOpenChange]);
 
   const busy = busyCents !== null;
   const denominations = wallet?.denominations_cents ?? [];
@@ -277,7 +325,7 @@ export function MyServerTopUp({
                 className="myservers-topup__denom num"
                 disabled={busy}
                 aria-busy={busyCents === cents || undefined}
-                onClick={() => void start(cents, referralCode)}
+                onClick={() => begin(cents)}
               >
                 {wholeDollar(cents)}
               </button>
@@ -326,62 +374,13 @@ export function MyServerTopUp({
                   aria-busy={busyCents === customCents || undefined}
                   onClick={() => {
                     setTouched(true);
-                    if (customValid) void start(customCents, referralCode);
+                    if (customValid) begin(customCents);
                   }}
                 >
                   {customSubmitLabel}
                 </button>
               </div>
             </div>
-          ) : null}
-
-          {/* 邀请码可选字段：默认收起，码只随本次提交带走。 */}
-          {inviteAvailable === true ? (
-            <>
-              <button
-                type="button"
-                className="settings-link"
-                aria-expanded={referralOpen}
-                aria-controls={
-                  referralOpen ? "myservers-topup-referral" : undefined
-                }
-                onClick={() => setReferralOpen((value) => !value)}
-              >
-                {tr("referral.code.toggle")}
-              </button>
-              {referralOpen ? (
-                <div
-                  id="myservers-topup-referral"
-                  className="myservers-topup__custom"
-                >
-                  <div className="settings-input">
-                    <input
-                      type="text"
-                      value={referralCode}
-                      maxLength={32}
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder={tr("referral.code.placeholder")}
-                      aria-label={tr("referral.code.label")}
-                      readOnly={busy}
-                      onChange={(event) => {
-                        setReferralCode(event.target.value);
-                        setReferralInvalid(false);
-                      }}
-                    />
-                  </div>
-                  <p className="settings-note">{tr("referral.code.hint")}</p>
-                  {referralInvalid ? (
-                    <p
-                      className="settings-note settings-feedback--error"
-                      role="alert"
-                    >
-                      {tr("referral.code.invalid")}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null}
-            </>
           ) : null}
 
           <p
@@ -455,6 +454,26 @@ export function MyServerTopUp({
           ) : null}
         </>
       )}
+      <InvitePromptDialog
+        open={invitePromptCents !== null}
+        busy={busy}
+        error={inviteError}
+        onSkip={() => {
+          const cents = invitePromptCents;
+          closeInvitePrompt();
+          if (cents !== null) {
+            onInviteSkipped?.();
+            void start(cents);
+          }
+        }}
+        onSubmit={(code) => {
+          if (invitePromptCents !== null) {
+            void start(invitePromptCents, code, true);
+          }
+        }}
+        onClose={closeInvitePrompt}
+        onCodeChange={() => setInviteError(null)}
+      />
     </div>
   );
 }

@@ -26,6 +26,38 @@ import { IconClose } from "./icons";
 
 const GIB = 1024 ** 3;
 
+/** 邀请码对话框「本会话已跳过」标记：按账户存，换账户重读、登出清除。 */
+function inviteSkipStorageKey(accountId: string): string {
+  return `veyl.referral.inviteSkip.${accountId}`;
+}
+
+function readInviteSkip(accountId: string | null | undefined): boolean {
+  if (!accountId) return false;
+  try {
+    return window.sessionStorage.getItem(inviteSkipStorageKey(accountId)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeInviteSkip(accountId: string | null | undefined): void {
+  if (!accountId) return;
+  try {
+    window.sessionStorage.setItem(inviteSkipStorageKey(accountId), "1");
+  } catch {
+    // 无 sessionStorage 时只影响本实例的记忆，不阻塞流程。
+  }
+}
+
+function clearInviteSkip(accountId: string | null | undefined): void {
+  if (!accountId) return;
+  try {
+    window.sessionStorage.removeItem(inviteSkipStorageKey(accountId));
+  } catch {
+    // 同上。
+  }
+}
+
 /** 脏值不往下传：一台 NaN 不能让整段上限消失。 */
 function safeBytes(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
@@ -120,6 +152,12 @@ export function AccountSurface({
   const pointTimerRef = useRef<number | null>(null);
   /** 充值档位默认收起；主按钮在余额行，展开后才出现。 */
   const [topupOpen, setTopupOpen] = useState(false);
+  /** 邀请码对话框开着时，本层不抢 Esc。 */
+  const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
+  /** 本会话点过「跳过」：这个账户不再弹邀请码对话框。 */
+  const [inviteSkipped, setInviteSkipped] = useState(() =>
+    readInviteSkip(account?.account_id),
+  );
   const topupRef = useRef<HTMLDivElement>(null);
   const topupButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -233,7 +271,8 @@ export function AccountSurface({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (trapPaused || event.key !== "Escape") return;
+      // 邀请码对话框开着时 Esc 归它，本层不处理。
+      if (trapPaused || inviteDialogOpen || event.key !== "Escape") return;
       // 充值展开时 Esc 只收面板；再按一次才关账户层。
       if (topupOpen) {
         event.preventDefault();
@@ -245,7 +284,12 @@ export function AccountSurface({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, trapPaused, onClose, topupOpen]);
+  }, [open, trapPaused, inviteDialogOpen, onClose, topupOpen]);
+
+  // 换账户 / 登出：跳过记忆按新账户重读。
+  useEffect(() => {
+    setInviteSkipped(readInviteSkip(account?.account_id));
+  }, [account?.account_id]);
 
   // 展开后焦点进第一个档位；收起由 Esc 或主按钮负责送回。
   useEffect(() => {
@@ -341,6 +385,7 @@ export function AccountSurface({
     const result = await onLogout();
     setLoggingOut(false);
     if (result.ok) {
+      clearInviteSkip(account?.account_id);
       onClose();
       return;
     }
@@ -620,7 +665,14 @@ export function AccountSurface({
                           <MyServerTopUp
                             wallet={wallet}
                             open={topupOpen}
-                            inviteAvailable={wallet?.referral_used === false}
+                            inviteAvailable={
+                              wallet?.referral_used === false && !inviteSkipped
+                            }
+                            onInviteSkipped={() => {
+                              setInviteSkipped(true);
+                              writeInviteSkip(account?.account_id);
+                            }}
+                            onInviteDialogOpenChange={setInviteDialogOpen}
                             onTopUp={onTopUp}
                             onCheckoutOpened={() => onCheckoutOpened?.()}
                           />

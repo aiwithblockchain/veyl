@@ -1033,11 +1033,14 @@ export const zh = {
   "referral.copyAria": "复制邀请码",
   "referral.copied": "已复制",
   "referral.copyFailed": "复制失败，请手动选择",
-  "referral.code.toggle": "有好友的邀请码？（可选）",
   "referral.code.label": "邀请码",
   "referral.code.placeholder": "ref_xxxxxxxx",
-  "referral.code.hint": "付款后你得 $0.30（最低档 1 天），好友得 $2.10（最低档 7 天）",
-  "referral.code.invalid": "邀请码无效，可去掉后继续付款",
+  "referral.dialog.title": "有好友的邀请码吗？",
+  "referral.dialog.hint": "付款后你得 $0.30（最低档 1 天），好友得 $2.10（最低档 7 天）。",
+  "referral.dialog.skip": "跳过，直接支付",
+  "referral.dialog.submit": "使用邀请码并支付",
+  "referral.dialog.invalid": "邀请码无效，请检查后重试。",
+  "referral.dialog.tooMany": "操作太频繁，稍后再试。",
 
   // 建机进度
   "progress.groupAria": "建机进度",

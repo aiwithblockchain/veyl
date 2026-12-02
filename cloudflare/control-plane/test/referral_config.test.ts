@@ -46,8 +46,8 @@ describe("推荐奖励配置守卫", () => {
       ["zh", ZH],
       ["en", EN],
     ] as const) {
-      // 输入行：自己先得 $0.30，好友后得 $2.10。
-      const codeHint = amountsAfter(source, "referral.code.hint");
+      // 邀请码对话框：自己先得 $0.30，好友后得 $2.10。
+      const codeHint = amountsAfter(source, "referral.dialog.hint");
       expect(codeHint, lang).toEqual(["0.30", "2.10"]);
       // 自己的推荐码卡片：好友先用码，自己得 $2.10，好友得 $0.30——方向反过来。
       const ownHint = amountsAfter(source, "referral.own.hint");

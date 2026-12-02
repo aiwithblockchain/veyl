@@ -1088,13 +1088,16 @@ export const en: Record<MessageKey, string> = {
   "referral.copyAria": "Copy invite code",
   "referral.copied": "Copied",
   "referral.copyFailed": "Couldn't copy — select it manually",
-  "referral.code.toggle": "Have a friend's invite code? (optional)",
   "referral.code.label": "Invite code",
   "referral.code.placeholder": "ref_xxxxxxxx",
-  "referral.code.hint":
-    "After you pay, you get $0.30 (1 day on the cheapest plan) and your friend gets $2.10 (7 days).",
-  "referral.code.invalid":
-    "That invite code isn't valid. You can remove it and continue.",
+  "referral.dialog.title": "Have a friend's invite code?",
+  "referral.dialog.hint":
+    "After you pay, you get $0.30 (1 day on the cheapest plan); your friend gets $2.10 (7 days).",
+  "referral.dialog.skip": "Skip and pay",
+  "referral.dialog.submit": "Use code and pay",
+  "referral.dialog.invalid":
+    "That invite code isn't valid. Check it and try again.",
+  "referral.dialog.tooMany": "Too many attempts. Try again later.",
 
   // Server setup progress
   "progress.groupAria": "Server setup progress",
