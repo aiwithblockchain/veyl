@@ -61,7 +61,11 @@ mod tests {
         assert_eq!(id.daemon_plist, "com.veyl.cli.helper.plist");
         assert_eq!(id.trust_root, "/Library/Application Support/veyl-cli");
         assert_eq!(id.pipe_name, r"\\.\pipe\veyl-cli-helper");
+        // 这三个同时写死在 scripts/windows/dev-install-service.ps1 里——PowerShell
+        // 读不到 Rust 侧的身份，只能各写一份。改一边就必须改另一边，所以在这里锁死，
+        // 漂移会在测试里炸，而不是等到真机上「服务起不来 / App 找不到服务」。
         assert_eq!(id.service_name, "VeylCliService");
+        assert_eq!(id.service_display_name, "veyl-cli Privileged Service");
         assert_eq!(id.install_dir_name, "veyl-cli");
         assert_eq!(id.data_dir_name, ".veyl-cli");
         assert_eq!(id.dns_forwarder_ip, "127.0.0.2");
