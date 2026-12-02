@@ -216,7 +216,7 @@ recordLedgerEntry(referrer, +REFERRER_REWARD_CENTS, refType='referral', refId='r
 - **没有「绑定」按钮**：填了码，点档位或 Other 时随下单一起提交；
 - 无效码：就地提示「邀请码无效，可去掉后继续付款」，不阻断；
 - 码只在内存里，关面板即丢；
-- 用过一次后（`referral_used === true`）整行不渲染；开关关闭同样视为已用，不渲染。
+- 只有 `referral_used === false` 才渲染；`true`（用过或开关关闭）与**缺省**（旧 Host / 旧控制面，无法确认）都不渲染——避免把码发给不认它的控制面、静默丢奖励。
 
 ### 8.2 展示自己的邀请码
 

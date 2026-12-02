@@ -58,7 +58,7 @@
 | `referral.code.toggle` | 有好友的邀请码？（可选） | Have a friend's invite code? (optional) |
 | `referral.code.label` | 邀请码 | Invite code |
 | `referral.code.placeholder` | `ref_xxxxxxxx` | `ref_xxxxxxxx` |
-| `referral.code.hint` | 付款后你得一周、好友得一天（按最低档折算） | After you pay, you get a week and your friend gets a day (cheapest plan). |
+| `referral.code.hint` | 付款后你得 $0.30（最低档 1 天），好友得 $2.10（最低档 7 天） | After you pay, you get $0.30 (1 day on the cheapest plan) and your friend gets $2.10 (7 days). |
 | `referral.code.invalid` | 邀请码无效，可去掉后继续付款 | That invite code isn't valid. You can remove it and continue. |
 | `referral.code.tooMany` | 操作太频繁，稍后再试 | Too many attempts. Try again later. |
 

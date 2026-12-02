@@ -7,7 +7,6 @@ import type {
   TrafficPool,
 } from "../agent/bridge";
 import type { WalletTrigger } from "../myservers/useMyServers";
-import { toBridgeError } from "../agent/errors";
 import { getLanguage, t, useT } from "../i18n";
 import { formatUsdCents } from "../myservers/labels";
 import { copyText } from "../ui/clipboard";
@@ -26,38 +25,6 @@ import { MyServerTopUp } from "./MyServerTopUp";
 import { IconClose } from "./icons";
 
 const GIB = 1024 ** 3;
-
-/** 邀请码首屏「本会话已处理」标记：按账户存 sessionStorage，跨卸载重开不重复拦。 */
-function inviteStepStorageKey(accountId: string): string {
-  return `veyl.referral.inviteStep.${accountId}`;
-}
-
-function readInviteStepDone(accountId: string | null | undefined): boolean {
-  if (!accountId) return false;
-  try {
-    return window.sessionStorage.getItem(inviteStepStorageKey(accountId)) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function markInviteStepDone(accountId: string | null | undefined): void {
-  if (!accountId) return;
-  try {
-    window.sessionStorage.setItem(inviteStepStorageKey(accountId), "1");
-  } catch {
-    // 无 sessionStorage 时只影响本实例的重拦，不阻塞流程。
-  }
-}
-
-function clearInviteStepDone(accountId: string | null | undefined): void {
-  if (!accountId) return;
-  try {
-    window.sessionStorage.removeItem(inviteStepStorageKey(accountId));
-  } catch {
-    // 同上。
-  }
-}
 
 /** 脏值不往下传：一台 NaN 不能让整段上限消失。 */
 function safeBytes(value: number): number {
@@ -97,8 +64,11 @@ interface Props {
   onRefreshWallet?: (trigger: WalletTrigger) => void;
   /** 余额行的「刷新」：强制刷新，不受 30 秒门禁限制。 */
   onForceRefresh?: () => void;
-  /** 就地充值：建单成功后收银台已在外部浏览器打开。 */
-  onTopUp?: (denominationCents: number) => Promise<MyServerTopup>;
+  /** 就地充值：建单成功后收银台已在外部浏览器打开；邀请码随单透传。 */
+  onTopUp?: (
+    denominationCents: number,
+    referralCode?: string,
+  ) => Promise<MyServerTopup>;
   /** 收银台已在外部浏览器打开：面板留在原地显示等待态，App 只安排回焦时补刷余额。 */
   onCheckoutOpened?: () => void;
   onLogin?: () => void;
@@ -141,18 +111,6 @@ export function AccountSurface({
   const copyTimerRef = useRef<number | null>(null);
   const [referralCopy, setReferralCopy] = useState<"idle" | "ok" | "error">("idle");
   const referralCopyTimerRef = useRef<number | null>(null);
-  /** 补绑邀请码：默认收起，结果就地一行；换账户时整组状态作废。 */
-  const [bindOpen, setBindOpen] = useState(false);
-  const [bindCode, setBindCode] = useState("");
-  const [bindBusy, setBindBusy] = useState(false);
-  const [bindResult, setBindResult] = useState<
-    "idle" | "bound" | "invalid" | "not_eligible" | "tooMany" | "failed"
-  >("idle");
-  /** 首次充值的邀请码一步：本会话里跳过或绑过就不再出现；换账户 / 登出重置。 */
-  const [inviteStepDone, setInviteStepDone] = useState(() =>
-    readInviteStepDone(account?.account_id),
-  );
-  const bindEpochRef = useRef(0);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [reRegistering, setReRegistering] = useState(false);
@@ -164,7 +122,6 @@ export function AccountSurface({
   const [topupOpen, setTopupOpen] = useState(false);
   const topupRef = useRef<HTMLDivElement>(null);
   const topupButtonRef = useRef<HTMLButtonElement>(null);
-  const inviteInputRef = useRef<HTMLInputElement>(null);
 
   const refreshWalletRef = useRef(onRefreshWallet);
   refreshWalletRef.current = onRefreshWallet;
@@ -290,37 +247,16 @@ export function AccountSurface({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, trapPaused, onClose, topupOpen]);
 
-  const showInviteStep =
-    wallet?.referral_invite_step === true &&
-    !walletStale &&
-    !walletError &&
-    !inviteStepDone;
-
-  // 展开后焦点进第一个档位；首屏是邀请码步骤时进输入框。
-  // 收起由 Esc 或主按钮负责送回。
+  // 展开后焦点进第一个档位；收起由 Esc 或主按钮负责送回。
   useEffect(() => {
     if (!topupOpen) return;
-    if (showInviteStep) {
-      inviteInputRef.current?.focus();
-      return;
-    }
     topupRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
-  }, [topupOpen, showInviteStep]);
+  }, [topupOpen]);
 
   // 钱包清空（登出 / 从没读到）：展开区随之不渲染，按钮不再报 aria-expanded=true。
   useEffect(() => {
     if (wallet === null) setTopupOpen(false);
   }, [wallet]);
-
-  // 换账户 / 登出：补绑表单与上一次的结果不带到下一个账户。
-  useEffect(() => {
-    bindEpochRef.current += 1;
-    setBindOpen(false);
-    setBindCode("");
-    setBindResult("idle");
-    setBindBusy(false);
-    setInviteStepDone(readInviteStepDone(account?.account_id));
-  }, [account?.account_id]);
 
   // AI 指路：滚到目标块并高亮 2 秒。
   useEffect(() => {
@@ -374,163 +310,6 @@ export function AccountSurface({
     });
   };
 
-  const submitReferralBind = async () => {
-    const code = bindCode.trim();
-    if (bindBusy || !code) return;
-    const epoch = bindEpochRef.current;
-    setBindBusy(true);
-    setBindResult("idle");
-    try {
-      const { status } = await bridge.myServerReferralBind(code);
-      if (bindEpochRef.current !== epoch) return;
-      if (status === "bound") {
-        setBindResult("bound");
-        setBindCode("");
-        setBindOpen(false);
-        // 首屏步骤绑成功后直接进金额页。
-        markInviteStepDone(account?.account_id);
-        setInviteStepDone(true);
-        // 入口由 referral_bindable 驱动：刷新后它自然消失。
-        onForceRefresh?.();
-        return;
-      }
-      if (status === "not_eligible") {
-        // 这个账号已经不能绑了，入口也该消失。
-        setBindResult("not_eligible");
-        onForceRefresh?.();
-        return;
-      }
-      setBindResult(status === "invalid" ? "invalid" : "failed");
-    } catch (error) {
-      if (bindEpochRef.current !== epoch) return;
-      const problem = toBridgeError(error);
-      setBindResult(
-        problem.code === "RATE_LIMITED" &&
-          problem.details?.reason === "bind_rate_limited"
-          ? "tooMany"
-          : "failed",
-      );
-    } finally {
-      if (bindEpochRef.current === epoch) setBindBusy(false);
-    }
-  };
-
-  const canBindReferral =
-    !walletError && !walletStale && wallet?.referral_bindable === true;
-
-  const bindFeedbackText = (result: Exclude<typeof bindResult, "idle">) =>
-    result === "bound"
-      ? tr("referral.bind.bound")
-      : result === "invalid"
-        ? tr("referral.bind.invalid")
-        : result === "not_eligible"
-          ? tr("referral.bind.notEligible")
-          : result === "tooMany"
-            ? tr("referral.bind.tooMany")
-            : tr("referral.bind.failed");
-
-  // 首屏步骤与金额页补绑入口共用同一套输入与提交状态；首屏用主按钮。
-  const renderBindControls = (primary: boolean) => (
-    <>
-      <input
-        ref={inviteInputRef}
-        type="text"
-        value={bindCode}
-        maxLength={32}
-        autoComplete="off"
-        spellCheck={false}
-        placeholder={tr("referral.bind.placeholder")}
-        aria-label={tr("referral.bind.label")}
-        readOnly={bindBusy}
-        onChange={(event) => {
-          setBindCode(event.target.value);
-          setBindResult("idle");
-        }}
-      />
-      <button
-        type="button"
-        className={`btn ${primary ? "btn--primary" : "btn--ghost"}`}
-        disabled={bindBusy || bindCode.trim() === ""}
-        aria-busy={bindBusy || undefined}
-        onClick={() => void submitReferralBind()}
-      >
-        {tr("referral.bind.submit")}
-      </button>
-    </>
-  );
-
-  const bindFeedback =
-    bindResult !== "idle" ? (
-      <p
-        className={`settings-note ${
-          bindResult === "bound"
-            ? "settings-feedback--ok"
-            : "settings-feedback--error"
-        }`}
-        role={bindResult === "bound" ? "status" : "alert"}
-      >
-        {bindFeedbackText(bindResult)}
-      </p>
-    ) : null;
-
-  // 金额页的安静入口：已绑成功只留结果行；失败仍保留入口与输入框以便改正。
-  const bindEntry =
-    canBindReferral && bindResult !== "bound" ? (
-      <>
-        <button
-          type="button"
-          className="settings-link"
-          aria-expanded={bindOpen}
-          aria-controls="account-referral-bind"
-          onClick={() => setBindOpen((value) => !value)}
-        >
-          {tr("referral.bind.toggle")}
-        </button>
-        {bindOpen ? (
-          <div
-            id="account-referral-bind"
-            className="settings-input account-surface__referral-row"
-          >
-            {renderBindControls(false)}
-          </div>
-        ) : null}
-      </>
-    ) : null;
-
-  // 邀请码一步放进充值面板顶部；结果行常驻，付款后面板切到等待态也还能看到「已绑定」。
-  const inviteNode =
-    bindEntry || bindFeedback ? (
-      <div className="account-surface__topup-invite">
-        {bindEntry}
-        {bindFeedback}
-      </div>
-    ) : null;
-
-  // 首屏步骤：整块替换档位网格；跳过或绑成功即进入金额页。
-  const inviteStepNode = showInviteStep ? (
-    <div className="account-surface__topup-invite">
-      <p className="settings-row__label">{tr("referral.invite.title")}</p>
-      <p className="settings-note">{tr("referral.invite.hint")}</p>
-      <div className="settings-input account-surface__referral-row">
-        {renderBindControls(true)}
-      </div>
-      {bindFeedback}
-      <button
-        type="button"
-        className="settings-link"
-        disabled={bindBusy}
-        onClick={() => {
-          // 跳过就让上一次的失败结果作废；输入码保留，之后还能改。
-          setBindResult("idle");
-          markInviteStepDone(account?.account_id);
-          setInviteStepDone(true);
-        }}
-      >
-        {tr("referral.invite.skip")}
-      </button>
-    </div>
-  ) : null;
-
   const blockedIdentity =
     identityProblem === "device_revoked" || identityProblem === "account_blocked";
   const recovery =
@@ -562,7 +341,6 @@ export function AccountSurface({
     const result = await onLogout();
     setLoggingOut(false);
     if (result.ok) {
-      clearInviteStepDone(account?.account_id);
       onClose();
       return;
     }
@@ -842,8 +620,7 @@ export function AccountSurface({
                           <MyServerTopUp
                             wallet={wallet}
                             open={topupOpen}
-                            invite={inviteNode}
-                            inviteStep={inviteStepNode}
+                            inviteAvailable={wallet?.referral_used === false}
                             onTopUp={onTopUp}
                             onCheckoutOpened={() => onCheckoutOpened?.()}
                           />
@@ -852,7 +629,7 @@ export function AccountSurface({
                     </div>
                   ) : null}
 
-                  {!walletError && !walletStale && wallet?.referral_code && !showInviteStep ? (
+                  {!walletError && !walletStale && wallet?.referral_code ? (
                     <>
                       <div className="account-surface__hair" aria-hidden="true" />
                       <div className="account-surface__referral">

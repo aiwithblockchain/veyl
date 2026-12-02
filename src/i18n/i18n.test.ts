@@ -48,17 +48,6 @@ describe("字典", () => {
     }
   });
 
-  it("邀请奖励的对外承诺是 $0.30", () => {
-    for (const key of [
-      "referral.bind.bound",
-      "referral.invite.hint",
-      "referral.own.hint",
-    ] as const) {
-      expect(zh[key], key).toContain("$0.30");
-      expect(en[key], key).toContain("$0.30");
-    }
-  });
-
   it("邀请奖励的金额顺序：填码人 $0.30 在前，码主 $2.10 在前", () => {
     for (const dict of [zh, en]) {
       const code = dict["referral.code.hint"];
