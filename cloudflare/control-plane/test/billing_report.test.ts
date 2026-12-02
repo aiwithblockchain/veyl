@@ -229,6 +229,39 @@ describe("账单流水 · 接口", () => {
     expect(body.totals).toEqual({ topup_cents: 600, bonus_cents: 60, charge_cents: 30 });
   });
 
+  it("推荐奖励按 ref_id 前缀标 role：推荐人 / 充值人；非 referral 行不带", async () => {
+    const db = new FakeD1();
+    const env = await envWith(db);
+    addEntry(db, {
+      id: "led_referrer",
+      ref_type: "referral",
+      ref_id: "referrer:acct_y",
+      amount_cents: 210,
+    });
+    addEntry(db, {
+      id: "led_referee",
+      ref_type: "referral",
+      ref_id: "referee:acct_y",
+      amount_cents: 30,
+    });
+    addEntry(db, {
+      id: "led_ref_odd",
+      ref_type: "referral",
+      ref_id: "acct_z",
+      amount_cents: 30,
+    });
+    addEntry(db, { id: "led_day", ref_type: "server_day", ref_id: "srv_1:d1", amount_cents: -30 });
+
+    const body = await ledgerOf(env);
+    const byId = Object.fromEntries(
+      (body.entries as Row[]).map((entry) => [entry.id as string, entry]),
+    );
+    expect(byId.led_referrer.role).toBe("referrer");
+    expect(byId.led_referee.role).toBe("referee");
+    expect("role" in byId.led_ref_odd).toBe(false);
+    expect("role" in byId.led_day).toBe(false);
+  });
+
   it("时间窗：半开区间排除边界毫秒；days=7 真的缩小窗口；days 只认十进制 1–30", async () => {
     const db = new FakeD1();
     const env = await envWith(db);

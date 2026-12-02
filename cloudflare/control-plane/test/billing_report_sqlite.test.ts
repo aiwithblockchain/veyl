@@ -210,6 +210,10 @@ describeSqlite("账单流水 · 真实 SQL（node:sqlite + 全部迁移）", () 
       });
       // 推荐奖励只进 bonus；充值合计只认 stripe/dodo，扣费只算负数那笔。
       expect(report.totals).toEqual({ topup_cents: 600, bonus_cents: 120, charge_cents: 30 });
+      const byId = Object.fromEntries(report.entries.map((entry) => [entry.id, entry]));
+      expect(byId.led_referrer.role).toBe("referrer");
+      expect(byId.led_referee.role).toBe("referee");
+      expect("role" in byId.led_day).toBe(false);
     } finally {
       db.close();
     }

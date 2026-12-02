@@ -103,6 +103,15 @@ export interface LedgerEntry {
   at: number;
   server: ServerBrief | null;
   note: string | null;
+  /** 仅 referral 行：这笔奖励是推荐人还是充值人拿的；旧数据/异常前缀不带。 */
+  role?: "referrer" | "referee";
+}
+
+function referralRole(row: LedgerRow): "referrer" | "referee" | undefined {
+  if (row.ref_type !== "referral") return undefined;
+  if (row.ref_id.startsWith("referrer:")) return "referrer";
+  if (row.ref_id.startsWith("referee:")) return "referee";
+  return undefined;
 }
 
 export interface LedgerReport {
@@ -139,23 +148,27 @@ export async function buildLedgerReport(
     .all<LedgerRow>();
   const rows = result.results ?? [];
 
-  const entries: LedgerEntry[] = rows.slice(0, MAX_ENTRIES).map((row) => ({
-    id: row.id,
-    kind: kindOf(row.ref_type),
-    // 符号直接沿用账本：扣费为负、入账为正。
-    amount_cents: Number(row.amount_cents),
-    at: Number(row.created_at),
-    server:
-      row.server_id == null
-        ? null
-        : {
-            id: row.server_id,
-            name: row.server_name,
-            plan: row.server_plan,
-            region: row.server_region,
-          },
-    note: row.note ?? null,
-  }));
+  const entries: LedgerEntry[] = rows.slice(0, MAX_ENTRIES).map((row) => {
+    const role = referralRole(row);
+    return {
+      id: row.id,
+      kind: kindOf(row.ref_type),
+      // 符号直接沿用账本：扣费为负、入账为正。
+      amount_cents: Number(row.amount_cents),
+      at: Number(row.created_at),
+      server:
+        row.server_id == null
+          ? null
+          : {
+              id: row.server_id,
+              name: row.server_name,
+              plan: row.server_plan,
+              region: row.server_region,
+            },
+      note: row.note ?? null,
+      ...(role ? { role } : {}),
+    };
+  });
 
   const totals = await db
     .prepare(TOTALS_SQL)
