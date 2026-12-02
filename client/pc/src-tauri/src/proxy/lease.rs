@@ -161,7 +161,8 @@ impl LeasePaths {
     }
 }
 
-/// 独占 flock。持有者一死（含 `kill -9`）内核自动释放。
+/// 独占进程锁：Unix 用 `flock`，Windows 用 `LockFileEx`。持有者一死（含
+/// `kill -9` / `TerminateProcess`）内核自动释放。
 pub struct FileLock {
     _file: File,
 }
@@ -186,7 +187,36 @@ impl FileLock {
             }
             return Err(error);
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+            };
+            use windows_sys::Win32::System::IO::OVERLAPPED;
+            // 锁整段文件；OVERLAPPED 只在这次调用期间读，不必活过它。
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            let ok = unsafe {
+                LockFileEx(
+                    file.as_raw_handle() as _,
+                    LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                    0,
+                    u32::MAX,
+                    u32::MAX,
+                    &mut overlapped,
+                )
+            };
+            if ok != 0 {
+                return Ok(Some(Self { _file: file }));
+            }
+            let error = io::Error::last_os_error();
+            // ERROR_LOCK_VIOLATION：别的进程正拿着这把锁。
+            if error.raw_os_error() == Some(33) {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = file;
             Err(io::Error::new(

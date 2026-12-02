@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 #
 # 用法：
-#   bash client/pc/scripts/dev.sh                 构建 debug .app → 安装 → 前台启动
+#   bash client/pc/scripts/dev.sh                 构建 debug .app → 签名 → 安装 → 前台启动
 #   bash client/pc/scripts/dev.sh --detach        装完即返回（App 在后台跑）
 #   bash client/pc/scripts/dev.sh --no-open       只构建与安装，不启动
 #   bash client/pc/scripts/dev.sh --kill-existing 安装前先结束正在运行的实例
 #   bash client/pc/scripts/dev.sh --help
 #
-# 形态与主客户端的 scripts/dev/tun-dev.sh 一致，但当前是骨架：
-# 不构建 helper、不装 LaunchDaemon、不投放运行时与规则。
-# 接入隧道层（M0 之后）时，在下面标了 `TODO(TUN)` 的位置补回那几步。
+# 形态与主客户端的 scripts/dev/tun-dev.sh 一致：TUN 在开发态用 `tauri dev` **测不了**
+# （SMAppService 只认已签名 .app 里 `Contents/Library/LaunchDaemons/` 下的 plist），
+# 所以这里走和发布包同一条「构建 → 签名 → 装进 /Applications → 由 App 注册 daemon」
+# 的路径，只是构建配置换成 debug、不公证。
+# 特权 helper、代理看门狗、随包 runtime 与规则都由 scripts/lib/tun-macos.sh 装进 .app。
 #
 # 环境变量：
 #   VEYL_CLI_INSTALL_DIR    安装目录，默认 /Applications
-#   VEYL_CLI_SIGN_IDENTITY  签名证书名；不设则 ad-hoc 签名（仅本机可运行）
-#   VEYL_CLI_RUST_LOG       应用日志级别（骨架暂未接日志，保留给后续）
+#   VEYL_CLI_SIGN_IDENTITY  签名证书名；不设则 ad-hoc 签名（仅本机可运行，TUN 连不上）
+#   RUST_LOG                终端日志级别，debug 构建才生效（`debug` / `veyl=debug`）
 #
 # 前置：macOS、node/npm、cargo、Xcode Command Line Tools；
 #       先在本目录执行过 `npm install`。
@@ -25,11 +27,17 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_DIR="${VEYL_CLI_INSTALL_DIR:-/Applications}"
+BUILD_DIR="$ROOT/build"
 NO_OPEN=0
 DETACH=0
 KILL_EXISTING=0
 
+# 建锁要早于任何 die()：die 里会还锁，函数得先在。
+# shellcheck source=lib/build-lock.sh
+source "$ROOT/scripts/lib/build-lock.sh"
+
 die() {
+  release_build_lock
   printf '错误：%s\n' "$*" >&2
   exit 1
 }
@@ -123,6 +131,7 @@ printf '== veyl-cli 开发包 ==\n'
 printf '目录：%s\n' "$ROOT"
 printf '安装：%s\n\n' "$APP_DEST"
 
+acquire_build_lock "$BUILD_DIR/build.lock"
 printf '[准备] 随包运行时与规则\n'
 prepare_tun_artifacts || die "准备随包运行时/规则失败"
 CLI_SIGN_ID="${CLI_SIGN_ID:-}"
@@ -178,7 +187,8 @@ cleanup_staging() {
     mv "$BACKUP" "$APP_DEST" 2>/dev/null || true
   fi
 }
-trap cleanup_staging EXIT
+# 这里会顶掉 build-lock.sh 挂的 EXIT 清理，所以要把还锁也接上。
+trap 'cleanup_staging; release_build_lock' EXIT
 
 rm -rf "$STAGING" 2>/dev/null || true
 ditto "$APP_SRC" "$STAGING"
@@ -194,6 +204,7 @@ if ! mv "$STAGING" "$APP_DEST"; then
 fi
 rm -rf "$BACKUP" 2>/dev/null || true
 trap - EXIT
+release_build_lock
 printf '  已安装：%s\n' "$APP_DEST"
 
 # 构建产物被 LaunchServices 注册后，启动台会出现第二个 veyl-cli。
@@ -203,7 +214,7 @@ printf '\n[4/4] 启动\n'
 BIN="$APP_DEST/Contents/MacOS/$EXECUTABLE"
 [ -x "$BIN" ] || die "找不到可执行文件：$BIN"
 
-LOG_DIR="$ROOT/build/logs"
+LOG_DIR="$BUILD_DIR/logs"
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/dev-$(date +%Y%m%d-%H%M%S).log"
 

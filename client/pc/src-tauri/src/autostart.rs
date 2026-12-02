@@ -8,11 +8,13 @@
 //!
 //! 自启拉起的是同一个可执行文件；已经在运行时由单实例插件唤回窗口。
 
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 use std::path::{Path, PathBuf};
 
 use tauri::AppHandle;
 
 /// mac 的登录项文件名（也是 launchd Label）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn launch_agent_label(app: &AppHandle) -> String {
     app.config().identifier.clone()
 }
@@ -27,6 +29,7 @@ fn launch_agent_path(app: &AppHandle) -> Option<PathBuf> {
     )
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn current_executable() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|error| format!("定位应用可执行文件失败：{error}"))
 }
@@ -187,7 +190,7 @@ fn xml_escape(text: &str) -> String {
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
-    use tauri::{AppHandle, Manager};
+    use tauri::AppHandle;
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 

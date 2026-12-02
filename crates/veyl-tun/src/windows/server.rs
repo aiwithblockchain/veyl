@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::protocol;
-use super::win::ipc::{Request, Response};
-use super::win::log::ServiceLog;
-use super::win::{process, runtime};
+use crate::protocol;
+use crate::windows::ipc::{Request, Response};
+use crate::windows::log::ServiceLog;
+use crate::windows::{process, runtime};
 
 /// sing-box 自己的日志。与 `service.log` 分开：它按连接打印，量级完全不同。
 const SING_BOX_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -60,7 +60,7 @@ pub struct Server {
 impl Server {
     pub fn new(log: Arc<ServiceLog>) -> Self {
         let sing_box = Arc::new(SingBoxCapture::new(
-            super::win::logs_dir().join("sing-box.log"),
+            crate::windows::logs_dir().join("sing-box.log"),
             Arc::clone(&log),
         ));
         Self {
@@ -79,7 +79,7 @@ impl Server {
             #[cfg(debug_assertions)]
             Request::Ping => Response::ok(json!({
                 "pong": true,
-                "protocol": super::win::ipc::PROTOCOL_VERSION,
+                "protocol": crate::windows::ipc::PROTOCOL_VERSION,
                 "service_pid": std::process::id(),
             })),
             Request::Status => self.snapshot(),
@@ -141,12 +141,12 @@ impl Server {
     }
 
     fn start(&self, config: &str) -> Response {
-        let data_root = super::win::program_data_dir();
-        let install_root = super::win::install_dir();
+        let data_root = crate::windows::program_data_dir();
+        let install_root = crate::windows::install_dir();
 
         // 0. 数据目录的 ACL 每次 start 都重验：服务运行期间它可能被改过。
         //    staged 的 sing-box.exe 从这里执行，普通用户可写就是提权。
-        if let Err(error) = super::win::acl::ensure_data_layout(&data_root) {
+        if let Err(error) = crate::windows::acl::ensure_data_layout(&data_root) {
             return self.fail("tun_start_failed", format!("数据目录权限不合规：{error}"));
         }
 
@@ -329,8 +329,8 @@ impl Server {
     /// 但仍占着名字，`WintunCreateAdapter` 会报 ALREADY_EXISTS（2026-11-20 真机）。
     /// 所以每次启动前都按 `sing-tun` / `sing-box` 标记扫一遍 PnP 设备并移除。
     fn ensure_adapter_free(&self) -> Result<(), String> {
-        let name = super::win::wintun::ADAPTER_NAME;
-        match super::win::wintun::remove_adapter() {
+        let name = crate::windows::wintun::ADAPTER_NAME;
+        match crate::windows::wintun::remove_adapter() {
             Ok(true) => self
                 .log
                 .info("已移除上一次留下的 sing-tun Wintun 设备（含 phantom）"),
@@ -339,14 +339,14 @@ impl Server {
             Err(error) => return Err(format!("清理旧的 Wintun 设备失败：{error}")),
         }
 
-        if !super::win::wintun::adapter_present(name) {
+        if !crate::windows::wintun::adapter_present(name) {
             return Ok(());
         }
         self.log.info(format!(
             "Wintun 适配器 {name} 还在网卡列表里，等待它消失（最多 {} 秒）",
             ADAPTER_RELEASE_WAIT.as_secs()
         ));
-        if super::win::wintun::wait_until_gone(name, ADAPTER_RELEASE_WAIT) {
+        if crate::windows::wintun::wait_until_gone(name, ADAPTER_RELEASE_WAIT) {
             self.log.info(format!("Wintun 适配器 {name} 已释放"));
             Ok(())
         } else {
@@ -426,7 +426,7 @@ fn self_excluded(prepared: &Value) -> Option<String> {
             .map(listable)
             .unwrap_or_default();
         for address in addresses {
-            if let Some(entry) = super::cidr::first_covering(excludes.iter().copied(), address) {
+            if let Some(entry) = crate::cidr::first_covering(excludes.iter().copied(), address) {
                 return Some(format!(
                     "排除网段 {entry} 覆盖了 TUN 地址 {address}：TUN 自己的流量会绕开隧道"
                 ));
@@ -692,7 +692,7 @@ fn spawn_sing_box(
         .arg(config)
         .current_dir(binary.parent().unwrap_or(Path::new(".")))
         .stdin(Stdio::null())
-        .creation_flags(super::win::CREATE_NO_WINDOW);
+        .creation_flags(crate::windows::CREATE_NO_WINDOW);
     if session.is_some() {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     } else {
@@ -732,7 +732,7 @@ fn spawn_sing_box_without_log(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(super::win::CREATE_NO_WINDOW)
+        .creation_flags(crate::windows::CREATE_NO_WINDOW)
         .spawn()
         .map_err(|error| {
             log.error(format!("启动运行时失败：{error}"));
@@ -762,7 +762,7 @@ fn remove_quietly(log: &ServiceLog, path: &Path) {
 }
 
 fn tun_dir() -> PathBuf {
-    super::win::program_data_dir().join("tun")
+    crate::windows::program_data_dir().join("tun")
 }
 
 fn config_path() -> PathBuf {
@@ -792,9 +792,9 @@ fn port_is_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-/// 规则集只认 tag，文件由服务自己从 `%ProgramData%\Veyl\rules\` 取。
+/// 规则集只认 tag，文件由服务自己从 `%ProgramData%\<安装目录名>\rules\` 取。
 fn rule_index() -> HashMap<String, PathBuf> {
-    let directory = super::win::program_data_dir().join("rules");
+    let directory = crate::windows::program_data_dir().join("rules");
     let mut rules = HashMap::new();
     let Ok(entries) = std::fs::read_dir(&directory) else {
         return rules;
@@ -1043,7 +1043,7 @@ mod tests {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .creation_flags(super::super::win::CREATE_NO_WINDOW)
+            .creation_flags(crate::windows::CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
         capture

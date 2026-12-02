@@ -261,7 +261,7 @@ export function ProfileDetail({
       : connecting || disconnecting
         ? { label: connecting ? "连接中…" : "断开中…", run: () => {}, disabled: true }
         : {
-            label: state === "failed" ? "重新连接" : "启动 VPN",
+            label: state === "failed" ? "重新连接" : "连接",
             run: onConnect,
             disabled: busy || profile.node_count === 0,
           };
@@ -333,12 +333,6 @@ export function ProfileDetail({
             ) : (
               <span className="hero__hint">这套配置没有可切换的分流规则</span>
             )}
-
-            {connection?.proxy_endpoint ? (
-              <span className="hero__hint num">
-                本机代理 {connection.proxy_endpoint}
-              </span>
-            ) : null}
           </div>
 
           {openLayer ? (
@@ -417,7 +411,7 @@ export function ProfileDetail({
 
       {profile.node_count === 0 ? (
         <p className="notice">
-          这套配置里没有可用节点。回桌面端确认账户下还有服务器，然后刷新。
+          这套配置里没有可用节点。回主客户端确认账户下还有服务器，然后刷新。
         </p>
       ) : (
         <div className="nodes">

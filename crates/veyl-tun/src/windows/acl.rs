@@ -1,4 +1,5 @@
-//! `%ProgramData%\Veyl` 的 DACL：服务自己建、自己校验。
+//! 服务数据目录（`%ProgramData%\<各 APP 自己的安装目录名>`）的 DACL：
+//! 服务自己建、自己校验。目录名由 [`crate::identity`] 给出，这里不写死。
 //!
 //! 安装脚本也会设同样的 ACL，但**不能只靠它**：目录有可能是被普通用户
 //! 预先建好、ACL 宽松的，而服务会从这个目录执行 staged 的 `sing-box.exe`。

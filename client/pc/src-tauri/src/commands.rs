@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use rand::Rng;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::assemble::{self, ConnectParams};
@@ -87,6 +88,22 @@ fn validate_name(name: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
+/// 导入来源的内容指纹。用于判断「这个文件已经导入过」，不参与任何校验。
+fn content_hash(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// 订阅的指纹口径：主机 + 令牌。
+///
+/// 不拿链接原文去哈希：同一个订阅，结尾多个斜杠、写成 http 而不是 https，
+/// 都会让原文不同，但那是同一份。换一个令牌或换一台主机才算另一份。
+fn subscription_fingerprint(url: &SubscriptionUrl) -> String {
+    content_hash(&format!("{}:{}", url.host(), url.token()))
+}
+
 struct Prepared {
     raw: serde_json::Value,
     nodes: Vec<NodeBrief>,
@@ -125,7 +142,7 @@ async fn prepare(state: &AppState, raw_text: &str) -> AppResult<Prepared> {
     if let KernelOutcome::Failed(message) = &outcome {
         return Err(AppError::new("KERNEL_CHECK_FAILED", "内核不认这份配置")
             .with_reason(message.clone())
-            .with_hint("重新导入一次；反复出现就回桌面端重新导出配置。"));
+            .with_hint("重新导入一次；反复出现就回主客户端重新导出配置。"));
     }
 
     let kernel = match outcome {
@@ -213,10 +230,10 @@ async fn secret_delete(secrets: Arc<dyn SecretStore>, id: &str) {
 fn fetch_error(outcome: FetchOutcome) -> AppError {
     match outcome {
         FetchOutcome::Unauthorized => AppError::new("UNAUTHORIZED", "订阅链接已失效")
-            .with_reason("桌面端重新生成过令牌，旧链接不再有效")
-            .with_hint("回桌面端复制新的链接，重新导入。"),
+            .with_reason("主客户端重新生成过令牌，旧链接不再有效")
+            .with_hint("回主客户端复制新的链接，重新导入。"),
         FetchOutcome::Forbidden => AppError::new("FORBIDDEN", "账户当前不可用")
-            .with_hint("回桌面端确认账户状态。"),
+            .with_hint("回主客户端确认账户状态。"),
         FetchOutcome::RateLimited(Some(seconds)) => AppError::new(
             "RATE_LIMITED",
             format!("请求太频繁，{seconds} 秒后再试"),
@@ -257,15 +274,28 @@ pub async fn import_url(state: &AppState, raw_url: &str) -> AppResult<Profile> {
         Some(now_millis()),
         None,
     );
-    if result.is_err() {
-        // 回滚：密钥与可能已建出的目录都清掉，别留下界面看不见的残留。
-        secret_delete(state.secrets.clone(), &id).await;
-        let _ = state.store.remove(&id);
+    match &result {
+        Ok(profile) => {
+            // 指纹只用来提示重复，写不进去不该把已经导入好的配置一起判失败。
+            if let Err(error) = state
+                .store
+                .write_source_hash(&profile.id, &subscription_fingerprint(&url))
+            {
+                log::warn!("写入导入指纹失败 code={}", error.code);
+            }
+        }
+        Err(_) => {
+            // 回滚：密钥与可能已建出的目录都清掉，别留下界面看不见的残留。
+            secret_delete(state.secrets.clone(), &id).await;
+            let _ = state.store.remove(&id);
+        }
     }
     result
 }
 
-pub async fn import_file(state: &AppState, path: &str) -> AppResult<Profile> {
+/// 校验并读入一个待导入的本地文件。查重与真正导入共用这一份判定，免得两边
+/// 对「什么算同一个文件」各说各话。
+fn read_import_file(path: &str) -> AppResult<(PathBuf, String)> {
     let path = PathBuf::from(path.trim());
     if !path.is_absolute() {
         return Err(AppError::invalid("需要一个绝对路径")
@@ -287,6 +317,39 @@ pub async fn import_file(state: &AppState, path: &str) -> AppResult<Profile> {
     }
 
     let text = crate::fsutil::read_text(&path)?;
+    Ok((path, text))
+}
+
+/// 选中的文件和已经导入过的那份逐字节相同时，返回那条配置——界面据此先问一句
+/// 「仍要再导一份？」，而不是默默在左栏多出一行。
+///
+/// 只比文件导入：订阅的链接只在密钥存储里，元数据里没有可比对的东西。
+pub fn find_duplicate_file(state: &AppState, path: &str) -> AppResult<Option<Profile>> {
+    let (_, text) = read_import_file(path)?;
+    let hash = content_hash(&text);
+    Ok(state.store.list()?.into_iter().find(|profile| {
+        matches!(profile.source, ProfileSource::File { .. })
+            && state.store.source_hash(&profile.id).as_deref() == Some(hash.as_str())
+    }))
+}
+
+/// 粘贴的链接和已经导入过的那条订阅是同一个时，返回那条配置——界面据此先问
+/// 一句，而不是默默多出一条各刷各的配置。
+///
+/// 与 `find_duplicate_file` 各比各的来源：一份文件和一条订阅不该因为指纹撞上
+/// 就互相误判。
+pub fn find_duplicate_url(state: &AppState, raw_url: &str) -> AppResult<Option<Profile>> {
+    // 先按导入时的口径解析：不合法的链接在这里就报错，与真正导入时报的是同一个。
+    let url = SubscriptionUrl::parse(raw_url)?;
+    let hash = subscription_fingerprint(&url);
+    Ok(state.store.list()?.into_iter().find(|profile| {
+        matches!(profile.source, ProfileSource::Subscription { .. })
+            && state.store.source_hash(&profile.id).as_deref() == Some(hash.as_str())
+    }))
+}
+
+pub async fn import_file(state: &AppState, path: &str) -> AppResult<Profile> {
+    let (path, text) = read_import_file(path)?;
     // 原文件名只用于展示；配置名取文件主名，先校验：不合格就不必再做装配与
     // 内核校验（那些会写 staging 文件）。
     let source_name = path
@@ -315,8 +378,16 @@ pub async fn import_file(state: &AppState, path: &str) -> AppResult<Profile> {
         None,
         None,
     );
-    if result.is_err() {
-        let _ = state.store.remove(&id);
+    match &result {
+        Ok(profile) => {
+            // 指纹只用来提示重复，写不进去不该把已经导入好的配置一起判失败。
+            if let Err(error) = state.store.write_source_hash(&profile.id, &content_hash(&text)) {
+                log::warn!("写入导入指纹失败 code={}", error.code);
+            }
+        }
+        Err(_) => {
+            let _ = state.store.remove(&id);
+        }
     }
     result
 }
@@ -394,7 +465,7 @@ pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
             state,
             profile,
             SyncState::Unauthorized,
-            Some("链接已失效，回桌面端重新复制".to_string()),
+            Some("链接已失效，回主客户端重新复制".to_string()),
         ),
         FetchOutcome::Forbidden => mark_sync(
             state,
@@ -567,6 +638,24 @@ pub async fn profile_import_file(
     );
     emit_profiles(&app, state.inner());
     Ok(profile)
+}
+
+/// 真正导入之前的一次查重：命中就由界面先问一句，不直接落库。
+#[tauri::command]
+pub fn profile_find_duplicate_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> AppResult<Option<Profile>> {
+    find_duplicate_file(state.inner(), &path)
+}
+
+/// 同上，比的是订阅链接。命中的那条会先问一句，连拉取都不必发生。
+#[tauri::command]
+pub fn profile_find_duplicate_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> AppResult<Option<Profile>> {
+    find_duplicate_url(state.inner(), &url)
 }
 
 #[tauri::command]
@@ -859,6 +948,173 @@ mod tests {
         };
         assert_eq!(stored_path, format!("profiles/{}/profile.json", profile.id));
         assert!(!stored_path.starts_with('/'), "元数据里不该出现绝对路径");
+    }
+
+    /// 同一个文件再导一次：查重要命中，界面才有机会先问一句。
+    #[tokio::test]
+    async fn the_same_file_comes_back_as_a_duplicate() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let path = source.to_string_lossy().to_string();
+        let state = AppState::for_tests(data.path().to_path_buf());
+
+        assert!(
+            find_duplicate_file(&state, &path).unwrap().is_none(),
+            "还没导入过，不该报重复"
+        );
+
+        let profile = import_file(&state, &path).await.unwrap();
+        assert_eq!(
+            find_duplicate_file(&state, &path).unwrap().map(|item| item.id),
+            Some(profile.id)
+        );
+    }
+
+    /// 路径与文件名都没变、内容变了，就是另一份配置——不能因为「同一个文件」
+    /// 三个字把人挡在门外。
+    #[tokio::test]
+    async fn a_changed_file_is_not_a_duplicate() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let state = AppState::for_tests(data.path().to_path_buf());
+        import_file(&state, &source.to_string_lossy()).await.unwrap();
+
+        let mut changed = sample_config();
+        changed["outbounds"][1]["server"] = serde_json::json!("b.example.com");
+        std::fs::write(&source, changed.to_string()).unwrap();
+
+        assert!(find_duplicate_file(&state, &source.to_string_lossy())
+            .unwrap()
+            .is_none());
+    }
+
+    /// 指纹认的是内容，不是名字：改过名的配置仍然是同一个文件。
+    #[tokio::test]
+    async fn renaming_a_profile_keeps_it_a_duplicate() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+
+        rename(&state, &profile.id, "改过的名字").unwrap();
+        assert_eq!(
+            find_duplicate_file(&state, &source.to_string_lossy())
+                .unwrap()
+                .map(|item| item.id),
+            Some(profile.id)
+        );
+    }
+
+    /// 删掉配置，指纹跟着目录一起消失，不该再拦下一次导入。
+    #[tokio::test]
+    async fn deleting_a_profile_drops_its_fingerprint() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+
+        remove(&state, &profile.id).await.unwrap();
+        assert!(find_duplicate_file(&state, &source.to_string_lossy())
+            .unwrap()
+            .is_none());
+    }
+
+    /// 老数据（这项能力之前导入的）没有指纹文件，不能因此误报重复。
+    #[tokio::test]
+    async fn a_profile_without_a_fingerprint_never_matches() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+
+        std::fs::remove_file(data.path().join("profiles").join(&profile.id).join("source.sha256"))
+            .unwrap();
+        assert!(find_duplicate_file(&state, &source.to_string_lossy())
+            .unwrap()
+            .is_none());
+    }
+
+    /// 同一条订阅链接再导一次：查重要命中。
+    #[tokio::test]
+    async fn the_same_link_comes_back_as_a_duplicate() {
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let link = url_for(addr);
+
+        assert!(
+            find_duplicate_url(&state, &link).unwrap().is_none(),
+            "还没导入过，不该报重复"
+        );
+
+        let profile = import_url(&state, &link).await.unwrap();
+        assert_eq!(
+            find_duplicate_url(&state, &link).unwrap().map(|item| item.id),
+            Some(profile.id)
+        );
+    }
+
+    /// 链接的写法变了还是同一份订阅：结尾多一个斜杠不该被当成另一条。
+    #[tokio::test]
+    async fn a_rewritten_link_is_still_the_same_subscription() {
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+
+        let profile = import_url(&state, &url_for(addr)).await.unwrap();
+        let rewritten = format!("{}/", url_for(addr));
+        assert_eq!(
+            find_duplicate_url(&state, &rewritten).unwrap().map(|item| item.id),
+            Some(profile.id)
+        );
+    }
+
+    /// 换一个令牌就是另一份订阅——不能因为主机一样就把人挡在门外。
+    #[tokio::test]
+    async fn a_different_token_is_not_a_duplicate() {
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+
+        import_url(&state, &url_for(addr)).await.unwrap();
+        let another = format!(
+            "http://veyl:mp_{}@127.0.0.1:{}/v1/mobile/profile",
+            "c".repeat(43),
+            addr.port()
+        );
+        assert!(find_duplicate_url(&state, &another).unwrap().is_none());
+    }
+
+    /// 文件和链接各查各的：一个配置文件不会因为指纹撞上一条订阅而被误判。
+    #[tokio::test]
+    async fn file_and_link_checks_stay_apart() {
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let state = AppState::for_tests(data.path().to_path_buf());
+
+        let file_profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+        import_url(&state, &url_for(addr)).await.unwrap();
+
+        assert_eq!(
+            find_duplicate_file(&state, &source.to_string_lossy())
+                .unwrap()
+                .map(|item| item.id),
+            Some(file_profile.id)
+        );
+        assert!(find_duplicate_url(&state, &url_for(addr))
+            .unwrap()
+            .is_some_and(|item| matches!(item.source, ProfileSource::Subscription { .. })));
     }
 
     #[tokio::test]

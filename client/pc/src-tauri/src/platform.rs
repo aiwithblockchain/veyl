@@ -40,6 +40,13 @@ pub fn tun_address() -> &'static str {
     }
 }
 
+/// 随包内核的文件名。Windows 上必须带 `.exe`，否则找不到。
+pub const RUNTIME_BINARY_NAME: &str = if cfg!(windows) {
+    "sing-box.exe"
+} else {
+    "sing-box"
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -47,6 +47,11 @@ struct RuntimeMeta {
     config_id: String,
     config_path: String,
     exe: String,
+    /// 进程创建时间（Windows 用）。Windows 拿不到别的进程的命令行，只能靠
+    /// 「pid + 启动时间 + 镜像路径」三重核对，否则 pid 复用时可能误杀别人的进程。
+    /// 老版本写的元数据没有这个字段，缺省为 None：那种情况一律不杀。
+    #[serde(default)]
+    creation: Option<u64>,
 }
 
 pub struct ProxyRuntime {
@@ -140,6 +145,7 @@ impl RuntimeProcess for ProxyRuntime {
             config_id: profile_id.to_string(),
             config_path: config_path.to_string_lossy().into_owned(),
             exe: self.binary.to_string_lossy().into_owned(),
+            creation: process_creation(pid),
         };
         // 元数据写在进程起来之后：崩溃留下的孤儿在下一次启动能按它清理。
         let _ = crate::fsutil::write_json(&self.meta_path(), &meta);
@@ -214,24 +220,62 @@ impl RuntimeProcess for ProxyRuntime {
         let Ok(Some(meta)) = crate::fsutil::read_json::<RuntimeMeta>(&self.meta_path()) else {
             return;
         };
+        // 配置里有节点 server 与密码：认不认得那个进程，都先把文件删掉。
+        // 少删一次，凭据就永久留在盘上了（macOS 上本来就会删）。
+        let _ = crate::fsutil::remove_file_if_exists(Path::new(&meta.config_path));
+        let _ = crate::fsutil::remove_file_if_exists(&self.meta_path());
         if !pid_matches(&meta) {
-            let _ = crate::fsutil::remove_file_if_exists(&self.meta_path());
             return;
         }
         log::warn!("清理上次遗留的代理运行时 pid={}", meta.pid);
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(meta.pid as i32, libc::SIGTERM);
-        }
-        let _ = crate::fsutil::remove_file_if_exists(&self.meta_path());
-        // 配置文件里含节点凭据，也一并删掉。
-        let _ = crate::fsutil::remove_file_if_exists(Path::new(&meta.config_path));
+        terminate_process(&meta);
     }
 }
 
 impl ProxyRuntime {
     pub fn binary(&self) -> &Path {
         &self.binary
+    }
+}
+
+/// 起进程时记下创建时间：Windows 靠它 + pid + 镜像路径三重核对，避免 pid 复用时误杀。
+fn process_creation(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        veyl_tun::windows::process::creation_time(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// 停掉确认是我们起的那个进程；认不出来就什么都不做。
+fn terminate_process(meta: &RuntimeMeta) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(meta.pid as i32, libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    {
+        use veyl_tun::windows::process::{terminate_if_ours, ProcessRecord, TerminateOutcome};
+        let Some(creation) = meta.creation else {
+            return;
+        };
+        let record = ProcessRecord {
+            pid: meta.pid,
+            creation,
+            image: meta.exe.clone(),
+        };
+        match terminate_if_ours(&record, Duration::from_secs(5)) {
+            TerminateOutcome::Killed | TerminateOutcome::Gone => {}
+            other => log::warn!("没停掉遗留的代理内核 pid={}：{other:?}", meta.pid),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = meta;
     }
 }
 
@@ -255,7 +299,19 @@ fn pid_matches(meta: &RuntimeMeta) -> bool {
             Err(_) => false,
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use veyl_tun::windows::process::{matches, ProcessRecord};
+        let Some(creation) = meta.creation else {
+            return false;
+        };
+        matches(&ProcessRecord {
+            pid: meta.pid,
+            creation,
+            image: meta.exe.clone(),
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = meta;
         false
@@ -296,9 +352,34 @@ mod tests {
             config_id: "p1".into(),
             config_path: "/nonexistent".into(),
             exe: "/nonexistent".into(),
+            creation: None,
         };
         crate::fsutil::write_json(&runtime.meta_path(), &meta).unwrap();
         runtime.cleanup_stale();
+        assert!(!runtime.meta_path().exists());
+    }
+
+    /// 认不出那个进程也要删掉含凭据的配置：少删一次就是凭据永久留在盘上。
+    #[test]
+    fn a_stale_config_with_credentials_is_removed_even_without_a_matching_process() {
+        let (dir, runtime) = temp_runtime();
+        let config = dir.path().join("proxy").join("p1.json");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, r#"{"outbounds":[{"password":"s3cret"}]}"#).unwrap();
+        let meta = RuntimeMeta {
+            pid: 999_999,
+            clash_port: 1,
+            mixed_port: 2,
+            config_id: "p1".into(),
+            config_path: config.to_string_lossy().into_owned(),
+            exe: "/nonexistent".into(),
+            creation: None,
+        };
+        crate::fsutil::write_json(&runtime.meta_path(), &meta).unwrap();
+
+        runtime.cleanup_stale();
+
+        assert!(!config.exists(), "含节点凭据的配置必须被删掉");
         assert!(!runtime.meta_path().exists());
     }
 }

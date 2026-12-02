@@ -83,9 +83,15 @@ impl AppState {
 /// 代理租约与看门狗的数据目录：`~/.veyl-cli`。
 ///
 /// **不能用 Tauri 应用数据目录**：看门狗不链 Tauri，只认 HOME 下的这个路径。
+/// Windows 上没有 `HOME`（那是 `USERPROFILE`），也没有看门狗；取不到家目录时
+/// 退回应用数据目录，行为仍是对的。
 pub fn proxy_data_dir(data_dir: &std::path::Path) -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
+    home_dir()
         .unwrap_or_else(|| data_dir.to_path_buf())
         .join(crate::tun_identity::DATA_DIR_NAME)
+}
+
+fn home_dir() -> Option<PathBuf> {
+    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(key).map(PathBuf::from)
 }

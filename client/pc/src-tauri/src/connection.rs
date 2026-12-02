@@ -778,16 +778,6 @@ impl ConnectionManager {
         raw: &str,
         started_at: Instant,
     ) -> AppResult<ConnectionSnapshot> {
-        if !cfg!(target_os = "macos") {
-            return Err(self.fail_with(
-                "连接",
-                "UNSUPPORTED",
-                "这个平台还不支持系统代理模式",
-                "",
-                "改用 Tun 模式。",
-            ));
-        }
-
         let prepared = (|| -> AppResult<PreparedProxy> {
             let config = assemble::parse(raw)?;
             // 先收尾上一次的残留：没有租约、但系统代理还指着我们端口的情况也
@@ -987,7 +977,7 @@ impl ConnectionManager {
                 || self.closing.load(std::sync::atomic::Ordering::SeqCst)
             {
                 return Err(AppError::new("CANCELED", "连接已取消")
-                    .with_hint("再点一次「启动 VPN」即可重连。"));
+                    .with_hint("再点一次「连接」即可重连。"));
             }
             if !alive() {
                 return Err(AppError::new("TUN_EXITED", "内核进程启动后又退出了")
@@ -1014,7 +1004,7 @@ impl ConnectionManager {
                 || self.closing.load(std::sync::atomic::Ordering::SeqCst)
             {
                 return Err(AppError::new("CANCELED", "连接已取消")
-                    .with_hint("再点一次「启动 VPN」即可重连。"));
+                    .with_hint("再点一次「连接」即可重连。"));
             }
             if !matches!(self.session.status(), TunState::Running { .. }) {
                 return Err(AppError::new("TUN_EXITED", "隧道进程启动后又退出了")

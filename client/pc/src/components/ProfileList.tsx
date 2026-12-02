@@ -70,6 +70,26 @@ function formatSyncTime(millis: number): string {
   )}:${pad(date.getMinutes())}`;
 }
 
+/** 创建时间：`MM-DD HH:MM`（不带年，留给同名配置区分）。 */
+function formatCreatedAt(millis: number): string {
+  const date = new Date(millis);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
+    date.getMinutes(),
+  )}`;
+}
+
+/** 重名的配置名。这些行要多带一个创建时间，否则同名两行看起来一模一样。 */
+export function duplicatedNames(profiles: Profile[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const profile of profiles) {
+    counts.set(profile.name, (counts.get(profile.name) ?? 0) + 1);
+  }
+  return new Set(
+    [...counts].filter(([, count]) => count > 1).map(([name]) => name),
+  );
+}
+
 type Props = {
   profiles: Profile[];
   activeId: string | null;
@@ -103,6 +123,7 @@ export function ProfileList({
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
+  const duplicated = duplicatedNames(profiles);
 
   const refreshProfile = async (profile: Profile) => {
     if (refreshingId) return;
@@ -267,6 +288,10 @@ export function ProfileList({
                 </span>
 
                 <span className="profile-row__meta">
+                  {/* 同名配置靠创建时间区分：补在最前面，免得被行宽截掉。 */}
+                  {duplicated.has(profile.name)
+                    ? `建于 ${formatCreatedAt(profile.created_at)} · `
+                    : ""}
                   {syncLabel(profile.sync_state)}
                   {profile.last_synced_at
                     ? ` · ${formatSyncTime(profile.last_synced_at)}`

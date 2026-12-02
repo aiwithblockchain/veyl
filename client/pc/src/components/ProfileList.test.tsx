@@ -55,6 +55,37 @@ describe("配置列表", () => {
     expect(row.getAttribute("aria-current")).toBe("true");
   });
 
+  it("同名配置多带一个创建时间来区分", () => {
+    const fileProfile = (id: string, name: string, created: number) =>
+      profile({
+        id,
+        name,
+        source: { kind: "file", path: `profiles/${id}/raw.json`, name: "a.json" },
+        sync_state: "never",
+        last_synced_at: null,
+        created_at: created,
+      });
+    renderList({
+      profiles: [
+        fileProfile("p1", "同名", 1_763_000_000_000),
+        fileProfile("p2", "同名", 1_763_100_000_000),
+        profile({ id: "p3", name: "独一份" }),
+      ],
+      activeId: "p1",
+    });
+
+    const rows = screen.getAllByRole("button", { name: "同名" });
+    expect(rows).toHaveLength(2);
+    // 两行同名：创建时间顶在最前面，两行因此不一样。
+    expect(rows[0].textContent).toMatch(/同名建于 \d{2}-\d{2} \d{2}:\d{2} · 不参与同步/);
+    expect(rows[1].textContent).toMatch(/同名建于 \d{2}-\d{2} \d{2}:\d{2} · 不参与同步/);
+    expect(rows[0].textContent).not.toBe(rows[1].textContent);
+    // 名字不重复的那条不带创建时间，行保持原来那么短。
+    expect(screen.getByRole("button", { name: "独一份" }).textContent).toMatch(
+      /独一份已同步/,
+    );
+  });
+
   it("本地文件没有刷新入口", () => {
     renderList({
       profiles: [
