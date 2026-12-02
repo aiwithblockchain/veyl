@@ -212,6 +212,10 @@ impl VpnToolServices for FakeServices {
         self.rec.record("my_server_wallet");
         Ok(self.data.clone())
     }
+    async fn my_server_referral_bind(&self, code: String) -> anyhow::Result<Value> {
+        self.rec.record(format!("my_server_referral_bind({code})"));
+        Ok(self.data.clone())
+    }
     async fn my_servers(&self) -> anyhow::Result<Value> {
         self.rec.record("my_servers");
         Ok(self.data.clone())
@@ -2112,6 +2116,9 @@ async fn service_failure_becomes_a_structured_error_with_next_actions() {
         }
         #[cfg(debug_assertions)]
         async fn tun_probe(&self) -> anyhow::Result<Value> {
+            Err(anyhow::anyhow!("磁盘满了"))
+        }
+        async fn my_server_referral_bind(&self, _: String) -> anyhow::Result<Value> {
             Err(anyhow::anyhow!("磁盘满了"))
         }
         async fn catalog_search(&self, _: CatalogQuery) -> anyhow::Result<Value> {

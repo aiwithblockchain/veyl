@@ -534,6 +534,15 @@ pub async fn my_server_wallet() -> Result<Value, Value> {
     }
 }
 
+/// 补绑邀请码（仅 UI，2.109.0）。业务四态是正常返回；429 保留 `bind_rate_limited`。
+#[tauri::command]
+pub async fn my_server_referral_bind(code: String) -> Result<Value, Value> {
+    match crate::control_plane::auth::referral_bind(&code).await {
+        Ok(result) => Ok(result),
+        Err(error) => Err(error.envelope()),
+    }
+}
+
 /// 近 N 天账单流水（仅 UI，2.76.0）。
 #[tauri::command]
 pub async fn my_server_billing_ledger(days: Option<i64>) -> Result<Value, Value> {

@@ -214,6 +214,12 @@ pub trait VpnToolServices: Send + Sync {
         not_wired("钱包余额")
     }
 
+    /// 仅 UI：补绑邀请码（2.109.0）。业务四态（bound / invalid / not_eligible /
+    /// disabled）是正常返回，不转成错误；429 保留 `bind_rate_limited`。
+    async fn my_server_referral_bind(&self, _code: String) -> anyhow::Result<Value> {
+        not_wired("补绑邀请码")
+    }
+
     /// 只读：已保存的 AI 服务商与当前项；带 `test_provider_id` 时对该项跑一次连接测试。
     /// 返回值不含任何 Key，只有 `has_key`。
     async fn llm_providers(&self, _test_provider_id: Option<String>) -> anyhow::Result<Value> {
@@ -544,6 +550,10 @@ impl VpnToolServices for NotWiredServices {
 
     async fn tun_helper_restart(&self) -> anyhow::Result<Value> {
         not_wired("重启后台组件")
+    }
+
+    async fn my_server_referral_bind(&self, _code: String) -> anyhow::Result<Value> {
+        not_wired("推荐码绑定")
     }
 
     #[cfg(debug_assertions)]
@@ -6320,6 +6330,12 @@ impl VpnToolServices for WiredServices {
             "currency": wallet.currency,
             "updated_at": wallet.updated_at,
         }))
+    }
+
+    async fn my_server_referral_bind(&self, code: String) -> anyhow::Result<Value> {
+        crate::control_plane::auth::referral_bind(&code)
+            .await
+            .map_err(svc_from_cp)
     }
 
     async fn llm_providers(&self, test_provider_id: Option<String>) -> anyhow::Result<Value> {

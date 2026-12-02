@@ -21,6 +21,7 @@ import type {
   MyServerTopup,
   MyServerTrafficState,
   MyServerWallet,
+  ReferralBindStatus,
 } from "../agent/bridge";
 
 /** 编排的四个阶段；界面按这个顺序画进度。 */
@@ -86,6 +87,10 @@ const STORE_KEY = "veyl.mock.myServers";
 const FAIL_KEY = "veyl.mock.myServers.fail";
 const DOWN_KEY = "veyl.mock.myServers.providerDown";
 const ACCOUNT_KEY = "veyl.mock.account";
+/** 可配置的补绑结果（便于界面走四种分支）；未配置时按「有效码 → bound」。 */
+const REFERRAL_BIND_KEY = "veyl.mock.myServers.referralBind";
+/** 演示用有效邀请码：其余非空码与控制面一样回 invalid。 */
+const MOCK_REFERRAL_CODE = "ref_azv8w7yp";
 
 /** 内部固定值；mock 不发邮件，也不在任何界面上提示这个验证码。 */
 const MOCK_LOGIN_CODE = "123456";
@@ -117,6 +122,19 @@ function readFlag(key: string): string | null {
   } catch {
     return null;
   }
+}
+
+function writeFlag(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(key, value);
+  } catch {
+    // mock 存储不可用就当作没配：只影响演示，不影响真实链路。
+  }
+}
+
+/** 已绑定标记按账户（邮箱）分开：登出、换号互不影响，与控制面的每账户一份对齐。 */
+function referralBoundKey(email: string | null): string {
+  return `veyl.mock.myServers.referralBound:${email ?? ""}`;
 }
 
 interface StoredAccount {
@@ -817,17 +835,43 @@ export class MockMyServerService {
 
   wallet(): MyServerWallet {
     if (readFlag(DOWN_KEY) === "1") providerDown();
-    if (!readAccount().logged_in) {
+    const account = readAccount();
+    if (!account.logged_in) {
       loginError("UNAUTHENTICATED", "需要先登录。", "auth_required", true);
     }
     const store = readStore();
+    // 与控制面同口径：开关关闭或已绑过，都不再显示绑定入口。
+    const bindable =
+      readFlag(REFERRAL_BIND_KEY) !== "disabled" &&
+      readFlag(referralBoundKey(account.email)) !== "1";
     return {
       balance_cents: store.balance_cents,
       currency: "USD",
       denominations_cents: [...TOPUP_CENTS],
       referral_code: "ref_abc234de",
+      referral_bindable: bindable,
       updated_at: new Date().toISOString(),
     };
+  }
+
+  /**
+   * 补绑邀请码（2.109.0），判定顺序与控制面一致：开关 → 码 → 账户资格。
+   * `veyl.mock.myServers.referralBind` 可配成 invalid / not_eligible / disabled；
+   * 否则只认演示码 `ref_azv8w7yp`，其余码回 invalid。
+   */
+  referralBind(code: string): { status: ReferralBindStatus } {
+    if (readFlag(DOWN_KEY) === "1") providerDown();
+    const account = readAccount();
+    if (!account.logged_in) {
+      loginError("UNAUTHENTICATED", "需要先登录。", "auth_required", true);
+    }
+    const configured = readFlag(REFERRAL_BIND_KEY);
+    if (configured === "disabled") return { status: "disabled" };
+    if (configured === "invalid" || configured === "not_eligible") return { status: configured };
+    if (code.trim() !== MOCK_REFERRAL_CODE) return { status: "invalid" };
+    if (readFlag(referralBoundKey(account.email)) === "1") return { status: "not_eligible" };
+    writeFlag(referralBoundKey(account.email), "1");
+    return { status: "bound" };
   }
 
   /**

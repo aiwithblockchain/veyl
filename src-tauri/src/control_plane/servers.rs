@@ -282,6 +282,10 @@ pub struct MyServerWallet {
     /// 自己的推荐码（2.104.0）：只有邮箱账户有；旧控制面缺省。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub referral_code: Option<String>,
+    /// 首充前还能绑邀请码（2.109.0）：控制面算好的状态；旧控制面缺省，
+    /// 界面据此不显示绑定入口。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referral_bindable: Option<bool>,
     /// 控制面不给时间，由 Host 补本地时间。
     #[serde(default)]
     pub updated_at: String,

@@ -992,8 +992,16 @@ export interface MyServerWallet {
   remaining_days?: number | null;
   /** 自己的推荐码（2.104.0）；只有邮箱账户有，旧 Host 缺省。 */
   referral_code?: string | null;
+  /**
+   * 首充前还能绑邀请码（2.109.0）：控制面算好的状态。
+   * 缺省 = 旧 Host，界面不显示绑定入口。
+   */
+  referral_bindable?: boolean;
   updated_at: string;
 }
+
+/** 补绑邀请码的结果（referral-binding-window.md §3.1）；四态都是 200 的正常返回。 */
+export type ReferralBindStatus = "bound" | "invalid" | "not_eligible" | "disabled";
 
 /** 充值收银台会话（2.27.0）。 */
 export interface MyServerTopup {
@@ -1366,7 +1374,7 @@ export interface AgentBridge {
   myServerIdentity(): Promise<MyServerIdentity>;
   /** 发邮箱验证码（2.27.0）；60 秒冷却由控制面决定。 */
   myServerLoginStart(email: string): Promise<MyServerLoginTicket>;
-  /** 校验验证码并登录；Host 自动带设备证明。`referralCode` 只在新建邮箱账户时生效。 */
+  /** 校验验证码并登录；Host 自动带设备证明。`referralCode` 在首充前均可绑定（2.109.0）。 */
   myServerLoginVerify(
     email: string,
     code: string,
@@ -1380,6 +1388,8 @@ export interface AgentBridge {
   myServersForgetOwned?(): Promise<{ ok: boolean }>;
   /** 余额与充值档位（2.28.1）；前端不做金额运算。 */
   myServerWallet(): Promise<MyServerWallet>;
+  /** 补绑邀请码（2.109.0，仅 UI）：登录后、首充前调用；四态是正常返回，429 走错误通道。 */
+  myServerReferralBind(code: string): Promise<{ status: ReferralBindStatus }>;
   /** 近 N 天账单流水（2.76.0，仅 UI）；`days` 缺省 30，越界由控制面回落。 */
   myServerBillingLedger(days?: number): Promise<BillingLedger>;
   /** 创建充值收银台会话；Host 负责用系统浏览器打开。 */

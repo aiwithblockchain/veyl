@@ -79,6 +79,7 @@ import type {
   ProxyPortSaveResult,
   ProxyPortSettings,
   ProxyRecoveryReportData,
+  ReferralBindStatus,
   RenamedSession,
   RuntimeStartResult,
   NodeRefreshClassResult,
@@ -1484,6 +1485,9 @@ function normalizeMyServerWallet(raw: unknown): MyServerWallet | null {
     ...(remaining === undefined || (remaining !== null && remaining < 0)
       ? {}
       : { remaining_days: remaining }),
+    ...(typeof value.referral_bindable === "boolean"
+      ? { referral_bindable: value.referral_bindable }
+      : {}),
     ...(typeof value.referral_code === "string" && value.referral_code.trim() !== ""
       ? { referral_code: value.referral_code }
       : {}),
@@ -2401,6 +2405,17 @@ export class TauriAgentBridge implements AgentBridge {
     );
     if (!wallet) serverDataError();
     return wallet;
+  }
+
+  async myServerReferralBind(code: string): Promise<{ status: ReferralBindStatus }> {
+    const raw = await call<{ status?: unknown }>("my_server_referral_bind", { code });
+    const value = raw?.status;
+    const status: ReferralBindStatus | null =
+      value === "bound" || value === "invalid" || value === "not_eligible" || value === "disabled"
+        ? value
+        : null;
+    if (status === null) serverDataError();
+    return { status };
   }
 
   async myServerBillingLedger(days?: number): Promise<BillingLedger> {
