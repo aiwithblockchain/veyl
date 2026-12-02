@@ -203,7 +203,7 @@ export async function handleTopups(request: Request, env: TopupEnv): Promise<Res
     // 推荐码只属于邮箱账户；惰性生成（referral-rewards.md §3.1）。
     const referralCode =
       identity.kind === "email" ? await ensureReferralCode(env, identity.accountId) : null;
-    // 首充之前都能补绑（referral-binding-window.md §2）；device 恒 false。
+    // 语义是「还没绑定过任何码」（referral-rewards.md §7.1）；device 恒 false。
     const bindable =
       identity.kind === "email" ? await referralBindable(env, identity.accountId) : false;
     return json({

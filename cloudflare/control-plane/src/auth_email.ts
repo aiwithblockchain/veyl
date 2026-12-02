@@ -11,7 +11,6 @@ import {
 import { apiError, json } from "./lib/http";
 import { randomId, sha256B64u } from "./lib/crypto";
 import { sendVerificationCodeEmail, type EmailEnv } from "./lib/email";
-import { bindReferral, type ReferralEnv } from "./referral";
 
 const CODE_TTL_MS = 300_000;
 const COOLDOWN_MS = 60_000;
@@ -19,7 +18,7 @@ const SEND_PER_IP_PER_HOUR = 10;
 const VERIFY_PER_IP_PER_HOUR = 20;
 const MAX_ATTEMPTS = 3;
 
-export interface EmailAuthEnv extends MaybeAuthEnv, EmailEnv, ReferralEnv {}
+export interface EmailAuthEnv extends MaybeAuthEnv, EmailEnv {}
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -283,15 +282,8 @@ async function verify(request: Request, env: EmailAuthEnv): Promise<Response> {
   );
   await db.batch(statements);
 
-  // 推荐码在首充之前都能补绑（referral-binding-window.md §2）；老账户同样走这条判定。
-  // 登录照常成功：绑定失败（无效码 / 已首充 / 开关关闭）都静默。
-  if (body.referral_code) {
-    try {
-      await bindReferral(env, emailAccountId, body.referral_code);
-    } catch (error) {
-      console.warn(`[auth-email] referral_bind_failed: ${(error as Error).message}`);
-    }
-  }
+  // 推荐码只在充值流程内绑定（referral-rewards.md §4.1）；登录请求里的
+  // `referral_code` 继续接收但忽略，旧客户端不报错。
 
   try {
     const tokens = await issueTokens({ DB: db, TOKEN_SIGNING_JWK: env.TOKEN_SIGNING_JWK }, deviceId, emailAccountId, "email");
