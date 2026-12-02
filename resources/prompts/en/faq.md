@@ -4,7 +4,7 @@
 > Purpose: read on demand by the AI when a conversation hits a usage-scenario question.
 > Scope: scenarios while using the VPN and what to do about them (connected but pages won't load, some apps bypass the VPN, slow speeds, disconnects after switching, etc.).
 > Not here: feature descriptions or settings explanations (that is `product.md`), nor anything that needs live tools to answer (e.g. "which node am I on right now").
-> **Doc version**: 1.2 · **Updated**: 2026-12-01
+> **Doc version**: 1.3 · **Updated**: 2026-12-02
 
 ---
 
@@ -112,3 +112,10 @@
 - **Answer**: Proxy mode only provides a local proxy address; a terminal won't use it automatically, so point it at that address yourself. Take the address and port from what `NetConfigGet` returns; if the interface differs, trust the tool — never invent a port. To avoid per-app setup, switch to Tun mode: all traffic is captured; switching disconnects briefly. You may give a one-line example that only lasts for the current terminal session (such as `export https_proxy=…`), but never invent the address or port.
 - **Don't say**: don't give an invented port or an address that contradicts the tool result; don't suggest installing another tool.
 - **Related**: `product.md` §3.1, §3.6
+
+## Q16. Tun mode won't start and asks me to allow the background helper
+
+- **Applies when**: the connection fails after Tun mode is selected and the interface says to allow the background helper in System Settings (macOS), or `VeylService` isn't running on Windows
+- **Answer**: Tun mode depends on a background service with system permission, so it has to be allowed once. On macOS, go to System Settings › General › Login Items & Extensions › Allow in the Background and turn Veyl on (the app must be in `/Applications`), then come back and start again; on Windows, start `VeylService` as administrator in Services. If the user doesn't want to deal with permissions, switch to Proxy mode — it needs no background service.
+- **Don't say**: don't blame the node or the line; don't suggest uninstalling and reinstalling (it loses the permission already granted); don't invent a System Settings path or a service name.
+- **Related**: `product.md` §3.1, §3.8
