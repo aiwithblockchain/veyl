@@ -997,6 +997,11 @@ export interface MyServerWallet {
    * 缺省 = 旧 Host，界面不显示绑定入口。
    */
   referral_bindable?: boolean;
+  /**
+   * 可绑定且从未付费充值（2.111.0）：首次充值才把邀请码做成步骤。
+   * 缺省 = 旧 Host，客户端只显示安静入口。
+   */
+  referral_invite_step?: boolean;
   updated_at: string;
 }
 

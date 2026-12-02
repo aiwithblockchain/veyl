@@ -850,6 +850,8 @@ export class MockMyServerService {
       denominations_cents: [...TOPUP_CENTS],
       referral_code: "ref_abc234de",
       referral_bindable: bindable,
+      // mock 没有付费历史：可绑定即视为可展示首充邀请码步骤。
+      referral_invite_step: bindable,
       updated_at: new Date().toISOString(),
     };
   }

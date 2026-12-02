@@ -1488,6 +1488,9 @@ function normalizeMyServerWallet(raw: unknown): MyServerWallet | null {
     ...(typeof value.referral_bindable === "boolean"
       ? { referral_bindable: value.referral_bindable }
       : {}),
+    ...(typeof value.referral_invite_step === "boolean"
+      ? { referral_invite_step: value.referral_invite_step }
+      : {}),
     ...(typeof value.referral_code === "string" && value.referral_code.trim() !== ""
       ? { referral_code: value.referral_code }
       : {}),
