@@ -2100,6 +2100,21 @@ body[data-resizing] {
   margin-top: 6px;
 }
 
+/* 邀请码一步：充值面板第一块，与下面的档位之间留出面板的块间距。 */
+.account-surface__topup-invite {
+  margin-bottom: 12px;
+}
+
+/* 结果行原来靠 .account-surface__referral .settings-note 的 6px，换父级后补回。 */
+.account-surface__topup-invite .settings-note {
+  margin-top: 6px;
+}
+
+/* 块里只剩结果行（入口已被刷新收回）时贴齐块顶，不留空隙。 */
+.account-surface__topup-invite .settings-note:first-child {
+  margin-top: 0;
+}
+
 /* 充值展开：只动 grid 行高；内容常驻，收起时 inert。 */
 .account-surface__reveal {
   display: grid;
@@ -4099,37 +4114,10 @@ body[data-resizing] {
   padding: 18px 20px;
 }
 
-/* 邀请码：次要入口 + 自成一组，不与邮箱字段的说明混排 */
 .myservers-login__email {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.myservers-login__referral {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.myservers-login__referral-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.myservers-login__referral-toggle {
-  align-self: flex-start;
-  font-size: 12px;
-}
-
-/* 可选入口用正文灰；品红只留给真正的文字链接（与节点卡 2026-11-26 同一判断） */
-.settings-link.myservers-login__referral-toggle {
-  color: var(--ink-2);
-}
-
-.settings-link.myservers-login__referral-toggle:hover {
-  color: var(--ink);
 }
 
 .myservers-topup {

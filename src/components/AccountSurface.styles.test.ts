@@ -32,8 +32,6 @@ const MYSERVERS_COMPONENTS = [
 const UNSTYLED = new Set([
   "account-surface__topup",
   "account-surface__traffic-block",
-  // 邀请码块的样式在 C3 写；落地后把这一行删掉。
-  "account-surface__topup-invite",
 ]);
 
 /** 账单的纯钩子：7166b72^ 里也没有规则。 */
