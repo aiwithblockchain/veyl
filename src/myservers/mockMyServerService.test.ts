@@ -79,6 +79,38 @@ describe("mock 默认数据", () => {
   });
 });
 
+describe("mock 补绑邀请码", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  function signedIn(email = "buyer@example.com") {
+    const service = new MockMyServerService();
+    service.loginVerify(email, "123456");
+    return service;
+  }
+
+  it("演示码绑定成功：钱包入口随之消失，重复绑定回 not_eligible", () => {
+    const service = signedIn();
+    expect(service.wallet().referral_bindable).toBe(true);
+
+    expect(service.referralBind("ref_azv8w7yp")).toEqual({ status: "bound" });
+    expect(service.wallet().referral_bindable).toBe(false);
+    expect(service.referralBind("ref_azv8w7yp")).toEqual({
+      status: "not_eligible",
+    });
+  });
+
+  it("未知码回 invalid；配置成 disabled 时钱包也不显示入口", () => {
+    const service = signedIn();
+    expect(service.referralBind("ref_unknown")).toEqual({ status: "invalid" });
+
+    localStorage.setItem("veyl.mock.myServers.referralBind", "disabled");
+    expect(service.wallet().referral_bindable).toBe(false);
+    expect(service.referralBind("ref_azv8w7yp")).toEqual({ status: "disabled" });
+  });
+});
+
 describe("流量样例（第三段验界面）", () => {
   beforeEach(() => {
     localStorage.clear();

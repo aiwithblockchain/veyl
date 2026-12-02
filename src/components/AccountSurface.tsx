@@ -342,13 +342,13 @@ export function AccountSurface({
         onForceRefresh?.();
         return;
       }
-      setBindResult(
-        status === "invalid"
-          ? "invalid"
-          : status === "not_eligible"
-            ? "not_eligible"
-            : "failed",
-      );
+      if (status === "not_eligible") {
+        // 这个账号已经不能绑了，入口也该消失。
+        setBindResult("not_eligible");
+        onForceRefresh?.();
+        return;
+      }
+      setBindResult(status === "invalid" ? "invalid" : "failed");
     } catch (error) {
       if (bindEpochRef.current !== epoch) return;
       const problem = toBridgeError(error);
@@ -719,14 +719,15 @@ export function AccountSurface({
                   ) : null}
 
                   {/* 补绑邀请码：入口由控制面算好的 referral_bindable 驱动，默认收起；
-                      结果行独立保留——bound 后钱包刷新把入口收走，成功文案仍在。 */}
-                  {!walletError &&
-                  !walletStale &&
-                  (wallet?.referral_bindable === true || bindResult !== "idle") ? (
+                      结果行不受钱包状态门约束——刷新失败或入口收走，文案仍在。 */}
+                  {(!walletError && !walletStale && wallet?.referral_bindable === true) ||
+                  bindResult !== "idle" ? (
                     <>
                       <div className="account-surface__hair" aria-hidden="true" />
                       <div className="account-surface__referral">
-                        {wallet?.referral_bindable === true ? (
+                        {!walletError &&
+                        !walletStale &&
+                        wallet?.referral_bindable === true ? (
                           <>
                             <button
                               type="button"

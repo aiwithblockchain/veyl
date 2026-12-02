@@ -219,6 +219,18 @@ describe("账户弹层", () => {
     expect(screen.getByRole("button", { name: "绑定" })).toBeTruthy();
   });
 
+  it("补绑输入为空时按钮禁用，填写后可用", () => {
+    renderSurface({ wallet: { ...WALLET, referral_bindable: true } });
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    const button = screen.getByRole("button", { name: "绑定" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_azv8w7yp" },
+    });
+    expect(button.disabled).toBe(false);
+  });
+
   it("补绑成功：显示已绑定、刷新钱包并收起输入框", async () => {
     const bind = vi.fn(async () => ({ status: "bound" as const }));
     const force = vi.fn();
@@ -277,11 +289,13 @@ describe("账户弹层", () => {
       ["invalid", "邀请码无效"],
       ["not_eligible", "这个账号已经不能再绑定邀请码"],
     ] as const) {
+      const force = vi.fn();
       const view = renderSurface({
         bridge: makeBridge({
           myServerReferralBind: vi.fn(async () => ({ status })),
         }),
         wallet: { ...WALLET, referral_bindable: true },
+        onForceRefresh: force,
       });
       fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
       fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
@@ -291,8 +305,37 @@ describe("账户弹层", () => {
 
       expect(await screen.findByText(copy)).toBeTruthy();
       expect(screen.getByRole("textbox", { name: "邀请码" })).toBeTruthy();
+      // not_eligible 说明这个账号已经不能绑，入口该随刷新消失。
+      expect(force).toHaveBeenCalledTimes(status === "not_eligible" ? 1 : 0);
       view.unmount();
     }
+  });
+
+  it("换账户后补绑表单与结果清空", async () => {
+    const base: ComponentProps<typeof AccountSurface> = {
+      open: true,
+      bridge: makeBridge({
+        myServerReferralBind: vi.fn(async () => ({ status: "invalid" as const })),
+      }),
+      wallet: { ...WALLET, referral_bindable: true },
+      onTopUp: async () => TOPUP,
+      onClose: () => {},
+    };
+    const view = render(<AccountSurface {...base} account={ACCOUNT} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
+      target: { value: "ref_bad" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "绑定" }));
+    expect(await screen.findByText("邀请码无效")).toBeTruthy();
+
+    view.rerender(
+      <AccountSurface {...base} account={{ ...ACCOUNT, account_id: "acct_2" }} />,
+    );
+    expect(screen.queryByText("邀请码无效")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
+    expect(screen.getByRole("button", { name: "有邀请码？" })).toBeTruthy();
   });
 
   it("补绑限流：429 + bind_rate_limited 显示「太频繁」，其它错误走通用失败", async () => {

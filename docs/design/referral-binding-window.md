@@ -112,6 +112,8 @@ if (createdAccount) {
 
 邀请码输入框照旧，只在邮箱步骤出现；用户填了码就走同一条判定。
 
+**已知取舍**：登录路径对绑定结果保持静默。新账户、首充前的账户会在登录时绑定成功；已首充的账户填码则什么都不会发生，界面上也没有提示（面板入口此时也不显示）。这一版接受这个静默——补反馈需要 `my_server_login_verify` 返回绑定结果，属于契约变更，留到以后；主路径靠账户面板的补绑入口。
+
 ### 4.2 账户面板（新增一行）
 
 - 位置：邀请码块**下方**、流量块之上，沿用 hairline 分隔；
@@ -120,8 +122,10 @@ if (createdAccount) {
   - `bound`：「已绑定，首次充值后你和好友各得 10%」
   - `invalid`：「邀请码无效」
   - `not_eligible`：「这个账号已经不能再绑定邀请码」
-  - `disabled`：不渲染入口（服务端不会返回这一支）
-- 绑定成功后立即刷新钱包，这一行随之消失（`referral_bindable` 变 false）。
+  - `disabled`：开关在**调用时**被关闭会真的返回这一支（不是不可达），界面按通用失败提示，不特别区分
+- `bound` 与 `not_eligible` 之后都刷新钱包：前者 `referral_bindable` 变 false 入口消失，后者说明账号实际已不能绑，入口也该收走；
+- **成功提示不能被这次刷新吃掉**：入口与输入框受 `referral_bindable` 约束，结果行只受 `bindResult` 约束——刷新把它变成 false 时，入口消失、确认文案保留，直到关闭面板或换账户；
+- **换账户 / 登出**：表单内容与上一次的结果清空，不带给下一个账户（`account_id` 变化时重置）。
 
 ### 4.3 文案 key
 
@@ -132,6 +136,10 @@ if (createdAccount) {
 | `referral.bind.bound` | 已绑定，首次充值后你和好友各得 10% | Linked. After your first top-up, you and your friend each get 10%. |
 | `referral.bind.invalid` | 邀请码无效 | That invite code isn't valid. |
 | `referral.bind.notEligible` | 这个账号已经不能再绑定邀请码 | This account can no longer be linked to an invite code. |
+| `referral.bind.tooMany` | 操作太频繁，稍后再试 | Too many attempts. Try again later. |
+| `referral.bind.failed` | 绑定没成功，稍后再试 | Couldn't link the invite code. Try again later. |
+
+`tooMany` 对应限流 429（`bind_rate_limited`），`failed` 是其余错误的兜底；输入框沿用 `referral.loginLabel`（「邀请码」）作为无障碍标签。
 
 ---
 
