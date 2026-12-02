@@ -65,7 +65,7 @@ fn binary_name() -> String {
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
         })
-        .unwrap_or_else(|| "veyl-service".into())
+        .unwrap_or_else(|| crate::identity::service_name().to_string())
 }
 
 fn print_help() {

@@ -31,9 +31,11 @@ pub fn build() -> Identity {
         runtime_sha256: env!("VEYL_RUNTIME_SHA256"),
         rules_archive_sha256: env!("VEYL_RULES_ARCHIVE_SHA256"),
         wintun_sha256: env!("VEYL_WINTUN_SHA256"),
-        win_cert_thumbprints: None,
-        win_publisher: None,
-        win_allow_unsigned_dev: None,
+        // 对端签名策略：由发布脚本注入。**不设就是失败关闭**——release 构建里
+        // 服务会拒绝包括本客户端在内的所有连接（见 veyl-tun 的 windows/peer.rs）。
+        win_cert_thumbprints: option_env!("VEYL_WIN_CERT_THUMBPRINTS"),
+        win_publisher: option_env!("VEYL_WIN_PUBLISHER"),
+        win_allow_unsigned_dev: option_env!("VEYL_WIN_ALLOW_UNSIGNED_DEV"),
     }
 }
 

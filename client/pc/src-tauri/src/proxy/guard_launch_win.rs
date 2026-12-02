@@ -44,6 +44,8 @@ pub fn ensure_running(data_dir: &Path) -> Result<(), String> {
         .stderr(Stdio::null());
     {
         use std::os::windows::process::CommandExt;
+        // 真正起作用的是 DETACHED_PROCESS（不共用 App 的控制台，也不随它退出）；
+        // CREATE_NO_WINDOW 对非控制台程序本就被忽略，一起传只是冗余无害。
         command.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
     }
     command
@@ -76,10 +78,17 @@ pub fn clear_logon_recovery() {
 }
 
 /// 看门狗与 App 同级安装（macOS 在 `.app/Contents/MacOS/`，Windows 在安装目录）。
+///
+/// 找不到就报错：拿一个不存在的路径去注册 RunOnce，会让每次登录都报一次
+/// 「找不到文件」。
 fn guard_binary() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|error| format!("定位应用可执行文件失败：{error}"))?;
     let dir = exe
         .parent()
         .ok_or_else(|| "应用可执行文件没有所在目录".to_string())?;
-    Ok(dir.join(GUARD_EXE))
+    let binary = dir.join(GUARD_EXE);
+    if !binary.is_file() {
+        return Err(format!("找不到随包的代理看门狗：{}", binary.display()));
+    }
+    Ok(binary)
 }

@@ -169,22 +169,31 @@ impl ProxyController {
         // 先写租约、再改系统代理：中间崩溃时看门狗拿得到原始状态。
         lease::write_lease(&self.paths.lease(), &lease_entry)
             .map_err(|error| format!("写代理租约失败：{error}"))?;
-        if let Err(error) = self.backend.apply(port) {
-            let _ = self.backend.restore(&lease_entry.payload);
-            let _ = lease::remove_if_exists(&self.paths.lease());
-            return Err(error);
-        }
+
+        // 看门狗要在改注册表**之前**就位：否则「注册表已经改了、看门狗还没起」
+        // 这段窗口里挂掉就没人还原。此时 App 还握着租约锁，它只会看到 Waiting。
         #[cfg(target_os = "macos")]
         if let Err(error) = guard_launch::ensure_running(&self.data_dir) {
             log::warn!("代理看门狗没起来（异常退出时只能等下次启动还原）：{error}");
         }
         #[cfg(windows)]
-        if let Err(error) = guard_launch_win::ensure_running(&self.data_dir) {
-            log::warn!("代理看门狗没起来（异常退出时只能等下次启动还原）：{error}");
+        {
+            if let Err(error) = guard_launch_win::ensure_running(&self.data_dir) {
+                log::warn!("代理看门狗没起来（异常退出时只能等下次启动还原）：{error}");
+            }
+            // 登录兜底：机器重启会把看门狗一起带走，而系统代理还指着我们的端口。
+            if let Err(error) = guard_launch_win::register_logon_recovery() {
+                log::warn!("注册登录兜底失败（重启后只能等下次启动应用还原）：{error}");
+            }
         }
-        #[cfg(windows)]
-        if let Err(error) = guard_launch_win::register_logon_recovery() {
-            log::warn!("注册登录兜底失败（重启后只能等下次启动应用还原）：{error}");
+
+        if let Err(error) = self.backend.apply(port) {
+            let _ = self.backend.restore(&lease_entry.payload);
+            let _ = lease::remove_if_exists(&self.paths.lease());
+            // 注册表没改成功，登录兜底也撤掉，别留一条白跑的条目。
+            #[cfg(windows)]
+            guard_launch_win::clear_logon_recovery();
+            return Err(error);
         }
         *held = Some(lock);
         Ok(())
@@ -209,6 +218,12 @@ impl ProxyController {
         match self.recover_stale() {
             Ok(()) => {}
             Err(error) => log::warn!("清理上次的系统代理失败：{error}"),
+        }
+        // 启动兜底：上次留下的登录条目该撤了——要么已经还原干净，要么这次启动
+        // 会接着处理。留着它只会在下次登录白跑一个看门狗。
+        #[cfg(windows)]
+        if !self.paths.lease().exists() {
+            guard_launch_win::clear_logon_recovery();
         }
     }
 
