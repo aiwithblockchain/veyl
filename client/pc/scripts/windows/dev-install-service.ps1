@@ -4,7 +4,7 @@
   开发用：把一个本地构建的 veyl-cli-service.exe 装成 LocalSystem 服务。
 
 .DESCRIPTION
-  这不是正式安装器。它只做验证服务骨架与管道所需的最小动作：
+  这不是正式安装器。它只做验证特权通道所需的最小动作：
   复制到 C:\Program Files\veyl-cli\、投放 sing-box.exe 与 wintun.dll、
   建立 C:\ProgramData\veyl-cli\ 并收紧 ACL、用 New-Service 注册 VeylCliService。
 

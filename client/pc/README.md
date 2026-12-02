@@ -4,7 +4,9 @@ Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧�
 
 需求与技术设计见 [`../docs/client-apps.md`](../docs/client-apps.md) 与 [`../docs/client-apps-technical.md`](../docs/client-apps-technical.md)。
 
-## 当前状态：M1-B（macOS 连接闭环）
+## 当前状态
+
+macOS 的功能已全部就位。Windows 侧的代码同样就位（系统代理、特权服务、崩溃看门狗、开发与发布脚本），但**还没有在 Windows 机器上跑过**——真机验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)，在跑通之前不要把它当成「已验证」。
 
 这是一个**可独立构建、可独立启动**的 Tauri 2 应用。已实现：
 
@@ -13,10 +15,10 @@ Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧�
 - **订阅导入**：粘贴 `https://veyl:<令牌>@主机/v1/mobile/profile` 或选本地 sing-box JSON；拉取按 §6.2（Basic 认证、10s/20s 超时、512 KiB 上限、不跟随重定向），401/403/429/5xx 映射成同步状态；启动时与运行期每 60 分钟自动刷新（FR-5），失败保留旧配置并标记，令牌失效后停止自动刷新；
 - **配置装配**：按技术设计 §3.2 只改 `inbounds` / `experimental` / `log`，其余字段原样保留；结构校验 + 有内核时跑 `sing-box check`；
 - **持久化**：`profiles.json` 存元数据（不含链接），原始配置与装配预览存 `profiles/<id>/`，均 0600 原子写；令牌进系统钥匙串（debug 默认本地加密文件，可用 `VEYL_CLI_SECRET_BACKEND` 切换）；
-- **界面**：配置列表 + 导入弹层 + 详情（节点列表、同步状态、重命名/删除/刷新），沿用主客户端的 token 与字号。
+- **界面**：配置列表 + 导入弹层 + 配置详情（节点列表、同步状态、重命名 / 删除 / 刷新）+ 连接台（主按钮、状态与计时器、流量与出口读数、节点卡与测速）+ 设置页；沿用主客户端的 token 与字号。
 
-- **连接（仅 macOS）**：随包 sing-box 与规则归档、特权 helper 与 LaunchDaemon、连接 / 断开 / 就绪判定 / 状态与计时器、节点热切；
-- **接管方式**：`Tun 模式`（特权 helper 建 utun）与 `Proxy 模式`（以当前用户跑随包内核，设置系统代理）；Proxy 模式带备份、退出还原与崩溃看门狗（`veyl-cli-proxy-guard` + 用户级 LaunchAgent `com.veyl.cli.proxyguard`），与主客户端互不抢系统代理；
+- **连接**：随包 sing-box 与规则归档、特权组件（macOS 是 helper + LaunchDaemon，Windows 是 LocalSystem 服务 + 命名管道）、连接 / 断开 / 就绪判定 / 状态与计时器、节点热切；
+- **接管方式**：`Tun 模式`（macOS 由 helper 建 utun，Windows 由特权服务建 Wintun 适配器）与 `Proxy 模式`（以当前用户跑随包内核，设置系统代理）；Proxy 模式带备份、退出还原与崩溃看门狗（`veyl-cli-proxy-guard`；macOS 由用户级 LaunchAgent `com.veyl.cli.proxyguard` 拉起，Windows 是 App 起的 detached 进程加一条登录 RunOnce 兜底），与主客户端互不抢系统代理；
 - **流量范围**：`智能`（服务端分流）与 `全局`（所有流量走当前节点），已连接时用 Clash API 热切、不断流；
 - **节点测速**：随时可测——连接中用现有内核，未连接时临时起一个只带控制口的随包内核（mixed 回环 + Clash API，测完即停）；一次测完所有节点，显示毫秒数或失败（`GET /proxies/{tag}/delay`，4 路并发）；
 - **实时速率**：连接中 hero 显示 ↑/↓（轮询 Clash `/connections`，2 秒采样、差值算速率）；
@@ -30,9 +32,11 @@ Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧�
 
 **范围说明**：`client/docs/client-apps.md` §4.4 原本把「测速、流量统计」列为不做；按产品要求现已补上节点延迟测试与连接中的实时速率显示。
 
-**尚未包含**（下一阶段）：
+**尚待完成**：
 
-- Windows 服务与安装包（macOS 的功能已全部就位）。
+- **Windows 真机验收**：代码就位，但一次都没在 Windows 上跑过，逐条验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)；
+- **Windows TUN 的规则集投放**：特权服务从 `%ProgramData%\veyl-cli\rules\` 取规则，而目前没有任何东西往那里写，带 `rule_set` 的配置会以 `rule_set_missing` 失败（清单的「已知阻塞」第 1 条）；
+- **可分发的 macOS 安装包**：`release-dmg.sh` 的流程是完整的，但需要 Developer ID Application 证书与 `VEYL_CLI_NOTARY_PROFILE`；本机只有 Apple Development 证书，只能 ad-hoc 签名，产物不可分发。
 
 应用日志写在数据目录的 `logs/app-YYYY-MM-DD.log`（按天、2 MiB 轮转、保留 7 天），只记事件与状态，不写订阅链接、令牌或节点地址。
 助手与内核日志另存于 `~/.veyl-cli/helper-logs/`（`sing-box.log` 按 5 MiB 轮转、保留 1 份）：**内核日志会包含节点服务器地址与连接目标**，仅用于本机排障，设置页对此有提示，外发前请自行确认。
@@ -70,6 +74,16 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1
 
 构建 debug 版 → 前台启动。可选 `-Detach` / `-NoOpen` / `-KillExisting`。
 
+会顺手备好随包运行时（`sing-box.exe` + `wintun.dll`，必须在构建**之前**就位——`build.rs` 要算它们的哈希编进二进制），并把运行时放到 App 可执行文件同级。
+
+**TUN 还需要装特权服务**，那一步要管理员权限、单独跑：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-service.ps1
+```
+
+Proxy 模式不需要服务，构建完就能用。
+
 ### 发布 DMG（macOS）
 
 ```bash
@@ -82,17 +96,37 @@ bash client/pc/scripts/release-dmg.sh
 - 公证需要 `VEYL_CLI_NOTARY_PROFILE`；只签名不公证用 `--skip-notarize`。
 - 产物：`client/pc/build/packages/veyl-cli-<version>.dmg`。
 
+### 发布（Windows）
+
+```powershell
+pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <指纹>
+```
+
+普通用户 PowerShell 即可；`-DryRun` 只打印会做什么、不校验也不构建。本机没有签名环境时用 `-AllowUnsignedDev` 走 debug 版的开发构建——它只能用来验证打包流程，**不可分发**（release 版服务会拒绝未签名客户端）。
+
+- 顺序是两段式（照主客户端 `build-msi.ps1`）：准备运行时与规则 → 构建服务与看门狗 → 暂存并签 sidecar → 构建未打包的 App → 签 App → 打 NSIS → 签安装器。**签名必须在打包之前**：安装器里的 exe 是打包那一刻的字节，事后签安装器改不了它们，而 release 版服务会对客户端做 Authenticode 校验。
+- 对端校验策略（`VEYL_WIN_PUBLISHER` / `VEYL_WIN_CERT_THUMBPRINTS`）两者都没有时失败关闭，连自己的客户端都拒，所以正式构建必须给。
+- 产物：`client\pc\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\veyl-cli_<版本>_x64-setup.exe`。
+
 ## 目录
 
 ```
 client/pc/
-  src/                      React 界面（品牌页 + 版本）
+  src/                      React 界面（配置列表、连接台、设置）
   src-tauri/                Tauri 工程
     capabilities/           窗口权限（core:default）
     icons/                  应用图标（source/ 为母版）
+    src/bin/                特权 helper、代理看门狗、Windows 服务（实现都在 crates/veyl-tun，这里只是注入身份的壳）
+    tauri.windows.conf.json Windows 专属打包（把随包运行时落到 App 同级）
+    tauri.release-windows.conf.json  只在发布时合进来（externalBin）
+  docs/windows-verification.md      Windows 真机验收清单
   scripts/dev.sh            macOS 开发包
   scripts/dev.ps1           Windows 开发包
+  scripts/lib/tun-macos.sh  macOS 打包共用步骤（helper / 看门狗 / runtime / 规则 / 签名）
   scripts/release-dmg.sh    macOS DMG
+  scripts/release-windows.ps1  Windows NSIS
+  scripts/windows/          Windows 装 / 卸特权服务（管理员）
+  scripts/check-windows.sh  在 macOS 上做 Windows 侧的类型检查与 .ps1 解析检查
   build/                    脚本产物（日志、DMG；已被 .gitignore 忽略）
 ```
 
@@ -107,11 +141,11 @@ client/pc/
    - 连接流程（§3.3）与失败处理（§8）；
    - 菜单栏常驻、关窗后台运行与显式退出（§3.4）；
    - 开机自启（§3.4）。
-3. 接入 TUN 时同步补脚本里标注的 `TODO(TUN)`：dev.sh 的构建 helper 与安装服务步骤、release-dmg.sh 的包内组件步骤。
+3. M0 与 M1 都已完成：`crates/veyl-tun` 已抽出并由两个 APP（以及 Windows 的特权服务）共用，脚本里原先标注的 `TODO(TUN)` 都已补完。
 
 ## 注意
 
 - 本目录是独立应用：不要从仓库根目录的 `src/`、`src-tauri/` 直接 import；共享只通过仓库内 crate 与复制静态资源。
-- **Windows 发布包（NSIS）脚本尚未提供**：当前只有 macOS 的 `release-dmg.sh`。
+- **Windows 发布脚本已提供但未验证**：`release-windows.ps1` 与 `tauri.release-windows.conf.json` 都只在本机做过脚本解析与交叉编译检查，NSIS 打包、Authenticode 校验、安装后布局一次都没在 Windows 上跑过。
 - `node_modules/`、`dist/`、`src-tauri/target/`、`build/` 都不入库。
-- 骨架已验证：debug 构建、`dev.sh` 的构建 / 签名 / 安装 / 启动冒烟、`release-dmg.sh` 的本机与 universal 两条路径、DMG 校验和均通过（2026-11-25）。首次构建如遇依赖版本问题，只改本目录的 `Cargo.toml` / `package.json`，不要改动主客户端。
+- 验证到哪一步：macOS 上 `dev.sh` 的「构建 / 签名 / 安装 / 启动」冒烟与 `release-dmg.sh` 的本机（ad-hoc）路径都跑通过；单元测试 `cargo test --lib` 203 条全绿、`cargo check --all-targets` 零告警。**Windows 侧只有脚本解析与交叉编译检查，没有任何真机证据**——那笔账在 [`docs/windows-verification.md`](docs/windows-verification.md)。首次构建如遇依赖版本问题，只改本目录的 `Cargo.toml` / `package.json`，不要改动主客户端。

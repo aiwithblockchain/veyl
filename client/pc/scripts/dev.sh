@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 #
 # 用法：
-#   bash client/pc/scripts/dev.sh                 构建 debug .app → 安装 → 前台启动
+#   bash client/pc/scripts/dev.sh                 构建 debug .app → 签名 → 安装 → 前台启动
 #   bash client/pc/scripts/dev.sh --detach        装完即返回（App 在后台跑）
 #   bash client/pc/scripts/dev.sh --no-open       只构建与安装，不启动
 #   bash client/pc/scripts/dev.sh --kill-existing 安装前先结束正在运行的实例
 #   bash client/pc/scripts/dev.sh --help
 #
-# 形态与主客户端的 scripts/dev/tun-dev.sh 一致，但当前是骨架：
-# 不构建 helper、不装 LaunchDaemon、不投放运行时与规则。
-# 接入隧道层（M0 之后）时，在下面标了 `TODO(TUN)` 的位置补回那几步。
+# 形态与主客户端的 scripts/dev/tun-dev.sh 一致：TUN 在开发态用 `tauri dev` **测不了**
+# （SMAppService 只认已签名 .app 里 `Contents/Library/LaunchDaemons/` 下的 plist），
+# 所以这里走和发布包同一条「构建 → 签名 → 装进 /Applications → 由 App 注册 daemon」
+# 的路径，只是构建配置换成 debug、不公证。
+# 特权 helper、代理看门狗、随包 runtime 与规则都由 scripts/lib/tun-macos.sh 装进 .app。
 #
 # 环境变量：
 #   VEYL_CLI_INSTALL_DIR    安装目录，默认 /Applications
-#   VEYL_CLI_SIGN_IDENTITY  签名证书名；不设则 ad-hoc 签名（仅本机可运行）
-#   VEYL_CLI_RUST_LOG       应用日志级别（骨架暂未接日志，保留给后续）
+#   VEYL_CLI_SIGN_IDENTITY  签名证书名；不设则 ad-hoc 签名（仅本机可运行，TUN 连不上）
+#   RUST_LOG                终端日志级别，debug 构建才生效（`debug` / `veyl=debug`）
 #
 # 前置：macOS、node/npm、cargo、Xcode Command Line Tools；
 #       先在本目录执行过 `npm install`。
