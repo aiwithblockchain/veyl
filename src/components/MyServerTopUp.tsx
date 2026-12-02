@@ -189,6 +189,7 @@ export function MyServerTopUp({
 
   return (
     <div className="myservers-topup">
+      {invite}
       {checkout && paid ? (
         <p
           ref={paidRef}
@@ -247,7 +248,6 @@ export function MyServerTopUp({
         </div>
       ) : (
         <>
-          {invite}
           <div ref={gridRef} className="myservers-topup__grid" tabIndex={-1}>
             {denominations.map((cents) => (
               <button

@@ -363,6 +363,78 @@ export function AccountSurface({
     }
   };
 
+  const canBindReferral =
+    !walletError && !walletStale && wallet?.referral_bindable === true;
+  // 邀请码一步放进充值面板顶部；结果行常驻，付款后面板切到等待态也还能看到「已绑定」。
+  const inviteNode =
+    canBindReferral || bindResult !== "idle" ? (
+      <div className="account-surface__topup-invite">
+        {canBindReferral ? (
+          <>
+            <button
+              type="button"
+              className="settings-link"
+              aria-expanded={bindOpen}
+              aria-controls="account-referral-bind"
+              onClick={() => setBindOpen((value) => !value)}
+            >
+              {tr("referral.bind.toggle")}
+            </button>
+            {bindOpen ? (
+              <div
+                id="account-referral-bind"
+                className="settings-input account-surface__referral-row"
+              >
+                <input
+                  type="text"
+                  value={bindCode}
+                  maxLength={32}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={tr("referral.bind.placeholder")}
+                  aria-label={tr("referral.bind.label")}
+                  readOnly={bindBusy}
+                  onChange={(event) => {
+                    setBindCode(event.target.value);
+                    setBindResult("idle");
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  disabled={bindBusy || bindCode.trim() === ""}
+                  aria-busy={bindBusy || undefined}
+                  onClick={() => void submitReferralBind()}
+                >
+                  {tr("referral.bind.submit")}
+                </button>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+        {bindResult !== "idle" ? (
+          <p
+            className={`settings-note ${
+              bindResult === "bound"
+                ? "settings-feedback--ok"
+                : "settings-feedback--error"
+            }`}
+            role={bindResult === "bound" ? "status" : "alert"}
+          >
+            {bindResult === "bound"
+              ? tr("referral.bind.bound")
+              : bindResult === "invalid"
+                ? tr("referral.bind.invalid")
+                : bindResult === "not_eligible"
+                  ? tr("referral.bind.notEligible")
+                  : bindResult === "tooMany"
+                    ? tr("referral.bind.tooMany")
+                    : tr("referral.bind.failed")}
+          </p>
+        ) : null}
+      </div>
+    ) : null;
+
   const blockedIdentity =
     identityProblem === "device_revoked" || identityProblem === "account_blocked";
   const recovery =
@@ -673,6 +745,7 @@ export function AccountSurface({
                           <MyServerTopUp
                             wallet={wallet}
                             open={topupOpen}
+                            invite={inviteNode}
                             onTopUp={onTopUp}
                             onCheckoutOpened={() => onCheckoutOpened?.()}
                           />
@@ -714,82 +787,6 @@ export function AccountSurface({
                           </button>
                         </div>
                         <p className="settings-note">{tr("referral.own.hint")}</p>
-                      </div>
-                    </>
-                  ) : null}
-
-                  {/* 补绑邀请码：入口由控制面算好的 referral_bindable 驱动，默认收起；
-                      结果行不受钱包状态门约束——刷新失败或入口收走，文案仍在。 */}
-                  {(!walletError && !walletStale && wallet?.referral_bindable === true) ||
-                  bindResult !== "idle" ? (
-                    <>
-                      <div className="account-surface__hair" aria-hidden="true" />
-                      <div className="account-surface__referral">
-                        {!walletError &&
-                        !walletStale &&
-                        wallet?.referral_bindable === true ? (
-                          <>
-                            <button
-                              type="button"
-                              className="settings-link"
-                              aria-expanded={bindOpen}
-                              aria-controls="account-referral-bind"
-                              onClick={() => setBindOpen((value) => !value)}
-                            >
-                              {tr("referral.bind.toggle")}
-                            </button>
-                            {bindOpen ? (
-                              <div
-                                id="account-referral-bind"
-                                className="settings-input account-surface__referral-row"
-                              >
-                                <input
-                                  type="text"
-                                  value={bindCode}
-                                  maxLength={32}
-                                  autoComplete="off"
-                                  spellCheck={false}
-                                  placeholder={tr("referral.loginPlaceholder")}
-                                  aria-label={tr("referral.loginLabel")}
-                                  readOnly={bindBusy}
-                                  onChange={(event) => {
-                                    setBindCode(event.target.value);
-                                    setBindResult("idle");
-                                  }}
-                                />
-                                <button
-                                  type="button"
-                                  className="btn btn--ghost"
-                                  disabled={bindBusy || bindCode.trim() === ""}
-                                  aria-busy={bindBusy || undefined}
-                                  onClick={() => void submitReferralBind()}
-                                >
-                                  {tr("referral.bind.submit")}
-                                </button>
-                              </div>
-                            ) : null}
-                          </>
-                        ) : null}
-                        {bindResult !== "idle" ? (
-                          <p
-                            className={`settings-note ${
-                              bindResult === "bound"
-                                ? "settings-feedback--ok"
-                                : "settings-feedback--error"
-                            }`}
-                            role={bindResult === "bound" ? "status" : "alert"}
-                          >
-                            {bindResult === "bound"
-                              ? tr("referral.bind.bound")
-                              : bindResult === "invalid"
-                                ? tr("referral.bind.invalid")
-                                : bindResult === "not_eligible"
-                                  ? tr("referral.bind.notEligible")
-                                  : bindResult === "tooMany"
-                                    ? tr("referral.bind.tooMany")
-                                    : tr("referral.bind.failed")}
-                          </p>
-                        ) : null}
                       </div>
                     </>
                   ) : null}

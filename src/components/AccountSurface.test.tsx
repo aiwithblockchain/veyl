@@ -165,7 +165,7 @@ describe("账户弹层", () => {
 
       expect(screen.getByText("邀请码")).toBeTruthy();
       expect(screen.getByText("ref_abc234de")).toBeTruthy();
-      expect(screen.getByText(/各得充值金额的 10%/)).toBeTruthy();
+      expect(screen.getByText("好友在充值流程里填你的码，付款后你们各得 $0.30")).toBeTruthy();
 
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "复制邀请码" }));
@@ -202,26 +202,45 @@ describe("账户弹层", () => {
     expect(screen.queryByText("邀请码")).toBeNull();
   });
 
-  it("补绑入口：referral_bindable 缺省或 false 不渲染，true 才出现", () => {
+  it("referral_bindable 缺省或 false 时充值面板里没有邀请码入口", () => {
     const missing = renderSurface();
-    expect(screen.queryByRole("button", { name: "有邀请码？" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    expect(screen.queryByRole("button", { name: "有邀请码？（可跳过）" })).toBeNull();
     missing.unmount();
 
-    const off = renderSurface({
+    renderSurface({
       wallet: { ...WALLET, referral_code: "ref_abc234de", referral_bindable: false },
     });
-    expect(screen.queryByRole("button", { name: "有邀请码？" })).toBeNull();
-    off.unmount();
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    expect(screen.queryByRole("button", { name: "有邀请码？（可跳过）" })).toBeNull();
+  });
 
+  it("可绑定时入口在充值面板内，输入框只在邀请码块里展开", () => {
     renderSurface({ wallet: { ...WALLET, referral_bindable: true } });
-    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
-    expect(screen.getByRole("textbox", { name: "邀请码" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "绑定" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+
+    const toggle = screen.getByRole("button", { name: "有邀请码？（可跳过）" });
+    const panel = document.getElementById("account-topup") as HTMLElement;
+    expect(panel.contains(toggle)).toBe(true);
+    const block = toggle.closest(".account-surface__topup-invite") as HTMLElement;
+    expect(block).toBeTruthy();
+    // 默认收起：块里没有输入框，别处也没有。
+    expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
+
+    fireEvent.click(toggle);
+    const input = screen.getByRole("textbox", { name: "邀请码" });
+    expect(block.contains(input)).toBe(true);
+    // 邀请码块在档位之前。
+    const grid = panel.querySelector(".myservers-topup__grid") as HTMLElement;
+    expect(
+      block.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("补绑输入为空时按钮禁用，填写后可用", () => {
     renderSurface({ wallet: { ...WALLET, referral_bindable: true } });
-    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？（可跳过）" }));
     const button = screen.getByRole("button", { name: "绑定" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
 
@@ -240,21 +259,22 @@ describe("账户弹层", () => {
       onForceRefresh: force,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？（可跳过）" }));
     fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
       target: { value: " ref_azv8w7yp " },
     });
     fireEvent.click(screen.getByRole("button", { name: "绑定" }));
 
     expect(
-      await screen.findByText("已绑定，首次充值后你和好友各得 10%"),
+      await screen.findByText("已绑定，付款后你和好友各得 $0.30"),
     ).toBeTruthy();
     expect(bind).toHaveBeenCalledWith("ref_azv8w7yp");
     expect(force).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
   });
 
-  it("补绑成功后被刷新的钱包回收入口：已绑定文案保留", async () => {
+  it("补绑成功后被刷新的钱包回收入口：已绑定文案留在邀请码块里", async () => {
     const base: ComponentProps<typeof AccountSurface> = {
       open: true,
       bridge: makeBridge({
@@ -268,26 +288,28 @@ describe("账户弹层", () => {
       <AccountSurface {...base} wallet={{ ...WALLET, referral_bindable: true }} />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？（可跳过）" }));
     fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
       target: { value: "ref_azv8w7yp" },
     });
     fireEvent.click(screen.getByRole("button", { name: "绑定" }));
-    await screen.findByText("已绑定，首次充值后你和好友各得 10%");
+    const bound = await screen.findByText("已绑定，付款后你和好友各得 $0.30");
+    expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
+    // 结果行在邀请码块下面（不是散在面板别处）。
+    expect(bound.closest(".account-surface__topup-invite")).toBeTruthy();
 
     // 钱包刷新后 referral_bindable 变 false（这里用字段缺失的旧 Host 形态）。
     view.rerender(<AccountSurface {...base} wallet={WALLET} />);
-    expect(
-      screen.getByText("已绑定，首次充值后你和好友各得 10%"),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "有邀请码？" })).toBeNull();
+    expect(screen.getByText("已绑定，付款后你和好友各得 $0.30")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "有邀请码？（可跳过）" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
   });
 
   it("补绑失败：invalid / not_eligible 各自显示文案，输入框保留", async () => {
     for (const [status, copy] of [
       ["invalid", "邀请码无效"],
-      ["not_eligible", "这个账号已经不能再绑定邀请码"],
+      ["not_eligible", "这个账号已经绑定过邀请码"],
     ] as const) {
       const force = vi.fn();
       const view = renderSurface({
@@ -297,7 +319,8 @@ describe("账户弹层", () => {
         wallet: { ...WALLET, referral_bindable: true },
         onForceRefresh: force,
       });
-      fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+      fireEvent.click(screen.getByRole("button", { name: "充值" }));
+      fireEvent.click(screen.getByRole("button", { name: "有邀请码？（可跳过）" }));
       fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
         target: { value: "ref_bad" },
       });
@@ -323,7 +346,8 @@ describe("账户弹层", () => {
     };
     const view = render(<AccountSurface {...base} account={ACCOUNT} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？（可跳过）" }));
     fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
       target: { value: "ref_bad" },
     });
@@ -335,7 +359,7 @@ describe("账户弹层", () => {
     );
     expect(screen.queryByText("邀请码无效")).toBeNull();
     expect(screen.queryByRole("textbox", { name: "邀请码" })).toBeNull();
-    expect(screen.getByRole("button", { name: "有邀请码？" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "有邀请码？（可跳过）" })).toBeTruthy();
   });
 
   it("补绑限流：429 + bind_rate_limited 显示「太频繁」，其它错误走通用失败", async () => {
@@ -346,7 +370,8 @@ describe("账户弹层", () => {
       bridge: makeBridge({ myServerReferralBind: limited }),
       wallet: { ...WALLET, referral_bindable: true },
     });
-    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？（可跳过）" }));
     fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
       target: { value: "ref_abc" },
     });
@@ -367,7 +392,8 @@ describe("账户弹层", () => {
         bridge: makeBridge({ myServerReferralBind: bind }),
         wallet: { ...WALLET, referral_bindable: true },
       });
-      fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+      fireEvent.click(screen.getByRole("button", { name: "充值" }));
+      fireEvent.click(screen.getByRole("button", { name: "有邀请码？（可跳过）" }));
       fireEvent.change(screen.getByRole("textbox", { name: "邀请码" }), {
         target: { value: "ref_abc" },
       });
@@ -387,7 +413,8 @@ describe("账户弹层", () => {
       wallet: { ...WALLET, referral_bindable: true },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "有邀请码？" }));
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    fireEvent.click(screen.getByRole("button", { name: "有邀请码？（可跳过）" }));
     const input = screen.getByRole("textbox", {
       name: "邀请码",
     }) as HTMLInputElement;
@@ -402,7 +429,7 @@ describe("账户弹层", () => {
       resolve({ status: "bound" });
     });
     expect(
-      await screen.findByText("已绑定，首次充值后你和好友各得 10%"),
+      await screen.findByText("已绑定，付款后你和好友各得 $0.30"),
     ).toBeTruthy();
   });
 

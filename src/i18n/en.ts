@@ -1081,22 +1081,20 @@ export const en: Record<MessageKey, string> = {
   "account.logoutFailed": "Couldn't sign out. Try again later.",
   "account.recoverFailed":
     "This step didn't finish. Check your network and try again; your account and servers are intact.",
-  "referral.loginLabel": "Invite code",
-  "referral.loginPlaceholder": "ref_xxxxxxxx",
+  "referral.bind.label": "Invite code",
+  "referral.bind.placeholder": "ref_xxxxxxxx",
   "referral.own.title": "Invite code",
   "referral.own.hint":
-    "When a friend makes their first top-up, you both get 10% of it, up to $3 each",
+    "When a friend enters your code at top-up, you each get $0.30 after they pay.",
   "referral.copy": "Copy",
   "referral.copyAria": "Copy invite code",
   "referral.copied": "Copied",
   "referral.copyFailed": "Couldn't copy — select it manually",
-  "referral.bind.toggle": "Have an invite code?",
+  "referral.bind.toggle": "Have an invite code? (optional)",
   "referral.bind.submit": "Bind",
-  "referral.bind.bound":
-    "Linked. After your first top-up, you and your friend each get 10%.",
+  "referral.bind.bound": "Linked. After you pay, you and your friend each get $0.30.",
   "referral.bind.invalid": "That invite code isn't valid.",
-  "referral.bind.notEligible":
-    "This account can no longer be linked to an invite code.",
+  "referral.bind.notEligible": "This account already has an invite code linked.",
   "referral.bind.tooMany": "Too many attempts. Try again later.",
   "referral.bind.failed": "Couldn't link the invite code. Try again later.",
 
