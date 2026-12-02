@@ -6,8 +6,11 @@
 ; 卸载阶段在删文件之前清理服务：
 ;   1. `sc query` 返回 1060（服务不存在）→ 直接跳过，不弹 UAC；
 ;      其它非 0 退出码提示用户，不静默当作「没装」；
-;   2. 服务存在 → `ExecWait` 运行 veyl-service.exe --uninstall；
-;      优先用 %ProgramFiles%\Veyl 下已安装的副本，缺失才回退 $INSTDIR；
+;   2. 服务存在 → 先把 veyl-service.exe 复制到 %TEMP%\veyl-service-uninstall.exe，
+;      再从副本 `ExecWait` 运行 --uninstall：从 %ProgramFiles%\Veyl 里运行的进程
+;      删不掉自己的镜像，只能登记重启删除；从 %TEMP% 副本运行则安装目录通常当次可删；
+;      源二进制优先用 %ProgramFiles%\Veyl 下已安装的副本，缺失才回退 $INSTDIR；
+;      复制/改名失败退回直接运行原路径（旧行为，可能留下重启删除）；
 ;      `--uninstall` 自己用 UAC 重新拉起（不是管理员时），NSIS 只等退出码；
 ;   3. 成功后轮询 sc query 直到服务从 SCM 消失（最多 30 秒）；
 ;   4. 取消 UAC（退出码 1）或其它失败 → 明确提示，并把服务二进制复制到
@@ -24,8 +27,11 @@
 ; DNS 缓存 → 删 %ProgramFiles%\Veyl 与 %ProgramData%\Veyl。
 
 ; 失败兜底：把正在运行的服务二进制复制到 %TEMP%，再改名。
-; 任一步失败跳到 veyl_service_copy_failed；成功则继续执行调用处后续分支。
-!macro VeylCopyUninstallFallback
+; 源不存在时（例如从 %TEMP% 副本执行的卸载已删掉安装目录镜像）保留现有
+; %TEMP% 副本并直接返回调用处；源与现有副本都不存在才跳 veyl_service_copy_failed。
+; 宏内标签必须逐实例唯一，由调用方传入 tag。
+!macro VeylCopyUninstallFallback tag
+  IfFileExists "$R1" 0 ${tag}_source_missing
   Delete "$TEMP\veyl-service-uninstall.exe"
   ClearErrors
   CopyFiles /SILENT "$R1" "$TEMP"
@@ -33,6 +39,10 @@
   ClearErrors
   Rename "$TEMP\veyl-service.exe" "$TEMP\veyl-service-uninstall.exe"
   IfErrors veyl_service_copy_failed
+  Goto ${tag}_done
+  ${tag}_source_missing:
+  IfFileExists "$TEMP\veyl-service-uninstall.exe" 0 veyl_service_copy_failed
+  ${tag}_done:
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
@@ -53,8 +63,23 @@
   veyl_service_run:
   IfFileExists "$R1" 0 veyl_service_missing
 
+  ; 正常路径：先把服务二进制复制到 %TEMP% 再从副本执行 --uninstall。直接从
+  ; 安装目录运行会锁住镜像、只能登记重启删除；从 %TEMP% 副本运行则
+  ; %ProgramFiles%\Veyl 通常当次卸载即可删除。复制或改名任一步失败，退回直接
+  ; 运行原路径（旧行为，仍能卸载，可能留下重启删除），不走复制失败弹窗。
+  StrCpy $R2 "$R1"
+  Delete "$TEMP\veyl-service-uninstall.exe"
+  ClearErrors
+  CopyFiles /SILENT "$R1" "$TEMP"
+  IfErrors veyl_service_exec
+  ClearErrors
+  Rename "$TEMP\veyl-service.exe" "$TEMP\veyl-service-uninstall.exe"
+  IfErrors veyl_service_exec
+  StrCpy $R2 "$TEMP\veyl-service-uninstall.exe"
+
+  veyl_service_exec:
   DetailPrint "卸载后台服务（需要管理员权限时会弹一次 UAC）"
-  ExecWait '"$R1" --uninstall' $0
+  ExecWait '"$R2" --uninstall' $0
   StrCmp $0 "0" veyl_service_poll
   StrCmp $0 "1" veyl_service_cancelled
   StrCmp $0 "3" veyl_service_service_failed
@@ -63,7 +88,7 @@
   Goto veyl_service_error
 
   veyl_service_cancelled:
-    !insertmacro VeylCopyUninstallFallback
+    !insertmacro VeylCopyUninstallFallback veyl_copy_cancelled
     MessageBox MB_ICONSTOP|MB_OK "已取消管理员授权，Veyl 后台服务没有卸载。$\r$\n$\r$\n请稍后以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n它会停止并删除服务和 %ProgramData%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
     Goto veyl_service_done
 
@@ -72,17 +97,17 @@
     Goto veyl_service_done
 
   veyl_service_service_failed:
-    !insertmacro VeylCopyUninstallFallback
+    !insertmacro VeylCopyUninstallFallback veyl_copy_service_failed
     MessageBox MB_ICONEXCLAMATION|MB_OK "停止或删除 Veyl 后台服务失败（退出码 3）。$\r$\n服务可能仍在运行并指向旧二进制。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n完成后再手动删除 %ProgramData%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
     Goto veyl_service_done
 
   veyl_service_data_failed:
-    !insertmacro VeylCopyUninstallFallback
+    !insertmacro VeylCopyUninstallFallback veyl_copy_data_failed
     MessageBox MB_ICONEXCLAMATION|MB_OK "Veyl 后台服务已删除，但数据目录或二进制清理失败（退出码 4）。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n补完清理；若仍失败，请手动删除 %ProgramData%\Veyl 与 %ProgramFiles%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
     Goto veyl_service_done
 
   veyl_service_error:
-    !insertmacro VeylCopyUninstallFallback
+    !insertmacro VeylCopyUninstallFallback veyl_copy_error
     MessageBox MB_ICONEXCLAMATION|MB_OK "Veyl 后台服务卸载没有成功（退出码 $0）。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n完成后再手动删除 %ProgramData%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
     Goto veyl_service_done
 
@@ -98,7 +123,7 @@
     IntCmp $R0 30 veyl_service_timeout veyl_service_poll_loop veyl_service_poll_loop
 
   veyl_service_timeout:
-    !insertmacro VeylCopyUninstallFallback
+    !insertmacro VeylCopyUninstallFallback veyl_copy_timeout
     MessageBox MB_ICONEXCLAMATION|MB_OK "Veyl 后台服务没有在 30 秒内卸载完成。$\r$\n$\r$\n请以管理员身份运行：$\r$\n$TEMP\veyl-service-uninstall.exe --uninstall$\r$\n完成后再手动删除 %ProgramData%\Veyl。$\r$\n$\r$\n${VEYL_LOG_HINT}"
     Goto veyl_service_done
 

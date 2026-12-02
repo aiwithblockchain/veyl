@@ -138,7 +138,10 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 - `--uninstall`：停服务 → 删服务 → 清理遗留 sing-box（pid + 镜像核对）→
   等待并尽力删 Wintun 适配器（失败写日志并打印警告，不静默）→
   删服务二进制与空安装目录 → 删 `%ProgramData%\Veyl`（含日志；reparse point 拒绝删除）。
-  若卸载程序正从安装目录运行，二进制与空目录登记到下次重启时删除。
+  正常卸载时，卸载钩子先把 `veyl-service.exe` 复制到 `%TEMP%\veyl-service-uninstall.exe`
+  再从副本执行 `--uninstall`，`%ProgramFiles%\Veyl` 与二进制通常当次即删；若镜像仍被占用
+  （如杀软扫描、服务映像未完全释放），`--uninstall` 仍可能登记重启删除
+  （PendingFileRenameOperations）；复制/改名失败退回直接从安装目录运行时同理。
 
 安装/卸载使用 KnownFolder（`FOLDERID_ProgramFiles` / `FOLDERID_ProgramData`），
 不读可被提权发起方指定的环境变量。注意：本批 `--install` **不投放** `runtime\`
@@ -168,7 +171,9 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
    加 `--no-start` 时保持 `Stopped`。
 3. `--uninstall` → 退出码 0；`sc query VeylService` 报服务不存在；
    `%ProgramFiles%\Veyl` 无 `veyl-service.exe`；`%ProgramData%\Veyl` 已删除。
-   若卸载用的是安装目录里的 exe，二进制要重启后才会消失（PendingFileRenameOperations）。
+   正常情况下 `%ProgramFiles%\Veyl` 在卸载结束时即消失、无需重启（卸载钩子先从
+   `%TEMP%` 副本执行 `--uninstall`）；若镜像仍被占用仍可能登记重启删除
+   （PendingFileRenameOperations），复制/改名失败退回直接从安装目录运行时同理。
 4. 普通用户运行 `--install` → 退出码 1，提示需要管理员。
 5. 连过 TUN 后卸载：任务管理器/设备管理器无残留 Wintun 适配器（`tun0`）。
 
@@ -210,8 +215,9 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 1. 钩子先用绝对路径 `$SYSDIR\sc.exe query VeylService`：
    返回 **1060**（服务不存在）直接跳过，**不弹 UAC**；其它非 0 退出码弹提示，
    不静默当作「没装」。
-2. 服务存在则 `ExecWait` 运行 `veyl-service.exe --uninstall`：优先
-   `%ProgramFiles%\Veyl\veyl-service.exe`，缺失才回退 `$INSTDIR`。
+2. 服务存在则先把 `veyl-service.exe` 复制到 `%TEMP%\veyl-service-uninstall.exe`
+   （源优先 `%ProgramFiles%\Veyl\veyl-service.exe`，缺失才回退 `$INSTDIR`），
+   再从副本 `ExecWait` 运行 `--uninstall`；复制/改名失败退回直接运行原路径。
    `--uninstall` 检测到自己不是管理员时，先用当前（普通用户）的 HKCU 清一次
    仍在指向本机回环的系统代理，再用 `ShellExecuteEx(runas)` 重新拉起自身
    （带隐藏参数 `--elevated` 防止递归）并透传退出码；提权子进程里还会再清一次
@@ -273,10 +279,12 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
   安装/卸载，卸载前确认没有其他用户在用；共享数据需要保留就先复制出去。
 - **W6 开工前必须补：验签**。提权安装器当前会执行用户可写目录里的
   `veyl-service.exe`（currentUser 安装的 `$INSTDIR`），同账户的其它进程可以先替换它，
-  再借用户的 UAC 批准以管理员身份执行。W6 必须做到：在把该文件复制到
+  再借用户的 UAC 批准以管理员身份执行。卸载钩子同理：它先把服务 exe 复制到用户可写的
+  `%TEMP%\veyl-service-uninstall.exe`，再经 UAC 提权执行，同账户进程可在复制与用户
+  批准之间替换该副本。W6 必须做到：在把该文件复制到
   `%ProgramFiles%\Veyl` 之前先校验 Authenticode 签名与哈希，校验不过即中止、不执行；
-  通过后优先运行 ProgramFiles 里已校验的副本。**未签名版本只能停留在开发渠道。
-  没补这一步之前，W6 不算开工。**
+  通过后优先运行 ProgramFiles 里已校验的副本；签名/哈希校验同样要覆盖卸载路径。
+  **未签名版本只能停留在开发渠道。没补这一步之前，W6 不算开工。**
 - **安装日志**：提权安装/卸载会把步骤写到
   `%ProgramData%\Veyl\logs\install.log`；数据目录不可写时退到
   `%ProgramData%\Veyl-install.log`（管理员可写、用户可读），再不行才 `%TEMP%\veyl-install.log`。

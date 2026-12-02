@@ -62,7 +62,7 @@ Windows 签名一旦启用，本文件 §3 的用例从 P2 升级为 P0。
 | **TC-DIST-023** | M | `windows-handover.md` §9 | 1) 装旧版并切一次「全部流量」（服务 v1）；2) 覆盖安装新版（静默 `/S` 与交互各一次）；3) 再降级回旧版 | **已知缺口：静默升级不换服务二进制**。应用应通过 `tun_service_status.stale` 触发一次重装或明确提示；降级后 `stale` 反向成立并重装；最后服务版本与应用随包 sidecar 一致 | P1 |
 | **TC-DIST-024** | M | `windows-handover.md` §9 | 1) 连上 Tun 后**应用仍在运行**直接执行卸载器；2) 记录进程、Wintun 适配器、系统代理、DNS、目录 | 卸载先停服务与 sing-box、删适配器、清代理/DNS，再删目录；应用被结束或提示先退出；服务正忙时等待而不是静默跳过；卸载后无残留 | P0 |
 | **TC-DIST-025** | M | `windows-handover.md` §9 | 用户 A 安装并使用 Tun；用户 B 登录后安装、再卸载；切回 A 连接 | 记录实际行为（预期：B 卸载停掉全机服务并删 `%ProgramData%\Veyl`，A 下次连接需重装）；不出现权限错误卡死；结论回填「多用户共享服务」条 | P2 |
-| **TC-DIST-026** | M | `windows-handover.md` §9 | 1) 安装服务后重启；2) 卸载后**不重启**查看 `%ProgramFiles%\Veyl`，再重启查看 | 卸载走 `PendingFileRename` 的目录在重启后消失；服务自启动类型为 Automatic，随重启自动运行；无孤儿 sing-box 进程与 `tun0` 适配器 | P1 |
+| **TC-DIST-026** | M | `windows-handover.md` §9 | 1) 安装服务后重启；2) 卸载后**不重启**查看 `%ProgramFiles%\Veyl`，再重启查看 | 不重启时 `%ProgramFiles%\Veyl` 通常即应消失（卸载钩子从 `%TEMP%` 副本执行）；若镜像仍被占用（杀软扫描、服务映像未完全释放）仍可能走 `PendingFileRename`，复制/改名失败退回直接运行时同理；服务自启动类型为 Automatic，随重启自动运行；无孤儿 sing-box 进程与 `tun0` 适配器 | P1 |
 
 ---
 
