@@ -15,6 +15,8 @@ pub mod lease;
 pub mod macos;
 pub mod macos_wire;
 pub mod recovery;
+#[cfg(windows)]
+pub mod windows;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -67,7 +69,30 @@ impl ProxyBackend for MacProxy {
     }
 }
 
+/// 本平台要用的后端。macOS 走 `networksetup`，Windows 走注册表。
+fn platform_backend() -> Box<dyn ProxyBackend> {
+    #[cfg(windows)]
+    {
+        Box::new(windows::WindowsProxy)
+    }
+    #[cfg(not(windows))]
+    {
+        Box::new(MacProxy)
+    }
+}
+
+/// 写进租约文件的平台名，只用于回溯是哪一版写下的，不参与判定。
+fn platform_name() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else {
+        "macos"
+    }
+}
+
 pub struct ProxyController {
+    /// 只有 macOS 的看门狗注册要用它（Windows 没有看门狗）。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     data_dir: PathBuf,
     paths: LeasePaths,
     backend: Box<dyn ProxyBackend>,
@@ -77,7 +102,7 @@ pub struct ProxyController {
 
 impl ProxyController {
     pub fn new(data_dir: &Path) -> Self {
-        Self::with_backend(data_dir, Box::new(MacProxy))
+        Self::with_backend(data_dir, platform_backend())
     }
 
     pub fn with_backend(data_dir: &Path, backend: Box<dyn ProxyBackend>) -> Self {
@@ -100,7 +125,7 @@ impl ProxyController {
 
         let payload = self.backend.capture()?;
         let endpoint = format!("127.0.0.1:{port}");
-        let lease_entry = ProxyLease::new("macos", &endpoint, payload);
+        let lease_entry = ProxyLease::new(platform_name(), &endpoint, payload);
         let lock = FileLock::try_exclusive(&self.paths.lease_lock())
             .map_err(|error| format!("打开代理租约锁失败：{error}"))?
             .ok_or_else(|| "另一个实例正持有代理租约".to_string())?;

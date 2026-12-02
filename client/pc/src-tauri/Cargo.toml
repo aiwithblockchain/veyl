@@ -68,6 +68,13 @@ keyring = { version = "3", default-features = false, features = [
 # 本地加密凭据文件的密钥派生要用机器标识。
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+# 系统代理（WinINet 刷新通知）与代理租约锁（LockFileEx）。
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinInet",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
 
 [dev-dependencies]
 tempfile = "3"

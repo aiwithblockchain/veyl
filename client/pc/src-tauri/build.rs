@@ -14,9 +14,20 @@ use sha2::{Digest, Sha256};
 
 const DEFAULT_TEAM_ID: &str = "2XYK8RBB6M";
 
+/// 随包内核的文件名。build script 编译给**宿主**跑，所以不能用 `cfg!(target_os)`，
+/// 要读 cargo 注入的目标平台。
+fn runtime_binary_name() -> &'static str {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        "sing-box.exe"
+    } else {
+        "sing-box"
+    }
+}
+
 fn main() {
+    let runtime_binary = format!("resources/runtime/{}", runtime_binary_name());
     println!("cargo:rerun-if-changed=tauri.conf.json");
-    println!("cargo:rerun-if-changed=resources/runtime/sing-box");
+    println!("cargo:rerun-if-changed={runtime_binary}");
     println!("cargo:rerun-if-changed=resources/rules");
     println!("cargo:rerun-if-env-changed=VEYL_TEAM_ID");
 
@@ -30,11 +41,11 @@ fn main() {
     );
     println!("cargo:rustc-env=VEYL_TEAM_ID={team_id}");
 
-    let runtime_sha = match sha256_file(Path::new("resources/runtime/sing-box")) {
+    let runtime_sha = match sha256_file(Path::new(&runtime_binary)) {
         Some(digest) => digest,
         None => {
             println!(
-                "cargo:warning=resources/runtime/sing-box 不存在：这次构建没有随包运行时，TUN 连接会报 runtime_missing"
+                "cargo:warning={runtime_binary} 不存在：这次构建没有随包运行时，TUN 连接会报 runtime_missing"
             );
             String::new()
         }

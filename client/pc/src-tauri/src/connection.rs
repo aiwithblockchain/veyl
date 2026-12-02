@@ -778,16 +778,6 @@ impl ConnectionManager {
         raw: &str,
         started_at: Instant,
     ) -> AppResult<ConnectionSnapshot> {
-        if !cfg!(target_os = "macos") {
-            return Err(self.fail_with(
-                "连接",
-                "UNSUPPORTED",
-                "这个平台还不支持系统代理模式",
-                "",
-                "改用 Tun 模式。",
-            ));
-        }
-
         let prepared = (|| -> AppResult<PreparedProxy> {
             let config = assemble::parse(raw)?;
             // 先收尾上一次的残留：没有租约、但系统代理还指着我们端口的情况也

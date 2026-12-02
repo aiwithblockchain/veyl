@@ -6,11 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const BINARY_NAME: &str = if cfg!(windows) {
-    "sing-box.exe"
-} else {
-    "sing-box"
-};
+const BINARY_NAME: &str = crate::platform::RUNTIME_BINARY_NAME;
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// 内核错误只保留开头这些字符，够定位即可。
 const MAX_ERROR_CHARS: usize = 400;

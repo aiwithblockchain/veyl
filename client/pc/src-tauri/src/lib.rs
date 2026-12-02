@@ -79,7 +79,9 @@ pub fn run() {
                 .path()
                 .resource_dir()
                 .map_err(|error| format!("无法定位资源目录：{error}"))?;
-            let sing_box = resource_dir.join("runtime").join("sing-box");
+            let sing_box = resource_dir
+                .join("runtime")
+                .join(crate::platform::RUNTIME_BINARY_NAME);
             let state = state::AppState::new(data_dir, &service, sing_box)?;
             {
                 // 连接状态一变就推给界面；命令层不再各自发事件。
