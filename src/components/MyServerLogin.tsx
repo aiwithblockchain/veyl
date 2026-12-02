@@ -8,8 +8,8 @@ import { t, useT } from "../i18n";
 
 interface Props {
   onStart: (email: string) => Promise<MyServerLoginTicket>;
-  /** `referralCode` 只在新建邮箱账户时绑定；不填不传。 */
-  onVerify: (email: string, code: string, referralCode?: string) => Promise<unknown>;
+  /** 登录只带邮箱与验证码；邀请码入口已从登录弹层移除。 */
+  onVerify: (email: string, code: string) => Promise<unknown>;
   /** 设备身份丢了：重新注册设备；返回是否恢复成功。 */
   onReRegister?: () => Promise<boolean>;
   onCancel: () => void;
@@ -152,19 +152,11 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
   const [step, setStep] = useState<"email" | "code">("email");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
-  const [referral, setReferral] = useState("");
-  const [referralOpen, setReferralOpen] = useState(false);
   const [error, setError] = useState<LoginError | null>(null);
   const [busy, setBusy] = useState(false);
   const [reRegistering, setReRegistering] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const busyRef = useRef(false);
-  const referralInput = useRef<HTMLInputElement>(null);
-
-  // 展开后直接把光标放进邀请码输入框，省掉一次点击。
-  useEffect(() => {
-    if (referralOpen) referralInput.current?.focus();
-  }, [referralOpen]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -231,7 +223,7 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
     setBusy(true);
     setError(null);
     try {
-      await onVerify(value, input, referral.trim() ? referral.trim() : undefined);
+      await onVerify(value, input);
     } catch (err) {
       const mapped = verifyError(err);
       setError(mapped);
@@ -318,35 +310,6 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
               ) : (
                 <p className="myservers__hint">{tr("login.sendHint")}</p>
               )}
-            </div>
-            <div className="myservers-login__referral">
-              <button
-                type="button"
-                className="settings-link myservers-login__referral-toggle"
-                aria-expanded={referralOpen}
-                aria-controls="myservers-login-referral"
-                onClick={() => setReferralOpen((value) => !value)}
-              >
-                {referralOpen ? tr("referral.loginToggleOpen") : tr("referral.loginToggle")}
-              </button>
-              {referralOpen ? (
-                <div id="myservers-login-referral" className="myservers-login__referral-field">
-                  <label className="myservers__field">
-                    <span>{tr("referral.loginLabel")}</span>
-                    <input
-                      ref={referralInput}
-                      value={referral}
-                      maxLength={32}
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder={tr("referral.loginPlaceholder")}
-                      disabled={busy}
-                      onChange={(event) => setReferral(event.target.value)}
-                    />
-                  </label>
-                  <p className="myservers__hint">{tr("referral.loginHint")}</p>
-                </div>
-              ) : null}
             </div>
             <div className="myservers__login-actions">
               <button
