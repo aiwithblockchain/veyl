@@ -11,7 +11,7 @@ import { ConfigBar } from "./ConfigBar";
 import { ConnectionScreen } from "./ConnectionScreen";
 import { ErrorNote } from "./ErrorNote";
 import { NodeCard } from "./NodeCard";
-import logoUrl from "../assets/logo.png";
+import appIconUrl from "../assets/app-icon.png";
 
 export type PrimaryAction = {
   label: string;
@@ -94,7 +94,7 @@ export function HomePage({
     <div className="page home">
       <header className="brandbar">
         <span className="brandbar__brand">
-          <img className="brandbar__logo" src={logoUrl} alt="" />
+          <img className="brandbar__logo" src={appIconUrl} alt="" />
           {zh.appName}
         </span>
       </header>

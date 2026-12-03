@@ -154,9 +154,14 @@ ul {
   letter-spacing: -0.01em;
 }
 
+/* 品牌栏与关于页共用真 App 图标，白底圆角方形与桌面图标一致。 */
 .brandbar__logo {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: #ffffff;
+  object-fit: cover;
 }
 
 .configbar {
@@ -886,10 +891,15 @@ ul {
   background: var(--card);
 }
 
+/* 关于页用真正的 App 图标（白底），圆角按 iOS 图标比例。 */
 .settings__logo {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   flex: none;
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  background: #ffffff;
+  object-fit: cover;
 }
 
 .settings__about-text {

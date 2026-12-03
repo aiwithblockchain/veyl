@@ -3,7 +3,7 @@ import type { CommandError, Profile } from "../types";
 import { ErrorNote } from "./ErrorNote";
 import { PlusIcon } from "./icons";
 import { ProfileManager } from "./ProfileManager";
-import logoUrl from "../assets/logo.png";
+import appIconUrl from "../assets/app-icon.png";
 
 type Props = {
   profiles: Profile[];
@@ -141,7 +141,7 @@ export function SettingsPage({
           <h2 className="section__title">{zh.settings.about}</h2>
         </div>
         <div className="settings__about">
-          <img className="settings__logo" src={logoUrl} alt="" />
+          <img className="settings__logo" src={appIconUrl} alt="" />
           <div className="settings__about-text">
             <p className="settings__about-name">{zh.appName}</p>
             <p className="settings__about-meta">版本 {version}</p>
