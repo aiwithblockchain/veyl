@@ -209,7 +209,7 @@ ping -6 ::1
 Resolve-DnsName example.com -Type AAAA
 curl.exe -6 -s -m 10 https://[2606:4700:4700::1111]
 echo "exit=$LASTEXITCODE"
-Get-NetRoute -AddressFamily IPv6 -DestinationPrefix "::/0" | Format-Table -AutoSize
+Get-NetRoute -AddressFamily IPv6 | Where-Object { $_.NextHop -like "fdfe:*" } | Format-Table -AutoSize
 Get-NetRoute -AddressFamily IPv6 | Format-Table -AutoSize
 ```
 
@@ -221,13 +221,15 @@ Get-NetRoute -AddressFamily IPv6 | Format-Table -AutoSize
 - `curl -6` 到公网 IPv6 字面量**快速失败**（RST / ICMP unreachable，退出码非 0），
   不是超时，更不能成功；
 - IPv4 与 DNS 照常：`curl -4` 与 `Resolve-DnsName -Type A` 正常；
-- `::/0` 的默认路由指向 TUN（`Get-NetRoute -AddressFamily IPv6` 里可见），
-  排除表内的 v6 段不指向 TUN（预期直连）；
+- IPv6 默认路由由 TUN 接管：`Get-NetRoute -AddressFamily IPv6` 里有大量经 TUN
+  网关（`fdfe:7665:796c::2`）的前缀——sing-tun 按排除表拆成多段写入，**没有单条
+  `::/0`**，别用 `-DestinationPrefix "::/0"` 判断；排除表内的 v6 段不指向 TUN
+  （预期直连）；
 - **不允许**出现「`curl -6` 公网成功」——那说明 IPv6 绕过了隧道；
   出现即停止验证并回报，附上 `Get-NetRoute -AddressFamily IPv6` 的输出。
 
 **断开后再查一次**：`--client stop` 之后重跑 `Get-NetRoute -AddressFamily IPv6`，
-不应再有指向 TUN 的 `::/0` 或 ULA 前缀路由；`Get-NetAdapter` 里 Wintun 适配器
+不应再有经 TUN 网关（`fdfe:*`）的 v6 路由；`Get-NetAdapter` 里 Wintun 适配器
 与 `fdfe:7665:796c::` 地址都已消失（无残留）。
 
 ### 4.5 替换语义：连两次
