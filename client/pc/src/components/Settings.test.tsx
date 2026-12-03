@@ -20,8 +20,6 @@ const info = {
   auto_connect: false,
   helper_status: "enabled" as const,
   data_dir: "/Users/x/Library/Application Support/io.example.veyl.cli",
-  app_logs_dir: "/Users/x/Library/Application Support/io.example.veyl.cli/logs",
-  helper_logs_dir: "/Users/x/.veyl-cli/helper-logs",
 };
 
 function mockBackend(

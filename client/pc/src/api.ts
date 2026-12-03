@@ -120,15 +120,6 @@ export const connectionApi = {
   switchNode: (tag: string) => invoke<ConnectionSnapshot>("switch_node", { tag }),
 };
 
-export type LogSource = "app" | "helper" | "singbox";
-
-export type LogFile = {
-  source: LogSource;
-  name: string;
-  size: number;
-  modified: number;
-};
-
 export type SettingsInfo = {
   version: string;
   identifier: string;
@@ -141,8 +132,6 @@ export type SettingsInfo = {
     | "not_found"
     | "unsupported";
   data_dir: string;
-  app_logs_dir: string;
-  helper_logs_dir: string;
 };
 
 export const settingsApi = {
@@ -152,9 +141,4 @@ export const settingsApi = {
   setAutoConnect: (enabled: boolean) =>
     invoke<void>("settings_set_auto_connect", { enabled }),
   openLoginItems: () => invoke<void>("settings_open_login_items"),
-  logs: () => invoke<LogFile[]>("logs_list"),
-  tail: (source: LogSource, name: string, lines?: number) =>
-    invoke<string[]>("logs_tail", { source, name, lines }),
-  openLogFolder: (source: LogSource) =>
-    invoke<void>("logs_open_folder", { source }),
 };
