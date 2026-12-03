@@ -307,3 +307,43 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 对管道客户端进程的镜像算 SHA-256 并与该值比对，不一致即断开；`--client` 调试工具因哈希不符会被
 拒绝，验证请用 App 的 Tun 流程。macOS 不变（XPC `set_peer_code_signing_requirement`）。
 设计与边界见 `docs/windows-channel-auth-hash.md`。
+
+### 9.2 收尾批次真机复验（2026-12-03）
+
+覆盖提交：`ae93efa5`（合并后 server 模块引用修复）、`51466a3b`（stale 按钮文案）、
+`73a0ddfb`（卸载即时清理）、`c9c87aad`（客户端控制台隐藏）、`699d9659`（替换重试预算
+对齐 + 取消 UAC 文档）、`012730f8`（stale 哈希缓存）。
+
+构建与安装：
+
+- 安装包 `Veyl_1.1.1_x64-setup.exe` SHA-256 `e1aa2438…`；服务 sidecar `87a98a5f…`；
+  App 构建产物 `9ad4e794…`，安装后 `veyl.exe` 为 `cfcf785b…`（与构建产物仅差
+  Tauri 的 3 字节 NSIS bundle 标记）。
+- 服务 RUNNING 状态下覆盖 `--install`：`install-stop stopped` →
+  `install-copy（target_existed=true）` → `install-copy ok`（约 0.21s），无 Win32 5；
+  `[5/8]` 钉住 `cfcf785b…`；`install-done exit=0`。
+- 连接：sing-box 启动（pid 22700），`service.log` 持续 `接受客户端 pid=572 …
+  签名=<hash-pin>`；`tun0` Up；出口 IP `64.177.43.69`。
+
+W5-08（卸载当次清理；2026-12-03 09:57 在上一构建 `2e119b38…` 上验证，钩子逻辑此后未变）：
+
+- 批准一次 UAC 卸载后**不重启**：`%ProgramFiles%\Veyl` 与 `%ProgramData%\Veyl` 均已消失；
+  `sc query VeylService` 报 1060；适配器列表无 `tun0`；`PendingFileRenameOperations`
+  中无 Veyl 条目。
+- 卸载日志 `Veyl-uninstall-20261203-095720.log` 记录 `uninstall-image deleted …`、
+  `pending_reboot=false`、`exit=0`。
+
+控制台窗口（`c9c87aad`，最终构建沿用）：
+
+- 真机确认：连接与测速过程中不再出现 `sing-box.exe` 控制台窗口。
+
+测试与已知验证缺口：
+
+- `TunHelper.test.tsx` 29/29；`cargo test --bin veyl-service` 29/29（含
+  `replace_retry_budget_matches_stop_timeout`）。
+- W5-06 文案仅由组件测试覆盖，未在真机上人工制造 stale 状态观察按钮。
+- W5-07 的 20s 重试预算由单测钉住；真机走的是快速成功路径（0.21s），未注入
+  Win32 5 验证退避本身。
+- `012730f8` 的缓存为行为等价优化；Windows 上 `cargo test --lib` 受既有 Unix-only
+  测试阻塞，未加单测，评审以时间戳语义实证（CopyFileEx / MoveFileEx 保留源 mtime）
+  替代。
