@@ -131,7 +131,6 @@ export type SettingsInfo = {
     | "not_registered"
     | "not_found"
     | "unsupported";
-  data_dir: string;
 };
 
 export const settingsApi = {

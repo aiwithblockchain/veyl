@@ -392,7 +392,6 @@ describe("主界面", () => {
             autostart: false,
             auto_connect: false,
             helper_status: "enabled",
-            data_dir: "/tmp",
           };
         default:
           return null;

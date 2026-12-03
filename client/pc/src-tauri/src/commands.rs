@@ -138,7 +138,7 @@ async fn prepare(state: &AppState, raw_text: &str) -> AppResult<Prepared> {
     crate::fsutil::ensure_private_dir(&staging_dir)?;
     let staging = staging_dir.join(format!("{}.json", store::new_id()));
     crate::fsutil::write_json(&staging, &assembled.runtime)?;
-    let outcome = kernel_check::check(&state.data_dir, &staging).await;
+    let outcome = kernel_check::check(&state.sing_box, &state.data_dir, &staging).await;
     let _ = crate::fsutil::remove_file_if_exists(&staging);
 
     if let KernelOutcome::Failed(message) = &outcome {
@@ -1500,6 +1500,58 @@ mod tests {
         assert!(runtime.exists(), "刷新失败不该删掉上一次的预览");
         assert_eq!(std::fs::read_to_string(&runtime).unwrap(), before);
         assert!(state.store.read_raw(&profile.id).unwrap().is_some());
+    }
+
+    /// 在指定目录放一个假内核，返回它的路径（随包内核的测试替身）。
+    #[cfg(unix)]
+    fn install_kernel_at(dir: &std::path::Path, script: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(crate::platform::RUNTIME_BINARY_NAME);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// 导入要拿随包那一份内核校验：`data_dir/bin` 空着也得真跑一次，而不是报「未校验」。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_import_is_checked_against_the_bundled_kernel() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+
+        let mut state = AppState::for_tests(data.path().to_path_buf());
+        state.sing_box = install_kernel_at(&data.path().join("runtime"), "exit 0");
+        let profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+
+        assert!(!data.path().join("bin").exists(), "不该依赖 data_dir/bin");
+        assert_eq!(profile.kernel_check, KernelCheck::Passed);
+    }
+
+    /// 随包内核不认的配置要在导入这一步就被挡住，并带上内核原话。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_bundled_kernel_rejection_blocks_the_import() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+
+        let mut state = AppState::for_tests(data.path().to_path_buf());
+        state.sing_box = install_kernel_at(
+            &data.path().join("runtime"),
+            "echo 'FATAL bad config' >&2; exit 1",
+        );
+        let error = import_file(&state, &source.to_string_lossy())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "KERNEL_CHECK_FAILED");
+        assert!(error.reason.contains("bad config"), "{}", error.reason);
+        assert!(
+            state.store.list().unwrap().is_empty(),
+            "被拒的配置不该留下 profile"
+        );
     }
 
     #[tokio::test]

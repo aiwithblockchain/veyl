@@ -25,7 +25,6 @@ pub struct SettingsInfo {
     pub auto_connect: bool,
     /// 特权助手状态：`enabled` / `requires_approval` / `not_registered` / …
     pub helper_status: &'static str,
-    pub data_dir: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -41,7 +40,6 @@ pub fn settings_get(app: AppHandle, state: State<'_, AppState>) -> AppResult<Set
         autostart,
         auto_connect: state.settings.auto_connect(),
         helper_status: state.inner().connection.helper_status().as_str(),
-        data_dir: state.data_dir.to_string_lossy().into_owned(),
     })
 }
 
