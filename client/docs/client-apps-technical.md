@@ -41,7 +41,8 @@ client/
   Android/                     独立 Tauri 2 Android 工程（…veyl.android）
   iOS/                         独立 Tauri 2 iOS 工程（xyz.dessage.veyl）
 crates/
-  veyl-tun/                    由主客户端 tun/* 抽取，两个应用共用
+  veyl-tun/                    由主客户端 tun/* 抽取，两个桌面应用共用
+  veyl-client-core/            移动端 Rust 核心（计划：P0 从 iOS 已测模块抽取；iOS 与 Android 共用）
 ```
 
 「独立」的判定标准（每条都要满足）：
@@ -70,6 +71,8 @@ crates/
 | `src/styles/app.css` 的 token 段 | 各端 `src/styles.css` | 只取颜色、间距、字号、圆角；骨架当前是复制后的硬编码值，不引用主客户端样式 |
 | `src/i18n/` 的基建与公共词 | 各端 `src/i18n/` | 只复制轻量客户端用到的 key |
 | `src/brand.ts` | `client/pc/src/brand.ts` | 产品名改为 `veyl-cli`，其余引用方式不变 |
+
+> **Android 的 UI 不复用 iOS 布局**：只取颜色 / 字号 / 间距 token，组件、导航与交互按 Material 3 重做；可复用的是 `api/` 钩子、`types.ts`、`i18n/zh.ts` 与纯函数。依据 [`android-ui.md`](android-ui.md)。
 
 **不复用**：`src/App.tsx`、`src/components/AiPanel*`、`src/agent/*`、`src/myservers/*`、`src/state/*`。这些组件依赖主客户端的 agent 协议、节点池与控制面，搬进轻量客户端会把一整套业务拖进来。
 
@@ -238,11 +241,12 @@ Tauri 官方文档（2026-11-25 读取）确认：插件可以用 Kotlin 写原�
 make lib_install
 export PATH="$PATH:$(go env GOPATH)/bin"
 go run ./cmd/internal/build_libbox -target android -platform android/<abi>
-# 产出 libbox.aar / libbox-legacy.aar，多 ABI 用 merge_aar 合并
+# 默认 -target android 直接产出全 ABI 的 libbox.aar / libbox-legacy.aar；
+# 只有按 ABI 分开构建时才用 merge_aar 合并
 ```
 
 - 版本锁定与桌面一致（当前 1.14.4），从同一 tag 的源码构建；
-- AAR 由 CI 从锁定 tag 构建后放到 `client/Android/src-tauri/gen/android/app/libs/libbox.aar`（SFA 的 `build.gradle.kts` 同样以 `files("libs/libbox.aar")` 引用，二进制不随源码提交）；仓库只记录版本、构建命令与 sha256；
+- AAR 由 CI 从锁定 tag 构建后放到插件目录 `client/Android/src-tauri/plugins/veyl-tunnel/android/libs/libbox.aar`（插件 `build.gradle.kts` 以 `files("libs/libbox.aar")` 引用，二进制不随源码提交）；仓库只记录版本、构建命令与 sha256；
 - NDK 版本、Go 版本写进构建脚本并在 CI 固定。
 
 ### 4.3 VpnService 生命周期
@@ -257,7 +261,7 @@ JS 点连接 → Tauri command → Kotlin plugin
 ```
 
 - 配置以字符串传入，不落公共存储；
-- 配置装配：**直接使用服务端 profile**（含 TUN 入站、DNS、分流），不重写；节点切换第一版采用「改写 selector 默认节点 + 重启 VpnService」，不做热切（libbox 的 command server 热切能力待核实，§13 #11）；
+- 配置装配：**直接使用服务端 profile**（含 TUN 入站、DNS、分流），不重写；节点切换第一版采用 `selectOutbound` 热切（libbox command server；iOS 已验证，Android 同口径），失败回退「改写 selector + 重启 VpnService」；
 - 进程被杀后由 Android 重启策略决定；重启时没有用户配置上下文则保持断开，不自动重连（避免静默连上旧配置）；
 - 前台服务类型与 Android 14+ 的声明要求**待核实**（§13 #4）。
 
@@ -325,10 +329,12 @@ go run ./cmd/internal/build_libbox -target apple -platform <platform>
 | 端 | 输入 | `inbounds` | `experimental` | 节点切换 | 就绪判定 |
 |---|---|---|---|---|---|
 | veyl-cli | 订阅 / 文件 | 重写为 veyl-cli 专属网段（§3.2） | 注入自己的 `clash_api` | Clash API selector 热切 | 进程 + `GET /version` |
-| Android | 订阅（第一版仅链接；文件导入后续） | **原样使用**服务端 TUN 入站（与官方客户端同构，已真机验收） | 丢弃（服务端 profile 本就没有） | 第一版：改写 selector 后重启 VpnService | VpnService + libbox 启动结果 |
+| Android | 订阅（第一版仅链接；文件导入后续） | **原样使用**服务端 TUN 入站（与官方客户端同构，已真机验收） | 丢弃（服务端 profile 本就没有） | `selectOutbound` 热切，失败回退重启 | VpnService + libbox 启动结果 |
 | iOS | 订阅（第一版仅链接；文件导入后续） | **原样使用** | 丢弃 | 第一版：`selectOutbound` 热切换，失败回退重启 | `NEVPNStatus = connected` **且**扩展 `ready`（双层） |
 
 零节点（没有代理 outbound）三端一致：**导入时通过结构校验并保存**（PC `validate_structure` 不要求非 direct 出站），**连接时**报 `NO_NODES`、不建立 TUN。移动端不是「导入即拒绝」（2026-12-03 评审）。
+
+> 测速：PC、iOS、Android 第一版均含节点延迟测速（command client `URLTest` / Clash delay），不做流量统计。
 
 > **已知差异（2026-12-03）**：移动端只有结构校验一道门，没有 PC §3.2 的第二道 `sing-box check`。结构合法但内核不认的配置在 iOS / Android 上要到连接时才以 `TUNNEL_START_FAILED` 暴露；第一版接受，登记在 `ios-technical.md` §14 #22。
 
@@ -358,7 +364,7 @@ type Profile = {
 - 多条配置并存；同一时刻只有一条是「当前」；
 - `file` 来源的 `sync_state` 固定为 `never`，不参与自动更新；
 - `source.url` 是敏感字段，读取时解密，日志与事件里永久打码。
-- `selected_node` / `traffic_scope` 是用户偏好，随配置元数据持久化（移动端第一版没有测速与节点组，节点只影响连接时的 selector 默认值）；PC 的 `traffic_scope` 已在 `models.rs` 的 `Profile` 中，移动端沿用同名（2026-12-03 评审补充）。
+- `selected_node` / `traffic_scope` 是用户偏好，随配置元数据持久化（移动端第一版含测速、不含节点组，节点影响连接时的 selector 默认值；测速结果只活在内存/快照，不进 `profiles.json`）；PC 的 `traffic_scope` 已在 `models.rs` 的 `Profile` 中，移动端沿用同名（2026-12-03 评审补充）。
 
 ### 6.2 拉取规则
 
@@ -397,18 +403,21 @@ type Profile = {
 ```
 profiles_list() -> Profile[]
 profile_import_url(url) -> Profile
-profile_import_file(path) -> Profile
+profile_import_file(path) -> Profile          # PC 已实现；移动端第一版不提供（v2）
 profile_refresh(id) -> Profile
 profile_rename(id, name) -> Profile
 profile_remove(id) -> void
 profile_select(id) -> void
-connect() -> void
+connect(profile_id) -> void
 disconnect() -> void
+switch_node(profile_id, tag) -> void
 connection_status() -> { state, since, node, last_error }
-logs_open() -> void
+speed_test(profile_id, tags) -> SpeedTestResult[]
+connection_speeds(profile_id) -> SpeedSnapshot
+logs_open() -> void                            # 已移除；日志只写盘，界面无入口
 ```
 
-事件：`connection-changed`、`profiles-changed`、`sync-changed`。字段里不得出现完整 URL 或令牌。
+事件：`connection-changed`、`speeds-changed`。字段里不得出现完整 URL 或令牌。
 
 ---
 
@@ -449,7 +458,7 @@ logs_open() -> void
 | 单元 | URL userinfo 解析、令牌打码、装配规则（含零节点、缺 `route.final`、悬空 `detour`）、就绪判定、状态机 |
 | Golden | 用随包 sing-box 对装配结果跑 `check`；样本覆盖：服务端真实形状、本地任意配置、零节点、中文节点名、无 TUN 入站的自备配置 |
 | 前端 | vitest：导入弹层、状态渲染、错误文案 |
-| 集成 | PC：真机连接、断开、退出、节点热切、DNS 还原、关窗后进程与隧道保持、从菜单栏唤回窗口；Android：授权、连接、杀进程、重启、节点切换；iOS：NE 安装、连接、扩展被回收、节点切换 |
+| 集成 | PC：真机连接、断开、退出、节点热切、DNS 还原、关窗后进程与隧道保持、从菜单栏唤回窗口；Android：授权、连接、热切换、测速、杀进程、重启；iOS：NE 安装、连接、扩展被回收、节点切换、测速 |
 | 验收 | 需求文档 CA-1…CA-13；三端各跑一遍；iOS 需签名版与 TestFlight 版各一次 |
 
 ---
@@ -474,11 +483,11 @@ logs_open() -> void
 | **M0** | 抽取 `crates/veyl-tun` + 标识符参数化 | 主客户端行为不变，全量测试与桌面真机连接通过；交叉 review |
 | **M1** | `client/pc`（veyl-cli） | CA-1…CA-9、CA-11、CA-13 在 Windows + macOS 通过 |
 | **M2** | `client/iOS` | E0 前置（entitlement / provisioning / TestFlight）完成；I0 spike 通过；按 `ios-technical.md` §12.3 的平台适用性表验收（不是 CA 全项） |
-| **M3** | `client/Android` | 授权、连接、重启、零节点、令牌轮换通过；商店材料就绪 |
+| **M3** | `client/Android` | 授权、连接、热切换、测速、重启、零节点、令牌轮换通过；商店材料就绪 |
 
 M0 是唯一会动主客户端的阶段，必须单独一批、单独 review、单独提交；不与任何功能改动混在一起。
 
-> **排期（2026-12-03 改为 iOS 先行）**：M2 / M3 互换——iOS 的 E0 / I0 先启动（NE entitlement 审批是关键路径），Android 随后接入同一套 Rust 模块；M0 / M1 不变。需求文档的分期同步见 `client-apps.md` §9。
+> **排期（2026-12-03 改为 iOS 先行）**：iOS 的 E0 / I0 先启动（NE entitlement 审批是关键路径）；**Android 的 A0 可与 iOS 并行**，A1 以共享核心 `crates/veyl-client-core` 抽取完成为前提，不等待 iOS 闭环。M0 / M1 不变。需求文档的分期同步见 `client-apps.md` §9。
 
 ---
 
@@ -496,5 +505,5 @@ M0 是唯一会动主客户端的阶段，必须单独一批、单独 review、�
 | 8 | 安装包体积与启动耗时 | 构建后实测 |
 | 9 | 主客户端与 veyl-cli 是否共享自动更新机制 | 本文不做自动更新；版本更新走手动下载 |
 | 10 | Android 的 minSdk 与 ABI 清单 | libbox 的 ABI 覆盖与目标 minSdk 在 M3 前锁定；决定安装包体积与商店兼容范围 |
-| 11 | 移动端节点热切（libbox command server） | iOS 已用 `selectOutbound` 热切换（失败回退重启，多节点真机验收待办）；Android 第一版仍「改写 selector + 重启」，其阶段再核实 |
+| 11 | 移动端节点热切（libbox command server） | iOS 已用 `selectOutbound` 热切换（失败回退重启，多节点真机验收待办）；Android 第一版同口径，A1 真机验收 |
 | 12 | 无主界面形态下的导入入口 | 菜单栏 + 系统文件对话框，还是保留一个最小窗口？M1 先保留主界面；是否整块去掉由界面设计定 |

@@ -39,7 +39,7 @@
 
 ### 1.2 明确不做（第一版）
 
-系统代理模式、自动定时刷新（仅前台过期刷新）、本地文件导入（FR-2/CA-2 延后到第二版，第一版只做链接）、启动自动连接（FR-9，默认关且第一版不提供）、开机自启、扫码、账号/支付、节点组、测速/流量统计、多语言、always-on VPN、按需连接（on-demand）。
+系统代理模式、自动定时刷新（仅前台过期刷新）、本地文件导入（FR-2/CA-2 延后到第二版，第一版只做链接）、启动自动连接（FR-9，默认关且第一版不提供）、开机自启、扫码、账号/支付、节点组、流量统计、多语言、always-on VPN、按需连接（on-demand）。**节点测速已实现（2026-12-03）**。
 
 > 桌面专属项：FR-14 / FR-15 / FR-16（菜单栏、关窗后台、无主界面形态）在 iOS 上不适用。文件导入的延后是 2026-12-02 的分期决策，已回写需求文档与总体设计。
 
@@ -132,7 +132,7 @@ client/iOS/
 | `assemble_scope` | Smart/Global 与节点选择器改写 |
 | `secrets` | 调 Swift 插件写 Keychain，不落明文 |
 
-> **复制基线（2026-12-03 评审修订）**：第一版从 `client/pc` 复制 `subscription_url`、`fetch`、`store`、`models`、`assemble_scope`（`assemble.rs` 的 scope 部分）与 `fsutil` 的原子写；`secrets` 换成 Keychain 实现。当前 `client/pc` 尚未修复 `client/pc/docs/review-2026-12-02.md` 里的以下 P2，**复制时必须逐条规避**：
+> **基线（2026-12-03 更新）**：iOS 第一版最初从 `client/pc` 复制 `subscription_url`、`fetch`、`store`、`models`、`assemble_scope`（`assemble.rs` 的 scope 部分）与原子写；`secrets` 换成 Keychain 实现。**P0 计划把这些模块抽到 `crates/veyl-client-core`**，抽取后作为 iOS 与 Android 的共同基线（当前工作区尚未创建该 crate）。`client/pc` 尚未修复 `client/pc/docs/review-2026-12-02.md` 里的以下 P2，iOS 实现已逐条规避，抽取共享核心时不会再带回来：
 >
 > - **B1** 刷新与删除/重命名并发：已删配置会被刷新写回。iOS 的刷新在锁内确认配置仍存在，`remove` / `rename` 与刷新串行。
 > - **B2** 刷新多文件写入失败不回滚：`profile.json` 已换新，`profiles.json` 与 `node_count` / `sync_state` 仍是旧值。任一文件写失败必须回滚整次提交，至少标记 `failed`。
@@ -140,14 +140,16 @@ client/iOS/
 > - **B5** secrets 损坏后不可恢复：PC 的 `set` 仍先 `read_file()`，文件损坏后连重新导入都永久失败。iOS 的 Keychain 写入必须允许「缺失/损坏时覆盖重建」，并提供显式重置入口。
 > - **B6** `sync_error` 落盘服务端原文：非 200 响应正文可能回显 URL 或令牌。落盘与显示前只保留状态码与客户端短语，或按令牌/URL 形态打码。
 >
-> B3（测速复用别的配置的内核）不适用：移动端第一版没有测速。等 PC 修复上述问题并通过评审后，**以那次修复提交的 sha 为再同步基线**（登记在 §14 #18）；在此之前 iOS 复制的是当前 `client/pc` 版本，不是「已修复版」。PC 稳定后再抽 `crates/veyl-client-core`，iOS 与 Android 共享抽取后的核心，各自的插件只实现平台能力（Keychain、隧道管理）。
+> B3（测速复用别的配置的内核）在 iOS 上不适用：iOS 的测速走扩展内的 libbox command client，不复用别的配置的内核。
+>
+> **2026-12-03 更新**：iOS 第一版已落地并通过测试，作为共享核心的基线。`crates/veyl-client-core` 现在就从 iOS 这些模块抽取（iOS 保留同名转发层，零行为变化），Android 直接依赖；不再等 PC 稳定后才抽。PC 修复 `review-2026-12-02` 的 B1/B2/B4/B5/B6 后，再以那次提交的 sha 做一次同步；在此之前不把 PC 的未修复实现带回来。
 
 ### 3.4 Swift 插件 `veyl-tunnel`（主 App 内）
 
 对 Rust 暴露的移动端命令：
 
 ```
-tunnel_start(configJson: String, profileId: String) -> TunnelStatus
+tunnel_start(config: String, profileId: String) -> TunnelStatus
 tunnel_stop() -> TunnelStatus
 tunnel_status() -> TunnelStatus
 secrets_set(account: String, value: String) -> void
@@ -169,7 +171,7 @@ tunnel-state  { state, substate?, profileId?, node?, since?, code?, message?, re
 
 ### 4.1 导入订阅
 
-与 Android 相同：`parse → fetch → 结构校验 → 保存 → Keychain 写链接 → profiles-changed`。失败不落库。
+与 Android 相同：`parse → fetch → 结构校验 → 保存 → Keychain 写链接 → 命令返回 ProfileView`（没有 `profiles-changed` 事件，前端命令返回后重新 `profiles_list`）。失败不落库。
 
 - **零节点是合法响应**：只有 `direct` / `block` / `dns`、`route.final = direct`、没有 `dns` 的配置必须通过结构校验并保存，导入阶段**不按节点数拒绝**；连接时才返回 `NO_NODES`。与 PC `assemble.rs::validate_structure`（只校验结构，不要求非 direct 出站）和 CA-8 一致。
 - 结构校验的完整规则见 §5。
@@ -515,13 +517,13 @@ IDLE
 | 9 | App Store 对 VPN 类应用的审核材料与出口合规 | I2 |
 | 10 | GPL-3.0 分发合规方式 | 发版前 |
 | 11 | 扩展崩溃后是否启用 on-demand 自动恢复 | I2 |
-| 12 | iOS 与 Android 的 UI 复用边界（复制 vs 共享组件） | I1 |
+| 12 | iOS 与 Android 的 UI 复用边界 | **已定（2026-12-03）**：只复用 `api/` 钩子、`types.ts`、`i18n/zh.ts` 与纯函数；Android 布局与组件按 Material 3 重做，不复用 iOS 组件与样式 |
 | 13 | 开发者账号类型（个人/组织）与团队权限是否满足 NE entitlement 申请 | E0 |
 | 14 | libbox xcframework 的架构清单与最低 iOS 版本 | E0 |
 | 15 | `gen/apple` 添加扩展 target 的可重复方案（脚本生成 vs 检入工程） | E0 |
 | 16 | 远端规则集冷启动耗时与超时阈值（依赖 I0 实测） | I0 |
 | 17 | TestFlight 外部测试的 Beta 审核周期与材料清单 | I2 |
-| 18 | 从 PC 复制的模块：当前复制的是 `client/pc` 尚未修复的版本，必须逐条规避 `review-2026-12-02` 的 B1/B2/B4/B5/B6（§3.3）；PC 修复批次通过评审后，以该次提交 sha 为再同步基线并补登在此 | I1 前 |
+| 18 | 共享核心基线：**P0 计划**把 iOS 模块抽到 `crates/veyl-client-core` 并作为基线（当前尚未创建）；PC 修复 `review-2026-12-02` 的 B1/B2/B4/B5/B6 后，以该提交 sha 再同步一次 | P0 / PC 修复后 |
 | 19 | 内核假死 / 数据面失效的检测（第一版丢弃 `experimental`，只有扩展心跳，没有内核级健康通道） | I2 |
 | 20 | 插件形态（Tauri 插件 crate vs app-local Swift）与 `gen/` 重新生成后的恢复策略 | I0 |
 | 21 | 首次「允许 VPN 配置」弹窗是否确由 `saveToPreferences` 触发、拒绝回调的形态与重试路径 | I0 |
@@ -544,4 +546,4 @@ IDLE
 | 分发门槛 | APK 侧载 / Play | TestFlight / App Store（NE entitlement） |
 | 平台工作量 | 较低 | 较高（扩展进程、签名、entitlement、审核） |
 
-共享：配置模型、拉取规则、Smart/Global 算法、错误文案；第一版 Rust 模块复制自当前 `client/pc`，必须按 §3.3 逐条规避 B1/B2/B4/B5/B6；PC 修复并通过评审后以该提交 sha 再同步，之后抽 `crates/veyl-client-core`。
+共享：配置模型、拉取规则、Smart/Global 算法、错误文案；**P0 计划**从 iOS 已测实现抽到 `crates/veyl-client-core`（当前尚未创建），抽取后 iOS 与 Android 共用；PC 修复 B1/B2/B4/B5/B6 后按 sha 再同步。
