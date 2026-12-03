@@ -2,7 +2,7 @@
 //!
 //! 规格来自 PC `client/pc/src-tauri/src/assemble.rs`。移动端差异：
 //! - 零节点是合法配置（结构校验通过），连接时才报 `NO_NODES`；
-//! - 注入的选择器 tag 使用 `veyl-ios-local`（iOS 技术设计 §5）。
+//! - 注入的选择器 tag 由调用方传入（各端用 `<平台>-local` 形式）。
 //! 本层不接隧道，也不改写入站 / experimental / log。
 
 use serde_json::{Map, Value, json};
@@ -12,10 +12,8 @@ use crate::models::{ProxyNode, TrafficScope};
 /// 这些类型不是「节点」：出口、拦截、DNS，以及两个编组出站。
 const NON_NODE_TYPES: [&str; 5] = ["direct", "block", "dns", "selector", "urltest"];
 
-/// 流量范围注入的选择器 tag；已存在同名 tag 时加后缀。
-pub const SCOPE_SELECTOR_TAG: &str = "veyl-ios-local";
 /// 主客户端生成的本地选择器；有就直接复用它的语义。
-const REUSABLE_SCOPE_TAGS: [&str; 2] = ["route-local", SCOPE_SELECTOR_TAG];
+const REUSABLE_SCOPE_TAG: &str = "route-local";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AssembleError {
@@ -236,7 +234,9 @@ pub fn select_node(runtime: &mut Value, tag: &str) -> Result<(), AssembleError> 
 }
 
 /// 只分析不改写：界面据此决定「流量范围」控件是否可用。
-pub fn scope_support(config: &Value) -> bool {
+///
+/// `scope_tag` 是各端要注入的选择器 tag，用来判断配置里是否已有可复用的选择器。
+pub fn scope_support(config: &Value, scope_tag: &str) -> bool {
     let (Some(direct), Some(proxy)) = (direct_tag(config), proxy_tag(config)) else {
         return false;
     };
@@ -251,15 +251,15 @@ pub fn scope_support(config: &Value) -> bool {
     let has_existing = config
         .get("outbounds")
         .and_then(Value::as_array)
-        .map(|outbounds| existing_scope_selector(outbounds, &direct, &proxy).is_some())
+        .map(|outbounds| existing_scope_selector(outbounds, &direct, &proxy, scope_tag).is_some())
         .unwrap_or(false);
     final_is_direct_or_missing || has_rewritable || has_existing
 }
 
 /// 只分析不改写：返回这次装配会用的选择器与目标。
-pub fn scope_plan(config: &Value, scope: TrafficScope) -> ScopePlan {
+pub fn scope_plan(config: &Value, scope: TrafficScope, scope_tag: &str) -> ScopePlan {
     let mut probe = config.clone();
-    inject_scope(&mut probe, scope)
+    inject_scope(&mut probe, scope, scope_tag)
 }
 
 fn rules_of(config: &Value) -> &[Value] {
@@ -323,14 +323,20 @@ fn proxy_tag(config: &Value) -> Option<String> {
         })
 }
 
-/// 主客户端生成的 `route-local` 若是 [direct, proxy]，直接复用。
-fn existing_scope_selector(outbounds: &[Value], direct: &str, proxy: &str) -> Option<String> {
+/// 主客户端生成的 `route-local` 若是 [direct, proxy]，直接复用；
+/// 调用方自己的 `scope_tag` 同名且形状正确时同样复用。
+fn existing_scope_selector(
+    outbounds: &[Value],
+    direct: &str,
+    proxy: &str,
+    scope_tag: &str,
+) -> Option<String> {
     outbounds.iter().find_map(|outbound| {
         if outbound.get("type").and_then(Value::as_str) != Some("selector") {
             return None;
         }
         let tag = outbound.get("tag").and_then(Value::as_str)?;
-        if !REUSABLE_SCOPE_TAGS.contains(&tag) {
+        if tag != REUSABLE_SCOPE_TAG && tag != scope_tag {
             return None;
         }
         let members = outbound.get("outbounds").and_then(Value::as_array)?;
@@ -339,22 +345,22 @@ fn existing_scope_selector(outbounds: &[Value], direct: &str, proxy: &str) -> Op
     })
 }
 
-fn unique_scope_tag(outbounds: &[Value]) -> String {
+fn unique_scope_tag(outbounds: &[Value], scope_tag: &str) -> String {
     let taken = |tag: &str| {
         outbounds
             .iter()
             .any(|outbound| outbound.get("tag").and_then(Value::as_str) == Some(tag))
     };
-    if !taken(SCOPE_SELECTOR_TAG) {
-        return SCOPE_SELECTOR_TAG.to_string();
+    if !taken(scope_tag) {
+        return scope_tag.to_string();
     }
     for index in 2..1000 {
-        let tag = format!("{SCOPE_SELECTOR_TAG}-{index}");
+        let tag = format!("{scope_tag}-{index}");
         if !taken(&tag) {
             return tag;
         }
     }
-    format!("{SCOPE_SELECTOR_TAG}-{}", uuid::Uuid::new_v4())
+    format!("{scope_tag}-{}", uuid::Uuid::new_v4())
 }
 
 /// 只改「分流类」的直连规则：带 `rule_set` 或域名条件的那种。
@@ -389,9 +395,9 @@ fn is_rewritable_direct_rule(rule: &Value, direct: &str) -> bool {
 }
 
 /// 注入（或复用）本地选择器并改写分流规则。`ScopePlan` 告诉调用方用了谁。
-pub fn inject_scope(runtime: &mut Value, scope: TrafficScope) -> ScopePlan {
+pub fn inject_scope(runtime: &mut Value, scope: TrafficScope, scope_tag: &str) -> ScopePlan {
     // 没有可改的分流规则、final 也不是 direct 时，智能与全局等价。
-    if !scope_support(runtime) {
+    if !scope_support(runtime, scope_tag) {
         return ScopePlan::default();
     }
     let (Some(direct), Some(proxy)) = (direct_tag(runtime), proxy_tag(runtime)) else {
@@ -410,7 +416,7 @@ pub fn inject_scope(runtime: &mut Value, scope: TrafficScope) -> ScopePlan {
         let Some(outbounds) = map.get_mut("outbounds").and_then(Value::as_array_mut) else {
             return ScopePlan::default();
         };
-        match existing_scope_selector(outbounds, &direct, &proxy) {
+        match existing_scope_selector(outbounds, &direct, &proxy, scope_tag) {
             Some(tag) => {
                 if let Some(object) = outbounds
                     .iter_mut()
@@ -424,7 +430,7 @@ pub fn inject_scope(runtime: &mut Value, scope: TrafficScope) -> ScopePlan {
                 tag
             }
             None => {
-                let tag = unique_scope_tag(outbounds);
+                let tag = unique_scope_tag(outbounds, scope_tag);
                 outbounds.push(json!({
                     "type": "selector",
                     "tag": tag,
@@ -475,13 +481,18 @@ pub fn inject_scope(runtime: &mut Value, scope: TrafficScope) -> ScopePlan {
 
 /// 生成交给宿主的最终配置：丢弃 `experimental`、`log` 固定 warn，
 /// 应用 Smart/Global 注入与节点选择。节点偏好过期时保持模板默认，不阻断连接。
-pub fn runtime_config(config: &Value, scope: TrafficScope, selected_node: Option<&str>) -> String {
+pub fn runtime_config(
+    config: &Value,
+    scope: TrafficScope,
+    selected_node: Option<&str>,
+    scope_tag: &str,
+) -> String {
     let mut runtime = config.clone();
     if let Some(map) = runtime.as_object_mut() {
         map.remove("experimental");
         map.insert("log".into(), json!({"level": "warn"}));
     }
-    let _ = inject_scope(&mut runtime, scope);
+    let _ = inject_scope(&mut runtime, scope, scope_tag);
     if let Some(tag) = selected_node {
         let _ = select_node(&mut runtime, tag);
     }
@@ -491,6 +502,9 @@ pub fn runtime_config(config: &Value, scope: TrafficScope, selected_node: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 测试用注入 tag；各端实际值由壳传入。
+    const TAG: &str = "veyl-test-local";
 
     fn sample() -> Value {
         json!({
@@ -626,11 +640,11 @@ mod tests {
     #[test]
     fn smart_rewrites_only_split_rules_to_direct() {
         let mut runtime = scoped();
-        let plan = inject_scope(&mut runtime, TrafficScope::Smart);
+        let plan = inject_scope(&mut runtime, TrafficScope::Smart, TAG);
         assert!(plan.supported());
-        assert_eq!(plan.selector.as_deref(), Some(SCOPE_SELECTOR_TAG));
+        assert_eq!(plan.selector.as_deref(), Some(TAG));
 
-        let selector = selector_of(&runtime, SCOPE_SELECTOR_TAG);
+        let selector = selector_of(&runtime, TAG);
         assert_eq!(selector["type"], "selector");
         assert_eq!(selector["outbounds"], json!(["direct", "proxy"]));
         assert_eq!(selector["default"], "direct");
@@ -639,7 +653,7 @@ mod tests {
         assert_eq!(rules[0]["action"], "sniff");
         assert_eq!(rules[1]["action"], "hijack-dns");
         assert_eq!(rules[2]["outbound"], "direct");
-        assert_eq!(rules[3]["outbound"], SCOPE_SELECTOR_TAG);
+        assert_eq!(rules[3]["outbound"], TAG);
         assert_eq!(rules[4]["outbound"], "direct");
         // final 已是 proxy，不追加兜底。
         assert_eq!(runtime["route"]["final"], "proxy");
@@ -649,17 +663,17 @@ mod tests {
     #[test]
     fn global_defaults_the_local_selector_to_the_proxy() {
         let mut runtime = scoped();
-        let plan = inject_scope(&mut runtime, TrafficScope::Global);
+        let plan = inject_scope(&mut runtime, TrafficScope::Global, TAG);
         let selector = selector_of(&runtime, plan.selector.as_deref().unwrap());
         assert_eq!(selector["default"], "proxy");
         let rules = runtime["route"]["rules"].as_array().unwrap();
-        assert_eq!(rules[3]["outbound"], SCOPE_SELECTOR_TAG);
+        assert_eq!(rules[3]["outbound"], TAG);
     }
 
     #[test]
     fn private_and_dns_control_rules_stay_direct() {
         let mut runtime = scoped();
-        inject_scope(&mut runtime, TrafficScope::Global);
+        inject_scope(&mut runtime, TrafficScope::Global, TAG);
         let rules = runtime["route"]["rules"].as_array().unwrap();
         // 223.5.5.5/32 与 ip_is_private 必须保持直连。
         assert_eq!(rules[2]["outbound"], "direct");
@@ -677,14 +691,14 @@ mod tests {
         }));
         runtime["route"]["rules"][3]["outbound"] = json!("route-local");
 
-        let plan = inject_scope(&mut runtime, TrafficScope::Global);
+        let plan = inject_scope(&mut runtime, TrafficScope::Global, TAG);
         assert_eq!(plan.selector.as_deref(), Some("route-local"));
         assert_eq!(selector_of(&runtime, "route-local")["default"], "proxy");
         let injected = runtime["outbounds"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|outbound| outbound["tag"] == SCOPE_SELECTOR_TAG)
+            .filter(|outbound| outbound["tag"] == TAG)
             .count();
         assert_eq!(injected, 0);
     }
@@ -694,19 +708,19 @@ mod tests {
         let mut runtime = scoped();
         runtime["outbounds"].as_array_mut().unwrap().push(json!({
             "type": "selector",
-            "tag": SCOPE_SELECTOR_TAG,
+            "tag": TAG,
             "outbounds": ["node-a"],
             "default": "node-a"
         }));
-        let plan = inject_scope(&mut runtime, TrafficScope::Global);
-        assert_eq!(plan.selector.as_deref(), Some("veyl-ios-local-2"));
+        let plan = inject_scope(&mut runtime, TrafficScope::Global, TAG);
+        assert_eq!(plan.selector.as_deref(), Some("veyl-test-local-2"));
     }
 
     #[test]
     fn a_direct_final_gets_a_fallback_rule() {
         let mut runtime = scoped();
         runtime["route"]["final"] = json!("direct");
-        let plan = inject_scope(&mut runtime, TrafficScope::Global);
+        let plan = inject_scope(&mut runtime, TrafficScope::Global, TAG);
         let selector = plan.selector.clone().unwrap();
         let rules = runtime["route"]["rules"].as_array().unwrap();
         assert_eq!(rules.last().unwrap()["outbound"], selector);
@@ -718,7 +732,7 @@ mod tests {
     fn a_missing_final_gets_a_fallback_rule() {
         let mut runtime = scoped();
         runtime["route"].as_object_mut().unwrap().remove("final");
-        let plan = inject_scope(&mut runtime, TrafficScope::Global);
+        let plan = inject_scope(&mut runtime, TrafficScope::Global, TAG);
         assert!(plan.supported());
         let selector = plan.selector.clone().unwrap();
         let rules = runtime["route"]["rules"].as_array().unwrap();
@@ -727,10 +741,10 @@ mod tests {
 
     #[test]
     fn a_config_without_split_rules_is_unsupported() {
-        assert!(!scope_support(&sample()));
+        assert!(!scope_support(&sample(), TAG));
         let mut runtime = sample();
         let original = runtime["outbounds"].clone();
-        let plan = inject_scope(&mut runtime, TrafficScope::Global);
+        let plan = inject_scope(&mut runtime, TrafficScope::Global, TAG);
         assert!(!plan.supported());
         assert_eq!(runtime["outbounds"], original);
     }
@@ -739,7 +753,7 @@ mod tests {
     fn scope_plan_does_not_mutate_the_input() {
         let config = scoped();
         let before = config.clone();
-        let plan = scope_plan(&config, TrafficScope::Global);
+        let plan = scope_plan(&config, TrafficScope::Global, TAG);
         assert!(plan.supported());
         assert_eq!(config, before);
     }
@@ -753,7 +767,7 @@ mod tests {
         let mut config = sample();
         config["experimental"] = json!({"cache_file": {"enabled": true}});
         config["log"] = json!({"level": "info"});
-        let output = runtime_config(&config, TrafficScope::Global, Some("node-b"));
+        let output = runtime_config(&config, TrafficScope::Global, Some("node-b"), TAG);
         let value: Value = serde_json::from_str(&output).unwrap();
         assert!(value.get("experimental").is_none());
         assert_eq!(value["log"], json!({"level": "warn"}));
@@ -763,15 +777,15 @@ mod tests {
 
     #[test]
     fn runtime_config_applies_scope_and_node_selection() {
-        let output = runtime_config(&scoped(), TrafficScope::Smart, Some("node-a"));
+        let output = runtime_config(&scoped(), TrafficScope::Smart, Some("node-a"), TAG);
         let value: Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(selector_of(&value, SCOPE_SELECTOR_TAG)["default"], "direct");
+        assert_eq!(selector_of(&value, TAG)["default"], "direct");
         assert_eq!(selector_of(&value, "proxy")["default"], "node-a");
     }
 
     #[test]
     fn runtime_config_ignores_a_stale_selected_node() {
-        let output = runtime_config(&sample(), TrafficScope::Smart, Some("missing"));
+        let output = runtime_config(&sample(), TrafficScope::Smart, Some("missing"), TAG);
         let value: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(selector_of(&value, "proxy")["default"], "node-a");
     }

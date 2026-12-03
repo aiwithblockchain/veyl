@@ -32,6 +32,9 @@ pub mod tunnel;
 /// **I0 需在真机包的产物里核对一次实际路径。**
 const DATA_DIR_NAME: &str = "veyl";
 
+/// 流量范围注入的选择器 tag；两端各用一个，避免共享配置里撞名。
+const SCOPE_SELECTOR_TAG: &str = "veyl-ios-local";
+
 fn data_dir_from(app_data_dir: PathBuf) -> PathBuf {
     app_data_dir.join(DATA_DIR_NAME)
 }
@@ -98,6 +101,7 @@ pub fn run() {
                         env!("CARGO_PKG_VERSION")
                     ))),
                     tunnel,
+                    SCOPE_SELECTOR_TAG,
                 )
                 .with_speed_events(Arc::new(commands::TauriSpeedEvents {
                     app: app.handle().clone(),

@@ -45,7 +45,7 @@ pub struct HttpFetcher {
 }
 
 impl HttpFetcher {
-    /// `user_agent` 由 App 注入（形如 `veyl-ios/<版本>` / `veyl-android/<版本>`）。
+    /// `user_agent` 由 App 注入（形如 `veyl-app/1.0.2`）。
     pub fn new(user_agent: impl Into<String>) -> Self {
         Self {
             user_agent: user_agent.into(),
@@ -175,6 +175,8 @@ pub struct Service {
     secrets: Arc<dyn SecretStore>,
     fetcher: Arc<dyn Fetcher>,
     tunnel: Tunnel,
+    /// 各端注入的选择器 tag（形如 `<平台>-local`），用于 Smart/Global 装配。
+    scope_tag: String,
     /// 同一配置的进行中刷新；后到的调用等待并复用结果（§6.2）。
     refreshing: Mutex<HashMap<String, watch::Sender<Option<SharedRefresh>>>>,
     /// 宿主经 speedChannel 推来的最新快照，按配置缓存。
@@ -252,8 +254,13 @@ impl Drop for LeaderGuard<'_> {
 }
 
 impl Service {
-    pub fn new(store: Store, secrets: Arc<dyn SecretStore>, fetcher: Arc<dyn Fetcher>) -> Self {
-        Self::with_tunnel(store, secrets, fetcher, Tunnel::unsupported())
+    pub fn new(
+        store: Store,
+        secrets: Arc<dyn SecretStore>,
+        fetcher: Arc<dyn Fetcher>,
+        scope_tag: impl Into<String>,
+    ) -> Self {
+        Self::with_tunnel(store, secrets, fetcher, Tunnel::unsupported(), scope_tag)
     }
 
     pub fn with_tunnel(
@@ -261,12 +268,14 @@ impl Service {
         secrets: Arc<dyn SecretStore>,
         fetcher: Arc<dyn Fetcher>,
         tunnel: Tunnel,
+        scope_tag: impl Into<String>,
     ) -> Self {
         Self {
             store,
             secrets,
             fetcher,
             tunnel,
+            scope_tag: scope_tag.into(),
             refreshing: Mutex::new(HashMap::new()),
             speeds: Mutex::new(HashMap::new()),
             speed_events: Arc::new(NoopSpeedEvents),
@@ -419,7 +428,12 @@ impl Service {
                 .iter()
                 .any(|node| node.tag == *tag)
         });
-        let config = assemble::runtime_config(&value, profile.traffic_scope, selected);
+        let config = assemble::runtime_config(
+            &value,
+            profile.traffic_scope,
+            selected,
+            &self.scope_tag,
+        );
         let snapshot = self.tunnel.connect(profile_id, selected, config).await?;
         // 冻结这次连接实际使用的节点集合，刷新后 profile_nodes/测速仍用它。
         *self
@@ -493,11 +507,17 @@ impl Service {
             }
         }
 
-        let new_config = assemble::runtime_config(value, profile.traffic_scope, Some(tag));
+        let new_config = assemble::runtime_config(
+            value,
+            profile.traffic_scope,
+            Some(tag),
+            &self.scope_tag,
+        );
         let fallback = assemble::runtime_config(
             value,
             profile.traffic_scope,
             profile.selected_node.as_deref(),
+            &self.scope_tag,
         );
         let snapshot = self.tunnel.switch_node(tag, new_config, fallback).await?;
         // 回退成功时快照带 switch_failed，新节点并没有生效，不写偏好。
@@ -714,6 +734,9 @@ mod tests {
     use tempfile::TempDir;
     use tokio::sync::Notify;
 
+    /// 测试用注入 tag；各端实际值由壳传入。
+    const TAG: &str = "veyl-test-local";
+
     const VALID_PROFILE: &str = r#"{
       "outbounds": [
         {"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"},
@@ -861,7 +884,7 @@ mod tests {
         let store = Store::new(dir.path()).unwrap();
         let secrets = Arc::new(FakeSecrets::default());
         let fetcher = Arc::new(StaticFetcher::new(outcome));
-        let service = Arc::new(Service::new(store, secrets.clone(), fetcher.clone()));
+        let service = Arc::new(Service::new(store, secrets.clone(), fetcher.clone(), TAG));
         Fixture {
             service,
             secrets,
@@ -1097,7 +1120,7 @@ mod tests {
         let secrets = Arc::new(FakeSecrets::default());
         secrets.set(&seed.id, &link()).await.unwrap();
         let fetcher = Arc::new(BlockingFetcher::new(VALID_PROFILE));
-        let service = Arc::new(Service::new(store, secrets, fetcher.clone()));
+        let service = Arc::new(Service::new(store, secrets, fetcher.clone(), TAG));
 
         let first = tokio::spawn({
             let service = service.clone();
@@ -1331,6 +1354,7 @@ mod tests {
             Arc::new(FakeSecrets::default()),
             Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into()))),
             Tunnel::new(host, Arc::new(FixedClock), Arc::new(NoopConnectionEvents)),
+            TAG,
         ))
     }
 
@@ -1555,6 +1579,7 @@ mod tests {
             store,
             Arc::new(FakeSecrets::default()),
             Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into()))),
+            TAG,
         ));
         (service, dir)
     }
@@ -1797,6 +1822,7 @@ mod tests {
             store,
             Arc::new(FakeSecrets::default()),
             Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into()))),
+            TAG,
         )
         .with_speed_events(events.clone());
 
@@ -1840,6 +1866,7 @@ mod tests {
             secrets,
             fetcher,
             Tunnel::new(host, Arc::new(FixedClock), Arc::new(NoopConnectionEvents)),
+            TAG,
         );
 
         service.apply_speed_snapshot(SpeedSnapshot {
@@ -1905,6 +1932,7 @@ mod tests {
             secrets,
             fetcher.clone(),
             Tunnel::new(host, Arc::new(FixedClock), Arc::new(NoopConnectionEvents)),
+            TAG,
         );
 
         let ids = |service: &Service| -> Vec<String> {
