@@ -22,7 +22,7 @@
 ### 1.1 本机环境（A0 前必须就绪）
 
 - JDK 17（`build_libbox` 强制检查）。
-- Android Studio / SDK：`compileSdk 35`、`build-tools`、`platform-tools`（`adb`）、NDK。
+- Android Studio / SDK：安装 `compileSdk 36`、`build-tools`、`platform-tools`（`adb`）、NDK；app 的实际 compileSdk / targetSdk 以 `tauri android init` 生成为准。
 - 环境变量：`ANDROID_HOME` / `ANDROID_SDK_ROOT`。
 - Rust targets：
   ```bash

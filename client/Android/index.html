@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta
+      name="theme-color"
+      media="(prefers-color-scheme: light)"
+      content="#FAFAF8"
+    />
+    <meta
+      name="theme-color"
+      media="(prefers-color-scheme: dark)"
+      content="#16181B"
+    />
+    <title>veyl</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --canvas: #fafaf8;
+        --ink: #14161c;
+        --ink-3: #6e6a62;
+        --hair: rgba(20, 22, 28, 0.1);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --canvas: #16181b;
+          --ink: #e9e9e7;
+          --ink-3: #90908a;
+          --hair: rgba(255, 255, 255, 0.1);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body,
+      #root {
+        height: 100%;
+        margin: 0;
+      }
+
+      body {
+        background: var(--canvas);
+        color: var(--ink);
+        font-family:
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          Roboto,
+          "Noto Sans SC",
+          sans-serif;
+      }
+
+      .shell {
+        min-height: 100%;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        padding-top: calc(24px + env(safe-area-inset-top));
+        padding-bottom: calc(24px + env(safe-area-inset-bottom));
+      }
+
+      .card {
+        width: min(420px, 100%);
+        padding: 24px;
+        border: 1px solid var(--hair);
+        border-radius: 16px;
+      }
+
+      .eyebrow {
+        margin: 0 0 8px;
+        font-size: 12px;
+        letter-spacing: 0.14em;
+        color: var(--ink-3);
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+        line-height: 1.3;
+      }
+
+      .note {
+        margin: 0;
+        font-size: 14px;
+        line-height: 1.6;
+        color: var(--ink-3);
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
