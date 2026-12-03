@@ -171,10 +171,100 @@ pub fn start(utun_index: Option<u32>) -> Result<(), String> {
         }
     }
     let listen: SocketAddr = listen_addr().parse().expect("listen addr");
+    // macOS 的 lo0 默认只有 127.0.0.1；127.0.0.2 必须先挂上去，否则 bind 报
+    // EADDRNOTAVAIL，转发器永远起不来（真机 2026-12-03，errno 49）。
+    ensure_loopback_alias(listen.ip())?;
     let upstream: SocketAddr = UPSTREAM_ADDR.parse().expect("upstream addr");
     let core = Core::start(listen, upstream, utun_index)?;
     *active = Some(core);
     Ok(())
+}
+
+/// 确保回环地址已挂在 lo0 上；已经存在就什么都不做（幂等）。
+///
+/// 只处理 IPv4 回环：`127.0.0.1` 一定存在，其余 `127.x` 需要显式 alias。
+/// 失败时返回原因，调用方按原有路径回退到直连公网 DNS。
+fn ensure_loopback_alias(ip: std::net::IpAddr) -> Result<(), String> {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let IpAddr::V4(v4) = ip else {
+        return Ok(());
+    };
+    if !v4.is_loopback() || v4 == Ipv4Addr::LOCALHOST {
+        return Ok(());
+    }
+    let address = v4.to_string();
+    let text = run_capture_timeout("/sbin/ifconfig", &["lo0"], Duration::from_millis(1500))
+        .ok_or_else(|| "读不到 lo0 的配置".to_string())?;
+    if lo0_has_address(&text, &address) {
+        return Ok(());
+    }
+    add_loopback_alias(&address)?;
+    // 别名不在 stop 时移除：它只是扩了回环，留着没有副作用；移除反而会和
+    // 下一次隧道重建抢同一个地址。
+    crate::helper_note!("回环别名已添加 {address}");
+    Ok(())
+}
+
+/// 执行 `ifconfig lo0 alias <地址> up`，带超时并带回 stderr。
+///
+/// helper 里其它外部命令都有预算，这里同样：ifconfig 卡住不能把 start 线程
+/// 挂死。失败时把系统给的原因带回去，调用方据此回退到直连公网 DNS。
+fn add_loopback_alias(address: &str) -> Result<(), String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/sbin/ifconfig")
+        .args(["lo0", "alias", address, "up"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("无法执行 ifconfig：{error}"))?;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("添加回环别名 {address} 超时"));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待 ifconfig 失败：{error}"));
+            }
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let mut detail = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut detail);
+    }
+    let detail = detail.trim();
+    Err(format!(
+        "添加回环别名 {address} 失败：{}",
+        if detail.is_empty() {
+            status.to_string()
+        } else {
+            detail.to_string()
+        }
+    ))
+}
+
+/// `ifconfig lo0` 的输出里是否已有这个地址（`inet <地址> ...`）。
+fn lo0_has_address(text: &str, address: &str) -> bool {
+    text.lines().any(|line| {
+        let mut parts = line.split_whitespace();
+        parts.next() == Some("inet") && parts.next() == Some(address)
+    })
 }
 
 pub fn stop() {
@@ -727,6 +817,41 @@ mod tests {
         );
         assert_eq!(tun_interface_for(text, "172.19.0.2"), None);
         assert_eq!(tun_interface_for("", "172.19.0.1"), None);
+    }
+
+    /// lo0 默认只有 127.0.0.1：127.0.0.2 这类地址必须先 alias 才能 bind。
+    #[test]
+    fn lo0_address_parsing_tells_present_from_absent() {
+        let default = "lo0: flags=8049<UP,LOOPBACK,RUNNING>\n\
+                       \tinet 127.0.0.1 netmask 0xff000000\n\
+                       \tinet6 ::1 prefixlen 128\n";
+        assert!(lo0_has_address(default, "127.0.0.1"));
+        assert!(!lo0_has_address(default, "127.0.0.2"));
+
+        let aliased = "lo0: flags=8049<UP,LOOPBACK,RUNNING>\n\
+                       \tinet 127.0.0.1 netmask 0xff000000\n\
+                       \tinet 127.0.0.2 netmask 0xffffffff\n";
+        assert!(lo0_has_address(aliased, "127.0.0.2"));
+
+        // 点对点写法的别名同样要认出来。
+        let point_to_point = "lo0: flags=8049<UP,LOOPBACK,RUNNING>\n\
+                              \tinet 127.0.0.2 --> 127.0.0.2 netmask 0xffffffff\n";
+        assert!(lo0_has_address(point_to_point, "127.0.0.2"));
+    }
+
+    /// 只对「非 127.0.0.1 的 IPv4 回环」动手；其余地址直接放行。
+    #[test]
+    fn only_other_loopback_v4_addresses_need_an_alias() {
+        use std::net::{IpAddr, Ipv4Addr};
+        assert_eq!(
+            ensure_loopback_alias(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            Ok(())
+        );
+        assert_eq!(
+            ensure_loopback_alias("10.0.0.1".parse().unwrap()),
+            Ok(())
+        );
+        assert_eq!(ensure_loopback_alias("::1".parse().unwrap()), Ok(()));
     }
 
     #[test]
