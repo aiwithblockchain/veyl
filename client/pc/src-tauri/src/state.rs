@@ -9,6 +9,7 @@ use crate::connection::ConnectionManager;
 use crate::error::AppResult;
 use crate::secrets::{self, SecretStore};
 use crate::store::Store;
+use veyl_tun::helper_update::HelperUpdater;
 
 /// 内核校验用的临时目录。启动时清一次：崩溃可能在里面留下含节点密码的配置。
 pub const STAGING_DIR: &str = "staging";
@@ -21,6 +22,8 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub http: reqwest::Client,
     pub connection: Arc<ConnectionManager>,
+    /// helper 构建检查与断开后自助升级（与主 App 同一条路径）。
+    pub helper: Arc<HelperUpdater>,
     /// 应用级设置（目前只有启动时自动连接）。
     pub settings: SettingsStore,
     /// 自动同步与手动刷新串行化：同一时刻只刷新一份配置，避免两次写入交叉。
@@ -37,6 +40,7 @@ impl AppState {
         let http = crate::fetch::client()?;
         let settings = SettingsStore::load(&data_dir);
         let session = Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select()));
+        let helper = Arc::new(HelperUpdater::new(session.backend()));
         let runtime = Arc::new(crate::proxy_runtime::ProxyRuntime::new(
             sing_box.clone(),
             data_dir.clone(),
@@ -47,6 +51,7 @@ impl AppState {
             http.clone(),
             runtime,
             proxy,
+            helper.clone(),
         ));
         Ok(Self {
             data_dir,
@@ -55,6 +60,7 @@ impl AppState {
             secrets,
             http,
             connection,
+            helper,
             settings,
             sync_lock: tokio::sync::Mutex::new(()),
             shutdown_started: AtomicBool::new(false),
@@ -66,11 +72,13 @@ impl AppState {
         crate::tun_identity::install();
         let http = crate::fetch::client().expect("测试网络客户端可用");
         let session = Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select()));
+        let helper = Arc::new(HelperUpdater::new(session.backend()));
         Self {
             store: Store::new(&data_dir).expect("测试目录可写"),
             sing_box: PathBuf::from("/nonexistent/sing-box"),
             secrets: Arc::new(secrets::MemoryStore::new()),
             connection: Arc::new(ConnectionManager::for_tests(session, http.clone())),
+            helper,
             http,
             settings: SettingsStore::load(&data_dir),
             sync_lock: tokio::sync::Mutex::new(()),

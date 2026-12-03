@@ -66,6 +66,7 @@ bash client/pc/scripts/dev.sh
 - 日志：`client/pc/build/logs/dev-<时间戳>.log`（里面是 **App 自己的输出**，不是构建日志）。
 - 安装目录可用 `VEYL_CLI_INSTALL_DIR` 覆盖。
 - **一次只能跑一个构建**：`dev.sh` 与 `release-dmg.sh` 共用一把锁（`build/build.lock`，目录 + PID，见 `scripts/lib/build-lock.sh`）。两者共用 `target/` 又各自往 bundle 目录里组装 `.app`，同时跑时后一个会失败，而且失败得很没道理（`install` 报 `rename: … No such file or directory`，因为目标目录正被另一个进程整个换掉）。持有者进程不在了就自动接管，所以 `kill -9` 不会留下死锁；`release-dmg.sh` 在签名完 DMG 后就放开——之后只剩公证，它不碰这些目录。
+- **改了 helper 代码不会立刻生效**：构建只替换包内二进制，launchd 里已加载的 helper 仍跑旧映像。App 启动后由与主 App 相同的 `HelperUpdater` 检查：包内 helper 的 cdhash 与运行中的不一致时，若 TUN 正在跑就等断开 5 秒后静默换新，**不打断连接**。连接前也会再检查一次：旧 helper 不支持静默换新时会请求一次管理员授权把它换新，换不了则本次连接失败，不会用旧 helper 接管流量。要立刻生效可手工 `sudo launchctl kickstart -k system/com.veyl.cli.helper`（会断开当前隧道）。
 
 ### 开发（Windows）
 

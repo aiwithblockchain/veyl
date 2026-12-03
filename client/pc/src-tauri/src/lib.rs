@@ -124,6 +124,11 @@ pub fn run() {
             }
             app.manage(state);
 
+            // 后台检查 helper 构建，并持有 presence 租约（与主 App 同一套
+            // HelperUpdater）：包内 helper 比运行中的新时，等隧道断开 5 秒后
+            // 静默换新，不在连接中重启。
+            app.state::<state::AppState>().helper.spawn_background();
+
             // 旧版本导入的配置可能停在「未做内核校验」：随包内核现在能找到了，
             // 启动时补检一次，免得详情页一直提示「没有随包内核」。
             {
@@ -163,15 +168,8 @@ pub fn run() {
                     })
                     .await;
                 }
-                // 先挂上 presence 租约：即便进程被强杀，helper 也会在宽限期后
-                // 停掉隧道；再去接手可能已经在跑的隧道。
-                {
-                    let connection = state.connection.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        connection.hold_presence_lease();
-                    })
-                    .await;
-                }
+                // presence 租约由上面的 HelperUpdater 后台线程持有（与主 App
+                // 同一套），这里不再单独建一条。
                 // 上一次 App 没拆干净时，helper 可能还在跑隧道：把当前配置的
                 // id 与原始配置带上，接手的连接才能继续切换模式 / 流量范围。
                 let active = {

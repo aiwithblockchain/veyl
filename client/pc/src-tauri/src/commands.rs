@@ -1504,15 +1504,18 @@ mod tests {
         let addr = serve(move |_| ok_json(&body));
         let data = tempfile::tempdir().unwrap();
         let http = crate::fetch::client().unwrap();
+        let session = Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select()));
+        let helper = Arc::new(veyl_tun::helper_update::HelperUpdater::new(session.backend()));
         let state = AppState {
             data_dir: data.path().to_path_buf(),
             sing_box: std::path::PathBuf::from("/nonexistent/sing-box"),
             store: Store::new(data.path()).unwrap(),
             secrets: Arc::new(FailingStore),
             connection: Arc::new(crate::connection::ConnectionManager::for_tests(
-                Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select())),
+                session,
                 http.clone(),
             )),
+            helper,
             http,
             settings: crate::app_settings::SettingsStore::load(data.path()),
             sync_lock: tokio::sync::Mutex::new(()),

@@ -13,6 +13,11 @@
 # 的路径，只是构建配置换成 debug、不公证。
 # 特权 helper、代理看门狗、随包 runtime 与规则都由 scripts/lib/tun-macos.sh 装进 .app。
 #
+# 改了 helper 代码：构建只替换包内二进制，launchd 里已加载的 helper 仍跑旧映像。
+# App 启动后检测到不一致，会在隧道断开 5 秒后自动换新，不打断连接；连接前也会
+# 再检查一次，旧 helper 不支持静默换新时会请求一次管理员授权。要立刻生效：
+#   sudo launchctl kickstart -k system/com.veyl.cli.helper
+#
 # 环境变量：
 #   VEYL_CLI_INSTALL_DIR    安装目录，默认 /Applications
 #   VEYL_CLI_SIGN_IDENTITY  签名证书名；不设则自动选 Developer ID Application

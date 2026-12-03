@@ -101,6 +101,18 @@ struct Inner {
 
 type Observer = Arc<dyn Fn(&ConnectionSnapshot) + Send + Sync>;
 
+/// 连接前确保后台组件不是旧映像。抽成 trait 只为测试能注入一次失败，
+/// 生产实现就是 `HelperUpdater`。
+trait HelperRefresh: Send + Sync {
+    fn ensure_current_for_connect(&self) -> Result<(), (String, &'static str)>;
+}
+
+impl HelperRefresh for veyl_tun::helper_update::HelperUpdater {
+    fn ensure_current_for_connect(&self) -> Result<(), (String, &'static str)> {
+        veyl_tun::helper_update::HelperUpdater::ensure_current_for_connect(self)
+    }
+}
+
 pub struct ConnectionManager {
     session: Arc<TunSession>,
     http: reqwest::Client,
@@ -108,6 +120,10 @@ pub struct ConnectionManager {
     runtime: Arc<dyn RuntimeProcess>,
     /// 系统代理的备份 / 还原 / 看门狗。
     proxy: Arc<ProxyController>,
+    /// helper 构建检查；连接前用它确保后台组件不是旧映像。
+    /// 单测里为 `None` 或注入的假实现（测试进程不是 `.app`，真实现只会报
+    /// `dev_unbundled`）。
+    helper: Option<Arc<dyn HelperRefresh>>,
     /// 构建期注入的随包产物哈希；预检用。
     runtime_sha: String,
     rules_sha: String,
@@ -124,9 +140,6 @@ pub struct ConnectionManager {
     cancel: std::sync::atomic::AtomicBool,
     /// 应用正在退出。sticky：一旦置位，后续 `connect` 一律拒绝。
     closing: std::sync::atomic::AtomicBool,
-    /// 进程存活期间持有的 presence 租约。进程一消失（含被强杀）helper 会在
-    /// 宽限期后自己停掉隧道——退出钩子来不及跑时这是最后一道兜底。
-    lease: Mutex<Option<veyl_tun::backend::TunLease>>,
     /// 正在进行的 connect 数量：退出时要等它们落地，不能抢先退出把隧道留下。
     inflight: std::sync::atomic::AtomicUsize,
     observer: Mutex<Option<Observer>>,
@@ -150,6 +163,7 @@ impl ConnectionManager {
         http: reqwest::Client,
         runtime: Arc<dyn RuntimeProcess>,
         proxy: Arc<ProxyController>,
+        helper: Arc<veyl_tun::helper_update::HelperUpdater>,
     ) -> Self {
         let (runtime_sha, rules_sha) = veyl_tun::identity::try_identity()
             .map(|identity| {
@@ -164,6 +178,7 @@ impl ConnectionManager {
             http,
             runtime,
             proxy,
+            helper: Some(helper as Arc<dyn HelperRefresh>),
             runtime_sha,
             rules_sha,
             ready_timeout: READY_TIMEOUT,
@@ -182,7 +197,6 @@ impl ConnectionManager {
             op: tokio::sync::Mutex::new(()),
             cancel: std::sync::atomic::AtomicBool::new(false),
             closing: std::sync::atomic::AtomicBool::new(false),
-            lease: Mutex::new(None),
             inflight: std::sync::atomic::AtomicUsize::new(0),
             observer: Mutex::new(None),
             traffic_task: Mutex::new(None),
@@ -204,6 +218,18 @@ impl ConnectionManager {
         )
     }
 
+    /// 测试用：注入一个「连接前刷新」实现，验证失败路径。
+    #[cfg(test)]
+    fn for_tests_with_helper(
+        session: Arc<TunSession>,
+        http: reqwest::Client,
+        helper: Arc<dyn HelperRefresh>,
+    ) -> Self {
+        let mut manager = Self::for_tests(session, http);
+        manager.helper = Some(helper);
+        manager
+    }
+
     /// 测试用：代理模式相关的协作对象可替换。
     #[cfg(test)]
     pub fn for_tests_with(
@@ -217,6 +243,7 @@ impl ConnectionManager {
             http,
             runtime,
             proxy,
+            helper: None,
             runtime_sha: "a".repeat(64),
             rules_sha: "b".repeat(64),
             ready_timeout: Duration::from_millis(400),
@@ -239,7 +266,6 @@ impl ConnectionManager {
             op: tokio::sync::Mutex::new(()),
             cancel: std::sync::atomic::AtomicBool::new(false),
             closing: std::sync::atomic::AtomicBool::new(false),
-            lease: Mutex::new(None),
             inflight: std::sync::atomic::AtomicUsize::new(0),
             observer: Mutex::new(None),
             traffic_task: Mutex::new(None),
@@ -297,21 +323,6 @@ impl ConnectionManager {
     /// 特权助手状态：设置页「关于」显示，不触发任何安装动作。
     pub fn helper_status(&self) -> veyl_tun::privilege::HelperStatus {
         self.session.helper_status()
-    }
-
-    /// 拿一条 presence 租约并持有到进程退出。失败只记一笔，不影响使用。
-    pub fn hold_presence_lease(&self) {
-        let mut slot = self.lease.lock().unwrap();
-        if slot.is_some() {
-            return;
-        }
-        match self.session.acquire_presence_lease() {
-            Ok(Some(lease)) => *slot = Some(lease),
-            Ok(None) => {}
-            Err(error) => {
-                eprintln!("veyl-cli: presence 租约没拿到（helper 未就绪或版本旧）：{error}");
-            }
-        }
     }
 
     /// 退出流程开始：拒绝新的连接，并让正在等待就绪的连接尽快收尾。
@@ -454,6 +465,20 @@ impl ConnectionManager {
             hint: error.hint.clone(),
         });
         error
+    }
+
+    /// `ensure_current_for_connect` 的失败映射：`message` 是 helper_update 给的
+    /// 人话，`reason` 是它的稳定原因码。换新失败不是网络问题，不提示换节点。
+    fn refresh_failure(&self, message: String, reason: &'static str) -> AppError {
+        let (code, why, hint) = refresh_failure_parts(reason);
+        // 进程内只请求一次管理员授权；取消后再点连接不会再弹，不能沿用
+        // helper_update 那句「可以再试一次」，否则用户会反复重连。
+        let message = if reason == "helper_admin_cancelled" {
+            "这次没有授权换新后台组件。".to_string()
+        } else {
+            message
+        };
+        self.fail_with("连接", code, message, why, hint)
     }
 
     fn emit(&self) {
@@ -707,6 +732,19 @@ impl ConnectionManager {
                         hint_for(error.code),
                     ));
                 }
+            }
+        }
+
+        // 连接前再确认一次后台组件不是旧映像：后台线程遇到旧 helper（不支持
+        // restart）只会标记「需要管理员授权」，不会自己弹框；这里给用户一次
+        // 授权换新的机会，换不了就让本次连接失败，避免用旧 helper 接管流量。
+        if let Some(helper) = self.helper.clone() {
+            let refreshed =
+                tauri::async_runtime::spawn_blocking(move || helper.ensure_current_for_connect())
+                    .await
+                    .map_err(|error| AppError::internal(format!("检查后台组件线程异常：{error}")))?;
+            if let Err((message, reason)) = refreshed {
+                return Err(self.refresh_failure(message, reason));
             }
         }
 
@@ -1829,6 +1867,45 @@ fn user_reason(code: TunErrorCode) -> &'static str {
     }
 }
 
+/// helper 换新失败的原因码 → 界面码 / 人话原因 / 下一步。
+///
+/// 全部是不涉及节点的问题：换节点救不了，hint 里不出现「节点」。
+fn refresh_failure_parts(reason: &str) -> (&'static str, &'static str, &'static str) {
+    match reason {
+        "tun_denied" => (
+            "TUN_DENIED",
+            "后台助手还没有被系统允许。",
+            hint_for(TunErrorCode::TunDenied),
+        ),
+        "helper_busy" => ("HELPER_MISSING", "后台组件正在准备。", "过几秒再连接一次。"),
+        "helper_admin_cancelled" => (
+            "HELPER_MISSING",
+            "进程内只会请求一次管理员授权，取消后不会再次弹窗。",
+            "重启应用后再连接，并在系统弹窗里允许换新后台组件。",
+        ),
+        "dev_unbundled" => (
+            "HELPER_MISSING",
+            "当前进程不是打包后的应用。",
+            "用打包后的应用运行；开发进程系统不认后台助手。",
+        ),
+        "helper_file_invalid" => (
+            "HELPER_MISSING",
+            "后台组件文件没有通过验签。",
+            "重新安装完整安装包。",
+        ),
+        "helper_start_failed" => (
+            "HELPER_INSTALL_FAILED",
+            "后台组件换新后没有启动起来。",
+            "重新连接一次；仍然不行就重启系统或重新安装应用。",
+        ),
+        _ => (
+            "HELPER_MISSING",
+            "后台组件需要先换新。",
+            "重新连接一次；仍然不行就重新安装应用。",
+        ),
+    }
+}
+
 fn hint_for(code: TunErrorCode) -> &'static str {
     match code {
         TunErrorCode::TunDenied => "到「系统设置 → 通用 → 登录项」里允许本应用的后台项，然后再连一次。",
@@ -2242,6 +2319,41 @@ mod tests {
         let session = Arc::new(TunSession::with_backend(backend, "fake"));
         let _ = clash;
         ConnectionManager::for_tests(session, reqwest::Client::new())
+    }
+
+    struct FailingRefresh(&'static str);
+
+    impl HelperRefresh for FailingRefresh {
+        fn ensure_current_for_connect(&self) -> Result<(), (String, &'static str)> {
+            Err(("后台组件换新后没有启动起来。".into(), self.0))
+        }
+    }
+
+    /// helper 换新失败时不能让这次连接进入 start。
+    #[tokio::test]
+    async fn a_helper_refresh_failure_never_reaches_start() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let session = Arc::new(TunSession::with_backend(backend.clone(), "fake"));
+        let manager = ConnectionManager::for_tests_with_helper(
+            session,
+            reqwest::Client::new(),
+            Arc::new(FailingRefresh("helper_start_failed")),
+        );
+
+        let error = manager.connect(&profile(), &raw_config()).await.unwrap_err();
+        assert_eq!(error.code, "HELPER_INSTALL_FAILED");
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0, "不能进入 start");
+        assert!(!error.hint.contains("节点"));
+    }
+
+    /// 取消管理员授权后进程内不会再弹，提示必须让用户重启应用而不是反复重连。
+    #[test]
+    fn a_cancelled_admin_prompt_asks_for_an_app_restart() {
+        let (_, why, hint) = refresh_failure_parts("helper_admin_cancelled");
+        assert!(hint.contains("重启应用"), "{hint}");
+        assert!(!hint.contains("重新连接一次"), "{hint}");
+        assert!(!why.is_empty());
     }
 
     #[tokio::test]
@@ -2992,6 +3104,35 @@ mod tests {
     fn the_selector_is_the_final_outbound_when_it_is_one() {
         let config: Value = serde_json::from_str(&raw_config()).unwrap();
         assert_eq!(selector_of(&config).as_deref(), Some("proxy"));
+    }
+
+    /// helper 换新失败不提示换节点：原因码 → 稳定界面码，hint 里没有「节点」。
+    #[test]
+    fn helper_refresh_failures_never_point_at_nodes() {
+        for reason in [
+            "tun_denied",
+            "helper_busy",
+            "helper_admin_cancelled",
+            "dev_unbundled",
+            "helper_file_invalid",
+            "helper_start_failed",
+            "helper_missing",
+            "helper_unavailable",
+            "unsupported_platform",
+        ] {
+            let (code, why, hint) = refresh_failure_parts(reason);
+            assert!(
+                ["TUN_DENIED", "HELPER_MISSING", "HELPER_INSTALL_FAILED"].contains(&code),
+                "{reason} → {code}"
+            );
+            assert!(!why.is_empty(), "{reason}");
+            assert!(!hint.contains("节点"), "{reason} → {hint}");
+        }
+        assert_eq!(refresh_failure_parts("tun_denied").0, "TUN_DENIED");
+        assert_eq!(
+            refresh_failure_parts("helper_start_failed").0,
+            "HELPER_INSTALL_FAILED"
+        );
     }
 
     /// 提示要落在用户真能做的动作上：装的东西不对就别让人去换节点，配置本身被拒就
