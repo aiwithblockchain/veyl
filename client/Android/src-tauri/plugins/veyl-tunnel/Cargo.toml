@@ -1,0 +1,17 @@
+[package]
+name = "tauri-plugin-veyl-tunnel"
+version = "0.1.0"
+description = "Veyl Android 隧道插件"
+authors = ["Veyl"]
+edition = "2021"
+rust-version = "1.92"
+links = "tauri-plugin-veyl-tunnel"
+
+[lib]
+name = "tauri_plugin_veyl_tunnel"
+
+[build-dependencies]
+tauri-plugin = { version = "=2.8.0", features = ["build"] }
+
+[dependencies]
+tauri = { version = "=2.13.0", features = [] }

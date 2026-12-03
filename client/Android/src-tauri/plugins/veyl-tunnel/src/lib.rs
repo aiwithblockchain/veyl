@@ -1,0 +1,56 @@
+use tauri::{
+    plugin::{Builder, TauriPlugin},
+    Runtime,
+};
+
+#[cfg(target_os = "android")]
+use tauri::plugin::PluginHandle;
+
+#[cfg(target_os = "android")]
+const PLUGIN_IDENTIFIER: &str = "xyz.dessage.veyl.tunnel";
+
+/// 插件句柄。Android 上持有通往 Kotlin `VeylTunnelPlugin` 的通道。
+pub struct VeylTunnel<R: Runtime> {
+    #[cfg(target_os = "android")]
+    handle: PluginHandle<R>,
+    #[cfg(not(target_os = "android"))]
+    marker: std::marker::PhantomData<R>,
+}
+
+#[tauri::command]
+fn ping<R: Runtime>(tunnel: tauri::State<'_, VeylTunnel<R>>) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        tunnel
+            .handle
+            .run_mobile_plugin::<String>("ping", ())
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = tunnel;
+        Err("veyl-tunnel: ping 仅支持 Android".to_string())
+    }
+}
+
+pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    Builder::<R>::new("veyl-tunnel")
+        .invoke_handler(tauri::generate_handler![ping])
+        .setup(|app, api| {
+            use tauri::Manager;
+            #[cfg(target_os = "android")]
+            {
+                let handle = api.register_android_plugin(PLUGIN_IDENTIFIER, "VeylTunnelPlugin")?;
+                app.manage(VeylTunnel { handle });
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = api;
+                app.manage(VeylTunnel {
+                    marker: std::marker::PhantomData,
+                });
+            }
+            Ok(())
+        })
+        .build()
+}
