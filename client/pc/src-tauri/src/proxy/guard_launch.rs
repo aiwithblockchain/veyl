@@ -64,11 +64,18 @@ pub fn ensure_running(_data_dir: &Path) -> Result<(), String> {
 
     remove_legacy_launch_agent();
 
-    ensure_agent_registered(
-        || agent::ensure_registered(PLIST_NAME),
-        job_loaded,
-        || agent::unregister(PLIST_NAME),
-    )?;
+    let status = agent::ensure_registered_loaded(PLIST_NAME)
+        .map_err(|error| format!("代理看门狗注册失败：{error}"))?;
+    match status {
+        HelperStatus::Enabled => {}
+        HelperStatus::RequiresApproval => return Err(approval_pending()),
+        other => {
+            return Err(format!(
+                "代理看门狗注册后仍不可用（{}）",
+                other.as_str()
+            ))
+        }
+    }
 
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let output = Command::new("/bin/launchctl")
@@ -86,40 +93,6 @@ pub fn ensure_running(_data_dir: &Path) -> Result<(), String> {
 
 fn approval_pending() -> String {
     "代理崩溃恢复还在等系统批准；在「系统设置 › 登录项与扩展」里允许 veyl-cli".to_string()
-}
-
-/// 确保 BTM 注册与实际 launchd job 一致。
-///
-/// `SMAppService.status()` 会报 `Enabled`，但 launchd 里可能根本没有这个 job：
-/// 旧版 raw LaunchAgent 用同一个 label，BTM 的旧记录还在，覆盖安装后又没有
-/// 真正登记包内 plist。真机 2026-12-03：迁移后 `launchctl print` / `kickstart`
-/// 都报 `Could not find service "com.veyl.cli.proxyguard"`。
-///
-/// 所以 `Enabled` 之后还要确认 job 真的加载；没加载就注销再注册**一次**，不循环。
-fn ensure_agent_registered(
-    register: impl Fn() -> Result<HelperStatus, String>,
-    job_loaded: impl Fn() -> bool,
-    unregister: impl Fn() -> Result<(), String>,
-) -> Result<(), String> {
-    match register()? {
-        HelperStatus::Enabled if job_loaded() => Ok(()),
-        HelperStatus::Enabled => {
-            // BTM 说启用、launchd 里没有 job：旧记录残留，注销后重新登记。
-            if let Err(error) = unregister() {
-                log::warn!("修复代理看门狗注册时注销失败（继续注册）：{error}");
-            }
-            match register()? {
-                HelperStatus::Enabled if job_loaded() => Ok(()),
-                HelperStatus::Enabled => {
-                    Err("重新注册后 launchd 里仍然没有代理看门狗任务".into())
-                }
-                HelperStatus::RequiresApproval => Err(approval_pending()),
-                other => Err(format!("代理看门狗注册后仍不可用（{}）", other.as_str())),
-            }
-        }
-        HelperStatus::RequiresApproval => Err(approval_pending()),
-        other => Err(format!("代理看门狗注册后仍不可用（{}）", other.as_str())),
-    }
 }
 
 /// 旧版任务（用户级 LaunchAgent，运行时写入）会和新 agent 并存，
@@ -185,16 +158,7 @@ fn should_bootout(
 }
 
 fn job_loaded() -> bool {
-    use std::process::Command;
-
-    Command::new("/bin/launchctl")
-        .args([
-            "print",
-            &format!("gui/{}/{LABEL}", unsafe { libc::getuid() }),
-        ])
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
+    veyl_tun::privilege::agent::is_loaded(PLIST_NAME)
 }
 
 /// 旧看门狗可能作为孤儿进程活着：job 被 bootout 后进程还在，仍握着单实例锁。
@@ -264,104 +228,12 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // BTM 注册与 launchd job 不一致
+    // 提示文案
     // -----------------------------------------------------------------------
 
-    /// 真机：status=Enabled 但 launchd 没有 job（旧 label 的 BTM 记录残留）。
-    /// 必须注销再注册一次；修复后 job 出现即通过。
+    /// 待批准时要把用户引到系统设置，否则他只会看到「注册失败」。
     #[test]
-    fn an_enabled_status_without_a_job_is_repaired_once() {
-        use std::cell::Cell;
-
-        let registers = Cell::new(0);
-        let unregisters = Cell::new(0);
-        let job_checks = Cell::new(0);
-        let result = ensure_agent_registered(
-            || {
-                registers.set(registers.get() + 1);
-                Ok(HelperStatus::Enabled)
-            },
-            || {
-                job_checks.set(job_checks.get() + 1);
-                job_checks.get() > 1
-            },
-            || {
-                unregisters.set(unregisters.get() + 1);
-                Ok(())
-            },
-        );
-        assert!(result.is_ok());
-        assert_eq!(registers.get(), 2, "只修复一次");
-        assert_eq!(unregisters.get(), 1);
-    }
-
-    /// job 已加载时不要多此一举注销：正常的第二次 enable 不该打断看门狗。
-    #[test]
-    fn an_enabled_status_with_a_loaded_job_does_not_reregister() {
-        use std::cell::Cell;
-
-        let registers = Cell::new(0);
-        let result = ensure_agent_registered(
-            || {
-                registers.set(registers.get() + 1);
-                Ok(HelperStatus::Enabled)
-            },
-            || true,
-            || panic!("job 已加载时不该注销"),
-        );
-        assert!(result.is_ok());
-        assert_eq!(registers.get(), 1);
-    }
-
-    /// 修复后仍然没有 job：明确报错，不再循环。
-    #[test]
-    fn a_repair_that_still_has_no_job_is_reported() {
-        use std::cell::Cell;
-
-        let registers = Cell::new(0);
-        let result = ensure_agent_registered(
-            || {
-                registers.set(registers.get() + 1);
-                Ok(HelperStatus::Enabled)
-            },
-            || false,
-            || Ok(()),
-        );
-        let error = result.unwrap_err();
-        assert!(error.contains("仍然没有"), "{error}");
-        assert_eq!(registers.get(), 2, "最多注册两次");
-    }
-
-    /// 注销报错不拦第二次注册：BTM 的旧记录本来就不完整。
-    #[test]
-    fn a_failed_unregister_does_not_block_the_repair() {
-        use std::cell::Cell;
-
-        let registers = Cell::new(0);
-        let job_checks = Cell::new(0);
-        let result = ensure_agent_registered(
-            || {
-                registers.set(registers.get() + 1);
-                Ok(HelperStatus::Enabled)
-            },
-            || {
-                job_checks.set(job_checks.get() + 1);
-                job_checks.get() > 1
-            },
-            || Err("Job not found".into()),
-        );
-        assert!(result.is_ok());
-        assert_eq!(registers.get(), 2);
-    }
-
-    /// 待批准直接给出登录项提示，不尝试注销或 kickstart。
-    #[test]
-    fn an_unapproved_registration_is_reported() {
-        let result = ensure_agent_registered(
-            || Ok(HelperStatus::RequiresApproval),
-            || panic!("待批准时不该查 job"),
-            || panic!("待批准时不该注销"),
-        );
-        assert!(result.unwrap_err().contains("系统设置"));
+    fn the_approval_message_points_at_system_settings() {
+        assert!(approval_pending().contains("系统设置"));
     }
 }

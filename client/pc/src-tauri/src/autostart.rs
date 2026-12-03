@@ -15,6 +15,8 @@
 use std::path::{Path, PathBuf};
 
 use tauri::AppHandle;
+#[cfg(target_os = "macos")]
+use veyl_tun::privilege::HelperStatus;
 
 /// 新 agent 的包内 plist 名。
 #[cfg(target_os = "macos")]
@@ -61,18 +63,18 @@ fn login_launch_from(
 
 /// 开机自启是否开着。
 ///
-/// 新 agent 的 `Enabled` / `RequiresApproval` 都算开：用户已经开启，
-/// 待批准时系统设置里还有一条待允许的项。旧版登录项文件还在也算开，
+/// `RequiresApproval` 算开：用户已经开启，系统设置里还有一条待允许的项。
+/// `Enabled` 还要 launchd 里真有 job——真机见过 BTM 报 `Enabled` 而 launchd
+/// 里没有任务的残留状态，那种状态登录时不会启动。旧版登录项文件还在也算开，
 /// 启动时的 `repair` 会把它迁到新 agent。
 pub fn is_enabled(app: &AppHandle) -> bool {
     #[cfg(target_os = "macos")]
     {
-        use veyl_tun::privilege::{agent, HelperStatus};
+        use veyl_tun::privilege::agent;
 
-        if matches!(
-            agent::status(PLIST_NAME),
-            HelperStatus::Enabled | HelperStatus::RequiresApproval
-        ) {
+        if registration_counts_as_enabled(agent::status(PLIST_NAME), || {
+            agent::is_loaded(PLIST_NAME)
+        }) {
             return true;
         }
         legacy_plist_path(app).is_some_and(|path| path.is_file())
@@ -106,12 +108,13 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
 
 /// 启动时修一次：旧版把登录项写在用户目录，升级后迁到包内 agent。
 ///
-/// 顺序是「先注册成功再删旧 plist」：注册失败就保留旧登录项，下次启动再试；
-/// 不 bootout 旧 job——如果这次就是它拉起的，bootout 会把当前 App 杀掉。
+/// 顺序是「先注册成功再删旧 plist」：注册失败或 job 没被 launchd 加载就保留
+/// 旧登录项，下次启动再试；不 bootout 旧 job——如果这次就是它拉起的，
+/// bootout 会把当前 App 杀掉。
 pub fn repair(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
-        use veyl_tun::privilege::{agent, HelperStatus};
+        use veyl_tun::privilege::agent;
 
         let Some(path) = legacy_plist_path(app) else {
             return;
@@ -119,8 +122,8 @@ pub fn repair(app: &AppHandle) {
         if !path.is_file() {
             return;
         }
-        match agent::ensure_registered(PLIST_NAME) {
-            Ok(HelperStatus::Enabled) => {
+        match agent::ensure_registered_loaded(PLIST_NAME) {
+            Ok(status) if migration_completed(status) => {
                 remove_legacy_plist(app);
                 log::info!("开机自启已迁移到 SMAppService agent");
             }
@@ -143,7 +146,7 @@ pub fn repair(app: &AppHandle) {
 
 #[cfg(target_os = "macos")]
 fn macos_set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
-    use veyl_tun::privilege::{agent, HelperStatus};
+    use veyl_tun::privilege::agent;
 
     if !enabled {
         let result = agent::unregister(PLIST_NAME);
@@ -151,21 +154,37 @@ fn macos_set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
         return result;
     }
 
-    let status = agent::ensure_registered(PLIST_NAME)?;
+    let status = agent::ensure_registered_loaded(PLIST_NAME)?;
     if !matches!(
         status,
         HelperStatus::Enabled | HelperStatus::RequiresApproval
     ) {
         return Err(format!("开机自启注册后仍不可用（{}）", status.as_str()));
     }
-    // 只有系统真正放行（Enabled）才删旧登录项；待批准时保留旧的，
-    // 等用户批准后的下一次启动再由 repair 收尾，期间旧登录项继续兜底。
-    if status == HelperStatus::Enabled {
+    if migration_completed(status) {
         remove_legacy_plist(app);
     } else {
         log::info!("开机自启等待系统批准，暂时保留旧登录项");
     }
     Ok(())
+}
+
+/// 注册状态是否算「自启开着」：待批准算开着（用户已开启，就差系统允许）；
+/// `Enabled` 还要 launchd 里真有 job，否则登录时不会启动。
+#[cfg(target_os = "macos")]
+fn registration_counts_as_enabled(status: HelperStatus, job_loaded: impl FnOnce() -> bool) -> bool {
+    match status {
+        HelperStatus::RequiresApproval => true,
+        HelperStatus::Enabled => job_loaded(),
+        _ => false,
+    }
+}
+
+/// 只有系统真正放行（`Enabled`，job 已确认加载）才算迁移完成、可以删旧登录项；
+/// 待批准时保留旧的，等用户批准后的下一次启动再由 `repair` 收尾，期间旧登录项兜底。
+#[cfg(target_os = "macos")]
+fn migration_completed(status: HelperStatus) -> bool {
+    status == HelperStatus::Enabled
 }
 
 /// 删旧版登录项文件，不 bootout：当前进程可能就是这个 job，bootout 会自杀。
@@ -306,5 +325,44 @@ mod tests {
             legacy_plist_path_in(Path::new("/Users/example"), "io.example.app"),
             Path::new("/Users/example/Library/LaunchAgents/io.example.app.plist")
         );
+    }
+
+    /// 真机见过 BTM 报 `Enabled` 而 launchd 里没有 job：那种残留状态登录时
+    /// 不会启动，不能当成「自启开着」。
+    #[test]
+    fn enabled_only_counts_when_launchd_has_the_job() {
+        assert!(registration_counts_as_enabled(HelperStatus::Enabled, || true));
+        assert!(!registration_counts_as_enabled(HelperStatus::Enabled, || false));
+    }
+
+    /// 待批准算开着，但不该为此去查 job：系统还没放行，job 本来就不在。
+    #[test]
+    fn pending_approval_counts_as_enabled_without_checking_the_job() {
+        assert!(registration_counts_as_enabled(
+            HelperStatus::RequiresApproval,
+            || panic!("待批准时不该查 job")
+        ));
+    }
+
+    #[test]
+    fn other_statuses_do_not_count_as_enabled() {
+        for status in [
+            HelperStatus::NotRegistered,
+            HelperStatus::NotFound,
+            HelperStatus::Unsupported,
+        ] {
+            assert!(!registration_counts_as_enabled(status, || panic!(
+                "未启用时不该查 job"
+            )));
+        }
+    }
+
+    /// 迁移只在系统真正放行后收尾：待批准时旧登录项必须留着兜底。
+    #[test]
+    fn the_legacy_plist_is_kept_until_the_agent_is_enabled() {
+        assert!(migration_completed(HelperStatus::Enabled));
+        assert!(!migration_completed(HelperStatus::RequiresApproval));
+        assert!(!migration_completed(HelperStatus::NotRegistered));
+        assert!(!migration_completed(HelperStatus::NotFound));
     }
 }
