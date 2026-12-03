@@ -24,32 +24,10 @@ const info = {
   helper_logs_dir: "/Users/x/.veyl-cli/helper-logs",
 };
 
-const files = [
-  {
-    source: "singbox" as const,
-    name: "sing-box.log",
-    size: 2048,
-    modified: 1_764_500_000_000,
-  },
-  {
-    source: "helper" as const,
-    name: "helper.log",
-    size: 1024,
-    modified: 1_764_400_000_000,
-  },
-  {
-    source: "app" as const,
-    name: "app-2026-11-30.log",
-    size: 512,
-    modified: 1_764_300_000_000,
-  },
-];
-
 function mockBackend(
   overrides: { helperStatus?: string; autostart?: boolean; autoConnect?: boolean } = {},
 ) {
-  invokeMock.mockImplementation(async (command: string, rawArgs?: unknown) => {
-    const args = rawArgs as Record<string, unknown> | undefined;
+  invokeMock.mockImplementation(async (command: string) => {
     switch (command) {
       case "settings_get":
         return {
@@ -63,12 +41,6 @@ function mockBackend(
       case "settings_set_auto_connect":
         return undefined;
       case "settings_open_login_items":
-        return undefined;
-      case "logs_list":
-        return files;
-      case "logs_tail":
-        return [`${String(args?.name)} 的第一行`, "第二行"];
-      case "logs_open_folder":
         return undefined;
       default:
         throw new Error(`unexpected command ${command}`);
@@ -120,78 +92,6 @@ describe("设置页", () => {
       expect(invokeMock).toHaveBeenCalledWith("settings_set_auto_connect", {
         enabled: false,
       });
-    });
-  });
-
-  it("列着日志但不替用户选中任何一份", async () => {
-    mockBackend();
-    render(<Settings />);
-
-    // 内核日志里有节点服务器地址，进设置页就把它贴出来不合适：先只列文件名。
-    expect(
-      await screen.findByRole("button", { name: /sing-box\.log/ }),
-    ).toBeTruthy();
-    expect(screen.queryByLabelText("日志内容")).toBeNull();
-    expect(screen.getByText("选一份日志看内容。")).toBeTruthy();
-    expect(screen.queryByText(/会记录节点服务器地址/)).toBeNull();
-    expect(invokeMock).not.toHaveBeenCalledWith("logs_tail", expect.anything());
-  });
-
-  it("点一份日志才读取并显示内容", async () => {
-    mockBackend();
-    render(<Settings />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /sing-box\.log/ }));
-    const view = (await screen.findByLabelText("日志内容")) as HTMLElement;
-    expect(view.textContent).toContain("sing-box.log 的第一行");
-    expect(invokeMock).toHaveBeenCalledWith("logs_tail", {
-      source: "singbox",
-      name: "sing-box.log",
-      lines: undefined,
-    });
-  });
-
-  it("切到另一份日志会重新读取", async () => {
-    mockBackend();
-    render(<Settings />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /helper\.log/ }));
-    await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith("logs_tail", {
-        source: "helper",
-        name: "helper.log",
-        lines: undefined,
-      });
-    });
-    const view = await screen.findByLabelText("日志内容");
-    expect(view.textContent).toContain("helper.log 的第一行");
-  });
-
-  it("从「查看日志」进来时预先选中 sing-box 日志", async () => {
-    mockBackend();
-    render(<Settings focusLogs />);
-    const view = await screen.findByLabelText("日志内容");
-    expect(view.textContent).toContain("sing-box.log 的第一行");
-    expect(invokeMock).toHaveBeenCalledWith("logs_tail", {
-      source: "singbox",
-      name: "sing-box.log",
-      lines: undefined,
-    });
-  });
-
-  it("选中内核日志时提示里面含节点地址与连接目标", async () => {
-    mockBackend();
-    render(<Settings />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /sing-box\.log/ }));
-    await screen.findByLabelText("日志内容");
-    expect(screen.getByText(/会记录节点服务器地址和连接目标/)).toBeTruthy();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: /app-2026-11-30\.log/ }),
-    );
-    await waitFor(() => {
-      expect(screen.queryByText(/会记录节点服务器地址和连接目标/)).toBeNull();
     });
   });
 

@@ -59,7 +59,6 @@ export default function App() {
   const [loadError, setLoadError] = useState<CommandError | null>(null);
   const [importing, setImporting] = useState(false);
   const [view, setView] = useState<"config" | "settings">("config");
-  const [focusLogs, setFocusLogs] = useState(false);
   /** 后台助手被系统拦下时弹的引导框。 */
   const [helperGuideOpen, setHelperGuideOpen] = useState(false);
   // 打开导入弹层的那个按钮：关闭（Esc / 取消 / 导入成功）后把焦点还回去。
@@ -341,10 +340,7 @@ export default function App() {
         onDelete={(id) => void remove(id)}
         busy={busy}
         settingsActive={view === "settings"}
-        onOpenSettings={() => {
-          setFocusLogs(false);
-          setView("settings");
-        }}
+        onOpenSettings={() => setView("settings")}
       />
 
       <main className="main">
@@ -352,7 +348,7 @@ export default function App() {
           <div className="settings-page">
             {/* 托盘触发的失败在设置页也要看得见，不能只挂在配置视图上。 */}
             <ErrorNote error={error} />
-            <Settings focusLogs={focusLogs} connection={connection} />
+            <Settings connection={connection} />
           </div>
         ) : (
           <div className="page">
