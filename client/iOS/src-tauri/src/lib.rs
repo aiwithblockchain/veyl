@@ -13,8 +13,8 @@ use crate::store::Store;
 use crate::secrets::UnsupportedSecretStore;
 
 // `models` / `subscription_url` / `fetch` / `store` / `assemble` / `secrets` / `tunnel`
-// 已移到 crates/veyl-client-core；同名文件只做转发，模块路径与 mod 声明保持不变。
-// 其余模块仍在本 crate。
+// / `service` 已移到 crates/veyl-client-core；同名文件只做转发，模块路径与 mod
+// 声明保持不变。`mobile` 只剩 iOS 的 Tauri 桥，其余模块仍在本 crate。
 pub mod assemble;
 pub mod commands;
 pub mod fetch;
@@ -58,12 +58,12 @@ pub fn run() {
                 let (status_tx, status_rx) = tokio::sync::mpsc::unbounded_channel();
                 let (speed_tx, speed_rx) = tokio::sync::mpsc::unbounded_channel();
                 (
-                    Arc::new(crate::mobile::MobileTunnelHost::new(
+                    Arc::new(veyl_client_core::bridge::MobileTunnelHost::new(
                         bridge.clone(),
                         status_tx,
                         speed_tx,
                     )),
-                    Arc::new(crate::mobile::MobileSecretStore::new(bridge)),
+                    Arc::new(veyl_client_core::bridge::MobileSecretStore::new(bridge)),
                     Some(status_rx),
                     Some(speed_rx),
                 )

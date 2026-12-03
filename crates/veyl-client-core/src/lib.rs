@@ -5,9 +5,11 @@
 //! `cfg(target_os)`；Unix 权限位用 `cfg(unix)`（Android / iOS 都是 Unix）。
 
 pub mod assemble;
+pub mod bridge;
 pub mod fetch;
 pub mod models;
 pub mod secrets;
+pub mod service;
 pub mod store;
 pub mod subscription_url;
 pub mod tunnel;

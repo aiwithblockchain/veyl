@@ -5,14 +5,17 @@ name = "veyl-client-core"
 version = "0.1.0"
 description = "Veyl 移动端客户端核心：订阅解析、拉取与共享模型（iOS / Android）"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.92"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# bridge 用 tauri::ipc::Channel 把宿主状态推回 Rust；core 不依赖任何插件 crate。
+tauri = { version = "2", features = [] }
 thiserror = "2"
-# tunnel 的状态机用 tokio::sync::Mutex 串行化操作，超时/轮询用 tokio::time。
-tokio = { version = "1", features = ["sync", "time"] }
+# tunnel 的状态机用 tokio::sync::Mutex 串行化操作，超时/轮询用 tokio::time；
+# bridge 用 spawn_blocking 包同步的插件调用。
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 # 与 iOS / PC 同一套 rustls，关掉默认特性避免拉 native-tls/OpenSSL。
