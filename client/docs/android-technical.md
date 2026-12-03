@@ -122,7 +122,7 @@ crates/veyl-client-core/
   src/                      从 client/iOS/src-tauri/src 抽出的平台无关业务模块 + Tauri 移动桥
 ```
 
-> `client/iOS/src-tauri/src` 抽出后保留同名模块作为 `pub use veyl_client_core::…` 的转发层，保证 iOS 现有 `crate::tunnel::…` 引用不变；抽取批次的**唯一已知差异是 UA 版本号**（`veyl-ios/1.0.2` → `0.1.0`），P0-4 由 App 注入 UA 并补测试钉住 iOS 恢复原文；其余行为不变（[`android-plan.md`](android-plan.md) P0）。
+> `client/iOS/src-tauri/src` 抽出后保留同名模块作为 `pub use veyl_client_core::…` 的转发层，保证 iOS 现有 `crate::tunnel::…` 引用不变；抽取批次**唯一的临时差异是 UA 版本号**（`veyl-ios/1.0.2` → `0.1.0`），P0-4b 已改为由 App 注入 UA（iOS 仍传 `veyl-ios/1.0.2`），核心只保证原样透传并由 verbatim 测试覆盖；P0-5 起选择器 tag 也由各端传入（iOS 仍是 `veyl-ios-local`）；其余行为不变（[`android-plan.md`](android-plan.md) P0）。
 
 ### 3.2 标识与平台参数
 
