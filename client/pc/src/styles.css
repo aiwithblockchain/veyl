@@ -430,10 +430,6 @@ input {
   background: var(--red);
 }
 
-.dot--unauthorized {
-  background: var(--amber);
-}
-
 .dot--never {
   background: var(--ink-3);
 }
@@ -677,12 +673,6 @@ input {
 
 .nodes__ms.is-bad {
   color: var(--red);
-}
-
-.footnote {
-  margin-top: 32px;
-  font-size: 12px;
-  color: var(--ink-3);
 }
 
 /* ---- 弹层 ---- */
