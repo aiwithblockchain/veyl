@@ -15,6 +15,9 @@ CLI_TEAM_ID="${VEYL_TEAM_ID:-2XYK8RBB6M}"
 CLI_HELPER_NAME="veyl-cli-helper"
 CLI_GUARD_NAME="veyl-cli-proxy-guard"
 CLI_PLIST_NAME="com.veyl.cli.helper.plist"
+# 代理看门狗的用户级 LaunchAgent：放包内、由 SMAppService.agent 注册，
+# 系统设置里才显示 veyl-cli 而不是签名主体。
+CLI_GUARD_PLIST_NAME="com.veyl.cli.proxyguard.plist"
 CLI_REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 CLI_RESOURCES="$ROOT/src-tauri/resources"
 CLI_RUNTIME="$CLI_RESOURCES/runtime/sing-box"
@@ -125,7 +128,7 @@ prepare_tun_artifacts() {
   }
 }
 
-# 2) 把 helper、代理看门狗、LaunchDaemon plist 与 runtime 放进 .app。
+# 2) 把 helper、代理看门狗、LaunchDaemon/LaunchAgent plist 与 runtime 放进 .app。
 assemble_tun_bundle() {
   local app="$1" helper="$2" guard="$3"
   [ -x "$helper" ] || {
@@ -140,8 +143,14 @@ assemble_tun_bundle() {
     tun_note "错误：缺少 LaunchDaemon plist"
     return 1
   }
+  [ -f "$CLI_RESOURCES/launchd/$CLI_GUARD_PLIST_NAME" ] || {
+    tun_note "错误：缺少代理看门狗的 LaunchAgent plist"
+    return 1
+  }
 
-  mkdir -p "$app/Contents/Library/LaunchDaemons" "$app/Contents/Resources/runtime"
+  mkdir -p "$app/Contents/Library/LaunchDaemons" \
+    "$app/Contents/Library/LaunchAgents" \
+    "$app/Contents/Resources/runtime"
   install -m 755 "$helper" "$app/Contents/MacOS/$CLI_HELPER_NAME" || return 1
   install -m 755 "$guard" "$app/Contents/MacOS/$CLI_GUARD_NAME" || return 1
   # Tauri 会把工程里所有 [[bin]] 都拷进 Contents/MacOS。veyl-cli-service 是 Windows 专用
@@ -149,6 +158,8 @@ assemble_tun_bundle() {
   rm -f "$app/Contents/MacOS/veyl-cli-service"
   install -m 644 "$CLI_RESOURCES/launchd/$CLI_PLIST_NAME" \
     "$app/Contents/Library/LaunchDaemons/$CLI_PLIST_NAME" || return 1
+  install -m 644 "$CLI_RESOURCES/launchd/$CLI_GUARD_PLIST_NAME" \
+    "$app/Contents/Library/LaunchAgents/$CLI_GUARD_PLIST_NAME" || return 1
   install -m 755 "$CLI_RUNTIME" "$app/Contents/Resources/runtime/sing-box" || return 1
 
   cmp -s "$CLI_RUNTIME" "$app/Contents/Resources/runtime/sing-box" || {
@@ -159,7 +170,7 @@ assemble_tun_bundle() {
     tun_note "错误：包里没有规则归档（检查 tauri.conf.json 的 bundle.resources）"
     return 1
   }
-  tun_note "已装入 helper、代理看门狗、LaunchDaemon 与随包运行时"
+  tun_note "已装入 helper、代理看门狗、LaunchDaemon/LaunchAgent 与随包运行时"
 }
 
 # 3) 先签嵌套 Mach-O、再签 .app，不用 --deep（--deep 会重签 runtime、废掉哈希）。
