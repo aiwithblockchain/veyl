@@ -9,6 +9,8 @@ import { readReferralConfig } from "../src/referral";
 const WRANGLER = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
 const ZH = readFileSync(new URL("../../../src/i18n/zh.ts", import.meta.url), "utf8");
 const EN = readFileSync(new URL("../../../src/i18n/en.ts", import.meta.url), "utf8");
+const SITE_ZH = readFileSync(new URL("../../edge/public/index.html", import.meta.url), "utf8");
+const SITE_EN = readFileSync(new URL("../../edge/public/en/index.html", import.meta.url), "utf8");
 
 function wranglerCents(name: string): string[] {
   const pattern = new RegExp(`"${name}"\\s*:\\s*"(\\d+)"`, "g");
@@ -56,6 +58,28 @@ describe("推荐奖励配置守卫", () => {
       expect(Number(dialogHint[0]) * 100, lang).toBe(Number(refereeCents));
       expect(Number(ownHint[0]) * 100, lang).toBe(Number(referrerCents));
       expect(Number(ownHint[1]) * 100, lang).toBe(Number(refereeCents));
+    }
+  });
+
+  it("官网首页的邀请金额与配置分值互相钉住，方向也钉住", () => {
+    const [refereeCents] = wranglerCents("REFERRAL_REFEREE_REWARD_CENTS");
+    const [referrerCents] = wranglerCents("REFERRAL_REFERRER_REWARD_CENTS");
+    const usd = (cents: string) => `$${(Number(cents) / 100).toFixed(2)}`;
+
+    for (const [lang, source] of [
+      ["zh", SITE_ZH],
+      ["en", SITE_EN],
+    ] as const) {
+      const start = source.indexOf('id="free"');
+      expect(start, lang).toBeGreaterThanOrEqual(0);
+      const end = source.indexOf("</section>", start);
+      expect(end, lang).toBeGreaterThan(start);
+      const card = source.slice(start, end);
+
+      const referrerAt = card.indexOf(usd(referrerCents));
+      const refereeAt = card.indexOf(usd(refereeCents));
+      expect(referrerAt, lang).toBeGreaterThanOrEqual(0);
+      expect(refereeAt, lang).toBeGreaterThan(referrerAt);
     }
   });
 });

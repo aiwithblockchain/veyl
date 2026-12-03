@@ -10,7 +10,7 @@ pub fn data_dir_name() -> &'static str {
     crate::identity::data_dir_name()
 }
 
-/// 例如 `~/.veyl`。
+/// 例如 `~/.veyl` 或 `~/.veyl-dev`。
 pub fn data_dir_under(home: &Path) -> PathBuf {
     home.join(data_dir_name())
 }

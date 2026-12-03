@@ -15,7 +15,7 @@ pub fn build() -> Identity {
         helper_binary_name: defaults::HELPER_BINARY_NAME,
         helper_version: env!("CARGO_PKG_VERSION"),
         app_display_name: "Veyl",
-        data_dir_name: defaults::DATA_DIR_NAME,
+        data_dir_name: defaults::data_dir_name(),
         dns_forwarder_ip: "127.0.0.1",
         pipe_name: defaults::PIPE_NAME,
         service_name: defaults::SERVICE_NAME,

@@ -1,4 +1,4 @@
-//! 代理租约与恢复报告：`~/.veyl` 下的三个文件 + 一把存活锁。
+//! 代理租约与恢复报告：数据目录（`.veyl` 或 `.veyl-dev`）下的三个文件 + 一把存活锁。
 //!
 //! - `proxy-lease.json`：App 在 `enable()` 里、`apply()` 之前写的写穿副本；
 //! - `proxy-lease.lock`：App 全程 `flock(LOCK_EX)` 独占；进程一死内核立刻释放，
@@ -124,7 +124,7 @@ impl RecoveryReport {
     }
 }
 
-/// `~/.veyl` 下的文件布局。看门狗与 App 用同一份路径计算。
+/// 数据目录下的文件布局。看门狗与 App 用同一份路径计算。
 #[derive(Debug, Clone)]
 pub struct LeasePaths {
     dir: PathBuf,

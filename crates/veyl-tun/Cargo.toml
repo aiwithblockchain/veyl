@@ -12,6 +12,8 @@ default = []
 # 各 APP 的测试需要直接摆出连接状态（TunSession::force_*_for_test）。
 # 只由 dev-dependency 打开；正常构建与发布构建里这些方法不存在。
 test-hooks = []
+# 由主客户端透传：dev-channel 发布构建也连 dev，数据目录必须与正式包分开。
+dev-channel = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
