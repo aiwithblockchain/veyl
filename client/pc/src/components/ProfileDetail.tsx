@@ -191,10 +191,15 @@ export function ProfileDetail({
     (connection?.state === "connected" ? connection.node : null);
 
   const [openLayer, setOpenLayer] = useState<"mode" | "scope" | null>(null);
+  // 切换接管方式的就地确认：切到 Tun 会接管全部软件，已连接时切换会短暂断开。
+  const [pendingMode, setPendingMode] = useState<ConnectMode | null>(null);
   const quickRef = useRef<HTMLDivElement>(null);
+  const confirmRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const modeChipRef = useRef<HTMLButtonElement>(null);
   const scopeChipRef = useRef<HTMLButtonElement>(null);
-  const controlsDisabled = busy || connecting || disconnecting;
+  const confirming = pendingMode !== null;
+  const controlsDisabled = busy || connecting || disconnecting || confirming;
   const modeLabel =
     MODE_OPTIONS.find((option) => option.value === profile.connect_mode)?.label ??
     profile.connect_mode;
@@ -223,11 +228,38 @@ export function ProfileDetail({
     };
   }, [openLayer]);
 
+  // 确认条：焦点先落在「取消」；Esc 或点条外都取消，取消不改模式。
+  useEffect(() => {
+    if (!pendingMode) return;
+    cancelRef.current?.focus();
+    const onPointerDown = (event: MouseEvent) => {
+      const bar = confirmRef.current;
+      if (bar && !bar.contains(event.target as Node)) setPendingMode(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setPendingMode(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pendingMode]);
+
   const selectOption = (layer: "mode" | "scope", value: string) => {
     setOpenLayer(null);
     (layer === "scope" ? scopeChipRef : modeChipRef).current?.focus();
     if (layer === "mode" && value !== profile.connect_mode) {
-      onSetMode(value as ConnectMode);
+      const target = value as ConnectMode;
+      // 切到 Tun 模式接管全部软件；已连接时切换会先断开再连。两者都先就地确认，
+      // 未连接时切回 Proxy 不动当前连接，直接切。
+      if (target === "tun" || connected) {
+        setPendingMode(target);
+        return;
+      }
+      onSetMode(target);
     }
     if (layer === "scope" && value !== profile.traffic_scope) {
       onSetScope(value as TrafficScope);
@@ -379,6 +411,39 @@ export function ProfileDetail({
                   );
                 },
               )}
+            </div>
+          ) : null}
+
+          {pendingMode ? (
+            <div className="chip-confirm" ref={confirmRef}>
+              <p className="chip-confirm__text">
+                {pendingMode === "tun"
+                  ? connected
+                    ? "切到 Tun 模式？接管全部软件，会短暂断开当前连接。"
+                    : "切到 Tun 模式？接管全部软件；首次使用需要系统授权。"
+                  : "切回 Proxy 模式？会短暂断开当前连接。"}
+              </p>
+              <div className="chip-confirm__actions">
+                <button
+                  ref={cancelRef}
+                  type="button"
+                  className="chip-confirm__cancel"
+                  onClick={() => setPendingMode(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="chip-confirm__go"
+                  onClick={() => {
+                    const target = pendingMode;
+                    setPendingMode(null);
+                    if (target) onSetMode(target);
+                  }}
+                >
+                  继续
+                </button>
+              </div>
             </div>
           ) : null}
         </div>

@@ -20,13 +20,18 @@ const HELPER_LABEL: Record<SettingsInfo["helper_status"], string> = {
 
 type Props = {
   /**
+   * 回配置页。设置页是独立屏幕，只有一个出口，所以这里是必填项——左栏没有
+   * 配置行可点（还没有任何配置）时，点行回首页那条路根本不存在。
+   */
+  onBack: () => void;
+  /**
    * 当前连接快照。本机代理地址由它带进来：Proxy 模式连上之前端口还没定，
    * 所以这一段只在连上、且拿到了地址时出现。
    */
   connection?: ConnectionSnapshot | null;
 };
 
-export function Settings({ connection = null }: Props) {
+export function Settings({ onBack, connection = null }: Props) {
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<CommandError | null>(null);
@@ -82,7 +87,18 @@ export function Settings({ connection = null }: Props) {
 
   return (
     <section className="settings" aria-label="设置">
-      <h1 className="settings__title">设置</h1>
+      <div className="settings__head">
+        <button
+          type="button"
+          className="settings__back"
+          onClick={onBack}
+          aria-label="返回配置"
+        >
+          <span aria-hidden="true">←</span>
+          配置
+        </button>
+        <h1 className="settings__title">设置</h1>
+      </div>
       <ErrorNote error={error} />
 
       <div className="settings__section">
@@ -155,7 +171,7 @@ export function Settings({ connection = null }: Props) {
         </div>
       ) : null}
 
-      <div className="settings__section settings__section--divided">
+      <div className="settings__section">
         <h2 className="settings__heading">关于</h2>
         <dl className="about">
           <div className="about__row">

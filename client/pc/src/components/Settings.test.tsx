@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
+import type { ConnectionSnapshot } from "../api";
 import { Settings } from "./Settings";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -12,6 +13,12 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 
 const invokeMock = vi.mocked(invoke);
 const writeTextMock = vi.mocked(writeText);
+const onBack = vi.fn();
+
+/** 返回入口是设置页的必填项：它只有一个出口，所以夹具里统一给一个。 */
+function renderSettings(connection: ConnectionSnapshot | null = null) {
+  return render(<Settings onBack={onBack} connection={connection} />);
+}
 
 const info = {
   version: "0.1.0",
@@ -49,11 +56,19 @@ function mockBackend(
 describe("设置页", () => {
   beforeEach(() => {
     invokeMock.mockReset();
+    onBack.mockReset();
+  });
+
+  it("返回入口把出口交给调用方", async () => {
+    mockBackend();
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "返回配置" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 
   it("展示版本、标识与后台助手状态", async () => {
     mockBackend();
-    render(<Settings />);
+    renderSettings();
     expect(await screen.findByText("0.1.0")).toBeTruthy();
     expect(screen.getByText("io.example.veyl.cli")).toBeTruthy();
     expect(screen.getByText("已就绪")).toBeTruthy();
@@ -61,7 +76,7 @@ describe("设置页", () => {
 
   it("开机自启开关把选择交给后端", async () => {
     mockBackend({ autostart: false });
-    render(<Settings />);
+    renderSettings();
     const toggle = (await screen.findByRole("switch", {
       name: "开机自启",
     })) as HTMLInputElement;
@@ -79,7 +94,7 @@ describe("设置页", () => {
 
   it("启动时自动连接开关把选择交给后端", async () => {
     mockBackend({ autoConnect: true });
-    render(<Settings />);
+    renderSettings();
     const toggle = (await screen.findByRole("switch", {
       name: "启动时自动连接",
     })) as HTMLInputElement;
@@ -95,7 +110,7 @@ describe("设置页", () => {
 
   it("需要批准时给出去系统设置的入口", async () => {
     mockBackend({ helperStatus: "requires_approval" });
-    render(<Settings />);
+    renderSettings();
     const button = await screen.findByRole("button", { name: "打开登录项设置" });
     fireEvent.click(button);
     expect(invokeMock).toHaveBeenCalledWith("settings_open_login_items");
@@ -103,18 +118,14 @@ describe("设置页", () => {
 
   it("Proxy 模式连上后给出本机代理地址", () => {
     mockBackend();
-    render(
-      <Settings
-        connection={{
-          state: "connected",
-          config_id: "p1",
-          pid: 42,
-          node: null,
-          uptime_seconds: 5,
-          proxy_endpoint: "127.0.0.1:17890",
-        }}
-      />,
-    );
+    renderSettings({
+      state: "connected",
+      config_id: "p1",
+      pid: 42,
+      node: null,
+      uptime_seconds: 5,
+      proxy_endpoint: "127.0.0.1:17890",
+    });
     expect(screen.getByText("本机代理地址")).toBeTruthy();
     expect(screen.getByText("127.0.0.1:17890")).toBeTruthy();
     expect(screen.getByText(/不认系统代理的工具/)).toBeTruthy();
@@ -122,25 +133,21 @@ describe("设置页", () => {
 
   it("没有本机代理地址时整段不出现", () => {
     mockBackend();
-    render(<Settings />);
+    renderSettings();
     expect(screen.queryByText("本机代理地址")).toBeNull();
   });
 
   it("复制按钮把地址交给剪贴板，并给一句回执", async () => {
     mockBackend();
     writeTextMock.mockClear();
-    render(
-      <Settings
-        connection={{
-          state: "connected",
-          config_id: "p1",
-          pid: 42,
-          node: null,
-          uptime_seconds: 5,
-          proxy_endpoint: "127.0.0.1:17890",
-        }}
-      />,
-    );
+    renderSettings({
+      state: "connected",
+      config_id: "p1",
+      pid: 42,
+      node: null,
+      uptime_seconds: 5,
+      proxy_endpoint: "127.0.0.1:17890",
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "复制" }));
     await waitFor(() =>

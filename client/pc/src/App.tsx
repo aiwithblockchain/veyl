@@ -348,7 +348,7 @@ export default function App() {
           <div className="settings-page">
             {/* 托盘触发的失败在设置页也要看得见，不能只挂在配置视图上。 */}
             <ErrorNote error={error} />
-            <Settings connection={connection} />
+            <Settings connection={connection} onBack={() => setView("config")} />
           </div>
         ) : (
           <div className="page">

@@ -4,6 +4,21 @@
 > （`scripts/check-windows.sh` + `pwsh` 解析检查），一次都没在 Windows 上运行过。
 > 这份清单是拿到真机后要逐条过的账，不要把它读成「已完成」。
 
+## 当前实现状态（2026-12-03）
+
+Windows TUN 的**安装侧**刚刚补到位，一条真机证据都没有。这一段是给拿到机器的人用的：先验这些，再往下走。
+
+| 已实现 | 位置 | 拿到机器先验什么 |
+|---|---|---|
+| `veyl-cli-service --install` / `--uninstall` | `src-tauri\src\bin\veyl-cli-service\{main,install}.rs` | 退出码与 UAC 两种形态（同意式 / 凭据式）；服务是否按 LocalSystem + 自动启动注册并起来；`%ProgramData%\veyl-cli` 的 ACL 是否真的只剩 SYSTEM/Administrators 可写 |
+| 客户端哈希钉住值 | 同上，写 `%ProgramData%\veyl-cli\state\client.sha256` | 装完文件内容是不是 `v1 <veyl-cli.exe 的 sha256>`；换一个构建产物来连是否被拒；重新构建 App 后不重装服务是否如预期被拒 |
+| dev 装/卸脚本改为薄封装 | `scripts\windows\dev-install-service.ps1`、`dev-uninstall-service.ps1` | 装完能否连 TUN（含运行时是否就位）；卸载后服务、安装目录、数据目录是否都没了；带代理租约时卸载脚本是否拒绝继续 |
+| 规则投放 | **没有做** | 带 `rule_set` 的配置在 TUN 下必失败（见 §4），Proxy 模式不受影响 |
+
+**上面这些结论目前只到「编译期 + 语法解析」**：`scripts/check-windows.sh` 做的是交叉编译与 PowerShell 语法解析，而语法解析查不出参数名写错、未定义变量、类型不匹配（见 S5）。拿到机器之前，任何「已修好」的说法都只是代码层推理。
+
+建议顺序：§0 前提（含确认下面那几个日志路径真的落在表里写的地址）→ §1 构建与安装 → 上表前两行（`--install` 与钉住值）→ 再往后走 Proxy 与 TUN。
+
 日志位置（排障先看这几份）：
 
 **应用自 2026-12-03 起没有查看日志的界面**——设置页的日志区与连接失败处的「查看日志」入口都已去掉（`client/pc/src` 里已无日志视图，命令层也没有读日志的入口），只剩下面这些路径。排障时按这里去找文件，不要在界面里找入口。
@@ -48,12 +63,19 @@ TUN 还要装服务（管理员 PowerShell，一次即可）：
 powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-service.ps1
 ```
 
-卸载：`...\scripts\windows\dev-uninstall-service.ps1`（清服务、安装目录、代理残留与登录兜底）。
+卸载：`...\scripts\windows\dev-uninstall-service.ps1`（调 `--uninstall` 清服务、安装目录与数据目录，再清代理看门狗、家目录残留与登录兜底）。
 
-### 未签名开发环境
+装服务这一步走的就是产品路径：`--install` 把同目录 `veyl-cli.exe` 的 SHA-256 钉进
+`%ProgramData%\veyl-cli\state\client.sha256`，服务端只放行哈希一致的客户端。
 
-对端校验默认要求可验证的 Authenticode 签名。本机没有签名环境时，**两个二进制都要**
-在构建期设 `VEYL_WIN_ALLOW_UNSIGNED_DEV=1` 的 debug 构建才会放行；装完再设无效。
+### 重新构建过 App 就要重装服务
+
+通道鉴权不验签名，只比哈希：`--install` 钉住的是那一刻 `veyl-cli.exe` 的字节。服务端
+对每个连接流式计算客户端镜像的 SHA-256 并比对，不一致就断开。
+
+所以**重新构建过 `veyl-cli.exe` 之后必须重跑一次 `--install`**，否则 App 报哈希不符、
+所有 TUN 连接被拒（Proxy 模式不受影响）。`VEYL_WIN_PUBLISHER` /
+`VEYL_WIN_CERT_THUMBPRINTS` / `VEYL_WIN_ALLOW_UNSIGNED_DEV` 已不参与通道鉴权。
 
 ## 2. Proxy 模式（不需要服务，先验这条）
 
@@ -163,8 +185,9 @@ pwsh client\pc\scripts\release-windows.ps1 -DryRun
 <安装根>\resources\rules\veyl-rules-*.tar.zst
 ```
 
-> 服务注册（`New-Service`）仍走 `scripts\windows\dev-install-service.ps1`；NSIS 安装器
-> 本身**不注册服务**，正式安装器的服务注册是后续的事。
+> 服务注册走 `veyl-cli-service.exe --install`（dev 下由
+> `scripts\windows\dev-install-service.ps1` 薄封装调用）；NSIS 安装器本身
+> **不注册服务**——正式发布时由安装器装、还是由 App 首次切 TUN 时装，尚未决定。
 
 真机验收打包时的建议顺序（成本从低到高，前一步过了再走下一步）：
 

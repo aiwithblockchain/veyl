@@ -83,6 +83,10 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1
 powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-service.ps1
 ```
 
+它调 `veyl-cli-service.exe --install`，会把同目录开发版 `veyl-cli.exe` 的 SHA-256 钉进
+`%ProgramData%\veyl-cli\state\client.sha256`——服务端只放行哈希一致的客户端，所以
+**重新构建过 App 之后要再装一次**。
+
 Proxy 模式不需要服务，构建完就能用。
 
 ### 发布 DMG（macOS）
@@ -103,9 +107,9 @@ bash client/pc/scripts/release-dmg.sh
 pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <指纹>
 ```
 
-普通用户 PowerShell 即可；`-DryRun` 只打印会做什么、不校验也不构建。本机没有签名环境时用 `-AllowUnsignedDev` 走 debug 版的开发构建——它只能用来验证打包流程，**不可分发**（release 版服务会拒绝未签名客户端）。
+普通用户 PowerShell 即可；`-DryRun` 只打印会做什么、不校验也不构建。本机没有签名环境时用 `-AllowUnsignedDev` 走 debug 版的开发构建——它只能用来验证打包流程，**不可分发**（未签名且是 debug 版）。
 
-- 顺序是两段式（照主客户端 `build-msi.ps1`）：准备运行时与规则 → 构建服务与看门狗 → 暂存并签 sidecar → 构建未打包的 App → 签 App → 打 NSIS → 签安装器。**签名必须在打包之前**：安装器里的 exe 是打包那一刻的字节，事后签安装器改不了它们，而 release 版服务会对客户端做 Authenticode 校验。
+- 顺序是两段式（照主客户端 `build-msi.ps1`）：准备运行时与规则 → 构建服务与看门狗 → 暂存并签 sidecar → 构建未打包的 App → 签 App → 打 NSIS → 签安装器。**签名必须在打包之前**：安装器里的 exe 是打包那一刻的字节，事后签安装器改不了它们。这里的签名是给分发信誉用的，与 TUN 通道鉴权无关——鉴权是安装时哈希钉住。
 - 对端校验策略（`VEYL_WIN_PUBLISHER` / `VEYL_WIN_CERT_THUMBPRINTS`）两者都没有时失败关闭，连自己的客户端都拒，所以正式构建必须给。
 - 产物：`client\pc\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\veyl-cli_<版本>_x64-setup.exe`。
 
