@@ -5,6 +5,8 @@ import { useT } from "../i18n";
 
 interface Props {
   onClose: () => void;
+  /** 上层弹层（如后台助手授权引导）开着：让出焦点陷阱与 Esc，免得一次按键关两层。 */
+  trapPaused?: boolean;
   children: ReactNode;
 }
 
@@ -12,12 +14,13 @@ interface Props {
  * 窄屏下的助手浮层：和其他对话框一样是「role=dialog + aria-modal + 焦点陷阱」，
  * Esc 与点遮罩都能收起。
  */
-export function AssistantOverlay({ onClose, children }: Props) {
+export function AssistantOverlay({ onClose, trapPaused = false, children }: Props) {
   const t = useT();
   const panelRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(true, panelRef);
+  useFocusTrap(!trapPaused, panelRef);
 
   useEffect(() => {
+    if (trapPaused) return;
     const onKeyDown = (event: KeyboardEvent) => {
       // 输入法取消候选词的 Esc 不能冒到关浮层：否则草稿随 AiPanel 一起卸载。
       if (isComposingEvent(event)) return;
@@ -25,7 +28,7 @@ export function AssistantOverlay({ onClose, children }: Props) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, trapPaused]);
 
   return (
     <div

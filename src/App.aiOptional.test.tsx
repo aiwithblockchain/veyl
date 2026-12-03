@@ -539,6 +539,94 @@ describe("未配置 AI 的动作入口", () => {
     expect(screen.getByRole("main", { name: "在其它设备上使用" })).toBeTruthy();
   }, 15_000);
 
+  it("窄屏助手浮层：工具卡引导叠在上面，Esc 只关引导", async () => {
+    setWidth(1024);
+    aiConfigured = true;
+    seedSkipped();
+    localStorage.setItem("veyl.ui.panelOpen", "1");
+    localStorage.setItem("veyl.ui.panelVersion", "redesign-1");
+    render(<App />);
+    await waitForShell();
+    await waitFor(() =>
+      expect(document.querySelector(".assistant-overlay")).not.toBeNull(),
+    );
+    await waitFor(() => {
+      const el = document.querySelector<HTMLTextAreaElement>(
+        ".assistant-overlay .composer textarea",
+      );
+      expect(el).not.toBeNull();
+      expect(el?.disabled).toBe(false);
+    });
+    const composer = document.querySelector<HTMLTextAreaElement>(
+      ".assistant-overlay .composer textarea",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "改成全部流量" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledTimes(1));
+
+    const base = {
+      contract_version: CONTRACT_VERSION,
+      request_id: "req_ai_optional",
+      assistant_message_id: "asst_helper",
+      tool_call_id: "call_helper",
+      tool: "ConfigSetMode",
+      emitted_at: new Date().toISOString(),
+    };
+    act(() => {
+      (bridge as unknown as { emit: (event: unknown) => void }).emit({
+        name: AGENT_EVENTS.toolCallStart,
+        payload: {
+          ...base,
+          action: "切换到全部流量",
+          permission_level: "execute",
+          source: "agent",
+        },
+      });
+      (bridge as unknown as { emit: (event: unknown) => void }).emit({
+        name: AGENT_EVENTS.toolCallEnd,
+        payload: {
+          ...base,
+          success: true,
+          result: "需要允许后台助手。",
+          result_truncated: false,
+          error_code: null,
+          duration_ms: 30,
+          next_actions: [],
+          display: {
+            facts: [],
+            changed: null,
+            actions: [{ kind: "open_helper_guide" }],
+          },
+        },
+      });
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "去允许后台助手" }),
+    );
+    const guide = await screen.findByRole("dialog", {
+      name: "需要允许后台助手",
+    });
+    // 焦点在引导里：外层浮层的陷阱已让出，不会把它拉回去。
+    expect(guide.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "需要允许后台助手" }),
+      ).toBeNull(),
+    );
+    // 只关引导：助手浮层与面板都还在。
+    expect(document.querySelector(".assistant-overlay")).not.toBeNull();
+    expect(document.querySelector(".assistant-overlay__panel")).not.toBeNull();
+
+    // 引导关掉后，浮层的 Esc 恢复。
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(document.querySelector(".assistant-overlay")).toBeNull(),
+    );
+  }, 15_000);
+
   it("「AI 定位」被拦：弹告警，取消后不建会话、面板不展开", async () => {
     const failed: MyServer = {
       server_id: "srv_failed",

@@ -164,6 +164,7 @@ export const en: Record<MessageKey, string> = {
   "tool.changed.unknown": "Uncertain; the diagnostic log has the details",
   "tool.action.reveal": "Show in folder",
   "tool.action.compose": "Open email draft",
+  "tool.action.openHelperGuide": "Allow the background helper",
   "tool.action.copyBody": "Copy body",
   "tool.action.openFailed": "Couldn't open it. Try again.",
   "tool.action.bodyCopied": "Body copied. You can paste it into the email.",

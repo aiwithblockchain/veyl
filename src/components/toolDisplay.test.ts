@@ -371,11 +371,27 @@ describe("readToolDisplay", () => {
     ]);
   });
 
+  it("open_helper_guide 不带 report_id 也保留；未知 kind 与空 id 仍丢弃", () => {
+    const display = readToolDisplay({
+      changed: "none",
+      actions: [
+        { kind: "open_helper_guide" },
+        { kind: "reveal_report_dir" },
+        { kind: "compose_report_mail", report_id: "" },
+        { kind: "open_path" },
+      ],
+    });
+    expect(display?.actions).toEqual([{ kind: "open_helper_guide" }]);
+  });
+
   it("只有 actions 也算有效 display", () => {
     expect(
       readToolDisplay({
         actions: [{ kind: "reveal_report_dir", report_id: "rpt-1" }],
       }),
+    ).not.toBeNull();
+    expect(
+      readToolDisplay({ actions: [{ kind: "open_helper_guide" }] }),
     ).not.toBeNull();
   });
 

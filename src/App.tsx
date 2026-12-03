@@ -1782,6 +1782,11 @@ export default function App() {
   const handleDisplayAction = async (
     action: ToolDisplayAction,
   ): Promise<DisplayActionOutcome> => {
+    // 缺权限时后端不再断连：工具卡直接给入口，打开现成的授权引导。
+    if (action.kind === "open_helper_guide") {
+      openHelperGuide("mode");
+      return {};
+    }
     try {
       const result =
         action.kind === "reveal_report_dir"
@@ -3630,7 +3635,12 @@ export default function App() {
       {settingsOpen && settingsConsulting ? null : panelOpen && shell.docked ? (
         <div className="assistant-slot">{aiPanel}</div>
       ) : panelOpen ? (
-        <AssistantOverlay onClose={togglePanel}>{aiPanel}</AssistantOverlay>
+        <AssistantOverlay
+          onClose={togglePanel}
+          trapPaused={helperGuideOpen}
+        >
+          {aiPanel}
+        </AssistantOverlay>
       ) : (
         <AssistantTab
           unread={aiUnread}

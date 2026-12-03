@@ -462,6 +462,23 @@ impl VpnToolServices for FakeServices {
                 },
             ));
         }
+        // 模拟「确认后才发现后台助手没准备好」：不停连接、不写库。
+        if let Some(reason) = self.data.get("mode_error").and_then(Value::as_str) {
+            return Err(anyhow::Error::new(
+                crate::tools::services::ServiceError {
+                    code: "PRECONDITION_FAILED".into(),
+                    message: "接管全部流量需要先允许 Veyl 的后台助手；这次没有改动连接".into(),
+                    retryable: false,
+                    details: Some(json!({
+                        "reason": reason,
+                        "changed": false,
+                        "connected": true,
+                        "mode": mode,
+                        "previous_mode": "system_proxy",
+                    })),
+                },
+            ));
+        }
         Ok(self.data.clone())
     }
     async fn route_targets_set(
@@ -639,7 +656,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.56.0",
+                env["contract_version"], "3.57.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -1062,6 +1079,45 @@ async fn config_set_mode_confirmed_reaches_the_service() {
         rec.take().last().map(String::as_str),
         Some("config_set_mode(Some(\"cfg_1\"),tun,true)"),
         "{env}"
+    );
+
+    crate::tools::policy::clear_current_request(SESSION);
+    crate::agent::questions::cleanup_request(SESSION, REQUEST);
+}
+
+/// 确认后才发现在等后台助手授权：失败结果要带「打开引导」的动作。
+#[tokio::test]
+async fn config_set_mode_helper_not_ready_offers_the_guide() {
+    let mut data = mode_service_data();
+    data["mode_error"] = json!("helper_requires_approval");
+    let (svc, rec) = FakeServices::with_data(data);
+    let all = tools(svc);
+    const SESSION: &str = "boundary-mode-helper";
+    const REQUEST: &str = "req_mode_helper";
+    crate::tools::policy::set_current_request(SESSION, REQUEST);
+
+    let mut ctx = context();
+    ctx.session_id = SESSION.to_string();
+    let (result, ()) = tokio::join!(
+        tool(&all, "ConfigSetMode").execute(json!({ "mode": "tun" }), &ctx),
+        answer_when_asked(SESSION, "切换"),
+    );
+    let env = envelope(&result);
+    assert!(result.is_error, "{env}");
+    assert_eq!(
+        env["error"]["details"]["reason"], "helper_requires_approval",
+        "{env}"
+    );
+    assert_eq!(
+        rec.take().last().map(String::as_str),
+        Some("config_set_mode(Some(\"cfg_1\"),tun,true)"),
+        "确认后应当带着确认再调一次服务层"
+    );
+    let outcome = crate::tools::envelope::take_outcome(SESSION, "ConfigSetMode")
+        .expect("工具结果应当已登记");
+    assert_eq!(
+        outcome.display.actions,
+        vec![crate::tools::DisplayAction::OpenHelperGuide]
     );
 
     crate::tools::policy::clear_current_request(SESSION);

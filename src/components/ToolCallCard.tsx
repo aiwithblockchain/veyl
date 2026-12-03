@@ -92,19 +92,24 @@ export function ToolCallCard({
     );
   };
 
-  const actionButton = (action: ToolDisplayAction) => (
-    <button
-      key={`${action.kind}-${action.reportId}`}
-      type="button"
-      className="chip chip--small"
-      disabled={!action.reportId || actionPending}
-      onClick={() => void runDisplayAction(action)}
-    >
-      {action.kind === "reveal_report_dir"
-        ? t("tool.action.reveal")
-        : t("tool.action.compose")}
-    </button>
-  );
+  const actionButton = (action: ToolDisplayAction) => {
+    const reportId = action.kind === "open_helper_guide" ? null : action.reportId;
+    return (
+      <button
+        key={reportId ? `${action.kind}-${reportId}` : action.kind}
+        type="button"
+        className="chip chip--small"
+        disabled={reportId === "" || actionPending}
+        onClick={() => void runDisplayAction(action)}
+      >
+        {action.kind === "reveal_report_dir"
+          ? t("tool.action.reveal")
+          : action.kind === "compose_report_mail"
+            ? t("tool.action.compose")
+            : t("tool.action.openHelperGuide")}
+      </button>
+    );
+  };
 
   return (
     <div className={`tool-line tool-line--${call.state}`}>

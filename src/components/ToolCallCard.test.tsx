@@ -259,6 +259,33 @@ describe("ToolCallCard：display.actions", () => {
     expect(screen.getByRole("button", { name: "打开发送邮件" })).toBeTruthy();
   });
 
+  it("open_helper_guide：不需要 reportId，点击把动作交给调用方", async () => {
+    const onDisplayAction = vi.fn(async () => ({}));
+    render(
+      <ToolCallCard
+        call={call({
+          tool: "ConfigSetMode",
+          display: {
+            facts: [],
+            changed: null,
+            actions: [{ kind: "open_helper_guide" }],
+          },
+        })}
+        onNextAction={vi.fn()}
+        onDisplayAction={onDisplayAction}
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: "去允许后台助手" });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(onDisplayAction).toHaveBeenCalledWith({
+        kind: "open_helper_guide",
+      }),
+    );
+  });
+
   it("动作失败时就地提示，只调用一次", async () => {
     const onDisplayAction = vi.fn(async () => ({
       message: "没找到这个报告，可能已被删除；请重新生成一次。",

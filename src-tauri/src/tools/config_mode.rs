@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use claurst_tools::{PermissionLevel, Tool, ToolContext, ToolResult, UserQuestionEvent};
 use serde_json::{json, Value};
 
-use super::display::{Changed, Fact, FactKey};
+use super::display::{Changed, DisplayAction, Fact, FactKey};
 use super::envelope::{self, AivpnError, NextAction, ToolOutcome};
 use super::services::{ServiceError, VpnToolServices};
 use crate::agent::questions;
@@ -126,10 +126,14 @@ impl Tool for ConfigSetModeTool {
                 let facts = error_facts(&error);
                 let next = relink_action(&error);
                 let summary = failure_summary(&error);
+                let guide = self.needs_helper_guide(&error).await;
                 let mut outcome = ToolOutcome::fail(error).with_display(facts, changed);
                 outcome.summary = summary;
                 if let Some(action) = next {
                     outcome = outcome.with_next(action);
+                }
+                if guide {
+                    outcome.display.actions.push(DisplayAction::OpenHelperGuide);
                 }
                 outcome
             }
@@ -226,6 +230,22 @@ impl ConfigSetModeTool {
                 "mode": request.mode,
                 "previous_mode": request.previous_mode,
             })))
+    }
+
+    /// 失败是否要弹「允许后台助手」引导：切 Tun 的权限类拒绝。
+    /// `helper_missing` 只有在服务层确认「确实等批准 / Windows 服务不可用」时
+    /// 才算——文件校验失败、平台不支持都不引导。
+    async fn needs_helper_guide(&self, error: &AivpnError) -> bool {
+        let reason = error
+            .details
+            .as_ref()
+            .and_then(|details| details.get("reason"))
+            .and_then(Value::as_str);
+        match reason {
+            Some("helper_requires_approval") | Some("tun_denied") => true,
+            Some("helper_missing") => self.services.tun_helper_awaiting_approval().await,
+            _ => false,
+        }
     }
 
     fn success_outcome(&self, data: &Value) -> ToolOutcome {

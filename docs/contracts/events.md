@@ -1,6 +1,6 @@
 # 契约：事件（Host → UI）
 
-> 契约版本：`2.30.0`
+> 契约版本：`2.31.0`
 > 状态：已定稿（批 0 + 批 3，2026-11-03）
 > 上游：`docs/center-panel.md` §2.5.1、`docs/configs-and-nav.md` §9、`docs/issue-management.md` §4、`docs/config-execution.md` §10
 > 反向通道：`docs/contracts/commands.md`（UI → Host 的 invoke，版本以该文件头为准）
@@ -22,7 +22,7 @@
 - **落库实体字段的时间戳**（`created_at` / `first_seen` / `last_seen` / `checked_at` 等）：**Unix 毫秒整数**，与 `data-model.md` 的列类型一致。见 §2.3。
 - 错误码 **大写下划线**。
 - 所有 payload 带 `contract_version`。
-- **本文件里所有 `contract_version` 的字面量恒等于本文件版本**（当前 `2.30.0`），升版时全文替换。实现侧只允许有一个常量对应本文件（`EVENT_CONTRACT_VERSION`），不得按事件分别发不同版本号。字段是哪一版加的，记在 §10 变更记录里，不写进字面量。
+- **本文件里所有 `contract_version` 的字面量恒等于本文件版本**（当前 `2.31.0`），升版时全文替换。实现侧只允许有一个常量对应本文件（`EVENT_CONTRACT_VERSION`），不得按事件分别发不同版本号。字段是哪一版加的，记在 §10 变更记录里，不写进字面量。
 
 > **命名决策**：事件名沿用 TweetPilot 的真实名称（`message-chunk`、`thinking-chunk`、`tool-call-start`、`tool-call-end`、`ai-status`、`ai-compact`、`ai-request-end`），**不**加 `ai-` 前缀。`docs/phase-1-technical-design.md` §4.2 写的 `agent://delta` / `agent://tool` 是笔误，以本契约为准。
 
@@ -119,7 +119,7 @@ Tauri 不保证跨 `emit` 调用的顺序，因此约定：
 
 ```ts
 type MessageChunkPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   request_id: string;
   assistant_message_id: string;
   chunk: string;            // 增量文本，非全量
@@ -141,7 +141,7 @@ UI 处理：
 
 ```ts
 type ThinkingChunkPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   request_id: string;
   assistant_message_id: string;
   chunk: string;
@@ -159,7 +159,7 @@ UI 处理：追加到折叠的思考区；若模型没有思考能力（DeepSeek
 
 ```ts
 type ToolCallStartPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   request_id: string;
   assistant_message_id: string;
   tool_call_id: string;
@@ -213,12 +213,14 @@ type ToolDisplay = {
 };
 
 /// 2.11.0。**只能由 Host 填，模型看不到也传不进**；只带不透明 id，不带路径。
+/// 2.31.0：增加 `open_helper_guide`，无可带字段。
 type DisplayAction =
   | { kind: "reveal_report_dir"; report_id: string }
-  | { kind: "compose_report_mail"; report_id: string };
+  | { kind: "compose_report_mail"; report_id: string }
+  | { kind: "open_helper_guide" };
 
 type ToolCallEndPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   request_id: string;
   assistant_message_id: string;
   tool_call_id: string;
@@ -323,6 +325,7 @@ type ToolCallEndPayload = {
 
 - 只有 Host 能填；模型无法用工具入参产生动作，也看不到动作。
 - 每个动作只带 `report_id`（不透明标识），**不得**出现路径、命令、URL。需要路径时由命令自行解析，且只解析到 Host 登记过的报告目录。
+- `open_helper_guide`（2.31.0）不带任何字段：只在「切接管方式的权限类失败」时由 Host 填（后台助手等批准 / Windows 服务不可用）。点击等价于打开界面自己的后台助手引导弹层——macOS 指向系统设置，Windows 触发一次管理员安装；不调 `issue_report_*` 命令、不发送用户消息。
 - UI 点击 = **调命令**（`issue_report_reveal` / `issue_report_mail`），**不是**发一条用户消息——这一点与 `next_actions` 相反，两者不得混用。
 - 未识别的 `kind` 忽略，卡片按无动作渲染（前向兼容）。
 - 动作失败（`NOT_FOUND`；邮件客户端调起失败时是 `opened: false, method: "copy_only"`）由 UI 就地提示，不自动重试、不发事件。
@@ -349,7 +352,7 @@ type AiStatusPhase =
   | "completed";
 
 type AiStatusPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   request_id: string;
   assistant_message_id: string;
   phase: AiStatusPhase;
@@ -425,7 +428,7 @@ UI 处理：更新顶部状态行；`waiting_permission` 时同时高亮权限�
 
 ```ts
 type AiCompactPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   request_id: string;
   assistant_message_id: string;
   phase: "compacting" | "completed";
@@ -453,7 +456,7 @@ type TokenUsage = {
 };
 
 type AiRequestEndPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   request_id: string;
   assistant_message_id: string;
   result: "success" | "error" | "cancelled";
@@ -492,7 +495,7 @@ UI 处理：
 
 ```ts
 type RuntimeStateChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   from: RuntimeState;
   to: RuntimeState;
   event: "start_req" | "process_ready" | "health_ok" | "health_fail"
@@ -529,7 +532,7 @@ UI 处理：更新状态栏与顶部主按钮；`to = "failed"` 时显示诊断�
 
 ```ts
 type RuntimeHealthChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   health: HealthSnapshot;
   // 2.2 新增：本次运行累计流量与速率。
   // 未连接（idle/failed）或还没采到时为 null——**不是 0**，
@@ -565,7 +568,7 @@ UI 处理：更新延迟/出口 IP/健康灯/流量/连接数；面板上给用�
 
 ```ts
 type JobProgressPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   job_id: string;
   kind: "core_upgrade";        // 当前只会发这个（与 tools.md §4.16 对齐）；core_install / diag / rules_update 是保留值，实现不发
   origin: "ui" | "agent";       // 必填；第一帧也带，旧记录按 "ui"
@@ -599,7 +602,7 @@ UI 处理：进度条；`state = "failed"` 时显示错误与重试按钮。
 type AppLifecycleState = "foreground" | "background";
 
 type AppLifecycleChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   state: AppLifecycleState;
   previous: AppLifecycleState | null;   // 首次发出时为 null
   emitted_at: string;
@@ -616,7 +619,7 @@ type AppLifecycleChangedPayload = {
 
 ```ts
 type DefaultProfileUpdatedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   seed_id: "veyl_seed";
   content_sha256: string;           // 2.0：变化判定依据
   version: string | null;           // 文件里的 version，仅展示
@@ -688,7 +691,7 @@ UI 用自身的连接状态选择弹窗文案（`docs/design/quit-dialog.md` §6
 
 ```ts
 type QuitRequestedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   emitted_at: string;
 };
 ```
@@ -708,7 +711,7 @@ UI 收到后弹确认框，用户选择后调用 `quit_decision { action }`（`c
 
 ```ts
 type QuitDismissedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   emitted_at: string;
 };
 ```
@@ -729,7 +732,7 @@ type QuitDismissedPayload = {
 
 ```ts
 type AskUserQuestionPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   session_id: string;
   request_id: string;
   question_id: string;      // Host 生成，形如 q_<毫秒>_<8位十六进制>
@@ -821,7 +824,7 @@ tool-call-end    (同一 request_id)
 
 ```ts
 type ConfigChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   change: "created" | "updated" | "deleted" | "activated";
   config_id: string;
   config: ConfigSummary | null;      // deleted 时为 null；类型见 commands.md §3.0
@@ -865,7 +868,7 @@ type NodeListChangedReason =
   | "node_updated";           // node_update 改了名称或连接参数（2.25.0）
 
 type NodeListChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   reason: NodeListChangedReason;
   config_id: string | null;        // 只有 bindings_changed 时非空
   node_count_total: number;        // 节点池总数
@@ -888,7 +891,7 @@ type NodeListChangedPayload = {
 
 ```ts
 type NodeSwitchedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   config_id: string;
   from_node_id: string | null;
   to_node_id: string;
@@ -916,7 +919,7 @@ type NodeSwitchedPayload = {
 
 ```ts
 type IssueChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   change: "created" | "updated" | "handed_off" | "resolved" | "ignored" | "reopened";
   issue: IssueSummary;                  // 变更后的状态
   blocking_issue_id: string | null;     // 当前应插卡的那一条；null = 中间不插卡
@@ -954,7 +957,7 @@ type IssueChangedPayload = {
 
 ```ts
 type LayoutUpdatedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   config_id: string;
   revision: number;            // 每配置单调递增，从 1 开始
   layout: Layout;              // 见 commands.md §3.0
@@ -1008,7 +1011,7 @@ type LayoutUpdatedPayload = {
 
 ```ts
 type RoutingChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   config_id: string;
   routing_mode: "direct" | "proxy_all" | "proxy_selected";
   applied_mode: "direct" | "proxy_all" | "proxy_selected" | null;
@@ -1034,7 +1037,7 @@ type RoutingChangedPayload = {
 
 ```ts
 type RulesChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   active_version: string;
   previous_version: string | null;
   geosite_tag: string | null;
@@ -1067,7 +1070,7 @@ Tauri 不保证跨 `emit` 的顺序，因此对 2.0 新增事件规定：
 
 ```ts
 type CoreUpgradeProgressPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   job_id: string;
   origin: "ui" | "agent";         // 必填
   phase: "downloading" | "verifying" | "unpacking" | "installing" | "activating";
@@ -1090,7 +1093,7 @@ type CoreUpgradeProgressPayload = {
 
 ```ts
 type CoreUpgradeFinishedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   job_id: string;
   origin: "ui" | "agent";   // 必填
   ok: boolean;
@@ -1112,7 +1115,7 @@ type CoreUpgradeFinishedPayload = {
 
 ```ts
 type NodeProbeProgressPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   run_id: string;
   config_id: string;
   phase: "preparing" | "probing";
@@ -1141,7 +1144,7 @@ type NodeProbeProgressPayload = {
 
 ```ts
 type NodeProbeFinishedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   run_id: string;
   config_id: string;
   total: number;
@@ -1182,7 +1185,7 @@ type NodeProbeFinishedPayload = {
 
 ```ts
 type RegionChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   region: string | null;          // 生效地区的小写 ISO 3166-1 alpha-2；判不出为 null
   source: "system" | "ai";        // 当前生效值的来源
   emitted_at: string;
@@ -1208,7 +1211,7 @@ type RegionChangedPayload = {
 
 ```ts
 type MyServerChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   server_id: string;
   state: string;                   // MyServerState，见 commands.md §10.1
   failure?: {
@@ -1235,7 +1238,7 @@ type MyServerChangedPayload = {
 
 ```ts
 type MyServerOrderChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   order_id: string;
   state: string;                   // MyServerOrderState，见 commands.md §10.1
   failure?: {
@@ -1260,7 +1263,7 @@ type MyServerOrderChangedPayload = {
 
 ```ts
 type TrialExpiredPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   ended_at: string;              // 试用结束时刻（ISO 8601 UTC），与 trial_state.ended_at 同值
   removed_node_count: number;    // 全库去重后移除的种子节点数；可能为 0（池里本来就没有）
   disconnected: boolean;         // 本次是否真的断开了连接
@@ -1282,7 +1285,7 @@ AI 指路：打开设置并高亮某一段的某一行。由只读工具 `OpenSe
 
 ```ts
 type SettingsPointPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   section: "ai" | "connection" | "advanced";
   row: string | null;            // 行 id；只定位到段时为 null
   emitted_at: string;
@@ -1305,7 +1308,7 @@ AI 把地区 / 规格选进「新建节点」舞台。由工具 `StageSelect` �
 
 ```ts
 type StageSelectPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   screen: "new_node";
   region: string | null;         // 目录里的地区 id；本次没请求就是 null
   plan: string | null;           // 目录里的套餐 id；同上
@@ -1332,7 +1335,7 @@ type StageSelectPayload = {
 
 ```ts
 type MyServerAccountClearedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   reason: "device_revoked" | "account_blocked" | "token_invalid" | "auth_required" | "server_rejected";
   emitted_at: string;
 };
@@ -1355,7 +1358,7 @@ type MyServerAccountClearedPayload = {
 
 ```ts
 type MyServerRenamedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   server_id: string;
   name: string;          // 服务端 trim 后落库的名字
   local_node_id: string | null;  // 本地节点行 id；本地还没有这台服务器的节点时为 null
@@ -1373,7 +1376,7 @@ type MyServerRenamedPayload = {
 
 ```ts
 type AppUpdateProgressPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   percent: number | null;   // 0–100；响应没有 Content-Length 时为 null，UI 用不确定进度
   downloaded: number;       // 已接收字节
   total: number | null;     // 总字节；未知时为 null
@@ -1390,7 +1393,7 @@ type AppUpdateProgressPayload = {
 
 ```ts
 type AppUpdateReadyPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   version: string;          // 新版本号
   notes: string | null;     // 清单里的更新说明
   size: number;             // 安装包字节数
@@ -1407,7 +1410,7 @@ type AppUpdateReadyPayload = {
 
 ```ts
 type AppUpdateFailedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   code: "CHECK_FAILED" | "DOWNLOAD_FAILED" | "SIGNATURE_INVALID" | "INSTALL_FAILED" | "UPDATE_NOT_READY";
   message: string;          // 诊断原文；只用于手动检查时展示，不落库
   manual: boolean;          // true = 用户手动检查触发
@@ -1427,7 +1430,7 @@ type AppUpdateFailedPayload = {
 
 ```ts
 type SubscriptionChangedPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   id: string;
   change: "created" | "updated" | "enabled" | "refreshed" | "deleted";
   node_count: number;              // 变更后的订阅节点数；deleted 为 0
@@ -1452,7 +1455,7 @@ type SubscriptionChangedPayload = {
 
 ```ts
 type NodeRefreshProgressPayload = {
-  contract_version: "2.30.0";
+  contract_version: "2.31.0";
   run_id: string;                    // 'nrf_' + 16 hex；同一次运行内四类共用
   trigger: "manual" | "scheduled";
   source: "servers" | "seed" | "community" | "subscriptions";
@@ -1588,6 +1591,12 @@ PM 已决议：`src/agent/protocol.ts` 的 `AGENT_EVENTS` 是事件名的**唯�
 ---
 
 ## 10. 变更记录
+
+### 2.31.0（未发布，2026-12-03：`display.actions` 增 `open_helper_guide`）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | `contract_version` 升到 `2.31.0`；全文 39 处字面量同步（`routing.md` / `commands.md` 矩阵随本文件）。§3.4 `DisplayAction` 增加 `{ kind: "open_helper_guide" }`（无其它字段）：切接管方式时后台助手等批准（macOS）或服务不可用（Windows），工具失败卡片可直接弹授权引导；平台差异由界面处理 | 动作扩展 | 2026-12-03 切 Tun 授权预检；`config_set_mode` 失败带 `helper_requires_approval` |
 
 ### 3.56.0 配套文档同步（不升版本，2026-12-01）
 
