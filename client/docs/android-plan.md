@@ -46,7 +46,8 @@
 | P0 | P0-1 | 共享核心 crate 骨架 + `models` / `subscription_url` / `fetch` | 1 天 |
 | P0 | P0-2 | `store` / `assemble` 搬入 | 1 天 |
 | P0 | P0-3 | `secrets` / `tunnel` 搬入 | 1 天 |
-| P0 | P0-4 | `service` / `bridge` 搬入；iOS 全量回归 | 1–2 天 |
+| P0 | P0-4a | `service` / `bridge` 搬入；iOS 全量回归 | 1–2 天 |
+| P0 | P0-4b | UA 参数化 + iOS 直接依赖清理 | 0.5 天 |
 | P0 | P0-5 | 选择器 tag 参数化（iOS/Android 各自传入） | 0.5–1 天 |
 | A0 | A0-1 | Android 工程骨架 + 工具链 | 1 天 |
 | A0 | A0-2 | Kotlin 插件骨架 + ping | 1 天 |
@@ -136,29 +137,43 @@
 - `StartingService` 的 serde 序列化为 `starting_service`，且只在 `connecting` 出现；补一条单测。
 - `models.rs` 已由 P0-1 搬入，本批只做加法，不改已有字段。
 
-### P0-4：服务编排与移动桥
+### P0-4a：服务编排与移动桥搬入
 
 **文件**：
 
 - 新增 `crates/veyl-client-core/src/service.rs`
 - 新增 `crates/veyl-client-core/src/bridge.rs`（`MobileBridge` trait + `MobileTunnelHost` + `MobileSecretStore` + 解析/错误映射）
-- 修改 `crates/veyl-client-core/src/fetch.rs`（UA 由调用方传入）
 - 修改 `crates/veyl-client-core/src/lib.rs`
+- 修改 `crates/veyl-client-core/Cargo.toml`（`MobileTunnelHost` 用 `tauri::ipc::Channel`，加 `tauri = { version = "2", features = [] }`）
 - 修改 `client/iOS/src-tauri/src/service.rs` 为转发
 - 修改 `client/iOS/src-tauri/src/mobile.rs`：只保留 `TauriBridge`（实现 `MobileBridge`）
-- 修改 `client/iOS/src-tauri/src/lib.rs`（构造 `MobileTunnelHost`，并用 `concat!("veyl-ios/", env!("CARGO_PKG_VERSION"))` 注入 UA）
+- 修改 `client/iOS/src-tauri/src/lib.rs`（从 core 的 `bridge` 构造 `MobileTunnelHost` / `MobileSecretStore`）
+
+**验收**：
+
+- core 与 iOS 两条 `cargo test` 全绿；service / mobile 的单测迁到 core。
+- **本批不改 UA**：`fetch.rs` 仍用 `veyl-ios/<core 版本>`；UA 参数化放到 P0-4b。
+- **本批不改选择器 tag**：`assemble.rs` 仍是 `veyl-ios-local`；参数化放到 P0-5。
+- `crates/veyl-client-core` 不依赖任何 iOS / Android 插件 crate（只依赖 `tauri`）。
+
+**不要动**：`commands.rs` 的 Tauri command 形状；UI；`gen/apple`。
+
+### P0-4b：UA 参数化与 iOS 依赖清理
+
+**文件**：
+
+- 修改 `crates/veyl-client-core/src/fetch.rs`（UA 由调用方传入）
+- 修改 `crates/veyl-client-core/src/service.rs`（`Service` 持有 UA，调用 fetch 时传入）
+- 修改 `crates/veyl-client-core/src/lib.rs`（构造 API）
+- 修改 `crates/veyl-client-core/Cargo.toml`（`tauri` 加 `default-features = false`；core 只用 `Channel` / `InvokeResponseBody`，不编译 wry）
+- 修改 `client/iOS/src-tauri/src/lib.rs`（传 `concat!("veyl-ios/", env!("CARGO_PKG_VERSION"))`）
 - 修改 `client/iOS/src-tauri/Cargo.toml`（删掉搬走后不再直接使用的 `reqwest` / `url` / `uuid` 与 dev `base64`）
 
 **验收**：
 
-- core 与 iOS 两条 `cargo test` 全绿；`mobile.rs` 原有单测迁到 core。
+- core 与 iOS 两条 `cargo test` 全绿。
+- **UA 参数化完成**：iOS 恢复发送 `veyl-ios/1.0.2`；Android 在 A1-1 传自己的 UA。补一条单测钉住「传入的 UA 原样发送」。
 - **iOS 直接依赖收敛**：`Cargo.toml` 只保留仍在使用的依赖，`Cargo.lock` 随之收敛。
-- **UA 参数化完成**：iOS 恢复发送 `veyl-ios/1.0.2`（与抽取前一致）；Android 在 A1-1 传自己的 UA。补一条单测钉住 iOS 的 UA 字符串。
-- **本批不改选择器 tag**：`assemble.rs` 仍是 `veyl-ios-local`，service 调用点不变；参数化放到 P0-5。
-- iOS 真机连接回归（用户执行）：连接 / 断开 / 节点热切 / 测速各一次。
-- `crates/veyl-client-core` 不依赖任何 iOS / Android 插件 crate。
-
-**不要动**：`commands.rs` 的 Tauri command 形状；UI；`gen/apple`。
 
 ### P0-5：选择器 tag 参数化
 
