@@ -17,6 +17,9 @@ type Options = {
   onNotice: (text: string) => void;
 };
 
+/** 切换结果：热切换 / 回退重启 / 回退后连接仍在 / 失败。 */
+export type SwitchOutcome = "hot" | "restart" | "recovered" | "failed";
+
 const IDLE: ConnectionSnapshot = {
   state: "idle",
   profileId: null,
@@ -54,6 +57,7 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
   const switchingRef = useRef(false);
   const pendingSwitchRef = useRef(false);
   const switchStartedRef = useRef(false);
+  const switchRestartedRef = useRef(false);
   const switchGraceTimerRef = useRef<number | null>(null);
   // 回退提示在状态文件里会保留一段时间；同一段连接只提示一次。
   const recoveredKeyRef = useRef<string | null>(null);
@@ -88,6 +92,7 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
 
       if (pendingSwitchRef.current && transitioning) {
         switchStartedRef.current = true;
+        switchRestartedRef.current = true;
         clearSwitchGrace();
         setSwitching(true);
         return;
@@ -95,6 +100,7 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
 
       if (switchStartedRef.current) {
         if (transitioning) {
+          switchRestartedRef.current = true;
           setSwitching(true);
           return;
         }
@@ -260,18 +266,24 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
   }, []);
 
   const switchNode = useCallback(
-    async (tag: string): Promise<boolean> => {
+    async (tag: string): Promise<SwitchOutcome> => {
       const profileId = activeProfile?.id;
-      if (!profileId) return false;
+      if (!profileId) return "failed";
 
       setRequestError(null);
       clearSwitchGrace();
       pendingSwitchRef.current = true;
       switchStartedRef.current = false;
+      switchRestartedRef.current = false;
 
       try {
         // 是否真的重启隧道由后端按 profileId 判断；UI 不预判。
         await connectionApi.switchNode(profileId, tag);
+        // 后端回退重启时会在命令返回前推 disconnecting/connecting。
+        if (switchRestartedRef.current) {
+          pendingSwitchRef.current = false;
+          return "restart";
+        }
         // 没有隧道状态变化时，后端只写了偏好；给事件一点时间再收尾。
         switchGraceTimerRef.current = window.setTimeout(() => {
           switchGraceTimerRef.current = null;
@@ -280,11 +292,12 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
           endSwitching();
           onProfilesChangedRef.current();
         }, 400);
-        return true;
+        return "hot";
       } catch (failure) {
         clearSwitchGrace();
         pendingSwitchRef.current = false;
         switchStartedRef.current = false;
+        switchRestartedRef.current = false;
         endSwitching();
 
         const error = toCommandError(failure);
@@ -297,14 +310,14 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
                 snapshot.node ?? ""
               }`;
               onNoticeRef.current(zh.connection.switchRecovered);
-              return true;
+              return "recovered";
             }
           } catch {
             // 状态也读不到，按普通错误处理。
           }
         }
         setRequestError(error);
-        return false;
+        return "failed";
       }
     },
     [activeProfile?.id, endSwitching, clearSwitchGrace],

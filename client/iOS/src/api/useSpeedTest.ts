@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 
-import { normalizeSpeedResult, speedApi } from "./speedApi";
+import {
+  normalizeSpeedResult,
+  normalizeSpeedSnapshot,
+  speedApi,
+  type SpeedSnapshotData,
+} from "./speedApi";
 import { toCommandError } from "./profileApi";
 import { zh } from "../i18n/zh";
 import type {
@@ -55,8 +61,13 @@ export function useSpeedTest(
   nodes: TunnelNode[],
   nodesLoading: boolean,
   canTest: boolean,
+  connectedSince: string | null,
 ) {
   const [cache, setCache] = useState<SpeedCache>({});
+  /** 每个 profile 最近一次测速时间（毫秒），用于「上次测速 HH:mm」。 */
+  const [updatedAt, setUpdatedAt] = useState<Record<string, number>>({});
+  const updatedAtRef = useRef(updatedAt);
+  updatedAtRef.current = updatedAt;
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<SpeedProgress | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -86,6 +97,87 @@ export function useSpeedTest(
     [],
   );
 
+  /** 宿主推来的快照只回填，不覆盖本地正在测速的节点。 */
+  const applyEntries = useCallback(
+    (targetProfileId: string, entries: Record<string, SpeedEntry>) => {
+      const tags = Object.keys(entries);
+      if (tags.length === 0) return;
+      setCache((current) => {
+        const existing = current[targetProfileId] ?? {};
+        const merged = { ...existing };
+        let changed = false;
+        for (const tag of tags) {
+          if (existing[tag]?.state === "testing") continue;
+          merged[tag] = entries[tag];
+          changed = true;
+        }
+        return changed
+          ? { ...current, [targetProfileId]: merged }
+          : current;
+      });
+    },
+    [],
+  );
+
+  const noteUpdatedAt = useCallback(
+    (targetProfileId: string, millis: number | null) => {
+      if (millis === null) return;
+      setUpdatedAt((current) => {
+        const previous = current[targetProfileId];
+        if (previous !== undefined && millis <= previous) return current;
+        return { ...current, [targetProfileId]: millis };
+      });
+    },
+    [],
+  );
+
+  /** 时间戳早于本地结果的快照不回灌，避免旧数据盖掉刚测的结果。 */
+  const applySnapshot = useCallback(
+    (snapshot: SpeedSnapshotData) => {
+      if (!snapshot.profileId) return;
+      const known = updatedAtRef.current[snapshot.profileId] ?? 0;
+      if (snapshot.updatedAt !== null && snapshot.updatedAt < known) return;
+      applyEntries(snapshot.profileId, snapshot.entries);
+      noteUpdatedAt(snapshot.profileId, snapshot.updatedAt);
+    },
+    [applyEntries, noteUpdatedAt],
+  );
+
+  /** 节点弹层打开 / 连接变化时，从宿主内存缓存回填一次。 */
+  const syncFromHost = useCallback(async () => {
+    if (!profileId) return;
+    try {
+      applySnapshot(
+        normalizeSpeedSnapshot(await speedApi.snapshot(profileId)),
+      );
+    } catch {
+      // 快照只作回填，读不到不影响本地测速。
+    }
+  }, [profileId, applySnapshot]);
+
+  useEffect(() => {
+    void syncFromHost();
+  }, [syncFromHost, canTest]);
+
+  // 扩展落盘的测速结果由宿主经 Channel 转成 speeds-changed；挂载期常驻订阅。
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen<unknown>("speeds-changed", (event) => {
+      if (disposed) return;
+      applySnapshot(normalizeSpeedSnapshot(event.payload));
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [applySnapshot]);
+
   const stopRunning = useCallback(() => {
     runIdRef.current += 1;
     cancelRef.current = true;
@@ -104,6 +196,12 @@ export function useSpeedTest(
     stopRunning();
     setNotice(null);
     setCache((current) => ({ ...current, [profileId]: {} }));
+    setUpdatedAt((current) => {
+      if (!(profileId in current)) return current;
+      const next = { ...current };
+      delete next[profileId];
+      return next;
+    });
   }, [
     profileId,
     activeProfile?.last_synced_at,
@@ -190,6 +288,13 @@ export function useSpeedTest(
               };
         }
         setEntries(targetProfileId, updates);
+        let newest = 0;
+        for (const entry of Object.values(updates)) {
+          if (entry.testedAt !== null && entry.testedAt > newest) {
+            newest = entry.testedAt;
+          }
+        }
+        noteUpdatedAt(targetProfileId, newest > 0 ? newest : Date.now());
         return "done";
       } catch (failure) {
         if (runIdRef.current !== runId) return "done";
@@ -219,10 +324,11 @@ export function useSpeedTest(
           };
         }
         setEntries(targetProfileId, updates);
+        noteUpdatedAt(targetProfileId, Date.now());
         return "done";
       }
     },
-    [setEntries],
+    [setEntries, noteUpdatedAt],
   );
 
   const testAll = useCallback(async () => {
@@ -261,6 +367,26 @@ export function useSpeedTest(
     setProgress(null);
   }, [activeProfile, canTest, nodes, runBatch]);
 
+  // 连接建立后自动测一轮；同一配置 + 同步版本 + 节点集合只自动跑一次，
+  // 之后由用户「全部测速」或逐节点「重测」触发。
+  const autoTestedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!canTest || !profileId || nodesLoading || nodes.length === 0) return;
+    const key = `${profileId}|${connectedSince ?? ""}|${activeProfile?.last_synced_at ?? "null"}|${nodeKey}`;
+    if (autoTestedRef.current === key) return;
+    autoTestedRef.current = key;
+    void testAll();
+  }, [
+    canTest,
+    profileId,
+    connectedSince,
+    activeProfile?.last_synced_at,
+    nodeKey,
+    nodesLoading,
+    nodes.length,
+    testAll,
+  ]);
+
   const testOne = useCallback(
     async (tag: string) => {
       if (!activeProfile || !canTest || busyRef.current) return;
@@ -291,15 +417,23 @@ export function useSpeedTest(
         return next;
       });
       delete keysRef.current[targetProfileId];
+      setUpdatedAt((current) => {
+        if (!(targetProfileId in current)) return current;
+        const next = { ...current };
+        delete next[targetProfileId];
+        return next;
+      });
       if (profileId === targetProfileId) stopRunning();
     },
     [profileId, stopRunning],
   );
 
   const results = profileId ? (cache[profileId] ?? {}) : {};
+  const lastTestedAt = profileId ? (updatedAt[profileId] ?? null) : null;
 
   return {
     results,
+    lastTestedAt,
     running,
     progress,
     notice,
@@ -307,5 +441,6 @@ export function useSpeedTest(
     testOne,
     cancel,
     forgetProfile,
+    syncFromHost,
   };
 }

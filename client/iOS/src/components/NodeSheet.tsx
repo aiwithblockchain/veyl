@@ -1,5 +1,6 @@
 import { zh } from "../i18n/zh";
-import { speedLabel, speedTone } from "../utils/speed";
+import { fastestNode, speedLabel, speedTone } from "../utils/speed";
+import { formatAgo } from "../utils/time";
 import type {
   CommandError,
   SpeedEntry,
@@ -7,13 +8,12 @@ import type {
   TunnelNode,
 } from "../types";
 import { ErrorNote } from "./ErrorNote";
+import { GaugeIcon } from "./icons";
 import { Sheet } from "./Sheet";
 
 type Props = {
   nodes: TunnelNode[];
   selectedId: string | null;
-  /** 隧道连接的正是当前查看的配置，切换会重启隧道。 */
-  willReconnect: boolean;
   loading: boolean;
   disabled: boolean;
   error: CommandError | null;
@@ -21,9 +21,11 @@ type Props = {
   speedRunning: boolean;
   speedProgress: SpeedProgress | null;
   speedNotice: string | null;
+  lastTestedAt: number | null;
   canTest: boolean;
   onRetry: () => void;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, name: string) => void;
+  onSwitch: (id: string, name: string) => void;
   onTestAll: () => void;
   onTestOne: (id: string) => void;
   onCancelTest: () => void;
@@ -33,7 +35,6 @@ type Props = {
 export function NodeSheet({
   nodes,
   selectedId,
-  willReconnect,
   loading,
   disabled,
   error,
@@ -41,14 +42,22 @@ export function NodeSheet({
   speedRunning,
   speedProgress,
   speedNotice,
+  lastTestedAt,
   canTest,
   onRetry,
   onSelect,
+  onSwitch,
   onTestAll,
   onTestOne,
   onCancelTest,
   onClose,
 }: Props) {
+  const switchDisabled = !canTest || disabled || speedRunning;
+  const fastest = fastestNode(nodes, speed);
+  const showFastest =
+    nodes.length > 1 &&
+    fastest !== null &&
+    fastest.node.id !== selectedId;
   const testAllDisabled =
     !canTest ||
     nodes.length === 0 ||
@@ -56,18 +65,15 @@ export function NodeSheet({
     loading ||
     disabled;
   const speedActions = speedProgress ? (
-    <>
-      <span className="node-speed__progress" role="status">
-        {zh.speed.progress(speedProgress.done, speedProgress.total)}
-      </span>
-      <button
-        type="button"
-        className="btn btn--ghost node-speed__cancel"
-        onClick={onCancelTest}
-      >
-        {zh.speed.cancel}
-      </button>
-    </>
+    <button
+      type="button"
+      className="btn btn--ghost node-speed__cancel"
+      onClick={onCancelTest}
+    >
+      {zh.speed.progress(speedProgress.done, speedProgress.total)}
+      {" · "}
+      {zh.speed.cancel}
+    </button>
   ) : (
     <button
       type="button"
@@ -75,7 +81,7 @@ export function NodeSheet({
       disabled={testAllDisabled}
       onClick={onTestAll}
     >
-      {canTest ? zh.speed.testAll : zh.speed.needConnection}
+      {zh.speed.testAll}
     </button>
   );
 
@@ -100,26 +106,39 @@ export function NodeSheet({
         <p className="sheet__lead">{zh.nodes.empty}</p>
       ) : (
         <>
-          <p className="sheet__lead">
-            {speedNotice ??
-              (canTest
-                ? willReconnect
-                  ? zh.nodes.connectedHint
-                  : zh.nodes.pickHint
-                : zh.speed.needConnection)}
-          </p>
+          {speedNotice !== null || !canTest ? (
+            <p className="sheet__lead">
+              {speedNotice ?? zh.speed.needConnection}
+            </p>
+          ) : null}
+          {!canTest && lastTestedAt !== null ? (
+            <p className="sheet__lead sheet__lead--sub">
+              {zh.speed.lastTestedAgo(formatAgo(lastTestedAt))}
+            </p>
+          ) : null}
+          {showFastest && fastest ? (
+            <button
+              type="button"
+              className="speed-banner"
+              disabled={switchDisabled}
+              onClick={() => {
+                onSwitch(fastest.node.id, fastest.node.name);
+                onClose();
+              }}
+            >
+              {zh.speed.fastest(fastest.node.name)}
+            </button>
+          ) : null}
           <ul className="node-list">
             {nodes.map((node) => {
               const current = node.id === selectedId;
               const entry = speed[node.id];
               const label = speedLabel(entry);
               const tone = speedTone(entry);
-              // 不可测时：没结果的延迟位直接写「连接后可测速」，已测结果保留展示。
-              const blockedHint = !canTest && (!entry || entry.state === "untested");
-              const latencyDisabled = speedRunning || disabled;
-              const errorText = entry?.error?.message ?? "";
-              const showError =
-                errorText !== "" && errorText !== zh.speed.failed;
+              const tested =
+                entry !== undefined &&
+                entry.state !== "untested" &&
+                entry.state !== "testing";
               return (
                 <li key={node.id}>
                   <div
@@ -132,7 +151,7 @@ export function NodeSheet({
                       className="node-option__main"
                       disabled={disabled || speedRunning}
                       onClick={() => {
-                        onSelect(node.id);
+                        onSelect(node.id, node.name);
                         onClose();
                       }}
                     >
@@ -148,26 +167,26 @@ export function NodeSheet({
                           {zh.profiles.current}
                         </span>
                       ) : null}
+                      <span
+                        className={`node-option__latency${tone}${
+                          entry?.state === "ok" ? " num" : ""
+                        }`}
+                      >
+                        {label}
+                      </span>
                     </button>
                     <button
                       type="button"
-                      className={`node-option__latency${tone}${
-                        entry?.state === "ok" ? " num" : ""
-                      }${blockedHint ? " is-blocked" : ""}`}
-                      disabled={latencyDisabled}
-                      title={
-                        canTest
-                          ? zh.speed.latencyAria(node.name)
-                          : zh.speed.needConnection
-                      }
+                      className="node-option__test"
+                      aria-label={zh.speed.testAria(node.name, tested)}
+                      title={zh.speed.testAria(node.name, tested)}
+                      disabled={!canTest || speedRunning || disabled}
                       onClick={() => onTestOne(node.id)}
                     >
-                      {blockedHint ? zh.speed.needConnection : label}
+                      <GaugeIcon />
+                      <span>{tested ? zh.speed.retest : zh.speed.test}</span>
                     </button>
                   </div>
-                  {showError ? (
-                    <p className="node-option__error">{errorText}</p>
-                  ) : null}
                 </li>
               );
             })}

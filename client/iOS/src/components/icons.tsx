@@ -99,8 +99,34 @@ export function ChevronRight() {
   );
 }
 
-export function RefreshIcon() {
+export function GaugeIcon() {
   return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M2.8 11.6a5.6 5.6 0 1 1 10.4 0"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <path
+        d="M8 8.8 10.6 6"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <circle cx="8" cy="9" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function RefreshIcon() {  return (
     <svg
       width="17"
       height="17"

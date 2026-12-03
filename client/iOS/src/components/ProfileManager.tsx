@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import { zh, syncLabel } from "../i18n/zh";
+import { formatSyncTime } from "../utils/time";
 import type { CommandError, Profile } from "../types";
 import { ErrorNote } from "./ErrorNote";
-import { MoreIcon } from "./icons";
+import { MoreIcon, RefreshIcon } from "./icons";
 
 type Props = {
   profiles: Profile[];
@@ -11,12 +12,13 @@ type Props = {
   /** 正在连接 / 已连接的配置；删除确认要额外说明会断开。 */
   liveProfileId: string | null;
   busy: boolean;
+  /** 正在刷新的配置；与主页配置栏共用同一状态。 */
+  refreshingId: string | null;
   error: CommandError | null;
   onSelect: (id: string) => void;
   onRemove: (id: string) => void;
   onRename: (id: string, name: string) => void;
   onRefresh: (id: string) => Promise<boolean>;
-  onImport: () => void;
   onImportNewLink: () => void;
   onDismissError: () => void;
 };
@@ -46,12 +48,12 @@ export function ProfileManager({
   activeId,
   liveProfileId,
   busy,
+  refreshingId,
   error,
   onSelect,
   onRemove,
   onRename,
   onRefresh,
-  onImport,
   onImportNewLink,
   onDismissError,
 }: Props) {
@@ -62,7 +64,29 @@ export function ProfileManager({
   const [notice, setNotice] = useState<string | null>(null);
   // Esc / Enter 之后可能还会来一次 blur；用它吞掉重复保存。
   const skipSave = useRef(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const duplicated = duplicatedNames(profiles);
+
+  // 点菜单外部（含另一行的 ⋯）时收起。
+  useEffect(() => {
+    if (!menuFor) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) {
+        setMenuFor(null);
+        return;
+      }
+      if (
+        menuRef.current?.contains(target) ||
+        target.closest(".profile-row__more")
+      ) {
+        return;
+      }
+      setMenuFor(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [menuFor]);
 
   useEffect(() => {
     if (!notice) return;
@@ -127,14 +151,6 @@ export function ProfileManager({
         <div className="settings__empty">
           <p className="settings__empty-title">{zh.profiles.emptyTitle}</p>
           <p className="settings__empty-body">{zh.profiles.emptyBody}</p>
-          <button
-            type="button"
-            className="btn btn--primary settings__empty-action"
-            onClick={onImport}
-            disabled={busy}
-          >
-            {zh.actions.importSubscription}
-          </button>
         </div>
       ) : (
         <ul className="profile-list">
@@ -152,11 +168,15 @@ export function ProfileManager({
             ]
               .filter(Boolean)
               .join(" · ");
-            const status = profile.sync_error
+            const syncLine = profile.sync_error
               ? profile.sync_state === "failed"
                 ? `${syncLabel("failed")} · ${profile.sync_error}`
                 : profile.sync_error
-              : syncLabel(profile.sync_state);
+              : profile.sync_state === "never"
+                ? syncLabel("never")
+                : zh.settings.lastSync(
+                    formatSyncTime(profile.last_synced_at),
+                  );
             const statusClass = unauthorized
               ? " is-unauthorized"
               : profile.sync_error
@@ -191,7 +211,7 @@ export function ProfileManager({
                       />
                       <span className="profile-row__meta">{meta}</span>
                       <span className={`profile-row__status${statusClass}`}>
-                        {status}
+                        {syncLine}
                       </span>
                     </div>
                   ) : (
@@ -205,10 +225,35 @@ export function ProfileManager({
                       <span className="profile-row__name">{profile.name}</span>
                       <span className="profile-row__meta">{meta}</span>
                       <span className={`profile-row__status${statusClass}`}>
-                        {status}
+                        {syncLine}
                       </span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className={`btn btn--icon profile-row__refresh${
+                      refreshingId === profile.id ? " is-spinning" : ""
+                    }`}
+                    aria-label={zh.profiles.refreshAria(profile.name)}
+                    title={zh.profiles.refreshAria(profile.name)}
+                    aria-busy={refreshingId === profile.id}
+                    disabled={
+                      busy || unauthorized || refreshingId !== null
+                    }
+                    onClick={() => {
+                      setNotice(null);
+                      void onRefresh(profile.id).then((ok) => {
+                        if (!ok) return;
+                        setNotice(
+                          profile.id === liveProfileId
+                            ? zh.profiles.refreshLiveHint
+                            : zh.settings.refreshed,
+                        );
+                      });
+                    }}
+                  >
+                    <RefreshIcon />
+                  </button>
                   <button
                     type="button"
                     className="btn btn--icon profile-row__more"
@@ -238,6 +283,7 @@ export function ProfileManager({
 
                 {menuFor === profile.id ? (
                   <div
+                    ref={menuRef}
                     className="profile-row__menu"
                     role="menu"
                     aria-label={zh.profiles.moreAria(profile.name)}
@@ -250,22 +296,6 @@ export function ProfileManager({
                       onClick={() => startEditing(profile)}
                     >
                       {zh.actions.rename}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="profile-row__menu-item"
-                      disabled={busy || unauthorized}
-                      onClick={() => {
-                        setMenuFor(null);
-                        void onRefresh(profile.id).then((ok) => {
-                          if (ok && profile.id === liveProfileId) {
-                            setNotice(zh.profiles.refreshLiveHint);
-                          }
-                        });
-                      }}
-                    >
-                      {zh.actions.refresh}
                     </button>
                     <button
                       type="button"
