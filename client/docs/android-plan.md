@@ -22,7 +22,7 @@
 ### 1.1 本机环境（A0 前必须就绪）
 
 - JDK 17（`build_libbox` 强制检查）。
-- Android Studio / SDK：安装 `compileSdk 36`、`build-tools`、`platform-tools`（`adb`）、NDK；app 的实际 compileSdk / targetSdk 以 `tauri android init` 生成为准。
+- Android Studio / SDK：`platforms;android-37.0` + `build-tools;37.0.0`（init 生成的 app 为 compileSdk/targetSdk 37）、`platform-tools`（`adb`）、NDK。
 - 环境变量：`ANDROID_HOME` / `ANDROID_SDK_ROOT`。
 - Rust targets：
   ```bash
@@ -183,6 +183,7 @@
 - 修改 `crates/veyl-client-core/src/service.rs`（`Service` 持有 tag，调用点传入）
 - 修改 `crates/veyl-client-core/src/lib.rs`
 - 修改 `client/iOS/src-tauri/src/lib.rs`（构造 `Service` 时传 `veyl-ios-local`）
+- 修改 `client/iOS/src-tauri/Cargo.toml`（清理剩余未直接使用的 `serde` / `thiserror` / dev `tempfile`，确认后）
 - 修改 `assemble.rs` / `service.rs` 内测试（引用 `SCOPE_SELECTOR_TAG` 的断言改为传参）
 
 **验收**：

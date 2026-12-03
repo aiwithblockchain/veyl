@@ -42,7 +42,8 @@ npm run tauri android build
 | Gradle | 待填 |
 | Android Gradle Plugin | 待填 |
 | Kotlin | 待填 |
-| compileSdk | 待填（Tauri 2.13 自带库为 36） |
+| compileSdk | 37（`gen/android/app/build.gradle.kts`；Tauri 2.13 库自身为 36） |
+| targetSdk | 37 |
 | minSdk | 24（`tauri.conf.json` 的 `bundle.android.minSdkVersion`） |
 | NDK | 待填 |
 | Rust targets | `aarch64-linux-android` / `armv7-linux-androideabi` / `x86_64-linux-android` |

@@ -130,8 +130,8 @@ crates/veyl-client-core/
 |---|---|
 | applicationId | `xyz.dessage.veyl.android`（与 iOS 的 `xyz.dessage.veyl` 同域；不再用 `io.github…`） |
 | 应用名 | `veyl` |
-| minSdk | **24**（libbox 主 variant 的 `-androidapi 24`；Tauri 2 Android 默认也是 24） |
-| compileSdk / targetSdk | **Tauri 2.13 的 Android 库为 compileSdk 36**（已核对 `tauri-2.13.0/mobile/android/build.gradle.kts`）；**app 的 compileSdk / targetSdk 以 `tauri android init` 生成的 `gen/android/app/build.gradle.kts` 为准**，A0 回填 |
+| compileSdk / targetSdk | **app：compileSdk 37 / targetSdk 37**（`tauri android init` 实际生成值）；Tauri 2.13 的 Android 库自身为 compileSdk 36 |
+| minSdk | **24**（init 生成的 app 配置；libbox 主 variant 也是 `-androidapi 24`） |
 | ABI | `arm64-v8a`、`armeabi-v7a`；模拟器另出 `x86_64` debug |
 | 数据目录 | `context.filesDir/veyl/` |
 | libbox 工作目录 | `context.filesDir/veyl/libbox/` |
@@ -567,7 +567,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 
 ## 11. 构建与依赖
 
-- 环境：JDK 17、Android SDK（安装 SDK 36；app 实际 compileSdk / targetSdk 以 init 生成为准）、NDK、`adb`；Rust targets `aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
+- 环境：JDK 17、Android SDK（`platforms;android-37.0` + `build-tools;37.0.0`；app 的 compileSdk / targetSdk 为 37）、NDK、`adb`；Rust targets `aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
 - Tauri 2 Android：`npx tauri android init` 生成 `gen/android`；提交策略 A0 决定（推荐提交生成物、手改只走 build.rs 注入）；`npm run tauri android build`（debug/dev）与 CI release。
 - 插件：Kotlin 源放在 `src-tauri/plugins/veyl-tunnel/android/`，由 `android_path` 接入；`gen/android` 重新生成不会丢插件源码。A0 验证 `tauri android init` 重复执行是否覆盖 `gen/android` 的手工改动，并确定「提交生成物 + 脚本恢复」策略。
 - libbox：`scripts/build-libbox-android.sh` 从锁定 tag 构建、校验 sha256 后放到插件 `android/libs/libbox.aar`（gitignore）；本地开发首次构建由脚本完成，CI 复用缓存。
