@@ -11,6 +11,8 @@ interface Props {
   bridge: AgentBridge;
   onClose: () => void;
   onOpenSettings: () => Promise<void>;
+  /** 引导来源：切模式时让用户回来说「再点一次 Tun 模式」，别指到启动 VPN。 */
+  reason?: "connect" | "mode";
   /** Windows 后台服务装好后的回调：App 关闭引导并重试一次连接。 */
   onInstalled?: () => void;
 }
@@ -27,6 +29,7 @@ export function HelperPermissionDialog({
   bridge,
   onClose,
   onOpenSettings,
+  reason = "connect",
   onInstalled,
 }: Props) {
   const t = useT();
@@ -180,7 +183,9 @@ export function HelperPermissionDialog({
           </button>
         </header>
         <p className="confirm__text">
-          {isWindows ? t("helper.win.body") : t("helper.body")}
+          {isWindows
+            ? t("helper.win.body")
+            : t(reason === "mode" ? "helper.body.mode" : "helper.body")}
         </p>
         {isWindows ? (
           <p className="confirm__text">{t("helper.win.proxyHint")}</p>

@@ -2,7 +2,7 @@
 
 > **Readers**: Veyl's AI assistant. Read this when the user asks what Veyl is, how a feature works, or what a setting does.
 > **Not here**: troubleshooting network problems — see `faq.md` in the same directory.
-> **Doc version**: 1.6 · **Updated**: 2026-12-03
+> **Doc version**: 1.7 · **Updated**: 2026-12-03
 
 ---
 
@@ -180,8 +180,9 @@ Pick one to try first based on what the user says; don't chain several:
 ### 3.8 Background service permission for Tun mode
 
 - Why it is needed: `Tun mode` captures all traffic on the computer, so it needs a background service with system permission that stays resident. It is installed with the client, but the user has to allow it once.
-- macOS: the first time `Tun mode` is turned on, the system may first say a background item was added. Go to System Settings › General › Login Items & Extensions and turn Veyl on under "Allow in the Background"; then come back to Veyl and press start once more. The app must be in `/Applications`, otherwise the background service cannot start with the system.
-- Windows: the counterpart is the system service `VeylService`, running as LocalSystem and registered by the installer. `Tun mode` is unavailable while the service is not running; start `VeylService` as administrator in Services.
+- When the guide appears: if the background helper/service is not ready when switching to `Tun mode`, a permission guide pops up first. This also applies while `Proxy mode` is already connected: the failed switch does not drop the current connection, so the user can deal with the permission and switch again. Follow the prompt in the dialog; if the switch to Tun was what got blocked, press `Tun mode` once more.
+- macOS: the first time `Tun mode` is turned on, the system may first say a background item was added. Go to System Settings › General › Login Items & Extensions and turn Veyl on under "Allow in the Background"; then come back to Veyl and press start VPN once more — if the switch was blocked, press `Tun mode` again. The app must be in `/Applications`, otherwise the background service cannot start with the system.
+- Windows: the counterpart is the system service `VeylService`, running as LocalSystem and registered by the installer. If it is not installed, the dialog offers `Install as administrator` — just click it; if it is installed but not running, retry as the dialog says, or start `VeylService` as administrator in Services.
 - If it is not allowed, Veyl will not pretend to be connected and will not fall back to `Proxy mode`. If the user does not want to deal with permissions, use `Proxy mode`: it needs no background service and only provides a local proxy address.
 
 ---

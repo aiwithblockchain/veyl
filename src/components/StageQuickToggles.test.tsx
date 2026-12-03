@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../i18n";
 import { StageQuickToggles } from "./StageQuickToggles";
@@ -97,5 +97,25 @@ describe("两个 chip 的「问 AI」", () => {
     );
 
     expect(screen.queryByRole("button", { name: "问 AI" })).toBeNull();
+  });
+});
+
+describe("接管方式切换的等待授权", () => {
+  it("pending 结果既不报失败，也不播「已切换」", async () => {
+    const onSetConnectMode = vi.fn(async () => ({ ok: true, pending: true }));
+    renderToggles({ onSetConnectMode });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "接管方式，当前 Proxy 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    await waitFor(() => expect(onSetConnectMode).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/已切到/)).toBeNull();
+    expect(screen.queryByText(/没能切换到/)).toBeNull();
   });
 });

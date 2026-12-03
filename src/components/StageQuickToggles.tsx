@@ -11,6 +11,8 @@ export interface ModeSwitchResult {
   /** 失败时按库读到的真实接管方式。 */
   actualMode?: ConfigConnectMode | null;
   message?: string;
+  /** 已弹出授权引导、模式没有变：不算成功也不算失败，不播任何结果。 */
+  pending?: boolean;
 }
 
 interface Props {
@@ -127,6 +129,10 @@ export function StageQuickToggles({
     });
     setRestoring(false);
     setSwitching(null);
+    if (result.pending) {
+      // 授权引导已经弹出、模式没动：既不是成功也不是失败，什么都不播。
+      return;
+    }
     if (result.ok) {
       announce(t("stage.switched", { target: modeLabel(target) }));
       return;

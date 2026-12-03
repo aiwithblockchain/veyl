@@ -863,6 +863,8 @@ export const zh = {
   "helper.title": "需要允许后台助手",
   "helper.body":
     "接管全部流量需要你在系统设置里允许 Veyl 的后台助手：系统设置 › 通用 › 登录项与扩展。允许后回到这里，再点一次「启动 VPN」。",
+  "helper.body.mode":
+    "接管全部流量需要你在系统设置里允许 Veyl 的后台助手：系统设置 › 通用 › 登录项与扩展。允许后回到这里，再点一次「Tun 模式」。",
   "helper.error": "没能打开系统设置，请手动打开「系统设置 › 通用 › 登录项与扩展」。",
   "helper.openSettings": "打开系统设置",
 

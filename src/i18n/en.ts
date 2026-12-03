@@ -905,6 +905,8 @@ export const en: Record<MessageKey, string> = {
   "helper.title": "Allow the background helper",
   "helper.body":
     "Full-traffic mode needs you to allow Veyl's background helper in System Settings › General › Login Items & Extensions. After allowing it, come back and start the VPN again.",
+  "helper.body.mode":
+    "Full-traffic mode needs you to allow Veyl's background helper in System Settings › General › Login Items & Extensions. After allowing it, come back and choose Tun mode again.",
   "helper.error":
     "Couldn't open System Settings. Open System Settings › General › Login Items & Extensions manually.",
   "helper.openSettings": "Open System Settings",

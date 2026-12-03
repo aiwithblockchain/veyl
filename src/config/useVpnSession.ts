@@ -187,7 +187,7 @@ function isHelperAdminFailure(error: unknown): boolean {
  * Windows 是后台服务未安装或未运行，需要管理员权限装一次。
  * 读不到状态按否处理；文件校验失败只能重装，也不弹授权引导。
  */
-async function helperAwaitingApproval(bridge: AgentBridge): Promise<boolean> {
+export async function helperAwaitingApproval(bridge: AgentBridge): Promise<boolean> {
   let platform: string | null = null;
   try {
     platform = await bridge.osPlatform();
