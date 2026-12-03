@@ -17,7 +17,7 @@
 - 主 App 负责拉取、校验、存储、装配；扩展只做 libbox 宿主，不跑 Tauri、不跑 Rust 业务层。
 - 配置通过 App Group 容器交接；主 App 用 `NETunnelProviderManager` 安装/启动/停止隧道。
 - 状态分两层：`NEVPNStatus` 提供隧道生命周期；扩展通过 App Group 状态文件回报「就绪 / 首条错误 / 当前节点」，主 App 合成后展示（见 §6）。
-- 配置策略与 Android 一致：**原样使用服务端 profile 的 TUN/DNS/分流**，只在内存内改选择器；节点与 Smart/Global 切换采用「改配置 + 重启隧道」。
+- 配置策略与 Android 一致：**原样使用服务端 profile 的 TUN/DNS/分流**，只在内存内改选择器；节点切换优先 `selectOutbound` 热切换（不重启，失败回退重启），Smart/Global 切换采用「改配置 + 重启隧道」。
 - 主 App 被系统回收后隧道仍可维持；扩展崩溃或用户删除 VPN 配置会导致断开，不自动重连。
 - 令牌只存在主 App 的 Keychain；扩展只读 App Group 里的配置，不接触令牌。
 
@@ -32,7 +32,7 @@
 | I-1 | 导入订阅链接 | 粘贴 `https://veyl:<token>@主机/v1/mobile/profile` → 拉取校验 → 保存 |
 | I-2 | 配置列表 | 多条并存、选中、删除；同名用创建时间区分；重命名可后置 |
 | I-3 | 连接 / 断开 | 安装 VPN 配置、系统授权、NE 生命周期、三态可见 |
-| I-4 | 节点列表与切换 | 切换后重启隧道生效，不重新导入 |
+| I-4 | 节点列表与切换 | 优先热切换（`selectOutbound`），不重启隧道；失败回退重启，不重新导入 |
 | I-5 | 智能 / 全局 | 复用 PC 的分流改写算法，切换后重启隧道生效 |
 | I-6 | 手动刷新 | 按需重新拉取；失败保留旧配置并标记 |
 | I-7 | 错误与日志 | reason / hint 可见；日志可查看；敏感信息打码 |
@@ -218,7 +218,17 @@ React disconnect → Rust → Swift 插件 tunnel_stop
 
 1. Rust 校验 tag 属于当前配置的节点集合；
 2. 未连接：只更新 `selected_node`（写入配置元数据，UI 立即生效）；
-3. 已连接：走统一切换流程（与 §4.5 相同，不再单独定义）：
+3. 已连接：优先热切换（详见 `ios-speed-test.md` §3D）：
+
+```
+Swift 插件 selectOutbound(selectorTag, tag)
+  → 扩展内 LibboxCommandClient.selectOutbound
+  → 成功：NE 保持 connected、不重启隧道；已有连接不断，新连接走新节点
+  → App 持久化 selected_node
+  → 失败（not_ready / not_found / invalid_argument 等）→ 回退下面的重启流程
+```
+
+4. 回退重启流程（与 §4.5 的 Smart/Global 切换相同）：
 
 ```
 stopVPNTunnel
@@ -229,9 +239,9 @@ stopVPNTunnel
   → 仍失败 → 保持断开，报 SWITCH_FAILED
 ```
 
-4. UI 显示「切换中…」；用户可在失败后重试或回退到原节点。
+5. UI 显示「切换中…」；用户可在失败后重试或回退到原节点。
 
-第一版接受切换期间短暂断流；热切在 I2 评估 libbox command server 后再做。
+热切换不重启隧道、已有连接不断（`interrupt_exist_connections` 保持 `false`），新连接走新节点；失败才回退 stop→start。多节点真机验收待办见 §14 #24（2026-12-03）。
 
 ### 4.5 智能 / 全局切换
 
@@ -241,7 +251,7 @@ stopVPNTunnel
 - 注入时优先复用主客户端导出的 `route-local`（若其成员是 direct + proxy），否则新建 `veyl-ios-local`；已有同名 tag 时加后缀。
 - 只改写「带 `rule_set` 或 domain 条件、`outbound=direct`、`action=route`」的规则；私网、DNS 控制面（`ip_cidr 223.5.5.5/32`）、进程规则保持直连。
 - `route.final` 是 `direct` 或缺失时，在规则末尾追加 `{ "outbound": selector }` 兜底；否则保持 `final` 不变。
-- 配置不支持时隐藏控件；已连接时走 §4.4 的统一切换流程（停止 → 等 disconnected → 写配置 → 启动），失败回退旧配置并报 `SWITCH_FAILED`，不另立第二套流程；未连接时只记偏好（`traffic_scope` 写入配置元数据）。
+- 配置不支持时隐藏控件；已连接时走 §4.4 的重启流程（Smart/Global 改的是配置，不能走 `selectOutbound`），失败回退旧配置并报 `SWITCH_FAILED`；未连接时只记偏好（`traffic_scope` 写入配置元数据）。
 
 ### 4.6 手动刷新
 
@@ -463,7 +473,7 @@ IDLE
 | CA-1 导入 | 适用 |
 | CA-3 连接 | 适用，仅验 TUN |
 | CA-4 分流 | 适用 |
-| CA-5 节点切换 | 适用（重启隧道生效） |
+| CA-5 节点切换 | 适用（热切换，失败回退重启） |
 | CA-6 自动更新 | 受限：仅前台过期刷新，不承诺后台定时 |
 | CA-7 令牌轮换 | 适用 |
 | CA-8 零节点 | 适用 |
@@ -501,7 +511,7 @@ IDLE
 | 5 | App Group 的团队前缀与 entitlement 实际可用性（命名已定，见 §3.2；Keychain 用默认 access group，不申请 `keychain-access-groups`） | I0 |
 | 6 | 扩展在锁屏下读取 App Group 配置的文件保护级别 | I0 |
 | 7 | NEVPNStatus 在 App 挂起期间的送达与恢复 | I1 |
-| 8 | libbox command server 是否可做热切 | I2 |
+| 8 | libbox command server 热切（`selectOutbound`）已实现；多节点真机验收见 #24 | 已实现，验收待多节点配置 |
 | 9 | App Store 对 VPN 类应用的审核材料与出口合规 | I2 |
 | 10 | GPL-3.0 分发合规方式 | 发版前 |
 | 11 | 扩展崩溃后是否启用 on-demand 自动恢复 | I2 |
@@ -517,6 +527,7 @@ IDLE
 | 21 | 首次「允许 VPN 配置」弹窗是否确由 `saveToPreferences` 触发、拒绝回调的形态与重试路径 | I0 |
 | 22 | 移动端没有 `sing-box check` 第二道门：结构合法但内核拒绝的配置只能在连接时以 `TUNNEL_START_FAILED` 暴露（已知差异，第一版接受） | 已知，I0 复测 |
 | 23 | 扩展在后台 / 锁屏 / 被系统挂起时心跳是否继续、间隔是否漂移（决定 `TUNNEL_LOST` 判定与前台恢复策略） | I0/I1 |
+| 24 | **多节点热切换（`selectOutbound`）**：不断流、不重启 NE；切换后 `tunnel-status.json` 的 `node` 同步；「更快：X · 切换」与「忽略」两条交互；连接中刷新后节点集仍为冻结的旧集合 | 待多节点配置（当前只有单节点，暂无法验收，2026-12-03） |
 
 ---
 
