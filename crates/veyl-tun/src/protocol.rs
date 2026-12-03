@@ -120,6 +120,7 @@ const RULE_KEYS: &[&str] = &[
     "timeout",
     "rule_set",
     "ip_is_private",
+    "ip_version",
     "domain",
     "domain_suffix",
     "domain_keyword",
@@ -672,7 +673,9 @@ mod tests {
         let config = json!({
             "log": {"level": "info", "timestamp": true},
             "inbounds": [{
-                "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"],
+                "type": "tun", "tag": "tun-in",
+                // Windows 生成器会同时给 IPv4 与 IPv6 ULA 两个地址。
+                "address": ["172.19.0.1/30", crate::identity::TUN_ADDRESS_WINDOWS6],
                 "stack": "gvisor", "mtu": 9000, "dns_mode": "hijack",
                 "auto_route": true, "route_exclude_address": ["10.0.0.0/8"]
             }],
@@ -687,6 +690,8 @@ mod tests {
                 "rules": [
                     {"action": "sniff", "sniffer": ["http", "tls", "quic", "dns"], "timeout": "300ms"},
                     {"protocol": "dns", "action": "hijack-dns"},
+                    // Windows TUN 的 IPv6 目的地拒绝规则（`build_routed_multi`）。
+                    {"ip_version": 6, "action": "reject"},
                     {"ip_is_private": true, "action": "route", "outbound": "direct"},
                     {"rule_set": ["geosite-cn"], "action": "route", "outbound": "direct"}
                 ],

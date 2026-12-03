@@ -217,11 +217,12 @@ route-local = proxy
 ### 3.6 顺序（不可变）
 
 ```
-sniff → hijack-dns → ip_is_private → 控制通道直连 → 自定义规则 → 本地层/目标层 → final
+sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_private → 控制通道直连 → 自定义规则 → 本地层/目标层 → final
 ```
 
 - `sniff` 必须在最前（`tun-mode.md` §3）。
 - `hijack-dns` 必须在 `ip_is_private` 与分流之前，且 sniffer 列表必须含 `dns`。
+- **Windows TUN 的 IPv6 拒绝**：`sniff` / `hijack-dns` 之后、plan 规则（`ip_is_private` 起）之前，Windows TUN 固定插一条 `{"ip_version": 6, "action": "reject"}`（`config/builder.rs` 的 `build_routed_multi`）。它不依赖任何分流命中：**进入隧道的** IPv6 目的地一律拒绝；排除表内的 v6 段（`fc00::/7`、`fe80::/10`、`ff00::/8`、`::1/128`、`64:ff9b::/96`、`2002::/16`、节点旁路 `/128` 及用户 `/64` 以内排除）直连物理网卡，属预期直连。macOS 与系统代理模式没有这条规则。
 - **控制通道直连**（`domain_suffix` → `direct`）紧跟内网直连，排在所有分流之前，用户规则也不能覆盖。控制面与种子源由 App 自己管理，**不能交给 App 管理的隧道**：2026-11-22 真机实测，轮换正在使用的节点时节点重启，经隧道发出的 `/credentials` 与 `/v1/servers` 连续 `tls handshake eof`，本机凭据只能等用户断开后才补上，智能诊断也拿不到数据。域名列表由 `control_plane::env::control_domain_suffixes()` 给出（当前控制面 host + `veyl.dessage.xyz`）；探测用的临时运行时传空列表，不生成这条规则。
 - 自定义规则在预置规则**之前**，用户覆盖优先。
 - 顺序错是**静默失效**，B3-03 会用脚本断言索引严格递增。
@@ -373,12 +374,12 @@ DNS 规则与 `final` **由同一个 `RoutePlan` 生成**，按「地区 + 模�
 ### 6.3 TUN 额外要求
 
 - 必须配 `route.default_domain_resolver`（取第一个 `dns-local` 的 tag）。配了多条 DNS 却缺它不是降级，是 **FATAL 起不来**（`tun-mode.md` §5）。
-- 规则顺序：`sniff` → `hijack-dns` → `ip_is_private` → 分流。
+- 规则顺序：`sniff` → `hijack-dns` →（仅 Windows TUN）`ip_version: 6` reject → `ip_is_private` → 分流。
 - sniffer 必须含 `dns`，否则劫持规则不命中。
 - `strategy` **两个平台统一 `ipv4_only`**，由生成器决定，仍然不是配置项：
-  - 两个平台的 TUN 接口都只分配 IPv4 地址（macOS `172.19.0.1/30`、Windows `198.18.0.1/15`），我们不接管 IPv6。`prefer_ipv4` 只是「优先」，解析结果里仍会带 AAAA；这些流量进入一个没有 IPv6 出口的 TUN，表现就是黑洞，或绕过隧道的泄漏。macOS 真机：`www.facebook.com` 的 AAAA 被客户端优先使用，指向系统里别人留下的 `utun0`–`utun3`，`curl` 反复报 `SSL_ERROR_SYSCALL`；只有支持 happy eyeballs 的客户端才会回落到 IPv4。
+  - macOS 的 TUN 接口仅分配 IPv4（`172.19.0.1/30`）；Windows 分配 IPv4（`198.18.0.1/15`）+ IPv6 ULA（`fdfe:7665:796c::1/64`），但**不接管 IPv6**：ULA 只为避免 sing-tun 在「TUN 无 v6 地址」时给整机 WFP 加 IPv6 block（那会连 `::1` 回环一起封）。**进入隧道的** IPv6 目的地由路由规则一律拒绝；排除表内的 v6 段直连物理网卡，属预期直连（§3.6）。`prefer_ipv4` 只是「优先」，解析结果里仍会带 AAAA；这些流量进入一个没有 IPv6 出口的 TUN，表现就是黑洞，或绕过隧道的泄漏。macOS 真机：`www.facebook.com` 的 AAAA 被客户端优先使用，指向系统里别人留下的 `utun0`–`utun3`，`curl` 反复报 `SSL_ERROR_SYSCALL`；只有支持 happy eyeballs 的客户端才会回落到 IPv4。
   - `ipv4_only` 直接不要 AAAA，把这个分支消灭在解析阶段。
-  - **这是「没有 IPv6 出口」的结论，不是平台差异遗留**：将来给 TUN 做 IPv6 接管时，`tun/mod.rs` 的 `TUN_DNS_STRATEGY`、生成器的覆盖逻辑与本节要一起改回来。改 `strategy` 属于契约变更，不是实现细节。
+  - **这是「没有 IPv6 出口」的结论，不是平台差异遗留**：Windows 的 ULA 不构成 IPv6 接管（没有出口，隧道内 v6 目的地被拒绝）。将来给 TUN 做 IPv6 接管时，`tun/mod.rs` 的 `TUN_DNS_STRATEGY`、生成器的覆盖逻辑与本节要一起改回来。改 `strategy` 属于契约变更，不是实现细节。
 - **已知边界**：`ipv4_only` 下 AAAA 返回空，只提供 IPv6 入口的站点在 TUN 模式下不可用。要支持纯 IPv6 站点必须先做 IPv6 接管，**不能**只把 `strategy` 改回 `prefer_ipv4`——那样又回到 AAAA 黑洞。
 
 ### 6.4 DNS 与热切

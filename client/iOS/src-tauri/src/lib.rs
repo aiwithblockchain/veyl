@@ -45,31 +45,37 @@ pub fn run() {
             store.recover()?;
 
             #[cfg(target_os = "ios")]
-            let (tunnel_host, secrets, status_rx): (
+            let (tunnel_host, secrets, status_rx, speed_rx): (
                 Arc<dyn crate::tunnel::TunnelHost>,
                 Arc<dyn crate::secrets::SecretStore>,
                 Option<tokio::sync::mpsc::UnboundedReceiver<crate::tunnel::TunnelStatusUpdate>>,
+                Option<tokio::sync::mpsc::UnboundedReceiver<crate::models::SpeedSnapshot>>,
             ) = {
                 let bridge = Arc::new(crate::mobile::TauriBridge::new(app.handle().clone()));
                 let (status_tx, status_rx) = tokio::sync::mpsc::unbounded_channel();
+                let (speed_tx, speed_rx) = tokio::sync::mpsc::unbounded_channel();
                 (
                     Arc::new(crate::mobile::MobileTunnelHost::new(
                         bridge.clone(),
                         status_tx,
+                        speed_tx,
                     )),
                     Arc::new(crate::mobile::MobileSecretStore::new(bridge)),
                     Some(status_rx),
+                    Some(speed_rx),
                 )
             };
 
             #[cfg(not(target_os = "ios"))]
-            let (tunnel_host, secrets, status_rx): (
+            let (tunnel_host, secrets, status_rx, speed_rx): (
                 Arc<dyn crate::tunnel::TunnelHost>,
                 Arc<dyn crate::secrets::SecretStore>,
                 Option<tokio::sync::mpsc::UnboundedReceiver<crate::tunnel::TunnelStatusUpdate>>,
+                Option<tokio::sync::mpsc::UnboundedReceiver<crate::models::SpeedSnapshot>>,
             ) = (
                 Arc::new(crate::tunnel::UnsupportedTunnelHost),
                 Arc::new(UnsupportedSecretStore),
+                None,
                 None,
             );
 
@@ -80,12 +86,12 @@ pub fn run() {
                     app: app.handle().clone(),
                 }),
             );
-            let service = Arc::new(Service::with_tunnel(
-                store,
-                secrets,
-                Arc::new(HttpFetcher),
-                tunnel,
-            ));
+            let service = Arc::new(
+                Service::with_tunnel(store, secrets, Arc::new(HttpFetcher), tunnel)
+                    .with_speed_events(Arc::new(commands::TauriSpeedEvents {
+                        app: app.handle().clone(),
+                    })),
+            );
 
             // Swift 从 statusChannel 推送状态；串行消费，避免乱序事件把新状态盖回旧状态。
             #[cfg(target_os = "ios")]
@@ -99,6 +105,19 @@ pub fn run() {
             }
             #[cfg(not(target_os = "ios"))]
             let _ = status_rx;
+
+            // 扩展落盘的测速结果经 speedChannel 推来；按配置缓存并发 `speeds-changed`。
+            #[cfg(target_os = "ios")]
+            if let Some(mut speed_rx) = speed_rx {
+                let worker_service = service.clone();
+                tauri::async_runtime::spawn(async move {
+                    while let Some(snapshot) = speed_rx.recv().await {
+                        worker_service.apply_speed_snapshot(snapshot);
+                    }
+                });
+            }
+            #[cfg(not(target_os = "ios"))]
+            let _ = speed_rx;
 
             // 启动时先对账，避免内存快照与 NE 的真实状态不一致。
             let startup_service = service.clone();
@@ -123,6 +142,7 @@ pub fn run() {
             commands::switch_node,
             commands::connection_status,
             commands::speed_test,
+            commands::connection_speeds,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

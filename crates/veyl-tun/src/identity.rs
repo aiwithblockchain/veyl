@@ -210,6 +210,11 @@ pub fn tun_address() -> &'static str {
     }
 }
 
+/// Windows TUN 的 IPv6 地址（ULA，仅用于避免 sing-tun 在「TUN 无 IPv6 地址」时
+/// 给整机 WFP 加 IPv6 block——那会连 ::1 回环一起封掉）。
+/// IPv6 目的地由配置里的路由规则拒绝，不会走节点。
+pub const TUN_ADDRESS_WINDOWS6: &str = "fdfe:7665:796c::1/64";
+
 pub fn runtime_sha256() -> &'static str {
     identity().runtime_sha256
 }

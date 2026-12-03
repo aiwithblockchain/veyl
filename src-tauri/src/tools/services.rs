@@ -5384,6 +5384,25 @@ fn validate_tun_excludes(
                 json!({ "reason": "invalid_cidr" }),
             )
         })?;
+        // Windows TUN 现在带 IPv6 ULA，sing-tun 不再给整机 WFP 加 IPv6 block；
+        // 防泄漏只剩「v6 目的地被收进 TUN、由 `ip_version: 6` 规则拒绝」这一条。
+        // 用户填一个比 /64 更宽的 v6 段会进 route_exclude_address，把公网 IPv6
+        // 的默认路由整段挖出隧道、直连物理网卡，那条规则根本看不到。生成侧只有
+        // 这里能分清用户输入与固定/旁路条目（固定表最宽是 `fc00::/7`，节点旁路
+        // 是 /128，都不经过本函数），所以在这拦住。
+        if cfg!(target_os = "windows") {
+            if let Some(prefix) = ipv6_prefix_len(entry) {
+                if prefix < 64 {
+                    return Err(svc_error_with_details(
+                        "INVALID_ARGUMENT",
+                        format!(
+                            "IPv6 排除网段 {entry} 太宽：前缀小于 /64 会把公网 IPv6 挖出隧道直连物理网卡，关闭 IPv6 防泄漏。请改用 /64 或更具体的段"
+                        ),
+                        json!({ "reason": "invalid_cidr" }),
+                    ));
+                }
+            }
+        }
     }
     Ok(json!(entries))
 }
@@ -5424,6 +5443,52 @@ fn validate_cidr(value: &str) -> Result<(), String> {
         return Err(value.to_string());
     }
     Ok(())
+}
+
+/// IPv6 条目的前缀长度；IPv4 或没有前缀（裸地址）时返回 None。
+///
+/// 只给 `validate_tun_excludes` 的 Windows 防泄漏判据用，调用前条目已经过
+/// `validate_cidr`（格式与上限都合法）。
+fn ipv6_prefix_len(entry: &str) -> Option<u8> {
+    let (address, prefix) = entry.split_once('/')?;
+    address.parse::<std::net::Ipv6Addr>().ok()?;
+    prefix.parse().ok()
+}
+
+#[cfg(test)]
+mod tun_exclude_validation_tests {
+    use super::*;
+
+    fn validate(entries: &[&str]) -> anyhow::Result<Value> {
+        let entries: Vec<String> = entries.iter().map(|entry| (*entry).to_string()).collect();
+        validate_tun_excludes(configs::CONNECTION_TUN, Some(&entries))
+    }
+
+    #[test]
+    fn ipv4_exclude_entries_behave_as_before() {
+        // 既有行为：必须带前缀；此处只确认本轮没有放宽或收紧 IPv4。
+        assert!(validate(&["10.0.0.0/8", "172.30.0.0/16", "192.168.1.5/32"]).is_ok());
+        assert!(validate(&["10.0.0.0/33"]).is_err());
+        assert!(validate(&["not-a-cidr"]).is_err());
+    }
+
+    /// Windows TUN 带 IPv6 ULA 后，sing-tun 不再装全机 WFP IPv6 block；
+    /// 比 /64 更宽的 v6 排除段会把公网 IPv6 挖出隧道、直连物理网卡，
+    /// 必须在生成侧拒绝（评审按 sing-box 1.14.4 / sing-tun 040db71f 源码核对过）。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn overly_wide_ipv6_excludes_are_rejected_on_windows() {
+        for entry in ["::/0", "2000::/3", "fd00::/8", "2001:db8::/48"] {
+            let error = validate(&[entry]).expect_err(entry);
+            let message = format!("{error}");
+            assert!(message.contains("IPv6"), "{entry}: {message}");
+            assert!(message.contains("/64"), "{entry}: {message}");
+        }
+        assert!(
+            validate(&["2001:db8:1::/64"]).is_ok(),
+            "/64 与更具体的段要放行：节点旁路 /128 也在这一类"
+        );
+    }
 }
 
 impl WiredServices {

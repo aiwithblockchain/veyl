@@ -15,7 +15,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{SpeedTestError, SpeedTestResult, TunnelSubstate, masked_node_name};
+use crate::models::{
+    SpeedSnapshot, SpeedTestError, SpeedTestResult, TunnelSubstate, masked_node_name,
+};
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -145,6 +147,20 @@ impl TunnelStatusUpdate {
     }
 }
 
+/// 热切换（`selectOutbound`）的失败原因；生产宿主映射扩展的 wire 码。
+/// 任何失败都只让调用方回退到 stop → start，不会直接写进快照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SelectOutboundError {
+    #[error("连接后可切换节点")]
+    NotReady,
+    #[error("找不到这个节点")]
+    NotFound,
+    #[error("切换参数无效")]
+    InvalidArgument,
+    #[error("切换节点失败")]
+    Failed,
+}
+
 /// 宿主接口。生产实现等 Swift 插件签名确定后补；测试用 FakeHost。
 ///
 /// `status()` 是异步的：Tauri 插件调用本身异步，Swift 侧缓存 NEVPNStatus 后返回。
@@ -160,6 +176,17 @@ pub trait TunnelHost: Send + Sync {
         &'a self,
         tags: Vec<String>,
     ) -> HostFuture<'a, Result<Vec<SpeedTestResult>, SpeedTestError>>;
+    /// 已连接时热切换 selector 的当前节点，不断开隧道。
+    fn select_outbound<'a>(
+        &'a self,
+        group: String,
+        outbound: String,
+    ) -> HostFuture<'a, Result<(), SelectOutboundError>>;
+    /// 冷启动读取扩展落盘的上次测速快照；不支持/没有时返回 None。
+    fn speed_snapshot<'a>(
+        &'a self,
+        profile_id: String,
+    ) -> HostFuture<'a, Option<SpeedSnapshot>>;
 }
 
 /// 未接 Swift 前的占位宿主：启动/停止都返回 Unsupported，状态恒为 idle。
@@ -187,6 +214,21 @@ impl TunnelHost for UnsupportedTunnelHost {
         _tags: Vec<String>,
     ) -> HostFuture<'a, Result<Vec<SpeedTestResult>, SpeedTestError>> {
         Box::pin(async { Err(SpeedTestError::NotReady) })
+    }
+
+    fn select_outbound<'a>(
+        &'a self,
+        _group: String,
+        _outbound: String,
+    ) -> HostFuture<'a, Result<(), SelectOutboundError>> {
+        Box::pin(async { Err(SelectOutboundError::NotReady) })
+    }
+
+    fn speed_snapshot<'a>(
+        &'a self,
+        _profile_id: String,
+    ) -> HostFuture<'a, Option<SpeedSnapshot>> {
+        Box::pin(async { None })
     }
 }
 
@@ -345,6 +387,34 @@ impl Tunnel {
         tags: Vec<String>,
     ) -> Result<Vec<SpeedTestResult>, SpeedTestError> {
         self.host.speed_test(tags).await
+    }
+
+    /// 冷启动读扩展落盘的上次测速快照；读不到就是 None。
+    pub async fn speed_snapshot(&self, profile_id: &str) -> Option<SpeedSnapshot> {
+        self.host.speed_snapshot(profile_id.to_string()).await
+    }
+
+    /// 热切换：在已连接的隧道里切 selector 的当前节点，不断开。
+    ///
+    /// 失败不改快照，调用方据 `Err` 回退到 stop → start；成功后 `since` 保持不变。
+    pub async fn select_outbound(
+        &self,
+        group: &str,
+        outbound: &str,
+    ) -> Result<ConnectionSnapshot, SelectOutboundError> {
+        let _op = self.op.lock().await;
+        // 内存里是 connected 不代表 NE 还在跑，先对账。
+        let _ = self.reconcile_locked().await;
+        if self.snapshot().state != ConnectionState::Connected {
+            return Err(SelectOutboundError::NotReady);
+        }
+        self.host
+            .select_outbound(group.to_string(), outbound.to_string())
+            .await?;
+        Ok(self.transition(ConnectionState::Connected, |state| {
+            state.node = Some(masked_node_name(outbound));
+            state.error = None;
+        }))
     }
 
     pub async fn connect(
@@ -777,6 +847,8 @@ mod tests {
         status_profile: Mutex<Option<String>>,
         status_node: Mutex<Option<String>>,
         keep_connected: AtomicBool,
+        selects: Mutex<Vec<(String, String)>>,
+        select_result: Mutex<Result<(), SelectOutboundError>>,
     }
 
     impl FakeHost {
@@ -791,6 +863,8 @@ mod tests {
                 status_profile: Mutex::new(None),
                 status_node: Mutex::new(None),
                 keep_connected: AtomicBool::new(false),
+                selects: Mutex::new(Vec::new()),
+                select_result: Mutex::new(Ok(())),
             }
         }
 
@@ -864,6 +938,23 @@ mod tests {
             _tags: Vec<String>,
         ) -> HostFuture<'a, Result<Vec<SpeedTestResult>, SpeedTestError>> {
             Box::pin(async { Err(SpeedTestError::NotReady) })
+        }
+
+        fn select_outbound<'a>(
+            &'a self,
+            group: String,
+            outbound: String,
+        ) -> HostFuture<'a, Result<(), SelectOutboundError>> {
+            self.selects.lock().unwrap().push((group, outbound));
+            let result = *self.select_result.lock().unwrap();
+            Box::pin(async move { result })
+        }
+
+        fn speed_snapshot<'a>(
+            &'a self,
+            _profile_id: String,
+        ) -> HostFuture<'a, Option<SpeedSnapshot>> {
+            Box::pin(async { None })
         }
     }
 
@@ -1375,6 +1466,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn select_outbound_updates_the_node_without_restarting() {
+        let (host, events, tunnel) = setup(vec![Ok(())]);
+        tunnel
+            .connect("p1", Some("node-a"), "{}".into())
+            .await
+            .unwrap();
+        events.take();
+
+        let snapshot = tunnel.select_outbound("proxy", "node-b").await.unwrap();
+        assert_eq!(snapshot.state, ConnectionState::Connected);
+        assert_eq!(snapshot.node.as_deref(), Some("node-b"));
+        assert_eq!(snapshot.error, None);
+        assert_eq!(host.starts.lock().unwrap().len(), 1);
+        assert_eq!(host.stops.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            *host.selects.lock().unwrap(),
+            vec![("proxy".to_string(), "node-b".to_string())]
+        );
+        assert_eq!(states(&events.take()), vec![ConnectionState::Connected]);
+    }
+
+    #[tokio::test]
+    async fn failed_select_keeps_the_snapshot_connected() {
+        let (host, _events, tunnel) = setup(vec![Ok(())]);
+        tunnel
+            .connect("p1", Some("node-a"), "{}".into())
+            .await
+            .unwrap();
+        *host.select_result.lock().unwrap() = Err(SelectOutboundError::NotFound);
+
+        let error = tunnel.select_outbound("proxy", "node-b").await.unwrap_err();
+        assert_eq!(error, SelectOutboundError::NotFound);
+        let snapshot = tunnel.snapshot();
+        assert_eq!(snapshot.state, ConnectionState::Connected);
+        assert_eq!(snapshot.node.as_deref(), Some("node-a"));
+    }
+
+    #[tokio::test]
+    async fn select_outbound_requires_a_connected_tunnel() {
+        let (host, _events, tunnel) = setup(vec![]);
+        let error = tunnel.select_outbound("proxy", "node-b").await.unwrap_err();
+        assert_eq!(error, SelectOutboundError::NotReady);
+        assert!(host.selects.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn switch_requires_a_connected_tunnel() {
         let (host, events, tunnel) = setup(vec![]);
         let error = tunnel
@@ -1417,6 +1554,21 @@ mod tests {
             _tags: Vec<String>,
         ) -> HostFuture<'a, Result<Vec<SpeedTestResult>, SpeedTestError>> {
             Box::pin(async { Err(SpeedTestError::NotReady) })
+        }
+
+        fn select_outbound<'a>(
+            &'a self,
+            _group: String,
+            _outbound: String,
+        ) -> HostFuture<'a, Result<(), SelectOutboundError>> {
+            Box::pin(async { Err(SelectOutboundError::NotReady) })
+        }
+
+        fn speed_snapshot<'a>(
+            &'a self,
+            _profile_id: String,
+        ) -> HostFuture<'a, Option<SpeedSnapshot>> {
+            Box::pin(async { None })
         }
     }
 
@@ -1489,6 +1641,21 @@ mod tests {
             _tags: Vec<String>,
         ) -> HostFuture<'a, Result<Vec<SpeedTestResult>, SpeedTestError>> {
             Box::pin(async { Err(SpeedTestError::NotReady) })
+        }
+
+        fn select_outbound<'a>(
+            &'a self,
+            _group: String,
+            _outbound: String,
+        ) -> HostFuture<'a, Result<(), SelectOutboundError>> {
+            Box::pin(async { Err(SelectOutboundError::NotReady) })
+        }
+
+        fn speed_snapshot<'a>(
+            &'a self,
+            _profile_id: String,
+        ) -> HostFuture<'a, Option<SpeedSnapshot>> {
+            Box::pin(async { None })
         }
     }
 

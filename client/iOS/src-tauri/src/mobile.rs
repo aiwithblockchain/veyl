@@ -13,9 +13,11 @@ use serde_json::{Value, json};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::models::{SpeedTestError, SpeedTestResult};
+use crate::models::{SpeedSnapshot, SpeedTestError, SpeedTestResult};
 use crate::secrets::{SecretError, SecretFuture, SecretStore};
-use crate::tunnel::{HostFuture, TunnelError, TunnelHost, TunnelStatusUpdate};
+use crate::tunnel::{
+    HostFuture, SelectOutboundError, TunnelError, TunnelHost, TunnelStatusUpdate,
+};
 
 /// 可替换的桥：生产走 Tauri 插件，测试用 FakeBridge。
 pub trait MobileBridge: Send + Sync {
@@ -27,6 +29,33 @@ pub trait MobileBridge: Send + Sync {
             .call("speedTest", json!({ "tags": tags }))
             .map_err(|error| speed_test_error(&error))?;
         parse_speed_results(value)
+    }
+
+    /// Swift `selectOutbound`：已连接时热切换 selector 的当前节点。
+    ///
+    /// 扩展回 `{ok: bool, error?: string}`；插件没接命令时会直接 reject。
+    /// 只有明确 `ok = true` 才算成功，避免把 `{ok:false}` 当成功。
+    fn select_outbound(&self, group: &str, outbound: &str) -> Result<(), SelectOutboundError> {
+        let value = self
+            .call("selectOutbound", json!({ "group": group, "outbound": outbound }))
+            .map_err(|error| select_outbound_error(&error))?;
+        match value.get("ok").and_then(Value::as_bool) {
+            Some(true) => Ok(()),
+            Some(false) => Err(select_outbound_error(
+                value.get("error").and_then(Value::as_str).unwrap_or_default(),
+            )),
+            None => Err(SelectOutboundError::Failed),
+        }
+    }
+
+    /// Swift `speedSnapshot {profileId}`：冷启动读 App Group `speeds.json`。
+    /// 命令不存在、无文件或解析失败都当没有缓存。
+    fn speed_snapshot(&self, profile_id: &str) -> Option<SpeedSnapshot> {
+        match self.call("speedSnapshot", json!({ "profileId": profile_id })) {
+            Ok(Value::Null) => None,
+            Ok(value) => serde_json::from_value(value).ok(),
+            Err(_) => None,
+        }
     }
 }
 
@@ -49,19 +78,24 @@ impl MobileBridge for TauriBridge {
 pub struct MobileTunnelHost {
     bridge: Arc<dyn MobileBridge>,
     status_tx: UnboundedSender<TunnelStatusUpdate>,
+    speed_tx: UnboundedSender<SpeedSnapshot>,
     /// 每次 start 换一个新的 Channel；必须持有到下一次 start，否则回调被释放。
     channel: Mutex<Option<Channel<TunnelStatusUpdate>>>,
+    speed_channel: Mutex<Option<Channel<SpeedSnapshot>>>,
 }
 
 impl MobileTunnelHost {
     pub fn new(
         bridge: Arc<dyn MobileBridge>,
         status_tx: UnboundedSender<TunnelStatusUpdate>,
+        speed_tx: UnboundedSender<SpeedSnapshot>,
     ) -> Self {
         Self {
             bridge,
             status_tx,
+            speed_tx,
             channel: Mutex::new(None),
+            speed_channel: Mutex::new(None),
         }
     }
 }
@@ -87,10 +121,25 @@ impl TunnelHost for MobileTunnelHost {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(channel.clone());
 
+            let speed_channel = Channel::<SpeedSnapshot>::new({
+                let speed_tx = self.speed_tx.clone();
+                move |body| {
+                    if let Some(snapshot) = parse_speed_body(body) {
+                        let _ = speed_tx.send(snapshot);
+                    }
+                    Ok(())
+                }
+            });
+            *self
+                .speed_channel
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(speed_channel.clone());
+
             let payload = json!({
                 "config": config_json,
                 "profileId": profile_id,
                 "statusChannel": channel,
+                "speedChannel": speed_channel,
             });
             let bridge = self.bridge.clone();
             match tokio::task::spawn_blocking(move || bridge.call("tunnelStart", payload)).await {
@@ -135,6 +184,35 @@ impl TunnelHost for MobileTunnelHost {
             match tokio::task::spawn_blocking(move || bridge.speed_test(tags)).await {
                 Ok(result) => result,
                 Err(_) => Err(SpeedTestError::UrlTestFailed),
+            }
+        })
+    }
+
+    fn select_outbound<'a>(
+        &'a self,
+        group: String,
+        outbound: String,
+    ) -> HostFuture<'a, Result<(), SelectOutboundError>> {
+        Box::pin(async move {
+            let bridge = self.bridge.clone();
+            match tokio::task::spawn_blocking(move || bridge.select_outbound(&group, &outbound))
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(SelectOutboundError::Failed),
+            }
+        })
+    }
+
+    fn speed_snapshot<'a>(
+        &'a self,
+        profile_id: String,
+    ) -> HostFuture<'a, Option<SpeedSnapshot>> {
+        Box::pin(async move {
+            let bridge = self.bridge.clone();
+            match tokio::task::spawn_blocking(move || bridge.speed_snapshot(&profile_id)).await {
+                Ok(snapshot) => snapshot,
+                Err(_) => None,
             }
         })
     }
@@ -218,6 +296,14 @@ fn parse_status_body(body: InvokeResponseBody) -> Option<TunnelStatusUpdate> {
     serde_json::from_str(&text).ok()
 }
 
+fn parse_speed_body(body: InvokeResponseBody) -> Option<SpeedSnapshot> {
+    let text = match body {
+        InvokeResponseBody::Json(text) => text,
+        InvokeResponseBody::Raw(bytes) => String::from_utf8(bytes).ok()?,
+    };
+    serde_json::from_str(&text).ok()
+}
+
 fn parse_speed_results(value: Value) -> Result<Vec<SpeedTestResult>, SpeedTestError> {
     let payload = value.get("results").cloned().unwrap_or(value);
     serde_json::from_value(payload).map_err(|_| SpeedTestError::UrlTestFailed)
@@ -270,6 +356,19 @@ fn secret_error(error: &str) -> SecretError {
     }
 }
 
+fn select_outbound_error(error: &str) -> SelectOutboundError {
+    if error.contains("not_ready") {
+        SelectOutboundError::NotReady
+    } else if error.contains("not_found") {
+        SelectOutboundError::NotFound
+    } else if error.contains("invalid_argument") || error.contains("invalid_state") {
+        SelectOutboundError::InvalidArgument
+    } else {
+        // 插件还没暴露 selectOutbound 时也落到这里；调用方会回退重启。
+        SelectOutboundError::Failed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,7 +413,11 @@ mod tests {
     fn host() -> (Arc<FakeBridge>, MobileTunnelHost) {
         let bridge = Arc::new(FakeBridge::default());
         let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
-        (bridge.clone(), MobileTunnelHost::new(bridge, status_tx))
+        let (speed_tx, _speed_rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            bridge.clone(),
+            MobileTunnelHost::new(bridge, status_tx, speed_tx),
+        )
     }
 
     #[tokio::test]
@@ -330,6 +433,7 @@ mod tests {
         assert_eq!(calls[0].1["config"], "{\"log\":{}}");
         assert_eq!(calls[0].1["profileId"], "p1");
         assert!(calls[0].1["statusChannel"].is_string());
+        assert!(calls[0].1["speedChannel"].is_string());
     }
 
     #[tokio::test]
@@ -390,6 +494,26 @@ mod tests {
         );
         let status = parse_status_body(body).unwrap();
         assert_eq!(status.state, ConnectionState::Connecting);
+    }
+
+    #[test]
+    fn parses_speed_channel_bodies_with_snake_case_results() {
+        let body = InvokeResponseBody::Json(
+            r#"{"profileId":"p1","updatedAt":"2026-12-03T00:00:00.500Z","results":[
+                {"tag":"node-a","state":"ok","delay_ms":88,"tested_at":1796256000500},
+                {"tag":"node-b","state":"unreachable","error":"UNREACHABLE"}
+            ]}"#
+            .into(),
+        );
+        let snapshot = parse_speed_body(body).unwrap();
+        assert_eq!(snapshot.profile_id.as_deref(), Some("p1"));
+        assert_eq!(
+            snapshot.updated_at.as_deref(),
+            Some("2026-12-03T00:00:00.500Z")
+        );
+        assert_eq!(snapshot.results.len(), 2);
+        assert_eq!(snapshot.results[0].delay_ms, Some(88));
+        assert_eq!(snapshot.results[0].tested_at, Some(1_796_256_000_500));
     }
 
     #[tokio::test]
@@ -485,6 +609,92 @@ mod tests {
             let (bridge, host) = host();
             bridge.respond("speedTest", Err(format!("[{wire}]")));
             let error = host.speed_test(vec!["node-a".into()]).await.unwrap_err();
+            assert_eq!(error, expected, "{wire}");
+        }
+    }
+
+    #[tokio::test]
+    async fn select_outbound_sends_group_and_outbound() {
+        let (bridge, host) = host();
+        bridge.respond("selectOutbound", Ok(json!({"ok": true})));
+        host.select_outbound("proxy".into(), "node-b".into())
+            .await
+            .unwrap();
+
+        let calls = bridge.calls();
+        assert_eq!(calls[0].0, "selectOutbound");
+        assert_eq!(calls[0].1, json!({"group": "proxy", "outbound": "node-b"}));
+    }
+
+    #[tokio::test]
+    async fn select_outbound_resolved_failure_is_an_error() {
+        let (bridge1, host1) = host();
+        bridge1.respond(
+            "selectOutbound",
+            Ok(json!({"ok": false, "error": "not_found"})),
+        );
+        let error = host1
+            .select_outbound("proxy".into(), "node-b".into())
+            .await
+            .unwrap_err();
+        assert_eq!(error, SelectOutboundError::NotFound);
+
+        // 没有 ok 字段（插件/扩展都没实现）不能当成成功。
+        let (bridge2, host2) = host();
+        bridge2.respond("selectOutbound", Ok(Value::Null));
+        assert_eq!(
+            host2
+                .select_outbound("proxy".into(), "node-b".into())
+                .await
+                .unwrap_err(),
+            SelectOutboundError::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn speed_snapshot_reads_the_cold_cache() {
+        let (bridge, host) = host();
+        bridge.respond(
+            "speedSnapshot",
+            Ok(json!({
+                "profileId": "p1",
+                "updatedAt": "2026-12-03T00:00:00.500Z",
+                "results": [
+                    {"tag": "node-a", "state": "ok", "delay_ms": 66, "tested_at": 1_796_256_000_500_i64}
+                ]
+            })),
+        );
+
+        let snapshot = host.speed_snapshot("p1".into()).await.unwrap();
+        assert_eq!(snapshot.profile_id.as_deref(), Some("p1"));
+        assert_eq!(snapshot.results[0].delay_ms, Some(66));
+        let calls = bridge.calls();
+        assert_eq!(calls[0].0, "speedSnapshot");
+        assert_eq!(calls[0].1, json!({"profileId": "p1"}));
+
+        bridge.respond("speedSnapshot", Ok(Value::Null));
+        assert!(host.speed_snapshot("p1".into()).await.is_none());
+
+        // 插件还没接命令时会 reject；冷启动按无缓存处理。
+        bridge.respond("speedSnapshot", Err("[unsupported]".into()));
+        assert!(host.speed_snapshot("p1".into()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn select_outbound_error_codes_map() {
+        let cases = [
+            ("not_ready", SelectOutboundError::NotReady),
+            ("not_found", SelectOutboundError::NotFound),
+            ("invalid_argument", SelectOutboundError::InvalidArgument),
+            ("something_else", SelectOutboundError::Failed),
+        ];
+        for (wire, expected) in cases {
+            let (bridge, host) = host();
+            bridge.respond("selectOutbound", Err(format!("[{wire}]")));
+            let error = host
+                .select_outbound("proxy".into(), "node-b".into())
+                .await
+                .unwrap_err();
             assert_eq!(error, expected, "{wire}");
         }
     }

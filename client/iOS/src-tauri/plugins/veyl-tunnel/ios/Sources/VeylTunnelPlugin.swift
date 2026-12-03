@@ -16,6 +16,7 @@ private let appGroupIdentifier = "group.xyz.dessage.veyl"
 private let tunnelBundleIdentifier = "xyz.dessage.veyl.tunnel"
 private let configRelativePath = "veyl/config.json"
 private let statusRelativePath = "veyl/tunnel-status.json"
+private let speedsRelativePath = "veyl/speeds.json"
 private let configSchemaVersion = 1
 // 比 Rust 外层超时留出余量：start 60s、stop 10s。
 private let startTimeout: TimeInterval = 55
@@ -25,6 +26,7 @@ private struct StartArgs: Decodable {
   let config: String
   let profileId: String
   let statusChannel: Channel?
+  let speedChannel: Channel?
 }
 
 private struct AccountArgs: Decodable {
@@ -38,6 +40,28 @@ private struct SecretArgs: Decodable {
 
 private struct SpeedArgs: Decodable {
   let tags: [String]
+}
+
+private struct SelectArgs: Decodable {
+  let group: String
+  let outbound: String
+}
+
+private struct SpeedSnapshotArgs: Decodable {
+  let profileId: String
+}
+
+// source: current（本次连接产生）/ previous（上次连接留下）/ none（没有该配置的快照）。
+private struct SpeedSnapshotPayload: Encodable {
+  let profileId: String
+  let updatedAt: String?
+  let source: String
+  let results: [SpeedItem]
+}
+
+private struct SelectResult: Encodable {
+  let ok: Bool
+  var error: String?
 }
 
 private struct StatusError: Encodable {
@@ -56,18 +80,44 @@ private struct StatusPayload: Encodable {
   let updatedAt: String
 }
 
+// 扩展落盘 `veyl/speeds.json`，这里原样转发到 speedChannel。
+private struct SpeedItem: Codable {
+  let tag: String
+  let state: String
+  let delayMS: Int?
+  let error: String?
+  let testedAt: Int64?
+
+  enum CodingKeys: String, CodingKey {
+    case tag, state, error
+    case delayMS = "delay_ms"
+    case testedAt = "tested_at"
+  }
+}
+
+private struct SpeedSnapshot: Codable {
+  let profileId: String?
+  let updatedAt: String?
+  let results: [SpeedItem]
+}
+
 class VeylTunnelPlugin: Plugin {
   private let stateQueue = DispatchQueue(label: "xyz.dessage.veyl.plugin.state")
   private var tunnelManager: NETunnelProviderManager?
   private var cachedStatus: NEVPNStatus = .invalid
   private var cachedProfileId: String?
   private var statusChannel: Channel?
+  private var speedChannel: Channel?
+  private var speedTimer: DispatchSourceTimer?
+  private var lastSpeedStamp: String?
+  private var speedSessionStartedAt: Date?
+  private let speedStampFormatter: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter
+  }()
   private var observer: NSObjectProtocol?
   private let osLogger = Logger(subsystem: "xyz.dessage.veyl", category: "plugin")
-  #if DEBUG
-  private var debugSpeedTriggered = false
-  #endif
-
   override init() {
     super.init()
     observer = NotificationCenter.default.addObserver(
@@ -84,6 +134,7 @@ class VeylTunnelPlugin: Plugin {
     if let observer {
       NotificationCenter.default.removeObserver(observer)
     }
+    speedTimer?.cancel()
   }
 
   // MARK: - Commands
@@ -108,7 +159,12 @@ class VeylTunnelPlugin: Plugin {
       return
     }
 
-    stateQueue.sync { statusChannel = args.statusChannel }
+    stateQueue.sync {
+      statusChannel = args.statusChannel
+      speedChannel = args.speedChannel
+      lastSpeedStamp = nil
+      speedSessionStartedAt = Date()
+    }
 
     // 先让 manager 带着新 profileId 落盘，再写 config.json，保证扩展比对一致。
     prepareManager(profileId: args.profileId) { [weak self] result in
@@ -135,6 +191,7 @@ class VeylTunnelPlugin: Plugin {
         }
         self.waitForReady(profileId: args.profileId, timeout: startTimeout) { ok, code in
           if ok {
+            self.startSpeedWatcher()
             invoke.resolve()
           } else {
             invoke.reject(code ?? TunnelWireCode.startFailed)
@@ -161,6 +218,7 @@ class VeylTunnelPlugin: Plugin {
         return
       }
       manager.connection.stopVPNTunnel()
+      self.stopSpeedWatcher()
       self.waitForStatus(timeout: stopTimeout) { ok in
         if ok {
           invoke.resolve()
@@ -190,6 +248,120 @@ class VeylTunnelPlugin: Plugin {
         invoke.reject(code ?? "urltest_failed")
       }
     }
+  }
+
+  // Rust MobileBridge.select_outbound 对应：扩展回 {ok, error?}。
+  @objc public func selectOutbound(_ invoke: Invoke) {
+    let args: SelectArgs
+    do {
+      args = try invoke.parseArgs(SelectArgs.self)
+    } catch {
+      invoke.resolve(SelectResult(ok: false, error: "invalid_argument"))
+      return
+    }
+    guard !args.group.isEmpty, !args.outbound.isEmpty else {
+      invoke.resolve(SelectResult(ok: false, error: "invalid_argument"))
+      return
+    }
+    var manager: NETunnelProviderManager?
+    stateQueue.sync { manager = tunnelManager }
+    guard let manager,
+          let session = manager.connection as? NETunnelProviderSession,
+          session.status == .connected
+    else {
+      invoke.resolve(SelectResult(ok: false, error: "not_ready"))
+      return
+    }
+    let payload: [String: Any] = [
+      "cmd": "selectOutbound",
+      "group": args.group,
+      "outbound": args.outbound,
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: payload) else {
+      invoke.resolve(SelectResult(ok: false, error: "invalid_argument"))
+      return
+    }
+    let lock = NSLock()
+    var finished = false
+    func finish(_ result: SelectResult) {
+      lock.lock()
+      let shouldSend = !finished
+      finished = true
+      lock.unlock()
+      guard shouldSend else { return }
+      if result.ok {
+        osLogger.info(
+          "selectOutbound ok group=\(args.group, privacy: .public) outbound=\(args.outbound, privacy: .public)"
+        )
+      } else {
+        osLogger.info("selectOutbound failed=\(result.error ?? "unknown", privacy: .public)")
+      }
+      invoke.resolve(result)
+    }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+      finish(SelectResult(ok: false, error: "timeout"))
+    }
+    do {
+      try session.sendProviderMessage(data) { response in
+        guard let response,
+              let object = try? JSONSerialization.jsonObject(with: response) as? [String: Any]
+        else {
+          finish(SelectResult(ok: false, error: "invalid_argument"))
+          return
+        }
+        finish(SelectResult(ok: object["ok"] as? Bool ?? false, error: object["error"] as? String))
+      }
+    } catch {
+      finish(SelectResult(ok: false, error: "not_ready"))
+    }
+  }
+
+  // 冷启动时 Rust 没有内存缓存，直接读 App Group 的历史快照；按 profileId 过滤。
+  @objc public func speedSnapshot(_ invoke: Invoke) {
+    let args: SpeedSnapshotArgs
+    do {
+      args = try invoke.parseArgs(SpeedSnapshotArgs.self)
+    } catch {
+      invoke.reject("invalid_argument")
+      return
+    }
+    guard !args.profileId.isEmpty else {
+      invoke.reject("invalid_argument")
+      return
+    }
+    guard let stored = readSpeedSnapshot(), stored.profileId == args.profileId else {
+      #if DEBUG
+      osLogger.info(
+        "debug speedSnapshot profile=\(args.profileId, privacy: .public) source=none results=0"
+      )
+      #endif
+      invoke.resolve(SpeedSnapshotPayload(
+        profileId: args.profileId,
+        updatedAt: nil,
+        source: "none",
+        results: []
+      ))
+      return
+    }
+    let startedAt = stateQueue.sync { speedSessionStartedAt }
+    var source = "previous"
+    if let startedAt,
+       let updated = stored.updatedAt.flatMap({ speedStampFormatter.date(from: $0) }),
+       updated >= startedAt
+    {
+      source = "current"
+    }
+    #if DEBUG
+    osLogger.info(
+      "debug speedSnapshot profile=\(args.profileId, privacy: .public) source=\(source, privacy: .public) results=\(stored.results.count, privacy: .public)"
+    )
+    #endif
+    invoke.resolve(SpeedSnapshotPayload(
+      profileId: args.profileId,
+      updatedAt: stored.updatedAt,
+      source: source,
+      results: stored.results
+    ))
   }
 
   @objc public func tunnelStatus(_ invoke: Invoke) {
@@ -434,51 +606,78 @@ class VeylTunnelPlugin: Plugin {
     }
   }
 
-  private func configNodeTag() -> String? {
+  // MARK: - Speed relay（扩展写 speeds.json，这里转发给 speedChannel）
+
+  private func startSpeedWatcher() {
+    stateQueue.sync {
+      speedTimer?.cancel()
+      let timer = DispatchSource.makeTimerSource(
+        queue: DispatchQueue(label: "xyz.dessage.veyl.speed-watch")
+      )
+      timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+      timer.setEventHandler { [weak self] in
+        self?.pollSpeeds()
+      }
+      timer.resume()
+      speedTimer = timer
+    }
+  }
+
+  private func stopSpeedWatcher() {
+    stateQueue.sync {
+      speedTimer?.cancel()
+      speedTimer = nil
+      lastSpeedStamp = nil
+    }
+  }
+
+  private func pollSpeeds() {
+    guard let snapshot = readSpeedSnapshot() else {
+      return
+    }
+    let stamp = snapshot.updatedAt ?? ""
+    guard stamp != stateQueue.sync(execute: { lastSpeedStamp }) else {
+      return
+    }
+    stateQueue.sync { lastSpeedStamp = stamp }
+    // 上一次连接落盘的旧快照不能推给本次会话。
+    if let startedAt = stateQueue.sync(execute: { speedSessionStartedAt }),
+       let updated = speedStampFormatter.date(from: stamp),
+       updated < startedAt
+    {
+      return
+    }
+    if let channel = stateQueue.sync(execute: { speedChannel }) {
+      try? channel.send(snapshot)
+    }
+    #if DEBUG
+    osLogger.info(
+      "debug speeds snapshot results=\(snapshot.results.count, privacy: .public)"
+    )
+    #endif
+  }
+
+  private func readSpeedSnapshot() -> SpeedSnapshot? {
     guard let group = appGroupURL else { return nil }
-    let url = group.appendingPathComponent(configRelativePath)
-    guard let data = try? Data(contentsOf: url),
-          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let config = object["config"] as? [String: Any],
-          let outbounds = config["outbounds"] as? [[String: Any]]
-    else {
-      return nil
-    }
-    for outbound in outbounds where outbound["type"] as? String == "selector" {
-      if let name = outbound["default"] as? String {
-        return name
-      }
-      if let tags = outbound["outbounds"] as? [String], let first = tags.first {
-        return first
-      }
-    }
-    return nil
+    let url = group.appendingPathComponent(speedsRelativePath)
+    guard let data = try? Data(contentsOf: url) else { return nil }
+    return try? JSONDecoder().decode(SpeedSnapshot.self, from: data)
   }
 
   private func refreshAndEmit() {
-    let payload: StatusPayload = stateQueue.sync {
+    let (payload, status): (StatusPayload, NEVPNStatus) = stateQueue.sync {
       if let tunnelManager {
         cachedStatus = tunnelManager.connection.status
         cachedProfileId = configurationProfileID(tunnelManager)
       }
-      return buildStatusPayload()
+      return (buildStatusPayload(), cachedStatus)
     }
     if let channel = stateQueue.sync(execute: { statusChannel }) {
       try? channel.send(payload)
     }
-    #if DEBUG
-    if cachedStatus == .connected, !debugSpeedTriggered, let tag = configNodeTag() {
-      debugSpeedTriggered = true
-      osLogger.info("debug speedTest start tag=\(tag, privacy: .public)")
-      runSpeedTest(tags: [tag]) { results, code in
-        if let results {
-          self.osLogger.info("debug speedTest result=\(String(describing: results), privacy: .public)")
-        } else {
-          self.osLogger.info("debug speedTest failed=\(code ?? "unknown", privacy: .public)")
-        }
-      }
+    if status == .disconnected || status == .invalid {
+      stopSpeedWatcher()
     }
-    #endif
   }
 
   private func buildStatusPayload() -> StatusPayload {
@@ -527,12 +726,16 @@ class VeylTunnelPlugin: Plugin {
         if let file = self?.readStatusFile() {
           let phase = file["phase"] as? String
           let fileProfile = file["profileId"] as? String
-          if phase == "ready", fileProfile == profileId {
+          // 状态文件可能是上一次连接留下的；mtime 早于本次启动就不算数。
+          let startedAt = self?.stateQueue.sync { self?.speedSessionStartedAt }
+          let fileDate = self?.statusFileDate()
+          let fresh = fileDate == nil || startedAt == nil || fileDate! >= startedAt!
+          if phase == "ready", fileProfile == profileId, fresh {
             self?.refreshAndEmit()
             completion(true, nil)
             return
           }
-          if phase == "failed", fileProfile == profileId {
+          if phase == "failed", fileProfile == profileId, fresh {
             self?.refreshAndEmit()
             completion(false, TunnelWireCode.startFailed)
             return
@@ -602,6 +805,12 @@ class VeylTunnelPlugin: Plugin {
       return nil
     }
     return object
+  }
+
+  private func statusFileDate() -> Date? {
+    guard let group = appGroupURL else { return nil }
+    let url = group.appendingPathComponent(statusRelativePath)
+    return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
   }
 
   // MARK: - Keychain

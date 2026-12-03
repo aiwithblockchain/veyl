@@ -3,13 +3,14 @@ import type {
   CommandError,
   ConnectionSnapshot,
   Profile,
+  SpeedEntry,
   TunnelNode,
 } from "../types";
+import type { FastestNode } from "../utils/speed";
 import { ConfigBar } from "./ConfigBar";
 import { ConnectionScreen } from "./ConnectionScreen";
 import { ErrorNote } from "./ErrorNote";
 import { NodeCard } from "./NodeCard";
-import { QuickSettings } from "./QuickSettings";
 import logoUrl from "../assets/logo.png";
 
 export type PrimaryAction = {
@@ -25,6 +26,11 @@ type Props = {
   switching: boolean;
   statusLoading: boolean;
   selectedNode: TunnelNode | null;
+  latency: SpeedEntry | null;
+  lastTestedAt: number | null;
+  fastest: FastestNode | null;
+  canTest: boolean;
+  speedRunning: boolean;
   nodesLoading: boolean;
   nodeDisabled: boolean;
   primary: PrimaryAction;
@@ -41,6 +47,9 @@ type Props = {
   onRefreshConfig: () => void;
   onOpenPicker: () => void;
   onOpenNodes: () => void;
+  onTestNode: (id: string) => void;
+  onSwitchFastest: () => void;
+  onDismissFastest: () => void;
   onDismissActionError: () => void;
   onDismissRequestError: () => void;
   onRetryNodes: () => void;
@@ -54,6 +63,11 @@ export function HomePage({
   switching,
   statusLoading,
   selectedNode,
+  latency,
+  lastTestedAt,
+  fastest,
+  canTest,
+  speedRunning,
   nodesLoading,
   nodeDisabled,
   primary,
@@ -70,6 +84,9 @@ export function HomePage({
   onRefreshConfig,
   onOpenPicker,
   onOpenNodes,
+  onTestNode,
+  onSwitchFastest,
+  onDismissFastest,
   onDismissActionError,
   onDismissRequestError,
   onRetryNodes,
@@ -83,14 +100,16 @@ export function HomePage({
           {zh.appName}
         </span>
       </header>
-      <ConfigBar
-        profile={activeProfile}
-        loading={loadingProfiles}
-        busy={profileBusy}
-        refreshing={refreshing}
-        onRefresh={onRefreshConfig}
-        onOpenPicker={onOpenPicker}
-      />
+      {activeProfile ? (
+        <ConfigBar
+          profile={activeProfile}
+          loading={loadingProfiles}
+          busy={profileBusy}
+          refreshing={refreshing}
+          onRefresh={onRefreshConfig}
+          onOpenPicker={onOpenPicker}
+        />
+      ) : null}
 
       {loadError && hasProfiles ? (
         <ErrorNote
@@ -165,11 +184,7 @@ export function HomePage({
           <h2 className="empty__title">
             {loadError ? zh.profiles.loadFailedTitle : zh.profiles.emptyTitle}
           </h2>
-          {loadError ? (
-            <ErrorNote error={loadError} />
-          ) : (
-            <p className="empty__body">{zh.profiles.emptyBody}</p>
-          )}
+          {loadError ? <ErrorNote error={loadError} /> : null}
           <button
             type="button"
             className="btn btn--primary hero__primary"
@@ -202,6 +217,15 @@ export function HomePage({
           primaryDisabled={primary.disabled}
           onOpenNodes={onOpenNodes}
           nodeDisabled={nodeDisabled}
+          latency={latency}
+          canTest={canTest}
+          speedRunning={speedRunning}
+          onTest={() => {
+            if (selectedNode) onTestNode(selectedNode.id);
+          }}
+          fastest={fastest}
+          onSwitchFastest={onSwitchFastest}
+          onDismissFastest={onDismissFastest}
         />
       )}
 
@@ -214,10 +238,15 @@ export function HomePage({
               nodeCount={activeProfile.node_count}
               loading={nodesLoading}
               disabled={nodeDisabled}
+              connectedElsewhere={
+                connection.state === "connected" &&
+                connection.profileId !== activeProfile.id
+              }
+              latency={latency}
+              lastTestedAt={lastTestedAt}
               onOpen={onOpenNodes}
             />
           )}
-          <QuickSettings scope={activeProfile.traffic_scope} />
         </>
       ) : null}
     </div>

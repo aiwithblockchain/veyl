@@ -12,7 +12,7 @@ export const zh = {
 
   status: {
     idle: "未连接",
-    connecting: "连接中…",
+    connecting: "正在连接",
     requestingPermission: "等待授权…",
     installingProfile: "安装配置中…",
     connected: "已连接",
@@ -24,12 +24,10 @@ export const zh = {
   actions: {
     connect: "连接 VPN",
     disconnect: "断开 VPN",
-    reconnect: "重新连接",
     import: "导入",
     importing: "导入中…",
     importSubscription: "导入订阅",
     rename: "重命名",
-    refresh: "刷新",
     retry: "重试",
     reload: "重新读取",
     dismiss: "知道了",
@@ -48,39 +46,33 @@ export const zh = {
     configFallback: "还没有配置",
     refreshAria: "刷新当前配置",
     nodeCaption: "当前节点",
-    nodeAddressMasked: "地址已打码",
-    nodeHint: "点这里选择节点",
-    quickTitle: "快速设置",
-    quickPending: "即将开放",
-    modeLabel: "接管方式",
-    modeTun: "Tun 模式",
-    scopeLabel: "流量范围",
-    scopeSmart: "智能",
-    scopeGlobal: "全局",
+    currentConnection: "当前连接",
+    viewedConfig: "查看的配置",
+    nodeHint: "选择节点",
   },
 
   settings: {
     title: "设置",
     configSection: "配置",
-    refreshAria: "刷新当前配置",
-    lastSync: (text: string) => `上次同步：${text}`,
+    lastSync: (text: string) => `上次同步 ${text}`,
     neverSynced: "从未同步",
     autoRefresh: "前台超过 60 分钟自动刷新一次",
     refreshed: "已刷新。",
     about: "关于",
-    aboutBody: "iOS · Tun 模式",
     selectConfig: "选择配置",
     manage: "管理配置",
+    importNew: "导入新配置",
   },
 
   common: {
     loading: "正在读取配置…",
     connectionLoading: "正在读取连接状态…",
-    processing: "正在处理…",
+    processing: "处理中…",
   },
 
   connection: {
     switchRecovered: "切换失败，已回退，连接仍在。",
+    switched: (name: string) => `已切换到 ${name}`,
   },
 
   errors: {
@@ -95,7 +87,6 @@ export const zh = {
   hero: {
     label: "连接状态",
     duration: "连接时长",
-    offlineNote: "连接后接管这台设备的全部流量。",
     connectingNote: "正在建立隧道…",
     permissionNote: `在系统弹窗里允许 ${BRAND} 添加 VPN 配置。`,
     installNote: "首次连接需要保存一份系统 VPN 配置。",
@@ -103,20 +94,9 @@ export const zh = {
     otherConnection: (name: string) => `当前连接：${name}`,
   },
 
-  nodeCard: {
-    title: "节点",
-    count: (count: number) => `${count} 个节点`,
-    empty: "没有可用节点",
-  },
-
-  failed: {
-    retryNote: "还是不行时，换一个节点再试。",
-  },
-
   profiles: {
-    title: "配置",
-    importAria: "导入订阅",
     moreAria: (name: string) => `${name} 的更多操作`,
+    refreshAria: (name: string) => `刷新「${name}」`,
     current: "当前",
     nameLabel: "配置名称",
     loadFailedTitle: "读不到配置列表",
@@ -157,8 +137,6 @@ export const zh = {
 
   nodes: {
     title: "节点",
-    connectedHint: "切换后会自动重连。",
-    pickHint: "点一行选择要用的节点。",
     loading: "正在读取节点…",
     empty: "这套配置里没有可用节点。",
   },
@@ -174,10 +152,19 @@ export const zh = {
     progress: (done: number, total: number) => `已测 ${done}/${total}`,
     cancel: "取消",
     needConnection: "连接后可测速",
+    fastest: (name: string) => `最快 ${name} · 切换`,
+    fasterSwitch: (name: string) => `更快：${name} · 切换`,
+    ignore: "忽略",
+    lastTestedAgo: (text: string) => `上次测得 · ${text}`,
+    autoTestHintOff: "连接后自动测速",
     timeoutError: "测速超时。",
     missingResult: "没有返回这个节点的结果。",
     invalidResult: "没有返回延迟值。",
-    latencyAria: (name: string) => `${name} 的延迟，点按测速`,
+    test: "测速",
+    retest: "重测",
+    retestMerged: (text: string) => `${text} · 重测`,
+    testAria: (name: string, retest: boolean) =>
+      `${retest ? "重测" : "测速"}：${name}`,
   },
 } as const;
 

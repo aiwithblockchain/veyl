@@ -214,6 +214,40 @@ pub struct SpeedTestResult {
     pub tested_at: Option<i64>,
 }
 
+/// 扩展经 `speedChannel` 推送的整包测速快照；给 UI 用 camelCase。
+///
+/// 扩展落盘 `speeds.json` 时用 snake_case（`delay_ms` / `tested_at`），
+/// [`SpeedTestResult`] 的 serde alias 负责兼容；序列化给 UI 一律 camelCase。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub results: Vec<SpeedTestResult>,
+    /// 冷启动从 App Group `speeds.json` 读出的上次会话结果；实时推送为 false。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_cache: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl SpeedSnapshot {
+    /// 没有缓存时给 UI 的空快照；`profileId` 回填，避免前端以为拿错配置。
+    pub fn empty(profile_id: &str) -> Self {
+        Self {
+            profile_id: Some(profile_id.to_string()),
+            updated_at: None,
+            results: Vec::new(),
+            from_cache: false,
+        }
+    }
+}
+
 /// 测速命令级错误；映射到 UI 的四个码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SpeedTestError {
@@ -460,6 +494,22 @@ mod tests {
         assert_eq!(value["testedAt"], 1_796_256_000_123_i64);
         assert!(value.get("delay_ms").is_none());
         assert!(value.get("tested_at").is_none());
+    }
+
+    #[test]
+    fn speed_snapshot_marks_cold_cache_in_camel_case() {
+        let snapshot = SpeedSnapshot {
+            profile_id: Some("p1".into()),
+            updated_at: None,
+            results: Vec::new(),
+            from_cache: true,
+        };
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(value["profileId"], "p1");
+        assert_eq!(value["fromCache"], true);
+        // 实时快照不出现 fromCache。
+        let value = serde_json::to_value(SpeedSnapshot::empty("p1")).unwrap();
+        assert!(value.get("fromCache").is_none());
     }
 
     /// 子状态必须是小写；大写输入要被拒绝，避免 Swift 侧漂移。

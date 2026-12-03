@@ -228,6 +228,13 @@ fn inbound(input: &BuildInput) -> Value {
                 // 平台差异（`docs/windows-tun-w3-handover.md` §2）：
                 // strict_route 用 WFP 挡住 TUN 之外的 DNS/流量泄漏。
                 inbound["strict_route"] = json!(true);
+                // 同时分配一个 IPv6 ULA。sing-tun 在「TUN 只有 IPv4 地址」时会走
+                // 「给整机 WFP 加 IPv6 block」的分支（ALE_AUTH_CONNECT_V6），连 ::1
+                // 回环一起封掉——绑定 localhost→::1 的本地工具直接 WSAEACCES。
+                // 有 IPv6 地址就不再命中那个分支；IPv6 目的地进 TUN 后被路由规则
+                // 拒绝（见 `build_routed_multi`），仍不可用、不外泄。
+                inbound["address"] =
+                    json!([crate::tun::tun_address(), crate::tun::TUN_ADDRESS_WINDOWS6]);
             }
             inbound
         }
@@ -310,6 +317,14 @@ pub fn build_routed_multi(
     }
 
     let mut rules = transport_rules(input);
+    // Windows TUN 带 IPv6 地址（见 `inbound`），auto_route 会把 ::/0 收进隧道；
+    // IPv6 目的地一律拒绝：我们不接管 IPv6，也不许它走节点。位置在 plan 规则
+    // 之前，不依赖任何分流命中；transport 规则（sniff / hijack-dns）仍在它前面，
+    // DNS 不受影响。系统代理模式不走 TUN，不受影响。
+    #[cfg(target_os = "windows")]
+    if input.connect_mode.is_tun() {
+        rules.push(json!({ "ip_version": 6, "action": "reject" }));
+    }
     rules.extend(plan.route_rules.iter().cloned());
     // Windows 真机（2026-11-20）：YouTube 页面只用 QUIC 发起，UDP 经节点没有回包，
     // 浏览器一直等 QUIC 也不回退 TCP，表现是「连上了但视频打不开」。
@@ -332,7 +347,8 @@ pub fn build_routed_multi(
         route["auto_detect_interface"] = json!(true);
     }
 
-    // TUN 只分配 IPv4 地址（两个平台都是），我们不接管 IPv6。不把 DNS 限成 v4，
+    // macOS 的 TUN 仅分配 IPv4；Windows 额外分配 IPv6 ULA（防 sing-tun 全机封禁
+    // v6 回环），但隧道内拒绝 v6 目的地，两个平台都不接管 IPv6。不把 DNS 限成 v4，
     // AAAA 要么被 strict_route 黑洞、要么绕开隧道——macOS 真机上就是这样黑洞的。
     let mut dns = plan.dns.clone();
     if input.connect_mode.is_tun() {
@@ -794,9 +810,11 @@ mod tests {
         assert_eq!(proxy["inbounds"][0]["type"], "mixed");
         assert_eq!(proxy["inbounds"][0]["listen"], "127.0.0.1");
 
-        // 出站与分流两层必须逐字相同。**有意为之的差异只有两处**：入站（tun vs
-        // mixed），以及 TUN 的 DNS 强制 `ipv4_only`（我们不接管 IPv6，见
-        // `tun::TUN_DNS_STRATEGY`）。再改策略时这条会提醒。
+        // 出站、route.rule_set 与 final 必须逐字相同。**有意为之的差异**：入站
+        // （tun vs mixed）、TUN 的 DNS 强制 `ipv4_only`（我们不接管 IPv6，见
+        // `tun::TUN_DNS_STRATEGY`），以及 Windows TUN 的 route.rules 多一条
+        // IPv6 reject（`build_routed_multi`，macOS 与系统代理模式没有）。再改
+        // 策略时这条会提醒。
         assert_eq!(tun["outbounds"], proxy["outbounds"]);
         assert_eq!(tun["route"]["final"], proxy["route"]["final"]);
         assert_eq!(tun["route"]["rule_set"], proxy["route"]["rule_set"]);
@@ -822,7 +840,10 @@ mod tests {
         assert_eq!(rules[0]["action"], "sniff", "嗅探必须最前");
         assert_eq!(rules[1]["protocol"], "dns");
         assert_eq!(rules[1]["action"], "hijack-dns", "DNS 劫持必须早于分流");
-        assert_eq!(rules[2]["ip_is_private"], true);
+        // Windows TUN 在 transport 与 plan 之间多一条 IPv6 reject（见
+        // `build_routed_multi`），plan 起始下标后移一位。
+        let plan_start = if cfg!(target_os = "windows") { 3 } else { 2 };
+        assert_eq!(rules[plan_start]["ip_is_private"], true);
 
         #[cfg(target_os = "windows")]
         {
@@ -899,6 +920,13 @@ mod tests {
         let config = build_routed(&tun_input(), &routed_plan()).unwrap();
         let inbound = &config["inbounds"][0];
         assert_eq!(inbound["address"][0], crate::tun::tun_address_windows());
+        // 第二个地址是 IPv6 ULA：没有它 sing-tun 会给整机 WFP 加 IPv6 block，
+        // 连 ::1 回环一起封掉（绑定 localhost→::1 的工具报 WSAEACCES）。
+        assert_eq!(
+            inbound["address"][1],
+            crate::tun::TUN_ADDRESS_WINDOWS6,
+            "Windows TUN 必须带 IPv6 地址，否则 ::1 回环也被封"
+        );
         assert_eq!(inbound["stack"], crate::tun::TUN_STACK);
         assert_eq!(inbound["mtu"], crate::tun::TUN_MTU);
         assert_eq!(inbound["strict_route"], true);
@@ -916,6 +944,51 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Windows TUN 的地址是配置对 sing-tun 的承诺：v6 ULA 一旦被改掉/删掉，
+    /// sing-tun 会重新走「全机 WFP IPv6 block」分支（连 ::1 回环一起封）。
+    /// golden 值直接钉字面量，并与常量互相对照——两边任何一侧漂移都会红。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_addresses_are_pinned_to_golden_values() {
+        assert_eq!(crate::tun::tun_address_windows(), "198.18.0.1/15");
+        assert_eq!(crate::tun::TUN_ADDRESS_WINDOWS6, "fdfe:7665:796c::1/64");
+        let config = build_routed(&tun_input(), &routed_plan()).unwrap();
+        assert_eq!(
+            config["inbounds"][0]["address"],
+            json!(["198.18.0.1/15", "fdfe:7665:796c::1/64"])
+        );
+    }
+
+    /// Windows TUN 的 IPv6 拒绝规则必须在 plan 规则之前：IPv6 目的地一律拒绝，
+    /// 不依赖任何分流命中；transport 规则仍是最前两条（DNS 不受影响），
+    /// QUIC 拒绝仍在 plan 之后（既有行为不挪位置）。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_rejects_ipv6_before_plan_rules() {
+        let config = build_routed(&tun_input(), &routed_plan()).unwrap();
+        let rules = config["route"]["rules"].as_array().unwrap();
+
+        let reject6 = rules
+            .iter()
+            .position(|rule| rule["ip_version"] == 6 && rule["action"] == "reject")
+            .expect("Windows TUN 必须拒绝 IPv6 目的地");
+        let first_plan = rules
+            .iter()
+            .position(|rule| rule["ip_is_private"] == true)
+            .expect("plan 的第一条规则应存在");
+        assert!(reject6 < first_plan, "IPv6 拒绝必须先于 plan 规则");
+
+        assert_eq!(rules[0]["action"], "sniff");
+        assert_eq!(rules[1]["action"], "hijack-dns", "DNS 劫持不受影响");
+        assert!(reject6 > 1, "IPv6 拒绝必须在 transport 规则之后");
+
+        let quic = rules
+            .iter()
+            .position(|rule| rule["protocol"] == "quic")
+            .expect("QUIC 拒绝规则应存在");
+        assert!(quic > first_plan, "QUIC 拒绝仍在 plan 规则之后");
     }
 
     #[test]
@@ -952,6 +1025,18 @@ mod tests {
         assert!(
             rules.iter().all(|rule| rule["action"] != "sniff"),
             "系统代理模式下不需要嗅探"
+        );
+    }
+
+    /// IPv6 reject 只在 Windows TUN 里生成。系统代理模式不经过 TUN，
+    /// IPv6 仍然可用，不能把整条 v6 一起拒掉。
+    #[test]
+    fn proxy_mode_never_gets_the_ipv6_reject_rule() {
+        let config = build_routed(&input(vless_node()), &routed_plan()).unwrap();
+        let rules = config["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules.iter().all(|rule| rule.get("ip_version").is_none()),
+            "系统代理模式不能出现 ip_version 规则"
         );
     }
 

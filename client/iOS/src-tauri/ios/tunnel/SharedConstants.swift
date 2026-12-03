@@ -10,6 +10,7 @@ enum SharedConstants {
 
     static let configRelativePath = "veyl/config.json"
     static let statusRelativePath = "veyl/tunnel-status.json"
+    static let speedsRelativePath = "veyl/speeds.json"
     static let logsRelativePath = "veyl/logs"
 
     static let schemaVersion = 1
