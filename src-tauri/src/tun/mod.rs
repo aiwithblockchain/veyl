@@ -9,6 +9,9 @@ pub use veyl_tun::trust;
 pub use veyl_tun::xpc;
 #[cfg(target_os = "windows")]
 pub use veyl_tun::windows;
+// Windows TUN 的 IPv6 ULA。只有 Windows 的配置会引用它，macOS 不导出。
+#[cfg(target_os = "windows")]
+pub use veyl_tun::identity::TUN_ADDRESS_WINDOWS6;
 
 pub use veyl_tun::{
     collect, default_route_goes_through, describe_range, device_is_up, device_name, excludes,

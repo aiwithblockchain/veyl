@@ -1,6 +1,6 @@
 # 契约：TUN 特权后端
 
-> 契约版本：`1.9.0`
+> 契约版本：`1.9.1`
 > 状态：**已定稿，实现已落地**（2026-11-05 定稿；macOS 已上线，Windows 后端已接入，真机待验收）
 > 定位：`TunBackend` 抽象、请求/回复信封、错误码、快照形状、四条不变式。**只定契约，不含实现。**
 > 上游：[`../tun-privilege-implementation-plan.md`](../tun-privilege-implementation-plan.md)（双平台计划）、[`../tun-privilege.md`](../tun-privilege.md)（macOS 信任模型）、[`../windows-tun.md`](../windows-tun.md)（Windows 设计）、[`../tun-mode.md`](../tun-mode.md)（连接语义与失败处理）
@@ -435,7 +435,7 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 | 3 | 对端校验（**双向**） | 两侧都由系统兜住：服务端由 libxpc 验签，客户端由 launchd 的服务命名空间保证 | 两侧都要自己写：服务端验客户端镜像哈希（安装时钉住），客户端把 SCM 的服务 PID 与 `GetNamedPipeServerProcessId` 比对 | 否（机制不同，顺序不变量相同） |
 | 4 | 请求内容 | `method` + `config` 文本 | 同左 | **是** |
 | 5 | 回复内容 | 同一组键 | 同左 | **是** |
-| 6 | 配置值 | `interface_name` 留空；`stack: "gvisor"` / `mtu: 9000` | `strict_route` 额外为 `true`，Wintun 由 sing-box 自带；`stack` / `mtu` 同值 | **是**（信封同形，值不同；都过同一份 allowlist） |
+| 6 | 配置值 | `interface_name` 留空；`stack: "gvisor"` / `mtu: 9000` | `strict_route` 额外为 `true`，Wintun 由 sing-box 自带；`stack` / `mtu` 同值；TUN 额外分配 IPv6 ULA（仅 Windows，避免 sing-tun 全机封禁 IPv6 回环）；**进入隧道的** IPv6 目的地由路由规则一律拒绝（排除表内的 v6 段直连物理网卡，属预期直连） | **是**（信封同形，值不同；都过同一份 allowlist） |
 
 结论：**共享层只处理 `(method, config_text) → (ok, code, message, payload)`**，平台后端只负责把这三个值搬过承载并做对端校验。任何平台专属字段都不许进信封——需要平台差异时，写进配置文本，让 allowlist 管。
 
@@ -495,6 +495,14 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 macOS 侧没有 R1 / R2：XPC 的对端校验由 libxpc 基于连接上的审计令牌完成，不读路径、不依赖磁盘状态；签名有效性由系统在加载时判定。这也是 §6 第 3 项「机制不同」的实际含义——Windows 自己实现的那一侧，把 macOS 由系统兜住的保证接管过来，也就接管了它的边界。
 
 ## 10. 变更记录
+
+### 1.9.1（2026-12-03，Windows TUN 追加 IPv6 ULA 地址）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §6 第 6 行：Windows TUN 入站额外分配 IPv6 ULA `fdfe:7665:796c::1/64`——sing-tun 在「TUN 没有 IPv6 地址」时会给整机 WFP 加 IPv6 block（`ALE_AUTH_CONNECT_V6`），连 `::1` 回环一起封禁（WSAEACCES）；路由规则新增 `ip_version: 6` → `reject`，**进入隧道的** IPv6 目的地一律拒绝、不走节点（排除表内的 v6 段直连物理网卡，属预期直连）。macOS 配置逐字不变 | 行为变更（仅 Windows 配置值） | 真机复现：`strict_route: true` + 纯 IPv4 TUN 下，绑定 localhost→`::1` 的本地工具（wrangler 等）不可用 |
+| 2 | §5.2 allowlist：`RULE_KEYS` 新增 `ip_version`（新的 IPv6 拒绝规则必须过 `prepare_config`；不同步会让 Windows helper 以 `config_forbidden` 拒绝整份配置） | 元数据（allowlist 同步） | 契约 §5.2：新增键必须同时进 allowlist 并在本文登记 |
+| 3 | 本文件版本升到 `1.9.1` | 元数据 | — |
 
 ### 1.9.0（2026-12-02，Windows 通道鉴权改为安装时钉住客户端哈希）
 

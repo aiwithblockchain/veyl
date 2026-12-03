@@ -51,9 +51,9 @@ W2 的结论继续有效：对端校验只看签名、不看客户端路径；�
 
 | 项 | 值 | 理由 |
 |---|---|---|
-| TUN 地址 | `198.18.0.1/15` | Windows 侧不再用 macOS 的 `172.19.0.1/30`；两套地址不能互换。 |
+| TUN 地址 | `198.18.0.1/15`（IPv4）+ `fdfe:7665:796c::1/64`（IPv6 ULA） | Windows 侧不再用 macOS 的 `172.19.0.1/30`；两套地址不能互换。ULA 仅用于避免 sing-tun 在「TUN 无 v6 地址」时给整机 WFP 加 IPv6 block（那会连 `::1` 回环一起封）；隧道内的 v6 目的地由路由规则拒绝，不接管 IPv6。 |
 | 排除段 | 固定表去掉覆盖 TUN 地址的段 | `198.18.0.0/15` 原本是 fakeip 排除段，而 TUN 自己也在这段里；留着会把隧道入口绕开。判据是 CIDR 覆盖，不是字面量匹配。 |
-| DNS 策略 | `dns.strategy = "ipv4_only"` | TUN 只有 IPv4 地址。`prefer_ipv4` 仍会返回 AAAA，交给应用后要么被 `strict_route` 黑洞、要么绕开隧道。只改 TUN 模式；系统代理模式不受影响。**副作用**：节点域名也只解析 A 记录，IPv6-only 节点会连不上（见 §6）。配方见 `docs/tun-windows-notes.md` §5.1。 |
+| DNS 策略 | `dns.strategy = "ipv4_only"` | 隧道内 IPv6 没有出口（ULA 只为保住 `::1` 回环）。`prefer_ipv4` 仍会返回 AAAA，交给应用后要么被 `strict_route` 黑洞、要么绕开隧道。只改 TUN 模式；系统代理模式不受影响。**副作用**：节点域名也只解析 A 记录，IPv6-only 节点会连不上（见 §6）。配方见 `docs/tun-windows-notes.md` §5.1。 |
 | `strict_route` | `true` | 用 WFP 挡住 TUN 之外的 DNS/流量泄漏。代价是与其它 VPN / 安全软件可能有冲突，见 §4.4 的共存测试。 |
 | `stack` | `gvisor` | 纯用户态实现，不依赖 Windows 系统栈；这是与其它网络软件共存问题最少的选项。 |
 | `interface_name` | 不设置 | 交给 Wintun 自己命名，不写死。 |
@@ -66,6 +66,12 @@ W2 的结论继续有效：对端校验只看签名、不看客户端路径；�
    `address` 与 `route_exclude_address` 的关系，覆盖就返回 `config_forbidden`。
    服务端不假设调用方一定用了我们的生成器；两个字段的数组形态与单值字符串形态
    都会被归一化，裸 IPv4 按 `/32` 处理。
+
+另有一条**用户输入校验**防止 IPv6 防泄漏被架空（`tools/services.rs` 的
+`validate_tun_excludes`，仅 Windows）：用户自定义排除里的 IPv6 段若前缀小于 `/64`
+（如 `::/0`、`2000::/3`），会把公网 IPv6 的默认路由挖出隧道、直连物理网卡——
+TUN 带 v6 地址后 sing-tun 不再装全机 WFP IPv6 block，这条路必须从生成侧拒绝。
+固定表条目（最宽 `fc00::/7`）与节点旁路（`/128`）不经过这段校验。
 
 > macOS 的固定表里 `172.16.0.0/12` 同样覆盖 `172.19.0.1/30`。本轮按决定不改 macOS
 > 地址与排除表，这项差异留到 macOS 侧单独评估。
@@ -189,26 +195,40 @@ Resolve-DnsName example.com | Select-Object -First 3
   （服务日志会拒绝这种配置）。
 - 出口 IP 变了但网页打不开：MTU / 分片问题，先记录现象，不要自行改 `mtu`。
 
-### 4.4b IPv6 行为（不能静默泄漏）
+### 4.4b IPv6 行为（回环可用、公网不可用、不能静默泄漏）
 
 **先保持连接**（`--client status` 显示 `running: true`）再执行本节。
-Windows 的 TUN 只有 IPv4 地址，DNS 策略固定为 `ipv4_only`（§2）。
-IPv6 的预期是**明确失败**，不是「悄悄走物理网卡」：
+Windows 的 TUN 现在是**双栈**：IPv4 `198.18.0.1/15` + IPv6 ULA `fdfe:7665:796c::1/64`（§2），
+DNS 策略固定为 `ipv4_only`。ULA 只为避免 sing-tun 在「TUN 无 v6 地址」时给整机 WFP
+加 IPv6 block（那会连 `::1` 回环一起封）；**进入隧道的** IPv6 目的地由路由规则一律拒绝，
+排除表内的 v6 段（`fc00::/7`、`fe80::/10`、`ff00::/8`、`::1/128`、`64:ff9b::/96`、
+`2002::/16`、节点旁路 `/128` 及用户 `/64` 以内排除）直连物理网卡，属预期直连。
 
 ```powershell
+ping -6 ::1
 Resolve-DnsName example.com -Type AAAA
-curl.exe -6 -s -m 10 https://api64.ipify.org
+curl.exe -6 -s -m 10 https://[2606:4700:4700::1111]
 echo "exit=$LASTEXITCODE"
-Get-NetRoute -DestinationPrefix "::/0" | Format-Table -AutoSize
+Get-NetRoute -AddressFamily IPv6 -DestinationPrefix "::/0" | Format-Table -AutoSize
+Get-NetRoute -AddressFamily IPv6 | Format-Table -AutoSize
 ```
 
 **通过标准**：
+- `ping -6 ::1` 通；绑定 localhost→`::1` 的本地工具（如 wrangler）可用——这是本次
+  修复的目标（全机 WFP v6 block 会连回环一起封，报 WSAEACCES）；
 - `Resolve-DnsName -Type AAAA` 返回 `No records found`（或空记录），
   **不是**一个真实的 AAAA 地址；
-- `curl -6` 失败（超时 / 无法连接 / 被拒绝），退出码非 0；
-- `::/0` 的默认路由要么不存在、要么不指向可用的物理网卡；
-- **不允许**出现「AAAA 有地址且 `curl -6` 成功」——那说明 IPv6 绕过了隧道；
-  出现即停止验证并回报，附上 `Get-NetRoute -DestinationPrefix "::/0"` 的输出。
+- `curl -6` 到公网 IPv6 字面量**快速失败**（RST / ICMP unreachable，退出码非 0），
+  不是超时，更不能成功；
+- IPv4 与 DNS 照常：`curl -4` 与 `Resolve-DnsName -Type A` 正常；
+- `::/0` 的默认路由指向 TUN（`Get-NetRoute -AddressFamily IPv6` 里可见），
+  排除表内的 v6 段不指向 TUN（预期直连）；
+- **不允许**出现「`curl -6` 公网成功」——那说明 IPv6 绕过了隧道；
+  出现即停止验证并回报，附上 `Get-NetRoute -AddressFamily IPv6` 的输出。
+
+**断开后再查一次**：`--client stop` 之后重跑 `Get-NetRoute -AddressFamily IPv6`，
+不应再有指向 TUN 的 `::/0` 或 ULA 前缀路由；`Get-NetAdapter` 里 Wintun 适配器
+与 `fdfe:7665:796c::` 地址都已消失（无残留）。
 
 ### 4.5 替换语义：连两次
 
