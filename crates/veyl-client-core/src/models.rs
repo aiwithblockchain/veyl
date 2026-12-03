@@ -151,12 +151,14 @@ pub enum TrafficScope {
 }
 
 /// `connecting` 的子状态（iOS 技术设计 §6）：只在 `state = "connecting"` 时出现，
-/// 序列化/反序列化都使用小写，Swift 侧发大写会被拒绝。
+/// 序列化/反序列化都使用小写，宿主侧发大写会被拒绝。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TunnelSubstate {
     RequestingPermission,
     InstallingProfile,
+    /// Android 专用：系统 VPN 授权已拿到，正在启动前台服务 / VpnService。
+    StartingService,
 }
 
 /// 内部代理节点（tag + 类型），用于装配与计数，不给前端。
@@ -522,6 +524,14 @@ mod tests {
         assert_eq!(
             serde_json::to_value(TunnelSubstate::InstallingProfile).unwrap(),
             serde_json::json!("installing_profile")
+        );
+        assert_eq!(
+            serde_json::to_value(TunnelSubstate::StartingService).unwrap(),
+            serde_json::json!("starting_service")
+        );
+        assert_eq!(
+            serde_json::from_str::<TunnelSubstate>("\"starting_service\"").unwrap(),
+            TunnelSubstate::StartingService
         );
         assert!(serde_json::from_str::<TunnelSubstate>("\"RequestingPermission\"").is_err());
     }

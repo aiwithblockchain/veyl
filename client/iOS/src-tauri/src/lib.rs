@@ -12,8 +12,9 @@ use crate::store::Store;
 #[cfg(not(target_os = "ios"))]
 use crate::secrets::UnsupportedSecretStore;
 
-// `models` / `subscription_url` / `fetch` 已移到 crates/veyl-client-core；
-// 同名文件只做转发，模块路径与 mod 声明保持不变。其余模块仍在本 crate。
+// `models` / `subscription_url` / `fetch` / `store` / `assemble` / `secrets` / `tunnel`
+// 已移到 crates/veyl-client-core；同名文件只做转发，模块路径与 mod 声明保持不变。
+// 其余模块仍在本 crate。
 pub mod assemble;
 pub mod commands;
 pub mod fetch;

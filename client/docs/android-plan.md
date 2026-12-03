@@ -322,7 +322,7 @@
 - 修改 `client/Android/package.json`（加 `@tauri-apps/plugin-clipboard-manager`）
 - 修改 `client/Android/src-tauri/Cargo.toml`、`src/lib.rs`（加 `tauri-plugin-clipboard-manager` 依赖与 `init()`）
 - 修改 `client/Android/src-tauri/capabilities/default.json`（剪贴板权限）
-- 复制 `client/Android/src/types.ts`、`src/api/*`、`src/i18n/zh.ts`、`src/utils/*`（从 iOS）
+- 复制 `client/Android/src/types.ts`、`src/api/*`、`src/i18n/zh.ts`、`src/utils/*`（从 iOS）；复制时给 `ConnectionSubstate` 补 `starting_service`（iOS 侧本次不动，避免碰并行 UI 文件）
 
 **验收**：静态预览（`npm run dev`）在 Android 尺寸下不破版；tokens 与 `android-ui.md` §4 一致；返回键在浏览器中模拟（真机 A1-5 再验）。
 
