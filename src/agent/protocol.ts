@@ -6,7 +6,7 @@
  * `AGENT_EVENTS.*`，不得出现事件名字符串字面量（契约 §9.1）。
  */
 
-export const CONTRACT_VERSION = "2.31.0" as const;
+export const CONTRACT_VERSION = "2.32.0" as const;
 
 export const AGENT_EVENTS = {
   messageChunk: "message-chunk",
@@ -48,6 +48,8 @@ export const AGENT_EVENTS = {
   appUpdateFailed: "app-update-failed",
   subscriptionChanged: "subscription-changed",
   nodeRefreshProgress: "node-refresh-progress",
+  helperGuideRequested: "helper-guide-requested",
+  helperGuideSettled: "helper-guide-settled",
 } as const;
 
 export type AgentEventName = (typeof AGENT_EVENTS)[keyof typeof AGENT_EVENTS];
@@ -96,6 +98,8 @@ export const APP_EVENT_NAMES = [
   AGENT_EVENTS.appUpdateFailed,
   AGENT_EVENTS.subscriptionChanged,
   AGENT_EVENTS.nodeRefreshProgress,
+  AGENT_EVENTS.helperGuideRequested,
+  AGENT_EVENTS.helperGuideSettled,
 ] as const;
 
 /* ------------------------------------------------------------------ */
@@ -508,9 +512,26 @@ export interface NodeRefreshProgressPayload {
   emitted_at: string;
 }
 
+/** `helper-guide-requested`（events.md §4.34）：AI 工具因后台助手未就绪请求引导。 */
+export interface HelperGuideRequestedPayload {
+  contract_version?: typeof CONTRACT_VERSION;
+  /** Host 生成，只用于取消与匹配 settled，界面不得解析。 */
+  request_id: string;
+  /** connect = VpnConnect，mode = ConfigSetMode。 */
+  source: "connect" | "mode";
+  emitted_at?: string;
+}
+
+/** `helper-guide-settled`（events.md §4.35）：这次等待结束（批准 / 取消 / 超时）。 */
+export interface HelperGuideSettledPayload {
+  contract_version?: typeof CONTRACT_VERSION;
+  request_id: string;
+  outcome: "approved" | "cancelled" | "timeout";
+  emitted_at?: string;
+}
+
 /** 单节点探测结论：ok 可用；unreachable 连不上；untested 没测成（不是失败）。 */
 export type NodeProbeStatus = "ok" | "unreachable" | "untested";
-
 /** `node_probe` / 批量测速共用的单节点结果（commands.md §4.4）。 */
 export interface NodeProbeData {
   node_id: string;
@@ -1192,6 +1213,8 @@ export interface AgentEventMap {
   [AGENT_EVENTS.appUpdateFailed]: AppUpdateFailedPayload;
   [AGENT_EVENTS.subscriptionChanged]: SubscriptionChangedPayload;
   [AGENT_EVENTS.nodeRefreshProgress]: NodeRefreshProgressPayload;
+  [AGENT_EVENTS.helperGuideRequested]: HelperGuideRequestedPayload;
+  [AGENT_EVENTS.helperGuideSettled]: HelperGuideSettledPayload;
 }
 
 export type AgentEvent = {

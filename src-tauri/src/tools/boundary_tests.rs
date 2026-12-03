@@ -656,7 +656,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.57.0",
+                env["contract_version"], "3.58.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(
@@ -1085,9 +1085,10 @@ async fn config_set_mode_confirmed_reaches_the_service() {
     crate::agent::questions::cleanup_request(SESSION, REQUEST);
 }
 
-/// 确认后才发现在等后台助手授权：失败结果要带「打开引导」的动作。
+/// 确认后才发现在等后台助手授权：走等待流程；FakeServices 的就绪判断恒为
+/// false（start 返回 None、不弹引导），因此直接重试一次后返回真实错误，卡片不带动作。
 #[tokio::test]
-async fn config_set_mode_helper_not_ready_offers_the_guide() {
+async fn config_set_mode_helper_not_ready_retries_once_without_a_display_action() {
     let mut data = mode_service_data();
     data["mode_error"] = json!("helper_requires_approval");
     let (svc, rec) = FakeServices::with_data(data);
@@ -1108,16 +1109,21 @@ async fn config_set_mode_helper_not_ready_offers_the_guide() {
         env["error"]["details"]["reason"], "helper_requires_approval",
         "{env}"
     );
+    let calls = rec.take();
     assert_eq!(
-        rec.take().last().map(String::as_str),
-        Some("config_set_mode(Some(\"cfg_1\"),tun,true)"),
-        "确认后应当带着确认再调一次服务层"
+        calls,
+        vec![
+            "config_set_mode(None,tun,false)".to_string(),
+            "config_set_mode(Some(\"cfg_1\"),tun,true)".to_string(),
+            "config_set_mode(Some(\"cfg_1\"),tun,true)".to_string(),
+        ],
+        "确认后先调一次，未就绪时再重试一次"
     );
     let outcome = crate::tools::envelope::take_outcome(SESSION, "ConfigSetMode")
         .expect("工具结果应当已登记");
-    assert_eq!(
-        outcome.display.actions,
-        vec![crate::tools::DisplayAction::OpenHelperGuide]
+    assert!(
+        outcome.display.actions.is_empty(),
+        "引导由 helper-guide-requested 事件打开，卡片不再挂动作"
     );
 
     crate::tools::policy::clear_current_request(SESSION);

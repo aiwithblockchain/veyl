@@ -78,6 +78,8 @@ describe("HelperPermissionDialog", () => {
       await screen.findByRole("dialog", { name: "需要允许后台助手" }),
     ).toBeTruthy();
     expect(screen.getByText(/系统设置 › 通用 › 登录项与扩展/)).toBeTruthy();
+    // 界面自己发起的引导：允许后要回来再点一次。
+    expect(screen.getByText(/再点一次「启动 VPN」/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "取消" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "打开系统设置" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /重试/ })).toBeNull();
@@ -341,5 +343,59 @@ describe("HelperPermissionDialog", () => {
     );
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("exitCode 7");
+  });
+
+  it("工具来源（macOS）：打开系统设置成功后只交接，不关闭、不取消", async () => {
+    const onClose = vi.fn();
+    const onHandoff = vi.fn();
+    const onOpenSettings = vi.fn(async () => {});
+    render(
+      <HelperPermissionDialog
+        open
+        bridge={makeBridge()}
+        toolOrigin
+        onClose={onClose}
+        onHandoff={onHandoff}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "打开系统设置" }),
+    );
+    await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    // 工具还在等：关弹层会被调用方当成取消，所以这里不能走 onClose。
+    expect(onClose).not.toHaveBeenCalled();
+    // 工具来源：正文说「允许后会自动继续」，不再让人回来重试。
+    expect(screen.getByText(/允许后会自动继续/)).toBeTruthy();
+    expect(screen.queryByText(/再点一次/)).toBeNull();
+    // 主按钮仍是「打开系统设置」，不因工具来源改词。
+    expect(
+      screen.getByRole("button", { name: "打开系统设置" }),
+    ).toBeTruthy();
+  });
+
+  it("工具来源（Windows）：装好后交给 onInstalled，不关闭也不自行收尾", async () => {
+    const onClose = vi.fn();
+    const onInstalled = vi.fn();
+    render(
+      <HelperPermissionDialog
+        open
+        bridge={windowsBridge()}
+        toolOrigin
+        onClose={onClose}
+        onOpenSettings={async () => {}}
+        onInstalled={onInstalled}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "以管理员身份安装" }),
+    );
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledTimes(1));
+    expect(onClose).not.toHaveBeenCalled();
+    // Windows 正文本来就没有「回来重试」，工具来源也不额外加一句。
+    expect(screen.queryByText(/再点一次/)).toBeNull();
+    expect(screen.queryByText(/允许后会自动继续/)).toBeNull();
+    expect(screen.getByText(/Tun 模式依赖 Veyl 的后台服务/)).toBeTruthy();
   });
 });

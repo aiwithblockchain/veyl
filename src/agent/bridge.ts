@@ -1431,6 +1431,11 @@ export interface AgentBridge {
   tunHelperRestart(): Promise<TunHelperRestartResult>;
   /** 把用户送到「系统设置 › 通用 › 登录项与扩展」，由用户自己允许后台助手。 */
   tunHelperOpenSettings(): Promise<void>;
+  /**
+   * 结束一次 AI 工具发起的后台助手授权等待（commands.md §7.42）。
+   * 只有工具来源的引导需要；幂等，未知 id 也成功。
+   */
+  helperGuideCancel?(requestId: string): Promise<void>;
 
   /** Windows 后台服务状态（只读）。macOS 返回恒定的已安装、运行中。 */
   tunServiceStatus(): Promise<TunServiceStatus>;

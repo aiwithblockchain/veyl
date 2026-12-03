@@ -1710,6 +1710,11 @@ export class MockAgentBridge implements AgentBridge {
     await sleep(40);
   }
 
+  /** Mock 没有 AI 工具等待：取消只是空操作。 */
+  async helperGuideCancel(_requestId: string): Promise<void> {
+    await sleep(0);
+  }
+
   async tunServiceStatus(): Promise<TunServiceStatus> {
     await sleep(40);
     const mode = mockFlag("veyl.mock.tunService");

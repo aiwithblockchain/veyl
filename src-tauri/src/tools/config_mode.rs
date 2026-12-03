@@ -10,8 +10,9 @@ use async_trait::async_trait;
 use claurst_tools::{PermissionLevel, Tool, ToolContext, ToolResult, UserQuestionEvent};
 use serde_json::{json, Value};
 
-use super::display::{Changed, DisplayAction, Fact, FactKey};
+use super::display::{Changed, Fact, FactKey};
 use super::envelope::{self, AivpnError, NextAction, ToolOutcome};
+use super::helper_guide;
 use super::services::{ServiceError, VpnToolServices};
 use crate::agent::questions;
 use crate::tools::policy;
@@ -54,6 +55,19 @@ fn service_error(error: anyhow::Error) -> AivpnError {
 
 fn invalid(reason: &str, message: &str) -> AivpnError {
     AivpnError::new("INVALID_ARGUMENT", message).with_details(json!({ "reason": reason }))
+}
+
+/// 等待以取消 / 超时结束时，在原权限错误上说明「连接与库都没动」。
+fn wait_ended_error(error: anyhow::Error, outcome: helper_guide::WaitOutcome) -> AivpnError {
+    let mut mapped = service_error(error);
+    push_sentence(
+        &mut mapped.message,
+        match outcome {
+            helper_guide::WaitOutcome::Timeout => "等待授权超时，接管方式没有改动。",
+            _ => "已取消等待授权，接管方式没有改动。",
+        },
+    );
+    mapped
 }
 
 /// 服务层要求确认时带回的上下文（`details` 里）。
@@ -126,14 +140,10 @@ impl Tool for ConfigSetModeTool {
                 let facts = error_facts(&error);
                 let next = relink_action(&error);
                 let summary = failure_summary(&error);
-                let guide = self.needs_helper_guide(&error).await;
                 let mut outcome = ToolOutcome::fail(error).with_display(facts, changed);
                 outcome.summary = summary;
                 if let Some(action) = next {
                     outcome = outcome.with_next(action);
-                }
-                if guide {
-                    outcome.display.actions.push(DisplayAction::OpenHelperGuide);
                 }
                 outcome
             }
@@ -159,14 +169,20 @@ impl ConfigSetModeTool {
                     return Err(service_error(error));
                 };
                 self.ask_for_confirmation(ctx, &request).await?;
+                let config_id = request.config_id.clone();
+                let mode = request.mode.clone();
                 match self
                     .services
-                    .config_set_mode(Some(request.config_id), &request.mode, true)
+                    .config_set_mode(Some(config_id.clone()), &mode, true)
                     .await
                 {
                     Ok(data) => Ok(self.success_outcome(&data)),
-                    // 首次失败的错误码保留；回滚结果由 details.restored 表达。
-                    Err(error) => Err(service_error(error)),
+                    // 权限类失败进入「发引导 → 等用户允许 → 重试一次」；
+                    // 其它失败保留首次错误码，回滚结果由 details.restored 表达。
+                    Err(error) => {
+                        self.recover_helper_permission(error, &config_id, &mode)
+                            .await
+                    }
                 }
             }
         }
@@ -232,19 +248,38 @@ impl ConfigSetModeTool {
             })))
     }
 
-    /// 失败是否要弹「允许后台助手」引导：切 Tun 的权限类拒绝。
-    /// `helper_missing` 只有在服务层确认「确实等批准 / Windows 服务不可用」时
-    /// 才算——文件校验失败、平台不支持都不引导。
-    async fn needs_helper_guide(&self, error: &AivpnError) -> bool {
-        let reason = error
-            .details
-            .as_ref()
-            .and_then(|details| details.get("reason"))
-            .and_then(Value::as_str);
-        match reason {
-            Some("helper_requires_approval") | Some("tun_denied") => true,
-            Some("helper_missing") => self.services.tun_helper_awaiting_approval().await,
-            _ => false,
+    /// 权限类失败：发 `helper-guide-requested`（`source = "mode"`）并等待用户允许；
+    /// 批准后以原参数重试一次。取消 / 超时返回原错误并说明「没有改动连接」；
+    /// 非权限失败立即返回。`start` 返回过 None（检查时就绪）时直接重试。
+    async fn recover_helper_permission(
+        &self,
+        error: anyhow::Error,
+        config_id: &str,
+        mode: &str,
+    ) -> Result<ToolOutcome, AivpnError> {
+        if !helper_guide::is_guideable(&error, self.services.as_ref()).await {
+            return Err(service_error(error));
+        }
+        let readiness = helper_guide::ServicesReadiness(self.services.as_ref());
+        let mut guide = helper_guide::start(helper_guide::Source::Mode, &readiness).await;
+        let waited = match guide.as_mut() {
+            None => None,
+            Some(guide) => Some(
+                helper_guide::wait(guide, &readiness, helper_guide::WaitConfig::default()).await,
+            ),
+        };
+        if let Some(outcome) = waited {
+            if outcome != helper_guide::WaitOutcome::Approved {
+                return Err(wait_ended_error(error, outcome));
+            }
+        }
+        match self
+            .services
+            .config_set_mode(Some(config_id.to_string()), mode, true)
+            .await
+        {
+            Ok(data) => Ok(self.success_outcome(&data)),
+            Err(retry) => Err(service_error(retry)),
         }
     }
 

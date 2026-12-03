@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { emptyRuntimeView, getAgentBridge } from "./agent";
@@ -681,4 +681,210 @@ describe("切到 Tun 前的后台助手预查", () => {
     // 连接来源：文案仍是「再点一次启动 VPN」。
     expect(screen.getByText(/再点一次「启动 VPN」/)).toBeTruthy();
   });
+});
+
+describe("AI 工具发起的后台助手引导", () => {
+  function requestedEvent(
+    id: string,
+    source: "connect" | "mode" = "mode",
+  ): AgentEvent {
+    return {
+      name: AGENT_EVENTS.helperGuideRequested,
+      payload: {
+        contract_version: CONTRACT_VERSION,
+        request_id: id,
+        source,
+        emitted_at: new Date().toISOString(),
+      },
+    };
+  }
+
+  function settledEvent(
+    id: string,
+    outcome: "approved" | "cancelled" | "timeout" = "approved",
+  ): AgentEvent {
+    return {
+      name: AGENT_EVENTS.helperGuideSettled,
+      payload: {
+        contract_version: CONTRACT_VERSION,
+        request_id: id,
+        outcome,
+        emitted_at: new Date().toISOString(),
+      },
+    };
+  }
+
+  function emitEvent(event: AgentEvent) {
+    act(() => {
+      (bridge as unknown as { emit(event: AgentEvent): void }).emit(event);
+    });
+  }
+
+  function renderForGuide(platform: "macos" | "windows" = "macos") {
+    Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
+    rememberPlatform(bridge, platform);
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [SUMMARY],
+      active_config_id: CONFIG_ID,
+    });
+    vi.spyOn(bridge, "configDetail").mockResolvedValue(DETAIL);
+    vi.spyOn(bridge, "getRuntimeSnapshot").mockResolvedValue(null);
+    const cancel = vi
+      .spyOn(bridge, "helperGuideCancel")
+      .mockResolvedValue(undefined);
+    const setMode = vi.spyOn(bridge, "configSetMode").mockResolvedValue({} as never);
+    const start = vi
+      .spyOn(bridge, "runtimeStart")
+      .mockResolvedValue(startResult());
+    const install = vi.spyOn(bridge, "installTunService").mockResolvedValue({
+      ok: true,
+      installed: true,
+      running: true,
+      exitCode: 0,
+    });
+    vi.spyOn(bridge, "tunHelperOpenSettings").mockResolvedValue(undefined);
+    render(<App />);
+    return { cancel, setMode, start, install };
+  }
+
+  it("requested 打开引导；工具来源正文说「允许后会自动继续」", async () => {
+    renderForGuide();
+    await waitFor(() => expect(bridge.configList).toHaveBeenCalled());
+
+    emitEvent(requestedEvent("guide_mode", "mode"));
+    const dialog = await screen.findByRole("dialog", {
+      name: "需要允许后台助手",
+    });
+    expect(within(dialog).getByText(/允许后会自动继续/)).toBeTruthy();
+    expect(within(dialog).queryByText(/再点一次/)).toBeNull();
+  }, 15_000);
+
+  it("关闭工具来源的引导：只调 helper_guide_cancel，不重试切换或连接", async () => {
+    const { cancel, setMode, start } = renderForGuide();
+    await waitFor(() => expect(bridge.configList).toHaveBeenCalled());
+
+    emitEvent(requestedEvent("guide_close", "mode"));
+    await screen.findByRole("dialog", { name: "需要允许后台助手" });
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith("guide_close"));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "需要允许后台助手" }),
+      ).toBeNull(),
+    );
+    expect(setMode).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("settled(approved) 自动关闭，且不发取消", async () => {
+    const { cancel } = renderForGuide();
+    await waitFor(() => expect(bridge.configList).toHaveBeenCalled());
+
+    emitEvent(requestedEvent("guide_ok", "connect"));
+    await screen.findByRole("dialog", { name: "需要允许后台助手" });
+    emitEvent(settledEvent("guide_ok", "approved"));
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "需要允许后台助手" }),
+      ).toBeNull(),
+    );
+    expect(cancel).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("settled 的 request_id 对不上时不关弹层", async () => {
+    renderForGuide();
+    await waitFor(() => expect(bridge.configList).toHaveBeenCalled());
+
+    emitEvent(requestedEvent("guide_current", "mode"));
+    await screen.findByRole("dialog", { name: "需要允许后台助手" });
+    emitEvent(settledEvent("guide_other", "approved"));
+
+    expect(screen.getByRole("dialog", { name: "需要允许后台助手" })).toBeTruthy();
+  }, 15_000);
+
+  it("别处请求结束不影响当前工具引导", async () => {
+    const { cancel } = renderForGuide();
+    await waitFor(() => expect(bridge.configList).toHaveBeenCalled());
+
+    emitEvent(requestedEvent("guide_keep", "mode"));
+    await screen.findByRole("dialog", { name: "需要允许后台助手" });
+    // request_end 按会话计，等待归属全局：别的请求结束不能关掉这次引导。
+    emitEvent({
+      name: AGENT_EVENTS.requestEnd,
+      payload: {
+        contract_version: CONTRACT_VERSION,
+        request_id: "req_other",
+        assistant_message_id: "asst_other",
+        result: "success",
+        final_text: null,
+        error: null,
+        usage: null,
+        duration_ms: 10,
+        emitted_at: new Date().toISOString(),
+      },
+    });
+
+    expect(screen.getByRole("dialog", { name: "需要允许后台助手" })).toBeTruthy();
+    expect(cancel).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("settled(cancelled) 关闭引导，但不再发一次取消", async () => {
+    const { cancel } = renderForGuide();
+    await waitFor(() => expect(bridge.configList).toHaveBeenCalled());
+
+    emitEvent(requestedEvent("guide_cancelled", "mode"));
+    await screen.findByRole("dialog", { name: "需要允许后台助手" });
+    emitEvent(settledEvent("guide_cancelled", "cancelled"));
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "需要允许后台助手" }),
+      ).toBeNull(),
+    );
+    expect(cancel).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("macOS 交接后不取消等待，settled(approved) 静默收尾", async () => {
+    const { cancel } = renderForGuide();
+    await waitFor(() => expect(bridge.configList).toHaveBeenCalled());
+
+    emitEvent(requestedEvent("guide_handoff", "mode"));
+    await screen.findByRole("dialog", { name: "需要允许后台助手" });
+    fireEvent.click(screen.getByRole("button", { name: "打开系统设置" }));
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "需要允许后台助手" }),
+      ).toBeNull(),
+    );
+    // 工具还在等：交接只收弹层，不能取消。
+    expect(cancel).not.toHaveBeenCalled();
+
+    emitEvent(settledEvent("guide_handoff", "approved"));
+    expect(
+      screen.queryByRole("dialog", { name: "需要允许后台助手" }),
+    ).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("Windows 工具来源：装好后只关弹层，不重试连接、不发取消", async () => {
+    const { cancel, setMode, start, install } = renderForGuide("windows");
+    await waitFor(() => expect(bridge.configList).toHaveBeenCalled());
+
+    emitEvent(requestedEvent("guide_win", "connect"));
+    await screen.findByRole("dialog", { name: "需要管理员授权" });
+    fireEvent.click(screen.getByRole("button", { name: "以管理员身份安装" }));
+
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "需要管理员授权" }),
+      ).toBeNull(),
+    );
+    expect(setMode).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+  }, 15_000);
 });

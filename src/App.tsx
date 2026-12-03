@@ -414,7 +414,24 @@ export default function App() {
   const [helperGuideSource, setHelperGuideSource] = useState<"connect" | "mode" | null>(
     null,
   );
+  /** AI 工具发起的引导：记下 request_id；界面自己发起的恒为 null。 */
+  const [helperGuideRequestId, setHelperGuideRequestId] = useState<string | null>(
+    null,
+  );
+  const helperGuideRequestIdRef = useRef<string | null>(null);
+  /** 结束工具来源的等待：关弹层并让 Host 停止轮询；幂等，界面自己发起的直接忽略。 */
+  const cancelPendingHelperGuide = useCallback(() => {
+    const pending = helperGuideRequestIdRef.current;
+    if (!pending) return;
+    helperGuideRequestIdRef.current = null;
+    setHelperGuideRequestId(null);
+    setHelperGuideOpen(false);
+    setHelperGuideSource(null);
+    void bridge.helperGuideCancel?.(pending).catch(() => {});
+  }, [bridge]);
   const openHelperGuide = (source: "connect" | "mode") => {
+    // 界面自己发起的引导不能孤立一个还在等的工具：有待决 id 就先取消它（会 cancel + 关弹层）。
+    cancelPendingHelperGuide();
     setHelperGuideSource(source);
     setHelperGuideOpen(true);
   };
@@ -1196,6 +1213,21 @@ export default function App() {
           finish();
         }
       }
+      if (event.name === AGENT_EVENTS.helperGuideRequested) {
+        // 工具来源：记下 id 并打开现有引导；用户只做系统动作，关闭时再 cancel。
+        helperGuideRequestIdRef.current = event.payload.request_id;
+        setHelperGuideRequestId(event.payload.request_id);
+        setHelperGuideSource(event.payload.source);
+        setHelperGuideOpen(true);
+      }
+      if (event.name === AGENT_EVENTS.helperGuideSettled) {
+        // 只认当前这次等待；对不上的旧 id 忽略（前向兼容）。
+        if (event.payload.request_id !== helperGuideRequestIdRef.current) return;
+        helperGuideRequestIdRef.current = null;
+        setHelperGuideRequestId(null);
+        setHelperGuideOpen(false);
+        setHelperGuideSource(null);
+      }
       if (event.name === AGENT_EVENTS.routingChanged) {
         // AI 通过 RouteSetMode 改了分流：事件里的值就是权威值，不保留本地旧值。
         const payload = event.payload;
@@ -1208,7 +1240,7 @@ export default function App() {
         refreshSnapshot();
       }
     });
-  }, [bridge, refreshSnapshot]);
+  }, [bridge, refreshSnapshot, cancelPendingHelperGuide]);
 
   useEffect(() => {
     refreshSnapshot();
@@ -3724,15 +3756,31 @@ export default function App() {
       <HelperPermissionDialog
         bridge={bridge}
         open={helperGuideOpen}
+        toolOrigin={helperGuideRequestId !== null}
         reason={helperGuideSource === "mode" ? "mode" : "connect"}
         onClose={() => {
+          // 工具来源：关弹层即取消等待，不走界面自己的重试。
+          if (helperGuideRequestIdRef.current) {
+            cancelPendingHelperGuide();
+            return;
+          }
           setHelperGuideOpen(false);
           setHelperGuideSource(null);
         }}
+        onHandoff={() => {
+          // 系统设置已打开：工具来源只收起弹层，让工具继续等并在批准后自己收尾。
+          setHelperGuideOpen(false);
+          if (!helperGuideRequestIdRef.current) setHelperGuideSource(null);
+        }}
         onOpenSettings={() => bridge.tunHelperOpenSettings()}
         onInstalled={() => {
-          const source = helperGuideSource;
           setHelperGuideOpen(false);
+          if (helperGuideRequestIdRef.current) {
+            // 工具来源：装好后由 settled 收尾，界面不重试。
+            uiLog("debug", "tun_service tool_origin installed wait_settled", "tun-service");
+            return;
+          }
+          const source = helperGuideSource;
           setHelperGuideSource(null);
           if (source === "mode") {
             // 切模式时被拦下：装好后重试切换，不要重连当前（仍是 Proxy 的）连接。

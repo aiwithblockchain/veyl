@@ -15,6 +15,10 @@ interface Props {
   reason?: "connect" | "mode";
   /** Windows 后台服务装好后的回调：App 关闭引导并重试一次连接。 */
   onInstalled?: () => void;
+  /** AI 工具发起的引导：用户在等它自己继续，界面不得重试或取消。 */
+  toolOrigin?: boolean;
+  /** 系统设置打开成功后的处理；默认回落 onClose。 */
+  onHandoff?: () => void;
 }
 
 /** 平台解析：与设置页共用缓存，取不到不缓存。 */
@@ -31,6 +35,8 @@ export function HelperPermissionDialog({
   onOpenSettings,
   reason = "connect",
   onInstalled,
+  toolOrigin = false,
+  onHandoff,
 }: Props) {
   const t = useT();
   const [busy, setBusy] = useState(false);
@@ -94,7 +100,8 @@ export function HelperPermissionDialog({
     setError(null);
     try {
       await onOpenSettings();
-      onClose();
+      // 工具来源：只交接，不取消等待；界面自己发起的仍按关闭处理。
+      (onHandoff ?? onClose)();
     } catch {
       setError(t("helper.error"));
       busyRef.current = false;
@@ -185,7 +192,9 @@ export function HelperPermissionDialog({
         <p className="confirm__text">
           {isWindows
             ? t("helper.win.body")
-            : t(reason === "mode" ? "helper.body.mode" : "helper.body")}
+            : toolOrigin
+              ? t("helper.body.tool")
+              : t(reason === "mode" ? "helper.body.mode" : "helper.body")}
         </p>
         {isWindows ? (
           <p className="confirm__text">{t("helper.win.proxyHint")}</p>

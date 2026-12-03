@@ -2586,6 +2586,11 @@ export class TauriAgentBridge implements AgentBridge {
     await call("tun_helper_open_settings");
   }
 
+  /** 只置取消标记；工具在下次轮询时停止等待并发 settled。幂等。 */
+  async helperGuideCancel(requestId: string): Promise<void> {
+    await call("helper_guide_cancel", { requestId });
+  }
+
   async tunServiceStatus(): Promise<TunServiceStatus> {
     const raw = await call<{
       installed?: unknown;

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::agent::app_handle;
 use crate::tools::{AivpnError, Display, NextAction};
 
-pub const CONTRACT_VERSION: &str = "2.31.0";
+pub const CONTRACT_VERSION: &str = "2.32.0";
 
 pub const EV_MESSAGE_CHUNK: &str = "message-chunk";
 pub const EV_THINKING_CHUNK: &str = "thinking-chunk";
@@ -33,6 +33,8 @@ pub const EV_QUIT_DISMISSED: &str = "quit-dismissed";
 pub const EV_TRIAL_EXPIRED: &str = "trial-expired";
 pub const EV_SETTINGS_POINT: &str = "settings-point";
 pub const EV_STAGE_SELECT: &str = "stage-select";
+pub const EV_HELPER_GUIDE_REQUESTED: &str = "helper-guide-requested";
+pub const EV_HELPER_GUIDE_SETTLED: &str = "helper-guide-settled";
 
 const RESULT_LIMIT: usize = 8 * 1024;
 
@@ -256,6 +258,41 @@ pub fn layout_updated(config_id: &str, revision: i64, layout: &Value) {
     );
 }
 
+/// `helper-guide-requested`（`events.md` §4.34）：AI 工具等用户去允许后台助手。
+/// 只有这三个字段；不带路径、命令或自由文本。
+pub fn helper_guide_requested_payload(request_id: &str, source: &str) -> Value {
+    json!({
+        "contract_version": CONTRACT_VERSION,
+        "request_id": request_id,
+        "source": source,
+        "emitted_at": now(),
+    })
+}
+
+pub fn emit_helper_guide_requested(request_id: &str, source: &str) {
+    app_handle::emit(
+        EV_HELPER_GUIDE_REQUESTED,
+        helper_guide_requested_payload(request_id, source),
+    );
+}
+
+/// `helper-guide-settled`（`events.md` §4.35）：批准 / 取消 / 超时后结束这次等待。
+pub fn helper_guide_settled_payload(request_id: &str, outcome: &str) -> Value {
+    json!({
+        "contract_version": CONTRACT_VERSION,
+        "request_id": request_id,
+        "outcome": outcome,
+        "emitted_at": now(),
+    })
+}
+
+pub fn emit_helper_guide_settled(request_id: &str, outcome: &str) {
+    app_handle::emit(
+        EV_HELPER_GUIDE_SETTLED,
+        helper_guide_settled_payload(request_id, outcome),
+    );
+}
+
 fn truncate_result(text: &str) -> (String, bool) {    if text.len() <= RESULT_LIMIT {
         return (text.to_string(), false);
     }
@@ -289,7 +326,7 @@ mod status_payload_tests {
             "没有插值参数时不出现 params"
         );
         assert_eq!(payload["contract_version"], json!(CONTRACT_VERSION));
-        assert_eq!(CONTRACT_VERSION, "2.31.0");
+        assert_eq!(CONTRACT_VERSION, "2.32.0");
     }
 
     /// retrying 的四个插值参数（`events.md` §3.5）；秒数取整且至少 1：
@@ -449,5 +486,40 @@ mod display_projection_tests {
         let payload = payload(Some(display));
         assert!(payload["result"].as_str().unwrap().contains("给模型看"));
         assert!(payload["display"].get("text").is_none());
+    }
+}
+
+#[cfg(test)]
+mod helper_guide_payload_tests {
+    use super::*;
+
+    #[test]
+    fn the_requested_event_carries_only_the_contract_fields() {
+        let payload = helper_guide_requested_payload("hg_1", "mode");
+        assert_eq!(payload["contract_version"], CONTRACT_VERSION);
+        assert_eq!(payload["request_id"], "hg_1");
+        assert_eq!(payload["source"], "mode");
+        assert!(payload["emitted_at"].is_string());
+        let mut keys: Vec<&str> = payload.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["contract_version", "emitted_at", "request_id", "source"]
+        );
+    }
+
+    #[test]
+    fn the_settled_event_carries_only_the_contract_fields() {
+        let payload = helper_guide_settled_payload("hg_1", "timeout");
+        assert_eq!(payload["contract_version"], CONTRACT_VERSION);
+        assert_eq!(payload["request_id"], "hg_1");
+        assert_eq!(payload["outcome"], "timeout");
+        assert!(payload["emitted_at"].is_string());
+        let mut keys: Vec<&str> = payload.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["contract_version", "emitted_at", "outcome", "request_id"]
+        );
     }
 }

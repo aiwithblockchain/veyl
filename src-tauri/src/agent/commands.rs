@@ -2099,6 +2099,16 @@ pub async fn tun_helper_prepare(state: State<'_, Arc<AppState>>) -> Result<Value
     state.services.tun_helper_prepare().await.map_err(error_value)
 }
 
+/// 结束一次 AI 工具发起的后台助手授权等待（`events.md` §4.34 / §4.35）。
+///
+/// 只置取消标记：工具在下一次轮询时停止等待并记 `cancelled`；不改变助手注册态。
+/// 幂等：未知 `request_id` 与重复取消都返回成功。
+#[tauri::command]
+pub fn helper_guide_cancel(request_id: String) -> Value {
+    crate::tools::helper_guide::cancel(&request_id);
+    json!({ "ok": true })
+}
+
 /// 换新后台组件映像。仅 UI；TUN 在跑时拒绝。
 #[tauri::command]
 pub async fn tun_helper_restart(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
