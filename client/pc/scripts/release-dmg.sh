@@ -10,7 +10,7 @@
 # 日志：client/pc/build/logs/release-dmg-<时间戳>.log
 #
 # 签名与公证（环境变量）：
-#   VEYL_CLI_SIGN_IDENTITY   证书名；不设则自动挑第一张 Developer ID Application
+#   VEYL_CLI_SIGN_IDENTITY   证书名；不设则自动挑 Team 匹配的 Developer ID Application
 #   VEYL_CLI_NOTARY_PROFILE  notarytool 保存的 profile 名；公证时必填
 #   VEYL_CLI_INSTALL_DIR     仅 dev.sh 使用，本脚本不读
 #
@@ -106,10 +106,20 @@ else
   printf '架构：universal（arm64 + x86_64）\n'
 fi
 
+# 本机可能同时装着别的公司的 Developer ID，不能只看第一张：必须按 OU 找到
+# Team 对得上的那一张，否则下面的 Team 校验会直接失败（dev.sh 的选证同样按 Team）。
 find_identity() {
-  security find-identity -v -p codesigning 2>/dev/null \
-    | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' \
-    | head -1
+  local name names
+  names="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p')"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if [ "$(cli_cert_team "$name")" = "$CLI_TEAM_ID" ]; then
+      printf '%s' "$name"
+      return 0
+    fi
+  done <<<"$names"
+  printf ''
 }
 
 SIGN_ID="${VEYL_CLI_SIGN_IDENTITY:-$(find_identity || true)}"
