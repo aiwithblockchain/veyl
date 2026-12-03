@@ -505,5 +505,5 @@ M0 是唯一会动主客户端的阶段，必须单独一批、单独 review、�
 | 8 | 安装包体积与启动耗时 | 构建后实测 |
 | 9 | 主客户端与 veyl-cli 是否共享自动更新机制 | 本文不做自动更新；版本更新走手动下载 |
 | 10 | Android 的 minSdk 与 ABI 清单 | libbox 的 ABI 覆盖与目标 minSdk 在 M3 前锁定；决定安装包体积与商店兼容范围 |
-| 11 | 移动端节点热切（libbox command server） | iOS 已用 `selectOutbound` 热切换（失败回退重启，多节点真机验收待办）；Android 第一版同口径，A1 真机验收 |
+| 11 | 移动端节点热切（libbox command server） | iOS 已用 `selectOutbound` 热切换，多节点真机验收通过（2026-12-03）；Android 第一版同口径，A1 真机验收 |
 | 12 | 无主界面形态下的导入入口 | 菜单栏 + 系统文件对话框，还是保留一个最小窗口？M1 先保留主界面；是否整块去掉由界面设计定 |
