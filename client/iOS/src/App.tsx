@@ -1,0 +1,363 @@
+import { useEffect, useRef, useState } from "react";
+
+import { useConnection } from "./api/useConnection";
+import { useProfiles } from "./api/useProfiles";
+import { useSpeedTest } from "./api/useSpeedTest";
+import { ConfigPickerSheet } from "./components/ConfigPickerSheet";
+import { HomePage } from "./components/HomePage";
+import { ImportSheet } from "./components/ImportSheet";
+import { NodeSheet } from "./components/NodeSheet";
+import { SettingsPage } from "./components/SettingsPage";
+import { TabBar, type Tab } from "./components/TabBar";
+import { useVisualViewport } from "./hooks/useVisualViewport";
+import { zh } from "./i18n/zh";
+import type { ImportResult } from "./types";
+import pkg from "../package.json";
+
+type SheetKind = "config" | "import" | "nodes" | null;
+
+const SIXTY_MINUTES = 60 * 60 * 1000;
+
+export default function App() {
+  useVisualViewport();
+  const profilesState = useProfiles();
+  const [tab, setTab] = useState<Tab>("home");
+  const [sheet, setSheet] = useState<SheetKind>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [importFromUnauthorized, setImportFromUnauthorized] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const autoAttemptRef = useRef<string | null>(null);
+
+  const activeProfile =
+    profilesState.profiles.find(
+      (profile) => profile.id === profilesState.activeId,
+    ) ?? null;
+
+  const conn = useConnection(activeProfile, {
+    onProfilesChanged: () => {
+      void profilesState.reload();
+    },
+    onNotice: (text) => setToast(text),
+  });
+  const connection = conn.connection;
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // 前台超过 60 分钟自动刷新一次；离开前台不刷新。
+  useEffect(() => {
+    const maybeRefresh = () => {
+      if (document.visibilityState !== "visible" || !activeProfile) return;
+      if (
+        activeProfile.sync_state === "unauthorized" ||
+        activeProfile.sync_state === "never"
+      ) {
+        return;
+      }
+      const last = activeProfile.last_synced_at ?? 0;
+      if (Date.now() - last < SIXTY_MINUTES) return;
+      const key = `${activeProfile.id}:${last}`;
+      if (autoAttemptRef.current === key) return;
+      autoAttemptRef.current = key;
+      void profilesState.autoRefresh(activeProfile.id);
+    };
+    maybeRefresh();
+    const interval = window.setInterval(maybeRefresh, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        autoAttemptRef.current = null;
+        maybeRefresh();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [
+    activeProfile?.id,
+    activeProfile?.last_synced_at,
+    activeProfile?.sync_state,
+    profilesState.autoRefresh,
+  ]);
+
+  const openImport = () => {
+    setImportFromUnauthorized(false);
+    setSheet("import");
+  };
+
+  const openImportNewLink = () => {
+    setImportFromUnauthorized(true);
+    setSheet("import");
+  };
+
+  const handleImported = (result: ImportResult) => {
+    const replacing = importFromUnauthorized;
+    setSheet(null);
+    setImportFromUnauthorized(false);
+    setToast(
+      replacing
+        ? zh.importSheet.successReplacement(result.profile.name)
+        : zh.importSheet.success(result.profile.name),
+    );
+    if (result.selectError) profilesState.reportError(result.selectError);
+  };
+
+  const liveProfileId =
+    connection.state === "connecting" ||
+    connection.state === "connected" ||
+    connection.state === "disconnecting"
+      ? connection.profileId
+      : null;
+  const connectedProfile = liveProfileId
+    ? (profilesState.profiles.find(
+        (profile) => profile.id === liveProfileId,
+      ) ?? null)
+    : null;
+  const connected = connection.state === "connected";
+  const connectedToActive =
+    connected && connection.profileId === activeProfile?.id;
+  const speed = useSpeedTest(
+    activeProfile,
+    conn.nodes,
+    conn.nodesLoading,
+    connectedToActive,
+  );
+  const connectionBusy =
+    conn.switching ||
+    connection.state === "connecting" ||
+    connection.state === "disconnecting";
+  const snapshotErrorVisible =
+    connection.error !== null &&
+    (connection.state === "failed" || connection.state === "idle");
+
+  const handleRemove = async (id: string) => {
+    setDeleting(true);
+    try {
+      if (liveProfileId === id) {
+        // 删当前连接中的配置：先断开，后端拒绝就停下并显示原因。
+        const ok = await conn.disconnect();
+        if (!ok) return;
+      }
+      const removed = await profilesState.removeProfile(id);
+      if (removed) speed.forgetProfile(id);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const manualRefresh = async () => {
+    const id = activeProfile?.id;
+    if (!id) return;
+    const ok = await profilesState.refreshProfile(id);
+    if (ok) {
+      setToast(
+        connection.state === "connected" && connection.profileId === id
+          ? zh.profiles.refreshLiveHint
+          : zh.settings.refreshed,
+      );
+    }
+  };
+
+  const primary = (() => {
+    if (!activeProfile) {
+      if (profilesState.loadError && profilesState.profiles.length === 0) {
+        return {
+          label: zh.actions.reload,
+          onClick: () => void profilesState.reload(),
+          disabled: false,
+        };
+      }
+      return {
+        label: zh.actions.importSubscription,
+        onClick: openImport,
+        disabled: false,
+      };
+    }
+    if (conn.statusLoading) {
+      return {
+        label: zh.common.connectionLoading,
+        onClick: () => {},
+        disabled: true,
+      };
+    }
+    if (conn.switching) {
+      return {
+        label: zh.status.switching,
+        onClick: () => {},
+        disabled: true,
+      };
+    }
+    if (connection.state === "connected") {
+      return {
+        label: zh.actions.disconnect,
+        onClick: () => void conn.disconnect(),
+        disabled: false,
+      };
+    }
+    if (connection.state === "connecting") {
+      const label =
+        connection.substate === "requesting_permission"
+          ? zh.status.requestingPermission
+          : connection.substate === "installing_profile"
+            ? zh.status.installingProfile
+            : zh.status.connecting;
+      return {
+        label,
+        onClick: () => {},
+        disabled: true,
+      };
+    }
+    if (connection.state === "disconnecting") {
+      return {
+        label: zh.status.disconnecting,
+        onClick: () => {},
+        disabled: true,
+      };
+    }
+    return {
+      label:
+        connection.state === "failed"
+          ? zh.actions.reconnect
+          : zh.actions.connect,
+      onClick: () => void conn.connect(activeProfile.id),
+      disabled: profilesState.busy || activeProfile.node_count === 0,
+    };
+  })();
+
+  return (
+    <div className="app">
+      {tab === "home" ? (
+        <HomePage
+          activeProfile={activeProfile}
+          connection={connection}
+          connectedProfile={connectedProfile}
+          switching={conn.switching}
+          statusLoading={conn.statusLoading}
+          selectedNode={conn.selectedNode}
+          nodesLoading={conn.nodesLoading}
+          nodeDisabled={connectionBusy}
+          primary={primary}
+          refreshing={profilesState.refreshing}
+          profileBusy={profilesState.busy}
+          loadingProfiles={profilesState.loading}
+          hasProfiles={profilesState.profiles.length > 0}
+          loadError={profilesState.loadError}
+          actionError={profilesState.actionError}
+          requestError={conn.requestError}
+          nodesError={conn.nodesError}
+          snapshotErrorVisible={snapshotErrorVisible}
+          onReload={() => void profilesState.reload()}
+          onRefreshConfig={() => void manualRefresh()}
+          onOpenPicker={() => setSheet("config")}
+          onOpenNodes={() => setSheet("nodes")}
+          onDismissActionError={profilesState.clearActionError}
+          onDismissRequestError={conn.clearRequestError}
+          onRetryNodes={conn.reloadNodes}
+          onDismissNodesError={conn.clearNodesError}
+        />
+      ) : (
+        <SettingsPage
+          profiles={profilesState.profiles}
+          activeId={profilesState.activeId}
+          activeProfile={activeProfile}
+          liveProfileId={liveProfileId}
+          connectedToActive={connectedToActive}
+          busy={profilesState.busy || deleting || connectionBusy}
+          refreshing={profilesState.refreshing}
+          actionError={profilesState.actionError}
+          requestError={conn.requestError}
+          loading={profilesState.loading}
+          loadError={profilesState.loadError}
+          version={pkg.version}
+          onReload={() => void profilesState.reload()}
+          onSelect={profilesState.selectProfile}
+          onRemove={(id) => {
+            void handleRemove(id);
+          }}
+          onRename={profilesState.renameProfile}
+          onRefresh={profilesState.refreshProfile}
+          onImport={openImport}
+          onImportNewLink={openImportNewLink}
+          onDismissError={profilesState.clearActionError}
+          onDismissRequestError={conn.clearRequestError}
+          onNotice={setToast}
+        />
+      )}
+
+      <TabBar
+        tab={tab}
+        onChange={(next) => {
+          setTab(next);
+          setSheet(null);
+        }}
+      />
+
+      {sheet === "config" ? (
+        <ConfigPickerSheet
+          profiles={profilesState.profiles}
+          activeId={profilesState.activeId}
+          busy={profilesState.busy}
+          onSelect={profilesState.selectProfile}
+          onManage={() => {
+            setSheet(null);
+            setTab("settings");
+          }}
+          onImport={openImport}
+          onClose={() => setSheet(null)}
+        />
+      ) : null}
+
+      {sheet === "import" ? (
+        <ImportSheet
+          onClose={() => {
+            setSheet(null);
+            setImportFromUnauthorized(false);
+          }}
+          onImported={handleImported}
+          importUrl={profilesState.importUrl}
+        />
+      ) : null}
+
+      {sheet === "nodes" && activeProfile ? (
+        <NodeSheet
+          nodes={conn.nodes}
+          selectedId={conn.selectedId}
+          willReconnect={connectedToActive}
+          loading={conn.nodesLoading}
+          disabled={connectionBusy}
+          error={conn.nodesError}
+          speed={speed.results}
+          speedRunning={speed.running}
+          speedProgress={speed.progress}
+          speedNotice={speed.notice}
+          canTest={connectedToActive}
+          onRetry={conn.reloadNodes}
+          onTestAll={() => void speed.testAll()}
+          onTestOne={(id) => {
+            if (!connectedToActive) {
+              setToast(zh.speed.needConnection);
+              return;
+            }
+            void speed.testOne(id);
+          }}
+          onCancelTest={speed.cancel}
+          onSelect={(id) => {
+            if (id === conn.selectedId) return;
+            void conn.switchNode(id);
+          }}
+          onClose={() => setSheet(null)}
+        />
+      ) : null}
+
+      {toast ? (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      ) : null}
+    </div>
+  );
+}
