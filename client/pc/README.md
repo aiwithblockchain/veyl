@@ -23,8 +23,8 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 - **节点测速**：随时可测——连接中用现有内核，未连接时临时起一个只带控制口的随包内核（mixed 回环 + Clash API，测完即停）；一次测完所有节点，显示毫秒数或失败（`GET /proxies/{tag}/delay`，4 路并发）；
 - **实时速率**：连接中 hero 显示 ↑/↓（轮询 Clash `/connections`，2 秒采样、差值算速率）；
 - **菜单栏常驻与后台运行**：关窗只隐藏、托盘菜单（显示 / 连接 / 断开 / 退出）、托盘图标跟随连接状态、再次启动会唤回已有窗口（隐藏后从菜单栏「显示主界面」唤回）；显式退出前先拆隧道；
-- **设置页**：开机自启（macOS 写 `~/Library/LaunchAgents/<bundle-id>.plist`，Windows 写 `HKCU\...\Run`；默认关）、启动时自动连接（FR-9，默认关）、连接（Proxy 模式连上后给出本机代理地址，可就地复制；没拿到地址时整段不出现）、关于（版本、标识、数据目录、后台助手状态）；
-- macOS 的 `dev.sh` / `release-dmg.sh` 会把 helper 与代理看门狗（都进 `Contents/MacOS/`）、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box` 与规则装进包，并按「嵌套 Mach-O → .app」签名。
+- **设置页**：开机自启（macOS 用包内 agent `com.veyl.cli.autostart`，经 SMAppService 注册；登录拉起时注入 `VEYL_CLI_AUTOSTART=1` 保持窗口隐藏，迁移期兼容旧 `--autostart`；Windows 写 `HKCU\...\Run`；默认关）、启动时自动连接（FR-9，默认关）、连接（Proxy 模式连上后给出本机代理地址，可就地复制；没拿到地址时整段不出现）、关于（版本、标识、数据目录、后台助手状态）；
+- macOS 的 `dev.sh` / `release-dmg.sh` 会把 helper 与代理看门狗（都进 `Contents/MacOS/`）、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Library/LaunchAgents/com.veyl.cli.proxyguard.plist` 与 `com.veyl.cli.autostart.plist`、`Contents/Resources/runtime/sing-box` 与规则装进包，并按「嵌套 Mach-O → .app」签名。
 
 **TUN 需要真实签名证书**：SMAppService 只认签名 `.app`；helper 验对端签名，随包 runtime 也必须由同一 Team 签过。脚本先按证书主体的 OU 找同 Team（默认 Team `2XYK8RBB6M`）的 `Developer ID Application`，没有才退到同 Team 的其它证书（如 Apple Development）；一个都没有才退回 ad-hoc——那种构建能看界面，但连不上。
 
@@ -45,7 +45,7 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 
 - Node.js（`^22.22.2 || ^24.15.0 || >=26.0.0`）
 - Rust 1.77+
-- macOS：Xcode Command Line Tools；Windows：MSVC 工具链
+- macOS 13+（SMAppService）、Xcode Command Line Tools；Windows：MSVC 工具链
 - 首次使用先安装依赖：
 
 ```bash

@@ -92,12 +92,16 @@
 
 | # | 操作 | 判定 | 现状 |
 |---|---|---|---|
-| F1 | 开机自启开关 | 开 → 生成 `~/Library/LaunchAgents/io.github.aiwithblockchain.veyl.cli.plist`（含 `--autostart`）；关 → 文件删除；应用日志各一行 | ✅ 已验证 |
-| F2 | **真重启**后（CA-13 / FR-13） | 登录后静默进菜单栏：日志 `本次由登录项拉起：窗口保持隐藏`；**不弹窗口**、Dock 无图标 | ✅ 已验证 |
-| F3 | 「启动时自动连接」开着再重启 | 登录后约 1 秒开始连接、3 秒连上（`启动时自动连接 profile=…` → `已连接`） | ✅ 已验证 |
+| F1 | 开机自启开关 | 开 → 经 SMAppService 注册包内 agent `com.veyl.cli.autostart`（`launchctl print gui/$(id -u)/com.veyl.cli.autostart` 有输出），「系统设置 › 登录项与扩展」显示 `veyl-cli`，**不再生成** `~/Library/LaunchAgents/<bundle-id>.plist`；关 → agent 注销（`launchctl print` 查不到）；应用日志各一行。备注见 P2-3 | ⬜ 待复核（2026-12-03 迁移到包内 agent） |
+| F2 | **真重启**后（CA-13 / FR-13） | 登录后静默进菜单栏：日志 `本次由登录项拉起：窗口保持隐藏`；**不弹窗口**、Dock 无图标；系统设置里该后台项显示 `veyl-cli`（不是证书主体名） | ⬜ 待复核（2026-12-03 登录拉起改由 `VEYL_CLI_AUTOSTART=1` 标识，迁移期兼容旧 `--autostart`） |
+| F3 | 「启动时自动连接」开着后启动（手动或重启） | 启动后（手动启动或登录拉起）约 1 秒开始连接、3 秒连上（`启动时自动连接 profile=…` → `已连接`） | ✅ 已验证（旧登录机制下取得）；⬜ 登录拉起路径随 F2 一起重验 |
 | F4 | 关于区 | 版本、标识、数据目录、后台助手「已就绪」 | ✅ 已验证 |
 | F5 | 设置页结构 | 只剩 启动 / 连接 / 关于 三段，**没有日志段**（2026-12-03 移除）；**段与段之间一条线都不画**（「关于」上方原来那条也在 2026-12-03 去掉了）；段间距一律 32px，**标题到第一段是 24px**（2026-12-03：间距不再由容器 `gap` 统一给，两种距离分开写）。**注意「连接」段是条件出现的**——只有 Proxy 模式连上、拿到端口时才有；TUN 模式下打开设置页只看到两段（启动 / 关于）是**对的**，别记成漏了一段 | ⬜ 待复核 |
 | F6 | 设置页的返回入口（2026-12-03 新增） | 设置标题上方有一条 `← 配置`：文字是主题粉 `--link`（不是灰的）、与标题间距 12px、字号 13px；点它回配置页。两种情况都要过：**零配置**——左栏没有行可点，此前进去就出不来（点配置行那条路根本不存在）；**有配置**——回来时**当前选中的配置不变**（点配置行回首页会顺带把选中切走，点这里不该） | ⬜ 待复核 |
+
+> **P2-3（F1 备注）**：关闭自启走 SMAppService 注销。若当前 App 正是这个 agent 拉起的
+> （登录隐藏启动后一直没退出），注销可能把当前进程一并终止。真机先确认实际表现；
+> 确认前不改流程，确认后再决定是否改成 launcher 或延迟注销。
 
 ## 7. 日志与隐私（CA-11）
 
@@ -114,7 +118,7 @@
 |---|---|---|---|
 | H1 | `bash client/pc/scripts/release-dmg.sh --skip-notarize --current-arch` | 产出 `build/packages/veyl-cli-<版本>.dmg`；装上去界面可用（ad-hoc → TUN 连不上是**预期**） | ✅ 已验证（2026-12-02：76 MB，sha256 `7893749…`；`codesign --verify` 报 `valid on disk` + `satisfies its Designated Requirement`。这份产物已改名留档为 `veyl-cli-0.1.0-arm64.dmg`——默认文件名会被随后那次 universal 构建覆盖） |
 | H2 | universal 路径 | 先 `rustup target add x86_64-apple-darwin`，再不带 `--current-arch` 跑；`lipo` 出的两个辅助二进制都在 | ✅ 已验证（2026-12-02 复跑：85 MB，sha256 `58bcb4e6…`；挂载 DMG 核对，`veyl-cli` / `veyl-cli-helper` / `veyl-cli-proxy-guard` **三个**都是 `x86_64 arm64`，`Contents/MacOS` 里没有 `veyl-cli-service`。这一版含 clipboard 插件那条新依赖，所以打包对新增依赖也成立；上一版 84 MB `2a2ef84…` 的产物已被这次同名覆盖） |
-| H3 | 包内布局 | `.app/Contents/MacOS/{veyl-cli,veyl-cli-helper,veyl-cli-proxy-guard}`、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box`、规则归档 | ✅ 已验证（2026-12-02：挂载 DMG 逐个核对，五个组件齐全，规则归档在 `Contents/Resources/resources/rules/veyl-rules-*.tar.zst`） |
+| H3 | 包内布局 | `.app/Contents/MacOS/{veyl-cli,veyl-cli-helper,veyl-cli-proxy-guard}`、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Library/LaunchAgents/{com.veyl.cli.proxyguard.plist,com.veyl.cli.autostart.plist}`、`Contents/Resources/runtime/sing-box`、规则归档 | ✅ 已验证（2026-12-02：挂载 DMG 逐个核对，当时五个组件齐全，规则归档在 `Contents/Resources/resources/rules/veyl-rules-*.tar.zst`）；⬜ 两个 LaunchAgent plist 是 2026-12-03 才进包，待下次打包核对 |
 | H4 | 可分发包 | 需要 Developer ID Application 证书 + `VEYL_CLI_NOTARY_PROFILE`（公证）。**本机只有 Apple Development 证书，做不了** | 🚫 阻塞：缺证书 |
 
 ## 9. 与主客户端共存
