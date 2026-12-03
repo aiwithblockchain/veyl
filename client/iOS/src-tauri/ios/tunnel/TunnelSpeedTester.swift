@@ -92,6 +92,38 @@ final class TunnelSpeedTester: NSObject, LibboxCommandClientHandlerProtocol {
         }
     }
 
+    /// selector 热切换出口；不重启隧道、不中断已有连接。
+    func selectOutbound(group: String, outbound: String, completion: @escaping (Bool, String?) -> Void) {
+        stateQueue.async { [weak self] in
+            guard let self, let client = self.client else {
+                completion(false, "not_ready")
+                return
+            }
+            do {
+                try client.selectOutbound(group, outboundTag: outbound)
+                ExtensionLogger.shared.log(
+                    "selectOutbound \(sanitizeText(group)) -> \(sanitizeText(outbound)) ok"
+                )
+                completion(true, nil)
+            } catch {
+                let text = sanitizeText(error.localizedDescription)
+                ExtensionLogger.shared.log("selectOutbound failed: \(text)")
+                completion(false, Self.selectErrorCode(text))
+            }
+        }
+    }
+
+    private static func selectErrorCode(_ text: String) -> String {
+        let lowered = text.lowercased()
+        if lowered.contains("not found") || lowered.contains("no such") {
+            return "not_found"
+        }
+        if lowered.contains("closed") || lowered.contains("not connected") || lowered.contains("not started") {
+            return "not_ready"
+        }
+        return "invalid_argument"
+    }
+
     private func run(tag: String, timeout: TimeInterval, completion: @escaping (Result) -> Void) {
         stateQueue.async { [weak self] in
             guard let self else { return }

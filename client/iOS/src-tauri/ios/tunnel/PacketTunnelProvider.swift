@@ -16,6 +16,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var platformInterface: ExtensionPlatformInterface?
     private var commandServer: LibboxCommandServer?
     private var speedTester: TunnelSpeedTester?
+    private var speedCache: TunnelSpeedCache?
     private var cancelled = false
 
     // NSError domain/code 映射见 SharedConstants.TunnelErrorCode。
@@ -141,18 +142,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let tester = TunnelSpeedTester()
         tester.start()
         stateQueue.sync { speedTester = tester }
-        #if DEBUG
-        // S1 spike：连接后用当前节点 tag 自动跑一次，验证 command client / urlTest / 订阅链路。
-        if let tag = envelope.nodeTag {
-            tester.test(tags: [tag], timeout: 16) { results in
-                for result in results {
-                    ExtensionLogger.shared.log(
-                        "spike speed \(result.tag): \(result.state.rawValue) delay=\(result.delayMS.map(String.init) ?? "-") error=\(result.error ?? "-")"
-                    )
-                }
-            }
-        }
-        #endif
+
+        // 自动测速由 App 侧分批驱动（它有进度/取消）；扩展只维护结果缓存供 speeds 查询。
+        // 连接时先写一份空快照，避免主 App 转发上一次连接的旧结果。
+        let cache = TunnelSpeedCache(profileID: envelope.profileID, tags: envelope.nodeTags)
+        stateQueue.sync { speedCache = cache }
     }
 
     private func fail(_ failure: TunnelFailure) {
@@ -214,21 +208,47 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         stateQueue.sync {
             commandServer = nil
             platformInterface = nil
+            speedCache = nil
         }
         completionHandler()
     }
 
-    // App → Extension：{"cmd":"urlTest","tags":["tag", ...]}，最多 4 个。
+    // App → Extension：
+    //   {"cmd":"urlTest","tags":["tag", ...]}（最多 4 个）
+    //   {"cmd":"selectOutbound","group":"<selectorTag>","outbound":"<nodeTag>"}
+    //   {"cmd":"speeds"}
     override func handleAppMessage(
         _ messageData: Data,
         completionHandler: ((Data?) -> Void)?
     ) {
         guard
             let object = try? JSONSerialization.jsonObject(with: messageData) as? [String: Any],
-            object["cmd"] as? String == "urlTest",
-            let tags = object["tags"] as? [String],
-            !tags.isEmpty
+            let cmd = object["cmd"] as? String
         else {
+            completionHandler?(nil)
+            return
+        }
+
+        switch cmd {
+        case "urlTest":
+            handleUrlTest(object, completionHandler: completionHandler)
+        case "selectOutbound":
+            handleSelectOutbound(object, completionHandler: completionHandler)
+        case "speeds":
+            var cache: TunnelSpeedCache?
+            stateQueue.sync { cache = speedCache }
+            if let cache {
+                completionHandler?(Self.encodeJSON(cache.snapshot()))
+            } else {
+                completionHandler?(nil)
+            }
+        default:
+            completionHandler?(nil)
+        }
+    }
+
+    private func handleUrlTest(_ object: [String: Any], completionHandler: ((Data?) -> Void)?) {
+        guard let tags = object["tags"] as? [String], !tags.isEmpty else {
             completionHandler?(nil)
             return
         }
@@ -246,31 +266,71 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         tester.test(tags: limited) { results in
+            var cache: TunnelSpeedCache?
+            self.stateQueue.sync { cache = self.speedCache }
+            for result in results {
+                cache?.record(result)
+            }
             completionHandler?(
                 Self.encodeSpeedResults(
-                    results.map { result in
-                        var item: [String: Any] = [
-                            "tag": result.tag,
-                            "state": result.state.rawValue,
-                        ]
-                        if let delay = result.delayMS {
-                            item["delay_ms"] = Int(delay)
-                        }
-                        if let error = result.error {
-                            item["error"] = error
-                        }
-                        if let testedAt = result.testedAt {
-                            item["tested_at"] = testedAt * 1000
-                        }
-                        return item
-                    }
+                    results.map(Self.speedResultItem)
                 )
             )
         }
     }
 
+    private func handleSelectOutbound(_ object: [String: Any], completionHandler: ((Data?) -> Void)?) {
+        guard
+            let group = object["group"] as? String, !group.isEmpty,
+            let outbound = object["outbound"] as? String, !outbound.isEmpty
+        else {
+            completionHandler?(Self.encodeJSON(["ok": false, "error": "invalid_argument"]))
+            return
+        }
+        var tester: TunnelSpeedTester?
+        stateQueue.sync { tester = speedTester }
+        guard let tester else {
+            completionHandler?(Self.encodeJSON(["ok": false, "error": "not_ready"]))
+            return
+        }
+        tester.selectOutbound(group: group, outbound: outbound) { ok, error in
+            if ok {
+                // 与 setReady 同一写入路径：App 被回收后 reconcile 仍能读到新节点。
+                var writer: TunnelStatusWriter?
+                self.stateQueue.sync { writer = self.statusWriter }
+                writer?.setNode(maskNodeName(outbound))
+            }
+            var payload: [String: Any] = ["ok": ok]
+            if let error {
+                payload["error"] = error
+            }
+            completionHandler?(Self.encodeJSON(payload))
+        }
+    }
+
+    private static func speedResultItem(_ result: TunnelSpeedTester.Result) -> [String: Any] {
+        var item: [String: Any] = [
+            "tag": result.tag,
+            "state": result.state.rawValue,
+        ]
+        if let delay = result.delayMS {
+            item["delay_ms"] = Int(delay)
+        }
+        if let error = result.error {
+            item["error"] = error
+        }
+        if let testedAt = result.testedAt {
+            item["tested_at"] = testedAt * 1000
+        }
+        return item
+    }
+
+    private static func encodeJSON(_ object: [String: Any]) -> Data? {
+        try? JSONSerialization.data(withJSONObject: object)
+    }
+
     private static func encodeSpeedResults(_ items: [[String: Any]]) -> Data? {
-        try? JSONSerialization.data(withJSONObject: ["results": items])
+        encodeJSON(["results": items])
     }
 
     private static func code(for reason: NEProviderStopReason) -> TunnelErrorCode {

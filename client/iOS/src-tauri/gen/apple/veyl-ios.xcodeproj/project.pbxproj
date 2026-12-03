@@ -29,6 +29,7 @@
 		EF22AD71699EFAFD64773C9A /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EF690311784C843AFFB70FA2 /* Security.framework */; };
 		F5C35954D22A1355A075FB1B /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 03024DA4884CE7AEB253DDC5 /* Foundation.framework */; };
 		F90B88EB42FE8F9402E29674 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 60F68F01FC96F69E01680441 /* UIKit.framework */; };
+		FB64E510DC494B4CD386625F /* TunnelSpeedCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66DC691DB17809F711AF848 /* TunnelSpeedCache.swift */; };
 		FD15FE57A5C2882DADAFCE85 /* ExtensionPlatformInterface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B1DB4685312D4FC1E430A52 /* ExtensionPlatformInterface.swift */; };
 /* End PBXBuildFile section */
 
@@ -80,6 +81,7 @@
 		A451CB1C29F2668C83E89A7C /* fetch.rs */ = {isa = PBXFileReference; path = fetch.rs; sourceTree = "<group>"; };
 		A476F32808BBCBF4D0A8FC0F /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
 		B20791D361BC536C86614307 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
+		B66DC691DB17809F711AF848 /* TunnelSpeedCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelSpeedCache.swift; sourceTree = "<group>"; };
 		B7AFFF81A53603F46CC228CB /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
 		C65AD9A27003CEB8AEC0221D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		C6B0B33A7A0B077B4DA54772 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
@@ -239,6 +241,7 @@
 				5B1DB4685312D4FC1E430A52 /* ExtensionPlatformInterface.swift */,
 				A239213DEF84D7893D87A070 /* PacketTunnelProvider.swift */,
 				24153D5DBBAB15CD3256923E /* SharedConstants.swift */,
+				B66DC691DB17809F711AF848 /* TunnelSpeedCache.swift */,
 				17EC9EC285E8A666DBD0B2F4 /* TunnelSpeedTester.swift */,
 				D77012BE6F1DD8FBE4A297CD /* TunnelSupport.swift */,
 			);
@@ -246,14 +249,14 @@
 			path = ../../ios/tunnel;
 			sourceTree = "<group>";
 		};
-		"TEMP_2E82CDBD-EA56-40A0-96D4-FCD95028A331" /* arm64 */ = {
+		"TEMP_22D494A2-9C28-4595-A8B7-926866264748" /* arm64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
 			path = arm64;
 			sourceTree = "<group>";
 		};
-		"TEMP_519EBEBE-FC94-48FA-84FB-8991574D1E4E" /* x86_64 */ = {
+		"TEMP_A33A128D-561C-4E52-8D04-BABDA44A312B" /* x86_64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
@@ -395,6 +398,7 @@
 				FD15FE57A5C2882DADAFCE85 /* ExtensionPlatformInterface.swift in Sources */,
 				30245308BCAC87A82E94C24E /* PacketTunnelProvider.swift in Sources */,
 				B461321F6646172F030E1E9F /* SharedConstants.swift in Sources */,
+				FB64E510DC494B4CD386625F /* TunnelSpeedCache.swift in Sources */,
 				09D55DAEF7035EEF2B206310 /* TunnelSpeedTester.swift in Sources */,
 				5831594682A768F1C0A75581 /* TunnelSupport.swift in Sources */,
 			);

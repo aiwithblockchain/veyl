@@ -176,6 +176,37 @@ pub fn ensure_connectable(config: &Value) -> Result<(), AssembleError> {
     }
 }
 
+/// 主选择器：`route.final` 指向的 selector；否则第一个 selector。
+///
+/// 热切换（`selectOutbound`）要传这个 selector 的 tag 作为 group，
+/// 与 [`select_node`] 改写的对象保持一致。
+pub fn main_selector_tag(config: &Value) -> Option<String> {
+    let outbounds = config.get("outbounds")?.as_array()?;
+    let final_tag = config
+        .get("route")
+        .and_then(|route| route.get("final"))
+        .and_then(Value::as_str);
+    let find = |tag: &str| {
+        outbounds
+            .iter()
+            .find(|outbound| {
+                outbound.get("tag").and_then(Value::as_str) == Some(tag)
+                    && outbound.get("type").and_then(Value::as_str) == Some("selector")
+            })
+            .and_then(|outbound| outbound.get("tag").and_then(Value::as_str))
+            .map(str::to_string)
+    };
+    final_tag
+        .and_then(find)
+        .or_else(|| {
+            outbounds
+                .iter()
+                .find(|outbound| outbound.get("type").and_then(Value::as_str) == Some("selector"))
+                .and_then(|outbound| outbound.get("tag").and_then(Value::as_str))
+                .map(str::to_string)
+        })
+}
+
 /// 改写主选择器的 `default`。
 ///
 /// 主选择器：`route.final` 指向的 selector；否则第一个 selector。
@@ -184,37 +215,14 @@ pub fn select_node(runtime: &mut Value, tag: &str) -> Result<(), AssembleError> 
     if !nodes_of(runtime).iter().any(|node| node.tag == tag) {
         return Err(AssembleError::UnknownNode(tag.to_string()));
     }
+    let selector_tag = main_selector_tag(runtime).ok_or(AssembleError::NoSelector)?;
     let Some(map) = runtime.as_object_mut() else {
         return Err(AssembleError::NotObject);
     };
-    let final_tag = map
-        .get("route")
-        .and_then(|route| route.get("final"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
     let outbounds = map
         .get_mut("outbounds")
         .and_then(Value::as_array_mut)
         .ok_or(AssembleError::MissingOutbounds)?;
-
-    let selector_tag = final_tag
-        .as_deref()
-        .and_then(|tag| {
-            outbounds.iter().find(|outbound| {
-                outbound.get("tag").and_then(Value::as_str) == Some(tag)
-                    && outbound.get("type").and_then(Value::as_str) == Some("selector")
-            })
-        })
-        .and_then(|outbound| outbound.get("tag").and_then(Value::as_str))
-        .map(str::to_string)
-        .or_else(|| {
-            outbounds
-                .iter()
-                .find(|outbound| outbound.get("type").and_then(Value::as_str) == Some("selector"))
-                .and_then(|outbound| outbound.get("tag").and_then(Value::as_str))
-                .map(str::to_string)
-        })
-        .ok_or(AssembleError::NoSelector)?;
 
     let selector = outbounds
         .iter_mut()
@@ -771,6 +779,34 @@ mod tests {
     // -----------------------------------------------------------------------
     // 节点选择
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn main_selector_prefers_the_final_selector() {
+        let config = json!({
+            "outbounds": [
+                {"type": "selector", "tag": "other", "outbounds": ["node-a"]},
+                {"type": "selector", "tag": "proxy", "outbounds": ["node-a"]},
+                {"type": "vless", "tag": "node-a"}
+            ],
+            "route": {"final": "proxy"}
+        });
+        assert_eq!(main_selector_tag(&config).as_deref(), Some("proxy"));
+    }
+
+    #[test]
+    fn main_selector_falls_back_to_the_first_selector() {
+        let config = json!({
+            "outbounds": [
+                {"type": "vless", "tag": "node-a"},
+                {"type": "selector", "tag": "proxy", "outbounds": ["node-a"]}
+            ]
+        });
+        assert_eq!(main_selector_tag(&config).as_deref(), Some("proxy"));
+        assert_eq!(
+            main_selector_tag(&json!({"outbounds": [{"type": "vless", "tag": "node-a"}]})),
+            None
+        );
+    }
 
     #[test]
     fn selects_the_selector_pointed_to_by_final() {

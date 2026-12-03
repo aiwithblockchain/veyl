@@ -38,6 +38,8 @@ struct TunnelConfigEnvelope {
     /// 未打码的当前节点 tag，仅用于扩展内测速/内部逻辑，不写状态文件。
     let nodeTag: String?
     let nodeName: String?
+    /// 当前选择器里的全部节点 tag（自动测速用），保持配置顺序。
+    let nodeTags: [String]
 
     static func load(expectedProfileID: String) throws -> TunnelConfigEnvelope {
         guard let url = TunnelStorage.url(forRelativePath: SharedConstants.configRelativePath) else {
@@ -70,8 +72,37 @@ struct TunnelConfigEnvelope {
             profileID: profileID,
             configContent: configContent,
             nodeTag: nodeTag,
-            nodeName: maskNodeName(nodeTag)
+            nodeName: maskNodeName(nodeTag),
+            nodeTags: nodeTags(in: config)
         )
+    }
+
+    private static let nonNodeTypes: Set<String> = ["direct", "block", "dns", "selector", "urltest"]
+
+    // 自动测速范围：主 selector 的 outbounds（过滤 direct/block 等），没有 selector 时退回所有代理 outbound。
+    static func nodeTags(in config: [String: Any]) -> [String] {
+        guard let outbounds = config["outbounds"] as? [[String: Any]] else {
+            return []
+        }
+        var types: [String: String] = [:]
+        for outbound in outbounds {
+            if let tag = outbound["tag"] as? String, let type = outbound["type"] as? String {
+                types[tag] = type
+            }
+        }
+        func isNode(_ tag: String) -> Bool {
+            guard let type = types[tag] else { return false }
+            return !nonNodeTypes.contains(type)
+        }
+        for outbound in outbounds where outbound["type"] as? String == "selector" {
+            if let tags = outbound["outbounds"] as? [String] {
+                let nodes = tags.filter(isNode)
+                if !nodes.isEmpty {
+                    return nodes
+                }
+            }
+        }
+        return outbounds.compactMap { $0["tag"] as? String }.filter(isNode)
     }
 
     // 从 selector 的 default 取当前节点；没有就退回第一个非 direct/block 的 outbound。
@@ -194,6 +225,14 @@ final class TunnelStatusWriter {
             self.node = node
         }
         write(phase: .ready, error: nil)
+    }
+
+    /// 热切换节点后更新状态文件里的 node，并刷新 updated_at（隧道未重连）。
+    func setNode(_ node: String?) {
+        queue.sync {
+            self.node = node
+            writeLocked(phase: phase, error: error)
+        }
     }
 
     func setIdle() {
