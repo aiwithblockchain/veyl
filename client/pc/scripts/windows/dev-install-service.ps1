@@ -28,6 +28,54 @@ $ErrorActionPreference = "Stop"
 $pcRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 . (Join-Path $pcRoot "scripts\lib\runtime-windows.ps1")
 
+# 规则集只认 tag：服务从 %ProgramData%\veyl-cli\rules\<tag>.srs 取文件。
+# 归档里的布局是 geosite/<name>.srs，按 manifest 的 id 平铺成 <id>.srs。
+# 正式安装路径（NSIS → --install）还没实现这一步；开发路径在这里补齐，
+# 否则带 rule_set 的 TUN 配置会返回 rule_set_missing。
+function Publish-VeylCliRules {
+    param([Parameter(Mandatory = $true)][string]$PcRoot)
+
+    $sourceDir = Join-Path $PcRoot "src-tauri\resources\rules"
+    $archive = Get-ChildItem -LiteralPath $sourceDir -Filter "veyl-rules-*.tar.zst" -ErrorAction SilentlyContinue |
+        Sort-Object Name | Select-Object -Last 1
+    if (-not $archive) {
+        Write-Host "  没有规则归档：跳过投放（带 rule_set 的 TUN 配置会返回 rule_set_missing）"
+        return
+    }
+
+    $tar = Join-Path $env:SystemRoot "System32\tar.exe"
+    if (-not (Test-Path -LiteralPath $tar)) {
+        throw "没有 $tar，无法解压规则归档；带 rule_set 的 TUN 配置会失败"
+    }
+
+    $target = Join-Path $env:ProgramData "veyl-cli\rules"
+    $staging = Join-Path $env:TEMP ("veyl-cli-rules-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $staging | Out-Null
+    try {
+        & $tar -xf $archive.FullName -C $staging
+        if ($LASTEXITCODE -ne 0) { throw "解压规则归档失败：$($archive.FullName)" }
+        $manifestPath = Join-Path $staging "manifest.json"
+        if (-not (Test-Path -LiteralPath $manifestPath)) {
+            throw "规则归档里没有 manifest.json：$($archive.FullName)"
+        }
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        Get-ChildItem -LiteralPath $target -Filter "*.srs" -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        $count = 0
+        foreach ($item in $manifest.items) {
+            $from = Join-Path $staging ($item.file -replace '/', '\')
+            if (-not (Test-Path -LiteralPath $from)) { throw "规则归档缺少 $($item.file)" }
+            Copy-Item -LiteralPath $from -Destination (Join-Path $target ($item.id + ".srs")) -Force
+            $count += 1
+        }
+        Write-Host "  规则已投放：$count 个 .srs 到 $target"
+    }
+    finally {
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if (-not (Test-Path $Binary)) {
   throw "找不到 $Binary。先在 src-tauri 下执行: cargo build --bin veyl-cli-service"
 }
@@ -59,6 +107,10 @@ if ($NoStart) { $cliArgs += "--no-start" }
 if ($LASTEXITCODE -ne 0) {
   throw "$Binary --install 失败（退出码 $LASTEXITCODE）"
 }
+
+# 服务已注册、数据目录已建：把规则集投放进去。失败即报——留下「能连但分流
+# 全失败」比安装失败更难查。
+Publish-VeylCliRules -PcRoot $pcRoot
 
 Write-Host ""
 Write-Host "通道鉴权用安装时钉住的 veyl-cli.exe 哈希：$env:ProgramData\veyl-cli\state\client.sha256"

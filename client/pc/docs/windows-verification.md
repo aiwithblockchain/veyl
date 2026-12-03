@@ -13,7 +13,7 @@ Windows TUN 的**安装侧**刚刚补到位，一条真机证据都没有。这�
 | `veyl-cli-service --install` / `--uninstall` | `src-tauri\src\bin\veyl-cli-service\{main,install}.rs` | 退出码与 UAC 两种形态（同意式 / 凭据式）；服务是否按 LocalSystem + 自动启动注册并起来；`%ProgramData%\veyl-cli` 的 ACL 是否真的只剩 SYSTEM/Administrators 可写 |
 | 客户端哈希钉住值 | 同上，写 `%ProgramData%\veyl-cli\state\client.sha256` | 装完文件内容是不是 `v1 <veyl-cli.exe 的 sha256>`；换一个构建产物来连是否被拒；重新构建 App 后不重装服务是否如预期被拒 |
 | dev 装/卸脚本改为薄封装 | `scripts\windows\dev-install-service.ps1`、`dev-uninstall-service.ps1` | 装完能否连 TUN（含运行时是否就位）；卸载后服务、安装目录、数据目录是否都没了；带代理租约时卸载脚本是否拒绝继续 |
-| 规则投放 | **没有做** | 带 `rule_set` 的配置在 TUN 下必失败（见 §4），Proxy 模式不受影响 |
+| 规则投放 | 开发路径：`dev.ps1` 备好归档 + `dev-install-service.ps1` 解包；正式安装路径未做 | 带 `rule_set` 的 TUN 配置在 dev 下能连（dev 脚本会平铺到 `%ProgramData%\veyl-cli\rules\`）；正式包仍会 `rule_set_missing`（见 §4） |
 
 **上面这些结论目前只到「编译期 + 语法解析」**：`scripts/check-windows.sh` 做的是交叉编译与 PowerShell 语法解析，而语法解析查不出参数名写错、未定义变量、类型不匹配（见 S5）。拿到机器之前，任何「已修好」的说法都只是代码层推理。
 
@@ -47,7 +47,17 @@ Windows TUN 的**安装侧**刚刚补到位，一条真机证据都没有。这�
 
 ## 1. 构建与安装（开发路径）
 
-普通用户 PowerShell：
+普通用户 PowerShell，一键 TUN 开发（构建 → 同步服务，需要时一次 UAC → 前台启动）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev-tun.ps1
+```
+
+可选 `-Detach` / `-NoOpen` / `-KillExisting` / `-SkipService` / `-ReinstallService`。
+脚本会先跑 `dev.ps1 -NoOpen` 构建，再比较服务二进制、随包运行时与客户端哈希 pin；
+都最新时跳过 UAC，否则提权调用 `dev-install-service.ps1` 重装并重新钉住。
+
+只跑代理模式或手动分步：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1
@@ -108,14 +118,17 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
 
 ## 4. 已知阻塞（现在就可以预期会失败）
 
-1. **TUN 的规则集会缺**。服务从 `%ProgramData%\veyl-cli\rules\*.srs` 取规则，而当前
-   **没有任何东西往那里写**：macOS 由 helper 解包 `veyl-rules-*.tar.zst`，Windows 侧
-   没有对应实现。带 `rule_set` 的配置会以 `rule_set_missing` 失败（`protocol.rs` 的
-   `reject_remote_rule_sets` 会点名缺哪个 tag）。要决定由服务解包（与 macOS 同构）还是
-   由安装器解包，然后补齐。补的时候注意两点：`ensure_data_layout` 现在只建
-   `runtime`/`tun`/`logs`，**没有 `rules`**，得一并建并上 `PRIVATE_SDDL`；归档在
-   Windows 上会落在 `<安装目录>\resources\rules\veyl-rules-*.tar.zst`。
-   **产品负责人明确说了「先记着」，本批只记录，不实现。**
+1. **TUN 的规则集：开发路径已补齐，正式安装路径仍未做**。服务从
+   `%ProgramData%\veyl-cli\rules\<tag>.srs` 取规则。
+   - 开发路径：`dev.ps1` 会把 `veyl-rules-*.tar.zst` 放进 `resources\rules\`（`build.rs`
+     把哈希编进二进制，App 预检才会放行带 `rule_set` 的配置）；`dev-install-service.ps1`
+     以管理员身份按 `manifest.json` 把归档平铺成 `<id>.srs`，`dev-tun.ps1` 也会检查这一步。
+   - 正式路径：NSIS 安装器 / `veyl-cli-service --install` 自己不会投放规则，正式包带
+     `rule_set` 的配置仍会以 `rule_set_missing` 失败（`protocol.rs` 的
+     `reject_remote_rule_sets` 会点名缺哪个 tag）。`ensure_data_layout` 已经会创建
+     `rules` 并上 `PRIVATE_SDDL`，缺的只是解包投放这一步。
+   - 归档在开发态位于 `client\pc\src-tauri\resources\rules\`，正式包会在
+     `<安装目录>\resources\rules\`。
 
 > 之前列在这里的「release 对端校验变量没注入」与「正式安装包（NSIS）没做」两条，
 > 已由 `scripts\release-windows.ps1` 与 `src-tauri\tauri.release-windows.conf.json` 的
