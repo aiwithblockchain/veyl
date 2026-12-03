@@ -109,6 +109,7 @@
 - [x] 全量条目回填：本文件为验收记录的唯一来源，模块文档不再单独标注。
 - [x] 对外措辞：只引用本文件所列已通过项，不笼统称「已验证可用」。
 - [x] **生产发布**：2026-12-01 完成。生产 D1 先导出备份（`/tmp/prod-backup-before-0021.sql`），再应用 `0021_servers_ipv6.sql` 与 `0022_referral.sql`；随后部署 worker `61ac3eec`（agent 0.1.11 + 新 sha256）。冒烟：`servers` 含 `ipv6` 列，worker 根路径与 `/v1/catalog` 均 200。生产业务表为空（账户/服务器/订单/流水均为 0），未做重建，按与 dev 相同的升级逻辑处理。
+- [x] **生产 worker 第二次发布（2026-12-02）**：带上 IPv6 回填修复 `5ea7f06a`，先补应用 `0023_topup_referral.sql`，部署 `90812ab3`；自定义域名 `veyl.dessage.xyz` 的 `/` 与 `/v1/catalog` 均 200。注意：`*.workers.dev` 在本机被 VPN 的 DNS 劫持到错误地址，验证一律走自定义域名。
 
 ---
 

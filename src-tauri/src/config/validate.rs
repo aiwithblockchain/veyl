@@ -15,6 +15,11 @@ pub async fn check(binary: &Path, config: &Path) -> RuntimeResult<()> {
         .arg("-c")
         .arg(config)
         .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW：GUI 进程拉起控制台程序时不弹窗。
+        command.creation_flags(0x0800_0000);
+    }
     let output = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
         command.output(),

@@ -2136,7 +2136,7 @@ pub fn default_app_data_dir() -> PathBuf {    #[cfg(windows)]
     std::env::temp_dir().join("veyl")
 }
 
-/// 首次启动准备用户数据目录：`~/.veyl` 0700、`helper-logs` 0755。
+/// 首次启动准备用户数据目录：数据目录（`.veyl` 或 `.veyl-dev`）0700、`helper-logs` 0755。
 ///
 /// 迁移不做：旧目录用户已删除，这里只保证空目录能全新初始化。
 /// 失败不阻断——上层会记录，真正的读写错误在各自的位置再报。
@@ -2192,15 +2192,14 @@ mod tests {
     }
 
     #[test]
-    fn the_default_data_dir_is_dot_veyl() {
+    fn the_default_data_dir_matches_the_build_profile() {
         let path = default_app_data_dir();
-        assert_eq!(
-            path.file_name().and_then(|name| name.to_str()),
-            Some(".veyl")
-        );
+        let name = path.file_name().and_then(|name| name.to_str());
+        assert!(name == Some(".veyl") || name == Some(".veyl-dev"));
+        assert_eq!(name, Some(crate::veyl_paths::data_dir_name()));
     }
 
-    /// 空目录首次启动：`~/.veyl` 自己 0700，helper 日志目录 0755。
+    /// 空目录首次启动：数据目录自己 0700，helper 日志目录 0755。
     #[test]
     fn first_start_creates_private_data_dir_and_helper_logs() {
         use std::os::unix::fs::MetadataExt;

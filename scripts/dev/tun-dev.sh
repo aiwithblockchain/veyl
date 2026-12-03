@@ -2,10 +2,15 @@
 #
 # 用法：
 #   bash scripts/dev/tun-dev.sh                 构建 → 签名 → 装 /Applications → 前台启动
+#   bash scripts/dev/tun-dev.sh --release       同上，但构建 release（连 Prod、数据目录 ~/.veyl）
 #   bash scripts/dev/tun-dev.sh --detach        装完即返回（App 在后台跑）
 #   bash scripts/dev/tun-dev.sh --no-open       只构建与安装，不启动
 #   bash scripts/dev/tun-dev.sh --kill-existing 安装前先结束正在运行的实例
 #   bash scripts/dev/tun-dev.sh --help
+#
+# --release 用来在打 DMG 之前先跑一遍「和正式包同形态」的本地安装：
+# 不启用 dev-channel，因此控制面固定 Prod、数据目录 ~/.veyl、日志走 info。
+# 不公证、不做 universal，构建时间比 build-dmg.sh 短；TUN 仍可测。
 #
 # 为什么需要它：TUN 在开发态用 `tauri dev` **测不了**。
 # SMAppService 只认已签名 .app 里 `Contents/Library/LaunchDaemons/` 下的 plist，
@@ -21,13 +26,12 @@
 # 本脚本不会去 kill helper 或 bootout daemon。
 #
 # 环境变量：
-#   VEYL_RUST_LOG     应用日志级别，默认 debug（只影响调试版）
+#   VEYL_RUST_LOG     应用日志级别，默认 debug（--release 时为 info）
 #   VEYL_DEV_ID_APP   指定签名身份（留空则自动挑：先 Developer ID，再 Apple Development，
 #                     都要求 Team 与 VEYL_TEAM_ID 一致）
 #   VEYL_TEAM_ID      期望的 Team ID，默认 2XYK8RBB6M（与 build.rs 的默认值一致）
-#   VEYL_DEV_BINS_TARGET
-#                     特权助手与看门狗的 target 目录，默认 src-tauri/target/devbins。
-#                     与主构建目录分开是为了避免两套特性配置互相作废缓存。
+#   VEYL_BINS_TARGET  特权助手与看门狗的 target 目录；默认 debug 用 src-tauri/target/devbins，
+#                     --release 用 src-tauri/target/relbins。旧名 VEYL_DEV_BINS_TARGET 仍兼容。
 #
 # 日志位置：
 #   logs/app-<日期>.log          应用结构化日志（debug 构建写仓库根的 logs/）
@@ -41,11 +45,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INSTALL_DIR="${VEYL_INSTALL_DIR:-/Applications}"
 TEAM="${VEYL_TEAM_ID:-2XYK8RBB6M}"
-# 调试版默认开 debug 日志（应用日志写 $ROOT/logs/app-<日期>.log，标准输出另存 build/logs）。
-export RUST_LOG="${VEYL_RUST_LOG:-debug}"
 NO_OPEN=0
 DETACH=0
 KILL_EXISTING=0
+BUILD_MODE="debug"
 
 die() {
   printf '错误：%s\n' "$*" >&2
@@ -63,10 +66,34 @@ for arg in "$@"; do
     --no-open) NO_OPEN=1 ;;
     --detach) DETACH=1 ;;
     --kill-existing) KILL_EXISTING=1 ;;
+    --release) BUILD_MODE="release" ;;
     -h|--help) usage; exit 0 ;;
     *) printf '错误：未知参数 %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
+
+if [ "$BUILD_MODE" = "release" ]; then
+  TARGET_PROFILE="release"
+  CARGO_PROFILE_ARG="--profile release"
+  BIN_PROFILE_DIR="release"
+  DEFAULT_BINS_TARGET="$ROOT/src-tauri/target/relbins"
+  DEFAULT_RUST_LOG="info"
+  DATA_DIR_NAME=".veyl"
+else
+  TARGET_PROFILE="debug"
+  CARGO_PROFILE_ARG=""
+  BIN_PROFILE_DIR="debug"
+  DEFAULT_BINS_TARGET="$ROOT/src-tauri/target/devbins"
+  DEFAULT_RUST_LOG="debug"
+  DATA_DIR_NAME=".veyl-dev"
+fi
+if [ "$BUILD_MODE" = "release" ]; then
+  APP_LOG_DIR="$HOME/$DATA_DIR_NAME/logs"
+else
+  APP_LOG_DIR="$ROOT/logs"
+fi
+# 调试版默认开 debug 日志（应用日志写 $ROOT/logs/app-<日期>.log，标准输出另存 build/logs）。
+export RUST_LOG="${VEYL_RUST_LOG:-$DEFAULT_RUST_LOG}"
 
 if [ "$NO_OPEN" -eq 1 ] && [ "$DETACH" -eq 1 ]; then
   die "--no-open 与 --detach 不能同时使用"
@@ -92,7 +119,7 @@ PY
 )"
 [ -n "$PRODUCT" ] || die "读取 productName 失败"
 
-APP_SRC="$ROOT/src-tauri/target/debug/bundle/macos/$PRODUCT.app"
+APP_SRC="$ROOT/src-tauri/target/$TARGET_PROFILE/bundle/macos/$PRODUCT.app"
 APP_DEST="$INSTALL_DIR/$PRODUCT.app"
 
 # 可执行文件名必须来自 Info.plist：productName 是 `Veyl`，实际二进制是 `veyl`。
@@ -228,7 +255,7 @@ if [ "$IDENTITY_KIND" != "developer-id" ]; then
 fi
 
 # ---- 2. 构建 ----
-printf '[1/5] 构建 debug .app\n'
+printf '[1/5] 构建 %s .app\n' "$TARGET_PROFILE"
 export VEYL_TEAM_ID="$TEAM"
 export VEYL_DEV_ID_APP="$IDENTITY"
 # 开发证书不保证被 timestamp 服务接受；Developer ID 必须带时间戳。
@@ -253,11 +280,15 @@ source "$ROOT/scripts/packaging/lib/sign-macos.sh"
 # 安装时按它校验随包副本。组装后再签会改字节，哈希必然对不上。
 prepare_bundled_runtime "$RUNTIME_SRC" || die "签名随包运行时失败：$RUNTIME_SRC"
 
-(cd "$ROOT" && npm run tauri -- build --debug --bundles app)
+if [ "$BUILD_MODE" = "release" ]; then
+  (cd "$ROOT" && npm run tauri -- build --bundles app)
+else
+  (cd "$ROOT" && npm run tauri -- build --debug --bundles app)
+fi
 
 [ -d "$APP_SRC" ] || die "找不到构建产物：$APP_SRC"
 
-printf '\n[2/5] 构建特权助手与看门狗（debug）\n'
+printf '\n[2/5] 构建特权助手与看门狗（%s）\n' "$TARGET_PROFILE"
 # 这两个 bin 用**独立 target 目录**：`tauri build` 与 `cargo build --bin ...` 选中的
 # 目标集合不同，cargo 对共享依赖（tauri / wry / objc2 …）的特性合并结果就不同，
 # 共用 target/debug 时每运行一次脚本，主目录与助手目录会各自把对方的依赖重编一遍。
@@ -267,11 +298,11 @@ printf '\n[2/5] 构建特权助手与看门狗（debug）\n'
 #
 # 两个 bin 必须在**同一次** cargo 调用里构建：分开调用会各自重编一遍 `veyl` 包
 # （实测 10.8s + 0.8s），合起来只编一次。
-DEV_BINS_TARGET="${VEYL_DEV_BINS_TARGET:-$ROOT/src-tauri/target/devbins}"
-(cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$DEV_BINS_TARGET" \
-  cargo build --bin veyl-helper --bin veyl-proxy-guard --features tauri/custom-protocol)
-HELPER_SRC="$DEV_BINS_TARGET/debug/veyl-helper"
-GUARD_SRC="$DEV_BINS_TARGET/debug/veyl-proxy-guard"
+BINS_TARGET="${VEYL_BINS_TARGET:-${VEYL_DEV_BINS_TARGET:-$DEFAULT_BINS_TARGET}}"
+(cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$BINS_TARGET" \
+  cargo build $CARGO_PROFILE_ARG --bin veyl-helper --bin veyl-proxy-guard --features tauri/custom-protocol)
+HELPER_SRC="$BINS_TARGET/$BIN_PROFILE_DIR/veyl-helper"
+GUARD_SRC="$BINS_TARGET/$BIN_PROFILE_DIR/veyl-proxy-guard"
 [ -f "$HELPER_SRC" ] || die "找不到 helper：$HELPER_SRC"
 [ -f "$GUARD_SRC" ] || die "找不到代理看门狗：$GUARD_SRC"
 
@@ -412,7 +443,7 @@ print_next_steps() {
   3. 打开 Veyl 的后台助手开关，回到 App 再点一次「连接」。
   4. 失败时看这两处：
        $APP_DEST/Contents/MacOS/veyl-helper 的 stderr（统一日志：log show --predicate 'process == "veyl-helper"' --last 5m）
-       ~/.veyl/helper-logs/sing-box.log
+       ~/$DATA_DIR_NAME/helper-logs/sing-box.log
 
 注意：换过签名证书后，旧的 daemon 注册可能还在，导致注册失败。那时先卸载助手（M4 的入口），
 或手工：sudo launchctl bootout system/com.veyl.helper
@@ -455,7 +486,7 @@ run_foreground() {
   mkdir -p "$log_dir" || die "无法创建日志目录：$log_dir"
   LOG_FILE="$log_dir/tun-dev-$(date +%Y%m%d-%H%M%S).log"
 
-  printf '\n前台启动：%s\n日志：%s\n应用日志：%s/logs/\n按 Ctrl-C 结束。\n\n' "$bin" "$LOG_FILE" "$ROOT"
+  printf '\n前台启动：%s\n日志：%s\n应用日志：%s\n按 Ctrl-C 结束。\n\n' "$bin" "$LOG_FILE" "$APP_LOG_DIR"
 
   local started
   started="$(date +%s)"
@@ -505,8 +536,8 @@ case "$LAUNCH_MODE" in
     # 直接执行包内二进制而不是 `open`：`open` 不继承 RUST_LOG，日志会掉到 info。
     nohup "$bin" >> "$LOG_FILE" 2>&1 &
     APP_PID=$!
-    printf '\n已在后台启动：%s（PID %s）\n日志：%s\n应用日志：%s/logs/\n' \
-      "$APP_DEST" "$APP_PID" "$LOG_FILE" "$ROOT"
+    printf '\n已在后台启动：%s（PID %s）\n日志：%s\n应用日志：%s\n' \
+      "$APP_DEST" "$APP_PID" "$LOG_FILE" "$APP_LOG_DIR"
     ;;
   foreground)
     trap on_exit EXIT

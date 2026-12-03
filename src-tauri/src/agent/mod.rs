@@ -267,7 +267,8 @@ pub fn refresh_credentials_if_active(provider_id: &str) {
     }
 }
 
-/// 会话工作目录：固定 `~/.veyl/sessions`（不随平台数据目录变，相对路径的行为才稳定）。
+/// 会话工作目录：`<data_dir>/sessions`，跟着构建渠道走——dev 与正式包不能
+/// 共用 AI 会话和文件工具的工作区；但不随平台数据目录变，相对路径的行为稳定。
 ///
 /// 由本函数在每次取用时创建；创建失败仍返回路径——读写工具执行时自己会报错，
 /// 不能因为建不了目录就连会话都起不来。`HOME` / `USERPROFILE` 都没有时退到临时目录。
@@ -277,7 +278,7 @@ fn working_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
 
-    let dir = home.join(".veyl").join("sessions");
+    let dir = crate::veyl_paths::data_dir_under(&home).join("sessions");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

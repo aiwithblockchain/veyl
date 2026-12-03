@@ -376,7 +376,11 @@ export function TunHelperRow({ controller, activeConnection }: RowProps) {
               disabled={busy}
               onClick={install}
             >
-              {busy ? t("helper.win.installing") : t("helper.win.install")}
+              {busy
+                ? t("helper.win.installing")
+                : service.installed && service.stale
+                  ? t("helper.win.update")
+                  : t("helper.win.install")}
             </button>
           </div>
         ) : null}

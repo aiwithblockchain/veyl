@@ -10,7 +10,7 @@
 bash scripts/dev/dev-with-log.sh      # 或 npm run app:dev（多一层日志归档）
 ```
 
-走 `tauri dev`：前端热更新、Rust 改动自动重编重启，不签名、不安装。**TUN 不可用**（SMAppService 只认已签名 `.app`），连接测试用 Proxy 模式。提示词：`product.md` / `faq.md` 可以放到 `~/.veyl/prompts/override/<lang>/` 再重启应用，不必重编；`system.md` / `kickoff.md` 编进二进制，改完要触发 Rust 重编（例如 `touch src-tauri/src/main.rs`）。
+走 `tauri dev`：前端热更新、Rust 改动自动重编重启，不签名、不安装。**TUN 不可用**（SMAppService 只认已签名 `.app`），连接测试用 Proxy 模式。提示词：`product.md` / `faq.md` 可以放到 `~/.veyl-dev/prompts/override/<lang>/` 再重启应用，不必重编；`system.md` / `kickoff.md` 编进二进制，改完要触发 Rust 重编（例如 `touch src-tauri/src/main.rs`）。
 
 **测 TUN、签名与安装包形态（完整链路）**
 
@@ -20,12 +20,15 @@ bash scripts/dev/tun-dev.sh --kill-existing
 
 先结束旧实例，再构建 → 签名 → 装进 `/Applications` → 前台启动；日志在 `build/logs/tun-dev-<时间戳>.log`。
 
-不要直接 `npm run tauri dev`：没有日志归档。两条路共用 `~/.veyl` 数据目录，不要同时跑。
+不要直接 `npm run tauri dev`：没有日志归档。两条路共用 `~/.veyl-dev` 数据目录（debug/dev-channel 构建）；正式 release 包用 `~/.veyl`，两者互不影响，但同一时刻只能跑一个实例。
+
+从旧的共用目录升级：先退出 App，并停掉后台组件（`sudo launchctl bootout system/com.veyl.helper`、`launchctl bootout gui/$(id -u)/com.veyl.proxyguard`，没加载会报错，忽略即可），再 `mv ~/.veyl ~/.veyl-dev`；确认 `~/.veyl` 没有被后台组件以 root 重建，再启动。正式包会新建干净的 `~/.veyl`。
 
 ## 评审
 
 - **涉及金额的改动必须做单位换算核对**：文档里任何「X 分（$Y）」都要满足 `X = Y × 100`；对外承诺的金额（界面文案）必须有测试钉住，配置与文案两侧互相校验。2026-12-02 曾把 300 分当成 $0.30（实际是 $3.00），设计、配置、测试一起错，直到真机付款才暴露。
 - 功能全部落地后，要再做一次**端到端流程走查 + 跨层契约核对**（界面 → Host → 契约 → 控制面 → 账本），不能只靠每批的局部评审。
+- 发 `dev-channel` 包前必须跑 `cargo test --manifest-path src-tauri/Cargo.toml --release --features dev-channel --lib veyl_paths::tests::the_helper_crate_sees_the_same_channel -- --exact`：它钉住 dev-channel feature 是否透传到 `veyl-tun` 的数据目录（debug 构建会被 `debug_assertions` 掩盖）。`scripts/release/build-macos-updater.sh` 已把它设成 dev-channel 发布门禁。
 
 ## 给子会话派活
 

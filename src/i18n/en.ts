@@ -914,6 +914,7 @@ export const en: Record<MessageKey, string> = {
   "helper.win.body":
     "Tun mode relies on Veyl's background service. Windows will ask for administrator permission once during installation.",
   "helper.win.install": "Install as administrator",
+  "helper.win.update": "Update",
   "helper.win.installing": "Installing…",
   "helper.win.cancelled": "Cancelled — you can try again.",
   "helper.win.installFailed": "Installation failed. Try again.",
@@ -1332,7 +1333,6 @@ export const en: Record<MessageKey, string> = {
   "wizard.traffic": "{gib} GB outbound per month",
   "wizard.unavailable": "Unavailable",
   "wizard.summaryAria": "Setup summary",
-  "wizard.shortfallHint": "After topping up, come back and click \"Create\".",
   "wizard.retryHint": "Click \"Create\" to try again.",
   "wizard.changeHint": "Pick another region or plan, then click \"Create\".",
   "wizard.topUp": "Top up",
@@ -1344,6 +1344,11 @@ export const en: Record<MessageKey, string> = {
   "wizard.creating": "Creating…",
   "wizard.balanceShort": "Not enough balance; {amount} short.",
   "wizard.balanceShortBare": "Not enough balance.",
+  "wizard.balanceDialog.title": "Not enough balance",
+  "wizard.balanceDialog.body":
+    "Creating this server requires enough balance to cover 7 days of fees. You're {amount} short.",
+  "wizard.balanceDialog.bodyBare":
+    "Creating this server requires enough balance to cover 7 days of fees.",
   "wizard.loginFirst": "Sign in first to buy a server.",
   "wizard.loginExpired": "Your session expired. Sign in again.",
   "wizard.failed": "The server wasn't created. This order ended and no server was produced.",

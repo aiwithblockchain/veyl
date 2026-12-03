@@ -4803,7 +4803,8 @@ impl WiredServices {
 
     /// 写节点：先凭据后行；`skip_duplicates` 用于 URL 导入（同来源同身份算重复）。
     /// `select_first` 决定配置还没有当前节点时是否自动选中第一个；种子新建必须传
-    /// `false`（`tools.md` §4.24），由界面在用户点「连接」时再 `NodeSwitch`。
+    /// `false`（`tools.md` §4.24）。连接时 [`Self::connect_body`] 会把 `active_node`
+    /// 实际使用的回退节点落库并广播 `config-changed`，界面据此高亮已连接节点。
     fn add_parsed_nodes(
         &self,
         config_id: Option<&str>,
@@ -10159,6 +10160,39 @@ impl WiredServices {
                 "INTERNAL",
                 "重建运行配置时不能排除当前选中的节点",
             ));
+        }
+        // `active_node` 在 `current_node_id` 为空或不在池里时会回退到 `nodes[0]`：
+        // 实际连的是回退节点，就必须把它落库并广播，否则界面按 `current_node_id`
+        // 高亮已连接节点时一个都不亮。已经是它时不写库、不发事件（幂等）。
+        if config.current_node_id.as_deref() != Some(node.id.as_str()) {
+            let updated = {
+                let conn = self.store.conn();
+                configs::update(
+                    &conn,
+                    &config.id,
+                    &configs::ConfigPatch {
+                        current_node_id: Some(Some(node.id.clone())),
+                        ..Default::default()
+                    },
+                )
+            };
+            match updated {
+                Ok(updated) => {
+                    log::info!(
+                        "连接时落库实际使用的节点 config={} node={} name={}",
+                        updated.id,
+                        node.id,
+                        node.name
+                    );
+                    self.emit_config_changed("updated", Some(&updated));
+                }
+                // 落库失败不能中断这次连接：隧道用的是 `node`，摘要晚一步再修也无妨。
+                Err(error) => log::warn!(
+                    "连接时落库当前节点失败（连接继续）config={} node={}：{error}",
+                    config.id,
+                    node.id
+                ),
+            }
         }
         let installed = self.ensure_runtime().await?;
         self.drop_previous_rendered_config(&config.id);
@@ -16528,6 +16562,82 @@ mod main_flow_tests {
             node_id.as_str(),
             "连接的必须是切过去的那台"
         );
+
+        h.services.restore_system_proxy().unwrap();
+        h.services.manager.set_system_proxy_enabled(false).await;
+        let _ = h.services.manager.stop().await;
+        drop(watcher);
+    }
+
+    /// 种子配置没有当前节点时直接连（AI 只调 `VpnConnect`、用户点界面「连接」都是这条路）：
+    /// `active_node` 回退到第一个节点，实际连的就是它，必须落库，界面才有节点高亮。
+    #[tokio::test]
+    async fn connecting_a_seed_config_records_the_fallback_node() {
+        let h = harness();
+        install_seed_cache(
+            &h.services,
+            r#"{
+              "version": 1,
+              "updated_at": "2026-11-17T00:00:00Z",
+              "nodes": [
+                { "name": "免费 A", "server": "203.0.113.10", "port": 8388,
+                  "method": "aes-256-gcm", "password": "pw-a" },
+                { "name": "免费 B", "server": "203.0.113.11", "port": 8388,
+                  "method": "aes-256-gcm", "password": "pw-b" }
+              ]
+            }"#,
+        );
+        let configured = crate::config::any_free_port().unwrap();
+        {
+            let conn = h.services.store.conn();
+            crate::store::settings::set_proxy_port(&conn, configured).unwrap();
+        }
+        let watcher = spawn_port_watcher(h.dir.clone());
+
+        let created = h
+            .services
+            .config_create(ConfigCreateInput {
+                name: "免费节点".into(),
+                connect_mode: configs::CONNECTION_SYSTEM_PROXY.into(),
+                routing_mode: configs::ROUTING_PROXY_ALL.into(),
+                source: Some("seed".into()),
+                node_ids: None,
+                targets: None,
+                listen_port: None,
+                dns: None,
+                tun_excludes: None,
+            })
+            .await
+            .unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        assert!(
+            created["current_node_id"].is_null(),
+            "seed 新建不能自动选第一个：{created}"
+        );
+
+        // 不调 NodeSwitch，直接连接：回退节点必须被写进配置。
+        let connected = h
+            .services
+            .runtime_start(Some(config_id.clone()))
+            .await
+            .unwrap();
+        assert_eq!(connected["state"], "running", "{connected}");
+
+        let detail = h
+            .services
+            .config_detail(Some(config_id.clone()))
+            .await
+            .unwrap();
+        let first = detail["nodes"][0]["node_id"].as_str().unwrap();
+        assert_eq!(
+            detail["current_node_id"], first,
+            "连接后当前节点必须落库为实际连的第一个节点：{detail}"
+        );
+        let status = serde_json::to_value(h.services.manager.status().await).unwrap();
+        assert_eq!(status["node_id"], first, "实际连的也必须是这个节点");
+
+        // harness 没有注入 AppHandle，`config-changed` 发不出去也无从捕获；
+        // 本用例只钉库里的状态。广播与事件内容由 `emit_config_changed` 的既有契约覆盖。
 
         h.services.restore_system_proxy().unwrap();
         h.services.manager.set_system_proxy_enabled(false).await;

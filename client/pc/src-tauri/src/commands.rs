@@ -34,6 +34,8 @@ const MAX_FILE_BYTES: u64 = MAX_BODY_BYTES as u64;
 const MAX_NAME_CHARS: usize = 60;
 /// 同步错误进界面时截断：内核输出可能几百行，界面上放不下。
 const MAX_SYNC_ERROR_CHARS: usize = 200;
+/// 订阅导入的默认配置名。订阅只认 Veyl 自己的链接，用产品名即可，导入后仍可改名。
+const SUBSCRIPTION_PROFILE_NAME: &str = "Veyl";
 
 // ---------------------------------------------------------------------------
 // 纯逻辑
@@ -268,7 +270,8 @@ pub async fn import_url(state: &AppState, raw_url: &str) -> AppResult<Profile> {
         &state.store,
         &id,
         &prepared,
-        url.host(),
+        SUBSCRIPTION_PROFILE_NAME.to_string(),
+        // 来源标签与查重指纹都要主机名，别跟着默认名一起改。
         ProfileSource::Subscription { host: url.host() },
         SyncState::Ok,
         Some(now_millis()),
@@ -1307,6 +1310,15 @@ mod tests {
 
         let profile = import_url(&state, &url_for(addr)).await.unwrap();
         assert_eq!(profile.node_count, 1);
+        // 默认名用产品名，不是订阅链接的主机名。
+        assert_eq!(profile.name, "Veyl");
+        // 但来源标签仍取链接主机名（用户可见面），别跟着默认名一起改。
+        let shown = detail(&state, &profile.id).unwrap();
+        assert!(
+            shown.source_label.starts_with("127.0.0.1"),
+            "来源标签应是链接主机名，实际是 {}",
+            shown.source_label
+        );
         assert_eq!(profile.sync_state, SyncState::Ok);
         assert!(matches!(profile.source, ProfileSource::Subscription { .. }));
 

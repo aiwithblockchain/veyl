@@ -80,6 +80,11 @@ pub async fn spawn(options: &SpawnOptions) -> RuntimeResult<Child> {
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr))
         .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW：GUI 进程拉起控制台程序时不弹窗。
+        command.creation_flags(0x0800_0000);
+    }
 
     command.spawn().map_err(|e| {
         RuntimeError::Process(format!(
@@ -137,7 +142,11 @@ pub fn is_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        let output = std::process::Command::new("tasklist")
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("tasklist");
+        // CREATE_NO_WINDOW：GUI 进程拉起控制台程序时不弹窗。
+        command.creation_flags(0x0800_0000);
+        let output = command
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output();
         match output {
@@ -165,7 +174,11 @@ pub fn command_line(pid: u32) -> Option<String> {
         // 已知限制：不按镜像名放宽——用户机器上可能装着别的 sing-box 客户端，
         // 只匹配镜像名会误杀别人的进程，比留一个孤儿严重得多。
         // 完整实现需要用 PowerShell/CIM（Win32_Process.CommandLine）取完整命令行。
-        let output = std::process::Command::new("tasklist")
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("tasklist");
+        // CREATE_NO_WINDOW：GUI 进程拉起控制台程序时不弹窗。
+        command.creation_flags(0x0800_0000);
+        let output = command
             .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
             .output()
             .ok()?;
@@ -232,7 +245,14 @@ pub async fn terminate_pid(pid: u32, grace: Duration) -> bool {    #[cfg(unix)]
     #[cfg(not(unix))]
     {
         let _ = grace;
-        let _ = std::process::Command::new("taskkill")
+        let mut command = std::process::Command::new("taskkill");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW：GUI 进程拉起控制台程序时不弹窗。
+            command.creation_flags(0x0800_0000);
+        }
+        let _ = command
             .args(["/PID", &pid.to_string(), "/F"])
             .output();
         !is_alive(pid)
