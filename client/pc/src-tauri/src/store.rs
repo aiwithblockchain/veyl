@@ -135,6 +135,26 @@ impl Store {
         self.write_file(&file)
     }
 
+    /// 原子地修改一条已存在的配置。
+    ///
+    /// `f` 在清单锁内执行。`None` 表示这条配置已经被删掉——**不会再被写回来**；
+    /// `Some(true)` 表示 `f` 真的改了字段并已落盘，调用方据此决定要不要通知界面。
+    ///
+    /// 「读快照 → 耗时操作 → 写回」必须走这里，不能拿旧快照整条 `upsert`：
+    /// 那样会覆盖并发写入（刷新、改名），甚至把已删的配置写回来。
+    pub fn modify(&self, id: &str, f: impl FnOnce(&mut Profile) -> bool) -> AppResult<Option<bool>> {
+        let _guard = self.guard();
+        let mut file = self.read_file()?;
+        let Some(slot) = file.profiles.iter_mut().find(|profile| profile.id == id) else {
+            return Ok(None);
+        };
+        if !f(slot) {
+            return Ok(Some(false));
+        }
+        self.write_file(&file)?;
+        Ok(Some(true))
+    }
+
     /// 删元数据、删目录（原文件与装配预览一起消失）。
     pub fn remove(&self, id: &str) -> AppResult<()> {
         let _guard = self.guard();
@@ -307,6 +327,48 @@ mod tests {
         assert!(store.get("a").unwrap().is_none());
         assert!(store.read_raw("a").unwrap().is_none());
         assert!(!store.raw_path("a").unwrap().parent().unwrap().exists());
+    }
+
+    /// 「读快照、耗时操作、写回」只能改目标字段：不能覆盖并发写入，
+    /// 也不能把已删的配置写回来。
+    #[test]
+    fn modify_only_touches_the_target_and_never_resurrects() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        store.upsert(&profile("a")).unwrap();
+
+        // 模拟校验期间发生的改名：modify 只改 kernel_check，名字保住。
+        let mut renamed = profile("a");
+        renamed.name = "改名了".into();
+        store.upsert(&renamed).unwrap();
+        assert_eq!(
+            store
+                .modify("a", |item| {
+                    item.kernel_check = KernelCheck::Unavailable;
+                    true
+                })
+                .unwrap(),
+            Some(true)
+        );
+        let stored = store.get("a").unwrap().unwrap();
+        assert_eq!(stored.name, "改名了");
+        assert_eq!(stored.kernel_check, KernelCheck::Unavailable);
+
+        // 没改动就不落盘、不报变更。
+        assert_eq!(store.modify("a", |_| false).unwrap(), Some(false));
+
+        // 配置已删除：不新建、也不写回来。
+        store.remove("a").unwrap();
+        assert_eq!(
+            store
+                .modify("a", |item| {
+                    item.kernel_check = KernelCheck::Passed;
+                    true
+                })
+                .unwrap(),
+            None
+        );
+        assert!(store.get("a").unwrap().is_none());
     }
 
     #[test]

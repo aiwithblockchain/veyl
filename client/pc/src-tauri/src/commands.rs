@@ -577,11 +577,21 @@ pub async fn recheck_unchecked_profiles(state: &AppState) -> bool {
         }
     };
     let mut changed = false;
-    for mut profile in profiles {
+    for profile in profiles {
         if profile.kernel_check != KernelCheck::Unavailable || profile.node_count == 0 {
             continue;
         }
-        let Ok(runtime) = state.store.runtime_path(&profile.id) else {
+        // 与刷新共用一把锁：校验期间预览不会被换掉，补检也不会和同一份配置的
+        // 刷新交叉。锁按配置逐条拿，避免一份慢配置拖住所有刷新。
+        let _serial = state.sync_lock.lock().await;
+        // 快照可能已经过期：拿锁后以磁盘为准。删了、已通过、节点没了都不碰。
+        let Ok(Some(current)) = state.store.get(&profile.id) else {
+            continue;
+        };
+        if current.kernel_check != KernelCheck::Unavailable || current.node_count == 0 {
+            continue;
+        }
+        let Ok(runtime) = state.store.runtime_path(&current.id) else {
             continue;
         };
         if !runtime.is_file() {
@@ -592,12 +602,21 @@ pub async fn recheck_unchecked_profiles(state: &AppState) -> bool {
         {
             continue;
         }
-        profile.kernel_check = KernelCheck::Passed;
-        match state.store.upsert(&profile) {
-            Ok(()) => changed = true,
+        // 只改 kernel_check：整条 upsert 会把校验期间发生的改名 / 刷新写回旧值，
+        // 配置已被删除时 modify 返回 None，也不会把它写回来。
+        match state.store.modify(&current.id, |stored| {
+            if stored.kernel_check == KernelCheck::Unavailable {
+                stored.kernel_check = KernelCheck::Passed;
+                true
+            } else {
+                false
+            }
+        }) {
+            Ok(Some(true)) => changed = true,
+            Ok(_) => {}
             Err(error) => log::warn!(
                 "补检内核后写回失败 id={} code={}",
-                profile.id,
+                current.id,
                 error.code
             ),
         }
