@@ -291,6 +291,9 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
   每行带时间、步骤、路径与结果码。卸载删数据目录**之前**会把日志复制到
   `%ProgramData%\Veyl-uninstall-<yyyyMMdd-HHmmss>.log`，后续终态写进副本；
   原日志随目录删除。NSIS 的失败提示里同时列出这三个位置，排障先看这里。
+  取消 UAC 时提权 `--uninstall` 从未执行，**不会**生成
+  `%ProgramData%\Veyl-uninstall-*.log`；此时排障看 `%TEMP%\veyl-install.log`：
+  取消分支在 `elevate_self` 里写 `elevate uac_cancelled` 行。
 - **跨进程互斥**：`--install` / `--uninstall` 在提权进程里取
   `Local\VeylServiceInstall` 命名互斥；同一会话内的两个实例、或安装器与卸载器
   同时改服务时，后到者立即以退出码 5 失败。非提权的卸载父进程**不持有**该互斥
