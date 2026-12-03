@@ -110,6 +110,8 @@
 - 新增 `crates/veyl-client-core/src/store.rs`
 - 新增 `crates/veyl-client-core/src/assemble.rs`
 - 修改 `crates/veyl-client-core/src/lib.rs`
+- 修改 `crates/veyl-client-core/Cargo.toml`
+- 修改 `client/iOS/src-tauri/Cargo.lock`（core 依赖变化：`serde_json` / `uuid`）
 - 修改 iOS 对应两个文件为转发
 
 **验收**：
@@ -145,10 +147,12 @@
 - 修改 `client/iOS/src-tauri/src/service.rs` 为转发
 - 修改 `client/iOS/src-tauri/src/mobile.rs`：只保留 `TauriBridge`（实现 `MobileBridge`）
 - 修改 `client/iOS/src-tauri/src/lib.rs`（构造 `MobileTunnelHost`，并用 `concat!("veyl-ios/", env!("CARGO_PKG_VERSION"))` 注入 UA）
+- 修改 `client/iOS/src-tauri/Cargo.toml`（删掉搬走后不再直接使用的 `reqwest` / `url` / `uuid` 与 dev `base64`）
 
 **验收**：
 
 - core 与 iOS 两条 `cargo test` 全绿；`mobile.rs` 原有单测迁到 core。
+- **iOS 直接依赖收敛**：`Cargo.toml` 只保留仍在使用的依赖，`Cargo.lock` 随之收敛。
 - **UA 参数化完成**：iOS 恢复发送 `veyl-ios/1.0.2`（与抽取前一致）；Android 在 A1-1 传自己的 UA。补一条单测钉住 iOS 的 UA 字符串。
 - **本批不改选择器 tag**：`assemble.rs` 仍是 `veyl-ios-local`，service 调用点不变；参数化放到 P0-5。
 - iOS 真机连接回归（用户执行）：连接 / 断开 / 节点热切 / 测速各一次。
