@@ -121,6 +121,7 @@ mod tests {
             kernel_check: KernelCheck::Passed,
             connect_mode: crate::models::ConnectMode::Tun,
             traffic_scope: crate::models::TrafficScope::Smart,
+            current_node: None,
         }
     }
 

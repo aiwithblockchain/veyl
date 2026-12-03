@@ -101,9 +101,14 @@ function Get-VeylCliRules {
 
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     Copy-Item -Path (Join-Path $rootRules "veyl-rules-*.tar.zst") -Destination $target -Force
+    # 许可证与 SOURCE.txt 在仓库里跟踪：只在目标缺失时补，避免每次构建
+    # 都用仓库根的副本覆盖、把工作区弄脏（归档本身被 gitignore）。
     foreach ($name in @("SOURCE.txt", "LICENSE-geosite.txt", "LICENSE-geoip.txt", "LICENSE-GPL-3.0.txt")) {
         $from = Join-Path $rootRules $name
-        if (Test-Path $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $target $name) -Force }
+        $to = Join-Path $target $name
+        if ((Test-Path $from) -and -not (Test-Path $to)) {
+            Copy-Item -LiteralPath $from -Destination $to -Force
+        }
     }
     return $target
 }

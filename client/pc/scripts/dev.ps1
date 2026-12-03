@@ -6,7 +6,7 @@
 #   powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1 -NoOpen
 #       只构建，不启动
 #   powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1 -KillExisting
-#       启动前结束正在运行的 veyl-cli 实例
+#       构建前结束正在运行的 veyl-cli 实例
 #   powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1 -Help
 #
 # 会顺手做好随包运行时（sing-box.exe + wintun.dll）：必须在构建前就位，
@@ -85,11 +85,24 @@ Write-Host "产物：$exe`n"
 
 # 运行时必须在构建**之前**就位：build.rs 会把 sing-box.exe 与 wintun.dll 的哈希
 # 编进二进制，服务按哈希核对后才执行——构建完再换文件就对不上了。
-Write-Host "[1/4] 准备运行时（sing-box.exe + wintun.dll）"
+Write-Host "[1/3] 准备运行时与规则（sing-box.exe + wintun.dll + veyl-rules）"
 $runtimeSource = Get-VeylCliRuntime -PcRoot $root
-Write-Host "  $runtimeSource`n"
+$rulesSource = Get-VeylCliRules -PcRoot $root
+Write-Host "  运行时：$runtimeSource"
+Write-Host "  规则：$rulesSource`n"
 
-Write-Host "[2/4] 构建 debug 版"
+Write-Host "[2/3] 构建 debug 版"
+# 旧实例会锁住 target\debug\veyl-cli.exe：必须在构建**之前**结束它，
+# 否则链接阶段会以「拒绝访问」失败。没加 -KillExisting 时也在这里拦。
+$running = Get-Process -Name $cargoName -ErrorAction SilentlyContinue
+if ($running) {
+    if (-not $KillExisting) {
+        Fail "veyl-cli 正在运行（PID：$($running.Id -join ' ')）。先退出，或加 -KillExisting"
+    }
+    Write-Host "  结束旧实例：$($running.Id -join ' ')"
+    $running | Stop-Process -Force
+    Start-Sleep -Milliseconds 300
+}
 Push-Location $root
 try {
     & npm run tauri -- build --debug --no-bundle
@@ -116,25 +129,7 @@ $staged = Copy-VeylCliRuntime -Source $runtimeSource -DestinationRoot (Split-Pat
 Write-Host "  运行时已就位：$staged"
 Write-Host "  TUN 需要先装服务（管理员）：scripts\windows\dev-install-service.ps1"
 
-Write-Host "`n[3/4] 结束旧实例"
-if ($KillExisting) {
-    $running = Get-Process -Name $cargoName -ErrorAction SilentlyContinue
-    if ($running) {
-        Write-Host "  结束：$($running.Id -join ' ')"
-        $running | Stop-Process -Force
-        Start-Sleep -Milliseconds 300
-    } else {
-        Write-Host "  没有正在运行的实例"
-    }
-} else {
-    $running = Get-Process -Name $cargoName -ErrorAction SilentlyContinue
-    if ($running) {
-        Fail "veyl-cli 正在运行（PID：$($running.Id -join ' ')）。先退出，或加 -KillExisting"
-    }
-    Write-Host "  没有正在运行的实例"
-}
-
-Write-Host "`n[4/4] 启动"
+Write-Host "`n[3/3] 启动"
 New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
 
 if ($NoOpen) {

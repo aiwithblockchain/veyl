@@ -285,6 +285,7 @@ mod tests {
             kernel_check: KernelCheck::Passed,
             connect_mode: crate::models::ConnectMode::Tun,
             traffic_scope: crate::models::TrafficScope::Smart,
+            current_node: None,
         }
     }
 
@@ -307,8 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn upsert_list_and_remove_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
+    fn upsert_list_and_remove_round_trip() {        let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path()).unwrap();
 
         store.upsert(&profile("a")).unwrap();
@@ -327,6 +327,30 @@ mod tests {
         assert!(store.get("a").unwrap().is_none());
         assert!(store.read_raw("a").unwrap().is_none());
         assert!(!store.raw_path("a").unwrap().parent().unwrap().exists());
+    }
+
+    /// 记住的节点要跟着配置一起落盘，重启后还能读回来。
+    #[test]
+    fn the_remembered_node_survives_a_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        let mut item = profile("a");
+        item.current_node = Some("node-b".into());
+        store.upsert(&item).unwrap();
+
+        let stored = store.get("a").unwrap().unwrap();
+        assert_eq!(stored.current_node.as_deref(), Some("node-b"));
+
+        assert_eq!(
+            store
+                .modify("a", |item| {
+                    item.current_node = None;
+                    true
+                })
+                .unwrap(),
+            Some(true)
+        );
+        assert_eq!(store.get("a").unwrap().unwrap().current_node, None);
     }
 
     /// 「读快照、耗时操作、写回」只能改目标字段：不能覆盖并发写入，

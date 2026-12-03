@@ -77,6 +77,10 @@ pub struct Profile {
     pub connect_mode: ConnectMode,
     #[serde(default)]
     pub traffic_scope: TrafficScope,
+    /// 最近一次实际使用的节点 tag：连接成功或切换节点后写回，下次打开详情页
+    /// 与连接时优先恢复。订阅刷新后 tag 不在节点列表里就当没有（旧数据没有这一项）。
+    #[serde(default)]
+    pub current_node: Option<String>,
 }
 
 /// 详情页要展示的一个节点。只给名字与类型，不给地址与密码。
@@ -94,6 +98,9 @@ pub struct ProfileDetail {
     pub source_label: String,
     /// 这套配置是否支持切换智能/全局（没有可改的分流规则时为 false）。
     pub scope_supported: bool,
+    /// 记住的节点（已按当前节点列表校验）。连接事件可能晚于详情页到达，
+    /// 界面用它兜底，避免重启后第一次打开详情时高亮丢失。
+    pub selected_node: Option<String>,
 }
 
 #[cfg(test)]
@@ -127,6 +134,7 @@ mod tests {
             kernel_check: KernelCheck::Unavailable,
             connect_mode: ConnectMode::Tun,
             traffic_scope: TrafficScope::Smart,
+            current_node: None,
         };
         let text = serde_json::to_string(&profile).unwrap();
         let back: Profile = serde_json::from_str(&text).unwrap();
@@ -151,5 +159,6 @@ mod tests {
         let profile: Profile = serde_json::from_value(value).unwrap();
         assert_eq!(profile.connect_mode, ConnectMode::Tun);
         assert_eq!(profile.traffic_scope, TrafficScope::Smart);
+        assert_eq!(profile.current_node, None, "旧数据没有记住的节点");
     }
 }

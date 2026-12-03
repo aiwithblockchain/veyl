@@ -185,10 +185,20 @@ export function ProfileDetail({
     // testAll 每次渲染都是新函数：靠 autoTested 守卫保证只跑一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageVisible, profile.id, nodes.length, busy, connecting, disconnecting, testing]);
-  // 未连接时也要显示用户选过哪个节点（后端会把它带在快照里）。
-  const currentNode =
-    connection?.selected_node ??
-    (connection?.state === "connected" ? connection.node : null);
+  // 快照里的 selected_node 只属于「当前连接/操作的那套配置」：连接的可能是
+  // 另一套配置，这时用详情页带的记住节点兜底，避免高亮串配置。连接事件
+  // 也可能晚于详情到达，selected_node 兜住重启后的第一次打开。
+  const liveConfigId =
+    connection && "config_id" in connection ? connection.config_id : null;
+  const liveSelection =
+    liveConfigId === null || liveConfigId === profile.id
+      ? connection?.selected_node ?? null
+      : null;
+  const connectedNode =
+    connection && connection.state === "connected" && connection.config_id === profile.id
+      ? connection.node
+      : null;
+  const currentNode = liveSelection ?? detail.selected_node ?? connectedNode;
 
   const [openLayer, setOpenLayer] = useState<"mode" | "scope" | null>(null);
   // 切换接管方式的就地确认：切到 Tun 会接管全部软件，已连接时切换会短暂断开。

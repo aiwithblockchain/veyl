@@ -267,8 +267,9 @@ export default function App() {
   };
 
   const switchNode = async (tag: string) => {
+    if (!activeId) return;
     try {
-      setConnection(await connectionApi.switchNode(tag));
+      setConnection(await connectionApi.switchNode(tag, activeId));
     } catch (failure) {
       setError(await toCommandError(failure));
     }

@@ -580,6 +580,23 @@ impl ConnectionManager {
         self.emit();
     }
 
+    /// 恢复/清空界面选中的节点（未连接时由命令层按配置里记住的节点调用）。
+    /// 值没变化时不发事件，避免打开一次详情页就广播一次连接快照。
+    pub fn set_selected_node(&self, tag: Option<String>) {
+        let changed = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.selected_node == tag {
+                false
+            } else {
+                inner.selected_node = tag;
+                true
+            }
+        };
+        if changed {
+            self.emit();
+        }
+    }
+
     pub fn selected_node(&self) -> Option<String> {
         self.inner.lock().unwrap().selected_node.clone()
     }
@@ -1618,7 +1635,7 @@ fn loggable_tag(tag: &str) -> &str {
 }
 
 /// 配置里的真实节点标签（不含 selector / direct 这类内建出站）。
-fn config_node_tags(raw: &str) -> Vec<String> {
+pub(crate) fn config_node_tags(raw: &str) -> Vec<String> {
     assemble::parse(raw)
         .map(|config| {
             assemble::nodes_of(&config)
@@ -2290,6 +2307,7 @@ mod tests {
             kernel_check: crate::models::KernelCheck::Unavailable,
             connect_mode: crate::models::ConnectMode::Tun,
             traffic_scope: crate::models::TrafficScope::Smart,
+            current_node: None,
         }
     }
 

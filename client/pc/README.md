@@ -70,15 +70,26 @@ bash client/pc/scripts/dev.sh
 
 ### 开发（Windows）
 
+一键 TUN 开发：构建 → 同步特权服务（需要时弹一次 UAC）→ 前台启动：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev-tun.ps1
+```
+
+可选 `-Detach` / `-NoOpen` / `-KillExisting` / `-SkipService` / `-ReinstallService`。
+服务与客户端哈希都已最新时跳过 UAC；只测 Proxy 模式加 `-SkipService`。
+
+只跑代理模式、不需要服务：
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1
 ```
 
 构建 debug 版 → 前台启动。可选 `-Detach` / `-NoOpen` / `-KillExisting`。
 
-会顺手备好随包运行时（`sing-box.exe` + `wintun.dll`，必须在构建**之前**就位——`build.rs` 要算它们的哈希编进二进制），并把运行时放到 App 可执行文件同级。
+会顺手备好随包运行时与规则归档（`sing-box.exe` + `wintun.dll` + `veyl-rules-*.tar.zst`；运行时必须在构建**之前**就位——`build.rs` 要算它们的哈希编进二进制），并把运行时放到 App 可执行文件同级。
 
-**TUN 还需要装特权服务**，那一步要管理员权限、单独跑：
+TUN 服务也可以手动装（管理员 PowerShell）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-service.ps1
@@ -86,9 +97,7 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
 
 它调 `veyl-cli-service.exe --install`，会把同目录开发版 `veyl-cli.exe` 的 SHA-256 钉进
 `%ProgramData%\veyl-cli\state\client.sha256`——服务端只放行哈希一致的客户端，所以
-**重新构建过 App 之后要再装一次**。
-
-Proxy 模式不需要服务，构建完就能用。
+**重新构建过 App 之后要再装一次**（`dev-tun.ps1` 会自动判断并重装）。
 
 ### 发布 DMG（macOS）
 
