@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use crate::protocol;
 use crate::windows::ipc::{Request, Response};
 use crate::windows::log::ServiceLog;
-use crate::windows::{process, runtime};
+use crate::windows::{process, runtime, wfp};
 
 /// sing-box 自己的日志。与 `service.log` 分开：它按连接打印，量级完全不同。
 const SING_BOX_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -55,6 +55,8 @@ pub struct Server {
     state: Mutex<State>,
     log: Arc<ServiceLog>,
     sing_box: Arc<SingBoxCapture>,
+    /// IPv6 回环放行过滤器：安装线程与守卫，`stop_child` 统一回收。
+    wfp: Arc<wfp::LoopbackGate>,
 }
 
 impl Server {
@@ -71,6 +73,7 @@ impl Server {
             }),
             log,
             sing_box,
+            wfp: Arc::new(wfp::LoopbackGate::default()),
         }
     }
 
@@ -261,6 +264,9 @@ impl Server {
         });
         state.last_error = None;
         drop(state);
+        // 6. sing-tun 要等 TUN 建好才创建 WFP 子层：放后台线程等它出现，再追加
+        //    放行 IPv6 回环（::1）的 permit。失败只告警，不影响本次 start。
+        self.watch_loopback();
         // 回复形状见契约 §3.1。
         Response::ok(json!({
             "pid": pid,
@@ -355,6 +361,10 @@ impl Server {
     }
 
     fn stop_child(&self) {
+        // 先撤掉 IPv6 回环放行再停进程：子层归 sing-box 的动态会话所有，进程
+        // 结束后它随会话消失；同时推进代次，让还在等子层的安装线程退出，
+        // 避免停止之后又被装上。没有装过或没在等时，这两步都是空操作。
+        drop(self.wfp.cancel());
         let mut state = self.state.lock().unwrap();
         if let Some(mut child) = state.child.take() {
             let pid = child.id();
@@ -386,6 +396,38 @@ impl Server {
         drop(state);
         remove_quietly(&self.log, &config_path());
         remove_quietly(&self.log, &record_path());
+    }
+
+    /// 为这次连接放行 IPv6 回环（`::1`）。
+    ///
+    /// sing-tun 在 `strict_route` 且 TUN 没有 IPv6 地址时会 block 掉所有
+    /// 别的进程的 IPv6 connect（权重 12），连 `::1` 也不放行；它在 TUN 建好
+    /// 之后才创建那个 WFP 子层，所以这里放后台线程轮询，装上一条权重 14 的
+    /// permit。失败只告警：后果只是 IPv6 回环不可用，不能让 TUN 启动失败。
+    fn watch_loopback(&self) {
+        let generation = self.wfp.begin();
+        let gate = Arc::clone(&self.wfp);
+        let log = Arc::clone(&self.log);
+        let thread = std::thread::Builder::new()
+            .name("veyl-wfp-loopback".into())
+            .spawn(move || {
+                match wfp::install_ipv6_loopback_permit(|| gate.is_current(generation)) {
+                    Ok(Some(guard)) => gate.commit(generation, guard),
+                    // 代次已变：stop 或新一次 start，正常停止路径，不告警。
+                    Ok(None) => {}
+                    Err(error) => {
+                        if gate.is_current(generation) {
+                            log.warn(format!(
+                                "未能放行 IPv6 回环，连接期间 IPv6 回环（::1）不可用：{error}"
+                            ));
+                        }
+                    }
+                }
+            });
+        if let Err(error) = thread {
+            self.log
+                .warn(format!("启动 IPv6 回环放行线程失败：{error}"));
+        }
     }
 
     fn fail(&self, code: &'static str, message: impl Into<String>) -> Response {
