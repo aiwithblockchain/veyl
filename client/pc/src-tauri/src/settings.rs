@@ -1,8 +1,9 @@
 //! 设置页后端：开机自启、启动时自动连接、关于信息（技术设计 §3.4）。
 //!
 //! 日志不在这里。应用自 2026-12-03 起不提供查看日志的界面——设置页的日志视图与
-//! 连接失败处的「查看日志」入口都已去掉，日志只写盘。要看就直接开文件，位置见
-//! `docs/macos-verification.md` 与 `docs/windows-verification.md` 开头那张表。
+//! 连接失败处的「查看日志」入口都已去掉，日志只写盘。要看就直接开文件：macOS 的位置
+//! 见 `docs/macos-verification.md` 开头那张表，Windows 的见
+//! `docs/windows-verification.md` §5「记录」。
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
