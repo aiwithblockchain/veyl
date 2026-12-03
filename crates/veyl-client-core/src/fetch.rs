@@ -19,21 +19,22 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
 /// 建一个只给订阅拉取用的客户端：不跟随重定向、不读环境代理、固定超时。
 ///
 /// 保持私有——[`fetch_profile`] 自己持有它，调用方无法换成会跟随重定向的 client。
-fn client() -> Result<reqwest::Client, SyncError> {
+fn client(user_agent: &str) -> Result<reqwest::Client, SyncError> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
-        // UA 格式保持 `veyl-ios/<版本>`；`CARGO_PKG_VERSION` 现在取 core crate 的版本，
-        // 与 iOS 包版本不同。P0-4 由 App 注入实际版本。
-        .user_agent(concat!("veyl-ios/", env!("CARGO_PKG_VERSION")))
+        .user_agent(user_agent)
         .build()
         .map_err(|_| SyncError::Client)
 }
 
 /// 拉取 profile。网络客户端由本模块创建，重定向策略不会被调用方覆盖。
-pub async fn fetch_profile(url: &SubscriptionUrl) -> FetchOutcome {
-    let client = match client() {
+///
+/// `user_agent` 由各端注入（例如 `veyl-ios/1.0.2`、`veyl-android/1.0.0`），
+/// 原样发出，不在这里拼版本。
+pub async fn fetch_profile(url: &SubscriptionUrl, user_agent: &str) -> FetchOutcome {
+    let client = match client(user_agent) {
         Ok(client) => client,
         Err(error) => return FetchOutcome::Failed(error),
     };
@@ -127,6 +128,9 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// 测试固定 UA；各端实际值由 App 注入。
+    const TEST_UA: &str = "veyl-test/0.0.0";
+
     fn token() -> String {
         format!("mp_{}", "a".repeat(43))
     }
@@ -185,7 +189,30 @@ mod tests {
     }
 
     async fn fetch(addr: std::net::SocketAddr) -> FetchOutcome {
-        fetch_profile(&url_for(addr)).await
+        fetch_profile(&url_for(addr), TEST_UA).await
+    }
+
+    /// 传入的 UA 原样发出，不追加、不替换。
+    #[tokio::test]
+    async fn sends_the_given_user_agent_verbatim() {
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_clone = seen.clone();
+        let addr = serve(move |request| {
+            *seen_clone.lock().unwrap() = request.to_string();
+            response("200 OK", &[], b"{}")
+        });
+
+        let user_agent = "veyl-ios/1.0.2";
+        match fetch_profile(&url_for(addr), user_agent).await {
+            FetchOutcome::Ok(_) => {}
+            other => panic!("期望 200，拿到 {other:?}"),
+        }
+
+        let request = seen.lock().unwrap().clone();
+        assert!(
+            request.contains(&format!("user-agent: {user_agent}")),
+            "UA 不是原样发出：{request}"
+        );
     }
 
     #[test]

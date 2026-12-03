@@ -90,10 +90,18 @@ pub fn run() {
                 }),
             );
             let service = Arc::new(
-                Service::with_tunnel(store, secrets, Arc::new(HttpFetcher), tunnel)
-                    .with_speed_events(Arc::new(commands::TauriSpeedEvents {
-                        app: app.handle().clone(),
-                    })),
+                Service::with_tunnel(
+                    store,
+                    secrets,
+                    Arc::new(HttpFetcher::new(concat!(
+                        "veyl-ios/",
+                        env!("CARGO_PKG_VERSION")
+                    ))),
+                    tunnel,
+                )
+                .with_speed_events(Arc::new(commands::TauriSpeedEvents {
+                    app: app.handle().clone(),
+                })),
             );
 
             // Swift 从 statusChannel 推送状态；串行消费，避免乱序事件把新状态盖回旧状态。

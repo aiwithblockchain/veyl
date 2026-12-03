@@ -40,11 +40,22 @@ pub trait Fetcher: Send + Sync {
     fn fetch<'a>(&'a self, url: &'a SubscriptionUrl) -> FetchFuture<'a>;
 }
 
-pub struct HttpFetcher;
+pub struct HttpFetcher {
+    user_agent: String,
+}
+
+impl HttpFetcher {
+    /// `user_agent` 由 App 注入（形如 `veyl-ios/<版本>` / `veyl-android/<版本>`）。
+    pub fn new(user_agent: impl Into<String>) -> Self {
+        Self {
+            user_agent: user_agent.into(),
+        }
+    }
+}
 
 impl Fetcher for HttpFetcher {
     fn fetch<'a>(&'a self, url: &'a SubscriptionUrl) -> FetchFuture<'a> {
-        Box::pin(fetch::fetch_profile(url))
+        Box::pin(fetch::fetch_profile(url, &self.user_agent))
     }
 }
 

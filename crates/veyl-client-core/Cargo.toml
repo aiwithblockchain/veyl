@@ -10,8 +10,9 @@ rust-version = "1.92"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# bridge 用 tauri::ipc::Channel 把宿主状态推回 Rust；core 不依赖任何插件 crate。
-tauri = { version = "2", features = [] }
+# bridge 用 tauri::ipc::Channel 把宿主状态推回 Rust；core 不依赖任何插件 crate，
+# 也不需要 wry 等运行时特性。
+tauri = { version = "2", default-features = false }
 thiserror = "2"
 # tunnel 的状态机用 tokio::sync::Mutex 串行化操作，超时/轮询用 tokio::time；
 # bridge 用 spawn_blocking 包同步的插件调用。
