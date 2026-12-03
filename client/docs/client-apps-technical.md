@@ -308,7 +308,7 @@ go run ./cmd/internal/build_libbox -target apple -platform <platform>
 2. `NEVPNManager` 保存的 provider configuration 里只放「配置在 App Group 的路径」这类非敏感引用；
 3. 扩展启动 → 读配置 → libbox 启动 → 就绪/首条错误写回 App Group 状态文件（`NEVPNStatus` 只负责生命周期，详见 `ios-technical.md` §6）；
 4. 主 App 前台刷新订阅后，若隧道在运行，是否热更新由内核能力决定；**第一版采用「保存新配置，下次连接生效」**，不承诺运行中热切换。
-5. 配置装配与 Android 相同：原样使用服务端 profile；节点切换 = 改写 selector 后重启隧道（第一版；统一切换流程见 `ios-technical.md` §4.4）。
+5. 配置装配与 Android 相同：原样使用服务端 profile；iOS 节点切换优先 `selectOutbound` 热切换，失败回退 stop→start（详见 `ios-speed-test.md` §3D）。
 
 ### 5.4 已知限制
 
@@ -326,7 +326,7 @@ go run ./cmd/internal/build_libbox -target apple -platform <platform>
 |---|---|---|---|---|---|
 | veyl-cli | 订阅 / 文件 | 重写为 veyl-cli 专属网段（§3.2） | 注入自己的 `clash_api` | Clash API selector 热切 | 进程 + `GET /version` |
 | Android | 订阅（第一版仅链接；文件导入后续） | **原样使用**服务端 TUN 入站（与官方客户端同构，已真机验收） | 丢弃（服务端 profile 本就没有） | 第一版：改写 selector 后重启 VpnService | VpnService + libbox 启动结果 |
-| iOS | 订阅（第一版仅链接；文件导入后续） | **原样使用** | 丢弃 | 第一版：改写 selector 后重启隧道 | `NEVPNStatus = connected` **且**扩展 `ready`（双层） |
+| iOS | 订阅（第一版仅链接；文件导入后续） | **原样使用** | 丢弃 | 第一版：`selectOutbound` 热切换，失败回退重启 | `NEVPNStatus = connected` **且**扩展 `ready`（双层） |
 
 零节点（没有代理 outbound）三端一致：**导入时通过结构校验并保存**（PC `validate_structure` 不要求非 direct 出站），**连接时**报 `NO_NODES`、不建立 TUN。移动端不是「导入即拒绝」（2026-12-03 评审）。
 
@@ -496,5 +496,5 @@ M0 是唯一会动主客户端的阶段，必须单独一批、单独 review、�
 | 8 | 安装包体积与启动耗时 | 构建后实测 |
 | 9 | 主客户端与 veyl-cli 是否共享自动更新机制 | 本文不做自动更新；版本更新走手动下载 |
 | 10 | Android 的 minSdk 与 ABI 清单 | libbox 的 ABI 覆盖与目标 minSdk 在 M3 前锁定；决定安装包体积与商店兼容范围 |
-| 11 | 移动端节点热切（libbox command server） | 第一版用「改写 selector + 重启」，不依赖该能力；Android 阶段核实是否可用，可用再升级为热切 |
+| 11 | 移动端节点热切（libbox command server） | iOS 已用 `selectOutbound` 热切换（失败回退重启，多节点真机验收待办）；Android 第一版仍「改写 selector + 重启」，其阶段再核实 |
 | 12 | 无主界面形态下的导入入口 | 菜单栏 + 系统文件对话框，还是保留一个最小窗口？M1 先保留主界面；是否整块去掉由界面设计定 |
