@@ -1,0 +1,4 @@
+# 当前不使用 CocoaPods；保留最小 Podfile 供 Tauri 流程识别。
+target 'veyl-ios_iOS' do
+  platform :ios, '16.0'
+end

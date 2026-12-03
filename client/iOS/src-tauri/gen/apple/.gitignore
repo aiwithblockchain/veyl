@@ -1,0 +1,6 @@
+xcuserdata/
+build/
+Externals/
+
+# CocoaPods（当前不使用，但 pod install 会生成）
+Pods/
