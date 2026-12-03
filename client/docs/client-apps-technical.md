@@ -126,6 +126,7 @@ crates/
 | 信任根（build.rs 嵌入的主程序 sha256） | `src-tauri/build.rs` | 改为由各 APP 自己的 build script 注入 |
 | `TUN_ADDRESS_MACOS = 172.19.0.1/30` | `tun/mod.rs:30` | veyl-cli 用独立网段（如 `172.20.0.1/30`），避免两个 APP 同时接管时地址冲突 |
 | `TUN_ADDRESS_WINDOWS = 198.18.0.1/15` | `tun/mod.rs:35` | 同上，另选一段（如 `198.20.0.1/16`；不要用 `198.19.0.1/16`，它落在 /15 的范围内） | <!-- secret-scan:allow 文档示例 -->
+| Windows TUN 的 IPv6 ULA `fdfe:7665:796c::1/64` | 共享 crate `veyl-tun` 的 `identity`（2026-12-03 引入） | veyl-cli 用 `fdfe:7663:6c69::1/64`（`platform.rs`）：只用于避免 sing-tun 给整机 WFP 加 IPv6 block，两套 APP 同时接管也不能撞 |
 
 > 端口 / 管道 / 服务名的冲突在 Windows 上是**硬失败**：两套 APP 抢同一个服务名时，第二套会认为服务已安装并连到错误的二进制。这不是体验问题，是安全边界问题，抽取时必须一并改掉。
 
@@ -168,9 +169,9 @@ client/pc/
 |---|---|
 | `outbounds` | 原样保留；空 / 只有 `direct` 视为零节点 |
 | `dns` | 原样保留 |
-| `route`（`rules` / `rule_set` / `final` / `auto_detect_interface`） | 原样保留 |
+| `route`（`rules` / `rule_set` / `final` / `auto_detect_interface`） | 原样保留；**Windows TUN** 额外在 transport 规则（sniff / hijack-dns）之后、分流规则之前插一条 `{"ip_version": 6, "action": "reject"}`：TUN 带 IPv6 ULA 后 auto_route 会把 v6 目的地收进隧道，但我们不接管 IPv6、也不许它走节点（系统代理模式不生成这条）。注入不了（`route` 不是对象 / `rules` 不是数组）时按 `CONFIG_INVALID` 失败关闭，不放行没有这条规则的配置 |
 | `http_clients` | 原样保留 |
-| `inbounds` | **重写**：只保留一个 TUN 入站，`address` 改成 veyl-cli 专属网段，`stack: "gvisor"`、`mtu: 9000`、`auto_route: true`、`dns_mode: "hijack"`、`dns_address` 由平台常量给出 |
+| `inbounds` | **重写**：只保留一个 TUN 入站，`address` 改成 veyl-cli 专属网段（Windows 额外分配 IPv6 ULA，见 §2.3/`platform.rs`），`stack: "gvisor"`、`mtu: 9000`、`auto_route: true`、`dns_mode: "hijack"`、`dns_address` 由平台常量给出；**Windows** 还把固定排除表的 v6 项（内网 ULA / 链路本地 / 回环 / 组播 / NAT64 / 6to4）幂等合并进 `route_exclude_address`，与主客户端对齐（固定表的 v4 项绑定主客户端网段，不照搬） |
 | `experimental` | **重写**：丢弃服务端的值，注入客户端自己的 `clash_api`（`127.0.0.1` + 动态端口 + 随机 secret）。它是节点热切与就绪判定的唯一通道（主客户端同样依赖它，见 `tools/services.rs` 的 `node_switch` / `clash_selector_members`）；端口动态分配，避免与主客户端冲突 |
 | `log` | 统一为 `{"level":"warn","timestamp":true}`，日志写应用私有目录 |
 | 其它未知字段 | 保留并原样传给内核；由 `sing-box check` 判定 |

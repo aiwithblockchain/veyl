@@ -414,6 +414,11 @@ impl Server {
 /// `address` / `route_exclude_address` 都是 sing-box 的 Listable 字段，
 /// **数组与单值字符串都合法**；只按数组解析会让
 /// `"address": "198.18.0.1/15"` 这种写法绕过检查。
+///
+/// **只查 IPv4**（`crate::cidr` 是 IPv4-only）。Windows TUN 现在是双栈：
+/// IPv6 ULA `fdfe:7665:796c::1/64` 落在固定排除段 `fc00::/7` 内是**预期直连**
+/// （v6 不接管，隧道内的 v6 目的地由路由规则拒绝），给这里接 v6 判据会误拒
+/// 我们自己的配置。双栈 address 数组必须照常通过（见下方回归用例）。
 fn self_excluded(prepared: &Value) -> Option<String> {
     let inbounds = prepared.get("inbounds")?.as_array()?;
     for inbound in inbounds {
@@ -838,6 +843,21 @@ mod tests {
                 "type": "tun",
                 "address": ["198.18.0.1/15"],
                 "route_exclude_address": ["10.0.0.0/8", "224.0.0.0/4"]
+            }]
+        });
+        assert_eq!(self_excluded(&config), None);
+    }
+
+    /// Windows TUN 现在是双栈：IPv6 ULA 落在固定排除段 `fc00::/7` 里是预期的
+    /// （v6 不接管、隧道内 v6 目的地由路由规则拒绝），`self_excluded` 只查
+    /// IPv4，不能把这类配置误拒。
+    #[test]
+    fn a_dual_stack_config_with_its_ula_inside_the_fixed_exclusions_is_accepted() {
+        let config = json!({
+            "inbounds": [{
+                "type": "tun",
+                "address": ["198.18.0.1/15", "fdfe:7665:796c::1/64"],
+                "route_exclude_address": ["10.0.0.0/8", "fc00::/7", "fe80::/10", "::1/128"]
             }]
         });
         assert_eq!(self_excluded(&config), None);

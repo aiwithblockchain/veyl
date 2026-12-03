@@ -98,7 +98,9 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
 |---|---|---|
 | T0 | 装完服务后直接看布局 | `C:\Program Files\veyl-cli\` 下有 `veyl-cli.exe`、`veyl-cli-service.exe`、`veyl-cli-proxy-guard.exe`、`runtime\sing-box.exe`、`runtime\wintun.dll`。缺运行时会让后面所有连接都以 `runtime_missing` 失败，先在这里断掉 |
 | T1 | 管理员装完服务后，普通用户 `& "C:\Program Files\veyl-cli\veyl-cli-service.exe" --client status` | 返回 `ok=true`，五个字段齐全 |
-| T2 | 连接（TUN 模式） | 网卡出现 Wintun 适配器；`Get-NetRoute -DestinationPrefix "0.0.0.0/0"` 指向它；流量计数非 0 |
+| T2 | 连接（TUN 模式） | 网卡出现 Wintun 适配器，带 `198.20.0.1/16` 与 IPv6 ULA `fdfe:7663:6c69::1/64` 两个地址；`Get-NetRoute -InterfaceAlias "<Wintun 适配器>"` 里能看到经 TUN 网关的 v4/v6 默认段（sing-tun 按排除表拆成多段写入，**没有单条 `0.0.0.0/0` 或 `::/0`**）；流量计数非 0 |
+| T2b | 连接后访问本地回环（例如本地工具回调 `http://[::1]:<port>`） | 不报 WSAEACCES，请求到达本地监听。纯 IPv4 TUN 时 sing-tun 会给整机 WFP 加 IPv6 block，连 `::1` 一起封——IPv6 ULA 就是为避开这个分支（主客户端 2026-12-03 真机结论） |
+| T2c | 连接后访问境外 IPv6 目的地（本机有原生 IPv6 时，`curl -6` 一个公网 v6 站点） | 公网 v6 快速失败（配置里的 `ip_version: 6` → `reject`），既不经节点也不走物理网卡直连；固定排除表内的 v6（内网 ULA、链路本地、回环、组播、NAT64/6to4）直连物理网卡，属预期。断开后 IPv6 恢复 |
 | T3 | 访问国内站点 / 境外站点 | 国内直连、境外走节点（与 macOS 同一套探针） |
 | T4 | 连接中杀 App | 隧道关闭、无残留 `sing-box.exe`；DNS 与路由还原后网络可用 |
 | T5 | 与主客户端同时开 | 服务名、管道名、安装目录、TUN 网段都不冲突（`VeylCliService` vs `VeylService`） |

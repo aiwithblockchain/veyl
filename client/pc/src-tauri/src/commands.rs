@@ -138,7 +138,7 @@ async fn prepare(state: &AppState, raw_text: &str) -> AppResult<Prepared> {
     crate::fsutil::ensure_private_dir(&staging_dir)?;
     let staging = staging_dir.join(format!("{}.json", store::new_id()));
     crate::fsutil::write_json(&staging, &assembled.runtime)?;
-    let outcome = kernel_check::check(&state.data_dir, &state.sing_box, &staging).await;
+    let outcome = kernel_check::check(&state.sing_box, &state.data_dir, &staging).await;
     let _ = crate::fsutil::remove_file_if_exists(&staging);
 
     if let KernelOutcome::Failed(message) = &outcome {
@@ -597,7 +597,7 @@ pub async fn recheck_unchecked_profiles(state: &AppState) -> bool {
         if !runtime.is_file() {
             continue;
         }
-        if kernel_check::check(&state.data_dir, &state.sing_box, &runtime).await
+        if kernel_check::check(&state.sing_box, &state.data_dir, &runtime).await
             != KernelOutcome::Passed
         {
             continue;

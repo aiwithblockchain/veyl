@@ -439,7 +439,7 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 | 3 | 对端校验（**双向**） | 两侧都由系统兜住：服务端由 libxpc 验签，客户端由 launchd 的服务命名空间保证 | 两侧都要自己写：服务端验客户端镜像哈希（安装时钉住），客户端把 SCM 的服务 PID 与 `GetNamedPipeServerProcessId` 比对 | 否（机制不同，顺序不变量相同） |
 | 4 | 请求内容 | `method` + `config` 文本 | 同左 | **是** |
 | 5 | 回复内容 | 同一组键 | 同左 | **是** |
-| 6 | 配置值 | `interface_name` 留空；`stack: "gvisor"` / `mtu: 9000` | `strict_route` 额外为 `true`，Wintun 由 sing-box 自带；`stack` / `mtu` 同值 | **是**（信封同形，值不同；都过同一份 allowlist） |
+| 6 | 配置值 | `interface_name` 留空；`stack: "gvisor"` / `mtu: 9000` | `strict_route` 额外为 `true`，Wintun 由 sing-box 自带；`stack` / `mtu` 同值；TUN 额外分配 IPv6 ULA（仅 Windows，避免 sing-tun 全机封禁 IPv6 回环）；**进入隧道的** IPv6 目的地由路由规则一律拒绝（排除表内的 v6 段直连物理网卡，属预期直连） | **是**（信封同形，值不同；都过同一份 allowlist） |
 
 结论：**共享层只处理 `(method, config_text) → (ok, code, message, payload)`**，平台后端只负责把这三个值搬过承载并做对端校验。任何平台专属字段都不许进信封——需要平台差异时，写进配置文本，让 allowlist 管。
 
@@ -500,7 +500,7 @@ macOS 侧没有 R1 / R2：XPC 的对端校验由 libxpc 基于连接上的审计
 
 ## 10. 变更记录
 
-### 1.9.1（2026-12-03，本地码补 `helper_unavailable`）
+### 1.9.1（2026-12-03，本地码补 `helper_unavailable`；Windows TUN 补 IPv6 ULA）
 
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
@@ -509,7 +509,9 @@ macOS 侧没有 R1 / R2：XPC 的对端校验由 libxpc 基于连接上的审计
 | 3 | §1.3「超时不重试」增加唯一豁免：注册自愈完成一次修复后允许重发一次原请求（不循环，不是业务重试） | 澄清 | 同上 |
 | 4 | §4.4 补充 macOS 连接前 3 s 预检探针（`HELPER_PROBE_DEADLINE`）：与 `TUN_REPLY_DEADLINE_CONTROL`（10 s）互不冲突；job state=running 时按「助手在忙」处理 | 补充 | 同上 |
 | 5 | §1.3 表加入 `HELPER_PROBE_DEADLINE`（3 s，仅 macOS）；§4.4 补充 1 s 复用窗口、launchctl 读不到时保守处理、修复后进授权引导也算通过 | 补充 | 同上 |
-| 6 | 本文件版本升到 `1.9.1` | 元数据 | — |
+| 6 | §6 第 6 行：Windows TUN 入站额外分配 IPv6 ULA `fdfe:7665:796c::1/64`——sing-tun 在「TUN 没有 IPv6 地址」时会给整机 WFP 加 IPv6 block（`ALE_AUTH_CONNECT_V6`），连 `::1` 回环一起封禁（WSAEACCES）；路由规则新增 `ip_version: 6` → `reject`，**进入隧道的** IPv6 目的地一律拒绝、不走节点（排除表内的 v6 段直连物理网卡，属预期直连）。macOS 配置逐字不变 | 行为变更（仅 Windows 配置值） | 真机复现：`strict_route: true` + 纯 IPv4 TUN 下，绑定 localhost→`::1` 的本地工具（wrangler 等）不可用 |
+| 7 | §5.2 allowlist：`RULE_KEYS` 新增 `ip_version`（新的 IPv6 拒绝规则必须过 `prepare_config`；不同步会让 Windows helper 以 `config_forbidden` 拒绝整份配置） | 元数据（allowlist 同步） | 契约 §5.2：新增键必须同时进 allowlist 并在本文登记 |
+| 8 | 本文件版本升到 `1.9.1` | 元数据 | — |
 
 ### 1.9.0（2026-12-02，Windows 通道鉴权改为安装时钉住客户端哈希）
 

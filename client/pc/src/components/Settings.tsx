@@ -10,14 +10,6 @@ import {
 } from "../api";
 import { ErrorNote } from "./ErrorNote";
 
-const HELPER_LABEL: Record<SettingsInfo["helper_status"], string> = {
-  enabled: "已就绪",
-  requires_approval: "等待你在「系统设置 › 通用 › 登录项与扩展」里批准",
-  not_registered: "还没有安装，第一次连接时会安装",
-  not_found: "找不到随包助手，请重新安装完整安装包",
-  unsupported: "这个平台还不支持接管全部流量",
-};
-
 type Props = {
   /**
    * 回配置页。设置页是独立屏幕，只有一个出口，所以这里是必填项——左栏没有
@@ -181,14 +173,6 @@ export function Settings({ onBack, connection = null }: Props) {
           <div className="about__row">
             <dt>标识</dt>
             <dd className="num">{info?.identifier ?? "—"}</dd>
-          </div>
-          <div className="about__row">
-            <dt>数据目录</dt>
-            <dd className="num">{info?.data_dir ?? "—"}</dd>
-          </div>
-          <div className="about__row">
-            <dt>后台助手</dt>
-            <dd>{info ? HELPER_LABEL[info.helper_status] : "—"}</dd>
           </div>
         </dl>
         {info?.helper_status === "requires_approval" ? (

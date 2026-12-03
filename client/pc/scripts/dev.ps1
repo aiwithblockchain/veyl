@@ -147,6 +147,10 @@ if ($NoOpen) {
 } else {
     Write-Host "  前台运行，Ctrl-C 结束"
     Write-Host "  日志：$log`n"
-    & $exe 2>&1 | Tee-Object -FilePath $log
+    # PowerShell 5.1 会把原生程序写到 stderr 的每一行转成 NativeCommandError；
+    # 本脚本开头是 Stop，App 的第一行日志就会把启动脚本打断（App 随之退出）。
+    # 用 cmd 合并两个流：PowerShell 只看到 cmd 的 stdout，日志照样实时输出并写进
+    # dev 日志；退出码仍由 cmd 透传。
+    & cmd /c "`"$exe`" 2>&1" | Tee-Object -FilePath $log
     exit $LASTEXITCODE
 }

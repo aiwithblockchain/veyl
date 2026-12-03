@@ -488,10 +488,14 @@ fn tun_inbound(config: &Value) -> Value {
     // 模板可能带 interface_name。写死名字在 macOS 上是 `bad tun name`（主客户端
     // 实测结论）：留空让系统分配 utunN，Windows 交给 Wintun 自己命名。
     inbound.remove("interface_name");
-    inbound.insert(
-        "address".into(),
-        Value::Array(vec![Value::String(platform::tun_address().into())]),
-    );
+    // Windows 必须同时分配 IPv6 ULA：sing-tun 在「TUN 只有 IPv4 地址」时会给
+    // 整机 WFP 加 IPv6 block（`ALE_AUTH_CONNECT_V6`），连 `::1` 回环一起封——
+    // 绑定 localhost 的本地工具直接 WSAEACCES。有 v6 地址就不再命中那个分支；
+    // 进入隧道的 IPv6 目的地由 `ensure_ipv6_reject_rule` 一律拒绝。
+    let mut addresses = vec![Value::String(platform::tun_address().into())];
+    #[cfg(target_os = "windows")]
+    addresses.push(Value::String(platform::TUN_ADDRESS_WINDOWS6.into()));
+    inbound.insert("address".into(), Value::Array(addresses));
     inbound.insert("stack".into(), Value::String(platform::TUN_STACK.into()));
     inbound.insert("mtu".into(), json!(platform::TUN_MTU));
     inbound.insert("auto_route".into(), Value::Bool(true));
@@ -507,6 +511,26 @@ fn tun_inbound(config: &Value) -> Value {
     {
         // 用 WFP 挡住 TUN 之外的 DNS / 流量泄漏。
         inbound.insert("strict_route".into(), Value::Bool(true));
+        // 与主客户端对齐：v6 的内网 / 链路本地 / 回环 / 组播 / NAT64 / 6to4
+        // 直连物理网卡，不进隧道。只取固定表里的 v6 项——固定表的 Windows
+        // 分支会对 v4 做 remove_covering(主客户端 TUN 地址)，那段语义绑定
+        // 主客户端的网段，不能整套照搬。模板已有这些项时不重复添加。
+        let mut excludes = match inbound.get("route_exclude_address") {
+            Some(Value::Array(items)) => items.clone(),
+            Some(Value::String(item)) => vec![Value::String(item.clone())],
+            _ => Vec::new(),
+        };
+        for entry in veyl_tun::FIXED_EXCLUDES.iter().copied().filter(|entry| {
+            entry
+                .split_once('/')
+                .and_then(|(address, _)| address.parse::<std::net::Ipv6Addr>().ok())
+                .is_some()
+        }) {
+            if !excludes.iter().any(|value| value.as_str() == Some(entry)) {
+                excludes.push(Value::String(entry.to_string()));
+            }
+        }
+        inbound.insert("route_exclude_address".into(), Value::Array(excludes));
     }
     Value::Object(inbound)
 }
@@ -576,6 +600,12 @@ mod tests {
         assert_eq!(inbounds[0]["type"], "tun");
         assert_eq!(inbounds[0]["tag"], "server-tun");
         assert_eq!(inbounds[0]["address"][0], platform::tun_address());
+        // Windows 额外带 IPv6 ULA：纯 IPv4 TUN 会让 sing-tun 给整机 WFP 加
+        // IPv6 block，连 `::1` 回环一起封。macOS 保持只有 IPv4。
+        #[cfg(target_os = "windows")]
+        assert_eq!(inbounds[0]["address"][1], platform::TUN_ADDRESS_WINDOWS6);
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(inbounds[0]["address"].as_array().unwrap().len(), 1);
         assert_eq!(inbounds[0]["stack"], platform::TUN_STACK);
         assert_eq!(inbounds[0]["mtu"], platform::TUN_MTU);
         assert_eq!(inbounds[0]["auto_route"], true);
@@ -622,6 +652,52 @@ mod tests {
         let inbound = &assembled.runtime["inbounds"][0];
         assert_eq!(inbound["tag"], "tun-in");
         assert_eq!(inbound["address"][0], platform::tun_address());
+    }
+
+    /// 与主客户端对齐：v6 的内网 / 链路本地 / 回环 / 组播 / NAT64 / 6to4
+    /// 直连物理网卡。模板没有排除表时只补 v6 项，不能把固定表的 v4 项整套
+    /// 抄过来（那段语义绑定主客户端的 TUN 网段）。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_merges_the_fixed_ipv6_excludes() {
+        let assembled = assemble(&sample(), &params()).unwrap();
+        let excludes = assembled.runtime["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .expect("Windows TUN 必须带排除表");
+        let entries: Vec<&str> = excludes.iter().filter_map(Value::as_str).collect();
+        for expected in [
+            "fc00::/7",
+            "fe80::/10",
+            "ff00::/8",
+            "::1/128",
+            "64:ff9b::/96",
+            "2002::/16",
+        ] {
+            assert!(entries.contains(&expected), "缺 {expected}：{entries:?}");
+        }
+        assert!(
+            !entries.iter().any(|entry| entry.starts_with("198.18.")),
+            "不能把主客户端的 v4 固定表抄过来：{entries:?}"
+        );
+    }
+
+    /// 模板自带的排除项必须保留，固定 v6 项重复时只留一份。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_keeps_template_excludes_without_duplicates() {
+        let mut config = sample();
+        config["inbounds"][1]["route_exclude_address"] = json!(["10.0.0.0/8", "fc00::/7"]);
+        let assembled = assemble(&config, &params()).unwrap();
+        let excludes = assembled.runtime["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .unwrap();
+        let entries: Vec<&str> = excludes.iter().filter_map(Value::as_str).collect();
+        assert!(entries.contains(&"10.0.0.0/8"), "{entries:?}");
+        assert_eq!(
+            entries.iter().filter(|entry| **entry == "fc00::/7").count(),
+            1,
+            "{entries:?}"
+        );
     }
 
     #[test]
@@ -886,6 +962,18 @@ pub fn sanitize_for_helper(assembled: Assembled) -> AppResult<Value> {
     object.remove("experimental");
     object.remove("http_clients");
 
+    // Windows TUN 带 IPv6 ULA，必须靠 route.rules 里的 reject 规则把 v6
+    // 挡在隧道里。route 不是对象时后面整段清洗都会被跳过（reject 静默缺失，
+    // v6 会落到 final 走节点）——失败关闭，别放行一份没注入规则的配置。
+    #[cfg(target_os = "windows")]
+    if !matches!(object.get("route"), Some(Value::Object(_))) {
+        return Err(AppError::new(
+            "CONFIG_INVALID",
+            "Windows TUN 需要 route 对象，才能注入 IPv6 拒绝规则",
+        )
+        .with_hint("重新导入配置；反复出现就回主客户端重新导出。"));
+    }
+
     if let Some(route) = object.get_mut("route").and_then(Value::as_object_mut) {
         route.remove("default_http_client");
 
@@ -906,6 +994,8 @@ pub fn sanitize_for_helper(assembled: Assembled) -> AppResult<Value> {
         }
 
         ensure_transport_rules(route);
+        #[cfg(target_os = "windows")]
+        ensure_ipv6_reject_rule(route)?;
 
         if let Some(unknown) = route
             .keys()
@@ -969,6 +1059,49 @@ fn ensure_transport_rules(route: &mut Map<String, Value>) {
             }),
         );
     }
+}
+
+/// Windows TUN 的 IPv6 拒绝规则：`ip_version: 6` 的目的地一律 reject。
+///
+/// TUN 分配了 IPv6 ULA（见 `tun_inbound`），auto_route 会把 v6 目的地收进
+/// 隧道。我们不接管 IPv6，也不许它走节点：在 transport 规则（sniff /
+/// hijack-dns）之后、分流规则之前拒绝，不依赖任何分流命中。
+/// 只在交给 helper 的 TUN 形态里生成；系统代理模式不经过这里。
+///
+/// `route.rules` 不是数组时无法注入，必须失败关闭：放行一份没有这条规则的
+/// 配置，v6 进隧道后会落到 final 走节点，正好与防泄漏目标相反。
+#[cfg(target_os = "windows")]
+fn ensure_ipv6_reject_rule(route: &mut Map<String, Value>) -> AppResult<()> {
+    let rules = route
+        .get_mut("rules")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            AppError::new(
+                "CONFIG_INVALID",
+                "Windows TUN 的 route.rules 必须是数组，才能拒绝 IPv6 目的地",
+            )
+            .with_hint("重新导入配置；反复出现就回主客户端重新导出。")
+        })?;
+    let is_reject6 = |rule: &Value| {
+        rule.get("ip_version").and_then(Value::as_i64) == Some(6)
+            && rule.get("action").and_then(Value::as_str) == Some("reject")
+    };
+    if rules.iter().any(is_reject6) {
+        return Ok(());
+    }
+
+    let is_transport = |rule: &Value| {
+        matches!(
+            rule.get("action").and_then(Value::as_str),
+            Some("sniff") | Some("hijack-dns")
+        )
+    };
+    let index = rules
+        .iter()
+        .position(|rule| !is_transport(rule))
+        .unwrap_or(rules.len());
+    rules.insert(index, json!({ "ip_version": 6, "action": "reject" }));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1052,6 +1185,97 @@ mod helper_tests {
         let rules = out["route"]["rules"].as_array().unwrap();
         assert_eq!(rules[0]["action"], "sniff");
         assert_eq!(rules[1]["action"], "hijack-dns");
+    }
+
+    /// macOS 的 TUN 只有 IPv4，不接受也不生成 IPv6 拒绝规则——这台机器上
+    /// 有原生 IPv6 直连可用，配置必须逐字保持原样。
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn macos_helper_config_never_gets_the_ipv6_reject_rule() {
+        let out = for_helper(&routed(), TrafficScope::Smart).unwrap();
+        let rules = out["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules.iter().all(|rule| rule.get("ip_version").is_none()),
+            "macOS 不能出现 ip_version 规则"
+        );
+        assert_eq!(out["inbounds"][0]["address"], json!([platform::tun_address()]));
+    }
+
+    /// Windows TUN 带 IPv6 ULA 后，v6 目的地必须一律拒绝：位置在 transport
+    /// 规则（sniff / hijack-dns）之后、分流规则之前。系统代理模式不经过
+    /// `sanitize_for_helper`，不会生成这条。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_rejects_ipv6_after_transport_rules() {
+        let out = for_helper(&routed(), TrafficScope::Smart).unwrap();
+        let rules = out["route"]["rules"].as_array().unwrap();
+        let reject6 = rules
+            .iter()
+            .position(|rule| rule["ip_version"] == 6 && rule["action"] == "reject")
+            .expect("Windows TUN 必须拒绝 IPv6 目的地");
+        assert_eq!(reject6, 2, "sniff / hijack-dns 之后");
+        assert_eq!(rules[0]["action"], "sniff");
+        assert_eq!(rules[1]["action"], "hijack-dns");
+        assert_eq!(rules.len(), 4);
+        assert_eq!(rules[3]["action"], "route", "原分流规则紧跟其后");
+    }
+
+    /// 模板里已经带了同类规则时不重复插入（服务端模板将来同步这条时）。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_ipv6_reject_is_not_duplicated() {
+        let mut config = routed();
+        config["route"]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .insert(2, json!({"ip_version": 6, "action": "reject"}));
+        let out = for_helper(&config, TrafficScope::Smart).unwrap();
+        let count = out["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|rule| rule["ip_version"] == 6 && rule["action"] == "reject")
+            .count();
+        assert_eq!(count, 1);
+    }
+
+    /// 注入失败必须失败关闭：`route` 不是对象时整段清洗会被跳过，
+    /// 放行就会带着 ULA 启动却没有 reject 规则，v6 进隧道后落到 final 走节点。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_refuses_a_non_object_route() {
+        let mut config = routed();
+        config["route"] = json!(null);
+        let error = for_helper(&config, TrafficScope::Smart).unwrap_err();
+        assert_eq!(error.code, "CONFIG_INVALID");
+    }
+
+    /// `route.rules` 不是数组时同样注入不了 reject 规则，必须失败关闭。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_refuses_non_array_rules() {
+        let mut config = routed();
+        config["route"]["rules"] = json!(null);
+        let error = for_helper(&config, TrafficScope::Smart).unwrap_err();
+        assert_eq!(error.code, "CONFIG_INVALID");
+    }
+
+    /// 系统代理模式不经过 TUN，IPv6 仍然可用，不能出现这条规则。
+    #[test]
+    fn proxy_mode_never_gets_the_ipv6_reject_rule() {
+        let params = ConnectParams {
+            clash_port: 19090,
+            clash_secret: "s".into(), // secret-scan:allow 测试夹具
+            mode: ConnectMode::SystemProxy,
+            scope: TrafficScope::Smart,
+            mixed_port: Some(17890),
+        };
+        let assembled = assemble(&routed(), &params).unwrap();
+        let rules = assembled.runtime["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules.iter().all(|rule| rule.get("ip_version").is_none()),
+            "系统代理模式不能出现 ip_version 规则"
+        );
     }
 
     #[test]
