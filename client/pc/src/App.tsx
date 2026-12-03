@@ -85,11 +85,6 @@ export default function App() {
     }
   }, [importing]);
 
-  const showLogs = useCallback(() => {
-    setFocusLogs(true);
-    setView("settings");
-  }, []);
-
   const reload = useCallback(async (preferId?: string | null) => {
     try {
       const [raw, active] = await Promise.all([api.list(), api.active()]);
@@ -356,12 +351,12 @@ export default function App() {
         {view === "settings" ? (
           <div className="settings-page">
             {/* 托盘触发的失败在设置页也要看得见，不能只挂在配置视图上。 */}
-            <ErrorNote error={error} onShowLogs={showLogs} />
+            <ErrorNote error={error} />
             <Settings focusLogs={focusLogs} connection={connection} />
           </div>
         ) : (
           <div className="page">
-            <ErrorNote error={error} onShowLogs={showLogs} />
+            <ErrorNote error={error} />
             {loading ? null : loadError ? (
               <div className="empty">
                 <h1 className="empty__title">读不到配置列表</h1>
@@ -394,7 +389,6 @@ export default function App() {
                 onConnect={() => void connect()}
                 onDisconnect={() => void disconnect()}
                 onSwitchNode={(tag) => void switchNode(tag)}
-                onShowLogs={showLogs}
                 onSetScope={(scope) => void setScope(scope)}
                 onSetMode={(mode) => void setMode(mode)}
                 onTestNodes={testNodes}

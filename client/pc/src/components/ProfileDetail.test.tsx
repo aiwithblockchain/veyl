@@ -54,7 +54,6 @@ function renderDetail(overrides: {
   onConnect?: () => void;
   onDisconnect?: () => void;
   onSwitchNode?: (tag: string) => void;
-  onShowLogs?: () => void;
   onSetScope?: (scope: TrafficScope) => void;
   onSetMode?: (mode: ConnectMode) => void;
   onTestNodes?: (silent?: boolean) => Promise<NodeDelay[]>;
@@ -70,7 +69,6 @@ function renderDetail(overrides: {
       onConnect={overrides.onConnect ?? (() => {})}
       onDisconnect={overrides.onDisconnect ?? (() => {})}
       onSwitchNode={overrides.onSwitchNode ?? (() => {})}
-      onShowLogs={overrides.onShowLogs ?? (() => {})}
       onSetScope={overrides.onSetScope ?? (() => {})}
       onSetMode={overrides.onSetMode ?? (() => {})}
       onTestNodes={overrides.onTestNodes ?? (async () => [])}
@@ -127,23 +125,6 @@ describe("配置详情的连接入口", () => {
     expect(alert.textContent).toContain("系统还没有批准");
     expect(alert.textContent).toContain("到登录项里允许后再试。");
     expect(screen.getByRole("button", { name: "重新连接" })).toBeTruthy();
-  });
-
-  it("失败时能直达日志", () => {
-    const onShowLogs = vi.fn();
-    renderDetail({
-      connection: {
-        state: "failed",
-        code: "TUN_EXITED",
-        message: "隧道退出了",
-        reason: "",
-        hint: "",
-        uptime_seconds: null,
-      },
-      onShowLogs,
-    });
-    fireEvent.click(screen.getByRole("button", { name: "查看日志" }));
-    expect(onShowLogs).toHaveBeenCalled();
   });
 
   it("连接中用连接中的状态点，不是空闲色", () => {

@@ -15,7 +15,6 @@ type Props = {
   onConnect: () => void;
   onDisconnect: () => void;
   onSwitchNode: (tag: string) => void;
-  onShowLogs: () => void;
   onSetScope: (scope: TrafficScope) => void;
   onSetMode: (mode: ConnectMode) => void;
   /** `silent` 为真时失败不弹错误条（自动测速用）。 */
@@ -141,7 +140,6 @@ export function ProfileDetail({
   onConnect,
   onDisconnect,
   onSwitchNode,
-  onShowLogs,
   onSetScope,
   onSetMode,
   onTestNodes,
@@ -391,11 +389,6 @@ export function ProfileDetail({
           <p>{connection.message}</p>
           {connection.reason ? <p>{connection.reason}</p> : null}
           {connection.hint ? <p>{connection.hint}</p> : null}
-          <p>
-            <button type="button" className="link" onClick={onShowLogs}>
-              查看日志
-            </button>
-          </p>
         </div>
       ) : null}
 
