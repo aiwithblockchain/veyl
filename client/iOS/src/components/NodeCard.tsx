@@ -1,6 +1,7 @@
 import { zh } from "../i18n/zh";
 import type { SpeedEntry, TunnelNode } from "../types";
 import { formatAgo } from "../utils/time";
+import { ChevronRight } from "./icons";
 
 type Props = {
   node: TunnelNode | null;
@@ -10,7 +11,6 @@ type Props = {
   /** 已连接的是另一套配置时，这一行是「查看的配置」而不是「当前节点」。 */
   connectedElsewhere: boolean;
   latency: SpeedEntry | null;
-  lastTestedAt: number | null;
   onOpen: () => void;
 };
 
@@ -22,7 +22,6 @@ export function NodeCard({
   disabled,
   connectedElsewhere,
   latency,
-  lastTestedAt,
   onOpen,
 }: Props) {
   const name = loading
@@ -31,11 +30,22 @@ export function NodeCard({
   const caption = connectedElsewhere
     ? zh.home.viewedConfig
     : zh.home.nodeCaption;
+  const testedAt =
+    latency !== null &&
+    (latency.state === "ok" || latency.state === "timeout")
+      ? latency.testedAt
+      : null;
   const hint =
-    node && latency !== null && lastTestedAt !== null
-      ? zh.speed.lastTestedAgo(formatAgo(lastTestedAt))
+    node && testedAt !== null
+      ? zh.speed.lastTestedAgo(formatAgo(testedAt))
       : node
         ? zh.speed.autoTestHintOff
+        : null;
+  const more =
+    nodeCount > 1
+      ? zh.home.nodeCountHint(nodeCount)
+      : nodeCount === 1
+        ? zh.home.viewNodes
         : null;
 
   return (
@@ -45,14 +55,24 @@ export function NodeCard({
         type="button"
         className="nodecard__entry"
         disabled={nodeCount === 0 || disabled}
+        aria-label={
+          more !== null
+            ? zh.home.nodeEntryAria(caption, name, more)
+            : `${caption}：${name}`
+        }
         onClick={onOpen}
       >
-        <span
-          className={`nodecard__dot${node ? " is-on" : ""}`}
-          aria-hidden="true"
-        />
-        <span className="nodecard__name">{name}</span>
-        {hint ? <span className="nodecard__hint">{hint}</span> : null}
+        <span className="nodecard__dot" aria-hidden="true" />
+        <span className="nodecard__text">
+          <span className="nodecard__name">{name}</span>
+          {hint ? <span className="nodecard__hint">{hint}</span> : null}
+        </span>
+        {more !== null ? (
+          <span className="nodecard__more" aria-hidden="true">
+            {more}
+            <ChevronRight />
+          </span>
+        ) : null}
       </button>
     </section>
   );

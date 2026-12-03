@@ -1,6 +1,6 @@
 [package]
 name = "veyl-ios"
-version = "0.1.0"
+version = "1.0.2"
 description = "Veyl iOS 客户端"
 authors = ["Veyl"]
 edition = "2024"

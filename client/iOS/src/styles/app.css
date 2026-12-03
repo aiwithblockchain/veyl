@@ -361,7 +361,8 @@ ul {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0;
+  min-height: 44px;
+  padding: 0 8px;
   border: none;
   background: transparent;
 }
@@ -387,6 +388,12 @@ ul {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.hero__node-switch {
+  flex: none;
+  font-size: 11px;
+  color: var(--ink-3);
 }
 
 .hero__timer {
@@ -424,6 +431,10 @@ ul {
 
 .hero__nodes .hero__node {
   margin-top: 0;
+}
+
+.hero__nodes .hero__node--button {
+  margin: 0 -8px;
 }
 
 .hero__fastest {
@@ -547,12 +558,15 @@ ul {
   background: var(--ink-3);
 }
 
-.nodecard__dot.is-on {
-  background: var(--green);
+.nodecard__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .nodecard__name {
-  flex: 1;
   min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -570,6 +584,21 @@ ul {
   font-size: 11px;
   color: var(--ink-3);
   white-space: nowrap;
+}
+
+.nodecard__more {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.nodecard__more svg {
+  flex: none;
+  color: var(--ink-3);
 }
 
 /* ---- 底部页签 ---- */

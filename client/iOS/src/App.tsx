@@ -50,6 +50,11 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // 重连或换节点后，「更快」提示重新出现。
+  useEffect(() => {
+    setFastestDismissed(false);
+  }, [connection.since, conn.selectedId]);
+
   // 前台超过 60 分钟自动刷新一次；离开前台不刷新。
   useEffect(() => {
     const maybeRefresh = () => {
@@ -264,7 +269,6 @@ export default function App() {
           statusLoading={conn.statusLoading}
           selectedNode={conn.selectedNode}
           latency={activeLatency}
-          lastTestedAt={speed.lastTestedAt}
           fastest={fastest}
           canTest={connectedToActive}
           speedRunning={speed.running}

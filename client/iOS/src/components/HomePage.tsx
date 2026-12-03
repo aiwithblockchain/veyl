@@ -27,7 +27,6 @@ type Props = {
   statusLoading: boolean;
   selectedNode: TunnelNode | null;
   latency: SpeedEntry | null;
-  lastTestedAt: number | null;
   fastest: FastestNode | null;
   canTest: boolean;
   speedRunning: boolean;
@@ -64,7 +63,6 @@ export function HomePage({
   statusLoading,
   selectedNode,
   latency,
-  lastTestedAt,
   fastest,
   canTest,
   speedRunning,
@@ -243,7 +241,6 @@ export function HomePage({
                 connection.profileId !== activeProfile.id
               }
               latency={latency}
-              lastTestedAt={lastTestedAt}
               onOpen={onOpenNodes}
             />
           )}

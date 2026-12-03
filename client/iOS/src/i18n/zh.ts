@@ -48,7 +48,13 @@ export const zh = {
     nodeCaption: "当前节点",
     currentConnection: "当前连接",
     viewedConfig: "查看的配置",
+    nodeSwitchAria: (name: string) => `当前节点：${name}，点击切换`,
     nodeHint: "选择节点",
+    nodeCountHint: (count: number) => `${count} 个节点`,
+    viewNodes: "查看节点",
+    switchNode: "切换节点",
+    nodeEntryAria: (caption: string, name: string, more: string) =>
+      `${caption}：${name}，${more}`,
   },
 
   settings: {
@@ -151,9 +157,8 @@ export const zh = {
     testAll: "全部测速",
     progress: (done: number, total: number) => `已测 ${done}/${total}`,
     cancel: "取消",
-    needConnection: "连接后可测速",
     fastest: (name: string) => `最快 ${name} · 切换`,
-    fasterSwitch: (name: string) => `更快：${name} · 切换`,
+    fasterSwitch: (name: string) => `更快：${name} · 切换最快`,
     ignore: "忽略",
     lastTestedAgo: (text: string) => `上次测得 · ${text}`,
     autoTestHintOff: "连接后自动测速",

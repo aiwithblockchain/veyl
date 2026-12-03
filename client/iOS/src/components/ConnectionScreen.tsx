@@ -110,9 +110,12 @@ export function ConnectionScreen({
                     className="hero__node hero__node--button"
                     onClick={onOpenNodes}
                     disabled={nodeDisabled}
-                    aria-label={`${zh.home.currentConnection}：${liveNode}`}
+                    aria-label={zh.home.nodeSwitchAria(liveNode)}
                   >
                     <span>{liveNode}</span>
+                    <span className="hero__node-switch">
+                      {zh.home.switchNode}
+                    </span>
                     <ChevronDown />
                   </button>
                 ) : (

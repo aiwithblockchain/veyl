@@ -306,7 +306,7 @@ export function useSpeedTest(
             restore[tag] = previous[tag] ?? { ...UNTESTED };
           }
           setEntries(targetProfileId, restore);
-          setNotice(zh.speed.needConnection);
+          setNotice(zh.speed.autoTestHintOff);
           return "not_ready";
         }
 

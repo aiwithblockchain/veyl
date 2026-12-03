@@ -108,7 +108,7 @@ export function NodeSheet({
         <>
           {speedNotice !== null || !canTest ? (
             <p className="sheet__lead">
-              {speedNotice ?? zh.speed.needConnection}
+              {speedNotice ?? zh.speed.autoTestHintOff}
             </p>
           ) : null}
           {!canTest && lastTestedAt !== null ? (
