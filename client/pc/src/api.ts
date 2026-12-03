@@ -51,6 +51,8 @@ export type ProfileDetail = {
   source_label: string;
   /** 这套配置是否支持切换智能/全局。 */
   scope_supported: boolean;
+  /** 记住的节点（已按节点列表校验）；连接事件晚到时用它兜底高亮。 */
+  selected_node?: string | null;
 };
 
 /** Rust 侧的 AppError 形状：发生了什么 / 为什么 / 现在做什么。 */
@@ -117,7 +119,8 @@ export const connectionApi = {
   connect: (id: string) => invoke<ConnectionSnapshot>("connect", { id }),
   disconnect: () => invoke<ConnectionSnapshot>("disconnect"),
   status: () => invoke<ConnectionSnapshot>("connection_status"),
-  switchNode: (tag: string) => invoke<ConnectionSnapshot>("switch_node", { tag }),
+  switchNode: (tag: string, id: string) =>
+    invoke<ConnectionSnapshot>("switch_node", { tag, id }),
 };
 
 export type SettingsInfo = {

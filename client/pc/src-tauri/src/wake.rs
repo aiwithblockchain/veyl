@@ -210,6 +210,7 @@ mod tests {
             kernel_check: crate::models::KernelCheck::Unavailable,
             connect_mode: crate::models::ConnectMode::Tun,
             traffic_scope: crate::models::TrafficScope::Smart,
+            current_node: None,
         };
         state.store.upsert(&profile).unwrap();
         state
@@ -252,6 +253,7 @@ mod tests {
                     kernel_check: crate::models::KernelCheck::Unavailable,
                     connect_mode: crate::models::ConnectMode::Tun,
                     traffic_scope: crate::models::TrafficScope::Smart,
+                    current_node: None,
                 })
                 .unwrap();
             state

@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::assemble::{self, ConnectParams};
-use crate::connection::ConnectionSnapshot;
+use crate::connection::{config_node_tags, ConnectionSnapshot, ConnectionState};
 use crate::error::{AppError, AppResult};
 use crate::fetch::{self, FetchOutcome, MAX_BODY_BYTES};
 use crate::kernel_check::{self, KernelCheck as KernelOutcome};
@@ -191,6 +191,7 @@ fn commit(
         kernel_check: prepared.kernel,
         connect_mode: crate::models::ConnectMode::Tun,
         traffic_scope: crate::models::TrafficScope::Smart,
+        current_node: None,
     };
     store.upsert(&profile)?;
     Ok(profile)
@@ -555,12 +556,72 @@ pub fn detail(state: &AppState, id: &str) -> AppResult<ProfileDetail> {
         }
         None => (Vec::new(), false),
     };
+    let valid_tags: Vec<String> = nodes.iter().map(|node| node.tag.clone()).collect();
+    let remembered = remembered_node(&profile, &valid_tags);
+    restore_remembered_node(state, remembered.clone());
     Ok(ProfileDetail {
         source_label: source_label(&profile),
         profile,
         nodes,
         scope_supported,
+        selected_node: remembered,
     })
+}
+
+/// 配置里记住、且仍在当前节点列表里的节点。
+fn remembered_node(profile: &Profile, valid_tags: &[String]) -> Option<String> {
+    profile
+        .current_node
+        .as_deref()
+        .filter(|tag| valid_tags.iter().any(|valid| valid == tag))
+        .map(str::to_string)
+}
+
+/// 未连接时把界面高亮对齐到配置里记住的节点。
+///
+/// 已连接/正在连接时不改：内核的当前节点才是真源，别的配置的高亮也不该被
+/// 这份配置覆盖。记住的 tag 已不在节点列表里（订阅刷新换过节点）就清空，
+/// 让连接走配置默认值，再由连接成功后的写回重新学习。
+fn restore_remembered_node(state: &AppState, remembered: Option<String>) {
+    match state.connection.snapshot().state {
+        ConnectionState::Connected { .. } | ConnectionState::Connecting { .. } => return,
+        _ => {}
+    }
+    state.connection.set_selected_node(remembered);
+}
+
+/// 连接前对齐选中节点：同一份配置正在连接/已连接时保留内核当前节点；
+/// 否则恢复这份配置记住的节点（tag 已失效时清空，交给配置默认值）。
+fn prepare_selected_node_for_connect(state: &AppState, id: &str, profile: &Profile, raw: &str) {
+    let same = match &state.connection.snapshot().state {
+        ConnectionState::Connected { config_id, .. } | ConnectionState::Connecting { config_id } => {
+            config_id == id
+        }
+        _ => false,
+    };
+    if same {
+        return;
+    }
+    let tags = config_node_tags(raw);
+    state
+        .connection
+        .set_selected_node(remembered_node(profile, &tags));
+}
+
+/// 把实际使用的节点写回配置。幂等；写失败只告警，不影响连接。
+fn remember_node(store: &Store, id: &str, node: Option<&str>) {
+    let Some(node) = node else { return };
+    match store.modify(id, |profile| {
+        if profile.current_node.as_deref() == Some(node) {
+            return false;
+        }
+        profile.current_node = Some(node.to_string());
+        true
+    }) {
+        Ok(Some(true)) => log::info!("记录当前节点 id={id}"),
+        Ok(_) => {}
+        Err(error) => log::warn!("记录当前节点失败 id={id} code={}", error.code),
+    }
 }
 
 /// 启动时补检历史配置：旧版本导入/刷新时找不到随包内核，`kernel_check`
@@ -1665,6 +1726,70 @@ mod tests {
         assert!(error.message.contains("读不出来"), "{}", error.message);
     }
 
+    /// 打开详情页时恢复上次记住的节点；tag 已不存在时不显示幽灵节点。
+    #[tokio::test]
+    async fn detail_restores_the_remembered_node_and_drops_stale_tags() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+
+        state
+            .store
+            .modify(&profile.id, |item| {
+                item.current_node = Some("node-a".into());
+                true
+            })
+            .unwrap();
+        let detail_view = detail(&state, &profile.id).unwrap();
+        assert_eq!(detail_view.selected_node.as_deref(), Some("node-a"));
+        assert_eq!(state.connection.selected_node().as_deref(), Some("node-a"));
+
+        state
+            .store
+            .modify(&profile.id, |item| {
+                item.current_node = Some("gone".into());
+                true
+            })
+            .unwrap();
+        let detail_view = detail(&state, &profile.id).unwrap();
+        assert_eq!(detail_view.selected_node, None);
+        assert_eq!(
+            state.connection.selected_node(),
+            None,
+            "失效的 tag 不能继续显示"
+        );
+    }
+
+    /// 未连接时点节点只记内存；命令层必须把选择写回对应的配置。
+    #[tokio::test]
+    async fn switching_a_node_remembers_it_on_the_profile() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+
+        let snapshot = switch_node_for(&state, "node-a", &profile.id).await.unwrap();
+        assert_eq!(snapshot.selected_node.as_deref(), Some("node-a"));
+        assert_eq!(
+            state
+                .store
+                .get(&profile.id)
+                .unwrap()
+                .unwrap()
+                .current_node
+                .as_deref(),
+            Some("node-a")
+        );
+
+        let error = switch_node_for(&state, "missing", &profile.id)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "NODE_NOT_FOUND");
+    }
+
     #[test]
     fn sync_errors_are_truncated_before_they_reach_the_ui() {
         let data = tempfile::tempdir().unwrap();
@@ -1683,6 +1808,7 @@ mod tests {
             kernel_check: KernelCheck::Passed,
             connect_mode: crate::models::ConnectMode::Tun,
             traffic_scope: crate::models::TrafficScope::Smart,
+            current_node: None,
         };
         state.store.upsert(&profile).unwrap();
 
@@ -1761,8 +1887,14 @@ pub async fn connect_profile(
         AppError::new("CONFIG_MISSING", "找不到这套配置的内容")
             .with_hint("重新导入一次。")
     })?;
+    prepare_selected_node_for_connect(app_state, id, &profile, &raw);
     match app_state.connection.connect(&profile, &raw).await {
-        Ok(snapshot) => Ok(snapshot),
+        Ok(snapshot) => {
+            if matches!(snapshot.state, ConnectionState::Connected { .. }) {
+                remember_node(&app_state.store, id, snapshot.selected_node.as_deref());
+            }
+            Ok(snapshot)
+        }
         Err(error) => {
             // 连接失败已经作为 `Failed` 状态发布给界面（含 reason / hint）；
             // 再抛一次错会让界面把同一段文案显示两遍。真正的命令层错误
@@ -1791,6 +1923,38 @@ pub fn connection_status(state: State<'_, AppState>) -> ConnectionSnapshot {
 pub async fn switch_node(
     state: State<'_, AppState>,
     tag: String,
+    id: String,
 ) -> AppResult<ConnectionSnapshot> {
-    state.inner().connection.switch_node(&tag).await
+    switch_node_for(state.inner(), &tag, &id).await
+}
+
+/// 切节点并把实际选中的节点写回配置。未连接时用界面传入的 `id`；已连接时
+/// 以真正连着的那套配置为准（界面可能正停在另一套配置的详情页，节点操作
+/// 仍然作用在活的隧道上）。
+pub async fn switch_node_for(
+    state: &AppState,
+    tag: &str,
+    id: &str,
+) -> AppResult<ConnectionSnapshot> {
+    let target_id = match &state.connection.snapshot().state {
+        ConnectionState::Connected { config_id, .. }
+        | ConnectionState::Connecting { config_id } => config_id.clone(),
+        _ => id.to_string(),
+    };
+
+    // 先按目标配置校验：未连接时管理器不会问内核，写进一个不存在的 tag
+    // 会让界面和配置都停在幽灵节点上。
+    let exists = state
+        .store
+        .read_raw(&target_id)?
+        .map(|raw| config_node_tags(&raw).iter().any(|node| node == tag))
+        .unwrap_or(false);
+    if !exists {
+        return Err(AppError::new("NODE_NOT_FOUND", "这套配置里没有这个节点")
+            .with_hint("刷新配置后重新选择。"));
+    }
+
+    let snapshot = state.connection.switch_node(tag).await?;
+    remember_node(&state.store, &target_id, snapshot.selected_node.as_deref());
+    Ok(snapshot)
 }
