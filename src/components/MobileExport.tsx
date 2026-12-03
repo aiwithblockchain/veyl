@@ -10,8 +10,6 @@ import type {
 } from "../agent/bridge";
 import { isServerNodeReady } from "../myservers/labels";
 import { copyText } from "../ui/clipboard";
-import { useFocusTrap } from "../ui/focus";
-import { IconClose } from "./icons";
 import { useT } from "../i18n";
 import type { MessageKey } from "../i18n";
 
@@ -25,6 +23,7 @@ const PLATFORM_LABELS: Record<MobilePlatform, string> = {
 
 const VEYLCLI_ID = "veylcli" as const;
 const OTHER_ID = "other" as const;
+const DEFAULT_ID: MobileClientId = "singbox";
 
 type RowId = MobileClientId | typeof VEYLCLI_ID | typeof OTHER_ID;
 
@@ -40,7 +39,7 @@ type Phase =
   | { kind: "no_ready_server" }
   | { kind: "ok"; formats: Partial<Record<FormatId, FormatEntry>> };
 
-/** 页脚「问 AI」带上的当前页状态；只有异常态会附一行事实。 */
+/** 页头「问 AI」带上的当前页状态；只有异常态会附一行事实。 */
 export type ExportAskState = Phase["kind"];
 
 function phaseFrom(result: MobileExportData): Phase {
@@ -100,6 +99,8 @@ const APPS: AppDef[] = [
   },
 ];
 
+const ROW_IDS: RowId[] = [...APPS.map((app) => app.id), VEYLCLI_ID, OTHER_ID];
+
 const OTHER_NAME: MessageKey = "mobile.otherName";
 
 /**
@@ -146,33 +147,35 @@ const FALLBACK_PLATFORMS: Record<
 
 interface Props {
   bridge: AgentBridge;
-  /** 设置页开着时叠在它上面。 */
-  nested?: boolean;
-  onClose: () => void;
-  /** 先关闭弹层，再打开登录或切到「我的服务器」。 */
+  /** 页头返回：回到上一台服务器详情。 */
+  onBack: () => void;
+  /** 返回按钮里的服务器名；没给时写「我的服务器」。 */
+  backToName?: string | null;
+  /** 未登录态的就地登录。 */
   onLogin: () => void;
+  /** 无可用服务器时切回服务器列表。 */
   onGoServers: () => void;
-  /** 底部「不会操作？问 AI」：由 App 关闭弹层并在右栏发送固定提示词。 */
+  /** 页头「不会操作？问 AI」：在右栏发送固定提示词。 */
   onAskAi: (state: ExportAskState) => void;
-  /** 更上层的全局弹层（AI 告警）开着：让出焦点陷阱与 Esc，免得两层互抢。 */
-  trapPaused?: boolean;
 }
 
 type CopyState = "idle" | "ok" | "fail";
 
-/** 「在其它设备上使用」弹层：按设备或 App 分类，展开一行才出现该行的导入码与下载入口。 */
+/**
+ * 「我的服务器」中间区的导出页：左列选客户端，右列放该客户端的下载与导入。
+ * 容器是页面，不再有弹层、遮罩与焦点陷阱；返回由 onBack 交给宿主。
+ */
 export function MobileExport({
   bridge,
-  nested = false,
-  onClose,
+  onBack,
+  backToName,
   onLogin,
   onGoServers,
   onAskAi,
-  trapPaused = false,
 }: Props) {
   const tr = useT();
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
-  const [openId, setOpenId] = useState<RowId | null>(null);
+  const [openId, setOpenId] = useState<RowId>(DEFAULT_ID);
   const [copyState, setCopyState] = useState<CopyState>("idle");
   const [exportState, setExportState] = useState<
     "idle" | "saving" | "saved" | "failed"
@@ -186,10 +189,8 @@ export function MobileExport({
   >({});
   const clientQrRef = useRef(clientQr);
   const loadingClientsRef = useRef<Set<MobileClientId>>(new Set());
-  const rowRefs = useRef<Partial<Record<RowId, HTMLButtonElement | null>>>({});
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const [showFade, setShowFade] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const pageRef = useRef<HTMLElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const rotateLinkRef = useRef<HTMLButtonElement>(null);
   const wasConfirmingRef = useRef(false);
@@ -197,9 +198,6 @@ export function MobileExport({
   const aliveRef = useRef(true);
   /** 导出是一次会打开系统对话框的异步动作：切行 / 重新生成 / 重新加载都要让它作废。 */
   const saveRunRef = useRef(0);
-
-  // 关闭后由 App 统一把焦点还给触发行（或左栏 ＋），这里不让陷阱自己归还。
-  useFocusTrap(!trapPaused, dialogRef, false);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -212,16 +210,10 @@ export function MobileExport({
     clientQrRef.current = clientQr;
   }, [clientQr]);
 
-  // 展开后把该行标题顶到滚动区顶部，下面的面板才拿得到整屏。
+  // 进入页面把焦点放到标题：左栏那一行还在，读屏用户需要知道中间换了一页。
   useEffect(() => {
-    if (!openId) return;
-    rowRefs.current[openId]?.scrollIntoView?.({ block: "start" });
-  }, [openId]);
-
-  // 收起行或切到别的行：在途的导出结果不再属于当前界面。
-  useEffect(() => {
-    if (openId !== VEYLCLI_ID) saveRunRef.current += 1;
-  }, [openId]);
+    titleRef.current?.focus();
+  }, []);
 
   const load = useCallback(async () => {
     saveRunRef.current += 1;
@@ -248,22 +240,6 @@ export function MobileExport({
     void load();
   }, [load]);
 
-  // 可滚动且未到底时，页脚上方给一条渐隐，提示下面还有内容。
-  const updateFade = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    setShowFade(
-      el.scrollHeight > el.clientHeight &&
-        el.scrollTop + el.clientHeight < el.scrollHeight,
-    );
-  }, []);
-
-  useEffect(() => {
-    updateFade();
-    window.addEventListener("resize", updateFade);
-    return () => window.removeEventListener("resize", updateFade);
-  }, [updateFade, openId, phase, confirming, rotated, rotateError, copyState]);
-
   useEffect(() => {
     if (confirming) {
       wasConfirmingRef.current = true;
@@ -288,57 +264,84 @@ export function MobileExport({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      // 更上层弹层（AI 告警）的 Esc 归它自己。
-      if (trapPaused) return;
-      // 就地确认在展开面板里：Esc 只取消确认，不关弹层、不收面板。
+      // 焦点不在页面上（右栏输入框，或设置 / 账户 / 诊断 / 授权等弹层）时不处理，
+      // 否则一次 Esc 会同时关掉那一层和本页。焦点落在 body（点过页面空白处）且
+      // 没有弹层时才照常退回上一页。
+      const active = document.activeElement;
+      const inPage = Boolean(active && pageRef.current?.contains(active));
+      const onBody =
+        !active || active === document.body || active === document.documentElement;
+      const modalOpen =
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+        ) !== null;
+      if (!inPage && !(onBody && !modalOpen)) return;
+      // 就地确认在详情列里：Esc 只取消确认，不离开页面。
       if (confirming) {
         setConfirming(false);
         return;
       }
-      // 有展开行时先收面板，再按一次才关弹层。
-      if (openId) {
-        setOpenId(null);
-        return;
-      }
-      onClose();
+      onBack();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirming, openId, onClose, trapPaused]);
+  }, [confirming, onBack]);
 
-  const loadClientQr = (id: MobileClientId) => {
-    if (clientQrRef.current[id] || loadingClientsRef.current.has(id)) return;
-    const source = bridge.mobileClientsQr;
-    if (!source) return;
-    loadingClientsRef.current.add(id);
-    source
-      .call(bridge, id)
-      .then((data) => {
-        if (!aliveRef.current) return;
-        setClientQr((current) =>
-          current[id] ? current : { ...current, [id]: data },
-        );
-      })
-      .catch(() => {
-        // 拿不到下载码就只留「打开下载页」，链接仍是等价入口。
-      })
-      .finally(() => {
-        loadingClientsRef.current.delete(id);
-      });
-  };
+  const loadClientQr = useCallback(
+    (id: MobileClientId) => {
+      if (clientQrRef.current[id] || loadingClientsRef.current.has(id)) return;
+      const source = bridge.mobileClientsQr;
+      if (!source) return;
+      loadingClientsRef.current.add(id);
+      source
+        .call(bridge, id)
+        .then((data) => {
+          if (!aliveRef.current) return;
+          setClientQr((current) =>
+            current[id] ? current : { ...current, [id]: data },
+          );
+        })
+        .catch(() => {
+          // 拿不到下载码就只留「打开下载页」，链接仍是等价入口。
+        })
+        .finally(() => {
+          loadingClientsRef.current.delete(id);
+        });
+    },
+    [bridge],
+  );
 
-  const toggleRow = (id: RowId) => {
+  useEffect(() => {
+    if (openId !== OTHER_ID && openId !== VEYLCLI_ID) {
+      loadClientQr(openId);
+    }
+  }, [openId, loadClientQr]);
+
+  const selectRow = (id: RowId) => {
+    if (openId === id) return;
     setCopyState("idle");
     setExportState("idle");
     setRotated(false);
     setRotateError(null);
     setConfirming(false);
-    if (openId === id) {
-      setOpenId(null);
-      return;
-    }
+    // 在途的导出结果不再属于当前界面。
+    saveRunRef.current += 1;
     setOpenId(id);
-    if (id !== OTHER_ID && id !== VEYLCLI_ID) loadClientQr(id);
+  };
+
+  const onListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const current = ROW_IDS.indexOf(openId);
+    let next = current;
+    if (event.key === "ArrowDown") next = (current + 1) % ROW_IDS.length;
+    else if (event.key === "ArrowUp")
+      next = (current - 1 + ROW_IDS.length) % ROW_IDS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = ROW_IDS.length - 1;
+    else return;
+    event.preventDefault();
+    const id = ROW_IDS[next];
+    selectRow(id);
+    document.getElementById(`mobile-app-${id}`)?.focus();
   };
 
   const copy = async (url: string) => {
@@ -476,15 +479,9 @@ export function MobileExport({
       return (
         <section className="mobile-export__step">
           {title}
-          <p className="mobile-export__step-note">
-            {tr("mobile.paidOnly")}
-          </p>
+          <p className="mobile-export__step-note">{tr("mobile.paidOnly")}</p>
           <div className="mobile-export__actions">
-            <button
-              type="button"
-              className="btn btn--ghost"
-              onClick={onGoServers}
-            >
+            <button type="button" className="btn btn--ghost" onClick={onGoServers}>
               {tr("mobile.goCreate")}
             </button>
           </div>
@@ -508,9 +505,7 @@ export function MobileExport({
       side = (
         <>
           <p className="mobile-export__side-title">{tr("mobile.loginFirst")}</p>
-          <p className="mobile-export__side-note">
-            {tr("mobile.loginNote")}
-          </p>
+          <p className="mobile-export__side-note">{tr("mobile.loginNote")}</p>
           <div className="mobile-export__actions">
             <button type="button" className="btn btn--ghost" onClick={onLogin}>
               {tr("mobile.login")}
@@ -735,147 +730,125 @@ export function MobileExport({
     id: RowId,
     name: string,
     meta: string | null,
-    panel: ReactNode,
+    recommended = false,
   ) => {
-    const open = openId === id;
-    const rowId = `mobile-app-${id}`;
-    const panelId = `mobile-app-panel-${id}`;
+    const selected = openId === id;
     return (
-      <li key={id} className="mobile-export__app">
-        <button
-          id={rowId}
-          ref={(node) => {
-            rowRefs.current[id] = node;
-          }}
-          type="button"
-          className="mobile-export__app-row"
-          aria-expanded={open}
-          aria-controls={panelId}
-          onClick={() => toggleRow(id)}
-        >
-          <span className="mobile-export__app-text">
-            <span className="mobile-export__app-name-row">
-              <span className="mobile-export__app-name">{name}</span>
-              {id === "singbox" ? (
-                <span className="mobile-export__badge">{tr("mobile.recommended")}</span>
-              ) : null}
-            </span>
-            {meta ? (
-              <span className="mobile-export__app-meta" title={meta}>
-                {meta}
-              </span>
+      <button
+        key={id}
+        id={`mobile-app-${id}`}
+        type="button"
+        role="tab"
+        aria-selected={selected}
+        aria-controls="mobile-export-panel"
+        tabIndex={selected ? 0 : -1}
+        className={`mobile-export__app-row ${selected ? "is-active" : ""}`.trim()}
+        onClick={() => selectRow(id)}
+      >
+        <span className="mobile-export__app-text">
+          <span className="mobile-export__app-name-row">
+            <span className="mobile-export__app-name">{name}</span>
+            {recommended ? (
+              <span className="mobile-export__badge">{tr("mobile.recommended")}</span>
             ) : null}
           </span>
-          <span
-            className={`mobile-export__chevron ${open ? "is-open" : ""}`.trim()}
-            aria-hidden
-          >
-            ›
-          </span>
-        </button>
-        {open ? (
-          <div
-            id={panelId}
-            className="mobile-export__panel"
-            role="region"
-            aria-labelledby={rowId}
-          >
-            {panel}
-          </div>
-        ) : null}
-      </li>
+          {meta ? <span className="mobile-export__app-meta">{meta}</span> : null}
+        </span>
+      </button>
     );
   };
 
+  const app = APPS.find((item) => item.id === openId);
+  let panel: ReactNode = null;
+  if (openId === OTHER_ID) {
+    panel = (
+      <>
+        <h2 className="mobile-export__app-title">{tr(OTHER_NAME)}</h2>
+        <p className="mobile-export__fallback">{tr("mobile.otherNote")}</p>
+      </>
+    );
+  } else if (openId === VEYLCLI_ID) {
+    panel = (
+      <>
+        <h2 className="mobile-export__app-title">veyl-cli</h2>
+        {veylCliPanel}
+      </>
+    );
+  } else if (app) {
+    panel = (
+      <>
+        <h2 className="mobile-export__app-title">{app.name}</h2>
+        {downloadStep(app)}
+        {importStep(app)}
+      </>
+    );
+  }
+
   return (
-    <div
-      className={`modal-backdrop ${nested ? "modal-backdrop--nested" : ""}`.trim()}
-      onMouseDown={onClose}
+    <main
+      ref={pageRef}
+      className="mobile-export"
+      aria-labelledby="mobile-export-title"
     >
-      <div
-        ref={dialogRef}
-        className="modal mobile-export"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="mobile-export-title"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <header className="modal__head">
-          <h2
+      <div className="mobile-export__inner">
+        <header className="mobile-export__head">
+          <div className="mobile-export__topbar">
+            <button type="button" className="mobile-export__back" onClick={onBack}>
+              <span aria-hidden>‹</span>
+              {tr("mobile.backTo", {
+                name: backToName ?? tr("activity.servers"),
+              })}
+            </button>
+            <button
+              type="button"
+              className="btn btn--link mobile-export__ask-ai"
+              onClick={() => onAskAi(phase.kind)}
+            >
+              {tr("mobile.askAi")}
+            </button>
+          </div>
+          <h1
             id="mobile-export-title"
-            className="modal__title mobile-export__title"
+            ref={titleRef}
+            tabIndex={-1}
+            className="mobile-export__title"
           >
             {tr("mobile.title")}
-          </h2>
-          <button
-            type="button"
-            className="modal__close"
-            aria-label={tr("common.close")}
-            onClick={onClose}
-          >
-            <IconClose size={14} />
-          </button>
+          </h1>
+          <p className="mobile-export__intro">{tr("mobile.intro")}</p>
         </header>
 
-        <div className="mobile-export__scroll">
+        <div className="mobile-export__layout">
           <div
-            ref={scrollRef}
-            className="mobile-export__body"
-            onScroll={updateFade}
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label={tr("mobile.appsAria")}
+            className="mobile-export__apps"
+            onKeyDown={onListKeyDown}
           >
-            <p className="mobile-export__intro">
-              {tr("mobile.intro")}
-            </p>
-
-            <ul className="mobile-export__apps">
-              {APPS.map((app) =>
-                renderRow(
-                  app.id,
-                  app.name,
-                  tr(app.meta),
-                  <>
-                    {downloadStep(app)}
-                    {importStep(app)}
-                  </>,
-                ),
-              )}
-              {renderRow(
-                VEYLCLI_ID,
-                "veyl-cli",
-                tr("mobile.veylcli.meta"),
-                veylCliPanel,
-              )}
-              {renderRow(
-                OTHER_ID,
-                tr(OTHER_NAME),
-                null,
-                <p className="mobile-export__fallback">
-                  {tr("mobile.otherNote")}
-                </p>,
-              )}
-            </ul>
+            {APPS.map((item, index) =>
+              renderRow(
+                item.id,
+                item.name,
+                tr(item.meta),
+                index === 0,
+              ),
+            )}
+            {renderRow(VEYLCLI_ID, "veyl-cli", tr("mobile.veylcli.meta"))}
+            {renderRow(OTHER_ID, tr(OTHER_NAME), null)}
           </div>
-          {showFade ? (
-            <div className="mobile-export__fade" aria-hidden="true" />
-          ) : null}
+          <section
+            id="mobile-export-panel"
+            role="tabpanel"
+            aria-labelledby={`mobile-app-${openId}`}
+            className="mobile-export__panel"
+          >
+            {panel}
+          </section>
         </div>
 
-        <footer className="mobile-export__footer">
-          <p
-            className="mobile-export__attribution"
-            title={tr("mobile.attribution")}
-          >
-            {tr("mobile.attribution")}
-          </p>
-          <button
-            type="button"
-            className="btn btn--link mobile-export__ask-ai"
-            onClick={() => onAskAi(phase.kind)}
-          >
-            {tr("mobile.askAi")}
-          </button>
-        </footer>
+        <p className="mobile-export__attribution">{tr("mobile.attribution")}</p>
       </div>
-    </div>
+    </main>
   );
 }

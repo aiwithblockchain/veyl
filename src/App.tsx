@@ -441,6 +441,8 @@ export default function App() {
   // 冷启动一律落在连接页：不恢复上次停留，避免服务器页在未登录/零台时变成死胡同。
   const [destination, setDestination] = useState<Destination>("client");
   const changeDestination = (next: Destination) => {
+    // 导出页是「我的服务器」里的一层：切走时收起，回来落在服务器详情。
+    if (next !== destinationRef.current) setMobileExportOpen(false);
     // 向导打开时切到另一侧：创建在途不切；否则先关向导并丢弃未提交的选择。
     if (next !== destinationRef.current && newNodeOpenRef.current) {
       if (newNodeBusyRef.current) return;
@@ -1480,9 +1482,7 @@ export default function App() {
   const closeMobileExport = (returnFocus = true) => {
     setMobileExportOpen(false);
     if (!returnFocus) return;
-    // 设置在弹层关闭后重新接管焦点陷阱（会先把焦点放到自己的 ×）：
-    // 等这一轮提交结束后再把焦点还给触发行。
-    window.setTimeout(() => mobileExportReturnFocus()?.focus(), 0);
+    mobileExportReturnFocus()?.focus();
   };
   /** 关闭后焦点：触发行还在就回它；左栏行已消失时回左栏标题行的 ＋。 */
   const mobileExportReturnFocus = () => {
@@ -3229,6 +3229,8 @@ export default function App() {
           disabled={newNodeBusy}
           onClick={() => {
             if (destination === "servers") {
+              // 导出页是「我的服务器」里的一层：再点一次图标回到列表根。
+              setMobileExportOpen(false);
               setServersRootSignal((value) => value + 1);
               refreshServersOnce();
             } else {
@@ -3326,8 +3328,13 @@ export default function App() {
             !myServers.accountLoaded || myServers.loggedIn
           }
           showMobile={showRailMobileExport}
+          mobileSelected={mobileExportOpen}
           onMobile={openMobileExport}
-          onSelect={myServers.select}
+          onSelect={(serverId) => {
+            // 点服务器行先离开导出页，再按这一行打开详情。
+            setMobileExportOpen(false);
+            myServers.select(serverId);
+          }}
           onNew={() => openNewNode("servers")}
           onSync={() => void nodeRefresh.sync()}
           syncBusy={nodeRefresh.busy}
@@ -3381,6 +3388,26 @@ export default function App() {
           </div>
         </main>
       ) : destination === "servers" ? (
+        mobileExportOpen ? (
+          <MobileExport
+            bridge={bridge}
+            onBack={() => closeMobileExport(true)}
+            backToName={myServers.selected?.name ?? null}
+            onLogin={() => {
+              // 登录弹层接管焦点：不用再把焦点还给已经离开的入口行。
+              closeMobileExport(false);
+              myServers.openLogin();
+            }}
+            onGoServers={() => {
+              setMobileExportOpen(false);
+              refreshServersOnce();
+            }}
+            onAskAi={(state) => {
+              if (!requireAi()) return;
+              askAiInPanel(mobileExportPrompt(state));
+            }}
+          />
+        ) : (
         <MyServersPage
           bridge={bridge}
           catalog={myServers.catalog}
@@ -3428,6 +3455,7 @@ export default function App() {
           }}
           onRenamed={myServers.renamed}
         />
+        )
       ) : trial?.state === "expired" && !showsStage ? (
         <TrialExpired
           onNewNode={() => {
@@ -3707,34 +3735,6 @@ export default function App() {
         }}
       />
 
-      {mobileExportOpen ? (
-        <MobileExport
-          bridge={bridge}
-          nested={settingsOpen}
-          trapPaused={aiRequiredOpen}
-          onClose={closeMobileExport}
-          onLogin={() => {
-            // 登录弹层马上接管焦点：不要再把焦点还给弹层后面的左栏行。
-            closeMobileExport(false);
-            closeSettings();
-            myServers.openLogin();
-          }}
-          onGoServers={() => {
-            // 切 destination 由导航自己接管焦点：不要再还给已经离开的那一行。
-            closeMobileExport(false);
-            closeSettings();
-            changeDestination("servers");
-            refreshServersOnce();
-          }}
-          onAskAi={(state) => {
-            if (!requireAi()) return;
-            closeMobileExport(false);
-            closeSettings();
-            askAiInPanel(mobileExportPrompt(state));
-          }}
-        />
-      ) : null}
-
       <ConnectionOverlay
         connection={vpn.connection}
         preparingHelper={vpn.preparingHelper}
@@ -3748,7 +3748,7 @@ export default function App() {
           nodeName={diagnosis.nodeName}
           deps={diagnosis.deps}
           onClose={() => setDiagnosis(null)}
-          trapPaused={aiRequiredOpen || settingsOpen || mobileExportOpen}
+          trapPaused={aiRequiredOpen || settingsOpen}
         />
       ) : null}
 

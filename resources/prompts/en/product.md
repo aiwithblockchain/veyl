@@ -2,7 +2,7 @@
 
 > **Readers**: Veyl's AI assistant. Read this when the user asks what Veyl is, how a feature works, or what a setting does.
 > **Not here**: troubleshooting network problems — see `faq.md` in the same directory.
-> **Doc version**: 1.5 · **Updated**: 2026-12-02
+> **Doc version**: 1.6 · **Updated**: 2026-12-03
 
 ---
 
@@ -86,7 +86,8 @@ Running a node on your own server gives you a dedicated, stable exit.
 
 - Entry: the `Use on other devices` row in the My servers rail. It appears only when you are signed in (email account, session not expired) and at least one server node is ready; without either the row is absent and the export page cannot be opened.
 - Only **paid nodes** are exported; free and trial nodes are never included.
-- The list has six rows: sing-box (marked `Recommended`), Shadowrocket, Clash Meta for Android, Hiddify, veyl-cli, and `My app isn't listed`. The first four apps expand to a download link and an import code (installing sing-box on iPhone requires an Apple account outside mainland China); veyl-cli offers copy-link and export-config-file; the last row only notes that the nodes are the same set, so switching apps or devices loses nothing.
+- The export page's left column is the client list; the right column shows the download and import steps for the selected client — read them together.
+- The list has six rows: sing-box (marked `Recommended`), Shadowrocket, Clash Meta for Android, Hiddify, veyl-cli, and `My app isn't listed`. Selecting one of the first four apps shows the download link and import code on the right (installing sing-box on iPhone requires an Apple account outside mainland China); selecting veyl-cli shows copy-link and export-config-file on the right; the last row only notes that the nodes are the same set, so switching apps or devices loses nothing.
 - sing-box and Hiddify scan the same code (the configuration they import is the same one); each app has its own download button, so switching apps only means downloading a different one.
 - The veyl-cli row offers a copy-link button and `Export profile`, which writes a config file for the user to import. **The file contains the node password** — delete it after importing.
 - `Regenerate`: after confirming, the configuration is regenerated and old configs on every device stop working at their next update; if regeneration fails, the old code keeps working.

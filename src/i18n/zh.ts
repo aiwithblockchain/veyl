@@ -1278,6 +1278,8 @@ export const zh = {
   // 在其它设备上使用
   "mobile.title": "在其它设备上使用",
   "mobile.intro": "选你要用的设备或 App，还没有就先装一个。",
+  "mobile.appsAria": "客户端列表",
+  "mobile.backTo": "返回「{name}」",
   "mobile.recommended": "推荐",
   "mobile.otherName": "我的 App 不在列表里",
   "mobile.otherNote": "节点是同一份，换 App 或设备不会丢。",
