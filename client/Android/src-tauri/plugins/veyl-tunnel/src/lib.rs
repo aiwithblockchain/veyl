@@ -14,7 +14,7 @@ pub struct VeylTunnel<R: Runtime> {
     #[cfg(target_os = "android")]
     handle: PluginHandle<R>,
     #[cfg(not(target_os = "android"))]
-    marker: std::marker::PhantomData<R>,
+    _marker: std::marker::PhantomData<R>,
 }
 
 #[tauri::command]
@@ -47,7 +47,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             {
                 let _ = api;
                 app.manage(VeylTunnel {
-                    marker: std::marker::PhantomData,
+                    _marker: std::marker::PhantomData,
                 });
             }
             Ok(())
