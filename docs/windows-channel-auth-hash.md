@@ -166,3 +166,21 @@ macOS 回归：CI `cargo check`（XPC 路径未动）。
 - 连接成功：`tun0`（sing-tun Tunnel）Up；App 日志 `TUN 已连接 pid=3636`，托盘 `Connected`；出口 IP 已变为节点地址。
 - 状态轮询不再重复哈希：状态连接来自同一 `veyl.exe` 进程，首次连接流式哈希一次（约 0.1–0.3 s）后命中进程级缓存（§3.4），之后每 6 秒的轮询不再读取约 57 MB 镜像；重装/升级改变钉住值（进程运行期间替换镜像本身不改变钉住值），旧条目自动失效。
 - 旧测试二进制（`veyl_tun-*.exe`）在 19:17 的拒绝属于更新前的旧服务，与本实现无关。
+
+### 最终合并构建复验（2026-12-02 20:3x）
+
+收尾批次与上游「特权服务搬进共享 crate」合并后重新完整构建（sidecar `49656221…`，App 构建产物 `51a73be5…`），覆盖安装并重新 `--install`：
+
+- `[5/8] 钉住客户端哈希 … 完成（11e3c831…）`；`state/client.sha256` 为 `v1 11e3c831…`，与安装后的 `veyl.exe` 一致。安装版与构建产物的差异仅为 Tauri 写入的 3 字节 bundle 类型标记（`BUNDLE_TYPE_VAR_UNK` → `..._NSS`），确认为同一二进制。
+- `veyl-service.exe` 三处一致：`binaries/` 暂存、App 目录、`C:\Program Files\Veyl` 均为 `49656221…`。
+- `service.log` 持续记录 `接受客户端 pid=3736 image=D:\Users\A\AppData\Local\Veyl\veyl.exe 签名=<hash-pin>`，无拒绝；日志尾部不再出现空的 ` / `（本批 `pipe.rs` 修复）。
+- `tun0`（sing-tun Tunnel）`Up`，`sing-box` 运行中，出口 IP `64.177.43.69`。
+- 合并附带修复：上游重构移除服务壳 `mod server` 后，卸载路径的遗留清理仍引用 `crate::server`（E0433）；已改为 `crate::win::server`（commit `ae93efa5`）。
+
+### 收尾构建复验（2026-12-03）
+
+收尾批次合入后的最终构建（sidecar `87a98a5f…`，App 构建产物 `9ad4e794…`）：
+覆盖安装后 `state/client.sha256` 为 `v1 cfcf785b…`，与安装后的 `veyl.exe` 一致；
+`--install` 在服务运行中完成替换（`install-copy ok`，约 0.21s，无 Win32 5）；
+`service.log` 持续 `接受客户端 pid=572 … 签名=<hash-pin>`，`tun0` Up，出口 IP `64.177.43.69`。
+其余收尾项（W5-07/W5-08 与控制台隐藏）的验证记录见 `windows-handover.md` §9.2。

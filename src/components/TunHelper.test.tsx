@@ -314,7 +314,7 @@ describe("TunHelperRow：Windows", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("服务是旧版本时显示需要更新，并可点安装替换", async () => {
+  it("服务是旧版本时显示需要更新，并可点「更新」替换", async () => {
     const { bridge } = harness(helperInfo("running"), {
       overrides: windowsOverrides({
         tunServiceStatus: vi
@@ -325,10 +325,25 @@ describe("TunHelperRow：Windows", () => {
     });
 
     expect(await screen.findByText("需要更新。")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "以管理员身份安装" }));
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
 
     await waitFor(() => expect(bridge.installTunService).toHaveBeenCalledTimes(1));
     expect(await screen.findByText("后台服务已安装，运行中。")).toBeTruthy();
+  });
+
+  it("服务未安装时按钮仍是「以管理员身份安装」", async () => {
+    harness(helperInfo("running"), {
+      overrides: windowsOverrides({
+        tunServiceStatus: vi.fn(async () => ({
+          installed: false,
+          running: false,
+          stale: false,
+        })),
+      }),
+    });
+
+    expect(await screen.findByText("后台服务未安装。")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "以管理员身份安装" })).toBeTruthy();
   });
 
   it("exitCode 5 映射成「另一个安装或卸载正在进行」", async () => {

@@ -46,8 +46,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 停服务只保证 SCM 状态到 STOPPED，旧进程可能还没完全退出（映像仍被引用）。
-/// 替换二进制遇到 ACCESS_DENIED/SHARING_VIOLATION 时按 200ms × 25 退避重试。
-const REPLACE_MAX_RETRIES: u32 = 25;
+/// 替换二进制遇到 ACCESS_DENIED/SHARING_VIOLATION 时按 200ms × 100 退避重试，
+/// 总时长与 STOP_TIMEOUT 对齐（20s）。
+const REPLACE_MAX_RETRIES: u32 = 100;
 const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 /// 提权进程的 stdout/stderr 随控制台消失；安装/卸载过程落一份持久日志。
@@ -1606,7 +1607,7 @@ fn uninstall(install_log: &InstallLog) -> i32 {
     // 服务被强杀时 sing-box 可能还活着：按 pid + 镜像核对后收掉，再动适配器。
     println!("[2/8] 清理遗留 sing-box");
     log::debug!("uninstall: step=清理遗留 sing-box");
-    crate::server::Server::new(Arc::clone(&log)).sweep_stale();
+    crate::win::server::Server::new(Arc::clone(&log)).sweep_stale();
     install_log.line("uninstall-sweep", "ok");
     log::debug!("uninstall: 遗留 sing-box 清理完成");
     println!("      已按 pid 记录核对并清理");
@@ -2185,5 +2186,11 @@ mod tests {
             assert!(error.contains("不允许的条目类型"), "{tag}：{error}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// 替换二进制的重试预算必须与停服务窗口对齐，防止单改一个常量让注释失真。
+    #[test]
+    fn replace_retry_budget_matches_stop_timeout() {
+        assert_eq!(REPLACE_RETRY_DELAY * REPLACE_MAX_RETRIES, STOP_TIMEOUT);
     }
 }

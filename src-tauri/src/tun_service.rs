@@ -135,8 +135,10 @@ fn sidecar_exe() -> Option<PathBuf> {
 /// 已安装的服务二进制是否与随包 sidecar 不同。
 ///
 /// 先比文件大小（不同即 stale，成本一次 metadata）；大小相同再流式比 SHA-256。
-/// `sha2` 已是直接依赖；状态只在连接前查一次，不轮询。找不到 sidecar 时按
-/// 不 stale 处理——真正的缺失由安装流程报 `service_binary_not_found`。
+/// `sha2` 已是直接依赖。该判断会被 UI 多次按需调用（设置页加载/刷新、安装或
+/// 重启后刷新、连接失败引导），所以哈希走 `file_sha256_cached`：按大小 +
+/// 修改时间做进程级缓存，文件没变不重复读盘。找不到 sidecar 时按不 stale
+/// 处理——真正的缺失由安装流程报 `service_binary_not_found`。
 #[cfg(target_os = "windows")]
 fn installed_binary_is_stale() -> bool {
     let Some(installed) = installed_service_dir().map(|dir| dir.join("veyl-service.exe")) else {
@@ -158,7 +160,7 @@ fn installed_binary_is_stale() -> bool {
             return true;
         }
     }
-    match (file_sha256(&installed), file_sha256(&sidecar)) {
+    match (file_sha256_cached(&installed), file_sha256_cached(&sidecar)) {
         (Ok(installed), Ok(sidecar)) => installed != sidecar,
         _ => false,
     }
@@ -186,6 +188,65 @@ fn file_sha256(path: &Path) -> std::io::Result<Vec<u8>> {
         hasher.update(&buffer[..read]);
     }
     Ok(hasher.finalize().to_vec())
+}
+
+/// 文件 SHA-256（原始摘要字节），进程级缓存。
+///
+/// 缓存键是「路径 + 大小 + 修改时间」：已安装服务被 `--install` 替换时文件
+/// 大小或 mtime 会变，缓存自动失效；随包 sidecar 在 App 进程存活期间不会变，
+/// 命中后无需再读盘。`tun_service_status` 会被 UI 多次按需调用（设置页加载/
+/// 刷新、安装或重启后刷新、连接失败引导），正是靠这层缓存避免重复哈希两个
+/// 约 1.5 MB 的文件。
+///
+/// 锁中毒或修改时间取不到时照常计算、只是不写缓存；metadata 失败直接返回
+/// `Err`，与 `file_sha256` 的 `io::Result` 语义一致。
+#[cfg(target_os = "windows")]
+fn file_sha256_cached(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+
+    struct Entry {
+        len: u64,
+        modified: SystemTime,
+        digest: Vec<u8>,
+    }
+
+    /// 本场景只有已安装服务与 sidecar 两个路径，4 条绰绰有余。
+    const CACHE_CAPACITY: usize = 4;
+
+    static CACHE: OnceLock<Mutex<Vec<(PathBuf, Entry)>>> = OnceLock::new();
+
+    let metadata = std::fs::metadata(path)?;
+    let len = metadata.len();
+    // 修改时间取不到时不写缓存：否则键退化为「路径 + 大小」，异常文件系统上
+    // 可能误命中。
+    let Some(modified) = metadata.modified().ok() else {
+        return file_sha256(path);
+    };
+
+    let Ok(mut entries) = CACHE.get_or_init(|| Mutex::new(Vec::new())).lock() else {
+        return file_sha256(path);
+    };
+    let hit = entries.iter().find(|(cached, entry)| {
+        cached.as_path() == path && entry.len == len && entry.modified == modified
+    });
+    if let Some((_, entry)) = hit {
+        return Ok(entry.digest.clone());
+    }
+    let digest = file_sha256(path)?;
+    entries.retain(|(cached, _)| cached.as_path() != path);
+    if entries.len() >= CACHE_CAPACITY {
+        entries.remove(0);
+    }
+    entries.push((
+        path.to_path_buf(),
+        Entry {
+            len,
+            modified,
+            digest: digest.clone(),
+        },
+    ));
+    Ok(digest)
 }
 
 #[cfg(target_os = "windows")]

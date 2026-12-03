@@ -1374,9 +1374,13 @@ fn open_mail_client(subject: &str, body: &str) -> bool {
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("/usr/bin/open").arg(&url).status();
     #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &url])
-        .status();
+    let result = {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("cmd");
+        // CREATE_NO_WINDOW：GUI 进程拉起 cmd.exe 时不闪控制台窗口。
+        command.creation_flags(0x0800_0000);
+        command.args(["/C", "start", "", &url]).status()
+    };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let result: std::io::Result<std::process::ExitStatus> = Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,

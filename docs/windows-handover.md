@@ -138,7 +138,10 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 - `--uninstall`：停服务 → 删服务 → 清理遗留 sing-box（pid + 镜像核对）→
   等待并尽力删 Wintun 适配器（失败写日志并打印警告，不静默）→
   删服务二进制与空安装目录 → 删 `%ProgramData%\Veyl`（含日志；reparse point 拒绝删除）。
-  若卸载程序正从安装目录运行，二进制与空目录登记到下次重启时删除。
+  正常卸载时，卸载钩子先把 `veyl-service.exe` 复制到 `%TEMP%\veyl-service-uninstall.exe`
+  再从副本执行 `--uninstall`，`%ProgramFiles%\Veyl` 与二进制通常当次即删；若镜像仍被占用
+  （如杀软扫描、服务映像未完全释放），`--uninstall` 仍可能登记重启删除
+  （PendingFileRenameOperations）；复制/改名失败退回直接从安装目录运行时同理。
 
 安装/卸载使用 KnownFolder（`FOLDERID_ProgramFiles` / `FOLDERID_ProgramData`），
 不读可被提权发起方指定的环境变量。注意：本批 `--install` **不投放** `runtime\`
@@ -168,7 +171,9 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
    加 `--no-start` 时保持 `Stopped`。
 3. `--uninstall` → 退出码 0；`sc query VeylService` 报服务不存在；
    `%ProgramFiles%\Veyl` 无 `veyl-service.exe`；`%ProgramData%\Veyl` 已删除。
-   若卸载用的是安装目录里的 exe，二进制要重启后才会消失（PendingFileRenameOperations）。
+   正常情况下 `%ProgramFiles%\Veyl` 在卸载结束时即消失、无需重启（卸载钩子先从
+   `%TEMP%` 副本执行 `--uninstall`）；若镜像仍被占用仍可能登记重启删除
+   （PendingFileRenameOperations），复制/改名失败退回直接从安装目录运行时同理。
 4. 普通用户运行 `--install` → 退出码 1，提示需要管理员。
 5. 连过 TUN 后卸载：任务管理器/设备管理器无残留 Wintun 适配器（`tun0`）。
 
@@ -210,8 +215,9 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 1. 钩子先用绝对路径 `$SYSDIR\sc.exe query VeylService`：
    返回 **1060**（服务不存在）直接跳过，**不弹 UAC**；其它非 0 退出码弹提示，
    不静默当作「没装」。
-2. 服务存在则 `ExecWait` 运行 `veyl-service.exe --uninstall`：优先
-   `%ProgramFiles%\Veyl\veyl-service.exe`，缺失才回退 `$INSTDIR`。
+2. 服务存在则先把 `veyl-service.exe` 复制到 `%TEMP%\veyl-service-uninstall.exe`
+   （源优先 `%ProgramFiles%\Veyl\veyl-service.exe`，缺失才回退 `$INSTDIR`），
+   再从副本 `ExecWait` 运行 `--uninstall`；复制/改名失败退回直接运行原路径。
    `--uninstall` 检测到自己不是管理员时，先用当前（普通用户）的 HKCU 清一次
    仍在指向本机回环的系统代理，再用 `ShellExecuteEx(runas)` 重新拉起自身
    （带隐藏参数 `--elevated` 防止递归）并透传退出码；提权子进程里还会再清一次
@@ -273,16 +279,21 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
   安装/卸载，卸载前确认没有其他用户在用；共享数据需要保留就先复制出去。
 - **W6 开工前必须补：验签**。提权安装器当前会执行用户可写目录里的
   `veyl-service.exe`（currentUser 安装的 `$INSTDIR`），同账户的其它进程可以先替换它，
-  再借用户的 UAC 批准以管理员身份执行。W6 必须做到：在把该文件复制到
+  再借用户的 UAC 批准以管理员身份执行。卸载钩子同理：它先把服务 exe 复制到用户可写的
+  `%TEMP%\veyl-service-uninstall.exe`，再经 UAC 提权执行，同账户进程可在复制与用户
+  批准之间替换该副本。W6 必须做到：在把该文件复制到
   `%ProgramFiles%\Veyl` 之前先校验 Authenticode 签名与哈希，校验不过即中止、不执行；
-  通过后优先运行 ProgramFiles 里已校验的副本。**未签名版本只能停留在开发渠道。
-  没补这一步之前，W6 不算开工。**
+  通过后优先运行 ProgramFiles 里已校验的副本；签名/哈希校验同样要覆盖卸载路径。
+  **未签名版本只能停留在开发渠道。没补这一步之前，W6 不算开工。**
 - **安装日志**：提权安装/卸载会把步骤写到
   `%ProgramData%\Veyl\logs\install.log`；数据目录不可写时退到
   `%ProgramData%\Veyl-install.log`（管理员可写、用户可读），再不行才 `%TEMP%\veyl-install.log`。
   每行带时间、步骤、路径与结果码。卸载删数据目录**之前**会把日志复制到
   `%ProgramData%\Veyl-uninstall-<yyyyMMdd-HHmmss>.log`，后续终态写进副本；
   原日志随目录删除。NSIS 的失败提示里同时列出这三个位置，排障先看这里。
+  取消 UAC 时提权 `--uninstall` 从未执行，**不会**生成
+  `%ProgramData%\Veyl-uninstall-*.log`；此时排障看 `%TEMP%\veyl-install.log`：
+  取消分支在 `elevate_self` 里写 `elevate uac_cancelled` 行。
 - **跨进程互斥**：`--install` / `--uninstall` 在提权进程里取
   `Local\VeylServiceInstall` 命名互斥；同一会话内的两个实例、或安装器与卸载器
   同时改服务时，后到者立即以退出码 5 失败。非提权的卸载父进程**不持有**该互斥
@@ -296,3 +307,43 @@ veyl-service --uninstall            # 需要管理员；停/删服务并清理
 对管道客户端进程的镜像算 SHA-256 并与该值比对，不一致即断开；`--client` 调试工具因哈希不符会被
 拒绝，验证请用 App 的 Tun 流程。macOS 不变（XPC `set_peer_code_signing_requirement`）。
 设计与边界见 `docs/windows-channel-auth-hash.md`。
+
+### 9.2 收尾批次真机复验（2026-12-03）
+
+覆盖提交：`ae93efa5`（合并后 server 模块引用修复）、`51466a3b`（stale 按钮文案）、
+`73a0ddfb`（卸载即时清理）、`c9c87aad`（客户端控制台隐藏）、`699d9659`（替换重试预算
+对齐 + 取消 UAC 文档）、`012730f8`（stale 哈希缓存）。
+
+构建与安装：
+
+- 安装包 `Veyl_1.1.1_x64-setup.exe` SHA-256 `e1aa2438…`；服务 sidecar `87a98a5f…`；
+  App 构建产物 `9ad4e794…`，安装后 `veyl.exe` 为 `cfcf785b…`（与构建产物仅差
+  Tauri 的 3 字节 NSIS bundle 标记）。
+- 服务 RUNNING 状态下覆盖 `--install`：`install-stop stopped` →
+  `install-copy（target_existed=true）` → `install-copy ok`（约 0.21s），无 Win32 5；
+  `[5/8]` 钉住 `cfcf785b…`；`install-done exit=0`。
+- 连接：sing-box 启动（pid 22700），`service.log` 持续 `接受客户端 pid=572 …
+  签名=<hash-pin>`；`tun0` Up；出口 IP `64.177.43.69`。
+
+W5-08（卸载当次清理；2026-12-03 09:57 在上一构建 `2e119b38…` 上验证，钩子逻辑此后未变）：
+
+- 批准一次 UAC 卸载后**不重启**：`%ProgramFiles%\Veyl` 与 `%ProgramData%\Veyl` 均已消失；
+  `sc query VeylService` 报 1060；适配器列表无 `tun0`；`PendingFileRenameOperations`
+  中无 Veyl 条目。
+- 卸载日志 `Veyl-uninstall-20261203-095720.log` 记录 `uninstall-image deleted …`、
+  `pending_reboot=false`、`exit=0`。
+
+控制台窗口（`c9c87aad`，最终构建沿用）：
+
+- 真机确认：连接与测速过程中不再出现 `sing-box.exe` 控制台窗口。
+
+测试与已知验证缺口：
+
+- `TunHelper.test.tsx` 29/29；`cargo test --bin veyl-service` 29/29（含
+  `replace_retry_budget_matches_stop_timeout`）。
+- W5-06 文案仅由组件测试覆盖，未在真机上人工制造 stale 状态观察按钮。
+- W5-07 的 20s 重试预算由单测钉住；真机走的是快速成功路径（0.21s），未注入
+  Win32 5 验证退避本身。
+- `012730f8` 的缓存为行为等价优化；Windows 上 `cargo test --lib` 受既有 Unix-only
+  测试阻塞，未加单测，评审以时间戳语义实证（CopyFileEx / MoveFileEx 保留源 mtime）
+  替代。
