@@ -12,8 +12,11 @@
 |---|---|
 | 应用日志 | `~/Library/Application Support/io.github.aiwithblockchain.veyl.cli/logs/app-YYYY-MM-DD.log` |
 | 特权 helper | `~/.veyl-cli/helper-logs/helper.log` |
-| 随包内核 | `~/.veyl-cli/helper-logs/sing-box.log`（含节点地址与连接目标，勿外发） |
+| 随包内核（TUN） | `~/.veyl-cli/helper-logs/sing-box.log`（含节点地址与连接目标，勿外发） |
+| 随包内核（Proxy 模式） | `~/Library/Application Support/io.github.aiwithblockchain.veyl.cli/logs/sing-box-proxy.log` |
 | 代理看门狗 | `~/.veyl-cli/logs/proxy-guard.log` |
+
+两份目录容易混，分清楚：`~/.veyl-cli` 是**看门狗与 helper** 用的（它们不链 Tauri、只认这个路径），`~/Library/Application Support/<bundle id>` 是**应用自己**的（Tauri `app_data_dir()`）——两条内核日志按模式分落到两个地方，不是同一个目录。
 
 ## 0. 前提
 

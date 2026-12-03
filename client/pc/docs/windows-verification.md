@@ -4,6 +4,25 @@
 > （`scripts/check-windows.sh` + `pwsh` 解析检查），一次都没在 Windows 上运行过。
 > 这份清单是拿到真机后要逐条过的账，不要把它读成「已完成」。
 
+日志位置（排障先看这几份）：
+
+**应用自 2026-12-03 起没有查看日志的界面**——设置页的日志区与连接失败处的「查看日志」入口都已去掉（`client/pc/src` 里已无日志视图，命令层也没有读日志的入口），只剩下面这些路径。排障时按这里去找文件，不要在界面里找入口。
+
+| 来源 | 路径 |
+|---|---|
+| 应用日志 | `%APPDATA%\io.github.aiwithblockchain.veyl.cli\logs\app-YYYY-MM-DD.log` |
+| 特权服务 | `%ProgramData%\veyl-cli\logs\service.log` |
+| 随包内核（TUN） | `%ProgramData%\veyl-cli\logs\sing-box.log`（含节点地址与连接目标，勿外发） |
+| 代理看门狗 | `%USERPROFILE%\.veyl-cli\logs\proxy-guard.log` |
+| 随包内核（Proxy 模式） | `%APPDATA%\io.github.aiwithblockchain.veyl.cli\logs\sing-box-proxy.log` |
+
+> 上表由源码与 Tauri 文档推得，**未在真机上核对过**：应用日志与 Proxy 模式内核挂在
+> `app_data_dir()` 下（Windows 上 = `%APPDATA%\<bundle id>`，见 `tauri-2.12.7/src/path/desktop.rs:251`；
+> 本项目 `identifier` 是 `io.github.aiwithblockchain.veyl.cli`，`logging.rs` 与
+> `proxy_runtime.rs:86` 都取它）；服务与 TUN 内核取自 `%ProgramData%\<install_dir_name>`；
+> 看门狗取自 `%USERPROFILE%\.veyl-cli`（看门狗不链 Tauri，只认这个路径）。拿到机器第一件事
+> 就是确认这几个文件确实落在这些位置。
+
 ## 0. 前提
 
 - Windows 10/11 x64，node/npm、cargo（MSVC）。
