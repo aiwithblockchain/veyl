@@ -26,7 +26,7 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 - **设置页**：开机自启（macOS 写 `~/Library/LaunchAgents/<bundle-id>.plist`，Windows 写 `HKCU\...\Run`；默认关）、启动时自动连接（FR-9，默认关）、连接（Proxy 模式连上后给出本机代理地址，可就地复制；没拿到地址时整段不出现）、关于（版本、标识、数据目录、后台助手状态）；
 - macOS 的 `dev.sh` / `release-dmg.sh` 会把 helper 与代理看门狗（都进 `Contents/MacOS/`）、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box` 与规则装进包，并按「嵌套 Mach-O → .app」签名。
 
-**TUN 需要真实签名证书**：SMAppService 只认签名 `.app`；helper 验对端签名，随包 runtime 也必须由同一 Team 签过。脚本会按证书主体的 OU 选证书（默认 Team `2XYK8RBB6M`），没有匹配证书时退回 ad-hoc——那种构建能看界面，但连不上。
+**TUN 需要真实签名证书**：SMAppService 只认签名 `.app`；helper 验对端签名，随包 runtime 也必须由同一 Team 签过。脚本先按证书主体的 OU 找同 Team（默认 Team `2XYK8RBB6M`）的 `Developer ID Application`，没有才退到同 Team 的其它证书（如 Apple Development）；一个都没有才退回 ad-hoc——那种构建能看界面，但连不上。
 
 **Proxy 模式与主客户端共存**：系统代理同一时刻只能有一个主人。启用前的判定有三种：指向 **7890–7899**（主客户端或本机另一个代理）→ 拒绝并提示；指向 **17890–17899 的残留、且没有租约**（本客户端上次没清干净）→ **先清掉再继续**，不会卡在一个永久连不上的状态里；租约正被**另一个存活的 veyl-cli** 持有 → 拒绝。普通公司代理会被捕获并在断开时原样还原；自动代理配置（PAC）也会在连接期间临时关掉、断开照备份还回（PAC 压过手动代理，留着它写进去的端点等于没写）。混合端口固定段 17890–17899，与主客户端错开。
 
@@ -36,7 +36,7 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 
 - **Windows 真机验收**：代码就位，但一次都没在 Windows 上跑过，逐条验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)；
 - **Windows TUN 的规则集投放**：特权服务从 `%ProgramData%\veyl-cli\rules\` 取规则，而目前没有任何东西往那里写，带 `rule_set` 的配置会以 `rule_set_missing` 失败（清单的「已知阻塞」第 1 条）；
-- **可分发的 macOS 安装包**：`release-dmg.sh` 的流程是完整的，但需要 Developer ID Application 证书与 `VEYL_CLI_NOTARY_PROFILE`；本机只有 Apple Development 证书，只能 ad-hoc 签名，产物不可分发。
+- **可分发的 macOS 安装包**：`release-dmg.sh` 的流程是完整的；签名要 Developer ID Application，公证要 `VEYL_CLI_NOTARY_PROFILE`。本机两样都有（Team `2XYK8RBB6M`），`dev.sh` 默认就会挑 Developer ID；没有证书的机器只能 ad-hoc，产物不可分发。
 
 日志只写盘，应用里没有查看入口——设置页的日志区与连接失败处的「查看日志」都已去掉（2026-12-03），要看就直接开文件。应用日志在数据目录的 `logs/app-YYYY-MM-DD.log`（按天、2 MiB 轮转、保留 7 天），只记事件与状态，不写订阅链接、令牌或节点地址。
 助手与内核日志另存于 `~/.veyl-cli/helper-logs/`（`sing-box.log` 按 5 MiB 轮转、保留 1 份）：**内核日志会包含节点服务器地址与连接目标**，仅用于本机排障，外发前请自行确认。
@@ -62,7 +62,7 @@ bash client/pc/scripts/dev.sh
 
 构建 debug `.app` → 安装到 `/Applications` → 前台启动。可选 `--detach` / `--no-open` / `--kill-existing`。
 
-- 签名身份按证书主体的 OU 自动挑（默认 Team `2XYK8RBB6M`）；没有匹配的证书时退回 ad-hoc——那种构建 TUN 连不上。可用 `VEYL_CLI_SIGN_IDENTITY` 指定。
+- 签名身份先按证书主体的 OU 找同 Team（默认 Team `2XYK8RBB6M`）的 `Developer ID Application`，没有才退到同 Team 的其它证书（如 Apple Development）；都没有才退回 ad-hoc——那种构建 TUN 连不上。可用 `VEYL_CLI_SIGN_IDENTITY` 指定。
 - 日志：`client/pc/build/logs/dev-<时间戳>.log`（里面是 **App 自己的输出**，不是构建日志）。
 - 安装目录可用 `VEYL_CLI_INSTALL_DIR` 覆盖。
 - **一次只能跑一个构建**：`dev.sh` 与 `release-dmg.sh` 共用一把锁（`build/build.lock`，目录 + PID，见 `scripts/lib/build-lock.sh`）。两者共用 `target/` 又各自往 bundle 目录里组装 `.app`，同时跑时后一个会失败，而且失败得很没道理（`install` 报 `rename: … No such file or directory`，因为目标目录正被另一个进程整个换掉）。持有者进程不在了就自动接管，所以 `kill -9` 不会留下死锁；`release-dmg.sh` 在签名完 DMG 后就放开——之后只剩公证，它不碰这些目录。

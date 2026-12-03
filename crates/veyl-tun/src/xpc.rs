@@ -161,6 +161,20 @@ impl std::fmt::Display for XpcError {
     }
 }
 
+impl XpcError {
+    /// 完全没有拿到助手回复：连不上、等不到、连接被断开。
+    ///
+    /// `Server` 是助手明确回了拒绝，`Protocol` 至少说明有东西回了——两者都不能
+    /// 当成「助手不在」，否则会去注销一个活着的注册。真机上「注册还在但
+    /// launchd spawn 失败」走的是 `Timeout`（消息投给 launchd 后无人应答）。
+    pub fn is_no_reply(&self) -> bool {
+        matches!(
+            self,
+            XpcError::Unavailable(_) | XpcError::Timeout | XpcError::Interrupted(_)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     Started {
@@ -735,6 +749,20 @@ pub unsafe fn set_value(dict: xpc_object_t, key: &str, value: xpc_object_t) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// 「没拿到回复」与「助手明确拒绝」必须分开：后者说明助手活着。
+    #[test]
+    fn only_no_reply_errors_count_as_unreachable() {
+        assert!(XpcError::Unavailable("connection invalid".into()).is_no_reply());
+        assert!(XpcError::Timeout.is_no_reply());
+        assert!(XpcError::Interrupted("connection interrupted".into()).is_no_reply());
+        assert!(!XpcError::Server {
+            code: "config_forbidden".into(),
+            message: "不允许远程引用".into(),
+        }
+        .is_no_reply());
+        assert!(!XpcError::Protocol("garbage".into()).is_no_reply());
+    }
 
     /// 不存在的 Mach service：必须很快报 `Unavailable`，而不是把调用方挂住。
     /// 这条覆盖的是异步回复 + 超时等待的基本路径。

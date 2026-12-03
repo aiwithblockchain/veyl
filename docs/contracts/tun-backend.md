@@ -1,6 +1,6 @@
 # 契约：TUN 特权后端
 
-> 契约版本：`1.9.0`
+> 契约版本：`1.9.1`
 > 状态：**已定稿，实现已落地**（2026-11-05 定稿；macOS 已上线，Windows 后端已接入，真机待验收）
 > 定位：`TunBackend` 抽象、请求/回复信封、错误码、快照形状、四条不变式。**只定契约，不含实现。**
 > 上游：[`../tun-privilege-implementation-plan.md`](../tun-privilege-implementation-plan.md)（双平台计划）、[`../tun-privilege.md`](../tun-privilege.md)（macOS 信任模型）、[`../windows-tun.md`](../windows-tun.md)（Windows 设计）、[`../tun-mode.md`](../tun-mode.md)（连接语义与失败处理）
@@ -92,6 +92,7 @@ type TunReply =
 | `TUN_FIRST_FRAME_TIMEOUT` | 5 s | **服务端**等首帧 | `DisconnectNamedPipe`，不读后续字节，不产生任何进程或写盘 |
 | `TUN_REPLY_DEADLINE_CONTROL` | 10 s | **客户端**等 `status` / `stop` / `restart` 的完整回复 | 关闭，报本地错误 `timeout` |
 | `TUN_REPLY_DEADLINE_START` | macOS `90 s`；Windows `30 s` | **客户端**等 `start` 的完整回复 | 关闭，报本地错误 `timeout`；**但必须先核对 `status`**（见下） |
+| `HELPER_PROBE_DEADLINE` | 3 s（仅 macOS） | macOS 连接前预检：客户端等助手对存活探测 `status` 的回复 | 视为通道不可达；launchd job state 仍为 `running` 时按「助手在忙」处理，不修复注册 |
 
 `start` 单独给足时间，不是保守：Windows 首次 `start` 要把 `sing-box.exe`（约 78 MB）与 `wintun.dll` 复制到服务目录，在慢盘、Defender 实时扫描、企业终端的加密盘上都会显著变慢；macOS 首次 `start` 要验整个 `.app` 的签名、读取并哈希随包 `sing-box`（约 173 MB）、必要时写盘再过一次签名校验。2026-11-11 真机实测 macOS 冷启动 `runtime=33018ms`（验签 + 读取 + 哈希 + 写盘）+ `check=3626ms`，30 秒期限必然误报失败。
 
@@ -102,8 +103,8 @@ macOS 的 90 s 是算出来的，不是拍的：33 s（实测最慢 runtime）+ 
 - **超时后必须核对**：客户端等 `start` 超时后，**不得直接判失败**——先查 `status`（最多 10 秒宽限，每秒一次）：隧道已经在跑就按成功接上（用 status 里的 pid / Clash API / since / DNS 状态），只有确认没起来才报 `timeout`。2026-11-11 真机就是「界面报失败、隧道其实已经起来」：用户看到的结论与事实相反。
 - **超时必须可区分**：调用方拿到的是一条明确的 `timeout`，不是「回复解析失败」这种含混结果（§4.4）。
 - **服务端超时要回滚**：`start` 若在 `TUN_REPLY_DEADLINE_START` 内没能把回复写完（客户端此时已断开），必须停掉已经 spawn 的进程并记 `last_error`。**不得**留下一个客户端不知道存在的 TUN。
-- **超时不重试**：超时后不自动重发。重试由用户点「重试」触发，避免在服务卡死时反复 spawn。
-- 这些值都是契约常量，**除 `TUN_REPLY_DEADLINE_START` 外两端同一个数**（macOS 90 s / Windows 30 s，Windows 侧另行评估），测试按这组值写。改值只改常量，不改变上面几条规则。
+- **超时不重试**：超时后不自动重发。重试由用户点「重试」触发，避免在服务卡死时反复 spawn。**唯一豁免**：§4.4 的注册自愈——当 `start` 没拿到回复、紧随的 `status` 探测也确认通道不可达，且完成**一次**注册修复后，允许重发一次原请求（最多一次、不循环）。这不是业务重试，而是修复基础设施后的首次请求，与 §4.4 的 `helper_unavailable` 判定一致。
+- 这些值都是契约常量，**除 `TUN_REPLY_DEADLINE_START` 与 `HELPER_PROBE_DEADLINE` 外两端同一个数**（`TUN_REPLY_DEADLINE_START`：macOS 90 s / Windows 30 s，Windows 侧另行评估；`HELPER_PROBE_DEADLINE` 只有 macOS 有连接前预检，Windows 无此步骤）。改值只改常量，不改变上面几条规则。
 
 ---
 
@@ -265,7 +266,7 @@ type TunError = {
 | `details.reason` | 由哪些 wire 码 / 情况映射 | 界面行为（`tun-mode.md` §8） |
 |---|---|---|
 | `tun_denied` | `ensure_available` 时用户拒绝（不在 wire 层产生）；或 `HelperStatus::requires_approval`——已注册、用户还没在「登录项与扩展」里批准（macOS 的中间态）。两者同一理由，**文案必须不同**：前者是「你拒绝了」，后者是「需要你允许后台助手」 | 说清原因，下次连接再次请求；卡片只有「重试」 |
-| `helper_missing` | `ensure_available` 注册/安装失败（不在 wire 层产生）；本地码 `peer_unverified` 与本地码 `helper_missing`（服务在两查之间消失，§4.4）也归到这里 | 文案说清是安装问题、不是网络问题 |
+| `helper_missing` | `ensure_available` 注册/安装失败（不在 wire 层产生）；本地码 `peer_unverified`、本地码 `helper_missing`（服务在两查之间消失，§4.4）与本地码 `helper_unavailable`（注册还在但 launchd 起不来助手，§4.4）也归到这里 | 文案说清是安装问题、不是网络问题 |
 | `tun_start_failed` | `bad_request` / `config_*` / `rule_set_missing` / `runtime_missing` / `tun_start_failed` / `internal` | 显示具体原因 + 重试 |
 | `unsupported_platform` | `availability` = `unsupported` | 明确说这个平台还不行，不说网络故障 |
 
@@ -273,7 +274,7 @@ type TunError = {
 
 ### 4.4 本地错误（不跨线）
 
-还有四类错误是**界面进程自己产生的**，不从特权侧返回，因此不是 wire 码。它们放在 `details.local_code`，**不得**混进 `details.wire_code`：
+还有五类错误是**界面进程自己产生的**，不从特权侧返回，因此不是 wire 码。它们放在 `details.local_code`，**不得**混进 `details.wire_code`：
 
 | `local_code` | 何时 | 映射到 UI 理由 |
 |---|---|---|
@@ -281,10 +282,13 @@ type TunError = {
 | `peer_unverified` | 连上之后发现对端不是我们的服务：Windows 的 PID 与 SCM 不一致，或服务根本没在运行 | `helper_missing` |
 | `helper_missing` | **竞态**：`availability` 判定就绪之后、真正 `call` 之前，服务被卸载或停止。Windows 的 `IpcError::HelperMissing` 正是这个场景。**不是** `transport_error`——连接从未建立，谈不上中断 | `helper_missing` |
 | `transport_error` | 管道断开、帧长度非法、XPC 中断、回复解析失败 | `tun_start_failed` |
+| `helper_unavailable` | **注册损坏**：`SMAppService.status()` 仍是 `enabled`，但 launchd 的 job 不存在或起不来（典型是 bundle 被覆盖安装后旧注册指向失效路径 `state = spawn failed`，或手动 `launchctl bootout` 后 BTM 记录残留、XPC 回 `Connection invalid`）。`start` 没拿到回复、紧随的 `status` 探测也拿不到时，调用方先尝试重新 `register`，失败再「注销 → 重新注册」，随后重试一次；仍失败才报这个码，文案要求重启系统或重装 | `helper_missing` |
 
 `peer_unverified` 的 `message` 只说「服务没有正常启动」，**不说**发现了一个可疑进程——详细原因进日志，避免把探测结果回显给可能已经占了管道的进程。
 
 `local_code` 与 UI 理由**同名不算冲突**：`helper_missing` 在两层都出现，但落在不同键上（`details.local_code` vs `details.reason`）。读的人只需记住：`local_code` 说的是「哪一步失败的」，`reason` 说的是「界面该显示哪一类」。
+
+**macOS 的连接前预检探针**（`ensure_available`，契约常量 `HELPER_PROBE_DEADLINE = 3 s`）：注册状态为 `enabled` 时，客户端先发一次 `status` 探测；只有确认通道不可达才修复注册，避免等到 `start` 超时才暴露 `enabled` 注册与 launchd job 不一致。它与 `TUN_REPLY_DEADLINE_CONTROL`（10 s）不冲突：探针只回答「助手是否活着」，不等任何业务回复，所以用更短的期限；正常 `status` / `stop` / `restart` 请求仍按 10 s 契约期限。探针超时但 `launchctl print` 的 job state 仍为 `running` 时按「助手在忙」处理，不修复注册；`launchctl` 自身读不到（超时/不可用）时保守处理，也不据此判损坏。同一连接内的重复 `ensure_available` 在 1 s 窗口内复用上一次结论，不重复 probe/repair。修复后系统要求重新授权时按 `tun_denied` 处理——真机验收两条都算通过：修复后直接成功，或修复后进入授权引导。
 
 **绝不降级成系统代理**：以上任何一条都不允许调用 `proxy.enable()`（`tun-mode.md` §8）。这条是 B5-04 的验收点。
 
@@ -495,6 +499,17 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 macOS 侧没有 R1 / R2：XPC 的对端校验由 libxpc 基于连接上的审计令牌完成，不读路径、不依赖磁盘状态；签名有效性由系统在加载时判定。这也是 §6 第 3 项「机制不同」的实际含义——Windows 自己实现的那一侧，把 macOS 由系统兜住的保证接管过来，也就接管了它的边界。
 
 ## 10. 变更记录
+
+### 1.9.1（2026-12-03，本地码补 `helper_unavailable`）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §4.4 新增本地码 `helper_unavailable`：注册仍在（`status` = enabled）但 launchd 的 job 不存在或起不来（覆盖安装后旧注册指向失效路径，`state = spawn failed`；或手动 `launchctl bootout` 后 BTM 记录残留、XPC 回 `Connection invalid`）。`start` 没回复且 `status` 探测也没回复时，调用方先尝试重新 `register`，失败再「注销 → 重新注册」，随后重试一次，仍失败才返回该码 | 补充 | 2026-12-03 真机：veyl-cli TUN 连接超时 / 0.5s `helper_missing`（`Connection invalid`），`SMAppService.status()` 仍为 enabled |
+| 2 | §4.3 注明该本地码映射 UI 理由 `helper_missing`，文案要求「重启系统或重装」，不提示换节点 | 澄清 | 同上 |
+| 3 | §1.3「超时不重试」增加唯一豁免：注册自愈完成一次修复后允许重发一次原请求（不循环，不是业务重试） | 澄清 | 同上 |
+| 4 | §4.4 补充 macOS 连接前 3 s 预检探针（`HELPER_PROBE_DEADLINE`）：与 `TUN_REPLY_DEADLINE_CONTROL`（10 s）互不冲突；job state=running 时按「助手在忙」处理 | 补充 | 同上 |
+| 5 | §1.3 表加入 `HELPER_PROBE_DEADLINE`（3 s，仅 macOS）；§4.4 补充 1 s 复用窗口、launchctl 读不到时保守处理、修复后进授权引导也算通过 | 补充 | 同上 |
+| 6 | 本文件版本升到 `1.9.1` | 元数据 | — |
 
 ### 1.9.0（2026-12-02，Windows 通道鉴权改为安装时钉住客户端哈希）
 

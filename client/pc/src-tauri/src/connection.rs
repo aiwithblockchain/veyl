@@ -17,6 +17,7 @@ use crate::proxy::ProxyController;
 use crate::proxy_runtime::RuntimeProcess;
 use crate::speed::{self, Traffic};
 use veyl_tun::backend::TunErrorCode;
+use veyl_tun::privilege::{open_login_items, HelperStatus};
 use veyl_tun::session::{TunLaunchMeta, TunSession, TunState};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -612,7 +613,7 @@ impl ConnectionManager {
         raw: &str,
         started_at: Instant,
     ) -> AppResult<ConnectionSnapshot> {
-        // 装配 + 预检；任何一步失败都不去碰 helper。
+        // 先做本地装配与配置预检：坏配置不碰 helper，也不进入授权流程。
         let prepared = (|| -> AppResult<(String, Option<String>, assemble::ScopePlan)> {
             let config = assemble::parse(raw)?;
             let assembled = assemble::assemble(
@@ -648,6 +649,67 @@ impl ConnectionManager {
             }
         };
 
+        // 授权前置：系统没允许后台助手就不进入 start，也不把界面切成「连接中」。
+        // `ensure_available` 的顺序是 status → 必要时 register → 待批准时打开登录项
+        // 并返回 tun_denied；只有 Enabled 才继续。Enabled 时它还会做一次 3 秒
+        // XPC 预检，注册与 launchd 不一致就先修复一次。
+        {
+            let session = self.session.clone();
+            let ready =
+                tauri::async_runtime::spawn_blocking(move || session.backend().ensure_available())
+                    .await
+                    .map_err(|error| AppError::internal(format!("授权检查线程异常：{error}")))?;
+            match ready {
+                // 只有系统明确放行（Enabled）才继续。
+                Ok(status) if status.is_ready() => {}
+                Ok(status) => {
+                    let awaiting = status == HelperStatus::RequiresApproval;
+                    let (code, message, reason, error_code) = if awaiting {
+                        // 竞态下 `ensure_available` 可能只回了状态而没打开设置，
+                        // 这里补一次；其余未就绪状态没有可让用户操作的动作。
+                        open_login_items();
+                        (
+                            "TUN_DENIED",
+                            approval_message(),
+                            "后台助手还没有被系统允许。",
+                            TunErrorCode::TunDenied,
+                        )
+                    } else {
+                        (
+                            "HELPER_MISSING",
+                            "后台助手还没有就绪，请重试；仍然不行就重新安装应用。".to_string(),
+                            "后台助手还没有就绪。",
+                            TunErrorCode::HelperMissing,
+                        )
+                    };
+                    return Err(self.fail_with(
+                        "连接",
+                        code,
+                        message,
+                        reason,
+                        hint_for(error_code),
+                    ));
+                }
+                Err(error) => {
+                    // detail 只进日志；reason 给人看，不把结构化诊断甩到界面。
+                    if let Some(detail) = &error.detail {
+                        log::warn!("TUN 授权前置诊断：{detail}");
+                    }
+                    let (code, message) = match error.code {
+                        TunErrorCode::TunDenied => ("TUN_DENIED", approval_message()),
+                        other => (tun_code(other), error.message.clone()),
+                    };
+                    return Err(self.fail_with(
+                        "连接",
+                        code,
+                        message,
+                        user_reason(error.code),
+                        hint_for(error.code),
+                    ));
+                }
+            }
+        }
+
         {
             let mut inner = self.inner.lock().unwrap();
             inner.active_mode = Some(ConnectMode::Tun);
@@ -681,15 +743,16 @@ impl ConnectionManager {
         let reply = match started {
             Ok(reply) => reply,
             Err(error) => {
+                // detail 是结构化诊断（local_code / launchd_state 等），只进日志，
+                // 不当作给人看的 reason——界面会把 reason 原样显示出来。
+                if let Some(detail) = &error.detail {
+                    log::warn!("TUN start 诊断：{detail}");
+                }
                 return Err(self.fail_with(
                     "连接",
                     tun_code(error.code),
                     error.message.clone(),
-                    error
-                        .detail
-                        .as_ref()
-                        .map(|detail| detail.to_string())
-                        .unwrap_or_default(),
+                    user_reason(error.code),
                     hint_for(error.code),
                 ));
             }
@@ -1692,6 +1755,8 @@ fn tun_code(code: TunErrorCode) -> &'static str {
         TunErrorCode::TunStartFailed => "TUN_START_FAILED",
         TunErrorCode::TunDenied => "TUN_DENIED",
         TunErrorCode::HelperMissing => "HELPER_MISSING",
+        TunErrorCode::HelperInstallFailed => "HELPER_INSTALL_FAILED",
+        TunErrorCode::HelperUnavailable => "HELPER_UNAVAILABLE",
         _ => "TUN_ERROR",
     }
 }
@@ -1708,6 +1773,8 @@ fn code_static(code: &str) -> &'static str {
         "TUN_START_FAILED" => "TUN_START_FAILED",
         "TUN_DENIED" => "TUN_DENIED",
         "HELPER_MISSING" => "HELPER_MISSING",
+        "HELPER_INSTALL_FAILED" => "HELPER_INSTALL_FAILED",
+        "HELPER_UNAVAILABLE" => "HELPER_UNAVAILABLE",
         "TUN_EXITED" => "TUN_EXITED",
         "READY_TIMEOUT" => "READY_TIMEOUT",
         "NOT_RUNNING" => "NOT_RUNNING",
@@ -1727,10 +1794,47 @@ fn code_static(code: &str) -> &'static str {
     }
 }
 
+/// 待批准时给人看的下一步。App 名取 identity 注入值，不写死。
+fn approval_message() -> String {
+    format!(
+        "请在「系统设置 › 登录项与扩展」允许 {} 的后台助手，然后回来点连接",
+        veyl_tun::identity::app_display_name()
+    )
+}
+
+/// 给人看的失败原因。错误码供界面分支，这句话供人读——两条失败路径
+/// （授权前置与 start）共用同一套文案，不把 `helper_missing` 这类码当句子显示。
+fn user_reason(code: TunErrorCode) -> &'static str {
+    match code {
+        TunErrorCode::TunDenied => "后台助手还没有被系统允许。",
+        TunErrorCode::HelperMissing => "系统里找不到可用的后台助手。",
+        TunErrorCode::HelperInstallFailed => {
+            "后台助手没有安装成功，这是安装或签名问题，不是网络问题。"
+        }
+        TunErrorCode::HelperUnavailable => "后台助手的注册与系统状态不一致，已尝试修复。",
+        TunErrorCode::PeerUnverified => "后台助手的身份校验没有通过，请重新安装应用。",
+        TunErrorCode::UnsupportedPlatform => "这个平台还不能接管全部流量。",
+        TunErrorCode::Cancelled => "这次连接已经结束了。",
+        TunErrorCode::Timeout => "后台助手没有在限定时间内回复。",
+        TunErrorCode::TransportError => "和后台助手的连接中断了。",
+        TunErrorCode::BadRequest
+        | TunErrorCode::ConfigInvalid
+        | TunErrorCode::ConfigForbidden
+        | TunErrorCode::ConfigTooLarge => "这条配置被后台助手拒绝了。",
+        TunErrorCode::RuleSetMissing | TunErrorCode::RuntimeMissing => {
+            "随包的运行时或规则缺失，安装包不完整。"
+        }
+        TunErrorCode::TunStartFailed => "隧道没有启动成功。",
+        TunErrorCode::Internal => "后台助手返回了意外的结果。",
+    }
+}
+
 fn hint_for(code: TunErrorCode) -> &'static str {
     match code {
         TunErrorCode::TunDenied => "到「系统设置 → 通用 → 登录项」里允许本应用的后台项，然后再连一次。",
         TunErrorCode::HelperMissing => "重新安装应用；仍然不行就重启一次系统。",
+        // 注册还在但 launchd 起不来助手：已自动尝试重新注册，换节点救不了。
+        TunErrorCode::HelperUnavailable => "重新安装应用；仍然不行就重启一次系统。",
         TunErrorCode::RuntimeMissing | TunErrorCode::RuleSetMissing => "重新安装完整安装包。",
         // 装的东西不对：对端签名没验过、助手没装成，和上面同一类，换节点救不了。
         TunErrorCode::PeerUnverified | TunErrorCode::HelperInstallFailed => {
@@ -1836,6 +1940,10 @@ mod tests {
 
     struct FakeBackend {
         reply: Mutex<Result<StartReply, TunError>>,
+        /// 授权前置的返回值：默认 Enabled；用例可改成待批准 / 安装失败 / 不可用。
+        ensure: Mutex<Result<HelperStatus, TunError>>,
+        /// `start` 被调用的次数：授权前置失败时必须保持 0。
+        starts: AtomicUsize,
         stops: AtomicUsize,
         restores: AtomicUsize,
         running: AtomicBool,
@@ -1849,6 +1957,8 @@ mod tests {
         fn new(reply: Result<StartReply, TunError>) -> Arc<Self> {
             Arc::new(Self {
                 reply: Mutex::new(reply),
+                ensure: Mutex::new(Ok(HelperStatus::Enabled)),
+                starts: AtomicUsize::new(0),
                 stops: AtomicUsize::new(0),
                 restores: AtomicUsize::new(0),
                 running: AtomicBool::new(false),
@@ -1864,10 +1974,11 @@ mod tests {
         }
 
         fn ensure_available(&self) -> Result<HelperStatus, TunError> {
-            Ok(HelperStatus::Enabled)
+            self.ensure.lock().unwrap().clone()
         }
 
         fn start(&self, _config: &str) -> Result<StartReply, TunError> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
             let reply = self.reply.lock().unwrap().clone();
             if reply.is_ok() {
                 self.running.store(true, Ordering::SeqCst);
@@ -2143,6 +2254,138 @@ mod tests {
         assert!(matches!(snapshot.state, ConnectionState::Connected { pid: 4242, .. }));
         assert!(snapshot.uptime_seconds.is_some());
         assert_eq!(backend.stops.load(Ordering::SeqCst), 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // 连接前的授权前置
+    // -----------------------------------------------------------------------
+
+    /// 待批准：不进 start，回 TUN_DENIED（界面已有权限引导分支），
+    /// reason 是给人看的话而不是结构化 detail。
+    #[tokio::test]
+    async fn approval_required_never_reaches_start() {
+        crate::tun_identity::install();
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        *backend.ensure.lock().unwrap() = Err(TunError::new(
+            TunErrorCode::TunDenied,
+            "需要在系统设置里允许后台助手",
+        ));
+        let manager = manager(backend.clone(), &clash);
+
+        let error = manager.connect(&profile(), &raw_config()).await.unwrap_err();
+        assert_eq!(error.code, "TUN_DENIED");
+        assert!(error.message.contains("veyl-cli"), "{}", error.message);
+        assert!(error.message.contains("回来点连接"), "{}", error.message);
+        assert_eq!(error.reason, "后台助手还没有被系统允许。");
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0, "不能进入 start");
+    }
+
+    /// 授权失败时不能先 emit 一个 Connecting 再改成 Failed：界面不该闪一下
+    /// 「连接中」。本地装配/预检失败同理。
+    #[tokio::test]
+    async fn approval_failure_never_emits_connecting() {
+        crate::tun_identity::install();
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        *backend.ensure.lock().unwrap() =
+            Err(TunError::new(TunErrorCode::TunDenied, "等待允许"));
+        let manager = manager(backend.clone(), &clash);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        manager.set_observer(Arc::new(move |snapshot| {
+            sink.lock().unwrap().push(snapshot.state.clone());
+        }));
+
+        let _ = manager.connect(&profile(), &raw_config()).await;
+        let states = seen.lock().unwrap();
+        assert!(
+            states
+                .iter()
+                .all(|state| !matches!(state, ConnectionState::Connecting { .. })),
+            "授权失败不该发布 Connecting：{states:?}"
+        );
+        assert!(states
+            .iter()
+            .any(|state| matches!(state, ConnectionState::Failed { .. })));
+    }
+
+    /// 注册后状态又回到待批准（竞态）：同样不进入 start。
+    #[tokio::test]
+    async fn a_status_that_is_not_enabled_never_reaches_start() {
+        crate::tun_identity::install();
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        *backend.ensure.lock().unwrap() = Ok(HelperStatus::RequiresApproval);
+        let manager = manager(backend.clone(), &clash);
+
+        let error = manager.connect(&profile(), &raw_config()).await.unwrap_err();
+        assert_eq!(error.code, "TUN_DENIED");
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+    }
+
+    /// 没注册 → 注册成功（Enabled）后才发 start。
+    #[tokio::test]
+    async fn registration_then_enabled_reaches_start() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        // 默认 ensure 返回 Enabled，等价于「注册后拿到 Enabled」。
+        let manager = manager(backend.clone(), &clash);
+
+        let snapshot = manager.connect(&profile(), &raw_config()).await.unwrap();
+        assert!(matches!(snapshot.state, ConnectionState::Connected { pid: 4242, .. }));
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+    }
+
+    /// 注册 EPERM：报安装失败，不是超时，也不进入 start。
+    #[tokio::test]
+    async fn a_failed_registration_reports_install_failure() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        *backend.ensure.lock().unwrap() = Err(TunError::new(
+            TunErrorCode::HelperInstallFailed,
+            "安装后台助手失败",
+        )
+        .with_detail(serde_json::json!({ "local_code": "helper_install_failed" })));
+        let manager = manager(backend.clone(), &clash);
+
+        let error = manager.connect(&profile(), &raw_config()).await.unwrap_err();
+        assert_eq!(error.code, "HELPER_INSTALL_FAILED");
+        assert!(
+            !error.reason.contains("local_code"),
+            "detail 只进日志：{}",
+            error.reason
+        );
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+    }
+
+    /// Enabled 但 XPC 不可达：预检修复成功后照常 start。
+    #[tokio::test]
+    async fn a_repaired_helper_reaches_start() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        // repair 成功后 `ensure_available` 仍返回 Enabled。
+        *backend.ensure.lock().unwrap() = Ok(HelperStatus::Enabled);
+        let manager = manager(backend.clone(), &clash);
+
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+    }
+
+    /// Enabled 但修复也失败（helper_unavailable）：不进入 start。
+    #[tokio::test]
+    async fn a_helper_that_stays_unavailable_never_reaches_start() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        *backend.ensure.lock().unwrap() = Err(TunError::new(
+            TunErrorCode::HelperUnavailable,
+            "后台助手注册与系统状态不一致",
+        ));
+        let manager = manager(backend.clone(), &clash);
+
+        let error = manager.connect(&profile(), &raw_config()).await.unwrap_err();
+        assert_eq!(error.code, "HELPER_UNAVAILABLE");
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
     }
 
     /// 带分流规则的配置：让智能/全局有东西可切。
@@ -2754,7 +2997,7 @@ mod tests {
     /// 提示要落在用户真能做的动作上：装的东西不对就别让人去换节点，配置本身被拒就
     /// 别让人反复重试——那两类的兜底话术是误导，不是「不够具体」。
     ///
-    /// 十六个变体每个都走一遍：`hint_for` 已经列全（没有 `_`），所以漏掉哪个这里
+    /// 十七个变体每个都走一遍：`hint_for` 已经列全（没有 `_`），所以漏掉哪个这里
     /// 不会当场报错，但少了它就等于没钉住那一类。
     #[test]
     fn hints_match_what_the_user_can_actually_do() {
@@ -2765,6 +3008,7 @@ mod tests {
             TunErrorCode::PeerUnverified,
             TunErrorCode::HelperInstallFailed,
             TunErrorCode::HelperMissing,
+            TunErrorCode::HelperUnavailable,
             TunErrorCode::RuntimeMissing,
             TunErrorCode::RuleSetMissing,
         ] {

@@ -1520,9 +1520,10 @@ fn tun_error_details(error: &crate::tun::backend::TunError) -> Value {
         .and_then(|code| code.as_str())
         .map(str::to_string)
         .or_else(|| match error.code {
-            TunErrorCode::Timeout | TunErrorCode::PeerUnverified | TunErrorCode::TransportError => {
-                Some(error.code.as_str().to_string())
-            }
+            TunErrorCode::Timeout
+            | TunErrorCode::PeerUnverified
+            | TunErrorCode::TransportError
+            | TunErrorCode::HelperUnavailable => Some(error.code.as_str().to_string()),
             _ => None,
         });
     json!({
@@ -1532,6 +1533,7 @@ fn tun_error_details(error: &crate::tun::backend::TunError) -> Value {
             TunErrorCode::TunDenied
                 | TunErrorCode::HelperMissing
                 | TunErrorCode::HelperInstallFailed
+                | TunErrorCode::HelperUnavailable
         ),
         "wire_code": if error.code.is_wire() { Some(error.code.as_str()) } else { None },
         "local_code": local_code,
@@ -2034,6 +2036,7 @@ fn tun_error_code(error: &crate::tun::backend::TunError) -> &'static str {
         TunErrorCode::TunDenied => "tun_denied",
         TunErrorCode::HelperMissing
         | TunErrorCode::HelperInstallFailed
+        | TunErrorCode::HelperUnavailable
         | TunErrorCode::UnsupportedPlatform => "helper_missing",
         _ => "tun_start_failed",
     }
@@ -19222,6 +19225,7 @@ mod tun_error_details_tests {
             (TunErrorCode::TunDenied, "tun_denied"),
             (TunErrorCode::HelperMissing, "helper_missing"),
             (TunErrorCode::HelperInstallFailed, "helper_missing"),
+            (TunErrorCode::HelperUnavailable, "helper_missing"),
             (TunErrorCode::ConfigForbidden, "tun_start_failed"),
             (TunErrorCode::Timeout, "tun_start_failed"),
             (TunErrorCode::PeerUnverified, "helper_missing"),
@@ -19261,6 +19265,22 @@ mod tun_error_details_tests {
         let error = TunError::new(TunErrorCode::HelperInstallFailed, "x");
         assert_eq!(tun_error_code(&error), "helper_missing");
         assert_eq!(tun_error_details(&error)["reason"], "helper_missing");
+    }
+
+    /// 注册损坏（helper_unavailable）也属于权限/安装线：顶层码归 helper_missing，
+    /// details 里保留自己的 local_code，不能被分类成 tun_start_failed。
+    #[test]
+    fn registration_damage_is_a_helper_problem_not_a_start_failure() {
+        let error = TunError::new(TunErrorCode::HelperUnavailable, "x").with_detail(json!({
+            "local_code": "helper_unavailable",
+            "launchd_state": "spawn failed",
+        }));
+        assert_eq!(tun_error_code(&error), "helper_missing");
+        let details = tun_error_details(&error);
+        assert_eq!(details["reason"], "helper_missing");
+        assert_eq!(details["permission_problem"], true);
+        assert_eq!(details["local_code"], "helper_unavailable");
+        assert!(details["wire_code"].is_null());
     }
 
     /// 契约 1.0.6：调用竞态下的 helper_missing 带 local_code，

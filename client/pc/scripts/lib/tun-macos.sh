@@ -29,20 +29,39 @@ cli_cert_team() {
 }
 
 # 选一把 Team 对得上的证书；没有就返回空串（后面退回 ad-hoc，并明确警告）。
+#
+# 两轮：先认 `Developer ID Application`（公证只收这一类，且用户默认跑的构建
+# 就应该能真机连 TUN），找不到再退到同 Team 的其它证书（如 Apple Development）。
+# 本机可能同时装着别的公司的 Developer ID，所以 Team 必须由 OU 判定。
 cli_signing_identity() {
   if [ -n "${VEYL_CLI_SIGN_IDENTITY:-}" ]; then
     printf '%s' "$VEYL_CLI_SIGN_IDENTITY"
     return 0
   fi
-  local name
+  local name names
+  names="$(security find-identity -v -p codesigning 2>/dev/null |
+    sed -n 's/^ *[0-9]*) [0-9A-F]\{40\} "\(.*\)"$/\1/p')"
+
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    case "$name" in
+      "Developer ID Application: "*)
+        if [ "$(cli_cert_team "$name")" = "$CLI_TEAM_ID" ]; then
+          printf '%s' "$name"
+          return 0
+        fi
+        ;;
+    esac
+  done <<<"$names"
+
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     if [ "$(cli_cert_team "$name")" = "$CLI_TEAM_ID" ]; then
       printf '%s' "$name"
       return 0
     fi
-  done < <(security find-identity -v -p codesigning 2>/dev/null |
-    sed -n 's/^ *[0-9]*) [0-9A-F]\{40\} "\(.*\)"$/\1/p')
+  done <<<"$names"
+
   printf ''
 }
 

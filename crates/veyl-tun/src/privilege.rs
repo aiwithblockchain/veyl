@@ -81,6 +81,13 @@ pub trait Registration: Send + Sync {
     fn ensure_registered(&self) -> Result<(), PrivilegeError>;
     /// 卸载路径专用。
     fn unregister(&self) -> Result<(), PrivilegeError>;
+    /// 修复注册：用于「注册表说 Enabled，但实际通道连不上」的不一致。
+    ///
+    /// 默认实现是「注销 → 确保注册」，适用于注册状态可信的平台；macOS 会覆盖，
+    /// 因为 `.enabled` 与 launchd 是否有 job 并不总是一致。
+    fn repair_registration(&self) -> Result<(), PrivilegeError> {
+        self.unregister().and_then(|()| self.ensure_registered())
+    }
 }
 
 pub fn select() -> Arc<dyn Registration> {

@@ -95,11 +95,53 @@ impl Registration for SmAppService {
             }
         }
     }
+
+    fn repair_registration(&self) -> Result<(), PrivilegeError> {
+        // 两个连接同时自愈时，并发 unregister/register 会互相踩（把一个刚
+        // 注册好的服务又注销掉）。进程内串行化即可：注册是全局系统状态。
+        let _guard = REPAIR_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(service) = service() else {
+            return Err(PrivilegeError::new(
+                ERR_HELPER_MISSING,
+                "这台机器上的系统版本不支持后台助手，无法接管全部流量",
+            )
+            .with_detail("SMAppService 需要 macOS 13 或更高"));
+        };
+
+        let register = || {
+            unsafe { service.registerAndReturnError() }
+                .map_err(|error| error.localizedDescription().to_string())
+        };
+        let unregister = || {
+            unsafe { service.unregisterAndReturnError() }
+                .map_err(|error| error.localizedDescription().to_string())
+        };
+        repair_registration_with(
+            map_status(unsafe { service.status() }),
+            register,
+            unregister,
+            || map_status(unsafe { service.status() }),
+            open_login_items,
+        )
+    }
 }
 
-fn denied(message: &str) -> PrivilegeError {
+fn denied(message: impl Into<String>) -> PrivilegeError {
     PrivilegeError::new(ERR_TUN_DENIED, message)
 }
+
+/// 待批准时的人话。App 显示名由 identity 注入，主 App 与 veyl-cli 各自取自己的名字。
+fn approval_message() -> String {
+    format!(
+        "需要在「系统设置 › 登录项与扩展」里允许 {} 的后台助手",
+        crate::identity::app_display_name()
+    )
+}
+
+/// 进程内串行化注册修复：两个并发自愈同时 unregister/register 会互相踩。
+static REPAIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 注册分支的判定逻辑，与 Objective-C 运行时隔开，便于直接用伪造状态覆盖。
 ///
@@ -120,9 +162,7 @@ fn ensure_registered_with(
         HelperStatus::Enabled => Ok(()),
         HelperStatus::RequiresApproval => {
             open_settings();
-            Err(denied(
-                "需要你在「系统设置 › 登录项与扩展」里允许 Veyl 的后台助手",
-            ))
+            Err(denied(approval_message()))
         }
         HelperStatus::NotRegistered | HelperStatus::NotFound => {
             // 注册本身可能直接抛出，也可能注册成功但停在 RequiresApproval。
@@ -133,27 +173,73 @@ fn ensure_registered_with(
                 )
                 .with_detail(detail));
             }
-            match recheck() {
-                HelperStatus::Enabled => Ok(()),
-                HelperStatus::RequiresApproval => {
-                    open_settings();
-                    Err(denied(
-                        "需要在「系统设置 › 登录项与扩展」里允许 Veyl 的后台助手",
-                    ))
-                }
-                // 注册返回成功但状态还是没变：系统拒绝了这份 plist（位置、
-                // BundleProgram、签名），这仍然是安装问题，要带上当时的状态。
-                other => Err(PrivilegeError::new(
-                    ERR_HELPER_INSTALL_FAILED,
-                    "后台助手安装后仍然不可用",
-                )
-                .with_detail(format!("注册后状态：{}", other.as_str()))),
-            }
+            after_registration(recheck(), open_settings)
         }
         HelperStatus::Unsupported => Err(PrivilegeError::new(
             ERR_HELPER_MISSING,
             "这台机器上的系统版本不支持后台助手",
         )),
+    }
+}
+
+/// 注册动作返回成功后，按重读到的状态决定下一步。
+fn after_registration(
+    status: HelperStatus,
+    open_settings: impl FnOnce(),
+) -> Result<(), PrivilegeError> {
+    match status {
+        HelperStatus::Enabled => Ok(()),
+        HelperStatus::RequiresApproval => {
+            open_settings();
+            Err(denied(approval_message()))
+        }
+        // 注册返回成功但状态还是没变：系统拒绝了这份 plist（位置、
+        // BundleProgram、签名），这仍然是安装问题，要带上当时的状态。
+        other => Err(PrivilegeError::new(
+            ERR_HELPER_INSTALL_FAILED,
+            "后台助手安装后仍然不可用",
+        )
+        .with_detail(format!("注册后状态：{}", other.as_str()))),
+    }
+}
+
+/// 「注册表说 Enabled，实际通道却连不上」时的修复。
+///
+/// 真机证据（2026-12-03）：`sudo launchctl bootout system/<label>` 之后，
+/// launchd 里已经没有 job（`launchctl print` 查不到），但 `sfltool dumpbtm`
+/// 与 `SMAppService.status()` 仍报 enabled。此时 `ensure_registered()` 直接
+/// 放过，XPC 连接被拒（Connection invalid）。
+///
+/// 所以 `Enabled` 分支不能只依赖 `ensure_registered`：
+/// 1. 先试一次 `register()`——某些不一致状态下它会重建 job；
+/// 2. 失败则 `unregister()` → `register()`。注销报错**不拦**后续注册：
+///    job 本来就不存在，注销失败很可能是同一个不一致造成的。
+///
+/// 非 `Enabled` 的状态与 `ensure_registered_with` 完全一致（含待批准时打开设置）。
+fn repair_registration_with(
+    initial: HelperStatus,
+    register: impl Fn() -> Result<(), String>,
+    unregister: impl Fn() -> Result<(), String>,
+    recheck: impl Fn() -> HelperStatus,
+    open_settings: impl FnOnce(),
+) -> Result<(), PrivilegeError> {
+    if initial != HelperStatus::Enabled {
+        return ensure_registered_with(initial, register, recheck, open_settings);
+    }
+
+    if register().is_ok() {
+        return after_registration(recheck(), open_settings);
+    }
+    if let Err(detail) = unregister() {
+        log::debug!("修复注册时注销报错（继续尝试注册）：{detail}");
+    }
+    match register() {
+        Ok(()) => after_registration(recheck(), open_settings),
+        Err(detail) => Err(PrivilegeError::new(
+            ERR_HELPER_INSTALL_FAILED,
+            "修复后台助手注册失败",
+        )
+        .with_detail(detail)),
     }
 }
 
@@ -309,6 +395,114 @@ mod tests {
             || panic!("已启用时不该打开登录项"),
         )
         .is_ok());
+    }
+
+    // -----------------------------------------------------------------------
+    // 注册与系统状态不一致时的修复
+    // -----------------------------------------------------------------------
+
+    /// Enabled 分支先试 register：某些不一致状态下它会直接把 job 建回来。
+    #[test]
+    fn a_mismatched_enabled_status_is_repaired_by_registering_first() {
+        let registered = Cell::new(0);
+        let unregistered = Cell::new(0);
+        let result = repair_registration_with(
+            HelperStatus::Enabled,
+            || {
+                registered.set(registered.get() + 1);
+                Ok(())
+            },
+            || {
+                unregistered.set(unregistered.get() + 1);
+                Ok(())
+            },
+            || HelperStatus::Enabled,
+            || panic!("修复成功不该打开登录项"),
+        );
+        assert!(result.is_ok());
+        assert_eq!(registered.get(), 1);
+        assert_eq!(unregistered.get(), 0, "register 成功时不必注销");
+    }
+
+    /// register 报「已注册」时退回注销 + 注册（真机 bootout 后的不一致）。
+    #[test]
+    fn a_register_that_fails_falls_back_to_unregister_then_register() {
+        let registered = Cell::new(0);
+        let unregistered = Cell::new(0);
+        let result = repair_registration_with(
+            HelperStatus::Enabled,
+            || {
+                registered.set(registered.get() + 1);
+                if registered.get() == 1 {
+                    Err("already registered".into())
+                } else {
+                    Ok(())
+                }
+            },
+            || {
+                unregistered.set(unregistered.get() + 1);
+                Ok(())
+            },
+            || HelperStatus::Enabled,
+            || {},
+        );
+        assert!(result.is_ok());
+        assert_eq!(registered.get(), 2);
+        assert_eq!(unregistered.get(), 1);
+    }
+
+    /// 注销也报错时不拦第二次注册：job 本来就不存在，注销失败是同一个不一致。
+    #[test]
+    fn a_failed_unregister_does_not_block_the_second_register() {
+        let registered = Cell::new(0);
+        let result = repair_registration_with(
+            HelperStatus::Enabled,
+            || {
+                registered.set(registered.get() + 1);
+                if registered.get() == 1 {
+                    Err("already registered".into())
+                } else {
+                    Ok(())
+                }
+            },
+            || Err("JobNotFound".into()),
+            || HelperStatus::Enabled,
+            || {},
+        );
+        assert!(result.is_ok());
+        assert_eq!(registered.get(), 2);
+    }
+
+    /// 两次注册都失败（例如 Apple Development 签名下的 EPERM）：安装失败，
+    /// 不能退化成超时，并保留系统给的原因。
+    #[test]
+    fn a_repair_that_never_registers_is_an_install_failure() {
+        let error = repair_registration_with(
+            HelperStatus::Enabled,
+            || Err("Operation not permitted".into()),
+            || Ok(()),
+            || panic!("注册失败后不该再读状态"),
+            || panic!("注册失败不该打开登录项"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ERR_HELPER_INSTALL_FAILED);
+        assert_eq!(error.detail.as_deref(), Some("Operation not permitted"));
+    }
+
+    /// 修复后停在待批准：和普通注册一样打开登录项，返回 `tun_denied`。
+    #[test]
+    fn a_repair_that_needs_approval_opens_login_items() {
+        let opened = Cell::new(false);
+        let error = repair_registration_with(
+            HelperStatus::Enabled,
+            || Ok(()),
+            || Ok(()),
+            || HelperStatus::RequiresApproval,
+            || opened.set(true),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ERR_TUN_DENIED);
+        assert!(opened.get());
     }
 
     #[test]

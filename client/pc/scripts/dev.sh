@@ -15,7 +15,8 @@
 #
 # 环境变量：
 #   VEYL_CLI_INSTALL_DIR    安装目录，默认 /Applications
-#   VEYL_CLI_SIGN_IDENTITY  签名证书名；不设则 ad-hoc 签名（仅本机可运行，TUN 连不上）
+#   VEYL_CLI_SIGN_IDENTITY  签名证书名；不设则自动选 Developer ID Application
+#                           （同 Team）；找不到才 ad-hoc（仅本机可运行，TUN 连不上）
 #   RUST_LOG                终端日志级别，debug 构建才生效（`debug` / `veyl=debug`）
 #
 # 前置：macOS、node/npm、cargo、Xcode Command Line Tools；
