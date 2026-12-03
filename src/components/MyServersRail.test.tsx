@@ -1,8 +1,19 @@
 /** @vitest-environment jsdom */
+// @ts-expect-error 测试跑在 Node 里；项目 tsconfig 只带浏览器类型（vite/client），没有 @types/node。
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MyServer, MyServerCatalog } from "../agent/bridge";
 import { MyServersRail } from "./MyServersRail";
+
+const css = readFileSync("src/styles/app.css", "utf8");
+
+function cssRule(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+  expect(match, `缺少规则 ${selector}`).not.toBeNull();
+  return match![1];
+}
 
 function server(over: Partial<MyServer> = {}): MyServer {
   return {
@@ -328,6 +339,7 @@ describe("进行中行的计时", () => {
 describe("左栏底部的在其它设备上使用", () => {
   function renderWithMobile(over: {
     showMobile?: boolean;
+    mobileSelected?: boolean;
     compact?: boolean;
     loading?: boolean;
     error?: string | null;
@@ -343,6 +355,7 @@ describe("左栏底部的在其它设备上使用", () => {
         compact={over.compact ?? false}
         disabled={over.disabled ?? false}
         showMobile={over.showMobile ?? true}
+        mobileSelected={over.mobileSelected ?? false}
         onMobile={over.onMobile}
         onSelect={() => {}}
         onNew={() => {}}
@@ -350,17 +363,36 @@ describe("左栏底部的在其它设备上使用", () => {
     );
   }
 
-  it("出现时是可点按钮，带 aria-haspopup，点击把触发行交给 App", () => {
+  it("出现时是可点按钮；入口不再有 dialog 语义", () => {
     const onMobile = vi.fn();
     const { container } = renderWithMobile({ onMobile });
 
     const row = container.querySelector<HTMLButtonElement>(".rail__action-row");
     expect(row).toBeTruthy();
-    expect(row?.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(row?.getAttribute("aria-haspopup")).toBeNull();
+    expect(row?.hasAttribute("aria-current")).toBe(false);
     expect(row?.textContent).toBe("在其它设备上使用");
     row?.click();
     expect(onMobile).toHaveBeenCalledTimes(1);
     expect(onMobile.mock.calls[0][0]).toBe(row);
+  });
+
+  it("导出页开着：入口行显示选中态（aria-current 与 is-active）", () => {
+    const { container } = renderWithMobile({
+      mobileSelected: true,
+      onMobile: () => {},
+    });
+    const row = container.querySelector<HTMLButtonElement>(".rail__action-row");
+    expect(row?.getAttribute("aria-current")).toBe("page");
+    expect(row?.className).toContain("is-active");
+  });
+
+  it("选中态有样式：与 .rail-server.is-active 同一套", () => {
+    const body = cssRule(".rail__action-row.is-active");
+    expect(body).toContain("background: var(--card)");
+    expect(body).toContain("box-shadow: inset 2px 0 var(--focus)");
+    expect(body).toContain("color: var(--ink)");
+    expect(body).toContain("font-weight: 600");
   });
 
   it("抽屉模式不出现：「新建节点」已在抽屉里", () => {

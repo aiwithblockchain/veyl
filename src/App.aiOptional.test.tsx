@@ -478,7 +478,7 @@ describe("未配置 AI 的动作入口", () => {
     expect(document.querySelector(".settings-assistant")).toBeNull();
   }, 15_000);
 
-  it("移动导出 › 问 AI 被拦：告警出现，取消后导出弹层仍开着", async () => {
+  it("移动导出 › 问 AI 被拦：告警出现，取消后导出页面仍开着", async () => {
     seedSkipped();
     signInForExport();
     render(<App />);
@@ -489,18 +489,18 @@ describe("未配置 AI 的动作入口", () => {
       await screen.findByRole("button", { name: "在其它设备上使用" }),
     );
 
-    const exportDialog = await screen.findByRole("dialog", {
+    const exportPage = await screen.findByRole("main", {
       name: "在其它设备上使用",
     });
     fireEvent.click(
-      within(exportDialog).getByRole("button", { name: "不会操作？问 AI" }),
+      within(exportPage).getByRole("button", { name: "不会操作？问 AI" }),
     );
 
     expect(
       await screen.findByRole("dialog", { name: "还没有配置 AI 服务" }),
     ).toBeTruthy();
-    // 被拦下：不关导出层。
-    expect(screen.getByRole("dialog", { name: "在其它设备上使用" })).toBeTruthy();
+    // 被拦下：不关导出页。
+    expect(screen.getByRole("main", { name: "在其它设备上使用" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     await waitFor(() =>
@@ -508,11 +508,11 @@ describe("未配置 AI 的动作入口", () => {
         screen.queryByRole("dialog", { name: "还没有配置 AI 服务" }),
       ).toBeNull(),
     );
-    expect(screen.getByRole("dialog", { name: "在其它设备上使用" })).toBeTruthy();
+    expect(screen.getByRole("main", { name: "在其它设备上使用" })).toBeTruthy();
     expect(vi.mocked(bridge.sendMessage)).not.toHaveBeenCalled();
   }, 15_000);
 
-  it("移动导出被拦：Esc 只关告警，导出层仍在", async () => {
+  it("移动导出被拦：Esc 只关告警，导出页面仍在", async () => {
     seedSkipped();
     signInForExport();
     render(<App />);
@@ -522,11 +522,11 @@ describe("未配置 AI 的动作入口", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "在其它设备上使用" }),
     );
-    const exportDialog = await screen.findByRole("dialog", {
+    const exportPage = await screen.findByRole("main", {
       name: "在其它设备上使用",
     });
     fireEvent.click(
-      within(exportDialog).getByRole("button", { name: "不会操作？问 AI" }),
+      within(exportPage).getByRole("button", { name: "不会操作？问 AI" }),
     );
     await screen.findByRole("dialog", { name: "还没有配置 AI 服务" });
 
@@ -536,7 +536,7 @@ describe("未配置 AI 的动作入口", () => {
         screen.queryByRole("dialog", { name: "还没有配置 AI 服务" }),
       ).toBeNull(),
     );
-    expect(screen.getByRole("dialog", { name: "在其它设备上使用" })).toBeTruthy();
+    expect(screen.getByRole("main", { name: "在其它设备上使用" })).toBeTruthy();
   }, 15_000);
 
   it("「AI 定位」被拦：弹告警，取消后不建会话、面板不展开", async () => {

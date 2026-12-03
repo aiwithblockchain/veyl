@@ -91,6 +91,7 @@ import type {
   StoredSessionSummary,
   SyncIntervalMinutes,
   TunHelperInfo,
+  TunHelperPrepareResult,
   TunHelperRegistration,
   TunHelperRestartResult,
   TunHelperState,
@@ -2558,6 +2559,14 @@ export class TauriAgentBridge implements AgentBridge {
         registration?: unknown;
       }>("tun_helper_info"),
     );
+  }
+
+  async tunHelperPrepare(): Promise<TunHelperPrepareResult> {
+    const raw = await call<{ registration?: unknown }>("tun_helper_prepare");
+    // Host 只回注册态；未知值按 unsupported，与 tunHelperInfo 的归一化一致。
+    const registration =
+      HELPER_REGISTRATIONS.find((item) => item === raw.registration) ?? "unsupported";
+    return { registration };
   }
 
   async tunHelperRestart(): Promise<TunHelperRestartResult> {

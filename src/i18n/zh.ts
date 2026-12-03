@@ -863,6 +863,8 @@ export const zh = {
   "helper.title": "需要允许后台助手",
   "helper.body":
     "接管全部流量需要你在系统设置里允许 Veyl 的后台助手：系统设置 › 通用 › 登录项与扩展。允许后回到这里，再点一次「启动 VPN」。",
+  "helper.body.mode":
+    "接管全部流量需要你在系统设置里允许 Veyl 的后台助手：系统设置 › 通用 › 登录项与扩展。允许后回到这里，再点一次「Tun 模式」。",
   "helper.error": "没能打开系统设置，请手动打开「系统设置 › 通用 › 登录项与扩展」。",
   "helper.openSettings": "打开系统设置",
 
@@ -1278,6 +1280,8 @@ export const zh = {
   // 在其它设备上使用
   "mobile.title": "在其它设备上使用",
   "mobile.intro": "选你要用的设备或 App，还没有就先装一个。",
+  "mobile.appsAria": "客户端列表",
+  "mobile.backTo": "返回「{name}」",
   "mobile.recommended": "推荐",
   "mobile.otherName": "我的 App 不在列表里",
   "mobile.otherNote": "节点是同一份，换 App 或设备不会丢。",

@@ -579,6 +579,14 @@ export interface TunHelperRestartResult {
   needsAdminRestart: boolean;
 }
 
+/**
+ * `tun_helper_prepare` 的返回：只补「注册」这一件事，不含运行状态。
+ * Host 只回 `registration`（`services.rs` 的 `tun_helper_prepare`）。
+ */
+export interface TunHelperPrepareResult {
+  registration: TunHelperRegistration;
+}
+
 /** Windows 后台（TUN 特权）服务状态；macOS 恒为已安装、运行中。 */
 export interface TunServiceStatus {
   installed: boolean;
@@ -1414,6 +1422,11 @@ export interface AgentBridge {
   tunProbe(): Promise<TunProbeData>;
   /** 后台组件状态；命令缺失时抛错，由 UI 降级为只读。 */
   tunHelperInfo(): Promise<TunHelperInfo>;
+  /**
+   * 提前注册后台组件（切到 Tun 模式前）。只注册、不打开系统设置；
+   * 返回等批准时由界面弹引导。旧 Host 没有这条命令时可以不实现。
+   */
+  tunHelperPrepare?(): Promise<TunHelperPrepareResult>;
   /** 检查并更新后台组件；可能需要一次管理员授权。 */
   tunHelperRestart(): Promise<TunHelperRestartResult>;
   /** 把用户送到「系统设置 › 通用 › 登录项与扩展」，由用户自己允许后台助手。 */

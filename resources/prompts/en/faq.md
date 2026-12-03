@@ -4,7 +4,7 @@
 > Purpose: read on demand by the AI when a conversation hits a usage-scenario question.
 > Scope: scenarios while using the VPN and what to do about them (connected but pages won't load, some apps bypass the VPN, slow speeds, disconnects after switching, etc.).
 > Not here: feature descriptions or settings explanations (that is `product.md`), nor anything that needs live tools to answer (e.g. "which node am I on right now").
-> **Doc version**: 1.3 · **Updated**: 2026-12-02
+> **Doc version**: 1.4 · **Updated**: 2026-12-03
 
 ---
 
@@ -115,7 +115,7 @@
 
 ## Q16. Tun mode won't start and asks me to allow the background helper
 
-- **Applies when**: the connection fails after Tun mode is selected and the interface says to allow the background helper in System Settings (macOS), or `VeylService` isn't running on Windows
-- **Answer**: Tun mode depends on a background service with system permission, so it has to be allowed once. On macOS, go to System Settings › General › Login Items & Extensions › Allow in the Background and turn Veyl on (the app must be in `/Applications`), then come back and start again; on Windows, start `VeylService` as administrator in Services. If the user doesn't want to deal with permissions, switch to Proxy mode — it needs no background service.
-- **Don't say**: don't blame the node or the line; don't suggest uninstalling and reinstalling (it loses the permission already granted); don't invent a System Settings path or a service name.
+- **Applies when**: the background helper/service is not ready when switching to Tun mode and the interface shows a permission guide first (macOS says to allow the background helper in System Settings; Windows says the service is not installed or not running)
+- **Answer**: Tun mode depends on a background service with system permission, so it has to be allowed once — follow the prompt in the dialog. On macOS, go to System Settings › General › Login Items & Extensions › Allow in the Background and turn Veyl on (the app must be in `/Applications`), then come back and press start VPN once more; if the switch to Tun was what got blocked, press Tun mode again. On Windows, if it is not installed, click `Install as administrator` in the dialog; if it is installed but not running, retry as the dialog says, or start `VeylService` as administrator in Services. If switching to Tun is blocked while Proxy is connected, the current connection is not dropped — deal with the permission and switch again. If the user doesn't want to deal with permissions, switch to Proxy mode — it needs no background service.
+- **Don't say**: don't blame the node or the line; don't suggest uninstalling and reinstalling (it loses the permission already granted); don't say the failed switch also cut the Proxy connection (it doesn't); don't invent a System Settings path or a service name, and when the service isn't installed on Windows don't send the user to Services to install it by hand.
 - **Related**: `product.md` §3.1, §3.8

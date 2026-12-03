@@ -1,0 +1,261 @@
+/*
+ * Android 全局样式与外壳。
+ * 主页 hero、配置/节点抽屉、导入对话框在 A1-5～A1-7 单独实现，
+ * 这里只放会被复用的基础件（顶栏、卡片、按钮、表单、列表行）。
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+html {
+  background: var(--canvas);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: 1.6;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.app {
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+
+/* ---------- 顶栏 ---------- */
+
+.topbar {
+  flex: 0 0 auto;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: calc(var(--inset-top) + var(--space-2)) var(--space-2)
+    var(--space-2);
+  background: var(--paper);
+  border-bottom: 1px solid var(--hair);
+}
+
+.topbar__lead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-left: var(--space-2);
+}
+
+.topbar__brand {
+  font-size: var(--text-title-lg);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.topbar__titles {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+
+.topbar__title {
+  font-size: var(--text-title-lg);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.topbar__subtitle {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--text-body-sm);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar__spacer {
+  width: var(--touch-min);
+  height: var(--touch-min);
+}
+
+/* ---------- 页面 ---------- */
+
+.screen {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  padding: var(--space-4) var(--space-4)
+    calc(var(--inset-bottom) + var(--space-5));
+  overflow-y: auto;
+}
+
+.screen__title {
+  margin: 0;
+  font-size: var(--text-headline);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.screen__body {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--text-body-sm);
+  line-height: 1.6;
+}
+
+.eyebrow {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-label-sm);
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* ---------- 卡片 ---------- */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--card);
+  border: 1px solid var(--hair);
+  border-radius: var(--r-md);
+}
+
+/* ---------- 按钮 ---------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--touch-min);
+  padding: 0 var(--space-4);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--text-label);
+  font-weight: 500;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+.btn--primary {
+  background: var(--ink);
+  color: var(--canvas);
+}
+
+.btn--ghost {
+  border-color: var(--hair-strong);
+  color: var(--ink-2);
+}
+
+.btn--block {
+  width: 100%;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+}
+
+.btn--ghost:active:not(:disabled) {
+  background: var(--pressed);
+}
+
+/* ---------- 图标按钮 ---------- */
+
+.icon-button {
+  display: grid;
+  place-items: center;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  color: var(--ink);
+}
+
+.icon-button:active {
+  background: var(--pressed);
+}
+
+.icon-button svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* ---------- 调试输出 ---------- */
+
+.code-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-label-sm);
+  line-height: 1.5;
+}
+
+.code-note--error {
+  color: var(--red);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

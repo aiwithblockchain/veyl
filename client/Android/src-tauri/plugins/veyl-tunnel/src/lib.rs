@@ -18,7 +18,10 @@ pub struct VeylTunnel<R: Runtime> {
 }
 
 #[tauri::command]
-fn ping<R: Runtime>(tunnel: tauri::State<'_, VeylTunnel<R>>) -> Result<String, String> {
+fn ping<R: Runtime>(
+    _app: tauri::AppHandle<R>,
+    tunnel: tauri::State<'_, VeylTunnel<R>>,
+) -> Result<String, String> {
     #[cfg(target_os = "android")]
     {
         tunnel

@@ -77,7 +77,11 @@ import {
   ONBOARDING_SKIPPED_KEY,
   shouldShowOnboarding,
 } from "./config/onboarding";
-import { useVpnSession, isHelperPermissionReason } from "./config/useVpnSession";
+import {
+  useVpnSession,
+  isHelperPermissionReason,
+  helperAwaitingApproval,
+} from "./config/useVpnSession";
 import { createRuntimeAuthority } from "./config/runtimeAuthority";
 import { actionCardControls, readActionCards } from "./ui/actionCard";
 import { buildUiContext } from "./ui/controlIds";
@@ -406,6 +410,14 @@ export default function App() {
   const [appNotice, setAppNotice] = useState<AppNotice | null>(null);
   // 连接失败但原因只是「系统还没允许后台助手」：弹引导，不用 toast。
   const [helperGuideOpen, setHelperGuideOpen] = useState(false);
+  // 引导的来源：连好/装好后重试对应动作，而不是一律重新连接。
+  const [helperGuideSource, setHelperGuideSource] = useState<"connect" | "mode" | null>(
+    null,
+  );
+  const openHelperGuide = (source: "connect" | "mode") => {
+    setHelperGuideSource(source);
+    setHelperGuideOpen(true);
+  };
   // 断开或换节点后，旧的「配置已变更」提示不再成立。
   useEffect(() => {
     if (!staleConfigNode) return;
@@ -441,6 +453,8 @@ export default function App() {
   // 冷启动一律落在连接页：不恢复上次停留，避免服务器页在未登录/零台时变成死胡同。
   const [destination, setDestination] = useState<Destination>("client");
   const changeDestination = (next: Destination) => {
+    // 导出页是「我的服务器」里的一层：切走时收起，回来落在服务器详情。
+    if (next !== destinationRef.current) setMobileExportOpen(false);
     // 向导打开时切到另一侧：创建在途不切；否则先关向导并丢弃未提交的选择。
     if (next !== destinationRef.current && newNodeOpenRef.current) {
       if (newNodeBusyRef.current) return;
@@ -681,6 +695,7 @@ export default function App() {
         const info = await bridge.tunHelperInfo();
         // 文件校验失败只能重装：去系统设置批准也修不好，不弹也不会拦。
         if (info.registration === "requires_approval" && info.state !== "file_invalid") {
+          setHelperGuideSource("connect");
           setHelperGuideOpen(true);
         }
       } catch {
@@ -1480,9 +1495,7 @@ export default function App() {
   const closeMobileExport = (returnFocus = true) => {
     setMobileExportOpen(false);
     if (!returnFocus) return;
-    // 设置在弹层关闭后重新接管焦点陷阱（会先把焦点放到自己的 ×）：
-    // 等这一轮提交结束后再把焦点还给触发行。
-    window.setTimeout(() => mobileExportReturnFocus()?.focus(), 0);
+    mobileExportReturnFocus()?.focus();
   };
   /** 关闭后焦点：触发行还在就回它；左栏行已消失时回左栏标题行的 ＋。 */
   const mobileExportReturnFocus = () => {
@@ -2009,22 +2022,38 @@ export default function App() {
     }
   };
 
-  /** 只有「等批准」才需要先弹引导：返回 true 表示已弹层，调用方不要切换。
-   *  `not_registered` / `not_found` / `unsupported` 都照常切换——注册发生在连接路径里，
-   *  此时系统设置里还没有可批准的东西，拦下来只会把用户导向空列表。 */
-  const tunHelperAwaitingApproval = async (): Promise<boolean> => {
-    try {
-      const info = await bridge.tunHelperInfo();
-      // 文件校验失败只能重装：去系统设置批准也修不好，照常切换。
-      if (info.registration !== "requires_approval" || info.state === "file_invalid") {
-        return false;
+  /** 切到 Tun 前的注册预检：先 prepare（只注册、不开系统设置），
+   *  返回 `requires_approval` 就直接弹引导、不切模式；旧 Host 退回只读预检。
+   *  `unsupported` 不能在这里放行：Windows 恒返回它，要继续落到
+   *  `helperAwaitingApproval` 按平台查（Windows 查服务是否安装/运行）。
+   *  其它状态（enabled / not_registered）照常切换：还没到可批准那一步。 */
+  const tunHelperNeedsApproval = async (): Promise<boolean> => {
+    if (bridge.tunHelperPrepare) {
+      try {
+        const { registration } = await bridge.tunHelperPrepare();
+        if (registration === "requires_approval") {
+          // 文件校验失败只能重装：去系统设置批准也修不好，照常切换。
+          try {
+            const info = await bridge.tunHelperInfo();
+            if (info.state === "file_invalid") return false;
+          } catch {
+            // 读不到状态：仍按等批准处理，别把引导丢掉。
+          }
+          openHelperGuide("mode");
+          return true;
+        }
+        // Windows 的 prepare 恒为 unsupported，要继续查服务状态；macOS 的
+        // unsupported 落到下面也会得到 false，照常切换。
+        if (registration !== "unsupported") return false;
+      } catch {
+        // 命令不存在（旧 Host）或调用失败：退回下面的只读预检。
       }
-      setHelperGuideOpen(true);
-      return true;
-    } catch {
-      // 连这条命令都没有（更旧的 Host）：预查不可用，不拦切换。
-      return false;
     }
+    if (await helperAwaitingApproval(bridge)) {
+      openHelperGuide("mode");
+      return true;
+    }
+    return false;
   };
 
   const handleSetConnectMode = async (
@@ -2035,6 +2064,7 @@ export default function App() {
     restored: boolean | null;
     actualMode: ConfigConnectMode | null;
     message?: string;
+    pending?: boolean;
   }> => {
     const config = vpn.activeConfig;
     if (!config) {
@@ -2045,9 +2075,14 @@ export default function App() {
         message: translate("app.needConfig"),
       };
     }
-    if (mode === "tun" && (await tunHelperAwaitingApproval())) {
-      // 已经弹了授权引导、模式没动：用户取消后仍停在原模式，不算切换失败。
-      return { ok: true, restored: true, actualMode: config.connect_mode };
+    if (mode === "tun" && (await tunHelperNeedsApproval())) {
+      // 已经弹了授权引导、模式没动：用户处理完之前不算切换失败。
+      return {
+        ok: true,
+        pending: true,
+        restored: true,
+        actualMode: config.connect_mode,
+      };
     }
     try {
       await bridge.configSetMode({ configId: config.config_id, mode });
@@ -2055,6 +2090,10 @@ export default function App() {
       return { ok: true, restored: true, actualMode: mode };
     } catch (error) {
       const bridgeError = toBridgeError(error);
+      const reason =
+        typeof bridgeError.details?.reason === "string"
+          ? bridgeError.details.reason
+          : undefined;
       const restoredRaw = bridgeError.details?.restored;
       const restored = typeof restoredRaw === "boolean" ? restoredRaw : null;
       // 只有可能已回滚时才显示「正在恢复…」；回滚失败没有恢复过程。
@@ -2066,6 +2105,24 @@ export default function App() {
         // 读不到就保持旧值；下一次 reload 会再对齐。
       }
       vpn.reload();
+      // 权限类失败不是「切换失败」：弹引导，等用户处理完再按来源重试。
+      if (
+        reason === "tun_denied" ||
+        reason === "helper_requires_approval" ||
+        (reason === "helper_missing" && (await helperAwaitingApproval(bridge)))
+      ) {
+        openHelperGuide("mode");
+        // 后端已停连且回滚失败：引导照弹，但必须让用户看到连接真的断了。
+        if (restored === false) {
+          return {
+            ok: false,
+            restored,
+            actualMode,
+            message: errorText(bridgeError, translate("app.modeSwitchFailed")),
+          };
+        }
+        return { ok: true, pending: true, restored, actualMode };
+      }
       return {
         ok: false,
         restored,
@@ -2090,7 +2147,7 @@ export default function App() {
         );
       }
       if (!result.ok && !options?.retryOnly && isHelperPermissionReason(result.reason)) {
-        setHelperGuideOpen(true);
+        openHelperGuide("connect");
         return false;
       }
       showActionResult(result, translate("app.startFailed"));
@@ -3229,6 +3286,8 @@ export default function App() {
           disabled={newNodeBusy}
           onClick={() => {
             if (destination === "servers") {
+              // 导出页是「我的服务器」里的一层：再点一次图标回到列表根。
+              setMobileExportOpen(false);
               setServersRootSignal((value) => value + 1);
               refreshServersOnce();
             } else {
@@ -3326,8 +3385,13 @@ export default function App() {
             !myServers.accountLoaded || myServers.loggedIn
           }
           showMobile={showRailMobileExport}
+          mobileSelected={mobileExportOpen}
           onMobile={openMobileExport}
-          onSelect={myServers.select}
+          onSelect={(serverId) => {
+            // 点服务器行先离开导出页，再按这一行打开详情。
+            setMobileExportOpen(false);
+            myServers.select(serverId);
+          }}
           onNew={() => openNewNode("servers")}
           onSync={() => void nodeRefresh.sync()}
           syncBusy={nodeRefresh.busy}
@@ -3381,6 +3445,26 @@ export default function App() {
           </div>
         </main>
       ) : destination === "servers" ? (
+        mobileExportOpen ? (
+          <MobileExport
+            bridge={bridge}
+            onBack={() => closeMobileExport(true)}
+            backToName={myServers.selected?.name ?? null}
+            onLogin={() => {
+              // 登录弹层接管焦点：不用再把焦点还给已经离开的入口行。
+              closeMobileExport(false);
+              myServers.openLogin();
+            }}
+            onGoServers={() => {
+              setMobileExportOpen(false);
+              refreshServersOnce();
+            }}
+            onAskAi={(state) => {
+              if (!requireAi()) return;
+              askAiInPanel(mobileExportPrompt(state));
+            }}
+          />
+        ) : (
         <MyServersPage
           bridge={bridge}
           catalog={myServers.catalog}
@@ -3428,6 +3512,7 @@ export default function App() {
           }}
           onRenamed={myServers.renamed}
         />
+        )
       ) : trial?.state === "expired" && !showsStage ? (
         <TrialExpired
           onNewNode={() => {
@@ -3629,11 +3714,23 @@ export default function App() {
       <HelperPermissionDialog
         bridge={bridge}
         open={helperGuideOpen}
-        onClose={() => setHelperGuideOpen(false)}
+        reason={helperGuideSource === "mode" ? "mode" : "connect"}
+        onClose={() => {
+          setHelperGuideOpen(false);
+          setHelperGuideSource(null);
+        }}
         onOpenSettings={() => bridge.tunHelperOpenSettings()}
         onInstalled={() => {
+          const source = helperGuideSource;
           setHelperGuideOpen(false);
-          // 后台服务装好后自动重试一次；再失败按普通错误显示，不再弹引导。
+          setHelperGuideSource(null);
+          if (source === "mode") {
+            // 切模式时被拦下：装好后重试切换，不要重连当前（仍是 Proxy 的）连接。
+            uiLog("debug", "helper guide retry mode switch", "tun-service");
+            void handleSetConnectMode("tun");
+            return;
+          }
+          // 连接路径：后台服务装好后自动重试一次；再失败按普通错误显示。
           uiLog("debug", "tun_service retry start", "tun-service");
           void handleVpnStart({ retryOnly: true });
         }}
@@ -3707,34 +3804,6 @@ export default function App() {
         }}
       />
 
-      {mobileExportOpen ? (
-        <MobileExport
-          bridge={bridge}
-          nested={settingsOpen}
-          trapPaused={aiRequiredOpen}
-          onClose={closeMobileExport}
-          onLogin={() => {
-            // 登录弹层马上接管焦点：不要再把焦点还给弹层后面的左栏行。
-            closeMobileExport(false);
-            closeSettings();
-            myServers.openLogin();
-          }}
-          onGoServers={() => {
-            // 切 destination 由导航自己接管焦点：不要再还给已经离开的那一行。
-            closeMobileExport(false);
-            closeSettings();
-            changeDestination("servers");
-            refreshServersOnce();
-          }}
-          onAskAi={(state) => {
-            if (!requireAi()) return;
-            closeMobileExport(false);
-            closeSettings();
-            askAiInPanel(mobileExportPrompt(state));
-          }}
-        />
-      ) : null}
-
       <ConnectionOverlay
         connection={vpn.connection}
         preparingHelper={vpn.preparingHelper}
@@ -3748,7 +3817,7 @@ export default function App() {
           nodeName={diagnosis.nodeName}
           deps={diagnosis.deps}
           onClose={() => setDiagnosis(null)}
-          trapPaused={aiRequiredOpen || settingsOpen || mobileExportOpen}
+          trapPaused={aiRequiredOpen || settingsOpen}
         />
       ) : null}
 

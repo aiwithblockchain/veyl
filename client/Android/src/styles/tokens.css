@@ -1,0 +1,78 @@
+/*
+ * Android 设计 token —— 唯一来源是 client/docs/android-ui.md §4。
+ * 只放变量，不放组件样式。
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --canvas: #fafaf8;
+  --paper: #fafaf8;
+  --card: #ffffff;
+  --ink: #14161c;
+  --ink-2: #5b5850;
+  --ink-3: #6e6a62;
+  --ink-4: #6e6a62;
+  --hair: rgba(20, 22, 28, 0.1);
+  --hair-strong: rgba(20, 22, 28, 0.18);
+  --green: #1b7a4e;
+  --amber: #946200;
+  --red: #a8382d;
+  --link: #c2185b;
+  --focus: #e03a66;
+  --pressed: rgba(20, 22, 28, 0.08);
+
+  --font-sans: Roboto, "Noto Sans SC", system-ui, -apple-system, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Material 3 字阶（rem，跟随 WebView textZoom） */
+  --text-display: 2.25rem;
+  --text-headline: 1.5rem;
+  --text-title-lg: 1.375rem;
+  --text-title: 1rem;
+  --text-body: 1rem;
+  --text-body-sm: 0.875rem;
+  --text-label: 0.875rem;
+  --text-label-sm: 0.75rem;
+
+  /* 4dp 网格 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 40px;
+
+  --touch-min: 48px;
+  --row-min: 56px;
+
+  --r-sm: 12px;
+  --r-md: 16px;
+  --r-lg: 28px;
+
+  /* Kotlin 读 WindowInsets 后覆盖；env() 只作兜底。 */
+  --inset-top: env(safe-area-inset-top, 0px);
+  --inset-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #16181b;
+    --paper: #1c1f23;
+    --card: #22262b;
+    --ink: #e9e9e7;
+    --ink-2: #a5a5a0;
+    --ink-3: #90908a;
+    --ink-4: #77776f;
+    --hair: rgba(255, 255, 255, 0.1);
+    --hair-strong: rgba(255, 255, 255, 0.16);
+    --green: #5fbf8a;
+    --amber: #d9a44e;
+    --red: #e0705f;
+    --link: #f48fb1;
+    --focus: #f06b92;
+    --pressed: rgba(255, 255, 255, 0.08);
+  }
+}

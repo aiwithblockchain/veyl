@@ -49,6 +49,7 @@ import type {
   SyncIntervalMinutes,
   TrialStatusData,
   TunHelperInfo,
+  TunHelperPrepareResult,
   TunHelperRegistration,
   TunHelperRestartResult,
   TunHelperState,
@@ -1663,6 +1664,20 @@ export class MockAgentBridge implements AgentBridge {
     };
   }
 
+  async tunHelperPrepare(): Promise<TunHelperPrepareResult> {
+    await sleep(120);
+    const mode = mockFlag("veyl.mock.helper");
+    if (mode === "missing") {
+      throw new Error("Command tun_helper_prepare not found");
+    }
+    // 与 Host 同形：只回注册态，不模拟 register 之后的状态跃迁。
+    const registration =
+      HELPER_REGISTRATIONS.find(
+        (item) => item === mockFlag("veyl.mock.helper.registration"),
+      ) ?? "enabled";
+    return { registration };
+  }
+
   async tunHelperRestart(): Promise<TunHelperRestartResult> {
     await sleep(1200);
     const mode = mockFlag("veyl.mock.helper");
@@ -2618,6 +2633,15 @@ export class MockAgentBridge implements AgentBridge {
   }
 
   async configSetMode(input: ConfigSetModeInput): Promise<ConfigSetModeData> {
+    // 演练「切 Tun 被系统拒绝」：界面应弹授权引导，而不是红字失败。
+    if (mockFlag("veyl.mock.configSetMode") === "denied") {
+      throw {
+        code: "tun_denied",
+        message: "",
+        retryable: false,
+        details: { reason: "tun_denied", restored: true, connected: true },
+      };
+    }
     const stored = this.readMockConfigs();
     const targetId =
       input.configId ??

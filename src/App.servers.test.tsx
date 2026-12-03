@@ -1182,6 +1182,113 @@ describe("左栏门禁", () => {
   }, 15_000);
 });
 
+describe("在其它设备上使用：中间页", () => {
+  async function openExport() {
+    prepare([SERVER]);
+    vi.spyOn(bridge, "mobileExportGet").mockResolvedValue({
+      state: "no_ready_server",
+    });
+    vi.spyOn(bridge, "mobileClientsQr").mockResolvedValue({ platforms: [] });
+    render(<App />);
+    await screen.findByRole("button", { name: /我的服务器/ });
+    fireEvent.click(screen.getByRole("button", { name: /我的服务器/ }));
+    const rail = await screen.findByRole("complementary", {
+      name: "服务器列表",
+    });
+    const entry = rail.querySelector<HTMLButtonElement>(".rail__action-row");
+    fireEvent.click(entry as HTMLButtonElement);
+    const page = await screen.findByRole("main", {
+      name: "在其它设备上使用",
+    });
+    return { rail, entry: entry as HTMLButtonElement, page };
+  }
+
+  const detailHeading = () =>
+    screen.findByRole("heading", { name: "新加坡 1 · DigitalOcean" });
+
+  it("入口打开中间页：不是弹层，入口行有选中态", async () => {
+    const { entry, page } = await openExport();
+    expect(page).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelector(".modal")).toBeNull();
+    expect(entry.getAttribute("aria-current")).toBe("page");
+    expect(entry.className).toContain("is-active");
+  }, 15_000);
+
+  it("点服务器行回到服务器详情", async () => {
+    const { rail } = await openExport();
+    fireEvent.click(
+      within(rail).getByRole("button", { name: /新加坡 1 · DigitalOcean/ }),
+    );
+    await detailHeading();
+    expect(
+      screen.queryByRole("main", { name: "在其它设备上使用" }),
+    ).toBeNull();
+  }, 15_000);
+
+  it("页头返回回到服务器详情", async () => {
+    await openExport();
+    fireEvent.click(
+      screen.getByRole("button", { name: "返回「新加坡 1 · DigitalOcean」" }),
+    );
+    await detailHeading();
+  }, 15_000);
+
+  it("Esc 回到服务器详情", async () => {
+    await openExport();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await detailHeading();
+  }, 15_000);
+
+  it("返回后焦点回到左栏入口", async () => {
+    const { entry } = await openExport();
+    fireEvent.click(
+      screen.getByRole("button", { name: "返回「新加坡 1 · DigitalOcean」" }),
+    );
+    await detailHeading();
+    expect(document.activeElement).toBe(entry);
+  }, 15_000);
+
+  it("入口已消失时，返回焦点回到左栏抽屉按钮", async () => {
+    await openExport();
+    const originalWidth = window.innerWidth;
+    try {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 900,
+      });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(document.querySelector(".rail__action-row")).toBeNull();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      await detailHeading();
+      expect(document.activeElement).toBe(
+        document.querySelector("#config-rail .rail__drawer-btn"),
+      );
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: originalWidth,
+      });
+    }
+  }, 15_000);
+
+  it("切走 destination 再回来：不残留导出页，入口取消选中", async () => {
+    await openExport();
+    navConnect();
+    await screen.findByRole("button", { name: "连接节点" });
+    fireEvent.click(screen.getByRole("button", { name: /我的服务器/ }));
+    await detailHeading();
+    expect(
+      screen.queryByRole("main", { name: "在其它设备上使用" }),
+    ).toBeNull();
+    const entry = document.querySelector(".rail__action-row");
+    expect(entry?.getAttribute("aria-current")).toBeNull();
+  }, 15_000);
+});
+
 describe("新建节点：不再有 AI 入口", () => {
   it("AI 已配置时，向导标题区也没有「让 AI 帮我选」", async () => {
     prepare([SERVER]);

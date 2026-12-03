@@ -29,6 +29,8 @@ interface Props {
   catalogError?: boolean;
   /** 已登录 + 至少一台节点就绪时，底部多一行「在其它设备上使用」。 */
   showMobile?: boolean;
+  /** 导出页正开着：这一行显示选中态。 */
+  mobileSelected?: boolean;
   onMobile?: (trigger: HTMLElement) => void;
   /** 标题行的同步按钮；不给就不渲染。 */
   onSync?: () => void;
@@ -138,6 +140,7 @@ export function MyServersRail({
   accountError = false,
   catalogError = false,
   showMobile = false,
+  mobileSelected = false,
   onMobile,
   onSync,
   syncBusy = false,
@@ -343,8 +346,8 @@ export function MyServersRail({
           {showMobile && onMobile && !loading && !error ? (
             <button
               type="button"
-              className="rail__action-row"
-              aria-haspopup="dialog"
+              className={`rail__action-row ${mobileSelected ? "is-active" : ""}`.trim()}
+              aria-current={mobileSelected ? "page" : undefined}
               disabled={disabled}
               onClick={(event) => onMobile(event.currentTarget)}
             >

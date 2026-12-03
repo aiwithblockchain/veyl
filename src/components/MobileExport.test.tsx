@@ -123,33 +123,34 @@ function makeBridge(
 }
 
 function setup(bridge: AgentBridge) {
-  const onClose = vi.fn();
+  const onBack = vi.fn();
   const onLogin = vi.fn();
   const onGoServers = vi.fn();
   const onAskAi = vi.fn();
   render(
     <MobileExport
       bridge={bridge}
-      onClose={onClose}
+      onBack={onBack}
+      backToName="东京 1 号"
       onLogin={onLogin}
       onGoServers={onGoServers}
       onAskAi={onAskAi}
     />,
   );
-  const dialog = screen.getByRole("dialog", { name: "在其它设备上使用" });
-  return { dialog, onClose, onLogin, onGoServers, onAskAi };
+  const page = screen.getByRole("main", { name: "在其它设备上使用" });
+  return { page, onBack, onLogin, onGoServers, onAskAi };
 }
 
-function row(dialog: HTMLElement, name: string) {
-  return within(dialog).getByRole("button", {
+function row(page: HTMLElement, name: string) {
+  return within(page).getByRole("tab", {
     name: new RegExp(`^${name}`),
   });
 }
 
 /** 渲染结果里所有用户能读到的文字：可见文本 + alt / title / aria-label。 */
-function readableText(dialog: HTMLElement): string {
-  const parts: string[] = [dialog.textContent ?? ""];
-  dialog.querySelectorAll("*").forEach((el) => {
+function readableText(root: HTMLElement): string {
+  const parts: string[] = [root.textContent ?? ""];
+  root.querySelectorAll("*").forEach((el) => {
     for (const attr of ["alt", "title", "aria-label"]) {
       const value = el.getAttribute(attr);
       if (value) parts.push(value);
@@ -191,8 +192,6 @@ afterEach(() => {
   cleanup();
   setLanguage("zh");
   vi.restoreAllMocks();
-  delete (Element.prototype as unknown as Record<string, unknown>)
-    .scrollIntoView;
 });
 
 describe("MobileExport：英文界面", () => {
@@ -201,34 +200,39 @@ describe("MobileExport：英文界面", () => {
     render(
       <MobileExport
         bridge={makeBridge(async () => OK)}
-        onClose={vi.fn()}
+        onBack={vi.fn()}
         onLogin={vi.fn()}
         onGoServers={vi.fn()}
         onAskAi={vi.fn()}
       />,
     );
     expect(
-      await screen.findByRole("dialog", { name: "Use on other devices" }),
+      await screen.findByRole("main", { name: "Use on other devices" }),
     ).toBeTruthy();
     expect(screen.getByText("Use on other devices")).toBeTruthy();
   });
 });
 
 describe("在其它设备上使用：按设备或 App 分类", () => {
-  it("默认一行都不展开：六行顺序、引导句与归属句", async () => {
+  it("默认选中 sing-box：六行顺序、引导句与归属句", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
     expect(
-      within(dialog).getByText("选你要用的设备或 App，还没有就先装一个。"),
+      within(page).getByText("选你要用的设备或 App，还没有就先装一个。"),
     ).toBeTruthy();
     const names = Array.from(
-      dialog.querySelectorAll(".mobile-export__app-name"),
+      page.querySelectorAll(".mobile-export__app-name"),
     ).map((node) => node.textContent);
     expect(names).toEqual(APP_NAMES);
-    expect(dialog.querySelectorAll(".mobile-export__panel")).toHaveLength(0);
+    // 页面永不为空：默认选中 sing-box，右侧已有详情。
+    expect(page.querySelectorAll(".mobile-export__panel")).toHaveLength(1);
+    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe("true");
     expect(
-      within(dialog).getByText(
+      within(page).getByRole("heading", { name: "sing-box" }),
+    ).toBeTruthy();
+    expect(
+      within(page).getByText(
         "列表里的第三方 App 不是我们开发的，Veyl 只提供节点。",
       ),
     ).toBeTruthy();
@@ -236,54 +240,65 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     await waitFor(() => expect(bridge.mobileExportGet).toHaveBeenCalled());
   });
 
-  it("点行只展开该行：换行自动收起，同一行再点收起", async () => {
+  it("点行只切换面板：选中态跟手，再点同一行不动", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "Shadowrocket"));
-    expect(row(dialog, "Shadowrocket").getAttribute("aria-expanded")).toBe(
+    fireEvent.click(row(page, "Shadowrocket"));
+    expect(row(page, "Shadowrocket").getAttribute("aria-selected")).toBe(
       "true",
     );
+    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe("false");
     await waitFor(() =>
       expect(
-        within(dialog).getByRole("img", { name: "导入二维码" }).getAttribute(
+        within(page).getByRole("img", { name: "导入二维码" }).getAttribute(
           "src",
         ),
       ).toBe(SHADOWROCKET_QR),
     );
 
-    fireEvent.click(row(dialog, "Hiddify"));
-    expect(
-      dialog.querySelectorAll(".mobile-export__panel"),
-    ).toHaveLength(1);
-    expect(row(dialog, "Shadowrocket").getAttribute("aria-expanded")).toBe(
+    fireEvent.click(row(page, "Hiddify"));
+    expect(page.querySelectorAll(".mobile-export__panel")).toHaveLength(1);
+    expect(row(page, "Shadowrocket").getAttribute("aria-selected")).toBe(
       "false",
     );
     await waitFor(() =>
       expect(
-        within(dialog).getByRole("img", { name: "导入二维码" }).getAttribute(
+        within(page).getByRole("img", { name: "导入二维码" }).getAttribute(
           "src",
         ),
       ).toBe(SINGBOX_QR),
     );
 
-    fireEvent.click(row(dialog, "Hiddify"));
-    expect(dialog.querySelectorAll(".mobile-export__panel")).toHaveLength(0);
+    // 再点已选中的行：仍停在当前行，请求不重发。
+    const calls = bridge.mobileExportGet.mock.calls.length;
+    fireEvent.click(row(page, "Hiddify"));
+    expect(row(page, "Hiddify").getAttribute("aria-selected")).toBe("true");
+    expect(bridge.mobileExportGet).toHaveBeenCalledTimes(calls);
   });
 
-  it("展开靠下的行：把该行标题滚到滚动区顶部", async () => {
-    const scroll = vi.fn();
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      writable: true,
-      value: scroll,
-    });
+  it("方向键在列表内换行，焦点跟着走", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
+    const list = within(page).getByRole("tablist", { name: "客户端列表" });
 
-    fireEvent.click(row(dialog, "Hiddify"));
-    await waitFor(() =>
-      expect(scroll).toHaveBeenCalledWith({ block: "start" }),
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(row(page, "Shadowrocket").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(document.activeElement).toBe(row(page, "Shadowrocket"));
+
+    fireEvent.keyDown(list, { key: "End" });
+    expect(row(page, "我的 App 不在列表里").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+
+    fireEvent.keyDown(list, { key: "Home" });
+    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(list, { key: "ArrowUp" });
+    expect(row(page, "我的 App 不在列表里").getAttribute("aria-selected")).toBe(
+      "true",
     );
   });
 
@@ -293,18 +308,18 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       value: { writeText: vi.fn(async () => {}) },
     });
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "Shadowrocket"));
+    fireEvent.click(row(page, "Shadowrocket"));
     await waitFor(() =>
       expect(
-        within(dialog).getByRole("img", { name: "导入二维码" }).getAttribute(
+        within(page).getByRole("img", { name: "导入二维码" }).getAttribute(
           "src",
         ),
       ).toBe(SHADOWROCKET_QR),
     );
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "复制链接" }));
+    fireEvent.click(within(page).getByRole("button", { name: "复制链接" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
       SHADOWROCKET_URL,
     );
@@ -316,37 +331,37 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       value: { writeText: vi.fn(async () => {}) },
     });
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "veyl-cli"));
-    expect(within(dialog).getByText("在 veyl-cli 里粘贴链接")).toBeTruthy();
+    fireEvent.click(row(page, "veyl-cli"));
+    expect(within(page).getByText("在 veyl-cli 里粘贴链接")).toBeTruthy();
     expect(
-      within(dialog).queryByRole("img", { name: "导入二维码" }),
+      within(page).queryByRole("img", { name: "导入二维码" }),
     ).toBeNull();
-    expect(dialog.querySelector(".mobile-export__platform")).toBeNull();
+    expect(page.querySelector(".mobile-export__platform")).toBeNull();
 
-    const copy = await within(dialog).findByRole("button", {
+    const copy = await within(page).findByRole("button", {
       name: "复制链接",
     });
     fireEvent.click(copy);
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(SINGBOX_URL);
     expect(
-      within(dialog).getByText("文件含节点密码，导入后请删除。"),
+      within(page).getByText("文件含节点密码，导入后请删除。"),
     ).toBeTruthy();
   });
 
   it("veyl-cli 导出配置文件：选路径、写入并提示成功", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "veyl-cli"));
-    const exportButton = await within(dialog).findByRole("button", {
+    fireEvent.click(row(page, "veyl-cli"));
+    const exportButton = await within(page).findByRole("button", {
       name: "导出配置文件",
     });
     fireEvent.click(exportButton);
 
     expect(bridge.pickProfileSavePath).toHaveBeenCalled();
-    await within(dialog).findByText("已保存配置文件。");
+    await within(page).findByText("已保存配置文件。");
     expect(bridge.mobileExportSaveFile).toHaveBeenCalledWith(
       "/tmp/veyl-profile.json",
     );
@@ -355,32 +370,32 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
   it("veyl-cli 导出取消：不调用保存命令，也不提示成功", async () => {
     const bridge = makeBridge(async () => OK);
     bridge.pickProfileSavePath.mockResolvedValueOnce(null);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "veyl-cli"));
-    const exportButton = await within(dialog).findByRole("button", {
+    fireEvent.click(row(page, "veyl-cli"));
+    const exportButton = await within(page).findByRole("button", {
       name: "导出配置文件",
     });
     fireEvent.click(exportButton);
 
     await waitFor(() => expect(bridge.pickProfileSavePath).toHaveBeenCalled());
     expect(bridge.mobileExportSaveFile).not.toHaveBeenCalled();
-    expect(within(dialog).queryByText("已保存配置文件。")).toBeNull();
+    expect(within(page).queryByText("已保存配置文件。")).toBeNull();
   });
 
   it("veyl-cli 导出失败：原位提示，不假装成功", async () => {
     const bridge = makeBridge(async () => OK);
     bridge.mobileExportSaveFile.mockRejectedValueOnce(new Error("disk full"));
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "veyl-cli"));
-    const exportButton = await within(dialog).findByRole("button", {
+    fireEvent.click(row(page, "veyl-cli"));
+    const exportButton = await within(page).findByRole("button", {
       name: "导出配置文件",
     });
     fireEvent.click(exportButton);
 
-    await within(dialog).findByText("没能保存文件，再试一次。");
-    expect(within(dialog).queryByText("已保存配置文件。")).toBeNull();
+    await within(page).findByText("没能保存文件，再试一次。");
+    expect(within(page).queryByText("已保存配置文件。")).toBeNull();
   });
 
   it("veyl-cli 导出时登录失效：切回登录态，不冒充写盘失败", async () => {
@@ -388,15 +403,15 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     bridge.mobileExportSaveFile.mockResolvedValueOnce({
       state: "login_required",
     });
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "veyl-cli"));
+    fireEvent.click(row(page, "veyl-cli"));
     fireEvent.click(
-      await within(dialog).findByRole("button", { name: "导出配置文件" }),
+      await within(page).findByRole("button", { name: "导出配置文件" }),
     );
 
-    expect(await within(dialog).findByText("先登录。")).toBeTruthy();
-    expect(within(dialog).queryByText("没能保存文件，再试一次。")).toBeNull();
+    expect(await within(page).findByText("先登录。")).toBeTruthy();
+    expect(within(page).queryByText("没能保存文件，再试一次。")).toBeNull();
   });
 
   it("veyl-cli 导出时没有就绪服务器：切回无节点说明", async () => {
@@ -404,15 +419,15 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     bridge.mobileExportSaveFile.mockResolvedValueOnce({
       state: "no_ready_server",
     });
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "veyl-cli"));
+    fireEvent.click(row(page, "veyl-cli"));
     fireEvent.click(
-      await within(dialog).findByRole("button", { name: "导出配置文件" }),
+      await within(page).findByRole("button", { name: "导出配置文件" }),
     );
 
     expect(
-      await within(dialog).findByText(
+      await within(page).findByText(
         "客户端只导出你自己创建的付费节点。免费和试用节点不包含。",
       ),
     ).toBeTruthy();
@@ -427,14 +442,14 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
           release = resolve;
         }),
     );
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "veyl-cli"));
+    fireEvent.click(row(page, "veyl-cli"));
     fireEvent.click(
-      await within(dialog).findByRole("button", { name: "导出配置文件" }),
+      await within(page).findByRole("button", { name: "导出配置文件" }),
     );
 
-    const busy = within(dialog).getByRole("button", { name: "正在导出…" });
+    const busy = within(page).getByRole("button", { name: "正在导出…" });
     expect((busy as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(busy);
     expect(bridge.pickProfileSavePath).toHaveBeenCalledTimes(1);
@@ -446,21 +461,21 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const raw = bridge as unknown as Record<string, unknown>;
     delete raw.pickProfileSavePath;
     delete raw.mobileExportSaveFile;
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "veyl-cli"));
+    fireEvent.click(row(page, "veyl-cli"));
     expect(
-      within(dialog).queryByRole("button", { name: "导出配置文件" }),
+      within(page).queryByRole("button", { name: "导出配置文件" }),
     ).toBeNull();
   });
 
-  it("展开后是两个编号步骤：① 先下载、② 再导入，标题带 App 名", async () => {
+  it("右列是两个编号步骤：① 先下载、② 再导入，标题带 App 名", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
+    fireEvent.click(row(page, "sing-box"));
     const titles = Array.from(
-      dialog.querySelectorAll(".mobile-export__step-title"),
+      page.querySelectorAll(".mobile-export__step-title"),
     );
     expect(titles).toHaveLength(2);
     expect(titles[0]?.textContent).toContain("还没有 App？先下载");
@@ -482,28 +497,28 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       "Clash Meta for Android",
       "Hiddify",
     ]) {
-      fireEvent.click(row(dialog, name));
-      const next = dialog.querySelectorAll(".mobile-export__step-title");
+      fireEvent.click(row(page, name));
+      const next = page.querySelectorAll(".mobile-export__step-title");
       expect(next[1]?.textContent).toContain(`用 ${name} 扫码导入`);
     }
   });
 
   it("导入块：200 导入码 + 复制 / 重新生成，安全句在码正下方", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
-    const img = await within(dialog).findByRole("img", {
+    fireEvent.click(row(page, "sing-box"));
+    const img = await within(page).findByRole("img", {
       name: "导入二维码",
     });
     expect(img.getAttribute("alt")).toBe("导入二维码");
     expect(img.getAttribute("width")).toBe("200");
     expect(img.getAttribute("height")).toBe("200");
     expect(
-      within(dialog).getByRole("button", { name: "复制链接" }),
+      within(page).getByRole("button", { name: "复制链接" }),
     ).toBeTruthy();
     expect(
-      within(dialog).getByRole("button", { name: "重新生成" }),
+      within(page).getByRole("button", { name: "重新生成" }),
     ).toBeTruthy();
 
     const step = img.closest(".mobile-export__step") as HTMLElement;
@@ -522,61 +537,61 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
 
   it("① 每个平台一个码：iPhone 与 Android 各一张，各自带链接", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
-    await within(dialog).findByRole("img", { name: "导入二维码" });
+    fireEvent.click(row(page, "sing-box"));
+    await within(page).findByRole("img", { name: "导入二维码" });
 
     await waitFor(() =>
-      expect(dialog.querySelectorAll(".mobile-export__platform")).toHaveLength(2),
+      expect(page.querySelectorAll(".mobile-export__platform")).toHaveLength(2),
     );
     expect(
-      within(dialog).getByRole("link", { name: /iPhone/ }).getAttribute("href"),
+      within(page).getByRole("link", { name: /iPhone/ }).getAttribute("href"),
     ).toBe(CLIENT_PLATFORMS.singbox[0].url);
     expect(
-      within(dialog).getByRole("link", { name: /Android/ }).getAttribute("href"),
+      within(page).getByRole("link", { name: /Android/ }).getAttribute("href"),
     ).toBe(CLIENT_PLATFORMS.singbox[1].url);
     // 每张卡里只有一个码，且都是下载码，不是导入码。
-    expect(dialog.querySelectorAll(".mobile-export__download-qr")).toHaveLength(2);
+    expect(page.querySelectorAll(".mobile-export__download-qr")).toHaveLength(2);
   });
 
   it("只有一个平台的客户端只出一张码", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "Shadowrocket"));
-    await within(dialog).findByRole("img", { name: "导入二维码" });
+    fireEvent.click(row(page, "Shadowrocket"));
+    await within(page).findByRole("img", { name: "导入二维码" });
     await waitFor(() =>
-      expect(dialog.querySelectorAll(".mobile-export__platform")).toHaveLength(1),
+      expect(page.querySelectorAll(".mobile-export__platform")).toHaveLength(1),
     );
-    expect(within(dialog).getByRole("link", { name: /iPhone/ })).toBeTruthy();
-    expect(within(dialog).queryByRole("link", { name: /Android/ })).toBeNull();
+    expect(within(page).getByRole("link", { name: /iPhone/ })).toBeTruthy();
+    expect(within(page).queryByRole("link", { name: /Android/ })).toBeNull();
   });
 
   it("下载码 120、白卡同尺寸：码本身可扫，卡只留静区", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "Clash Meta for Android"));
+    fireEvent.click(row(page, "Clash Meta for Android"));
     await waitFor(() => {
-      const img = dialog.querySelector<HTMLImageElement>(
+      const img = page.querySelector<HTMLImageElement>(
         ".mobile-export__download-qr-img",
       );
       expect(img?.getAttribute("src")).toBe(CLIENT_QR);
     });
-    const img = dialog.querySelector<HTMLImageElement>(
+    const img = page.querySelector<HTMLImageElement>(
       ".mobile-export__download-qr-img",
     );
     expect(img?.getAttribute("alt")).toBe("");
     expect(img?.getAttribute("aria-hidden")).toBe("true");
     expect(img?.getAttribute("width")).toBe("120");
     expect(img?.getAttribute("height")).toBe("120");
-    expect(dialog.querySelector(".mobile-export__download-qr")).toBeTruthy();
+    expect(page.querySelector(".mobile-export__download-qr")).toBeTruthy();
     expect(
-      within(dialog).getByRole("heading", { name: "还没有 App？先下载" }),
+      within(page).getByRole("heading", { name: "还没有 App？先下载" }),
     ).toBeTruthy();
 
-    const link = within(dialog).getByRole("link", { name: /Android/ });
+    const link = within(page).getByRole("link", { name: /Android/ });
     await waitFor(() =>
       expect(link.getAttribute("href")).toBe(CMFA_ANDROID),
     );
@@ -584,94 +599,58 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(bridge.openExternal).toHaveBeenCalledWith(CMFA_ANDROID);
   });
 
-  it("渐隐只在可滚动且未到底时出现", async () => {
+  it("页头：返回带服务器名，问 AI 在右上；归属句在内容末尾", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
+    await within(page).findByRole("img", { name: "导入二维码" });
 
-    fireEvent.click(row(dialog, "sing-box"));
-    await within(dialog).findByRole("img", { name: "导入二维码" });
-    const body = dialog.querySelector(
-      ".mobile-export__body",
-    ) as HTMLElement;
-    Object.defineProperty(body, "scrollHeight", {
-      configurable: true,
-      value: 900,
-    });
-    Object.defineProperty(body, "clientHeight", {
-      configurable: true,
-      value: 300,
-    });
-    Object.defineProperty(body, "scrollTop", {
-      configurable: true,
-      writable: true,
-      value: 0,
-    });
+    const topbar = page.querySelector<HTMLElement>(".mobile-export__topbar");
+    expect(topbar).toBeTruthy();
+    expect(
+      within(topbar as HTMLElement).getByRole("button", {
+        name: "返回「东京 1 号」",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(topbar as HTMLElement).getByRole("button", {
+        name: "不会操作？问 AI",
+      }),
+    ).toBeTruthy();
 
-    fireEvent.scroll(body);
-    expect(dialog.querySelector(".mobile-export__fade")).toBeTruthy();
-
-    body.scrollTop = 600;
-    fireEvent.scroll(body);
-    expect(dialog.querySelector(".mobile-export__fade")).toBeNull();
-
-    Object.defineProperty(body, "scrollHeight", {
-      configurable: true,
-      value: 300,
-    });
-    body.scrollTop = 0;
-    fireEvent.scroll(body);
-    expect(dialog.querySelector(".mobile-export__fade")).toBeNull();
-  });
-
-  it("页脚常驻：归属句与问 AI 都在滚动区之外", async () => {
-    const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
-
-    fireEvent.click(row(dialog, "sing-box"));
-    const importImg = await within(dialog).findByRole("img", {
-      name: "导入二维码",
-    });
-
-    const footer = dialog.querySelector<HTMLElement>(
-      ".mobile-export__footer",
-    ) as HTMLElement;
-    const body = dialog.querySelector<HTMLElement>(
-      ".mobile-export__body",
-    ) as HTMLElement;
-    expect(footer).toBeTruthy();
-    expect(body.contains(footer)).toBe(false);
-    expect(footer.contains(importImg)).toBe(false);
-    expect(footer.textContent).toContain(
+    const inner = page.querySelector<HTMLElement>(".mobile-export__inner");
+    expect(page.firstElementChild).toBe(inner);
+    const attribution = inner?.querySelector<HTMLElement>(
+      ".mobile-export__attribution",
+    );
+    expect(attribution?.textContent).toContain(
       "列表里的第三方 App 不是我们开发的，Veyl 只提供节点。",
     );
-    expect(
-      within(footer).getByRole("button", { name: "不会操作？问 AI" }),
-    ).toBeTruthy();
+    expect(inner?.lastElementChild).toBe(attribution);
   });
 
   it("sing-box 带推荐标签：纯文本、只有一行、不可聚焦", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    const badges = dialog.querySelectorAll(".mobile-export__badge");
+    const badges = page.querySelectorAll(".mobile-export__badge");
     expect(badges).toHaveLength(1);
-    expect(row(dialog, "sing-box").contains(badges[0] as Node)).toBe(true);
+    expect(row(page, "sing-box").contains(badges[0] as Node)).toBe(true);
     const badge = badges[0] as HTMLElement;
     expect(badge.tagName).toBe("SPAN");
     expect(badge.getAttribute("role")).toBeNull();
     expect(badge.getAttribute("tabindex")).toBeNull();
     const focusables = Array.from(
-      dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'),
+      page.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'),
     );
     expect(focusables).not.toContain(badge);
   });
 
   it("兜底行：只有一句说明，不放按钮，也没有下载入口", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "我的 App 不在列表里"));
-    const panel = dialog.querySelector<HTMLElement>(
+    fireEvent.click(row(page, "我的 App 不在列表里"));
+    const panel = page.querySelector<HTMLElement>(
       ".mobile-export__panel",
     ) as HTMLElement;
     expect(panel.textContent).toContain(
@@ -680,16 +659,18 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(within(panel).queryAllByRole("button")).toHaveLength(0);
     expect(within(panel).queryByRole("link")).toBeNull();
     expect(within(panel).queryByRole("img")).toBeNull();
-    expect(bridge.mobileClientsQr).not.toHaveBeenCalled();
+    // 兜底行不下载也不取码：默认 sing-box 的码之外没有新请求。
+    await waitFor(() => expect(bridge.mobileClientsQr).toHaveBeenCalledTimes(1));
+    expect(bridge.mobileClientsQr).toHaveBeenCalledWith("singbox");
   });
 
   it("格式词不出现在任何可见文本、alt、title、aria-label 里", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
     const forbidden = ["格式", "Clash", "ss://", "Mihomo", "订阅", "分流", "YAML"];
 
     const check = () => {
-      const text = readableText(dialog);
+      const text = readableText(page);
       for (const word of forbidden) expect(text).not.toContain(word);
       expect(text).not.toContain("secret-token");
       expect(text).not.toContain("https://");
@@ -697,76 +678,137 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
 
     check();
     for (const name of APP_NAMES) {
-      fireEvent.click(row(dialog, name));
+      fireEvent.click(row(page, name));
       check();
     }
   });
 
-  it("Esc：先收展开行，再关弹层", async () => {
+  it("Esc 调 onBack；就地确认开着时只取消确认", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog, onClose } = setup(bridge);
+    const { page, onBack } = setup(bridge);
 
-    fireEvent.click(row(dialog, "Hiddify"));
-    expect(dialog.querySelectorAll(".mobile-export__panel")).toHaveLength(1);
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(dialog.querySelectorAll(".mobile-export__panel")).toHaveLength(0);
-    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(row(page, "Hiddify"));
+    expect(page.querySelectorAll(".mobile-export__panel")).toHaveLength(1);
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    // 重新生成的就地确认不是一层弹层：Esc 只收确认，页面不离开。
+    fireEvent.click(
+      await within(page).findByRole("button", { name: "重新生成" }),
+    );
+    expect(
+      within(page).getByRole("button", { name: "取消" }),
+    ).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(within(page).queryByRole("button", { name: "取消" })).toBeNull();
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("未登录：行仍可展开，面板给登录入口，下载块照常", async () => {
+  it("焦点在页面外（右栏 / 弹层）时 Esc 不退页", async () => {
+    const bridge = makeBridge(async () => OK);
+    const { page, onBack } = setup(bridge);
+    await within(page).findByRole("img", { name: "导入二维码" });
+
+    // 右栏输入框：焦点不在页面里，Esc 留给它所在的那一层。
+    const composer = document.createElement("textarea");
+    document.body.appendChild(composer);
+    composer.focus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onBack).not.toHaveBeenCalled();
+
+    // 弹层打开、焦点落在 body：同样不处理，避免一次关两层。
+    const layer = document.createElement("div");
+    layer.setAttribute("role", "dialog");
+    document.body.appendChild(layer);
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onBack).not.toHaveBeenCalled();
+
+    layer.remove();
+    composer.remove();
+    // 焦点回到页面里：Esc 正常退回上一页。
+    page.querySelector<HTMLElement>(".mobile-export__title")?.focus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("切换 App 不重发导出数据，切回时不丢已取到的下载码", async () => {
+    const bridge = makeBridge(async () => OK);
+    const { page } = setup(bridge);
+    await within(page).findByRole("img", { name: "导入二维码" });
+    // 等 sing-box 的下载码真的取到，再切走。
+    await waitFor(() =>
+      expect(page.querySelectorAll(".mobile-export__download-qr-img")).toHaveLength(
+        2,
+      ),
+    );
+    expect(bridge.mobileExportGet).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(row(page, "Clash Meta for Android"));
+    await within(page).findByRole("img", { name: "导入二维码" });
+    fireEvent.click(row(page, "Shadowrocket"));
+    await within(page).findByRole("img", { name: "导入二维码" });
+    expect(bridge.mobileExportGet).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(row(page, "sing-box"));
+    await within(page).findByRole("img", { name: "导入二维码" });
+    expect(
+      bridge.mobileClientsQr.mock.calls.filter(([id]) => id === "singbox"),
+    ).toHaveLength(1);
+    expect(bridge.mobileExportGet).toHaveBeenCalledTimes(1);
+  });
+
+  it("未登录：行仍可切换，面板给登录入口，下载块照常", async () => {
     const bridge = makeBridge(async () => ({ state: "login_required" }));
-    const { dialog, onLogin } = setup(bridge);
+    const { page, onLogin } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
-    expect(await within(dialog).findByText("先登录。")).toBeTruthy();
+    fireEvent.click(row(page, "sing-box"));
+    expect(await within(page).findByText("先登录。")).toBeTruthy();
     expect(
-      within(dialog).getByText("登录后可以把自己的节点导入其它设备。"),
+      within(page).getByText("登录后可以把自己的节点导入其它设备。"),
     ).toBeTruthy();
-    expect(within(dialog).queryByRole("img", { name: "导入二维码" })).toBeNull();
+    expect(within(page).queryByRole("img", { name: "导入二维码" })).toBeNull();
     expect(
-      within(dialog).queryByRole("button", { name: /复制/ }),
+      within(page).queryByRole("button", { name: /复制/ }),
     ).toBeNull();
-    expect(within(dialog).getByRole("link", { name: /iPhone/ })).toBeTruthy();
-    expect(within(dialog).getByRole("link", { name: /Android/ })).toBeTruthy();
+    expect(within(page).getByRole("link", { name: /iPhone/ })).toBeTruthy();
+    expect(within(page).getByRole("link", { name: /Android/ })).toBeTruthy();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "登录" }));
+    fireEvent.click(within(page).getByRole("button", { name: "登录" }));
     expect(onLogin).toHaveBeenCalled();
   });
 
   it("没有可用付费服务器：① 照常，② 只给说明与「去创建服务器」", async () => {
     const bridge = makeBridge(async () => ({ state: "no_ready_server" }));
-    const { dialog, onGoServers } = setup(bridge);
+    const { page, onGoServers } = setup(bridge);
 
-    fireEvent.click(row(dialog, "Hiddify"));
+    fireEvent.click(row(page, "Hiddify"));
     expect(
-      await within(dialog).findByText(
+      await within(page).findByText(
         "客户端只导出你自己创建的付费节点。免费和试用节点不包含。",
       ),
     ).toBeTruthy();
     // ① 装 App 与服务器状态无关：下载码与链接照常。
     expect(
-      within(dialog).getByRole("heading", { name: "还没有 App？先下载" }),
+      within(page).getByRole("heading", { name: "还没有 App？先下载" }),
     ).toBeTruthy();
-    expect(within(dialog).getByRole("link", { name: /iPhone/ })).toBeTruthy();
+    expect(within(page).getByRole("link", { name: /iPhone/ })).toBeTruthy();
     // ② 不出现空码位、骨架、复制或重新生成。
-    expect(dialog.querySelector(".mobile-export__qr")).toBeNull();
-    expect(dialog.querySelector(".mobile-export__qr-skeleton")).toBeNull();
+    expect(page.querySelector(".mobile-export__qr")).toBeNull();
+    expect(page.querySelector(".mobile-export__qr-skeleton")).toBeNull();
     expect(
-      within(dialog).queryByRole("img", { name: "导入二维码" }),
+      within(page).queryByRole("img", { name: "导入二维码" }),
     ).toBeNull();
     expect(
-      within(dialog).queryByRole("button", { name: /复制/ }),
+      within(page).queryByRole("button", { name: /复制/ }),
     ).toBeNull();
     expect(
-      within(dialog).queryByRole("button", { name: "重新生成" }),
+      within(page).queryByRole("button", { name: "重新生成" }),
     ).toBeNull();
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "去创建服务器" }),
+      within(page).getByRole("button", { name: "去创建服务器" }),
     );
     expect(onGoServers).toHaveBeenCalled();
   });
@@ -779,17 +821,17 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
           resolve = done;
         }),
     );
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
-    expect(dialog.querySelector(".mobile-export__qr")?.getAttribute("aria-busy")).toBe(
+    fireEvent.click(row(page, "sing-box"));
+    expect(page.querySelector(".mobile-export__qr")?.getAttribute("aria-busy")).toBe(
       "true",
     );
-    expect(within(dialog).getByText("正在读取节点…")).toBeTruthy();
+    expect(within(page).getByText("正在读取节点…")).toBeTruthy();
 
     resolve(OK);
     expect(
-      await within(dialog).findByRole("img", { name: "导入二维码" }),
+      await within(page).findByRole("img", { name: "导入二维码" }),
     ).toBeTruthy();
   });
 
@@ -803,18 +845,18 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       ],
     };
     const bridge = makeBridge(async () => onlySingbox);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "Shadowrocket"));
+    fireEvent.click(row(page, "Shadowrocket"));
     expect(
-      await within(dialog).findByText("暂时生成不了。"),
+      await within(page).findByText("暂时生成不了。"),
     ).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: "重试" })).toBeTruthy();
-    expect(within(dialog).getByRole("link", { name: /iPhone/ })).toBeTruthy();
+    expect(within(page).getByRole("button", { name: "重试" })).toBeTruthy();
+    expect(within(page).getByRole("link", { name: /iPhone/ })).toBeTruthy();
 
-    fireEvent.click(row(dialog, "Hiddify"));
+    fireEvent.click(row(page, "Hiddify"));
     expect(
-      await within(dialog).findByRole("img", { name: "导入二维码" }),
+      await within(page).findByRole("img", { name: "导入二维码" }),
     ).toBeTruthy();
   });
 
@@ -824,102 +866,101 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       .mockRejectedValueOnce({ code: "TIMEOUT", message: "超时" })
       .mockResolvedValueOnce(OK);
     const bridge = makeBridge(get);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
+    fireEvent.click(row(page, "sing-box"));
     expect(
-      await within(dialog).findByText("暂时生成不了。"),
+      await within(page).findByText("暂时生成不了。"),
     ).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("button", { name: "重试" }));
+    fireEvent.click(within(page).getByRole("button", { name: "重试" }));
     expect(
-      await within(dialog).findByRole("img", { name: "导入二维码" }),
+      await within(page).findByRole("img", { name: "导入二维码" }),
     ).toBeTruthy();
   });
 
-  it("Tab 顺序：关闭 → 行 →（展开时）复制 → 重新生成 → 下载页 → … → 问 AI", async () => {
+  it("Tab 顺序：返回 → 问 AI → 列表 → 详情里的复制 / 重新生成 / 下载页", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
-
-    fireEvent.click(row(dialog, "sing-box"));
-    await within(dialog).findByRole("img", { name: "导入二维码" });
+    const { page } = setup(bridge);
+    await within(page).findByRole("img", { name: "导入二维码" });
 
     const focusables = Array.from(
-      dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'),
+      page.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'),
     );
-    expect(focusables[0]?.getAttribute("aria-label")).toBe("关闭");
-    expect(focusables[focusables.length - 1]?.textContent).toBe(
-      "不会操作？问 AI",
-    );
+    expect(focusables[0]?.textContent).toBe("‹返回「东京 1 号」");
+    expect(focusables[1]?.textContent).toBe("不会操作？问 AI");
+    // 列表只有一个可 Tab 进去的位置：选中行。
+    expect(row(page, "sing-box").getAttribute("tabindex")).toBe("0");
+    expect(row(page, "Shadowrocket").getAttribute("tabindex")).toBe("-1");
 
     const index = (needle: HTMLElement) => focusables.indexOf(needle);
-    const copy = within(dialog).getByRole("button", { name: "复制链接" });
-    const rotate = within(dialog).getByRole("button", { name: "重新生成" });
-    const downloadIos = within(dialog).getByRole("link", { name: /iPhone/ });
-    const downloadAndroid = within(dialog).getByRole("link", {
+    const copy = within(page).getByRole("button", { name: "复制链接" });
+    const rotate = within(page).getByRole("button", { name: "重新生成" });
+    const downloadIos = within(page).getByRole("link", { name: /iPhone/ });
+    const downloadAndroid = within(page).getByRole("link", {
       name: /Android/,
     });
-    expect(index(downloadIos)).toBe(2);
-    expect(index(downloadAndroid)).toBe(3);
-    expect(index(copy)).toBe(4);
-    expect(index(rotate)).toBe(5);
-    expect(index(row(dialog, "Shadowrocket"))).toBe(6);
+    expect(index(row(page, "sing-box"))).toBe(2);
+    expect(index(downloadIos)).toBe(8);
+    expect(index(downloadAndroid)).toBe(9);
+    expect(index(copy)).toBe(10);
+    expect(index(rotate)).toBe(11);
   });
 
-  it("底部问 AI：点击交给 App", async () => {
+  it("页头问 AI：点击交给 App", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog, onAskAi } = setup(bridge);
+    const { page, onAskAi } = setup(bridge);
     await waitFor(() => expect(bridge.mobileExportGet).toHaveBeenCalled());
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "不会操作？问 AI" }),
+      within(page).getByRole("button", { name: "不会操作？问 AI" }),
     );
     expect(onAskAi).toHaveBeenCalledTimes(1);
     expect(onAskAi).toHaveBeenCalledWith("ok");
   });
 
-  it("底部问 AI：未登录时带上登录态", async () => {
+  it("页头问 AI：未登录时带上登录态", async () => {
     const bridge = makeBridge(async () => ({ state: "login_required" }));
-    const { dialog, onAskAi } = setup(bridge);
-    fireEvent.click(row(dialog, "sing-box"));
-    await waitFor(() => expect(within(dialog).getByText("先登录。")).toBeTruthy());
+    const { page, onAskAi } = setup(bridge);
+    fireEvent.click(row(page, "sing-box"));
+    await waitFor(() => expect(within(page).getByText("先登录。")).toBeTruthy());
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "不会操作？问 AI" }),
+      within(page).getByRole("button", { name: "不会操作？问 AI" }),
     );
     expect(onAskAi).toHaveBeenCalledWith("login_required");
   });
 
-  it("底部问 AI：没有可导出的服务器时带上该状态", async () => {
+  it("页头问 AI：没有可导出的服务器时带上该状态", async () => {
     const bridge = makeBridge(async () => ({ state: "no_ready_server" }));
-    const { dialog, onAskAi } = setup(bridge);
-    fireEvent.click(row(dialog, "Hiddify"));
+    const { page, onAskAi } = setup(bridge);
+    fireEvent.click(row(page, "Hiddify"));
     await waitFor(() =>
       expect(
-        within(dialog).getAllByText(
+        within(page).getAllByText(
           "客户端只导出你自己创建的付费节点。免费和试用节点不包含。",
         ).length,
       ).toBeGreaterThan(0),
     );
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "不会操作？问 AI" }),
+      within(page).getByRole("button", { name: "不会操作？问 AI" }),
     );
     expect(onAskAi).toHaveBeenCalledWith("no_ready_server");
   });
 
-  it("底部问 AI：生成失败时带上错误态", async () => {
+  it("页头问 AI：生成失败时带上错误态", async () => {
     const get = vi
       .fn<() => Promise<MobileExportData>>()
       .mockRejectedValue({ code: "TIMEOUT", message: "超时" });
     const bridge = makeBridge(get);
-    const { dialog, onAskAi } = setup(bridge);
-    fireEvent.click(row(dialog, "sing-box"));
+    const { page, onAskAi } = setup(bridge);
+    fireEvent.click(row(page, "sing-box"));
     await waitFor(() =>
-      expect(within(dialog).getByText("暂时生成不了。")).toBeTruthy(),
+      expect(within(page).getByText("暂时生成不了。")).toBeTruthy(),
     );
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "不会操作？问 AI" }),
+      within(page).getByRole("button", { name: "不会操作？问 AI" }),
     );
     expect(onAskAi).toHaveBeenCalledWith("error");
   });
@@ -930,14 +971,14 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       value: { writeText: vi.fn(async () => {}) },
     });
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
+    fireEvent.click(row(page, "sing-box"));
     fireEvent.click(
-      await within(dialog).findByRole("button", { name: "复制链接" }),
+      await within(page).findByRole("button", { name: "复制链接" }),
     );
 
-    expect(await within(dialog).findByText("已复制")).toBeTruthy();
+    expect(await within(page).findByText("已复制")).toBeTruthy();
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(SINGBOX_URL);
   });
 
@@ -951,58 +992,58 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       },
     });
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
+    fireEvent.click(row(page, "sing-box"));
     fireEvent.click(
-      await within(dialog).findByRole("button", { name: "复制链接" }),
+      await within(page).findByRole("button", { name: "复制链接" }),
     );
 
-    expect(await within(dialog).findByText("复制失败")).toBeTruthy();
+    expect(await within(page).findByText("复制失败")).toBeTruthy();
     expect(document.querySelector("textarea")).toBeNull();
     expect(document.body.textContent).not.toContain("secret-token");
   });
 
   it("重新生成：就地确认，初始焦点在取消，Esc 只取消确认", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog, onClose } = setup(bridge);
+    const { page, onBack } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
+    fireEvent.click(row(page, "sing-box"));
     fireEvent.click(
-      await within(dialog).findByRole("button", { name: "重新生成" }),
+      await within(page).findByRole("button", { name: "重新生成" }),
     );
     expect(
-      within(dialog).getByText(
+      within(page).getByText(
         "重新生成后，所有设备上的旧配置下次更新时失效。",
       ),
     ).toBeTruthy();
-    const cancel = within(dialog).getByRole("button", { name: "取消" });
+    const cancel = within(page).getByRole("button", { name: "取消" });
     await waitFor(() => expect(document.activeElement).toBe(cancel));
-    const confirm = within(dialog).getByRole("button", { name: "重新生成" });
+    const confirm = within(page).getByRole("button", { name: "重新生成" });
     expect(confirm.className).toContain("btn--danger-ghost");
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(within(dialog).queryByRole("button", { name: "取消" })).toBeNull();
-    expect(dialog.querySelectorAll(".mobile-export__panel")).toHaveLength(1);
-    expect(onClose).not.toHaveBeenCalled();
+    expect(within(page).queryByRole("button", { name: "取消" })).toBeNull();
+    expect(page.querySelectorAll(".mobile-export__panel")).toHaveLength(1);
+    expect(onBack).not.toHaveBeenCalled();
     expect(bridge.mobileExportRotate).not.toHaveBeenCalled();
   });
 
   it("确认重新生成：调用命令并说明作用域是「所有设备」", async () => {
     const bridge = makeBridge(async () => OK);
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
+    fireEvent.click(row(page, "sing-box"));
     fireEvent.click(
-      await within(dialog).findByRole("button", { name: "重新生成" }),
+      await within(page).findByRole("button", { name: "重新生成" }),
     );
-    fireEvent.click(within(dialog).getByRole("button", { name: "重新生成" }));
+    fireEvent.click(within(page).getByRole("button", { name: "重新生成" }));
 
     await waitFor(() =>
       expect(bridge.mobileExportRotate).toHaveBeenCalledTimes(1),
     );
     expect(
-      await within(dialog).findByText(
+      await within(page).findByText(
         "已重新生成；所有设备上的旧配置下次更新时失效。",
       ),
     ).toBeTruthy();
@@ -1012,19 +1053,19 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const bridge = makeBridge(async () => OK, async () => {
       throw { code: "TIMEOUT", message: "超时" };
     });
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
-    fireEvent.click(row(dialog, "sing-box"));
+    fireEvent.click(row(page, "sing-box"));
     fireEvent.click(
-      await within(dialog).findByRole("button", { name: "重新生成" }),
+      await within(page).findByRole("button", { name: "重新生成" }),
     );
-    fireEvent.click(within(dialog).getByRole("button", { name: "重新生成" }));
+    fireEvent.click(within(page).getByRole("button", { name: "重新生成" }));
 
     expect(
-      await within(dialog).findByText("没能重新生成。旧链接还在，稍后再试。"),
+      await within(page).findByText("没能重新生成。旧链接还在，稍后再试。"),
     ).toBeTruthy();
     expect(
-      within(dialog).getByRole("img", { name: "导入二维码" }).getAttribute(
+      within(page).getByRole("img", { name: "导入二维码" }).getAttribute(
         "src",
       ),
     ).toBe(SINGBOX_QR);
@@ -1040,7 +1081,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
         throw { code: "TIMEOUT", message: "超时" };
       },
     );
-    const { dialog } = setup(bridge);
+    const { page } = setup(bridge);
 
     for (const [name, id] of [
       ["sing-box", "singbox"],
@@ -1048,10 +1089,10 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       ["Clash Meta for Android", "cmfa"],
       ["Hiddify", "hiddify"],
     ] as const) {
-      fireEvent.click(row(dialog, name));
+      fireEvent.click(row(page, name));
       const expected = await reference.mobileClientsQr?.(id);
       for (const entry of expected?.platforms ?? []) {
-        const link = await within(dialog).findByRole("link", {
+        const link = await within(page).findByRole("link", {
           name: new RegExp(entry.platform === "ios" ? "iPhone" : "Android"),
         });
         expect(link.getAttribute("href")).toBe(entry.url);

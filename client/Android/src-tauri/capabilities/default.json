@@ -3,5 +3,9 @@
   "identifier": "default",
   "description": "Capability for the main window",
   "windows": ["main"],
-  "permissions": ["core:default", "veyl-tunnel:default"]
+  "permissions": [
+    "core:default",
+    "clipboard-manager:allow-read-text",
+    "veyl-tunnel:default"
+  ]
 }

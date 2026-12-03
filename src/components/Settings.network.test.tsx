@@ -77,6 +77,7 @@ function renderSettings(
     onReportProblem,
     routingMode,
     onSetRoutingMode,
+    onSetConnectMode,
     onConnectModeChanged,
     assistant,
     onConsultAi,
@@ -86,6 +87,9 @@ function renderSettings(
     configId?: string | null;
     routingMode?: "direct" | "proxy_all" | "proxy_selected" | null;
     onSetRoutingMode?: (mode: "direct" | "proxy_all") => Promise<{ ok: boolean; message?: string }>;
+    onSetConnectMode?: (
+      mode: "tun" | "system_proxy",
+    ) => Promise<{ ok: boolean; pending?: boolean; message?: string }>;
     onConnectModeChanged?: (mode: "tun" | "system_proxy") => void;
     section?: "ai" | "network" | "advanced";
     runtimeView?: RuntimeView;
@@ -112,6 +116,7 @@ function renderSettings(
       onReportProblem={onReportProblem}
       routingMode={routingMode}
       onSetRoutingMode={onSetRoutingMode}
+      onSetConnectMode={onSetConnectMode}
       onConnectModeChanged={onConnectModeChanged}
       assistant={assistant}
       onConsultAi={onConsultAi}
@@ -152,6 +157,22 @@ describe("连接 tab", () => {
       expect(setMode).toHaveBeenCalledWith({ configId: "cfg_1", mode: "system_proxy" }),
     );
     expect(onConnectModeChanged).toHaveBeenCalledWith("system_proxy");
+  });
+
+  it("切换返回 pending 时不报错，选中仍是原模式", async () => {
+    const onSetConnectMode = vi.fn(async () => ({ ok: true, pending: true }));
+    renderSettings(makeBridge(), { connectMode: "system_proxy", onSetConnectMode });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Tun 模式" }));
+    await waitFor(() => expect(onSetConnectMode).toHaveBeenCalledWith("tun"));
+
+    expect(screen.queryByText("没能切换接管方式，稍后再试。")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Proxy 模式" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "Tun 模式" }).getAttribute("aria-pressed"),
+    ).toBe("false");
   });
 
   it("已连接时先就地确认，取消不发命令", async () => {

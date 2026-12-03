@@ -83,6 +83,34 @@ describe("HelperPermissionDialog", () => {
     expect(screen.queryByRole("button", { name: /重试/ })).toBeNull();
   });
 
+  it("连接来源：允许后回来再点一次「启动 VPN」", async () => {
+    render(
+      <HelperPermissionDialog
+        open
+        bridge={makeBridge()}
+        onClose={vi.fn()}
+        onOpenSettings={async () => {}}
+      />,
+    );
+    await screen.findByRole("dialog", { name: "需要允许后台助手" });
+    expect(screen.getByText(/再点一次「启动 VPN」/)).toBeTruthy();
+  });
+
+  it("切模式来源：允许后回来再点一次「Tun 模式」", async () => {
+    render(
+      <HelperPermissionDialog
+        open
+        bridge={makeBridge()}
+        reason="mode"
+        onClose={vi.fn()}
+        onOpenSettings={async () => {}}
+      />,
+    );
+    await screen.findByRole("dialog", { name: "需要允许后台助手" });
+    expect(screen.getByText(/再点一次「Tun 模式」/)).toBeTruthy();
+    expect(screen.queryByText(/再点一次「启动 VPN」/)).toBeNull();
+  });
+
   it("打开时焦点在「打开系统设置」", async () => {
     render(
       <HelperPermissionDialog
