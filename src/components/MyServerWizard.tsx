@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   AgentBridge,
   MyServerCatalog,
@@ -18,6 +19,7 @@ import {
 import { IconChevronLeft } from "./icons";
 import { t, useLanguage, useT } from "../i18n";
 import type { MessageKey } from "../i18n";
+import { useFocusTrap } from "../ui/focus";
 
 interface Props {
   bridge: AgentBridge;
@@ -50,8 +52,89 @@ interface Props {
 interface WizardError {
   message: string;
   retryable: boolean;
-  /** 余额不足还差多少（USD 分）；有值时给「去充值」。 */
+}
+
+interface BalanceShortDialogProps {
+  open: boolean;
+  /** 服务端没给短差时不显示金额句。 */
   shortfallCents?: number;
+  onTopUp: () => void;
+  onClose: () => void;
+}
+
+/** 余额不足的确认层：解释 7 天门槛，确认后去充值、取消后停在向导。 */
+function BalanceShortDialog({
+  open,
+  shortfallCents,
+  onTopUp,
+  onClose,
+}: BalanceShortDialogProps) {
+  const tr = useT();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const primaryRef = useRef<HTMLButtonElement>(null);
+
+  // 关闭后焦点由向导还给「创建」，这里不再自动归还。
+  useFocusTrap(open, dialogRef, false);
+
+  useEffect(() => {
+    if (open) primaryRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    // 捕获阶段先吃掉 Esc：App 还有一个「关闭新建节点」的 window 监听，
+    // 不拦的话一次 Esc 会连弹层带向导一起关。
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div className="modal-backdrop modal-backdrop--top" onMouseDown={onClose}>
+      <div
+        ref={dialogRef}
+        className="modal modal--confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="wizard-balance-title"
+        aria-describedby="wizard-balance-body"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header className="modal__head">
+          <h2 id="wizard-balance-title" className="modal__title">
+            {tr("wizard.balanceDialog.title")}
+          </h2>
+        </header>
+        <p id="wizard-balance-body" className="confirm__text">
+          {shortfallCents !== undefined
+            ? tr("wizard.balanceDialog.body", {
+                amount: formatUsdCents(shortfallCents),
+              })
+            : tr("wizard.balanceDialog.bodyBare")}
+        </p>
+        <div className="confirm__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose}>
+            {tr("common.cancel")}
+          </button>
+          <button
+            ref={primaryRef}
+            type="button"
+            className="btn btn--primary"
+            onClick={onTopUp}
+          >
+            {tr("wizard.topUp")}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
 }
 
 const CONTINENT_ORDER: MyServerRegion["continent"][] = [
@@ -199,6 +282,12 @@ export function MyServerWizard({
   const [submitting, setSubmitting] = useState(false);
   const busy = phase !== null || submitting;
   const [error, setError] = useState<WizardError | null>(null);
+  // 余额不足不混进 error：有值时先弹确认层，取消后只在底部留一行安静的状态。
+  const [balanceShort, setBalanceShort] = useState<{ shortfallCents?: number } | null>(
+    null,
+  );
+  const [balanceDialogOpen, setBalanceDialogOpen] = useState(false);
+  const createRef = useRef<HTMLButtonElement>(null);
   // 同一组选择重试复用键：超时/网络失败时结果未知，换键会建第二台。
   // 键和地区+套餐绑定，换了选择必须换键，否则控制面按「同键不同请求」拒绝。
   const idempotencyKey = useRef({ key: "", region: "", plan: "" });
@@ -291,6 +380,11 @@ export function MyServerWizard({
       ? (TIERS[plans.findIndex((plan) => plan.id === currentPlan.id)] ?? null)
       : null;
 
+  // 日价或地区变了，上一轮的短差金额就过期了：先收掉，下次点「创建」按新价格重算。
+  useEffect(() => {
+    setBalanceShort(null);
+  }, [currentPlan?.id, currentRegion?.id]);
+
   const consumedAiNonce = useRef<number | null>(null);
   // AI 选好地区/规格：null 不覆盖；同值不高亮；正在创建时整条忽略。
   useEffect(() => {
@@ -338,6 +432,7 @@ export function MyServerWizard({
     let createdOrderId: string | null = null;
     setSubmitting(true);
     setError(null);
+    setBalanceShort(null);
     // 创建前先看余额：建机门槛是日价 × 7（实际只扣 1 天），不够就不下单。
     let balanceCents: number | null = null;
     try {
@@ -345,13 +440,8 @@ export function MyServerWizard({
       balanceCents = wallet.balance_cents;
       const shortfall = currentPlan.daily_price_cents * 7 - wallet.balance_cents;
       if (shortfall > 0) {
-        setError({
-          message: tr("wizard.balanceShort", {
-            amount: formatUsdCents(shortfall),
-          }),
-          retryable: true,
-          shortfallCents: shortfall,
-        });
+        setBalanceShort({ shortfallCents: shortfall });
+        setBalanceDialogOpen(true);
         setSubmitting(false);
         return;
       }
@@ -421,14 +511,10 @@ export function MyServerWizard({
         setError({ message: tr("wizard.loginExpired"), retryable: true });
         onAuthRequired?.();
       } else if (reason === "insufficient_balance") {
-        setError({
-          message:
-            shortfall > 0
-              ? tr("wizard.balanceShort", { amount: formatUsdCents(shortfall) })
-              : tr("wizard.balanceShortBare"),
-          retryable: true,
-          shortfallCents: shortfall,
-        });
+        setBalanceShort(
+          shortfall > 0 ? { shortfallCents: shortfall } : {},
+        );
+        setBalanceDialogOpen(true);
       } else {
         setError(startFailure(err));
       }
@@ -666,28 +752,36 @@ export function MyServerWizard({
             </p>
           ) : null}
           <div className="wizard-summary__actions">
+            {balanceShort && !balanceDialogOpen ? (
+              <div className="wizard-summary__error">
+                <p className="myservers__hint">
+                  {balanceShort.shortfallCents !== undefined
+                    ? tr("wizard.balanceShort", {
+                        amount: formatUsdCents(balanceShort.shortfallCents),
+                      })
+                    : tr("wizard.balanceShortBare")}
+                </p>
+                <button type="button" className="btn btn--ghost" onClick={onTopUp}>
+                  {tr("wizard.topUp")}
+                </button>
+              </div>
+            ) : null}
             {error ? (
               <div className="wizard-summary__error">
                 <p className="myservers__error" role="alert">
                   {error.message}
                 </p>
                 <p className="myservers__hint">
-                  {error.shortfallCents !== undefined
-                    ? tr("wizard.shortfallHint")
-                    : error.retryable
-                      ? tr("wizard.retryHint")
-                      : tr("wizard.changeHint")}
+                  {error.retryable
+                    ? tr("wizard.retryHint")
+                    : tr("wizard.changeHint")}
                 </p>
-                {error.shortfallCents !== undefined ? (
-                  <button type="button" className="btn btn--ghost" onClick={onTopUp}>
-                    {tr("wizard.topUp")}
-                  </button>
-                ) : null}
               </div>
             ) : null}
             <div className="wizard-actions">
               {priceNode("wizard-price--bar")}
               <button
+                ref={createRef}
                 type="button"
                 className="btn btn--primary wizard-create"
                 disabled={createDisabled}
@@ -704,6 +798,19 @@ export function MyServerWizard({
           </div>
         </aside>
       </div>
+
+      <BalanceShortDialog
+        open={balanceDialogOpen}
+        shortfallCents={balanceShort?.shortfallCents}
+        onClose={() => {
+          setBalanceDialogOpen(false);
+          createRef.current?.focus();
+        }}
+        onTopUp={() => {
+          setBalanceDialogOpen(false);
+          onTopUp();
+        }}
+      />
     </div>
   );
 }

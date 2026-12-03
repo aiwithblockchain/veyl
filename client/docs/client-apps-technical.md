@@ -39,7 +39,7 @@ client/
     src/                       React UI（只含轻量客户端需要的页面）
     src-tauri/                 独立 Tauri 工程（bundle id: …veyl.cli）
   Android/                     独立 Tauri 2 Android 工程（…veyl.android）
-  iOS/                         独立 Tauri 2 iOS 工程（…veyl.ios）
+  iOS/                         独立 Tauri 2 iOS 工程（xyz.dessage.veyl）
 crates/
   veyl-tun/                    由主客户端 tun/* 抽取，两个应用共用
 ```
@@ -174,7 +174,7 @@ client/pc/
 
 装配后必须通过两道校验才允许启动：
 
-1. 结构校验：`outbounds` 非空且至少一个非 `direct`；`route.final` 指向存在的 outbound；`dns.servers[].detour` 指向存在的 outbound（零节点配置不得带 DNS）。
+1. 结构校验：`outbounds` 必须是数组；`route.final`、`route.rules[].outbound`、`dns.servers[].detour` 必须指向存在的 outbound。**零节点不在这里拒绝**：装配时若没有代理节点才返回 `NO_NODES`（与 `assemble.rs::validate_structure` 一致；2026-12-03 评审修正）。
 2. 内核校验：用随包 `sing-box check -c <file>`，失败即拒绝连接并显示内核原始错误。
 
 > 为什么不自己拼一份新配置：服务端模板已经过真机验收（TUN、DNS 分流、规则集顺序都有踩坑记录）。客户端只改必须改的字段，其余原样，才能继承那份结论。
@@ -219,6 +219,8 @@ profile 选中
 
 ## 4. Android
 
+> 详细设计见 [`android-technical.md`](android-technical.md)（2026-12-02）。本节保留三端共用的约定。
+
 ### 4.1 工程形态
 
 Tauri 2 Android 工程 + 一个仓库内插件 `veyl-tunnel`（Kotlin）：
@@ -255,7 +257,7 @@ JS 点连接 → Tauri command → Kotlin plugin
 ```
 
 - 配置以字符串传入，不落公共存储；
-- 配置装配：**直接使用服务端 profile**（含 TUN 入站、DNS、分流），不重写；节点切换在 M1 采用「改写 selector 默认节点 + 重启 VpnService」，不做热切（libbox 的 command server 热切能力待核实，§13 #11）；
+- 配置装配：**直接使用服务端 profile**（含 TUN 入站、DNS、分流），不重写；节点切换第一版采用「改写 selector 默认节点 + 重启 VpnService」，不做热切（libbox 的 command server 热切能力待核实，§13 #11）；
 - 进程被杀后由 Android 重启策略决定；重启时没有用户配置上下文则保持断开，不自动重连（避免静默连上旧配置）；
 - 前台服务类型与 Android 14+ 的声明要求**待核实**（§13 #4）。
 
@@ -266,6 +268,8 @@ JS 点连接 → Tauri command → Kotlin plugin
 ---
 
 ## 5. iOS
+
+> 详细设计见 [`ios-technical.md`](ios-technical.md)（2026-12-02）。本节保留三端共用的约定。
 
 ### 5.1 工程形态
 
@@ -282,7 +286,7 @@ Tauri 2 iOS 主 App + 一个 `NEPacketTunnelProvider` 扩展 target：
 
 - 主 App 与扩展通过 App Group（共享 UserDefaults + 文件）交换配置与状态；
 - 扩展**不跑 Tauri、不跑 Rust 业务层**：appex 内存与依赖都受限，只做 libbox 宿主；
-- `NEVPNStatus` 是状态的唯一来源；主 App 订阅通知并转成前端事件。
+- `NEVPNStatus` 是生命周期真源；扩展状态文件补充「内核是否就绪、首条错误」。**就绪判定是双层**：`NEVPNStatus = connected` **且**扩展回报 `ready` 才算 `CONNECTED`（详见 `ios-technical.md` §6）。主 App 订阅通知并转成前端事件。
 
 ### 5.2 Libbox.xcframework
 
@@ -296,15 +300,15 @@ go run ./cmd/internal/build_libbox -target apple -platform <platform>
 
 - `platform` 取值按官方矩阵（iOS device / simulator），构建脚本里固定；
 - 版本与桌面一致；xcframework 提交进仓库或由 CI 产出并带 sha256；
-- 扩展 target 需 Network Extension entitlement（`packet-tunnel-provider`）。`tun-alternatives-macos.md` 记录的是 macOS 侧的自助能力；**iOS 侧需以 Apple 官方文档核实**，上架可行性仍未定（需求 §12 R1）。
+- 扩展 target 需 Network Extension entitlement（`packet-tunnel-provider`）。`tun-alternatives-macos.md` 记录的是 macOS 侧的自助能力；iOS 侧以 Apple 官方文档与真机为准（2026-12-02 已确认有开发者账号、不上中国区，详见 `ios-technical.md`）。
 
 ### 5.3 配置交接
 
 1. 主 App 拉取 → 装配 → 写 `config.json` 到 App Group；
 2. `NEVPNManager` 保存的 provider configuration 里只放「配置在 App Group 的路径」这类非敏感引用；
-3. 扩展启动 → 读配置 → libbox 启动 → 状态写回共享 UserDefaults；
-4. 主 App 前台刷新订阅后，若隧道在运行，是否热更新由内核能力决定；**M1 采用「保存新配置，下次连接生效」**，不承诺运行中热切换。
-5. 配置装配与 Android 相同：原样使用服务端 profile；节点切换 = 改写 selector 后重启隧道（M1）。
+3. 扩展启动 → 读配置 → libbox 启动 → 就绪/首条错误写回 App Group 状态文件（`NEVPNStatus` 只负责生命周期，详见 `ios-technical.md` §6）；
+4. 主 App 前台刷新订阅后，若隧道在运行，是否热更新由内核能力决定；**第一版采用「保存新配置，下次连接生效」**，不承诺运行中热切换。
+5. 配置装配与 Android 相同：原样使用服务端 profile；节点切换 = 改写 selector 后重启隧道（第一版；统一切换流程见 `ios-technical.md` §4.4）。
 
 ### 5.4 已知限制
 
@@ -321,10 +325,12 @@ go run ./cmd/internal/build_libbox -target apple -platform <platform>
 | 端 | 输入 | `inbounds` | `experimental` | 节点切换 | 就绪判定 |
 |---|---|---|---|---|---|
 | veyl-cli | 订阅 / 文件 | 重写为 veyl-cli 专属网段（§3.2） | 注入自己的 `clash_api` | Clash API selector 热切 | 进程 + `GET /version` |
-| Android | 订阅 / 文件 | **原样使用**服务端 TUN 入站（与官方客户端同构，已真机验收） | 丢弃（服务端 profile 本就没有） | M1：改写 selector 后重启 VpnService | VpnService + libbox 启动结果 |
-| iOS | 订阅 / 文件 | **原样使用** | 丢弃 | M1：改写 selector 后重启隧道 | `NEVPNStatus` |
+| Android | 订阅（第一版仅链接；文件导入后续） | **原样使用**服务端 TUN 入站（与官方客户端同构，已真机验收） | 丢弃（服务端 profile 本就没有） | 第一版：改写 selector 后重启 VpnService | VpnService + libbox 启动结果 |
+| iOS | 订阅（第一版仅链接；文件导入后续） | **原样使用** | 丢弃 | 第一版：改写 selector 后重启隧道 | `NEVPNStatus = connected` **且**扩展 `ready`（双层） |
 
-零节点（没有代理 outbound）三端一致：不建立 TUN、不允许连接。
+零节点（没有代理 outbound）三端一致：**导入时通过结构校验并保存**（PC `validate_structure` 不要求非 direct 出站），**连接时**报 `NO_NODES`、不建立 TUN。移动端不是「导入即拒绝」（2026-12-03 评审）。
+
+> **已知差异（2026-12-03）**：移动端只有结构校验一道门，没有 PC §3.2 的第二道 `sing-box check`。结构合法但内核不认的配置在 iOS / Android 上要到连接时才以 `TUNNEL_START_FAILED` 暴露；第一版接受，登记在 `ios-technical.md` §14 #22。
 
 > 文件来源没有 TUN 入站时（用户自备配置），客户端按服务端模板补一个最小 TUN 入站；不补就是「已连接但流量为 0」——这条是 `mobile-export-technical.md` §3.5 的真机结论，不是推测。
 >
@@ -344,12 +350,15 @@ type Profile = {
   sync_state: "ok" | "failed" | "unauthorized" | "never";
   sync_error: string | null;  // 只放可读原因，不放 URL
   created_at: number;
+  selected_node: string | null;             // 用户选过的节点 tag；未连接也要保留
+  traffic_scope: "smart" | "global";        // 与 PC 同名，默认 smart
 };
 ```
 
 - 多条配置并存；同一时刻只有一条是「当前」；
 - `file` 来源的 `sync_state` 固定为 `never`，不参与自动更新；
 - `source.url` 是敏感字段，读取时解密，日志与事件里永久打码。
+- `selected_node` / `traffic_scope` 是用户偏好，随配置元数据持久化（移动端第一版没有测速与节点组，节点只影响连接时的 selector 默认值）；PC 的 `traffic_scope` 已在 `models.rs` 的 `Profile` 中，移动端沿用同名（2026-12-03 评审补充）。
 
 ### 6.2 拉取规则
 
@@ -374,7 +383,7 @@ type Profile = {
 | macOS | 应用支持目录 JSON | Keychain（`keyring` crate，service = bundle id） |
 | Windows | `%APPDATA%\veyl-cli\` JSON | Windows Credential Manager（同一 crate） |
 | Android | 应用私有目录 JSON | Android Keystore 加密后落盘（经 Kotlin 插件） |
-| iOS | 应用沙盒 JSON | Keychain（App 与扩展共享访问组） |
+| iOS | 应用沙盒 JSON | Keychain（仅主 App；扩展不接触令牌） |
 
 - 本地文件导入：复制到应用私有目录，不引用原路径；导入成功提示可删除源文件；
 - 配置与令牌互不共享：三个 APP 各自独立，主客户端看不到它们的配置。
@@ -452,7 +461,7 @@ logs_open() -> void
 | veyl-cli / Windows | NSIS `currentUser` 安装包 | 不要求管理员；首次需要 TUN 时提权安装服务；Authenticode 签名 |
 | veyl-cli / macOS | `.app` + `.dmg` | Developer ID + 公证；helper 单独签名并被信任根校验 |
 | Android | APK / AAB | 应用签名；商店政策与资质待核实；包内含 libbox（GPL） |
-| iOS | IPA | NE entitlement；商店上架可行性是前置（需求 §12 R1） |
+| iOS | IPA | NE entitlement；不上中国区，按其它区域 App Store / TestFlight 分发（详见 `ios-technical.md`） |
 
 安装包体积需实测（sing-box / libbox + 规则集 + Tauri 运行时）；移动端超过阈值时按 ABI / 架构裁剪。
 
@@ -464,10 +473,12 @@ logs_open() -> void
 |---|---|---|
 | **M0** | 抽取 `crates/veyl-tun` + 标识符参数化 | 主客户端行为不变，全量测试与桌面真机连接通过；交叉 review |
 | **M1** | `client/pc`（veyl-cli） | CA-1…CA-9、CA-11、CA-13 在 Windows + macOS 通过 |
-| **M2** | `client/Android` | 授权、连接、重启、零节点、令牌轮换通过；商店材料就绪 |
-| **M3** | `client/iOS` | 前置 R1 有结论；CA 全项通过 |
+| **M2** | `client/iOS` | E0 前置（entitlement / provisioning / TestFlight）完成；I0 spike 通过；按 `ios-technical.md` §12.3 的平台适用性表验收（不是 CA 全项） |
+| **M3** | `client/Android` | 授权、连接、重启、零节点、令牌轮换通过；商店材料就绪 |
 
 M0 是唯一会动主客户端的阶段，必须单独一批、单独 review、单独提交；不与任何功能改动混在一起。
+
+> **排期（2026-12-03 改为 iOS 先行）**：M2 / M3 互换——iOS 的 E0 / I0 先启动（NE entitlement 审批是关键路径），Android 随后接入同一套 Rust 模块；M0 / M1 不变。需求文档的分期同步见 `client-apps.md` §9。
 
 ---
 
@@ -479,11 +490,11 @@ M0 是唯一会动主客户端的阶段，必须单独一批、单独 review、�
 | 2 | 抽取 `veyl-tun` 的边界是否一次到位 | `netcfg` / `cidr` / `runtime::health` 的 `DataPlaneGate` 与 `ClashApi` 是 `tun` 的必需依赖，必须一起搬；`rules` 不搬。若 `health` 的耦合仍有意外，退路是在 `veyl-tun` 里定义最小 trait、由主客户端实现，而不是复制实现 |
 | 3 | Tauri 2 移动端当前版本在 Android / iOS 的已知限制 | 已核实插件可写 Kotlin/Swift、命令默认主线程；**版本在 M0 前锁定并写入文档**，真机验证在 M2 / M3 |
 | 4 | Android 前台服务类型（Android 14+）与 VpnService 的声明要求 | 按官方文档核实后再写 manifest |
-| 5 | iOS 扩展内存上限与 NE 热更新能力 | 按 Apple 文档与真机实测；M1 不承诺运行中热切换 |
+| 5 | iOS 扩展内存上限与 NE 热更新能力 | 按 Apple 文档与真机实测；第一版不承诺运行中热切换 |
 | 6 | GPL-3.0 合规方式（内嵌 libbox 与随包二进制） | 待法务确认；不凭印象下结论 |
 | 7 | 两套 APP 同时开启 TUN 的行为 | 本文只保证标识符与地址段隔离；不保证双隧道并存可用，需真机验证并写入验收 |
 | 8 | 安装包体积与启动耗时 | 构建后实测 |
 | 9 | 主客户端与 veyl-cli 是否共享自动更新机制 | 本文不做自动更新；版本更新走手动下载 |
-| 10 | Android 的 minSdk 与 ABI 清单 | libbox 的 ABI 覆盖与目标 minSdk 在 M2 前锁定；决定安装包体积与商店兼容范围 |
-| 11 | 移动端节点热切（libbox command server） | M1 用「改写 selector + 重启」，不依赖该能力；M2 核实是否可用，可用再升级为热切 |
+| 10 | Android 的 minSdk 与 ABI 清单 | libbox 的 ABI 覆盖与目标 minSdk 在 M3 前锁定；决定安装包体积与商店兼容范围 |
+| 11 | 移动端节点热切（libbox command server） | 第一版用「改写 selector + 重启」，不依赖该能力；Android 阶段核实是否可用，可用再升级为热切 |
 | 12 | 无主界面形态下的导入入口 | 菜单栏 + 系统文件对话框，还是保留一个最小窗口？M1 先保留主界面；是否整块去掉由界面设计定 |

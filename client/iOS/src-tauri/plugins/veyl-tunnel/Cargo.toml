@@ -1,0 +1,19 @@
+[package]
+name = "tauri-plugin-veyl-tunnel"
+version = "0.1.0"
+description = "Veyl tunnel bridge (Rust <-> Swift)"
+authors = ["Veyl"]
+edition = "2021"
+links = "tauri-plugin-veyl-tunnel"
+build = "build.rs"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+tauri = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lib]
+name = "veyl_tunnel"
