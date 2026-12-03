@@ -302,6 +302,36 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     );
   });
 
+  it("横向布局下 ArrowRight / ArrowLeft 与上下键同义", async () => {
+    const bridge = makeBridge(async () => OK);
+    const { page } = setup(bridge);
+    const list = within(page).getByRole("tablist", { name: "客户端列表" });
+
+    fireEvent.keyDown(list, { key: "ArrowRight" });
+    expect(row(page, "Shadowrocket").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(document.activeElement).toBe(row(page, "Shadowrocket"));
+
+    fireEvent.keyDown(list, { key: "ArrowRight" });
+    expect(
+      row(page, "Clash Meta for Android").getAttribute("aria-selected"),
+    ).toBe("true");
+
+    fireEvent.keyDown(list, { key: "ArrowLeft" });
+    expect(row(page, "Shadowrocket").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(document.activeElement).toBe(row(page, "Shadowrocket"));
+
+    // 左到头再往左：循环到最后一行。
+    fireEvent.keyDown(list, { key: "ArrowLeft" });
+    fireEvent.keyDown(list, { key: "ArrowLeft" });
+    expect(row(page, "我的 App 不在列表里").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
   it("Shadowrocket 用带规则的专用配置：二维码与复制目标都是它", async () => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,

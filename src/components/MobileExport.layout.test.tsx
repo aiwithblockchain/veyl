@@ -27,13 +27,17 @@ function expectDecls(selector: string, ...decls: string[]) {
 }
 
 describe("在其它设备上使用：中间页版式", () => {
-  it("页面自己滚动，留白 32/40，内容最大宽 960", () => {
+  it("页面自己滚动，留白 32/40，内容最大宽 860", () => {
     expectDecls(
       ".mobile-export",
       "overflow-y: auto",
       "padding: 32px 40px 40px",
     );
-    expectDecls(".mobile-export__inner", "width: min(960px, 100%)");
+    expectDecls(
+      ".mobile-export__inner",
+      "width: min(860px, 100%)",
+      "container-type: inline-size",
+    );
     expectDecls(".mobile-export__layout", "margin-top: 28px");
   });
 
@@ -46,23 +50,29 @@ describe("在其它设备上使用：中间页版式", () => {
     expectDecls(".mobile-export__title", "font-size: 22px", "font-weight: 600");
   });
 
-  it("两栏：左 240 固定，间距 32，右列自适应最小 420", () => {
-    expectDecls(
-      ".mobile-export__layout",
-      "display: flex",
-      "flex-wrap: wrap",
-      "gap: 32px",
+  it("两栏：grid 左 minmax(168,200)、右吃满剩余，不用 flex", () => {
+    const layout = rule(".mobile-export__layout");
+    expect(layout).toContain("display: grid");
+    expect(layout).toContain(
+      "grid-template-columns: minmax(168px, 200px) minmax(0, 1fr)",
     );
-    expectDecls(
-      ".mobile-export__apps",
-      "flex: 0 0 240px",
-      "flex-direction: column",
-    );
+    expect(layout).toContain("column-gap: 24px");
+    expect(layout).toContain("align-items: start");
+    expect(layout).not.toContain("flex");
+
+    const apps = rule(".mobile-export__apps");
+    expect(apps).toContain("display: flex");
+    expect(apps).toContain("flex-direction: column");
+    expect(apps).toContain("gap: 2px");
+    expect(apps).not.toContain("flex-basis");
+    expect(apps).not.toContain("min-width");
+
     expectDecls(
       ".mobile-export__panel",
-      "flex: 1 1 420px",
       "min-width: 0",
+      "container-type: inline-size",
     );
+    expect(rule(".mobile-export__panel")).not.toContain("flex:");
     expectDecls(".mobile-export__app-title", "font-size: 20px", "font-weight: 600");
   });
 
@@ -107,28 +117,37 @@ describe("在其它设备上使用：中间页版式", () => {
       "margin: 10px 0 0",
       "font-size: 13px",
     );
-    // 旧 WebKit 不支持容器查询时的兜底：导入块自己会折行，不横向溢出。
-    expectDecls(".mobile-export__import", "flex-wrap: wrap");
+    // 导入块不靠 flex-wrap 折行：窄时由右列容器查询改成竖排。
+    expect(rule(".mobile-export__import")).not.toContain("flex-wrap");
   });
 
-  it("按容器宽度重排：≤725 列表整行两列，<520 导入竖排", () => {
-    expectDecls(".mobile-export__layout", "container-type: inline-size");
+  it("内容 ≤519 回退：可换行 chip 行 + 整宽详情；右列 <520 导入竖排", () => {
+    const blocks = [
+      ...css.matchAll(/@container \(max-width: 519px\) \{([\s\S]*?)\n\}/g),
+    ].map((match) => match[1]);
+    expect(blocks).toHaveLength(2);
+    const [list, panel] = blocks;
 
-    const wide = /@container \(max-width: 725px\) \{([\s\S]*?)\n\}/.exec(css);
-    expect(wide).not.toBeNull();
-    expect(wide![1]).toContain(".mobile-export__apps");
-    expect(wide![1]).toContain("flex-basis: 100%");
-    expect(wide![1]).toContain(
-      "grid-template-columns: repeat(2, minmax(0, 1fr))",
-    );
-    expect(wide![1]).toContain("min-height: 44px");
+    expect(list).toContain(".mobile-export__layout {");
+    expect(list).toContain("display: block");
+    expect(list).toContain("flex-direction: row");
+    expect(list).toContain("flex-wrap: wrap");
+    expect(list).toContain("gap: 8px");
+    // 可换行，不做横向滚动（滚动条会让人看不出还有更多）。
+    expect(list).not.toContain("overflow-x");
+    expect(list).toContain(".mobile-export__app-meta {");
+    expect(list).toContain("display: none");
+    expect(list).toContain("margin-top: 20px");
 
-    const narrow = /@container \(max-width: 519px\) \{([\s\S]*?)\n\}/.exec(css);
-    expect(narrow).not.toBeNull();
-    expect(narrow![1]).toContain(".mobile-export__import");
-    expect(narrow![1]).toContain("flex-direction: column");
+    expect(panel).toContain(".mobile-export__import {");
+    expect(panel).toContain("flex-direction: column");
+    expect(panel).toContain("min-width: 0");
+    expect(panel).toContain("width: min(200px, 100%)");
 
-    // 视口版导入竖排已迁进容器查询。
+    // 旧的 725 / 699 两列网格、419 单列回退与视口版导入竖排都不存在。
+    expect(css).not.toContain("@container (max-width: 725px)");
+    expect(css).not.toContain("@container (max-width: 699px)");
+    expect(css).not.toContain("@container (max-width: 419px)");
     expect(css).not.toContain("@media (max-width: 560px)");
   });
 
