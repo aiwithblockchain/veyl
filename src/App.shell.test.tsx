@@ -967,7 +967,7 @@ describe("三区外壳与连接舞台", () => {
     expect(screen.queryByRole("heading", { name: "新建节点" })).toBeNull();
   }, 15_000);
 
-  it("创建前余额不足：去充值打开账户弹层并落在充值块，向导状态还在", async () => {
+  it("创建前余额不足：弹确认层，去充值打开账户弹层并落在充值块，向导状态还在", async () => {
     signInForWizard();
     await renderApp();
     const create = vi.spyOn(bridge, "myServerCreate");
@@ -981,8 +981,9 @@ describe("三区外壳与连接舞台", () => {
     await screen.findByRole("heading", { name: "新建节点" });
 
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
-    expect(await screen.findByText(/余额不足，还差/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "去充值" }));
+    const balanceDialog = await screen.findByRole("dialog", { name: "余额不足" });
+    expect(balanceDialog.textContent).toContain("现在还差");
+    fireEvent.click(within(balanceDialog).getByRole("button", { name: "去充值" }));
 
     expect(await screen.findByRole("dialog", { name: "账户" })).toBeTruthy();
     const topup = document.querySelector('[data-point="account.topup"]');
@@ -1001,6 +1002,31 @@ describe("三区外壳与连接舞台", () => {
       expect(screen.queryByRole("dialog", { name: "账户" })).toBeNull(),
     );
     expect(screen.getByRole("heading", { name: "新建节点" })).toBeTruthy();
+  }, 15_000);
+
+  it("余额不足弹层按 Esc 只关弹层，不关新建节点向导，焦点回到创建", async () => {
+    signInForWizard();
+    await renderApp();
+    vi.spyOn(bridge, "myServerWallet").mockResolvedValue({
+      balance_cents: 10,
+      currency: "USD",
+      denominations_cents: [1000],
+      updated_at: new Date(0).toISOString(),
+    });
+    fireEvent.click(screen.getByRole("button", { name: /新建节点/ }));
+    await screen.findByRole("heading", { name: "新建节点" });
+
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    await screen.findByRole("dialog", { name: "余额不足" });
+
+    // App 也有一个 window 级 Esc（关闭新建节点）；这里一次按键只关弹层。
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog", { name: "余额不足" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "新建节点" })).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "创建" }),
+    );
   }, 15_000);
 
   it("AI 未配置时点「问 AI」弹统一告警，不展开面板也不进设置", async () => {

@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentBridge, MyServerCatalog, MyServerOrder } from "../agent/bridge";
 import { MyServerWizard } from "./MyServerWizard";
@@ -459,7 +459,7 @@ describe("建机余额门槛（余额 ≥ 日价 × 7）", () => {
     } as unknown as AgentBridge;
   }
 
-  it("只有 6 天费用：不下单，原地提示还差多少并给去充值", async () => {
+  it("只有 6 天费用：不下单，先弹确认层；取消后留安静状态，再点还能弹", async () => {
     // 默认档位 $0.30/天 → 门槛 210 分；180 分只够 6 天。
     const bridge = wizardBridge(180);
     const onTopUp = vi.fn();
@@ -475,13 +475,58 @@ describe("建机余额门槛（余额 ≥ 日价 × 7）", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("余额不足，还差 $0.30。");
+    const dialog = await screen.findByRole("dialog", { name: "余额不足" });
+    expect(dialog.textContent).toContain(
+      "创建这台服务器，余额至少要覆盖 7 天费用。现在还差 $0.30。",
+    );
     expect(bridge.myServerCreate).not.toHaveBeenCalled();
     expect(bridge.myServerCheckout).not.toHaveBeenCalled();
+    // 弹层打开时底部不再同时摆一条红色报错。
+    expect(screen.queryByRole("alert")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "去充值" }));
+    // 取消：弹层关掉，换成一行安静的短差说明，焦点回到「创建」。
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog", { name: "余额不足" })).toBeNull();
+    expect(screen.getByText("余额不足，还差 $0.30。")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "创建" }));
+
+    // Esc 同样能关，且不会调用 onTopUp。
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    await screen.findByRole("dialog", { name: "余额不足" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "余额不足" })).toBeNull();
+    expect(onTopUp).not.toHaveBeenCalled();
+
+    // 再弹一次，确认层里的「去充值」才走 onTopUp。
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    const again = await screen.findByRole("dialog", { name: "余额不足" });
+    fireEvent.click(within(again).getByRole("button", { name: "去充值" }));
     expect(onTopUp).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "余额不足" })).toBeNull();
+  });
+
+  it("取消后换档位：旧的短差金额立刻收掉，等下一点创建再按新价格算", async () => {
+    const bridge = wizardBridge(180);
+    render(
+      <MyServerWizard
+        bridge={bridge}
+        catalog={CATALOG}
+        onOrdered={() => {}}
+        onEnsureIdentity={async () => true}
+        onTopUp={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    const dialog = await screen.findByRole("dialog", { name: "余额不足" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(screen.getByText("余额不足，还差 $0.30。")).toBeTruthy();
+
+    // 换成更便宜的档位：旧金额不再成立，不该继续挂着。
+    fireEvent.click(screen.getByRole("radio", { name: /1 核 · 512 MB/ }));
+    await waitFor(() =>
+      expect(screen.queryByText("余额不足，还差 $0.30。")).toBeNull(),
+    );
   });
 
   it("正好 7 天费用：允许下单并结账", async () => {
@@ -503,7 +548,7 @@ describe("建机余额门槛（余额 ≥ 日价 × 7）", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("Host 回 insufficient_balance：用 details.shortfall_cents 拼文案并给去充值", async () => {
+  it("Host 回 insufficient_balance：用 details.shortfall_cents 拼文案并弹确认层", async () => {
     const checkout = vi.fn(async () => {
       throw {
         code: "PRECONDITION_FAILED",
@@ -530,9 +575,10 @@ describe("建机余额门槛（余额 ≥ 日价 × 7）", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("余额不足，还差 $2.10。");
-    expect(screen.getByRole("button", { name: "去充值" })).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "余额不足" });
+    expect(dialog.textContent).toContain("现在还差 $2.10。");
+    expect(within(dialog).getByRole("button", { name: "去充值" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 
@@ -573,9 +619,9 @@ describe("余额不足错误的不同 details 形状", () => {
       reason: "insufficient_balance",
       shortfall_cents: 30,
     });
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("余额不足，还差 $0.30。");
-    expect(screen.getByRole("button", { name: "去充值" })).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "余额不足" });
+    expect(dialog.textContent).toContain("现在还差 $0.30。");
+    expect(within(dialog).getByRole("button", { name: "去充值" })).toBeTruthy();
   });
 
   it("只回 required_cents：用预检读到的余额补算短差", async () => {
@@ -585,9 +631,16 @@ describe("余额不足错误的不同 details 形状", () => {
       { reason: "insufficient_balance", required_cents: 1030 },
       1000,
     );
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("余额不足，还差 $0.30。");
-    expect(screen.getByRole("button", { name: "去充值" })).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "余额不足" });
+    expect(dialog.textContent).toContain("现在还差 $0.30。");
+    expect(within(dialog).getByRole("button", { name: "去充值" })).toBeTruthy();
+  });
+
+  it("连 shortfall 都没有：正文省略金额句", async () => {
+    await renderWithCheckout({ reason: "insufficient_balance" });
+    const dialog = await screen.findByRole("dialog", { name: "余额不足" });
+    expect(dialog.textContent).toContain("创建这台服务器，余额至少要覆盖 7 天费用。");
+    expect(dialog.textContent).not.toContain("还差");
   });
 });
 
@@ -1061,8 +1114,8 @@ describe("下单失败后的去向", () => {
     );
 
     fireEvent.click(await screen.findByRole("button", { name: "创建" }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("余额不足，还差 $5.00。");
+    const dialog = await screen.findByRole("dialog", { name: "余额不足" });
+    expect(dialog.textContent).toContain("现在还差 $5.00。");
     expect(onOrdered).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "创建" })).toBeTruthy();
   });

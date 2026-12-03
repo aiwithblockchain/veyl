@@ -1254,7 +1254,6 @@ export const zh = {
   "wizard.traffic": "每月 {gib} GB 出站",
   "wizard.unavailable": "不可用",
   "wizard.summaryAria": "创建摘要",
-  "wizard.shortfallHint": "充值后回到这里，再点「创建」。",
   "wizard.retryHint": "可以点「创建」再试一次。",
   "wizard.changeHint": "换一个地区或档位，再点「创建」。",
   "wizard.topUp": "去充值",
@@ -1265,6 +1264,10 @@ export const zh = {
   "wizard.creating": "正在创建…",
   "wizard.balanceShort": "余额不足，还差 {amount}。",
   "wizard.balanceShortBare": "余额不足。",
+  "wizard.balanceDialog.title": "余额不足",
+  "wizard.balanceDialog.body":
+    "创建这台服务器，余额至少要覆盖 7 天费用。现在还差 {amount}。",
+  "wizard.balanceDialog.bodyBare": "创建这台服务器，余额至少要覆盖 7 天费用。",
   "wizard.loginFirst": "先登录，才能买服务器。",
   "wizard.loginExpired": "登录已过期。重新登录后再试。",
   "wizard.failed": "服务器没建起来。这笔订单已结束，没有产生服务器。",
