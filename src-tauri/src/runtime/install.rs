@@ -651,7 +651,13 @@ fn locate_binary(root: &Path) -> Option<PathBuf> {
 }
 
 pub async fn read_binary_version(binary: &Path) -> RuntimeResult<String> {
-    let output = tokio::process::Command::new(binary)
+    let mut command = tokio::process::Command::new(binary);
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW：GUI 进程拉起控制台程序时不弹窗。
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command
         .arg("version")
         .output()
         .await
