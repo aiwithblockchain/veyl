@@ -1732,6 +1732,18 @@ fn hint_for(code: TunErrorCode) -> &'static str {
         TunErrorCode::TunDenied => "到「系统设置 → 通用 → 登录项」里允许本应用的后台项，然后再连一次。",
         TunErrorCode::HelperMissing => "重新安装应用；仍然不行就重启一次系统。",
         TunErrorCode::RuntimeMissing | TunErrorCode::RuleSetMissing => "重新安装完整安装包。",
+        // 装的东西不对：对端签名没验过、助手没装成，和上面同一类，换节点救不了。
+        TunErrorCode::PeerUnverified | TunErrorCode::HelperInstallFailed => {
+            "重新安装完整安装包；仍然不行就重启一次系统。"
+        }
+        TunErrorCode::UnsupportedPlatform => "这份配置在这个平台上不能接管全部流量。",
+        // 配置本身被拒：换节点还是同一份配置，必然同样失败，得回主客户端重来。
+        TunErrorCode::BadRequest
+        | TunErrorCode::ConfigInvalid
+        | TunErrorCode::ConfigForbidden
+        | TunErrorCode::ConfigTooLarge => "回主客户端重新导出一份配置，再导入一次。",
+        // 不是故障：被切配置或断开取代了。
+        TunErrorCode::Cancelled => "这次连接已经结束了；要连的话再点一次。",
         _ => "先重试一次；反复出现就换个节点再试。",
     }
 }
@@ -2729,6 +2741,48 @@ mod tests {
     fn the_selector_is_the_final_outbound_when_it_is_one() {
         let config: Value = serde_json::from_str(&raw_config()).unwrap();
         assert_eq!(selector_of(&config).as_deref(), Some("proxy"));
+    }
+
+    /// 提示要落在用户真能做的动作上：装的东西不对就别让人去换节点，配置本身被拒就
+    /// 别让人反复重试——那两类的兜底话术是误导，不是「不够具体」。
+    #[test]
+    fn hints_match_what_the_user_can_actually_do() {
+        // 装 / 签这条线：对端没验过、助手没装成，换节点救不了。
+        for code in [
+            TunErrorCode::PeerUnverified,
+            TunErrorCode::HelperInstallFailed,
+            TunErrorCode::HelperMissing,
+            TunErrorCode::RuntimeMissing,
+            TunErrorCode::RuleSetMissing,
+        ] {
+            let hint = hint_for(code);
+            assert!(hint.contains("重新安装"), "{code:?} → {hint}");
+        }
+
+        // 配置本身被拒：换节点还是同一份配置，必然同样失败。
+        for code in [
+            TunErrorCode::BadRequest,
+            TunErrorCode::ConfigInvalid,
+            TunErrorCode::ConfigForbidden,
+            TunErrorCode::ConfigTooLarge,
+        ] {
+            let hint = hint_for(code);
+            assert!(hint.contains("重新导出"), "{code:?} → {hint}");
+        }
+
+        assert!(hint_for(TunErrorCode::UnsupportedPlatform).contains("不能接管"));
+        assert!(hint_for(TunErrorCode::Cancelled).contains("已经结束"));
+
+        // 剩下这几类：内核起来又退出、超时、传输层、内部错误——节点是合理嫌疑。
+        for code in [
+            TunErrorCode::TunStartFailed,
+            TunErrorCode::Timeout,
+            TunErrorCode::TransportError,
+            TunErrorCode::Internal,
+        ] {
+            let hint = hint_for(code);
+            assert!(hint.contains("换个节点"), "{code:?} → {hint}");
+        }
     }
 
     // -----------------------------------------------------------------------
