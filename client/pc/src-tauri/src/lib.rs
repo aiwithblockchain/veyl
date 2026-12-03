@@ -124,6 +124,18 @@ pub fn run() {
             }
             app.manage(state);
 
+            // 旧版本导入的配置可能停在「未做内核校验」：随包内核现在能找到了，
+            // 启动时补检一次，免得详情页一直提示「没有随包内核」。
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<state::AppState>();
+                    if crate::commands::recheck_unchecked_profiles(&state).await {
+                        let _ = handle.emit(crate::commands::EVENT_PROFILES_CHANGED, ());
+                    }
+                });
+            }
+
             lifecycle::setup_tray(app.handle())?;
             // 冷启动时还没有连接快照，先把菜单摆成「未连接」：否则「断开」会
             // 一直可点，直到第一次状态变化。

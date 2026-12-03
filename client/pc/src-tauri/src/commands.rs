@@ -138,7 +138,7 @@ async fn prepare(state: &AppState, raw_text: &str) -> AppResult<Prepared> {
     crate::fsutil::ensure_private_dir(&staging_dir)?;
     let staging = staging_dir.join(format!("{}.json", store::new_id()));
     crate::fsutil::write_json(&staging, &assembled.runtime)?;
-    let outcome = kernel_check::check(&state.data_dir, &staging).await;
+    let outcome = kernel_check::check(&state.data_dir, &state.sing_box, &staging).await;
     let _ = crate::fsutil::remove_file_if_exists(&staging);
 
     if let KernelOutcome::Failed(message) = &outcome {
@@ -561,6 +561,48 @@ pub fn detail(state: &AppState, id: &str) -> AppResult<ProfileDetail> {
         nodes,
         scope_supported,
     })
+}
+
+/// 启动时补检历史配置：旧版本导入/刷新时找不到随包内核，`kernel_check`
+/// 停在 `Unavailable`。随包内核现在可用，对已有预览补跑一次 `sing-box check`，
+/// 通过就改回 `Passed`，避免详情页一直显示「这台机器上还没有随包内核」。
+///
+/// 只碰已有 `runtime.json` 且节点数大于 0 的配置；失败或内核仍缺失时保持原样。
+pub async fn recheck_unchecked_profiles(state: &AppState) -> bool {
+    let profiles = match state.store.list() {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            log::warn!("补检内核时读配置列表失败 code={}", error.code);
+            return false;
+        }
+    };
+    let mut changed = false;
+    for mut profile in profiles {
+        if profile.kernel_check != KernelCheck::Unavailable || profile.node_count == 0 {
+            continue;
+        }
+        let Ok(runtime) = state.store.runtime_path(&profile.id) else {
+            continue;
+        };
+        if !runtime.is_file() {
+            continue;
+        }
+        if kernel_check::check(&state.data_dir, &state.sing_box, &runtime).await
+            != KernelOutcome::Passed
+        {
+            continue;
+        }
+        profile.kernel_check = KernelCheck::Passed;
+        match state.store.upsert(&profile) {
+            Ok(()) => changed = true,
+            Err(error) => log::warn!(
+                "补检内核后写回失败 id={} code={}",
+                profile.id,
+                error.code
+            ),
+        }
+    }
+    changed
 }
 
 // ---------------------------------------------------------------------------
@@ -1500,6 +1542,77 @@ mod tests {
         assert!(runtime.exists(), "刷新失败不该删掉上一次的预览");
         assert_eq!(std::fs::read_to_string(&runtime).unwrap(), before);
         assert!(state.store.read_raw(&profile.id).unwrap().is_some());
+    }
+
+    /// 在任意路径放一个假内核：生产安装里它在 `.app` 的 `Resources/runtime/`。
+    #[cfg(unix)]
+    fn install_kernel_at(path: &std::path::Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// 生产安装只有随包内核：导入时必须真的跑 `sing-box check`，
+    /// 不能因为 `data_dir/bin` 不存在就退化成「未校验」。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn import_checks_with_the_bundled_kernel() {
+        let data = tempfile::tempdir().unwrap();
+        let bundle = tempfile::tempdir().unwrap();
+        let kernel = bundle.path().join("runtime").join("sing-box");
+        install_kernel_at(&kernel, "exit 0");
+        let mut state = AppState::for_tests(data.path().to_path_buf());
+        state.sing_box = kernel;
+
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let profile = import_url(&state, &url_for(addr)).await.unwrap();
+        assert_eq!(profile.kernel_check, KernelCheck::Passed);
+    }
+
+    /// 随包内核拒绝的配置必须当场被拒，而不是拖到连接时才失败。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn import_is_rejected_when_the_bundled_kernel_rejects_the_config() {
+        let data = tempfile::tempdir().unwrap();
+        let bundle = tempfile::tempdir().unwrap();
+        let kernel = bundle.path().join("runtime").join("sing-box");
+        install_kernel_at(&kernel, "echo 'FATAL bad config' >&2; exit 1");
+        let mut state = AppState::for_tests(data.path().to_path_buf());
+        state.sing_box = kernel;
+
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+        let error = import_url(&state, &url_for(addr)).await.unwrap_err();
+        assert_eq!(error.code, "KERNEL_CHECK_FAILED");
+        assert!(error.reason.contains("bad config"), "{}", error.reason);
+        assert!(state.store.list().unwrap().is_empty(), "被拒的配置不能落盘");
+    }
+
+    /// 升级后旧配置不该一直停在「未做内核校验」：启动补检通过就写回 passed。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn startup_recheck_upgrades_profiles_imported_without_a_kernel() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let mut state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+        assert_eq!(profile.kernel_check, KernelCheck::Unavailable);
+
+        let bundle = tempfile::tempdir().unwrap();
+        let kernel = bundle.path().join("runtime").join("sing-box");
+        install_kernel_at(&kernel, "exit 0");
+        state.sing_box = kernel;
+
+        assert!(recheck_unchecked_profiles(&state).await);
+        let stored = state.store.get(&profile.id).unwrap().unwrap();
+        assert_eq!(stored.kernel_check, KernelCheck::Passed);
+        assert!(
+            !recheck_unchecked_profiles(&state).await,
+            "已通过的不该重复写回"
+        );
     }
 
     #[tokio::test]

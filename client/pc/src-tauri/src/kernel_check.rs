@@ -1,7 +1,7 @@
 //! 内核校验：`sing-box check -c <file>`（§3.2 的第二道门）。
 //!
-//! 本轮不打包内核，所以「找不到内核」是一个明确的第三种结果，界面要写
-//! 「未做内核校验」——**不能当作通过**，也不能因此拒绝导入。
+//! 正常安装带随包内核；「找不到内核」只是兜底结果——界面要写「未做内核
+//! 校验」，**不能当作通过**，也不能因此拒绝导入。
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,20 +18,26 @@ pub enum KernelCheck {
     Unavailable,
 }
 
-/// 内核路径：先用 `VEYL_CLI_SING_BOX` 指定，再看应用目录下的 `bin/`。
-pub fn find_binary(data_dir: &Path) -> Option<PathBuf> {
+/// 内核路径：先用 `VEYL_CLI_SING_BOX` 指定，再看随包内核（`.app` 的
+/// `Resources/runtime/`），最后回退旧版的 `<data_dir>/bin/`。
+///
+/// 随包内核必须排在这条链的前面：生产安装只有它存在，旧路径是历史遗留。
+pub fn find_binary(data_dir: &Path, bundled: &Path) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("VEYL_CLI_SING_BOX") {
         let path = PathBuf::from(path);
         if path.is_file() {
             return Some(path);
         }
     }
-    let bundled = data_dir.join("bin").join(BINARY_NAME);
-    bundled.is_file().then_some(bundled)
+    if bundled.is_file() {
+        return Some(bundled.to_path_buf());
+    }
+    let legacy = data_dir.join("bin").join(BINARY_NAME);
+    legacy.is_file().then_some(legacy)
 }
 
-pub async fn check(data_dir: &Path, config: &Path) -> KernelCheck {
-    match find_binary(data_dir) {
+pub async fn check(data_dir: &Path, bundled: &Path, config: &Path) -> KernelCheck {
+    match find_binary(data_dir, bundled) {
         Some(binary) => run(&binary, config).await,
         None => KernelCheck::Unavailable,
     }
@@ -69,7 +75,7 @@ mod tests {
     #[test]
     fn missing_binary_is_unavailable_not_passed() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(find_binary(dir.path()), None);
+        assert_eq!(find_binary(dir.path(), &dir.path().join("no-such-kernel")), None);
     }
 
     #[tokio::test]
@@ -77,7 +83,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("runtime.json");
         std::fs::write(&config, "{}").unwrap();
-        assert_eq!(check(dir.path(), &config).await, KernelCheck::Unavailable);
+        let missing = dir.path().join("no-such-kernel");
+        assert_eq!(check(dir.path(), &missing, &config).await, KernelCheck::Unavailable);
     }
 
     #[cfg(unix)]
@@ -101,7 +108,8 @@ mod tests {
         fake_kernel(dir.path(), "exit 0");
         let config = dir.path().join("runtime.json");
         std::fs::write(&config, "{}").unwrap();
-        assert_eq!(check(dir.path(), &config).await, KernelCheck::Passed);
+        let missing = dir.path().join("no-such-kernel");
+        assert_eq!(check(dir.path(), &missing, &config).await, KernelCheck::Passed);
     }
 
     #[cfg(unix)]
@@ -111,7 +119,8 @@ mod tests {
         fake_kernel(dir.path(), "echo 'FATAL bad tun address' >&2; exit 1");
         let config = dir.path().join("runtime.json");
         std::fs::write(&config, "{}").unwrap();
-        match check(dir.path(), &config).await {
+        let missing = dir.path().join("no-such-kernel");
+        match check(dir.path(), &missing, &config).await {
             KernelCheck::Failed(message) => assert!(message.contains("bad tun address")),
             other => panic!("期望失败，拿到 {other:?}"),
         }
@@ -128,10 +137,38 @@ mod tests {
         );
         let config = dir.path().join("runtime.json");
         std::fs::write(&config, "{}").unwrap();
-        check(dir.path(), &config).await;
+        check(dir.path(), &dir.path().join("no-such-kernel"), &config).await;
         let args = std::fs::read_to_string(&marker).unwrap();
         assert!(args.contains("check"), "{args}");
         assert!(args.contains("-c"), "{args}");
         assert!(args.contains("runtime.json"), "{args}");
+    }
+
+    /// 生产安装只有随包内核：`data_dir/bin` 不存在也要能找到并执行；
+    /// 两者都在时随包内核算数，旧路径只是回退。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_bundled_kernel_wins_without_the_legacy_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let bundle = tempfile::tempdir().unwrap();
+        let bundled = bundle.path().join("runtime").join(BINARY_NAME);
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(find_binary(data.path(), &bundled), Some(bundled.clone()));
+
+        let config = data.path().join("runtime.json");
+        std::fs::write(&config, "{}").unwrap();
+        assert_eq!(
+            check(data.path(), &bundled, &config).await,
+            KernelCheck::Passed
+        );
+
+        // 旧目录也有一份时，仍然用随包内核。
+        fake_kernel(data.path(), "exit 1");
+        assert_eq!(find_binary(data.path(), &bundled), Some(bundled));
     }
 }
