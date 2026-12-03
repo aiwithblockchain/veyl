@@ -15,9 +15,6 @@ import { recordLedgerEntry } from "../wallet";
 export interface StripeWebhookEnv extends ReferralEnv {
   DB?: D1Database;
   STRIPE_WEBHOOK_SECRET?: string;
-  /** 双账户并存（stripe-account-switch.md §3）：两套 webhook secret 都参与验签。 */
-  STRIPE_WEBHOOK_SECRET_PERSONAL?: string;
-  STRIPE_WEBHOOK_SECRET_COMPANY?: string;
   ENVIRONMENT?: string;
 }
 

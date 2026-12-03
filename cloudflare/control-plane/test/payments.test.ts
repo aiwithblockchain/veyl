@@ -1688,60 +1688,26 @@ describe("钱包剩余天数（§5.4）", () => {
   });
 });
 
-describe("收款账户切换（stripe-account-switch.md §6）", () => {
-  const PERSONAL_KEY = "sk_test_personal";
-  const PERSONAL_WEBHOOK = "whsec_personal";
-  const COMPANY_KEY = "sk_test_company";
-  const COMPANY_WEBHOOK = "whsec_company";
-
-  /** 两套账户都在，旧变量清空：只有 ACTIVE 决定行为。 */
-  function dualEnv(base: TestEnv, active: string | undefined) {
-    return {
-      ...base,
-      STRIPE_SECRET_KEY: undefined,
-      STRIPE_WEBHOOK_SECRET: undefined,
-      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
-      STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
-      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
-      STRIPE_WEBHOOK_SECRET_COMPANY: COMPANY_WEBHOOK,
-      STRIPE_ACTIVE_ACCOUNT: active,
-    };
-  }
-
-  it("ACTIVE=personal / company 各用对应账户的 key 建会话", async () => {
-    for (const [active, expected] of [
-      ["personal", PERSONAL_KEY],
-      ["company", COMPANY_KEY],
-    ] as const) {
-      const db = new FakeD1();
-      const base = await makeEnv(db);
-      const upstream = stubUpstream();
-
-      const res = await handleTopups(
-        topupRequest(base, 2400),
-        dualEnv(base, active) as never,
-      );
-      expect(res?.status, active).toBe(200);
-      expect(upstream.checkoutHeaders?.get("authorization"), active).toBe(`Bearer ${expected}`);
-    }
-  });
-
-  it("ACTIVE 指向未配置的账户 → 502 checkout_unavailable，不建会话不落单", async () => {
+describe("Stripe 单账户配置（stripe-migration.md §3）", () => {
+  it("建会话只读 STRIPE_SECRET_KEY", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
     const upstream = stubUpstream();
 
-    const res = await handleTopups(
-      topupRequest(base, 2400),
-      {
-        ...base,
-        STRIPE_SECRET_KEY: undefined,
-        STRIPE_WEBHOOK_SECRET: undefined,
-        STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
-        STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
-        STRIPE_ACTIVE_ACCOUNT: "company",
-      } as never,
-    );
+    const res = await handleTopups(topupRequest(base, 2400), base as never);
+    expect(res?.status).toBe(200);
+    expect(upstream.checkoutHeaders?.get("authorization")).toBe("Bearer sk_test_wallet");
+  });
+
+  it("缺 secret key → 502 checkout_unavailable，不建会话不落单", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db);
+    const upstream = stubUpstream();
+
+    const res = await handleTopups(topupRequest(base, 2400), {
+      ...base,
+      STRIPE_SECRET_KEY: undefined,
+    } as never);
     expect(res?.status).toBe(502);
     const body = (await res!.json()) as { details: { reason: string } };
     expect(body.details.reason).toBe("checkout_unavailable");
@@ -1749,41 +1715,39 @@ describe("收款账户切换（stripe-account-switch.md §6）", () => {
     expect(db.rows("topups")).toHaveLength(0);
   });
 
-  it("ACTIVE 未设置时旧 key 优先：新旧变量全配也不串账户", async () => {
+  it("有 key 但没有 webhook secret → 502，不建会话不落单", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
     const upstream = stubUpstream();
-    const env = {
-      ...base,
-      STRIPE_ACTIVE_ACCOUNT: undefined,
-      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
-      STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
-      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
-      STRIPE_WEBHOOK_SECRET_COMPANY: COMPANY_WEBHOOK,
-    };
 
-    const res = await handleTopups(topupRequest(base, 2400), env as never);
-    expect(res?.status).toBe(200);
-    expect(upstream.checkoutHeaders?.get("authorization")).toBe("Bearer sk_test_wallet");
+    const res = await handleTopups(topupRequest(base, 2400), {
+      ...base,
+      STRIPE_WEBHOOK_SECRET: undefined,
+    } as never);
+    expect(res?.status).toBe(502);
+    const body = (await res!.json()) as { details: { reason: string } };
+    expect(body.details.reason).toBe("checkout_unavailable");
+    expect(upstream.checkoutHeaders).toBeNull();
+    expect(db.rows("topups")).toHaveLength(0);
   });
 
-  it("webhook 用个人 secret 签名、ACTIVE=company 时仍能入账", async () => {
+  it("webhook 用唯一 secret 验签后入账", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
     seedTopup(db);
 
     const res = await handleStripeWebhook(
       await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession()), {
-        secret: PERSONAL_WEBHOOK,
+        secret: WEBHOOK_SECRET,
       }),
-      dualEnv(base, "company") as never,
+      base as never,
     );
     expect(res?.status).toBe(200);
     expect(db.rows("accounts")[0].balance_cents).toBe(1200);
     expect(db.rows("topups")[0].status).toBe("paid");
   });
 
-  it("两套 secret 都验不过 → 401 invalid_signature", async () => {
+  it("签名不对 → 401 invalid_signature", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
     seedTopup(db);
@@ -1792,7 +1756,7 @@ describe("收款账户切换（stripe-account-switch.md §6）", () => {
       await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession()), {
         secret: "whsec_wrong",
       }),
-      dualEnv(base, "company") as never,
+      base as never,
     );
     expect(res?.status).toBe(401);
     const body = (await res!.json()) as { error: string; details: { reason: string } };
@@ -1801,38 +1765,14 @@ describe("收款账户切换（stripe-account-switch.md §6）", () => {
     expect(db.rows("accounts")[0].balance_cents).toBe(0);
   });
 
-  it("只配置一套 secret 时，另一套为空不影响验签", async () => {
-    const db = new FakeD1();
-    const base = await makeEnv(db);
-    seedTopup(db);
-
-    const res = await handleStripeWebhook(
-      await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession()), {
-        secret: PERSONAL_WEBHOOK,
-      }),
-      {
-        ...base,
-        STRIPE_WEBHOOK_SECRET: undefined,
-        STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
-      } as never,
-    );
-    expect(res?.status).toBe(200);
-    expect(db.rows("accounts")[0].balance_cents).toBe(1200);
-  });
-
-  it("一把 webhook secret 都没配 → 401 no_webhook_secret", async () => {
+  it("没配 webhook secret → 401 no_webhook_secret", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
     seedTopup(db);
 
     const res = await handleStripeWebhook(
       await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession())),
-      {
-        ...base,
-        STRIPE_WEBHOOK_SECRET: undefined,
-        STRIPE_WEBHOOK_SECRET_PERSONAL: undefined,
-        STRIPE_WEBHOOK_SECRET_COMPANY: undefined,
-      } as never,
+      { ...base, STRIPE_WEBHOOK_SECRET: undefined } as never,
     );
     expect(res?.status).toBe(401);
     const body = (await res!.json()) as { error: string; details: { reason: string } };
@@ -1841,181 +1781,62 @@ describe("收款账户切换（stripe-account-switch.md §6）", () => {
     expect(db.rows("accounts")[0].balance_cents).toBe(0);
   });
 
-  it("webhook secret 是纯空白 → 视同未配置，返回 no_webhook_secret 而不是 mismatch", async () => {
+  it("webhook secret 是纯空白 → 视同未配置，返回 no_webhook_secret", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
     seedTopup(db);
 
     const res = await handleStripeWebhook(
       await webhookRequest(stripeEvent("checkout.session.completed", checkoutSession())),
-      {
-        ...base,
-        STRIPE_WEBHOOK_SECRET: "   ",
-        STRIPE_WEBHOOK_SECRET_PERSONAL: "\t",
-        STRIPE_WEBHOOK_SECRET_COMPANY: " \n ",
-      } as never,
+      { ...base, STRIPE_WEBHOOK_SECRET: " \n\t " } as never,
     );
     expect(res?.status).toBe(401);
     const body = (await res!.json()) as { error: string; details: { reason: string } };
     expect(body.error).toBe("invalid_signature");
     expect(body.details.reason).toBe("no_webhook_secret");
     expect(db.rows("accounts")[0].balance_cents).toBe(0);
-  });
-
-  it("激活账户只有 secret key、没有 webhook secret → 不建会话不落单", async () => {
-    const db = new FakeD1();
-    const base = await makeEnv(db);
-    const upstream = stubUpstream();
-
-    const res = await handleTopups(
-      topupRequest(base, 2400),
-      {
-        ...dualEnv(base, "company"),
-        STRIPE_WEBHOOK_SECRET_COMPANY: undefined,
-      } as never,
-    );
-    expect(res?.status).toBe(502);
-    const body = (await res!.json()) as { details: { reason: string } };
-    expect(body.details.reason).toBe("checkout_unavailable");
-    expect(upstream.checkoutHeaders).toBeNull();
-    expect(db.rows("topups")).toHaveLength(0);
-  });
-
-  it("ACTIVE 出现但不是 personal/company（大小写、空串、纯空白）→ 502，不回落旧 key", async () => {
-    for (const active of ["Personal", "", "   "]) {
-      const db = new FakeD1();
-      const base = await makeEnv(db);
-      const upstream = stubUpstream();
-
-      const res = await handleTopups(
-        topupRequest(base, 2400),
-        {
-          ...base,
-          STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
-          STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
-          STRIPE_ACTIVE_ACCOUNT: active,
-        } as never,
-      );
-      expect(res?.status, JSON.stringify(active)).toBe(502);
-      const body = (await res!.json()) as { details: { reason: string } };
-      expect(body.details.reason, JSON.stringify(active)).toBe("checkout_unavailable");
-      expect(upstream.checkoutHeaders, JSON.stringify(active)).toBeNull();
-      expect(db.rows("topups"), JSON.stringify(active)).toHaveLength(0);
-    }
-  });
-
-  it("回跳页查旧账户的 session：先激活账户、再另一把，第二把查到", async () => {
-    const env = {
-      ENVIRONMENT: "dev",
-      PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
-      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
-      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
-      STRIPE_ACTIVE_ACCOUNT: "company",
-    } as unknown as Env;
-    const calls: Array<{ url: string; auth: string | null }> = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-        const auth = new Headers(init?.headers).get("authorization");
-        calls.push({ url: String(input), auth });
-        // 公司账户下没有这笔（切换前用个人账户建的会话）。
-        if (auth === `Bearer ${COMPANY_KEY}`) {
-          return new Response(JSON.stringify({ error: { code: "resource_missing" } }), {
-            status: 404,
-          });
-        }
-        return new Response(JSON.stringify({ status: "complete", payment_status: "paid" }));
-      }),
-    );
-
-    const res = await route(
-      new Request("https://control.example.com/payment/return?session_id=cs_old_account"),
-      env,
-    );
-    expect(res?.status).toBe(200);
-    expect(await res!.text()).toContain("Payment complete");
-    expect(calls.map((call) => call.auth)).toEqual([
-      `Bearer ${COMPANY_KEY}`,
-      `Bearer ${PERSONAL_KEY}`,
-    ]);
-  });
-
-  it("回跳页 ACTIVE=personal：第一次就请求个人账户的 key", async () => {
-    const env = {
-      ENVIRONMENT: "dev",
-      PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
-      STRIPE_SECRET_KEY: "sk_test_wallet",
-      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
-      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
-      STRIPE_ACTIVE_ACCOUNT: "personal",
-    } as unknown as Env;
-    const calls: Array<string | null> = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-        calls.push(new Headers(init?.headers).get("authorization"));
-        return new Response(JSON.stringify({ status: "complete", payment_status: "paid" }));
-      }),
-    );
-
-    const res = await route(
-      new Request("https://control.example.com/payment/return?session_id=cs_active_account"),
-      env,
-    );
-    expect(res?.status).toBe(200);
-    expect(await res!.text()).toContain("Payment complete");
-    expect(calls).toEqual([`Bearer ${PERSONAL_KEY}`]);
-  });
-
-  it("回跳页 ACTIVE 未设置：第一次就请求旧 key（回滚态）", async () => {
-    const env = {
-      ENVIRONMENT: "dev",
-      PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
-      STRIPE_SECRET_KEY: "sk_test_wallet",
-      STRIPE_SECRET_KEY_PERSONAL: PERSONAL_KEY,
-      STRIPE_SECRET_KEY_COMPANY: COMPANY_KEY,
-    } as unknown as Env;
-    const calls: Array<string | null> = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-        calls.push(new Headers(init?.headers).get("authorization"));
-        return new Response(JSON.stringify({ status: "complete", payment_status: "paid" }));
-      }),
-    );
-
-    const res = await route(
-      new Request("https://control.example.com/payment/return?session_id=cs_legacy_account"),
-      env,
-    );
-    expect(res?.status).toBe(200);
-    expect(await res!.text()).toContain("Payment complete");
-    expect(calls).toEqual(["Bearer sk_test_wallet"]);
   });
 
   it("生产环境配 sk_test_（或 dev 配 sk_live_）视同未配置", async () => {
     for (const [environment, key] of [
-      ["production", "sk_test_personal"],
-      ["dev", "sk_live_personal"],
+      ["production", "sk_test_wallet"],
+      ["dev", "sk_live_wallet"],
     ] as const) {
       const db = new FakeD1();
       const base = await makeEnv(db, environment);
       const upstream = stubUpstream();
 
-      const res = await handleTopups(
-        topupRequest(base, 2400),
-        {
-          ...base,
-          STRIPE_SECRET_KEY: undefined,
-          STRIPE_WEBHOOK_SECRET: undefined,
-          STRIPE_SECRET_KEY_PERSONAL: key,
-          STRIPE_WEBHOOK_SECRET_PERSONAL: PERSONAL_WEBHOOK,
-          STRIPE_ACTIVE_ACCOUNT: "personal",
-        } as never,
-      );
+      const res = await handleTopups(topupRequest(base, 2400), {
+        ...base,
+        STRIPE_SECRET_KEY: key,
+      } as never);
       expect(res?.status, `${environment}/${key}`).toBe(502);
-      expect(upstream.checkoutHeaders).toBeNull();
-      expect(db.rows("topups")).toHaveLength(0);
+      expect(upstream.checkoutHeaders, `${environment}/${key}`).toBeNull();
+      expect(db.rows("topups"), `${environment}/${key}`).toHaveLength(0);
     }
+  });
+
+  it("回跳页用唯一 key 查询会话状态", async () => {
+    const env = {
+      ENVIRONMENT: "dev",
+      PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
+      STRIPE_SECRET_KEY: "sk_test_wallet",
+    } as unknown as Env;
+    const calls: Array<string | null> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        calls.push(new Headers(init?.headers).get("authorization"));
+        return new Response(JSON.stringify({ status: "complete", payment_status: "paid" }));
+      }),
+    );
+
+    const res = await route(
+      new Request("https://control.example.com/payment/return?session_id=cs_single_account"),
+      env,
+    );
+    expect(res?.status).toBe(200);
+    expect(await res!.text()).toContain("Payment complete");
+    expect(calls).toEqual(["Bearer sk_test_wallet"]);
   });
 });

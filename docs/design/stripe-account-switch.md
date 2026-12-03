@@ -1,7 +1,9 @@
 # Stripe 收款账户切换：个人账户 → 美国公司
 
 > 日期：2026-12-01
-> 状态：**已上线**（生产 Version `59e5e262`，`STRIPE_ACTIVE_ACCOUNT=personal`）
+> 状态：**已废弃（2026-12-03）**。产品决定不再保留个人账户的 live 配置，也不再做双账户切换：
+> 控制面只认一对 `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET`，公司账户就绪后直接配置这一对。
+> 本文件仅作历史记录，配置以实现与 `wrangler.jsonc` 为准。
 > 关联：`docs/design/payment-tiers.md`（充值档位）、`cloudflare/control-plane/src/payments/stripe.ts`、`cloudflare/control-plane/src/webhooks/stripe.ts`
 
 ## 0. 结论先行

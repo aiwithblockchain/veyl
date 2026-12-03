@@ -1,5 +1,6 @@
 // Stripe Checkout：建收银台会话 + webhook 验签。
 // 金额由控制面白名单决定，用 price_data 动态传，不在 Stripe 后台预建 Product / Price。
+// 只认一对密钥：STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET（prod 用 live，dev 用 test）。
 
 import type { PaymentConfigEnv } from "../lib/config";
 import { toHex } from "../lib/crypto";
@@ -8,13 +9,6 @@ import { siteBase } from "../issues";
 export interface StripeEnv extends PaymentConfigEnv {
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
-  /** 双账户并存（stripe-account-switch.md §3）：个人 / 公司各一套。 */
-  STRIPE_SECRET_KEY_PERSONAL?: string;
-  STRIPE_WEBHOOK_SECRET_PERSONAL?: string;
-  STRIPE_SECRET_KEY_COMPANY?: string;
-  STRIPE_WEBHOOK_SECRET_COMPANY?: string;
-  /** `personal` | `company`：只决定新建会话用哪套；未设置回落旧变量，其它值 fail closed。 */
-  STRIPE_ACTIVE_ACCOUNT?: string;
   /** 站点 origin；收银台 logo 跟随它，dev 不引用生产图。 */
   PUBLIC_SITE_URL?: string;
 }
@@ -39,8 +33,6 @@ function withSessionId(url: string): string {
   return withQuery(url, "session_id={CHECKOUT_SESSION_ID}");
 }
 
-export type StripeAccount = "personal" | "company";
-
 interface StripeSecrets {
   secretKey: string;
   webhookSecret: string;
@@ -49,23 +41,14 @@ interface StripeSecrets {
 export type StripeConfigProblem =
   | "missing_key"
   | "key_mismatch"
-  | "missing_webhook_secret"
-  | "unknown_account";
+  | "missing_webhook_secret";
 
 type ResolvedCheckoutSecrets =
   | { ok: true; secrets: StripeSecrets }
   | { ok: false; problem: StripeConfigProblem };
 
-function accountSecrets(env: StripeEnv, account: StripeAccount): StripeSecrets {
-  return account === "personal"
-    ? {
-        secretKey: env.STRIPE_SECRET_KEY_PERSONAL ?? "",
-        webhookSecret: env.STRIPE_WEBHOOK_SECRET_PERSONAL ?? "",
-      }
-    : {
-        secretKey: env.STRIPE_SECRET_KEY_COMPANY ?? "",
-        webhookSecret: env.STRIPE_WEBHOOK_SECRET_COMPANY ?? "",
-      };
+function trimmedSecret(value: string | undefined): string {
+  return value?.trim() ?? "";
 }
 
 function keyModeMatches(env: StripeEnv, key: string): boolean {
@@ -74,43 +57,28 @@ function keyModeMatches(env: StripeEnv, key: string): boolean {
 }
 
 /**
- * 新建会话用哪套密钥（stripe-account-switch.md §3）：
- * 只有「变量不存在」才算未设置并回落旧变量；一旦出现，trim 后必须是
- * 小写 `personal` / `company`，空串、纯空白、大小写不符都 fail closed。
- * 该账户的 secret key 与 webhook secret 必须成对存在，缺一个都不建会话。
+ * 建会话只读一对密钥：STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET。
+ * 环境模式必须匹配：prod 只认 `sk_live_`，dev 只认 `sk_test_`。
+ * 没有 webhook secret 就不能验签：用户会被扣款却永远不入账，必须提前拒绝。
  */
 function resolveCheckoutSecrets(env: StripeEnv): ResolvedCheckoutSecrets {
-  const configured = env.STRIPE_ACTIVE_ACCOUNT;
-  let secrets: StripeSecrets;
-  if (configured === undefined) {
-    secrets = {
-      secretKey: env.STRIPE_SECRET_KEY ?? "",
-      webhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
-    };
-  } else {
-    const active = configured.trim();
-    if (active !== "personal" && active !== "company") {
-      // 值本身不是密钥，但拼错时也只记一条错，不回显配置内容。
-      console.error("[stripe] active_account_unknown");
-      return { ok: false, problem: "unknown_account" };
-    }
-    secrets = accountSecrets(env, active);
-  }
+  const secretKey = trimmedSecret(env.STRIPE_SECRET_KEY);
+  const webhookSecret = trimmedSecret(env.STRIPE_WEBHOOK_SECRET);
 
-  if (!secrets.secretKey) return { ok: false, problem: "missing_key" };
-  if (!keyModeMatches(env, secrets.secretKey)) {
+  if (!secretKey) return { ok: false, problem: "missing_key" };
+  if (!keyModeMatches(env, secretKey)) {
     const expected = env.ENVIRONMENT === "production" ? "sk_live_" : "sk_test_";
     console.error(
       `[stripe] key_mode_mismatch environment=${env.ENVIRONMENT ?? "unknown"} expected=${expected}`,
     );
     return { ok: false, problem: "key_mismatch" };
   }
-  if (!secrets.webhookSecret) {
+  if (!webhookSecret) {
     // 没有 webhook secret 就不能验签：用户会被扣款却永远不入账，必须提前拒绝。
     console.error("[stripe] webhook_secret_missing");
     return { ok: false, problem: "missing_webhook_secret" };
   }
-  return { ok: true, secrets };
+  return { ok: true, secrets: { secretKey, webhookSecret } };
 }
 
 /** Checkout 需要 secret key 与 webhook secret 同时存在；缺任一都 fail closed。 */
@@ -119,46 +87,19 @@ export function stripeCheckoutProblem(env: StripeEnv): StripeConfigProblem | nul
   return resolved.ok ? null : resolved.problem;
 }
 
-/**
- * webhook 验签用的全部密钥：个人、公司、旧变量都收集，trim 后去空去重。
- * 纯空白值视同未配置；不记录「哪把验过」（stripe-account-switch.md §3）。
- */
+/** webhook 验签用的唯一密钥；纯空白值视同未配置。 */
 export function stripeWebhookSecrets(env: StripeEnv): string[] {
-  const secrets: string[] = [];
-  for (const raw of [
-    env.STRIPE_WEBHOOK_SECRET_PERSONAL,
-    env.STRIPE_WEBHOOK_SECRET_COMPANY,
-    env.STRIPE_WEBHOOK_SECRET,
-  ]) {
-    const secret = raw?.trim();
-    if (secret && !secrets.includes(secret)) secrets.push(secret);
-  }
-  return secrets;
+  const secret = trimmedSecret(env.STRIPE_WEBHOOK_SECRET);
+  return secret ? [secret] : [];
 }
 
 /**
- * 回跳页只读查询可用的 secret key，按「新建会话最可能用的 key 排第一」：
- * ACTIVE 可解析 → 激活账户、另一账户、旧变量；未设置（或写错）→ 旧变量、personal、company。
- * 去空去重并过滤掉与环境模式不符的 key。查询不依赖 webhook secret 是否成对。
+ * 回跳页只读查询可用的 secret key；与环境模式不符的视同未配置。
+ * 查询不依赖 webhook secret 是否配置。
  */
 function stripeRetrievalKeys(env: StripeEnv): string[] {
-  const configured = env.STRIPE_ACTIVE_ACCOUNT;
-  const active = configured === undefined ? "" : configured.trim();
-  const legacy = env.STRIPE_SECRET_KEY ?? "";
-  const ordered =
-    active === "personal" || active === "company"
-      ? [
-          accountSecrets(env, active).secretKey,
-          accountSecrets(env, active === "personal" ? "company" : "personal").secretKey,
-          legacy,
-        ]
-      : [legacy, accountSecrets(env, "personal").secretKey, accountSecrets(env, "company").secretKey];
-
-  const keys: string[] = [];
-  for (const key of ordered) {
-    if (key && keyModeMatches(env, key) && !keys.includes(key)) keys.push(key);
-  }
-  return keys;
+  const key = trimmedSecret(env.STRIPE_SECRET_KEY);
+  return key && keyModeMatches(env, key) ? [key] : [];
 }
 
 async function stripeErrorCode(response: Response): Promise<string> {
@@ -272,7 +213,6 @@ export type CheckoutSessionLookup =
 /**
  * 回跳页只读查询：确认 session 的真实状态，避免仅凭 session_id 宣称支付完成。
  * 不写库；入账仍以 webhook 为唯一来源。
- * 切换账户后 24 小时内的旧会话只在旧 key 下查得到，所以两把 key 依次试，第一把成功的为准。
  */
 export async function retrieveCheckoutSession(
   env: StripeEnv,
@@ -299,7 +239,6 @@ export async function retrieveCheckoutSession(
       continue;
     }
     if (!response.ok) {
-      // 跨账户回跳很常见：切换后 24 小时内，旧会话只能用旧 key 查到。
       // 404 属于预期内的「这把 key 查不到」，降到 debug，别刷 warn。
       if (response.status === 404) {
         console.debug("[stripe] session_retrieve_miss status=404");
