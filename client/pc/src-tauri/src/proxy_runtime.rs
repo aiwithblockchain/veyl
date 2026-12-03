@@ -324,11 +324,21 @@ mod tests {
 
     fn temp_runtime() -> (tempfile::TempDir, ProxyRuntime) {
         let dir = tempfile::tempdir().unwrap();
-        let runtime = ProxyRuntime::new(PathBuf::from("/bin/sleep"), dir.path().to_path_buf());
+        // 故意挑一个不认识 `run -c` 的可执行文件：起来后立刻退出，用来验证
+        // 「进程起来又退了」。Unix 用 `/bin/sleep`；Windows 用 `cmd.exe`
+        // （它会把 `run` 当成一条命令执行，找不到就立刻失败退出）。
+        #[cfg(windows)]
+        let binary = PathBuf::from(
+            std::env::var_os("COMSPEC")
+                .unwrap_or_else(|| "C:\\Windows\\System32\\cmd.exe".into()),
+        );
+        #[cfg(not(windows))]
+        let binary = PathBuf::from("/bin/sleep");
+        let runtime = ProxyRuntime::new(binary, dir.path().to_path_buf());
         (dir, runtime)
     }
 
-    /// `/bin/sleep` 不认 `run -c`，会立刻退出——用它验证「进程起来又退了」。
+    /// 启动参数 `run -c <config>` 不会被这个可执行文件理解，进程会立刻退出。
     #[test]
     fn a_process_that_exits_is_not_alive() {
         let (_dir, runtime) = temp_runtime();

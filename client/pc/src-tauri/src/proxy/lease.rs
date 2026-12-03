@@ -443,41 +443,48 @@ mod tests {
         assert!(value["error"].is_null());
     }
 
+    /// 持锁子进程：`the_lock_is_released_when_its_holder_dies` 把当前测试
+    /// 二进制当子进程拉起，用环境变量告诉它锁哪个文件。普通测试运行没有这个
+    /// 变量，直接返回。
+    #[test]
+    fn hold_lock_for_parent() {
+        let Some(path) = std::env::var_os("VEYL_TEST_HOLD_LOCK") else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        let _lock = FileLock::try_exclusive(&path)
+            .unwrap()
+            .expect("持锁子进程拿不到锁");
+        // 标记文件出现 = 锁已经拿到，父测试靠它避免 sleep 猜测。
+        fs::write(path.with_extension("held"), b"locked").unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+    }
+
     #[test]
     fn the_lock_is_released_when_its_holder_dies() {
         // 同一进程内 macOS 的 flock 会“转换/复用”已有锁，测不出争用；
-        // 用一个子进程持有锁，验证「持有者一死内核立刻释放」这条判据。
+        // 用当前测试二进制的子进程持锁，验证「持有者一死内核立刻释放」。
+        // 子进程走的是同一份 FileLock 实现：Unix 是 flock，Windows 是
+        // LockFileEx，不再依赖 python3 / flock 命令是否存在于本机。
         let dir = temp_dir("flock");
         fs::create_dir_all(&dir).unwrap();
         let lock_path = dir.join("proxy-lease.lock");
+        let held_marker = lock_path.with_extension("held");
 
-        let mut child = match std::process::Command::new("python3")
-            .arg("-c")
-            .arg(
-                "import fcntl,sys,time\n\
-                 f=open(sys.argv[1],'w')\n\
-                 fcntl.flock(f, fcntl.LOCK_EX)\n\
-                 print('locked', flush=True)\n\
-                 time.sleep(1.2)",
-            )
-            .arg(&lock_path)
-            .stdout(std::process::Stdio::piped())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("proxy::lease::tests::hold_lock_for_parent")
+            .env("VEYL_TEST_HOLD_LOCK", &lock_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
-        {
-            Ok(child) => child,
-            Err(error) => {
-                eprintln!("跳过：没有 python3，无法验证跨进程 flock（{error}）");
-                return;
-            }
-        };
+            .expect("启动持锁子进程失败");
 
-        // 等子进程打印 locked，确保锁已经拿到。
-        {
-            use std::io::{BufRead, BufReader};
-            let stdout = child.stdout.take().unwrap();
-            let mut line = String::new();
-            BufReader::new(stdout).read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "locked");
+        // 等标记文件出现，确保锁已经拿到。
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !held_marker.exists() {
+            assert!(Instant::now() < deadline, "持锁子进程没有在 10 秒内就绪");
+            std::thread::sleep(Duration::from_millis(20));
         }
 
         assert!(
