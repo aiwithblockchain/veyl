@@ -243,7 +243,7 @@ stopVPNTunnel
 
 5. UI 显示「切换中…」；用户可在失败后重试或回退到原节点。
 
-热切换不重启隧道、已有连接不断（`interrupt_exist_connections` 保持 `false`），新连接走新节点；失败才回退 stop→start。多节点真机验收待办见 §14 #24（2026-12-03）。
+热切换不重启隧道、已有连接不断（`interrupt_exist_connections` 保持 `false`），新连接走新节点；失败才回退 stop→start。多节点真机验收已通过（2026-12-03，iOS 1.0.2，证据见 §14 #24）。
 
 ### 4.5 智能 / 全局切换
 
@@ -513,7 +513,7 @@ IDLE
 | 5 | App Group 的团队前缀与 entitlement 实际可用性（命名已定，见 §3.2；Keychain 用默认 access group，不申请 `keychain-access-groups`） | I0 |
 | 6 | 扩展在锁屏下读取 App Group 配置的文件保护级别 | I0 |
 | 7 | NEVPNStatus 在 App 挂起期间的送达与恢复 | I1 |
-| 8 | libbox command server 热切（`selectOutbound`）已实现；多节点真机验收见 #24 | 已实现，验收待多节点配置 |
+| 8 | libbox command server 热切（`selectOutbound`）已实现；多节点真机验收见 #24 | 已实现，验收通过（2026-12-03） |
 | 9 | App Store 对 VPN 类应用的审核材料与出口合规 | I2 |
 | 10 | GPL-3.0 分发合规方式 | 发版前 |
 | 11 | 扩展崩溃后是否启用 on-demand 自动恢复 | I2 |
@@ -529,7 +529,7 @@ IDLE
 | 21 | 首次「允许 VPN 配置」弹窗是否确由 `saveToPreferences` 触发、拒绝回调的形态与重试路径 | I0 |
 | 22 | 移动端没有 `sing-box check` 第二道门：结构合法但内核拒绝的配置只能在连接时以 `TUNNEL_START_FAILED` 暴露（已知差异，第一版接受） | 已知，I0 复测 |
 | 23 | 扩展在后台 / 锁屏 / 被系统挂起时心跳是否继续、间隔是否漂移（决定 `TUNNEL_LOST` 判定与前台恢复策略） | I0/I1 |
-| 24 | **多节点热切换（`selectOutbound`）**：不断流、不重启 NE；切换后 `tunnel-status.json` 的 `node` 同步；「更快：X · 切换」与「忽略」两条交互；连接中刷新后节点集仍为冻结的旧集合 | 待多节点配置（当前只有单节点，暂无法验收，2026-12-03） |
+| 24 | **多节点热切换（`selectOutbound`）**：不断流、不重启 NE；切换后 `tunnel-status.json` 的 `node` 同步；「更快：X · 切换」与「忽略」两条交互；连接中刷新后节点集仍为冻结的旧集合 | **已验证（2026-12-03，iOS 1.0.2，iPhone 11 Pro Max）**：旧金山-cheap ↔ 新加坡双向切换，日志 `selectOutbound proxy -> 旧金山-cheap ok` / `-> 新加坡 ok`，区间内无新的 `tunnel ready`；强杀 App 重开后 hero 仍为新加坡、计时器继续（01:52）；「更快」提示正确（460 ms < 539 ms），「切换节点」入口可见；「忽略」与「连接中刷新后节点集冻结」本次未单独取证 |
 
 ---
 
