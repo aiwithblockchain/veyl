@@ -26,7 +26,6 @@ const info = {
   autostart: false,
   auto_connect: false,
   helper_status: "enabled" as const,
-  data_dir: "/Users/x/Library/Application Support/io.example.veyl.cli",
 };
 
 function mockBackend(
@@ -66,12 +65,15 @@ describe("设置页", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("展示版本、标识与后台助手状态", async () => {
+  it("关于区只列版本与标识", async () => {
     mockBackend();
     renderSettings();
     expect(await screen.findByText("0.1.0")).toBeTruthy();
     expect(screen.getByText("io.example.veyl.cli")).toBeTruthy();
-    expect(screen.getByText("已就绪")).toBeTruthy();
+    // 数据目录与后台助手两行已去掉（2026-12-03）。
+    expect(screen.queryByText("数据目录")).toBeNull();
+    expect(screen.queryByText("后台助手")).toBeNull();
+    expect(screen.queryByText("已就绪")).toBeNull();
   });
 
   it("开机自启开关把选择交给后端", async () => {

@@ -685,11 +685,9 @@ impl ConnectionManager {
                     "连接",
                     tun_code(error.code),
                     error.message.clone(),
-                    error
-                        .detail
-                        .as_ref()
-                        .map(|detail| detail.to_string())
-                        .unwrap_or_default(),
+                    // 内核的 `detail` 是诊断负载（`local_code` / `wire_code`），不是用户文案：
+                    // 原样塞进 reason，卡片上就会出现 `{"local_code":"timeout"}`。
+                    String::new(),
                     hint_for(error.code),
                 ));
             }
@@ -1744,15 +1742,17 @@ fn hint_for(code: TunErrorCode) -> &'static str {
         | TunErrorCode::ConfigTooLarge => "回主客户端重新导出一份配置，再导入一次。",
         // 不是故障：被切配置或断开取代了。
         TunErrorCode::Cancelled => "这次连接已经结束了；要连的话再点一次。",
-        // 内核起来又退出、超时、传输层、内部错误——节点是合理嫌疑。
+        // 助手侧的三类：没在期限内回话、回话读不出来、回话不是预期结果。
+        // 节点不是嫌疑——换节点不会让助手正常起来，重启应用才会。
+        TunErrorCode::Timeout | TunErrorCode::TransportError | TunErrorCode::Internal => {
+            "先重试一次；反复出现就重启应用再连。"
+        }
+        // 内核起来又退出：这一类里节点是合理嫌疑。
         //
-        // 这里**故意不写 `_`**：`TunErrorCode` 没有 `non_exhaustive`，列全之后
-        // 「兜底只剩这四类」就是编译期的事实，不是注释里的说法；将来共享 crate 加了新码，
+        // 整个 match **故意不写 `_`**：`TunErrorCode` 没有 `non_exhaustive`，列全之后
+        // 「还剩哪些码没归宿」就是编译期的事实，不是注释里的说法；将来共享 crate 加了新码，
         // 这里当场编不过，逼人决定它归哪一类，而不是被默认话术默默接住。
-        TunErrorCode::TunStartFailed
-        | TunErrorCode::Timeout
-        | TunErrorCode::TransportError
-        | TunErrorCode::Internal => "先重试一次；反复出现就换个节点再试。",
+        TunErrorCode::TunStartFailed => "先重试一次；反复出现就换个节点再试。",
     }
 }
 
@@ -2453,6 +2453,27 @@ mod tests {
         assert!(error.hint.contains("登录项"));
     }
 
+    /// 内核的 `detail` 是给日志与支持的诊断负载，不是用户文案：失败卡片不能显示
+    /// `{"local_code":"timeout"}`，提示也不能把助手的问题引向换节点。
+    #[tokio::test]
+    async fn a_helper_timeout_keeps_the_detail_out_of_the_card() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Err(
+            TunError::new(TunErrorCode::Timeout, "特权助手没有在限定时间内回复")
+                .with_detail(serde_json::json!({ "local_code": "timeout" })),
+        ));
+        let manager = manager(backend, &clash);
+
+        let error = manager.connect(&profile(), &raw_config()).await.unwrap_err();
+        assert_eq!(error.code, "TUN_ERROR");
+        assert!(
+            error.reason.is_empty(),
+            "reason 不该是内核 detail：{}",
+            error.reason
+        );
+        assert!(!error.hint.contains("换个节点"), "{}", error.hint);
+    }
+
     #[tokio::test]
     async fn disconnecting_restores_dns_and_is_idempotent() {
         let clash = fake_clash(true);
@@ -2786,16 +2807,19 @@ mod tests {
         assert!(hint_for(TunErrorCode::UnsupportedPlatform).contains("不能接管"));
         assert!(hint_for(TunErrorCode::Cancelled).contains("已经结束"));
 
-        // 剩下这几类：内核起来又退出、超时、传输层、内部错误——节点是合理嫌疑。
+        // 助手侧的三类：换节点救不了，用户能做的只是让助手重来一次。
         for code in [
-            TunErrorCode::TunStartFailed,
             TunErrorCode::Timeout,
             TunErrorCode::TransportError,
             TunErrorCode::Internal,
         ] {
             let hint = hint_for(code);
-            assert!(hint.contains("换个节点"), "{code:?} → {hint}");
+            assert!(!hint.contains("换个节点"), "{code:?} 不该引向换节点：{hint}");
+            assert!(hint.contains("重启应用"), "{code:?} → {hint}");
         }
+
+        // 内核起来又退出：节点是合理嫌疑。
+        assert!(hint_for(TunErrorCode::TunStartFailed).contains("换个节点"));
     }
 
     // -----------------------------------------------------------------------
