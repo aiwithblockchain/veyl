@@ -5,6 +5,7 @@
 #   bash client/pc/scripts/dev.sh --detach        装完即返回（App 在后台跑）
 #   bash client/pc/scripts/dev.sh --no-open       只构建与安装，不启动
 #   bash client/pc/scripts/dev.sh --kill-existing 安装前先结束正在运行的实例
+#                           （先走正常退出，会断开隧道；超时才强制结束）
 #   bash client/pc/scripts/dev.sh --help
 #
 # 形态与主客户端的 scripts/dev/tun-dev.sh 一致：TUN 在开发态用 `tauri dev` **测不了**
@@ -111,7 +112,33 @@ app_pids() {
 }
 
 terminate_app() {
-  local pids i
+  local pids i bundle_id
+  pids="$(app_pids)"
+  [ -n "$pids" ] || return 0
+
+  # 先走正常退出：App 的退出路径（RunEvent::Exit → disconnect_blocking）会停隧道、
+  # 还原 DNS/代理。只发 TERM 不会经过 Tauri 的退出回调，helper 会按 presence 租约
+  # 保留隧道 20 秒；新实例在这个窗口内启动就会接管，表现为「启动即已连接」。
+  # 退出清理预算 15 秒，这里等 20 秒；Apple Event 发不出去或超时才退回 TERM。
+  if command -v osascript >/dev/null 2>&1; then
+    bundle_id="$(plutil -extract CFBundleIdentifier raw "$APP_DEST/Contents/Info.plist" 2>/dev/null || true)"
+    [ -n "$bundle_id" ] || bundle_id="io.github.aiwithblockchain.veyl.cli"
+    printf '  先让 App 正常退出（会断开隧道）…\n'
+    if osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1; then
+      i=0
+      while [ "$i" -lt 40 ]; do
+        pids="$(app_pids)"
+        [ -n "$pids" ] || return 0
+        sleep 0.5
+        i=$((i + 1))
+      done
+      printf '  正常退出超时，改为发送 TERM\n'
+    else
+      # 多半是没给自动化权限：不空等 20 秒，直接退回 TERM。
+      printf '  Apple Event 退出不可用，改为发送 TERM\n'
+    fi
+  fi
+
   pids="$(app_pids)"
   [ -n "$pids" ] || return 0
   kill -TERM $pids 2>/dev/null || true
