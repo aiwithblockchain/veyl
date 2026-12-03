@@ -22,8 +22,6 @@ pub mod runtime;
 pub mod scm;
 pub mod server;
 pub mod service;
-// IPv6 回环放行：补 sing-tun strict_route 的 WFP 缺口（见模块注释）。
-pub mod wfp;
 // 只有服务端在 `start` 前用；主程序编译这份模块时是死代码。
 #[allow(dead_code)]
 pub mod wintun;
