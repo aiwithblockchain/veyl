@@ -89,14 +89,14 @@ struct PendingGate {
 }
 
 impl PendingGate {
-    /// TUN 在跑 → 不执行；断开后等满 5 秒才允许执行。
-    fn ready(&mut self, tun_running: bool, now: Instant) -> bool {
+    /// TUN 在跑 → 不执行；断开后等满 `after` 才允许执行。
+    fn ready(&mut self, tun_running: bool, now: Instant, after: Duration) -> bool {
         if tun_running {
             self.stopped_at = None;
             return false;
         }
         let stopped = *self.stopped_at.get_or_insert(now);
-        now.saturating_duration_since(stopped) >= PENDING_AFTER_DISCONNECT
+        now.saturating_duration_since(stopped) >= after
     }
 }
 
@@ -133,6 +133,12 @@ pub struct HelperUpdater {
     in_app_bundle: Mutex<bool>,
     #[cfg(test)]
     poll_timeout: Duration,
+    /// 测试可调：等待断开后的静默期（生产固定 `PENDING_AFTER_DISCONNECT`）。
+    #[cfg(test)]
+    pending_after_disconnect: Duration,
+    /// 测试可调：等待循环的轮询间隔（生产固定 `DISCONNECT_POLL_INTERVAL`）。
+    #[cfg(test)]
+    disconnect_poll_interval: Duration,
     #[cfg(test)]
     info_override: Mutex<Option<HelperInfo>>,
 }
@@ -150,6 +156,10 @@ impl HelperUpdater {
             in_app_bundle: Mutex::new(crate::privilege::smappservice::runs_in_app_bundle()),
             #[cfg(test)]
             poll_timeout: POLL_TIMEOUT,
+            #[cfg(test)]
+            pending_after_disconnect: PENDING_AFTER_DISCONNECT,
+            #[cfg(test)]
+            disconnect_poll_interval: DISCONNECT_POLL_INTERVAL,
             #[cfg(test)]
             info_override: Mutex::new(None),
         }
@@ -169,6 +179,8 @@ impl HelperUpdater {
             // 测试进程本身是裸二进制；默认按「打包后」跑，专门的用例再改。
             in_app_bundle: Mutex::new(true),
             poll_timeout: Duration::ZERO,
+            pending_after_disconnect: PENDING_AFTER_DISCONNECT,
+            disconnect_poll_interval: DISCONNECT_POLL_INTERVAL,
             info_override: Mutex::new(None),
         }
     }
@@ -573,17 +585,38 @@ impl HelperUpdater {
             return;
         }
 
-        if self.tun_running() {
+        // 状态未知时不能猜成「没在跑」：猜错就会在隧道运行时重启 helper。
+        let running = match self.tun_running() {
+            Some(running) => running,
+            None => {
+                log::warn!("无法确认 TUN 运行状态，跳过本轮 helper 换新");
+                return;
+            }
+        };
+        if running {
             log::info!("helper 需要升级，TUN 正在运行；等断开 5 秒后执行");
-            // 没有上限：TUN 一直连着就一直等，用户断开满 5 秒后才换 helper
+            // 没有上限：TUN 一直连着就一直等，用户断开满静默期后才换 helper
             // （pending-until-disconnect，§3.4）。因此按 `DISCONNECT_POLL_INTERVAL`
             // 慢拍，别用 1 秒的 `POLL_INTERVAL`——那是 start 升级判定的粒度。
+            #[cfg(test)]
+            let after = self.pending_after_disconnect;
+            #[cfg(not(test))]
+            let after = PENDING_AFTER_DISCONNECT;
+            #[cfg(test)]
+            let poll = self.disconnect_poll_interval;
+            #[cfg(not(test))]
+            let poll = DISCONNECT_POLL_INTERVAL;
             let mut gate = PendingGate::default();
             loop {
-                if gate.ready(self.tun_running(), Instant::now()) {
+                let current = self.tun_running();
+                if current.is_none() {
+                    log::debug!("等待断开时无法确认 TUN 状态，按仍在运行处理");
+                }
+                // 未知按「可能在跑」处理：宁可多等一轮，也不在隧道跑着时换 helper。
+                if gate.ready(current.unwrap_or(true), Instant::now(), after) {
                     break;
                 }
-                std::thread::sleep(DISCONNECT_POLL_INTERVAL);
+                std::thread::sleep(poll);
             }
             // 等待期间可能已经换过：再判一次，避免无谓重启。
             if self.info().state == HelperState::Running {
@@ -627,11 +660,13 @@ impl HelperUpdater {
         });
     }
 
-    fn tun_running(&self) -> bool {
+    /// TUN 是否在运行。`None` = 状态拿不到（XPC 瞬时失败/助手不在），
+    /// 调用方不能把它当成「没在跑」——那会在隧道运行时误触发换新。
+    fn tun_running(&self) -> Option<bool> {
         self.backend
             .status()
+            .ok()
             .map(|snapshot| snapshot.running)
-            .unwrap_or(false)
     }
 
     fn poll_until_fresh(&self) -> bool {
@@ -1095,22 +1130,22 @@ mod tests {
         let base = Instant::now();
         let mut gate = PendingGate::default();
 
-        assert!(!gate.ready(true, base), "TUN 在跑时不能升级");
-        assert!(!gate.ready(false, base), "刚断开，开始计时");
+        assert!(!gate.ready(true, base, PENDING_AFTER_DISCONNECT), "TUN 在跑时不能升级");
+        assert!(!gate.ready(false, base, PENDING_AFTER_DISCONNECT), "刚断开，开始计时");
         assert!(
-            !gate.ready(false, base + Duration::from_secs(4)),
+            !gate.ready(false, base + Duration::from_secs(4), PENDING_AFTER_DISCONNECT),
             "不到 5 秒不执行"
         );
         assert!(
-            gate.ready(false, base + PENDING_AFTER_DISCONNECT),
+            gate.ready(false, base + PENDING_AFTER_DISCONNECT, PENDING_AFTER_DISCONNECT),
             "满 5 秒才执行"
         );
 
         // 又连上了：重新计时。
-        assert!(!gate.ready(true, base + Duration::from_secs(6)));
-        assert!(!gate.ready(false, base + Duration::from_secs(7)));
-        assert!(!gate.ready(false, base + Duration::from_secs(11)));
-        assert!(gate.ready(false, base + Duration::from_secs(12)));
+        assert!(!gate.ready(true, base + Duration::from_secs(6), PENDING_AFTER_DISCONNECT));
+        assert!(!gate.ready(false, base + Duration::from_secs(7), PENDING_AFTER_DISCONNECT));
+        assert!(!gate.ready(false, base + Duration::from_secs(11), PENDING_AFTER_DISCONNECT));
+        assert!(gate.ready(false, base + Duration::from_secs(12), PENDING_AFTER_DISCONNECT));
     }
 
     /// 旧 helper 的 `bad_request` 必须被识别成版本协商，不是内部错误。
@@ -1191,6 +1226,39 @@ mod tests {
             reply: RestartReply,
             /// `None` = 组件可用；`Some(code)` = `ensure_available` 报这个错误。
             ensure_error: Option<TunErrorCode>,
+            /// status 的脚本：依次弹出；空了回 `running=false`。
+            status_script: std::sync::Mutex<std::collections::VecDeque<Result<bool, TunErrorCode>>>,
+            /// `restart` 被调用的次数。
+            restarts: Arc<AtomicUsize>,
+        }
+
+        fn fake_backend(reply: RestartReply) -> FakeBackend {
+            FakeBackend {
+                reply,
+                ensure_error: None,
+                status_script: std::sync::Mutex::new(std::collections::VecDeque::new()),
+                restarts: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn fake_backend_with(reply: RestartReply, ensure_error: Option<TunErrorCode>) -> FakeBackend {
+            let mut backend = fake_backend(reply);
+            backend.ensure_error = ensure_error;
+            backend
+        }
+
+        fn snapshot_with_running(running: bool) -> TunSnapshot {
+            TunSnapshot {
+                running,
+                pid: None,
+                clash_api: None,
+                since: None,
+                last_error: None,
+                dns_hijack: Default::default(),
+                helper_build: None,
+                helper_version: None,
+                helper_pid: None,
+            }
         }
 
         impl TunBackend for FakeBackend {
@@ -1214,20 +1282,16 @@ mod tests {
             }
 
             fn status(&self) -> Result<TunSnapshot, TunError> {
-                Ok(TunSnapshot {
-                    running: false,
-                    pid: None,
-                    clash_api: None,
-                    since: None,
-                    last_error: None,
-                    dns_hijack: Default::default(),
-                    helper_build: None,
-                    helper_version: None,
-                    helper_pid: None,
-                })
+                let next = self.status_script.lock().unwrap().pop_front();
+                match next {
+                    Some(Ok(running)) => Ok(snapshot_with_running(running)),
+                    Some(Err(code)) => Err(TunError::new(code, "status 暂时不可用")),
+                    None => Ok(snapshot_with_running(false)),
+                }
             }
 
             fn restart(&self) -> Result<(), TunError> {
+                self.restarts.fetch_add(1, Ordering::SeqCst);
                 match self.reply {
                     RestartReply::Supported => Ok(()),
                     RestartReply::OldHelper => {
@@ -1256,20 +1320,25 @@ mod tests {
 
         /// 返回更新器与「管理员授权被调用次数」。授权一律模拟用户取消，
         /// 好验证「一次会话只弹一次」。
-        fn updater(reply: RestartReply) -> (HelperUpdater, Arc<AtomicUsize>) {
+        fn updater_with_backend(
+            reply: RestartReply,
+        ) -> (HelperUpdater, Arc<FakeBackend>, Arc<AtomicUsize>) {
             let calls = Arc::new(AtomicUsize::new(0));
             let counter = Arc::clone(&calls);
+            let backend = Arc::new(fake_backend(reply));
             let updater = HelperUpdater::for_test(
-                Arc::new(FakeBackend {
-                    reply,
-                    ensure_error: None,
-                }),
+                backend.clone(),
                 Arc::new(move || {
                     counter.fetch_add(1, Ordering::SeqCst);
                     false
                 }),
             );
             *updater.info_override.lock().unwrap() = Some(stale_info());
+            (updater, backend, calls)
+        }
+
+        fn updater(reply: RestartReply) -> (HelperUpdater, Arc<AtomicUsize>) {
+            let (updater, _backend, calls) = updater_with_backend(reply);
             (updater, calls)
         }
 
@@ -1282,6 +1351,49 @@ mod tests {
             assert!(
                 updater.flags.lock().unwrap().admin_required,
                 "静默换不动时要记下 needs_admin_restart，界面才能提前提示"
+            );
+        }
+
+        /// 状态拿不到时不能猜成「没在跑」：跳过本轮换新，不重启、不弹授权。
+        #[test]
+        fn an_unknown_tun_state_skips_the_upgrade() {
+            let (updater, backend, calls) = updater_with_backend(RestartReply::Supported);
+            backend
+                .status_script
+                .lock()
+                .unwrap()
+                .push_back(Err(TunErrorCode::TransportError));
+
+            updater.check_and_upgrade();
+
+            assert_eq!(
+                backend.restarts.load(Ordering::SeqCst),
+                0,
+                "状态未知时不能重启 helper"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        }
+
+        /// 等待断开期间状态短暂拿不到：按「仍在跑」继续等，真的断开后才换新。
+        #[test]
+        fn an_unknown_state_while_waiting_still_waits_for_disconnect() {
+            let (mut updater, backend, _calls) = updater_with_backend(RestartReply::Supported);
+            // 把静默期与轮询压到毫秒级，测试不必真等 5 秒。
+            updater.pending_after_disconnect = Duration::from_millis(1);
+            updater.disconnect_poll_interval = Duration::from_millis(1);
+            {
+                let mut script = backend.status_script.lock().unwrap();
+                script.push_back(Ok(true)); // 初始：正在跑
+                script.push_back(Err(TunErrorCode::TransportError)); // 等待中：状态未知
+                script.push_back(Ok(false)); // 真的断开了
+            }
+
+            updater.check_and_upgrade();
+
+            assert_eq!(
+                backend.restarts.load(Ordering::SeqCst),
+                1,
+                "未知不能阻止等待；断开后应换新"
             );
         }
 
@@ -1323,10 +1435,10 @@ mod tests {
         #[test]
         fn a_pending_approval_keeps_tun_denied() {
             let updater = HelperUpdater::for_test(
-                Arc::new(FakeBackend {
-                    reply: RestartReply::Supported,
-                    ensure_error: Some(TunErrorCode::TunDenied),
-                }),
+                Arc::new(fake_backend_with(
+                    RestartReply::Supported,
+                    Some(TunErrorCode::TunDenied),
+                )),
                 Arc::new(|| false),
             );
             let (_message, reason) = updater
@@ -1343,10 +1455,7 @@ mod tests {
                 TunErrorCode::HelperInstallFailed,
             ] {
                 let updater = HelperUpdater::for_test(
-                    Arc::new(FakeBackend {
-                        reply: RestartReply::Supported,
-                        ensure_error: Some(code),
-                    }),
+                    Arc::new(fake_backend_with(RestartReply::Supported, Some(code))),
                     Arc::new(|| false),
                 );
                 let (_message, reason) = updater
@@ -1362,10 +1471,10 @@ mod tests {
         #[test]
         fn an_unbundled_dev_process_reports_dev_unbundled() {
             let updater = HelperUpdater::for_test(
-                Arc::new(FakeBackend {
-                    reply: RestartReply::Supported,
-                    ensure_error: Some(TunErrorCode::HelperInstallFailed),
-                }),
+                Arc::new(fake_backend_with(
+                    RestartReply::Supported,
+                    Some(TunErrorCode::HelperInstallFailed),
+                )),
                 Arc::new(|| false),
             );
             *updater.in_app_bundle.lock().unwrap() = false;
@@ -1382,10 +1491,7 @@ mod tests {
         #[test]
         fn a_lost_lease_has_its_own_reason() {
             let updater = HelperUpdater::for_test(
-                Arc::new(FakeBackend {
-                    reply: RestartReply::Supported,
-                    ensure_error: None,
-                }),
+                Arc::new(fake_backend(RestartReply::Supported)),
                 Arc::new(|| false),
             );
             *updater.info_override.lock().unwrap() = Some(HelperInfo {
