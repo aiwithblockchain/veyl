@@ -704,6 +704,30 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_selector_with_the_caller_tag_is_reused() {
+        let mut runtime = scoped();
+        runtime["outbounds"].as_array_mut().unwrap().push(json!({
+            "type": "selector",
+            "tag": TAG,
+            "outbounds": ["direct", "proxy"],
+            "default": "direct"
+        }));
+
+        let plan = inject_scope(&mut runtime, TrafficScope::Global, TAG);
+        assert_eq!(plan.selector.as_deref(), Some(TAG));
+
+        let selectors: Vec<&Value> = runtime["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|outbound| outbound["tag"] == TAG)
+            .collect();
+        assert_eq!(selectors.len(), 1, "不应再注入同 tag 的选择器");
+        assert_eq!(selectors[0]["outbounds"], json!(["direct", "proxy"]));
+        assert_eq!(selectors[0]["default"], "proxy");
+    }
+
+    #[test]
     fn duplicate_scope_tag_gets_a_suffix() {
         let mut runtime = scoped();
         runtime["outbounds"].as_array_mut().unwrap().push(json!({
@@ -714,6 +738,15 @@ mod tests {
         }));
         let plan = inject_scope(&mut runtime, TrafficScope::Global, TAG);
         assert_eq!(plan.selector.as_deref(), Some("veyl-test-local-2"));
+
+        let original = runtime["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|outbound| outbound["tag"] == TAG)
+            .unwrap();
+        assert_eq!(original["outbounds"], json!(["node-a"]));
+        assert_eq!(original["default"], "node-a");
     }
 
     #[test]

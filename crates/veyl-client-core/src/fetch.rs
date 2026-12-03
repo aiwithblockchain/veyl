@@ -31,7 +31,7 @@ fn client(user_agent: &str) -> Result<reqwest::Client, SyncError> {
 
 /// 拉取 profile。网络客户端由本模块创建，重定向策略不会被调用方覆盖。
 ///
-/// `user_agent` 由各端注入（形如 `veyl-app/1.0.2`），原样发出，不在这里拼版本。
+/// `user_agent` 由各端注入（形如 `<app>/<version>`），原样发出，不在这里拼版本。
 pub async fn fetch_profile(url: &SubscriptionUrl, user_agent: &str) -> FetchOutcome {
     let client = match client(user_agent) {
         Ok(client) => client,

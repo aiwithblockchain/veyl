@@ -45,7 +45,7 @@ pub struct HttpFetcher {
 }
 
 impl HttpFetcher {
-    /// `user_agent` 由 App 注入（形如 `veyl-app/1.0.2`）。
+    /// `user_agent` 由 App 注入（形如 `<app>/<version>`）。
     pub fn new(user_agent: impl Into<String>) -> Self {
         Self {
             user_agent: user_agent.into(),
