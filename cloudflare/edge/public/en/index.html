@@ -441,6 +441,8 @@
   .dl__action { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
   .dl__alt { font-size: 12.5px; color: var(--ink-3); text-decoration: none; }
   .dl__alt:hover { color: var(--ink); text-decoration: underline; }
+  .dl__meta--sha { margin-top: 2px; }
+  .dl__meta--sha code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; overflow-wrap: anywhere; }
   @media (max-width: 560px) {
     .dl__row { flex-direction: column; align-items: flex-start; gap: 16px; }
     .dl__name { font-size: 19px; }
@@ -769,12 +771,14 @@
         <div class="dl__row">
           <div>
             <div class="dl__name">Windows</div>
-            <div class="dl__meta">v1.0.0 · Windows 10 / 11 · x64 · MSI</div>
+            <div class="dl__meta">v1.1.1 · Windows 10 / 11 · x64 · ZIP (installer inside)</div>
+            <div class="dl__meta dl__meta--sha">SHA-256 (zip) · <code>a2364a181c59187901c56e2499962470372908e420af82067bef600cc8a229f2</code></div>
           </div>
           <div class="dl__action">
-            <a class="btn" href="https://github.com/aiwithblockchain/veyl/releases/download/v1.0.0/Veyl-1.0.0.msi" aria-label="Download for Windows">
+            <a class="btn" href="https://github.com/aiwithblockchain/veyl/releases/download/v1.1.1/Veyl-1.1.1-x64-setup.zip" aria-label="Download for Windows">
               Download <span class="arrow" aria-hidden="true">↗</span>
             </a>
+            <a class="dl__alt" href="https://github.com/aiwithblockchain/veyl/releases/download/v1.1.1/Veyl_1.1.1_x64-setup.exe">Direct .exe download ↗</a>
             <a class="dl__alt" href="https://github.com/aiwithblockchain/veyl/releases">All releases ↗</a>
           </div>
         </div>
