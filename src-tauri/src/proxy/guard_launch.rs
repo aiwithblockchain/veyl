@@ -5,12 +5,16 @@
 //! 不再回退到开发者证书名。
 //!
 //! 每次 `enable()` 调一次：先迁移旧版写在 `~/Library/LaunchAgents` 的任务，
-//! 再注册（幂等），最后 `kickstart -k` 重启看门狗。`-k` 是必须的：切渠道时
+//! 再注册并确认 launchd 里真有这个 job（BTM 旧记录可能残留成假 `Enabled`），
+//! 最后 `kickstart -k` 重启看门狗。`-k` 是必须的：切渠道时
 //! 旧看门狗可能还活着并持有另一份 `proxy-lease.lock`，不重启会继续按旧目录
 //! 判活、把新渠道刚设好的系统代理还原掉。任何失败都只回报给调用方记日志，
 //! 不阻断代理连接。
 
 use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "macos")]
+use veyl_tun::privilege::HelperStatus;
 
 const LABEL: &str = "com.veyl.proxyguard";
 /// SMAppService 按完整文件名解析；少了 `.plist` 会报 `Unable to read plist`。
@@ -55,7 +59,7 @@ pub fn registration_status() -> &'static str {
 pub fn ensure_running() -> Result<(), String> {
     use std::process::Command;
 
-    use veyl_tun::privilege::{agent, HelperStatus};
+    use veyl_tun::privilege::agent;
 
     let exe = std::env::current_exe().map_err(|e| format!("读取当前可执行文件失败：{e}"))?;
     let guard = exe
@@ -79,17 +83,7 @@ pub fn ensure_running() -> Result<(), String> {
 
     remove_legacy_launch_agent();
 
-    match agent::ensure_registered(PLIST_NAME)? {
-        HelperStatus::Enabled => {}
-        HelperStatus::RequiresApproval => {
-            return Err(
-                "代理崩溃恢复还在等系统批准；在「系统设置 › 登录项与扩展」里允许 Veyl".into(),
-            );
-        }
-        other => {
-            return Err(format!("代理看门狗注册后仍不可用（{}）", other.as_str()));
-        }
-    }
+    registration_outcome(agent::ensure_registered_loaded(PLIST_NAME))?;
 
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let output = Command::new("/bin/launchctl")
@@ -103,6 +97,18 @@ pub fn ensure_running() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// 注册结果映射：只有 `Enabled`（且 job 已确认加载）才继续 kickstart。
+#[cfg(target_os = "macos")]
+fn registration_outcome(result: Result<HelperStatus, String>) -> Result<(), String> {
+    match result.map_err(|error| format!("代理看门狗注册失败：{error}"))? {
+        HelperStatus::Enabled => Ok(()),
+        HelperStatus::RequiresApproval => Err(
+            "代理崩溃恢复还在等系统批准；在「系统设置 › 登录项与扩展」里允许 Veyl".into(),
+        ),
+        other => Err(format!("代理看门狗注册后仍不可用（{}）", other.as_str())),
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -233,5 +239,45 @@ mod tests {
             "未知状态：{status}"
         );
         assert_ne!(status, "enabled");
+    }
+
+    /// 只有 Enabled（共享 crate 已确认 launchd 里真有 job）才继续 kickstart。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_enabled_registration_returns_ok() {
+        assert_eq!(registration_outcome(Ok(HelperStatus::Enabled)), Ok(()));
+    }
+
+    /// 待批准必须把用户引到系统设置，否则只会看到「注册失败」。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pending_registration_points_at_system_settings() {
+        let error = registration_outcome(Ok(HelperStatus::RequiresApproval)).unwrap_err();
+        assert!(error.contains("系统设置"), "{error}");
+    }
+
+    /// 其它状态明确报「不可用」，不再 kickstart。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn other_registration_statuses_are_reported() {
+        for status in [
+            HelperStatus::NotRegistered,
+            HelperStatus::NotFound,
+            HelperStatus::Unsupported,
+        ] {
+            let error = registration_outcome(Ok(status)).unwrap_err();
+            assert!(error.contains("不可用"), "{error}");
+            assert!(error.contains(status.as_str()), "{error}");
+        }
+    }
+
+    /// 共享 crate 的修复失败（如重新注册后仍没有 job）要带着原因冒出来。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_registration_error_keeps_its_reason() {
+        let error =
+            registration_outcome(Err("重新注册后 launchd 里仍然没有这个任务".into())).unwrap_err();
+        assert!(error.contains("代理看门狗注册失败"), "{error}");
+        assert!(error.contains("仍然没有"), "{error}");
     }
 }
