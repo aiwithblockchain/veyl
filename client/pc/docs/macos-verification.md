@@ -116,7 +116,7 @@
 
 | # | 操作 | 判定 | 现状 |
 |---|---|---|---|
-| H1 | `bash client/pc/scripts/release-dmg.sh --skip-notarize --current-arch` | 产出 `build/packages/veyl-cli-<版本>.dmg`；装上去界面可用（ad-hoc → TUN 连不上是**预期**） | ✅ 已验证（2026-12-02：76 MB，sha256 `7893749…`；`codesign --verify` 报 `valid on disk` + `satisfies its Designated Requirement`。这份产物已改名留档为 `veyl-cli-0.1.0-arm64.dmg`——默认文件名会被随后那次 universal 构建覆盖） |
+| H1 | `bash client/pc/scripts/release-dmg.sh --skip-notarize --current-arch` | 产出 `build/packages/veyl-cli-<版本>.dmg`；装上去界面可用（`--skip-notarize` 只跳过公证，仍优先用 Developer ID 签名；只有本机没有证书、退回 ad-hoc 时 TUN 才连不上，属预期） | ✅ 已验证（2026-12-02：76 MB，sha256 `7893749…`；`codesign --verify` 报 `valid on disk` + `satisfies its Designated Requirement`。这份产物已改名留档为 `veyl-cli-0.1.0-arm64.dmg`——默认文件名会被随后那次 universal 构建覆盖） |
 | H2 | universal 路径 | 先 `rustup target add x86_64-apple-darwin`，再不带 `--current-arch` 跑；`lipo` 出的两个辅助二进制都在 | ✅ 已验证（2026-12-02 复跑：85 MB，sha256 `58bcb4e6…`；挂载 DMG 核对，`veyl-cli` / `veyl-cli-helper` / `veyl-cli-proxy-guard` **三个**都是 `x86_64 arm64`，`Contents/MacOS` 里没有 `veyl-cli-service`。这一版含 clipboard 插件那条新依赖，所以打包对新增依赖也成立；上一版 84 MB `2a2ef84…` 的产物已被这次同名覆盖） |
 | H3 | 包内布局 | `.app/Contents/MacOS/{veyl-cli,veyl-cli-helper,veyl-cli-proxy-guard}`、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Library/LaunchAgents/{com.veyl.cli.proxyguard.plist,com.veyl.cli.autostart.plist}`、`Contents/Resources/runtime/sing-box`、规则归档 | ✅ 已验证（2026-12-02：挂载 DMG 逐个核对，当时五个组件齐全，规则归档在 `Contents/Resources/resources/rules/veyl-rules-*.tar.zst`）；⬜ 两个 LaunchAgent plist 是 2026-12-03 才进包，待下次打包核对 |
 | H4 | 可分发包 | 需要 Developer ID Application 证书 + `VEYL_CLI_NOTARY_PROFILE`（公证）。**本机两样都有**（Team `2XYK8RBB6M`），`release-dmg.sh` 默认就会挑 Developer ID，可出可分发包 | ⬜ 待复核（证书与公证 profile 在位，尚未实际跑过带公证的出包流程） |
