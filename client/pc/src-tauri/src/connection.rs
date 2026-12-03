@@ -981,7 +981,7 @@ impl ConnectionManager {
             }
             if !alive() {
                 return Err(AppError::new("TUN_EXITED", "内核进程启动后又退出了")
-                    .with_hint("重试连接；反复出现就查看日志。"));
+                    .with_hint("重试连接；反复出现就换个节点再试。"));
             }
             if clash_version(&self.http, addr, secret).await {
                 return Ok(());
@@ -1008,7 +1008,7 @@ impl ConnectionManager {
             }
             if !matches!(self.session.status(), TunState::Running { .. }) {
                 return Err(AppError::new("TUN_EXITED", "隧道进程启动后又退出了")
-                    .with_hint("重试连接；反复出现就查看 helper 日志。"));
+                    .with_hint("重试连接；反复出现就换个节点再试。"));
             }
             if clash_version(&self.http, addr, secret).await {
                 return Ok(());
@@ -1732,7 +1732,7 @@ fn hint_for(code: TunErrorCode) -> &'static str {
         TunErrorCode::TunDenied => "到「系统设置 → 通用 → 登录项」里允许本应用的后台项，然后再连一次。",
         TunErrorCode::HelperMissing => "重新安装应用；仍然不行就重启一次系统。",
         TunErrorCode::RuntimeMissing | TunErrorCode::RuleSetMissing => "重新安装完整安装包。",
-        _ => "重试一次；反复出现就查看 helper 日志。",
+        _ => "先重试一次；反复出现就换个节点再试。",
     }
 }
 
