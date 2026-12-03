@@ -16,7 +16,7 @@ type Props = {
   onDisconnect: () => void;
   onSwitchNode: (tag: string) => void;
   onSetScope: (scope: TrafficScope) => void;
-  onSetMode: (mode: ConnectMode) => void;
+  onSetMode: (mode: ConnectMode) => void | Promise<boolean>;
   /** `silent` 为真时失败不弹错误条（自动测速用）。 */
   onTestNodes: (silent?: boolean) => Promise<NodeDelay[]>;
   /** 本次会话里已经自动测过的配置：进入详情页只自动跑一次。 */
@@ -193,6 +193,9 @@ export function ProfileDetail({
   const [openLayer, setOpenLayer] = useState<"mode" | "scope" | null>(null);
   // 切换接管方式的就地确认：切到 Tun 会接管全部软件，已连接时切换会短暂断开。
   const [pendingMode, setPendingMode] = useState<ConnectMode | null>(null);
+  // 切换成功后的轻提示，文案与主客户端一致；1.5 秒后自己消失。
+  const [modeNotice, setModeNotice] = useState<string | null>(null);
+  const noticeTimer = useRef<number | null>(null);
   const quickRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -248,6 +251,30 @@ export function ProfileDetail({
     };
   }, [pendingMode]);
 
+  useEffect(
+    () => () => {
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    },
+    [],
+  );
+
+  /** 切换成功后的轻提示，文案与主客户端相同（`已切到 <模式>`）。 */
+  const announceMode = (target: ConnectMode) => {
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    const label =
+      MODE_OPTIONS.find((option) => option.value === target)?.label ?? target;
+    setModeNotice(`已切到 ${label}`);
+    noticeTimer.current = window.setTimeout(() => setModeNotice(null), 1500);
+  };
+
+  /** 交给后端切模式；成功给一条轻提示，失败由 App 的错误条承担。 */
+  const runModeSwitch = (target: ConnectMode) => {
+    void (async () => {
+      const ok = await onSetMode(target);
+      if (ok) announceMode(target);
+    })();
+  };
+
   const selectOption = (layer: "mode" | "scope", value: string) => {
     setOpenLayer(null);
     (layer === "scope" ? scopeChipRef : modeChipRef).current?.focus();
@@ -259,7 +286,7 @@ export function ProfileDetail({
         setPendingMode(target);
         return;
       }
-      onSetMode(target);
+      runModeSwitch(target);
     }
     if (layer === "scope" && value !== profile.traffic_scope) {
       onSetScope(value as TrafficScope);
@@ -438,13 +465,19 @@ export function ProfileDetail({
                   onClick={() => {
                     const target = pendingMode;
                     setPendingMode(null);
-                    if (target) onSetMode(target);
+                    if (target) runModeSwitch(target);
                   }}
                 >
                   继续
                 </button>
               </div>
             </div>
+          ) : null}
+
+          {modeNotice ? (
+            <p className="chip-notice" role="status">
+              {modeNotice}
+            </p>
           ) : null}
         </div>
       </div>

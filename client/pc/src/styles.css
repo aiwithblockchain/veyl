@@ -1062,6 +1062,14 @@ input {
   outline-offset: 2px;
 }
 
+/* 切换接管方式成功后的轻提示，1.5 秒后自己消失。 */
+.chip-notice {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
 /* ---- 设置 ---- */
 
 .settings {

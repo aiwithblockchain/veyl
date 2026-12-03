@@ -221,6 +221,37 @@ describe("配置详情的连接入口", () => {
     expect(onSetMode).toHaveBeenCalledWith("system_proxy");
   });
 
+  it("切换成功后给一条与主客户端一致的轻提示", async () => {
+    const onSetMode = vi.fn(async () => true);
+    renderDetail({ onSetMode });
+    fireEvent.click(screen.getByRole("button", { name: "接管方式：Tun 模式" }));
+    fireEvent.click(screen.getByRole("option", { name: "Proxy 模式" }));
+
+    expect(await screen.findByText("已切到 Proxy 模式")).toBeTruthy();
+  });
+
+  it("过确认条切到 Tun 后同样给轻提示", async () => {
+    const onSetMode = vi.fn(async () => true);
+    renderDetail({ connectMode: "system_proxy", onSetMode });
+    fireEvent.click(
+      screen.getByRole("button", { name: "接管方式：Proxy 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    expect(await screen.findByText("已切到 Tun 模式")).toBeTruthy();
+  });
+
+  it("切换失败时不给轻提示，交给错误条", async () => {
+    const onSetMode = vi.fn(async () => false);
+    renderDetail({ onSetMode });
+    fireEvent.click(screen.getByRole("button", { name: "接管方式：Tun 模式" }));
+    fireEvent.click(screen.getByRole("option", { name: "Proxy 模式" }));
+
+    await waitFor(() => expect(onSetMode).toHaveBeenCalled());
+    expect(screen.queryByText(/已切到/)).toBeNull();
+  });
+
   it("Proxy 模式连接后不显示本机代理地址", () => {
     renderDetail({
       connection: {

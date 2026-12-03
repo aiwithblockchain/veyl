@@ -288,18 +288,20 @@ export default function App() {
     }
   };
 
-  const setMode = async (mode: ConnectMode) => {
-    if (!activeId) return;
+  const setMode = async (mode: ConnectMode): Promise<boolean> => {
+    if (!activeId) return false;
     // 切到 Tun 模式前先查一次：只在「装着在等批准」时弹引导、模式不动。
     // 后续再连也连不上，先把人送去系统设置比让他白试一次强。
-    if (mode === "tun" && (await helperAwaitingApproval())) return;
+    if (mode === "tun" && (await helperAwaitingApproval())) return false;
     setBusy(true);
     setError(null);
     try {
       setConnection(await api.setConnectMode(activeId, mode));
       await reload(activeId);
+      return true;
     } catch (failure) {
       setError(await toCommandError(failure));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -386,7 +388,7 @@ export default function App() {
                 onDisconnect={() => void disconnect()}
                 onSwitchNode={(tag) => void switchNode(tag)}
                 onSetScope={(scope) => void setScope(scope)}
-                onSetMode={(mode) => void setMode(mode)}
+                onSetMode={(mode) => setMode(mode)}
                 onTestNodes={testNodes}
                 autoTested={autoTestedRef}
               />
