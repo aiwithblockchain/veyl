@@ -1744,7 +1744,15 @@ fn hint_for(code: TunErrorCode) -> &'static str {
         | TunErrorCode::ConfigTooLarge => "回主客户端重新导出一份配置，再导入一次。",
         // 不是故障：被切配置或断开取代了。
         TunErrorCode::Cancelled => "这次连接已经结束了；要连的话再点一次。",
-        _ => "先重试一次；反复出现就换个节点再试。",
+        // 内核起来又退出、超时、传输层、内部错误——节点是合理嫌疑。
+        //
+        // 这里**故意不写 `_`**：`TunErrorCode` 没有 `non_exhaustive`，列全之后
+        // 「兜底只剩这四类」就是编译期的事实，不是注释里的说法；将来共享 crate 加了新码，
+        // 这里当场编不过，逼人决定它归哪一类，而不是被默认话术默默接住。
+        TunErrorCode::TunStartFailed
+        | TunErrorCode::Timeout
+        | TunErrorCode::TransportError
+        | TunErrorCode::Internal => "先重试一次；反复出现就换个节点再试。",
     }
 }
 
@@ -2745,8 +2753,13 @@ mod tests {
 
     /// 提示要落在用户真能做的动作上：装的东西不对就别让人去换节点，配置本身被拒就
     /// 别让人反复重试——那两类的兜底话术是误导，不是「不够具体」。
+    ///
+    /// 十六个变体每个都走一遍：`hint_for` 已经列全（没有 `_`），所以漏掉哪个这里
+    /// 不会当场报错，但少了它就等于没钉住那一类。
     #[test]
     fn hints_match_what_the_user_can_actually_do() {
+        assert!(hint_for(TunErrorCode::TunDenied).contains("登录项"));
+
         // 装 / 签这条线：对端没验过、助手没装成，换节点救不了。
         for code in [
             TunErrorCode::PeerUnverified,
