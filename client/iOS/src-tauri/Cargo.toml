@@ -21,6 +21,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 veyl-tunnel = { path = "plugins/veyl-tunnel", package = "tauri-plugin-veyl-tunnel" }
+# 订阅解析 / 拉取 / 模型：与 Android 共用同一份实现。
+veyl-client-core = { path = "../../../crates/veyl-client-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 订阅拉取：关掉默认 TLS（会拉 native-tls/OpenSSL），与 PC 客户端同一套 rustls。

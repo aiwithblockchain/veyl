@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "veyl-client-core"
+version = "0.1.0"
+description = "Veyl 移动端客户端核心：订阅解析、拉取与共享模型（iOS / Android）"
+edition = "2021"
+rust-version = "1.77"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+url = "2"
+# 与 iOS / PC 同一套 rustls，关掉默认特性避免拉 native-tls/OpenSSL。
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[dev-dependencies]
+serde_json = "1"
+base64 = "0.22"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

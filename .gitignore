@@ -82,3 +82,5 @@ src-tauri/icons/AppIcon.iconset/
 
 # veyl-tun 独立测试 crate 的锁文件（CI 未使用 --locked；本地跑 cargo 时会重新生成）
 /crates/veyl-tun/Cargo.lock
+# veyl-client-core 独立 workspace 的锁文件（同上）
+/crates/veyl-client-core/Cargo.lock

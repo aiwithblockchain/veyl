@@ -122,7 +122,7 @@ crates/veyl-client-core/
   src/                      从 client/iOS/src-tauri/src 抽出的平台无关业务模块 + Tauri 移动桥
 ```
 
-> `client/iOS/src-tauri/src` 抽出后保留同名模块作为 `pub use veyl_client_core::…` 的转发层，保证 iOS 现有 `crate::tunnel::…` 引用不变；抽取批次对 iOS 零行为变化（[`android-plan.md`](android-plan.md) P0）。
+> `client/iOS/src-tauri/src` 抽出后保留同名模块作为 `pub use veyl_client_core::…` 的转发层，保证 iOS 现有 `crate::tunnel::…` 引用不变；抽取批次的**唯一已知差异是 UA 版本号**（`veyl-ios/1.0.2` → `0.1.0`），P0-4 由 App 注入 UA 并补测试钉住 iOS 恢复原文；其余行为不变（[`android-plan.md`](android-plan.md) P0）。
 
 ### 3.2 标识与平台参数
 
@@ -626,7 +626,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 
 | 阶段 | 内容 | 出口条件 |
 |---|---|---|
-| **P0 共享核心** | 新建 `crates/veyl-client-core`，把 iOS 已验证的 Rust 模块搬入，iOS 留转发层 | iOS `cargo test` 全绿、真机连接回归通过；交叉 review |
+| **P0 共享核心** | 新建 `crates/veyl-client-core`，把 iOS 已验证的 Rust 模块搬入，iOS 留转发层 | core 与 iOS 两条 `cargo test` 全绿、真机连接回归通过；交叉 review |
 | **A0 spike（约 5–6 天，含结论回写）** | 空 Tauri Android 工程 + Kotlin 插件 + libbox + VpnService；硬编码一份 dev profile | 真机连上并上网；确认 libbox Kotlin API、前台服务类型、minSdk/ABI、`protect` 与自身包名排除 |
 | **A1 产品闭环（3–4 周）** | 导入链接、配置列表、连接/断开、节点热切换与回退、Smart/Global、测速与冷缓存、手动刷新、错误与日志、Material 3 界面 | A-1…A-9 在真机通过 |
 | **A2 加固（1–2 周）** | 进程死亡/撤销/飞行模式、401、Private DNS、IPv6、通知权限、打包与 GPL 材料、真机矩阵 | 真机清单全绿；APK 可分发给内测 |

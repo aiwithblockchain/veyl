@@ -92,7 +92,12 @@
 
 **验收**：
 
-- iOS `cargo test` 全绿（这三个模块原有单测随文件平移）。
+- 两条命令都全绿：
+  ```bash
+  cargo test --manifest-path crates/veyl-client-core/Cargo.toml
+  cargo test --manifest-path client/iOS/src-tauri/Cargo.toml
+  ```
+  39 个单测（models 11 / subscription_url 15 / fetch 13）在 core 里执行；iOS 只编译转发层。
 - 主客户端与 `client/pc` 不受影响（不依赖新 crate）。
 - 不出现 `cfg(target_os)`。
 
@@ -109,7 +114,7 @@
 
 **验收**：
 
-- iOS `cargo test` 全绿（存储原子写、B1/B2/B4、scope 注入、`runtime_config`、`main_selector_tag`）。
+- core 与 iOS 两条 `cargo test` 全绿（存储原子写、B1/B2/B4、scope 注入、`runtime_config`、`main_selector_tag`）；store / assemble 的单测在 core 执行。
 - **本批不参数化选择器 tag**：`assemble.rs` 原样搬入（仍是 `veyl-ios-local`），保证这一批单独可编译、iOS 测试全绿；参数化放到 P0-4，与 `service.rs` 调用点和测试一起改。
 - 不改变 iOS 行为。
 
@@ -125,7 +130,7 @@
 
 **验收**：
 
-- iOS `cargo test` 全绿（状态机、超时、reconcile、迟到事件、切换回退）。
+- core 与 iOS 两条 `cargo test` 全绿（状态机、超时、reconcile、迟到事件、切换回退）；tunnel / secrets 的单测在 core 执行。
 - `StartingService` 的 serde 序列化为 `starting_service`，且只在 `connecting` 出现；补一条单测。
 - `models.rs` 已由 P0-1 搬入，本批只做加法，不改已有字段。
 
@@ -135,14 +140,16 @@
 
 - 新增 `crates/veyl-client-core/src/service.rs`
 - 新增 `crates/veyl-client-core/src/bridge.rs`（`MobileBridge` trait + `MobileTunnelHost` + `MobileSecretStore` + 解析/错误映射）
+- 修改 `crates/veyl-client-core/src/fetch.rs`（UA 由调用方传入）
 - 修改 `crates/veyl-client-core/src/lib.rs`
 - 修改 `client/iOS/src-tauri/src/service.rs` 为转发
 - 修改 `client/iOS/src-tauri/src/mobile.rs`：只保留 `TauriBridge`（实现 `MobileBridge`）
-- 修改 `client/iOS/src-tauri/src/lib.rs`（构造 `MobileTunnelHost` 等）
+- 修改 `client/iOS/src-tauri/src/lib.rs`（构造 `MobileTunnelHost`，并用 `concat!("veyl-ios/", env!("CARGO_PKG_VERSION"))` 注入 UA）
 
 **验收**：
 
-- iOS `cargo test` 全绿；`mobile.rs` 原有单测迁到 core。
+- core 与 iOS 两条 `cargo test` 全绿；`mobile.rs` 原有单测迁到 core。
+- **UA 参数化完成**：iOS 恢复发送 `veyl-ios/1.0.2`（与抽取前一致）；Android 在 A1-1 传自己的 UA。补一条单测钉住 iOS 的 UA 字符串。
 - **本批不改选择器 tag**：`assemble.rs` 仍是 `veyl-ios-local`，service 调用点不变；参数化放到 P0-5。
 - iOS 真机连接回归（用户执行）：连接 / 断开 / 节点热切 / 测速各一次。
 - `crates/veyl-client-core` 不依赖任何 iOS / Android 插件 crate。
@@ -161,7 +168,7 @@
 
 **验收**：
 
-- iOS `cargo test` 全绿；新增单测钉住「同名 tag 只加后缀、不覆盖」。
+- core 与 iOS 两条 `cargo test` 全绿；新增单测钉住「同名 tag 只加后缀、不覆盖」。
 - iOS 与 Android 的 tag 分别由各自壳传入：`veyl-ios-local` / `veyl-android-local`；共享 crate 内无写死的 App tag。
 - iOS 真机连接 / 节点热切回归（用户执行）。
 
@@ -448,7 +455,12 @@
 4. **不 commit、不跑构建、不启动 App**：由用户执行编译与真机；实现会话只做代码与单测。
 5. **交叉 review**：每批由另一位工程师 review；review 结论写明所审 sha（这版已审 / 未审）。
 6. **文档同步**：A0 结论回写 `android-technical.md` §14；每批完成后更新 `client/Android/README.md` 的必要段落。
-7. **测试**：Rust 共享核心跑 `cargo test`；Kotlin 跑对应单测；真机项由用户在验收清单上勾。
+7. **测试**：Rust 共享核心与 iOS 各跑一条：
+   ```bash
+   cargo test --manifest-path crates/veyl-client-core/Cargo.toml
+   cargo test --manifest-path client/iOS/src-tauri/Cargo.toml
+   ```
+   Kotlin 跑对应单测；真机项由用户在验收清单上勾。
 
 ---
 

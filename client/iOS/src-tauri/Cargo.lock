@@ -4228,6 +4228,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "veyl-client-core"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "serde",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "veyl-ios"
 version = "1.0.2"
 dependencies = [
@@ -4244,6 +4254,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "veyl-client-core",
 ]
 
 [[package]]
