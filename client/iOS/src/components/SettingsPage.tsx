@@ -1,19 +1,16 @@
 import { zh } from "../i18n/zh";
-import { formatSyncTime } from "../utils/time";
 import type { CommandError, Profile } from "../types";
 import { ErrorNote } from "./ErrorNote";
-import { PlusIcon, RefreshIcon } from "./icons";
+import { PlusIcon } from "./icons";
 import { ProfileManager } from "./ProfileManager";
 import logoUrl from "../assets/logo.png";
 
 type Props = {
   profiles: Profile[];
   activeId: string | null;
-  activeProfile: Profile | null;
   liveProfileId: string | null;
-  connectedToActive: boolean;
   busy: boolean;
-  refreshing: boolean;
+  refreshingId: string | null;
   actionError: CommandError | null;
   requestError: CommandError | null;
   loading: boolean;
@@ -28,17 +25,14 @@ type Props = {
   onImportNewLink: () => void;
   onDismissError: () => void;
   onDismissRequestError: () => void;
-  onNotice: (text: string) => void;
 };
 
 export function SettingsPage({
   profiles,
   activeId,
-  activeProfile,
   liveProfileId,
-  connectedToActive,
   busy,
-  refreshing,
+  refreshingId,
   actionError,
   requestError,
   loading,
@@ -53,21 +47,7 @@ export function SettingsPage({
   onImportNewLink,
   onDismissError,
   onDismissRequestError,
-  onNotice,
 }: Props) {
-  const refreshActive = () => {
-    if (!activeId) return;
-    void onRefresh(activeId).then((ok) => {
-      if (ok) {
-        onNotice(
-          connectedToActive
-            ? zh.profiles.refreshLiveHint
-            : zh.settings.refreshed,
-        );
-      }
-    });
-  };
-
   return (
     <div className="page settings">
       <header className="page__head">
@@ -107,44 +87,8 @@ export function SettingsPage({
       <section className="section">
         <div className="section__head">
           <h2 className="section__title">{zh.settings.configSection}</h2>
-          <div className="section__actions">
-            <button
-              type="button"
-              className={`btn settings__refresh${
-                refreshing ? " is-spinning" : ""
-              }`}
-              aria-label={zh.settings.refreshAria}
-              title={zh.settings.refreshAria}
-              disabled={
-                !activeId ||
-                busy ||
-                activeProfile?.sync_state === "unauthorized"
-              }
-              onClick={refreshActive}
-            >
-              <RefreshIcon />
-              <span>{zh.actions.refresh}</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn--icon"
-              aria-label={zh.profiles.importAria}
-              title={zh.profiles.importAria}
-              disabled={busy}
-              onClick={onImport}
-            >
-              <PlusIcon />
-            </button>
-          </div>
         </div>
         <div className="settings__sync">
-          {activeProfile ? (
-            <p>
-              {zh.settings.lastSync(
-                formatSyncTime(activeProfile.last_synced_at),
-              )}
-            </p>
-          ) : null}
           <p>{zh.settings.autoRefresh}</p>
         </div>
         <div className="settings__list-card">
@@ -170,17 +114,26 @@ export function SettingsPage({
               activeId={activeId}
               liveProfileId={liveProfileId}
               busy={busy}
+              refreshingId={refreshingId}
               error={actionError}
               onSelect={onSelect}
               onRemove={onRemove}
               onRename={onRename}
               onRefresh={onRefresh}
-              onImport={onImport}
               onImportNewLink={onImportNewLink}
               onDismissError={onDismissError}
             />
           )}
         </div>
+        <button
+          type="button"
+          className="btn settings__import"
+          disabled={busy}
+          onClick={onImport}
+        >
+          <PlusIcon />
+          <span>{zh.settings.importNew}</span>
+        </button>
       </section>
 
       <section className="section">
@@ -191,9 +144,7 @@ export function SettingsPage({
           <img className="settings__logo" src={logoUrl} alt="" />
           <div className="settings__about-text">
             <p className="settings__about-name">{zh.appName}</p>
-            <p className="settings__about-meta">
-              版本 {version} · {zh.settings.aboutBody}
-            </p>
+            <p className="settings__about-meta">版本 {version}</p>
           </div>
         </div>
       </section>

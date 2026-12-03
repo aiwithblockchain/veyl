@@ -23,7 +23,7 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 - **节点测速**：随时可测——连接中用现有内核，未连接时临时起一个只带控制口的随包内核（mixed 回环 + Clash API，测完即停）；一次测完所有节点，显示毫秒数或失败（`GET /proxies/{tag}/delay`，4 路并发）；
 - **实时速率**：连接中 hero 显示 ↑/↓（轮询 Clash `/connections`，2 秒采样、差值算速率）；
 - **菜单栏常驻与后台运行**：关窗只隐藏、托盘菜单（显示 / 连接 / 断开 / 退出）、托盘图标跟随连接状态、再次启动会唤回已有窗口（隐藏后从菜单栏「显示主界面」唤回）；显式退出前先拆隧道；
-- **设置页**：开机自启（macOS 写 `~/Library/LaunchAgents/<bundle-id>.plist`，Windows 写 `HKCU\...\Run`；默认关）、启动时自动连接（FR-9，默认关）、日志（应用 / 助手 / sing-box 三个来源的列表与尾部内容，可打开日志目录）、关于（版本、标识、数据目录、后台助手状态）；连接失败处有「查看日志」直达；
+- **设置页**：开机自启（macOS 写 `~/Library/LaunchAgents/<bundle-id>.plist`，Windows 写 `HKCU\...\Run`；默认关）、启动时自动连接（FR-9，默认关）、连接（Proxy 模式连上后给出本机代理地址，可就地复制；没拿到地址时整段不出现）、关于（版本、标识、数据目录、后台助手状态）；
 - macOS 的 `dev.sh` / `release-dmg.sh` 会把 helper 与代理看门狗（都进 `Contents/MacOS/`）、`Contents/Library/LaunchDaemons/com.veyl.cli.helper.plist`、`Contents/Resources/runtime/sing-box` 与规则装进包，并按「嵌套 Mach-O → .app」签名。
 
 **TUN 需要真实签名证书**：SMAppService 只认签名 `.app`；helper 验对端签名，随包 runtime 也必须由同一 Team 签过。脚本会按证书主体的 OU 选证书（默认 Team `2XYK8RBB6M`），没有匹配证书时退回 ad-hoc——那种构建能看界面，但连不上。
@@ -38,8 +38,8 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 - **Windows TUN 的规则集投放**：特权服务从 `%ProgramData%\veyl-cli\rules\` 取规则，而目前没有任何东西往那里写，带 `rule_set` 的配置会以 `rule_set_missing` 失败（清单的「已知阻塞」第 1 条）；
 - **可分发的 macOS 安装包**：`release-dmg.sh` 的流程是完整的，但需要 Developer ID Application 证书与 `VEYL_CLI_NOTARY_PROFILE`；本机只有 Apple Development 证书，只能 ad-hoc 签名，产物不可分发。
 
-应用日志写在数据目录的 `logs/app-YYYY-MM-DD.log`（按天、2 MiB 轮转、保留 7 天），只记事件与状态，不写订阅链接、令牌或节点地址。
-助手与内核日志另存于 `~/.veyl-cli/helper-logs/`（`sing-box.log` 按 5 MiB 轮转、保留 1 份）：**内核日志会包含节点服务器地址与连接目标**，仅用于本机排障，设置页对此有提示，外发前请自行确认。
+日志只写盘，应用里没有查看入口——设置页的日志区与连接失败处的「查看日志」都已去掉（2026-12-03），要看就直接开文件。应用日志在数据目录的 `logs/app-YYYY-MM-DD.log`（按天、2 MiB 轮转、保留 7 天），只记事件与状态，不写订阅链接、令牌或节点地址。
+助手与内核日志另存于 `~/.veyl-cli/helper-logs/`（`sing-box.log` 按 5 MiB 轮转、保留 1 份）：**内核日志会包含节点服务器地址与连接目标**，仅用于本机排障，外发前请自行确认。
 
 ## 前置
 
@@ -83,6 +83,10 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1
 powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-service.ps1
 ```
 
+它调 `veyl-cli-service.exe --install`，会把同目录开发版 `veyl-cli.exe` 的 SHA-256 钉进
+`%ProgramData%\veyl-cli\state\client.sha256`——服务端只放行哈希一致的客户端，所以
+**重新构建过 App 之后要再装一次**。
+
 Proxy 模式不需要服务，构建完就能用。
 
 ### 发布 DMG（macOS）
@@ -103,9 +107,9 @@ bash client/pc/scripts/release-dmg.sh
 pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <指纹>
 ```
 
-普通用户 PowerShell 即可；`-DryRun` 只打印会做什么、不校验也不构建。本机没有签名环境时用 `-AllowUnsignedDev` 走 debug 版的开发构建——它只能用来验证打包流程，**不可分发**（release 版服务会拒绝未签名客户端）。
+普通用户 PowerShell 即可；`-DryRun` 只打印会做什么、不校验也不构建。本机没有签名环境时用 `-AllowUnsignedDev` 走 debug 版的开发构建——它只能用来验证打包流程，**不可分发**（未签名且是 debug 版）。
 
-- 顺序是两段式（照主客户端 `build-msi.ps1`）：准备运行时与规则 → 构建服务与看门狗 → 暂存并签 sidecar → 构建未打包的 App → 签 App → 打 NSIS → 签安装器。**签名必须在打包之前**：安装器里的 exe 是打包那一刻的字节，事后签安装器改不了它们，而 release 版服务会对客户端做 Authenticode 校验。
+- 顺序是两段式（照主客户端 `build-msi.ps1`）：准备运行时与规则 → 构建服务与看门狗 → 暂存并签 sidecar → 构建未打包的 App → 签 App → 打 NSIS → 签安装器。**签名必须在打包之前**：安装器里的 exe 是打包那一刻的字节，事后签安装器改不了它们。这里的签名是给分发信誉用的，与 TUN 通道鉴权无关——鉴权是安装时哈希钉住。
 - 对端校验策略（`VEYL_WIN_PUBLISHER` / `VEYL_WIN_CERT_THUMBPRINTS`）两者都没有时失败关闭，连自己的客户端都拒，所以正式构建必须给。
 - 产物：`client\pc\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\veyl-cli_<版本>_x64-setup.exe`。
 

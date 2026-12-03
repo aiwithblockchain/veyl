@@ -430,10 +430,6 @@ input {
   background: var(--red);
 }
 
-.dot--unauthorized {
-  background: var(--amber);
-}
-
 .dot--never {
   background: var(--ink-3);
 }
@@ -677,12 +673,6 @@ input {
 
 .nodes__ms.is-bad {
   color: var(--red);
-}
-
-.footnote {
-  margin-top: 32px;
-  font-size: 12px;
-  color: var(--ink-3);
 }
 
 /* ---- 弹层 ---- */
@@ -1017,15 +1007,110 @@ input {
   color: var(--link);
 }
 
+/* 接管方式就地确认条：切换会接管全部软件或短暂断线，先问一句。 */
+.chip-confirm {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-md);
+  background: var(--card);
+}
+
+.chip-confirm__text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.chip-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.chip-confirm__cancel,
+.chip-confirm__go {
+  width: auto;
+  height: auto;
+  padding: 10px 8px;
+  margin: -10px -8px;
+  border: 0;
+  background: none;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.chip-confirm__cancel {
+  color: var(--ink-3);
+}
+
+.chip-confirm__cancel:hover {
+  color: var(--ink-2);
+}
+
+.chip-confirm__go {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.chip-confirm__cancel:focus-visible,
+.chip-confirm__go:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* 切换接管方式成功后的轻提示，1.5 秒后自己消失。 */
+.chip-notice {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
 /* ---- 设置 ---- */
 
 .settings {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 32px;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* 间距不走容器 gap：标题区到第一段要比段间距紧一档，两种距离得分开给。 */
+.settings__head {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 24px;
+}
+
+/* 返回入口与标题左对齐，所以不套 .btn 的横向内边距。 */
+.settings__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font-size: 13px;
+  line-height: 1.6;
+  transition: color 120ms;
+}
+
+.settings__back:hover {
+  color: var(--link-hover);
+}
+
+.settings__back:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .settings__title {
@@ -1035,30 +1120,16 @@ input {
   margin: 0;
 }
 
+/* 各段之间不画线：上面的卡片本身已经是边界。 */
 .settings__section {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-/* 启动与日志之间不画线：启动的两张卡片本身已经是边界；只在「关于」前留一条。 */
-.settings__section--divided {
-  border-top: 1px solid var(--hair);
-  padding-top: 24px;
-}
-
-.settings__section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.settings__head-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+/* 段与段之间 32px：界面规范「区块之间 32–40」，标题到第一段不在这个区间里。 */
+.settings__section + .settings__section {
+  margin-top: 32px;
 }
 
 .settings__heading {
@@ -1157,78 +1228,6 @@ input {
 
 .switch input:disabled + .switch__track {
   opacity: 0.4;
-}
-
-/* 日志：文件列表 + 尾部内容。 */
-.logs__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border: 1px solid var(--hair);
-  border-radius: var(--r-md);
-  background: var(--card);
-  max-height: 200px;
-  overflow-y: auto;
-}
-
-.logs__row {
-  width: 100%;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 8px 16px;
-  font-size: 13px;
-  text-align: left;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--hair);
-  transition: background-color 120ms;
-}
-
-.logs__row:last-child {
-  border-bottom: none;
-}
-
-.logs__row:hover {
-  background: var(--hair);
-}
-
-.logs__row[aria-current="true"] {
-  box-shadow: inset 2px 0 0 var(--link);
-}
-
-.logs__row:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-
-.logs__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.logs__meta {
-  color: var(--ink-3);
-  font-size: 12px;
-  white-space: nowrap;
-  flex: none;
-}
-
-.logs__view {
-  margin: 0;
-  max-height: 320px;
-  overflow: auto;
-  background: var(--card);
-  border: 1px solid var(--hair);
-  border-radius: var(--r-md);
-  padding: 12px 16px;
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 /* 关于：只读事实，一行一个。 */

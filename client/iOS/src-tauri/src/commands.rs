@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use tauri::{Emitter, State};
 
-use crate::models::{NodeBrief, ProfileView, SpeedTestResult};
-use crate::service::{Service, ServiceError};
+use crate::models::{NodeBrief, ProfileView, SpeedSnapshot, SpeedTestResult};
+use crate::service::{Service, ServiceError, SpeedEventSink};
 use crate::tunnel::{ConnectionEventSink, ConnectionSnapshot};
 
 pub struct AppState {
@@ -20,6 +20,17 @@ pub struct TauriConnectionEvents {
 impl ConnectionEventSink for TauriConnectionEvents {
     fn emit(&self, snapshot: ConnectionSnapshot) {
         let _ = self.app.emit("connection-changed", snapshot);
+    }
+}
+
+/// 测速快照以 `speeds-changed` 事件发给前端。
+pub struct TauriSpeedEvents {
+    pub app: tauri::AppHandle,
+}
+
+impl SpeedEventSink for TauriSpeedEvents {
+    fn emit(&self, snapshot: SpeedSnapshot) {
+        let _ = self.app.emit("speeds-changed", snapshot);
     }
 }
 
@@ -122,4 +133,14 @@ pub async fn speed_test(
 ) -> Result<Vec<SpeedTestResult>, ServiceError> {
     let service = state.service.clone();
     service.speed_test(&profile_id, tags).await
+}
+
+/// 测速快照：内存缓存优先，冷启动回退 App Group `speeds.json`；都没有返回空结果。
+#[tauri::command]
+pub async fn connection_speeds(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<SpeedSnapshot, ServiceError> {
+    let service = state.service.clone();
+    Ok(service.connection_speeds(&profile_id).await)
 }

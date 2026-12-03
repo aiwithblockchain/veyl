@@ -22,8 +22,8 @@ use tokio::sync::watch;
 use crate::assemble::{self, AssembleError};
 use crate::fetch;
 use crate::models::{
-    FetchOutcome, NodeBrief, Profile, ProfileSource, SpeedTestError, SpeedTestResult, SyncFailure,
-    SyncState, TrafficScope,
+    FetchOutcome, NodeBrief, Profile, ProfileSource, ProxyNode, SpeedSnapshot, SpeedTestError,
+    SpeedTestResult, SyncFailure, SyncState, TrafficScope,
 };
 use crate::secrets::{SecretError, SecretStore};
 use crate::store::{self, Store, StoreError};
@@ -166,6 +166,27 @@ pub struct Service {
     tunnel: Tunnel,
     /// 同一配置的进行中刷新；后到的调用等待并复用结果（§6.2）。
     refreshing: Mutex<HashMap<String, watch::Sender<Option<SharedRefresh>>>>,
+    /// 扩展经 speedChannel 推来的最新快照，按配置缓存。
+    speeds: Mutex<HashMap<String, SpeedSnapshot>>,
+    speed_events: Arc<dyn SpeedEventSink>,
+    /// 连接时冻结的节点集合：刷新后 UI/测速仍打旧隧道里的节点。
+    running: Mutex<Option<RunningConfig>>,
+}
+
+struct RunningConfig {
+    profile_id: String,
+    nodes: Vec<ProxyNode>,
+}
+
+/// 测速快照事件；命令层转发为 `speeds-changed`。
+pub trait SpeedEventSink: Send + Sync {
+    fn emit(&self, snapshot: SpeedSnapshot);
+}
+
+pub struct NoopSpeedEvents;
+
+impl SpeedEventSink for NoopSpeedEvents {
+    fn emit(&self, _snapshot: SpeedSnapshot) {}
 }
 
 type SharedRefresh = Arc<Result<Profile, ServiceError>>;
@@ -236,7 +257,16 @@ impl Service {
             fetcher,
             tunnel,
             refreshing: Mutex::new(HashMap::new()),
+            speeds: Mutex::new(HashMap::new()),
+            speed_events: Arc::new(NoopSpeedEvents),
+            running: Mutex::new(None),
         }
+    }
+
+    /// 命令层注入 `speeds-changed` 的发送端；测试可换成记录器。
+    pub fn with_speed_events(mut self, sink: Arc<dyn SpeedEventSink>) -> Self {
+        self.speed_events = sink;
+        self
     }
 
     pub fn list(&self) -> Result<Vec<Profile>, ServiceError> {
@@ -248,8 +278,25 @@ impl Service {
     }
 
     /// 连接页的节点列表：只返回代理节点，`id` 可直接用于 `switch_node`。
+    ///
+    /// 已连接且就是这套配置时，返回连接时冻结的节点集合——刷新拿到的新配置
+    /// 还没被隧道使用，拿它去测速会全部 URLTEST_FAILED。断开后回到 store 里的新集合。
     pub fn profile_nodes(&self, profile_id: &str) -> Result<Vec<NodeBrief>, ServiceError> {
         self.store.get(profile_id)?.ok_or_else(not_found)?;
+        let snapshot = self.tunnel.snapshot();
+        if snapshot.state == ConnectionState::Connected
+            && snapshot.profile_id.as_deref() == Some(profile_id)
+        {
+            if let Some(running) = self
+                .running
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+                .filter(|running| running.profile_id == profile_id)
+            {
+                return Ok(running.nodes.iter().map(NodeBrief::from_proxy).collect());
+            }
+        }
         let raw = self
             .store
             .read_raw(profile_id)?
@@ -296,6 +343,7 @@ impl Service {
         };
 
         let saved = self.store.import(profile, &body)?;
+        self.clear_speeds(&saved.id);
         if let Err(error) = self.secrets.set(&saved.id, url.expose_secret()).await {
             // Keychain 失败：删掉刚导入的配置，别留下一条读不到链接的条目。
             let _ = self.store.remove(&saved.id);
@@ -315,6 +363,7 @@ impl Service {
             self.tunnel.disconnect().await?;
         }
         self.store.remove(id)?;
+        self.clear_speeds(id);
         // Keychain 删除失败不复活配置；孤立条目按 §7 的重装枚举清理。
         let _ = self.secrets.delete(id).await;
         Ok(())
@@ -360,11 +409,25 @@ impl Service {
                 .any(|node| node.tag == *tag)
         });
         let config = assemble::runtime_config(&value, profile.traffic_scope, selected);
-        Ok(self.tunnel.connect(profile_id, selected, config).await?)
+        let snapshot = self.tunnel.connect(profile_id, selected, config).await?;
+        // 冻结这次连接实际使用的节点集合，刷新后 profile_nodes/测速仍用它。
+        *self
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(RunningConfig {
+            profile_id: profile_id.to_string(),
+            nodes: assemble::nodes_of(&value),
+        });
+        Ok(snapshot)
     }
 
     pub async fn disconnect(&self) -> Result<ConnectionSnapshot, ServiceError> {
-        Ok(self.tunnel.disconnect().await?)
+        let snapshot = self.tunnel.disconnect().await?;
+        *self
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        Ok(snapshot)
     }
 
     /// 跨配置只写偏好；只有快照就是这套配置且 connected 时才重启隧道。
@@ -410,6 +473,15 @@ impl Service {
         value: &serde_json::Value,
         tag: &str,
     ) -> Result<(), ServiceError> {
+        // 已连接且同配置：优先热切换（selectOutbound），不断开隧道。
+        // 任何失败（含插件暂未暴露命令）都回退到 stop → start。
+        if let Some(group) = assemble::main_selector_tag(value) {
+            if self.tunnel.select_outbound(&group, tag).await.is_ok() {
+                self.store.set_selected_node(id, Some(tag))?;
+                return Ok(());
+            }
+        }
+
         let new_config = assemble::runtime_config(value, profile.traffic_scope, Some(tag));
         let fallback = assemble::runtime_config(
             value,
@@ -422,6 +494,51 @@ impl Service {
             self.store.set_selected_node(id, Some(tag))?;
         }
         Ok(())
+    }
+
+    /// Swift 经 speedChannel 推送时调用：按 profile 缓存并转发 `speeds-changed`。
+    pub fn apply_speed_snapshot(&self, snapshot: SpeedSnapshot) {
+        if let Some(profile_id) = &snapshot.profile_id {
+            self.speeds
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(profile_id.clone(), snapshot.clone());
+        }
+        self.speed_events.emit(snapshot);
+    }
+
+    /// UI 取某配置的最新测速快照。
+    ///
+    /// 先读内存缓存；没有时问宿主拿 App Group `speeds.json`（上次会话的结果），
+    /// 读到的快照标 `fromCache = true` 并放进缓存。仍然没有就返回空结果。
+    pub async fn connection_speeds(&self, profile_id: &str) -> SpeedSnapshot {
+        if let Some(cached) = self
+            .speeds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(profile_id)
+            .cloned()
+        {
+            return cached;
+        }
+        match self.tunnel.speed_snapshot(profile_id).await {
+            Some(mut snapshot) if snapshot.profile_id.as_deref() == Some(profile_id) => {
+                snapshot.from_cache = true;
+                self.speeds
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(profile_id.to_string(), snapshot.clone());
+                snapshot
+            }
+            _ => SpeedSnapshot::empty(profile_id),
+        }
+    }
+
+    fn clear_speeds(&self, profile_id: &str) {
+        self.speeds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(profile_id);
     }
 
     pub async fn connection_status(&self) -> ConnectionSnapshot {
@@ -533,7 +650,10 @@ impl Service {
                 match parsed {
                     Ok(value) => {
                         let node_count = assemble::nodes_of(&value).len();
-                        Ok(self.store.refresh(id, &body, node_count, now_millis())?)
+                        let updated = self.store.refresh(id, &body, node_count, now_millis())?;
+                        // 节点集合可能变了，旧测速结果不再对应这套配置。
+                        self.clear_speeds(id);
+                        Ok(updated)
                     }
                     Err(error) => {
                         // 新配置不可用：保留旧配置，只标记这次同步失败。
@@ -573,8 +693,8 @@ mod tests {
     use crate::models::{SpeedState, SyncError};
     use crate::secrets::SecretFuture;
     use crate::tunnel::{
-        Clock, ConnectionState, HostFuture, NoopConnectionEvents, Tunnel, TunnelError, TunnelHost,
-        TunnelStatusUpdate,
+        Clock, ConnectionState, HostFuture, NoopConnectionEvents, SelectOutboundError, Tunnel,
+        TunnelError, TunnelHost, TunnelStatusUpdate,
     };
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1004,6 +1124,16 @@ mod tests {
       "route": {"final": "proxy"}
     }"#;
 
+    const REFRESHED_PROFILE: &str = r#"{
+      "outbounds": [
+        {"type": "selector", "tag": "proxy", "outbounds": ["node-c", "node-d"], "default": "node-c"},
+        {"type": "vless", "tag": "node-c", "server": "c.example.com"},
+        {"type": "hysteria2", "tag": "node-d", "server": "d.example.com"},
+        {"type": "direct", "tag": "direct"}
+      ],
+      "route": {"final": "proxy"}
+    }"#;
+
     const ZERO_NODE_PROFILE: &str = r#"{
       "outbounds": [{"type": "direct", "tag": "direct"}],
       "route": {"final": "direct"}
@@ -1025,6 +1155,10 @@ mod tests {
         status: Mutex<ConnectionState>,
         speed_result: Mutex<Result<Vec<SpeedTestResult>, SpeedTestError>>,
         speed_calls: AtomicUsize,
+        selects: Mutex<Vec<(String, String)>>,
+        select_result: Mutex<Result<(), SelectOutboundError>>,
+        cold_snapshot: Mutex<Option<SpeedSnapshot>>,
+        cold_calls: AtomicUsize,
     }
 
     impl RecordingHost {
@@ -1037,7 +1171,27 @@ mod tests {
                 status: Mutex::new(ConnectionState::Idle),
                 speed_result: Mutex::new(Ok(Vec::new())),
                 speed_calls: AtomicUsize::new(0),
+                selects: Mutex::new(Vec::new()),
+                select_result: Mutex::new(Ok(())),
+                cold_snapshot: Mutex::new(None),
+                cold_calls: AtomicUsize::new(0),
             }
+        }
+
+        fn set_cold_snapshot(&self, snapshot: Option<SpeedSnapshot>) {
+            *self.cold_snapshot.lock().unwrap() = snapshot;
+        }
+
+        fn cold_calls(&self) -> usize {
+            self.cold_calls.load(Ordering::SeqCst)
+        }
+
+        fn selects(&self) -> Vec<(String, String)> {
+            self.selects.lock().unwrap().clone()
+        }
+
+        fn set_select_result(&self, result: Result<(), SelectOutboundError>) {
+            *self.select_result.lock().unwrap() = result;
         }
 
         fn starts(&self) -> usize {
@@ -1124,6 +1278,25 @@ mod tests {
             self.speed_calls.fetch_add(1, Ordering::SeqCst);
             let result = self.speed_result.lock().unwrap().clone();
             Box::pin(async move { result })
+        }
+
+        fn select_outbound<'a>(
+            &'a self,
+            group: String,
+            outbound: String,
+        ) -> HostFuture<'a, Result<(), SelectOutboundError>> {
+            self.selects.lock().unwrap().push((group, outbound));
+            let result = *self.select_result.lock().unwrap();
+            Box::pin(async move { result })
+        }
+
+        fn speed_snapshot<'a>(
+            &'a self,
+            _profile_id: String,
+        ) -> HostFuture<'a, Option<SpeedSnapshot>> {
+            self.cold_calls.fetch_add(1, Ordering::SeqCst);
+            let snapshot = self.cold_snapshot.lock().unwrap().clone();
+            Box::pin(async move { snapshot })
         }
     }
 
@@ -1219,7 +1392,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connected_switch_persists_the_new_node() {
+    async fn connected_switch_uses_hot_select_without_restarting() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        store
+            .import(connection_profile("p1", 100), TWO_NODE_PROFILE)
+            .unwrap();
+        store.set_selected_node("p1", Some("node-a")).unwrap();
+        let host = Arc::new(RecordingHost::new(vec![Ok(())]));
+        let service = service_with_tunnel(store, host.clone());
+
+        service.connect("p1").await.unwrap();
+        service.switch_node("p1", "node-b").await.unwrap();
+
+        assert_eq!(host.starts(), 1, "热切换不能重启隧道");
+        assert_eq!(host.stops(), 0);
+        assert_eq!(
+            host.selects(),
+            vec![("proxy".to_string(), "node-b".to_string())]
+        );
+        assert_eq!(
+            service.list().unwrap()[0].selected_node.as_deref(),
+            Some("node-b")
+        );
+        let snapshot = service.connection_status().await;
+        assert_eq!(snapshot.state, ConnectionState::Connected);
+        assert_eq!(snapshot.node.as_deref(), Some("node-b"));
+        assert!(snapshot.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn hot_switch_failure_falls_back_to_restart() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path()).unwrap();
         store
@@ -1227,11 +1430,15 @@ mod tests {
             .unwrap();
         store.set_selected_node("p1", Some("node-a")).unwrap();
         let host = Arc::new(RecordingHost::new(vec![Ok(()), Ok(())]));
+        host.set_select_result(Err(SelectOutboundError::NotFound));
         let service = service_with_tunnel(store, host.clone());
 
         service.connect("p1").await.unwrap();
         service.switch_node("p1", "node-b").await.unwrap();
-        assert_eq!(host.starts(), 2);
+
+        assert_eq!(host.selects().len(), 1);
+        assert_eq!(host.starts(), 2, "回退路径要 stop → start");
+        assert_eq!(host.stops(), 1);
         assert_eq!(
             service.list().unwrap()[0].selected_node.as_deref(),
             Some("node-b")
@@ -1254,6 +1461,7 @@ mod tests {
             Err(TunnelError::StartFailed),
             Ok(()),
         ]));
+        host.set_select_result(Err(SelectOutboundError::NotFound));
         let service = service_with_tunnel(store, host.clone());
 
         service.connect("p1").await.unwrap();
@@ -1302,6 +1510,7 @@ mod tests {
         host.set_status(ConnectionState::Idle);
         service.switch_node("p1", "node-b").await.unwrap();
         assert_eq!(host.starts(), 1);
+        assert!(host.selects().is_empty(), "已断开的隧道不能热切");
         assert_eq!(
             service.list().unwrap()[0].selected_node.as_deref(),
             Some("node-b")
@@ -1383,6 +1592,7 @@ mod tests {
 
         assert_eq!(host.starts(), 1, "不能重启 A 的隧道");
         assert_eq!(host.stops(), 0);
+        assert!(host.selects().is_empty(), "跨配置不能热切 A 的选择器");
         let profiles = service.list().unwrap();
         let a = profiles.iter().find(|profile| profile.id == "a").unwrap();
         let b = profiles.iter().find(|profile| profile.id == "b").unwrap();
@@ -1553,5 +1763,196 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "URLTEST_FAILED");
+    }
+
+    #[derive(Default)]
+    struct FakeSpeedEvents {
+        seen: Mutex<Vec<SpeedSnapshot>>,
+    }
+
+    impl SpeedEventSink for FakeSpeedEvents {
+        fn emit(&self, snapshot: SpeedSnapshot) {
+            self.seen.lock().unwrap().push(snapshot);
+        }
+    }
+
+    #[tokio::test]
+    async fn speed_snapshots_are_cached_per_profile_and_emitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        let events = Arc::new(FakeSpeedEvents::default());
+        let service = Service::new(
+            store,
+            Arc::new(FakeSecrets::default()),
+            Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into()))),
+        )
+        .with_speed_events(events.clone());
+
+        let snapshot = SpeedSnapshot {
+            profile_id: Some("p1".into()),
+            updated_at: Some("2026-12-03T00:00:00.500Z".into()),
+            results: vec![SpeedTestResult {
+                tag: "node-a".into(),
+                state: SpeedState::Ok,
+                delay_ms: Some(88),
+                error: None,
+                tested_at: Some(1_796_256_000_500),
+            }],
+            from_cache: false,
+        };
+        service.apply_speed_snapshot(snapshot.clone());
+
+        assert_eq!(service.connection_speeds("p1").await, snapshot);
+        assert_eq!(events.seen.lock().unwrap().as_slice(), [snapshot]);
+        // 没有缓存时回填空快照，profileId 不丢。
+        let empty = service.connection_speeds("p2").await;
+        assert_eq!(empty.profile_id.as_deref(), Some("p2"));
+        assert!(empty.results.is_empty());
+        assert!(empty.updated_at.is_none());
+        assert!(!empty.from_cache);
+    }
+
+    #[tokio::test]
+    async fn refresh_invalidates_the_speed_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        store
+            .import(connection_profile("p1", 100), TWO_NODE_PROFILE)
+            .unwrap();
+        let secrets = Arc::new(FakeSecrets::default());
+        secrets.set("p1", &link()).await.unwrap();
+        let fetcher = Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into())));
+        let host = Arc::new(RecordingHost::new(vec![]));
+        let service = Service::with_tunnel(
+            store,
+            secrets,
+            fetcher,
+            Tunnel::new(host, Arc::new(FixedClock), Arc::new(NoopConnectionEvents)),
+        );
+
+        service.apply_speed_snapshot(SpeedSnapshot {
+            profile_id: Some("p1".into()),
+            updated_at: Some("2026-12-03T00:00:00.500Z".into()),
+            results: vec![SpeedTestResult {
+                tag: "node-a".into(),
+                state: SpeedState::Ok,
+                delay_ms: Some(42),
+                error: None,
+                tested_at: Some(1),
+            }],
+            from_cache: false,
+        });
+        assert_eq!(service.connection_speeds("p1").await.results.len(), 1);
+
+        service.refresh("p1").await.unwrap();
+        let cleared = service.connection_speeds("p1").await;
+        assert!(cleared.results.is_empty(), "刷新后旧测速结果必须失效");
+        assert!(!cleared.from_cache);
+    }
+
+    #[tokio::test]
+    async fn removing_a_profile_invalidates_its_speed_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        store
+            .import(connection_profile("p1", 100), TWO_NODE_PROFILE)
+            .unwrap();
+        let host = Arc::new(RecordingHost::new(vec![]));
+        let service = service_with_tunnel(store, host);
+
+        service.apply_speed_snapshot(SpeedSnapshot {
+            profile_id: Some("p1".into()),
+            updated_at: None,
+            results: vec![SpeedTestResult {
+                tag: "node-a".into(),
+                state: SpeedState::Ok,
+                delay_ms: Some(42),
+                error: None,
+                tested_at: Some(1),
+            }],
+            from_cache: false,
+        });
+        service.remove("p1").await.unwrap();
+        assert!(service.connection_speeds("p1").await.results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn profile_nodes_freezes_the_running_set_until_disconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        store
+            .import(connection_profile("p1", 100), TWO_NODE_PROFILE)
+            .unwrap();
+        store.set_selected_node("p1", Some("node-a")).unwrap();
+        let secrets = Arc::new(FakeSecrets::default());
+        secrets.set("p1", &link()).await.unwrap();
+        let fetcher = Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into())));
+        let host = Arc::new(RecordingHost::new(vec![Ok(())]));
+        let service = Service::with_tunnel(
+            store,
+            secrets,
+            fetcher.clone(),
+            Tunnel::new(host, Arc::new(FixedClock), Arc::new(NoopConnectionEvents)),
+        );
+
+        let ids = |service: &Service| -> Vec<String> {
+            service
+                .profile_nodes("p1")
+                .unwrap()
+                .into_iter()
+                .map(|node| node.id)
+                .collect()
+        };
+        service.connect("p1").await.unwrap();
+        assert_eq!(ids(&service), ["node-a", "node-b"]);
+
+        // 连接期间刷新到另一套节点：UI 仍要看到隧道里正在用的旧集合。
+        fetcher.set(FetchOutcome::Ok(REFRESHED_PROFILE.into()));
+        service.refresh("p1").await.unwrap();
+        assert_eq!(ids(&service), ["node-a", "node-b"]);
+
+        service.disconnect().await.unwrap();
+        assert_eq!(ids(&service), ["node-c", "node-d"]);
+    }
+
+    #[tokio::test]
+    async fn connection_speeds_falls_back_to_the_cold_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        let host = Arc::new(RecordingHost::new(vec![]));
+        let service = service_with_tunnel(store, host.clone());
+
+        assert!(service.connection_speeds("p1").await.results.is_empty());
+        assert!(!service.connection_speeds("p1").await.from_cache);
+
+        let cold = SpeedSnapshot {
+            profile_id: Some("p1".into()),
+            updated_at: Some("2026-12-03T00:00:00.500Z".into()),
+            results: vec![SpeedTestResult {
+                tag: "node-a".into(),
+                state: SpeedState::Ok,
+                delay_ms: Some(66),
+                error: None,
+                tested_at: Some(1_796_256_000_500),
+            }],
+            from_cache: false,
+        };
+        host.set_cold_snapshot(Some(cold));
+        let calls_before = host.cold_calls();
+
+        let snapshot = service.connection_speeds("p1").await;
+        assert!(snapshot.from_cache, "冷启动结果要标记来源");
+        assert_eq!(snapshot.results.len(), 1);
+        assert_eq!(host.cold_calls(), calls_before + 1);
+
+        // 第二次走内存缓存，不再问宿主。
+        let again = service.connection_speeds("p1").await;
+        assert!(again.from_cache);
+        assert_eq!(host.cold_calls(), calls_before + 1);
+
+        // 宿主返回的 profileId 不匹配时不能串配置。
+        let other = service.connection_speeds("p2").await;
+        assert!(other.results.is_empty());
+        assert!(!other.from_cache);
     }
 }

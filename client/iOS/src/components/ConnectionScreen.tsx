@@ -5,9 +5,12 @@ import type {
   ConnectionPhase,
   ConnectionSnapshot,
   Profile,
+  SpeedEntry,
 } from "../types";
+import { speedActionLabel } from "../utils/speed";
+import type { FastestNode } from "../utils/speed";
 import { ErrorNote } from "./ErrorNote";
-import { ChevronDown } from "./icons";
+import { ChevronDown, CloseIcon, GaugeIcon } from "./icons";
 
 type Props = {
   profile: Profile;
@@ -20,6 +23,13 @@ type Props = {
   primaryDisabled: boolean;
   onOpenNodes: () => void;
   nodeDisabled: boolean;
+  latency: SpeedEntry | null;
+  canTest: boolean;
+  speedRunning: boolean;
+  onTest: () => void;
+  fastest: FastestNode | null;
+  onSwitchFastest: () => void;
+  onDismissFastest: () => void;
 };
 
 function toneOf(state: ConnectionPhase): string {
@@ -56,6 +66,13 @@ export function ConnectionScreen({
   primaryDisabled,
   onOpenNodes,
   nodeDisabled,
+  latency,
+  canTest,
+  speedRunning,
+  onTest,
+  fastest,
+  onSwitchFastest,
+  onDismissFastest,
 }: Props) {
   const uptime = useUptime(connection);
   const state = connection.state;
@@ -64,11 +81,14 @@ export function ConnectionScreen({
 
   const statusWord = switching
     ? zh.status.switching
-    : state === "connecting" && connection.substate === "requesting_permission"
-      ? zh.status.requestingPermission
-      : state === "connecting" && connection.substate === "installing_profile"
-        ? zh.status.installingProfile
-        : zh.status[state];
+    : zh.status[state];
+
+  const connectingNote =
+    connection.substate === "requesting_permission"
+      ? `${zh.status.requestingPermission} ${zh.hero.permissionNote}`
+      : connection.substate === "installing_profile"
+        ? `${zh.status.installingProfile} ${zh.hero.installNote}`
+        : zh.hero.connectingNote;
 
   return (
     <div className="home__main">
@@ -79,30 +99,64 @@ export function ConnectionScreen({
               <span className="dot dot--ok" aria-hidden="true" />
               <span className="hero__label">{zh.status.connected}</span>
             </div>
-            {liveNode ? (
-              connectedProfile?.id === profile.id ? (
-                <button
-                  type="button"
-                  className="hero__node hero__node--button"
-                  onClick={onOpenNodes}
-                  disabled={nodeDisabled}
-                  aria-label={`${zh.home.nodeCaption}：${liveNode}`}
-                >
-                  <span>{liveNode}</span>
-                  <ChevronDown />
-                </button>
-              ) : (
-                <p className="hero__node">{liveNode}</p>
-              )
-            ) : null}
+            <div className="hero__timer num" aria-label={zh.hero.duration}>
+              {formatUptime(uptime)}
+            </div>
+            <div className="hero__nodes">
+              {liveNode ? (
+                connectedProfile?.id === profile.id ? (
+                  <button
+                    type="button"
+                    className="hero__node hero__node--button"
+                    onClick={onOpenNodes}
+                    disabled={nodeDisabled}
+                    aria-label={`${zh.home.currentConnection}：${liveNode}`}
+                  >
+                    <span>{liveNode}</span>
+                    <ChevronDown />
+                  </button>
+                ) : (
+                  <p className="hero__node">{liveNode}</p>
+                )
+              ) : null}
+              {fastest ? (
+                <>
+                  <button
+                    type="button"
+                    className="hero__fastest"
+                    disabled={speedRunning}
+                    onClick={onSwitchFastest}
+                  >
+                    {zh.speed.fasterSwitch(fastest.node.name)}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--icon hero__fastest-ignore"
+                    aria-label={zh.speed.ignore}
+                    title={zh.speed.ignore}
+                    onClick={onDismissFastest}
+                  >
+                    <CloseIcon />
+                  </button>
+                </>
+              ) : null}
+            </div>
             {connectedProfile && connectedProfile.id !== profile.id ? (
               <p className="hero__other">
                 {zh.hero.otherConnection(connectedProfile.name)}
               </p>
             ) : null}
-            <div className="hero__timer num" aria-label={zh.hero.duration}>
-              {formatUptime(uptime)}
-            </div>
+            {canTest ? (
+              <button
+                type="button"
+                className="hero__speed"
+                disabled={speedRunning}
+                onClick={onTest}
+              >
+                <GaugeIcon />
+                <span>{speedActionLabel(latency)}</span>
+              </button>
+            ) : null}
           </div>
         ) : (
           <div className="hero__live">
@@ -117,22 +171,8 @@ export function ConnectionScreen({
             </div>
             {switching ? (
               <p className="hero__note">{zh.hero.switchNote}</p>
-            ) : state === "connecting" &&
-              connection.substate === "requesting_permission" ? (
-              <p className="hero__note">{zh.hero.permissionNote}</p>
-            ) : state === "connecting" &&
-              connection.substate === "installing_profile" ? (
-              <p className="hero__note">{zh.hero.installNote}</p>
             ) : state === "connecting" ? (
-              <p className="hero__note">{zh.hero.connectingNote}</p>
-            ) : state === "idle" ? (
-              error ? null : (
-                <p className="hero__note">
-                  {profile.node_count === 0
-                    ? zh.nodes.empty
-                    : zh.hero.offlineNote}
-                </p>
-              )
+              <p className="hero__note">{connectingNote}</p>
             ) : null}
           </div>
         )}
@@ -147,14 +187,7 @@ export function ConnectionScreen({
         </button>
       </section>
 
-      {error ? (
-        <>
-          <ErrorNote error={error} />
-          {connection.state === "failed" ? (
-            <p className="failed__note">{zh.failed.retryNote}</p>
-          ) : null}
-        </>
-      ) : null}
+      {error ? <ErrorNote error={error} /> : null}
     </div>
   );
 }

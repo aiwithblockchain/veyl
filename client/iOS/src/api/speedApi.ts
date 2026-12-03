@@ -11,9 +11,17 @@ export type RawSpeedResult = {
   testedAt?: number | null;
 };
 
+export type RawSpeedSnapshot = {
+  profileId?: string | null;
+  updatedAt?: string | null;
+  results?: RawSpeedResult[];
+};
+
 export const speedApi = {
   test: (profileId: string, tags: string[]) =>
     invoke<RawSpeedResult[]>("speed_test", { profileId, tags }),
+  snapshot: (profileId: string) =>
+    invoke<RawSpeedSnapshot>("connection_speeds", { profileId }),
 };
 
 type SpeedCode = "TIMEOUT" | "UNREACHABLE" | "URLTEST_FAILED" | "NOT_READY";
@@ -54,7 +62,7 @@ export function normalizeSpeedResult(raw: RawSpeedResult): SpeedEntry {
   const state =
     typeof raw.state === "string" ? raw.state.toLowerCase() : "";
   const delayOk =
-    typeof raw.delayMs === "number" && raw.delayMs > 0;
+    typeof raw.delayMs === "number" && raw.delayMs >= 0;
   const delay = delayOk ? (raw.delayMs as number) : null;
 
   if (code === "TIMEOUT") {
@@ -92,7 +100,7 @@ export function normalizeSpeedResult(raw: RawSpeedResult): SpeedEntry {
     if (delayOk) {
       return { state: "ok", delayMs: delay, error: null, testedAt };
     }
-    // ok 但没有有效延迟：按失败显示，不造假 0 或「良好」。
+    // ok 但没有延迟值：按失败显示，不造假 0 或「良好」。
     return {
       state: "failed",
       delayMs: null,
@@ -132,5 +140,42 @@ export function normalizeSpeedResult(raw: RawSpeedResult): SpeedEntry {
     delayMs: null,
     error: errorEntry("SPEED_FAILED", zh.speed.failed),
     testedAt,
+  };
+}
+
+export type SpeedSnapshotData = {
+  profileId: string | null;
+  updatedAt: number | null;
+  entries: Record<string, SpeedEntry>;
+};
+
+/** `connection_speeds` / `speeds-changed` 的快照，统一成界面用的形状。 */
+export function normalizeSpeedSnapshot(raw: unknown): SpeedSnapshotData {
+  const value = (raw ?? {}) as RawSpeedSnapshot;
+  const entries: Record<string, SpeedEntry> = {};
+  for (const result of value.results ?? []) {
+    if (typeof result?.tag !== "string" || result.tag === "") continue;
+    entries[result.tag] = normalizeSpeedResult(result);
+  }
+
+  let updatedAt =
+    typeof value.updatedAt === "string" ? Date.parse(value.updatedAt) : NaN;
+  if (!Number.isFinite(updatedAt)) {
+    let newest = 0;
+    for (const entry of Object.values(entries)) {
+      if (entry.testedAt !== null && entry.testedAt > newest) {
+        newest = entry.testedAt;
+      }
+    }
+    updatedAt = newest > 0 ? newest : NaN;
+  }
+
+  return {
+    profileId:
+      typeof value.profileId === "string" && value.profileId !== ""
+        ? value.profileId
+        : null,
+    updatedAt: Number.isFinite(updatedAt) ? updatedAt : null,
+    entries,
   };
 }

@@ -232,9 +232,6 @@ pub fn run() {
             settings::settings_set_autostart,
             settings::settings_set_auto_connect,
             settings::settings_open_login_items,
-            settings::logs_list,
-            settings::logs_tail,
-            settings::logs_open_folder,
         ])
         .on_window_event(|window, event| {
             // 关窗只隐藏：隧道与进程继续跑，菜单栏还在（技术设计 §3.4）。

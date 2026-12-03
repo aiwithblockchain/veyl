@@ -12,6 +12,7 @@ import { TabBar, type Tab } from "./components/TabBar";
 import { useVisualViewport } from "./hooks/useVisualViewport";
 import { zh } from "./i18n/zh";
 import type { ImportResult } from "./types";
+import { fastestNode } from "./utils/speed";
 import pkg from "../package.json";
 
 type SheetKind = "config" | "import" | "nodes" | null;
@@ -26,7 +27,9 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [importFromUnauthorized, setImportFromUnauthorized] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [fastestDismissed, setFastestDismissed] = useState(false);
   const autoAttemptRef = useRef<string | null>(null);
+  const switchInFlightRef = useRef(false);
 
   const activeProfile =
     profilesState.profiles.find(
@@ -125,7 +128,35 @@ export default function App() {
     conn.nodes,
     conn.nodesLoading,
     connectedToActive,
+    connection.since,
   );
+  const openNodes = () => {
+    setSheet("nodes");
+    void speed.syncFromHost();
+  };
+  const handleSwitch = async (id: string, name: string) => {
+    if (id === conn.selectedId || switchInFlightRef.current) return;
+    switchInFlightRef.current = true;
+    try {
+      const outcome = await conn.switchNode(id);
+      if (outcome === "hot" && connectedToActive) {
+        setToast(zh.connection.switched(name));
+      }
+    } finally {
+      switchInFlightRef.current = false;
+    }
+  };
+  const activeLatency =
+    conn.selectedId !== null ? (speed.results[conn.selectedId] ?? null) : null;
+  const fastestCandidate = fastestNode(conn.nodes, speed.results);
+  const fastest =
+    !fastestDismissed &&
+    connectedToActive &&
+    conn.nodes.length > 1 &&
+    fastestCandidate !== null &&
+    fastestCandidate.node.id !== conn.selectedId
+      ? fastestCandidate
+      : null;
   const connectionBusy =
     conn.switching ||
     connection.state === "connecting" ||
@@ -199,14 +230,8 @@ export default function App() {
       };
     }
     if (connection.state === "connecting") {
-      const label =
-        connection.substate === "requesting_permission"
-          ? zh.status.requestingPermission
-          : connection.substate === "installing_profile"
-            ? zh.status.installingProfile
-            : zh.status.connecting;
       return {
-        label,
+        label: zh.status.connecting,
         onClick: () => {},
         disabled: true,
       };
@@ -221,7 +246,7 @@ export default function App() {
     return {
       label:
         connection.state === "failed"
-          ? zh.actions.reconnect
+          ? zh.actions.retry
           : zh.actions.connect,
       onClick: () => void conn.connect(activeProfile.id),
       disabled: profilesState.busy || activeProfile.node_count === 0,
@@ -238,10 +263,18 @@ export default function App() {
           switching={conn.switching}
           statusLoading={conn.statusLoading}
           selectedNode={conn.selectedNode}
+          latency={activeLatency}
+          lastTestedAt={speed.lastTestedAt}
+          fastest={fastest}
+          canTest={connectedToActive}
+          speedRunning={speed.running}
           nodesLoading={conn.nodesLoading}
           nodeDisabled={connectionBusy}
           primary={primary}
-          refreshing={profilesState.refreshing}
+          refreshing={
+            activeProfile !== null &&
+            profilesState.refreshingId === activeProfile.id
+          }
           profileBusy={profilesState.busy}
           loadingProfiles={profilesState.loading}
           hasProfiles={profilesState.profiles.length > 0}
@@ -253,7 +286,12 @@ export default function App() {
           onReload={() => void profilesState.reload()}
           onRefreshConfig={() => void manualRefresh()}
           onOpenPicker={() => setSheet("config")}
-          onOpenNodes={() => setSheet("nodes")}
+          onOpenNodes={openNodes}
+          onTestNode={(id) => void speed.testOne(id)}
+          onSwitchFastest={() => {
+            if (fastest) void handleSwitch(fastest.node.id, fastest.node.name);
+          }}
+          onDismissFastest={() => setFastestDismissed(true)}
           onDismissActionError={profilesState.clearActionError}
           onDismissRequestError={conn.clearRequestError}
           onRetryNodes={conn.reloadNodes}
@@ -263,11 +301,9 @@ export default function App() {
         <SettingsPage
           profiles={profilesState.profiles}
           activeId={profilesState.activeId}
-          activeProfile={activeProfile}
           liveProfileId={liveProfileId}
-          connectedToActive={connectedToActive}
           busy={profilesState.busy || deleting || connectionBusy}
-          refreshing={profilesState.refreshing}
+          refreshingId={profilesState.refreshingId}
           actionError={profilesState.actionError}
           requestError={conn.requestError}
           loading={profilesState.loading}
@@ -284,7 +320,6 @@ export default function App() {
           onImportNewLink={openImportNewLink}
           onDismissError={profilesState.clearActionError}
           onDismissRequestError={conn.clearRequestError}
-          onNotice={setToast}
         />
       )}
 
@@ -326,7 +361,6 @@ export default function App() {
         <NodeSheet
           nodes={conn.nodes}
           selectedId={conn.selectedId}
-          willReconnect={connectedToActive}
           loading={conn.nodesLoading}
           disabled={connectionBusy}
           error={conn.nodesError}
@@ -334,21 +368,14 @@ export default function App() {
           speedRunning={speed.running}
           speedProgress={speed.progress}
           speedNotice={speed.notice}
+          lastTestedAt={speed.lastTestedAt}
           canTest={connectedToActive}
           onRetry={conn.reloadNodes}
           onTestAll={() => void speed.testAll()}
-          onTestOne={(id) => {
-            if (!connectedToActive) {
-              setToast(zh.speed.needConnection);
-              return;
-            }
-            void speed.testOne(id);
-          }}
+          onTestOne={(id) => void speed.testOne(id)}
           onCancelTest={speed.cancel}
-          onSelect={(id) => {
-            if (id === conn.selectedId) return;
-            void conn.switchNode(id);
-          }}
+          onSelect={(id, name) => void handleSwitch(id, name)}
+          onSwitch={(id, name) => void handleSwitch(id, name)}
           onClose={() => setSheet(null)}
         />
       ) : null}

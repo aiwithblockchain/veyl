@@ -16,7 +16,7 @@ export function useProfiles() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<CommandError | null>(null);
   const [actionError, setActionError] = useState<CommandError | null>(null);
 
@@ -120,13 +120,13 @@ export function useProfiles() {
   const refreshProfile = useCallback(
     (id: string) =>
       run(async () => {
-        setRefreshing(true);
+        setRefreshingId(id);
         try {
           await profileApi.refresh(id);
         } finally {
           // 401/403/429 也会写入 sync_state；失败同样要重拉列表。
           await reload();
-          setRefreshing(false);
+          setRefreshingId(null);
         }
       }),
     [run, reload],
@@ -177,7 +177,7 @@ export function useProfiles() {
     activeId,
     loading,
     busy,
-    refreshing,
+    refreshingId,
     loadError,
     actionError,
     reload,

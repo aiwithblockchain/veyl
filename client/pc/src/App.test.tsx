@@ -339,6 +339,8 @@ describe("主界面", () => {
       await screen.findByRole("button", { name: "接管方式：Proxy 模式" }),
     );
     fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+    // 切到 Tun 先过就地确认，确认之后才轮到助手预查。
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
 
     expect(
       await screen.findByRole("dialog", { name: "需要允许后台助手" }),
@@ -368,5 +370,49 @@ describe("主界面", () => {
         mode: "system_proxy",
       }),
     );
+  });
+
+  it("零配置时进设置页还能回首页", async () => {
+    // 左栏没有行可点时，点配置行这条回首页的路就不存在了；设置页得自己有出口，
+    // 否则它是单向门。
+    invokeMock.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "profiles_list":
+          return [];
+        case "profiles_active":
+          return null;
+        case "profile_detail":
+          return null;
+        case "connection_status":
+          return { state: "idle", uptime_seconds: null, selected_node: null };
+        case "settings_get":
+          return {
+            version: "0.1.0",
+            identifier: "io.example.veyl.cli",
+            autostart: false,
+            auto_connect: false,
+            helper_status: "enabled",
+            data_dir: "/tmp",
+          };
+        default:
+          return null;
+      }
+    });
+
+    render(<App />);
+    // 左栏与中间空态都写着「还没有配置」，用标题角色把它们分开。
+    expect(
+      await screen.findByRole("heading", { name: "还没有配置" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    expect(await screen.findByRole("heading", { name: "设置" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "还没有配置" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "返回配置" }));
+    expect(
+      await screen.findByRole("heading", { name: "还没有配置" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "设置" })).toBeNull();
   });
 });

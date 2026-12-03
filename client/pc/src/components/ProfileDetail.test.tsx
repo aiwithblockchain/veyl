@@ -10,7 +10,11 @@ import type {
 } from "../api";
 import { ProfileDetail } from "./ProfileDetail";
 
-function detail(nodeCount = 2, scopeSupported = true): ProfileDetailData {
+function detail(
+  nodeCount = 2,
+  scopeSupported = true,
+  connectMode: ConnectMode = "tun",
+): ProfileDetailData {
   return {
     profile: {
       id: "p1",
@@ -22,7 +26,7 @@ function detail(nodeCount = 2, scopeSupported = true): ProfileDetailData {
       sync_error: null,
       created_at: 1_763_000_000_000,
       kernel_check: "passed",
-      connect_mode: "tun",
+      connect_mode: connectMode,
       traffic_scope: "smart",
     },
     source_label: "vpn.example.com",
@@ -51,10 +55,10 @@ function renderDetail(overrides: {
   connection?: ConnectionSnapshot | null;
   nodeCount?: number;
   scopeSupported?: boolean;
+  connectMode?: ConnectMode;
   onConnect?: () => void;
   onDisconnect?: () => void;
   onSwitchNode?: (tag: string) => void;
-  onShowLogs?: () => void;
   onSetScope?: (scope: TrafficScope) => void;
   onSetMode?: (mode: ConnectMode) => void;
   onTestNodes?: (silent?: boolean) => Promise<NodeDelay[]>;
@@ -64,13 +68,16 @@ function renderDetail(overrides: {
   const autoTested = overrides.autoTested ?? { current: new Set(["p1"]) };
   return render(
     <ProfileDetail
-      detail={detail(overrides.nodeCount, overrides.scopeSupported ?? true)}
+      detail={detail(
+        overrides.nodeCount,
+        overrides.scopeSupported ?? true,
+        overrides.connectMode,
+      )}
       busy={false}
       connection={overrides.connection ?? idle}
       onConnect={overrides.onConnect ?? (() => {})}
       onDisconnect={overrides.onDisconnect ?? (() => {})}
       onSwitchNode={overrides.onSwitchNode ?? (() => {})}
-      onShowLogs={overrides.onShowLogs ?? (() => {})}
       onSetScope={overrides.onSetScope ?? (() => {})}
       onSetMode={overrides.onSetMode ?? (() => {})}
       onTestNodes={overrides.onTestNodes ?? (async () => [])}
@@ -129,23 +136,6 @@ describe("配置详情的连接入口", () => {
     expect(screen.getByRole("button", { name: "重新连接" })).toBeTruthy();
   });
 
-  it("失败时能直达日志", () => {
-    const onShowLogs = vi.fn();
-    renderDetail({
-      connection: {
-        state: "failed",
-        code: "TUN_EXITED",
-        message: "隧道退出了",
-        reason: "",
-        hint: "",
-        uptime_seconds: null,
-      },
-      onShowLogs,
-    });
-    fireEvent.click(screen.getByRole("button", { name: "查看日志" }));
-    expect(onShowLogs).toHaveBeenCalled();
-  });
-
   it("连接中用连接中的状态点，不是空闲色", () => {
     const { container } = renderDetail({
       connection: { state: "connecting", config_id: "p1", uptime_seconds: null },
@@ -185,6 +175,81 @@ describe("配置详情的连接入口", () => {
     fireEvent.click(screen.getByRole("button", { name: "接管方式：Tun 模式" }));
     fireEvent.click(screen.getByRole("option", { name: "Proxy 模式" }));
     expect(onSetMode).toHaveBeenCalledWith("system_proxy");
+  });
+
+  it("切到 Tun 模式先就地确认，确认后才交给后端", () => {
+    const onSetMode = vi.fn();
+    renderDetail({ connectMode: "system_proxy", onSetMode });
+    fireEvent.click(
+      screen.getByRole("button", { name: "接管方式：Proxy 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+
+    expect(
+      screen.getByText("切到 Tun 模式？接管全部软件；首次使用需要系统授权。"),
+    ).toBeTruthy();
+    expect(onSetMode).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+    expect(onSetMode).toHaveBeenCalledWith("tun");
+    expect(screen.queryByText(/切到 Tun 模式？/)).toBeNull();
+  });
+
+  it("确认条上取消不改模式", () => {
+    const onSetMode = vi.fn();
+    renderDetail({ connectMode: "system_proxy", onSetMode });
+    fireEvent.click(
+      screen.getByRole("button", { name: "接管方式：Proxy 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+
+    expect(onSetMode).not.toHaveBeenCalled();
+    expect(screen.queryByText(/切到 Tun 模式？/)).toBeNull();
+  });
+
+  it("已连接时切回 Proxy 也要确认，文案说会断开", () => {
+    const onSetMode = vi.fn();
+    renderDetail({ connection: connected, onSetMode });
+    fireEvent.click(screen.getByRole("button", { name: "接管方式：Tun 模式" }));
+    fireEvent.click(screen.getByRole("option", { name: "Proxy 模式" }));
+
+    expect(
+      screen.getByText("切回 Proxy 模式？会短暂断开当前连接。"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+    expect(onSetMode).toHaveBeenCalledWith("system_proxy");
+  });
+
+  it("切换成功后给一条与主客户端一致的轻提示", async () => {
+    const onSetMode = vi.fn(async () => true);
+    renderDetail({ onSetMode });
+    fireEvent.click(screen.getByRole("button", { name: "接管方式：Tun 模式" }));
+    fireEvent.click(screen.getByRole("option", { name: "Proxy 模式" }));
+
+    expect(await screen.findByText("已切到 Proxy 模式")).toBeTruthy();
+  });
+
+  it("过确认条切到 Tun 后同样给轻提示", async () => {
+    const onSetMode = vi.fn(async () => true);
+    renderDetail({ connectMode: "system_proxy", onSetMode });
+    fireEvent.click(
+      screen.getByRole("button", { name: "接管方式：Proxy 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    expect(await screen.findByText("已切到 Tun 模式")).toBeTruthy();
+  });
+
+  it("切换失败时不给轻提示，交给错误条", async () => {
+    const onSetMode = vi.fn(async () => false);
+    renderDetail({ onSetMode });
+    fireEvent.click(screen.getByRole("button", { name: "接管方式：Tun 模式" }));
+    fireEvent.click(screen.getByRole("option", { name: "Proxy 模式" }));
+
+    await waitFor(() => expect(onSetMode).toHaveBeenCalled());
+    expect(screen.queryByText(/已切到/)).toBeNull();
   });
 
   it("Proxy 模式连接后不显示本机代理地址", () => {
