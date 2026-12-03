@@ -59,7 +59,6 @@ export default function App() {
   const [loadError, setLoadError] = useState<CommandError | null>(null);
   const [importing, setImporting] = useState(false);
   const [view, setView] = useState<"config" | "settings">("config");
-  const [focusLogs, setFocusLogs] = useState(false);
   /** 后台助手被系统拦下时弹的引导框。 */
   const [helperGuideOpen, setHelperGuideOpen] = useState(false);
   // 打开导入弹层的那个按钮：关闭（Esc / 取消 / 导入成功）后把焦点还回去。
@@ -84,11 +83,6 @@ export default function App() {
         ?.focus();
     }
   }, [importing]);
-
-  const showLogs = useCallback(() => {
-    setFocusLogs(true);
-    setView("settings");
-  }, []);
 
   const reload = useCallback(async (preferId?: string | null) => {
     try {
@@ -294,18 +288,20 @@ export default function App() {
     }
   };
 
-  const setMode = async (mode: ConnectMode) => {
-    if (!activeId) return;
+  const setMode = async (mode: ConnectMode): Promise<boolean> => {
+    if (!activeId) return false;
     // 切到 Tun 模式前先查一次：只在「装着在等批准」时弹引导、模式不动。
     // 后续再连也连不上，先把人送去系统设置比让他白试一次强。
-    if (mode === "tun" && (await helperAwaitingApproval())) return;
+    if (mode === "tun" && (await helperAwaitingApproval())) return false;
     setBusy(true);
     setError(null);
     try {
       setConnection(await api.setConnectMode(activeId, mode));
       await reload(activeId);
+      return true;
     } catch (failure) {
       setError(await toCommandError(failure));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -346,22 +342,19 @@ export default function App() {
         onDelete={(id) => void remove(id)}
         busy={busy}
         settingsActive={view === "settings"}
-        onOpenSettings={() => {
-          setFocusLogs(false);
-          setView("settings");
-        }}
+        onOpenSettings={() => setView("settings")}
       />
 
       <main className="main">
         {view === "settings" ? (
           <div className="settings-page">
             {/* 托盘触发的失败在设置页也要看得见，不能只挂在配置视图上。 */}
-            <ErrorNote error={error} onShowLogs={showLogs} />
-            <Settings focusLogs={focusLogs} connection={connection} />
+            <ErrorNote error={error} />
+            <Settings connection={connection} onBack={() => setView("config")} />
           </div>
         ) : (
           <div className="page">
-            <ErrorNote error={error} onShowLogs={showLogs} />
+            <ErrorNote error={error} />
             {loading ? null : loadError ? (
               <div className="empty">
                 <h1 className="empty__title">读不到配置列表</h1>
@@ -394,9 +387,8 @@ export default function App() {
                 onConnect={() => void connect()}
                 onDisconnect={() => void disconnect()}
                 onSwitchNode={(tag) => void switchNode(tag)}
-                onShowLogs={showLogs}
                 onSetScope={(scope) => void setScope(scope)}
-                onSetMode={(mode) => void setMode(mode)}
+                onSetMode={(mode) => setMode(mode)}
                 onTestNodes={testNodes}
                 autoTested={autoTestedRef}
               />

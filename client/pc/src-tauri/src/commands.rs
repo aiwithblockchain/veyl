@@ -607,7 +607,7 @@ pub async fn profile_import_url(
     let profile = match import_url(state.inner(), &url).await {
         Ok(profile) => profile,
         Err(error) => {
-            // 失败也要留痕：界面上「查看日志」的入口就在这条错误旁边。
+            // 失败也要留痕：应用里没有查看日志的入口了，出问题时就靠这行 code 去盘上的日志里定位。
             log::warn!("导入订阅失败 code={}", error.code);
             return Err(error);
         }
