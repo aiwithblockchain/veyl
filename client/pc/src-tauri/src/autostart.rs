@@ -3,63 +3,79 @@
 //! 不复用主客户端 `proxy-guard` 的 LaunchAgent——那个是端口守卫，语义不同
 //! （技术设计 §3.4）。这里只负责「登录时把本 APP 拉起来」：
 //!
-//! - macOS：写 `~/Library/LaunchAgents/<bundle-id>.plist`（`RunAtLoad` + Aqua 会话）；
+//! - macOS：包内 LaunchAgent `com.veyl.cli.autostart`，用
+//!   `SMAppService.agent` 注册，归属随 App；系统设置里显示「veyl-cli」，
+//!   不再回退到开发者证书名。登录拉起时注入 `VEYL_CLI_AUTOSTART=1`，
+//!   应用据此保持窗口隐藏。
 //! - Windows：写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
 //!
 //! 自启拉起的是同一个可执行文件；已经在运行时由单实例插件唤回窗口。
 
-#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+#[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
 
 use tauri::AppHandle;
 
-/// mac 的登录项文件名（也是 launchd Label）。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn launch_agent_label(app: &AppHandle) -> String {
-    app.config().identifier.clone()
+/// 新 agent 的包内 plist 名。
+#[cfg(target_os = "macos")]
+const PLIST_NAME: &str = "com.veyl.cli.autostart.plist";
+
+/// 登录拉起时注入的环境变量：应用据此判断「这次不用弹窗口」。
+pub const AUTOSTART_ENV: &str = "VEYL_CLI_AUTOSTART";
+/// 旧版 plist 的参数。迁移期继续认，避免升级后第一次登录弹窗。
+pub const AUTOSTART_FLAG: &str = "--autostart";
+
+/// 旧版 plist 的位置：`~/Library/LaunchAgents/<bundle-id>.plist`。
+#[cfg(target_os = "macos")]
+fn legacy_plist_path(app: &AppHandle) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(legacy_plist_path_in(
+        Path::new(&home),
+        app.config().identifier.as_str(),
+    ))
 }
 
 #[cfg(target_os = "macos")]
-fn launch_agent_path(app: &AppHandle) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(
-        PathBuf::from(home)
-            .join("Library/LaunchAgents")
-            .join(format!("{}.plist", launch_agent_label(app))),
-    )
+fn legacy_plist_path_in(home: &Path, identifier: &str) -> PathBuf {
+    home.join("Library/LaunchAgents")
+        .join(format!("{identifier}.plist"))
 }
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn current_executable() -> Result<PathBuf, String> {
-    std::env::current_exe().map_err(|error| format!("定位应用可执行文件失败：{error}"))
-}
-
-/// 登录项拉起时带的参数：应用据此判断「这次不用弹窗口」。
-///
-/// plist 里直接拉起可执行文件，和用户手动点开没有区别；不靠这个参数区分，
-/// 每次登录都会当面弹一个窗口。
-pub const AUTOSTART_FLAG: &str = "--autostart";
 
 /// 本次启动是不是登录项拉起来的。
 pub fn launched_at_login() -> bool {
-    std::env::args().skip(1).any(|arg| arg == AUTOSTART_FLAG)
+    login_launch_from(
+        std::env::var_os(AUTOSTART_ENV).as_deref(),
+        std::env::args().skip(1),
+    )
 }
 
-/// 开机自启是否开着。以「登录项文件在且指向当前可执行文件」为准：
-/// APP 被移动后旧路径失效，这里要如实报未开启。
+/// 环境变量或旧参数任一命中都算登录拉起。抽成纯函数便于测试，
+/// 也保留旧 plist 的兼容窗口。
+fn login_launch_from(
+    env: Option<&std::ffi::OsStr>,
+    args: impl Iterator<Item = String>,
+) -> bool {
+    env.is_some_and(|value| value == std::ffi::OsStr::new("1"))
+        || args.into_iter().any(|arg| arg == AUTOSTART_FLAG)
+}
+
+/// 开机自启是否开着。
+///
+/// 新 agent 的 `Enabled` / `RequiresApproval` 都算开：用户已经开启，
+/// 待批准时系统设置里还有一条待允许的项。旧版登录项文件还在也算开，
+/// 启动时的 `repair` 会把它迁到新 agent。
 pub fn is_enabled(app: &AppHandle) -> bool {
     #[cfg(target_os = "macos")]
     {
-        let Some(path) = launch_agent_path(app) else {
-            return false;
-        };
-        let Ok(contents) = std::fs::read_to_string(&path) else {
-            return false;
-        };
-        match current_executable() {
-            Ok(exe) => contents.contains(xml_escape(&exe.to_string_lossy()).as_str()),
-            Err(_) => true,
+        use veyl_tun::privilege::{agent, HelperStatus};
+
+        if matches!(
+            agent::status(PLIST_NAME),
+            HelperStatus::Enabled | HelperStatus::RequiresApproval
+        ) {
+            return true;
         }
+        legacy_plist_path(app).is_some_and(|path| path.is_file())
     }
     #[cfg(target_os = "windows")]
     {
@@ -88,25 +104,31 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
     }
 }
 
-/// 启动时修一次：上次开着、但 APP 被移动过，把登录项里的路径改到当前位置。
+/// 启动时修一次：旧版把登录项写在用户目录，升级后迁到包内 agent。
+///
+/// 顺序是「先注册成功再删旧 plist」：注册失败就保留旧登录项，下次启动再试；
+/// 不 bootout 旧 job——如果这次就是它拉起的，bootout 会把当前 App 杀掉。
 pub fn repair(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
-        let Some(path) = launch_agent_path(app) else {
+        use veyl_tun::privilege::{agent, HelperStatus};
+
+        let Some(path) = legacy_plist_path(app) else {
             return;
         };
-        if !path.exists() {
+        if !path.is_file() {
             return;
         }
-        let Ok(contents) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(exe) = current_executable() else {
-            return;
-        };
-        if !contents.contains(xml_escape(&exe.to_string_lossy()).as_str()) {
-            let _ = write_launch_agent(&path, &launch_agent_label(app), &exe);
-            log::info!("开机自启的登录项已指向新的应用位置");
+        match agent::ensure_registered(PLIST_NAME) {
+            Ok(HelperStatus::Enabled) => {
+                remove_legacy_plist(app);
+                log::info!("开机自启已迁移到 SMAppService agent");
+            }
+            Ok(status) => log::warn!(
+                "开机自启迁移暂未完成（{}），保留旧登录项",
+                status.as_str()
+            ),
+            Err(error) => log::warn!("开机自启迁移失败，保留旧登录项：{error}"),
         }
     }
     #[cfg(target_os = "windows")]
@@ -121,71 +143,42 @@ pub fn repair(app: &AppHandle) {
 
 #[cfg(target_os = "macos")]
 fn macos_set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
-    let Some(path) = launch_agent_path(app) else {
-        return Err("找不到用户主目录，没法写登录项".into());
-    };
-    if !enabled {
-        match std::fs::remove_file(&path) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("删不掉登录项：{error}")),
-        }
-    }
-    let exe = current_executable()?;
-    write_launch_agent(&path, &launch_agent_label(app), &exe)
-}
+    use veyl_tun::privilege::{agent, HelperStatus};
 
-#[cfg(target_os = "macos")]
-fn write_launch_agent(path: &Path, label: &str, exe: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("建不了 LaunchAgents 目录：{error}"))?;
+    if !enabled {
+        let result = agent::unregister(PLIST_NAME);
+        remove_legacy_plist(app);
+        return result;
     }
-    let plist = render_plist(label, &exe.to_string_lossy());
-    let temp = path.with_extension("plist.tmp");
-    std::fs::write(&temp, plist).map_err(|error| format!("写不了登录项：{error}"))?;
-    std::fs::rename(&temp, path).map_err(|error| format!("装不上登录项：{error}"))?;
+
+    let status = agent::ensure_registered(PLIST_NAME)?;
+    if !matches!(
+        status,
+        HelperStatus::Enabled | HelperStatus::RequiresApproval
+    ) {
+        return Err(format!("开机自启注册后仍不可用（{}）", status.as_str()));
+    }
+    // 只有系统真正放行（Enabled）才删旧登录项；待批准时保留旧的，
+    // 等用户批准后的下一次启动再由 repair 收尾，期间旧登录项继续兜底。
+    if status == HelperStatus::Enabled {
+        remove_legacy_plist(app);
+    } else {
+        log::info!("开机自启等待系统批准，暂时保留旧登录项");
+    }
     Ok(())
 }
 
-/// plist 里只放最小字段：登录时拉起、只在图形会话里生效。
-///
-/// 参数里带 `--autostart`，应用据此保持窗口隐藏（见 `launched_at_login`）。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn render_plist(label: &str, executable: &str) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>{label}</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>{executable}</string>
-		<string>{flag}</string>
-	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>ProcessType</key>
-	<string>Interactive</string>
-	<key>LimitLoadToSessionType</key>
-	<string>Aqua</string>
-</dict>
-</plist>
-"#,
-        label = xml_escape(label),
-        executable = xml_escape(executable),
-        flag = AUTOSTART_FLAG,
-    )
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn xml_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+/// 删旧版登录项文件，不 bootout：当前进程可能就是这个 job，bootout 会自杀。
+#[cfg(target_os = "macos")]
+fn remove_legacy_plist(app: &AppHandle) {
+    let Some(path) = legacy_plist_path(app) else {
+        return;
+    };
+    match std::fs::remove_file(&path) {
+        Ok(()) => log::info!("已删除旧版开机自启登录项（{}）", path.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log::warn!("删除旧版开机自启登录项失败（{}）：{error}", path.display()),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -268,29 +261,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plist_carries_the_label_and_escaped_path() {
-        let plist = render_plist("io.example.app", "/Applications/A & B.app/Contents/MacOS/a");
-        assert!(plist.contains("<string>io.example.app</string>"));
-        assert!(plist.contains("/Applications/A &amp; B.app/Contents/MacOS/a"));
-        assert!(plist.contains("<key>RunAtLoad</key>"));
-        assert!(plist.contains("LimitLoadToSessionType"));
-        // 没有这个参数，登录拉起和用户手动点开就没法区分，窗口会在登录时弹出来。
-        assert!(plist.contains("<string>--autostart</string>"));
+    fn bundled_plist_carries_the_agent_contract() {
+        let text = include_str!("../resources/launchd/com.veyl.cli.autostart.plist");
+        assert!(text.contains("<string>com.veyl.cli.autostart</string>"));
+        assert!(text.contains("<string>Contents/MacOS/veyl-cli</string>"));
+        assert!(text.contains("<key>VEYL_CLI_AUTOSTART</key>"));
+        assert!(text.contains("<string>1</string>"));
+        assert!(text.contains("LimitLoadToSessionType"));
+        for forbidden in [
+            "/Users/",
+            "<key>WatchPaths</key>",
+            "<key>StandardOutPath</key>",
+            "<key>StandardErrorPath</key>",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "包内 plist 不能出现 {forbidden}：它必须对所有用户生效"
+            );
+        }
     }
 
     #[test]
-    fn launch_agent_is_written_atomically_and_idempotently() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("io.example.plist");
-        let exe = std::path::Path::new("/Applications/veyl-cli.app/Contents/MacOS/veyl-cli");
+    fn login_launch_detection_accepts_env_and_the_legacy_flag() {
+        use std::ffi::OsStr;
 
-        write_launch_agent(&path, "io.example", exe).unwrap();
-        let first = std::fs::read_to_string(&path).unwrap();
-        assert!(first.contains("/Applications/veyl-cli.app/Contents/MacOS/veyl-cli"));
+        assert!(login_launch_from(
+            Some(OsStr::new("1")),
+            std::iter::empty()
+        ));
+        assert!(login_launch_from(
+            None,
+            vec![AUTOSTART_FLAG.to_string()].into_iter()
+        ));
+        assert!(!login_launch_from(None, std::iter::empty()));
+        assert!(!login_launch_from(
+            Some(OsStr::new("0")),
+            std::iter::empty()
+        ));
+    }
 
-        // 重写一遍结果一致，且不留临时文件。
-        write_launch_agent(&path, "io.example", exe).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
-        assert!(!path.with_extension("plist.tmp").exists());
+    #[test]
+    fn the_legacy_plist_is_under_the_user_library() {
+        assert_eq!(
+            legacy_plist_path_in(Path::new("/Users/example"), "io.example.app"),
+            Path::new("/Users/example/Library/LaunchAgents/io.example.app.plist")
+        );
     }
 }

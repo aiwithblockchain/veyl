@@ -18,6 +18,8 @@ CLI_PLIST_NAME="com.veyl.cli.helper.plist"
 # 代理看门狗的用户级 LaunchAgent：放包内、由 SMAppService.agent 注册，
 # 系统设置里才显示 veyl-cli 而不是签名主体。
 CLI_GUARD_PLIST_NAME="com.veyl.cli.proxyguard.plist"
+# 开机自启的用户级 LaunchAgent：同样放包内、由 SMAppService.agent 注册。
+CLI_AUTOSTART_PLIST_NAME="com.veyl.cli.autostart.plist"
 CLI_REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 CLI_RESOURCES="$ROOT/src-tauri/resources"
 CLI_RUNTIME="$CLI_RESOURCES/runtime/sing-box"
@@ -147,6 +149,10 @@ assemble_tun_bundle() {
     tun_note "错误：缺少代理看门狗的 LaunchAgent plist"
     return 1
   }
+  [ -f "$CLI_RESOURCES/launchd/$CLI_AUTOSTART_PLIST_NAME" ] || {
+    tun_note "错误：缺少开机自启的 LaunchAgent plist"
+    return 1
+  }
 
   mkdir -p "$app/Contents/Library/LaunchDaemons" \
     "$app/Contents/Library/LaunchAgents" \
@@ -160,6 +166,8 @@ assemble_tun_bundle() {
     "$app/Contents/Library/LaunchDaemons/$CLI_PLIST_NAME" || return 1
   install -m 644 "$CLI_RESOURCES/launchd/$CLI_GUARD_PLIST_NAME" \
     "$app/Contents/Library/LaunchAgents/$CLI_GUARD_PLIST_NAME" || return 1
+  install -m 644 "$CLI_RESOURCES/launchd/$CLI_AUTOSTART_PLIST_NAME" \
+    "$app/Contents/Library/LaunchAgents/$CLI_AUTOSTART_PLIST_NAME" || return 1
   install -m 755 "$CLI_RUNTIME" "$app/Contents/Resources/runtime/sing-box" || return 1
 
   cmp -s "$CLI_RUNTIME" "$app/Contents/Resources/runtime/sing-box" || {
@@ -170,7 +178,7 @@ assemble_tun_bundle() {
     tun_note "错误：包里没有规则归档（检查 tauri.conf.json 的 bundle.resources）"
     return 1
   }
-  tun_note "已装入 helper、代理看门狗、LaunchDaemon/LaunchAgent 与随包运行时"
+  tun_note "已装入 helper、代理看门狗、LaunchDaemon/LaunchAgent plist 与随包运行时"
 }
 
 # 3) 先签嵌套 Mach-O、再签 .app，不用 --deep（--deep 会重签 runtime、废掉哈希）。
