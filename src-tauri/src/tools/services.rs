@@ -189,7 +189,8 @@ pub trait VpnToolServices: Send + Sync {
     /// 仅 UI：提前注册 helper（切到 Tun 模式时用）。不打开系统设置。
     async fn tun_helper_prepare(&self) -> anyhow::Result<Value>;
     /// 切到 Tun 前是否要先去允许后台助手（等批准 / Windows 服务未装或不可用）。
-    /// 与界面 `helperAwaitingApproval` 同一判断；只读，不注册、不打开设置。
+    /// 与界面 `helperAwaitingApproval` 同一判断；本方法只读，不注册、不打开设置。
+    /// `config_set_mode` 会先做一次只注册的准备（`privilege::prepare`）再查本方法。
     async fn tun_helper_awaiting_approval(&self) -> bool {
         false
     }
@@ -5914,6 +5915,9 @@ impl WiredServices {
 /// 未安装 / 未运行 / 二进制过期。`tun_helper_prepare` 在 Windows 恒为
 /// `unsupported`，所以 Windows 必须直接查服务状态。查询失败按就绪处理，
 /// 交给连接路径报真实错误。
+///
+/// 本函数只读；`not_registered` 由调用方（`config_set_mode`）先做一次只注册的
+/// `privilege::prepare`，再调用这里判断是否停在「等批准」。
 async fn helper_awaiting_approval(
     helper: &Arc<crate::tun::helper_update::HelperUpdater>,
 ) -> bool {
@@ -8763,19 +8767,30 @@ impl VpnToolServices for WiredServices {
         // 切到 Tun 前先看后台助手：等批准（macOS）或服务不可用（Windows）时
         // 不停现有连接、不写库，交给界面 / AI 去引导。与前端 prepare-first 共用
         // 同一判断；失败后什么都不变。
-        if running && mode == configs::CONNECTION_TUN && self.tun_helper_not_ready().await {
-            return Err(svc_error_with_details(
-                "PRECONDITION_FAILED",
-                "接管全部流量需要先允许 Veyl 的后台助手；这次没有改动连接",
-                json!({
-                    "reason": "helper_requires_approval",
-                    "changed": false,
-                    "connected": true,
-                    "config_id": config.id.clone(),
-                    "mode": mode,
-                    "previous_mode": previous_mode,
-                }),
-            ));
+        if running && mode == configs::CONNECTION_TUN {
+            // 全新安装（或注册被清掉）时注册态是 `not_registered`，此时直接查状态
+            // 不会拦，runtime_start 才在背后注册并停下 Proxy。先补一次「只注册、
+            // 不开系统设置」的准备（与 `tun_helper_prepare` 同一函数），失败忽略，
+            // 由下面的状态判断与连接路径报真实原因。Windows 的 prepare 恒为
+            // unsupported，不调用；它的服务状态由 `tun_helper_not_ready` 直接查。
+            #[cfg(all(target_os = "macos", not(test)))]
+            {
+                let _ = tokio::task::spawn_blocking(veyl_tun::privilege::prepare).await;
+            }
+            if self.tun_helper_not_ready().await {
+                return Err(svc_error_with_details(
+                    "PRECONDITION_FAILED",
+                    "接管全部流量需要先允许 Veyl 的后台助手；这次没有改动连接",
+                    json!({
+                        "reason": "helper_requires_approval",
+                        "changed": false,
+                        "connected": true,
+                        "config_id": config.id.clone(),
+                        "mode": mode,
+                        "previous_mode": previous_mode,
+                    }),
+                ));
+            }
         }
 
         if !running {

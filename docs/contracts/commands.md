@@ -590,7 +590,7 @@ type ConfigSetModeData = {
 | **写回旧值也失败** | `restored: false`、`changed: true`：库里仍是新 `mode`、连接停在断开态。**不能只回第一次的错误码**，`details` 里同时带 `mode` 与 `previous_mode` |
 | 未连接 | 只写库；**不弹确认卡**，`confirmation: "not_needed"` |
 | 连接在跑（含应用重启后接手的 TUN） | 单配置下接手即视为已连接本配置：按「这套已在运行」处理——先要确认（`PRECONDITION_FAILED / confirmation_required`），确认后在线切换 |
-| 目标为 `tun`、这套在跑、后台助手未就绪（2.113.0） | **不停连接、不写库**：macOS 等用户在系统设置里批准；Windows 服务未安装 / 未运行 / 二进制过期。返回 `PRECONDITION_FAILED / helper_requires_approval`，`details` 见下（**没有** `restored`） |
+| 目标为 `tun`、这套在跑、后台助手未就绪（2.113.0） | **不停连接、不写库**：macOS 先做一次「只注册、不开系统设置」的准备（全新安装的 `not_registered` 也在这一步转成等批准），再判断是否就绪；Windows 服务未安装 / 未运行 / 二进制过期直接算未就绪。返回 `PRECONDITION_FAILED / helper_requires_approval`，`details` 见下（**没有** `restored`） |
 | 并发 | Host 按 `config_id` 串行；同配置第二个请求未等到前一个结束 → `CONFLICT / switch_in_progress`（`retryable: true`），**不允许各停各起** |
 
 - **已知副作用**：切换会重新生成 plan 并重启，因此会**顺带应用该配置其它待生效的改动**（DNS、分流、节点集）。这不是 bug，但界面与 AI 的文案不能承诺「只改了接管方式」。切到 `tun` 还会清空已废弃的 `listen_port`（`tun` 与代理端口互斥）；切回来按自动分配，不恢复旧端口。
@@ -3634,7 +3634,7 @@ type RulesStatus = {
 
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
-| 1 | 本文件版本升到 `2.113.0`；§3.7 `config_set_mode` 在「目标为 `tun`、这套正在连接」时先检查后台助手（macOS 等批准 / Windows 服务未安装、未运行、过期）：未就绪**不停连、不写库**，返回 `PRECONDITION_FAILED / helper_requires_approval`。失败 `details` 为 `{ reason, changed: false, connected: true, config_id, mode, previous_mode }`，**没有 `restored`**（与回滚失败区分：它什么都没改）。§2 错误原因表同步 | 新增错误原因 + details 形状 | 2026-12-03 切 Tun 授权预检；`events.md` 2.31.0 `open_helper_guide`；`tools.md` 3.57.0 |
+| 1 | 本文件版本升到 `2.113.0`；§3.7 `config_set_mode` 在「目标为 `tun`、这套正在连接」时先检查后台助手（macOS 先做一次只注册的准备，覆盖全新安装的 `not_registered`；Windows 查服务未安装、未运行、过期）：未就绪**不停连、不写库**，返回 `PRECONDITION_FAILED / helper_requires_approval`。失败 `details` 为 `{ reason, changed: false, connected: true, config_id, mode, previous_mode }`，**没有 `restored`**（与回滚失败区分：它什么都没改）。§2 错误原因表同步 | 新增错误原因 + details 形状 | 2026-12-03 切 Tun 授权预检；`events.md` 2.31.0 `open_helper_guide`；`tools.md` 3.57.0 |
 
 ### 2.112.0（未发布，2026-12-02：推荐奖励改优惠券模型）
 
