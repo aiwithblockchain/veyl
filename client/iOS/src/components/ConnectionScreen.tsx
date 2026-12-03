@@ -112,18 +112,20 @@ export function ConnectionScreen({
                     disabled={nodeDisabled}
                     aria-label={zh.home.nodeSwitchAria(liveNode)}
                   >
-                    <span>{liveNode}</span>
+                    <span className="hero__node-name">
+                      <span>{liveNode}</span>
+                      <ChevronDown />
+                    </span>
                     <span className="hero__node-switch">
                       {zh.home.switchNode}
                     </span>
-                    <ChevronDown />
                   </button>
                 ) : (
-                  <p className="hero__node">{liveNode}</p>
+                  <p className="hero__node hero__node--text">{liveNode}</p>
                 )
               ) : null}
               {fastest ? (
-                <>
+                <div className="hero__fastest-row">
                   <button
                     type="button"
                     className="hero__fastest"
@@ -141,7 +143,7 @@ export function ConnectionScreen({
                   >
                     <CloseIcon />
                   </button>
-                </>
+                </div>
               ) : null}
             </div>
             {connectedProfile && connectedProfile.id !== profile.id ? (
