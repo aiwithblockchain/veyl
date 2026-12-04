@@ -1,6 +1,6 @@
 # 任务：docs 文档按功能模块重组
 
-> **状态**：P1 完成（2026-12-04）：194 份旧文档已迁入 `docs/legacy/`，8 个模块目录已建，`docs/README.md` 已重建；P2 待开始
+> **状态**：P1.5 完成（2026-12-04）：legacy 154 份文档已分级（103 现行 / 23 被取代 / 27 作废移入 `docs/legacy/obsolete/`，另 1 份归入 `docs/testing/`），分级索引见 `docs/legacy/README.md`；P2 待开始
 > **开始**：2026-12-01
 > **完成条件**：模块文档全部落地、引用全部迁完、legacy 清空后删除本文件
 
@@ -167,6 +167,7 @@ docs/
 |---|---|---|
 | P0 | 拍板模块切分与归属 | 本文件（已完成） |
 | P1 | 建目录；旧文档整体 `git mv docs/legacy/`；agent/docs、client/docs 分类迁移；`docs/README.md` 改建索引 | 空壳新结构 + 完整 legacy |
+| P1.5 | legacy 分级：154 份旧文档逐份判定归属模块 / 类型 / 状态 / 合并目标；明确作废与评审记录移入 `docs/legacy/obsolete/`；写 `docs/legacy/README.md` 索引 | 分级索引 + obsolete 目录（10 份边界已定：2 作废、1 归 testing、7 留作素材） |
 | P2 | 逐模块重写三份文档 | 模块文档 |
 | P3 | 同步改代码注释与 README 里的文档引用（按模块），含 `agent/README.md` | 无死引用 |
 | P4 | 全仓校验：链接、章节号、contracts 版本一致 | 校验通过记录 |
