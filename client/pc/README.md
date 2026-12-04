@@ -114,13 +114,21 @@ bash client/pc/scripts/release-dmg.sh
 ### 发布（Windows）
 
 ```powershell
-pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <指纹>
+pwsh client\pc\scripts\release-windows.ps1 -AllowUnsigned
 ```
 
-普通用户 PowerShell 即可；`-DryRun` 只打印会做什么、不校验也不构建。本机没有签名环境时用 `-AllowUnsignedDev` 走 debug 版的开发构建——它只能用来验证打包流程，**不可分发**（未签名且是 debug 版）。
+未签名发布是当前对外发布的形态（产品决定不发售代码签名证书）：安装时
+SmartScreen/UAC 会提示「未知发布者」，属预期；功能与签名版一致——通道鉴权是
+安装时哈希钉住，与 Authenticode 无关。普通用户 PowerShell 即可；`-DryRun`
+只打印计划、不构建。
 
-- 顺序是两段式（照主客户端 `build-msi.ps1`）：准备运行时与规则 → 构建服务与看门狗 → 暂存并签 sidecar → 构建未打包的 App → 签 App → 打 NSIS → 签安装器。**签名必须在打包之前**：安装器里的 exe 是打包那一刻的字节，事后签安装器改不了它们。这里的签名是给分发信誉用的，与 TUN 通道鉴权无关——鉴权是安装时哈希钉住。
-- 对端校验策略（`VEYL_WIN_PUBLISHER` / `VEYL_WIN_CERT_THUMBPRINTS`）两者都没有时失败关闭，连自己的客户端都拒，所以正式构建必须给。
+有签名环境时用 `-Publisher "Veyl" -CertThumbprints <指纹>`（签名凭据另设
+`VEYL_WIN_SIGN_CMD` 或 `VEYL_WIN_CERT_THUMBPRINT`）。`VEYL_WIN_PUBLISHER` /
+`VEYL_WIN_CERT_THUMBPRINTS` 只保留给 W6 的 Authenticode 备用实现，不参与放行。
+`-AllowUnsignedDev` 是 debug 版，只验证打包流程（带控制台窗口），不可分发。
+
+- 顺序是两段式（照主客户端 `build-msi.ps1`）：准备运行时与规则 → 构建服务与看门狗 → 暂存并签 sidecar → 构建未打包的 App → 签 App → 打 NSIS → 签安装器。**签名必须在打包之前**：安装器里的 exe 是打包那一刻的字节，事后签安装器改不了它们。
+- 打包后断言 `installer.nsi` 里每个 sidecar 恰好一条 `File` 且来自 `binaries\` 暂存（防止 tauri 把 cargo 产物重复打进包）。
 - 产物：`client\pc\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\veyl-cli_<版本>_x64-setup.exe`。
 
 ## 目录

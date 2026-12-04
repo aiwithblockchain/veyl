@@ -145,7 +145,7 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
 # 正式构建：必须注入对端校验策略，且必须能签名（VEYL_WIN_SIGN_CMD 或 VEYL_WIN_CERT_THUMBPRINT）
 pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <证书指纹>
 
-# 本机没有签名环境、做真机验收：release 版 + 不签名（无控制台，release 语义；不可分发）
+# 未签名发布构建：release 版 + 不签名（未签名发布版：安装时提示未知发布者，属预期）
 pwsh client\pc\scripts\release-windows.ps1 -AllowUnsigned
 
 # 只验证打包流程、要快：debug 版（带控制台窗口），不可分发

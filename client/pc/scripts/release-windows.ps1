@@ -7,9 +7,10 @@
 #       本机没有签名环境时的**开发**构建：debug 版 + VEYL_WIN_ALLOW_UNSIGNED_DEV=1，
 #       只能用来验证打包流程与真机清单（debug 会带控制台窗口），不可分发。
 #   pwsh client\pc\scripts\release-windows.ps1 -AllowUnsigned
-#       本机没有签名环境时的**真机验收**构建：release 版、不签名。功能与正式包
-#       一致（通道鉴权是安装时哈希钉住，与 Authenticode 无关；release 下缺运行时/
-#       规则会失败关闭），但没有分发信誉，SmartScreen 会提示「未知发布者」，不可分发。
+#       未签名发布构建：release 版、不签名。这就是当前对外发布的形态（产品决定
+#       不发售代码签名证书）：功能与正式包一致（通道鉴权是安装时哈希钉住，与
+#       Authenticode 无关；release 下缺运行时/规则会失败关闭）；安装时
+#       SmartScreen/UAC 会提示「未知发布者」，属预期。
 #
 # 产物：client\pc\src-tauri\target\x86_64-pc-windows-msvc\<debug|release>\bundle\nsis\veyl-cli_<版本>_x64-setup.exe
 #
@@ -117,7 +118,7 @@ if ($DryRun) {
     if ($AllowUnsignedDev) {
         Write-Host "策略：VEYL_WIN_ALLOW_UNSIGNED_DEV=1（debug，不签名；不可分发）"
     } elseif ($AllowUnsigned) {
-        Write-Host "策略：未签名 release 包（无 Authenticode；不可分发）"
+        Write-Host "策略：未签名 release 发布包（安装时会有未知发布者提示）"
     } else {
         Write-Host ("策略：Publisher={0}，指纹{1}，签名凭据{2}" -f `
             $(if ($Publisher) { $Publisher } else { "（未设）" }), `
@@ -154,8 +155,8 @@ if ($unsigned -and ($Publisher -or $CertThumbprints)) {
 if (-not $unsigned -and -not $Publisher -and -not $CertThumbprints) {
     Fail @"
 缺少对端校验策略：给 -Publisher 或 -CertThumbprints（或设同名环境变量）。
-本机没有签名环境时用 -AllowUnsigned（release 版、真机验收用）或
--AllowUnsignedDev（debug 版、只验证打包流程）；两者都不可分发。
+本机没有签名环境时用 -AllowUnsigned（未签名发布版，当前对外发布形态）或
+-AllowUnsignedDev（debug 版、只验证打包流程；不可分发）。
 "@
 }
 
@@ -168,7 +169,7 @@ if (-not $unsigned) {
         Fail @"
 缺少签名凭据：设 VEYL_WIN_SIGN_CMD（云 HSM）或 VEYL_WIN_CERT_THUMBPRINT（本地证书）。
 通道鉴权不依赖 Authenticode（安装时哈希钉住），但可分发产物应当带签名。
-本机没有签名环境时改用 -AllowUnsigned（release 验收版）或 -AllowUnsignedDev（debug），两者都不可分发。
+本机没有签名环境时改用 -AllowUnsigned（未签名发布版）或 -AllowUnsignedDev（debug，仅打包验证）。
 "@
     }
     if (-not (Test-Path $signTool)) { Fail "找不到签名工具：$signTool" }
@@ -212,7 +213,7 @@ Write-Host "目标：$target（$profile）"
 if ($AllowUnsignedDev) {
     Write-Host "策略：VEYL_WIN_ALLOW_UNSIGNED_DEV=1（debug，不签名；不可分发）"
 } elseif ($AllowUnsigned) {
-    Write-Host "策略：未签名 release 包（无 Authenticode；不可分发）"
+    Write-Host "策略：未签名 release 发布包（安装时会有未知发布者提示）"
 } else {
     Write-Host ("策略：Publisher={0}，指纹{1}" -f `
         $(if ($Publisher) { $Publisher } else { "（未设）" }), `
@@ -348,7 +349,7 @@ try {
     if ($AllowUnsignedDev) {
         Write-Host "  提示：debug 未签名包，只能验证打包流程与真机清单，不可分发"
     } elseif ($AllowUnsigned) {
-        Write-Host "  提示：release 未签名包（无 Authenticode），真机验收用，不可分发"
+        Write-Host "  提示：release 未签名发布包；安装时 SmartScreen/UAC 会提示「未知发布者」，属预期"
     }
     Write-Host "  真机验收：client\pc\docs\windows-verification.md §3"
 }
