@@ -290,6 +290,18 @@ assemble_and_sign_app() {
   codesign --verify --deep --strict --verbose=2 "$app"
 }
 
+# 公证 Accepted 之后还要从 Apple CloudKit 取票才能 staple；这一步网络瞬断
+# （-1005 "The network connection was lost."）很常见，重试几次而不是整包重来。
+staple_with_retry() {
+  local target="$1" attempt=1
+  until xcrun stapler staple "$target"; do
+    [ "$attempt" -ge 3 ] && return 1
+    printf '  staple 失败，%s 秒后重试（第 %s 次）…\n' "$((attempt * 5))" "$attempt" >&2
+    sleep $((attempt * 5))
+    attempt=$((attempt + 1))
+  done
+}
+
 # 公证 .app 并 staple。notarytool 只接受 zip / dmg / pkg，不接受 .app 目录；
 # 只在未被 --skip-notarize 跳过时调用。
 notarize_app_bundle() {
@@ -299,7 +311,7 @@ notarize_app_bundle() {
   ditto -c -k --keepParent "$app" "$app_zip"
   xcrun notarytool submit "$app_zip" --keychain-profile "$VEYL_CLI_NOTARY_PROFILE" --wait
   rm -f "$app_zip"
-  xcrun stapler staple "$app"
+  staple_with_retry "$app"
 }
 
 printf '\n[1/6] 构建前端与 .app\n'
@@ -420,7 +432,7 @@ release_build_lock
 if [ "$SKIP_NOTARIZE" -eq 0 ]; then
   printf '\n[6/6] 公证 DMG 并 staple\n'
   xcrun notarytool submit "$DMG" --keychain-profile "$VEYL_CLI_NOTARY_PROFILE" --wait
-  xcrun stapler staple "$DMG"
+  staple_with_retry "$DMG"
   spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG" || true
 else
   printf '\n[6/6] 跳过 DMG 公证\n'
