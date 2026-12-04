@@ -60,21 +60,31 @@ if (!existsSync(join(PACKAGES, zipFile))) {
   fail(`缺少构建产物 build/packages/${zipFile}，先跑 release-publish.ps1 打包。`);
 }
 
-function platformCard(label, downloadLabel) {
+function platformCard(downloadLabel, ariaLabel) {
   const href = `${RELEASES}/download/veyl-cli-v${version}/${zipFile}`;
   return (
     `        <div class="platform" role="listitem"><span class="platform__name">Windows</span>` +
-    `<a class="platform__state" href="${href}">v${version} · ${downloadLabel} ↗</a></div>`
+    `<a class="platform__dl" href="${href}" aria-label="${ariaLabel}">` +
+    `${downloadLabel} <span class="platform__dl-ver">v${version}</span> ` +
+    `<span class="arrow" aria-hidden="true">↗</span></a></div>`
   );
 }
 
 const PAGES = [
-  { file: "cloudflare/edge/public/index.html", downloadLabel: "下载" },
-  { file: "cloudflare/edge/public/en/index.html", downloadLabel: "Download" },
+  {
+    file: "cloudflare/edge/public/index.html",
+    downloadLabel: "下载",
+    ariaLabel: `下载 veyl-cli ${version} Windows 版`,
+  },
+  {
+    file: "cloudflare/edge/public/en/index.html",
+    downloadLabel: "Download",
+    ariaLabel: `Download veyl-cli ${version} for Windows`,
+  },
 ];
 
 // 只做校验与新内容计算，不写盘；两页全部通过后统一写入。
-function planPage({ file, downloadLabel }) {
+function planPage({ file, downloadLabel, ariaLabel }) {
   const path = join(ROOT, file);
   const source = readFileSync(path, "utf8");
 
@@ -86,6 +96,9 @@ function planPage({ file, downloadLabel }) {
   if (source.indexOf(START, startAt + START.length) !== -1) {
     fail(`${file} 里出现了多个 ${START}，只允许一个。`);
   }
+  if (source.indexOf(END, endAt + END.length) !== -1) {
+    fail(`${file} 里出现了多个 ${END}，只允许一个。`);
+  }
 
   const inner = source.slice(startAt + START.length, endAt);
   const cards = inner.match(/<div class="platform"[\s\S]*?<\/div>/g) || [];
@@ -94,8 +107,14 @@ function planPage({ file, downloadLabel }) {
       `${file} 的标记块里必须恰好有一个 <div class="platform"> 卡片，实际 ${cards.length} 个。`,
     );
   }
+  // 卡片里有嵌套 <div> 时上面的懒惰匹配会提前截断，仍得到「1 张」；逐字比对才拦得住。
+  if (inner.trim() !== cards[0]) {
+    fail(
+      `${file} 的标记块里除了这张卡片还有其它内容（或卡片内有嵌套 <div>），拒绝改写。`,
+    );
+  }
 
-  const updated = `${START}\n${platformCard(file, downloadLabel)}\n        ${END}`;
+  const updated = `${START}\n${platformCard(downloadLabel, ariaLabel)}\n        ${END}`;
   const next = source.slice(0, startAt) + updated + source.slice(endAt + END.length);
   return { path, changed: next !== source, next };
 }
