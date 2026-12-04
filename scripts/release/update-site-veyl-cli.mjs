@@ -74,12 +74,12 @@ const PAGES = [
   {
     file: "cloudflare/edge/public/index.html",
     downloadLabel: "下载",
-    ariaLabel: `下载 veyl-cli ${version} Windows 版`,
+    ariaLabel: `下载 v${version}（veyl-cli Windows 版）`,
   },
   {
     file: "cloudflare/edge/public/en/index.html",
     downloadLabel: "Download",
-    ariaLabel: `Download veyl-cli ${version} for Windows`,
+    ariaLabel: `Download v${version} — veyl-cli for Windows`,
   },
 ];
 
