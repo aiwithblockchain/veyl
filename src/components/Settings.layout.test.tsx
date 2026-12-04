@@ -45,10 +45,38 @@ describe("设置三页的布局规则", () => {
     );
   });
 
-  it("按钮不折行，行内按钮不被压缩，生成问题报告最小宽 96", () => {
-    expectDecls(".btn", "white-space: nowrap");
-    expectDecls(".settings-row > .btn", "flex: 0 0 auto");
+  it("设置行统一两行网格：标签与动作第一行，说明整行；按钮不折行", () => {
+    expectDecls(
+      ".settings-row",
+      "display: grid",
+      "grid-template-columns: minmax(0, 1fr) auto",
+      "row-gap: 4px",
+      // 12 内边距 + 4 外边距 = 行与行之间 16。
+      "margin-bottom: 4px",
+      "padding-bottom: 12px",
+    );
+    expectDecls(".settings-row__main", "display: contents");
+    expectDecls(".settings-row__label", "grid-column: 1", "grid-row: 1");
+    expectDecls(
+      ".settings-row__value",
+      "grid-column: 1 / -1",
+      "overflow-wrap: anywhere",
+      "line-height: 1.5",
+    );
+    // 只在必要时断行：不能再按任意字符拦腰截断英文单词。
+    expect(rule(".settings-row__value")).not.toContain("word-break: break-all");
+    expect(css).toMatch(
+      /\.settings-row > \.btn,[\s\S]*?grid-column: 2;[\s\S]*?white-space: nowrap;/,
+    );
     expectDecls(".settings-row__btn--wide", "min-width: 96px");
+  });
+
+  it("窄内容（<420）时动作落到说明下方并左对齐", () => {
+    expect(css).toContain("@container (max-width: 419px)");
+    expect(css).toMatch(
+      /@container \(max-width: 419px\) \{[\s\S]*?grid-template-columns: minmax\(0, 1fr\);[\s\S]*?justify-self: start;/,
+    );
+    expectDecls(".settings-pane", "container-type: inline-size");
   });
 
   it("语言三档复用 settings-seg，按钮最小宽 72", () => {
@@ -171,6 +199,32 @@ describe("设置三页的 DOM 结构", () => {
     expect(pane).not.toBeNull();
     expect(pane?.querySelector(".settings-section")).not.toBeNull();
     expect(container.querySelectorAll(".settings-section")).toHaveLength(1);
+  });
+
+  it("日志行：说明走 settings-row__main，动作按钮是行内直接子元素", () => {
+    const { container } = renderSection(makeBridge(), "advanced");
+    const row = screen
+      .getByText("打开日志", { selector: ".settings-row__label" })
+      .closest(".settings-row") as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(row.querySelector(".settings-row__main")).not.toBeNull();
+    const action = Array.from(row.children).find((child) =>
+      child.classList.contains("btn"),
+    );
+    expect(action?.textContent).toBe("打开日志目录");
+    expect(container.querySelector(".settings-row > .settings-row__main")).not.toBeNull();
+  });
+
+  it("复制诊断信息行同样是说明整行 + 右侧按钮", () => {
+    renderSection(makeBridge(), "advanced");
+    const row = screen
+      .getByText("复制诊断信息", { selector: ".settings-row__label" })
+      .closest(".settings-row") as HTMLElement;
+    expect(row.querySelector(".settings-row__main")).not.toBeNull();
+    const aside = Array.from(row.children).find((child) =>
+      child.classList.contains("settings-row__aside"),
+    );
+    expect(aside?.querySelector("button")?.textContent).toBe("复制诊断信息");
   });
 
   it("生成问题报告：文案不变，带最小宽类", () => {

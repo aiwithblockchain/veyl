@@ -145,10 +145,18 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(panel).toContain("width: min(200px, 100%)");
 
     // 旧的 725 / 699 两列网格、419 单列回退与视口版导入竖排都不存在。
-    expect(css).not.toContain("@container (max-width: 725px)");
-    expect(css).not.toContain("@container (max-width: 699px)");
-    expect(css).not.toContain("@container (max-width: 419px)");
-    expect(css).not.toContain("@media (max-width: 560px)");
+    // 只看导出页段落：其它区块允许有自己的容器查询（如设置页 419）。
+    const exportStart = css.indexOf("\n.mobile-export {");
+    const exportEnd = css.indexOf("/* ---------- 节点诊断面板");
+    expect(exportStart).toBeGreaterThan(-1);
+    // 结束标记必须真的在开始之后：注释改名时 indexOf 得到 -1，slice(start, -1) 会静默截错段落。
+    expect(exportEnd).toBeGreaterThan(exportStart);
+    const exportCss = css.slice(exportStart, exportEnd);
+    expect(exportCss.length).toBeGreaterThan(0);
+    expect(exportCss).not.toContain("@container (max-width: 725px)");
+    expect(exportCss).not.toContain("@container (max-width: 699px)");
+    expect(exportCss).not.toContain("@container (max-width: 419px)");
+    expect(exportCss).not.toContain("@media (max-width: 560px)");
   });
 
   it("窄窗口只把页面留白收到 28", () => {

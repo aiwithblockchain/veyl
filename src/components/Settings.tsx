@@ -1808,7 +1808,7 @@ export function Settings({
           >
             <div className="settings-providers">
               <div className="settings-row" {...pointAttrs("ai.provider")}>
-                <div>
+                <div className="settings-row__main">
                   <div className="settings-row__label">{t("settings.ai.title")}</div>
                   <div className="settings-row__value">
                     {t("settings.ai.subtitle")}
@@ -2359,7 +2359,7 @@ export function Settings({
             {connectMode === "system_proxy" ? (
               portEditing ? (
               <div className="settings-row" {...pointAttrs("connection.port")}>
-                <div>
+                <div className="settings-row__main">
                   <label
                     className="settings-row__label"
                     htmlFor="settings-proxy-port"
@@ -2433,7 +2433,7 @@ export function Settings({
               </div>
             ) : (
               <div className="settings-row" {...pointAttrs("connection.port")}>
-                <div>
+                <div className="settings-row__main">
                   <div className="settings-row__label">{t("settings.port.askAiField")}</div>
                   <div className="settings-port-line">
                     <code className="settings-port-address num">
@@ -2550,7 +2550,7 @@ export function Settings({
 
             {showCleanupProxy ? (
               <div className="settings-row">
-                <div>
+                <div className="settings-row__main">
                   <div className="settings-row__label">{t("settings.advanced.cleanupProxy")}</div>
                   <div className="settings-row__value">
                     {t("settings.advanced.cleanupProxyValue")}
@@ -2566,7 +2566,7 @@ export function Settings({
             {onReportProblem ? (
               <>
                 <div className="settings-row">
-                  <div>
+                  <div className="settings-row__main">
                     <div className="settings-row__label">{t("settings.advanced.report")}</div>
                     <div className="settings-row__value">
                       {t("settings.advanced.reportValue")}
@@ -2583,7 +2583,7 @@ export function Settings({
                 </div>
 
                 <div className="settings-row">
-                  <div>
+                  <div className="settings-row__main">
                     <label
                       className="settings-row__label"
                       htmlFor="report-include-domains"
@@ -2657,7 +2657,7 @@ export function Settings({
                 </div>
 
                 <div className="settings-row" {...pointAttrs("advanced.logs")}>
-                  <div>
+                  <div className="settings-row__main">
                     <div className="settings-row__label">{t("settings.advanced.openLogs")}</div>
                     <div className="settings-row__value">
                       {t("settings.advanced.logsValue")}
@@ -2669,7 +2669,7 @@ export function Settings({
                 </div>
 
                 <div className="settings-row">
-                  <div>
+                  <div className="settings-row__main">
                     <div className="settings-row__label">{t("settings.advanced.copyDiagnostics")}</div>
                     <div className="settings-row__value">
                       {t("settings.advanced.diagValue")}
@@ -2694,7 +2694,7 @@ export function Settings({
 
                 {import.meta.env.DEV ? (
                   <div className="settings-row">
-                    <div>
+                    <div className="settings-row__main">
                       <div className="settings-row__label">{t("settings.advanced.restartOnboarding")}</div>
                       <div className="settings-row__value">
                         {t("settings.advanced.restartNote")}
@@ -2713,7 +2713,7 @@ export function Settings({
             </details>
 
             <div className="settings-row">
-              <div>
+              <div className="settings-row__main">
                 <div className="settings-row__label">{t("settings.advanced.version")}</div>
                 <div className="settings-row__value num">v{appVersion ?? "—"}</div>
                 {update?.snapshot.status === "error" ? (
