@@ -167,6 +167,9 @@ export const ERROR_REASON_TEXT: Record<string, ReasonEntry> = {  // 登录 / 账
   // 连接 / 接管（§1.6 补词）
   tun_denied: "error.reason.tunDenied",
   helper_admin_cancelled: "error.reason.helperAdminCancelled",
+  // config_set_mode 在停连前按 readiness 拒止：能靠用户动作修好的才引导。
+  helper_requires_reinstall: "error.reason.helperRequiresReinstall",
+  helper_registration_failed: "error.reason.helperRegistrationFailed",
   helper_start_failed: "error.reason.helperStartFailed",
   proxy_restore_failed: "error.reason.proxyRestoreFailed",
   cancelled: "error.reason.superseded",

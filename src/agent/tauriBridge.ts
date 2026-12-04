@@ -92,6 +92,7 @@ import type {
   SyncIntervalMinutes,
   TunHelperInfo,
   TunHelperPrepareResult,
+  TunHelperReadiness,
   TunHelperRegistration,
   TunHelperRestartResult,
   TunHelperState,
@@ -628,6 +629,17 @@ const HELPER_REGISTRATIONS: TunHelperRegistration[] = [
   "unsupported",
 ];
 
+const HELPER_READINESS: TunHelperReadiness[] = [
+  "none",
+  "approval",
+  "install",
+  "update",
+  "restart",
+  "reinstall",
+  "unregistered",
+  "unsupported",
+];
+
 function normalizeHelperInfo(raw: {
   running_build?: unknown;
   helper_version?: unknown;
@@ -637,6 +649,7 @@ function normalizeHelperInfo(raw: {
   needs_admin_restart?: unknown;
   registration?: unknown;
   proxy_guard_registration?: unknown;
+  readiness?: unknown;
 }): TunHelperInfo {
   const state = HELPER_STATES.find((item) => item === raw.state) ?? "unknown";
   // 旧 Host 没有这个字段：按 unsupported 处理，不抛错。
@@ -645,6 +658,8 @@ function normalizeHelperInfo(raw: {
   const proxyGuardRegistration =
     HELPER_REGISTRATIONS.find((item) => item === raw.proxy_guard_registration) ??
     "unsupported";
+  // 旧 Host 没有这个字段，未知取值也当缺失：两条路径由调用方区分。
+  const readiness = HELPER_READINESS.find((item) => item === raw.readiness);
   return {
     runningBuild: typeof raw.running_build === "string" && raw.running_build ? raw.running_build : null,
     helperVersion:
@@ -656,6 +671,7 @@ function normalizeHelperInfo(raw: {
     needsAdminRestart: raw.needs_admin_restart === true,
     registration,
     proxyGuardRegistration,
+    readiness,
   };
 }
 
@@ -2557,6 +2573,8 @@ export class TauriAgentBridge implements AgentBridge {
         state?: unknown;
         needs_admin_restart?: unknown;
         registration?: unknown;
+        proxy_guard_registration?: unknown;
+        readiness?: unknown;
       }>("tun_helper_info"),
     );
   }

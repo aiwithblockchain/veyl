@@ -382,14 +382,11 @@ describe("TUN 启动成功后的界面状态", () => {
   }, 15_000);
 });
 
-describe("切到 Tun 前的后台助手预查", () => {
+describe("切到 Tun 的后台助手拒止（后端判定）", () => {
   const PROXY_DETAIL: ConfigDetail = { ...DETAIL, connect_mode: "system_proxy" };
   const PROXY_SUMMARY: ConfigSummary = { ...SUMMARY, connect_mode: "system_proxy" };
 
-  function prepare(
-    registration: "enabled" | "not_registered" | "requires_approval",
-    state: "not_running" | "file_invalid" = "not_running",
-  ) {
+  function prepare(registration: "enabled" | "not_registered" | "requires_approval" = "enabled") {
     Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
     vi.spyOn(bridge, "configList").mockResolvedValue({
       configs: [PROXY_SUMMARY],
@@ -402,17 +399,25 @@ describe("切到 Tun 前的后台助手预查", () => {
       helperVersion: "2026.11.1",
       expectedBuild: "2026.11.1",
       stale: false,
-      state,
+      state: "not_running",
       needsAdminRestart: false,
       registration,
     } as never);
-    // 切模式前的预检现在先走 prepare：返回等批准才拦切换。
-    vi.spyOn(bridge, "tunHelperPrepare").mockResolvedValue({ registration } as never);
     return {
       setMode: vi.spyOn(bridge, "configSetMode").mockResolvedValue({
         connect_mode: "tun",
       } as never),
     };
+  }
+
+  /** 停连前拒止的真实响应：没有 restored，库也没改。 */
+  function rejectSetMode(reason: string, readiness?: string) {
+    return vi.spyOn(bridge, "configSetMode").mockRejectedValue({
+      code: "PRECONDITION_FAILED",
+      message: "",
+      retryable: false,
+      details: { reason, readiness, changed: false, connected: true },
+    } as never);
   }
 
   async function openConnectionSection(): Promise<HTMLButtonElement> {
@@ -425,24 +430,18 @@ describe("切到 Tun 前的后台助手预查", () => {
     return tun;
   }
 
-  it("未获批准时弹引导，且不发起切换", async () => {
-    const { setMode } = prepare("requires_approval");
-    render(<App />);
-    const tun = await openConnectionSection();
+  /** 舞台 chip 的切换路径：失败提示只在这一条链路上出现。 */
+  async function switchFromStage() {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "接管方式，当前 Proxy 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+    fireEvent.click(await screen.findByRole("button", { name: "继续" }));
+  }
 
-    fireEvent.click(tun);
-
-    expect(
-      await screen.findByRole("dialog", { name: t("helper.title") }),
-    ).toBeTruthy();
-    // 切模式来源的引导：回来再点「Tun 模式」，不是「启动 VPN」。
-    expect(screen.getByText(/再点一次「Tun 模式」/)).toBeTruthy();
-    expect(bridge.tunHelperPrepare).toHaveBeenCalled();
-    expect(setMode).not.toHaveBeenCalled();
-  });
-
-  it("已获批准时正常切换", async () => {
-    const { setMode } = prepare("enabled");
+  it("直接调 config_set_mode，不再做前端预检", async () => {
+    const { setMode } = prepare();
+    const prepareSpy = vi.spyOn(bridge, "tunHelperPrepare");
     render(<App />);
     const tun = await openConnectionSection();
 
@@ -451,9 +450,10 @@ describe("切到 Tun 前的后台助手预查", () => {
     await waitFor(() =>
       expect(setMode).toHaveBeenCalledWith({ configId: CONFIG_ID, mode: "tun" }),
     );
+    expect(prepareSpy).not.toHaveBeenCalled();
   });
 
-  it("未注册时切换照常发起：只有等批准才拦", async () => {
+  it("未注册时照常切换：不再被前端预检拦下", async () => {
     const { setMode } = prepare("not_registered");
     render(<App />);
     const tun = await openConnectionSection();
@@ -466,37 +466,10 @@ describe("切到 Tun 前的后台助手预查", () => {
     expect(screen.queryByRole("dialog", { name: t("helper.title") })).toBeNull();
   });
 
-  it("文件校验失败时不弹引导，照常切换", async () => {
-    const { setMode } = prepare("requires_approval", "file_invalid");
-    render(<App />);
-    const tun = await openConnectionSection();
-
-    fireEvent.click(tun);
-
-    await waitFor(() =>
-      expect(setMode).toHaveBeenCalledWith({ configId: CONFIG_ID, mode: "tun" }),
-    );
-    expect(screen.queryByRole("dialog", { name: t("helper.title") })).toBeNull();
-  });
-
-  /** 舞台 chip 的切换路径：失败提示只在这一条链路上出现。 */
-  async function switchFromStage() {
-    fireEvent.click(
-      await screen.findByRole("button", { name: "接管方式，当前 Proxy 模式" }),
-    );
-    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
-    fireEvent.click(await screen.findByRole("button", { name: "继续" }));
-  }
-
   it("configSetMode 被系统拒绝时弹引导，不显示红色失败", async () => {
-    prepare("enabled");
+    prepare();
     rememberPlatform(bridge, "macos");
-    vi.spyOn(bridge, "configSetMode").mockRejectedValue({
-      code: "tun_denied",
-      message: "",
-      retryable: false,
-      details: { reason: "tun_denied", restored: true, connected: true },
-    });
+    rejectSetMode("tun_denied");
     render(<App />);
     await switchFromStage();
 
@@ -506,31 +479,10 @@ describe("切到 Tun 前的后台助手预查", () => {
     expect(screen.queryByText(/没能切换到/)).toBeNull();
   });
 
-  it("旧 Host 没有 prepare 命令时回退到只读预检", async () => {
-    const { setMode } = prepare("requires_approval");
-    vi.spyOn(bridge, "tunHelperPrepare").mockRejectedValue(
-      new Error("Command tun_helper_prepare not found"),
-    );
-    render(<App />);
-    const tun = await openConnectionSection();
-
-    fireEvent.click(tun);
-
-    expect(
-      await screen.findByRole("dialog", { name: t("helper.title") }),
-    ).toBeTruthy();
-    expect(setMode).not.toHaveBeenCalled();
-  });
-
   it("configSetMode 返回 helper_requires_approval 时转引导", async () => {
-    prepare("enabled");
+    prepare();
     rememberPlatform(bridge, "macos");
-    vi.spyOn(bridge, "configSetMode").mockRejectedValue({
-      code: "PRECONDITION_FAILED",
-      message: "",
-      retryable: false,
-      details: { reason: "helper_requires_approval", restored: true, connected: true },
-    });
+    rejectSetMode("helper_requires_approval", "approval");
     render(<App />);
     await switchFromStage();
 
@@ -541,7 +493,7 @@ describe("切到 Tun 前的后台助手预查", () => {
   });
 
   it("configSetMode 返回 helper_missing 且确在等批准时转引导", async () => {
-    prepare("enabled");
+    prepare();
     rememberPlatform(bridge, "macos");
     vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
       runningBuild: null,
@@ -552,12 +504,7 @@ describe("切到 Tun 前的后台助手预查", () => {
       needsAdminRestart: false,
       registration: "requires_approval",
     } as never);
-    vi.spyOn(bridge, "configSetMode").mockRejectedValue({
-      code: "helper_missing",
-      message: "",
-      retryable: false,
-      details: { reason: "helper_missing", restored: true, connected: true },
-    });
+    rejectSetMode("helper_missing");
     render(<App />);
     await switchFromStage();
 
@@ -566,33 +513,36 @@ describe("切到 Tun 前的后台助手预查", () => {
     ).toBeTruthy();
   });
 
-  it("Windows：prepare 为 unsupported 且服务未安装时先弹引导、不切模式", async () => {
-    prepare("enabled");
-    rememberPlatform(bridge, "windows");
-    vi.spyOn(bridge, "tunHelperPrepare").mockResolvedValue({
-      registration: "unsupported",
-    } as never);
-    vi.spyOn(bridge, "osPlatform").mockResolvedValue("windows");
-    vi.spyOn(bridge, "tunServiceStatus").mockResolvedValue({
-      installed: false,
-      running: false,
-      stale: false,
-    } as never);
-    const setMode = vi.spyOn(bridge, "configSetMode").mockResolvedValue({
-      connect_mode: "tun",
-    } as never);
-
+  it.each([
+    [
+      "helper_requires_reinstall",
+      "reinstall",
+      "后台组件文件校验失败，只能重新安装 Veyl。",
+    ],
+    [
+      "helper_registration_failed",
+      "unregistered",
+      "后台组件没能注册，可能需要重新安装 Veyl。",
+    ],
+  ])("%s：chip 显示原因文案，不弹引导、不重试、不闪恢复中", async (reason, readiness, text) => {
+    prepare();
+    rememberPlatform(bridge, "macos");
+    const setMode = rejectSetMode(reason, readiness);
+    const start = vi.spyOn(bridge, "runtimeStart").mockResolvedValue(startResult());
     render(<App />);
+    // 舞台 chip 路径不读实际模式，只在 restored===null 时优先播 message。
     await switchFromStage();
 
-    expect(
-      await screen.findByRole("dialog", { name: t("helper.win.title") }),
-    ).toBeTruthy();
-    expect(setMode).not.toHaveBeenCalled();
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.queryByText(/没能切换到/)).toBeNull();
+    expect(screen.queryByText("正在恢复…")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: t("helper.title") })).toBeNull();
+    expect(setMode).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("configSetMode 被系统拒绝且连接已断开时：引导照弹，失败提示也在", async () => {
-    prepare("enabled");
+    prepare();
     rememberPlatform(bridge, "macos");
     vi.spyOn(bridge, "configSetMode").mockRejectedValue({
       code: "tun_denied",
@@ -611,15 +561,22 @@ describe("切到 Tun 前的后台助手预查", () => {
   });
 
   it("装好后台服务后按来源重试切换模式，而不是重连", async () => {
-    prepare("enabled");
+    prepare();
     // Windows 引导：主按钮是安装服务，装好后触发 onInstalled。
     rememberPlatform(bridge, "windows");
-    vi.spyOn(bridge, "tunHelperPrepare")
-      .mockResolvedValueOnce({ registration: "requires_approval" } as never)
-      .mockResolvedValue({ registration: "enabled" } as never);
-    const setMode = vi.spyOn(bridge, "configSetMode").mockResolvedValue({
-      connect_mode: "tun",
-    } as never);
+    vi.spyOn(bridge, "configSetMode")
+      .mockRejectedValueOnce({
+        code: "PRECONDITION_FAILED",
+        message: "",
+        retryable: false,
+        details: {
+          reason: "helper_requires_approval",
+          readiness: "approval",
+          changed: false,
+          connected: true,
+        },
+      } as never)
+      .mockResolvedValue({ connect_mode: "tun" } as never);
     const start = vi.spyOn(bridge, "runtimeStart").mockResolvedValue(startResult());
     vi.spyOn(bridge, "installTunService").mockResolvedValue({
       ok: true,
@@ -629,18 +586,23 @@ describe("切到 Tun 前的后台助手预查", () => {
     } as never);
 
     render(<App />);
-    await switchFromStage();
+    const tun = await openConnectionSection();
+    fireEvent.click(tun);
     fireEvent.click(
       await screen.findByRole("button", { name: t("helper.win.install") }),
     );
 
     await waitFor(() =>
-      expect(setMode).toHaveBeenCalledWith({ configId: CONFIG_ID, mode: "tun" }),
+      expect(bridge.configSetMode).toHaveBeenCalledTimes(2),
     );
+    expect(bridge.configSetMode).toHaveBeenLastCalledWith({
+      configId: CONFIG_ID,
+      mode: "tun",
+    });
     expect(start).not.toHaveBeenCalled();
   });
 
-  /** 启动预查用的是保存为 Tun 的配置，与切模式用例分开。 */
+  /** 启动用保存为 Tun 的配置：即使注册态是等批准也不再预查。 */
   function prepareStartup(registration: "not_registered" | "requires_approval") {
     Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
     vi.spyOn(bridge, "configList").mockResolvedValue({
@@ -660,26 +622,15 @@ describe("切到 Tun 前的后台助手预查", () => {
     } as never);
   }
 
-  it("启动预查：未注册不弹引导", async () => {
-    const helper = prepareStartup("not_registered");
+  it("启动不再预查：保存为 Tun 且等批准也不弹引导", async () => {
+    prepareStartup("requires_approval");
     render(<App />);
-
-    await waitFor(() => expect(helper).toHaveBeenCalled());
-    // 预查是异步收尾：再让出一拍，确认没有迟到的弹层。
+    await screen.findByRole("button", { name: "连接节点" });
+    // 启动是异步收尾：再让出一拍，确认没有迟到的弹层。
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(screen.queryByRole("dialog", { name: t("helper.title") })).toBeNull();
-  });
-
-  it("启动预查：等批准时弹引导", async () => {
-    prepareStartup("requires_approval");
-    render(<App />);
-    expect(
-      await screen.findByRole("dialog", { name: t("helper.title") }),
-    ).toBeTruthy();
-    // 连接来源：文案仍是「再点一次启动 VPN」。
-    expect(screen.getByText(/再点一次「启动 VPN」/)).toBeTruthy();
   });
 });
 

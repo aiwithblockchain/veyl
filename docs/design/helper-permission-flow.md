@@ -1,7 +1,8 @@
 # 后台助手（TUN helper）权限：状态、入口与收敛模型
 
 > 日期：2026-12-04。状态：**只读梳理，不改代码、不改契约**。以当前工作区代码为准，不采信旧文档的二手描述。
-> 2026-12-04：阶段 1a 已落地——`readiness` 成为唯一判定、后端不再打开系统设置、`config_set_mode` 停连前按 readiness 三种拒止；下文 §0 的「5 份判定」与部分行号为梳理时快照，与实现冲突处以代码与 `commands.md` 为准。
+> 2026-12-04：阶段 1a 已落地——`readiness` 成为唯一判定、后端不再打开系统设置、`config_set_mode` 停连前按 readiness 三种拒止；阶段 1b：`runtime_start`（AI `VpnConnect` 共用实现）在目标 Tun 时于停旧连接之前做同一预检。下文 §0 的「5 份判定」与部分行号为梳理时快照，与实现冲突处以代码与 `commands.md` 为准。
+> 2026-12-04：阶段 2a 已落地——删除启动模态（启动不再预查、不弹任何后台助手引导）与前端切模式预检（`tunHelperNeedsApproval`），切模式直接调 `config_set_mode` 由后端拒止；§3.1 与 §4.1 第 1 条的「现状」已过时，保留作历史。
 > 触发背景：保存的模式是 Tun、助手处于 `requires_approval` 时，用户一启动就看到「回来再点一次 Start VPN」的模态——他在启动时并没有发起任何连接。这说明整条权限链路是分批加出来的，入口、判定、文案与重试各自为政。
 
 ---
@@ -103,6 +104,8 @@ Windows 没有 SMAppService 注册态，`registration` 恒为 `unsupported`；AI
 
 ### 3.1 启动（保存的模式是 Tun、助手等批准）
 
+> 已过时（阶段 2a 删除启动模态）：以下为梳理时快照；当前启动不做预查、不弹层。
+
 1. App 首次拿到 `activeConfig`，`startupHelperCheckedRef` 防重入（`App.tsx:703-708`）。
 2. 读 `tun_helper_info`；`requires_approval` 且非 `file_invalid` → `setHelperGuideSource("connect")` + 弹层（`App.tsx:712-716`）。
 3. 用户此刻没有发起连接，但看到的是「允许后回到这里，再点一次启动 VPN」。
@@ -148,6 +151,7 @@ Windows 没有 SMAppService 注册态，`registration` 恒为 `unsupported`；AI
 ### 4.1 必须改
 
 1. **启动预查在用户没有任何动作时弹模态，且文案是「连接失败」的文案** — `src/App.tsx:700-722`、`src/i18n/zh.ts:865-866`
+   - **已修（阶段 2a，删除启动模态）。以下为梳理时现状。**
    - 场景：保存的模式是 Tun、助手等批准，用户打开 App 只是想去看看控制台——先被一个模态拦住，内容却要求他「回来再点一次启动 VPN」，而他还没点过。
    - 与产品目标「用户只操作一次」冲突；也与「引导应该由动作触发」的其余三条路径不一致。
    - 建议：删除启动模态（首次 Connect / 切模式 / AI 动作各自触发），或改成连接页上的非模态行内提示。

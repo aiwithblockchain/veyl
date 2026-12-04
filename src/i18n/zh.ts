@@ -1849,6 +1849,8 @@ export const zh = {
   "error.reason.insecureProfileOrigin": "导出地址不安全，已拒绝。",
   "error.reason.mobileTokenCorrupt": "导出凭据已损坏，重新生成一次。",
   "error.reason.helperMissing": "安装后台助手失败，可以再试一次。",
+  "error.reason.helperRequiresReinstall": "后台组件文件校验失败，只能重新安装 Veyl。",
+  "error.reason.helperRegistrationFailed": "后台组件没能注册，可能需要重新安装 Veyl。",
   "error.reason.helperFileInvalid":
     "后台组件文件不可用，请重新安装 Veyl。代理模式与直连仍可用。",
   "error.reason.helperBusy": "后台组件正在准备，稍后再试。",

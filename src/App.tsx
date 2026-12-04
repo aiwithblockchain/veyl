@@ -697,29 +697,7 @@ export default function App() {
     import.meta.env.VITE_MOCK === "1" || bridge.mode === "mock",
     runtimeAuthorityRef.current,
   );
-  // 启动预查：保存的模式已经是 Tun 时，只在「等批准」时弹一次授权引导。
-  // 未注册（not_registered / not_found）与 unsupported 都不拦：还没到可批准那一步，
-  // 注册在连接路径里完成；命令不存在或读取失败同样静默跳过。
-  const startupHelperCheckedRef = useRef(false);
-  useEffect(() => {
-    if (startupHelperCheckedRef.current) return;
-    const mode = vpn.activeConfig?.connect_mode;
-    if (!mode) return;
-    startupHelperCheckedRef.current = true;
-    if (mode !== "tun") return;
-    void (async () => {
-      try {
-        const info = await bridge.tunHelperInfo();
-        // 文件校验失败只能重装：去系统设置批准也修不好，不弹也不会拦。
-        if (info.registration === "requires_approval" && info.state !== "file_invalid") {
-          setHelperGuideSource("connect");
-          setHelperGuideOpen(true);
-        }
-      } catch {
-        // 预查失败不打扰用户。
-      }
-    })();
-  }, [vpn.activeConfig?.connect_mode, bridge]);
+  // 启动不再预查后台助手：保存为 Tun 也不弹任何引导，等用户真正连接或切模式时由后端判定。
   // 就绪的服务器静默进全局池：详情页不再有连接入口，没人取凭据了。
   useServerNodePooling({
     servers: myServers.servers,
@@ -2059,40 +2037,8 @@ export default function App() {
     }
   };
 
-  /** 切到 Tun 前的注册预检：先 prepare（只注册、不开系统设置），
-   *  返回 `requires_approval` 就直接弹引导、不切模式；旧 Host 退回只读预检。
-   *  `unsupported` 不能在这里放行：Windows 恒返回它，要继续落到
-   *  `helperAwaitingApproval` 按平台查（Windows 查服务是否安装/运行）。
-   *  其它状态（enabled / not_registered）照常切换：还没到可批准那一步。 */
-  const tunHelperNeedsApproval = async (): Promise<boolean> => {
-    if (bridge.tunHelperPrepare) {
-      try {
-        const { registration } = await bridge.tunHelperPrepare();
-        if (registration === "requires_approval") {
-          // 文件校验失败只能重装：去系统设置批准也修不好，照常切换。
-          try {
-            const info = await bridge.tunHelperInfo();
-            if (info.state === "file_invalid") return false;
-          } catch {
-            // 读不到状态：仍按等批准处理，别把引导丢掉。
-          }
-          openHelperGuide("mode");
-          return true;
-        }
-        // Windows 的 prepare 恒为 unsupported，要继续查服务状态；macOS 的
-        // unsupported 落到下面也会得到 false，照常切换。
-        if (registration !== "unsupported") return false;
-      } catch {
-        // 命令不存在（旧 Host）或调用失败：退回下面的只读预检。
-      }
-    }
-    if (await helperAwaitingApproval(bridge)) {
-      openHelperGuide("mode");
-      return true;
-    }
-    return false;
-  };
-
+  /** 切模式不再做前端预检：直接调 config_set_mode，由后端在停连前按 readiness 拒止，
+   *  失败原因走下面的分支。 */
   const handleSetConnectMode = async (
     mode: ConfigConnectMode,
     options?: { onRestoring?: () => void },
@@ -2112,15 +2058,6 @@ export default function App() {
         message: translate("app.needConfig"),
       };
     }
-    if (mode === "tun" && (await tunHelperNeedsApproval())) {
-      // 已经弹了授权引导、模式没动：用户处理完之前不算切换失败。
-      return {
-        ok: true,
-        pending: true,
-        restored: true,
-        actualMode: config.connect_mode,
-      };
-    }
     try {
       await bridge.configSetMode({ configId: config.config_id, mode });
       vpn.reload();
@@ -2133,8 +2070,8 @@ export default function App() {
           : undefined;
       const restoredRaw = bridgeError.details?.restored;
       const restored = typeof restoredRaw === "boolean" ? restoredRaw : null;
-      // 只有可能已回滚时才显示「正在恢复…」；回滚失败没有恢复过程。
-      if (restored !== false) options?.onRestoring?.();
+      // 只有可能已回滚时才显示「正在恢复…」；停连前拒止与回滚失败都没有恢复过程。
+      if (restored === true) options?.onRestoring?.();
       let actualMode: ConfigConnectMode | null = null;
       try {
         actualMode = (await bridge.configDetail(config.config_id)).connect_mode;

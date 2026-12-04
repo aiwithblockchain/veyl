@@ -1940,6 +1940,10 @@ export const en: Record<MessageKey, string> = {
   "error.reason.insecureProfileOrigin": "That export address isn't secure, so it was refused.",
   "error.reason.mobileTokenCorrupt": "The export credential is corrupt. Regenerate it.",
   "error.reason.helperMissing": "Couldn't install the background helper. Try again.",
+  "error.reason.helperRequiresReinstall":
+    "The background component failed its file check, so Veyl needs to be reinstalled.",
+  "error.reason.helperRegistrationFailed":
+    "The background component couldn't register. Veyl may need to be reinstalled.",
   "error.reason.helperFileInvalid":
     "The background helper files are unusable. Reinstall Veyl. Proxy mode and direct connections still work.",
   "error.reason.helperBusy": "The background helper is getting ready. Try again in a moment.",
