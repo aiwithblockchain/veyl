@@ -66,6 +66,7 @@
 | A2 | A2-1 | 撤销 / 进程死亡 / 通知 / 飞行模式 | 2 天 |
 | A2 | A2-2 | Private DNS / IPv6 / 兼容矩阵 | 1–2 天 |
 | A2 | A2-3 | 打包、签名、GPL、内测分发 | 2 天 |
+| A2 | A2-4 | 系统常驻 VPN（always-on） | 1 天 |
 | A3 | A3-1 | 商店政策与材料（按需） | 待定 |
 
 > 时间按「一个实现会话 + 一轮评审」估算；不含评审返工与真机等待。
@@ -480,6 +481,23 @@
 - 内测 APK 分发说明。
 
 **验收**：可分发的 APK；安装后连接/断开/热切/测速通过。
+
+### A2-4：系统常驻 VPN（always-on）
+
+**文件**：
+
+- 新增 `.../TunnelConfigStore.kt`（Keystore AES-GCM 保存装配配置与 profileId）
+- 修改 `.../VeylVpnService.kt`（空 Intent / `VpnService` action 恢复、失败保留服务）
+- 修改 `.../VeylTunnelPlugin.kt`（连接时保存、删除配置时清理密文）
+- 修改 `.../build.rs`（`SUPPORTS_ALWAYS_ON=true`）
+- 修改 `client/Android/src-tauri/gen/android/.../MainActivity.kt`（uiMode 变化后重算 edge-to-edge）
+- 修改 `SettingsPage.tsx` / `zh.ts` / `android-ui.md` / `android-technical.md`（支持说明与已知行为）
+
+**机制**：手动连接后把装配 JSON 与 profileId 加密落盘；系统拉起时 Kotlin 后台解密并复用同一启动流程，不依赖 Activity 与 Rust core；恢复失败保留服务与错误通知（lockdown 可见）；删除配置时按 profileId 清理密文。
+
+**已知行为**：恢复线程已进入启动流程后手动连接会被忽略（窄窗口，非 bug）；热切换不回写密文，重启后恢复的是上次连接时的节点；配置过期需打开 App 刷新。
+
+**验收（2026-12-04 真机，SM-F711U1 / Android 15）**：系统设置开启「始终开启 VPN」→ `adb reboot` → 开机后自动恢复（日志 `always-on restore starting with persisted config` → `connected`，`ip rule` 存在 tun0 规则）；未连接时选择节点提示「已选择 X，下次连接生效」；明暗切换导航栏跟随。真机：用户执行。
 
 ---
 
