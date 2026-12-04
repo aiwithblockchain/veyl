@@ -1,55 +1,71 @@
 # 文档索引
 
-> 最后整理：2026-11-03
-> **先看这里，再看具体文档。** 标「存档」的不要照着实现。
+> 文档按**功能模块**组织。每个模块目录最终只有三份常驻文档：
+> `requirements.md`（要什么）、`design.md`（怎么做）、`flows.md`（用户怎么走）。
+> 模块目录目前是空骨架，正文在 P2 逐模块重写，状态均为「P2 待重写」。
+> 本次重组的进度与范围见 [docs-reorg-task.md](docs-reorg-task.md)。
 
 ---
 
-## 现行文档（以此为准）
+## 模块文档
 
-| 文档 | 讲什么 | 什么时候读 |
-|---|---|---|
-| `status.md` | **当前工作进展**：已完成、未完成、阻塞 | 想确认「还剩什么」时先看这里 |
-| `implementation-plan.md` | 分几批做、谁做、里程碑 | **开工前必读** |
-| `v2-plan.md` | V1 明确推迟到 V2 的功能与约束（AI 代操作、自动更新等） | 规划 V2 或判断某功能该不该现在做 |
-| `notes/pending-topics.md` | 记下来但还没讨论的话题 | 有空时挑一个开聊 |
-| `design/ai-docs-management.md` | 「问 AI」入口清单、AI 要讲的产品功能、三份 AI 文档的管理与版本（**梳理稿，待讨论**） | 讨论 AI 提示词与 FAQ 时 |
-| `design/i18n.md` | 界面与 AI 对话的中英文切换（**任务书，待实现**） | 做语言切换时 |
-| `design/ai-prompt-loading.md` | 系统提示词与内容文档的加载方式、会话流程（**任务书，待实现**） | 改 AI 提示词加载或会话入口时 |
-| `user-segments.md` | 四类用户怎么定义、怎么判定 | 任何涉及「面向谁」的判断 |
-| `user-flows.md` | 首次启动、提问、配置确认、DNS 策略 | 做流程 |
-| `configs-and-nav.md` | activity bar、左栏配置列表、配置模型 | 做导航与数据模型 |
-| `center-panel.md` | 中间区域三段骨架与块词汇表 | 做中间区域 |
-| `config-execution.md` | 确认之后怎么执行、节点从哪来 | 做连接与节点导入 |
-| `capabilities.md` | 能力清单与分类（AI 提示词的同源依据） | 做任何后台能力 |
-| `issue-management.md` | 问题管理模块 | 做诊断与失败处理 |
-| `tun-mode.md` | TUN 配置差异、特权助手、内网排除 | 做二级用户路径 |
-| `upgrade.md` | APP 与资源的升级 | 做发布 |
-| `provider-integration.md` | 第三方服务商接入（后期） | 接服务商时 |
-| `contracts/*.md` | 命令 / 事件 / 运行时 / 工具 / 分类契约 | 改接口时 |
-| `issues/tweetpilot-resource-version-gap.md` | 外部项目的参考问题单 | 做资源版本管理时 |
-| `review-checklist.md` | 每批的验收门禁与专项检查 | 提交前自检、交叉 review |
+| 模块 | 目录 | 覆盖范围 | 状态 |
+|---|---|---|---|
+| 对话与 AI | `design/ai-chat/` | 右栏对话、AI 工具、提示词与内容文档、BYOK / 多 Provider、AI 编排协议 | P2 待重写 |
+| 配置与连接 | `design/config-connection/` | 配置列表与导航、新建/切换配置、Proxy / TUN 连接状态机、分流、中间控制台与块词汇表 | P2 待重写 |
+| 节点 | `design/nodes/` | 客户端视角的节点池、节点组、导入/编辑/移除、测速、刷新、诊断入口 | P2 待重写 |
+| 我的服务器 | `design/my-servers/` | 买机向导、服务器列表/详情、DO 自带账号、生命周期与销毁、移动端导出、目标机 agent | P2 待重写 |
+| 账户与支付 | `design/account-payment/` | 登录、余额与订阅、Stripe、流量计费、账单 | P2 待重写 |
+| 设置 | `design/settings/` | 设置信息架构、连接设置、高级设置 | P2 待重写 |
+| 平台与运行时 | `design/platform-runtime/` | TUN（macOS / Windows）、特权助手、自动升级、i18n、构建发布、运维平台 | P2 待重写 |
+| 客户端 | `design/client-apps/` | pc / Android / iOS 三端：订阅导入、远程配置、连接；与桌面端的边界与分发 | P2 待重写 |
 
-## 存档文档（不要照着实现）
+**边界约定**：中间控制台按区域所有权切——区域本身、块词汇表、兜底渲染归「配置与连接」；AI 如何产出布局归「对话与 AI」。块词汇表只维护一份。
 
-| 文档 | 为什么存档 |
+## 全局文档（根目录）
+
+| 文档 | 讲什么 |
 |---|---|
-| `ui-redesign-spec.md` | 核心假设反了：它认为中间是对话、连接在右栏。现行是中间控制台、右栏对话 |
-| `phase-1-5-requirements.md` §9 | 右栏状态面板已作废，主按钮与节点切换已挪到中间。其余章节仍有效 |
-| `phase-1-requirements.md` | 早期界面布局已取代；后端需求条目仍有参考价值 |
-| `phase-1-technical-design.md` | 同上；进程边界与运行时设计仍有效 |
-| `acceptance-p1*.md` / `smoke-p1-macos.md` | P1 阶段的验收记录，历史材料 |
+| [architecture.md](architecture.md) | 全局架构与进程边界 |
+| [data-model.md](data-model.md) | 数据模型 |
+| [requirements.md](requirements.md) | 全局需求入口 |
+| [user-segments.md](user-segments.md) | 用户分层与判断基准 |
+| [capabilities.md](capabilities.md) | 能力清单与分类（AI 提示词的同源依据） |
+| [status.md](status.md) | 当前工作进展 |
+| [implementation-plan.md](implementation-plan.md) | 实现规划与里程碑 |
+| [v2-plan.md](v2-plan.md) | 推迟到 V2 的功能与约束 |
+| [issue-management.md](issue-management.md) | 问题管理模块 |
+| [provider-integration.md](provider-integration.md) | 第三方服务商接入 |
+| [free-airport-assessment.md](free-airport-assessment.md) | 免费机场接入评估 |
+| [review-checklist.md](review-checklist.md) | 提交前的验收门禁 |
 
-## 已改名
+## 契约
 
-| 旧 | 新 |
+`docs/contracts/` 是已冻结的接口契约：命令、事件、工具、运行时、分流、目录、TUN 后端。它们与代码里的 `contract_version` 常量、`scripts/test/contracts.sh` 绑定。**不要为了适配实现去改契约**；契约需要变更时先报架构师。
+
+## 测试与验收
+
+| 位置 | 内容 |
 |---|---|
-| `docs/panels.md` | `docs/configs-and-nav.md` |
+| `docs/testing/` | 真机验收手册（登录支付、免费节点、TUN、agent 真机清单等） |
+| `docs/test-cases/` | 分模块测试用例与执行记录 |
+| [test-plan.md](test-plan.md) | P1 测试计划 |
+| [acceptance-p1.md](acceptance-p1.md) | P1 验收用例 |
+| [acceptance-p1-report.md](acceptance-p1-report.md) | P1 验收执行记录 |
+| [acceptance-ui-refactor.md](acceptance-ui-refactor.md) | UI 重构真机验收手册 |
+| [real-device-walkthrough.md](real-device-walkthrough.md) | macOS 系统代理真机走查 |
+| [smoke-p1-macos.md](smoke-p1-macos.md) | P1 macOS 集成冒烟报告 |
 
----
+## 旧文档（legacy）
 
-## 三条容易踩的旧说法
+原 `docs/design/` 全部文档、根目录的任务书与旧设计文档、`agent/docs/` 的设计与评审记录，已整体移到 `docs/legacy/`：
 
-1. **「中间是对话，右栏是状态面板」** —— 反了。中间是控制台，右栏是对话。
-2. **「连接按钮在右栏」** —— 已在中间顶部。
-3. **「客户端消费 bootstrap.json」** —— 客户端消费的是 `veyl_seed.json`（只含节点），`bootstrap.json` 只是我们的上游来源。
+- `legacy/design/` — 原设计文档与原型（含 `prototype/`、`runtime-upgrade/`）
+- `legacy/root/` — 原根目录的阶段性设计、任务书、交接文档
+- `legacy/agent/` — agent 设计素材；`legacy/agent/reviews/` 为评审记录
+
+**这些只用于考古，不要照着实现。** 事实来源是代码和 `contracts/`；模块文档落地后 legacy 会统一清理。
+
+## 任务文档
+
+[docs-reorg-task.md](docs-reorg-task.md) — 本次文档重组的模块切分、归属、阶段与进度；全部完成并清理 legacy 后删除。
