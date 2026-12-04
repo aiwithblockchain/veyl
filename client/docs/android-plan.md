@@ -497,7 +497,7 @@
 
 **已知行为**：恢复线程已进入启动流程后手动连接会被忽略（窄窗口，非 bug）；热切换不回写密文，重启后恢复的是上次连接时的节点；配置过期需打开 App 刷新。
 
-**验收（2026-12-04 真机，SM-F711U1 / Android 15）**：系统设置开启「始终开启 VPN」→ `adb reboot` → 开机后自动恢复（日志 `always-on restore starting with persisted config` → `connected`，`ip rule` 存在 tun0 规则）；未连接时选择节点提示「已选择 X，下次连接生效」；明暗切换导航栏跟随。真机：用户执行。
+**验收（2026-12-04 真机，SM-F711U1 / Android 15）**：系统设置开启「始终开启 VPN」→ `adb reboot` → 开机后自动恢复（日志 `always-on restore starting with persisted config` → `connected`，`ip rule` 存在 tun0 规则）；未连接时选择节点提示「已选择 X，下次连接生效」；明暗切换导航栏跟随。
 
 ---
 

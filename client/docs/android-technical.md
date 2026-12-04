@@ -662,7 +662,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 | Private DNS | ✅ 关 / 自动 / 开启三档走查：hostname 档系统 DoT 探测在底层失败，隧道内解析不受影响 | 未测 | 未测 |
 | 底层 IPv6（无） | ✅ ULA 地址 + `::/0`（策略表 1072），断开无残留 | 未测 | 未测 |
 | 底层 IPv6（有） | 未测 | 未测 | 未测 |
-| 空 Intent / always-on 拉起 | 已实现（A2-4），待真机 | 未测 | 未测 |
+| 空 Intent / always-on 拉起 | ✅ 已走查（记录见 android-plan A2-4） | 未测 | 未测 |
 
 ---
 
@@ -702,7 +702,7 @@ A0 于 2026-12-04 收口：真机 SM-F711U1 上 TUN 建立、出站走 shadowsoc
 | 12 | 进程死亡 / 划掉任务 / OEM 清理 | 推迟 **A1-2 / A2-1**。 |
 | 13 | GPL-3.0 分发合规 | 发版前（A2-3）。 |
 | 14 | applicationId / 应用名 / 图标 | **已定**：`xyz.dessage.veyl.android`、`veyl`、粉色 blob 图标（源自 iOS AppIcon）。 |
-| 15 | Always-on VPN / Lockdown | 已完成 **A2-4**（系统设置支持，真机待验）。 |
+| 15 | Always-on VPN / Lockdown | 已完成 **A2-4**（系统设置支持；Android 15 开机恢复已走查，记录见 android-plan A2-4；lockdown 行为未单独走查）。 |
 | 16 | Google Play VPN 政策 / 国内商店 | 推迟 **A3**。 |
 | 17 | 真机型号与版本矩阵 | 已有 SM-F711U1（Android 15）；完整矩阵在 **A2-2**。 |
 | 18 | 返回键 / 预测性返回 / insets | **A1-4/A1-5**；A1-4 已用 history 在浏览器模拟，真机验证在 A1-5。 |
