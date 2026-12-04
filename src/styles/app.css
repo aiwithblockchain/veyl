@@ -9218,11 +9218,10 @@ details[open] > .settings-fold__summary::before {
 }
 
 /* 右列详情：① 先下载 → ② 再导入，编号与物理顺序一致。 */
-/* 右列详情：与左列之间有一条竖线，标题和列表首行同高。 */
+/* 右列详情：左列的描边盒即两栏边界，这里不再叠第二条竖线。 */
 .mobile-export__panel {
   min-width: 0;
-  padding: 0 0 0 28px;
-  border-left: 1px solid var(--hair);
+  padding: 0;
   container-type: inline-size;
 }
 
@@ -9488,8 +9487,6 @@ details[open] > .settings-fold__summary::before {
 
   .mobile-export__panel {
     margin-top: 20px;
-    padding-left: 0;
-    border-left: 0;
   }
 }
 

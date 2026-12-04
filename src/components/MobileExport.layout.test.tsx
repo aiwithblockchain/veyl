@@ -74,9 +74,10 @@ describe("在其它设备上使用：中间页版式", () => {
       ".mobile-export__panel",
       "min-width: 0",
       "container-type: inline-size",
-      "padding: 0 0 0 28px",
-      "border-left: 1px solid var(--hair)",
     );
+    // 两栏边界由左列描边盒承担：详情列不再画第二条竖线。
+    expect(rule(".mobile-export__panel")).not.toContain("border-left");
+    expect(rule(".mobile-export__panel")).not.toContain("padding-left");
     expect(rule(".mobile-export__panel")).not.toContain("flex:");
     expectDecls(".mobile-export__app-title", "font-size: 20px", "font-weight: 600");
   });
