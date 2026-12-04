@@ -20,7 +20,7 @@
 
 **状态**：已实现（2026-12），见 `docs/design/platform-runtime/design.md`「语言」；本条目待删除。两套提示词文件已建立占位（`product.md`、`faq.md`），`system.md` 待 `first-run.md` 退役时一并建。
 
-**边界**：切换后已存在的会话是否跟着换语言、还是新会话才生效，实施前要先定（`i18n.md` §6 Q1）。
+**边界（已定）**：切换语言后已存在的会话保持创建时的语言，新会话按新语言；见 `docs/design/platform-runtime/design.md`「语言」与 `docs/design/ai-chat/design.md`「提示词与内容文档」。
 
 ## 3. 计费与流量：在途工作
 
