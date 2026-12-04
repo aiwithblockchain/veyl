@@ -1,0 +1,11 @@
+{
+    "version":  "1.0.4",
+    "notes":  "veyl-cli 1.0.4（Windows 轻量客户端，未签名构建）。\r\n\r\n## 下载\r\n\r\n- 推荐：`veyl-cli-1.0.4-x64-setup.zip`（内含 `veyl-cli_1.0.4_x64-setup.exe`）\r\n- 直接下载：`veyl-cli_1.0.4_x64-setup.exe`\r\n- 校验：`veyl-cli-1.0.4-SHA256SUMS.txt`（zip 与 exe 的 SHA-256）\r\n\r\n## 安装\r\n\r\n1. 解压 zip（或直接运行 exe）。\r\n2. 运行安装程序；按当前用户安装，装文件不弹 UAC。\r\n3. 安装结束时会请求一次管理员权限，用于安装「接管全部流量（Tun）」所需的后台服务；选择「是」即可。取消授权不影响安装本身，只是 Tun 暂不可用，重跑安装器可补装。\r\n\r\n## 功能\r\n\r\n- 导入订阅链接或配置文件；Tun / Proxy 两种接管方式，智能 / 全局流量范围。\r\n- 与主客户端共存：独立的服务名、管道与数据目录，互不影响。\r\n- 崩溃兜底：Proxy 模式下进程异常退出会自动还原系统代理；Tun 模式下服务端检测到客户端退出会自动拆除隧道、还原路由。\r\n- 连接中重启机器：服务随系统启动，下次连接自动重建虚拟网卡。\r\n\r\n## 注意\r\n\r\n- 本版本未做代码签名，Windows SmartScreen 可能提示「未知发布者」；请先核对 SHA-256，再选择「仍要运行」。\r\n- 卸载通过 Windows「应用」进行，会请求一次管理员权限，并同时清理后台服务与 `%ProgramData%\\veyl-cli` 数据目录。\r\n- 本版本起支持自动更新：应用内会检查、下载并安装新版本；也可以从官网或 GitHub Releases 手动下载覆盖安装。\r\n- macOS 版通过应用内自动更新分发。\r\n",
+    "pub_date":  "2026-12-04T11:25:24Z",
+    "platforms":  {
+                      "windows-x86_64":  {
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ2sxT0pHMkdUa1NCNGlGNy9Ec1ZjWHc0TjBzeGZ4azlWcHYwcHJrM2Uvd0dvaHJTLzhIS0dBemw5TVpTVVZScm5XRW15aHlVNnN2cFNyOWlUa1ZCQndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzgzMjQ2CWZpbGU6dmV5bC1jbGlfMS4wLjRfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjEuMC40CjJLazluYzVWaWJtVW5ZTk1iVSs2bDNFSnVYdHFYbXpOQlIzVDRPMWtUaDl6bEM5ZHNEV2t4azNrMGRmWTRCSXdJY20zVnZWVUY2M1NPSUttci8vL0RnPT0K",
+                                             "url":  "https://github.com/aiwithblockchain/veyl/releases/download/veyl-cli-v1.0.4/veyl-cli_1.0.4_x64-setup.exe"
+                                         }
+                  }
+}
