@@ -218,4 +218,4 @@ docs/
 5. **发布脚本限制**：首个版本只发 DMG 时不能直接用 `release.sh --upload`（脚本固定要求 4 个更新资产），发布前单独处理。
 6. **契约检查漂移（已解决，2026-12-04）**：Windows 后台服务三条命令（`tun_service_status` / `install_tun_service` / `os_platform`）早已实现并注册，但不在 `commands.md` §2、`tun_service.rs` 也不在检查器的命令文件表；把它补进契约 §2 第 136–138 行与 §7.43，`commands.md` 升到 `2.118.0`，检查器纳入该文件。`helper-guide-requested` / `helper-guide-settled` 由 App 消费，chatStore 的 switch 补两条无副作用 case。
 7. **pc 删除正在使用的配置不会断开（待产品定）**：移动端删除当前配置会先断开隧道，pc 只清本机副本与密钥，运行中的隧道继续到用户手动断开。客户端模块文档按现状记录；是否统一需要产品拍板。
-8. **P3 未覆盖的旧引用（归口其它会话）**：`cloudflare/`（control-plane 与 admin 的注释指向旧设计）、`agent/src/*.rs`（指向 `agent/docs` 与旧 traffic-billing）、`.claude/skills/veyl-ui/SKILL.md`（10 处旧设计路径，且内容仍按旧两栏 UI 写，需要整份更新）、`client/docs` 源文档自身的上游引用、`client/pc/docs/review-2026-12-02.md` 的记录性引用。主仓与三端客户端的代码 / README 已无死引用。
+8. **P3 未覆盖的旧引用（归口其它会话）**：`cloudflare/`（control-plane 与 admin 的注释指向旧设计）、`agent/src/*.rs`（指向 `agent/docs` 与旧 traffic-billing）、`client/docs` 源文档自身的上游引用、`client/pc/docs/review-2026-12-02.md` 的记录性引用。主仓与三端客户端的代码 / README 已无死引用；`.claude/skills/veyl-ui/SKILL.md` 已按两个 destination 与紧凑舞台整份重写（2026-12-04）。
