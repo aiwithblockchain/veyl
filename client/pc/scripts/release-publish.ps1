@@ -29,7 +29,7 @@
 # 更新清单：cloudflare\edge\public\updates\veyl-cli\latest.json（Cloudflare Pages 静态文件，
 # 对外地址 https://veyl.dessage.xyz/updates/veyl-cli/latest.json）。只在 release 已公开后
 # 生成——草稿资产匿名不可下载，清单指向草稿会让客户端拿到 404。signature 取自 release 上
-# 真实上传的 .sig，并与根 src-tauri\tauri.conf.json 的 updater 公钥核对 minisign key id。
+# 真实上传的 .sig，并与 veyl-cli 自己的 src-tauri\tauri.conf.json 的 updater 公钥核对 key id。
 #
 # 标签：veyl-cli-v<version>；资产名与官网直链一一对应，不要手工改。
 # 安全默认：不带 -Publish 时发草稿，官网页面与更新清单都不会指向未公开的 release。
@@ -123,9 +123,9 @@ function Get-MinisignKeyIdHex([string]$encoded, [string]$label) {
     Fail "$label 里找不到 minisign 数据块（算法字节既不是 Ed 也不是 ED）"
 }
 
-# 清单的签名必须取自 GitHub release 上真实上传的资产，并按根 src-tauri\tauri.conf.json
-# 的 updater 公钥校验 minisign key id：本地文件对 ≠ 上传的字节对。
-# TODO(批次 2)：veyl-cli 有自己的 plugins.updater.pubkey 后，改为校验 veyl-cli 的配置。
+# 清单的签名必须取自 GitHub release 上真实上传的资产，并按 veyl-cli 自己的
+# client\pc\src-tauri\tauri.conf.json 的 updater 公钥校验 minisign key id：
+# 本地文件对 ≠ 上传的字节对。
 function Get-ReleaseSignature {
     # PS 5.1 向原生命令传参时内嵌双引号会被吞，--jq 表达式因此不可靠；直接取 JSON 再过滤。
     $assetsJson = (& gh release view $tag --json assets 2>$null)
@@ -144,13 +144,13 @@ function Get-ReleaseSignature {
         Fail "release 上的 updater 签名格式异常（应为 minisign base64，dW50 开头）：$sigName；内容不打印"
     }
 
-    $tauriConfPath = Join-Path $repo "src-tauri\tauri.conf.json"
+    $tauriConfPath = Join-Path $root "src-tauri\tauri.conf.json"
     $pubkey = (Get-Content $tauriConfPath -Raw -Encoding utf8 | ConvertFrom-Json).plugins.updater.pubkey
-    if (-not $pubkey) { Fail "src-tauri\tauri.conf.json 缺少 plugins.updater.pubkey" }
-    $expectedId = Get-MinisignKeyIdHex $pubkey "src-tauri\tauri.conf.json 的 updater 公钥"
+    if (-not $pubkey) { Fail "client\pc\src-tauri\tauri.conf.json 缺少 plugins.updater.pubkey" }
+    $expectedId = Get-MinisignKeyIdHex $pubkey "client\pc\src-tauri\tauri.conf.json 的 updater 公钥（veyl-cli）"
     $actualId = Get-MinisignKeyIdHex $signature "release 资产 $sigName"
     if ($actualId -cne $expectedId) {
-        Fail "updater 签名与配置公钥不匹配：$sigName 的 key id 是 $actualId，配置里是 $expectedId（可能上传了别的私钥签的包）"
+        Fail "updater 签名与 veyl-cli 配置的公钥不匹配：$sigName 的 key id 是 $actualId，client\pc\src-tauri\tauri.conf.json 里是 $expectedId（可能上传了别的私钥签的包）"
     }
     return $signature
 }
@@ -301,8 +301,6 @@ Write-Host "  $zipName"
 Write-Host "  $sumsName"
 
 # ── Release 说明（未签名提示 / 安装步骤；版本与校验和按实际写入）────────────
-# TODO(批次 2/3)：客户端 updater 落地后，下面模板里「无自动更新」的说明必须同步改写
-# （这段文案也会作为更新清单 latest.json 的 notes 内容发给客户端）。
 $notesTemplate = @'
 veyl-cli {0}（Windows 轻量客户端，未签名构建）。
 
@@ -329,7 +327,7 @@ veyl-cli {0}（Windows 轻量客户端，未签名构建）。
 
 - 本版本未做代码签名，Windows SmartScreen 可能提示「未知发布者」；请先核对 SHA-256，再选择「仍要运行」。
 - 卸载通过 Windows「应用」进行，会请求一次管理员权限，并同时清理后台服务与 `%ProgramData%\veyl-cli` 数据目录。
-- 无自动更新：新版本下载后覆盖安装即可。
+- 本版本起支持自动更新：应用内会检查、下载并安装新版本；也可以从官网或 GitHub Releases 手动下载覆盖安装。
 - macOS 版本暂未发布。
 '@
 $notes = $notesTemplate -f $version
