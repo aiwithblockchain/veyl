@@ -1665,6 +1665,16 @@ export const en: Record<MessageKey, string> = {
   "tunHelper.need": "Update needed: full-traffic mode will ask for system permission once.",
   "tunHelper.updating": "Updating…",
   "tunHelper.update": "Update",
+  "tunHelper.unregistered":
+    "The background component couldn't register. Veyl may need to be reinstalled.",
+  "tunHelper.restart": "Restart the background component",
+  "tunHelper.restarting": "Restarting…",
+  "tunHelper.retryRegister": "Retry registration",
+  "tunHelper.registering": "Registering…",
+  "tunHelper.registerFailed": "Registration didn't complete. Try again.",
+  "tunHelper.adminNeeded": "Restarting may require administrator approval.",
+  "tunHelper.tunRunning":
+    "TUN is connected. Disconnect before restarting the background component.",
   "settings.consult.prompt": "I'm on Veyl's Settings screen, currently on the \"{section}\" section. Current values here: {facts}.\nFirst read the parts of the product docs about settings, then use one or two sentences to say what the two or three main items in this section each do. If what I ask next belongs to another section, point that out.\nDon't list every setting, and don't assume what I want to change.",
   "settings.consult.fact.provider": "Provider: {name}",
   "settings.consult.fact.protocol": "API type: {protocol}",

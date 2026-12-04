@@ -23,6 +23,7 @@ import type {
   PendingQuestion,
   QuitDecisionAction,
   SyncIntervalMinutes,
+  TunHelperInfo,
   UiControl,
   UiLastAction,
   UiScreen,
@@ -366,6 +367,29 @@ function readEverConnected(): boolean {
 /** 用户手动开/关过就沿用；从没选过、或来自旧版本时宽屏展开、窄屏收成 tab。 */
 function readInitialPanelOpen(): boolean {
   return readPanelOpen(localStorage, typeof window === "undefined" ? 1440 : window.innerWidth);
+}
+
+/** 诊断用：新 Host 优先 readiness；restart 不算阻塞（连接会尝试启动它）。 */
+export function helperDiagnosisState(
+  info: TunHelperInfo,
+): "ok" | "blocked" | "unknown" {
+  const readiness = info.readiness;
+  if (
+    readiness === "approval" ||
+    readiness === "install" ||
+    readiness === "update" ||
+    readiness === "reinstall" ||
+    readiness === "unregistered"
+  ) {
+    return "blocked";
+  }
+  if (readiness === "none" || readiness === "restart") return "ok";
+  // unsupported / 旧 Host 缺字段：沿用运行态判断。
+  return info.state === "running"
+    ? "ok"
+    : info.state === "unknown"
+      ? "unknown"
+      : "blocked";
 }
 
 export default function App() {
@@ -2746,16 +2770,10 @@ export default function App() {
           configFound = false;
         }
       }
-      // helper 用现成的 tun_helper_info；unknown 不判 helper，继续往下。
+      // helper 用现成的 tun_helper_info：新 Host 优先看 readiness，旧 Host 回落到运行态。
       let helperState: ConnectionLocalCheck["helperState"] = "unknown";
       try {
-        const info = await bridge.tunHelperInfo();
-        helperState =
-          info.state === "running"
-            ? "ok"
-            : info.state === "unknown"
-              ? "unknown"
-              : "blocked";
+        helperState = helperDiagnosisState(await bridge.tunHelperInfo());
       } catch {
         helperState = "unknown";
       }

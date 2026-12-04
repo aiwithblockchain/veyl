@@ -284,6 +284,223 @@ describe("TunHelperRow", () => {
   });
 });
 
+describe("TunHelperRow：readiness 收口", () => {
+  it("none：保持「已是最新」，不给操作", async () => {
+    harness(helperInfo("running", { readiness: "none" }));
+    expect(await screen.findByText("已是最新（2026.11.1）")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("approval：等批准并给系统设置入口", async () => {
+    const { bridge } = harness(helperInfo("running", { readiness: "approval" }));
+    expect(
+      await screen.findByText("等你在系统设置里允许后台助手。"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "打开系统设置" }));
+    await waitFor(() =>
+      expect(bridge.tunHelperOpenSettings).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("install（Windows）：报未安装并可安装", async () => {
+    const { bridge } = harness(
+      helperInfo("not_running", { readiness: "install" }),
+      {
+        overrides: {
+          osPlatform: vi.fn(async () => "windows"),
+          tunServiceStatus: vi.fn(async () => ({
+            installed: false,
+            running: false,
+            stale: false,
+          })),
+          installTunService: vi.fn(async () => ({
+            ok: true,
+            installed: true,
+            running: true,
+            exitCode: 0,
+          })),
+        },
+      },
+    );
+    expect(await screen.findByText("后台服务未安装。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "以管理员身份安装" }));
+    await waitFor(() =>
+      expect(bridge.installTunService).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("update（Windows）：报需要更新并可更新", async () => {
+    const { bridge } = harness(
+      helperInfo("stale", { readiness: "update" }),
+      {
+        overrides: {
+          osPlatform: vi.fn(async () => "windows"),
+          tunServiceStatus: vi.fn(async () => ({
+            installed: true,
+            running: true,
+            stale: true,
+          })),
+          installTunService: vi.fn(async () => ({
+            ok: true,
+            installed: true,
+            running: true,
+            exitCode: 0,
+          })),
+        },
+      },
+    );
+    expect(await screen.findByText("需要更新。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    await waitFor(() =>
+      expect(bridge.installTunService).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("restart：说明连接时自动启动，重启按钮调后端；需要管理员时补一句", async () => {
+    const { bridge } = harness(
+      helperInfo("not_running", { readiness: "restart", needsAdminRestart: true }),
+      {
+        overrides: {
+          tunHelperRestart: vi.fn(async () => ({
+            ok: true,
+            restarted: true,
+            needsAdminRestart: true,
+          })),
+        },
+      },
+    );
+    expect(
+      await screen.findByText("现在没有运行，连接时会自动启动。"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重启后台组件" }));
+    await waitFor(() =>
+      expect(bridge.tunHelperRestart).toHaveBeenCalledTimes(1),
+    );
+    expect(await screen.findByText("重启可能需要管理员授权。")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "打开系统设置" })).toBeNull();
+  });
+
+  it("reinstall：只给重装建议，不给按钮", async () => {
+    harness(helperInfo("file_invalid", { readiness: "reinstall" }));
+    expect(
+      await screen.findByText("文件校验失败，重新安装 Veyl 可以修复。"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("unregistered：重试注册后刷新状态", async () => {
+    const { bridge } = harness(
+      helperInfo("not_running", { readiness: "unregistered" }),
+      {
+        overrides: {
+          tunHelperPrepare: vi.fn(async () => ({ registration: "enabled" })),
+          tunHelperInfo: vi
+            .fn()
+            .mockResolvedValueOnce(
+              helperInfo("not_running", { readiness: "unregistered" }),
+            )
+            .mockResolvedValue(helperInfo("running", { readiness: "none" })),
+        },
+      },
+    );
+    expect(
+      await screen.findByText("后台组件没能注册，可能需要重新安装 Veyl。"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试注册" }));
+    await waitFor(() =>
+      expect(bridge.tunHelperPrepare).toHaveBeenCalledTimes(1),
+    );
+    expect(await screen.findByText("已是最新（2026.11.1）")).toBeTruthy();
+    expect(bridge.tunHelperInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it("unsupported：保持不可用文案，不给系统设置入口", async () => {
+    harness(helperInfo("not_running", { readiness: "unsupported" }));
+    expect(await screen.findByText("暂时读不到后台组件状态。")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("restart + stale：按「有更新」说明，不说没在运行", async () => {
+    harness(helperInfo("stale", { readiness: "restart" }));
+    expect(
+      await screen.findByText("有更新，下次连接时自动完成。"),
+    ).toBeTruthy();
+    expect(screen.queryByText("现在没有运行，连接时会自动启动。")).toBeNull();
+  });
+
+  it("restart + stale 且正在连接：说明断开后完成", async () => {
+    harness(helperInfo("stale", { readiness: "restart" }), { active: true });
+    expect(await screen.findByText("有更新，断开后自动完成。")).toBeTruthy();
+  });
+
+  it("restart + running + needsAdminRestart：说明连接时会请求授权", async () => {
+    harness(
+      helperInfo("running", { readiness: "restart", needsAdminRestart: true }),
+    );
+    expect(
+      await screen.findByText(
+        "需要更新：连接「全部流量」时会请求一次系统授权。",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("TUN 运行中重启：给「先断开」的专门提示", async () => {
+    const { bridge } = harness(
+      helperInfo("not_running", { readiness: "restart" }),
+      {
+        overrides: {
+          tunHelperRestart: vi.fn(async () => {
+            throw {
+              code: "PRECONDITION_FAILED",
+              message: "",
+              retryable: false,
+              details: { reason: "tun_running" },
+            };
+          }),
+        },
+      },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "重启后台组件" }));
+    await waitFor(() =>
+      expect(bridge.tunHelperRestart).toHaveBeenCalledTimes(1),
+    );
+    expect(
+      await screen.findByText("TUN 正在连接，先断开再重启后台组件。"),
+    ).toBeTruthy();
+    expect(screen.queryByText("更新没有完成，请稍后再试。")).toBeNull();
+  });
+
+  it("readiness 模式下命令缺失：行内说明，不再降级只读", async () => {
+    const { bridge } = harness(helperInfo("running", { readiness: "approval" }), {
+      overrides: {
+        tunHelperOpenSettings: vi.fn(async () => {
+          throw new Error("Command tun_helper_open_settings not found");
+        }),
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "打开系统设置" }));
+    await waitFor(() =>
+      expect(bridge.tunHelperOpenSettings).toHaveBeenCalledTimes(1),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("暂时读不到后台组件状态。");
+    // 按钮还在：不是不可解释的禁用。
+    expect(
+      screen.getByRole("button", { name: "打开系统设置" }),
+    ).toBeTruthy();
+  });
+
+  it("代理看门狗待批准在 readiness 行里仍然独立提示", async () => {
+    harness(
+      helperInfo("not_running", {
+        readiness: "restart",
+        proxyGuardRegistration: "requires_approval",
+      }),
+    );
+    expect(await screen.findByText("代理崩溃恢复待批准。")).toBeTruthy();
+  });
+});
+
 describe("TunHelperRow：Windows", () => {
   function windowsOverrides(extra: Record<string, unknown> = {}) {
     return {
@@ -302,6 +519,28 @@ describe("TunHelperRow：Windows", () => {
       ...extra,
     };
   }
+
+  it("新 Host readiness=none：走服务三态文案，不给按钮", async () => {
+    harness(helperInfo("running", { readiness: "none" }), {
+      overrides: windowsOverrides(),
+    });
+    expect(await screen.findByText("后台服务已安装，运行中。")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("旧 Host 无 readiness：仍按服务三态显示更新", async () => {
+    harness(helperInfo("running"), {
+      overrides: windowsOverrides({
+        tunServiceStatus: vi.fn(async () => ({
+          installed: true,
+          running: true,
+          stale: true,
+        })),
+      }),
+    });
+    expect(await screen.findByText("需要更新。")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "更新" })).toBeTruthy();
+  });
 
   it("平台未解析前不渲染 macOS 行，只放占位", () => {
     harness(helperInfo("running"), {

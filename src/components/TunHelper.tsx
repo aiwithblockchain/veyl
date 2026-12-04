@@ -3,6 +3,7 @@ import type {
   AgentBridge,
   OsPlatform,
   TunHelperInfo,
+  TunHelperReadiness,
   TunServiceStatus,
 } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
@@ -24,6 +25,8 @@ export interface TunHelperController {
   restart: () => void;
   install: () => void;
   openSettings: () => void;
+  /** unregistered：重新注册一次后刷新状态。 */
+  retryRegister: () => void;
 }
 
 function isMissingCommand(error: unknown): boolean {
@@ -78,6 +81,8 @@ export function useTunHelper({
   const mounted = useRef(true);
   const seq = useRef(0);
   const busyRef = useRef(false);
+  /** 新 Host（readiness 存在）没有 available 降级态：读不到时改为行内 failure。 */
+  const readinessRef = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -85,6 +90,12 @@ export function useTunHelper({
       mounted.current = false;
     };
   }, []);
+
+  /** 命令缺失：旧 Host 降级为只读；新 Host 没有该降级态，改成行内一句说明。 */
+  const reportUnavailable = useCallback(() => {
+    if (readinessRef.current) setFailure(t("tunHelper.unavailable"));
+    else setAvailable(false);
+  }, [t]);
 
   const load = useCallback(
     async (showLoading: boolean) => {
@@ -104,21 +115,33 @@ export function useTunHelper({
         if (!mounted.current || id !== seq.current) return;
         setPlatform(os);
         if (os === "windows") {
+          // 新 Host 的 tun_helper_info 带 readiness；旧 Host 没有，继续走服务三态。
+          let helper: TunHelperInfo | null = null;
+          try {
+            helper = await bridge.tunHelperInfo();
+          } catch {
+            helper = null;
+          }
+          if (!mounted.current || id !== seq.current) return;
           const status = await bridge.tunServiceStatus();
           if (!mounted.current || id !== seq.current) return;
           setService(status);
-          setInfo(null);
+          const next = helper?.readiness !== undefined ? helper : null;
+          readinessRef.current = next !== null;
+          setInfo(next);
           setAvailable(true);
           setAdminHint(false);
           return;
         }
         const next = await bridge.tunHelperInfo();
         if (!mounted.current || id !== seq.current) return;
+        readinessRef.current = next.readiness !== undefined;
         setInfo(next);
         setAvailable(true);
         setAdminHint(next.needsAdminRestart);
       } catch (error) {
         if (!mounted.current || id !== seq.current) return;
+        readinessRef.current = false;
         if (isMissingCommand(error)) {
           setInfo(null);
           setAvailable(false);
@@ -162,11 +185,16 @@ export function useTunHelper({
     } catch (error) {
       if (!mounted.current) return;
       if (isMissingCommand(error)) {
-        setAvailable(false);
+        reportUnavailable();
         return;
       }
       if (isBusy(error)) {
         setHint(t("tunHelper.preparing"));
+        return;
+      }
+      const reason = String(toBridgeError(error).details?.reason ?? "");
+      if (reason === "tun_running") {
+        setFailure(t("tunHelper.tunRunning"));
         return;
       }
       setFailure(
@@ -176,7 +204,7 @@ export function useTunHelper({
       busyRef.current = false;
       if (mounted.current) setBusy(false);
     }
-  }, [bridge, load]);
+  }, [bridge, load, reportUnavailable, t]);
 
   const openSettings = useCallback(async () => {
     setFailure(null);
@@ -184,12 +212,12 @@ export function useTunHelper({
       await bridge.tunHelperOpenSettings();
     } catch (error) {
       if (isMissingCommand(error)) {
-        setAvailable(false);
+        reportUnavailable();
         return;
       }
       setFailure(t("tunHelper.openSettingsFailed"));
     }
-  }, [bridge]);
+  }, [bridge, reportUnavailable, t]);
 
   /** Windows：装后台服务。成功判定与授权引导一致：ok 且已安装且在运行。 */
   const install = useCallback(async () => {
@@ -232,6 +260,30 @@ export function useTunHelper({
     }
   }, [bridge, load]);
 
+  /** unregistered：只补一次注册，然后重读状态；失败行内说明。 */
+  const retryRegister = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setFailure(null);
+    setHint(null);
+    try {
+      if (bridge.tunHelperPrepare) await bridge.tunHelperPrepare();
+      if (!mounted.current) return;
+      await load(false);
+    } catch (error) {
+      if (!mounted.current) return;
+      if (isMissingCommand(error)) {
+        reportUnavailable();
+        return;
+      }
+      setFailure(t("tunHelper.registerFailed"));
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }, [bridge, load, reportUnavailable, t]);
+
   return {
     loading,
     info,
@@ -245,6 +297,7 @@ export function useTunHelper({
     restart,
     install: () => void install(),
     openSettings: () => void openSettings(),
+    retryRegister: () => void retryRegister(),
   };
 }
 
@@ -312,6 +365,73 @@ function WindowsStatus({ service }: { service: TunServiceStatus }) {
   return <p className="tun-helper__status is-error">{t("tunHelper.win.missing")}</p>;
 }
 
+function ReadinessStatus({
+  info,
+  readiness,
+  platform,
+  service,
+  activeConnection,
+}: {
+  info: TunHelperInfo;
+  readiness: TunHelperReadiness;
+  platform: OsPlatform;
+  service: TunServiceStatus | null;
+  activeConnection: boolean;
+}) {
+  const t = useT();
+  if (readiness === "none") {
+    if (platform === "windows" && service) return <WindowsStatus service={service} />;
+    return <StatusLine info={info} activeConnection={activeConnection} />;
+  }
+  switch (readiness) {
+    case "approval":
+      return <p className="tun-helper__status">{t("tunHelper.awaitingApproval")}</p>;
+    case "install":
+      return <p className="tun-helper__status is-error">{t("tunHelper.win.missing")}</p>;
+    case "update":
+      return <p className="tun-helper__status is-error">{t("tunHelper.win.stale")}</p>;
+    case "restart":
+      // restart 不止「没在运行」：stale 与 needs_admin_restart 时进程可能在跑。
+      if (info.state === "stale" || info.stale) {
+        return (
+          <p className="tun-helper__status">
+            {activeConnection
+              ? t("tunHelper.updateDisconnect")
+              : t("tunHelper.updateNextConnect")}
+          </p>
+        );
+      }
+      if (info.state === "running" && info.needsAdminRestart) {
+        return <p className="tun-helper__status">{t("tunHelper.need")}</p>;
+      }
+      return <p className="tun-helper__status">{t("tunHelper.notRunning")}</p>;
+    case "reinstall":
+      return <p className="tun-helper__status is-error">{t("tunHelper.fileInvalid")}</p>;
+    case "unregistered":
+      return <p className="tun-helper__status is-error">{t("tunHelper.unregistered")}</p>;
+    default:
+      return <p className="tun-helper__status">{t("tunHelper.unavailable")}</p>;
+  }
+}
+
+type ReadinessAction = "settings" | "install" | "restart" | "register";
+
+function readinessAction(readiness: TunHelperReadiness): ReadinessAction | null {
+  switch (readiness) {
+    case "approval":
+      return "settings";
+    case "install":
+    case "update":
+      return "install";
+    case "restart":
+      return "restart";
+    case "unregistered":
+      return "register";
+    default:
+      return null;
+  }
+}
+
 interface RowProps {
   controller: TunHelperController;
   activeConnection: boolean;
@@ -331,6 +451,7 @@ export function TunHelperRow({ controller, activeConnection }: RowProps) {
     restart,
     install,
     openSettings,
+    retryRegister,
   } = controller;
   const t = useT();
 
@@ -343,6 +464,92 @@ export function TunHelperRow({ controller, activeConnection }: RowProps) {
           <div className="settings-row__value">{t("tunHelper.help")}</div>
           <p className="settings-note tun-helper__status">{t("tunHelper.loading")}</p>
         </div>
+      </div>
+    );
+  }
+
+  // 新 Host：readiness 是唯一结论，状态与按钮都由它决定，不再按平台各拼一套。
+  const readiness = info?.readiness;
+  if (readiness !== undefined && info !== null) {
+    const action = readinessAction(readiness);
+    const proxyGuardPending =
+      platform !== "windows" &&
+      info.proxyGuardRegistration === "requires_approval" &&
+      readiness !== "approval";
+    return (
+      <div className="settings-row settings-row--stack">
+        <div className="tun-helper">
+          <div className="settings-row__label">{t("tunHelper.label")}</div>
+          <div className="settings-row__value">{t("tunHelper.help")}</div>
+          {loading ? (
+            <p className="settings-note tun-helper__status">{t("tunHelper.loading")}</p>
+          ) : (
+            <ReadinessStatus
+              info={info}
+              readiness={readiness}
+              platform={platform}
+              service={service}
+              activeConnection={activeConnection}
+            />
+          )}
+          {proxyGuardPending ? (
+            <p className="settings-note">{t("tunHelper.proxyGuardAwaitingApproval")}</p>
+          ) : null}
+          {readiness === "restart" &&
+          adminHint &&
+          !(info.state === "running" && info.needsAdminRestart) ? (
+            <p className="settings-note">{t("tunHelper.adminNeeded")}</p>
+          ) : null}
+          {failure ? (
+            <p className="settings-feedback settings-feedback--error" role="alert">
+              {failure}
+            </p>
+          ) : null}
+          {hint ? <p className="settings-feedback settings-feedback--ok">{hint}</p> : null}
+        </div>
+        {!loading && action ? (
+          <div className="settings-row__aside">
+            {action === "settings" ? (
+              <button type="button" className="btn btn--ghost" onClick={openSettings}>
+                {t("helper.openSettings")}
+              </button>
+            ) : null}
+            {action === "install" ? (
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={busy}
+                onClick={install}
+              >
+                {busy
+                  ? t("helper.win.installing")
+                  : readiness === "update"
+                    ? t("helper.win.update")
+                    : t("helper.win.install")}
+              </button>
+            ) : null}
+            {action === "restart" ? (
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={busy}
+                onClick={restart}
+              >
+                {busy ? t("tunHelper.restarting") : t("tunHelper.restart")}
+              </button>
+            ) : null}
+            {action === "register" ? (
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={busy}
+                onClick={retryRegister}
+              >
+                {busy ? t("tunHelper.registering") : t("tunHelper.retryRegister")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     );
   }
