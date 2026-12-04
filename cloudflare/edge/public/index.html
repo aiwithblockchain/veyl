@@ -277,6 +277,7 @@
 
   /* own client */
   .platforms { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
+  .platforms.platforms--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .platform {
     display: flex; flex-direction: column; gap: 6px;
     padding: 0 28px; border-left: 1px solid var(--hair);
@@ -820,13 +821,11 @@
 
       <h3 class="dl-group" id="download-cli">veyl-cli</h3>
 
-      <div class="platforms" role="list" aria-label="veyl-cli 支持的平台">
+      <div class="platforms platforms--two" role="list" aria-label="veyl-cli 支持的平台">
         <div class="platform" role="listitem"><span class="platform__name">macOS</span><span class="platform__state">即将推出</span></div>
         <!-- veyl-cli-release:start -->
         <div class="platform" role="listitem"><span class="platform__name">Windows</span><a class="platform__dl" href="https://github.com/aiwithblockchain/veyl/releases/download/veyl-cli-v1.0.3/veyl-cli-1.0.3-x64-setup.zip" aria-label="下载 veyl-cli 1.0.3 Windows 版">下载 <span class="platform__dl-ver">v1.0.3</span> <span class="arrow" aria-hidden="true">↗</span></a></div>
         <!-- veyl-cli-release:end -->
-        <div class="platform" role="listitem"><span class="platform__name">iOS</span><span class="platform__state">计划中</span></div>
-        <div class="platform" role="listitem"><span class="platform__name">Android</span><span class="platform__state">计划中</span></div>
       </div>
 
       <p class="fineprint">导出的是你付费的节点：在桌面端生成订阅链接，粘进 veyl-cli 就能导入；Tun / Proxy 两种接管方式都在。</p>
