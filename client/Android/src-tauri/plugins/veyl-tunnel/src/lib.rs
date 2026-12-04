@@ -14,7 +14,8 @@ pub struct VeylTunnel<R: Runtime> {
     #[cfg(target_os = "android")]
     handle: PluginHandle<R>,
     #[cfg(not(target_os = "android"))]
-    _marker: std::marker::PhantomData<R>,
+    // `fn() -> R` 让 marker 与原类型脱钩，保证非 Android 目标上 VeylTunnel<R> 也是 Send + Sync。
+    _marker: std::marker::PhantomData<fn() -> R>,
 }
 
 #[cfg(target_os = "android")]
@@ -103,6 +104,31 @@ fn dev_status<R: Runtime>(
     }
 }
 
+/// 通用移动端命令入口：返回 Kotlin 解析后的 JSON。
+///
+/// 只暴露「按命令名调用」，`VeylTunnel.handle` 保持私有；这是 Rust→Kotlin，
+/// 不经过 ACL（ACL 只约束 JS→Rust 命令）。
+pub fn debug_call<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    command: &str,
+    payload: impl serde::Serialize,
+) -> Result<serde_json::Value, String> {
+    use tauri::Manager;
+    let state = app.state::<VeylTunnel<R>>();
+    #[cfg(target_os = "android")]
+    {
+        state
+            .handle
+            .run_mobile_plugin::<serde_json::Value>(command, payload)
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (state, command, payload);
+        Err("veyl-tunnel: 仅支持 Android".to_string())
+    }
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::<R>::new("veyl-tunnel")
         .invoke_handler(tauri::generate_handler![
@@ -122,7 +148,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             {
                 let _ = api;
                 app.manage(VeylTunnel {
-                    _marker: std::marker::PhantomData,
+                    _marker: std::marker::PhantomData::<fn() -> R>,
                 });
             }
             Ok(())
