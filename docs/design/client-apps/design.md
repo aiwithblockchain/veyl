@@ -1,0 +1,160 @@
+# 客户端 · 设计
+
+> 依据：`client/pc/src-tauri/src/{commands,fetch,assemble,connection,proxy_runtime,proxy_ports,speed,store,secrets,autosync,lifecycle}.rs`、
+> `crates/veyl-client-core/src/{service,store,fetch,assemble,tunnel,bridge,secrets,models,subscription_url}.rs`、
+> `client/iOS/src-tauri/{src,plugins/veyl-tunnel,ios/tunnel}`、`client/Android/src-tauri/{src,plugins/veyl-tunnel}`、
+> `client/{pc,iOS,Android}/src`；
+> 服务端端点与导出格式归「我的服务器」模块「移动端导出」；桌面导出命令 `commands.md` §7.34（2.71.0）。
+
+## 1. 工程形态
+
+- 三个独立工程、三个独立安装包、三个独立数据目录。各自有自己的 `package.json`、`src-tauri`、bundle id 与版本号：
+
+| 端 | 标识 |
+|---|---|
+| pc | `veyl-cli` / `io.github.aiwithblockchain.veyl.cli` |
+| iOS | 主 App `xyz.dessage.veyl`，扩展 `xyz.dessage.veyl.tunnel`，App Group `group.xyz.dessage.veyl` |
+| Android | `xyz.dessage.veyl.android` |
+
+- 仓库内共享两个 crate：
+  - `crates/veyl-tun`：PC 与主客户端共用的 TUN 接管、特权通道与状态机；标识（管道、服务名、安装目录、网段、信任根）由各 App 注入 `Identity`，crate 内不用 `env!`。
+  - `crates/veyl-client-core`：iOS 与 Android 共用的订阅解析、拉取、存储、装配、隧道状态机与桥接；**不出现 `cfg(target_os)`**，宿主抽象成 `TunnelHost` / `SecretStore` / `MobileBridge`，平台实现放各端插件。
+- PC 不走 `veyl-client-core`：它有文件导入、系统代理、托盘与开机自启等桌面能力，实现留在 `client/pc/src-tauri`，与移动端同口径的规则（拉取上限、状态映射、零节点）各自实现并各自测试。
+- UI 不复用主客户端：只复制 logo、颜色 / 字号 / 间距 token 与少量 i18n 基建。移动端不套主 App 契约（`docs/contracts/` 只约束主 App 的 UI↔Host）；两端前端与 Rust 之间的命令是**应用内接口**。
+
+## 2. 数据模型
+
+三端元数据同形（落盘 snake_case，前端 DTO snake_case）：
+
+```ts
+type Profile = {
+  id: string;
+  name: string;                 // 订阅默认 "Veyl"，文件取主名
+  source:                       // 移动端 DTO 不返回 source
+    | { kind: "subscription"; host: string; secret_ref: string }  // pc 无 secret_ref
+    | { kind: "file"; path: string; name: string };               // 仅 pc
+  node_count: number;
+  last_synced_at: number | null;
+  sync_state: "ok" | "failed" | "unauthorized" | "never";
+  sync_error: string | null;    // 只放固定短语，不含 URL / 响应体
+  created_at: number;
+  selected_node: string | null; // 用户选过的 tag，未连接也保留
+  traffic_scope: "smart" | "global";
+  // 仅 pc：
+  kernel_check?: "passed" | "unavailable";
+  connect_mode?: "tun" | "system_proxy";
+  last_node?: string | null;
+};
+```
+
+- 令牌不在模型里：`secret_ref` 只是密钥存储的账号键；明文链接只进系统密钥存储。
+- 移动端 `ProfileView` **刻意不含 `source`**：主机名与 `secret_ref` 都不出 Rust。
+- 落盘：
+  - `<data_dir>/profiles.json`：元数据，原子写（临时文件 + rename）；
+  - `<data_dir>/profiles/<id>/profile.json`：原始 sing-box JSON，重新装配的唯一来源；
+  - pc 另有 `<id>.source` 指纹文件，用于导入查重（文件按内容哈希，订阅按「主机 + 令牌」）。
+- 密钥：pc 走 `keyring`（macOS Keychain / Windows 凭据管理器）；iOS 走 Keychain（仅主 App）；Android 走 Keystore 加密后落盘。扩展、前台服务都拿不到令牌。
+
+## 3. 订阅拉取
+
+- `GET`，`Authorization: Basic base64("veyl:<token>")`，用户名固定 `veyl`；UA 由各端壳注入（如 `veyl-ios/<版本>`）。
+- 连接超时 10 秒、总超时 20 秒；正文上限 512 KiB；**不跟随重定向**（避免把 Authorization 带到别的主机）。
+- 状态映射（返回结构化结果，不抛裸错误）：
+
+| 情况 | 结果 | 行为 |
+|---|---|---|
+| 2xx | `Ok(body)` | 解析、校验、保存 |
+| 401 | `Unauthorized` | `sync_state = unauthorized`，停止自动刷新，保留旧配置与当前隧道 |
+| 403 | `Forbidden` | 同上，文案区分「账户已停用」 |
+| 429 | `RateLimited { retry_after }` | 按 `Retry-After` 退避，标记失败 |
+| 5xx / 网络 / 超时 | `Failed(SyncError)` | 标记失败，保留旧配置 |
+| 结构非法 | `InvalidConfig` | 保留旧配置，标记失败 |
+
+- 同一配置的并发刷新单飞：后到的调用复用进行中的结果。
+- 自动更新节奏：pc 启动后 3 秒一次、之后每 60 分钟；移动端启动与前台周期（不承诺后台）。
+- 拉取成功后**先保存，下次连接生效**；运行中不整份热替换配置（节点热切只改 selector）。
+
+## 4. 配置装配
+
+### 4.1 pc
+
+输入是服务端 profile 或本地文件，输出运行时配置：
+
+| 字段 | 处理 |
+|---|---|
+| `outbounds` / `dns` / `route` / `rule_set` / `http_clients` | 原样保留 |
+| `route`（仅 Windows TUN） | 在 transport 规则之后、分流规则之前插 `{"ip_version": 6, "action": "reject"}`；注入失败按 `CONFIG_INVALID` 拒绝，不放行 |
+| `inbounds` | 重写为单个 TUN：专属网段（Windows 另分配 IPv6 ULA）、`stack: "gvisor"`、`mtu: 9000`、`auto_route: true`、DNS 劫持；Windows 幂等合并固定 IPv6 排除项 |
+| `experimental` | 丢弃服务端值，注入自己的 `clash_api`（127.0.0.1 + 动态端口 + 随机 secret）；Proxy 模式另建 mixed 入站 |
+| `log` | 统一 `{"level":"warn","timestamp":true}`，写应用私有目录 |
+
+- 两道校验：结构校验（`outbounds` 数组、`route.final` / 规则 outbound / DNS detour 指向存在）；随包内核 `sing-box check`。零节点不在这里拒绝，连接时返回 `NO_NODES`。
+- Proxy 模式端口：mixed 固定段 `17890–17899`，Clash 控制口 `15000–25000` 随机试探且避开 mixed 段。
+
+### 4.2 iOS / Android
+
+- 原样使用服务端 profile 的 `inbounds` / `dns` / `route`（与官方客户端同构）；只改两处：主 selector 的默认节点（`selected_node`）与流量范围注入（`smart` 保持服务端分流，`global` 把默认出站指向当前节点）。
+- 第一版只有链接导入，所以不存在「自备配置缺 TUN 入站」；文件导入启用后按服务端模板补最小 TUN 入站，否则会「已连接但流量为 0」。
+- 移动端只有结构校验一道门，没有 `sing-box check`；结构合法但内核不认的配置在连接时以 `TUNNEL_START_FAILED` 暴露。
+
+## 5. 隧道
+
+### 5.1 pc
+
+- TUN：随包 sing-box 子进程 + 特权通道（macOS helper / Windows LocalSystem 服务）；就绪判定 = 进程存活 + Clash API `GET /version` 200（≤15 秒）+ 日志无 FATAL。
+- Proxy：当前用户跑随包内核，设置系统代理；备份原代理与 PAC，断开时还原并校验。
+- 断开：停进程 → 还原 DNS / 路由 / 系统代理 → 校验；进程异常退出转 `failed`，下次启动做残留清理。
+- 节点切换：Clash API `PUT /proxies/<selector>` 热切，不重启；未连接只改本地选择。
+
+### 5.2 移动端（共用状态机）
+
+- 状态：`idle → connecting → connected → disconnecting → idle`，失败进 `failed`；`connecting` 可带子状态 `requesting_permission` / `installing_profile` / `starting_service`。
+- 错误码（wire）：`unsupported` / `invalid_state` / `start_failed` / `stop_failed` / `switch_failed`；命令层另映射 `NOT_READY` / `TIMEOUT` / `URLTEST_FAILED`。
+- Android：Kotlin `VpnService` + libbox AAR；系统授权 → `startForeground` 常驻通知 → libbox 启动；状态经 channel / 事件回传。进程被杀不自动重连。
+- iOS：主 App 写 `veyl/config.json` 到 App Group，`NEVPNManager` 启动扩展；扩展只做 libbox 宿主，写 `veyl/tunnel-status.json`（starting 2 秒刷新、ready 30 秒心跳、原子写）。就绪是**双层**：`NEVPNStatus = connected` 且扩展 `ready`；状态文件还要属于当前 profile 且足够新。
+- 节点切换：优先 `selectOutbound` 热切；失败回退「改写 selector 默认 + stop → start」，回退成功不写偏好。
+
+## 6. 测速与实时速率
+
+- 延迟只走内核：pc 用 Clash `GET /proxies/{tag}/delay`（3 秒探测超时、6 秒请求超时、失败隔 1 秒重试一次）；移动端由宿主执行 URLTest，结果经 `speedChannel` 推送。
+- 结果三态：`ok` / `unreachable` / `untested`；无延迟数值不算可达。
+- 冷启动快照：移动端宿主把上次结果写 `speeds.json`（iOS App Group、Android 私有目录），前端先显示缓存并标 `from_cache`。
+- 实时速率：轮询控制口 `/connections` 的累计字节，两次采样差值除以时间；pc 2 秒采样。
+
+## 7. 失败路径
+
+| 情况 | 用户可见 | 允许的动作 |
+|---|---|---|
+| 401 / 令牌轮换 | 「链接已失效」，配置保留但不可更新；隧道保持到用户断开 | 重新粘贴链接 / 删除配置 |
+| 403 | 「账户已停用」 | 同上 |
+| 429 | 「请求过于频繁，N 秒后重试」 | 等待 / 手动重试 |
+| 网络失败 | 「上次同步失败」，旧配置可用 | 重试 / 继续用旧配置 |
+| 配置非法 | 拒绝导入，显示结构校验或内核的第一条错误 | 重新导入 |
+| 零节点 | 连接按钮不可用，说明没有可用节点 | 刷新 / 回桌面检查服务器 |
+| 特权 / 服务未就绪（pc） | 连接失败，给授权或安装服务入口 | 处理后重试 |
+| VPN 授权被拒（移动端） | 说明是权限问题，不是网络故障 | 去系统设置 |
+| 扩展 / 服务启动失败 | 显示系统错误码 | 重试 / 在系统设置关闭 VPN |
+
+## 8. 存储与生命周期
+
+- pc：配置 JSON 在应用支持目录（Windows `%APPDATA%\veyl-cli`），令牌在系统密钥存储；关窗只隐藏，显式退出先断开；开机自启 macOS 用包内 LaunchAgent，Windows 写 `HKCU\...\Run`。
+- iOS：元数据与 profile 在应用沙盒；App Group 只放配置信封、隧道状态、测速缓存，扩展不接触令牌；杀死主 App 不关闭隧道。
+- Android：元数据与 profile 在应用私有目录，令牌经 Keystore 加密；连接期间前台服务常驻，停止服务即断开。
+
+## 9. 构建与签名（入口）
+
+- pc：`client/pc/scripts/dev.sh`（开发，自动挑 Developer ID）、`client/pc/scripts/release-dmg.sh`（DMG）；打包脚本把 helper、代理看门狗、LaunchDaemon / LaunchAgent 与随包 runtime 装进包并按嵌套顺序签名。Windows 走 NSIS `currentUser`，首次 TUN 提权安装服务。
+- iOS：`client/iOS/scripts/build-libbox.sh` 产出 `Libbox.xcframework`（sing-box v1.14.4），`client/iOS/scripts/regen-ios-project.sh` 从 `client/iOS/src-tauri/ios/project.yml` 生成 Xcode 工程；签名团队唯一来源是 `tauri.conf.json` 的 `bundle.iOS.developmentTeam`。
+- Android：`client/Android/scripts/build-libbox-android.sh` 产出 `libbox.aar`（不入库），`npx tauri android init` 生成工程，gradle 构建 APK / AAB。
+- 三端内核版本锁定与桌面一致；客户端不单独升级内核，随 App 版本发布。
+
+## 10. 关键不变量
+
+1. 令牌与完整 URL 不进日志、事件、状态文件、界面文本；日志里统一打码。
+2. `profiles.json` 不含 URL / 令牌；移动端 DTO 不返回 `source`。
+3. 含 `.` / `:` 的节点名在界面与状态里打码为 `***`。
+4. 401 / 403 只停更新，不清配置、不断当前隧道。
+5. 导入先拉取校验后落库；失败回滚密钥与目录。
+6. 零节点导入可过、连接必失败，不建假 VPN。
+7. 同一配置同一时刻只有一次拉取；同一条配置同一时刻只有一次连接操作。
+8. 三端不共享运行时状态；两套 TUN 只保证标识与网段隔离。
