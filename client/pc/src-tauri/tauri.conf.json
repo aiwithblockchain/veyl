@@ -38,7 +38,8 @@
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
         "sidebarImage": "windows/installer-sidebar.bmp",
-        "headerImage": "windows/installer-header.bmp"
+        "headerImage": "windows/installer-header.bmp",
+        "languages": ["SimpChinese", "English"]
       }
     },
     "resources": ["resources/rules/"],
