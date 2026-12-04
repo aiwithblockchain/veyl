@@ -5,7 +5,8 @@
 #       只打印会做什么，不校验策略/凭据、不构建。
 #   pwsh client\pc\scripts\release-windows.ps1 -AllowUnsignedDev
 #       本机没有签名环境时的**开发**构建：debug 版 + VEYL_WIN_ALLOW_UNSIGNED_DEV=1，
-#       只能用来验证打包流程与真机清单（debug 会带控制台窗口），不可分发。
+#       只能用来验证打包流程与真机清单（debug 会带控制台窗口），不可分发；
+#       同时豁免 Tauri updater 签名（不要求私钥、不产出 .sig）。
 #   pwsh client\pc\scripts\release-windows.ps1 -AllowUnsigned
 #       未签名发布构建：release 版、不签名。这就是当前对外发布的形态（产品决定
 #       不发售代码签名证书）：功能与正式包一致（通道鉴权是安装时哈希钉住，与
@@ -13,6 +14,7 @@
 #       SmartScreen/UAC 会提示「未知发布者」，属预期。
 #
 # 产物：client\pc\src-tauri\target\x86_64-pc-windows-msvc\<debug|release>\bundle\nsis\veyl-cli_<版本>_x64-setup.exe
+#       + 同名 .sig（Tauri updater 的 minisign 签名，自动更新验签用；与 Authenticode 无关）
 #
 # 顺序（照主客户端 scripts\packaging\build-msi.ps1 的两段式）：准备运行时与规则 →
 # 构建 veyl-cli-service / veyl-cli-proxy-guard → 暂存 externalBin 并签两个 sidecar →
@@ -28,6 +30,17 @@
 #   VEYL_WIN_CERT_THUMBPRINT  本地证书指纹，走 signtool /sha1
 # 服务实际核验的是连上管道的客户端，也就是 veyl-cli.exe；sidecar 一起签是为了整包一致，
 # 也为了分发信誉 / SmartScreen，以及将来若加核验不用回头补。
+#
+# Tauri updater 签名（自动更新用，minisign；与上面的 Authenticode 是两套独立签名）：
+#   私钥优先取 TAURI_SIGNING_PRIVATE_KEY（也接受指向私钥文件的路径），否则读
+#   %USERPROFILE%\.tauri\veyl-updater.key（复用主客户端私钥）；密码取
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD，交互环境未设时提示输入，非交互按无密码试签。
+#   构建前先试签验证，密码不对立即失败。
+#   打包带 --config src-tauri\tauri.updater.conf.json（createUpdaterArtifacts）才产出
+#   安装包的 .sig；缺失/格式不对/不是本次构建产物时失败关闭。若启用了 Authenticode，
+#   安装器签完会对最终字节重签 .sig（否则 bundler 产出的旧 sig 会失效）。
+#   -AllowUnsignedDev 例外：不要求私钥、不产出 .sig（本机开发构建）。
+#   私钥与密码只在进程环境变量里，退出时清掉，不打印。
 #
 # 安装行为由 NSIS 钩子（src-tauri\windows\installer-hooks.nsh）完成：安装后调用
 # 安装根里的 veyl-cli-service.exe --install（自提权一次 UAC，钉住客户端哈希、投放
@@ -127,6 +140,11 @@ if ($DryRun) {
     }
     Write-Host ""
     Write-Host "将要执行："
+    if (-not $AllowUnsignedDev) {
+        Write-Host "  验证 Tauri updater 签名私钥与密码（TAURI_SIGNING_PRIVATE_KEY 或 %USERPROFILE%\.tauri\veyl-updater.key）"
+    } else {
+        Write-Host "  跳过 Tauri updater 签名（-AllowUnsignedDev 开发构建，不产出 .sig）"
+    }
     Write-Host "  [1] 准备随包运行时（sing-box.exe + wintun.dll）与规则归档"
     Write-Host "  [2] 构建 veyl-cli-service / veyl-cli-proxy-guard（$target，$profile）"
     Write-Host "  [3] 暂存到 src-tauri\binaries\<名字>-$target.exe（externalBin）$(if (-not $unsigned) { '并签两个 sidecar' })"
@@ -136,8 +154,8 @@ if ($DryRun) {
     } else {
         Write-Host "  [5] 跳过签名（未签名构建）"
     }
-    Write-Host "  [6] npm run tauri -- bundle --bundles nsis --target $target --config src-tauri/tauri.release-windows.conf.json$(if ($AllowUnsignedDev) { ' --debug' })$(if (-not $unsigned) { ' → 签安装器' })"
-    Write-Host "     产物：$nsisDir\*-setup.exe"
+    Write-Host "  [6] npm run tauri -- bundle --bundles nsis --target $target --config src-tauri/tauri.release-windows.conf.json$(if (-not $AllowUnsignedDev) { ' --config src-tauri/tauri.updater.conf.json' })$(if ($AllowUnsignedDev) { ' --debug' })$(if (-not $unsigned) { ' → 签安装器' })"
+    Write-Host "     产物：$nsisDir\*-setup.exe$(if (-not $AllowUnsignedDev) { ' + .sig' })"
     Write-Host ""
     Write-Host "-DryRun：未构建、未改动任何文件"
     exit 0
@@ -246,13 +264,84 @@ try {
         if ($CertThumbprints) { $envSetHere += "VEYL_WIN_CERT_THUMBPRINTS" }
     }
 
-    Write-Host "[1/6] 准备随包运行时与规则"
+    # ── Tauri updater 签名私钥（自动更新用；与 Authenticode 签名相互独立）──────
+    # -AllowUnsignedDev 是本机开发构建，豁免 updater 签名：不要求私钥、不产出 .sig。
+    if (-not $AllowUnsignedDev) {
+        # 私钥文件可能由编辑器保存成带 BOM 的 UTF-8；BOM 会让 minisign 解析失败，
+        # 而且报错只指向签名工具。读入时统一去掉 U+FEFF 与首尾空白。
+        if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            $updaterKeyPath = Join-Path $env:USERPROFILE ".tauri\veyl-updater.key"
+            if (-not (Test-Path $updaterKeyPath)) {
+                Fail "缺少 Tauri updater 签名私钥：设置 TAURI_SIGNING_PRIVATE_KEY，或把私钥放到 $updaterKeyPath"
+            }
+            $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content $updaterKeyPath -Raw)
+            $envSetHere += "TAURI_SIGNING_PRIVATE_KEY"
+        }
+        else {
+            # signer 只接受字面键内容；环境变量被设成私钥文件路径时先读出文件内容。
+            # 先 Trim 再判路径：尾随空白/换行会让 Test-Path 失败、落到「密码不正确」的误导错误；
+            # 相对路径用 Resolve-Path 归一化（Test-Path 已确认文件存在）。
+            $keyFromEnv = ($env:TAURI_SIGNING_PRIVATE_KEY).Trim()
+            $keyIsFilePath = $false
+            try { $keyIsFilePath = Test-Path -LiteralPath $keyFromEnv -PathType Leaf } catch { }
+            if ($keyIsFilePath) {
+                try { $keyFromEnv = (Resolve-Path -LiteralPath $keyFromEnv).ProviderPath } catch { }
+                $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath $keyFromEnv -Raw)
+            }
+        }
+        $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Replace([string][char]0xFEFF, "").Trim()
+        if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Fail "Tauri updater 签名私钥为空" }
+
+        if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            # 非交互环境（CI / 自动化）里 Read-Host 会挂起：不提示，直接按无密码私钥试签，
+            # 需要密码时由下面的签名测试报错并提示设置环境变量。
+            if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive) {
+                Write-Host "非交互环境且未提供密码：先按无密码私钥尝试签名"
+            }
+            else {
+                $secure = Read-Host "请输入 Tauri updater 签名私钥密码" -AsSecureString
+                $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+                try {
+                    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+                }
+                finally {
+                    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+                }
+                $envSetHere += "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+            }
+        }
+        $passwordState = if ($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { "密码已读取" } else { "无密码" }
+        Write-Host "Tauri updater 签名私钥：已就位（$($env:TAURI_SIGNING_PRIVATE_KEY.Length) 字节，$passwordState）"
+
+        # 用签名一个临时文件验证密码，避免构建到最后才发现签不了。临时文件成功/失败都清理。
+        Write-Host "[1/7] 验证 updater 签名私钥与密码"
+        Push-Location $root
+        $signTestFile = $null
+        try {
+            $signTestFile = [IO.Path]::GetTempFileName()
+            "verify" | Out-File -FilePath $signTestFile -Encoding utf8
+            & npm run tauri -- signer sign $signTestFile | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$signTestFile.sig")) {
+                Fail "updater 签名测试失败：私钥密码不正确或签名工具不可用。需要密码时请设置 TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+            }
+        }
+        finally {
+            if ($signTestFile) { Remove-Item $signTestFile, "$signTestFile.sig" -ErrorAction SilentlyContinue }
+            Pop-Location
+        }
+        Write-Host "  updater 签名密码验证通过"
+    }
+    else {
+        Write-Host "[1/7] 跳过 updater 签名（-AllowUnsignedDev 开发构建，不产出 .sig）"
+    }
+
+    Write-Host "[2/7] 准备随包运行时与规则"
     $runtimeSource = Get-VeylCliRuntime -PcRoot $root
     Write-Host "  运行时：$runtimeSource"
     $rulesDir = Get-VeylCliRules -PcRoot $root
     Write-Host "  规则：$rulesDir`n"
 
-    Write-Host "[2/6] 构建特权服务与代理看门狗"
+    Write-Host "[3/7] 构建特权服务与代理看门狗"
     $cargoArgs = @(
         "build", "--manifest-path", "src-tauri\Cargo.toml",
         "--target", $target,
@@ -267,11 +356,11 @@ try {
         Pop-Location
     }
 
-    Write-Host "`n[3/6] 暂存 externalBin$(if (-not $unsigned) { ' 并签两个 sidecar' })"
+    Write-Host "`n[4/7] 暂存 externalBin$(if (-not $unsigned) { ' 并签两个 sidecar' })"
     $binariesDir = Stage-VeylCliSidecars -PcRoot $root -TargetTriple $target -SourceDir $targetDir
     if (-not $unsigned) {
-        # 签在 [4] 之前：sidecar 有两个可能的来源——src-tauri\binaries\ 的暂存副本，
-        # 与 tauri-build 的 copy_binaries 在 [4] 里拷出的「去三元组后缀」副本。先签暂存
+        # 签在 [5] 之前：sidecar 有两个可能的来源——src-tauri\binaries\ 的暂存副本，
+        # 与 tauri-build 的 copy_binaries 在 [5] 里拷出的「去三元组后缀」副本。先签暂存
         # 副本，copy_binaries 拷出来的那份就必然也已签名，两种假设都覆盖——这个不变式
         # 就不再依赖「bundler 到底读哪份」这个读不到证据的行为。
         foreach ($name in @("veyl-cli-service", "veyl-cli-proxy-guard")) {
@@ -282,7 +371,7 @@ try {
     }
     Write-Host ""
 
-    Write-Host "[4/6] 构建未打包的 App"
+    Write-Host "[5/7] 构建未打包的 App"
     $buildArgs = @(
         "run", "tauri", "--", "build",
         "--target", $target,
@@ -299,22 +388,30 @@ try {
     }
 
     if ($unsigned) {
-        Write-Host "`n[5/6] 跳过签名（未签名构建）"
+        Write-Host "`n[6/7] 跳过签名（未签名构建）"
     } else {
-        Write-Host "`n[5/6] 签 App（必须在打包之前）"
+        Write-Host "`n[6/7] 签 App（必须在打包之前）"
         $appExe = Join-Path $targetDir "$cargoName.exe"
         if (-not (Test-Path $appExe)) { Fail "找不到待签文件：$appExe" }
         & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $signTool -Path $appExe
         if ($LASTEXITCODE -ne 0) { Fail "签名失败：$appExe" }
     }
 
-    Write-Host "`n[6/6] 打包 NSIS"
+    Write-Host "`n[7/7] 打包 NSIS"
+    # 同版本重复构建时，旧 .sig 不能让本次断言假通过：bundle 前先删掉，打包后按时间戳核对。
+    $expectedSetupName = "veyl-cli_${version}_x64-setup.exe"
+    if (-not $AllowUnsignedDev) {
+        $staleSig = Join-Path $nsisDir "$expectedSetupName.sig"
+        if (Test-Path $staleSig) { Remove-Item -LiteralPath $staleSig -Force }
+    }
+    $bundleStart = Get-Date
     $bundleArgs = @(
         "run", "tauri", "--", "bundle",
         "--target", $target,
         "--bundles", "nsis",
         "--config", "src-tauri/tauri.release-windows.conf.json"
     )
+    if (-not $AllowUnsignedDev) { $bundleArgs += @("--config", "src-tauri/tauri.updater.conf.json") }
     if ($AllowUnsignedDev) { $bundleArgs += "--debug" }
     Push-Location $root
     try {
@@ -330,6 +427,25 @@ try {
     $setup = Get-ChildItem $nsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime | Select-Object -Last 1
     if (-not $setup) { Fail "NSIS 目录里没有 *-setup.exe：$nsisDir" }
+    if ($setup.Name -ne $expectedSetupName) {
+        Fail "NSIS 产物名与约定不一致：$($setup.Name)，应为 $expectedSetupName（清单按这个名字拼下载地址）"
+    }
+
+    # Tauri updater 签名（minisign，自动更新验签用）：bundle 需要带 updater overlay 配置。
+    # 与下面的 Authenticode 签名是两套独立签名；缺失/格式坏/不是本次构建产物都立即失败。
+    if (-not $AllowUnsignedDev) {
+        $updaterSig = "$($setup.FullName).sig"
+        if (-not (Test-Path $updaterSig)) {
+            Fail "缺少 updater 签名：$updaterSig（检查 bundle 是否带 --config src-tauri/tauri.updater.conf.json）"
+        }
+        if ((Get-Item $updaterSig).LastWriteTime -lt $bundleStart) {
+            Fail "updater 签名不是本次构建的产物（时间戳早于 bundle 开始）：$updaterSig"
+        }
+        $sigHead = (Get-Content $updaterSig -Raw).Replace([string][char]0xFEFF, "").Trim()
+        if (-not $sigHead.StartsWith("dW50")) {
+            Fail "updater 签名格式异常（应为 minisign base64，dW50 开头）：$updaterSig；内容不打印"
+        }
+    }
 
     if (-not $unsigned) {
         Write-Host "`n签安装器"
@@ -339,11 +455,31 @@ try {
             Remove-Item -LiteralPath $setup.FullName -Force -ErrorAction SilentlyContinue
             Fail "签名安装器失败，已删除未签名产物：$($setup.FullName)"
         }
+
+        # Authenticode 签字会改写安装器字节，bundler 产出的 .sig 随之失效：必须对最终
+        # 字节重签。私钥/密码仍在进程环境变量里；--app-version 与 tauri build 的行为一致。
+        Write-Host "  重签 updater .sig（Authenticode 之后，签最终字节）"
+        Push-Location $root
+        try {
+            Remove-Item -LiteralPath "$($setup.FullName).sig" -ErrorAction SilentlyContinue
+            & npm run tauri -- signer sign $setup.FullName --app-version $version | Out-Null
+            if ($LASTEXITCODE -ne 0) { Fail "重新生成 updater 签名失败：$($setup.FullName)" }
+        }
+        finally {
+            Pop-Location
+        }
+        $sigHead = (Get-Content "$($setup.FullName).sig" -Raw).Replace([string][char]0xFEFF, "").Trim()
+        if (-not $sigHead.StartsWith("dW50")) {
+            Fail "updater 签名格式异常（Authenticode 后重签）：$($setup.FullName).sig；内容不打印"
+        }
     }
 
     Write-Host ""
     Write-Host "完成"
     Write-Host "  产物：$($setup.FullName)"
+    if (-not $AllowUnsignedDev) {
+        Write-Host "  updater 签名：$($setup.FullName).sig"
+    }
     Write-Host ("  大小：{0:N1} MB" -f ($setup.Length / 1MB))
     Write-Host "  摘要：$((Get-FileHash -Path $setup.FullName -Algorithm SHA256).Hash.ToLower())"
     if ($AllowUnsignedDev) {

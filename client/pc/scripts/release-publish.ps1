@@ -1,11 +1,17 @@
 ﻿# 用法：
 #   pwsh client\pc\scripts\release-publish.ps1
 #       构建（release 未签名）→ 打包资产 → 创建**草稿** GitHub Release。
-#       到 GitHub 点 Publish 后，再跑 -SiteOnly 改写官网页面。
+#       到 GitHub 点 Publish 后，再跑 -SiteOnly 生成更新清单并改写官网页面。
 #   pwsh client\pc\scripts\release-publish.ps1 -Publish
-#       同上，但 release 直接公开，并立即改写官网页面（完整一键）。
+#       同上，但 release 直接公开，并立即生成更新清单、改写官网页面（完整一键）。
 #   pwsh client\pc\scripts\release-publish.ps1 -SiteOnly
-#       已发布后只改写官网页面（会先确认 release 已不是草稿）。
+#       已发布后只生成更新清单并改写官网页面（会先确认 release 已不是草稿）。
+#       历史版本（构建早于 updater 签名的 release，没有 .sig 资产）生成清单会失败、
+#       页面也不会改写；只想给历史版本重写页面时直接跑：
+#       node scripts\release\update-site-veyl-cli.mjs <version>
+#   pwsh client\pc\scripts\release-publish.ps1 -ManifestOnly
+#       已发布后只生成更新清单（需要 build\packages 现有产物与已公开的 release；
+#       不构建、不上传、不改页面）。
 #   -SkipBuild   跳过构建，用现有产物打包上传。
 #   -AllowDirty  跳过工作区检查。
 #   -Help        打印本说明。
@@ -15,17 +21,24 @@
 #
 # 产物（仓库根 build\packages\）：
 #   veyl-cli_<v>_x64-setup.exe            安装程序
+#   veyl-cli_<v>_x64-setup.exe.sig        Tauri updater 签名（minisign，与 exe 同批上传）
 #   veyl-cli-<v>-x64-setup.zip            官网主下载（内含 exe）
 #   veyl-cli-<v>-SHA256SUMS.txt           zip 与 exe 的 SHA-256
 #   release-notes-veyl-cli-v<v>.md        Release 说明（未签名提示 / 安装步骤）
 #
+# 更新清单：cloudflare\edge\public\updates\veyl-cli\latest.json（Cloudflare Pages 静态文件，
+# 对外地址 https://veyl.dessage.xyz/updates/veyl-cli/latest.json）。只在 release 已公开后
+# 生成——草稿资产匿名不可下载，清单指向草稿会让客户端拿到 404。signature 取自 release 上
+# 真实上传的 .sig，并与根 src-tauri\tauri.conf.json 的 updater 公钥核对 minisign key id。
+#
 # 标签：veyl-cli-v<version>；资产名与官网直链一一对应，不要手工改。
-# 安全默认：不带 -Publish 时发草稿，官网页面不会指向未公开的 release。
+# 安全默认：不带 -Publish 时发草稿，官网页面与更新清单都不会指向未公开的 release。
 
 [CmdletBinding()]
 param(
     [switch]$Publish,
     [switch]$SiteOnly,
+    [switch]$ManifestOnly,
     [switch]$SkipBuild,
     [switch]$AllowDirty,
     [switch]$Help
@@ -48,6 +61,9 @@ if ($Help) {
 }
 
 if ($SiteOnly -and $Publish) { Fail "-SiteOnly 与 -Publish 不能同时使用" }
+if ($ManifestOnly -and ($Publish -or $SiteOnly -or $SkipBuild)) {
+    Fail "-ManifestOnly 只能单独使用（它不构建、不上传、不改页面）"
+}
 
 $root = Split-Path -Parent $PSScriptRoot
 $repo = Split-Path -Parent (Split-Path -Parent $root)
@@ -73,9 +89,11 @@ $tag = "veyl-cli-v$version"
 
 $packages = Join-Path $repo "build\packages"
 $exeName = "veyl-cli_${version}_x64-setup.exe"
+$sigName = "veyl-cli_${version}_x64-setup.exe.sig"
 $zipName = "veyl-cli-${version}-x64-setup.zip"
 $sumsName = "veyl-cli-${version}-SHA256SUMS.txt"
 $notesName = "release-notes-veyl-cli-v$version.md"
+$manifestPath = Join-Path $repo "cloudflare\edge\public\updates\veyl-cli\latest.json"
 
 function Update-Site {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Fail "缺少 node，无法改写官网页面" }
@@ -83,20 +101,151 @@ function Update-Site {
     if ($LASTEXITCODE -ne 0) { Fail "页面改写失败（退出码 $LASTEXITCODE）" }
 }
 
+# minisign 的 key id 是数据块第 2..10 字节（前两字节是算法标识 Ed/ED）；blob 里是小端
+# 字节序，注释/文档按大端展示。.sig 与公钥都是「base64 包一层文本、文本里再一行数据块」。
+# 与 scripts\release\assemble-update-manifest.mjs 的 minisignKeyId 保持一致。
+function Get-MinisignKeyIdHex([string]$encoded, [string]$label) {
+    $text = $null
+    try { $text = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($encoded.Trim())) }
+    catch { Fail "$label 不是合法的 base64" }
+    foreach ($line in ($text -split "\r?\n")) {
+        $line = $line.Trim()
+        if ($line -eq "" -or $line -notmatch '^[A-Za-z0-9+/=]+$') { continue }  # 跳过注释行
+        $blob = $null
+        try { $blob = [System.Convert]::FromBase64String($line) } catch { continue }
+        if ($blob.Length -lt 10) { continue }
+        # 算法字节：'Ed'（legacy）或 'ED'（prehashed）
+        if (-not ($blob[0] -eq 0x45 -and ($blob[1] -eq 0x64 -or $blob[1] -eq 0x44))) { continue }
+        $id = [byte[]]($blob[2..9])
+        [array]::Reverse($id)
+        return ([System.BitConverter]::ToString($id) -replace "-", "")
+    }
+    Fail "$label 里找不到 minisign 数据块（算法字节既不是 Ed 也不是 ED）"
+}
+
+# 清单的签名必须取自 GitHub release 上真实上传的资产，并按根 src-tauri\tauri.conf.json
+# 的 updater 公钥校验 minisign key id：本地文件对 ≠ 上传的字节对。
+# TODO(批次 2)：veyl-cli 有自己的 plugins.updater.pubkey 后，改为校验 veyl-cli 的配置。
+function Get-ReleaseSignature {
+    # PS 5.1 向原生命令传参时内嵌双引号会被吞，--jq 表达式因此不可靠；直接取 JSON 再过滤。
+    $assetsJson = (& gh release view $tag --json assets 2>$null)
+    if ($LASTEXITCODE -ne 0) { Fail "读取 release $tag 资产列表失败" }
+    $assets = $assetsJson | Out-String | ConvertFrom-Json
+    $asset = $assets.assets | Where-Object { $_.name -ceq $sigName } | Select-Object -First 1
+    if (-not $asset) {
+        Fail "release $tag 里没有资产：$sigName（.sig 必须已随 exe 上传；历史版本没有 .sig，只想重写页面请直接跑 node scripts\release\update-site-veyl-cli.mjs <version>）"
+    }
+    # gh 的 assets[].id 是 GraphQL node id（RA_...），REST 资产端点要数字 id；改用 apiUrl。
+    if (-not $asset.apiUrl) { Fail "release $tag 的资产缺少 apiUrl：$sigName" }
+    $raw = (& gh api $asset.apiUrl -H "Accept: application/octet-stream")
+    if ($LASTEXITCODE -ne 0) { Fail "下载 release 资产失败：$sigName（$($asset.apiUrl)）" }
+    $signature = ((($raw | Out-String).Replace([string][char]0xFEFF, "").Trim()) -replace "\s", "")
+    if (-not $signature.StartsWith("dW50")) {
+        Fail "release 上的 updater 签名格式异常（应为 minisign base64，dW50 开头）：$sigName；内容不打印"
+    }
+
+    $tauriConfPath = Join-Path $repo "src-tauri\tauri.conf.json"
+    $pubkey = (Get-Content $tauriConfPath -Raw -Encoding utf8 | ConvertFrom-Json).plugins.updater.pubkey
+    if (-not $pubkey) { Fail "src-tauri\tauri.conf.json 缺少 plugins.updater.pubkey" }
+    $expectedId = Get-MinisignKeyIdHex $pubkey "src-tauri\tauri.conf.json 的 updater 公钥"
+    $actualId = Get-MinisignKeyIdHex $signature "release 资产 $sigName"
+    if ($actualId -cne $expectedId) {
+        Fail "updater 签名与配置公钥不匹配：$sigName 的 key id 是 $actualId，配置里是 $expectedId（可能上传了别的私钥签的包）"
+    }
+    return $signature
+}
+
+# 清单只能在 release 已公开后生成：草稿资产匿名不可下载，清单指向草稿会让客户端 404。
+function Assert-ReleasePublished {
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Fail "缺少 gh CLI：https://cli.github.com" }
+    # gh 对不存在的 release 会往 stderr 写错误；PS 5.1 在 Stop 偏好下会把它变成终止
+    # 错误，必须就地兜住（同根脚本 scripts\release\release-windows.ps1），否则走不到
+    # $LASTEXITCODE 分支、丢失友好错误。
+    $state = $null
+    try { $state = (& gh release view $tag --json isDraft --jq ".isDraft" 2>$null) } catch { }
+    if ($LASTEXITCODE -ne 0) { Fail "release $tag 不存在：先跑本脚本（不带 -SiteOnly）创建" }
+    # 只认明确的 false；草稿、空输出、未知输出一律拒绝（fail-open 面收敛为零）。
+    if ("$state".Trim() -cne "false") {
+        Fail "release $tag 不是已公开状态（isDraft=$("$state".Trim())）：先到 GitHub 页面点 Publish，再生成更新清单"
+    }
+}
+
+# 生成 Tauri updater 清单（cloudflare\edge\public\updates\veyl-cli\latest.json，部署后
+# 对应 https://veyl.dessage.xyz/updates/veyl-cli/latest.json）。
+# fail-closed：本地 zip / exe / sig / release notes 任一缺失、release 上取不到 .sig、
+# 或 key id 与配置公钥不匹配，都直接失败且不写清单。草稿资产匿名不可下载，所以只在
+# 已公开的流程里调用（调用前先 Assert-ReleasePublished）。
+function Write-UpdateManifest {
+    $exePath = Join-Path $packages $exeName
+    $zipPath = Join-Path $packages $zipName
+    $sigPath = Join-Path $packages $sigName
+    $notesPath = Join-Path $packages $notesName
+    foreach ($path in @($exePath, $zipPath, $sigPath, $notesPath)) {
+        if (-not (Test-Path $path)) { Fail "缺少更新清单所需文件：$path" }
+    }
+
+    # 签名以 release 上真实上传的 .sig 为准（本地副本只用于上传前检查），并核对 key id。
+    $signature = Get-ReleaseSignature
+    $notes = (Get-Content $notesPath -Raw -Encoding utf8).Replace([string][char]0xFEFF, "")
+    $url = "https://github.com/aiwithblockchain/veyl/releases/download/$tag/$exeName"
+
+    $manifest = [ordered]@{
+        version   = $version
+        notes     = $notes
+        pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        platforms = [ordered]@{
+            "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url       = $url
+            }
+        }
+    }
+
+    # 幂等：同版本同内容（version/notes/签名/URL）重复执行不重写文件，保留原 pub_date，
+    # 避免重复发布在仓库里留下无意义的 git diff。
+    if (Test-Path $manifestPath) {
+        $existing = $null
+        # 显式 UTF8：清单是无 BOM UTF-8，PS 5.1 的 Get-Content 默认按 ANSI 解码会成乱码。
+        try { $existing = Get-Content $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json } catch { }
+        if ($existing -and $existing.version -ceq $version -and $existing.notes -ceq $notes -and
+            ($existing.platforms.'windows-x86_64'.signature -ceq $signature) -and
+            ($existing.platforms.'windows-x86_64'.url -ceq $url)) {
+            Write-Host "  更新清单无变化：$manifestPath"
+            return
+        }
+    }
+
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $manifestPath) | Out-Null
+    # 统一 LF（PS 5.1 的 ConvertTo-Json 输出 CRLF），与仓库现有 JSON 保持一致。
+    $json = ($manifest | ConvertTo-Json -Depth 5) -replace "\r\n", "`n"
+    # 无 BOM UTF-8：PS 5.1 的 Set-Content -Encoding utf8 会写 BOM，这里显式构造。
+    [System.IO.File]::WriteAllText($manifestPath, $json + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "  更新清单：$manifestPath"
+}
+
 Write-Host "== veyl-cli $version 发布 =="
 Write-Host "仓库：$repo"
 Write-Host "标签：$tag"
 
-# ── -SiteOnly：发布之后只补页面改写 ─────────────────────────────────────────
+# ── -ManifestOnly：不构建、不上传，只用现有产物生成更新清单 ─────────────────
+if ($ManifestOnly) {
+    Assert-ReleasePublished
+    Write-UpdateManifest
+    exit 0
+}
+
+# ── -SiteOnly：发布之后只补更新清单与页面改写 ───────────────────────────────
 if ($SiteOnly) {
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Fail "缺少 gh CLI：https://cli.github.com" }
-    $draft = (& gh release view $tag --json isDraft --jq ".isDraft" 2>$null)
-    if ($LASTEXITCODE -ne 0) { Fail "release $tag 不存在：先跑本脚本（不带 -SiteOnly）创建" }
-    if ("$draft".Trim() -eq "true") {
-        Fail "release $tag 还是草稿：先到 GitHub 页面点 Publish，再跑 -SiteOnly"
-    }
-    Write-Host "release 已公开，改写官网页面"
+    Assert-ReleasePublished
+    Write-Host "release 已公开，生成更新清单并改写官网页面"
+    Write-UpdateManifest
     Update-Site
+    Write-Host ""
+    Write-Host "发布后要做："
+    Write-Host "  git add cloudflare/edge/public/updates/veyl-cli/latest.json cloudflare/edge/public/index.html cloudflare/edge/public/en/index.html"
+    Write-Host "  git commit -m `"feat(site): veyl-cli Windows $version 更新清单与下载入口`""
+    Write-Host "  git push origin main"
+    Write-Host "  cd cloudflare/edge && npm run deploy"
     exit 0
 }
 
@@ -127,18 +276,33 @@ $setup = Join-Path $releaseDir "veyl-cli_${version}_x64-setup.exe"
 if (-not (Test-Path $setup)) {
     Fail "找不到安装包：$setup（版本号与构建产物不一致时会出现；先构建或检查版本号）"
 }
+# fail-closed：没有 updater 签名、或签名格式不对，不上传任何资产（客户端会验签失败）。
+$setupSig = "$setup.sig"
+if (-not (Test-Path $setupSig)) {
+    Fail "找不到 updater 签名：$setupSig（构建时需带 --config src-tauri/tauri.updater.conf.json）"
+}
+if ((Get-Item $setupSig).LastWriteTime -lt (Get-Item $setup).LastWriteTime) {
+    Fail "updater 签名早于安装包，可能不是本次构建的产物：$setupSig（重跑 release-windows.ps1 构建）"
+}
+if (-not (Get-Content $setupSig -Raw).Replace([string][char]0xFEFF, "").Trim().StartsWith("dW50")) {
+    Fail "updater 签名格式异常（应为 minisign base64，dW50 开头）：$setupSig；内容不打印"
+}
 New-Item -ItemType Directory -Force -Path $packages | Out-Null
 Copy-Item -LiteralPath $setup -Destination (Join-Path $packages $exeName) -Force
+Copy-Item -LiteralPath $setupSig -Destination (Join-Path $packages $sigName) -Force
 Compress-Archive -Path (Join-Path $packages $exeName) -DestinationPath (Join-Path $packages $zipName) -Force
 $shaExe = (Get-FileHash (Join-Path $packages $exeName) -Algorithm SHA256).Hash.ToLower()
 $shaZip = (Get-FileHash (Join-Path $packages $zipName) -Algorithm SHA256).Hash.ToLower()
 @("$shaExe *$exeName", "$shaZip *$zipName") |
     Set-Content -Path (Join-Path $packages $sumsName) -Encoding ascii
 Write-Host "  $exeName"
+Write-Host "  $sigName"
 Write-Host "  $zipName"
 Write-Host "  $sumsName"
 
 # ── Release 说明（未签名提示 / 安装步骤；版本与校验和按实际写入）────────────
+# TODO(批次 2/3)：客户端 updater 落地后，下面模板里「无自动更新」的说明必须同步改写
+# （这段文案也会作为更新清单 latest.json 的 notes 内容发给客户端）。
 $notesTemplate = @'
 veyl-cli {0}（Windows 轻量客户端，未签名构建）。
 
@@ -178,6 +342,7 @@ $ghArgs = @(
     "release", "create", $tag,
     (Join-Path $packages $zipName),
     (Join-Path $packages $exeName),
+    (Join-Path $packages $sigName),
     (Join-Path $packages $sumsName),
     "--title", "veyl-cli $version",
     "--notes-file", (Join-Path $packages $notesName)
@@ -190,18 +355,19 @@ if ($LASTEXITCODE -ne 0) {
 
 # ── 官网页面 ────────────────────────────────────────────────────────────────
 if ($Publish) {
-    Write-Host "`n[4/4] 改写官网页面"
+    Write-Host "`n[4/4] 生成更新清单并改写官网页面"
+    Write-UpdateManifest
     Update-Site
     Write-Host ""
     Write-Host "完成。发布后要做："
-    Write-Host "  git add cloudflare/edge/public/index.html cloudflare/edge/public/en/index.html"
-    Write-Host "  git commit -m `"feat(site): veyl-cli Windows $version 下载入口`""
+    Write-Host "  git add cloudflare/edge/public/updates/veyl-cli/latest.json cloudflare/edge/public/index.html cloudflare/edge/public/en/index.html"
+    Write-Host "  git commit -m `"feat(site): veyl-cli Windows $version 更新清单与下载入口`""
     Write-Host "  git push origin main"
     Write-Host "  cd cloudflare/edge && npm run deploy"
 } else {
-    Write-Host "`n[4/4] 草稿已创建：官网页面暂不改写（链接要等 release 公开后才可下载）"
+    Write-Host "`n[4/4] 草稿已创建：官网页面与更新清单暂不生成（链接与资产要等 release 公开后才可下载）"
     Write-Host ""
     Write-Host "下一步："
     Write-Host "  1) 打开上面的 Release 页面检查并点 Publish；"
-    Write-Host "  2) 发布后跑：pwsh client\pc\scripts\release-publish.ps1 -SiteOnly"
+    Write-Host "  2) 发布后跑：pwsh client\pc\scripts\release-publish.ps1 -SiteOnly（生成更新清单并改写官网页面）"
 }
