@@ -118,3 +118,5 @@
 - **真机**：agent 的系统下载 / systemd / 控制面联调未在真实 Ubuntu 验收；Android 的授权拒绝、系统撤销、飞行模式 / 断网恢复、Private DNS / IPv6、通知常驻、热切换出口 IP 变化待验（记录见 `client/docs/android-plan.md` §10）。
 - **产品待定**：pc 删除正在使用的配置不会自动断开，移动端会先断开；是否统一待拍板。
 - **仍指向已归档文档的引用**：`cloudflare/*`、`agent/src/*.rs`、`client/docs` 源文档自身的上游引用、`client/pc/docs/review-2026-12-02.md` 的记录性引用；归对应会话处理。
+- **Android always-on（A2-4，待提交与真机）**：系统在开机 / 网络变化时以空 Intent 拉起服务并从 Keystore 恢复上次手动连接的配置。落地后把客户端文档的「进程被杀不自动重连」改为「应用自身不自动重连；系统开启 always-on 时由系统拉起并按策略恢复」，涉及 client-apps requirements「系统集成」与 design「移动端」。
+- **Android 节点行未连接时能否改选择（待拍板）**：当前 `NodeSheet` 在未连接时禁用节点行，而 client-apps 文档写「未连接只改本地选择」；Android 会话二选一后，同步 requirements §5 / design §4.2 / flows §10。
