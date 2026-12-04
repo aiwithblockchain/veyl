@@ -12,7 +12,7 @@
 |---|---|---|
 | pc | 独立 Tauri 2 应用，Windows + macOS | macOS 功能完整；Windows 代码就位，**未在 Windows 真机验收** |
 | iOS | Tauri 2 主 App + `NEPacketTunnelProvider` 扩展 | TUN、订阅、测速、节点热切已接入；真机验收另行记录 |
-| Android | Tauri 2 应用 + Kotlin 插件 + `VpnService` + libbox | A0（隧道 spike）完成；A1-7（节点抽屉 / 测速）与 A1-8（热切换 / URLTest）已入 main，尚未真机验收、未发版 |
+| Android | Tauri 2 应用 + Kotlin 插件 + `VpnService` + libbox | A0（隧道 spike）完成；A1-7 / A1-8 主路径已于 2026-12-04 真机走查（记录：`client/docs/android-plan.md`「A1-9a 真机验收记录」）；授权拒绝、系统撤销、飞行模式 / 断网恢复、Private DNS / IPv6、通知常驻可见性、热切换出口 IP 变化待验；未发版 |
 
 - 三端各自独立构建、独立数据目录、独立签名与版本号，可与主客户端同时安装运行。
 - 三端都**没有**登录、支付、建节点、节点组与 AI 对话；桌面端仍是主控台与购买入口。
@@ -62,7 +62,7 @@
 - 测速走内核自己发请求（Clash delay / libbox URLTest），禁止裸 TCP 探测；结果三态：有延迟、不可达、没测成。
   - pc：连接中用现有内核，未连接时临时起一个只带控制口的随包内核，测完即停。
   - iOS：由扩展执行 URLTest，可测全部或单个节点；未连接时禁用。
-  - Android：由插件经 libbox command client 执行 URLTest，结果写应用私有 `speeds.json` 并推 `speedChannel`；可测全部或单个节点，未连接时禁用。已入 main（A1-8），未真机验收。
+  - Android：由插件经 libbox command client 执行 URLTest，结果写应用私有 `speeds.json` 并推 `speedChannel`；可测全部或单个节点，未连接时禁用。主路径已于 2026-12-04 真机走查；热切换出口 IP 变化待验。
 - 连接中显示实时上 / 下行速率（轮询控制口、按采样差值计算）；不做流量统计与到期提醒。
 - 流量范围 `智能 / 全局`：智能用服务端分流，全局把所有流量交给当前节点。**pc 可切换并持久化**；iOS 没有切换入口；Android 主页有分段控件但只改界面状态、未写回配置。连接时按配置里已保存的范围装配。
 
@@ -105,7 +105,7 @@
 ## 10. 边界与尚未实现
 
 - 不做：AI 对话、创建 / 购买 / 续费服务器、节点组与编排、APP 内登录、扫码导入、多协议格式、流量统计、到期提醒、设备数限制、遥测。
-- 移动端文件导入延后到后续版本；Android 的节点抽屉、测速与热切换已入 main（A1-7 / A1-8），尚未真机验收、未发版。
+- 移动端文件导入延后到后续版本；Android 的节点抽屉、测速与热切换主路径已真机走查（2026-12-04，记录见 `client/docs/android-plan.md`「A1-9a 真机验收记录」），边界项与出口 IP 变化待验，未发版。
 - pc 的 Windows 安装包、真机 TUN、DNS 还原与卸载清理尚未验收；macOS 安装包流程完整，但依赖本机 Developer ID 与公证配置。
 - 客户端与主客户端不共享运行时状态：数据库、配置、令牌互不可见；两套应用同时开 TUN 只保证标识符与网段隔离，不保证同时可用。
 
@@ -119,5 +119,5 @@
 ## 12. 真机验收口径
 
 - 产品级条目沿用旧需求文档的 CA-1…CA-13，本文不重复；按端筛选：关窗 / 菜单栏条目只适用于 pc，移动端只验收 TUN、不验收系统代理。
-- 需要单独跑真机的范围：pc 的 Windows（TUN、DNS 还原、服务安装 / 卸载、安装包）、Android（A1-7 / A1-8 的真机项、A1-9 与 A2）、iOS 商店签名版与 TestFlight 版各一次。
-- 未跑真机前，文档与 README 一律按「未验证」描述，不写「已可用」。
+- 需要单独跑真机的范围：pc 的 Windows（TUN、DNS 还原、服务安装 / 卸载、安装包）、Android（授权拒绝、系统撤销、飞行模式 / 断网恢复、Private DNS / IPv6、通知常驻可见性、热切换出口 IP 变化，加 A1-9 剩余项与 A2）、iOS 商店签名版与 TestFlight 版各一次。
+- 未跑真机前的条目一律按「未验证」，已走查部分以 `client/docs/android-plan.md` 的验收记录为准；文档不写「已可用」。

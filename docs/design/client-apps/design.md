@@ -121,7 +121,7 @@ type Profile = {
 ## 6. 测速与实时速率
 
 - 延迟只走内核：pc 用 Clash `GET /proxies/{tag}/delay`（3 秒探测超时、6 秒请求超时、失败隔 1 秒重试一次）；iOS 由扩展、Android 由插件经 libbox command client 执行 URLTest，结果经 `speedChannel` 推送。
-- Android 的 URLTest、热切换与测速快照已入 main（A1-7 / A1-8），尚未真机验收、未发版。
+- Android 的 URLTest、热切换与测速快照已入 main；A1-7 与 A1-8 主路径已于 2026-12-04 真机走查（`client/docs/android-plan.md`「A1-9a 真机验收记录」），热切换出口 IP 变化与授权拒绝等边界项待验，未发版。
 - 结果三态：`ok` / `unreachable` / `untested`；无延迟数值不算可达。
 - 冷启动快照：iOS 把上次结果写 App Group 的 `speeds.json`，Android 写应用私有目录的同名文件；前端先显示缓存并标 `from_cache`。
 - 实时速率：轮询控制口 `/connections` 的累计字节，两次采样差值除以时间；pc 2 秒采样。

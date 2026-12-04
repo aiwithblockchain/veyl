@@ -232,7 +232,8 @@ docs/
 4. **章节号**：模块文档只对契约用 §；修 1 处内部 §（`nodes/flows.md`「停机与墓碑」）与 1 处错误契约号（`node_forget` §7.44 → §7.20）。脚本核对：模块文档引用的每个 § 都在契约里有对应标题。
 5. **根文档**：`data-model` / `v2-plan` / `review-checklist` / `status` / `user-segments` 的旧引用改为模块文档；`requirements` / `implementation-plan` / `test-plan` 顶部加历史草案说明；`acceptance-*`、`real-device-walkthrough` 作为执行记录保留原样。
 6. **测试手册**：`i18n-regression.md` 的设置页清单改为三个 tab；`e2e-acceptance.md` 第 8 章（四 tab 设置改版）标为历史章节。
-7. **未解决（需决策或外部条件）**：
+7. **Android 部分验收（2026-12-04）**：A1-7 / A1-8 主路径真机走查记录已落盘（`e999ad1c`，`client/docs/android-plan.md` §10）；客户端文档改为「主路径已走查，边界项与出口 IP 变化待验，未发版」。
+8. **未解决（需决策或外部条件）**：
    - `commands.md` §7.10 说 Windows 随包运行时用 Authenticode 验签，实现是 `VEYL_RUNTIME_SHA256` 构建期哈希（`runtime/signature.rs` 明写「尚未接入 Authenticode」）；契约与实现不一致，待架构师。
    - 端点说明写 dev-channel 构建连 dev、运行时不接受环境变量；实际 debug 构建也连 dev，且 debug 下 `VEYL_CONTROL_PLANE_ENV=production` 可覆盖。待契约同步。
    - `tun-backend.md` 头部「Windows 真机待验收」：仓库内没有 Windows 真机验收记录，暂不改。
