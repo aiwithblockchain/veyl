@@ -38,445 +38,7 @@
   location.replace(alt + location.search + location.hash);
 })();
 </script>
-<style>
-  :root {
-    color-scheme: light;
-    --bg: #FAFAF8;
-    --paper: #FFFFFF;
-    --ink: #1B1B1A;
-    --ink-2: #5C5C58;
-    --ink-3: #6E6A62;
-    --hair: rgba(27, 27, 26, .10);
-    --hair-2: rgba(27, 27, 26, .22);
-    --hair-3: rgba(27, 27, 26, .48);
-    --accent: #F6537B;
-    --accent-soft: rgba(246, 83, 123, .07);
-    --link: #C2185B;
-    --link-hover: #9C1249;
-    --focus: #E03A66;
-    --green: #1C8A57;
-    --btn: #1B1B1A;
-    --btn-ink: #FAFAF8;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-            "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
-    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
-            "Liberation Mono", monospace;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      color-scheme: dark;
-      --bg: #16181B;
-      --paper: #1C1F23;
-      --ink: #E9E9EA;
-      --ink-2: #A5A5A0;
-      --ink-3: #90908A;
-      --hair: rgba(255, 255, 255, .10);
-      --hair-2: rgba(255, 255, 255, .24);
-      --hair-3: rgba(255, 255, 255, .34);
-      --accent: #F6537B;
-      --accent-soft: rgba(246, 83, 123, .12);
-      --link: #F48FB1;
-      --link-hover: #F7A8C2;
-      --focus: #F06B92;
-      --green: #5FBF8A;
-      --btn: #E9E9EA;
-      --btn-ink: #16181B;
-    }
-  }
-
-  * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font: 16px/1.7 var(--sans);
-    -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
-  }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 32px; }
-  @media (max-width: 720px) { .wrap { padding: 0 20px; } }
-
-  a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: 3px; }
-  a:hover { color: var(--link-hover); text-decoration: underline; }
-  :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 2px; }
-
-  .skip {
-    position: absolute; left: -9999px; top: 0;
-    background: var(--paper); color: var(--ink);
-    padding: 10px 16px; border: 1px solid var(--hair-2); border-radius: 6px; z-index: 10;
-  }
-  .skip:focus { left: 20px; top: 12px; }
-  .sr-only {
-    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
-  }
-
-  /* header */
-  .site-head { padding: 28px 0 0; }
-  .site-head .wrap { display: flex; align-items: center; gap: 12px; }
-  .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; }
-  .brand img { width: 24px; height: 24px; border-radius: 6px; display: block; }
-  .brand span { font-size: 16px; font-weight: 600; letter-spacing: .01em; }
-  .site-nav { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 26px; }
-  .site-nav a { color: var(--ink-2); font-size: 14px; text-decoration: none; white-space: nowrap; }
-  .site-nav a:hover { color: var(--ink); }
-  .lang { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; font-size: 13px; color: var(--ink-3); }
-  .lang a { font-size: 13px; }
-  .lang [aria-current] { color: var(--ink); font-weight: 600; }
-  @media (max-width: 700px) {
-    .site-head .wrap { flex-wrap: wrap; row-gap: 14px; }
-    .site-nav { width: 100%; margin-left: 0; gap: 8px 20px; font-size: 13px; }
-    .site-nav .lang { margin-left: auto; }
-  }
-  @media (max-width: 420px) {
-    .site-nav { gap: 8px 16px; }
-    .site-nav a { font-size: 13px; }
-  }
-
-  /* hero */
-  .hero { padding: 84px 0 96px; }
-  .hero .wrap { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, .88fr); gap: 64px; align-items: center; }
-  @media (max-width: 900px) {
-    .hero { padding: 56px 0 64px; }
-    .hero .wrap { grid-template-columns: 1fr; gap: 40px; }
-  }
-  .eyebrow {
-    display: flex; flex-wrap: wrap; gap: 4px 18px;
-    margin: 0 0 22px; font: 500 11.5px/1.4 var(--mono);
-    letter-spacing: .12em; color: var(--ink-3);
-  }
-  .eyebrow span { white-space: nowrap; }
-  h1 {
-    margin: 0 0 22px;
-    font-size: clamp(32px, 4.6vw, 50px);
-    line-height: 1.16;
-    font-weight: 600;
-    letter-spacing: -.03em;
-    text-wrap: balance;
-  }
-  @media (max-width: 440px) {
-    h1 { font-size: clamp(28px, 7.8vw, 34px); }
-  }
-  h1 em { font-style: normal; color: var(--link); }
-  .lede {
-    margin: 0 0 30px; max-width: 46ch;
-    font-size: 17px; line-height: 1.75; color: var(--ink-2);
-    text-wrap: pretty;
-  }
-  @media (max-width: 720px) { .lede { font-size: 16px; } }
-  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
-  .btn {
-    display: inline-flex; align-items: center; gap: 8px;
-    background: var(--btn); color: var(--btn-ink);
-    padding: 11px 18px; border-radius: 6px;
-    font-size: 15px; font-weight: 500; text-decoration: none;
-    transition: opacity .12s ease;
-  }
-  .btn:hover { text-decoration: none; opacity: .86; color: var(--btn-ink); }
-  .btn .arrow { font-size: 13px; opacity: .7; }
-  .link-quiet { font-size: 14px; }
-
-  .facts {
-    display: flex; flex-wrap: wrap; gap: 6px 20px;
-    margin: 34px 0 0; padding: 18px 0 0;
-    border-top: 1px solid var(--hair);
-    list-style: none; font-size: 13px; color: var(--ink-2);
-  }
-  .facts b { font: 500 13px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
-
-  /* route diagram */
-  .route {
-    margin: 0; padding: 24px 24px 22px;
-    background: var(--paper);
-    border: 1px solid var(--hair);
-    border-radius: 12px;
-  }
-  .route__label {
-    display: block; margin-bottom: 22px;
-    font: 500 10.5px/1 var(--mono); letter-spacing: .16em; color: var(--ink-3);
-  }
-  .route__list { list-style: none; margin: 0; padding: 0; }
-  .route__list li { display: flex; align-items: center; gap: 12px; min-height: 26px; }
-  .route__dot {
-    flex: none; width: 7px; height: 7px; border-radius: 2px;
-    border: 1px solid var(--hair-2); background: var(--paper);
-  }
-  .route__dot--own { background: var(--accent); border-color: var(--accent); }
-  .route__name { font-size: 14.5px; line-height: 1.4; color: var(--ink-2); }
-  .route__name--own { color: var(--ink); font-weight: 500; }
-  .route__seg { padding: 0 0 0 3px; min-height: 30px; }
-  .route__line { width: 1px; height: 30px; background: var(--accent); }
-  .route__tag { margin-left: 11px; font: 500 10.5px/1 var(--mono); color: var(--link); }
-  .route__note {
-    margin: 20px 0 0; padding-top: 16px; border-top: 1px dashed var(--hair-2);
-    font-size: 12.5px; line-height: 1.65; color: var(--ink-3);
-  }
-  @media (max-width: 560px) {
-    .route { padding: 18px 16px; }
-    .route__name { font-size: 13.5px; }
-  }
-
-  /* sections */
-  .sec { padding: 72px 0; border-top: 1px solid var(--hair); }
-  .sec:first-of-type { border-top: 0; }
-  .sec__title {
-    margin: 0 0 36px; font-size: clamp(24px, 3.2vw, 30px);
-    line-height: 1.3; font-weight: 600; letter-spacing: -.02em;
-    text-wrap: balance;
-  }
-  .sec__title::before {
-    content: ""; display: block; width: 32px; height: 1px;
-    margin-bottom: 20px; background: var(--ink-3);
-  }
-  .sec__intro { margin: -16px 0 36px; max-width: 620px; color: var(--ink-2); font-size: 15px; line-height: 1.75; text-wrap: pretty; }
-  @media (max-width: 720px) { .sec { padding: 56px 0; } }
-
-  /* difference rows */
-  .diff { margin: 0; }
-  .diff__row {
-    display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 40px;
-    padding: 30px 0; border-top: 1px solid var(--hair);
-  }
-  .diff__row:last-child { border-bottom: 1px solid var(--hair); }
-  .diff__row dt {
-    font: 500 11px/1.5 var(--mono); letter-spacing: .12em; color: var(--ink-3);
-    padding-top: 4px;
-  }
-  .diff__row dd { margin: 0; max-width: 62ch; }
-  .diff__row h3 { margin: 0 0 8px; font-size: 19px; line-height: 1.45; font-weight: 600; letter-spacing: -.01em; }
-  .diff__row p { margin: 0; color: var(--ink-2); font-size: 15px; line-height: 1.75; text-wrap: pretty; }
-  @media (max-width: 640px) {
-    .diff__row { grid-template-columns: 1fr; gap: 10px; padding: 24px 0; }
-    .diff__row dt { padding-top: 0; }
-  }
-
-  /* capabilities */
-  .caps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
-  .cap { display: flex; flex-direction: column; padding: 0 32px; border-left: 1px solid var(--hair); }
-  .cap:first-child { padding-left: 0; border-left: 0; }
-  .cap:last-child { padding-right: 0; }
-  .cap__index {
-    display: block; margin-bottom: 14px;
-    font: 500 12px/1 var(--mono); letter-spacing: .12em; color: var(--link);
-  }
-  .cap h3 { margin: 0 0 10px; font-size: 20px; line-height: 1.4; font-weight: 600; letter-spacing: -.01em; }
-  .cap p { flex: 1; margin: 0; color: var(--ink-2); font-size: 15px; line-height: 1.75; text-wrap: pretty; }
-  .cap__meta {
-    display: block; margin-top: 18px; padding-top: 18px;
-    border-top: 1px solid var(--hair);
-    font: 500 11.5px/1.5 var(--mono); color: var(--ink-3);
-  }
-  @media (max-width: 820px) {
-    .caps { grid-template-columns: 1fr; }
-    .cap { padding: 26px 0; border-left: 0; border-top: 1px solid var(--hair); }
-    .cap:first-child { padding-top: 0; border-top: 0; }
-    .cap:last-child { padding-bottom: 0; }
-  }
-
-  /* own client */
-  .platforms { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
-  .platforms.platforms--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .platform {
-    display: flex; flex-direction: column; gap: 6px;
-    padding: 0 28px; border-left: 1px solid var(--hair);
-  }
-  .platform:first-child { padding-left: 0; border-left: 0; }
-  .platform:last-child { padding-right: 0; }
-  .platform__name { font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
-  .platform__state { font: 500 11.5px/1.5 var(--mono); color: var(--ink-3); }
-  .platform__dl {
-    display: inline-flex; align-items: center; gap: 7px;
-    align-self: flex-start; margin-top: 2px;
-    padding: 7px 12px; border: 1px solid var(--hair-3); border-radius: 6px;
-    color: var(--ink); font-size: 13px; font-weight: 500; line-height: 1;
-    text-decoration: none;
-    transition: background .12s ease, border-color .12s ease;
-  }
-  .platform__dl:hover { background: var(--hair); border-color: var(--ink-3); color: var(--ink); text-decoration: none; }
-  .platform__dl-ver { font: 500 11.5px/1 var(--mono); color: var(--ink-3); }
-  .platform__dl .arrow { font-size: 12px; opacity: .7; }
-  @media (max-width: 820px) {
-    .platforms { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 0; }
-    .platform { padding: 0 20px; }
-    .platform:nth-child(odd) { padding-left: 0; border-left: 0; }
-    .platform:nth-child(even) { padding-right: 0; }
-  }
-
-  /* free */
-  .free-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }
-  .free-card { display: flex; flex-direction: column; padding: 0 32px; border-left: 1px solid var(--hair); }
-  .free-card:first-child { padding-left: 0; border-left: 0; }
-  .free-card:last-child { padding-right: 0; }
-  .free-card h3 { margin: 0 0 10px; font-size: 20px; line-height: 1.4; font-weight: 600; letter-spacing: -.01em; }
-  .free-card p { margin: 0; color: var(--ink-2); font-size: 15px; line-height: 1.75; text-wrap: pretty; }
-  .free-card .free-warn { margin-top: 12px; color: var(--ink-3); font-size: 13.5px; line-height: 1.7; }
-  .free-card b { font-weight: 600; color: var(--ink); }
-  .free-meta {
-    display: block; margin-top: auto; padding-top: 18px;
-    font: 500 11.5px/1.5 var(--mono); color: var(--ink-3);
-  }
-  @media (max-width: 760px) {
-    .free-grid { grid-template-columns: 1fr; }
-    .free-card { padding: 26px 0; border-left: 0; border-top: 1px solid var(--hair); }
-    .free-card:first-child { padding-top: 0; border-top: 0; }
-    .free-card:last-child { padding-bottom: 0; }
-  }
-
-  /* mobile */
-  .mobile-grid {
-    display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr);
-    gap: 16px 64px; align-items: start;
-  }
-  @media (max-width: 860px) { .mobile-grid { grid-template-columns: 1fr; gap: 28px; } }
-  .block-title {
-    margin: 0 0 4px; padding-bottom: 12px; border-bottom: 1px solid var(--hair-2);
-    font: 500 11px/1.4 var(--mono); letter-spacing: .12em; color: var(--ink-3);
-  }
-  .clients { list-style: none; margin: 0; padding: 0; }
-  .clients li {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px;
-    padding: 12px 0; border-bottom: 1px solid var(--hair);
-  }
-  .client__id { display: flex; flex-direction: column; gap: 1px; }
-  .client__name { font-size: 15px; font-weight: 500; }
-  .client__tag {
-    margin-left: 6px; padding: 1px 6px; border-radius: 4px;
-    background: var(--accent-soft); color: var(--link);
-    font: 500 10.5px/1.6 var(--mono); letter-spacing: .06em;
-  }
-  .client__os { font: 500 11.5px/1.6 var(--mono); color: var(--ink-3); }
-  .client__link { margin-left: auto; font-size: 13px; white-space: nowrap; }
-  .fineprint { margin: 14px 0 0; font-size: 12.5px; line-height: 1.65; color: var(--ink-3); }
-  .steps { list-style: none; margin: 0; padding: 0; }
-  .steps li {
-    display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px;
-    padding: 14px 0; border-bottom: 1px solid var(--hair);
-  }
-  .steps li:last-child { border-bottom: 0; }
-  .step__n { font: 500 12px/1.7 var(--mono); color: var(--link); }
-  .steps b { display: block; font-size: 15px; font-weight: 500; }
-  .steps p { margin: 3px 0 0; font-size: 13.5px; line-height: 1.65; color: var(--ink-2); }
-  .mobile-note {
-    margin: 26px 0 0; padding-top: 16px; border-top: 1px solid var(--hair);
-    max-width: 68ch; font-size: 13.5px; line-height: 1.75; color: var(--ink-3);
-  }
-
-  /* key */
-  .key-steps {
-    list-style: none; margin: 0; padding: 0;
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-    border-top: 1px solid var(--hair-2);
-  }
-  .key-steps li { padding: 18px 26px 0 0; }
-  .key-steps li + li { padding-left: 24px; border-left: 1px solid var(--hair); }
-  .key-steps li:last-child { padding-right: 0; }
-  .key__n { display: block; margin-bottom: 10px; font: 500 12px/1 var(--mono); color: var(--link); }
-  .key-steps b { display: block; margin-bottom: 4px; font-size: 15px; font-weight: 500; }
-  .key-steps p { margin: 0; font-size: 13.5px; line-height: 1.65; color: var(--ink-2); }
-  .key-note {
-    margin: 26px 0 0; max-width: 68ch;
-    font-size: 13.5px; line-height: 1.75; color: var(--ink-3);
-  }
-  @media (max-width: 820px) {
-    .key-steps { grid-template-columns: 1fr 1fr; border-top: 0; }
-    .key-steps li { padding: 18px 20px 0 0; border-top: 1px solid var(--hair); }
-    .key-steps li + li { padding-left: 0; border-left: 0; }
-    .key-steps li:nth-child(even) { padding-left: 20px; border-left: 1px solid var(--hair); padding-right: 0; }
-  }
-  @media (max-width: 520px) {
-    .key-steps { grid-template-columns: 1fr; }
-    .key-steps li, .key-steps li + li, .key-steps li:nth-child(even) {
-      padding: 14px 0; border-left: 0;
-    }
-    .key-steps li:first-child { border-top: 0; padding-top: 0; }
-  }
-  .br-narrow { display: none; }
-  @media (max-width: 520px) { .br-narrow { display: inline; } }
-  @media (max-width: 360px) { .sec__title { font-size: 22px; } }
-  .nowrap { white-space: nowrap; }
-
-  /* pricing */
-  .trial {
-    display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px;
-    margin: 0 0 32px; padding: 16px 18px;
-    background: var(--accent-soft); border-radius: 10px;
-    font-size: 14px; color: var(--ink-2);
-  }
-  .trial b { font-weight: 600; color: var(--ink); }
-  .trial .num { font: 500 14px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
-  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 2px; margin-right: 7px; vertical-align: 1px; }
-  .dot--green { background: var(--green); }
-
-  .pricing-grid {
-    display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr);
-    gap: 16px 64px; align-items: start;
-  }
-  @media (max-width: 860px) {
-    .pricing-grid { grid-template-columns: 1fr; gap: 26px; }
-  }
-
-  .plans { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  .plans th {
-    padding: 0 0 12px; border-bottom: 1px solid var(--hair-2);
-    font: 500 11px/1.4 var(--mono); letter-spacing: .12em; color: var(--ink-3);
-    text-align: left; font-weight: 500;
-  }
-  .plans th.num, .plans td.num { text-align: right; }
-  .plans td { padding: 18px 0; border-bottom: 1px solid var(--hair); font-size: 15px; }
-  .plans td.mem { font-weight: 500; }
-  .plans td.day { font: 500 20px/1.2 var(--mono); letter-spacing: -.01em; }
-  .plans td.day i { font-style: normal; font-size: 12px; color: var(--ink-3); margin-left: 2px; }
-  .plans td.month { color: var(--ink-2); font-size: 14px; }
-  .plans tr:last-child td { border-bottom: 1px solid var(--hair-2); }
-
-  .rules { list-style: none; margin: 0; padding: 0; max-width: 66ch; }
-  .rules li {
-    position: relative; padding-left: 18px; margin: 10px 0;
-    font-size: 14px; line-height: 1.75; color: var(--ink-2);
-  }
-  .rules li::before {
-    content: ""; position: absolute; left: 0; top: .72em;
-    width: 5px; height: 5px; border-radius: 50%; background: var(--ink-3);
-  }
-  .rules b { color: var(--ink); font-weight: 500; }
-
-  /* download */
-  .dl { margin: 0; }
-  .dl__row {
-    display: flex; align-items: center; justify-content: space-between; gap: 24px;
-    padding: 26px 0; border-top: 1px solid var(--hair);
-  }
-  .dl__row:last-of-type { border-bottom: 1px solid var(--hair); }
-  .dl__name { font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
-  .dl__meta { margin-top: 4px; font-size: 13.5px; color: var(--ink-2); }
-  .dl__action { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-  .dl__alt { font-size: 12.5px; color: var(--ink-3); text-decoration: none; }
-  .dl__alt:hover { color: var(--ink); text-decoration: underline; }
-  .dl__meta--sha { margin-top: 2px; }
-  .dl__meta--sha code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; overflow-wrap: anywhere; }
-  .dl-group {
-    margin: 44px 0 14px;
-    font: 500 11.5px/1.4 var(--mono); letter-spacing: .12em;
-    color: var(--ink-3);
-  }
-  .dl-group:first-of-type { margin-top: 0; }
-  .client-more { margin: 0; }
-  @media (max-width: 560px) {
-    .dl__row { flex-direction: column; align-items: flex-start; gap: 16px; }
-    .dl__name { font-size: 19px; }
-    .dl__action { align-items: flex-start; }
-  }
-
-  /* footer */
-  .site-foot { padding: 40px 0 64px; border-top: 1px solid var(--hair); }
-  .site-foot .wrap { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 28px; font-size: 13px; color: var(--ink-3); }
-  .site-foot a { color: var(--ink-2); text-decoration: none; }
-  .site-foot a:hover { color: var(--ink); text-decoration: underline; }
-  .site-foot .copy { margin-left: auto; }
-  @media (max-width: 640px) { .site-foot .copy { margin-left: 0; width: 100%; } }
-</style>
+<link rel="stylesheet" href="/site.css">
 </head>
 <body>
 
@@ -491,7 +53,6 @@
     <nav class="site-nav" aria-label="页面导航">
       <a href="#difference">不一样的地方</a>
       <a href="#capabilities">能力</a>
-      <a href="#client">客户端</a>
       <a href="#free">免费</a>
       <a href="#pricing">价格</a>
       <a href="#download">下载</a>
@@ -514,7 +75,7 @@
         <p class="eyebrow"><span>开源桌面客户端</span></p>
         <h1 id="hero-title">Veyl keeps<br>your line open.</h1>
         <p class="lede">
-          Private by design. Dedicated to you alone. Create it in the region you choose, destroy it when you are done.
+          默认私密，只归你一个人。想建在哪个地区就建在哪，用完随时销毁。
         </p>
         <div class="actions">
           <a class="btn" href="#download">
@@ -544,9 +105,11 @@
     </div>
   </section>
 
-  <section class="sec" id="difference" aria-labelledby="difference-title">
+  <section class="sec sec--ink" id="difference" aria-labelledby="difference-title">
     <div class="wrap">
+      <p class="eyebrow"><span class="n">01</span>不同在哪</p>
       <h2 class="sec__title" id="difference-title">和租一个共享节点，不一样</h2>
+      <p class="sec__intro">共享节点是很多人共用的一个 IP；这里的服务器只为你一个人创建。</p>
       <dl class="diff">
         <div class="diff__row">
           <dt>服务器</dt>
@@ -573,26 +136,30 @@
     </div>
   </section>
 
-  <section class="sec" id="capabilities" aria-labelledby="capabilities-title">
+  <section class="sec sec--band" id="capabilities" aria-labelledby="capabilities-title">
     <div class="wrap">
+      <p class="eyebrow"><span class="n">02</span>能力</p>
       <h2 class="sec__title" id="capabilities-title">它做三件事</h2>
       <div class="caps">
         <article class="cap">
+          <span class="cap__icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
           <span class="cap__index">01</span>
           <h3>连接和切换</h3>
           <p>一个按钮启动。控制台上是连接时长、流量、延迟和出口 IP。默认智能模式，国内站点直连，其余走节点；要全部流量都走节点，切到全局。</p>
           <span class="cap__meta">Proxy 模式 · Tun 模式</span>
         </article>
         <article class="cap">
+          <span class="cap__icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span>
           <span class="cap__index">02</span>
           <h3>自建服务器</h3>
           <p>在应用里选地区、选配置，下单后几分钟自动装好，节点直接进池可用。不用了随时销毁，按天计费，服务器装好才开始算。</p>
           <span class="cap__meta">512 MB · 1 GB · 2 GB</span>
         </article>
         <article class="cap">
+          <span class="cap__icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></span>
           <span class="cap__index">03</span>
           <h3>手机导出</h3>
-          <p>把自己付费的节点导出成一份导入码，手机上的第三方客户端扫码就能用。</p>
+          <p>把自己付费的节点导出成一份导入码，手机上的客户端扫码就能用。</p>
           <span class="cap__meta">设置 › 账户 · 在手机上使用</span>
         </article>
       </div>
@@ -601,8 +168,9 @@
 
   <section class="sec" id="mobile" aria-labelledby="mobile-title">
     <div class="wrap">
+      <p class="eyebrow"><span class="n">03</span>手机</p>
       <h2 class="sec__title" id="mobile-title">手机上也能用</h2>
-      <p class="sec__intro">Veyl 的手机客户端还在计划中。现在用桌面端导出<span class="nowrap">导入码</span>，手机上的第三方客户端扫码就能用。</p>
+      <p class="sec__intro">安卓上我们的客户端叫 veyl-cli；iPhone 上从桌面端导出<span class="nowrap">导入码</span>，用第三方客户端扫码即可。</p>
 
       <div class="mobile-grid">
         <div>
@@ -651,17 +219,9 @@
     </div>
   </section>
 
-  <section class="sec" id="client" aria-labelledby="client-title">
-    <div class="wrap">
-      <h2 class="sec__title" id="client-title">还有一个自己的客户端</h2>
-      <p class="sec__intro">veyl-cli 是我们自己的轻量客户端：只做导入配置和连接，登录、购买和 AI 留在主应用里。</p>
-
-      <p class="client-more"><a class="link-quiet" href="#download-cli">在下方下载 veyl-cli ↓</a></p>
-    </div>
-  </section>
-
   <section class="sec" id="free" aria-labelledby="free-title">
     <div class="wrap">
+      <p class="eyebrow"><span class="n">04</span>免费</p>
       <h2 class="sec__title" id="free-title">不花钱也有两条路</h2>
       <p class="sec__intro">一条是网上公开的免费节点，一条是把邀请码发给朋友。</p>
 
@@ -681,8 +241,9 @@
     </div>
   </section>
 
-  <section class="sec" id="pricing" aria-labelledby="pricing-title">
+  <section class="sec sec--band" id="pricing" aria-labelledby="pricing-title">
     <div class="wrap">
+      <p class="eyebrow"><span class="n">05</span>价格</p>
       <h2 class="sec__title" id="pricing-title">按天计费</h2>
       <p class="sec__intro">服务器按天算钱，没有月付包年。装好之后才开始扣第一天；不用了销毁，之后不再产生费用。</p>
 
@@ -734,6 +295,7 @@
 
   <section class="sec" id="key" aria-labelledby="key-title">
     <div class="wrap">
+      <p class="eyebrow"><span class="n">06</span>AI Key</p>
       <h2 class="sec__title" id="key-title">开始之前：<br class="br-narrow">准备一个 DeepSeek API Key</h2>
       <p class="sec__intro">AI 助手用你自己的 DeepSeek Key。没有 Key 也能用，只是节点要自己选。</p>
 
@@ -766,9 +328,11 @@
 
   <section class="sec" id="download" aria-labelledby="download-title">
     <div class="wrap">
+      <p class="eyebrow"><span class="n">07</span>下载</p>
       <h2 class="sec__title" id="download-title">下载</h2>
+      <p class="sec__intro">桌面应用是完整客户端；veyl-cli 是轻量的那一个，只负责连接。</p>
 
-      <h3 class="dl-group">Veyl 桌面应用</h3>
+      <h3 class="dl-group">Veyl 客户端</h3>
       <div class="dl">
         <!-- releases:start -->
         <div class="dl__row">
@@ -800,35 +364,26 @@
         <!-- releases:end -->
       </div>
 
-      <h3 class="dl-group">Veyl Android 应用</h3>
-      <div class="dl">
-        <div class="dl__row">
-          <div>
-            <div class="dl__name">Android</div>
-            <div class="dl__meta">v0.1.1 · Android 7.0+ · arm64-v8a · APK</div>
-            <div class="dl__meta dl__meta--sha">SHA-256（APK） · <code>e91ea4d936bb57847a93e5726d4fc720d140318c9f03b066dbe281a5c3997453</code></div>
-          </div>
-          <div class="dl__action">
-            <a class="btn" href="https://github.com/aiwithblockchain/veyl/releases/download/android-v0.1.1/Veyl-0.1.1-android-arm64-v8a.apk" aria-label="下载 Android 版">
-              下载 <span class="arrow" aria-hidden="true">↗</span>
-            </a>
-            <a class="dl__alt" href="https://github.com/aiwithblockchain/veyl/releases/download/android-v0.1.1/Veyl-0.1.1-android-armeabi-v7a.apk">armv7 备选 ↗</a>
-            <a class="dl__alt" href="https://github.com/aiwithblockchain/veyl/releases">所有版本 ↗</a>
-          </div>
-        </div>
-      </div>
-      <p class="fineprint">首次安装需在系统设置里允许该来源安装应用；Google Play 版本上架后会在这里补充 Play 链接。</p>
-
       <h3 class="dl-group" id="download-cli">veyl-cli</h3>
 
-      <div class="platforms platforms--two" role="list" aria-label="veyl-cli 支持的平台">
-        <div class="platform" role="listitem"><span class="platform__name">macOS</span><span class="platform__state">即将推出</span></div>
+      <div class="cli-dl">
+        <div class="platforms" role="list" aria-label="veyl-cli 支持的平台">
+          <div class="platform" role="listitem"><span class="platform__name">macOS</span><span class="platform__state">即将推出</span></div>
         <!-- veyl-cli-release:start -->
-        <div class="platform" role="listitem"><span class="platform__name">Windows</span><a class="platform__dl" href="https://github.com/aiwithblockchain/veyl/releases/download/veyl-cli-v1.0.3/veyl-cli-1.0.3-x64-setup.zip" aria-label="下载 veyl-cli 1.0.3 Windows 版">下载 <span class="platform__dl-ver">v1.0.3</span> <span class="arrow" aria-hidden="true">↗</span></a></div>
+        <div class="platform" role="listitem"><span class="platform__name">Windows</span><a class="platform__dl" href="https://github.com/aiwithblockchain/veyl/releases/download/veyl-cli-v1.0.4/veyl-cli-1.0.4-x64-setup.zip" aria-label="下载 veyl-cli 1.0.4 Windows 版">下载 <span class="platform__dl-ver">v1.0.4</span> <span class="arrow" aria-hidden="true">↗</span></a></div>
         <!-- veyl-cli-release:end -->
-      </div>
+          <div class="platform" role="listitem"><span class="platform__name">iOS</span><span class="platform__state">计划中</span></div>
+          <div class="platform" role="listitem">
+            <span class="platform__name">Android</span>
+            <span class="platform__state">v0.1.2 · Android 7.0+ · arm64-v8a</span>
+            <a class="platform__dl" href="https://github.com/aiwithblockchain/veyl/releases/download/android-v0.1.2/veyl-cli-0.1.2-android-arm64-v8a.apk" aria-label="下载 veyl-cli 0.1.2 Android 版">下载 <span class="platform__dl-ver">v0.1.2</span> <span class="arrow" aria-hidden="true">↗</span></a>
+            <a class="dl__alt" href="https://github.com/aiwithblockchain/veyl/releases/download/android-v0.1.2/veyl-cli-0.1.2-android-armeabi-v7a.apk">armv7 备选 ↗</a>
+          </div>
+        </div>
 
-      <p class="fineprint">导出的是你付费的节点：在桌面端生成订阅链接，粘进 veyl-cli 就能导入；Tun / Proxy 两种接管方式都在。</p>
+        <p class="fineprint">首次安装需在系统设置里允许该来源安装应用。APK SHA-256 · <code>3e089749a082b857051cb1630f3476c96e6f6f98201c3b11b20e30d2fa81ad1e</code></p>
+        <p class="fineprint">导出的是你付费的节点：在桌面端生成订阅链接，粘进 veyl-cli 就能导入；Tun / Proxy 两种接管方式都在。</p>
+      </div>
     </div>
   </section>
 
