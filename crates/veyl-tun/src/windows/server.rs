@@ -37,6 +37,9 @@ struct Running {
     clash_addr: String,
     clash_secret: String,
     since: String,
+    /// 发起这次 Start 的客户端 pid：客户端进程退出时看门狗按它核对归属，
+    /// 只停「确实是这个客户端」建立的会话（见 `stop_for_client`）。
+    owner_pid: Option<u32>,
 }
 
 struct LastError {
@@ -74,7 +77,7 @@ impl Server {
         }
     }
 
-    pub fn dispatch(&self, request: &Request) -> Response {
+    pub fn dispatch(&self, request: &Request, client_pid: Option<u32>) -> Response {
         match request {
             #[cfg(debug_assertions)]
             Request::Ping => Response::ok(json!({
@@ -84,8 +87,33 @@ impl Server {
             })),
             Request::Status => self.snapshot(),
             Request::Stop => self.stop(),
-            Request::Start { config } => self.start(config),
+            Request::Start { config } => self.start(config, client_pid),
         }
+    }
+
+    /// 客户端进程退出（或拿不到它的进程句柄）时由`pipe` 的看门狗线程调用。
+    ///
+    /// 管道协议是一次连接一条请求：`Start` 回复之后客户端被强杀，来不及发
+    /// `Stop`，没有这一步就会留下孤儿 sing-box 与指向死隧道的路由。只停
+    /// **由该 pid 建立**的会话——客户端正常断开后重新连接、或升级后的新实例
+    /// 建了新会话时，旧看门狗不能误杀新隧道。
+    pub fn stop_for_client(&self, client_pid: u32) {
+        let mut state = self.state.lock().unwrap();
+        let owned = state
+            .running
+            .as_ref()
+            .map(|running| running.owner_pid == Some(client_pid))
+            .unwrap_or(false);
+        if !owned {
+            return;
+        }
+        self.log.warn(format!(
+            "客户端 pid={client_pid} 已退出，自动停止 TUN 并还原路由"
+        ));
+        self.stop_child_locked(&mut state);
+        drop(state);
+        remove_quietly(&self.log, &config_path());
+        remove_quietly(&self.log, &record_path());
     }
 
     /// 服务启动时调用一次：收掉上次崩溃留下的 sing-box，删掉含凭据的残留配置。
@@ -140,7 +168,7 @@ impl Server {
         self.record_error("tun_start_failed", "启动回复未能送达客户端，已回滚");
     }
 
-    fn start(&self, config: &str) -> Response {
+    fn start(&self, config: &str, client_pid: Option<u32>) -> Response {
         let data_root = crate::windows::program_data_dir();
         let install_root = crate::windows::install_dir();
 
@@ -258,6 +286,7 @@ impl Server {
             clash_addr: clash_addr.clone(),
             clash_secret: secret.clone(),
             since: since.clone(),
+            owner_pid: client_pid,
         });
         state.last_error = None;
         drop(state);
@@ -356,6 +385,18 @@ impl Server {
 
     fn stop_child(&self) {
         let mut state = self.state.lock().unwrap();
+        self.stop_child_locked(&mut state);
+        drop(state);
+        remove_quietly(&self.log, &config_path());
+        remove_quietly(&self.log, &record_path());
+    }
+
+    /// 停子进程并清 running；调用方必须持有 `state` 锁。
+    ///
+    /// 锁内做完整停机（含 5 秒强杀等待）沿用原行为：请求线程与其并行没有
+    /// 额外正确性问题，而锁外分两步会把「归属检查」与「停止」拆开，看门狗
+    /// 可能误杀检查之后新建的会话。
+    fn stop_child_locked(&self, state: &mut State) {
         if let Some(mut child) = state.child.take() {
             let pid = child.id();
             let _ = child.kill();
@@ -383,9 +424,6 @@ impl Server {
             }
         }
         state.running = None;
-        drop(state);
-        remove_quietly(&self.log, &config_path());
-        remove_quietly(&self.log, &record_path());
     }
 
     fn fail(&self, code: &'static str, message: impl Into<String>) -> Response {
