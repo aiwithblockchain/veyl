@@ -1,4 +1,4 @@
-# 用法：
+﻿# 用法：
 #   pwsh scripts/version/bump-version.ps1 0.2.0
 #   pwsh scripts/version/bump-version.ps1 -Build
 #   pwsh scripts/version/bump-version.ps1 -Minor

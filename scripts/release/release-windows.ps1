@@ -1,4 +1,4 @@
-# 用法：
+﻿# 用法：
 #   pwsh scripts/release/release-windows.ps1 -DryRun
 #   pwsh scripts/release/release-windows.ps1 -Channel dev
 #   pwsh scripts/release/release-windows.ps1 -Upload -Confirm 0.1.0
