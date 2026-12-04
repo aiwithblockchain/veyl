@@ -362,7 +362,12 @@ function main() {
 
   console.log("");
   console.log(`部署控制面（${env}）…`);
-  const result = spawnSync(deployCmd[0], deployCmd.slice(1), { cwd: ROOT, stdio: "inherit" });
+  // Windows 上无 shell 时 spawnSync 无法启动 npm.cmd（ENOENT），必须经 cmd 转一手；
+  // 经 shell 时整条命令一次传入（参数数组 + shell 会触发 DEP0190 且参数不转义）。
+  const result =
+    process.platform === "win32"
+      ? spawnSync(deployCmd.join(" "), { cwd: ROOT, stdio: "inherit", shell: true })
+      : spawnSync(deployCmd[0], deployCmd.slice(1), { cwd: ROOT, stdio: "inherit" });
   if (result.error) fail(`部署失败：${result.error.message}`);
   if (result.status !== 0) fail(`部署失败（退出码 ${result.status}）`);
   console.log(`部署完成。验证：curl ${HOSTS[env]}/v1/update/latest`);
