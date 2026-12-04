@@ -4,13 +4,15 @@ import { ConfigSheet } from "./components/ConfigSheet";
 import { HomePage } from "./components/HomePage";
 import type { PrimaryAction } from "./components/HeroCard";
 import { ImportDialog } from "./components/ImportDialog";
+import { NodeSheet } from "./components/NodeSheet";
 import { SettingsPage } from "./components/SettingsPage";
 import { Snackbar, type SnackbarMessage } from "./components/Snackbar";
 import { TopBar } from "./components/TopBar";
 import { useConnection } from "./api/useConnection";
 import { useProfiles } from "./api/useProfiles";
+import { useSpeedTest } from "./api/useSpeedTest";
 import { zh } from "./i18n/zh";
-import type { ImportResult, TrafficScope } from "./types";
+import type { CommandError, ImportResult, TrafficScope } from "./types";
 
 type Route = "home" | "settings";
 
@@ -25,6 +27,9 @@ export default function App() {
   const [route, setRoute] = useState<Route>(() => routeFromHistory());
   const [configOpen, setConfigOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [nodesOpen, setNodesOpen] = useState(false);
+  const [nodeSwitchError, setNodeSwitchError] =
+    useState<CommandError | null>(null);
   const [snackbar, setSnackbar] = useState<SnackbarMessage | null>(null);
   const [scope, setScope] = useState<TrafficScope>("smart");
 
@@ -37,11 +42,26 @@ export default function App() {
   const reloadProfiles = useCallback(() => {
     void profilesState.reload();
   }, [profilesState.reload]);
-  const ignoreNotice = useCallback(() => {}, []);
+  const showSnackbar = useCallback((text: string) => {
+    setSnackbar({ id: Date.now(), text });
+  }, []);
   const conn = useConnection(activeProfile, {
     onProfilesChanged: reloadProfiles,
-    onNotice: ignoreNotice,
+    onNotice: showSnackbar,
   });
+
+  const canTest =
+    conn.connection.state === "connected" &&
+    activeProfile !== null &&
+    conn.connection.profileId === activeProfile.id &&
+    conn.nodes.length > 0;
+  const speed = useSpeedTest(
+    activeProfile,
+    conn.nodes,
+    conn.nodesLoading,
+    canTest,
+    conn.connection.since,
+  );
 
   // 分段控件目前只记本机偏好；持久化到 profile 需要后端命令（A1-9 接）。
   useEffect(() => {
@@ -78,8 +98,33 @@ export default function App() {
   }, []);
 
   const openNodes = useCallback(() => {
-    // 节点抽屉在 A1-7 接入。
+    conn.dismissError();
+    setNodeSwitchError(null);
+    setNodesOpen(true);
+  }, [conn.dismissError]);
+
+  const closeNodes = useCallback(() => {
+    setNodesOpen(false);
+    setNodeSwitchError(null);
   }, []);
+
+  // 抽屉打开期间切换失败会写进 connection 的 requestError，就地显示。
+  useEffect(() => {
+    if (nodesOpen && conn.requestError) {
+      setNodeSwitchError(conn.requestError);
+    }
+  }, [nodesOpen, conn.requestError]);
+
+  const switchNodeFromSheet = useCallback(
+    async (tag: string) => {
+      setNodeSwitchError(null);
+      const outcome = await conn.switchNode(tag);
+      if (outcome === "failed" || outcome === "recovered") return;
+      const node = conn.nodes.find((item) => item.id === tag);
+      showSnackbar(zh.connection.switched(node?.name ?? tag));
+    },
+    [conn.switchNode, conn.nodes, showSnackbar],
+  );
 
   const importProfile = useCallback(() => {
     setImportOpen(true);
@@ -202,7 +247,11 @@ export default function App() {
             requestError={conn.requestError}
             nodesLoading={conn.nodesLoading}
             selectedNode={conn.selectedNode}
-            latency={null}
+            latency={
+              conn.selectedNode
+                ? (speed.results[conn.selectedNode.id] ?? null)
+                : null
+            }
             scope={scope}
             primary={primary}
             onImport={importProfile}
@@ -259,6 +308,31 @@ export default function App() {
           onImport={importProfile}
           onClose={closeConfig}
           onDisconnect={conn.disconnect}
+        />
+      ) : null}
+
+      {nodesOpen ? (
+        <NodeSheet
+          nodes={conn.nodes}
+          selectedId={conn.selectedNode?.id ?? null}
+          loading={conn.nodesLoading}
+          switching={conn.switching}
+          canTest={canTest}
+          nodesError={conn.nodesError}
+          switchError={nodeSwitchError}
+          speed={speed.results}
+          speedRunning={speed.running}
+          speedProgress={speed.progress}
+          speedNotice={speed.notice}
+          lastTestedAt={speed.lastTestedAt}
+          onSwitch={switchNodeFromSheet}
+          onRetryNodes={conn.reloadNodes}
+          onDismissSwitchError={() => setNodeSwitchError(null)}
+          onTestAll={speed.testAll}
+          onTestOne={speed.testOne}
+          onCancelTest={speed.cancel}
+          onSync={speed.syncFromHost}
+          onClose={closeNodes}
         />
       ) : null}
 

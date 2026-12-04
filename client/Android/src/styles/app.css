@@ -376,6 +376,134 @@ button:disabled {
   align-self: flex-start;
 }
 
+/* ---------- 节点抽屉 ---------- */
+
+.sheet__head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.node-speed__action {
+  padding: 0 var(--space-2);
+  white-space: nowrap;
+}
+
+.sheet__note {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+}
+
+.node-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.node-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--row-min);
+  border-radius: var(--r-sm);
+}
+
+.node-row.is-current {
+  background: var(--pressed);
+}
+
+.node-row__main {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--row-min);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: inherit;
+  text-align: left;
+}
+
+.node-row__check {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--green);
+}
+
+.node-row__check svg {
+  width: 20px;
+  height: 20px;
+}
+
+.node-row__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-title);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-row__spinner {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+}
+
+.node-row__test {
+  flex: 0 0 auto;
+  min-height: var(--touch-min);
+  padding: 0 var(--space-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  font-size: var(--text-label-sm);
+}
+
+.node-row__test:active:not(:disabled) {
+  background: var(--pressed);
+}
+
+.node-row__test:disabled {
+  opacity: 0.45;
+}
+
+.speed-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  background: var(--pressed);
+  border-radius: 999px;
+  color: var(--ink-3);
+  font-size: var(--text-label-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.speed-badge.is-ok {
+  color: var(--green);
+}
+
+.speed-badge.is-unavailable,
+.speed-badge.is-timeout,
+.speed-badge.is-failed {
+  color: var(--red);
+}
+
 /* ---------- 空态 ---------- */
 
 .empty {
@@ -618,6 +746,11 @@ button:disabled {
   min-height: 0;
   padding: 0 var(--space-4) var(--space-4);
   overflow-y: auto;
+}
+
+/* 没有 footer 的抽屉（节点）自己补导航栏安全区。 */
+.sheet__body--inset {
+  padding-bottom: calc(var(--space-4) + var(--inset-bottom));
 }
 
 .sheet__foot {

@@ -184,6 +184,7 @@ export const zh = {
     ignore: "忽略",
     lastTestedAgo: (text: string) => `上次测得 · ${text}`,
     autoTestHintOff: "连接后自动测速",
+    connectToTest: "连接后可测速。",
     timeoutError: "测速超时。",
     missingResult: "没有返回这个节点的结果。",
     invalidResult: "没有返回延迟值。",
