@@ -105,3 +105,16 @@
 
 - **推送**：`github.com:443` 间歇不通（DNS 与 ICMP 正常）。2026-11-22 10:47 的推送成功，随后 `ls-remote` 又超时；推之前先试一次连接。
 - **真机验收**：7、8、12、N4 都要构建或部署后由用户执行；代码侧已就绪。
+
+## 未解决（2026-12-04 文档重组收尾）
+
+文档重组完成后，以下事项仍开放；原任务文档将删除，条目移到这里继续跟踪。
+
+- **契约与实现不一致**：`commands.md` §7.10 说 Windows 随包运行时用 Authenticode 验签，实现是 `VEYL_RUNTIME_SHA256` 构建期哈希（`runtime/signature.rs` 注明尚未接入 Authenticode）；端点说明写 dev-channel 构建连 dev、运行时不接受环境变量，实际 debug 构建也连 dev，且 debug 下 `VEYL_CONTROL_PLANE_ENV=production` 可覆盖。待架构师同步。
+- **冻结契约的上游链接**：`tun-backend.md` 头部 4 个链接指向已删除的 legacy 文档；契约不改，是否只修引用待架构师决定。
+- **tun-backend 头部**「Windows 真机待验收」：仓库内没有 Windows 真机验收记录，暂不改。
+- **外部条件**：`updates.veyl.app` 的归属与可用性未核实；Windows 没有系统 DNS 接管是否为待补缺口，待平台负责人确认。
+- **发布**：`release.sh` 固定要求 5 个资产（DMG + 4 个更新包），首版只发 DMG 时不能直接用 `--upload`。
+- **真机**：agent 的系统下载 / systemd / 控制面联调未在真实 Ubuntu 验收；Android 的授权拒绝、系统撤销、飞行模式 / 断网恢复、Private DNS / IPv6、通知常驻、热切换出口 IP 变化待验（记录见 `client/docs/android-plan.md` §10）。
+- **产品待定**：pc 删除正在使用的配置不会自动断开，移动端会先断开；是否统一待拍板。
+- **仍指向已归档文档的引用**：`cloudflare/*`、`agent/src/*.rs`、`client/docs` 源文档自身的上游引用、`client/pc/docs/review-2026-12-02.md` 的记录性引用；归对应会话处理。
