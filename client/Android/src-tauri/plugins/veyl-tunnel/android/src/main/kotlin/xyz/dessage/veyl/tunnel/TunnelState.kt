@@ -104,6 +104,17 @@ class TunnelStateMachine(private val onStatus: (TunnelStatus) -> Unit) {
 
     fun failed(error: TunnelErrorInfo) = transition(ConnectionState.FAILED, error = error)
 
+    /**
+     * 返回当前状态并换成更新的 `updatedAt`；不触发监听器。
+     * 供 `tunnelStatus` 使用：core 用严格比较，返回相同时间戳的响应会被丢弃。
+     */
+    fun fresh(): TunnelStatus = synchronized(lock) {
+        val millis = maxOf(System.currentTimeMillis(), lastMillis + 1)
+        lastMillis = millis
+        status = status.copy(updatedAt = isoFrom(millis))
+        status
+    }
+
     private fun transition(
         state: ConnectionState,
         substate: TunnelSubstate? = null,

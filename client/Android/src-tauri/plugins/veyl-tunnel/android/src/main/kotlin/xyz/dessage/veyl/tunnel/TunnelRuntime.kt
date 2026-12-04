@@ -21,6 +21,7 @@ import io.nekohasekai.libbox.SystemProxyStatus
  */
 object TunnelRuntime {
     private const val TAG = "VeylTunnel"
+    private const val START_TIMEOUT_MS = 55_000L
 
     private val machine = TunnelStateMachine { status ->
         Log.i(TAG, "status: ${status.toJson()}")
@@ -33,7 +34,34 @@ object TunnelRuntime {
 
     val status: TunnelStatus get() = machine.status
 
+    /** 给 `tunnelStatus` 用：返回带新 `updatedAt` 的当前状态。 */
+    fun freshStatus(): TunnelStatus = machine.fresh()
+
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * 启动超时放在进程级（不挂 Service 实例）：Service 先于 55 s 销毁时，
+     * 状态仍会从 CONNECTING 收敛到 FAILED，而不是永远卡住。
+     */
+    private val startTimeout = Runnable {
+        abortWithError(
+            TunnelErrorInfo(
+                code = "TUNNEL_START_TIMEOUT",
+                message = "启动超时（55 秒）",
+                hint = "重试；弱网下稍后再试。",
+            ),
+            ConnectionState.CONNECTING,
+        )
+    }
+
+    private fun armStartTimeout() {
+        mainHandler.removeCallbacks(startTimeout)
+        mainHandler.postDelayed(startTimeout, START_TIMEOUT_MS)
+    }
+
+    private fun cancelStartTimeout() {
+        mainHandler.removeCallbacks(startTimeout)
+    }
 
     private var commandServer: CommandServer? = null
     private var setupDone = false
@@ -66,6 +94,7 @@ object TunnelRuntime {
             server.startOrReloadService(configJson, OverrideOptions())
         } catch (t: Throwable) {
             val aborted = synchronized(this) {
+                cancelStartTimeout()
                 val wasStopRequested = stopRequested
                 startInFlight = false
                 if (commandServer === server) commandServer = null
@@ -89,6 +118,7 @@ object TunnelRuntime {
         }
 
         val aborted = synchronized(this) {
+            cancelStartTimeout()
             startInFlight = false
             if (stopRequested) {
                 if (commandServer === server) commandServer = null
@@ -125,6 +155,7 @@ object TunnelRuntime {
         startInFlight = true
         stopCallback = onStopRequested
         machine.connecting(TunnelSubstate.STARTING_SERVICE, profileId)
+        armStartTimeout()
 
         val server = try {
             setupLibbox(context)
@@ -144,6 +175,10 @@ object TunnelRuntime {
     /** 停止入口：先置 DISCONNECTING；start 在飞时只打标记，不与 native 启动流程并发 close。 */
     fun stop() {
         beginStop()
+        // start 在飞时保留启动计时器：native 挂住时要靠它把 DISCONNECTING 收敛到 FAILED。
+        if (!startInFlight) {
+            cancelStartTimeout()
+        }
         val server = synchronized(this) {
             stopCallback = null
             closeTunLocked()
@@ -183,9 +218,13 @@ object TunnelRuntime {
      */
     fun abortWithError(error: TunnelErrorInfo, expected: ConnectionState? = null) {
         val server = synchronized(this) {
+            cancelStartTimeout()
             val currentState = machine.status.state
             val applicable = when (expected) {
                 null -> currentState != ConnectionState.FAILED
+                // 启动超时也覆盖「已经进入 DISCONNECTING 但 start 线程仍挂住」的组合。
+                ConnectionState.CONNECTING ->
+                    currentState == ConnectionState.CONNECTING || startInFlight
                 else -> currentState == expected
             }
             if (!applicable) {
@@ -215,6 +254,10 @@ object TunnelRuntime {
     /** Service 销毁时清资源，但保留 FAILED 终态（撤销/超时要能在销毁后被读到）。 */
     @Synchronized
     fun shutdown() {
+        // start 仍可能在飞：保留进程级启动看门狗，让状态最终收敛；否则取消。
+        if (!startInFlight) {
+            cancelStartTimeout()
+        }
         if (startInFlight) {
             // 不能在这里 close native：start 线程可能停在 startOrReloadService 里。
             // 它返回时会看到 stopRequested，自行 close server/TUN 并收尾。

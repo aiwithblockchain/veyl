@@ -77,8 +77,17 @@ class VeylVpnService : VpnService() {
         platform = VeylPlatformInterface(this)
         TunnelNotification.ensureChannel(this)
         startWatchdog = Runnable {
-            if (TunnelRuntime.status.state == ConnectionState.CONNECTING) {
-                mainHandler.post { failWith(startTimeoutError(), ConnectionState.CONNECTING) }
+            // 状态超时以 TunnelRuntime 的进程级看门狗为准；这里只补「Service 还活着」时的收尾：
+            // CONNECTING → 走失败流程；已经被 runtime 置 FAILED → 只更新通知并 stopSelf。
+            mainHandler.post {
+                when (TunnelRuntime.status.state) {
+                    ConnectionState.CONNECTING -> failWith(startTimeoutError(), ConnectionState.CONNECTING)
+                    ConnectionState.FAILED -> {
+                        updateNotification()
+                        finishService()
+                    }
+                    else -> Unit
+                }
             }
         }
         stopWatchdog = Runnable {
