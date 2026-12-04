@@ -1,6 +1,6 @@
 [package]
 name = "veyl-cli"
-version = "0.1.0"
+version = "1.0.2"
 description = "Veyl 轻量客户端"
 edition = "2021"
 rust-version = "1.77"
