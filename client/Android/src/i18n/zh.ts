@@ -107,6 +107,7 @@ export const zh = {
   profiles: {
     moreAria: (name: string) => `${name} 的更多操作`,
     refreshAria: (name: string) => `刷新「${name}」`,
+    refresh: "刷新",
     current: "当前",
     nameLabel: "配置名称",
     loadFailedTitle: "读不到配置列表",
@@ -116,6 +117,7 @@ export const zh = {
     deleteConfirm: "删除后本机副本与已保存的链接都会消失。",
     deleteConfirmConnected:
       "删除后本机副本与已保存的链接都会消失，当前连接会断开。",
+    deleteBusyHint: "连接状态切换中，稍后再试。",
     sync: {
       ok: "已同步",
       failed: "上次同步失败",
@@ -130,6 +132,9 @@ export const zh = {
     title: "导入配置",
     body: "粘贴主客户端给出的订阅链接。链接里带令牌，导入后只保存在本机的密钥里。",
     label: "订阅链接",
+    paste: "粘贴",
+    pasteEmpty: "剪贴板里没有链接。",
+    pasteFailed: "读取剪贴板失败，请手动粘贴。",
     // 链接里的 veyl 是协议凭据用户名，不是品牌名，不能改成 veyl-cli。
     placeholder: "https://veyl:…@主机/v1/mobile/profile",
     success: (name: string) => `已导入「${name}」`,

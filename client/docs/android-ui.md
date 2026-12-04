@@ -118,6 +118,7 @@
 - 主按钮用 `--ink` 实心 + `--canvas` 文字；**不用彩色实心按钮**。
 - 状态色只用于状态点、状态文字、描边、极低透明度面积，不做按钮填充。
 - `--link` 只给文字链接；`--focus` 只给聚焦描边与选中条。
+- 例外：文本输入框的聚焦态用 `--ink` 边框 + `--pressed` 外环，不用 `--focus`（避免看起来像校验报错）。
 - 一屏彩色不超过 2 种。
 - 不启用 Material You 动态取色（第一版保持品牌一致）；后续可作为设置项评估。
 
@@ -277,7 +278,7 @@
 
 - 页面 `edge-to-edge`：状态栏 / 导航栏区域用背景色填充。**insets 由 Kotlin 插件读取 `WindowInsets` 后注入 CSS 变量**（`--inset-top` / `--inset-bottom`），CSS 里用 `env(safe-area-inset-*)` 只作兜底——Android WebView 对 `env()` 的支持不可靠。
 - 顶栏顶部 padding = 状态栏高度；Snackbar / 主按钮底部 padding = 导航栏高度 + 16dp。
-- 键盘弹出：导入页使用 `adjustResize`，输入框和主按钮始终可见；不使用 `adjustPan` 顶走整页。
+- 键盘处理：manifest 未设置 `windowSoftInputMode`，edge-to-edge 下 WebView 不随 IME 收缩；导入页与改名对话框用 `window.visualViewport` 计算键盘高度，按需给内容底部补 padding 抬升。
 - 不把可点内容放在手势条 / 刘海下。
 - 字体缩放：WebView 默认不跟随系统 `fontScale`；Kotlin 读取 `configuration.fontScale` 并设置 `WebSettings.textZoom`（或等价方案）。做不到就在 A1 明确标注不支持，并从验收项移除。
 

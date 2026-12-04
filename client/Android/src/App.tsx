@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
+import { ConfigSheet } from "./components/ConfigSheet";
 import { HomePage } from "./components/HomePage";
 import type { PrimaryAction } from "./components/HeroCard";
+import { ImportDialog } from "./components/ImportDialog";
+import { Snackbar, type SnackbarMessage } from "./components/Snackbar";
 import { TopBar } from "./components/TopBar";
 import { useConnection } from "./api/useConnection";
 import { useProfiles } from "./api/useProfiles";
 import { zh } from "./i18n/zh";
-import type { TrafficScope } from "./types";
+import type { ImportResult, TrafficScope } from "./types";
 
 type Route = "home" | "settings";
 
@@ -22,6 +25,9 @@ function routeFromHistory(): Route {
 
 export default function App() {
   const [route, setRoute] = useState<Route>(() => routeFromHistory());
+  const [configOpen, setConfigOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [snackbar, setSnackbar] = useState<SnackbarMessage | null>(null);
   const [ping, setPing] = useState<PingState | null>(null);
   const [tunnel, setTunnel] = useState<PingState | null>(null);
   const [scope, setScope] = useState<TrafficScope>("smart");
@@ -68,7 +74,11 @@ export default function App() {
   }, []);
 
   const openConfig = useCallback(() => {
-    // 配置抽屉在 A1-6 接入。
+    setConfigOpen(true);
+  }, []);
+
+  const closeConfig = useCallback(() => {
+    setConfigOpen(false);
   }, []);
 
   const openNodes = useCallback(() => {
@@ -76,8 +86,37 @@ export default function App() {
   }, []);
 
   const importProfile = useCallback(() => {
-    // 导入对话框在 A1-6 接入。
+    setImportOpen(true);
   }, []);
+
+  const closeImport = useCallback(() => {
+    setImportOpen(false);
+  }, []);
+
+  const dismissSnackbar = useCallback(() => {
+    setSnackbar(null);
+  }, []);
+
+  const handleImported = useCallback(
+    (result: ImportResult) => {
+      setImportOpen(false);
+      setConfigOpen(false);
+      // 导入已落库；同名时提示「新增」，不要说成替换。
+      const duplicated = profilesState.profiles.some(
+        (profile) => profile.name === result.profile.name,
+      );
+      const message = duplicated
+        ? zh.importSheet.successReplacement(result.profile.name)
+        : zh.importSheet.success(result.profile.name);
+      setSnackbar({
+        id: Date.now(),
+        text: result.selectError
+          ? `${message} ${result.selectError.message}`
+          : message,
+      });
+    },
+    [profilesState.profiles],
+  );
 
   const handleScopeChange = useCallback((next: TrafficScope) => {
     setScope(next);
@@ -182,6 +221,14 @@ export default function App() {
     }
   })();
 
+  const liveProfileId =
+    conn.connection.state === "idle" || conn.connection.state === "failed"
+      ? null
+      : conn.connection.profileId;
+  const liveBusy =
+    conn.connection.state === "connecting" ||
+    conn.connection.state === "disconnecting";
+
   return (
     <div className="app" data-route={route}>
       {route === "home" ? (
@@ -272,6 +319,39 @@ export default function App() {
           </main>
         </>
       )}
+
+      {configOpen ? (
+        <ConfigSheet
+          profiles={profilesState.profiles}
+          activeId={profilesState.activeId}
+          busy={profilesState.busy}
+          refreshingId={profilesState.refreshingId}
+          disabled={importOpen}
+          liveBusy={liveBusy}
+          loadError={profilesState.loadError}
+          actionError={profilesState.actionError}
+          liveProfileId={liveProfileId}
+          onSelect={profilesState.selectProfile}
+          onRemove={profilesState.removeProfile}
+          onRename={profilesState.renameProfile}
+          onRefresh={profilesState.refreshProfile}
+          onReload={reloadProfiles}
+          onClearError={profilesState.clearActionError}
+          onImport={importProfile}
+          onClose={closeConfig}
+          onDisconnect={conn.disconnect}
+        />
+      ) : null}
+
+      {importOpen ? (
+        <ImportDialog
+          onClose={closeImport}
+          onImported={handleImported}
+          importUrl={profilesState.importUrl}
+        />
+      ) : null}
+
+      <Snackbar message={snackbar} onDismiss={dismissSnackbar} />
     </div>
   );
 }
