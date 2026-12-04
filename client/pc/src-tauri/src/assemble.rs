@@ -492,6 +492,8 @@ fn tun_inbound(config: &Value) -> Value {
     // 整机 WFP 加 IPv6 block（`ALE_AUTH_CONNECT_V6`），连 `::1` 回环一起封——
     // 绑定 localhost 的本地工具直接 WSAEACCES。有 v6 地址就不再命中那个分支；
     // 进入隧道的 IPv6 目的地由 `ensure_ipv6_reject_rule` 一律拒绝。
+    // Windows 才追加 IPv6 ULA；macOS 下这个 mut 用不到，告警只是条件编译的副产物。
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut addresses = vec![Value::String(platform::tun_address().into())];
     #[cfg(target_os = "windows")]
     addresses.push(Value::String(platform::TUN_ADDRESS_WINDOWS6.into()));
