@@ -75,6 +75,16 @@ class VeylVpnService : VpnService() {
     /** 本次 Service 实例是否收到过 onStartCommand；crashed-service 重启可能只跑 onCreate。 */
     private var startCommandReceived = false
 
+    /**
+     * 系统 always-on 恢复的一次尝试：失败时保留服务与错误通知，不 `stopSelf`。
+     * lockdown 下隧道没起来会断网，服务消失得无声无息只会让用户更难排查。
+     * 手动启动会把它重置为 false。
+     */
+    private var keepServiceOnFailure = false
+
+    /** 单调令牌：手动启动 / 停止会作废仍在读盘或待投递的 always-on 恢复。 */
+    private var restoreToken = 0L
+
     private lateinit var startWatchdog: Runnable
     private lateinit var stopWatchdog: Runnable
     private lateinit var orphanCleanup: Runnable
@@ -91,7 +101,8 @@ class VeylVpnService : VpnService() {
                     ConnectionState.CONNECTING -> failWith(startTimeoutError(), ConnectionState.CONNECTING)
                     ConnectionState.FAILED -> {
                         updateNotification()
-                        finishService()
+                        // always-on 失败保留服务，见 keepServiceOnFailure 的说明。
+                        if (!keepServiceOnFailure) finishService()
                     }
                     else -> Unit
                 }
@@ -130,11 +141,14 @@ class VeylVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> requestStop()
             ACTION_START -> startTunnel(intent)
-            // 空 Intent 或未知 action：系统拉起（典型是 always-on），没有配置可恢复，不能当失败。
+            // null Intent / 系统 VpnService action：always-on 或系统重建，不带我们的 extras。
+            // 只能从 Keystore 密文恢复配置；没有配置时仍然干净收尾。
+            null, VpnService.SERVICE_INTERFACE -> restoreTunnel(intent)
+            // 未知 action：系统拉起但没有可恢复的上下文，按原逻辑收尾。
             else -> handleUnconfiguredStart(intent)
         }
         // START_NOT_STICKY：进程被杀后系统不会带上次的 Intent 重启服务。
-        // always-on 的重新拉起由系统以空 Intent 发起，由 handleUnconfiguredStart 收尾。
+        // always-on 的重新拉起由系统以空 Intent / VpnService action 发起，走 restoreTunnel。
         return START_NOT_STICKY
     }
 
@@ -160,9 +174,9 @@ class VeylVpnService : VpnService() {
     }
 
     /**
-     * 空 Intent / 未知 action 的系统拉起：本应用不落盘配置，无法恢复隧道，所以不是连接失败。
-     * 只清理收尾并 stopSelf，避免用户看到假 FAILED。用活动标记与 always-on 设置区分来源：
-     * 标记还在 → 上次会话跨进程重启丢了配置；always-on 指向本应用 → 系统开机拉起；否则是普通空 Intent。
+     * 未知 action 的系统拉起：没有可恢复的上下文，只清理收尾并 stopSelf，避免用户看到假 FAILED。
+     * 用活动标记与 always-on 设置区分来源：标记还在 → 上次会话跨进程重启；always-on 指向本应用
+     * → 系统开机拉起；否则是普通空 Intent。null Intent 与 VpnService action 走 [restoreTunnel]。
      */
     private fun handleUnconfiguredStart(intent: Intent?) {
         val state = TunnelRuntime.status.state
@@ -191,6 +205,10 @@ class VeylVpnService : VpnService() {
     // ---------- 启动 ----------
 
     private fun startTunnel(intent: Intent?) {
+        // 手动启动优先：即使用户是从上一条 always-on 失败的服务里重连，也回到正常失败收尾；
+        // 同时作废在飞的 always-on 恢复，避免它用密文旧配置把命令「变成成功」。
+        keepServiceOnFailure = false
+        restoreToken++
         if (!foregroundStarted) {
             startForegroundCompat()
         }
@@ -229,7 +247,72 @@ class VeylVpnService : VpnService() {
             return
         }
         val profileId = intent?.getStringExtra(EXTRA_PROFILE_ID)
+        launchWorker(configJson, profileId)
+    }
 
+    /**
+     * 系统拉起（always-on / 无 extras）：配置只存在于 Keystore 密文里，读盘放工作线程，
+     * 不阻塞 onStartCommand。状态机与通知走同一条启动流程，App 之后起来 `tunnelStatus` 会对上。
+     */
+    private fun restoreTunnel(intent: Intent?) {
+        if (stopInProgress.get()) {
+            Log.i(TAG, "ignore always-on start while stopping")
+            return
+        }
+        val state = TunnelRuntime.status.state
+        if (state == ConnectionState.CONNECTING ||
+            state == ConnectionState.CONNECTED ||
+            state == ConnectionState.DISCONNECTING
+        ) {
+            Log.i(TAG, "ignore always-on start while state=$state")
+            return
+        }
+        keepServiceOnFailure = true
+        val token = ++restoreToken
+        Thread({
+            val restored = TunnelConfigStore.load(this)
+            mainHandler.post {
+                if (token != restoreToken) {
+                    Log.i(TAG, "always-on restore superseded before apply")
+                    return@post
+                }
+                if (restored == null) {
+                    Log.i(
+                        TAG,
+                        "always-on start without persisted config; " +
+                            "action=${intent?.action} marker=${activeMarkerFile().isFile}; cleaning up",
+                    )
+                    keepServiceOnFailure = false
+                    clearActiveMarker()
+                    cleanupForeground()
+                    stopSelf()
+                    return@post
+                }
+                // 读盘期间可能已被手动启动或另一次恢复接管。
+                val current = TunnelRuntime.status.state
+                if (worker?.isAlive == true ||
+                    current == ConnectionState.CONNECTING ||
+                    current == ConnectionState.CONNECTED ||
+                    current == ConnectionState.DISCONNECTING
+                ) {
+                    Log.i(TAG, "always-on restore superseded by running start")
+                    return@post
+                }
+                if (token != restoreToken || stopInProgress.get()) {
+                    Log.i(TAG, "always-on restore superseded before launch")
+                    return@post
+                }
+                if (!foregroundStarted) {
+                    startForegroundCompat()
+                }
+                Log.i(TAG, "always-on restore starting with persisted config")
+                launchWorker(restored.config, restored.profileId)
+            }
+        }, "veyl-tunnel-restore").start()
+    }
+
+    /** 手动启动与 always-on 恢复共用的启动线程：活动标记、看门狗与 TunnelRuntime.start。 */
+    private fun launchWorker(configJson: String, profileId: String?) {
         // 活动标记：进程被回收后，空 Intent 的系统拉起据此认出「上次会话丢了配置」。
         markActive()
         mainHandler.removeCallbacks(startWatchdog)
@@ -262,6 +345,8 @@ class VeylVpnService : VpnService() {
 
     private fun requestStop() {
         if (!stopInProgress.compareAndSet(false, true)) return
+        // 停止优先：作废在飞的 always-on 恢复，别让它在停止后把隧道又拉起来。
+        restoreToken++
         TunnelRuntime.beginStop()
         mainHandler.removeCallbacks(startWatchdog)
         mainHandler.postDelayed(stopWatchdog, STOP_TIMEOUT_MS)
@@ -280,7 +365,13 @@ class VeylVpnService : VpnService() {
             TunnelRuntime.abortWithError(error, expected)
             mainHandler.post {
                 updateNotification()
-                finishService()
+                if (keepServiceOnFailure) {
+                    // always-on 恢复失败：保留服务与错误通知（lockdown 下断网时用户能看到
+                    // 发生了什么），等下一次系统拉起或用户打开 App 重试。
+                    Log.w(TAG, "always-on restore failed; service kept for visibility")
+                } else {
+                    finishService()
+                }
             }
         }, "veyl-tunnel-fail").start()
     }

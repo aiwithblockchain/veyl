@@ -226,7 +226,7 @@ button:disabled {
   flex: 0 0 auto;
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: 50%;
   background: var(--ink-4);
 }
 
@@ -359,7 +359,7 @@ button:disabled {
   padding: 0 var(--space-2);
   background: var(--pressed);
   border-radius: 999px;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: var(--text-label-sm);
   font-variant-numeric: tabular-nums;
 }
@@ -488,7 +488,7 @@ button:disabled {
   padding: 0 var(--space-2);
   background: var(--pressed);
   border-radius: 999px;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: var(--text-label-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -832,6 +832,11 @@ button:disabled {
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 选中行底色上 --ink-3 的对比度不足 4.5:1，元信息改用 --ink-2。 */
+.config-row.is-active .config-row__meta {
+  color: var(--ink-2);
 }
 
 .config-row__more {

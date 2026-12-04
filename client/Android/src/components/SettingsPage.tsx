@@ -208,6 +208,7 @@ export function SettingsPage({
       <section className="card settings-group">
         <p className="eyebrow">{zh.settings.alwaysOnTitle}</p>
         <p className="settings-row__desc">{zh.settings.alwaysOnBody}</p>
+        <p className="settings-row__desc">{zh.settings.alwaysOnPath}</p>
       </section>
     </main>
   );

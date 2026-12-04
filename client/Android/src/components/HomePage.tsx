@@ -207,6 +207,10 @@ export function HomePage({
           node={selectedNode}
           nodeCount={profile.node_count}
           latency={latency}
+          latencyLive={
+            connection.state === "connected" &&
+            connection.profileId === profile.id
+          }
           loading={nodesLoading}
           disabled={switching || statusLoading}
           onOpenNodes={onOpenNodes}

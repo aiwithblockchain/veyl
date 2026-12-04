@@ -35,7 +35,7 @@ fn inject_android_manifest() -> Result<(), Box<dyn std::error::Error>> {
     </intent-filter>
     <meta-data
         android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
-        android:value="false" />
+        android:value="true" />
     <property
         android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
         android:value="vpn" />

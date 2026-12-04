@@ -17,8 +17,13 @@ type Options = {
   onNotice: (text: string) => void;
 };
 
-/** 切换结果：热切换 / 回退重启 / 回退后连接仍在 / 失败。 */
-export type SwitchOutcome = "hot" | "restart" | "recovered" | "failed";
+/** 切换结果：热切换 / 回退重启 / 回退后连接仍在 / 仅改选中 / 失败。 */
+export type SwitchOutcome =
+  | "hot"
+  | "restart"
+  | "recovered"
+  | "selected"
+  | "failed";
 
 const IDLE: ConnectionSnapshot = {
   state: "idle",
@@ -270,6 +275,11 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
       const profileId = activeProfile?.id;
       if (!profileId) return "failed";
 
+      // 未连接（或连接的是别的配置）时后端只写偏好，不碰隧道。
+      const wasLive =
+        connection.state === "connected" &&
+        connection.profileId === profileId;
+
       setRequestError(null);
       clearSwitchGrace();
       pendingSwitchRef.current = true;
@@ -292,7 +302,7 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
           endSwitching();
           onProfilesChangedRef.current();
         }, 400);
-        return "hot";
+        return wasLive ? "hot" : "selected";
       } catch (failure) {
         clearSwitchGrace();
         pendingSwitchRef.current = false;
@@ -320,7 +330,13 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
         return "failed";
       }
     },
-    [activeProfile?.id, endSwitching, clearSwitchGrace],
+    [
+      activeProfile?.id,
+      connection.state,
+      connection.profileId,
+      endSwitching,
+      clearSwitchGrace,
+    ],
   );
 
   const clearRequestError = useCallback(() => setRequestError(null), []);

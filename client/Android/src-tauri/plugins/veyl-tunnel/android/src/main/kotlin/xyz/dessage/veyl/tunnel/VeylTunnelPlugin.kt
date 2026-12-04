@@ -220,7 +220,11 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         runCatching { secrets.delete(args.account) }
-            .onSuccess { invoke.resolveObject("ok") }
+            .onSuccess {
+                // 删的正好是已持久化的 always-on 配置所属 profile 时，一并清掉密文副本。
+                TunnelConfigStore.clearIfProfile(activity.applicationContext, args.account)
+                invoke.resolveObject("ok")
+            }
             .onFailure { invoke.reject("删除密钥失败：${it.message}", "SECRET_FAILED") }
     }
 
@@ -351,6 +355,9 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
         TunnelRuntime.permissionGranted()
         // VPN 授权已通过，此时再请通知权限，用户连续两次授权符合预期。
         ensureNotificationPermission()
+        // always-on：系统之后可能在无 Activity / core 的进程里拉起服务，配置只能从密文恢复。
+        // 写入失败只记日志，不阻断本次连接；断开时保留，供下次系统拉起。
+        TunnelConfigStore.save(activity.applicationContext, args.config, args.profileId)
         // 启动前的基线：Service 的 prepareStart 还没跑，当前可能还是上一次的 FAILED。
         val baseline = TunnelRuntime.status.updatedAt
         try {

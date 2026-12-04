@@ -201,7 +201,12 @@ export default function App() {
       const outcome = await conn.switchNode(tag);
       if (outcome === "failed" || outcome === "recovered") return;
       const node = conn.nodes.find((item) => item.id === tag);
-      showSnackbar(zh.connection.switched(node?.name ?? tag));
+      const name = node?.name ?? tag;
+      showSnackbar(
+        outcome === "selected"
+          ? zh.connection.selected(name)
+          : zh.connection.switched(name),
+      );
     },
     [conn.switchNode, conn.nodes, showSnackbar],
   );

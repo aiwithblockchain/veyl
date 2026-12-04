@@ -206,7 +206,7 @@ export function NodeSheet({
                               aria-label={zh.common.processing}
                             />
                           ) : (
-                            <SpeedBadge entry={entry} />
+                            <SpeedBadge entry={entry} cached={!canTest} />
                           )}
                         </button>
                         <button

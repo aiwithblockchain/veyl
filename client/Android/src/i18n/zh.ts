@@ -85,7 +85,9 @@ export const zh = {
     license: "内核 sing-box，GPL-3.0。源码：github.com/SagerNet/sing-box。",
     disclaimer: "与上游项目无关联。",
     alwaysOnTitle: "常驻 VPN",
-    alwaysOnBody: "暂不支持系统常驻 VPN（always-on）。",
+    alwaysOnBody:
+      "可在系统设置里把 veyl 设为「始终开启的 VPN」；开机或重启后会恢复上次连接。不需要时在系统设置里关闭。",
+    alwaysOnPath: "入口通常在系统设置 → 连接（或网络和互联网）→ VPN。",
     lastSync: (text: string) => `上次同步 ${text}`,
     neverSynced: "从未同步",
     autoRefresh: "前台超过 60 分钟自动刷新一次",
@@ -105,6 +107,7 @@ export const zh = {
   connection: {
     switchRecovered: "切换失败，已回退，连接仍在。",
     switched: (name: string) => `已切换到 ${name}`,
+    selected: (name: string) => `已选择 ${name}，下次连接生效`,
   },
 
   errors: {
@@ -216,6 +219,7 @@ export const zh = {
     swapNode: "换节点",
     nodeUntested: "未测",
     nodeUnreachable: "测不通",
+    lastLatency: (value: string) => `上次 ${value}`,
     nodeLabel: "节点",
     nodeLoading: "读取中…",
     nodeUnselected: "未选择",

@@ -186,12 +186,15 @@ client/Android/
 `gen/android` 入库策略：生成物提交；插件源码在 `plugins/veyl-tunnel/android/`，service /
 权限由插件 `build.rs` 用 `tauri_plugin::mobile::update_android_manifest` 注入。
 
-`gen/android` 里有三处手工改动，重新 `tauri android init` 前必须备份重放：
+`gen/android` 里有四处手工改动，重新 `tauri android init` 前必须备份重放：
 
 1. 根 `build.gradle.kts` 的 `allprojects { repositories { flatDir { dirs(...plugins/veyl-tunnel/android/libs) } } }`
    ——插件模块声明了 `flatDir`，但 libbox AAR 的解析发生在 app 上下文；
 2. `gradle.properties` 的 `systemProp.http(s).nonProxyHosts` 公共仓库直连白名单；
 3. `app/build.gradle.kts` 的 `signingConfigs` / release `signingConfig` 与缺凭据守卫（见
-   「Release 构建与签名」）。
+   「Release 构建与签名」）；
+4. `app/src/main/java/.../MainActivity.kt` 的 `onConfigurationChanged` 里重新
+   `enableEdgeToEdge()`——模板 manifest 的 `configChanges` 含 `uiMode`，Activity 不重建，
+   不重算就会在暗色下保留浅色导航栏（见 A2-4 修复）。
 
 A0 遗留问题与去向见 `client/docs/android-technical.md` §14.2。
