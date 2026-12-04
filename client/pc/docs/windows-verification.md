@@ -139,7 +139,9 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
 
 ## 5. 打包与发布（NSIS）
 
-正式安装包由 `client\pc\scripts\release-windows.ps1` 产出（在 Windows 上跑）：
+正式安装包由 `client\pc\scripts\release-windows.ps1` 产出（在 Windows 上跑）；
+对外发布用一键脚本 `client\pc\scripts\release-publish.ps1`（构建 → 打包资产 →
+GitHub Release → 官网页面改写，见 README「发布（Windows）」）：
 
 ```powershell
 # 正式构建：必须注入对端校验策略，且必须能签名（VEYL_WIN_SIGN_CMD 或 VEYL_WIN_CERT_THUMBPRINT）

@@ -113,6 +113,26 @@ bash client/pc/scripts/release-dmg.sh
 
 ### 发布（Windows）
 
+一键发布（推荐；版本号自动从 `package.json` 读取并校验三处一致）：
+
+```powershell
+# 构建 → 打包资产 → 创建草稿 GitHub Release（标签 veyl-cli-v<版本>）
+pwsh client\pc\scripts\release-publish.ps1
+
+# 到 GitHub 点 Publish 之后，改写官网中英两页的 veyl-cli 下载卡片
+pwsh client\pc\scripts\release-publish.ps1 -SiteOnly
+
+# 或者直接公开 release 并立即改写页面（完整一键）
+pwsh client\pc\scripts\release-publish.ps1 -Publish
+```
+
+资产落在 `build\packages\`（exe / zip / SHA256SUMS / release notes），页面改写由
+`scripts\release\update-site-veyl-cli.mjs` 完成（标记块
+`<!-- veyl-cli-release:start --> … end`，幂等、版本号与产物不符时失败关闭）。
+页面改完后按脚本打印的命令提交推送，再 `cd cloudflare/edge && npm run deploy`。
+
+只打安装包、不发布：
+
 ```powershell
 pwsh client\pc\scripts\release-windows.ps1 -AllowUnsigned
 ```
