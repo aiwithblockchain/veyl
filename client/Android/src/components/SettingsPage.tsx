@@ -5,6 +5,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { DeleteDialog, RenameDialog } from "./ConfigSheet";
 import { ErrorNote } from "./ErrorNote";
 import { syncLabel, zh } from "../i18n/zh";
+import { formatSyncTime } from "../utils/time";
 import type { CommandError, Profile } from "../types";
 
 type NotificationState = "granted" | "denied" | "unsupported" | "unknown";
@@ -216,6 +217,18 @@ export function SettingsPage({
                 const refreshing = profile.id === refreshingId;
                 const deletingBlocked =
                   profile.id === liveProfileId && liveBusy;
+                // 401/429/网络失败都要在行里留下可读的落点。
+                const syncLine = profile.sync_error
+                  ? profile.sync_state === "failed"
+                    ? `${syncLabel("failed")} · ${profile.sync_error}`
+                    : profile.sync_error
+                  : profile.sync_state === "never"
+                    ? syncLabel("never")
+                    : profile.sync_state === "unauthorized"
+                      ? syncLabel("unauthorized")
+                      : zh.settings.lastSync(
+                          formatSyncTime(profile.last_synced_at),
+                        );
                 return (
                   <li key={profile.id}>
                     <div
@@ -242,7 +255,7 @@ export function SettingsPage({
                           </span>
                           <span className="config-row__meta">
                             {zh.profiles.meta(profile.node_count)} ·{" "}
-                            {syncLabel(profile.sync_state)}
+                            {syncLine}
                           </span>
                         </span>
                       </button>

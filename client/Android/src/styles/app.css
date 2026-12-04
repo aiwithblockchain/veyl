@@ -510,6 +510,12 @@ button:disabled {
   gap: var(--space-4);
 }
 
+.empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 /* ---------- 设置 ---------- */
 
 .settings-group {

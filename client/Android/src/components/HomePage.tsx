@@ -14,7 +14,9 @@ import type {
 type Props = {
   profile: Profile | null;
   profilesLoading: boolean;
+  profilesBusy: boolean;
   loadError: CommandError | null;
+  actionError: CommandError | null;
   connection: ConnectionSnapshot;
   statusLoading: boolean;
   switching: boolean;
@@ -26,15 +28,19 @@ type Props = {
   primary: PrimaryAction | null;
   onImport: () => void;
   onReload: () => void;
+  onRefreshProfile: () => void;
   onOpenNodes: () => void;
   onScopeChange: (scope: TrafficScope) => void;
   onDismissError: () => void;
+  onClearActionError: () => void;
 };
 
 export function HomePage({
   profile,
   profilesLoading,
+  profilesBusy,
   loadError,
+  actionError,
   connection,
   statusLoading,
   switching,
@@ -46,9 +52,11 @@ export function HomePage({
   primary,
   onImport,
   onReload,
+  onRefreshProfile,
   onOpenNodes,
   onScopeChange,
   onDismissError,
+  onClearActionError,
 }: Props) {
   if (profilesLoading && !profile) {
     return (
@@ -93,6 +101,23 @@ export function HomePage({
     );
   }
 
+  // 401 与 403 都落 sync_state=unauthorized；靠 sync_error 固定短语区分（core 常量）。
+  const accountBlocked = profile.sync_error?.includes("停用") ?? false;
+  const syncFailure: CommandError | null =
+    profile.sync_state === "unauthorized"
+      ? {
+          code: "PROFILE_UNAUTHORIZED",
+          message: profile.sync_error ?? zh.profiles.sync.unauthorized,
+          reason: zh.home.unauthorizedReason,
+          hint: accountBlocked
+            ? zh.home.accountBlockedHint
+            : zh.home.unauthorizedHint,
+        }
+      : null;
+  // 已连接时节点集是连接时冻结的，不能被零节点卡替换。
+  const zeroNodes =
+    connection.state !== "connected" && profile.node_count === 0;
+
   return (
     <main className="screen">
       <HeroCard
@@ -112,28 +137,81 @@ export function HomePage({
         onSwapNode={onOpenNodes}
         onDismissError={onDismissError}
       />
-      <NodeCard
-        node={selectedNode}
-        nodeCount={profile.node_count}
-        latency={latency}
-        loading={nodesLoading}
-        disabled={switching || statusLoading}
-        onOpenNodes={onOpenNodes}
-      />
-      {loadError ? (
+
+      {syncFailure ? (
         <ErrorNote
-          error={loadError}
+          error={syncFailure}
           actions={
-            <button
-              type="button"
-              className="btn btn--ghost error-note__action"
-              onClick={onReload}
-            >
-              {zh.actions.reload}
-            </button>
+            accountBlocked ? undefined : (
+              <button
+                type="button"
+                className="btn btn--ghost error-note__action"
+                onClick={onImport}
+              >
+                {zh.profiles.reimport}
+              </button>
+            )
           }
         />
       ) : null}
+
+      {zeroNodes ? (
+        <>
+          <section className="card empty">
+            <h2 className="screen__title">{zh.android.nodeNone}</h2>
+            <p className="screen__body">{zh.home.zeroNodesHint}</p>
+            <div className="empty__actions">
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={profilesBusy}
+                onClick={onRefreshProfile}
+              >
+                {zh.profiles.refresh}
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={onImport}
+              >
+                {zh.profiles.reimport}
+              </button>
+            </div>
+          </section>
+          {actionError ? (
+            <ErrorNote
+              error={actionError}
+              actions={
+                <>
+                  <button
+                    type="button"
+                    className="btn btn--ghost error-note__action"
+                    onClick={onReload}
+                  >
+                    {zh.actions.reload}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--ghost error-note__action"
+                    onClick={onClearActionError}
+                  >
+                    {zh.actions.close}
+                  </button>
+                </>
+              }
+            />
+          ) : null}
+        </>
+      ) : (
+        <NodeCard
+          node={selectedNode}
+          nodeCount={profile.node_count}
+          latency={latency}
+          loading={nodesLoading}
+          disabled={switching || statusLoading}
+          onOpenNodes={onOpenNodes}
+        />
+      )}
     </main>
   );
 }

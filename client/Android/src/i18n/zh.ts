@@ -47,6 +47,13 @@ export const zh = {
     configFallback: "还没有配置",
     configAria: (name: string) => `当前配置：${name}`,
     configEmptyAria: "选择配置",
+    unauthorizedReason:
+      "这套配置暂时无法同步；已有节点与当前连接不受影响。",
+    unauthorizedHint:
+      "导入新链接会新增一套配置；当前配置与连接都保留，可以先断开或继续使用已有节点。",
+    accountBlockedHint: "账户恢复后刷新配置即可继续同步。",
+    zeroNodesHint:
+      "这套配置没有可用节点。可以先刷新配置，或导入新的订阅链接。",
     refreshAria: "刷新当前配置",
     nodeCaption: "当前节点",
     currentConnection: "当前连接",

@@ -57,7 +57,7 @@ export function NodeCard({
         type="button"
         className="btn btn--ghost node-card__action"
         onClick={onOpenNodes}
-        disabled={disabled || loading || nodeCount === 0}
+        disabled={disabled || loading || (nodeCount === 0 && !node)}
       >
         {zh.home.nodeHint}
       </button>
