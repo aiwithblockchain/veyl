@@ -2,7 +2,8 @@
 //!
 //! 进程内嵌（不是子进程 + MCP），因此工具的 `execute` 直接拿到宿主能力；
 //! 代价是没有 OS 级沙箱，靠三件事兜底：
-//! 1. 工具清单白名单——不注册 shell / 文件写入类内置工具；
+//! 1. 工具清单白名单——不注册 shell / 文件写入类内置工具；保留下来的只读文件工具
+//!    再套一层路径白名单（见 `readonly_paths`）；
 //! 2. 工具实现自己做参数校验（审批已移除，见 `crate::tools`）；
 //! 3. `run_query_loop` 包 `catch_unwind`，panic 不拖垮应用。
 
@@ -10,6 +11,7 @@ pub mod events;
 pub mod layout;
 pub mod prompts;
 pub mod provider;
+pub(crate) mod readonly_paths;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
@@ -95,23 +97,47 @@ fn session_tools(services: Arc<dyn VpnToolServices>, lang: &str) -> Vec<Box<dyn 
             })
             .collect();
     }
-    tools.extend(base_file_tools());
+    tools.extend(base_file_tools(lang));
     tools
 }
 
-/// claurst 内置的读写与检索工具。权限模式 `BypassPermissions`、handler 一律 Allow，
-/// 所以它们在 `working_dir` 之外也能读写——能力是刻意给全的（用户要能让 AI 处理
-/// 自己的文件）；claurst 自带的「受保护文件」判定仍然生效。顺序与 TweetPilot
-/// 的 `build_session_tools` 一致。
-fn base_file_tools() -> Vec<Box<dyn Tool>> {
-    use claurst_tools::{FileEditTool, FileReadTool, FileWriteTool, GlobTool, GrepTool, PtyBashTool};
+/// claurst 内置的只读文件工具：读文件、按 glob 列路径、按内容检索。
+///
+/// 会话只用它们读取随包内容文档（`<data_dir>/prompts/<lang>` 与本次会话的
+/// override 目录）和脱敏日志；不注册任何写入、编辑或命令执行工具。
+///
+/// 路径白名单在应用侧完成（`readonly_paths::ReadOnlyPathTool`）：`Read` 校验
+/// `file_path`，`Glob` / `Grep` 校验 `path`（未给时默认到内容文档目录），
+/// `Glob` 的相对 pattern 也一起校验；越界返回 `path_not_allowed`。允许的根目录：
+/// 释放后的内容文档目录、override 目录、应用 / 代理两个日志目录。helper / sing-box
+/// 日志含节点地址，只经 `RuntimeLogs` 脱敏后提供。
+fn base_file_tools(lang: &str) -> Vec<Box<dyn Tool>> {
+    use claurst_tools::{FileReadTool, GlobTool, GrepTool};
+
+    let (roots, default_path) = readonly_paths::readable_roots(lang);
+
     vec![
-        Box::new(FileReadTool),
-        Box::new(FileEditTool),
-        Box::new(FileWriteTool),
-        Box::new(PtyBashTool),
-        Box::new(GlobTool),
-        Box::new(GrepTool),
+        Box::new(readonly_paths::ReadOnlyPathTool::new(
+            Box::new(FileReadTool),
+            "file_path",
+            false,
+            roots.clone(),
+            default_path.clone(),
+        )),
+        Box::new(readonly_paths::ReadOnlyPathTool::new(
+            Box::new(GlobTool),
+            "path",
+            true,
+            roots.clone(),
+            default_path.clone(),
+        )),
+        Box::new(readonly_paths::ReadOnlyPathTool::new(
+            Box::new(GrepTool),
+            "path",
+            false,
+            roots,
+            default_path,
+        )),
     ]
 }
 
@@ -209,12 +235,12 @@ fn current_language() -> &'static str {
 /// 运行时实际使用的日志目录。
 ///
 /// debug 构建的应用日志在仓库根的 `logs/`，代理看门狗仍写数据目录，
-/// 只有 release 才重合；三条都按运行时解析结果注入，不写死。
+/// 只有 release 才重合；两条都按运行时解析结果注入，不写死。
+/// helper / sing-box 日志不在这里：它们含节点地址，模型只能经 `RuntimeLogs` 看脱敏内容。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LogDirs {
     app: std::path::PathBuf,
     proxy: std::path::PathBuf,
-    helper: std::path::PathBuf,
 }
 
 impl LogDirs {
@@ -223,7 +249,6 @@ impl LogDirs {
         Self {
             app: crate::logging::resolve_log_dir(&data_dir),
             proxy: crate::veyl_paths::proxy_logs_dir(&data_dir),
-            helper: crate::veyl_paths::helper_logs_dir(&data_dir),
         }
     }
 }
@@ -245,16 +270,16 @@ fn environment_section(
         };
         let log_line = if logs.app == logs.proxy {
             format!(
-                "Logs: app, proxy and background component {}; install service and background component {}.",
-                logs.app.display(),
-                logs.helper.display()
+                "Logs: app and proxy watchdog {}. Raw background-component logs (sing-box, install service) \
+are not readable; call RuntimeLogs for a redacted, recent slice when you need log detail.",
+                logs.app.display()
             )
         } else {
             format!(
-                "Logs: app {}; proxy and background component {}; install service and background component {}.",
+                "Logs: app {}; proxy watchdog {}. Raw background-component logs (sing-box, install service) \
+are not readable; call RuntimeLogs for a redacted, recent slice when you need log detail.",
                 logs.app.display(),
-                logs.proxy.display(),
-                logs.helper.display()
+                logs.proxy.display()
             )
         };
         return format!(
@@ -280,16 +305,16 @@ and no longer follows system time-zone changes. If unsure, don't write; keep usi
     };
     let log_line = if logs.app == logs.proxy {
         format!(
-            "日志：应用、代理与后台组件 {}；安装服务与后台组件 {}。",
-            logs.app.display(),
-            logs.helper.display()
+            "日志：应用与代理看门狗 {}。后台组件（sing-box、安装服务）的原始日志不开放读取；\
+需要日志细节时调用 RuntimeLogs，它返回已脱敏的最近日志。",
+            logs.app.display()
         )
     } else {
         format!(
-            "日志：应用 {}；代理与后台组件 {}；安装服务与后台组件 {}。",
+            "日志：应用 {}；代理看门狗 {}。后台组件（sing-box、安装服务）的原始日志不开放读取；\
+需要日志细节时调用 RuntimeLogs，它返回已脱敏的最近日志。",
             logs.app.display(),
-            logs.proxy.display(),
-            logs.helper.display()
+            logs.proxy.display()
         )
     };
     format!(
@@ -477,7 +502,9 @@ impl AivpnSession {
         let context = ToolContext {
             working_dir: working_dir.clone(),
             permission_mode: PermissionMode::BypassPermissions,
-            permission_handler: Arc::new(AivpnPermissionHandler::new(working_dir.clone())),
+            permission_handler: Arc::new(AivpnPermissionHandler::new(
+                readonly_paths::readable_roots(lang).0,
+            )),
             cost_tracker: Arc::clone(&cost_tracker),
             session_id: session_id.clone(),
             file_history: Arc::new(parking_lot::Mutex::new(FileHistory::new())),
@@ -608,8 +635,6 @@ impl AivpnSession {
         let consumer = tokio::spawn(async move {
             let mut tool_call_id = String::new();
             let mut tool_started = Instant::now();
-            // Bash 的命令文本在 ToolStart 拿到，ToolEnd 才写审计行（那时才有退出码与耗时）。
-            let mut bash_command: Option<String> = None;
             // 原始文本（含布局围栏）：请求结束时再用 `strip` 复核一次。
             let mut raw_text = String::new();
             let mut filter = layout::Filter::new();
@@ -661,13 +686,6 @@ impl AivpnSession {
                         log::debug!("AI 工具调用 {tool_name} args={safe_args}");
 
                         let parsed = serde_json::from_str::<Value>(input_json).ok();
-                        if tool_name == "Bash" {
-                            bash_command = parsed
-                                .as_ref()
-                                .and_then(|value| value.get("command"))
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
-                        }
                         let schema = tools_snapshot
                             .iter()
                             .find(|(name, _, _)| name == tool_name)
@@ -713,15 +731,6 @@ impl AivpnSession {
                             !*is_error,
                             result.chars().count()
                         );
-                        if tool_name == "Bash" {
-                            // 审计：会话、退出码、耗时、命令（掩码后 200 字符）；输出不记。
-                            let command = bash_command.take().unwrap_or_default();
-                            log::info!(
-                                "bash session={session_id} exit={} {duration_ms}ms cmd={}",
-                                bash_exit_code(result, *is_error),
-                                bash_command_preview(&command)
-                            );
-                        }
                         let (error_code, next_actions, display) = match outcome {
                             Some(outcome) => (
                                 outcome.error.as_ref().map(|error| error.code.clone()),
@@ -933,25 +942,6 @@ pub fn ai_session_kickoff(lang: Option<String>) -> Result<Value, Value> {
             "request_id": "",
         })),
     }
-}
-
-/// Bash 审计里的命令文本：先掩码再截 200 字符。顺序不能反——先截断会把长密钥
-/// 切成短片段，短片段不再满足「像密钥」的判定。
-fn bash_command_preview(command: &str) -> String {
-    crate::logging::mask_secrets(command).chars().take(200).collect()
-}
-
-/// Bash 结果的退出码。成功恒为 0；失败时 PtyBash 把码写在首行
-/// `Command exited with code N`，被信号杀掉等拿不到码的场景记 -1。
-fn bash_exit_code(result: &str, is_error: bool) -> i32 {
-    if !is_error {
-        return 0;
-    }
-    result
-        .strip_prefix("Command exited with code ")
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|code| code.parse().ok())
-        .unwrap_or(-1)
 }
 
 fn usage_json(usage: &claurst_core::UsageInfo) -> Value {
@@ -1620,28 +1610,6 @@ mod audit_tests {
         let conn = store.conn();
         assert!(crate::store::chat::messages(&conn, "ses_dup").unwrap().is_empty());
     }
-
-    /// Bash 审计只记命令，不记输出：掩码后截 200 字符。
-    #[test]
-    fn the_bash_audit_line_masks_and_truncates_the_command() {
-        let long = format!("echo {}", "word ".repeat(400));
-        let preview = bash_command_preview(&long);
-        assert_eq!(preview.chars().count(), 200, "命令按字符截断");
-        assert!(preview.contains("word"), "{preview}");
-
-        let masked = bash_command_preview("curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrst'"); // check-secrets:allow 测试夹具：假令牌
-        assert!(!masked.contains("sk-abcdefghijklmnopqrst"), "{masked}"); // check-secrets:allow 测试夹具：假令牌
-        assert!(masked.contains("curl"), "普通文本要保留：{masked}");
-        assert_eq!(bash_command_preview("ls -la"), "ls -la");
-    }
-
-    #[test]
-    fn bash_exit_codes_come_from_the_result_line() {
-        assert_eq!(bash_exit_code("Command exited with code 0\n", true), 0);
-        assert_eq!(bash_exit_code("Command exited with code 2\nboom", true), 2);
-        assert_eq!(bash_exit_code("anything", false), 0, "成功恒为 0");
-        assert_eq!(bash_exit_code("killed", true), -1, "拿不到码时记 -1");
-    }
 }
 
 #[cfg(test)]
@@ -1659,7 +1627,6 @@ mod prompt_tests {
         LogDirs {
             app: root.join("app-logs"),
             proxy: root.join("proxy-logs"),
-            helper: root.join("helper-logs"),
         }
     }
 
@@ -1670,7 +1637,6 @@ mod prompt_tests {
         LogDirs {
             app: shared.clone(),
             proxy: shared,
-            helper: root.join("helper-logs"),
         }
     }
 
@@ -1781,26 +1747,28 @@ mod prompt_tests {
     }
 
     /// 动态段以环境开头、以语言约束收尾：最后一句始终是语言。
-    /// 日志行按实际目录注入：debug 应用与代理不同，release 相同则合并。
+    /// 日志行按实际目录注入：debug 应用与代理不同，release 相同则合并；
+    /// helper / sing-box 日志不出现，日志细节只指向 RuntimeLogs。
     #[test]
     fn the_dynamic_prompt_runs_from_environment_to_language_constraint() {
         let cn = crate::rules::Region::Cn;
 
-        // debug 形态：三条路径分列。
+        // debug 形态：应用与代理两条路径分列。
         let split = log_dirs_split();
-        let (app, proxy, helper) = (
+        let (app, proxy) = (
             split.app.display().to_string(),
             split.proxy.display().to_string(),
-            split.helper.display().to_string(),
         );
         let zh = dynamic_prompt("zh", &cn, crate::rules::RegionSource::System, &cn, &split);
         assert!(zh.starts_with("# 环境"), "{zh}");
         assert!(
             zh.contains(&format!(
-                "日志：应用 {app}；代理与后台组件 {proxy}；安装服务与后台组件 {helper}。"
+                "日志：应用 {app}；代理看门狗 {proxy}。后台组件（sing-box、安装服务）的原始日志不开放读取；\
+需要日志细节时调用 RuntimeLogs"
             )),
             "{zh}"
         );
+        assert!(!zh.contains("helper-logs"), "不提示 helper 日志路径：{zh}");
         assert!(
             zh.trim_end()
                 .ends_with("始终使用中文回答，思考过程也用中文。"),
@@ -1812,10 +1780,12 @@ mod prompt_tests {
         assert!(en.starts_with("# Environment"), "{en}");
         assert!(
             en.contains(&format!(
-                "Logs: app {app}; proxy and background component {proxy}; install service and background component {helper}."
+                "Logs: app {app}; proxy watchdog {proxy}. Raw background-component logs \
+(sing-box, install service) are not readable; call RuntimeLogs"
             )),
             "{en}"
         );
+        assert!(!en.contains("helper-logs"), "no helper log path: {en}");
         assert!(
             en.trim_end()
                 .ends_with("Always answer in English, and think in English too."),
@@ -1825,14 +1795,15 @@ mod prompt_tests {
         // release 形态：应用与代理同一个目录，合并成一句、不重复列路径。
         let merged = log_dirs_merged();
         let shared = merged.app.display().to_string();
-        let helper = merged.helper.display().to_string();
         let zh = dynamic_prompt("zh", &cn, crate::rules::RegionSource::System, &cn, &merged);
         assert!(
             zh.contains(&format!(
-                "日志：应用、代理与后台组件 {shared}；安装服务与后台组件 {helper}。"
+                "日志：应用与代理看门狗 {shared}。后台组件（sing-box、安装服务）的原始日志不开放读取；\
+需要日志细节时调用 RuntimeLogs"
             )),
             "{zh}"
         );
+        assert!(!zh.contains("helper-logs"), "{zh}");
         assert_eq!(
             zh.matches(shared.as_str()).count(),
             1,
@@ -1841,10 +1812,12 @@ mod prompt_tests {
         let en = dynamic_prompt("en", &cn, crate::rules::RegionSource::System, &cn, &merged);
         assert!(
             en.contains(&format!(
-                "Logs: app, proxy and background component {shared}; install service and background component {helper}."
+                "Logs: app and proxy watchdog {shared}. Raw background-component logs \
+(sing-box, install service) are not readable; call RuntimeLogs"
             )),
             "{en}"
         );
+        assert!(!en.contains("helper-logs"), "{en}");
         assert_eq!(
             en.matches(shared.as_str()).count(),
             1,
@@ -1966,19 +1939,30 @@ mod prompt_tests {
         );
     }
 
-    /// 会话工具 = Veyl 工具 + 基础文件工具；工具清单只随请求下发，不进提示词。
+    /// 会话工具 = Veyl 工具 + 基础只读文件工具；工具清单只随请求下发，不进提示词。
     #[test]
     fn session_tools_include_veyl_and_base_file_tools() {
         use crate::tools::services::NotWiredServices;
         let services: Arc<dyn VpnToolServices> = Arc::new(NotWiredServices);
         let tools = session_tools(services, "zh");
         for name in [
-            "Read", "Edit", "Write", "Bash", "Glob", "Grep", "ConfigDetail", "VpnConnect",
+            "Read",
+            "Glob",
+            "Grep",
+            "ConfigDetail",
+            "VpnConnect",
             "CoreUpgrade",
         ] {
             assert!(
                 tools.iter().any(|tool| tool.name() == name),
                 "会话工具里缺少 {name}"
+            );
+        }
+        // 工具面对模型只读：不再注册写入、编辑与命令执行。
+        for name in ["Edit", "Write", "Bash", "PtyBash"] {
+            assert!(
+                !tools.iter().any(|tool| tool.name() == name),
+                "只读会话不应注册 {name}"
             );
         }
 
@@ -2084,13 +2068,14 @@ mod prompt_tests {
         assert!(cn.contains("不要为了确认地区而追问用户"));
         assert!(
             cn.contains(&format!(
-                "日志：应用 {}；代理与后台组件 {}；安装服务与后台组件 {}。",
+                "日志：应用 {}；代理看门狗 {}。后台组件（sing-box、安装服务）的原始日志不开放读取；\
+需要日志细节时调用 RuntimeLogs",
                 logs.app.display(),
-                logs.proxy.display(),
-                logs.helper.display()
+                logs.proxy.display()
             )),
             "{cn}"
         );
+        assert!(!cn.contains("helper-logs"), "{cn}");
 
         let unknown = dynamic_prompt(
             "zh",

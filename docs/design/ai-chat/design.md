@@ -38,7 +38,7 @@
 - 覆盖路径：`<data_dir>/prompts/override/<lang>/{product,faq}.md`；空白或读取失败退回随包内容。
 - 两套语言（zh / en）都释放；会话按当前语言选一套，找不到时回落中文。
 - 系统提示词渲染：填入 `{{PROMPT_DIR}}` 与 `{{BLOCK_CATALOG}}`；能力清单占位符吞成空串；语言约束追加在动态段末尾。
-- 内容文档不整段进上下文：提示词只给路径，AI 需要时用文件工具读取。
+- 内容文档不整段进上下文：提示词只给路径，AI 需要时用只读文件工具（Read / Glob / Grep）读取。
 - 工具描述随请求下发；英文会话使用英文工具描述，缺英文时保留中文并记 warn。
 
 ## 5. 会话生命周期
@@ -56,12 +56,17 @@
 
 ## 6. 工具
 
-- 会话注册 **34 个 Veyl 工具**（`tools.md` §3 与 `vpn_tools()` 一致）加 **6 个 claurst 文件/终端工具**：
-  `FileRead` / `FileEdit` / `FileWrite` / `PtyBash` / `Glob` / `Grep`，权限模式为 BypassPermissions。
-  > 与 `tools.md` §0「不注册 shell、文件工具」的表述不一致；当前实现以代码为准，冲突已上报。
+- 会话注册 **34 个 Veyl 工具**（`tools.md` §3 与 `vpn_tools()` 一致）加 **3 个只读内置文件工具**：
+  `Read` / `Glob` / `Grep`，权限模式为 BypassPermissions。
+  只读工具外层有路径白名单（`src-tauri/src/claurst_session/readonly_paths.rs`）：
+  只允许读 `<data_dir>/prompts/<lang>`、override 目录与 app / 代理两个日志目录；
+  helper / sing-box 日志含节点地址，不开放（诊断走已脱敏的 `RuntimeLogs`）。
+  越界、`..` 穿越、符号链接指向外部与绝对 Glob pattern 返回 `path_not_allowed`；
+  `Grep` 遍历到的文件按真实位置再由权限层判定，防止目录内链接绕过入口。
+  写入、编辑与终端工具不注册。契约见 `tools.md` §0.1。
 - 分组（Veyl 工具）：运行时与升级 5、配置与节点 6、连接与流量范围 4、诊断与问题 5、网络与目录 4、
   我的服务器与账户 5、设置/提问/服务商 5；精确清单以 `tools.md` §3 为准。
-- 权限级别只是元数据：`none` / `read_only` / `write` / `execute`；**Host 不拦截、不弹权限卡**。
+- 权限级别只是元数据：`none` / `read_only` / `write` / `execute`；**Host 不拦截、不弹权限卡**（只读文件工具的路径白名单是唯一例外，越界直接拒绝）。
 - 有确认点的四个工具：`CoreUpgrade`、`ConfigSetMode`、`NodeRotateCredentials`、`submit_issue_to_public_wall`；
   确认由 Host 生成 `AskUserQuestion` 卡，模型无法伪造。`VpnConnect` / `NetRepair` 会改系统网络，但没有确认点。
 - 结果信封：`content` 是模型唯一可见文本；`metadata.aivpn` 提供 `summary` / `data` / `error` / `next_actions`；

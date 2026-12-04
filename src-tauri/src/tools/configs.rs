@@ -1280,7 +1280,7 @@ mod tests {
             working_dir: dir.clone(),
             permission_mode: claurst_core::PermissionMode::BypassPermissions,
             permission_handler: Arc::new(
-                crate::agent::permission_handler::AivpnPermissionHandler::new(dir.clone()),
+                crate::agent::permission_handler::AivpnPermissionHandler::new(Vec::new()),
             ),
             cost_tracker: claurst_core::CostTracker::with_model("test"),
             session_id: "config-update-test".to_string(),

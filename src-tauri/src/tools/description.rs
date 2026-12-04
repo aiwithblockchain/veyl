@@ -173,7 +173,7 @@ mod tests {
                 working_dir: dir.clone(),
                 permission_mode: PermissionMode::BypassPermissions,
                 permission_handler: Arc::new(
-                    crate::agent::permission_handler::AivpnPermissionHandler::new(dir.clone()),
+                    crate::agent::permission_handler::AivpnPermissionHandler::new(Vec::new()),
                 ),
                 cost_tracker: CostTracker::with_model("test"),
                 session_id: "description-test".to_string(),

@@ -42,7 +42,7 @@ mod tests {
         ToolContext {
             working_dir: dir.clone(),
             permission_mode: PermissionMode::BypassPermissions,
-            permission_handler: Arc::new(AivpnPermissionHandler::new(dir)),
+            permission_handler: Arc::new(AivpnPermissionHandler::new(Vec::new())),
             cost_tracker: CostTracker::with_model("test"),
             session_id: session.to_string(),
             file_history: Arc::new(parking_lot::Mutex::new(FileHistory::new())),
