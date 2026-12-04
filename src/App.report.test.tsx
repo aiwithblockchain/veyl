@@ -109,6 +109,80 @@ afterEach(() => {
   }
 });
 
+describe("工具卡的授权引导动作", () => {
+  function emit(event: { name: string; payload: unknown }) {
+    act(() => {
+      (
+        bridge as unknown as { emit: (event: unknown) => void }
+      ).emit(event);
+    });
+  }
+
+  it("open_helper_guide：点击后打开后台助手授权引导，不触发报告命令", async () => {
+    render(<App />);
+    await waitFor(() => expect(bridge.llmProviderList).toHaveBeenCalled());
+    await waitFor(() => {
+      const el = document.querySelector<HTMLTextAreaElement>(
+        ".composer textarea",
+      );
+      expect(el).not.toBeNull();
+      expect(el?.disabled).toBe(false);
+    });
+    const composer = document.querySelector<HTMLTextAreaElement>(
+      ".composer textarea",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "改成全部流量" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledTimes(1));
+
+    const base = {
+      contract_version: CONTRACT_VERSION,
+      request_id: "req_report",
+      assistant_message_id: "asst_helper",
+      tool_call_id: "call_helper",
+      tool: "ConfigSetMode",
+      emitted_at: new Date().toISOString(),
+    };
+    emit({
+      name: AGENT_EVENTS.toolCallStart,
+      payload: {
+        ...base,
+        action: "切换到全部流量",
+        permission_level: "execute",
+        source: "agent",
+      },
+    });
+    emit({
+      name: AGENT_EVENTS.toolCallEnd,
+      payload: {
+        ...base,
+        success: true,
+        result: "需要允许后台助手。",
+        result_truncated: false,
+        error_code: null,
+        duration_ms: 30,
+        next_actions: [],
+        display: {
+          facts: [],
+          changed: null,
+          actions: [{ kind: "open_helper_guide" }],
+        },
+      },
+    });
+
+    const reveal = vi.spyOn(bridge, "issueReportReveal");
+    const mail = vi.spyOn(bridge, "issueReportMail");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "去允许后台助手" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "需要允许后台助手" }),
+    ).toBeTruthy();
+    expect(reveal).not.toHaveBeenCalled();
+    expect(mail).not.toHaveBeenCalled();
+  }, 15_000);
+});
+
 describe("问题报告入口", () => {
   it("连点只开一次会话、发一条 hidden 开场，不产生用户气泡", async () => {
     // 报告入口只在失败态：先让连接报失败，再点。

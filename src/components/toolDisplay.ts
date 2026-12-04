@@ -20,13 +20,16 @@ export interface ToolFact {
   mono?: boolean;
 }
 
-/** events.md 2.11.0 的两个动作；未识别的 kind 直接丢弃。 */
-export type DisplayActionKind = "reveal_report_dir" | "compose_report_mail";
+/** events.md 的动作；未识别的 kind 直接丢弃。 */
+export type DisplayActionKind =
+  | "reveal_report_dir"
+  | "compose_report_mail"
+  | "open_helper_guide";
 
-export interface ToolDisplayAction {
-  kind: DisplayActionKind;
-  reportId: string;
-}
+/** 报告动作带 reportId；打开授权引导不需要参数。 */
+export type ToolDisplayAction =
+  | { kind: "open_helper_guide" }
+  | { kind: "reveal_report_dir" | "compose_report_mail"; reportId: string };
 
 export interface ToolDisplayInfo {
   /** 已按当前语言组装好的事实行；未知 key / 未知枚举值已丢弃。 */
@@ -695,8 +698,10 @@ function readDisplayAction(raw: unknown): ToolDisplayAction | null {
   if (!raw || typeof raw !== "object") return null;
   const record = raw as Record<string, unknown>;
   const kind = record.kind;
-  const reportId = readText(record.report_id);
+  // 打开授权引导没有参数；未知 kind 与缺 report_id 的报告动作照旧丢弃。
+  if (kind === "open_helper_guide") return { kind };
   if (kind !== "reveal_report_dir" && kind !== "compose_report_mail") return null;
+  const reportId = readText(record.report_id);
   if (!reportId) return null;
   return { kind, reportId };
 }

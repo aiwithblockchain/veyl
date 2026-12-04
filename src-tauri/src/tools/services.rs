@@ -188,6 +188,12 @@ pub trait VpnToolServices: Send + Sync {
     async fn tun_helper_info(&self) -> anyhow::Result<Value>;
     /// 仅 UI：提前注册 helper（切到 Tun 模式时用）。不打开系统设置。
     async fn tun_helper_prepare(&self) -> anyhow::Result<Value>;
+    /// 切到 Tun 前是否要先去允许后台助手（等批准 / Windows 服务未装或不可用）。
+    /// 与界面 `helperAwaitingApproval` 同一判断；本方法只读，不注册、不打开设置。
+    /// `config_set_mode` 会先做一次只注册的准备（`privilege::prepare`）再查本方法。
+    async fn tun_helper_awaiting_approval(&self) -> bool {
+        false
+    }
     /// 仅 UI：换新 helper 映像。TUN 在跑时必须先拒绝。
     async fn tun_helper_restart(&self) -> anyhow::Result<Value>;
 
@@ -3938,6 +3944,9 @@ pub struct WiredServices {
     /// 测试用：放行回滚前暂停。
     #[cfg(test)]
     rebuild_rollback_release: std::sync::atomic::AtomicBool,
+    /// 测试用：切 Tun 预检的结论覆盖（None = 走真实查询）。
+    #[cfg(test)]
+    helper_not_ready_for_test: std::sync::Mutex<Option<bool>>,
 }
 
 /// 切换接管方式的在途闸门。持有 guard 期间同配置的第二次调用会被拒绝。
@@ -4027,6 +4036,8 @@ impl WiredServices {
             rebuild_rollback_paused: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             rebuild_rollback_release: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            helper_not_ready_for_test: std::sync::Mutex::new(None),
         }
     }
 
@@ -5899,6 +5910,74 @@ impl WiredServices {
     }
 }
 
+/// 切到 Tun 前后台助手是否还没准备好。与界面 `helperAwaitingApproval` 同一判断：
+/// macOS 等用户在系统设置里批准（文件校验失败只能重装，不拦）；Windows 服务
+/// 未安装 / 未运行 / 二进制过期。`tun_helper_prepare` 在 Windows 恒为
+/// `unsupported`，所以 Windows 必须直接查服务状态。查询失败按就绪处理，
+/// 交给连接路径报真实错误。
+///
+/// 本函数只读；`not_registered` 由调用方（`config_set_mode`）先做一次只注册的
+/// `privilege::prepare`，再调用这里判断是否停在「等批准」。
+async fn helper_awaiting_approval(
+    helper: &Arc<crate::tun::helper_update::HelperUpdater>,
+) -> bool {
+    let _ = &helper;
+    #[cfg(target_os = "macos")]
+    {
+        let helper = Arc::clone(helper);
+        return match tokio::task::spawn_blocking(move || helper.info()).await {
+            Ok(info) => {
+                info.registration == "requires_approval"
+                    && info.state != crate::tun::helper_update::HelperState::FileInvalid
+            }
+            Err(_) => false,
+        };
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return match tokio::task::spawn_blocking(crate::tun_service::tun_service_status).await {
+            Ok(Ok(status)) => {
+                status.get("installed").and_then(Value::as_bool) != Some(true)
+                    || status.get("running").and_then(Value::as_bool) != Some(true)
+                    || status.get("stale").and_then(Value::as_bool) == Some(true)
+            }
+            _ => false,
+        };
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+impl WiredServices {
+    /// 见自由函数 `helper_awaiting_approval`。
+    ///
+    /// 测试默认就绪（`None`），避免结果取决于跑测试这台机器真实的后台助手状态；
+    /// 需要的用例显式注入结论。
+    async fn tun_helper_not_ready(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.helper_not_ready_for_test
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or(false)
+        }
+        #[cfg(not(test))]
+        {
+            helper_awaiting_approval(&self.helper).await
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_helper_not_ready_for_test(&self, not_ready: bool) {
+        *self
+            .helper_not_ready_for_test
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(not_ready);
+    }
+}
+
 #[async_trait]
 impl VpnToolServices for WiredServices {
     async fn runtime_status(&self) -> anyhow::Result<Value> {
@@ -6269,6 +6348,10 @@ impl VpnToolServices for WiredServices {
             .await
             .map_err(|error| svc_error("INTERNAL", format!("提前注册后台组件失败：{error}")))?;
         Ok(json!({ "registration": status.as_str() }))
+    }
+
+    async fn tun_helper_awaiting_approval(&self) -> bool {
+        helper_awaiting_approval(&self.helper).await
     }
 
     async fn tun_helper_restart(&self) -> anyhow::Result<Value> {
@@ -8679,6 +8762,35 @@ impl VpnToolServices for WiredServices {
                     "will_disconnect": true,
                 }),
             ));
+        }
+
+        // 切到 Tun 前先看后台助手：等批准（macOS）或服务不可用（Windows）时
+        // 不停现有连接、不写库，交给界面 / AI 去引导。与前端 prepare-first 共用
+        // 同一判断；失败后什么都不变。
+        if running && mode == configs::CONNECTION_TUN {
+            // 全新安装（或注册被清掉）时注册态是 `not_registered`，此时直接查状态
+            // 不会拦，runtime_start 才在背后注册并停下 Proxy。先补一次「只注册、
+            // 不开系统设置」的准备（与 `tun_helper_prepare` 同一函数），失败忽略，
+            // 由下面的状态判断与连接路径报真实原因。Windows 的 prepare 恒为
+            // unsupported，不调用；它的服务状态由 `tun_helper_not_ready` 直接查。
+            #[cfg(all(target_os = "macos", not(test)))]
+            {
+                let _ = tokio::task::spawn_blocking(veyl_tun::privilege::prepare).await;
+            }
+            if self.tun_helper_not_ready().await {
+                return Err(svc_error_with_details(
+                    "PRECONDITION_FAILED",
+                    "接管全部流量需要先允许 Veyl 的后台助手；这次没有改动连接",
+                    json!({
+                        "reason": "helper_requires_approval",
+                        "changed": false,
+                        "connected": true,
+                        "config_id": config.id.clone(),
+                        "mode": mode,
+                        "previous_mode": previous_mode,
+                    }),
+                ));
+            }
         }
 
         if !running {
@@ -12820,6 +12932,53 @@ mod config_service_tests {
                 .unwrap()["connect_mode"],
             configs::CONNECTION_SYSTEM_PROXY,
             "未确认不能写库"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 后台助手没就绪时切 Tun：不停当前连接、不写库，返回可引导的 reason。
+    #[tokio::test]
+    async fn config_set_mode_refuses_tun_while_the_helper_is_not_ready() {
+        let dir = temp_dir();
+        let services = services(&dir);
+        let created = services
+            .config_create(create_input("等授权"))
+            .await
+            .unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        services
+            .tun
+            .force_running_for_test(4343, Some(config_id.as_str()));
+        services.set_helper_not_ready_for_test(true);
+
+        let error = services
+            .config_set_mode(Some(config_id.clone()), configs::CONNECTION_TUN, true)
+            .await
+            .unwrap_err();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert_eq!(service.code, "PRECONDITION_FAILED");
+        let details = service.details.as_ref().unwrap();
+        assert_eq!(details["reason"], "helper_requires_approval");
+        assert_eq!(details["changed"], false);
+        assert_eq!(details["connected"], true);
+        assert_eq!(details["config_id"], config_id);
+        assert_eq!(details["mode"], configs::CONNECTION_TUN);
+
+        assert!(
+            matches!(
+                services.tun.status(),
+                crate::tun::session::TunState::Running { .. }
+            ),
+            "未就绪时不能停掉当前连接"
+        );
+        assert_eq!(
+            services
+                .config_detail(Some(config_id.clone()))
+                .await
+                .unwrap()["connect_mode"],
+            configs::CONNECTION_SYSTEM_PROXY,
+            "被拒绝的切换不能写库"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

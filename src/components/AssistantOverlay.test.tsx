@@ -73,4 +73,47 @@ describe("AssistantOverlay", () => {
 
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it("trapPaused：不抢焦点、Tab 不被拉回、Esc 不关浮层", () => {
+    const onClose = vi.fn();
+    const { getByText } = render(
+      <AssistantOverlay onClose={onClose} trapPaused>
+        <button type="button">第一个</button>
+        <button type="button">第二个</button>
+      </AssistantOverlay>,
+    );
+    const first = getByText("第一个");
+    const second = getByText("第二个");
+    // 焦点没被浮层接管：上层弹层自己的焦点留在外面。
+    expect(document.activeElement).not.toBe(first);
+
+    second.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).not.toBe(first);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("trapPaused 解除后，焦点陷阱与 Esc 恢复", () => {
+    const onClose = vi.fn();
+    const body = (
+      <>
+        <button type="button">第一个</button>
+        <button type="button">第二个</button>
+      </>
+    );
+    const { getByText, rerender } = render(
+      <AssistantOverlay onClose={onClose} trapPaused>
+        {body}
+      </AssistantOverlay>,
+    );
+    expect(document.activeElement).not.toBe(getByText("第一个"));
+
+    rerender(<AssistantOverlay onClose={onClose}>{body}</AssistantOverlay>);
+    expect(document.activeElement).toBe(getByText("第一个"));
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

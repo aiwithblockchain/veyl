@@ -24,7 +24,7 @@ pub enum Changed {
     Unknown,
 }
 
-/// 卡片上可直接点击的动作（`events.md` §3.4，2.11.0）。
+/// 卡片上可直接点击的动作（`events.md` §3.4，2.11.0 / 2.31.0）。
 ///
 /// 只带不透明的 `report_id`，**不带路径**：一旦出现通用「打开路径」的动作，
 /// 模型就可能诱导 UI 打开任意位置。
@@ -33,6 +33,9 @@ pub enum Changed {
 pub enum DisplayAction {
     RevealReportDir { report_id: String },
     ComposeReportMail { report_id: String },
+    /// 2.31.0：切接管方式时后台助手没准备好，界面弹「允许后台助手」引导。
+    /// 无字段：平台与动作都由界面自己取。
+    OpenHelperGuide,
 }
 
 /// `display.facts[].key` 的闭集（`events.md` §3.4.1）。

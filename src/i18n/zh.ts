@@ -154,6 +154,7 @@ export const zh = {
   "tool.changed.unknown": "不确定，诊断日志里有记录",
   "tool.action.reveal": "在文件夹中显示",
   "tool.action.compose": "打开发送邮件",
+  "tool.action.openHelperGuide": "去允许后台助手",
   "tool.action.copyBody": "复制正文",
   "tool.action.openFailed": "没打开成功，再试一次。",
   "tool.action.bodyCopied": "正文已复制，可以粘贴到邮件里。",
