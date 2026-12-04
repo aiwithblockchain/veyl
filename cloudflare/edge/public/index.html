@@ -455,6 +455,13 @@
   .dl__alt:hover { color: var(--ink); text-decoration: underline; }
   .dl__meta--sha { margin-top: 2px; }
   .dl__meta--sha code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; overflow-wrap: anywhere; }
+  .dl-group {
+    margin: 44px 0 14px;
+    font: 500 11.5px/1.4 var(--mono); letter-spacing: .12em;
+    color: var(--ink-3);
+  }
+  .dl-group:first-of-type { margin-top: 0; }
+  .client-more { margin: 0; }
   @media (max-width: 560px) {
     .dl__row { flex-direction: column; align-items: flex-start; gap: 16px; }
     .dl__name { font-size: 19px; }
@@ -509,7 +516,7 @@
           Private by design. Dedicated to you alone. Create it in the region you choose, destroy it when you are done.
         </p>
         <div class="actions">
-          <a class="btn" href="https://github.com/aiwithblockchain/veyl/releases/latest">
+          <a class="btn" href="#download">
             下载客户端 <span class="arrow" aria-hidden="true">↓</span>
           </a>
           <a class="link-quiet" href="#pricing">先看价格</a>
@@ -648,14 +655,7 @@
       <h2 class="sec__title" id="client-title">还有一个自己的客户端</h2>
       <p class="sec__intro">veyl-cli 是我们自己的轻量客户端：只做导入配置和连接，登录、购买和 AI 留在主应用里。</p>
 
-      <div class="platforms" role="list" aria-label="veyl-cli 支持的平台">
-        <div class="platform" role="listitem"><span class="platform__name">macOS</span><span class="platform__state">即将推出</span></div>
-        <div class="platform" role="listitem"><span class="platform__name">Windows</span><a class="platform__dl" href="https://github.com/aiwithblockchain/veyl/releases/download/veyl-cli-v1.0.2/veyl-cli-1.0.2-x64-setup.zip" aria-label="下载 veyl-cli 1.0.2 Windows 版">下载 <span class="platform__dl-ver">v1.0.2</span> <span class="arrow" aria-hidden="true">↗</span></a></div>
-        <div class="platform" role="listitem"><span class="platform__name">iOS</span><span class="platform__state">计划中</span></div>
-        <div class="platform" role="listitem"><span class="platform__name">Android</span><span class="platform__state">计划中</span></div>
-      </div>
-
-      <p class="fineprint">导出的是你付费的节点：在桌面端生成订阅链接，粘进 veyl-cli 就能导入；Tun / Proxy 两种接管方式都在。</p>
+      <p class="client-more"><a class="link-quiet" href="#download-cli">在下方下载 veyl-cli ↓</a></p>
     </div>
   </section>
 
@@ -766,6 +766,8 @@
   <section class="sec" id="download" aria-labelledby="download-title">
     <div class="wrap">
       <h2 class="sec__title" id="download-title">下载</h2>
+
+      <h3 class="dl-group">Veyl 桌面应用</h3>
       <div class="dl">
         <!-- releases:start -->
         <div class="dl__row">
@@ -796,6 +798,17 @@
         </div>
         <!-- releases:end -->
       </div>
+
+      <h3 class="dl-group" id="download-cli">veyl-cli</h3>
+
+      <div class="platforms" role="list" aria-label="veyl-cli 支持的平台">
+        <div class="platform" role="listitem"><span class="platform__name">macOS</span><span class="platform__state">即将推出</span></div>
+        <div class="platform" role="listitem"><span class="platform__name">Windows</span><a class="platform__dl" href="https://github.com/aiwithblockchain/veyl/releases/download/veyl-cli-v1.0.2/veyl-cli-1.0.2-x64-setup.zip" aria-label="下载 veyl-cli 1.0.2 Windows 版">下载 <span class="platform__dl-ver">v1.0.2</span> <span class="arrow" aria-hidden="true">↗</span></a></div>
+        <div class="platform" role="listitem"><span class="platform__name">iOS</span><span class="platform__state">计划中</span></div>
+        <div class="platform" role="listitem"><span class="platform__name">Android</span><span class="platform__state">计划中</span></div>
+      </div>
+
+      <p class="fineprint">导出的是你付费的节点：在桌面端生成订阅链接，粘进 veyl-cli 就能导入；Tun / Proxy 两种接管方式都在。</p>
     </div>
   </section>
 

@@ -456,6 +456,13 @@
   .dl__alt:hover { color: var(--ink); text-decoration: underline; }
   .dl__meta--sha { margin-top: 2px; }
   .dl__meta--sha code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; overflow-wrap: anywhere; }
+  .dl-group {
+    margin: 44px 0 14px;
+    font: 500 11.5px/1.4 var(--mono); letter-spacing: .12em;
+    color: var(--ink-3);
+  }
+  .dl-group:first-of-type { margin-top: 0; }
+  .client-more { margin: 0; }
   @media (max-width: 560px) {
     .dl__row { flex-direction: column; align-items: flex-start; gap: 16px; }
     .dl__name { font-size: 19px; }
@@ -510,7 +517,7 @@
           Private by design. Dedicated to you alone. Create it in the region you choose, destroy it when you are done.
         </p>
         <div class="actions">
-          <a class="btn" href="https://github.com/aiwithblockchain/veyl/releases/latest">
+          <a class="btn" href="#download">
             Download the app <span class="arrow" aria-hidden="true">↓</span>
           </a>
           <a class="link-quiet" href="#pricing">See pricing first</a>
@@ -649,14 +656,7 @@
       <h2 class="sec__title" id="client-title">And a client of our own</h2>
       <p class="sec__intro">veyl-cli is our own lightweight client: import a configuration and connect. Sign-in, purchases, and AI stay in the main app.</p>
 
-      <div class="platforms" role="list" aria-label="Platforms veyl-cli runs on">
-        <div class="platform" role="listitem"><span class="platform__name">macOS</span><span class="platform__state">Coming soon</span></div>
-        <div class="platform" role="listitem"><span class="platform__name">Windows</span><a class="platform__dl" href="https://github.com/aiwithblockchain/veyl/releases/download/veyl-cli-v1.0.2/veyl-cli-1.0.2-x64-setup.zip" aria-label="Download veyl-cli 1.0.2 for Windows">Download <span class="platform__dl-ver">v1.0.2</span> <span class="arrow" aria-hidden="true">↗</span></a></div>
-        <div class="platform" role="listitem"><span class="platform__name">iOS</span><span class="platform__state">Planned</span></div>
-        <div class="platform" role="listitem"><span class="platform__name">Android</span><span class="platform__state">Planned</span></div>
-      </div>
-
-      <p class="fineprint">You export only the nodes you pay for: generate a subscription link on the desktop and paste it into veyl-cli. Tun and Proxy modes both work.</p>
+      <p class="client-more"><a class="link-quiet" href="#download-cli">Download veyl-cli ↓</a></p>
     </div>
   </section>
 
@@ -767,6 +767,8 @@
   <section class="sec" id="download" aria-labelledby="download-title">
     <div class="wrap">
       <h2 class="sec__title" id="download-title">Download</h2>
+
+      <h3 class="dl-group">Veyl desktop app</h3>
       <div class="dl">
         <!-- releases:start -->
         <div class="dl__row">
@@ -797,7 +799,16 @@
         </div>
         <!-- releases:end -->
       </div>
-      <p class="fineprint">The app interface is in Chinese.</p>
+      <h3 class="dl-group" id="download-cli">veyl-cli</h3>
+
+      <div class="platforms" role="list" aria-label="Platforms veyl-cli runs on">
+        <div class="platform" role="listitem"><span class="platform__name">macOS</span><span class="platform__state">Coming soon</span></div>
+        <div class="platform" role="listitem"><span class="platform__name">Windows</span><a class="platform__dl" href="https://github.com/aiwithblockchain/veyl/releases/download/veyl-cli-v1.0.2/veyl-cli-1.0.2-x64-setup.zip" aria-label="Download veyl-cli 1.0.2 for Windows">Download <span class="platform__dl-ver">v1.0.2</span> <span class="arrow" aria-hidden="true">↗</span></a></div>
+        <div class="platform" role="listitem"><span class="platform__name">iOS</span><span class="platform__state">Planned</span></div>
+        <div class="platform" role="listitem"><span class="platform__name">Android</span><span class="platform__state">Planned</span></div>
+      </div>
+
+      <p class="fineprint">You export only the nodes you pay for: generate a subscription link on the desktop and paste it into veyl-cli. Tun and Proxy modes both work.</p>
     </div>
   </section>
 
