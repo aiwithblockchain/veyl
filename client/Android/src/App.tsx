@@ -15,6 +15,7 @@ function routeFromHistory(): Route {
 export default function App() {
   const [route, setRoute] = useState<Route>(() => routeFromHistory());
   const [ping, setPing] = useState<PingState | null>(null);
+  const [tunnel, setTunnel] = useState<PingState | null>(null);
 
   // 浏览器用 history 模拟 Android 返回键；真机由 Kotlin 转发返回事件（A1 后续接入）。
   useEffect(() => {
@@ -43,6 +44,40 @@ export default function App() {
       setPing({ ok: true, text: pong });
     } catch (failure) {
       setPing({ ok: false, text: String(failure) });
+    }
+  }, []);
+
+  const runTunnelCommand = useCallback(async (command: string) => {
+    try {
+      const result = await invoke<string>(`plugin:veyl-tunnel|${command}`);
+      setTunnel({ ok: true, text: result });
+    } catch (failure) {
+      setTunnel({ ok: false, text: String(failure) });
+    }
+  }, []);
+
+  const startTunnel = useCallback(async () => {
+    try {
+      const result = await invoke<string>("plugin:veyl-tunnel|dev_start");
+      setTunnel({ ok: true, text: result });
+      // dev_start 是异步的：轮询几次把 RUNNING/FAILED 带回来。
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 700));
+        const status = await invoke<{ state: string; lastError: string }>(
+          "plugin:veyl-tunnel|dev_status",
+        );
+        if (status.state === "RUNNING") {
+          setTunnel({ ok: true, text: "running" });
+          return;
+        }
+        if (status.state === "FAILED") {
+          setTunnel({ ok: false, text: status.lastError || "启动失败" });
+          return;
+        }
+      }
+      setTunnel({ ok: true, text: "starting（暂未确认，看 logcat）" });
+    } catch (failure) {
+      setTunnel({ ok: false, text: String(failure) });
     }
   }, []);
 
@@ -90,6 +125,34 @@ export default function App() {
                   role="status"
                 >
                   {ping.ok ? `Kotlin: ${ping.text}` : `错误：${ping.text}`}
+                </p>
+              ) : null}
+              <p className="screen__body">
+                A0 连接测试：读取 files/
+                {`veyl-dev-profile.json`}，建立 TUN。临时入口，A1 删除。
+              </p>
+              <div>
+                <button
+                  type="button"
+                  className="btn btn--primary btn--block"
+                  onClick={() => void startTunnel()}
+                >
+                  A0 连接测试
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--block"
+                  onClick={() => void runTunnelCommand("dev_stop")}
+                >
+                  断开
+                </button>
+              </div>
+              {tunnel ? (
+                <p
+                  className={`code-note${tunnel.ok ? "" : " code-note--error"}`}
+                  role="status"
+                >
+                  {tunnel.ok ? `隧道：${tunnel.text}` : `错误：${tunnel.text}`}
                 </p>
               ) : null}
             </section>

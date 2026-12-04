@@ -1,7 +1,43 @@
-const COMMANDS: &[&str] = &["ping"];
+const COMMANDS: &[&str] = &["ping", "dev_start", "dev_stop", "dev_status"];
 
 fn main() {
     tauri_plugin::Builder::new(COMMANDS)
         .android_path("android")
         .build();
+
+    if let Err(error) = inject_android_manifest() {
+        println!("cargo:warning=veyl-tunnel: 注入 AndroidManifest 失败：{error}");
+    }
+}
+
+fn inject_android_manifest() -> Result<(), Box<dyn std::error::Error>> {
+    tauri_plugin::mobile::update_android_manifest(
+        "veyl-tunnel-permissions",
+        "manifest",
+        r#"<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />"#
+            .to_string(),
+    )?;
+
+    tauri_plugin::mobile::update_android_manifest(
+        "veyl-tunnel-service",
+        "application",
+        r#"<service
+    android:name="xyz.dessage.veyl.tunnel.VeylVpnService"
+    android:exported="false"
+    android:foregroundServiceType="specialUse"
+    android:permission="android.permission.BIND_VPN_SERVICE">
+    <intent-filter>
+        <action android:name="android.net.VpnService" />
+    </intent-filter>
+    <property
+        android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="vpn" />
+</service>"#
+            .to_string(),
+    )?;
+
+    Ok(())
 }

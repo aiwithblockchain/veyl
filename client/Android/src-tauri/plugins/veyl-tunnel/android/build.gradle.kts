@@ -35,6 +35,7 @@ repositories {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
+    implementation("androidx.activity:activity:1.10.1")
     implementation("com.fasterxml.jackson.core:jackson-databind:2.15.3")
     implementation(project(":tauri-android"))
     // AAR 由 scripts/build-libbox-android.sh 生成，不入库；未构建时跳过，保证工程仍能编译。
