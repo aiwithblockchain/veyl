@@ -6,7 +6,7 @@
     --card: #FFFFFF;
     --ink: #1B1B1A;
     --ink-2: #55524B;
-    --ink-3: #7A756C;
+    --ink-3: #6E6A62;
     --hair: rgba(27, 27, 26, .12);
     --hair-2: rgba(27, 27, 26, .22);
     --hair-3: rgba(27, 27, 26, .48);
@@ -38,7 +38,7 @@
       --card: #1E2126;
       --ink: #E9E9E7;
       --ink-2: #A8A49C;
-      --ink-3: #8A857C;
+      --ink-3: #90908A;
       --hair: rgba(255, 255, 255, .10);
       --hair-2: rgba(255, 255, 255, .22);
       --hair-3: rgba(255, 255, 255, .40);
@@ -144,7 +144,7 @@
     letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3);
   }
   .eyebrow::before { content: ""; width: 22px; height: 2px; border-radius: 1px; background: var(--accent); flex: none; }
-  .eyebrow .n { color: var(--accent); }
+  .eyebrow .n { color: var(--link); }
   .sec__title {
     margin: 0; font-size: clamp(28px, 3.4vw, 44px); line-height: 1.12;
     letter-spacing: -.025em; font-weight: 600; text-wrap: balance;
@@ -190,7 +190,7 @@
   .route__dot--own { border-color: var(--accent); background: var(--accent); }
   .route__name--own { color: var(--ink); font-weight: 600; }
   .route__seg .route__line { display: block; width: 1px; height: 26px; margin-left: 5px; background: var(--hair-2); flex: none; }
-  .route__tag { margin-left: 12px; font: 500 11.5px/1 var(--mono); color: var(--accent); }
+  .route__tag { margin-left: 12px; font: 500 11.5px/1 var(--mono); color: var(--link); }
   .route__note {
     margin: 18px 0 0; padding-top: 16px; border-top: 1px dashed var(--hair-2);
     font-size: 12.5px; line-height: 1.6; color: var(--ink-3);
@@ -225,7 +225,7 @@
     width: 40px; height: 40px; margin-bottom: 4px;
     border-radius: 10px; background: var(--accent-soft); color: var(--link);
   }
-  .cap__index { font: 600 11.5px/1 var(--mono); letter-spacing: .12em; color: var(--accent); }
+  .cap__index { font: 600 11.5px/1 var(--mono); letter-spacing: .12em; color: var(--link); }
   .cap h3 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -.01em; }
   .cap p { margin: 0; font-size: 14.5px; line-height: 1.7; color: var(--ink-2); }
   .cap__meta {
@@ -312,7 +312,7 @@
   /* deepseek key */
   .key-steps { margin: 44px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
   .key-steps li { padding: 22px; background: var(--card); border: 1px solid var(--hair); border-radius: 14px; }
-  .key__n { display: block; margin-bottom: 14px; font: 600 12px/1 var(--mono); color: var(--accent); }
+  .key__n { display: block; margin-bottom: 14px; font: 600 12px/1 var(--mono); color: var(--link); }
   .key-steps b { font-size: 15px; font-weight: 600; }
   .key-steps p { margin: 6px 0 0; font-size: 13.5px; line-height: 1.65; color: var(--ink-2); }
   .key-note { margin: 22px 0 0; max-width: 68ch; font-size: 12.5px; line-height: 1.7; color: var(--ink-3); }
