@@ -194,9 +194,9 @@ docs/
 | 账户与支付 | ☑ | ☑ | ☑ | ☐ | |
 | 对话与 AI | ☑ | ☑ | ☑ | ☐ | |
 | 设置 | ☑ | ☑ | ☑ | ☐ | |
-| 平台与运行时 | ☐ | ☐ | ☐ | ☐ | |
+| 平台与运行时 | ☑ | ☑ | ☑ | ☐ | |
 | 客户端 | ☐ | ☐ | ☐ | ☐ | 来源 client/docs |
-| README 索引 | ☐ | — | — | — | |
+| README 索引 | ☑ | — | — | — | 模块状态表已更新；客户端仍待重写 |
 | legacy 清理 | ☐ | — | — | — | |
 
 ## 7. 已定决策
@@ -211,5 +211,8 @@ docs/
 
 ## 8. P2 发现的问题
 
-1. **工具面与契约冲突（待架构师决定）**：`docs/contracts/tools.md` §0 规则 1 写「不注册 shell、文件、网络抓取类工具」，但 `src-tauri/src/claurst_session/mod.rs` 实际注册了 6 个 claurst 内置工具（FileRead / FileEdit / FileWrite / PtyBash / Glob / Grep，BypassPermissions）。模型可见工具面为 34 个 Veyl 工具 + 6 个内置工具。模块文档按代码写并标注分歧；需要决定修订契约还是收敛代码（安全影响：模型可直接读写文件并执行命令）。
+1. **工具面（已解决，2026-12-04）**：原实现注册 6 个内置文件/终端工具，与 `tools.md` §0 冲突。决定收敛为只读：保留 `Read` / `Glob` / `Grep`，移除 `Edit` / `Write` / `Bash`；外层加路径白名单（仅 prompt 与日志目录，越界返回 `path_not_allowed`）。契约升到 `3.62.0`（§0.1），四处版本号已同步。
 2. **agent 真机验收**：systemd、二进制下载与控制面联调尚未在真实 Ubuntu 上验收；我的服务器模块文档保留了 `<!-- 待核对 -->`，P4 前统一进行。
+3. **平台模块发现的契约不一致（待架构师）**：① `commands.md` §7.10 说 Windows 随包运行时用 Authenticode 验签，代码按 `VEYL_RUNTIME_SHA256` 哈希；② `commands.md` §7.37 只写 dev-channel 连 dev，实际 debug 构建也连 dev；③ `tun-backend.md` 头部「Windows 真机待验收」是否已过期。
+4. **待核对**：运行时清单域名 `updates.veyl.app` 的归属与可用性；Windows 当前没有系统 DNS 接管是否为待补缺口；`docs/testing/i18n-regression.md` 设置页仍写 4 个 tab（当前 3 个）。
+5. **发布脚本限制**：首个版本只发 DMG 时不能直接用 `release.sh --upload`（脚本固定要求 4 个更新资产），发布前单独处理。
