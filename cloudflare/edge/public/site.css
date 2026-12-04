@@ -388,4 +388,6 @@
     .platforms { grid-template-columns: 1fr; }
     .key-steps { grid-template-columns: 1fr; }
     .btn { height: 42px; }
+    .plans th, .plans td { padding-left: 12px; padding-right: 12px; }
+    .plans .mem, .plans .day { white-space: nowrap; }
   }
