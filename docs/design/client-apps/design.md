@@ -113,7 +113,7 @@ type Profile = {
 ### 5.2 移动端（共用状态机）
 
 - 状态：`idle → connecting → connected → disconnecting → idle`，失败进 `failed`；`connecting` 可带子状态 `requesting_permission` / `installing_profile` / `starting_service`。
-- 错误码（wire）：`unsupported` / `invalid_state` / `start_failed` / `stop_failed` / `switch_failed`；命令层另映射 `NOT_READY` / `TIMEOUT` / `URLTEST_FAILED`。
+- 错误码（wire）：`unsupported` / `invalid_state` / `start_failed` / `stop_failed` / `switch_failed` / `VPN_PERMISSION_DENIED`（Android 专属：首次连接拒绝系统 VPN 授权，宿主经 bridge 透传；全大写是该组唯一例外）；命令层另映射 `NOT_READY` / `TIMEOUT` / `URLTEST_FAILED`。
 - Android：Kotlin `VpnService` + libbox AAR；系统授权 → `startForeground` 常驻通知 → libbox 启动；状态经 channel / 事件回传。进程被杀不自动重连。
 - iOS：主 App 写 `veyl/config.json` 到 App Group，`NEVPNManager` 启动扩展；扩展只做 libbox 宿主，写 `veyl/tunnel-status.json`（starting 2 秒刷新、ready 30 秒心跳、原子写）。就绪是**双层**：`NEVPNStatus = connected` 且扩展 `ready`；状态文件还要属于当前 profile 且足够新。
 - 节点切换：优先 `selectOutbound` 热切；失败回退「改写 selector 默认 + stop → start」，回退成功不写偏好。
