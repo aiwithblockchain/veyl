@@ -112,7 +112,7 @@ describe("设置 › 高级 › 语言", () => {
     const rows = container.querySelectorAll(".settings-row");
     expect(rows[0].textContent).toContain("语言");
     const subhead = screen.getByText("修复网络");
-    const note = screen.getByText("这里的东西平时不用改。连不上网、打不开网页时再看。");
+    const note = screen.getByText("平时不用改；连不上网、打不开网页时再看。");
     expect(
       rows[0].compareDocumentPosition(subhead) &
         Node.DOCUMENT_POSITION_FOLLOWING,

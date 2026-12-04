@@ -1804,11 +1804,35 @@ body[data-resizing] {
   accent-color: var(--ink);
 }
 
+/* 分组标题：和行标签拉开层级——更小、更重、偏灰。 */
 .settings-subhead {
-  margin-top: 8px;
-  margin-bottom: 12px;
-  font-size: 11px;
-  font-weight: 500;
+  margin: 16px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+  letter-spacing: 0.02em;
+}
+
+/* 一组设置：标题 + 一句组说明 + 若干行；组内行靠发丝线分隔，最后一行不留线。 */
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.settings-group__note {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+
+.settings-footer-note {
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+  font-size: 12px;
+  line-height: 1.6;
   color: var(--ink-3);
 }
 
@@ -1838,11 +1862,11 @@ body[data-resizing] {
   color: var(--warn-text);
 }
 
-/* 设置行统一两行网格：标签在左、动作在右上，说明独占下一行；
-   没有说明的行自然只剩第一行。 */
+/* 设置行统一三列网格：标签 | 短状态 | 动作，都在第一行；说明独占下一行。
+   没有状态或动作的行，空列不占宽；没有说明的行自然只剩第一行。 */
 .settings-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: baseline;
   column-gap: 16px;
   row-gap: 4px;
@@ -1852,7 +1876,13 @@ body[data-resizing] {
   border-bottom: 1px solid var(--line);
 }
 
-.settings-row:last-of-type {
+/* 最后一行不留线：只在直接子级里判断，否则被外层包装的每一行都会命中。 */
+.settings-section > .settings-row:last-of-type,
+.settings-group > .settings-row:last-child,
+.settings-group > :last-child > .settings-row,
+.settings-fold__body > .settings-row:last-child,
+.settings-fold__body > :last-child > .settings-row,
+.settings-providers > .settings-row:last-of-type {
   border-bottom: 0;
   margin-bottom: 0;
   padding-bottom: 0;
@@ -1875,6 +1905,7 @@ body[data-resizing] {
   grid-column: 1;
   grid-row: 1;
   font-size: 14px;
+  font-weight: 500;
   color: var(--ink);
 }
 
@@ -1882,7 +1913,7 @@ body[data-resizing] {
 .settings-row__value {
   grid-column: 1 / -1;
   margin-top: 0;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--ink-3);
   overflow-wrap: anywhere;
@@ -1901,15 +1932,71 @@ body[data-resizing] {
   grid-row: 1;
 }
 
-/* 右侧动作与标签同一行，不折行。 */
+/* 右侧动作与标签同一行，不折行；直接挂在行上的按钮给统一最小宽度。 */
 .settings-row > .btn,
 .settings-row > .settings-row__aside,
 .settings-row > .settings-seg,
 .settings-row > .settings-checkbox {
-  grid-column: 2;
+  grid-column: 3;
   grid-row: 1;
   justify-self: end;
   white-space: nowrap;
+}
+
+.settings-row > .btn {
+  min-width: 96px;
+}
+
+/* 短状态（已是最新、版本号、运行中）贴在标签行右端，和说明分属两级 */
+.settings-row > .tun-helper > .tun-helper__status,
+.settings-row > .core-upgrade__main > .core-upgrade__status,
+.settings-row > .settings-row__status,
+.settings-row__main > .settings-row__status {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  margin: 0;
+  text-align: right;
+}
+
+/* 行里没有动作时末列为空，列间距仍留 16：状态跨过去才贴得齐内容右缘。
+   只在单列回退之上生效——窄容器里继续按整行左对齐。 */
+@container (min-width: 420px) {
+  .settings-row:not(:has(> .btn, > .settings-row__aside, > .settings-seg, > .settings-checkbox))
+    > .tun-helper
+    > .tun-helper__status,
+  .settings-row:not(:has(> .btn, > .settings-row__aside, > .settings-seg, > .settings-checkbox))
+    > .core-upgrade__main
+    > .core-upgrade__status,
+  .settings-row:not(:has(> .btn, > .settings-row__aside, > .settings-seg, > .settings-checkbox))
+    > .settings-row__status,
+  .settings-row:not(:has(> .btn, > .settings-row__aside, > .settings-seg, > .settings-checkbox))
+    > .settings-row__main
+    > .settings-row__status {
+    grid-column: 2 / -1;
+  }
+}
+
+.settings-row > .settings-row__status,
+.settings-row__main > .settings-row__status {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+/* 有色调的状态（完成、连不上、不支持、失败）独立成块，占满整行压在说明下面；
+   无色调的例行状态（已是最新、运行中）留在标签行右端。 */
+.settings-row > .tun-helper > .tun-helper__status.is-error,
+.settings-row > .tun-helper > .tun-helper__status.is-warn,
+.settings-row > .core-upgrade__main > .core-upgrade__status.is-ok,
+.settings-row > .core-upgrade__main > .core-upgrade__status.is-warn,
+.settings-row > .core-upgrade__main > .core-upgrade__status.is-error,
+.settings-row > .core-upgrade__main > .core-upgrade__status.is-muted {
+  grid-column: 1 / -1;
+  grid-row: auto;
+  justify-self: stretch;
+  margin-top: 4px;
+  text-align: left;
 }
 
 .settings-row > .settings-checkbox {
@@ -1932,7 +2019,7 @@ body[data-resizing] {
   min-width: 96px;
 }
 
-/* 内容列 < 420 时动作落到说明下方、左对齐，不挤压正文、不溢出。 */
+/* 内容列 < 420 时动作与状态落到说明下方、左对齐，不挤压正文、不溢出。 */
 @container (max-width: 419px) {
   .settings-row {
     grid-template-columns: minmax(0, 1fr);
@@ -1941,10 +2028,20 @@ body[data-resizing] {
   .settings-row > .btn,
   .settings-row > .settings-row__aside,
   .settings-row > .settings-seg,
-  .settings-row > .settings-checkbox {
+  .settings-row > .settings-checkbox,
+  .settings-row > .settings-row__status,
+  .settings-row__main > .settings-row__status,
+  .settings-row > .tun-helper > .tun-helper__status,
+  .settings-row > .core-upgrade__main > .core-upgrade__status {
     grid-column: 1;
     grid-row: auto;
     justify-self: start;
+    text-align: left;
+  }
+
+  .tun-probe {
+    grid-column: 1;
+    grid-row: auto;
   }
 }
 
@@ -2638,8 +2735,10 @@ body[data-resizing] {
   align-items: flex-start;
 }
 
+/* 探测行：说明占前两列、按钮仍在右上；整行跨满会把按钮挤到下一行。 */
 .tun-probe {
-  flex: 1;
+  grid-column: 1 / 3;
+  grid-row: 1;
   min-width: 0;
 }
 
@@ -2718,9 +2817,9 @@ body[data-resizing] {
 }
 
 .tun-helper__status {
-  margin: 6px 0 0;
+  margin: 0;
   font-size: 13px;
-  color: var(--ink-2);
+  color: var(--ink-3);
 }
 
 .tun-helper__status.is-warn {
@@ -2742,9 +2841,9 @@ body[data-resizing] {
 }
 
 .core-upgrade__status {
-  margin: 6px 0 0;
+  margin: 0;
   font-size: 13px;
-  color: var(--ink-2);
+  color: var(--ink-3);
 }
 
 .core-upgrade__status.is-ok {
@@ -7047,21 +7146,16 @@ body[data-resizing] {
 
 /* ---------- 设置的连接地址、危险区域与折叠区 ---------- */
 
+/* 危险区是独立卡片：中性描边、16 内边距；上下留白保证滚动时不被裁切。 */
 .danger-zone {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 16px;
-  margin-top: 20px;
+  margin: 4px 0;
   padding: 16px;
-  border: 1px solid var(--err-line);
+  border: 1px solid var(--hair-strong);
   border-radius: var(--r-md);
-}
-
-/* 危险卡与上一行之间已有 20 间距，不再叠一条分隔线。 */
-.settings-row:has(+ .danger-zone) {
-  border-bottom: 0;
-  padding-bottom: 0;
 }
 
 .danger-zone__body {
@@ -7088,19 +7182,19 @@ body[data-resizing] {
 }
 
 .settings-fold {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--hair);
+  margin: 0 0 8px;
 }
 
 .settings-fold__summary {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-top: 16px;
   cursor: pointer;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--ink-2);
+  letter-spacing: 0.02em;
   list-style: none;
 }
 

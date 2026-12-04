@@ -305,7 +305,7 @@ describe("遇到问题 tab", () => {
   it("页内标题已删除，首句说明仍在", async () => {
     renderSettings(makeBridge(), { section: "advanced" });
     expect(
-      await screen.findByText("这里的东西平时不用改。连不上网、打不开网页时再看。"),
+      await screen.findByText("平时不用改；连不上网、打不开网页时再看。"),
     ).toBeTruthy();
     expect(document.querySelector(".settings-section__title")).toBeNull();
   });
@@ -349,7 +349,7 @@ describe("关于信息（在高级里）", () => {
     expect(await screen.findByText("版本")).toBeTruthy();
     expect(await screen.findByText("v0.1.0")).toBeTruthy();
     expect(
-      screen.getByText("AI 对话会发给你选的服务；配置、节点和日志都留在本机。"),
+      screen.getByText("AI 对话发给你选的服务；配置、节点和日志留在本机。"),
     ).toBeTruthy();
     expect(screen.queryByText("开源与反馈")).toBeNull();
     expect(screen.queryByRole("button", { name: "打开仓库" })).toBeNull();
@@ -376,7 +376,7 @@ describe("问题报告偏好", () => {
     renderSettings(bridge, { section: "advanced", onReportProblem: () => {} });
 
     const box = (await screen.findByRole("checkbox", {
-      name: "报告中包含我访问过的网站域名",
+      name: "报告包含我访问过的域名",
     })) as HTMLInputElement;
     await waitFor(() => expect(bridge.issueReportPreference).toHaveBeenCalledWith());
     expect(box.checked).toBe(false);
@@ -398,7 +398,7 @@ describe("问题报告偏好", () => {
     renderSettings(bridge, { section: "advanced", onReportProblem: () => {} });
 
     const box = (await screen.findByRole("checkbox", {
-      name: "报告中包含我访问过的网站域名",
+      name: "报告包含我访问过的域名",
     })) as HTMLInputElement;
     await waitFor(() => expect(bridge.issueReportPreference).toHaveBeenCalledWith());
 
