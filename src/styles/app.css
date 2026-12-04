@@ -9090,18 +9090,21 @@ details[open] > .settings-fold__summary::before {
 .mobile-export__layout {
   display: grid;
   grid-template-columns: minmax(168px, 200px) minmax(0, 1fr);
-  column-gap: 24px;
+  column-gap: 28px;
   align-items: start;
   margin-top: 28px;
 }
 
-/* 左列是纯纵向 tablist；回退时改成可换行的 chip 行。 */
+/* 左列是一个整体的选择器：描边 + 行分隔，选中项不再靠白卡独自表述。 */
 .mobile-export__apps {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
   margin: 0;
   padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--hair);
+  border-radius: var(--r-md);
 }
 
 .mobile-export__app-row {
@@ -9109,12 +9112,17 @@ details[open] > .settings-fold__summary::before {
   align-items: center;
   width: 100%;
   min-height: 48px;
-  padding: 6px 12px;
+  padding: 10px 12px;
   border: 0;
-  border-radius: var(--r-sm);
+  border-radius: 0;
   background: transparent;
   text-align: left;
   cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.mobile-export__app-row + .mobile-export__app-row {
+  border-top: 1px solid var(--hair);
 }
 
 .mobile-export__app-row:hover {
@@ -9210,10 +9218,11 @@ details[open] > .settings-fold__summary::before {
 }
 
 /* 右列详情：① 先下载 → ② 再导入，编号与物理顺序一致。 */
-/* 右列详情：自己也是容器，导入块按这一列的宽度决定竖排还是并排。 */
+/* 右列详情：与左列之间有一条竖线，标题和列表首行同高。 */
 .mobile-export__panel {
   min-width: 0;
-  padding: 0;
+  padding: 0 0 0 28px;
+  border-left: 1px solid var(--hair);
   container-type: inline-size;
 }
 
@@ -9227,6 +9236,8 @@ details[open] > .settings-fold__summary::before {
 
 .mobile-export__step + .mobile-export__step {
   margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid var(--hair);
 }
 
 .mobile-export__step-title {
@@ -9450,6 +9461,9 @@ details[open] > .settings-fold__summary::before {
     flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
   }
 
   .mobile-export__app-row {
@@ -9474,6 +9488,8 @@ details[open] > .settings-fold__summary::before {
 
   .mobile-export__panel {
     margin-top: 20px;
+    padding-left: 0;
+    border-left: 0;
   }
 }
 
