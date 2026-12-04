@@ -45,30 +45,69 @@ describe("设置三页的布局规则", () => {
     );
   });
 
-  it("设置行统一两行网格：标签与动作第一行，说明整行；按钮不折行", () => {
+  it("设置行统一三列网格：标签 | 短状态 | 动作第一行，说明整行；按钮不折行", () => {
     expectDecls(
       ".settings-row",
       "display: grid",
-      "grid-template-columns: minmax(0, 1fr) auto",
+      "grid-template-columns: auto minmax(0, 1fr) auto",
       "row-gap: 4px",
       // 12 内边距 + 4 外边距 = 行与行之间 16。
       "margin-bottom: 4px",
       "padding-bottom: 12px",
     );
     expectDecls(".settings-row__main", "display: contents");
-    expectDecls(".settings-row__label", "grid-column: 1", "grid-row: 1");
+    expectDecls(".settings-row__label", "grid-column: 1", "grid-row: 1", "font-weight: 500");
     expectDecls(
       ".settings-row__value",
       "grid-column: 1 / -1",
       "overflow-wrap: anywhere",
       "line-height: 1.5",
+      "font-size: 13px",
     );
     // 只在必要时断行：不能再按任意字符拦腰截断英文单词。
     expect(rule(".settings-row__value")).not.toContain("word-break: break-all");
     expect(css).toMatch(
-      /\.settings-row > \.btn,[\s\S]*?grid-column: 2;[\s\S]*?white-space: nowrap;/,
+      /\.settings-row > \.btn,[\s\S]*?grid-column: 3;[\s\S]*?white-space: nowrap;/,
     );
     expectDecls(".settings-row__btn--wide", "min-width: 96px");
+  });
+
+  it("短状态贴在标签行右端，警告与失败独立成块", () => {
+    expect(css).toMatch(
+      /\.settings-row > \.tun-helper > \.tun-helper__status,[\s\S]*?grid-column: 2;[\s\S]*?text-align: right;/,
+    );
+    expect(css).toMatch(
+      /\.settings-row > \.tun-helper > \.tun-helper__status\.is-error,[\s\S]*?grid-column: 1 \/ -1;[\s\S]*?margin-top: 4px;/,
+    );
+    expect(css).toMatch(
+      /\.settings-row > \.settings-row__status,[\s\S]*?grid-column: 2;[\s\S]*?grid-row: 1;/,
+    );
+    expect(css).toMatch(
+      /\.settings-row > \.settings-row__status,[\s\S]*?font-size: 13px;[\s\S]*?color: var\(--ink-3\);/,
+    );
+    // 没有动作的行：状态跨到末列，贴齐内容右缘；窄容器回退后不再生效。
+    expect(css).toMatch(
+      /@container \(min-width: 420px\) \{[\s\S]*?\.settings-row:not\(:has\([^)]*\)\)[\s\S]*?grid-column: 2 \/ -1;/,
+    );
+  });
+
+  it("分组标题比行标签更小更重；组内最后一行不留线", () => {
+    expectDecls(
+      ".settings-subhead",
+      "font-size: 13px",
+      "font-weight: 600",
+      "color: var(--ink-2)",
+      "letter-spacing: 0.02em",
+    );
+    expectDecls(".settings-group__note", "font-size: 12px", "color: var(--ink-3)");
+    expect(css).toMatch(
+      /\.settings-group > \.settings-row:last-child,[\s\S]*?border-bottom: 0;/,
+    );
+    // AI 页的服务商行不是组容器，单独列出；否则发丝线会重新出现。
+    expect(css).toMatch(
+      /\.settings-providers > \.settings-row:last-of-type[\s\S]*?border-bottom: 0;/,
+    );
+    expectDecls(".settings-footer-note", "border-top: 1px solid var(--hair)", "font-size: 12px");
   });
 
   it("窄内容（<420）时动作落到说明下方并左对齐", () => {
@@ -85,11 +124,16 @@ describe("设置三页的布局规则", () => {
     expectDecls(".settings-seg--language button", "min-width: 72px");
   });
 
-  it("重置网络危险卡：圆角 10、正文 13、按钮右下、上一行不画分隔线", () => {
-    expectDecls(".danger-zone", "border-radius: var(--r-md)", "margin-top: 20px");
+  it("重置网络危险卡：独立卡片、正文 13、按钮右下", () => {
+    expectDecls(
+      ".danger-zone",
+      "border-radius: var(--r-md)",
+      "border: 1px solid var(--hair-strong)",
+      "padding: 16px",
+      "margin: 4px 0",
+    );
     expectDecls(".danger-zone .settings-row__value", "font-size: 13px", "color: var(--ink-2)");
     expectDecls(".danger-zone > .btn", "align-self: flex-end");
-    expectDecls(".settings-row:has(+ .danger-zone)", "border-bottom: 0");
   });
 
   it("AI 卡选中态是左侧竖条；动作行 12/500、gap 16、删除靠右", () => {

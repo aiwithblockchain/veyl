@@ -126,7 +126,7 @@ describe("RuntimeUpgradeRow", () => {
     });
 
     expect(
-      await screen.findByText("暂时连不上更新服务器，继续用自带的版本。", {
+      await screen.findByText("暂时连不上更新服务器；继续用自带版本。", {
         selector: ".core-upgrade__status",
       }),
     ).toBeTruthy();

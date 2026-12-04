@@ -2542,74 +2542,76 @@ export function Settings({
               </div>
             </div>
 
-            <div className="settings-subhead">{t("settings.advanced.repair")}</div>
+            <div className="settings-group">
+              <div className="settings-subhead">{t("settings.advanced.repair")}</div>
 
-            <p className="settings-note">
-              {t("settings.advanced.intro")}
-            </p>
+              <p className="settings-group__note">
+                {t("settings.advanced.intro")}
+              </p>
 
-            {showCleanupProxy ? (
-              <div className="settings-row">
-                <div className="settings-row__main">
-                  <div className="settings-row__label">{t("settings.advanced.cleanupProxy")}</div>
-                  <div className="settings-row__value">
-                    {t("settings.advanced.cleanupProxyValue")}
-                  </div>
-                  <p className="settings-note">{t("settings.advanced.cleanupProxyNote")}</p>
-                </div>
-                <button type="button" className="btn btn--ghost" onClick={onRestoreNetwork}>
-                  {t("settings.advanced.cleanupProxy")}
-                </button>
-              </div>
-            ) : null}
-
-            {onReportProblem ? (
-              <>
+              {showCleanupProxy ? (
                 <div className="settings-row">
                   <div className="settings-row__main">
-                    <div className="settings-row__label">{t("settings.advanced.report")}</div>
+                    <div className="settings-row__label">{t("settings.advanced.cleanupProxy")}</div>
                     <div className="settings-row__value">
-                      {t("settings.advanced.reportValue")}
+                      {t("settings.advanced.cleanupProxyValue")}
                     </div>
+                    <p className="settings-note">{t("settings.advanced.cleanupProxyNote")}</p>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn--ghost settings-row__btn--wide"
-                    disabled={reportBusy}
-                    onClick={onReportProblem}
-                  >
-                    {t("settings.advanced.report")}
+                  <button type="button" className="btn btn--ghost" onClick={onRestoreNetwork}>
+                    {t("settings.advanced.cleanupProxy")}
                   </button>
                 </div>
+              ) : null}
 
-                <div className="settings-row">
-                  <div className="settings-row__main">
-                    <label
-                      className="settings-row__label"
-                      htmlFor="report-include-domains"
+              {onReportProblem ? (
+                <>
+                  <div className="settings-row">
+                    <div className="settings-row__main">
+                      <div className="settings-row__label">{t("settings.advanced.report")}</div>
+                      <div className="settings-row__value">
+                        {t("settings.advanced.reportValue")}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn--ghost settings-row__btn--wide"
+                      disabled={reportBusy}
+                      onClick={onReportProblem}
                     >
-                      {t("settings.advanced.reportDomains")}
-                    </label>
-                    <p className="settings-hint">
-                      {t("settings.advanced.reportDomainsHint")}
-                    </p>
-                    {domainError ? (
-                      <p className="settings-note settings-feedback settings-feedback--error">
-                        {domainError}
-                      </p>
-                    ) : null}
+                      {t("settings.advanced.report")}
+                    </button>
                   </div>
-                  <input
-                    id="report-include-domains"
-                    type="checkbox"
-                    className="settings-checkbox"
-                    checked={includeDomains}
-                    disabled={domainBusy}
-                    onChange={() => void toggleIncludeDomains()}
-                  />
-                </div>
-              </>
-            ) : null}
+
+                  <div className="settings-row">
+                    <div className="settings-row__main">
+                      <label
+                        className="settings-row__label"
+                        htmlFor="report-include-domains"
+                      >
+                        {t("settings.advanced.reportDomains")}
+                      </label>
+                      <p className="settings-hint">
+                        {t("settings.advanced.reportDomainsHint")}
+                      </p>
+                      {domainError ? (
+                        <p className="settings-note settings-feedback settings-feedback--error">
+                          {domainError}
+                        </p>
+                      ) : null}
+                    </div>
+                    <input
+                      id="report-include-domains"
+                      type="checkbox"
+                      className="settings-checkbox"
+                      checked={includeDomains}
+                      disabled={domainBusy}
+                      onChange={() => void toggleIncludeDomains()}
+                    />
+                  </div>
+                </>
+              ) : null}
+            </div>
 
             <div className="danger-zone" {...pointAttrs("advanced.reset")}>
               <div className="danger-zone__body">
@@ -2646,94 +2648,96 @@ export function Settings({
               </button>
             </div>
 
-            <details className="settings-fold">
-              <summary className="settings-fold__summary">{t("settings.advanced.fold")}</summary>
-              <div className="settings-fold__body">
-                <div {...pointAttrs("advanced.core")}>
-                  <RuntimeUpgradeRow controller={coreUpgrade} />
-                </div>
-                <div {...pointAttrs("advanced.helper")}>
-                  <TunHelperRow controller={tunHelper} activeConnection={connected} />
-                </div>
-
-                <div className="settings-row" {...pointAttrs("advanced.logs")}>
-                  <div className="settings-row__main">
-                    <div className="settings-row__label">{t("settings.advanced.openLogs")}</div>
-                    <div className="settings-row__value">
-                      {t("settings.advanced.logsValue")}
-                    </div>
+            <div className="settings-group">
+              <details className="settings-fold">
+                <summary className="settings-fold__summary">{t("settings.advanced.fold")}</summary>
+                <div className="settings-fold__body">
+                  <div {...pointAttrs("advanced.core")}>
+                    <RuntimeUpgradeRow controller={coreUpgrade} />
                   </div>
-                  <button type="button" className="btn btn--ghost" onClick={onOpenLogs}>
-                    {t("settings.advanced.openLogsDir")}
-                  </button>
-                </div>
-
-                <div className="settings-row">
-                  <div className="settings-row__main">
-                    <div className="settings-row__label">{t("settings.advanced.copyDiagnostics")}</div>
-                    <div className="settings-row__value">
-                      {t("settings.advanced.diagValue")}
-                    </div>
+                  <div {...pointAttrs("advanced.helper")}>
+                    <TunHelperRow controller={tunHelper} activeConnection={connected} />
                   </div>
-                  <div className="settings-row__aside">
-                    <button
-                      type="button"
-                      className="btn btn--ghost"
-                      onClick={() => void copyDiagnostics()}
-                    >
-                      {t("settings.advanced.copyDiagnostics")}
-                    </button>
-                  </div>
-                </div>
-                {diagnosticNotice ? (
-                  <p className="settings-feedback settings-feedback--ok">{diagnosticNotice}</p>
-                ) : null}
 
-                {/* tun_probe is registered only in debug builds; the entry is hidden in release too. */}
-                {import.meta.env.DEV ? <TunDiagnosticsRow bridge={bridge} /> : null}
-
-                {import.meta.env.DEV ? (
-                  <div className="settings-row">
+                  <div className="settings-row" {...pointAttrs("advanced.logs")}>
                     <div className="settings-row__main">
-                      <div className="settings-row__label">{t("settings.advanced.restartOnboarding")}</div>
+                      <div className="settings-row__label">{t("settings.advanced.openLogs")}</div>
                       <div className="settings-row__value">
-                        {t("settings.advanced.restartNote")}
+                        {t("settings.advanced.logsValue")}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn--ghost"
-                      onClick={onRestartOnboarding}
-                    >
-                      {t("settings.advanced.rerun")}
+                    <button type="button" className="btn btn--ghost" onClick={onOpenLogs}>
+                      {t("settings.advanced.openLogsDir")}
                     </button>
+                  </div>
+
+                  <div className="settings-row">
+                    <div className="settings-row__main">
+                      <div className="settings-row__label">{t("settings.advanced.copyDiagnostics")}</div>
+                      <div className="settings-row__value">
+                        {t("settings.advanced.diagValue")}
+                      </div>
+                    </div>
+                    <div className="settings-row__aside">
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        onClick={() => void copyDiagnostics()}
+                      >
+                        {t("settings.advanced.copyDiagnostics")}
+                      </button>
+                    </div>
+                  </div>
+                  {diagnosticNotice ? (
+                    <p className="settings-feedback settings-feedback--ok">{diagnosticNotice}</p>
+                  ) : null}
+
+                  {/* tun_probe is registered only in debug builds; the entry is hidden in release too. */}
+                  {import.meta.env.DEV ? <TunDiagnosticsRow bridge={bridge} /> : null}
+
+                  {import.meta.env.DEV ? (
+                    <div className="settings-row">
+                      <div className="settings-row__main">
+                        <div className="settings-row__label">{t("settings.advanced.restartOnboarding")}</div>
+                        <div className="settings-row__value">
+                          {t("settings.advanced.restartNote")}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        onClick={onRestartOnboarding}
+                      >
+                        {t("settings.advanced.rerun")}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </details>
+
+              <div className="settings-row">
+                <div className="settings-row__main">
+                  <div className="settings-row__label">{t("settings.advanced.version")}</div>
+                  <div className="settings-row__status num">v{appVersion ?? "—"}</div>
+                  {update?.snapshot.status === "error" ? (
+                    <p className="settings-note settings-feedback settings-feedback--error">
+                      {update.snapshot.error
+                        ? t("settings.update.failedWithReason", {
+                            reason: update.snapshot.error,
+                          })
+                        : t("settings.update.failed")}
+                    </p>
+                  ) : null}
+                </div>
+                {update ? (
+                  <div className="settings-row__aside">
+                    <UpdateSettingsRow update={update} />
                   </div>
                 ) : null}
               </div>
-            </details>
-
-            <div className="settings-row">
-              <div className="settings-row__main">
-                <div className="settings-row__label">{t("settings.advanced.version")}</div>
-                <div className="settings-row__value num">v{appVersion ?? "—"}</div>
-                {update?.snapshot.status === "error" ? (
-                  <p className="settings-note settings-feedback settings-feedback--error">
-                    {update.snapshot.error
-                      ? t("settings.update.failedWithReason", {
-                          reason: update.snapshot.error,
-                        })
-                      : t("settings.update.failed")}
-                  </p>
-                ) : null}
-              </div>
-              {update ? (
-                <div className="settings-row__aside">
-                  <UpdateSettingsRow update={update} />
-                </div>
-              ) : null}
             </div>
 
-            <p className="settings-note">
+            <p className="settings-footer-note">
               {t("settings.about.aiNote")}
             </p>
           </section>

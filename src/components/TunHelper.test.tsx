@@ -78,7 +78,7 @@ describe("TunHelperRow", () => {
 
   it("空闲退出时说明下次连接会启动，并给系统设置入口", async () => {
     harness(helperInfo("not_running"));
-    expect(await screen.findByText("现在没有运行，连接时会自动启动。")).toBeTruthy();
+    expect(await screen.findByText("现在没运行，连接时自动启动。")).toBeTruthy();
     expect(screen.getByRole("button", { name: "打开系统设置" })).toBeTruthy();
   });
 
@@ -102,14 +102,14 @@ describe("TunHelperRow", () => {
   it("启动失败压成一行", async () => {
     harness(helperInfo("start_failed"));
     expect(
-      await screen.findByText("没有启动成功，连接「全部流量」时会再试一次。"),
+      await screen.findByText("没有启动成功；连接「全部流量」时会再试。"),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "打开系统设置" })).toBeTruthy();
   });
 
   it("文件校验失败只给重装建议，不提授权", async () => {
     harness(helperInfo("file_invalid", { needsAdminRestart: true }));
-    expect(await screen.findByText("文件校验失败，重新安装 Veyl 可以修复。")).toBeTruthy();
+    expect(await screen.findByText("文件校验失败；重新安装 Veyl 可修复。")).toBeTruthy();
     expect(screen.queryByText(/会请求一次系统授权/)).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });
@@ -120,13 +120,13 @@ describe("TunHelperRow", () => {
       await screen.findByText("等你在系统设置里允许后台助手。"),
     ).toBeTruthy();
     // 不能显示成「未运行」：用户会以为只是没启动。
-    expect(screen.queryByText("现在没有运行，连接时会自动启动。")).toBeNull();
+    expect(screen.queryByText("现在没运行，连接时自动启动。")).toBeNull();
     expect(screen.getByRole("button", { name: "打开系统设置" })).toBeTruthy();
   });
 
   it("文件校验失败时即使注册在等批准，也只给重装建议", async () => {
     harness(helperInfo("file_invalid", { registration: "requires_approval" }));
-    expect(await screen.findByText("文件校验失败，重新安装 Veyl 可以修复。")).toBeTruthy();
+    expect(await screen.findByText("文件校验失败；重新安装 Veyl 可修复。")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -137,7 +137,7 @@ describe("TunHelperRow", () => {
         proxyGuardRegistration: "requires_approval",
       }),
     );
-    expect(await screen.findByText("文件校验失败，重新安装 Veyl 可以修复。")).toBeTruthy();
+    expect(await screen.findByText("文件校验失败；重新安装 Veyl 可修复。")).toBeTruthy();
     expect(screen.getByText("代理崩溃恢复待批准。")).toBeTruthy();
   });
 
@@ -161,7 +161,7 @@ describe("TunHelperRow", () => {
   it("需要授权时给一句说明和一个更新按钮", async () => {
     harness(helperInfo("not_running", { needsAdminRestart: true }));
     expect(
-      await screen.findByText("需要更新：连接「全部流量」时会请求一次系统授权。"),
+      await screen.findByText("需要更新；连接「全部流量」时请求系统授权。"),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "更新" })).toBeTruthy();
   });
@@ -264,7 +264,7 @@ describe("TunHelperRow", () => {
       },
     });
 
-    expect(await screen.findByText("暂时读不到后台组件状态。")).toBeTruthy();
+    expect(await screen.findByText("暂时读不到状态。")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -322,7 +322,7 @@ describe("TunHelperRow：readiness 收口", () => {
         },
       },
     );
-    expect(await screen.findByText("后台服务未安装。")).toBeTruthy();
+    expect(await screen.findByText("未安装。")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "以管理员身份安装" }));
     await waitFor(() =>
       expect(bridge.installTunService).toHaveBeenCalledTimes(1),
@@ -370,7 +370,7 @@ describe("TunHelperRow：readiness 收口", () => {
       },
     );
     expect(
-      await screen.findByText("现在没有运行，连接时会自动启动。"),
+      await screen.findByText("现在没运行，连接时自动启动。"),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "重启后台组件" }));
     await waitFor(() =>
@@ -383,7 +383,7 @@ describe("TunHelperRow：readiness 收口", () => {
   it("reinstall：只给重装建议，不给按钮", async () => {
     harness(helperInfo("file_invalid", { readiness: "reinstall" }));
     expect(
-      await screen.findByText("文件校验失败，重新安装 Veyl 可以修复。"),
+      await screen.findByText("文件校验失败；重新安装 Veyl 可修复。"),
     ).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
@@ -404,7 +404,7 @@ describe("TunHelperRow：readiness 收口", () => {
       },
     );
     expect(
-      await screen.findByText("后台组件没能注册，可能需要重新安装 Veyl。"),
+      await screen.findByText("注册失败，可能需要重新安装 Veyl。"),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "重试注册" }));
     await waitFor(() =>
@@ -416,7 +416,7 @@ describe("TunHelperRow：readiness 收口", () => {
 
   it("unsupported：保持不可用文案，不给系统设置入口", async () => {
     harness(helperInfo("not_running", { readiness: "unsupported" }));
-    expect(await screen.findByText("暂时读不到后台组件状态。")).toBeTruthy();
+    expect(await screen.findByText("暂时读不到状态。")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -425,7 +425,7 @@ describe("TunHelperRow：readiness 收口", () => {
     expect(
       await screen.findByText("有更新，下次连接时自动完成。"),
     ).toBeTruthy();
-    expect(screen.queryByText("现在没有运行，连接时会自动启动。")).toBeNull();
+    expect(screen.queryByText("现在没运行，连接时自动启动。")).toBeNull();
   });
 
   it("restart + stale 且正在连接：说明断开后完成", async () => {
@@ -439,7 +439,7 @@ describe("TunHelperRow：readiness 收口", () => {
     );
     expect(
       await screen.findByText(
-        "需要更新：连接「全部流量」时会请求一次系统授权。",
+        "需要更新；连接「全部流量」时请求系统授权。",
       ),
     ).toBeTruthy();
   });
@@ -483,7 +483,7 @@ describe("TunHelperRow：readiness 收口", () => {
       expect(bridge.tunHelperOpenSettings).toHaveBeenCalledTimes(1),
     );
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("暂时读不到后台组件状态。");
+    expect(alert.textContent).toContain("暂时读不到状态。");
     // 按钮还在：不是不可解释的禁用。
     expect(
       screen.getByRole("button", { name: "打开系统设置" }),
@@ -524,7 +524,7 @@ describe("TunHelperRow：Windows", () => {
     harness(helperInfo("running", { readiness: "none" }), {
       overrides: windowsOverrides(),
     });
-    expect(await screen.findByText("后台服务已安装，运行中。")).toBeTruthy();
+    expect(await screen.findByText("已安装并运行。")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -567,7 +567,7 @@ describe("TunHelperRow：Windows", () => {
     fireEvent.click(screen.getByRole("button", { name: "更新" }));
 
     await waitFor(() => expect(bridge.installTunService).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText("后台服务已安装，运行中。")).toBeTruthy();
+    expect(await screen.findByText("已安装并运行。")).toBeTruthy();
   });
 
   it("服务未安装时按钮仍是「以管理员身份安装」", async () => {
@@ -581,7 +581,7 @@ describe("TunHelperRow：Windows", () => {
       }),
     });
 
-    expect(await screen.findByText("后台服务未安装。")).toBeTruthy();
+    expect(await screen.findByText("未安装。")).toBeTruthy();
     expect(screen.getByRole("button", { name: "以管理员身份安装" })).toBeTruthy();
   });
 
@@ -617,12 +617,12 @@ describe("TunHelperRow：Windows", () => {
       }),
     });
 
-    expect(await screen.findByText("后台服务未安装。")).toBeTruthy();
+    expect(await screen.findByText("未安装。")).toBeTruthy();
     expect(screen.queryByText(/系统设置/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "以管理员身份安装" }));
 
-    expect(await screen.findByText("后台服务已安装，运行中。")).toBeTruthy();
+    expect(await screen.findByText("已安装并运行。")).toBeTruthy();
     expect(screen.getByText("后台服务已安装。")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
     expect(bridge.installTunService).toHaveBeenCalledTimes(1);
@@ -636,7 +636,7 @@ describe("TunHelperRow：Windows", () => {
       overrides: windowsOverrides(),
     });
 
-    expect(await screen.findByText("后台服务已安装，运行中。")).toBeTruthy();
+    expect(await screen.findByText("已安装并运行。")).toBeTruthy();
     expect(screen.queryByText(/系统设置/)).toBeNull();
     expect(screen.queryByText(/等你在系统设置里允许后台助手/)).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
