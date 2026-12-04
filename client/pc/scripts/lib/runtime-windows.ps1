@@ -101,13 +101,14 @@ function Get-VeylCliRules {
 
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     Copy-Item -Path (Join-Path $rootRules "veyl-rules-*.tar.zst") -Destination $target -Force
-    # 许可证与 SOURCE.txt 在仓库里跟踪：只在目标缺失时补，避免每次构建
-    # 都用仓库根的副本覆盖、把工作区弄脏（归档本身被 gitignore）。
+    # SOURCE.txt 与归档必须同源：SOURCE.txt 里的 archive_sha256 是
+    # `veyl-cli-service --install` 的整包校验依据之一，落后于归档会让正式安装
+    # 失败关闭（2026-12-03 就出现过：归档升到 11-20，pc 里跟踪的 SOURCE.txt
+    # 还是 11-12）。这里总是覆盖；覆盖后工作区出现改动就提交它，别让两边再漂。
     foreach ($name in @("SOURCE.txt", "LICENSE-geosite.txt", "LICENSE-geoip.txt", "LICENSE-GPL-3.0.txt")) {
         $from = Join-Path $rootRules $name
-        $to = Join-Path $target $name
-        if ((Test-Path $from) -and -not (Test-Path $to)) {
-            Copy-Item -LiteralPath $from -Destination $to -Force
+        if (Test-Path $from) {
+            Copy-Item -LiteralPath $from -Destination (Join-Path $target $name) -Force
         }
     }
     return $target

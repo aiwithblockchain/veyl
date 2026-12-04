@@ -7,7 +7,7 @@
 //! 数据目录的路径在 `install.rs`。
 //! 其它平台编译成空壳，理由与 helper 一致：[[bin]] 声明是跨平台的。
 //!
-//! 开发用法（管理员）：
+//! 开发用法（普通窗口即可；安装/卸载会自己请求一次 UAC）：
 //!   veyl-cli-service --install        安装并启动服务（--no-start 只注册）
 //!   veyl-cli-service --uninstall      停止并删除服务，清理数据目录
 //!   veyl-cli-service --console        前台跑管道，Ctrl+C 退出

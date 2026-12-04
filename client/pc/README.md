@@ -35,7 +35,7 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 **尚待完成**：
 
 - **Windows 真机验收**：代码就位，但一次都没在 Windows 上跑过，逐条验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)；
-- **Windows TUN 的规则集投放**：特权服务从 `%ProgramData%\veyl-cli\rules\` 取规则，而目前没有任何东西往那里写，带 `rule_set` 的配置会以 `rule_set_missing` 失败（清单的「已知阻塞」第 1 条）；
+- **Windows 安装包**：`veyl-cli-service --install` 已会投放随包运行时与规则归档，NSIS 安装钩子会注册服务并在卸载时清理；打包脚本与真机安装流程仍待验收（清单 §5）；
 - **可分发的 macOS 安装包**：`release-dmg.sh` 的流程是完整的；签名要 Developer ID Application，公证要 `VEYL_CLI_NOTARY_PROFILE`。本机两样都有（Team `2XYK8RBB6M`），`dev.sh` 默认就会挑 Developer ID；没有证书的机器只能 ad-hoc，产物不可分发。
 
 日志只写盘，应用里没有查看入口——设置页的日志区与连接失败处的「查看日志」都已去掉（2026-12-03），要看就直接开文件。应用日志在数据目录的 `logs/app-YYYY-MM-DD.log`（按天、2 MiB 轮转、保留 7 天），只记事件与状态，不写订阅链接、令牌或节点地址。

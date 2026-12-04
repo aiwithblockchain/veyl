@@ -5133,6 +5133,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -5146,6 +5147,7 @@ dependencies = [
  "veyl-tun",
  "windows-sys 0.59.0",
  "winreg 0.52.0",
+ "zstd",
 ]
 
 [[package]]

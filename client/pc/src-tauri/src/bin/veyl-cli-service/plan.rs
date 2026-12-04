@@ -35,7 +35,13 @@ const CLIENT_PIN_FILE_NAME: &str = "client.sha256";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     /// `start = false` 对应 `--no-start`（开发脚本的 `-NoStart`）。
-    Install { start: bool },
+    ///
+    /// `already_elevated` 与卸载同义：自提权重启时带上的隐藏参数，再次未被
+    /// 提权就失败，不再递归拉起自己。
+    Install {
+        start: bool,
+        already_elevated: bool,
+    },
     /// `already_elevated` 是自提权重启时带上的隐藏参数：再次未被提权就失败，
     /// 不再递归拉起自己。
     Uninstall { already_elevated: bool },
@@ -48,12 +54,30 @@ pub fn parse_command(args: &[String]) -> Result<Command, String> {
     };
     let rest = &args[1..];
     match first {
-        "--install" => match rest {
-            [] => Ok(Command::Install { start: true }),
-            [flag] if flag == "--no-start" => Ok(Command::Install { start: false }),
-            [other] => Err(format!("--install 不支持参数 {other}")),
-            _ => Err("--install 参数过多".into()),
-        },
+        "--install" => {
+            let start = match rest.iter().any(|flag| flag == "--no-start") {
+                true => false,
+                false => true,
+            };
+            let elevated_flags = rest.iter().filter(|flag| *flag == "--elevated").count();
+            let no_start_flags = rest.iter().filter(|flag| *flag == "--no-start").count();
+            if elevated_flags > 1 || no_start_flags > 1 {
+                return Err("--install 参数重复".into());
+            }
+            let known = elevated_flags + no_start_flags;
+            if known != rest.len() {
+                let other = rest
+                    .iter()
+                    .find(|flag| *flag != "--elevated" && *flag != "--no-start")
+                    .map(String::as_str)
+                    .unwrap_or("?");
+                return Err(format!("--install 不支持参数 {other}"));
+            }
+            Ok(Command::Install {
+                start,
+                already_elevated: elevated_flags == 1,
+            })
+        }
         "--uninstall" => match rest {
             [] => Ok(Command::Uninstall {
                 already_elevated: false,
@@ -103,6 +127,96 @@ pub fn runtime_target_dir(target_sidecar: &Path) -> PathBuf {
         .parent()
         .unwrap_or(Path::new(""))
         .join("runtime")
+}
+
+/// 随包规则归档所在目录：sidecar 旁边的 `resources/rules`。
+///
+/// NSIS 把 `resources/` 与 `veyl-cli-service.exe` 装进同一个 App 目录
+/// （`tauri.windows.conf.json` 的 `"resources/rules/": "resources/rules/"`），
+/// 所以来源目录可以由 sidecar 位置直接推出。
+pub fn rules_source_dir(source_sidecar: &Path) -> PathBuf {
+    source_sidecar
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join("resources")
+        .join("rules")
+}
+
+/// 选出随包规则归档：`veyl-rules-*.tar.zst` 里按文件名最新的一份。
+///
+/// 无归档（例如 `target/debug` 的开发安装）返回 `None`；debug/release 的
+/// 差异处理在 install.rs（debug 跳过，release 失败关闭）。
+pub fn bundled_rules_archive(source_sidecar: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(rules_source_dir(source_sidecar)).ok()?;
+    let mut archives: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .map(|name| {
+                        let name = name.to_string_lossy();
+                        name.starts_with("veyl-rules-") && name.ends_with(".tar.zst")
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    archives.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+    archives.pop()
+}
+
+/// 归档文件名里的版本段（`veyl-rules-<version>.tar.zst`），用于安装日志。
+pub fn rules_archive_version(archive: &Path) -> Option<String> {
+    let name = archive.file_name()?.to_str()?;
+    let version = name.strip_prefix("veyl-rules-")?.strip_suffix(".tar.zst")?;
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// 服务端规则集目录：`<veyl-cli 数据目录>/rules`。
+/// 服务端 `rule_index()` 非递归读取 `*.srs`，文件名 stem 即配置里的 `rule_set` tag。
+pub fn rules_target_dir(data_root: &Path) -> PathBuf {
+    data_root.join("rules")
+}
+
+/// 安装期间的规则 staging 根目录：位于数据目录内（继承受保护 DACL），
+/// 解压与平铺都在其下，成败都会整体清理。
+pub fn rules_staging_dir(data_root: &Path, pid: u32) -> PathBuf {
+    data_root.join(format!("rules.staging-{pid}"))
+}
+
+/// 规则 id → 平铺文件名 `<id>.srs`。
+///
+/// id 会直接成为文件名：拒绝空串、`/`、`\`、`..`、`.`、盘符/ADS 的 `:`，
+/// 以及其它任何非普通路径成分（绝对路径、前缀）。另外拒绝尾点/尾空格
+/// （Win32 会静默去掉它们）与 Windows 保留设备名（`CON.srs` 也会被解析成
+/// 设备）；随包 manifest 没有这类 id，属防御纵深。
+pub fn rule_file_name(id: &str) -> Option<String> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains(':') {
+        return None;
+    }
+    if id.ends_with('.') || id.ends_with(' ') || is_reserved_device_name(id) {
+        return None;
+    }
+    let mut components = Path::new(id).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Some(format!("{id}.srs")),
+        _ => None,
+    }
+}
+
+/// Windows 保留设备名（大小写不敏感）。Win32 只看第一个点之前的部分，
+/// 所以 `CON.txt` 同样命中；比较前去掉尾部空格（Win32 会忽略它们）。
+fn is_reserved_device_name(id: &str) -> bool {
+    let base = id.split('.').next().unwrap_or(id).trim_end_matches(' ');
+    let upper = base.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    bytes.len() == 4
+        && (bytes.starts_with(b"COM") || bytes.starts_with(b"LPT"))
+        && matches!(bytes[3], b'1'..=b'9')
 }
 
 /// `program_data` 是 **ProgramData 根目录**，返回值才是 veyl-cli 数据目录。
@@ -213,12 +327,38 @@ mod tests {
     fn install_and_uninstall_parse_cleanly() {
         assert_eq!(
             parse_command(&args(&["--install"])),
-            Ok(Command::Install { start: true })
+            Ok(Command::Install {
+                start: true,
+                already_elevated: false
+            })
         );
         assert_eq!(
             parse_command(&args(&["--install", "--no-start"])),
-            Ok(Command::Install { start: false })
+            Ok(Command::Install {
+                start: false,
+                already_elevated: false
+            })
         );
+        assert_eq!(
+            parse_command(&args(&["--install", "--elevated"])),
+            Ok(Command::Install {
+                start: true,
+                already_elevated: true
+            })
+        );
+        // 自提权重启会保留 --no-start；两个开关顺序无关。
+        for flags in [
+            ["--no-start", "--elevated"],
+            ["--elevated", "--no-start"],
+        ] {
+            assert_eq!(
+                parse_command(&args(&["--install", flags[0], flags[1]])),
+                Ok(Command::Install {
+                    start: false,
+                    already_elevated: true
+                })
+            );
+        }
         assert_eq!(
             parse_command(&args(&["--uninstall"])),
             Ok(Command::Uninstall {
@@ -239,6 +379,8 @@ mod tests {
             args(&[]),
             args(&["--install", "--force"]),
             args(&["--install", "--no-start", "x"]),
+            args(&["--install", "--elevated", "--elevated"]),
+            args(&["--install", "--no-start", "--no-start"]),
             args(&["--uninstall", "now"]),
             args(&["--repair"]),
         ] {
@@ -425,6 +567,82 @@ mod tests {
             runtime_target_dir(&dev),
             Path::new("target").join("debug").join("runtime")
         );
+    }
+
+    /// 规则归档按文件名排序取最新；只认 `veyl-rules-*.tar.zst`。
+    #[test]
+    fn bundled_rules_archive_prefers_the_newest_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar = dir.path().join("veyl-cli-service.exe");
+        let rules = rules_source_dir(&sidecar);
+        std::fs::create_dir_all(&rules).unwrap();
+        assert_eq!(bundled_rules_archive(&sidecar), None, "无归档必须返回 None");
+        for name in [
+            "veyl-rules-2026-01-01.1.tar.zst",
+            "veyl-rules-2026-11-20.1.tar.zst",
+            "veyl-rules-2026-02-01.1.tar.zst",
+            "veyl-rules-2026-12-01.1.tar.gz",
+            "other.tar.zst",
+        ] {
+            std::fs::write(rules.join(name), b"x").unwrap();
+        }
+        assert_eq!(
+            bundled_rules_archive(&sidecar),
+            Some(rules.join("veyl-rules-2026-11-20.1.tar.zst"))
+        );
+    }
+
+    /// 规则目录从 sidecar 位置与数据根推出，与安装形态（currentUser 装到
+    /// `%LOCALAPPDATA%\veyl-cli`、服务在 `%ProgramFiles%\veyl-cli`）无关。
+    #[test]
+    fn rules_paths_are_derived_from_the_sidecar_and_data_root() {
+        let install = Path::new("C:")
+            .join("Users")
+            .join("Some User")
+            .join("AppData")
+            .join("Local")
+            .join("veyl-cli");
+        let sidecar = install.join("veyl-cli-service.exe");
+        assert_eq!(
+            rules_source_dir(&sidecar),
+            install.join("resources").join("rules")
+        );
+
+        let data = Path::new("C:").join("ProgramData").join("veyl-cli");
+        assert_eq!(rules_target_dir(&data), data.join("rules"));
+        let staging = rules_staging_dir(&data, 42);
+        assert_eq!(staging, data.join("rules.staging-42"));
+    }
+
+    #[test]
+    fn rules_archive_version_reads_the_file_stem() {
+        let archive = Path::new("rules").join("veyl-rules-2026-11-20.1.tar.zst");
+        assert_eq!(
+            rules_archive_version(&archive).as_deref(),
+            Some("2026-11-20.1")
+        );
+        assert_eq!(rules_archive_version(Path::new("veyl-rules-.tar.zst")), None);
+        assert_eq!(rules_archive_version(Path::new("rules.tar.zst")), None);
+    }
+
+    /// id 会直接成为文件名：路径成分、ADS 冒号、尾点/尾空格与设备名都拒绝。
+    #[test]
+    fn rule_file_names_refuse_path_like_ids() {
+        assert_eq!(
+            rule_file_name("geosite-cn").as_deref(),
+            Some("geosite-cn.srs")
+        );
+        assert_eq!(
+            rule_file_name("geoip.telegram").as_deref(),
+            Some("geoip.telegram.srs")
+        );
+        assert_eq!(rule_file_name("my rule").as_deref(), Some("my rule.srs"));
+        for bad in [
+            "", "../x", "a/b", "a\\b", "C:x", "trail.", "trail ", "CON", "con.txt", "COM1", "LPT9",
+            ".",
+        ] {
+            assert_eq!(rule_file_name(bad), None, "{bad:?} 必须被拒绝");
+        }
     }
 
     #[cfg(windows)]
