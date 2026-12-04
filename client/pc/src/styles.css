@@ -203,6 +203,18 @@ input {
   border-color: var(--ink-3);
 }
 
+/* 禁用态（主按钮除外——它有整块变淡的既有样式）：文字退到弱化档、描边降到
+   发丝线，指针不再暗示可点；悬停也不回深。 */
+.btn:disabled:not(.btn--primary) {
+  color: var(--ink-3);
+  border-color: var(--hair);
+  cursor: default;
+}
+
+.btn:disabled:not(.btn--primary):hover {
+  border-color: var(--hair);
+}
+
 .btn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -1172,6 +1184,41 @@ input {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.settings__note.is-error {
+  color: var(--red);
+}
+
+/* 更新下载进度：4px 细条。进度已知时按百分比填充，未知时来回扫。 */
+.update-progress {
+  height: 4px;
+  margin-top: 8px;
+  max-width: 320px;
+  border-radius: 2px;
+  background: var(--hair);
+  overflow: hidden;
+}
+
+.update-progress__fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--link);
+  transition: width 120ms linear;
+}
+
+.update-progress.is-indeterminate .update-progress__fill {
+  width: 40%;
+  animation: update-progress-scan 1.2s ease-in-out infinite;
+}
+
+@keyframes update-progress-scan {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(350%);
+  }
 }
 
 /* 开关：描边式，选中只加深描边与滑钮颜色，不做大块实心填充（主按钮色留给主按钮）。 */
