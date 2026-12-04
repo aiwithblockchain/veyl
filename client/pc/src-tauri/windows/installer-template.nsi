@@ -472,6 +472,7 @@ Page custom FinishShow FinishLeave
 
 Var VeylRunAppCheckbox
 Var VeylDesktopShortcutCheckbox
+Var VeylPageBg
 
 ; 整页背景图只在 .onGUIInit 提取一次（两个自定义页共用；静默模式不经过这里）。
 !define MUI_CUSTOMFUNCTION_GUIINIT VeylGuiInit
@@ -503,8 +504,10 @@ Function WelcomeShow
 
   ; 背景图铺满（/RESIZETOFIT 把图拉伸到控件尺寸；高 DPI 下随 DLU 面板一起放大）
   ${NSD_CreateBitmap} 0 0 100% 100% ""
-  Pop $1
-  ${NSD_SetStretchedImage} $1 "$PLUGINSDIR\veyl-pagebg.bmp" $2
+  Pop $VeylPageBg
+  ${NSD_SetStretchedImage} $VeylPageBg "$PLUGINSDIR\veyl-pagebg.bmp" $2
+  ; LoadAndSetImage 会把控件提到 z-order 顶层；压回底层，否则盖住文字与按钮
+  System::Call 'user32::SetWindowPos(p$VeylPageBg, i1, i0, i0, i0, i0, i0x13)'
 
   ; 版本号：深青品牌区、字标下方（SetCtlColors 颜色按 RRGGBB 解析）
   ${NSD_CreateLabel} 106u 87u 160u 10u "v${VERSION}"
@@ -583,8 +586,10 @@ Function FinishShow
   System::Call 'USER32::SetWindowPos(p$1,p0,i0,i0,ir2,ir3,i0x14)'
 
   ${NSD_CreateBitmap} 0 0 100% 100% ""
-  Pop $1
-  ${NSD_SetStretchedImage} $1 "$PLUGINSDIR\veyl-pagebg.bmp" $2
+  Pop $VeylPageBg
+  ${NSD_SetStretchedImage} $VeylPageBg "$PLUGINSDIR\veyl-pagebg.bmp" $2
+  ; 同欢迎页：图片控件需压回 z-order 底层
+  System::Call 'user32::SetWindowPos(p$VeylPageBg, i1, i0, i0, i0, i0, i0x13)'
 
   ; 标题：浅色操作区
   ${NSD_CreateLabel} 20u 138u -40u 26u "$(VeylFinishTitle)"
