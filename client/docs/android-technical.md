@@ -528,6 +528,9 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 - `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent 且无活动配置时 `stopSelf`，不自动重连。
 - 系统回收服务后隧道停止；`onRevoke`、`onDestroy` 必须清理 libbox 与通知。
 - Always-on VPN / Lockdown 第一版不支持：系统绕过用户动作启动服务时，若没有活动配置则 `stopSelf` 并在设置页提示「暂不支持常驻 VPN」。
+- **Private DNS（系统 DoT）不影响 hijack-dns**：VPN 网络的 DNS 由 `Builder.addDnsServer` 固定为隧道内的 `172.18.0.2` / `fdfe:dcba:9876::2`，系统解析器把查询发进 TUN；`dns_mode: "hijack"` 下 `{protocol:"dns", action:"hijack-dns"}`（sniff 之后）直接应答。Private DNS 的关 / 自动 / 开启只作用于底层物理网络的解析器，不会绕过 VPN 的 DNS 地址。依据 AOSP 网络模型与配置结构的判断，Android 15 已走查，其余版本未测（见 §12.4）。
+- **IPv6 不做按底层网络裁剪**：mobile export 的 TUN 同时声明 `172.18.0.1/30` 与 ULA `fdfe:dcba:9876::1/126`，auto_route 下 `openTunFromLibbox` 在 v6 地址存在时补 `::/0`（与 SFA 同口径）。底层网络没有 IPv6 时，v6 流量进隧道后由代理远端出网；命中「直连」规则的 v6 目标会失败并按正常 AAAA→A 回落，与不装 VPN 时一致。`getInterfaces()` 返回真实接口表（link-local 去掉 `%scope`），libbox 只按 index 找默认接口，不依赖全局 v6 地址。结论：**无需改动**（依据 sing-box v1.14.4：配置只给 TUN 地址，`protocol/tun/inbound.go` 的 `Inet6RouteAddress` 只来自配置的 `route_address`；API 33+ 的 `::/0` 由 `openTunFromLibbox` 补，更低版本来自 `experimental/libbox/service.go:64` 的 `BuildAutoRouteRanges`）。
+- **crashed-service 重启后新实例只执行了 onCreate（Android 15 真机观察）**：划掉任务后系统按 start-requested 重启服务，日志里新实例只出现 onCreate；`onStartCommand` 是否投递无法从日志确认，旧进程的前台态与通知会残留。`onCreate` 挂 1.8 s 兜底按防御保留：未收到命令 + 运行时 IDLE + 活动标记（`filesDir/veyl/tunnel-active`）存在时，清前台通知、清标记并 `stopSelf()`；标记只在 `startTunnel` 写入，正常但投递慢的启动不会被误杀。
 
 ---
 
@@ -608,7 +611,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 - 分流：Smart/Global 生效且能恢复；切换后重启隧道。
 - 刷新：手动刷新后节点数更新；401 保留旧配置与隧道；规则源不可达时可见失败（CA-12）。
 - 异常：飞行模式、系统杀进程、配置零节点、启动/断开超时。
-- 兼容：Private DNS 开启与关闭各一次；IPv6 可用 / 不可用各一次；Android 13+ 通知权限拒绝。
+- 兼容：Private DNS 关 / 自动 / 开启三档各一次（结果见 §12.4）；IPv6 可用 / 不可用各一次；Android 13+ 通知权限拒绝。
 
 ### 12.3 验收映射与平台适用性
 
@@ -631,6 +634,23 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 | CA-11 日志 | 适用 |
 | CA-12 冷启动规则集 | 适用：首次连接拉取成功；规则源不可达时可见失败 |
 | CA-13 关窗与唤回 | 桌面专属，N/A |
+
+---
+
+### 12.4 兼容矩阵（Android 版本）
+
+真机记录只有 Android 15（SM-F711U1）；其余版本一律「未测 / 依据 API 文档判断」，**不得当成已验证**。
+
+| 能力 | Android 15（已测） | Android 13–14 | Android 7–12（minSdk 24） |
+|---|---|---|---|
+| VPN 授权 `VpnService.prepare` + Activity 回调 | ✅ 允许 / 拒绝分支均走通（A0） | 依据 API 文档判断 | 依据 API 文档判断 |
+| 前台服务类型 | ✅ `specialUse` + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` 被接受 | 依据 API 文档判断：SDK < 34 走两参 `startForeground` | 走两参 `startForeground`（`startForegroundCompat` 分支） |
+| 通知 | ✅ 常驻通知与「断开」动作在真机出现（A2-1a） | 未测（Android 13+ 才有 POST_NOTIFICATIONS） | 不适用（无运行时通知权限） |
+| crashed-service 重启 | ⚠️ 观察到重启（onStartCommand 未确认） | 未测 | 未测 |
+| Private DNS | ✅ 关 / 自动 / 开启三档走查：hostname 档系统 DoT 探测在底层失败，隧道内解析不受影响 | 未测 | 未测 |
+| 底层 IPv6（无） | ✅ ULA 地址 + `::/0`（策略表 1072），断开无残留 | 未测 | 未测 |
+| 底层 IPv6（有） | 未测 | 未测 | 未测 |
+| 空 Intent / always-on 拉起 | 未测 | 未测 | 未测 |
 
 ---
 
