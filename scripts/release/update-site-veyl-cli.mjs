@@ -96,12 +96,21 @@ function planPage({ file, downloadLabel, ariaLabel }) {
   if (source.indexOf(START, startAt + START.length) !== -1) {
     fail(`${file} 里出现了多个 ${START}，只允许一个。`);
   }
+  if (source.indexOf(END, endAt + END.length) !== -1) {
+    fail(`${file} 里出现了多个 ${END}，只允许一个。`);
+  }
 
   const inner = source.slice(startAt + START.length, endAt);
   const cards = inner.match(/<div class="platform"[\s\S]*?<\/div>/g) || [];
   if (cards.length !== 1) {
     fail(
       `${file} 的标记块里必须恰好有一个 <div class="platform"> 卡片，实际 ${cards.length} 个。`,
+    );
+  }
+  // 卡片里有嵌套 <div> 时上面的懒惰匹配会提前截断，仍得到「1 张」；逐字比对才拦得住。
+  if (inner.trim() !== cards[0]) {
+    fail(
+      `${file} 的标记块里除了这张卡片还有其它内容（或卡片内有嵌套 <div>），拒绝改写。`,
     );
   }
 
