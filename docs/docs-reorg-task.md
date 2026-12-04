@@ -192,7 +192,7 @@ docs/
 | 节点 | ☑ | ☑ | ☑ | ☐ | |
 | 我的服务器 | ☑ | ☑ | ☑ | ☐ | 含 agent 素材；agent 真机验收待统一进行，P4 前处理 |
 | 账户与支付 | ☑ | ☑ | ☑ | ☐ | |
-| 对话与 AI | ☐ | ☐ | ☐ | ☐ | |
+| 对话与 AI | ☑ | ☑ | ☑ | ☐ | |
 | 设置 | ☐ | ☐ | ☐ | ☐ | |
 | 平台与运行时 | ☐ | ☐ | ☐ | ☐ | |
 | 客户端 | ☐ | ☐ | ☐ | ☐ | 来源 client/docs |
@@ -208,3 +208,8 @@ docs/
 5. **server-agent / node-agent-mcp / claurst-mcp-integration 归我的服务器**，节点模块只写客户端侧诊断流程。
 6. **agent 是独立实体**：`agent/docs` 的设计内容全部并入我的服务器模块，评审记录进 legacy，真机清单进 testing。
 7. **客户端独立成第八个模块**：`client/docs` 两份并入 `design/client-apps/`，与桌面端模块的交叉点在移动端导出。
+
+## 8. P2 发现的问题
+
+1. **工具面与契约冲突（待架构师决定）**：`docs/contracts/tools.md` §0 规则 1 写「不注册 shell、文件、网络抓取类工具」，但 `src-tauri/src/claurst_session/mod.rs` 实际注册了 6 个 claurst 内置工具（FileRead / FileEdit / FileWrite / PtyBash / Glob / Grep，BypassPermissions）。模型可见工具面为 34 个 Veyl 工具 + 6 个内置工具。模块文档按代码写并标注分歧；需要决定修订契约还是收敛代码（安全影响：模型可直接读写文件并执行命令）。
+2. **agent 真机验收**：systemd、二进制下载与控制面联调尚未在真实 Ubuntu 上验收；我的服务器模块文档保留了 `<!-- 待核对 -->`，P4 前统一进行。
