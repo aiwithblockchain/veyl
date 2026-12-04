@@ -18,6 +18,7 @@ import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.util.concurrent.atomic.AtomicBoolean
 
 @InvokeArg
 class TunnelStartArgs {
@@ -45,15 +46,15 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
         private const val START_AWAIT_MS = 60_000L
         private const val STOP_AWAIT_MS = 12_000L
         private const val NOTIFICATION_PERMISSION_CODE = 7301
+
+        /** 进程级：Activity 重建后不再重复弹通知权限。 */
+        private val notificationPermissionRequested = AtomicBoolean(false)
     }
 
     private val secrets by lazy { KeystoreSecrets(activity.applicationContext) }
 
     private var statusSender: StatusChannelSender? = null
     private var pendingStartArgs: TunnelStartArgs? = null
-
-    /** Android 13+ 的通知权限每个进程只主动请求一次。 */
-    private var notificationPermissionRequested = false
 
     /** A1-8 用它推测速快照；现在只保存引用。 */
     private var speedChannel: Channel? = null
@@ -268,13 +269,12 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
      */
     private fun ensureNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (notificationPermissionRequested) return
         val granted = ContextCompat.checkSelfPermission(
             activity.applicationContext,
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) return
-        notificationPermissionRequested = true
+        if (!notificationPermissionRequested.compareAndSet(false, true)) return
         activity.runOnUiThread {
             try {
                 activity.requestPermissions(
