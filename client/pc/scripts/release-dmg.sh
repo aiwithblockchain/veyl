@@ -345,6 +345,7 @@ if [ "$SKIP_NOTARIZE" -eq 0 ]; then
   notarize_app_bundle "$APP_PATH" "$TARGET"
 else
   printf '\n[3/6] 跳过公证\n'
+  printf '  警告：--skip-notarize 下 App、更新包与 DMG 都不会公证，只能本机验证，不能分发。\n' >&2
 fi
 
 printf '\n[4/6] 制作 DMG\n'
