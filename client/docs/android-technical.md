@@ -188,7 +188,7 @@ SpeedSnapshot { profileId?, updatedAt?, results: [...], fromCache? }
 - `tunnelStart` **必须在 libbox 真正 ready 之后才返回 Ok**；Rust 以返回值判定 connected。
 - `state` 五态：`idle / connecting / connected / disconnecting / failed`。
 - `substate` 仅 `connecting` 时出现：`requesting_permission`、`starting_service`。共享核心的 `TunnelSubstate` 需新增 `StartingService`（对 iOS 是加法，不影响现有序列化）。
-- 传输层错误码用小写 wire 码：`start_failed / stop_failed / unsupported / invalid_state / switch_failed / secret_failed`。**状态里的 `error.code` 有两个来源**：Rust 状态机产生的是小写 wire 码；Kotlin 宿主上报的授权 / 撤销 / 超时等是 UPPER_SNAKE（`VPN_PERMISSION_DENIED`、`VPN_REVOKED`、`TUNNEL_START_TIMEOUT`…）。UI 依据 `state` 与 `message/hint` 展示，**不得按 code 字符串硬编码匹配**（同 `client/iOS/docs/tunnel-contract.md`）。
+- 传输层错误码用小写 wire 码：`start_failed / stop_failed / unsupported / invalid_state / switch_failed / secret_failed`。**状态里的 `error.code` 有两个来源**：Rust 状态机产生的是小写 wire 码；Kotlin 宿主上报的授权 / 撤销 / 超时等是 UPPER_SNAKE（`VPN_PERMISSION_DENIED`、`VPN_REVOKED`、`TUNNEL_START_TIMEOUT`…）。例外：宿主返回 `VPN_PERMISSION_DENIED` 时，Rust 映射为 `TunnelError::PermissionDenied` 并以同一 UPPER_SNAKE 码透传（其余 Rust 自产码仍小写）。UI 依据 `state` 与 `message/hint` 展示，**不得按 code 字符串硬编码匹配**（同 `client/iOS/docs/tunnel-contract.md`）。
 
 **注册方式（Tauri 2.13 已确认）**：
 
@@ -280,7 +280,7 @@ React connect(profileId)
 - `connect(profile_id)` 显式传 id；若它不是 active，先切 active 再连，失败回滚原来的 active（与 iOS `Service::connect` 一致）。
 - 授权被拒 → `VPN_PERMISSION_DENIED`，提示是权限问题，不是网络故障。
 - libbox 启动失败 → `TUNNEL_START_FAILED`，附内核首条错误（A0 原样输出；截断与打码在 A1-2 实现）。
-- **启动超时以先到者为准**：Rust 侧 60 s、Kotlin 内部 55 s。Kotlin 先触发时上报 `TUNNEL_START_TIMEOUT` 并主动 `close` + `stopForeground` + `stopSelf`；Rust 先触发时统一映射为小写 `start_failed`。
+- **启动超时以先到者为准**：Rust 侧命令 / await 60 s；Kotlin 内部两段各 55 s——①系统授权弹窗（`requesting_permission`）55 s，比 60 s 略短，让机器先收敛、避免 core 先失败后又被「授权超时」文案覆盖；②启动阶段（`starting_service` 起算，`prepareStart` 会重置）55 s。Kotlin 先触发时上报 `TUNNEL_START_TIMEOUT` 并主动 `close` + `stopForeground` + `stopSelf`；Rust 先触发时统一映射为小写 `start_failed`。
 
 ### 4.3 断开
 
@@ -419,6 +419,10 @@ IDLE
   - `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent 且无活动配置时立即 `stopSelf`，不自行拉起隧道。
   - 服务进程被系统杀死 → 隧道停止；下次启动仍以 `tunnelStatus()` 为准。
   - always-on VPN 第一版不支持：检测到空 Intent 且无活动配置时 `stopSelf`，在设置页说明。
+    `<service>` 显式声明 `android.net.VpnService.SUPPORTS_ALWAYS_ON=false`（对应 AOSP
+    `VpnService.SERVICE_META_DATA_SUPPORTS_ALWAYS_ON`）：targetSdk ≥ 24 的应用默认被视为
+    支持 always-on，不声明就会出现在系统 VPN 的「常驻连接」选择里，开机被拉起后立刻
+    `stopSelf`（lockdown 下还会断网），显式 opt-out 后系统不再把它列为候选。
 
 ---
 
@@ -553,7 +557,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 | `VPN_PERMISSION_DENIED` | 用户拒绝 VPN 授权 | 权限问题，去系统设置 |
 | `VPN_REVOKED` | 系统/用户撤销 VPN | 已断开，重新连接 |
 | `TUNNEL_START_FAILED` | libbox/VpnService 启动失败 | 附内核首条错误，重试 |
-| `TUNNEL_START_TIMEOUT` | Kotlin 侧 55 s 内未就绪 | 重试；弱网下稍后 |
+| `TUNNEL_START_TIMEOUT` | Kotlin 侧 55 s 内未就绪（系统授权弹窗或启动阶段） | 重试；弱网下稍后 |
 | `TUNNEL_STOP_TIMEOUT` | Kotlin 侧断开 8 s 未完成，已强制收尾 | 重新检查连接状态 |
 | `VPN_ALWAYS_ON_UNSUPPORTED` | 系统以 always-on 启动但没有活动配置 | 设置页提示暂不支持常驻 VPN |
 | `CONFIG_INVALID` | 结构校验失败 | 重新导入 |

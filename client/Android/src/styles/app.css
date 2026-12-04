@@ -526,13 +526,6 @@ button:disabled {
   margin-top: var(--space-1);
 }
 
-.settings-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: 0 0 var(--space-2) var(--space-5);
-}
-
 .settings-row {
   display: flex;
   align-items: flex-start;
@@ -990,6 +983,13 @@ button:disabled {
   padding: var(--space-4) var(--space-4)
     calc(var(--inset-bottom) + var(--space-4));
   overflow-y: auto;
+}
+
+/* 内容区自成一层，键盘抬升用它观察高度变化（错误条、粘贴提示）。 */
+.fullscreen__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
 .import-form {

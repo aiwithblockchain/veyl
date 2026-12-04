@@ -345,7 +345,9 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun beginTunnelStart(invoke: Invoke, args: TunnelStartArgs) {
         val context = activity.applicationContext
-        // 先在状态机侧收敛：requesting_permission 还挂着时，VpnService 的守卫会拒绝启动。
+        // 授权弹窗回来时把状态推进一步：requesting_permission → starting_service，并置放行
+        // 标志，由 VpnService 的守卫消费后启动。consent 为 null（无需弹窗）时这里是 no-op，
+        // 服务守卫对 IDLE/FAILED 直接放行，prepareStart 再置 starting_service。
         TunnelRuntime.permissionGranted()
         // VPN 授权已通过，此时再请通知权限，用户连续两次授权符合预期。
         ensureNotificationPermission()
@@ -358,7 +360,17 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
             )
         } catch (t: Throwable) {
             Log.e(TAG, "tunnelStart failed", t)
-            invoke.reject("启动隧道失败：${t.message}", "TUNNEL_START_FAILED")
+            val detail = t.message ?: t.javaClass.simpleName
+            // 服务根本没起来：立即收敛到 FAILED（并清 startApproved 与 consent 计时），
+            // 否则会停在 CONNECTING(starting_service) 直到 55 s 看门狗，期间重试被判 invalid_state。
+            TunnelRuntime.abortWithError(
+                TunnelErrorInfo(
+                    code = "TUNNEL_START_FAILED",
+                    message = "拉起 VPN 服务失败：$detail",
+                    hint = "重试；反复失败时重启 App。",
+                ),
+            )
+            invoke.reject("启动隧道失败：$detail", "TUNNEL_START_FAILED")
             return
         }
         awaitState(

@@ -310,7 +310,9 @@ fn speed_test_error(error: &str) -> SpeedTestError {
 
 /// 宿主 reject 的字符串码（`[start_failed] - ...`）映射到 TunnelError。
 fn tunnel_error_for(command: &str, error: &str) -> TunnelError {
-    if error.contains("unsupported") {
+    if error.contains("VPN_PERMISSION_DENIED") {
+        TunnelError::PermissionDenied
+    } else if error.contains("unsupported") {
         TunnelError::Unsupported
     } else if error.contains("invalid_state") {
         TunnelError::InvalidState
@@ -458,6 +460,7 @@ mod tests {
             ("tunnelStart", "[start_failed]", TunnelError::StartFailed),
             ("tunnelStart", "[unsupported]", TunnelError::Unsupported),
             ("tunnelStart", "[invalid_state]", TunnelError::InvalidState),
+            ("tunnelStart", "[VPN_PERMISSION_DENIED]", TunnelError::PermissionDenied),
             ("tunnelStop", "[stop_failed]", TunnelError::StopFailed),
         ];
         for (command, error, expected) in cases {

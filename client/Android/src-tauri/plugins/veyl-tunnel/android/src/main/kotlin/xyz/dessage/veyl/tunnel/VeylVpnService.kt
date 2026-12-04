@@ -173,8 +173,9 @@ class VeylVpnService : VpnService() {
             Log.i(TAG, "ignore start without config while state=$state")
             return
         }
+        // ALWAYS_ON_VPN_APP 是隐藏 API（SDK stub 里没有这个常量），只能按字面 key 读。
         val alwaysOnApp = runCatching {
-            Settings.Secure.getString(contentResolver, Settings.Secure.ALWAYS_ON_VPN_APP)
+            Settings.Secure.getString(contentResolver, "always_on_vpn_app")
         }.getOrNull()
         val source = when {
             activeMarkerFile().isFile -> "process-restart（活动标记还在，配置随进程丢失）"
@@ -197,13 +198,22 @@ class VeylVpnService : VpnService() {
             Log.i(TAG, "start already in progress")
             return
         }
+        if (stopInProgress.get()) {
+            Log.i(TAG, "ignore start while stopping")
+            return
+        }
         val state = TunnelRuntime.status.state
-        if (state == ConnectionState.CONNECTING ||
-            state == ConnectionState.CONNECTED ||
-            state == ConnectionState.DISCONNECTING ||
-            stopInProgress.get()
+        // 授权链路会保持 CONNECTING 直到服务接手：只有插件放行（consumeStartApproved）的那次
+        // start 才能穿过守卫，其余 CONNECTING 是在等授权或已有启动在飞，忽略重复 start。
+        if (state == ConnectionState.CONNECTING) {
+            if (!TunnelRuntime.consumeStartApproved()) {
+                Log.i(TAG, "ignore start while state=$state (not approved)")
+                return
+            }
+        } else if (state == ConnectionState.CONNECTED ||
+            state == ConnectionState.DISCONNECTING
         ) {
-            Log.i(TAG, "ignore start while state=$state stopInProgress=${stopInProgress.get()}")
+            Log.i(TAG, "ignore start while state=$state")
             return
         }
 

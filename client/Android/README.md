@@ -100,16 +100,17 @@ bash scripts/release-android.sh
 npx tauri android build --apk --split-per-abi -t aarch64 armv7
 ```
 
-构建前脚本会清空 `app/build/outputs/apk/release`，避免历次残留的 APK 混进 `dist`；拷贝
-后逐个用 `apksigner verify --print-certs` 验签（找不到 `apksigner` 时退化为检查 APK 内的
-v1 签名文件或 APK Signing Block），任何未签名或签名损坏的包都会让脚本直接失败。
+构建前脚本会清空 `app/build/outputs/apk/<flavor>/release/`（arm64 / arm / 等 flavor 全清），
+避免历次残留的 APK 混进 `dist`；拷贝后逐个用 `apksigner verify --print-certs` 验签（找不到
+`apksigner` 时退化为检查 APK 内的 v1 签名文件或 APK Signing Block），任何未签名或签名损坏
+的包都会让脚本直接失败。
 
-产物：
+产物（文件名由 Gradle flavor 决定，脚本最后会用 `ls -lh` 列一遍实际文件）：
 
 ```
 client/Android/dist/android-release/
-  app-arm64-v8a-release.apk      # 绝大多数手机
-  app-armeabi-v7a-release.apk    # 老 32 位设备（libbox 只覆盖这两个 ABI）
+  app-arm64-release.apk      # 绝大多数手机
+  app-arm-release.apk        # 老 32 位设备（libbox 只覆盖这两个 ABI）
   SHA256SUMS
 ```
 

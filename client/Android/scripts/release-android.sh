@@ -157,7 +157,8 @@ PY
 OUT="$ROOT/dist/android-release"
 APK_DIR="$ROOT/src-tauri/gen/android/app/build/outputs/apk"
 # 清掉目标目录与历次 release 产物，避免残留 APK 混进 dist。
-rm -rf "$OUT" "$APK_DIR/release"
+# split 产物在 apk/<flavor>/release/（flavor 为 arm64/arm/x86/x86_64/universal）。
+rm -rf "$OUT" "$APK_DIR"/*/release
 mkdir -p "$OUT"
 
 printf 'release-android: release 构建（arm64-v8a + armeabi-v7a，ABI split）\n'

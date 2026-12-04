@@ -39,6 +39,8 @@ pub const WIRE_INVALID_STATE: &str = "invalid_state";
 pub const WIRE_START_FAILED: &str = "start_failed";
 pub const WIRE_STOP_FAILED: &str = "stop_failed";
 pub const WIRE_SWITCH_FAILED: &str = "switch_failed";
+/// 系统 VPN 授权被拒绝（目前只有 Android 会返回）。
+pub const WIRE_PERMISSION_DENIED: &str = "VPN_PERMISSION_DENIED";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TunnelError {
@@ -48,6 +50,9 @@ pub enum TunnelError {
     InvalidState,
     #[error("隧道启动失败")]
     StartFailed,
+    /// 系统 VPN 授权被拒绝；不能当成普通启动失败，否则 UI 看不到「去授权」。
+    #[error("VPN 授权被拒绝")]
+    PermissionDenied,
     #[error("隧道停止失败")]
     StopFailed,
     #[error("等待隧道停止超时")]
@@ -65,6 +70,7 @@ impl TunnelError {
             Self::Unsupported => WIRE_UNSUPPORTED,
             Self::InvalidState => WIRE_INVALID_STATE,
             Self::StartFailed => WIRE_START_FAILED,
+            Self::PermissionDenied => WIRE_PERMISSION_DENIED,
             Self::StopFailed | Self::StopTimeout => WIRE_STOP_FAILED,
             Self::SwitchFailed | Self::SwitchRecovered => WIRE_SWITCH_FAILED,
         }
@@ -75,6 +81,7 @@ impl TunnelError {
             Self::Unsupported => "请使用完整安装包，并确认隧道组件已接入后再试。",
             Self::InvalidState => "等待当前操作结束再试。",
             Self::StartFailed => "重试；反复失败时重启 App。",
+            Self::PermissionDenied => "重新连接会再次弹出授权；若在系统设置里关闭过 VPN，去设置里恢复。",
             Self::StopFailed => "重试；或在系统设置里关闭 VPN。",
             Self::StopTimeout => "在系统设置里检查 VPN 状态后重试。",
             Self::SwitchFailed => "重试，或回退到原节点。",
@@ -377,8 +384,11 @@ impl Tunnel {
     }
 
     /// 宿主经 `tunnel-status` 推送时调用：校准缓存并发出 `connection-changed`。
+    ///
+    /// 不取 op 锁：connect 会全程持锁（最多 60s），加锁会让连接期间的子状态事件
+    /// 排队到 connect 结束后再被时间戳排序丢弃。`apply_status` 自己按 `updatedAt`
+    /// 严格排序，迟到事件不会盖掉更新的状态。
     pub async fn apply_external_status(&self, status: TunnelStatusUpdate) {
-        let _op = self.op.lock().await;
         self.apply_status(status);
     }
 
@@ -438,19 +448,24 @@ impl Tunnel {
         self.transition(ConnectionState::Connecting, |state| {
             state.substate = None;
             state.profile_id = Some(profile_id.to_string());
-            state.node = masked;
+            state.node = masked.clone();
             state.since = None;
             state.error = None;
         });
 
         match self.start_host(config_json, profile_id.to_string()).await {
             Ok(()) => Ok(self.transition(ConnectionState::Connected, |state| {
+                // 连接期间宿主可能推过 idle 把缓存清空；终止状态要自带身份字段。
+                state.profile_id = Some(profile_id.to_string());
+                state.node = masked;
                 state.since = Some(iso8601_utc(self.clock.now()));
                 state.error = None;
             })),
             Err(error) => {
                 let info = error.info();
                 self.transition(ConnectionState::Failed, |state| {
+                    state.profile_id = Some(profile_id.to_string());
+                    state.node = masked;
                     state.since = None;
                     state.error = Some(info);
                 });
@@ -647,12 +662,14 @@ impl Tunnel {
         error
     }
 
-    /// 任何 start 失败（含超时）统一映射为 `StartFailed`；细节留给宿主日志。
+    /// 任何 start 失败（含超时）统一映射为 `StartFailed`；授权被拒绝要保留，
+    /// UI 才能区分「去系统里授权」和「重试」。
     async fn start_host(&self, config_json: String, profile_id: String) -> Result<(), TunnelError> {
         match tokio::time::timeout(self.start_timeout, self.host.start(config_json, profile_id))
             .await
         {
             Ok(Ok(())) => Ok(()),
+            Ok(Err(TunnelError::PermissionDenied)) => Err(TunnelError::PermissionDenied),
             Ok(Err(_)) | Err(_) => Err(TunnelError::StartFailed),
         }
     }
@@ -1594,6 +1611,7 @@ mod tests {
         started: tokio::sync::Notify,
         release: tokio::sync::Notify,
         status: Mutex<ConnectionState>,
+        fail: AtomicBool,
     }
 
     impl BlockingHost {
@@ -1603,7 +1621,12 @@ mod tests {
                 started: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
                 status: Mutex::new(ConnectionState::Idle),
+                fail: AtomicBool::new(false),
             }
+        }
+
+        fn fail_next(&self) {
+            self.fail.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1617,6 +1640,10 @@ mod tests {
             Box::pin(async move {
                 self.started.notify_one();
                 self.release.notified().await;
+                if self.fail.load(Ordering::SeqCst) {
+                    *self.status.lock().unwrap() = ConnectionState::Failed;
+                    return Err(TunnelError::StartFailed);
+                }
                 *self.status.lock().unwrap() = ConnectionState::Connected;
                 Ok(())
             })
@@ -1689,6 +1716,169 @@ mod tests {
         assert!(first.unwrap().is_ok());
         assert_eq!(second.unwrap().unwrap_err(), TunnelError::InvalidState);
         assert_eq!(host.starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn permission_denied_is_not_collapsed_into_start_failed() {
+        let (_host, events, tunnel) = setup(vec![Err(TunnelError::PermissionDenied)]);
+        let error = tunnel
+            .connect("p1", Some("node-a"), "{}".into())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, TunnelError::PermissionDenied);
+        let snapshot = tunnel.snapshot();
+        assert_eq!(snapshot.state, ConnectionState::Failed);
+        assert_eq!(
+            snapshot.error.as_ref().unwrap().code,
+            "VPN_PERMISSION_DENIED"
+        );
+        assert_eq!(
+            states(&events.take()),
+            vec![ConnectionState::Connecting, ConnectionState::Failed]
+        );
+    }
+
+    /// 状态事件不跟 connect 抢 op 锁：连接进行中的子状态要立刻进快照并发出，
+    /// connect 自己的 CONNECTED 仍然最后生效，之后迟到的旧事件被丢弃。
+    struct StepClock {
+        millis: std::sync::atomic::AtomicU64,
+    }
+
+    impl StepClock {
+        fn new(base_millis: u64) -> Self {
+            Self {
+                millis: std::sync::atomic::AtomicU64::new(base_millis),
+            }
+        }
+    }
+
+    impl Clock for StepClock {
+        fn now(&self) -> SystemTime {
+            UNIX_EPOCH
+                + Duration::from_millis(self.millis.fetch_add(10_000, Ordering::SeqCst))
+        }
+    }
+
+    #[tokio::test]
+    async fn substates_sent_during_connect_reach_the_snapshot() {
+        let host = Arc::new(BlockingHost::new());
+        let events = Arc::new(FakeEvents::default());
+        let tunnel = Arc::new(Tunnel::new(
+            host.clone(),
+            Arc::new(StepClock::new(NOW * 1_000)),
+            events.clone(),
+        ));
+
+        let connect = tokio::spawn({
+            let tunnel = tunnel.clone();
+            async move { tunnel.connect("p1", Some("node-a"), "{}".into()).await }
+        });
+        host.started.notified().await;
+
+        tunnel
+            .apply_external_status(TunnelStatusUpdate {
+                state: ConnectionState::Connecting,
+                substate: Some(TunnelSubstate::StartingService),
+                profile_id: Some("p1".into()),
+                updated_at: Some("2026-12-03T00:00:15Z".into()),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(
+            tunnel.snapshot().substate,
+            Some(TunnelSubstate::StartingService),
+            "连接中推送的子状态必须立刻可见"
+        );
+
+        host.release.notify_waiters();
+        let snapshot = connect.await.unwrap().unwrap();
+        assert_eq!(snapshot.state, ConnectionState::Connected);
+        assert_eq!(snapshot.substate, None);
+
+        // 25Z 早于 connect 结束写的 30Z，必须被丢弃。
+        tunnel
+            .apply_external_status(TunnelStatusUpdate {
+                state: ConnectionState::Connecting,
+                substate: Some(TunnelSubstate::RequestingPermission),
+                updated_at: Some("2026-12-03T00:00:25Z".into()),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(tunnel.snapshot().state, ConnectionState::Connected);
+
+        let seen = events.take();
+        assert!(
+            seen.iter()
+                .any(|snapshot| snapshot.state == ConnectionState::Connecting
+                    && snapshot.substate == Some(TunnelSubstate::StartingService)),
+            "子状态事件没有发出：{seen:?}"
+        );
+        assert_eq!(seen.last().unwrap().state, ConnectionState::Connected);
+    }
+
+    /// 连接期间宿主推 idle 会清空缓存；终止 transition 必须把身份字段写回。
+    #[tokio::test]
+    async fn idle_during_connect_does_not_erase_profile_or_node() {
+        let host = Arc::new(BlockingHost::new());
+        let tunnel = Arc::new(Tunnel::new(
+            host.clone(),
+            Arc::new(StepClock::new(NOW * 1_000)),
+            Arc::new(FakeEvents::default()),
+        ));
+
+        let connect = tokio::spawn({
+            let tunnel = tunnel.clone();
+            async move { tunnel.connect("p1", Some("node-a"), "{}".into()).await }
+        });
+        host.started.notified().await;
+        tunnel
+            .apply_external_status(TunnelStatusUpdate {
+                state: ConnectionState::Idle,
+                updated_at: Some("2026-12-03T00:00:15Z".into()),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(tunnel.snapshot().state, ConnectionState::Idle);
+
+        host.release.notify_waiters();
+        let snapshot = connect.await.unwrap().unwrap();
+        assert_eq!(snapshot.state, ConnectionState::Connected);
+        assert_eq!(snapshot.profile_id.as_deref(), Some("p1"));
+        assert_eq!(snapshot.node.as_deref(), Some("node-a"));
+    }
+
+    #[tokio::test]
+    async fn idle_during_a_failing_connect_keeps_identity_fields() {
+        let host = Arc::new(BlockingHost::new());
+        host.fail_next();
+        let tunnel = Arc::new(Tunnel::new(
+            host.clone(),
+            Arc::new(StepClock::new(NOW * 1_000)),
+            Arc::new(FakeEvents::default()),
+        ));
+
+        let connect = tokio::spawn({
+            let tunnel = tunnel.clone();
+            async move { tunnel.connect("p1", Some("node-a"), "{}".into()).await }
+        });
+        host.started.notified().await;
+        tunnel
+            .apply_external_status(TunnelStatusUpdate {
+                state: ConnectionState::Idle,
+                updated_at: Some("2026-12-03T00:00:15Z".into()),
+                ..Default::default()
+            })
+            .await;
+
+        host.release.notify_waiters();
+        let error = connect.await.unwrap().unwrap_err();
+        assert_eq!(error, TunnelError::StartFailed);
+        let snapshot = tunnel.snapshot();
+        assert_eq!(snapshot.state, ConnectionState::Failed);
+        assert_eq!(snapshot.profile_id.as_deref(), Some("p1"));
+        assert_eq!(snapshot.node.as_deref(), Some("node-a"));
+        assert_eq!(snapshot.error.as_ref().unwrap().code, "start_failed");
     }
 
     #[tokio::test]

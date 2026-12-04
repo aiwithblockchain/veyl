@@ -45,6 +45,12 @@ object CommandBridge {
 
     private var client: CommandClient? = null
 
+    /** 最近一次连接尝试的令牌；回调按它过滤迟到的旧 client。 */
+    private var clientToken: Any? = null
+
+    /** 当前 client 的推送流已断：下一次测速/热切换时重建，而不是一直等超时。 */
+    private var clientInvalid = false
+
     /** 每收到一次 outbounds 推送自增；配合 changedAt 判断某 tag 是否在本次调用后更新。 */
     private var generation = 0L
     private val outbounds = HashMap<String, Entry>()
@@ -105,16 +111,38 @@ object CommandBridge {
 
     // ---------- 生命周期 ----------
 
-    /** 隧道起来后接上 command.sock；失败只降级（测速/热切换回 not_ready），不影响隧道。 */
+    /**
+     * 隧道起来后接上 command.sock；失败只降级（测速/热切换回 not_ready），不影响隧道。
+     * client 已被标记失效（推送流断开）时会重建：先摘掉旧的，dial 期间 `client` 为空，
+     * 并发测速立刻拿到 not_ready，而不是拿断流的 client 干等超时。
+     */
     fun connect() {
-        if (synchronized(lock) { client != null }) return
+        if (synchronized(lock) { client != null && !clientInvalid }) return
+        val token = Any()
+        val stale = synchronized(lock) {
+            // 双检：等锁期间可能已被别的线程重建。
+            if (client != null && !clientInvalid) return
+            val old = client
+            client = null
+            // 先占住令牌：重建期间的初始 outbounds 全量推送不能被当成旧 client 丢掉。
+            clientToken = token
+            clientInvalid = false
+            generation++
+            outbounds.clear()
+            changedAt.clear()
+            (lock as java.lang.Object).notifyAll()
+            old
+        }
+        stale?.let { runCatching { it.disconnect() } }
+
         val created = try {
             Libbox.newCommandClient(
-                handler,
+                newHandler(token),
                 CommandClientOptions().apply { addCommand(Libbox.CommandOutbounds) },
             )
         } catch (t: Throwable) {
             Log.w(TAG, "newCommandClient failed: ${t.message}")
+            clearToken(token)
             return
         }
         try {
@@ -122,24 +150,42 @@ object CommandBridge {
         } catch (t: Throwable) {
             Log.w(TAG, "command client connect failed: ${t.message}")
             runCatching { created.disconnect() }
+            clearToken(token)
             return
         }
-        val previous = synchronized(lock) {
-            val old = client
-            client = created
-            generation = 0
-            outbounds.clear()
-            changedAt.clear()
-            old
+        var superseded = false
+        synchronized(lock) {
+            if (clientToken === token) {
+                // 不重置 clientInvalid：dial 期间若已收到本次 client 的断流，安装后仍按失效处理。
+                client = created
+                generation++
+                (lock as java.lang.Object).notifyAll()
+            } else {
+                // close() 或另一次重建在 dial 期间接管了，本次创建作废。
+                superseded = true
+            }
         }
-        previous?.let { runCatching { it.disconnect() } }
-        Log.i(TAG, "command client connected")
+        if (superseded) {
+            runCatching { created.disconnect() }
+            Log.i(TAG, "command client superseded during connect, discarded")
+        } else {
+            Log.i(TAG, "command client connected")
+        }
+    }
+
+    private fun clearToken(token: Any) {
+        synchronized(lock) {
+            if (clientToken === token) clientToken = null
+            (lock as java.lang.Object).notifyAll()
+        }
     }
 
     fun close() {
         val previous = synchronized(lock) {
             val old = client
             client = null
+            clientToken = null
+            clientInvalid = false
             generation++
             outbounds.clear()
             changedAt.clear()
@@ -152,15 +198,34 @@ object CommandBridge {
         }
     }
 
+    /** client 为空或推送流已断时（重新）连接；失败就保持空，调用方降级 not_ready。 */
+    private fun ensureConnected() {
+        if (synchronized(lock) { client == null || clientInvalid }) connect()
+    }
+
+    /** 按实例过滤断流：只有当前 client 的断开才标记失效，迟到的旧回调只记日志。 */
+    private fun markInvalid(token: Any, message: String) {
+        synchronized(lock) {
+            if (token !== clientToken) {
+                Log.i(TAG, "stale command client disconnected: $message")
+                return
+            }
+            if (!clientInvalid) {
+                clientInvalid = true
+                // 不在这里摘 client：正在跑的批次看到 invalid 会中止，下一次调用懒连重建。
+                Log.w(TAG, "command client disconnected, will rebuild on next call: $message")
+            }
+            (lock as java.lang.Object).notifyAll()
+        }
+    }
+
     // ---------- 热切换 ----------
 
     /** null = 成功；否则是 core 认的错误 token（not_ready / not_found / invalid_argument / select_failed）。 */
     fun selectOutbound(group: String, outbound: String): String? {
         if (group.isBlank() || outbound.isBlank()) return "invalid_argument"
-        if (synchronized(lock) { client } == null) {
-            // CONNECTED 先于 bridge 就绪的窗口：懒连一次再判，避免误报 not_ready。
-            connect()
-        }
+        // CONNECTED 先于 bridge 就绪、或推送流刚断开时都靠这里（重）连，避免误报 not_ready。
+        ensureConnected()
         val current = synchronized(lock) { client } ?: return "not_ready"
         return try {
             current.selectOutbound(group, outbound)
@@ -181,10 +246,8 @@ object CommandBridge {
 
     /** 连接未建立时返回 null（插件映射成 not_ready reject）；否则按 tags 顺序返回结果数组。 */
     fun speedTest(context: Context, tags: List<String>): JSONArray? {
-        if (synchronized(lock) { client } == null) {
-            // CONNECTED 先于 bridge 就绪的窗口：懒连一次再判。
-            connect()
-        }
+        // CONNECTED 先于 bridge 就绪、或推送流刚断开时都靠这里（重）连。
+        ensureConnected()
         val batchClient = synchronized(lock) { client } ?: return null
         // 绑定本批的 client 与 profile：中途 stop/重连时不拿 A 的 tag 去 B 测、也不按 B 落盘。
         val batchProfile = profileId
@@ -192,11 +255,11 @@ object CommandBridge {
         synchronized(batchLock) {
             val results = ArrayList<NodeResult>(tags.size)
             for (tag in tags) {
-                if (synchronized(lock) { client } !== batchClient) return null
+                if (synchronized(lock) { client !== batchClient || clientInvalid }) return null
                 val result = urlTestOne(tag, batchClient) ?: return null
                 results.add(result)
             }
-            if (synchronized(lock) { client } !== batchClient) return null
+            if (synchronized(lock) { client !== batchClient }) return null
             if (batchProfile != null) {
                 publish(context, batchProfile, results)
             }
@@ -204,10 +267,10 @@ object CommandBridge {
         }
     }
 
-    /** 返回 null 表示本批已被 stop/重连打断，调用方应立即中止整批。 */
+    /** 返回 null 表示本批已被 stop/重连/断流打断，调用方应立即中止整批。 */
     private fun urlTestOne(tag: String, batchClient: CommandClient): NodeResult? {
         val snapshot = synchronized(lock) {
-            if (client !== batchClient) return null
+            if (client !== batchClient || clientInvalid) return null
             Pair(outbounds[tag], generation)
         }
         val beforeEntry = snapshot.first
@@ -224,7 +287,7 @@ object CommandBridge {
             // 订阅建立时的全量推送也会把条目标记成「变化」，用消费游标跳过不可判定的推送。
             var seenGen = beforeGen
             while (true) {
-                if (client !== batchClient) return null
+                if (client !== batchClient || clientInvalid) return null
                 val changeGen = changedAt[tag] ?: 0L
                 if (changeGen > seenGen) {
                     seenGen = changeGen
@@ -328,14 +391,15 @@ object CommandBridge {
 
     // ---------- libbox 回调 ----------
 
-    private val handler = object : CommandClientHandler {
+    /** 每个 client 一个 handler：断流与推送都按创建时的令牌过滤，迟到旧回调不会污染新连接。 */
+    private fun newHandler(token: Any): CommandClientHandler = object : CommandClientHandler {
         override fun connected() {
             Log.i(TAG, "handler connected")
         }
 
         override fun disconnected(message: String) {
-            // 单条流断开不代表 client 不可用（getClientForCall 会重连），只记日志。
-            Log.w(TAG, "handler disconnected: $message")
+            // 推送流断开后 outbounds 不会再更新，测速只能等超时；标记失效，下一次调用重建。
+            markInvalid(token, message)
         }
 
         override fun writeOutbounds(items: OutboundGroupItemIterator) {
@@ -345,6 +409,10 @@ object CommandBridge {
                 next[item.getTag()] = Entry(item.getURLTestTime(), item.getURLTestDelay())
             }
             synchronized(lock) {
+                if (token !== clientToken) {
+                    Log.d(TAG, "ignore outbounds from stale command client")
+                    return
+                }
                 val nextGen = generation + 1
                 // SubscribeOutbounds 每次都发全量列表（失败条目仍在，time/delay 归零），
                 // 所以只需按条目值变化标记，不存在「从列表消失」的分支。

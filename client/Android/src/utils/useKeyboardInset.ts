@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 /**
  * WebView edge-to-edge 下 IME 占用的高度（px）。
@@ -28,4 +28,31 @@ export function useKeyboardInset(): number {
   }, []);
 
   return inset;
+}
+
+/**
+ * 键盘抬升量：键盘高度或目标元素的高度变化时重算。
+ * 错误条 / 粘贴提示出现后面板会变高，只盯键盘高度会漏掉这种「本来放得下、
+ * 后来放不下」的情况。compute 返回 0 表示不抬，返回正数表示要补的 padding。
+ */
+export function useKeyboardLift(
+  target: RefObject<HTMLElement | null>,
+  compute: (inset: number) => number,
+): number {
+  const inset = useKeyboardInset();
+  const computeRef = useRef(compute);
+  computeRef.current = compute;
+  const [lift, setLift] = useState(0);
+
+  useEffect(() => {
+    const run = () => setLift(computeRef.current(inset));
+    run();
+    const element = target.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(run);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [inset, target]);
+
+  return lift;
 }

@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 
 import { checkLinkShape, toCommandError } from "../api/profileApi";
 import { ErrorNote } from "./ErrorNote";
 import { zh } from "../i18n/zh";
 import type { CommandError, ImportResult } from "../types";
-import { useKeyboardInset } from "../utils/useKeyboardInset";
+import { useKeyboardLift } from "../utils/useKeyboardInset";
 
 type Props = {
   onClose: () => void;
@@ -21,29 +21,22 @@ export function ImportDialog({ onClose, onImported, importUrl }: Props) {
     "empty" | "failed" | null
   >(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const formRef = useRef<HTMLFormElement | null>(null);
-  const keyboardInset = useKeyboardInset();
-  const [lift, setLift] = useState(0);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  // 全屏页自己滚动：内容底边会落到键盘下面时给 body 补 padding，按钮才滚得上来。
+  // 错误条 / 粘贴提示让内容变高后，由 ResizeObserver 观察的内容区重算。
+  const lift = useKeyboardLift(contentRef, (inset) => {
+    if (inset === 0) return 0;
+    const body = bodyRef.current;
+    const content = contentRef.current;
+    if (!body || !content) return 0;
+    const visibleBottom = window.innerHeight - inset;
+    return body.scrollHeight > body.clientHeight ||
+      content.getBoundingClientRect().bottom > visibleBottom
+      ? inset
+      : 0;
+  });
   // 双击提交时 state 还没刷新，用 ref 挡住第二次。
   const submitting = useRef(false);
-
-  // 全屏页自己滚动：内容底边会落到键盘下面时给 body 补 padding，按钮才滚得上来。
-  useEffect(() => {
-    if (keyboardInset === 0) {
-      setLift(0);
-      return;
-    }
-    const body = bodyRef.current;
-    const form = formRef.current;
-    if (!body || !form) return;
-    const visibleBottom = window.innerHeight - keyboardInset;
-    const overflowing = body.scrollHeight > body.clientHeight;
-    setLift(
-      overflowing || form.getBoundingClientRect().bottom > visibleBottom
-        ? keyboardInset
-        : 0,
-    );
-  }, [keyboardInset]);
 
   const canSubmit = link.trim() !== "" && !busy;
 
@@ -105,70 +98,71 @@ export function ImportDialog({ onClose, onImported, importUrl }: Props) {
         className="fullscreen__body"
         style={{ paddingBottom: lift > 0 ? lift + 16 : undefined }}
       >
-        <p className="screen__body">{zh.importSheet.body}</p>
+        <div ref={contentRef} className="fullscreen__content">
+          <p className="screen__body">{zh.importSheet.body}</p>
 
-        {error ? <ErrorNote error={error} /> : null}
+          {error ? <ErrorNote error={error} /> : null}
 
-        <form
-          ref={formRef}
-          className="import-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-        >
-          <div className="field">
-            <div className="field__head">
-              <label className="field__label" htmlFor="import-link">
-                {zh.importSheet.label}
-              </label>
-              <button
-                type="button"
-                className="btn btn--ghost"
-                onClick={() => void paste()}
-                disabled={busy}
-              >
-                {zh.importSheet.paste}
-              </button>
-            </div>
-            <textarea
-              id="import-link"
-              className="field__input field__input--area"
-              rows={4}
-              inputMode="url"
-              autoFocus
-              spellCheck={false}
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              placeholder={zh.importSheet.placeholder}
-              value={link}
-              onChange={(event) => {
-                setLink(event.target.value);
-                setPasteNotice(null);
-              }}
-            />
-            {pasteNotice ? (
-              <p className="screen__body" role="status">
-                {pasteNotice === "empty"
-                  ? zh.importSheet.pasteEmpty
-                  : zh.importSheet.pasteFailed}
-              </p>
-            ) : null}
-          </div>
-
-          <button
-            type="submit"
-            className="btn btn--primary btn--block"
-            disabled={!canSubmit}
-            aria-busy={busy}
+          <form
+            className="import-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submit();
+            }}
           >
-            {busy ? (
-              <span className="btn__spinner" aria-hidden="true" />
-            ) : null}
-            {busy ? zh.actions.importing : zh.actions.import}
-          </button>
-        </form>
+            <div className="field">
+              <div className="field__head">
+                <label className="field__label" htmlFor="import-link">
+                  {zh.importSheet.label}
+                </label>
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  onClick={() => void paste()}
+                  disabled={busy}
+                >
+                  {zh.importSheet.paste}
+                </button>
+              </div>
+              <textarea
+                id="import-link"
+                className="field__input field__input--area"
+                rows={4}
+                inputMode="url"
+                autoFocus
+                spellCheck={false}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                placeholder={zh.importSheet.placeholder}
+                value={link}
+                onChange={(event) => {
+                  setLink(event.target.value);
+                  setPasteNotice(null);
+                }}
+              />
+              {pasteNotice ? (
+                <p className="screen__body" role="status">
+                  {pasteNotice === "empty"
+                    ? zh.importSheet.pasteEmpty
+                    : zh.importSheet.pasteFailed}
+                </p>
+              ) : null}
+            </div>
+
+            <button
+              type="submit"
+              className="btn btn--primary btn--block"
+              disabled={!canSubmit}
+              aria-busy={busy}
+            >
+              {busy ? (
+                <span className="btn__spinner" aria-hidden="true" />
+              ) : null}
+              {busy ? zh.actions.importing : zh.actions.import}
+            </button>
+          </form>
+        </div>
       </div>
     </div>
   );
