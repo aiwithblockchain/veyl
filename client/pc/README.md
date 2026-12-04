@@ -36,7 +36,7 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 
 - **Windows 真机验收**：代码就位，但一次都没在 Windows 上跑过，逐条验收项见 [`docs/windows-verification.md`](docs/windows-verification.md)；
 - **Windows 安装包**：`veyl-cli-service --install` 已会投放随包运行时与规则归档，NSIS 安装钩子会注册服务并在卸载时清理；打包脚本与真机安装流程仍待验收（清单 §5）；
-- **可分发的 macOS 安装包**：`release-dmg.sh` 的流程是完整的；签名要 Developer ID Application，公证要 `VEYL_CLI_NOTARY_PROFILE`。本机两样都有（Team `2XYK8RBB6M`），`dev.sh` 默认就会挑 Developer ID；没有证书的机器只能 ad-hoc，产物不可分发。
+- **可分发的 macOS 安装包**：`release-dmg.sh` 的流程已真机跑通（2026-12-04，1.0.5：DMG 与两个分架构更新包全部公证 Accepted）；签名要 Developer ID Application，公证要 `VEYL_CLI_NOTARY_PROFILE`。本机两样都有（Team `2XYK8RBB6M`），`dev.sh` 默认就会挑 Developer ID；没有证书的机器只能 ad-hoc，产物不可分发。
 
 日志只写盘，应用里没有查看入口——设置页的日志区与连接失败处的「查看日志」都已去掉（2026-12-03），要看就直接开文件。应用日志在数据目录的 `logs/app-YYYY-MM-DD.log`（按天、2 MiB 轮转、保留 7 天），只记事件与状态，不写订阅链接、令牌或节点地址。
 助手与内核日志另存于 `~/.veyl-cli/helper-logs/`（`sing-box.log` 按 5 MiB 轮转、保留 1 份）：**内核日志会包含节点服务器地址与连接目标**，仅用于本机排障，外发前请自行确认。
