@@ -130,7 +130,8 @@ describe("设置页", () => {
     });
     expect(screen.getByText("本机代理地址")).toBeTruthy();
     expect(screen.getByText("127.0.0.1:17890")).toBeTruthy();
-    expect(screen.getByText(/不认系统代理的工具/)).toBeTruthy();
+    // 那段「系统代理已经指向这里…」的说明已去掉：这一行只留标签、地址与复制入口。
+    expect(screen.queryByText(/不认系统代理的工具/)).toBeNull();
   });
 
   it("没有本机代理地址时整段不出现", () => {
@@ -151,11 +152,16 @@ describe("设置页", () => {
       proxy_endpoint: "127.0.0.1:17890",
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "复制" }));
+    const copyButton = screen.getByRole("button", { name: "复制" });
+    // 复制入口是图标：没有可见文字，无障碍名称仍为「复制」。
+    expect(copyButton.querySelector("svg")).toBeTruthy();
+    expect(copyButton.textContent).toBe("");
+
+    fireEvent.click(copyButton);
     await waitFor(() =>
       expect(writeTextMock).toHaveBeenCalledWith("127.0.0.1:17890"),
     );
-    // 按钮说的词与结果一致：按「复制」，回执就是「已复制」。
+    // 回执仍给：图标换成对勾，无障碍名称变「已复制」。
     expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
   });
 });

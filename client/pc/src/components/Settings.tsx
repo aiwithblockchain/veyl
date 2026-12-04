@@ -23,6 +23,47 @@ type Props = {
   connection?: ConnectionSnapshot | null;
 };
 
+/** 复制图标：两个叠放的圆角方框，线宽与节点卡图标动作对齐。 */
+function CopyIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+    </svg>
+  );
+}
+
+/** 复制成功的回执：对勾。 */
+function CheckIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
 export function Settings({ onBack, connection = null }: Props) {
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   const [busy, setBusy] = useState(false);
@@ -140,23 +181,19 @@ export function Settings({ onBack, connection = null }: Props) {
         <div className="settings__section">
           <h2 className="settings__heading">连接</h2>
           <div className="settings__row">
-            <div>
-              <div className="settings__label">本机代理地址</div>
-              <p className="settings__note">
-                系统代理已经指向这里；不认系统代理的工具（部分命令行程序）
-                要手动填这个地址。
-              </p>
-            </div>
+            <div className="settings__label">本机代理地址</div>
             <div className="settings__value-row">
               <span className="settings__value num">
                 {connection.proxy_endpoint}
               </span>
               <button
                 type="button"
-                className="btn"
+                className="btn btn--icon"
                 onClick={() => void copyProxyAddress()}
+                aria-label={copied ? "已复制" : "复制"}
+                title={copied ? "已复制" : "复制"}
               >
-                {copied ? "已复制" : "复制"}
+                {copied ? <CheckIcon /> : <CopyIcon />}
               </button>
             </div>
           </div>

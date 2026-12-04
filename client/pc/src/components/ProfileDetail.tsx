@@ -156,10 +156,11 @@ export function ProfileDetail({
   const disconnecting = state === "disconnecting";
   const uptime = useUptime(connection);
   const pageVisible = usePageVisible();
-  // 断开或换配置后，上一次的测速结果不再成立。
+  // 换配置后，上一次的测速结果不再成立，清掉；断开连接不清——测速结果是缓存，
+  // 断开后仍显示上次的读数，与主客户端一致。
   useEffect(() => {
-    if (!connected) setDelays({});
-  }, [connected, profile.id]);
+    setDelays({});
+  }, [profile.id]);
 
   const testAll = async (silent: boolean) => {
     setTesting(true);
