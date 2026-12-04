@@ -11,7 +11,10 @@
 #       node scripts\release\update-site-veyl-cli.mjs <version>
 #   pwsh client\pc\scripts\release-publish.ps1 -ManifestOnly
 #       已发布后只生成更新清单（需要 build\packages 现有产物与已公开的 release；
-#       不构建、不上传、不改页面）。
+#       不构建、不上传、不改页面）。macOS 资产由 Mac 侧
+#       client\pc\scripts\release-dmg.sh 构建并 gh release upload veyl-cli-v<v>
+#       上传到同一 tag 后，在发布机重跑本命令把 darwin-aarch64 / darwin-x86_64
+#       条目折入清单；清单只由本脚本 fail-closed 生成，mac 侧不写清单。
 #   -SkipBuild   跳过构建，用现有产物打包上传。
 #   -AllowDirty  跳过工作区检查。
 #   -Help        打印本说明。
@@ -30,6 +33,8 @@
 # 对外地址 https://veyl.dessage.xyz/updates/veyl-cli/latest.json）。只在 release 已公开后
 # 生成——草稿资产匿名不可下载，清单指向草稿会让客户端拿到 404。signature 取自 release 上
 # 真实上传的 .sig，并与 veyl-cli 自己的 src-tauri\tauri.conf.json 的 updater 公钥核对 key id。
+# macOS 的 .app.tar.gz 存在时一并写入 darwin-aarch64 / darwin-x86_64（签名同样取自 release
+# 上的 .sig）；存在但 .sig 缺失或 key id 不符直接失败，两个 tar.gz 都不存在时只写 windows 条目。
 #
 # 标签：veyl-cli-v<version>；资产名与官网直链一一对应，不要手工改。
 # 安全默认：不带 -Publish 时发草稿，官网页面与更新清单都不会指向未公开的 release。
@@ -123,34 +128,39 @@ function Get-MinisignKeyIdHex([string]$encoded, [string]$label) {
     Fail "$label 里找不到 minisign 数据块（算法字节既不是 Ed 也不是 ED）"
 }
 
-# 清单的签名必须取自 GitHub release 上真实上传的资产，并按 veyl-cli 自己的
-# client\pc\src-tauri\tauri.conf.json 的 updater 公钥校验 minisign key id：
-# 本地文件对 ≠ 上传的字节对。
-function Get-ReleaseSignature {
-    # PS 5.1 向原生命令传参时内嵌双引号会被吞，--jq 表达式因此不可靠；直接取 JSON 再过滤。
+# PS 5.1 向原生命令传参时内嵌双引号会被吞，--jq 表达式因此不可靠；直接取 JSON 再过滤。
+# 资产清单一次取回，Windows / macOS 各平台的签名与存在性检查共用。
+function Get-ReleaseAssetList {
     $assetsJson = (& gh release view $tag --json assets 2>$null)
     if ($LASTEXITCODE -ne 0) { Fail "读取 release $tag 资产列表失败" }
-    $assets = $assetsJson | Out-String | ConvertFrom-Json
-    $asset = $assets.assets | Where-Object { $_.name -ceq $sigName } | Select-Object -First 1
+    return @(($assetsJson | Out-String | ConvertFrom-Json).assets)
+}
+
+# 清单的签名必须取自 GitHub release 上真实上传的资产，并按 veyl-cli 自己的
+# client\pc\src-tauri\tauri.conf.json 的 updater 公钥校验 minisign key id：
+# 本地文件对 ≠ 上传的字节对。资产名参数化：Windows 是 exe 的 .sig，macOS 是
+# 两个架构 tar.gz 的 .sig。
+function Get-ReleaseSignature([string]$assetSigName, $assetList) {
+    $asset = $assetList | Where-Object { $_.name -ceq $assetSigName } | Select-Object -First 1
     if (-not $asset) {
-        Fail "release $tag 里没有资产：$sigName（.sig 必须已随 exe 上传；历史版本没有 .sig，只想重写页面请直接跑 node scripts\release\update-site-veyl-cli.mjs <version>）"
+        Fail "release $tag 里没有资产：$assetSigName（.sig 必须随安装包一起上传；历史版本没有 .sig，只想重写页面请直接跑 node scripts\release\update-site-veyl-cli.mjs <version>）"
     }
     # gh 的 assets[].id 是 GraphQL node id（RA_...），REST 资产端点要数字 id；改用 apiUrl。
-    if (-not $asset.apiUrl) { Fail "release $tag 的资产缺少 apiUrl：$sigName" }
+    if (-not $asset.apiUrl) { Fail "release $tag 的资产缺少 apiUrl：$assetSigName" }
     $raw = (& gh api $asset.apiUrl -H "Accept: application/octet-stream")
-    if ($LASTEXITCODE -ne 0) { Fail "下载 release 资产失败：$sigName（$($asset.apiUrl)）" }
+    if ($LASTEXITCODE -ne 0) { Fail "下载 release 资产失败：$assetSigName（$($asset.apiUrl)）" }
     $signature = ((($raw | Out-String).Replace([string][char]0xFEFF, "").Trim()) -replace "\s", "")
     if (-not $signature.StartsWith("dW50")) {
-        Fail "release 上的 updater 签名格式异常（应为 minisign base64，dW50 开头）：$sigName；内容不打印"
+        Fail "release 上的 updater 签名格式异常（应为 minisign base64，dW50 开头）：$assetSigName；内容不打印"
     }
 
     $tauriConfPath = Join-Path $root "src-tauri\tauri.conf.json"
     $pubkey = (Get-Content $tauriConfPath -Raw -Encoding utf8 | ConvertFrom-Json).plugins.updater.pubkey
     if (-not $pubkey) { Fail "client\pc\src-tauri\tauri.conf.json 缺少 plugins.updater.pubkey" }
     $expectedId = Get-MinisignKeyIdHex $pubkey "client\pc\src-tauri\tauri.conf.json 的 updater 公钥（veyl-cli）"
-    $actualId = Get-MinisignKeyIdHex $signature "release 资产 $sigName"
+    $actualId = Get-MinisignKeyIdHex $signature "release 资产 $assetSigName"
     if ($actualId -cne $expectedId) {
-        Fail "updater 签名与 veyl-cli 配置的公钥不匹配：$sigName 的 key id 是 $actualId，client\pc\src-tauri\tauri.conf.json 里是 $expectedId（可能上传了别的私钥签的包）"
+        Fail "updater 签名与 veyl-cli 配置的公钥不匹配：$assetSigName 的 key id 是 $actualId，client\pc\src-tauri\tauri.conf.json 里是 $expectedId（可能上传了别的私钥签的包）"
     }
     return $signature
 }
@@ -173,8 +183,9 @@ function Assert-ReleasePublished {
 # 生成 Tauri updater 清单（cloudflare\edge\public\updates\veyl-cli\latest.json，部署后
 # 对应 https://veyl.dessage.xyz/updates/veyl-cli/latest.json）。
 # fail-closed：本地 zip / exe / sig / release notes 任一缺失、release 上取不到 .sig、
-# 或 key id 与配置公钥不匹配，都直接失败且不写清单。草稿资产匿名不可下载，所以只在
-# 已公开的流程里调用（调用前先 Assert-ReleasePublished）。
+# 或 key id 与配置公钥不匹配，都直接失败且不写清单。macOS 的 tar.gz 存在但对应 .sig
+# 缺失/格式坏/key id 不符同样失败。草稿资产匿名不可下载，所以只在已公开的流程里调用
+# （调用前先 Assert-ReleasePublished）。
 function Write-UpdateManifest {
     $exePath = Join-Path $packages $exeName
     $zipPath = Join-Path $packages $zipName
@@ -185,33 +196,69 @@ function Write-UpdateManifest {
     }
 
     # 签名以 release 上真实上传的 .sig 为准（本地副本只用于上传前检查），并核对 key id。
-    $signature = Get-ReleaseSignature
+    $assetList = Get-ReleaseAssetList
+    $signature = Get-ReleaseSignature $sigName $assetList
     $notes = (Get-Content $notesPath -Raw -Encoding utf8).Replace([string][char]0xFEFF, "")
     $url = "https://github.com/aiwithblockchain/veyl/releases/download/$tag/$exeName"
+
+    $platforms = [ordered]@{}
+    $platforms."windows-x86_64" = [ordered]@{
+        signature = $signature
+        url       = $url
+    }
+
+    # macOS 自动更新包由 Mac 侧 release-dmg.sh 构建并 gh release upload 上传：
+    # 两个 tar.gz 都不存在（mac 尚未发布）时合法地只写 windows 条目；存在即
+    # fail-closed——对应 .sig 缺失、格式非 dW50、key id 不匹配都会让本脚本失败。
+    $macTars = @(
+        @{ Platform = "darwin-aarch64"; TarName = "veyl-cli_${version}_aarch64.app.tar.gz" },
+        @{ Platform = "darwin-x86_64"; TarName = "veyl-cli_${version}_x64.app.tar.gz" }
+    )
+    foreach ($mac in $macTars) {
+        $tarAsset = $assetList | Where-Object { $_.name -ceq $mac.TarName } | Select-Object -First 1
+        if (-not $tarAsset) { continue }
+        $macSignature = Get-ReleaseSignature "$($mac.TarName).sig" $assetList
+        $platforms[$mac.Platform] = [ordered]@{
+            signature = $macSignature
+            url       = "https://github.com/aiwithblockchain/veyl/releases/download/$tag/$($mac.TarName)"
+        }
+    }
 
     $manifest = [ordered]@{
         version   = $version
         notes     = $notes
         pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        platforms = [ordered]@{
-            "windows-x86_64" = [ordered]@{
-                signature = $signature
-                url       = $url
-            }
-        }
+        platforms = $platforms
     }
 
-    # 幂等：同版本同内容（version/notes/签名/URL）重复执行不重写文件，保留原 pub_date，
-    # 避免重复发布在仓库里留下无意义的 git diff。
+    # 幂等：同版本同内容（version/notes/各平台签名/URL）重复执行不重写文件，保留原
+    # pub_date，避免重复发布在仓库里留下无意义的 git diff；平台集合也必须一致，
+    # 旧清单里多出的平台视为变化（例如本次 mac 资产没发布）。
     if (Test-Path $manifestPath) {
         $existing = $null
         # 显式 UTF8：清单是无 BOM UTF-8，PS 5.1 的 Get-Content 默认按 ANSI 解码会成乱码。
         try { $existing = Get-Content $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json } catch { }
-        if ($existing -and $existing.version -ceq $version -and $existing.notes -ceq $notes -and
-            ($existing.platforms.'windows-x86_64'.signature -ceq $signature) -and
-            ($existing.platforms.'windows-x86_64'.url -ceq $url)) {
-            Write-Host "  更新清单无变化：$manifestPath"
-            return
+        if ($existing -and $existing.version -ceq $version -and $existing.notes -ceq $notes) {
+            $unchanged = $true
+            foreach ($key in @($platforms.Keys)) {
+                $newEntry = $platforms[$key]
+                $oldEntry = $existing.platforms.$key
+                if ($null -eq $oldEntry -or
+                    $oldEntry.signature -cne $newEntry.signature -or
+                    $oldEntry.url -cne $newEntry.url) {
+                    $unchanged = $false
+                    break
+                }
+            }
+            if ($unchanged) {
+                foreach ($oldKey in @($existing.platforms.PSObject.Properties.Name)) {
+                    if (-not $platforms.Contains($oldKey)) { $unchanged = $false; break }
+                }
+            }
+            if ($unchanged) {
+                Write-Host "  更新清单无变化：$manifestPath"
+                return
+            }
         }
     }
 
@@ -328,7 +375,7 @@ veyl-cli {0}（Windows 轻量客户端，未签名构建）。
 - 本版本未做代码签名，Windows SmartScreen 可能提示「未知发布者」；请先核对 SHA-256，再选择「仍要运行」。
 - 卸载通过 Windows「应用」进行，会请求一次管理员权限，并同时清理后台服务与 `%ProgramData%\veyl-cli` 数据目录。
 - 本版本起支持自动更新：应用内会检查、下载并安装新版本；也可以从官网或 GitHub Releases 手动下载覆盖安装。
-- macOS 版本暂未发布。
+- macOS 版通过应用内自动更新分发。
 '@
 $notes = $notesTemplate -f $version
 Set-Content -Path (Join-Path $packages $notesName) -Value $notes -Encoding utf8
