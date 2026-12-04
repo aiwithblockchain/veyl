@@ -4,7 +4,7 @@
 > 日期：2026-11-30（2026-12-04 同步契约版本与文档引用）
 > 范围：配置、节点、问题、布局，以及它们与 `secrets.enc`、种子缓存的关系
 > 依据：`docs/design/config-connection/design.md`「全局单配置」、`docs/design/nodes/design.md`「数据模型」、`docs/issue-management.md`「问题记录」
-> 状态：已定稿
+> 状态：已同步至模块文档（2026-12-04），未单独评审
 
 ---
 
