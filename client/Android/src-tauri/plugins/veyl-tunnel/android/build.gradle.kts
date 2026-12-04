@@ -11,6 +11,8 @@ android {
 
     defaultConfig {
         minSdk = 24
+        // libbox 是 gomobile/JNI，R8 需要按名保留；消费方（app）release 构建会自动合并。
+        consumerProguardFiles("proguard-rules.pro")
     }
 
     compileOptions {

@@ -1,7 +1,7 @@
 # Veyl 用户分层与需求层级
 
 > 建立：2026-11-03，产品负责人口述，项目经理记录。
-> 关联：`docs/phase-1-5-requirements.md` §8.6、`docs/user-flows.md`
+> 关联：`docs/design/config-connection/requirements.md`、`docs/design/nodes/requirements.md`
 
 ---
 
@@ -44,7 +44,7 @@
 | APP 也要 | 不会配 APP 的 proxy | 二级 |
 | APP 也要 | 会配 | 三级 |
 
-两条线判定为三级之后，后面问完全相同的内容。详见 `docs/user-flows.md` §2.2。
+两条线判定为三级之后，后面问完全相同的内容。详见 `docs/design/config-connection/flows.md`「连接」。
 
 问能力时**一级线不出现 TUN / proxy 这类词**——问他能做什么，不是他知道什么。
 
@@ -123,6 +123,6 @@ Veyl 在这条链路上承担的是**引导与校验**，不是代替用户操�
 ## 5. 待确认
 
 1. ~~**TUN 何时开**~~：已定。二级用户默认 TUN 不问；三级用户在第一问（怎么接管）自己选 TUN 还是 proxy。（2026-11-17 改：默认接管方式改为 Proxy 模式，TUN 一律由用户显式选择。）
-2. **TUN 与现有路线冲突**：`docs/phase-1-5-requirements.md` §3.2 明确「不做 TUN」。需要正式改路线，并评估 macOS 网络扩展的管理员授权与回滚。
+2. **TUN 与早期路线冲突（已解决）**：早期需求明确「不做 TUN」；当前 TUN 已实现，见 `docs/design/platform-runtime/requirements.md`「范围」，管理员授权与回滚见同模块 `design.md`「macOS TUN」。
 3. **四级的具体实现方案**（产品负责人后续给出）：包括引导到哪些站点、智能合约与收款的具体形态。
 4. ~~**一级用户是否也属于二级需求用户**~~：已处理。一级线第二问把「只用浏览器但其实懂」的人捞成三级；不懂的人保持一级，之后真要用 APP 再升级。类型是入口判定，不是终身标签。

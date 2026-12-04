@@ -1,10 +1,10 @@
 # 数据模型
 
-> 版本：`12`（对应契约 `commands.md` 2.103.0 / `events.md` 2.32.0 / `tools.md` 3.62.0 / `runtime.md` 2.8.0）
-> 日期：2026-11-30
+> 版本：`12`（对应契约 `commands.md` 2.118.0 / `events.md` 2.32.0 / `tools.md` 3.62.0 / `runtime.md` 2.8.0）
+> 日期：2026-11-30（2026-12-04 同步契约版本与文档引用）
 > 范围：配置、节点、问题、布局，以及它们与 `secrets.enc`、种子缓存的关系
-> 依据：`docs/configs-and-nav.md` §3、§8，`docs/config-execution.md` §6–§10，`docs/issue-management.md` §3、`docs/center-panel.md` §3
-> 状态：待 PM 审核（批 0）
+> 依据：`docs/design/config-connection/design.md`「全局单配置」、`docs/design/nodes/design.md`「数据模型」、`docs/issue-management.md`「问题记录」
+> 状态：已同步至模块文档（2026-12-04），未单独评审
 
 ---
 
@@ -198,7 +198,7 @@ CREATE TABLE layout (
   - `layout` 没有行 → 还没编排过，UI 按本地规则渲染（固定骨架之外不插块）。
   - 因此 `config_detail.layout` 为 `null` 时才表示「还没编排」，不要用空数组表达同一件事。
 - **本地规则插入的 `issue_card` 不写这张表**：故障卡是叠加渲染，不是布局的一部分。这样 AI 编排不会被故障覆盖，故障消失后布局也自动恢复原样。
-- 没有 AI 的用户（`docs/center-panel.md` §5）不会产生行；缺行是正常状态。
+- 没有 AI 的用户（`docs/design/config-connection/design.md`「中间控制台与布局」）不会产生行；缺行是正常状态。
 
 ### 3.5 `issues` — 问题记录
 
@@ -461,7 +461,7 @@ CREATE TABLE subscriptions (
 ```
 
 - `content_hash` 的计算对象是**规范化节点集**而不是原始响应体：解析结果按**全序** `(server, port, method, name, password)` 排序（同一 endpoint 在订阅里重复出现、只有名称或密码不同时，只用前三个字段排不出确定顺序，服务商调整顺序就会被误判成更新），每个节点拼一行 `server \x1f port \x1f method \x1f password \x1f name`，再整体 sha256；顺序调整不算更新，改名或改密码算更新。
-- `last_result` 五态见 `docs/design/subscriptions-1a-contract.md` §2.5；`last_checked_at` 每次尝试都更新，`last_success_at` 只在 `updated` / `unchanged` 时更新。
+- `last_result` 五态见 `docs/design/nodes/design.md`「订阅」；`last_checked_at` 每次尝试都更新，`last_success_at` 只在 `updated` / `unchanged` 时更新。
 - 同一订阅同时只允许一个刷新（手动与定时共用 in-flight 标记）。
 - 订阅 URL 解不开（`secrets.enc` 丢失）→ `last_result = invalid`、`last_reason = secret_unavailable`，不联网、不动节点。
 

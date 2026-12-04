@@ -23,6 +23,13 @@ object TunnelRuntime {
     private const val TAG = "VeylTunnel"
     private const val START_TIMEOUT_MS = 55_000L
 
+    /**
+     * 系统授权弹窗的兜底：长时间停在弹窗上时别让 CONNECTING 卡死后续重试。
+     * 比命令 / await 的 60 s 略短（留 5 s 余量）：让 Kotlin 先收敛到失败，避免 core 先超时
+     * 返回后机器再推一条「授权超时」把错误文案覆盖掉。
+     */
+    private const val CONSENT_TIMEOUT_MS = 55_000L
+
     private val machine = TunnelStateMachine { status ->
         Log.i(TAG, "status: ${status.toJson()}")
         statusListener?.invoke(status)
@@ -61,6 +68,47 @@ object TunnelRuntime {
 
     private fun cancelStartTimeout() {
         mainHandler.removeCallbacks(startTimeout)
+    }
+
+    /** 授权弹窗兜底：到期仍是 requesting_permission 就按失败收敛，避免卡住重试。 */
+    private val consentTimeout = Runnable {
+        abortWithError(
+            TunnelErrorInfo(
+                code = "TUNNEL_START_TIMEOUT",
+                message = "VPN 授权超时（55 秒）",
+                hint = "重新连接；系统授权弹窗长时间未操作会按取消处理。",
+            ),
+            ConnectionState.CONNECTING,
+        )
+    }
+
+    private fun armConsentTimeout() {
+        mainHandler.removeCallbacks(consentTimeout)
+        mainHandler.postDelayed(consentTimeout, CONSENT_TIMEOUT_MS)
+    }
+
+    private fun cancelConsentTimeout() {
+        mainHandler.removeCallbacks(consentTimeout)
+    }
+
+    /**
+     * 授权通过后放行一次 VpnService 启动。
+     *
+     * 不能像以前那样回 IDLE：那样会在「等待授权 → 启动」之间闪一下未连接。现在保持
+     * CONNECTING/starting_service，只把「这一次 start 可以放行」记成标志，由服务守卫消费。
+     */
+    @Volatile
+    private var startApproved = false
+
+    /** 服务守卫调用：仅当处于 starting_service 且带放行标志时返回 true，并清除标志。 */
+    @Synchronized
+    fun consumeStartApproved(): Boolean {
+        val current = machine.status
+        val approved = startApproved &&
+            current.state == ConnectionState.CONNECTING &&
+            current.substate == TunnelSubstate.STARTING_SERVICE
+        startApproved = false
+        return approved
     }
 
     private var commandServer: CommandServer? = null
@@ -129,6 +177,8 @@ object TunnelRuntime {
             } else {
                 // 在锁内迁移到 CONNECTED，避免与并发 stop 的 DISCONNECTING/IDLE 互相覆盖。
                 machine.connected()
+                // 同一把锁内接 command client：与 stop 的 close 串行，避免竞态与 client 泄漏。
+                CommandBridge.connect()
                 false
             }
         }
@@ -152,6 +202,8 @@ object TunnelRuntime {
         check(commandServer == null) { "veyl-tunnel: 隧道已在运行" }
         stopRequested = false
         failedAbort = false
+        // 放行标志只服务于守卫那一次；进入真正的启动流程后不再保留。
+        startApproved = false
         startInFlight = true
         stopCallback = onStopRequested
         machine.connecting(TunnelSubstate.STARTING_SERVICE, profileId)
@@ -182,6 +234,8 @@ object TunnelRuntime {
         val server = synchronized(this) {
             stopCallback = null
             closeTunLocked()
+            // 与 start 的 connect 同一把锁：先关 client 再关 command server。
+            CommandBridge.close()
             if (startInFlight) {
                 Log.i(TAG, "stop requested while start in flight, start thread will clean up")
                 return
@@ -204,6 +258,9 @@ object TunnelRuntime {
     @Synchronized
     fun beginStop() {
         stopRequested = true
+        // 停止优先：授权没走完就放弃放行，避免迟到的 start 在 DISCONNECTING 后又被接住。
+        startApproved = false
+        cancelConsentTimeout()
         if (machine.status.state != ConnectionState.DISCONNECTING) {
             machine.disconnecting()
         }
@@ -211,27 +268,33 @@ object TunnelRuntime {
 
     /**
      * 拉起系统 VPN 授权弹窗前调用：进入 connecting/requesting_permission，让 UI 显示
-     * 「等待系统授权」。复用进程级启动看门狗——弹窗被系统吞掉或 Activity 重建时，
-     * 55 s 后由 [abortWithError] 收敛到 FAILED，而不是永远停在 CONNECTING。
+     * 「等待系统授权」。弹窗期间不跑 55 s 启动看门狗（用户操作时长不可控），改用
+     * [consentTimeout] 兜底；真正的启动看门狗从 [permissionGranted] 开始计时。
      */
     @Synchronized
     fun requestPermission(profileId: String?) {
         Log.i(TAG, "requesting VPN permission, profile=$profileId")
+        cancelStartTimeout()
+        startApproved = false
         machine.connecting(TunnelSubstate.REQUESTING_PERMISSION, profileId)
-        armStartTimeout()
+        armConsentTimeout()
     }
 
     /**
-     * 授权被取消（用户拒绝 / 启动参数丢失 / 拉起弹窗失败）时收敛回 IDLE。
-     * 只在仍处于「等待授权」时生效；看门狗已置 FAILED 时不覆盖，保留超时错误。
+     * 授权被取消（用户拒绝 / 启动参数丢失 / 拉起弹窗或 VpnService 失败）时收敛回 IDLE。
+     * 只在仍处于「等待授权」，或「已放行但服务还没接手」时生效；看门狗已置 FAILED 时不覆盖。
      */
     @Synchronized
     fun permissionAborted(reason: String) {
         val current = machine.status
-        if (current.state == ConnectionState.CONNECTING &&
+        val waitingConsent = current.state == ConnectionState.CONNECTING &&
             current.substate == TunnelSubstate.REQUESTING_PERMISSION
-        ) {
+        val waitingService = current.state == ConnectionState.CONNECTING &&
+            current.substate == TunnelSubstate.STARTING_SERVICE && startApproved
+        if (waitingConsent || waitingService) {
+            cancelConsentTimeout()
             cancelStartTimeout()
+            startApproved = false
             machine.idle()
             Log.i(TAG, "permission aborted: $reason")
         } else {
@@ -243,10 +306,11 @@ object TunnelRuntime {
     }
 
     /**
-     * 授权通过、即将拉起 VpnService 时调用：把 requesting_permission 收敛回 IDLE。
+     * 授权通过、即将拉起 VpnService 时调用：留在 CONNECTING，但把子状态推进到
+     * starting_service 并置放行标志，由 [VeylVpnService] 的守卫消费（否则它看到
+     * CONNECTING 会直接返回，prepareStart 永远不执行）。
      *
-     * 必须先行，否则 VeylVpnService.startTunnel 的「连接中」守卫会看到 CONNECTING 直接返回，
-     * prepareStart 永远不执行，全新安装/撤销权限后的首次连接必失败。
+     * 55 s 启动看门狗从这里开始计时，覆盖「服务未按预期接手」的窗口；prepareStart 会重置它。
      * 看门狗已置 FAILED 时是 no-op：服务守卫对 FAILED 放行，prepareStart 会重置后正常起。
      */
     @Synchronized
@@ -255,9 +319,11 @@ object TunnelRuntime {
         if (current.state == ConnectionState.CONNECTING &&
             current.substate == TunnelSubstate.REQUESTING_PERMISSION
         ) {
-            cancelStartTimeout()
-            machine.idle()
-            Log.i(TAG, "permission granted, hand over to VpnService")
+            cancelConsentTimeout()
+            machine.connecting(TunnelSubstate.STARTING_SERVICE, current.profileId)
+            startApproved = true
+            armStartTimeout()
+            Log.i(TAG, "permission granted, handing over to VpnService")
         }
     }
 
@@ -271,6 +337,8 @@ object TunnelRuntime {
     fun abortWithError(error: TunnelErrorInfo, expected: ConnectionState? = null) {
         val server = synchronized(this) {
             cancelStartTimeout()
+            cancelConsentTimeout()
+            startApproved = false
             val currentState = machine.status.state
             val applicable = when (expected) {
                 null -> currentState != ConnectionState.FAILED
@@ -291,6 +359,7 @@ object TunnelRuntime {
             startInFlight = false
             failedAbort = true
             closeTunLocked()
+            CommandBridge.close()
             val current = commandServer
             commandServer = null
             current
@@ -306,6 +375,8 @@ object TunnelRuntime {
     /** Service 销毁时清资源，但保留 FAILED 终态（撤销/超时要能在销毁后被读到）。 */
     @Synchronized
     fun shutdown() {
+        cancelConsentTimeout()
+        startApproved = false
         // start 仍可能在飞：保留进程级启动看门狗，让状态最终收敛；否则取消。
         if (!startInFlight) {
             cancelStartTimeout()
@@ -317,6 +388,7 @@ object TunnelRuntime {
             Log.i(TAG, "shutdown while start in flight, start thread will clean up")
             return
         }
+        CommandBridge.close()
         val server = commandServer
         commandServer = null
         stopCallback = null

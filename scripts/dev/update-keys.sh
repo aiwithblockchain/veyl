@@ -9,7 +9,7 @@
 #       用该私钥签 payload.json，输出清单信封。
 #
 # **私钥永不进仓库、日志或模型上下文。** 仓库里只放公钥；
-# CI 用 secret 注入同名环境变量（见 docs/build-and-release.md §4.7）。
+# CI 用 secret 注入同名环境变量（见 docs/design/platform-runtime/design.md「构建与发布」）。
 #
 # 生成的 envelope 可放到测试服务器上，或用 `python3 -m http.server` 配合
 # 修改过的 MANIFEST_URL 做联调——正式构建的地址固定为

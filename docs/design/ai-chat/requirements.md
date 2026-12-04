@@ -4,7 +4,7 @@
 > `Composer.tsx`、`ToolCallCard.tsx`、`toolDisplay.ts`、`AskQuestionCard.tsx`、`AssistantOverlay.tsx`；
 > `src/agent/{bridge,protocol}.ts`、`src/state/chatStore.ts`；
 > Host：`src-tauri/src/llm.rs`、`src-tauri/src/claurst_session/{mod,prompts,layout,provider}.rs`、`src-tauri/src/tools/*`；
-> 契约：`tools.md 3.61.0`、`commands.md 2.117.0`（§7.25–7.26、§8）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
+> 契约：`tools.md 3.62.0`、`commands.md 2.118.0`（§7.25–7.26、§8）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
 
 本文只写当前真实行为。块词汇表与中间控制台归 `../config-connection/design.md`「中间控制台与布局」；本文只写 AI 侧协议。
 

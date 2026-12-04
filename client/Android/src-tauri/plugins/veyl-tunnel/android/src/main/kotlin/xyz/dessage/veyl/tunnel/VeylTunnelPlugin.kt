@@ -1,7 +1,12 @@
 package xyz.dessage.veyl.tunnel
 
+import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
@@ -13,7 +18,7 @@ import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
-import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 @InvokeArg
 class TunnelStartArgs {
@@ -34,21 +39,38 @@ class SecretsAccountArgs {
     lateinit var account: String
 }
 
+@InvokeArg
+class SelectOutboundArgs {
+    var group: String = ""
+    var outbound: String = ""
+}
+
+@InvokeArg
+class SpeedTestArgs {
+    var tags: List<String> = emptyList()
+}
+
+@InvokeArg
+class SpeedSnapshotArgs {
+    var profileId: String = ""
+}
+
 @TauriPlugin
 class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
     companion object {
         private const val TAG = "VeylTunnelPlugin"
         private const val START_AWAIT_MS = 60_000L
         private const val STOP_AWAIT_MS = 12_000L
+        private const val NOTIFICATION_PERMISSION_CODE = 7301
+
+        /** 进程级：Activity 重建后不再重复弹通知权限。 */
+        private val notificationPermissionRequested = AtomicBoolean(false)
     }
 
     private val secrets by lazy { KeystoreSecrets(activity.applicationContext) }
 
     private var statusSender: StatusChannelSender? = null
     private var pendingStartArgs: TunnelStartArgs? = null
-
-    /** A1-8 用它推测速快照；现在只保存引用。 */
-    private var speedChannel: Channel? = null
 
     @Command
     fun ping(invoke: Invoke) {
@@ -77,7 +99,8 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
 
         val sender = StatusChannelSender(args.statusChannel)
         statusSender = sender
-        speedChannel = args.speedChannel
+        CommandBridge.profileId = args.profileId
+        CommandBridge.speedChannel = args.speedChannel
         // 监听器只做非阻塞投递，不回调 TunnelRuntime。
         TunnelRuntime.statusListener = { status -> sender.post(status) }
         sender.post(TunnelRuntime.status)
@@ -147,9 +170,10 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
             timeoutCode = "TUNNEL_STOP_TIMEOUT",
             baseline = baseline,
             onDone = {
-                // 别让 A0 调试入口继续往已停止的 Channel 里发状态。
+                // 停止后不再往旧 Channel 发状态或测速快照。
                 TunnelRuntime.statusListener = null
                 statusSender = null
+                CommandBridge.speedChannel = null
             },
         )
     }
@@ -196,101 +220,144 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         runCatching { secrets.delete(args.account) }
-            .onSuccess { invoke.resolveObject("ok") }
+            .onSuccess {
+                // 删的正好是已持久化的 always-on 配置所属 profile 时，一并清掉密文副本。
+                TunnelConfigStore.clearIfProfile(activity.applicationContext, args.account)
+                invoke.resolveObject("ok")
+            }
             .onFailure { invoke.reject("删除密钥失败：${it.message}", "SECRET_FAILED") }
     }
 
     @Command
     fun selectOutbound(invoke: Invoke) {
-        // A1-8 接入 libbox command client 后实现。
-        invoke.reject("not_ready: selectOutbound 将在 A1-8 接入", "not_ready")
+        val args = try {
+            invoke.parseArgs(SelectOutboundArgs::class.java)
+        } catch (t: Throwable) {
+            invoke.reject("参数解析失败：${t.message}", "invalid_argument")
+            return
+        }
+        val error = CommandBridge.selectOutbound(args.group, args.outbound)
+        val result = JSObject()
+        if (error == null) {
+            result.put("ok", true)
+        } else {
+            result.put("ok", false)
+            result.put("error", error)
+        }
+        invoke.resolve(result)
     }
 
     @Command
     fun speedTest(invoke: Invoke) {
-        // A1-8 接入 libbox command client 后实现。
-        invoke.reject("urltest_failed: speedTest 将在 A1-8 接入", "urltest_failed")
+        val args = try {
+            invoke.parseArgs(SpeedTestArgs::class.java)
+        } catch (t: Throwable) {
+            invoke.reject("参数解析失败：${t.message}", "invalid_argument")
+            return
+        }
+        val results = try {
+            CommandBridge.speedTest(activity.applicationContext, args.tags)
+        } catch (t: Throwable) {
+            Log.e(TAG, "speedTest failed", t)
+            invoke.reject("urltest_failed: ${t.message}", "urltest_failed")
+            return
+        }
+        if (results == null) {
+            invoke.reject("not_ready: 隧道未运行", "not_ready")
+            return
+        }
+        val result = JSObject()
+        result.put("results", results)
+        invoke.resolve(result)
     }
 
     @Command
     fun speedSnapshot(invoke: Invoke) {
-        // 还没有落盘的测速快照；返回 null 让 core 视为无缓存。
-        invoke.resolve()
-    }
-
-    // ---------- A0 调试入口（A1-5 后删除） ----------
-
-    @Command
-    fun devStart(invoke: Invoke) {
-        val context = activity.applicationContext
-        val profile = File(context.filesDir, VeylVpnService.DEV_PROFILE_NAME)
-        if (!profile.isFile) {
-            invoke.reject(
-                "缺少 ${VeylVpnService.DEV_PROFILE_NAME}：先把配置推送到 files/${VeylVpnService.DEV_PROFILE_NAME}",
-                "NO_PROFILE",
-            )
-            return
-        }
-
-        val consent = try {
-            VpnService.prepare(context)
+        val args = try {
+            invoke.parseArgs(SpeedSnapshotArgs::class.java)
         } catch (t: Throwable) {
-            invoke.reject("VPN 权限检查失败：${t.message}", "VPN_PREPARE")
+            invoke.reject("参数解析失败：${t.message}", "invalid_argument")
             return
         }
-        if (consent != null) {
-            startActivityForResult(invoke, consent, "onVpnPermissionResult")
-            return
-        }
-        startDevTunnel(invoke)
-    }
-
-    @ActivityCallback
-    fun onVpnPermissionResult(invoke: Invoke, result: ActivityResult) {
-        if (result.resultCode == Activity.RESULT_OK) {
-            startDevTunnel(invoke)
+        val snapshot = CommandBridge.snapshot(activity.applicationContext, args.profileId)
+        if (snapshot == null) {
+            invoke.resolve()
         } else {
-            invoke.reject("VPN 授权被拒绝", "VPN_PERMISSION_DENIED")
+            invoke.resolve(JSObject(snapshot.toString()))
         }
     }
 
-    @Command
-    fun devStop(invoke: Invoke) {
-        val context = activity.applicationContext
-        try {
-            context.startService(VeylVpnService.stopIntent(context))
-            invoke.resolveObject("stopping")
-        } catch (t: Throwable) {
-            Log.e(TAG, "devStop failed", t)
-            invoke.reject("停止隧道失败：${t.message}", "STOP_FAILED")
-        }
-    }
+    // ---------- A1-6b 通知权限（设置页用） ----------
 
-    /** 供 A0 调试卡轮询；A1-5 删除。 */
     @Command
-    fun devStatus(invoke: Invoke) {
-        val status = TunnelRuntime.status
-        val legacy = when (status.state) {
-            ConnectionState.CONNECTING -> "STARTING"
-            ConnectionState.CONNECTED -> "RUNNING"
-            ConnectionState.DISCONNECTING -> "STOPPING"
-            ConnectionState.FAILED -> "FAILED"
-            ConnectionState.IDLE -> "IDLE"
+    fun notificationPermission(invoke: Invoke) {
+        val status = when {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> "unsupported"
+            ContextCompat.checkSelfPermission(
+                activity.applicationContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED -> "granted"
+            else -> "denied"
         }
         val result = JSObject()
-        result.put("state", legacy)
-        result.put("wireState", status.state.wire)
-        result.put("substate", status.substate?.wire ?: "")
-        result.put("lastError", status.error?.message ?: "")
+        result.put("status", status)
         invoke.resolve(result)
+    }
+
+    @Command
+    fun openNotificationSettings(invoke: Invoke) {
+        val context = activity.applicationContext
+        try {
+            // 从 applicationContext 启动 Activity 必须带 NEW_TASK。
+            context.startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            invoke.resolve()
+        } catch (t: Throwable) {
+            Log.e(TAG, "open notification settings failed", t)
+            invoke.reject("无法打开系统通知设置：${t.message}", "SETTINGS_UNAVAILABLE")
+        }
     }
 
     // ---------- internals ----------
 
+    /**
+     * Android 13+ 首次连接时请求 POST_NOTIFICATIONS（每进程一次）。
+     * 不看回调：设置页重新可见时会重读状态。
+     */
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            activity.applicationContext,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return
+        if (!notificationPermissionRequested.compareAndSet(false, true)) return
+        activity.runOnUiThread {
+            try {
+                activity.requestPermissions(
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    NOTIFICATION_PERMISSION_CODE,
+                )
+            } catch (t: Throwable) {
+                Log.e(TAG, "request notification permission failed", t)
+            }
+        }
+    }
+
     private fun beginTunnelStart(invoke: Invoke, args: TunnelStartArgs) {
         val context = activity.applicationContext
-        // 先在状态机侧收敛：requesting_permission 还挂着时，VpnService 的守卫会拒绝启动。
+        // 授权弹窗回来时把状态推进一步：requesting_permission → starting_service，并置放行
+        // 标志，由 VpnService 的守卫消费后启动。consent 为 null（无需弹窗）时这里是 no-op，
+        // 服务守卫对 IDLE/FAILED 直接放行，prepareStart 再置 starting_service。
         TunnelRuntime.permissionGranted()
+        // VPN 授权已通过，此时再请通知权限，用户连续两次授权符合预期。
+        ensureNotificationPermission()
+        // always-on：系统之后可能在无 Activity / core 的进程里拉起服务，配置只能从密文恢复。
+        // 写入失败只记日志，不阻断本次连接；断开时保留，供下次系统拉起。
+        TunnelConfigStore.save(activity.applicationContext, args.config, args.profileId)
         // 启动前的基线：Service 的 prepareStart 还没跑，当前可能还是上一次的 FAILED。
         val baseline = TunnelRuntime.status.updatedAt
         try {
@@ -300,7 +367,17 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
             )
         } catch (t: Throwable) {
             Log.e(TAG, "tunnelStart failed", t)
-            invoke.reject("启动隧道失败：${t.message}", "TUNNEL_START_FAILED")
+            val detail = t.message ?: t.javaClass.simpleName
+            // 服务根本没起来：立即收敛到 FAILED（并清 startApproved 与 consent 计时），
+            // 否则会停在 CONNECTING(starting_service) 直到 55 s 看门狗，期间重试被判 invalid_state。
+            TunnelRuntime.abortWithError(
+                TunnelErrorInfo(
+                    code = "TUNNEL_START_FAILED",
+                    message = "拉起 VPN 服务失败：$detail",
+                    hint = "重试；反复失败时重启 App。",
+                ),
+            )
+            invoke.reject("启动隧道失败：$detail", "TUNNEL_START_FAILED")
             return
         }
         awaitState(
@@ -311,17 +388,6 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
             timeoutCode = "TUNNEL_START_TIMEOUT",
             baseline = baseline,
         )
-    }
-
-    private fun startDevTunnel(invoke: Invoke) {
-        val context = activity.applicationContext
-        try {
-            ContextCompat.startForegroundService(context, VeylVpnService.startIntent(context))
-            invoke.resolveObject("starting")
-        } catch (t: Throwable) {
-            Log.e(TAG, "devStart failed", t)
-            invoke.reject("启动隧道失败：${t.message}", "START_FAILED")
-        }
     }
 
     /**

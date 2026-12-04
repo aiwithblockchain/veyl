@@ -1,6 +1,6 @@
 //! 自动升级的磁盘持久化：安装包、待安装标记与上次安装失败的版本。
 //!
-//! 布局（`docs/design/app-auto-update.md` §4.3.1）：
+//! 布局（`docs/design/platform-runtime/design.md`「App 自动升级」）：
 //!
 //! ```text
 //! <app_data>/updates/update-<version>-<target>.bin

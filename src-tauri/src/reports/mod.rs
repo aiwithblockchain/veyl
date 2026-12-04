@@ -1,6 +1,6 @@
 //! 问题报告：本地生成材料、脱敏、落盘与两个动作命令。
 //!
-//! 设计见 `docs/design/issue-report.md`；工具契约 `tools.md` §4.46、
+//! 设计见 `docs/design/settings/design.md`「高级分区」；工具契约 `tools.md` §4.46、
 //! 命令契约 `commands.md` §7.12。这里只做文件与文本，不碰网络、不改配置。
 
 pub mod redact;

@@ -146,3 +146,16 @@ pub async fn connection_speeds(
     let service = state.service.clone();
     Ok(service.connection_speeds(&profile_id).await)
 }
+
+/// 通知权限状态：`{"status": "unsupported" | "granted" | "denied"}`；
+/// 读取失败时前端落 `unknown`（本命令不返回它）。
+#[tauri::command]
+pub fn notification_permission(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri_plugin_veyl_tunnel::debug_call(&app, "notificationPermission", ())
+}
+
+/// 打开系统里本 App 的通知设置页。
+#[tauri::command]
+pub fn open_notification_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri_plugin_veyl_tunnel::debug_call(&app, "openNotificationSettings", ())
+}

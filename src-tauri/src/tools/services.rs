@@ -2,7 +2,7 @@
 //!
 //! 工具只依赖这里的 trait，不直接碰 runtime / config / proxy / catalog 模块。
 //! 返回结构遵循 `docs/contracts/tools.md` §4；配置模型见
-//! `docs/configs-and-nav.md` §3。
+//! `docs/design/config-connection/design.md`「全局单配置」。
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -7334,7 +7334,7 @@ impl VpnToolServices for WiredServices {
         Ok(result)
     }
 
-    /// UI：编辑自定义节点（`docs/design/node-edit.md`）。
+    /// UI：编辑自定义节点（`docs/design/nodes/design.md`「编辑、移除与墓碑」）。
     ///
     /// `url` 只允许改名；`owned` / `seed` 不受理。改的是正在跑的节点就先断开；
     /// 改的是连接中配置里的其它节点就重建运行配置。`source_key` 与 `id` 始终不变。
@@ -10827,7 +10827,7 @@ impl WiredServices {
     ///
     /// 失败一律是权限问题，只回 `helper_missing` / `helper_install_failed` /
     /// `tun_denied` / `tun_start_failed`，**不降级成系统代理**
-    /// （`docs/tun-mode.md` §8）。
+    /// （`docs/design/platform-runtime/design.md`「失败路径」）。
     #[allow(clippy::too_many_arguments)]
     async fn start_tun_connection(
         &self,
@@ -10973,7 +10973,7 @@ impl WiredServices {
                 svc_error_with_details("PRECONDITION_FAILED", message, json!({ "reason": reason }))
             })?;
 
-        // TUN 不设系统代理：接管靠路由表（`docs/config-execution.md` §2 第 4 步）。
+        // TUN 不设系统代理：接管靠路由表（`docs/design/config-connection/design.md`「运行时状态机」第 4 步）。
         // 之前若在 proxy 模式，这里要把残留的系统代理撤掉，否则两层同时生效。
         self.restore_system_proxy()?;
         self.manager.set_system_proxy_enabled(false).await;

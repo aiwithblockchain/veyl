@@ -2,4 +2,4 @@
 
 [default]
 description = "Default permissions for the veyl-tunnel plugin."
-permissions = ["allow-ping", "allow-dev-start", "allow-dev-stop", "allow-dev-status"]
+permissions = ["allow-ping"]

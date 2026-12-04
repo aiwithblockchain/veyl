@@ -5,7 +5,7 @@
 //   node scripts/runtime/fetch-runtime.mjs
 //
 // 为什么需要这一步：TUN 的特权 helper **只执行随包分发的那一份**。
-// 用户目录里、从网上下载的二进制以 root 执行，是提权漏洞（见 docs/tun-privilege.md §1）。
+// 用户目录里、从网上下载的二进制以 root 执行，是提权漏洞（见 docs/design/platform-runtime/design.md「组件与信任边界」）。
 //
 // 下载为什么不直接走 github.com：部分网络下 github.com 不可达，但
 // api.github.com 与 release-assets.githubusercontent.com 可达。这里先从
@@ -50,7 +50,7 @@ const ASSET_CONNECT_TIMEOUT_MS = 15_000;
 const ASSET_IDLE_TIMEOUT_MS = 60_000;
 
 // Wintun 的官方预编译 DLL。**不要自己从源码编译再分发**：源码是 GPL-2.0，
-// 官方 ZIP 里的 DLL 是另一份允许随应用分发的许可（docs/windows-tun.md §3.1）。
+// 官方 ZIP 里的 DLL 是另一份允许随应用分发的许可（docs/design/platform-runtime/design.md「Windows TUN」）。
 // 哈希固定在这里；换版本必须重新核对 wintun.net 上的产物。
 const WINTUN_VERSION = "0.14.1";
 const WINTUN_URL = `https://www.wintun.net/builds/wintun-${WINTUN_VERSION}.zip`;

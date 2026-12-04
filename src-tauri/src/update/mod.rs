@@ -1,6 +1,6 @@
 //! App 自动升级：启动静默检查 → 后台静默下载 → 提示重启。
 //!
-//! 设计：`docs/design/app-auto-update.md`。交互与 TweetPilot 不同：下载完成前
+//! 设计：`docs/design/platform-runtime/design.md`「App 自动升级」。交互与 TweetPilot 不同：下载完成前
 //! 完全静默，下载完成后才提示；用户点「稍后」时待安装标记留在磁盘，下次启动
 //! 直接安装并重启。
 //!

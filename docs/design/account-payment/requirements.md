@@ -4,7 +4,7 @@
 > `src/myservers/useMyServers.ts`、`src/agent/bridge.ts`；
 > 控制面：`cloudflare/control-plane/src/auth_email.ts`、`auth.ts`、`topups.ts`、`payments/stripe.ts`、
 > `webhooks/stripe.ts`、`wallet.ts`、`traffic.ts`、`traffic_cycle.ts`、`referral.ts`；
-> 契约：`commands.md 2.117.0`（§7.18、7.36、7.39）、`events.md 2.32.0`（§4.22、4.23、4.27、4.32）。
+> 契约：`commands.md 2.118.0`（§7.18、7.36、7.39）、`events.md 2.32.0`（§4.22、4.23、4.27、4.32）。
 
 本文只写当前真实行为。服务器生命周期见 `../my-servers/flows.md`；节点订阅见 `../nodes/design.md`「订阅」。
 金额一律以 USD 分存储与传输，界面显示美元；文中「X 分（$Y）」都满足 X = Y × 100。

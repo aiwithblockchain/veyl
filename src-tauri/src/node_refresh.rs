@@ -4,7 +4,7 @@
 //! 类间串行、类内独立，单类失败不影响其它类；订阅逐条刷新，失败互不影响。
 //! 逐类进度通过 `node-refresh-progress` 事件上报，最终结果由命令返回。
 //!
-//! 设计与契约：`docs/design/node-refresh-unified.md`（commands.md §7.40、events.md §4.33）。
+//! 设计与契约：`docs/design/nodes/design.md`「刷新编排」（commands.md §7.40、events.md §4.33）。
 //! 全局间隔复用 `server_sync_interval_minutes`（0 = 只手动，四类一致）。
 
 use std::collections::{HashMap, HashSet};

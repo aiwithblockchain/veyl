@@ -1,6 +1,6 @@
 /**
  * App 自动升级的前端契约：与 Rust 端 `app_update_*` 命令、`app-update-*` 事件一一对应。
- * 形状已冻结，见 docs/design/app-auto-update.md §4.4 与架构拆解 §2。
+ * 形状已冻结，见 docs/design/platform-runtime/design.md「App 自动升级」。
  */
 export type AppUpdateStatus =
   | "idle"

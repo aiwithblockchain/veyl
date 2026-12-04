@@ -226,7 +226,7 @@ button:disabled {
   flex: 0 0 auto;
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: 50%;
   background: var(--ink-4);
 }
 
@@ -359,7 +359,7 @@ button:disabled {
   padding: 0 var(--space-2);
   background: var(--pressed);
   border-radius: 999px;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: var(--text-label-sm);
   font-variant-numeric: tabular-nums;
 }
@@ -376,10 +376,205 @@ button:disabled {
   align-self: flex-start;
 }
 
+/* ---------- 节点抽屉 ---------- */
+
+.sheet__head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.node-speed__action {
+  padding: 0 var(--space-2);
+  white-space: nowrap;
+}
+
+.sheet__note {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+}
+
+.node-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.node-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--row-min);
+  border-radius: var(--r-sm);
+}
+
+.node-row.is-current {
+  background: var(--pressed);
+}
+
+.node-row__main {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--row-min);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: inherit;
+  text-align: left;
+}
+
+.node-row__check {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--green);
+}
+
+.node-row__check svg {
+  width: 20px;
+  height: 20px;
+}
+
+.node-row__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-title);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-row__spinner {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+}
+
+.node-row__test {
+  flex: 0 0 auto;
+  min-height: var(--touch-min);
+  padding: 0 var(--space-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  font-size: var(--text-label-sm);
+}
+
+.node-row__test:active:not(:disabled) {
+  background: var(--pressed);
+}
+
+.node-row__test:disabled {
+  opacity: 0.45;
+}
+
+.speed-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  background: var(--pressed);
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: var(--text-label-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.speed-badge.is-ok {
+  color: var(--green);
+}
+
+.speed-badge.is-unavailable,
+.speed-badge.is-timeout,
+.speed-badge.is-failed {
+  color: var(--red);
+}
+
 /* ---------- 空态 ---------- */
 
 .empty {
   gap: var(--space-4);
+}
+
+.empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* ---------- 设置 ---------- */
+
+.settings-group {
+  gap: var(--space-3);
+}
+
+.settings-import {
+  margin-top: var(--space-1);
+}
+
+.settings-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--hair);
+}
+
+.settings-row:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.settings-row__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-row__title {
+  font-size: var(--text-title);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.settings-row__desc {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+}
+
+.settings-row__desc--error {
+  color: var(--red);
+}
+
+.settings-row__value {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-size: var(--text-body-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 行内动作不参与压缩，避免「去系统设置」被挤成两行。 */
+.settings-row > .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 /* ---------- 按钮 ---------- */
@@ -408,6 +603,11 @@ button:disabled {
 .btn--ghost {
   border-color: var(--hair-strong);
   color: var(--ink-2);
+}
+
+.btn--danger {
+  border-color: var(--hair-strong);
+  color: var(--red);
 }
 
 .btn--block {
@@ -483,6 +683,415 @@ button:disabled {
 
 .code-note--error {
   color: var(--red);
+}
+
+/* ---------- 底部抽屉 ---------- */
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.modal__backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+}
+
+.sheet {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 88dvh;
+  background: var(--card);
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  animation: sheet-in 200ms ease;
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+.sheet__head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-2) var(--space-2) var(--space-5);
+}
+
+.sheet__title {
+  margin: 0;
+  font-size: var(--text-title-lg);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.sheet__body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: 0 var(--space-4) var(--space-4);
+  overflow-y: auto;
+}
+
+/* 没有 footer 的抽屉（节点）自己补导航栏安全区。 */
+.sheet__body--inset {
+  padding-bottom: calc(var(--space-4) + var(--inset-bottom));
+}
+
+.sheet__foot {
+  flex: 0 0 auto;
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  padding-bottom: calc(var(--space-3) + var(--inset-bottom));
+  border-top: 1px solid var(--hair);
+}
+
+/* ---------- 配置列表 ---------- */
+
+.config-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.config-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--row-min);
+  border-radius: var(--r-sm);
+}
+
+.config-row.is-active {
+  background: var(--pressed);
+}
+
+.config-row__main {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: var(--row-min);
+  padding: var(--space-2) var(--space-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: inherit;
+  text-align: left;
+}
+
+.config-row__radio {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--ink-3);
+  border-radius: 50%;
+}
+
+.config-row__radio.is-on {
+  border-color: var(--ink);
+  background: radial-gradient(circle, var(--ink) 0 5px, transparent 5px);
+}
+
+.config-row__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.config-row__name {
+  overflow: hidden;
+  font-size: var(--text-title);
+  font-weight: 600;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-row__meta {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 选中行底色上 --ink-3 的对比度不足 4.5:1，元信息改用 --ink-2。 */
+.config-row.is-active .config-row__meta {
+  color: var(--ink-2);
+}
+
+.config-row__more {
+  flex: 0 0 auto;
+}
+
+.config-row__spinner {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+}
+
+.config-row__menu {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 168px;
+  max-height: calc(100dvh - 16px);
+  padding: var(--space-1);
+  overflow-y: auto;
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow);
+}
+
+.config-row__menu-item {
+  min-height: var(--touch-min);
+  padding: 0 var(--space-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--text-label);
+  text-align: left;
+}
+
+.config-row__menu-item:active:not(:disabled) {
+  background: var(--pressed);
+}
+
+.config-row__menu-item.is-danger {
+  color: var(--red);
+}
+
+.config-row__menu-item:disabled {
+  opacity: 0.45;
+}
+
+/* ---------- 对话框 ---------- */
+
+.dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+/* 改名对话框跟随 IME 抬升，避免取消 / 确认按钮被键盘盖住。 */
+.dialog--keyboard {
+  transition: padding-bottom 150ms ease;
+}
+
+.dialog__backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+}
+
+.dialog__panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: 360px;
+  max-height: 100%;
+  padding: var(--space-5);
+  overflow-y: auto;
+  background: var(--card);
+  border-radius: var(--r-lg);
+}
+
+.dialog__title {
+  margin: 0;
+  font-size: var(--text-title-lg);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.dialog__text {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--text-body-sm);
+  line-height: 1.6;
+}
+
+.dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+/* ---------- 全屏对话框 ---------- */
+
+.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+
+.fullscreen__head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: calc(var(--inset-top) + var(--space-2)) var(--space-2)
+    var(--space-2) var(--space-4);
+  background: var(--paper);
+  border-bottom: 1px solid var(--hair);
+}
+
+.fullscreen__title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-title-lg);
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fullscreen__body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  padding: var(--space-4) var(--space-4)
+    calc(var(--inset-bottom) + var(--space-4));
+  overflow-y: auto;
+}
+
+/* 内容区自成一层，键盘抬升用它观察高度变化（错误条、粘贴提示）。 */
+.fullscreen__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.import-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* ---------- 表单 ---------- */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.field__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.field__label {
+  color: var(--ink-3);
+  font-size: var(--text-label);
+}
+
+.field__input {
+  width: 100%;
+  min-height: var(--touch-min);
+  padding: var(--space-3) var(--space-4);
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--text-body);
+  line-height: 1.5;
+}
+
+.field__input:focus,
+.field__input:focus-visible {
+  border-color: var(--ink);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--pressed);
+}
+
+.field__input--area {
+  min-height: 112px;
+  resize: vertical;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+/* ---------- Snackbar ---------- */
+
+.snackbar {
+  position: fixed;
+  right: var(--space-4);
+  bottom: calc(var(--inset-bottom) + var(--space-4));
+  left: var(--space-4);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--ink);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow);
+  color: var(--canvas);
+  animation: snackbar-in 180ms ease;
+}
+
+@keyframes snackbar-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.snackbar__text {
+  flex: 1 1 auto;
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+}
+
+.snackbar__action {
+  flex: 0 0 auto;
+  min-height: var(--touch-min);
+  padding: 0 var(--space-2);
+  background: none;
+  border: 0;
+  color: inherit;
+  font-size: var(--text-label);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 @media (prefers-reduced-motion: reduce) {

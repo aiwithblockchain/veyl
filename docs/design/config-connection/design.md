@@ -4,7 +4,7 @@
 > `src/config/useVpnSession.ts`（启动、停止、节点切换、配置加载）、`src/config/runtimeAuthority.ts`（状态权威）、
 > `src/ui/dataPlane.ts`（数据面判定）、`src/ui/actionCard.ts`（动作卡校验）、`src/ui/usePaneLayout.ts` + `src/ui/layout.ts`（分栏持久化）、
 > `src/App.tsx`（外壳、模式/范围处理、恢复网络、退出）、`src/components/StageQuickToggles.tsx`；
-> 契约：`commands.md 2.117.0`、`events.md 2.32.0`、`runtime.md 2.8.0`、`routing.md 1.5.0`。
+> 契约：`commands.md 2.118.0`、`events.md 2.32.0`、`runtime.md 2.8.0`、`routing.md 1.5.0`。
 
 ## 1. 数据模型
 

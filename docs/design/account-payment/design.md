@@ -4,7 +4,7 @@
 > `BillingLedgerTable.tsx`、`MyServerTopUp.tsx`、`MyServerLogin.tsx`、`InvitePromptDialog.tsx`、`src/myservers/useMyServers.ts`；
 > 控制面：`cloudflare/control-plane/src/auth_email.ts`、`auth.ts`、`topups.ts`、`payments/stripe.ts`、
 > `webhooks/stripe.ts`、`wallet.ts`、`traffic.ts`、`traffic_cycle.ts`、`traffic_pool.ts`、`referral.ts`、`billing.ts`；
-> 契约：`commands.md 2.117.0`（§7.18、7.36、7.39）、`events.md 2.32.0`（§4.22、4.23、4.27、4.32）。
+> 契约：`commands.md 2.118.0`（§7.18、7.36、7.39）、`events.md 2.32.0`（§4.22、4.23、4.27、4.32）。
 
 金额一律 USD 分；所有「X 分（$Y）」满足 X = Y × 100。
 

@@ -238,7 +238,7 @@ pub fn delete(conn: &Connection, id: &str) -> StoreResult<bool> {
     Ok(changed > 0)
 }
 
-/// 全局配置（`docs/design/global-config-merge.md` §2）：`configs` 恒 0–1 行。
+/// 全局配置（`docs/design/config-connection/design.md`「全局单配置」）：`configs` 恒 0–1 行。
 ///
 /// 多行只可能出现在迁移之前，解析顺序必须与 `commands.md` §3.1 一致：
 /// 激活行优先 → `last_used_at` 最新 → `created_at` 最早。**不能复用 `list()`**，

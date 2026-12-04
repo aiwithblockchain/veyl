@@ -2,7 +2,7 @@
 
 > 日期：2026-11-03（2026-11-04 增加交付门禁）
 > 用途：每批开发完成、交叉 review 时逐条对照。**只验行为与契约，不替代 code review。**
-> 依据：`implementation-plan.md`（分批）、`capabilities.md`（能力与三条硬规则）、`center-panel.md` §2.1 / §2.5.1、`configs-and-nav.md`、`config-execution.md`、`tun-mode.md`、`issue-management.md`
+> 依据：`implementation-plan.md`（分批，历史）、`capabilities.md`（能力与三条硬规则）、`docs/design/config-connection/design.md`「中间控制台与布局」、`docs/design/platform-runtime/design.md`、`docs/issue-management.md`
 > **交付门禁在文首：冒烟清单（SM-1～SM-5）与两条交付规则优先于本文其余内容。**
 
 ---
@@ -320,24 +320,16 @@ comm -3 \
 ```
 
 ```bash
-# G-04 能力 ↔ 块 ↔ 命令
-# 映射表引用的能力 ID（左列有值、右列无值是缺陷）
-sed -n '/### 2.5.1/,/### 2.6/p' docs/center-panel.md \
-  | grep -oE '\b[A-J][0-9]\b' | sort -u > /tmp/panel-ids.txt
-grep -oE '\*\*[A-J][0-9]\*\*' docs/capabilities.md \
-  | tr -d '*' | sort -u > /tmp/cap-ids.txt
-comm -23 /tmp/panel-ids.txt /tmp/cap-ids.txt   # 必须为空
-
-# 映射表引用的后端命令（去掉六个块名）
-sed -n '/### 2.5.1/,/### 2.6/p' docs/center-panel.md \
-  | grep -oE '`[a-z_]+`' | tr -d '`' | sort -u \
-  | grep -vxE 'empty_hint|proxy_card|source_choice|reachability|issue_card|update_hint'
+# G-04 能力 ↔ 块映射表已随旧中间控制台退役。
+# 当前约束：块白名单见 docs/contracts/events.md §4.13 与
+# docs/design/config-connection/design.md「块词汇表与持久化」；
+# 舞台只消费 action_card，其余块保持契约词汇、不渲染。
 ```
 
 ```bash
 # G-05 块词汇表
-grep -rn "empty_hint" src --include="*.ts" --include="*.tsx"
-# 期望：只有一处联合类型/常量表，恰六项；以及一个明确的分支处理未知 type
+grep -n "export type BlockType" -A 7 src/agent/protocol.ts
+# 期望：五个 AI 可写块；issue_card 是本地叠加层，不在联合类型里。
 ```
 
 ```bash
@@ -622,7 +614,7 @@ bash scripts/test/wiring-check.sh --strict
 ## 13. 范围声明
 
 - 本清单**不审代码风格**，不替代交叉 review。
-- 不覆盖性能、无障碍、打包签名细节（另有 `docs/build-and-release.md`）。
+- 不覆盖性能、无障碍、打包签名细节（另有 `docs/design/platform-runtime/design.md`「构建与发布」）。
 - 文档仍在演化。每批开工前先看当天的 `docs/README.md`，确认引用的文档不在「存档」表里。
 
 ---
@@ -678,7 +670,7 @@ bash scripts/test/wiring-check.sh --strict
 | **触发条件** | 配置的 `connection_mode = "tun"`，AI 或 UI 调 `VpnConnect`。代理模式下同一次调用返回的是 `serde_json::to_value(status)`，字段齐全 |
 | **当前影响** | 模型按 `tools.md` §4.11 读 `data.health` / `data.node_latency_ms` 会拿到 `undefined`，TUN 下 AI 看不见健康、流量、延迟。**界面不受同样影响**：`runtime_status` 的 TUN 分支走的是 `RuntimeStatus::tun()`（`src-tauri/src/tools/services.rs:1467-1483`），形状完整、不会白屏，但 `traffic` / `connections` / `latency_ms` / `node_latency_ms` 恒为 `null`、`health.clash_api` 恒为 `false`——**形状有了，值拿不到** |
 | **根因** | TUN 的 sing-box 是 helper 的子进程，不归 `RuntimeManager` 管，因此没有 `Inner::snapshot()` 这条统一的序列化路径；连接结果只能在 TUN 那段代码里另拼一份 |
-| **正确修法** | 让 TUN 的连接结果也走统一序列化，别手拼。**最小版**：`start_tun_connection` 的返回值改成 `RuntimeStatus::tun(...)` 序列化 + 顶层 `exit_ip`，与代理模式的返回结构对齐（契约里 `TunConnectData` 随之删除）。**完整版**：把 TUN 状态接进 `RuntimeManager`，由 `Inner::snapshot()` 一处产出，同时补上真实值——流量、节点延迟需要 TUN 进程的 Clash API，见 `docs/tun-mode.md` |
+| **正确修法** | 让 TUN 的连接结果也走统一序列化，别手拼。**最小版**：`start_tun_connection` 的返回值改成 `RuntimeStatus::tun(...)` 序列化 + 顶层 `exit_ip`，与代理模式的返回结构对齐（契约里 `TunConnectData` 随之删除）。**完整版**：把 TUN 状态接进 `RuntimeManager`，由 `Inner::snapshot()` 一处产出，同时补上真实值——流量、节点延迟需要 TUN 进程的 Clash API，见 `docs/design/platform-runtime/design.md`「macOS TUN」 |
 | **为什么现在不做** | TUN 在目标机器上还没跑通全链路，改完无法端到端验证。契约已单列 `TunConnectData` 并写明「要查这些值请调 `RuntimeStatus`」，模型不会误读 |
 | **来源** | 契约修订时核对 `tools.md` §4.11 与实现（PM 2026-11-05 核实）。与 GAP-02 同属 TUN 那条绕开 `RuntimeManager` 的独立路径，建议作为一件事一起收口 |
 

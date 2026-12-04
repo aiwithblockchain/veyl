@@ -2,8 +2,8 @@
 
 > 文档按**功能模块**组织。每个模块目录最终只有三份常驻文档：
 > `requirements.md`（要什么）、`design.md`（怎么做）、`flows.md`（用户怎么走）。
-> 「配置与连接」的三份文档是最初模板；其余模块已按同一结构重写，客户端待重写。
-> 本次重组的进度与范围见 [docs-reorg-task.md](docs-reorg-task.md)。
+> 「配置与连接」的三份文档是最初模板；其余模块已按同一结构重写，八个模块全部落地。
+> 文档重组已完成（2026-12-04）；仍开放的遗留与待验证事项见 [status.md](status.md)「未解决」。
 
 ---
 
@@ -18,7 +18,7 @@
 | 账户与支付 | `design/account-payment/` | 登录与设备身份、账户层与充值、Stripe 支付、订阅、流量计费与账单 | 已完成 |
 | 设置 | `design/settings/` | 设置信息架构、连接设置、高级设置 | 已完成 |
 | 平台与运行时 | `design/platform-runtime/` | TUN（macOS / Windows）、特权助手、自动升级、i18n、构建发布、运维平台 | 已完成 |
-| 客户端 | `design/client-apps/` | pc / Android / iOS 三端：订阅导入、远程配置、连接；与桌面端的边界与分发 | P2 待重写 |
+| 客户端 | `design/client-apps/` | pc / Android / iOS 三端：订阅导入、远程配置、连接；与桌面端的边界与分发 | 已完成 |
 
 **边界约定**：中间控制台按区域所有权切——区域本身、块词汇表、兜底渲染归「配置与连接」；AI 如何产出布局归「对话与 AI」。块词汇表只维护一份。
 
@@ -55,17 +55,3 @@
 | [acceptance-ui-refactor.md](acceptance-ui-refactor.md) | UI 重构真机验收手册 |
 | [real-device-walkthrough.md](real-device-walkthrough.md) | macOS 系统代理真机走查 |
 | [smoke-p1-macos.md](smoke-p1-macos.md) | P1 macOS 集成冒烟报告 |
-
-## 旧文档（legacy）
-
-原 `docs/design/` 全部文档、根目录的任务书与旧设计文档、`agent/docs/` 的设计与评审记录，已整体移到 `docs/legacy/`：
-
-- `legacy/design/` — 原设计文档与原型（含 `prototype/`、`runtime-upgrade/`）
-- `legacy/root/` — 原根目录的阶段性设计、任务书、交接文档
-- `legacy/agent/` — agent 设计素材；`legacy/agent/reviews/` 为评审记录
-
-**这些只用于考古，不要照着实现。** 事实来源是代码和 `contracts/`；模块文档落地后 legacy 会统一清理。
-
-## 任务文档
-
-[docs-reorg-task.md](docs-reorg-task.md) — 本次文档重组的模块切分、归属、阶段与进度；全部完成并清理 legacy 后删除。

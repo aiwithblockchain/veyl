@@ -1,5 +1,5 @@
 /**
- * 问题报告的开场指令（docs/design/issue-report.md §8）。
+ * 问题报告的开场指令（docs/design/settings/design.md「高级分区」）。
  * 以 `hidden: true` 发送：系统触发，不是用户说的话，不落成用户气泡。
  * 披露句必须由助手在回复里逐字说出，用户要看得见。
  */

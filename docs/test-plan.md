@@ -4,6 +4,8 @@
 > 日期：2026-11-02
 > 范围来源：`docs/phase-1-requirements.md`（验收标准见其第 9 节）
 > 技术设计：`docs/phase-1-technical-design.md`
+>
+> **历史计划（P1，2026-11-02）**：验收口径已迁移到 `docs/design/` 与 `docs/testing/`；文中 P1 文档已归档。
 > 用例目录：`docs/test-cases/`
 > 测试代码：`tests/`
 

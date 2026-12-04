@@ -1,4 +1,4 @@
-//! 问题墙：提交与公开读取（`docs/design/issue-report-api.md` §3）。
+//! 问题墙：提交与公开读取（`docs/design/ai-chat/design.md`「工具」）。
 //!
 //! 提交走带账户令牌的 `ControlPlane`；读取是公开数据，走不带令牌的
 //! `get_public`——未登录用户也应能读，不应为此注册一个匿名设备。

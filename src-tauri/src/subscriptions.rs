@@ -1,6 +1,6 @@
 //! 订阅（阶段 1a）：拉取、整组替换、状态记录与事件。
 //!
-//! 不变量（`docs/design/subscriptions-1a-contract.md` §1）：
+//! 不变量（`docs/design/nodes/design.md`「订阅」）：
 //!
 //! 1. 一个节点可属于多个订阅，但 `nodes` 里仍只有一行（`(source, source_key)` 唯一）；
 //! 2. 订阅内身份是 `(server, port, method)`，远端改名不换 id、不丢用户改名；

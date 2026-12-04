@@ -1,4 +1,4 @@
-//! UI 批量测速（`docs/design/node-list.md` §6）。
+//! UI 批量测速（`docs/design/nodes/design.md`「测速」）。
 //!
 //! 批次只在内存里：不进 Job、不落库、不发 `*-changed`；应用退出直接丢掉。
 //! 同一时刻全局只允许一个批次，跨配置也一样。

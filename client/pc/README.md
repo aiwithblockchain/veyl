@@ -2,7 +2,7 @@
 
 Veyl 的轻量级 PC 客户端：只做「导入配置 → 连节点 → 建隧道」。无登录、无支付、无创建节点、无 AI。
 
-需求与技术设计见 [`../docs/client-apps.md`](../docs/client-apps.md) 与 [`../docs/client-apps-technical.md`](../docs/client-apps-technical.md)。
+需求与技术设计见 [`../../docs/design/client-apps/requirements.md`](../../docs/design/client-apps/requirements.md) 与 [`../../docs/design/client-apps/design.md`](../../docs/design/client-apps/design.md)。
 
 ## 当前状态
 

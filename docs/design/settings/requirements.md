@@ -3,7 +3,7 @@
 > 依据：`src/components/Settings.tsx`（分区、连接、高级、语言、端口、修复、运行时、版本）、
 > `src/components/RuntimeUpgrade.tsx`、`src/components/TunHelper.tsx`、`src/App.tsx`（入口与咨询面板）、
 > `src-tauri/src/store/settings.rs`、`src-tauri/src/llm.rs`、`src-tauri/src/agent/commands.rs`；
-> 契约：`commands.md 2.117.0`（§7.10–7.11、7.18、7.26、7.29、7.41）、`events.md 2.32.0`（§4.25、4.34、4.35）。
+> 契约：`commands.md 2.118.0`（§7.10–7.11、7.18、7.26、7.29、7.41）、`events.md 2.32.0`（§4.25、4.34、4.35）。
 
 本文只写当前真实行为。AI 服务商细节归 `../ai-chat/design.md`「服务商管理」；接管方式与流量范围归
 `../config-connection/design.md`；节点刷新归 `../nodes/design.md`「刷新编排」；网络重置归

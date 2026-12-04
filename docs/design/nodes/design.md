@@ -4,7 +4,7 @@
 > `src/agent/bridge.ts`（节点与订阅命令）、`src/config/useNodeProbes.ts`、`src/config/useSubscriptions.ts`、
 > `src/components/ConnectionStage.tsx`、`src/components/NodeImportDialog.tsx`、`src/myservers/pendingServerNodes.ts`、`src/myservers/tombstones.ts`；
 > Rust：`nodes.rs`（解析）、`subscriptions.rs`、`community_nodes.rs`、`seed.rs`、`node_refresh.rs`、`tools/probe_batch.rs`；
-> 契约：`commands.md 2.117.0`（§4.0–§4.8、§7.19、§7.38–§7.41）、`events.md 2.32.0`（§4.10、§4.11、§4.19、§4.20、§4.24、§4.32、§4.33）、`runtime.md 2.8.0`。
+> 契约：`commands.md 2.118.0`（§4.0–§4.8、§7.19、§7.38–§7.41）、`events.md 2.32.0`（§4.10、§4.11、§4.19、§4.20、§4.24、§4.32、§4.33）、`runtime.md 2.8.0`。
 
 ## 1. 数据模型
 
@@ -57,7 +57,7 @@
 - 参数变化时若该节点正在运行：先停运行时再重建；只改名不停。结果区分 `disconnected` / `paramsChanged` / 重建结局。
 - `node_remove`（§7.32）：只接受 `url` / `manual`；订阅关联节点 → `node_in_subscription`，
   托管 / 免费节点 → `node_not_removable`；删除当前节点前先停运行时。
-- `node_forget`（§7.44）：删除本地节点行；服务器停机删除的墓碑由「我的服务器」调用。
+- `node_forget`（§7.20）：删除本地节点行；服务器停机删除的墓碑由「我的服务器」调用。
   级联清配置绑定与 `current_node_id`。
 - 墓碑判定：服务器 `state = "destroyed"` 且存在 `local_node_id`；该 id 仍在节点池里即为悬挂节点。
   悬挂节点显示「停机删除」，禁止连接，删除入口只在「我的服务器」。

@@ -2,7 +2,7 @@
 
 > 依据：`src/components/ConnectionStage.tsx`、`src/components/NodeImportDialog.tsx`、`src/config/useNodeProbes.ts`、
 > `src/config/useSubscriptions.ts`、`src/App.tsx`、`src/myservers/pendingServerNodes.ts`、`src/myservers/tombstones.ts`；
-> 契约：`commands.md 2.117.0`、`events.md 2.32.0`。
+> 契约：`commands.md 2.118.0`、`events.md 2.32.0`。
 
 ## 1. 空态
 
@@ -44,7 +44,7 @@
 1. 在我服务器里新建一台并等它就绪。
 2. 节点还没进池时，连接页的「我的服务器」分组显示灰色行，提示「重新连接后可用」。
 3. 客户端同步凭据后自动入池，灰色行变成正常节点行；不需要手动填参数。
-4. 服务器停机删除后，对应节点行变成墓碑（见 §15）。
+4. 服务器停机删除后，对应节点行变成墓碑（见「停机与墓碑」）。
 
 ## 7. 编辑节点
 

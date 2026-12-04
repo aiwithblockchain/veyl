@@ -2,7 +2,7 @@
 
 > 依据：`src/App.tsx`（空态、启动/停止、模式/范围、恢复网络、退出）、`src/components/ConnectionStage.tsx`（舞台）、
 > `src/components/StageQuickToggles.tsx`、`src/config/useVpnSession.ts`、`src/components/QuitDialog.tsx`、`src/components/Settings.tsx`；
-> 契约：`commands.md 2.117.0`、`events.md 2.32.0`、`runtime.md 2.8.0`。
+> 契约：`commands.md 2.118.0`、`events.md 2.32.0`、`runtime.md 2.8.0`。
 
 ## 1. 首次使用：还没有节点
 

@@ -466,7 +466,7 @@ mod tests {
         let sessions = root.join("sessions");
         std::fs::create_dir_all(&docs).unwrap();
         std::fs::create_dir_all(&sessions).unwrap();
-        std::fs::write(docs.join("product.md"), "aXb needle\n").unwrap();
+        std::fs::write(docs.join("product.md"), "aXYb needle\n").unwrap();
 
         let ctx = real_context(sessions, vec![docs.clone()]);
         let grep = ReadOnlyPathTool::new(
@@ -487,7 +487,7 @@ mod tests {
             .execute(json!({ "pattern": "a..b", "output_mode": "content" }), &ctx)
             .await;
         assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("aXb"), "{}", result.content);
+        assert!(result.content.contains("aXYb"), "{}", result.content);
         let _ = std::fs::remove_dir_all(&root);
     }
 

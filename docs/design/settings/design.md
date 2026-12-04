@@ -3,7 +3,7 @@
 > 依据：`src/components/Settings.tsx`（分区、连接、高级、语言、端口、修复、运行时、版本）、
 > `src/components/RuntimeUpgrade.tsx`、`TunHelper.tsx`、`src/components/UpdateSettingsRow`（`Settings.tsx` 内）、
 > `src/App.tsx`（入口与咨询面板）、`src/agent/bridge.ts`、`src-tauri/src/store/settings.rs`、`src-tauri/src/llm.rs`；
-> 契约：`commands.md 2.117.0`（§7.4、7.9、7.10–7.11、7.26、7.29、7.41）、`events.md 2.32.0`（§4.25、4.29–4.31、4.34–4.35）。
+> 契约：`commands.md 2.118.0`（§7.4、7.9、7.10–7.11、7.26、7.29、7.41）、`events.md 2.32.0`（§4.25、4.29–4.31、4.34–4.35）。
 
 ## 1. 组件与状态
 
@@ -60,7 +60,7 @@
 ### 4.2 修复网络
 
 - **清除残留代理**：`netRepair("restore_direct")`；撤代理、停运行时、删明文配置、直连探测；不影响 Tun 接管。
-- **生成问题报告**：`issueReport*` 两阶段；可勾选是否包含域名；报告写桌面目录。
+- **生成问题报告**：`issueReport*` 两阶段；可勾选是否包含域名；报告写桌面目录。报告先脱敏：节点地址整值换成 `***`，节点名 / 配置名换成 `节点 N` / `配置 N`；随后归约家目录并处理 `key=value` 凭据（都在 `mask_secrets` 之前，避免整条路径被当成 token），再做 token / base64 掩码与模式规则（域名、URL、IP、邮箱、手机号、家目录）。默认整值 `***`；例外只有别名与「包含域名」下的公网 IP 前缀：开关放行域名（含 URL 主机），并把公网 IP 放宽为 IPv4 前两段 / IPv6 前三组；私网 IP 始终原样保留。
 - **重置网络**：`networkForceReset`；二次确认；八步固定顺序；单步失败不中断；结果逐项显示。
   期间连接请求得到 `runtime_busy`，界面不判为连接失败。细节归 `../config-connection/flows.md`。
 

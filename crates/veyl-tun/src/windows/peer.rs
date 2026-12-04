@@ -3,7 +3,7 @@
 //! 顺序固定：`GetNamedPipeClientProcessId` → `OpenProcess` 并**持有句柄到会话结束**
 //! → `QueryFullProcessImageNameW` → 与安装时钉住的客户端 SHA-256 比对。
 //!
-//! 哈希钉住（`docs/windows-channel-auth-hash.md`）：`--install` 把 sidecar 同目录
+//! 哈希钉住（`docs/design/platform-runtime/design.md`「Windows TUN」）：`--install` 把 sidecar 同目录
 //! `veyl.exe` 的 SHA-256 写进 `%ProgramData%\Veyl\state\client.sha256`；服务端
 //! 对客户端镜像流式算 SHA-256，结果按进程身份缓存（同一进程只算一次），不符
 //! 即断开。Authenticode 验签（`check_signature` / `verify_authenticode`）
@@ -183,7 +183,7 @@ fn query_image(process: HANDLE, pid: u32) -> Result<String, PeerError> {
 }
 
 /// 客户端镜像必须与安装时钉住的 SHA-256 一致
-/// （`docs/windows-channel-auth-hash.md` §3.4）。
+/// （`docs/design/platform-runtime/design.md`「Windows TUN」）。
 ///
 /// 哈希结果按进程身份缓存：进程运行期间 Windows 锁定镜像文件，同一进程的
 /// 字节不会变，算过一次即可。缓存键带 pid、创建时间、镜像路径与钉住值：
@@ -349,7 +349,7 @@ fn file_sha256_hex(path: &Path) -> std::io::Result<String> {
 
 // ---------------------------------------------------------------------------
 // W6 备用：Authenticode 对端验签。Windows 通道鉴权已改用哈希钉住
-// （`docs/windows-channel-auth-hash.md` §3.6），以下整组函数当前不参与判定，
+// （`docs/design/platform-runtime/design.md`「Windows TUN」），以下整组函数当前不参与判定，
 // 与 `VEYL_WIN_CERT_THUMBPRINTS` / `VEYL_WIN_PUBLISHER` 一起保留，供 W6
 // （提权安装器执行用户可写目录文件）复用；不要删除。
 // ---------------------------------------------------------------------------

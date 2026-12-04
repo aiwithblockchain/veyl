@@ -43,7 +43,7 @@
 
 ### 1.2 明确不做（第一版）
 
-系统代理模式、本地文件导入（FR-2/CA-2 延后到第二版，第一版只做链接）、启动自动连接（FR-9，默认关且第一版不提供）、开机自启（FR-13，移动端不适用）、扫码、账号/支付、节点组、流量统计、多语言、常驻 VPN（always-on）开关、按需连接（on-demand）、桌面专属的菜单栏 / 关窗后台 / 无主界面形态（FR-14/15/16）。
+系统代理模式、本地文件导入（FR-2/CA-2 延后到第二版，第一版只做链接）、启动自动连接（FR-9，默认关且第一版不提供）、开机自启（FR-13，移动端不适用）、扫码、账号/支付、节点组、流量统计、多语言、App 内的常驻 VPN 开关（系统的 always-on 设置已支持，见 §6）、按需连接（on-demand）、桌面专属的菜单栏 / 关窗后台 / 无主界面形态（FR-14/15/16）。
 
 > 测速与热切换**不再**属于「不做」；这是 2026-12-03 与 iOS 对齐后的修订。流量统计仍不做。
 
@@ -188,7 +188,7 @@ SpeedSnapshot { profileId?, updatedAt?, results: [...], fromCache? }
 - `tunnelStart` **必须在 libbox 真正 ready 之后才返回 Ok**；Rust 以返回值判定 connected。
 - `state` 五态：`idle / connecting / connected / disconnecting / failed`。
 - `substate` 仅 `connecting` 时出现：`requesting_permission`、`starting_service`。共享核心的 `TunnelSubstate` 需新增 `StartingService`（对 iOS 是加法，不影响现有序列化）。
-- 传输层错误码用小写 wire 码：`start_failed / stop_failed / unsupported / invalid_state / switch_failed / secret_failed`。**状态里的 `error.code` 有两个来源**：Rust 状态机产生的是小写 wire 码；Kotlin 宿主上报的授权 / 撤销 / 超时等是 UPPER_SNAKE（`VPN_PERMISSION_DENIED`、`VPN_REVOKED`、`TUNNEL_START_TIMEOUT`…）。UI 依据 `state` 与 `message/hint` 展示，**不得按 code 字符串硬编码匹配**（同 `client/iOS/docs/tunnel-contract.md`）。
+- 传输层错误码用小写 wire 码：`start_failed / stop_failed / unsupported / invalid_state / switch_failed / secret_failed`。**状态里的 `error.code` 有两个来源**：Rust 状态机产生的是小写 wire 码；Kotlin 宿主上报的授权 / 撤销 / 超时等是 UPPER_SNAKE（`VPN_PERMISSION_DENIED`、`VPN_REVOKED`、`TUNNEL_START_TIMEOUT`…）。例外：宿主返回 `VPN_PERMISSION_DENIED` 时，Rust 映射为 `TunnelError::PermissionDenied` 并以同一 UPPER_SNAKE 码透传（其余 Rust 自产码仍小写）。UI 依据 `state` 与 `message/hint` 展示，**不得按 code 字符串硬编码匹配**（同 `client/iOS/docs/tunnel-contract.md`）。
 
 **注册方式（Tauri 2.13 已确认）**：
 
@@ -280,7 +280,7 @@ React connect(profileId)
 - `connect(profile_id)` 显式传 id；若它不是 active，先切 active 再连，失败回滚原来的 active（与 iOS `Service::connect` 一致）。
 - 授权被拒 → `VPN_PERMISSION_DENIED`，提示是权限问题，不是网络故障。
 - libbox 启动失败 → `TUNNEL_START_FAILED`，附内核首条错误（A0 原样输出；截断与打码在 A1-2 实现）。
-- **启动超时以先到者为准**：Rust 侧 60 s、Kotlin 内部 55 s。Kotlin 先触发时上报 `TUNNEL_START_TIMEOUT` 并主动 `close` + `stopForeground` + `stopSelf`；Rust 先触发时统一映射为小写 `start_failed`。
+- **启动超时以先到者为准**：Rust 侧命令 / await 60 s；Kotlin 内部两段各 55 s——①系统授权弹窗（`requesting_permission`）55 s，比 60 s 略短，让机器先收敛、避免 core 先失败后又被「授权超时」文案覆盖；②启动阶段（`starting_service` 起算，`prepareStart` 会重置）55 s。Kotlin 先触发时上报 `TUNNEL_START_TIMEOUT` 并主动 `close` + `stopForeground` + `stopSelf`；Rust 先触发时统一映射为小写 `start_failed`。
 
 ### 4.3 断开
 
@@ -416,9 +416,22 @@ IDLE
 - 迟到事件按 `updatedAt` 丢弃（共享核心已实现；Kotlin 必须带毫秒）。
 - 存活语义：
   - 从最近任务划掉 App：前台服务通常继续；App 每次启动/回前台先调 `tunnelStatus()`，服务在跑且带配置 → 恢复为 `CONNECTED`；服务不在 → IDLE。
-  - `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent 且无活动配置时立即 `stopSelf`，不自行拉起隧道。
+  - `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent / VpnService action 且没有持久化配置时立即 `stopSelf`（有配置则恢复，见下）。
   - 服务进程被系统杀死 → 隧道停止；下次启动仍以 `tunnelStatus()` 为准。
-  - always-on VPN 第一版不支持：检测到空 Intent 且无活动配置时 `stopSelf`，在设置页说明。
+  - **always-on VPN：支持**。系统以 null Intent 或 `android.net.VpnService` action 拉起服务时，
+    从 Keystore 密文（`always-on.config` / `always-on.profileId`）恢复上次手动连接的装配结果：
+    不需要 Activity、不再请求授权，状态机与通知照常（连接中 → 已连接）。`<service>` 声明
+    `android.net.VpnService.SUPPORTS_ALWAYS_ON=true`（对应 AOSP
+    `VpnService.SERVICE_META_DATA_SUPPORTS_ALWAYS_ON`）。
+  - 恢复失败（密文损坏、内核起不来）：保留服务与错误通知、不 `stopSelf`——lockdown 下隧道
+    没起来会断网，服务无声消失只会更难排查；下一次系统拉起或用户打开 App 再重试。
+    没有持久化配置时仍干净收尾（停前台、清活动标记、`stopSelf`），不伪造连接。
+  - 已知行为：用户在 App 里断开后服务停止，但系统仍可能在开机 / 网络变化时按 always-on
+    再次拉起并恢复连接；本版不做抑制。
+  - 配置过期：持久化的是「上次手动连接」的结果，节点变更需在 App 里重新连接一次才会刷新。
+    删除配置时 core 调 `secretsDelete(profileId)`，Kotlin 删除成功后若该 account 正是持久化的
+    profileId，会一并清掉 `always-on.config` / `always-on.profileId`，开机不再恢复已删除的配置；
+    断开本身不删除（always-on 需要）。
 
 ---
 
@@ -523,11 +536,14 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 
 ### 8.5 系统约束
 
-- VpnService 只能由用户前台动作启动（Android 12+ 后台启动限制）；不做开机自启与自动重连。
+- 手动连接只能由用户前台动作启动（Android 12+ 后台启动限制）；always-on 的时间点由系统策略决定，不做开机自启与自动重连。
 - 从最近任务划掉 App 不保证停止前台服务：服务可能继续持有隧道。App 启动/回前台必须先 `tunnelStatus()`，以服务状态为准（§6）。
-- `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent 且无活动配置时 `stopSelf`，不自动重连。
+- `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent / VpnService action 且无持久化配置时 `stopSelf`，不伪造连接。
 - 系统回收服务后隧道停止；`onRevoke`、`onDestroy` 必须清理 libbox 与通知。
-- Always-on VPN / Lockdown 第一版不支持：系统绕过用户动作启动服务时，若没有活动配置则 `stopSelf` 并在设置页提示「暂不支持常驻 VPN」。
+- **Always-on VPN：支持系统设置（A2-4）**。系统以 null Intent / `android.net.VpnService` action 拉起时，从 Keystore 密文（`always-on.config` / `always-on.profileId`）恢复上次手动连接的配置，不经 Activity、不再请求授权；恢复失败保留服务与错误通知让 lockdown 下的断网可见，无配置时 `stopSelf`。App 内不提供开关。已知窄窗口（不是 bug）：恢复线程已进入 `launchWorker` 后，手动连接会因 start-in-progress 守卫被忽略，命令可能由恢复流程的 `CONNECTED` 满足、跑的是密文旧配置；`restoreToken` 只覆盖读盘与待投递窗口，要让手动启动抢占恢复线程需要更大改动。
+- **Private DNS（系统 DoT）不影响 hijack-dns**：VPN 网络的 DNS 由 `Builder.addDnsServer` 固定为隧道内的 `172.18.0.2` / `fdfe:dcba:9876::2`，系统解析器把查询发进 TUN；`dns_mode: "hijack"` 下 `{protocol:"dns", action:"hijack-dns"}`（sniff 之后）直接应答。Private DNS 的关 / 自动 / 开启只作用于底层物理网络的解析器，不会绕过 VPN 的 DNS 地址。依据 AOSP 网络模型与配置结构的判断，Android 15 已走查，其余版本未测（见 §12.4）。
+- **IPv6 不做按底层网络裁剪**：mobile export 的 TUN 同时声明 `172.18.0.1/30` 与 ULA `fdfe:dcba:9876::1/126`，auto_route 下 `openTunFromLibbox` 在 v6 地址存在时补 `::/0`（与 SFA 同口径）。底层网络没有 IPv6 时，v6 流量进隧道后由代理远端出网；命中「直连」规则的 v6 目标会失败并按正常 AAAA→A 回落，与不装 VPN 时一致。`getInterfaces()` 返回真实接口表（link-local 去掉 `%scope`），libbox 只按 index 找默认接口，不依赖全局 v6 地址。结论：**无需改动**（依据 sing-box v1.14.4：配置只给 TUN 地址，`protocol/tun/inbound.go` 的 `Inet6RouteAddress` 只来自配置的 `route_address`；API 33+ 的 `::/0` 由 `openTunFromLibbox` 补，更低版本来自 `experimental/libbox/service.go:64` 的 `BuildAutoRouteRanges`）。
+- **crashed-service 重启后新实例只执行了 onCreate（Android 15 真机观察）**：划掉任务后系统按 start-requested 重启服务，日志里新实例只出现 onCreate；`onStartCommand` 是否投递无法从日志确认，旧进程的前台态与通知会残留。`onCreate` 挂 1.8 s 兜底按防御保留：未收到命令 + 运行时 IDLE + 活动标记（`filesDir/veyl/tunnel-active`）存在时，清前台通知、清标记并 `stopSelf()`；标记只在 `startTunnel` 写入，正常但投递慢的启动不会被误杀。
 
 ---
 
@@ -550,9 +566,8 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 | `VPN_PERMISSION_DENIED` | 用户拒绝 VPN 授权 | 权限问题，去系统设置 |
 | `VPN_REVOKED` | 系统/用户撤销 VPN | 已断开，重新连接 |
 | `TUNNEL_START_FAILED` | libbox/VpnService 启动失败 | 附内核首条错误，重试 |
-| `TUNNEL_START_TIMEOUT` | Kotlin 侧 55 s 内未就绪 | 重试；弱网下稍后 |
+| `TUNNEL_START_TIMEOUT` | Kotlin 侧 55 s 内未就绪（系统授权弹窗或启动阶段） | 重试；弱网下稍后 |
 | `TUNNEL_STOP_TIMEOUT` | Kotlin 侧断开 8 s 未完成，已强制收尾 | 重新检查连接状态 |
-| `VPN_ALWAYS_ON_UNSUPPORTED` | 系统以 always-on 启动但没有活动配置 | 设置页提示暂不支持常驻 VPN |
 | `CONFIG_INVALID` | 结构校验失败 | 重新导入 |
 | `NO_NODES` | 零节点 | 刷新/回桌面检查 |
 | `TOKEN_INVALID` | 401 | 重新粘贴链接 |
@@ -608,7 +623,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 - 分流：Smart/Global 生效且能恢复；切换后重启隧道。
 - 刷新：手动刷新后节点数更新；401 保留旧配置与隧道；规则源不可达时可见失败（CA-12）。
 - 异常：飞行模式、系统杀进程、配置零节点、启动/断开超时。
-- 兼容：Private DNS 开启与关闭各一次；IPv6 可用 / 不可用各一次；Android 13+ 通知权限拒绝。
+- 兼容：Private DNS 关 / 自动 / 开启三档各一次（结果见 §12.4）；IPv6 可用 / 不可用各一次；Android 13+ 通知权限拒绝。
 
 ### 12.3 验收映射与平台适用性
 
@@ -631,6 +646,23 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 | CA-11 日志 | 适用 |
 | CA-12 冷启动规则集 | 适用：首次连接拉取成功；规则源不可达时可见失败 |
 | CA-13 关窗与唤回 | 桌面专属，N/A |
+
+---
+
+### 12.4 兼容矩阵（Android 版本）
+
+真机记录只有 Android 15（SM-F711U1）；其余版本一律「未测 / 依据 API 文档判断」，**不得当成已验证**。
+
+| 能力 | Android 15（已测） | Android 13–14 | Android 7–12（minSdk 24） |
+|---|---|---|---|
+| VPN 授权 `VpnService.prepare` + Activity 回调 | ✅ 允许 / 拒绝分支均走通（A0） | 依据 API 文档判断 | 依据 API 文档判断 |
+| 前台服务类型 | ✅ `specialUse` + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` 被接受 | 依据 API 文档判断：SDK < 34 走两参 `startForeground` | 走两参 `startForeground`（`startForegroundCompat` 分支） |
+| 通知 | ✅ 常驻通知与「断开」动作在真机出现（A2-1a） | 未测（Android 13+ 才有 POST_NOTIFICATIONS） | 不适用（无运行时通知权限） |
+| crashed-service 重启 | ⚠️ 观察到重启（onStartCommand 未确认） | 未测 | 未测 |
+| Private DNS | ✅ 关 / 自动 / 开启三档走查：hostname 档系统 DoT 探测在底层失败，隧道内解析不受影响 | 未测 | 未测 |
+| 底层 IPv6（无） | ✅ ULA 地址 + `::/0`（策略表 1072），断开无残留 | 未测 | 未测 |
+| 底层 IPv6（有） | 未测 | 未测 | 未测 |
+| 空 Intent / always-on 拉起 | ✅ 已走查（记录见 android-plan A2-4） | 未测 | 未测 |
 
 ---
 
@@ -670,7 +702,7 @@ A0 于 2026-12-04 收口：真机 SM-F711U1 上 TUN 建立、出站走 shadowsoc
 | 12 | 进程死亡 / 划掉任务 / OEM 清理 | 推迟 **A1-2 / A2-1**。 |
 | 13 | GPL-3.0 分发合规 | 发版前（A2-3）。 |
 | 14 | applicationId / 应用名 / 图标 | **已定**：`xyz.dessage.veyl.android`、`veyl`、粉色 blob 图标（源自 iOS AppIcon）。 |
-| 15 | Always-on VPN / Lockdown | 推迟 **A2**。 |
+| 15 | Always-on VPN / Lockdown | 已完成 **A2-4**（系统设置支持；Android 15 开机恢复已走查，记录见 android-plan A2-4；lockdown 行为未单独走查）。 |
 | 16 | Google Play VPN 政策 / 国内商店 | 推迟 **A3**。 |
 | 17 | 真机型号与版本矩阵 | 已有 SM-F711U1（Android 15）；完整矩阵在 **A2-2**。 |
 | 18 | 返回键 / 预测性返回 / insets | **A1-4/A1-5**；A1-4 已用 history 在浏览器模拟，真机验证在 A1-5。 |

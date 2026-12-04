@@ -7,7 +7,7 @@
 > `crates/veyl-tun/src/helper/macos/*`、`crates/veyl-tun/src/windows/*`、
 > `scripts/packaging/*`、`scripts/release/*`、`src-tauri/resources/launchd/*`、
 > `src-tauri/windows/installer-hooks.nsh`；
-> 契约：`runtime.md 2.8.0`、`tun-backend.md 1.9.1`、`commands.md 2.117.0`
+> 契约：`runtime.md 2.8.0`、`tun-backend.md 1.9.1`、`commands.md 2.118.0`
 > （§7.8.1、§7.10、§7.37）、`events.md 2.32.0`（§4.17–4.18、§4.29–4.31）。
 
 ## 1. 组件与信任边界
@@ -240,6 +240,14 @@
   - 签 App → 公证 App + staple → 打 DMG → 签 DMG → 公证 DMG + staple。
   - `build-macos-updater.sh` 按架构产出 `.app.tar.gz` + `.sig`；必须显式带
     `tauri.updater.conf.json`，否则不产 `.sig`。
+  - **构建时必须 `CARGO_PROFILE_RELEASE_STRIP=none`（2026-12-04 实践）**：cargo 1.77+ 的
+    release profile 默认 `strip = "debuginfo"`，会让链接器在链接期做 strip；本机 CLT 27.2
+    的 `ld-27106.1` 这样产出的 `.dylib`，LINKEDIT 字符串表不是 8 字节对齐，新版 dyld 直接
+    拒载（`mis-aligned LINKEDIT string pool`），表现为构建期所有 proc-macro 报
+    `can't find crate for tauri_macros / phf_macros`，与源码无关。关掉 strip 后构建、公证、
+    Gatekeeper 均正常；代价是二进制 +7 MB，且调试信息里带构建机路径（实测 2941 处
+    `/Users/<user>/...`）。这是链接器缺陷，**升级/修复 CLT 后应移除该变量并恢复默认 strip**；
+    在那之前 macOS 的 DMG 与两个更新包都必须带它构建。
 - Windows：
   - NSIS，`installMode = currentUser`，产物 `build/packages/<Product>-<version>-x64-setup.exe`。
   - `veyl-service.exe` 作为 sidecar 暂存；安装器里 `File /oname=veyl-service.exe` 必须恰好一条。

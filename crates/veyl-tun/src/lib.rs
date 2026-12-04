@@ -5,7 +5,7 @@
 //! [`identity`]）与 UI。
 //!
 //! 下面这一段是原 `tun/mod.rs` 的内容：TUN 模式的固定参数、内网排除与网段反推。
-//! 对应 `docs/tun-mode.md` §3 / §6。这里只做**纯计算**与一次系统接口采样：
+//! 对应 `docs/design/platform-runtime/design.md`「macOS TUN」。这里只做**纯计算**与一次系统接口采样：
 //! 生成 sing-box 配置的其余部分仍走 `config::builder`，路由与 DNS 与 proxy 模式共用。
 //!
 //! # 启动顺序
@@ -44,7 +44,7 @@ pub mod windows;
 ///
 /// macOS 只接受 `utunN` 形式（或留空让系统分配），固定私有段；
 /// Windows 用 fakeip 段，与 macOS 的段**不能互换**。地址段是主客户端本轮的
-/// 决定，真机效果按 `docs/windows-tun-w3-handover.md` 验证。
+/// 决定，真机效果按 `docs/design/platform-runtime/design.md`「Windows TUN」验证。
 pub use identity::{tun_address, tun_address_macos, tun_address_windows};
 
 /// TUN 入站的协议栈，两个平台用同一个值。

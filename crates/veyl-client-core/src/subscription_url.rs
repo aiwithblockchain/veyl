@@ -4,8 +4,8 @@
 //! 因此这个类型只以打码形式出现在 `Display` / `Debug` 里；完整链接只能通过
 //! [`SubscriptionUrl::expose_secret`] 显式取出，交给密钥存储。
 //!
-//! 规则见 `client/docs/client-apps-technical.md` §6.2、
-//! `docs/design/mobile-export-technical.md` §1.2 与 `client/docs/ios-technical.md` §9。
+//! 规则见 `docs/design/client-apps/design.md`「订阅拉取」与
+//! `docs/design/my-servers/design.md`「移动端导出」。
 
 use std::fmt;
 

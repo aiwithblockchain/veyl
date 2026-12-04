@@ -5,7 +5,7 @@
 //! - 主程序据此判断 `HelperStatus`，`ensure_available` 不做任何安装动作。
 //!
 //! 这里只查询，不创建、不启动、不删除服务。服务的安装归 W5 的提权安装器
-//! （`docs/windows-tun.md` §3.2）：应用以普通用户运行，静默安装服务既做不到，
+//! （`docs/design/platform-runtime/design.md`「Windows TUN」）：应用以普通用户运行，静默安装服务既做不到，
 //! 也不该做。
 
 use std::path::PathBuf;

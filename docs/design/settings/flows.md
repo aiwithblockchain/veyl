@@ -1,7 +1,7 @@
 # 设置 · 流程
 
 > 依据：`src/components/Settings.tsx`、`RuntimeUpgrade.tsx`、`TunHelper.tsx`、`src/App.tsx`、`src/agent/bridge.ts`；
-> 契约：`commands.md 2.117.0`、`events.md 2.32.0`。
+> 契约：`commands.md 2.118.0`、`events.md 2.32.0`。
 
 ## 1. 打开与关闭
 

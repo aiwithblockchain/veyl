@@ -225,7 +225,7 @@ fn inbound(input: &BuildInput) -> Value {
             });
             #[cfg(target_os = "windows")]
             {
-                // 平台差异（`docs/windows-tun-w3-handover.md` §2）：
+                // 平台差异（`docs/design/platform-runtime/design.md`「Windows TUN」）：
                 // strict_route 用 WFP 挡住 TUN 之外的 DNS/流量泄漏。
                 inbound["strict_route"] = json!(true);
                 // 同时分配一个 IPv6 ULA。sing-tun 在「TUN 只有 IPv4 地址」时会走

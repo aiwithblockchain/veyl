@@ -1,4 +1,4 @@
-//! AI 工具的后台助手授权等待（`docs/design/helper-guide-tool-wait.md`）。
+//! AI 工具的后台助手授权等待（`docs/design/ai-chat/design.md`「工具」）。
 //!
 //! 工具遇到权限类失败时不直接返回：登记一次待决请求、发
 //! `helper-guide-requested`，由界面弹现有引导；用户处理期间每秒查一次助手

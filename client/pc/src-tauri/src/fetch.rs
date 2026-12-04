@@ -1,6 +1,6 @@
 //! 订阅拉取。
 //!
-//! 规则见 `client/docs/client-apps-technical.md` §6.2：
+//! 规则见 `docs/design/client-apps/design.md`「订阅拉取」：
 //! Basic 认证、连接 10s / 总 20s、512 KiB 上限、**不跟随重定向**
 //! （跟随会把 `Authorization` 带到别的主机）、按状态码给出确定的同步状态。
 //!

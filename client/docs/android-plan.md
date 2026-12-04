@@ -66,6 +66,7 @@
 | A2 | A2-1 | 撤销 / 进程死亡 / 通知 / 飞行模式 | 2 天 |
 | A2 | A2-2 | Private DNS / IPv6 / 兼容矩阵 | 1–2 天 |
 | A2 | A2-3 | 打包、签名、GPL、内测分发 | 2 天 |
+| A2 | A2-4 | 系统常驻 VPN（always-on） | 1 天 |
 | A3 | A3-1 | 商店政策与材料（按需） | 待定 |
 
 > 时间按「一个实现会话 + 一轮评审」估算；不含评审返工与真机等待。
@@ -414,11 +415,13 @@
 
 **验收**：手动刷新、前台 60 分钟刷新、401 保留旧配置与隧道、零节点 `NO_NODES`、429/网络失败保留旧配置；真机走查（用户执行）。
 
-**A1-5 顺延的跟进项**（2026-12-04 评审记录）：
+**A1-5 顺延的跟进项**（2026-12-04 评审记录；以下各项已由 `ed405642` 处理，保留背景供追溯）：
 
-- **core 持锁丢子状态**：`Tunnel::connect` 全程持 op lock，`statusChannel` 里的 `requesting_permission` / `starting_service` 在锁释放后因 `updatedAt` 更旧被严格比较丢弃，UI 只看到 `substate=null` 的 CONNECTING（Android 授权/启动文案分支暂不可达，先保留）。修投递路径（bridge status 回调额外 emit，或 core 不持锁覆盖 host.start，或 connect 先 ack 再推终态）时一并处理；修好后 `requesting_permission → IDLE → starting_service` 会变成可见闪跳，届时要么让服务守卫放行 CONNECTING(starting_service)，要么给 grant 后的状态换个不回 IDLE 的表示。
-- **拒绝原因被压成通用启动失败**：`bridge.rs` 把 start 错误统一成 `StartFailed`，UI 看不到「VPN 授权被拒绝」。需要 `TunnelError` 变体或 detail 透传。
-- **consent 计入 55s 启动看门狗**：用户思考过久会先推一条 FAILED（随后被 `prepareStart` 重置；正常路径下被 core 的旧事件过滤，UI 不停在假失败）。调整超时归属时把 consent 排除在启动计时之外。
+- ✅ **core 持锁丢子状态**：已改为 `apply_external_status` 不取 op 锁、按 `updatedAt` 排序应用；`requesting_permission → starting_service` 现在能到 UI，Kotlin 授权后不再回 IDLE（`startApproved` 一次性放行服务守卫）。
+- ✅ **拒绝原因被压成通用启动失败**：新增 `TunnelError::PermissionDenied`（`VPN_PERMISSION_DENIED`），bridge 与 `start_host` 保留该码。
+- ✅ **consent 计入启动看门狗**：consent 用独立的 55 s 兜底（比命令/await 的 60 s 早 5 s 收敛），启动阶段的 55 s 仍由 `prepareStart` 重置。
+- ✅ **配置列表逻辑重复**：抽成 `ConfigList` 组件，`ConfigSheet` 与 `SettingsPage` 共用，403/401 原因统一展示。
+- ✅ **CommandClient 断流不重建**：按 client 实例令牌过滤迟到回调，下一次调用懒重建。
 
 ---
 
@@ -436,9 +439,10 @@
 **内容**：
 
 - 划掉任务 / 主进程被回收 / 服务被杀后重启 App 的状态恢复。
-- `onRevoke`、`onDestroy`、空 Intent `stopSelf`、always-on 启动的检测。
+- `onRevoke`、`onDestroy`、空 Intent `stopSelf`、always-on 启动的检测；`<service>` 显式声明 `SUPPORTS_ALWAYS_ON=false` 退出系统常驻候选（`ed405642`）。
 - 飞行模式、断网恢复后的一键重连。
 - 通知权限被拒的提示。
+- 键盘抬升判定补高度变化源：改名/导入对话框在错误条、粘贴提示出现后可能从「放得下」变成被盖住而不再抬；用 ResizeObserver 观察面板高度，或把高度变化加进 effect 依赖。
 
 **验收**：真机清单（用户执行）；决定是否升级为 `:tunnel` 进程（依据实测断开频率）。
 
@@ -477,6 +481,23 @@
 - 内测 APK 分发说明。
 
 **验收**：可分发的 APK；安装后连接/断开/热切/测速通过。
+
+### A2-4：系统常驻 VPN（always-on）
+
+**文件**：
+
+- 新增 `.../TunnelConfigStore.kt`（Keystore AES-GCM 保存装配配置与 profileId）
+- 修改 `.../VeylVpnService.kt`（空 Intent / `VpnService` action 恢复、失败保留服务）
+- 修改 `.../VeylTunnelPlugin.kt`（连接时保存、删除配置时清理密文）
+- 修改 `.../build.rs`（`SUPPORTS_ALWAYS_ON=true`）
+- 修改 `client/Android/src-tauri/gen/android/.../MainActivity.kt`（uiMode 变化后重算 edge-to-edge）
+- 修改 `SettingsPage.tsx` / `zh.ts` / `android-ui.md` / `android-technical.md`（支持说明与已知行为）
+
+**机制**：手动连接后把装配 JSON 与 profileId 加密落盘；系统拉起时 Kotlin 后台解密并复用同一启动流程，不依赖 Activity 与 Rust core；恢复失败保留服务与错误通知（lockdown 可见）；删除配置时按 profileId 清理密文。
+
+**已知行为**：恢复线程已进入启动流程后手动连接会被忽略（窄窗口，非 bug）；热切换不回写密文，重启后恢复的是上次连接时的节点；配置过期需打开 App 刷新。
+
+**验收（2026-12-04 真机，SM-F711U1 / Android 15）**：系统设置开启「始终开启 VPN」→ `adb reboot` → 开机后自动恢复（日志 `always-on restore starting with persisted config` → `connected`，`ip rule` 存在 tun0 规则）；未连接时选择节点提示「已选择 X，下次连接生效」；明暗切换导航栏跟随。
 
 ---
 
@@ -526,6 +547,8 @@
 ## 10. 验收清单（汇总）
 
 > 详细口径见 `android-technical.md` §12。以下为真机执行的最小集。
+>
+> A1-9a 记录已覆盖其中「连接 / 断开 / 热切换 / 测速 / 零节点 / 同步失效」的主路径；因这几条中的部分子项（通知常驻可见性、出口 IP 变化）尚未单独验证，清单暂不勾选，待完整走查后统一打勾。
 
 - [ ] 导入链接成功；节点数与桌面一致；免费/试用节点不出现。
 - [ ] 连接：系统 VPN 标志出现，浏览器能上网，通知常驻。
@@ -542,6 +565,21 @@
 - [ ] Private DNS 开/关各一次；IPv6 可用/不可用各一次。
 - [ ] 日志中搜不到完整 URL、令牌、节点密码。
 - [ ] 深色模式、字体放大、TalkBack 基本可用。
+
+### A1-9a 真机验收记录（2026-12-04，SM-F711U1 / Android 15）
+
+A1 主要路径已实测：
+
+- 首次授权连接：卸载撤销授权 → 连接弹 VPN 授权 → 确定后 0.3 s 内 `connected`（当时日志顺序 `requesting_permission → idle → starting_service → connected`；`ed405642` 后已改为不回 idle，顺序为 `requesting_permission → starting_service → connected`）。
+- 通知权限：撤销 `POST_NOTIFICATIONS` → 连接时弹请求 → 允许后设置页显示「已允许」，连接正常。
+- 配置抽屉、导入框（聚焦与键盘抬升）、设置页四组内容；A0 调试卡已移除。
+- 节点与测速：连接后自动测速、全部测速进度、单节点重测、冷启动读 `speeds.json`（「上次测得 · N 分钟前」）、抽屉底部安全区。
+- 热切换：切到另一节点不断流，Snackbar 提示正确。
+- 同步失效：注入 `sync_error`「账户已停用」显示停用提示且无导入入口；「订阅令牌已失效…」显示令牌提示并给「导入新链接」。
+- 零节点：注入 `node_count=0` 后连接禁用并显示说明卡（刷新 / 导入）；刷新失败就地报错。
+- `visibilitychange`：切后台再回前台会重拉状态。
+
+未验收（留给 A2 / 发布前）：授权拒绝、系统撤销、飞行模式与断网恢复、Private DNS / IPv6、通知常驻可见性、热切换出口 IP 变化。
 
 ---
 

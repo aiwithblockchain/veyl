@@ -1,6 +1,6 @@
 //! 节点可达性探测：ICMP（系统 ping）与控制端口 TCP。
 //!
-//! 供节点诊断面板第一步使用（`docs/design/node-diagnosis-flow.md` §4）：
+//! 供节点诊断面板第一步使用（`docs/design/nodes/design.md`「诊断入口」）：
 //! 一次调用同时返回两项结果，界面只读结果、不做判定。
 //!
 //! - ICMP 用系统 `ping` 可执行文件，不开原始套接字（签名后的正式包拿不到 root）。

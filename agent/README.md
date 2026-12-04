@@ -10,7 +10,7 @@
 - 出站流量计量：nft 计数器 + 5 分钟落盘 + 事件触发上报；
 - 证书生命周期：enroll 时提交 CSR 换回叶证书，剩余不足 30 天自动续期；**生产节点不在本地自签**（自签只保留给 `serve`/`gen-certs` 两个 dev 命令与测试）。
 
-设计依据：`docs/design/node-agent-mcp.md` §4–§8、`shared-firewall.md` §3。
+设计依据：`docs/design/my-servers/design.md`「目标机 agent」、`docs/design/my-servers/design.md`「DO 资源、防火墙与凭据」。
 
 ## 结论
 
@@ -188,7 +188,7 @@ apply/verify 遇到可重试错误（restart 失败、监听超时、出站失�
 
 ## 流量计量（`traffic.rs`）
 
-按 `docs/design/traffic-billing.md` §6 实现，**只数出站**，与 DO 的计费口径一致。
+按 `docs/design/my-servers/design.md`「目标机 agent」实现，**只数出站**，与 DO 的计费口径一致。
 
 - 启动时用默认路由解析公网网卡（`ip route show default` 的 `dev`，不写死 `eth0`），建独立表 `table inet veyl_meter`（规则 `oifname "<if>" counter`），不碰系统防火墙；每个读窗口重新解析网卡，表被清掉或网卡变了就重建。
 - 每 30 秒读 `nft -j list table inet veyl_meter` 的 `counter.bytes`：`delta = cur < last ? cur : cur - last`（负增量 = 计数器归零，按新值计），累加到 `pending`；每 5 分钟原子落盘，冻结的上报批次在发出前也会先落盘（`state_dir/traffic.json`，0600，临时文件 + rename）。

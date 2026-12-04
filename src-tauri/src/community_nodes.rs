@@ -1,7 +1,7 @@
 //! 公开免费节点（`community`）：用户明示同意后，从固定的第三方公开列表整组导入并定时刷新。
 //!
 //! 契约：`docs/contracts/commands.md` §7.38、`docs/contracts/events.md` §4.10、
-//! 设计：`docs/design/free-node-sources.md` §5.3–§5.5。
+//! 设计：`docs/design/nodes/design.md`「免费节点」。
 //!
 //! 与种子（`seed`）的差别只有三点：
 //! 1. 没有试用闸门；前提是用户同意（`community_nodes_consent = "1"`）。

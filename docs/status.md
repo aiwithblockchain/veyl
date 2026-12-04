@@ -1,6 +1,6 @@
 # 当前工作进展
 
-> 日期：2026-11-24
+> 日期：2026-11-24（此后进展见 git log 与 `docs/design/`；本页不再逐批更新）
 > 用途：单一进展入口。只展开**未完成与阻塞**；已完成的事项压缩成一行并带提交号。
 > 更新方式：每批交付或决定变化时改这一份，不再散落在各任务书的状态行里。
 
@@ -90,7 +90,7 @@
 - 连接页探测 tooltip 仍读 `probe.error.message`，若后端把它清空会显示空 title。
 - `trial.error.fetchWith` 已无引用，待清理。
 - `tools.md` §4.13 / §4.54 仍有「全部软件 / 本机代理」旧用词，未收口。
-- `docs/design/issue-report-api.md`、`docs/design/node-diagnosis-flow.md` 是未提交的设计草案（后者主张取代现有修复动作设计），待产品确认。
+- 旧草案 `issue-report-api.md` / `node-diagnosis-flow.md` 已归档；问题报告见 `docs/design/settings/design.md`「高级分区」，诊断入口见 `docs/design/nodes/design.md`「诊断入口」。
 - 旧 Host 没有 `my_server_account` 命令时，服务器列表的兜底拉取会被未登录守卫挡住；Host 与界面同包发布，只在版本错配或热更时出现，未加旁路（`9885e09`）。
 - 可选字段：`vpn.rs` 的 `config_name` / `node_name` 为空串时仍会推出 fact，卡片会显示空值；属可选字段、无中文兜底，未收（`c8a142f` 复核记录）。
 - 偶发：`agent::questions::memory_tests::explaining_a_setting_marks_a_pending_explanation` 在并行全量中挂过一次；事后单跑 20 次全过，判为时序 flake，尚未复现。
@@ -105,3 +105,17 @@
 
 - **推送**：`github.com:443` 间歇不通（DNS 与 ICMP 正常）。2026-11-22 10:47 的推送成功，随后 `ls-remote` 又超时；推之前先试一次连接。
 - **真机验收**：7、8、12、N4 都要构建或部署后由用户执行；代码侧已就绪。
+
+## 未解决（2026-12-04 文档重组结项）
+
+**文档重组已于 2026-12-04 结项**（八个模块文档、引用迁移、校验与评审全部完成；任务文档已删除）。以下为结项时移交的未完成项，继续在本页跟踪。
+
+- **契约与实现不一致**：`commands.md` §7.10 说 Windows 随包运行时用 Authenticode 验签，实现是 `VEYL_RUNTIME_SHA256` 构建期哈希（`runtime/signature.rs` 注明尚未接入 Authenticode）；端点说明写 dev-channel 构建连 dev、运行时不接受环境变量，实际 debug 构建也连 dev，且 debug 下 `VEYL_CONTROL_PLANE_ENV=production` 可覆盖。待架构师同步。
+- **冻结契约的上游链接**：`tun-backend.md` 头部 4 个链接指向已删除的 legacy 文档；契约不改，是否只修引用待架构师决定。
+- **tun-backend 头部**「Windows 真机待验收」：仓库内没有 Windows 真机验收记录，暂不改。
+- **外部条件**：`updates.veyl.app` 的归属与可用性未核实；Windows 没有系统 DNS 接管是否为待补缺口，待平台负责人确认。
+- **发布**：`release.sh` 固定要求 5 个资产（DMG + 4 个更新包），首版只发 DMG 时不能直接用 `--upload`。
+- **真机**：agent 的系统下载 / systemd / 控制面联调未在真实 Ubuntu 验收；Android 的授权拒绝、系统撤销、飞行模式 / 断网恢复、Private DNS / IPv6、通知常驻、热切换出口 IP 变化待验（记录见 `client/docs/android-plan.md` §10）。
+- **产品待定**：pc 删除正在使用的配置不会自动断开，移动端会先断开；是否统一待拍板。
+- **仍指向已归档文档的引用**：`cloudflare/*`、`agent/src/*.rs`、`client/docs` 源文档自身的上游引用、`client/pc/docs/review-2026-12-02.md` 的记录性引用；归对应会话处理。
+- **Android always-on（A2-4，待提交与真机）**：系统在开机 / 网络变化时以空 Intent 拉起服务并从 Keystore 恢复上次手动连接的配置。落地后把客户端文档的「进程被杀不自动重连」改为「应用自身不自动重连；系统开启 always-on 时由系统拉起并按策略恢复」，涉及 client-apps requirements「系统集成」与 design「移动端」。
