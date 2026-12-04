@@ -127,7 +127,7 @@ PY
 )"
 [ -n "$VERSION" ] || die "读取版本号失败"
 [ -n "$PRODUCT" ] || die "读取 productName 失败"
-[ "$VERSION" = "$CONF_VERSION" ] || die "package.json 版本（$VERSION）与 tauri.conf.json（$CONF_VERSION）不一致"
+[ "$VERSION" = "$CONF_VERSION" ] || die "package.json 版本（${VERSION}）与 tauri.conf.json（${CONF_VERSION}）不一致"
 printf '版本：%s\n产品名：%s\n' "$VERSION" "$PRODUCT"
 
 # shellcheck source=lib/tun-macos.sh
@@ -151,7 +151,7 @@ if [ "$CURRENT_ARCH" -eq 1 ]; then
 else
   for t in aarch64-apple-darwin x86_64-apple-darwin; do
     rustup target list --installed 2>/dev/null | grep -qx "$t" \
-      || die "缺少 $t。先执行：rustup target add $t；或加 --current-arch 只出本机架构"
+      || die "缺少 ${t}。先执行：rustup target add ${t}；或加 --current-arch 只出本机架构"
   done
   TARGET="universal-apple-darwin"
   UPDATER_TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
@@ -197,7 +197,7 @@ fi
 if [ -n "$SIGN_ID" ] && [ "$SIGN_ID" != "-" ]; then
   CERT_TEAM="$(cli_cert_team "$SIGN_ID")"
   [ "$CERT_TEAM" = "$CLI_TEAM_ID" ] \
-    || die "证书 Team（$CERT_TEAM）与 build.rs 的 $CLI_TEAM_ID 不一致，helper 会拒绝连接。"
+    || die "证书 Team（${CERT_TEAM}）与 build.rs 的 $CLI_TEAM_ID 不一致，helper 会拒绝连接。"
   case "$SIGN_ID" in
     "Developer ID Application: "*) ;;
     *)
@@ -252,7 +252,7 @@ build_app_bundle() {
   local target="$1"
   shift
   (cd "$ROOT" && npm run tauri -- build --target "$target" --bundles app "$@") \
-    || die "tauri build 失败（$target）"
+    || die "tauri build 失败（${target}）"
   APP_PATH="$ROOT/src-tauri/target/$target/release/bundle/macos/$PRODUCT.app"
   [ -d "$APP_PATH" ] || die "找不到构建产物：$APP_PATH"
 }
