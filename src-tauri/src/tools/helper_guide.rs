@@ -113,19 +113,31 @@ fn next_request_id() -> String {
 }
 
 /// 是否值得进入等待：
-/// - `tun_denied` / `helper_requires_approval`：系统在等用户批准，直接算；
+/// - `tun_denied`：系统在等用户批准，直接算；
+/// - `helper_requires_approval`：`details.readiness` 存在时只接受
+///   `approval` / `install` / `update`（`reinstall` / `unregistered` 点了也没用，
+///   立即失败）；旧 Host 没有该字段时维持原判；
 /// - `helper_missing`：只有服务层确认「确实在等批准 / Windows 服务不可用」才算，
 ///   注册失败但还没进入等批准时不要误导；
-/// - 其它失败（参数、网络、运行时）照旧立即返回。
+/// - `helper_requires_reinstall` / `helper_registration_failed` 与其它失败（参数、
+///   网络、运行时）照旧立即返回。
 pub async fn is_guideable(error: &anyhow::Error, services: &dyn VpnToolServices) -> bool {
-    let reason = error
+    let details = error
         .downcast_ref::<ServiceError>()
-        .and_then(|service| service.details.as_ref())
+        .and_then(|service| service.details.as_ref());
+    let reason = details
         .and_then(|details| details.get("reason"))
         .and_then(|value| value.as_str())
         .map(str::to_string);
     match reason.as_deref() {
-        Some("tun_denied" | "helper_requires_approval") => true,
+        Some("tun_denied") => true,
+        Some("helper_requires_approval") => match details
+            .and_then(|details| details.get("readiness"))
+            .and_then(|value| value.as_str())
+        {
+            Some(readiness) => matches!(readiness, "approval" | "install" | "update"),
+            None => true,
+        },
         Some("helper_missing") => services.tun_helper_awaiting_approval().await,
         _ => false,
     }
@@ -380,6 +392,15 @@ mod tests {
         })
     }
 
+    fn permission_error_with_readiness(reason: &str, readiness: &str) -> anyhow::Error {
+        anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".to_string(),
+            message: "需要允许后台助手".to_string(),
+            retryable: false,
+            details: Some(serde_json::json!({ "reason": reason, "readiness": readiness })),
+        })
+    }
+
     /// 只有权限类失败值得等；`helper_missing` 还要服务层确认可引导。
     #[tokio::test]
     async fn only_guideable_permission_failures_enter_the_wait() {
@@ -394,5 +415,36 @@ mod tests {
         assert!(!is_guideable(&permission_error("helper_missing"), &services).await);
         assert!(!is_guideable(&permission_error("no_nodes"), &services).await);
         assert!(!is_guideable(&anyhow::anyhow!("boom"), &services).await);
+    }
+
+    /// 新 Host 带 `readiness`：只有真的能靠「允许」解决的才等。
+    #[tokio::test]
+    async fn readiness_narrows_which_approval_failures_wait() {
+        let services = crate::tools::services::NotWiredServices;
+        for readiness in ["approval", "install", "update"] {
+            assert!(
+                is_guideable(
+                    &permission_error_with_readiness("helper_requires_approval", readiness),
+                    &services
+                )
+                .await,
+                "{readiness}"
+            );
+        }
+        // 文件损坏 / 注册失败：等待修不好，立即失败。
+        for readiness in ["reinstall", "unregistered", "restart", "unsupported", "none"] {
+            assert!(
+                !is_guideable(
+                    &permission_error_with_readiness("helper_requires_approval", readiness),
+                    &services
+                )
+                .await,
+                "{readiness}"
+            );
+        }
+        // 独立 reason 本就不可引导。
+        for reason in ["helper_requires_reinstall", "helper_registration_failed"] {
+            assert!(!is_guideable(&permission_error(reason), &services).await, "{reason}");
+        }
     }
 }

@@ -1,7 +1,7 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.58.0`
-> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。3.52.0 运行时与连接类：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（`installed` = `version`/`state`，`available` = `version`/`channel`/`license`，删掉未实现字段）；`RuntimeLogs` 一律说「后台组件日志」；`NodeSwitch` 补 `runtime_switch_failed` 两个子原因与「不重试」口径；`VpnConnect` 的 `TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`；`RuntimeStatus` 删掉 `next_actions` 表。工具面仍为 36。3.53.0 删除 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 组合重复；该命令从未注册，服务层一并删除），工具面 36 → 35。3.54.0 我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（排除的只是主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度单位改 GiB、`RouteGet` 描述去掉 selected-service categories；删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34。3.55.0 全量收口：`ConfigUpdate` 校验与生效口径、`ConfigDetail` 未选定当前节点、`JobGet` 只留后台组件升级、`RouteGet` / `RouteSetMode` 未连接与幂等口径、`NodeImport` 手动重建与 userinfo 拒绝、`NodeProbe` 固定文案、`CoreUpgrade` 指向 `JobGet`。3.56.0 补审口径：`HttpCheck` 的 CF 挑战/失败分类/地址族/参数原因、`ConfigSetMode` 失败固定句与 `changed`、`CoreUpgrade` 的 `sha256`/`BUSY`/`artifact_changed`/12s、`AskUserQuestion` 8 项上限、`OpenSettings` row 归属与 10 个 id、`NetConfigGet` 地址缺失与 `UNSUPPORTED`；工具面仍为 34。3.57.0 `ConfigSetMode` 的后台助手拒止：`helper_requires_approval`（未停连、未写库）与 `display.actions` 的 `open_helper_guide`；3.58.0 起两个工具的权限失败改为发引导并等待批准、批准后自动重试一次，`open_helper_guide` 停止生成；工具面仍为 34。**
+> 契约版本：`3.59.0`
+> 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。3.52.0 运行时与连接类：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（`installed` = `version`/`state`，`available` = `version`/`channel`/`license`，删掉未实现字段）；`RuntimeLogs` 一律说「后台组件日志」；`NodeSwitch` 补 `runtime_switch_failed` 两个子原因与「不重试」口径；`VpnConnect` 的 `TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`；`RuntimeStatus` 删掉 `next_actions` 表。工具面仍为 36。3.53.0 删除 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 组合重复；该命令从未注册，服务层一并删除），工具面 36 → 35。3.54.0 我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（排除的只是主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度单位改 GiB、`RouteGet` 描述去掉 selected-service categories；删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34。3.55.0 全量收口：`ConfigUpdate` 校验与生效口径、`ConfigDetail` 未选定当前节点、`JobGet` 只留后台组件升级、`RouteGet` / `RouteSetMode` 未连接与幂等口径、`NodeImport` 手动重建与 userinfo 拒绝、`NodeProbe` 固定文案、`CoreUpgrade` 指向 `JobGet`。3.56.0 补审口径：`HttpCheck` 的 CF 挑战/失败分类/地址族/参数原因、`ConfigSetMode` 失败固定句与 `changed`、`CoreUpgrade` 的 `sha256`/`BUSY`/`artifact_changed`/12s、`AskUserQuestion` 8 项上限、`OpenSettings` row 归属与 10 个 id、`NetConfigGet` 地址缺失与 `UNSUPPORTED`；工具面仍为 34。3.57.0 `ConfigSetMode` 的后台助手拒止：`helper_requires_approval`（未停连、未写库）与 `display.actions` 的 `open_helper_guide`；3.58.0 起两个工具的权限失败改为发引导并等待批准、批准后自动重试一次，`open_helper_guide` 停止生成；3.59.0 把「只能重装 / 注册失败」拆成独立 reason（`helper_requires_reinstall` / `helper_registration_failed`），工具不为它们进入等待，权限类失败的 `details` 可带 `readiness`；工具面仍为 34。**
 >
 > ⚠️ 本文件 3.56.0 落地的工具面是 **34 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；3.53.0 再删 `RuntimeRestart`（36 → 35；`runtime_restart` 从未注册，服务层一并删除）；3.54.0 删 `CatalogSearch`（35 → 34，远端节点目录服务从未部署）；3.54.1 凭据轮换预算 90 → 180 秒；3.55.0 只改内容口径与错误码；3.56.0 补审口径，工具面仍为 34；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
 > 上游：`docs/contracts/commands.md`、`docs/contracts/runtime.md`（版本以各自文件头为准）、`docs/capabilities.md`
@@ -108,7 +108,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.58.0";
+  contract_version: "3.59.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -754,6 +754,8 @@ type TunConnectData = {
 
 失败保留服务层原码与 `details`；实际可能出现 `PRECONDITION_FAILED`（`no_config` / `no_nodes` 等）、`NOT_FOUND`、`TIMEOUT`、`RUNTIME_CONFIG_INVALID`、`RUNTIME_PORT_UNAVAILABLE`、`RUNTIME_NOT_INSTALLED`、`RUNTIME_BUSY`、`tun_denied`、`helper_missing`、`tun_start_failed`、`INTERNAL`。
 
+- **权限类失败可带 `details.readiness`（3.59.0，可选）**：Host 能给出统一就绪结论时附上它（取值同 `commands.md` §7.8.1）。`helper_requires_approval` 只在 `readiness` 为 `approval` / `install` / `update` 时进入引导等待；`reinstall` / `unregistered` 立即失败。旧 Host 没有这个字段时维持旧判据。
+
 失败时的 `next_actions`：`RUNTIME_NOT_INSTALLED` → `OpenSettings { section: "advanced", row: "advanced.core" }`「检查后台组件版本」；其余失败 → `DiagRun`「诊断一下」。
 
 **无确认点**：直接修改系统代理或路由，没有确认卡。见 §2.1.1 的风险记录。
@@ -824,7 +826,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.58.0";
+  contract_version: "3.59.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -961,7 +963,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.58.0";
+  contract_version: "3.59.0";
   job_id: string;
   kind: "core_upgrade";     // 3.55.0：只保留后台组件升级；core_install / diag 没有生产者
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -1836,7 +1838,9 @@ type ConfigSetModeData = {
 | 目标配置**不是**正在连接的那套 | **只写库**，不停起、不断线；`connected: false`，`changed` 按实际 |
 | `mode` 与库值相同 | **不停连接**，`changed: false`、`confirmation: "not_needed"`，直接返回 |
 | 回滚也失败（`restored: false`） | 库里已是新 `mode`、连接停在断开态；**必须如实说**，不能只回第一次的错误码，也不能写「已恢复」 |
-| **后台助手未就绪**（目标 `tun`、连接在跑；macOS 等批准 / Windows 服务不可用） | `PRECONDITION_FAILED / helper_requires_approval`：**未停连、未写库、什么都没改**；`details` 为 `{ reason, changed: false, connected: true, config_id, mode, previous_mode }`，**没有 `restored`** |
+| **后台助手待允许 / 待安装 / 待更新**（`readiness` = `approval` / `install` / `update`） | `PRECONDITION_FAILED / helper_requires_approval`：**未停连、未写库、什么都没改**；`details` 为 `{ reason, readiness, changed: false, connected: true, config_id, mode, previous_mode }`，**没有 `restored`**；工具发引导并等待批准后自动重试一次 |
+| **后台组件只能重装**（`readiness = "reinstall"`） | `PRECONDITION_FAILED / helper_requires_reinstall`：同样未停连、未写库；message「后台组件文件校验失败，只能重新安装 Veyl」。**不可引导、不等待**，工具立即失败并把「只能重装」交给模型 |
+| **后台组件没能注册**（`readiness = "unregistered"`） | `PRECONDITION_FAILED / helper_registration_failed`：同样未停连、未写库；message「后台组件没能注册，可能需要重新安装 Veyl」。**不可引导、不等待**，工具立即失败 |
 | 并发（同 `config_id` 已有切换在跑） | `CONFLICT / switch_in_progress`，`retryable: true`；**不得重试到成功为止** |
 
 **`display`**
@@ -1849,6 +1853,8 @@ type ConfigSetModeData = {
 | **回滚失败·库已写回**（原方式已写回、连接没恢复） | 「没能切换，方式已回到原来的「Proxy 模式」，但没能重新连上。」+ `[重新连接]` | `unknown` |
 | **回滚失败·库仍是新方式**（断开态） | 「没能切换，也没能恢复原来的方式，**现在是断开状态、方式已改为「Tun 模式」但未连上**。」+ `[重新连接]` | `unknown` |
 | **后台助手未就绪**（未停连、未改库） | 「接管全部流量需要先允许 Veyl 的后台助手；这次没有改动连接」+ `[允许后台助手]` | `none` |
+| **后台组件只能重装**（未停连、未改库） | 「后台组件文件校验失败，只能重新安装 Veyl；这次没有改动连接」 | `none` |
+| **后台组件没能注册**（未停连、未改库） | 「后台组件没能注册，可能需要重新安装 Veyl；这次没有改动连接」 | `none` |
 | 取消 | 「已取消，没有改动。」 | `none` |
 
 - **`restored: false` 时禁止出现「已恢复」「连接正常」字样**；`changed` 用上面的枚举取值，`details.changed`（库是否写回原方式）另行给出，两者不互相替代（见上一条 bullet）。
@@ -1857,9 +1863,10 @@ type ConfigSetModeData = {
 **错误与重试**
 
 - 错误码是**首次失败**那个（`tun_denied` / `helper_missing` / `helper_admin_cancelled` / `dev_unbundled` / `TIMEOUT` …），回滚结果只体现在 `restored`。
-- **`helper_requires_approval`（2.113.0 命令契约 / 3.57.0）**：切 Tun 前后台助手没就绪的拒止。未停连、未写库，没有 `restored`；工具会发引导并等待批准后自动重试一次；取消 / 超时后不再自动重试。文案不要说成「切换失败」或「连接已断开」。
+- **`helper_requires_approval`（2.113.0 命令契约 / 3.57.0，3.59.0 补 `readiness`）**：切 Tun 前后台助手没就绪的拒止。未停连、未写库，没有 `restored`；`details.readiness` 为 `approval` / `install` / `update` 时工具发引导并等待批准后自动重试一次，取消 / 超时后不再自动重试。文案不要说成「切换失败」或「连接已断开」。
+- **`helper_requires_reinstall` / `helper_registration_failed`（3.59.0）**：同一位置、同样未停连未写库，但修法是「重装 Veyl」。**不可引导、不等待**，工具立即失败，把后端 `message` 原样交给模型。
 - 可重试**一次**：`TIMEOUT`、`helper_busy`。
-- **不可重试**：`tun_denied` / `helper_requires_approval`（工具会发引导并等待批准后自动重试一次；取消 / 超时后不再自动重试）、`helper_admin_cancelled`（用户取消了授权框）、`restored: false`、`switch_in_progress`（等前一个结束后由用户重来）、`CANCELLED`。
+- **不可重试**：`tun_denied` / `helper_requires_approval`（工具会发引导并等待批准后自动重试一次；取消 / 超时后不再自动重试）、`helper_requires_reinstall` / `helper_registration_failed`（重装才行，等或重试都没用）、`helper_admin_cancelled`（用户取消了授权框）、`restored: false`、`switch_in_progress`（等前一个结束后由用户重来）、`CANCELLED`。
 - 已知副作用要写进失败/成功文案的判断里：切换会重新生成 plan，**顺带应用该配置其它待生效改动**（DNS / 分流 / 节点集），不能承诺「只改了接管方式」。
 
 > **后台助手授权等待（2.32.0 / 2.114.0 起）**：`ConfigSetMode` 的权限类失败发 `helper-guide-requested`（`source = "mode"`）并等待用户允许；批准后以原参数（含确认卡绑定的配置）重试一次，取消 / 超时（5 分钟）返回原权限错误并说明「没有改动连接」。引导由事件打开，失败卡片**不再**挂 `open_helper_guide` 动作；工具面不变。
@@ -2426,6 +2433,14 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.59.0（未发布，2026-12-04：重装 / 注册失败独立成 reason，不再进入等待）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.59.0`；§4.49 `ConfigSetMode` 的停连前拒止按 `readiness` 拆成三种：`approval` / `install` / `update` → `helper_requires_approval`（发引导并等待批准后重试一次）；`reinstall` → `helper_requires_reinstall`；`unregistered` → `helper_registration_failed`。后两者同样未停连、未写库，但**不可引导、不等待**，工具立即失败并把后端 message 交给模型 | 错误原因 | `commands.md` 2.115.0；生产态注册失败被误判成「等批准」会白等 5 分钟 |
+| 2 | §4.49 / §4.11 的权限类失败 `details` 可带 `readiness`（可选）；`helper_requires_approval` 带 `readiness` 时只接受 `approval` / `install` / `update`，旧 Host 无该字段时维持旧判据 | 字段新增（可选） | 同上 |
+| 3 | §4.49 失败表与 `display` 表补「只能重装」「没能注册」两行，`changed: none`，不出现「切换失败 / 连接已断开」；不可重试清单同步。工具面仍为 34 | 错误口径 | 同上 |
 
 ### 3.58.0（未发布，2026-12-03：权限失败改为等待批准后重试）
 

@@ -47,7 +47,6 @@ impl Registration for SmAppService {
                     .map_err(|error| error.localizedDescription().to_string())
             },
             || map_status(unsafe { service.status() }),
-            open_login_items,
         )
     }
 
@@ -123,7 +122,6 @@ impl Registration for SmAppService {
             register,
             unregister,
             || map_status(unsafe { service.status() }),
-            open_login_items,
         )
     }
 }
@@ -156,14 +154,10 @@ fn ensure_registered_with(
     initial: HelperStatus,
     register: impl FnOnce() -> Result<(), String>,
     recheck: impl FnOnce() -> HelperStatus,
-    open_settings: impl FnOnce(),
 ) -> Result<(), PrivilegeError> {
     match initial {
         HelperStatus::Enabled => Ok(()),
-        HelperStatus::RequiresApproval => {
-            open_settings();
-            Err(denied(approval_message()))
-        }
+        HelperStatus::RequiresApproval => Err(denied(approval_message())),
         HelperStatus::NotRegistered | HelperStatus::NotFound => {
             // 注册本身可能直接抛出，也可能注册成功但停在 RequiresApproval。
             if let Err(detail) = register() {
@@ -173,7 +167,7 @@ fn ensure_registered_with(
                 )
                 .with_detail(detail));
             }
-            after_registration(recheck(), open_settings)
+            after_registration(recheck())
         }
         HelperStatus::Unsupported => Err(PrivilegeError::new(
             ERR_HELPER_MISSING,
@@ -183,16 +177,10 @@ fn ensure_registered_with(
 }
 
 /// 注册动作返回成功后，按重读到的状态决定下一步。
-fn after_registration(
-    status: HelperStatus,
-    open_settings: impl FnOnce(),
-) -> Result<(), PrivilegeError> {
+fn after_registration(status: HelperStatus) -> Result<(), PrivilegeError> {
     match status {
         HelperStatus::Enabled => Ok(()),
-        HelperStatus::RequiresApproval => {
-            open_settings();
-            Err(denied(approval_message()))
-        }
+        HelperStatus::RequiresApproval => Err(denied(approval_message())),
         // 注册返回成功但状态还是没变：系统拒绝了这份 plist（位置、
         // BundleProgram、签名），这仍然是安装问题，要带上当时的状态。
         other => Err(PrivilegeError::new(
@@ -215,26 +203,26 @@ fn after_registration(
 /// 2. 失败则 `unregister()` → `register()`。注销报错**不拦**后续注册：
 ///    job 本来就不存在，注销失败很可能是同一个不一致造成的。
 ///
-/// 非 `Enabled` 的状态与 `ensure_registered_with` 完全一致（含待批准时打开设置）。
+/// 非 `Enabled` 的状态与 `ensure_registered_with` 完全一致：只注册并返回状态/错误，
+/// 不打开系统设置。
 fn repair_registration_with(
     initial: HelperStatus,
     register: impl Fn() -> Result<(), String>,
     unregister: impl Fn() -> Result<(), String>,
     recheck: impl Fn() -> HelperStatus,
-    open_settings: impl FnOnce(),
 ) -> Result<(), PrivilegeError> {
     if initial != HelperStatus::Enabled {
-        return ensure_registered_with(initial, register, recheck, open_settings);
+        return ensure_registered_with(initial, register, recheck);
     }
 
     if register().is_ok() {
-        return after_registration(recheck(), open_settings);
+        return after_registration(recheck());
     }
     if let Err(detail) = unregister() {
         log::debug!("修复注册时注销报错（继续尝试注册）：{detail}");
     }
     match register() {
-        Ok(()) => after_registration(recheck(), open_settings),
+        Ok(()) => after_registration(recheck()),
         Err(detail) => Err(PrivilegeError::new(
             ERR_HELPER_INSTALL_FAILED,
             "修复后台助手注册失败",
@@ -252,8 +240,8 @@ fn service() -> Option<Retained<SMAppService>> {
 
 /// 只调一次系统的 `register()`：不做状态判定、不打开系统设置。
 ///
-/// 给提前注册用（`privilege::prepare`）；连接路径仍走 `ensure_registered_with`，
-/// 那条会在待批准时把用户送去系统设置。
+/// 给提前注册用（`privilege::prepare`）；连接路径仍走 `ensure_registered_with`。
+/// 两条都**不打开系统设置**：打开只由界面的按钮命令负责。
 pub(super) fn register_once() -> Result<(), String> {
     let Some(service) = service() else {
         return Err("SMAppService 需要 macOS 13 或更高".into());
@@ -314,7 +302,6 @@ mod tests {
                 Ok(())
             },
             || HelperStatus::Enabled,
-            || panic!("注册成功后不该打开登录项"),
         );
         assert!(result.is_ok());
         assert!(registered.get(), "NotFound 必须走 register()");
@@ -331,7 +318,6 @@ mod tests {
                 Ok(())
             },
             || HelperStatus::Enabled,
-            || {}
         )
         .is_ok());
         assert!(registered.get());
@@ -345,7 +331,6 @@ mod tests {
             HelperStatus::NotFound,
             || Err("Operation not permitted".to_string()),
             || panic!("注册失败后不该再读状态"),
-            || panic!("注册失败不该打开登录项"),
         )
         .unwrap_err();
         assert_eq!(error.code, ERR_HELPER_INSTALL_FAILED);
@@ -353,19 +338,17 @@ mod tests {
         assert!(!error.message.contains("安装包里没有"));
     }
 
-    /// 注册成功但停在审批态：打开登录项，返回 `tun_denied` 让用户去点允许。
+    /// 注册成功但停在审批态：只返回 `tun_denied`，**不打开系统设置**（由界面按钮负责）。
     #[test]
-    fn approval_after_registration_sends_the_user_to_login_items() {
-        let opened = Cell::new(false);
+    fn approval_after_registration_returns_tun_denied_without_opening_settings() {
         let error = ensure_registered_with(
             HelperStatus::NotFound,
             || Ok(()),
             || HelperStatus::RequiresApproval,
-            || opened.set(true),
         )
         .unwrap_err();
         assert_eq!(error.code, ERR_TUN_DENIED);
-        assert!(opened.get());
+        assert!(error.message.contains("登录项与扩展"));
     }
 
     /// 注册返回成功但状态没变：系统拒绝了这份 plist，算安装失败。
@@ -375,7 +358,6 @@ mod tests {
             HelperStatus::NotFound,
             || Ok(()),
             || HelperStatus::NotFound,
-            || {},
         )
         .unwrap_err();
         assert_eq!(error.code, ERR_HELPER_INSTALL_FAILED);
@@ -392,7 +374,6 @@ mod tests {
             HelperStatus::Enabled,
             || panic!("已启用时不该重复注册"),
             || panic!("已启用时不该再读状态"),
-            || panic!("已启用时不该打开登录项"),
         )
         .is_ok());
     }
@@ -417,7 +398,6 @@ mod tests {
                 Ok(())
             },
             || HelperStatus::Enabled,
-            || panic!("修复成功不该打开登录项"),
         );
         assert!(result.is_ok());
         assert_eq!(registered.get(), 1);
@@ -444,7 +424,6 @@ mod tests {
                 Ok(())
             },
             || HelperStatus::Enabled,
-            || {},
         );
         assert!(result.is_ok());
         assert_eq!(registered.get(), 2);
@@ -467,7 +446,6 @@ mod tests {
             },
             || Err("JobNotFound".into()),
             || HelperStatus::Enabled,
-            || {},
         );
         assert!(result.is_ok());
         assert_eq!(registered.get(), 2);
@@ -482,27 +460,23 @@ mod tests {
             || Err("Operation not permitted".into()),
             || Ok(()),
             || panic!("注册失败后不该再读状态"),
-            || panic!("注册失败不该打开登录项"),
         )
         .unwrap_err();
         assert_eq!(error.code, ERR_HELPER_INSTALL_FAILED);
         assert_eq!(error.detail.as_deref(), Some("Operation not permitted"));
     }
 
-    /// 修复后停在待批准：和普通注册一样打开登录项，返回 `tun_denied`。
+    /// 修复后停在待批准：返回 `tun_denied`，同样不打开系统设置。
     #[test]
-    fn a_repair_that_needs_approval_opens_login_items() {
-        let opened = Cell::new(false);
+    fn a_repair_that_needs_approval_returns_tun_denied_without_opening_settings() {
         let error = repair_registration_with(
             HelperStatus::Enabled,
             || Ok(()),
             || Ok(()),
             || HelperStatus::RequiresApproval,
-            || opened.set(true),
         )
         .unwrap_err();
         assert_eq!(error.code, ERR_TUN_DENIED);
-        assert!(opened.get());
     }
 
     #[test]

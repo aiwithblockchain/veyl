@@ -22,7 +22,7 @@
 
 ## 2. 边界
 
-- 只对权限类失败进入等待；其它失败照旧立即返回。
+- 只对权限类失败进入等待；其它失败照旧立即返回。`readiness` 为 `reinstall` / `unregistered`（`helper_requires_reinstall` / `helper_registration_failed`）时**不等待**：重装才能修好，等待只会白等超时。
 - 工具调用最多等 5 分钟；等待期间界面显示工具进行中，不要叠进度弹窗。
 - 工具来源的引导：App 不要再执行自己的 `onInstalled` / 关闭后重试，避免与工具的自动重试重复；UI 自己发起的引导保持现有重试行为。
 - 引导只由 Host 事件触发，payload 只有 `request_id` / `source` / 契约版本，不携带路径、命令或模型可控的自由文本。

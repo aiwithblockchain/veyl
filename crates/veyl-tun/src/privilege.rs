@@ -120,9 +120,9 @@ pub fn unregister_helper() -> Result<(), PrivilegeError> {
 
 /// 切到 Tun 模式前提前注册后台助手（`tun_helper_prepare`）：只补「注册」这一件事。
 ///
-/// 不能复用 `ensure_registered_with`：它在 `RequiresApproval` 分支会打开系统设置，
-/// 那是连接路径的引导行为。提前准备不弹任何东西，也绝不重复注册已注册的服务；
-/// 注册失败只记日志，返回重读后的状态，由界面自己决定下一步。
+/// 不复用 `ensure_registered_with`：它会按注册态分支并判失败，提前准备只要能注册
+/// 就先注册。这里同样不弹任何东西（打开系统设置只由界面按钮命令负责），也不重复
+/// 注册已注册的服务；注册失败只记日志，返回重读后的状态，由界面自己决定下一步。
 pub fn prepare() -> HelperStatus {
     #[cfg(target_os = "macos")]
     {
