@@ -1,7 +1,7 @@
 # Legacy 文档分级索引
 
 > P1.5 分级结果。旧文档共 **154 份 .md** 已全部判定：
-> **103 份现行**、**23 份被取代（仍可作素材）**、**27 份作废（已移入 `obsolete/`）**；
+> **90 份现行**、**30 份被取代（仍可作素材）**、**6 份未实现（不并入模块）**、**27 份作废（已移入 `obsolete/`）**；
 > 另有 **1 份**（`i18n-regression.md`）归入 `docs/testing/`。
 > （现行里含原型说明 `design/prototype/README.md` 1 份，归在「原型与截图」组，不单列模块表。）
 >
@@ -36,16 +36,16 @@
 | 文件 | 类型 | 状态 | 合并目标 |
 |---|---|---|---|
 | `root/center-panel.md` | 设计素材 | 现行 | `config-connection/design.md`「中间区骨架与块词汇表」 |
-| `root/configs-and-nav.md` | 设计素材 | 现行 | `config-connection/design.md`「配置与导航」 |
+| `root/configs-and-nav.md` | 设计素材 | 被取代 | 配置列表/导航未落地；当前为全局单配置 |
 | `root/config-execution.md` | 设计素材 | 现行 | `config-connection/flows.md`「确认后执行」 |
-| `root/middle-area-local-rules.md` | 设计素材 | 现行 | `config-connection/design.md`「无 AI 时的兜底渲染」 |
+| `root/middle-area-local-rules.md` | 设计素材 | 被取代 | 块规格未落地；当前为固定骨架 + `action_card` |
 | `root/user-flows.md` | 需求素材 | 被取代 | `config-connection/flows.md`「首次启动与主流程」 |
-| `design/create-config.md` | 设计素材 | 现行 | `config-connection/flows.md`「新建配置」 |
-| `design/simplified-config-create.md` | 设计素材 | 现行 | `config-connection/flows.md`「简化新建」 |
-| `design/simplified-config-create-ui.md` | 设计素材 | 现行 | `config-connection/design.md`「简化新建版式」 |
-| `design/config-switch.md` | 设计素材 | 现行 | `config-connection/design.md`「切换配置」 |
+| `design/create-config.md` | 设计素材 | 被取代 | 已被 `simplified-config-create.md` 取代；新建配置向导未落地 |
+| `design/simplified-config-create.md` | 设计素材 | 未实现 | —（新建配置向导未落地；配置由加节点懒创建） |
+| `design/simplified-config-create-ui.md` | 设计素材 | 未实现 | —（同上） |
+| `design/config-switch.md` | 设计素材 | 未实现 | —（无配置切换入口；全局单配置） |
 | `design/global-config-merge.md` | 设计素材 | 现行 | `config-connection/design.md`「单配置收敛」 |
-| `design/rail-mode-distinction.md` | 设计素材 | 现行 | `config-connection/design.md`「左栏接管方式」 |
+| `design/rail-mode-distinction.md` | 设计素材 | 未实现 | —（无配置左栏与接管方式标记） |
 | `design/connection-transition.md` | 设计素材 | 现行 | `config-connection/design.md`「连接状态机」 |
 | `design/connection-stage-probe.md` | 设计素材 | 现行 | `config-connection/flows.md`「手动测速」 |
 | `design/connection-repair-actions.md` | 设计素材 | 被取代 | `config-connection/flows.md`「测不通的动作」；`node-diagnosis-flow.md` 已宣布该方案作废 |
@@ -65,7 +65,7 @@
 | `design/node-list.md` | 设计素材 | 被取代 | `nodes/design.md`「节点列表与测速」（第一代） |
 | `design/node-list-visual.md` | 设计素材 | 被取代 | `nodes/design.md`「列表视觉与测速表现」 |
 | `design/node-list-grouping.md` | 设计素材 | 现行 | `nodes/design.md`「按来源分组」 |
-| `design/node-actions-ui.md` | 设计素材 | 现行 | `nodes/flows.md`「同步 / 智能修复 / 问 AI」 |
+| `design/node-actions-ui.md` | 设计素材 | 被取代 | 当前为智能诊断 / 问 AI；无同步 / 智能修复动作 |
 | `design/node-card-sources.md` | 需求素材 | 现行 | `nodes/requirements.md`「试用与自建同池」 |
 | `design/node-import-ui.md` | 设计素材 | 现行 | `nodes/flows.md`「导入节点」 |
 | `design/node-edit.md` | 设计素材 | 现行 | `nodes/flows.md`「编辑节点」 |
@@ -74,11 +74,11 @@
 | `design/node-rotation-and-sync.md` | 设计素材 | 被取代 | `nodes/design.md`「可恢复性与轮换」（仅 §3 定稿） |
 | `design/node-diagnosis-flow.md` | 设计素材 | 现行 | `nodes/flows.md`「诊断与自救」 |
 | `design/node-diagnosis-by-source.md` | 设计素材 | 现行 | `nodes/flows.md`「按来源分流诊断」 |
-| `design/remote-groups.md` | 设计素材 | 现行 | `nodes/design.md`「远端节点组」 |
-| `design/remote-groups-ui.md` | 设计素材 | 现行 | `nodes/design.md`「节点组界面」 |
+| `design/remote-groups.md` | 设计素材 | 未实现 | —（无节点组 destination 与相关命令） |
+| `design/remote-groups-ui.md` | 设计素材 | 未实现 | —（同上） |
 | `design/free-node-sources.md` | 需求素材 | 现行 | `nodes/requirements.md`「免费节点来源」 |
 | `design/seed-publishing.md` | 设计素材 | 现行 | `nodes/design.md`「种子发布」 |
-| `design/seed-refresh.md` | 设计素材 | 现行 | `nodes/flows.md`「手动刷新种子」 |
+| `design/seed-refresh.md` | 设计素材 | 被取代 | 无独立入口，随统一刷新 |
 | `design/trial-seed-expiry.md` | 设计素材 | 现行 | `nodes/design.md`「试用过期」 |
 | `design/subscription-and-node-refresh-plan.md` | 设计素材 | 被取代 | `nodes/design.md`「订阅与节点更新」 |
 | `root/shadowsocks.md` | 设计素材 | 被取代 | `nodes/design.md`「Shadowsocks 支持」（未落地） |
@@ -93,7 +93,7 @@
 | `design/servers-trial-hint.md` | 设计素材 | 现行 | `my-servers/design.md`「免费节点只读说明」 |
 | `design/my-server-detail-layout.md` | 设计素材 | 现行 | `my-servers/design.md`「详情页分区」 |
 | `design/my-server-detail-states.md` | 设计素材 | 现行 | `my-servers/design.md`「详情页状态区」 |
-| `design/my-server-events.md` | 设计素材 | 现行 | `my-servers/design.md`「创建时间线」 |
+| `design/my-server-events.md` | 设计素材 | 被取代 | 创建时间线界面已下线，命令保留 |
 | `design/server-wizard.md` | 设计素材 | 现行 | `my-servers/design.md`「新建向导」 |
 | `design/byo-digitalocean.md` | 设计素材 | 现行 | `my-servers/design.md`「自带 DO 账号」 |
 | `design/provisioning-lockout.md` | 设计素材 | 现行 | `my-servers/design.md`「创建中禁止销毁」 |
@@ -105,7 +105,7 @@
 | `design/server-agent.md` | 设计素材 | 现行 | `my-servers/design.md`「目标机 agent」 |
 | `design/node-agent-mcp.md` | 设计素材 | 现行 | `my-servers/design.md`「agent / MCP 自救」 |
 | `design/claurst-mcp-integration.md` | 设计素材 | 现行 | `my-servers/design.md`「MCP 接入」 |
-| `design/admin-console.md` | 设计素材 | 现行 | `my-servers/design.md`「agent 管理后台」 |
+| `design/admin-console.md` | 设计素材 | 被取代 | 草案，以实现为准 |
 | `design/agent-signing-contract.md` | 契约/设计 | 现行 | `my-servers/design.md`「agent 签发」 |
 | `design/ops-platform-rollout.md` | 设计素材 | 现行 | `my-servers/design.md`「运维平台与根证书」 |
 | `agent/agent-modules.md` | 设计素材 | 现行 | `my-servers/design.md`「agent 职责地图」 |
@@ -234,3 +234,5 @@
   - `design/ai-tools-boundary-audit.md`：审计记录，但工具边界结论仍可用；
   - `design/subscriptions-1a-contract.md`：已并入契约，保留作追溯。
 - `design/i18n-regression.md` 已按测试手册归入 `docs/testing/`，不再算模块素材。
+- 标「未实现」的文档描述的功能在当前代码中不存在（节点组、配置列表/切换、新建配置向导、左栏接管标记），不并入模块，只作历史参考。
+- 标「被取代」但部分未落地的：`middle-area-local-rules.md`、`node-actions-ui.md`、`seed-refresh.md`、`admin-console.md`，P2 按代码补正。

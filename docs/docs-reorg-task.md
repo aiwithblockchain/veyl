@@ -53,7 +53,7 @@ docs/
 |---|---|---|
 | 对话与 AI | `design/ai-chat/` | 右栏对话、AI 工具、提示词与内容文档、BYOK/多 Provider、AI 编排协议（产出布局的那一侧） |
 | 配置与连接 | `design/config-connection/` | 全局单配置与连接舞台、Proxy/Tun 状态机、流量范围、节点切换与测速、中间控制台（区域本身 + 块词汇表 + 兜底渲染）、网络恢复与退出 |
-| 节点 | `design/nodes/` | 客户端视角的节点池、节点组、导入/编辑/移除、测速与探测、刷新、诊断入口 |
+| 节点 | `design/nodes/` | 客户端视角的节点池与来源分组、导入/编辑/移除、测速与探测、刷新、诊断入口 |
 | 我的服务器 | `design/my-servers/` | 买机向导、服务器列表/详情、DO 自带账号、生命周期与销毁、移动端导出、**目标机 agent（部署、证书、计量、自愈）** |
 | 账户与支付 | `design/account-payment/` | 登录、余额与订阅、Stripe、流量计费、账单 |
 | 设置 | `design/settings/` | 设置信息架构、连接设置、高级设置 |
@@ -96,7 +96,7 @@ docs/
 - 导入与编辑：`design/node-import-ui.md`、`node-edit.md`、`node-remove.md`
 - 刷新与可恢复：`design/node-refresh-unified.md`、`node-rotation-and-sync.md`
 - 诊断入口（流程在客户端侧，设备侧细节链接到我的服务器）：`design/node-diagnosis-flow.md`、`node-diagnosis-by-source.md`
-- 节点组：`design/remote-groups.md`、`remote-groups-ui.md`
+- 节点组（未实现，不并入模块）：`design/remote-groups.md`、`remote-groups-ui.md`
 - 免费节点：`design/free-node-sources.md`、`seed-publishing.md`、`seed-refresh.md`、`trial-seed-expiry.md`
 - 订阅/更新计划：`design/subscription-and-node-refresh-plan.md`
 - `shadowsocks.md`（根）
