@@ -8684,6 +8684,32 @@ impl VpnToolServices for WiredServices {
             ));
         }
 
+        // 与 `config_set_mode` / `vpn_connect` 同一判定：运行中的是 Tun 时，
+        // 后台助手没就绪就不许先停连接——否则用户会在 stop 之后、重连失败时
+        // 才看到原因。实际运行中的 Tun 通常已就绪，这条是防御性的。
+        if running && config.connection_mode == configs::CONNECTION_TUN {
+            #[cfg(all(target_os = "macos", not(test)))]
+            {
+                let _ = tokio::task::spawn_blocking(veyl_tun::privilege::prepare).await;
+            }
+            let readiness = self.helper_readiness().await;
+            if let Some((reason, message)) = helper_blocking_reason(readiness) {
+                return Err(svc_error_with_details(
+                    "PRECONDITION_FAILED",
+                    message,
+                    json!({
+                        "reason": reason,
+                        "readiness": readiness,
+                        "changed": false,
+                        "connected": true,
+                        "connect_changed": "none",
+                        "config_id": config.id.clone(),
+                        "mode": configs::CONNECTION_TUN,
+                    }),
+                ));
+            }
+        }
+
         if running {
             self.runtime_stop(false).await?;
         }
@@ -13445,7 +13471,169 @@ mod config_service_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// TUN 连接时 route_get 必须报「已生效」，而不是「下次连接生效」。
+    /// 分流切换同样不许「先停连再发现助手没就绪」：运行中的是 Tun 时先预检，
+    /// 命中就什么都不停、不写路由。
+    #[tokio::test]
+    async fn route_set_mode_refuses_before_stopping_when_the_helper_is_not_ready() {
+        for (readiness, reason, message) in [
+            ("approval", "helper_requires_approval", "先允许 Veyl 的后台助手"),
+            (
+                "reinstall",
+                "helper_requires_reinstall",
+                "只能重新安装 Veyl",
+            ),
+            (
+                "unregistered",
+                "helper_registration_failed",
+                "没能注册",
+            ),
+        ] {
+            let dir = temp_dir();
+            let services = services(&dir);
+            let mut input = create_input("Tun 分流");
+            input.connect_mode = configs::CONNECTION_TUN.into();
+            input.listen_port = None;
+            let created = services.config_create(input).await.unwrap();
+            let config_id = created["config_id"].as_str().unwrap().to_string();
+            // 写入路径已拒绝 proxy_selected；这里直接摆出旧数据，从它切到 direct
+            // 必然走「停连再重连」分支。
+            services
+                .update_routing_mode(&config_id, configs::ROUTING_PROXY_SELECTED)
+                .unwrap();
+            services
+                .tun
+                .force_running_for_test(4348, Some(&config_id));
+            services.set_helper_readiness_for_test(readiness);
+
+            let error = services
+                .route_set_mode(Some(config_id.clone()), configs::ROUTING_DIRECT, true)
+                .await
+                .unwrap_err();
+            let service = error.downcast_ref::<ServiceError>().unwrap();
+            assert_eq!(service.code, "PRECONDITION_FAILED", "{readiness}");
+            assert!(service.message.contains(message), "{}", service.message);
+            let details = service.details.as_ref().unwrap();
+            assert_eq!(details["reason"], reason, "{readiness}");
+            assert_eq!(details["readiness"], readiness, "{readiness}");
+            assert_eq!(details["changed"], false, "{readiness}");
+            assert_eq!(details["connected"], true, "{readiness}");
+            assert_eq!(details["connect_changed"], "none", "{readiness}");
+            assert_eq!(details["config_id"], config_id, "{readiness}");
+            assert_eq!(details["mode"], configs::CONNECTION_TUN, "{readiness}");
+            assert!(
+                details.get("restored").is_none(),
+                "{readiness}：预检失败不能伪造 restored"
+            );
+
+            assert!(
+                matches!(
+                    services.tun.status(),
+                    crate::tun::session::TunState::Running { pid: 4348 }
+                ),
+                "{readiness}：连接必须原样保留"
+            );
+            assert_eq!(
+                services
+                    .route_get(Some(config_id.clone()))
+                    .await
+                    .unwrap()["routing_mode"],
+                configs::ROUTING_PROXY_SELECTED,
+                "{readiness}：路由不能先写"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// 就绪时行为不变：照旧先停旧连接、写路由，再按原逻辑重连。
+    #[tokio::test]
+    async fn route_set_mode_stops_then_reconnects_when_the_helper_is_ready() {
+        struct ReadyTun(std::sync::atomic::AtomicUsize);
+
+        impl TunBackend for ReadyTun {
+            fn availability(
+                &self,
+            ) -> Result<crate::tun::privilege::HelperStatus, TunError> {
+                Ok(crate::tun::privilege::HelperStatus::Enabled)
+            }
+
+            fn ensure_available(
+                &self,
+            ) -> Result<crate::tun::privilege::HelperStatus, TunError> {
+                Ok(crate::tun::privilege::HelperStatus::Enabled)
+            }
+
+            fn start(&self, _config: &str) -> Result<StartReply, TunError> {
+                unreachable!("新配置没有节点，走不到后端启动")
+            }
+
+            fn stop(&self) -> Result<(), TunError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn status(&self) -> Result<TunSnapshot, TunError> {
+                Ok(TunSnapshot {
+                    running: false,
+                    pid: None,
+                    clash_api: None,
+                    since: None,
+                    last_error: None,
+                    dns_hijack: Default::default(),
+                    helper_build: None,
+                    helper_version: None,
+                    helper_pid: None,
+                })
+            }
+
+            fn restart(&self) -> Result<(), TunError> {
+                Ok(())
+            }
+        }
+
+        let dir = temp_dir();
+        let mut services = services(&dir);
+        let tun = Arc::new(ReadyTun(Default::default()));
+        services.tun = Arc::new(crate::tun::session::TunSession::with_backend(
+            tun.clone(),
+            "ready",
+        ));
+        let mut input = create_input("Tun 分流放行");
+        input.connect_mode = configs::CONNECTION_TUN.into();
+        input.listen_port = None;
+        let created = services.config_create(input).await.unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        services
+            .update_routing_mode(&config_id, configs::ROUTING_PROXY_SELECTED)
+            .unwrap();
+        services
+            .tun
+            .force_running_for_test(4349, Some(&config_id));
+        services.set_helper_readiness_for_test("none");
+
+        let data = services
+            .route_set_mode(Some(config_id.clone()), configs::ROUTING_DIRECT, true)
+            .await
+            .unwrap();
+        assert_eq!(data["routing_mode"], configs::ROUTING_DIRECT, "{data}");
+        assert_eq!(data["reconnect"], "reconnect_failed", "{data}");
+        assert_eq!(
+            services
+                .route_get(Some(config_id.clone()))
+                .await
+                .unwrap()["routing_mode"],
+            configs::ROUTING_DIRECT,
+            "库里的分流方式必须已写成 direct"
+        );
+        assert_eq!(
+            tun.0.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "就绪时必须照旧先停旧连接"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn route_get_reports_the_tun_connection_as_applied() {
         let dir = temp_dir();

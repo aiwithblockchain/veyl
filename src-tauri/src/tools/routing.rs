@@ -385,7 +385,8 @@ impl Tool for RouteSetModeTool {
 
     fn description(&self) -> &str {
         "切换分流模式，只有 direct / proxy_all 两档；已连接时热切不断流。\
-         旧配置仍是 proxy_selected 时，切到两档会断开重连，必须先问用户再带 confirm_reconnect=true。\n说「哪些软件走 VPN」「直连」，不出现分流、规则集、rule、category id。"
+         旧配置仍是 proxy_selected 时，切到两档会断开重连，必须先问用户再带 confirm_reconnect=true。\
+         后台助手未就绪会被拒止：如实告诉用户需要先允许或重装，不要重试或换参数绕过。\n说「哪些软件走 VPN」「直连」，不出现分流、规则集、rule、category id。"
     }
 
     fn permission_level(&self) -> PermissionLevel {
