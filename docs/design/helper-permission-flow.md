@@ -63,6 +63,8 @@ Windows 没有 SMAppService 注册态，`registration` 恒为 `unsupported`；AI
 
 ## 2. 入口 × 状态矩阵
 
+> 阶段 2b 状态注：用户来源（点 Connect / 切接管方式）在弹层内每秒轮询 `readiness`，就绪后自动继续一次；`helper.body` / `helper.body.mode` 已删除，macOS 正文统一 `helper.body.tool`（「允许后会自动继续」）。下表「文案 / 谁重试」列保留梳理时快照。
+
 ### 2.1 macOS
 
 | # | 入口 | 前置检查 | 命中状态 | 弹/拦 | 文案 | 谁重试 |

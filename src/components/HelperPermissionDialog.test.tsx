@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentBridge } from "../agent/bridge";
 import { HelperPermissionDialog } from "./HelperPermissionDialog";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 function makeBridge(overrides: Record<string, unknown> = {}): AgentBridge {
   return {
@@ -72,45 +75,19 @@ describe("HelperPermissionDialog", () => {
         bridge={makeBridge()}
         onClose={vi.fn()}
         onOpenSettings={async () => {}}
+        onReady={vi.fn()}
       />,
     );
     expect(
       await screen.findByRole("dialog", { name: "需要允许后台助手" }),
     ).toBeTruthy();
     expect(screen.getByText(/系统设置 › 通用 › 登录项与扩展/)).toBeTruthy();
-    // 界面自己发起的引导：允许后要回来再点一次。
-    expect(screen.getByText(/再点一次「启动 VPN」/)).toBeTruthy();
+    // 用户动作来源也承诺自动继续，不再让人回来重试。
+    expect(screen.getByText(/允许后会自动继续/)).toBeTruthy();
+    expect(screen.queryByText(/再点一次/)).toBeNull();
     expect(screen.getByRole("button", { name: "取消" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "打开系统设置" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /重试/ })).toBeNull();
-  });
-
-  it("连接来源：允许后回来再点一次「启动 VPN」", async () => {
-    render(
-      <HelperPermissionDialog
-        open
-        bridge={makeBridge()}
-        onClose={vi.fn()}
-        onOpenSettings={async () => {}}
-      />,
-    );
-    await screen.findByRole("dialog", { name: "需要允许后台助手" });
-    expect(screen.getByText(/再点一次「启动 VPN」/)).toBeTruthy();
-  });
-
-  it("切模式来源：允许后回来再点一次「Tun 模式」", async () => {
-    render(
-      <HelperPermissionDialog
-        open
-        bridge={makeBridge()}
-        reason="mode"
-        onClose={vi.fn()}
-        onOpenSettings={async () => {}}
-      />,
-    );
-    await screen.findByRole("dialog", { name: "需要允许后台助手" });
-    expect(screen.getByText(/再点一次「Tun 模式」/)).toBeTruthy();
-    expect(screen.queryByText(/再点一次「启动 VPN」/)).toBeNull();
   });
 
   it("打开时焦点在「打开系统设置」", async () => {
@@ -128,7 +105,7 @@ describe("HelperPermissionDialog", () => {
     );
   });
 
-  it("点打开系统设置：先调用后端，再关闭", async () => {
+  it("点打开系统设置：调用后端后留在弹层继续等", async () => {
     const onOpenSettings = vi.fn(async () => undefined);
     const onClose = vi.fn();
     render(
@@ -137,13 +114,18 @@ describe("HelperPermissionDialog", () => {
         bridge={makeBridge()}
         onClose={onClose}
         onOpenSettings={onOpenSettings}
+        onReady={vi.fn()}
       />,
     );
     fireEvent.click(
       await screen.findByRole("button", { name: "打开系统设置" }),
     );
     await waitFor(() => expect(onOpenSettings).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    // 用户来源：打开系统设置后不关闭，系统允许后由轮询自动继续。
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("dialog", { name: "需要允许后台助手" }),
+    ).toBeTruthy();
   });
 
   it("打开失败时留在原地，并给出手动路径", async () => {
@@ -397,5 +379,236 @@ describe("HelperPermissionDialog", () => {
     expect(screen.queryByText(/再点一次/)).toBeNull();
     expect(screen.queryByText(/允许后会自动继续/)).toBeNull();
     expect(screen.getByText(/Tun 模式依赖 Veyl 的后台服务/)).toBeTruthy();
+  });
+
+  describe("用户动作来源的就绪轮询", () => {
+    async function mountForPolling(readinessRef: { value: string | undefined }) {
+      vi.useFakeTimers();
+      const onReady = vi.fn();
+      const onClose = vi.fn();
+      const bridge = makeBridge({
+        tunHelperInfo: vi.fn(async () => ({ readiness: readinessRef.value })),
+      });
+      const view = render(
+        <HelperPermissionDialog
+          open
+          bridge={bridge}
+          onClose={onClose}
+          onOpenSettings={async () => {}}
+          onReady={onReady}
+        />,
+      );
+      // 让平台解析的异步结果落地，轮询 effect 才会启动。
+      await act(async () => {
+        await Promise.resolve();
+      });
+      return { onReady, onClose, bridge, view };
+    }
+
+    it("readiness 变为 none 后自动继续一次，随后停止轮询", async () => {
+      const readiness = { value: "approval" as string | undefined };
+      const { onReady } = await mountForPolling(readiness);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(onReady).not.toHaveBeenCalled();
+
+      readiness.value = "none";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(onReady).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+
+    it("readiness 保持 approval 时不自动重试", async () => {
+      const { onReady } = await mountForPolling({ value: "approval" });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(onReady).not.toHaveBeenCalled();
+    });
+
+    it("5 分钟仍未就绪：提示一句并停止轮询", async () => {
+      const readiness = { value: "approval" as string | undefined };
+      const { onReady } = await mountForPolling(readiness);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300_000);
+      });
+      expect(
+        screen.getByText("还没检测到允许，可以关闭后重试。"),
+      ).toBeTruthy();
+      expect(onReady).not.toHaveBeenCalled();
+
+      // 超时后即使就绪也不再自动继续。
+      readiness.value = "none";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(onReady).not.toHaveBeenCalled();
+    });
+
+    it("关闭弹层后停止轮询", async () => {
+      const readiness = { value: "approval" as string | undefined };
+      const { onReady, bridge, view } = await mountForPolling(readiness);
+
+      view.rerender(
+        <HelperPermissionDialog
+          open={false}
+          bridge={bridge}
+          onClose={vi.fn()}
+          onOpenSettings={async () => {}}
+          onReady={onReady}
+        />,
+      );
+      readiness.value = "none";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(onReady).not.toHaveBeenCalled();
+    });
+
+    it("旧 Host 无 readiness：等批准继续等，其它注册态视为就绪", async () => {
+      vi.useFakeTimers();
+      const onReady = vi.fn();
+      let info = { registration: "requires_approval", state: "not_running" };
+      const bridge = makeBridge({ tunHelperInfo: vi.fn(async () => info) });
+      render(
+        <HelperPermissionDialog
+          open
+          bridge={bridge}
+          onClose={vi.fn()}
+          onOpenSettings={async () => {}}
+          onReady={onReady}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(onReady).not.toHaveBeenCalled();
+
+      info = { registration: "enabled", state: "not_running" };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+
+    it("旧 Host 文件校验失败：视为就绪，不再等", async () => {
+      vi.useFakeTimers();
+      const onReady = vi.fn();
+      const bridge = makeBridge({
+        tunHelperInfo: vi.fn(async () => ({
+          registration: "requires_approval",
+          state: "file_invalid",
+        })),
+      });
+      render(
+        <HelperPermissionDialog
+          open
+          bridge={bridge}
+          onClose={vi.fn()}
+          onOpenSettings={async () => {}}
+          onReady={onReady}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+
+    it("旧 Host（Windows）：服务未安装继续等，装好后自动继续", async () => {
+      vi.useFakeTimers();
+      const onReady = vi.fn();
+      let status = { installed: false, running: false, stale: false };
+      const bridge = windowsBridge({
+        tunHelperInfo: vi.fn(async () => ({
+          registration: "unsupported",
+          state: "not_running",
+        })),
+        tunServiceStatus: vi.fn(async () => status),
+      });
+      render(
+        <HelperPermissionDialog
+          open
+          bridge={bridge}
+          onClose={vi.fn()}
+          onOpenSettings={async () => {}}
+          onReady={onReady}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(onReady).not.toHaveBeenCalled();
+
+      status = { installed: true, running: true, stale: false };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+
+    it("工具来源不轮询、不自动重试", async () => {
+      vi.useFakeTimers();
+      const onReady = vi.fn();
+      const bridge = makeBridge({
+        tunHelperInfo: vi.fn(async () => ({ readiness: "none" })),
+      });
+      render(
+        <HelperPermissionDialog
+          open
+          bridge={bridge}
+          toolOrigin
+          onClose={vi.fn()}
+          onOpenSettings={async () => {}}
+          onReady={onReady}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(onReady).not.toHaveBeenCalled();
+    });
+
+    it("macOS 打开系统设置后弹层仍在，就绪后自动继续", async () => {
+      const readiness = { value: "approval" as string | undefined };
+      const { onReady, onClose } = await mountForPolling(readiness);
+
+      fireEvent.click(screen.getByRole("button", { name: "打开系统设置" }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(
+        screen.getByRole("dialog", { name: "需要允许后台助手" }),
+      ).toBeTruthy();
+
+      readiness.value = "none";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
   });
 });

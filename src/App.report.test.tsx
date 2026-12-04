@@ -180,6 +180,20 @@ describe("工具卡的授权引导动作", () => {
     ).toBeTruthy();
     expect(reveal).not.toHaveBeenCalled();
     expect(mail).not.toHaveBeenCalled();
+
+    // 历史卡没有待继续动作：就绪后只关弹层，不自动切模式。
+    vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      readiness: "none",
+    } as never);
+    const setMode = vi.spyOn(bridge, "configSetMode").mockResolvedValue({} as never);
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByRole("dialog", { name: "需要允许后台助手" }),
+        ).toBeNull(),
+      { timeout: 4000 },
+    );
+    expect(setMode).not.toHaveBeenCalled();
   }, 15_000);
 });
 

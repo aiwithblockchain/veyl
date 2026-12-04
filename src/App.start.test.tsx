@@ -602,6 +602,353 @@ describe("切到 Tun 的后台助手拒止（后端判定）", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it("用户动作引导：readiness 就绪后自动重试一次并关闭", async () => {
+    const { setMode } = prepare();
+    rememberPlatform(bridge, "macos");
+    setMode
+      .mockRejectedValueOnce({
+        code: "PRECONDITION_FAILED",
+        message: "",
+        retryable: false,
+        details: {
+          reason: "helper_requires_approval",
+          readiness: "approval",
+          changed: false,
+          connected: true,
+        },
+      } as never)
+      .mockResolvedValue({ connect_mode: "tun" } as never);
+    const info = vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "requires_approval",
+      readiness: "approval",
+    } as never);
+    render(<App />);
+    const tun = await openConnectionSection();
+    fireEvent.click(tun);
+    await screen.findByRole("dialog", { name: t("helper.title") });
+
+    // 用户在系统设置里允许：下一次轮询看到 none 后自动继续。
+    info.mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "enabled",
+      readiness: "none",
+    } as never);
+
+    await waitFor(() => expect(setMode).toHaveBeenCalledTimes(2), {
+      timeout: 4000,
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: t("helper.title") }),
+      ).toBeNull(),
+    );
+  });
+
+  it("macOS 打开系统设置后弹层仍在，就绪后自动继续", async () => {
+    const { setMode } = prepare();
+    rememberPlatform(bridge, "macos");
+    const openSettings = vi
+      .spyOn(bridge, "tunHelperOpenSettings")
+      .mockResolvedValue(undefined);
+    setMode
+      .mockRejectedValueOnce({
+        code: "PRECONDITION_FAILED",
+        message: "",
+        retryable: false,
+        details: {
+          reason: "helper_requires_approval",
+          readiness: "approval",
+          changed: false,
+          connected: true,
+        },
+      } as never)
+      .mockResolvedValue({ connect_mode: "tun" } as never);
+    const info = vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "requires_approval",
+      readiness: "approval",
+    } as never);
+    render(<App />);
+    const tun = await openConnectionSection();
+    fireEvent.click(tun);
+    await screen.findByRole("dialog", { name: t("helper.title") });
+
+    fireEvent.click(screen.getByRole("button", { name: "打开系统设置" }));
+    await waitFor(() => expect(openSettings).toHaveBeenCalledTimes(1));
+    // 不关闭：用户允许后由轮询自动继续。
+    expect(
+      screen.getByRole("dialog", { name: t("helper.title") }),
+    ).toBeTruthy();
+
+    info.mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "enabled",
+      readiness: "none",
+    } as never);
+
+    await waitFor(() => expect(setMode).toHaveBeenCalledTimes(2), {
+      timeout: 4000,
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: t("helper.title") }),
+      ).toBeNull(),
+    );
+  });
+
+  it("Windows：安装成功后再报就绪也只自动重试一次，且仍走切模式", async () => {
+    const { setMode } = prepare();
+    rememberPlatform(bridge, "windows");
+    setMode
+      .mockRejectedValueOnce({
+        code: "PRECONDITION_FAILED",
+        message: "",
+        retryable: false,
+        details: {
+          reason: "helper_requires_approval",
+          readiness: "approval",
+          changed: false,
+          connected: true,
+        },
+      } as never)
+      .mockResolvedValue({ connect_mode: "tun" } as never);
+    const info = vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "requires_approval",
+      readiness: "approval",
+    } as never);
+    const start = vi.spyOn(bridge, "runtimeStart").mockResolvedValue(startResult());
+    vi.spyOn(bridge, "installTunService").mockResolvedValue({
+      ok: true,
+      installed: true,
+      running: true,
+      exitCode: 0,
+    } as never);
+
+    render(<App />);
+    const tun = await openConnectionSection();
+    fireEvent.click(tun);
+    await screen.findByRole("dialog", { name: t("helper.win.title") });
+
+    fireEvent.click(screen.getByRole("button", { name: t("helper.win.install") }));
+    await waitFor(() => expect(setMode).toHaveBeenCalledTimes(2), {
+      timeout: 4000,
+    });
+
+    // 弹层已关；轮询即使再报就绪也不能触发第二次动作。
+    info.mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "running",
+      needsAdminRestart: false,
+      registration: "enabled",
+      readiness: "none",
+    } as never);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+
+    expect(setMode).toHaveBeenCalledTimes(2);
+    expect(setMode).toHaveBeenLastCalledWith({ configId: CONFIG_ID, mode: "tun" });
+    expect(start).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it("自动重试过一次后，新的引导仍会获得一次自动重试", async () => {
+    const { setMode } = prepare();
+    rememberPlatform(bridge, "macos");
+    const approvalError = {
+      code: "PRECONDITION_FAILED",
+      message: "",
+      retryable: false,
+      details: {
+        reason: "helper_requires_approval",
+        readiness: "approval",
+        changed: false,
+        connected: true,
+      },
+    };
+    setMode
+      .mockRejectedValueOnce(approvalError as never)
+      .mockResolvedValueOnce({ connect_mode: "tun" } as never)
+      .mockRejectedValueOnce(approvalError as never)
+      .mockResolvedValue({ connect_mode: "tun" } as never);
+    const info = vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "requires_approval",
+      readiness: "approval",
+    } as never);
+
+    render(<App />);
+    const tun1 = await openConnectionSection();
+    fireEvent.click(tun1);
+    await screen.findByRole("dialog", { name: t("helper.title") });
+
+    info.mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "running",
+      needsAdminRestart: false,
+      registration: "enabled",
+      readiness: "none",
+    } as never);
+    await waitFor(() => expect(setMode).toHaveBeenCalledTimes(2), {
+      timeout: 4000,
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: t("helper.title") }),
+      ).toBeNull(),
+    );
+
+    // 再一次被拒：新引导重新获得一次自动重试机会。
+    const tun2 = (await screen.findByRole("button", {
+      name: t("stage.mode.tun"),
+    })) as HTMLButtonElement;
+    await waitFor(() => expect(tun2.disabled).toBe(false));
+    fireEvent.click(tun2);
+    await screen.findByRole("dialog", { name: t("helper.title") });
+    await waitFor(() => expect(setMode).toHaveBeenCalledTimes(4), {
+      timeout: 4000,
+    });
+  }, 20_000);
+
+  it("connect 来源：readiness 就绪后自动重试一次连接", async () => {
+    Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [SUMMARY],
+      active_config_id: CONFIG_ID,
+    });
+    vi.spyOn(bridge, "configDetail").mockResolvedValue(DETAIL);
+    vi.spyOn(bridge, "getRuntimeSnapshot").mockResolvedValue(null);
+    const info = vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "requires_approval",
+      readiness: "approval",
+    } as never);
+    const start = vi
+      .spyOn(bridge, "runtimeStart")
+      .mockRejectedValueOnce({
+        code: "PRECONDITION_FAILED",
+        message: "",
+        retryable: false,
+        details: { reason: "tun_denied", restored: true, connected: false },
+      } as never)
+      .mockResolvedValue(startResult());
+    vi.spyOn(bridge, "runtimeStop").mockResolvedValue(undefined);
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "连接节点" }));
+    await screen.findByRole("dialog", { name: t("helper.title") });
+
+    info.mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "running",
+      needsAdminRestart: false,
+      registration: "enabled",
+      readiness: "none",
+    } as never);
+
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(2), { timeout: 4000 });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: t("helper.title") }),
+      ).toBeNull(),
+    );
+  }, 20_000);
+
+  it("自动重试切模式再失败：显示错误提示，不再重开引导", async () => {
+    const { setMode } = prepare();
+    rememberPlatform(bridge, "macos");
+    setMode.mockRejectedValue({
+      code: "PRECONDITION_FAILED",
+      message: "",
+      retryable: false,
+      details: {
+        reason: "helper_requires_approval",
+        readiness: "approval",
+        changed: false,
+        connected: true,
+      },
+    } as never);
+    const info = vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "requires_approval",
+      readiness: "approval",
+    } as never);
+    render(<App />);
+    const tun = await openConnectionSection();
+    fireEvent.click(tun);
+    await screen.findByRole("dialog", { name: t("helper.title") });
+
+    info.mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "requires_approval",
+      readiness: "none",
+    } as never);
+
+    await waitFor(() => expect(setMode).toHaveBeenCalledTimes(2), {
+      timeout: 4000,
+    });
+    // 重试没有调用方展示结果：错误必须由共享重试用 appNotice 报出来。
+    expect(
+      await screen.findByText("没能切换接管方式，稍后再试。"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: t("helper.title") })).toBeNull();
+  }, 20_000);
+
   /** 启动用保存为 Tun 的配置：即使注册态是等批准也不再预查。 */
   function prepareStartup(registration: "not_registered" | "requires_approval") {
     Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
@@ -708,6 +1055,32 @@ describe("AI 工具发起的后台助手引导", () => {
     });
     expect(within(dialog).getByText(/允许后会自动继续/)).toBeTruthy();
     expect(within(dialog).queryByText(/再点一次/)).toBeNull();
+  }, 15_000);
+
+  it("工具来源：弹层打开期间不轮询、不自动重试", async () => {
+    const { setMode, start } = renderForGuide();
+    vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "not_running",
+      needsAdminRestart: false,
+      registration: "enabled",
+      readiness: "none",
+    } as never);
+    await waitFor(() => expect(bridge.configList).toHaveBeenCalled());
+
+    emitEvent(requestedEvent("guide_poll", "mode"));
+    await screen.findByRole("dialog", { name: "需要允许后台助手" });
+    // 足够跨过两轮轮询：工具来源仍只等 settled。
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+
+    expect(setMode).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "需要允许后台助手" })).toBeTruthy();
   }, 15_000);
 
   it("关闭工具来源的引导：只调 helper_guide_cancel，不重试切换或连接", async () => {

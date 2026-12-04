@@ -419,6 +419,10 @@ export default function App() {
     null,
   );
   const helperGuideRequestIdRef = useRef<string | null>(null);
+  /** 一次引导最多自动重试一次：onReady 与 onInstalled 可能同时到达。 */
+  const helperGuideRetryRef = useRef(false);
+  /** 这次引导是否有待继续的动作；历史工具卡等纯提示入口为 false，只关不重试。 */
+  const helperGuideAutoRetryRef = useRef(false);
   /** 结束工具来源的等待：关弹层并让 Host 停止轮询；幂等，界面自己发起的直接忽略。 */
   const cancelPendingHelperGuide = useCallback(() => {
     const pending = helperGuideRequestIdRef.current;
@@ -429,9 +433,14 @@ export default function App() {
     setHelperGuideSource(null);
     void bridge.helperGuideCancel?.(pending).catch(() => {});
   }, [bridge]);
-  const openHelperGuide = (source: "connect" | "mode") => {
+  const openHelperGuide = (
+    source: "connect" | "mode",
+    options?: { autoRetry?: boolean },
+  ) => {
     // 界面自己发起的引导不能孤立一个还在等的工具：有待决 id 就先取消它（会 cancel + 关弹层）。
     cancelPendingHelperGuide();
+    helperGuideRetryRef.current = false;
+    helperGuideAutoRetryRef.current = options?.autoRetry === true;
     setHelperGuideSource(source);
     setHelperGuideOpen(true);
   };
@@ -1194,6 +1203,8 @@ export default function App() {
       if (event.name === AGENT_EVENTS.helperGuideRequested) {
         // 工具来源：记下 id 并打开现有引导；用户只做系统动作，关闭时再 cancel。
         helperGuideRequestIdRef.current = event.payload.request_id;
+        helperGuideRetryRef.current = false;
+        helperGuideAutoRetryRef.current = false;
         setHelperGuideRequestId(event.payload.request_id);
         setHelperGuideSource(event.payload.source);
         setHelperGuideOpen(true);
@@ -2041,7 +2052,11 @@ export default function App() {
    *  失败原因走下面的分支。 */
   const handleSetConnectMode = async (
     mode: ConfigConnectMode,
-    options?: { onRestoring?: () => void },
+    options?: {
+      onRestoring?: () => void;
+      /** 自动重试时不再弹引导：重试只做一次，再失败按普通错误显示。 */
+      suppressHelperGuide?: boolean;
+    },
   ): Promise<{
     ok: boolean;
     restored: boolean | null;
@@ -2081,11 +2096,12 @@ export default function App() {
       vpn.reload();
       // 权限类失败不是「切换失败」：弹引导，等用户处理完再按来源重试。
       if (
-        reason === "tun_denied" ||
-        reason === "helper_requires_approval" ||
-        (reason === "helper_missing" && (await helperAwaitingApproval(bridge)))
+        !options?.suppressHelperGuide &&
+        (reason === "tun_denied" ||
+          reason === "helper_requires_approval" ||
+          (reason === "helper_missing" && (await helperAwaitingApproval(bridge))))
       ) {
-        openHelperGuide("mode");
+        openHelperGuide("mode", { autoRetry: true });
         // 后端已停连且回滚失败：引导照弹，但必须让用户看到连接真的断了。
         if (restored === false) {
           return {
@@ -2121,7 +2137,7 @@ export default function App() {
         );
       }
       if (!result.ok && !options?.retryOnly && isHelperPermissionReason(result.reason)) {
-        openHelperGuide("connect");
+        openHelperGuide("connect", { autoRetry: true });
         return false;
       }
       showActionResult(result, translate("app.startFailed"));
@@ -2137,6 +2153,44 @@ export default function App() {
       setTrialNonce((value) => value + 1);
       return result.ok;
     });
+  };
+
+  /**
+   * 用户动作来源的引导结束（就绪或后台服务装好）：关闭弹层并按来源重试一次。
+   * 重试不再弹引导；工具来源只收弹层，由 settled 收尾、工具自己重试。
+   */
+  const retryAfterHelperGuide = () => {
+    // onReady 与 onInstalled 可能同时到达：一次引导只自动重试一次。
+    if (helperGuideRetryRef.current) return;
+    helperGuideRetryRef.current = true;
+    setHelperGuideOpen(false);
+    if (helperGuideRequestIdRef.current) {
+      uiLog("debug", "tun_service tool_origin installed wait_settled", "tun-service");
+      return;
+    }
+    if (!helperGuideAutoRetryRef.current) {
+      // 没有待继续的动作（历史工具卡等纯提示入口）：只关弹层。
+      setHelperGuideSource(null);
+      return;
+    }
+    const source = helperGuideSource;
+    setHelperGuideSource(null);
+    if (source === "mode") {
+      // 切模式时被拦下：重试切换，不要重连当前（仍是 Proxy 的）连接。
+      uiLog("debug", "helper guide retry mode switch", "tun-service");
+      void handleSetConnectMode("tun", { suppressHelperGuide: true }).then(
+        (result) => {
+          // 重试不再弹引导，也没有调用方展示结果：失败必须在这里给提示。
+          if (!result.ok && result.message) {
+            setAppNotice({ level: "error", text: result.message });
+          }
+        },
+      );
+      return;
+    }
+    // 连接路径：服务就绪后自动重试一次；再失败按普通错误显示。
+    uiLog("debug", "tun_service retry start", "tun-service");
+    void handleVpnStart({ retryOnly: true });
   };
 
   /** 连接页「重新连接并测试」：等重连真正完成后再测，避免拿旧配置探测。 */
@@ -3694,7 +3748,7 @@ export default function App() {
         bridge={bridge}
         open={helperGuideOpen}
         toolOrigin={helperGuideRequestId !== null}
-        reason={helperGuideSource === "mode" ? "mode" : "connect"}
+        onReady={retryAfterHelperGuide}
         onClose={() => {
           // 工具来源：关弹层即取消等待，不走界面自己的重试。
           if (helperGuideRequestIdRef.current) {
@@ -3705,30 +3759,11 @@ export default function App() {
           setHelperGuideSource(null);
         }}
         onHandoff={() => {
-          // 系统设置已打开：工具来源只收起弹层，让工具继续等并在批准后自己收尾。
+          // 只有工具来源会走到这里：收起弹层，工具继续等并在批准后自己收尾。
           setHelperGuideOpen(false);
-          if (!helperGuideRequestIdRef.current) setHelperGuideSource(null);
         }}
         onOpenSettings={() => bridge.tunHelperOpenSettings()}
-        onInstalled={() => {
-          setHelperGuideOpen(false);
-          if (helperGuideRequestIdRef.current) {
-            // 工具来源：装好后由 settled 收尾，界面不重试。
-            uiLog("debug", "tun_service tool_origin installed wait_settled", "tun-service");
-            return;
-          }
-          const source = helperGuideSource;
-          setHelperGuideSource(null);
-          if (source === "mode") {
-            // 切模式时被拦下：装好后重试切换，不要重连当前（仍是 Proxy 的）连接。
-            uiLog("debug", "helper guide retry mode switch", "tun-service");
-            void handleSetConnectMode("tun");
-            return;
-          }
-          // 连接路径：后台服务装好后自动重试一次；再失败按普通错误显示。
-          uiLog("debug", "tun_service retry start", "tun-service");
-          void handleVpnStart({ retryOnly: true });
-        }}
+        onInstalled={retryAfterHelperGuide}
       />
 
       <AiRequiredDialog
