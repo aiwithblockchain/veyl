@@ -54,7 +54,7 @@ docs/
 | 对话与 AI | `design/ai-chat/` | 右栏对话、AI 工具、提示词与内容文档、BYOK/多 Provider、AI 编排协议（产出布局的那一侧） |
 | 配置与连接 | `design/config-connection/` | 全局单配置与连接舞台、Proxy/Tun 状态机、流量范围、节点切换与测速、中间控制台（区域本身 + 块词汇表 + 兜底渲染）、网络恢复与退出 |
 | 节点 | `design/nodes/` | 客户端视角的节点池与来源分组、导入/编辑/移除、测速与探测、刷新、诊断入口 |
-| 我的服务器 | `design/my-servers/` | 买机向导、服务器列表/详情、DO 自带账号、生命周期与销毁、移动端导出、**目标机 agent（部署、证书、计量、自愈）** |
+| 我的服务器 | `design/my-servers/` | 买机向导、服务器列表/详情、生命周期与销毁、移动端导出、**目标机 agent（部署、证书、计量、自愈）** |
 | 账户与支付 | `design/account-payment/` | 登录、余额与订阅、Stripe、流量计费、账单 |
 | 设置 | `design/settings/` | 设置信息架构、连接设置、高级设置 |
 | 平台与运行时 | `design/platform-runtime/` | TUN（macOS/Windows）、特权助手、自动升级、i18n、构建发布、运维平台 |
@@ -106,7 +106,8 @@ docs/
 
 - `design/my-servers.md`、`my-servers-rail-entry.md`、`servers-list-detail.md`、`servers-trial-hint.md`
 - 详情页：`design/my-server-detail-layout.md`、`my-server-detail-states.md`、`my-server-events.md`
-- 向导与开通：`design/server-wizard.md`、`byo-digitalocean.md`、`provisioning-lockout.md`、`provider-gone.md`
+- 向导与开通：`design/server-wizard.md`、`provisioning-lockout.md`、`provider-gone.md`
+- `design/byo-digitalocean.md`（未实现，不并入模块）
 - `design/shared-firewall.md`
 - 移动端导出：`design/mobile-export.md`、`mobile-export-ui.md`、`mobile-export-technical.md`
 - **agent 实体**（`agent/` 是独立项目，设计文档全部并入本模块）：
@@ -189,7 +190,7 @@ docs/
 |---|---|---|---|---|---|
 | 配置与连接 | ☑ | ☑ | ☑ | ☐ | 模板已确认 |
 | 节点 | ☑ | ☑ | ☑ | ☐ | |
-| 我的服务器 | ☐ | ☐ | ☐ | ☐ | 含 agent 13 份素材 |
+| 我的服务器 | ☑ | ☑ | ☑ | ☐ | 含 agent 素材；agent 真机验收待统一进行，P4 前处理 |
 | 账户与支付 | ☐ | ☐ | ☐ | ☐ | |
 | 对话与 AI | ☐ | ☐ | ☐ | ☐ | |
 | 设置 | ☐ | ☐ | ☐ | ☐ | |

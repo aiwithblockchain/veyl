@@ -1,7 +1,7 @@
 # Legacy 文档分级索引
 
 > P1.5 分级结果。旧文档共 **154 份 .md** 已全部判定：
-> **90 份现行**、**30 份被取代（仍可作素材）**、**6 份未实现（不并入模块）**、**27 份作废（已移入 `obsolete/`）**；
+> **89 份现行**、**30 份被取代（仍可作素材）**、**7 份未实现（不并入模块）**、**27 份作废（已移入 `obsolete/`）**；
 > 另有 **1 份**（`i18n-regression.md`）归入 `docs/testing/`。
 > （现行里含原型说明 `design/prototype/README.md` 1 份，归在「原型与截图」组，不单列模块表。）
 >
@@ -95,7 +95,7 @@
 | `design/my-server-detail-states.md` | 设计素材 | 现行 | `my-servers/design.md`「详情页状态区」 |
 | `design/my-server-events.md` | 设计素材 | 被取代 | 创建时间线界面已下线，命令保留 |
 | `design/server-wizard.md` | 设计素材 | 现行 | `my-servers/design.md`「新建向导」 |
-| `design/byo-digitalocean.md` | 设计素材 | 现行 | `my-servers/design.md`「自带 DO 账号」 |
+| `design/byo-digitalocean.md` | 设计素材 | 未实现 | —（无 BYO 实现） |
 | `design/provisioning-lockout.md` | 设计素材 | 现行 | `my-servers/design.md`「创建中禁止销毁」 |
 | `design/provider-gone.md` | 设计素材 | 现行 | `my-servers/design.md`「机器被删后的停机」 |
 | `design/shared-firewall.md` | 设计素材 | 现行 | `my-servers/design.md`「共享防火墙」 |
@@ -107,10 +107,10 @@
 | `design/claurst-mcp-integration.md` | 设计素材 | 现行 | `my-servers/design.md`「MCP 接入」 |
 | `design/admin-console.md` | 设计素材 | 被取代 | 草案，以实现为准 |
 | `design/agent-signing-contract.md` | 契约/设计 | 现行 | `my-servers/design.md`「agent 签发」 |
-| `design/ops-platform-rollout.md` | 设计素材 | 现行 | `my-servers/design.md`「运维平台与根证书」 |
+| `design/ops-platform-rollout.md` | 设计素材 | 现行 | `my-servers/design.md`「运维平台与根证书」（文档头部状态已过期，以代码为准） |
 | `agent/agent-modules.md` | 设计素材 | 现行 | `my-servers/design.md`「agent 职责地图」 |
 | `agent/agent-health.md` | 设计素材 | 现行 | `my-servers/design.md`「agent 健康」 |
-| `agent/certificates.md` | 设计素材 | 现行 | `my-servers/design.md`「证书体系」 |
+| `agent/certificates.md` | 设计素材 | 现行 | `my-servers/design.md`「证书体系」（文档头部状态已过期，以代码为准） |
 | `agent/traffic-metering.md` | 设计素材 | 现行 | `my-servers/design.md`「流量计量」 |
 | `agent/agent-metering-failures.md` | 决策记录 | 现行 | `my-servers/design.md`「计量失败」 |
 
