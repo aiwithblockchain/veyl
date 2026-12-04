@@ -156,14 +156,17 @@ PY
 
 OUT="$ROOT/dist/android-release"
 APK_DIR="$ROOT/src-tauri/gen/android/app/build/outputs/apk"
-# 清掉目标目录与历次 release 产物，避免残留 APK 混进 dist。
+# 清掉历次 release 产物，避免残留 APK 混进 dist。
 # split 产物在 apk/<flavor>/release/（flavor 为 arm64/arm/x86/x86_64/universal）。
-rm -rf "$OUT" "$APK_DIR"/*/release
-mkdir -p "$OUT"
+rm -rf "$APK_DIR"/*/release
 
 printf 'release-android: release 构建（arm64-v8a + armeabi-v7a，ABI split）\n'
 # 不带 --debug 即 release；-t 只构建 libbox 覆盖的两个 ABI。
 npx tauri android build --apk --split-per-abi -t aarch64 armv7
+
+# 前端构建（vite）会清空 dist/，输出目录必须等构建结束后再建，否则会被一并删掉。
+rm -rf "$OUT"
+mkdir -p "$OUT"
 
 found=0
 while IFS= read -r apk; do
