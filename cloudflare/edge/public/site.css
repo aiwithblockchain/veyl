@@ -136,6 +136,7 @@
   .sec--band { background: var(--band); }
   .sec--ink { background: var(--dark-band); color: var(--dark-band-ink); border-top: 0; }
   .sec--ink .eyebrow { color: var(--dark-band-ink-2); }
+  .sec--ink .eyebrow .n { color: var(--accent); }
   .sec--ink .sec__intro { color: var(--dark-band-ink-2); }
   .sec--ink .sec__title { color: var(--dark-band-ink); }
   .eyebrow {
@@ -369,7 +370,7 @@
   }
   @media (max-width: 900px) {
     .caps { grid-template-columns: 1fr; }
-    .mobile-grid, .cli, .pricing-grid { grid-template-columns: 1fr; }
+    .mobile-grid, .pricing-grid { grid-template-columns: 1fr; }
     .key-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 720px) {
