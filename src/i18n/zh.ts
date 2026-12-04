@@ -960,7 +960,7 @@ export const zh = {
   "advanced.modeScope":
     "我在 Veyl 的连接页看接管方式和流量范围。当前是「{mode}」+「{scope}」。\n\n请分两部分回答，用日常场景说，不要用术语：\n\n一、接管方式：先用一句话说清 Proxy 模式和 Tun 模式的区别；再按这三种情况说明该选哪个——\n1. 只需要浏览器能访问网站，其它 App 不用：选 Proxy 模式；\n2. 希望 App 也能走，但不想整台电脑的流量被接管，而且你知道怎么给 App 填代理：选 Proxy 模式也可以；\n3. 希望所有软件都能走，又不想逐个给 App 配代理：选 Tun 模式。\n\n二、流量范围：智能只让需要走 VPN 的流量走 VPN，其余直连；全局则所有流量都走 VPN。\n\n最后用一句话点一下我当前的组合属于哪种情况。只说这两个开关，不要给通用教程。不要出现 HTTP/3、QUIC、分流、规则、DNS 这类词。",
   "advanced.mobileExport":
-    "我在 Veyl 的「在其它设备上使用」里，准备把节点装到其它设备上。\n请按这一页里的几行讲：veyl-cli 是我们的客户端，界面标了「推荐」；手机用户仍按手机 App 讲：\n- 手机上已经装了列表里的某个 App（sing-box、Shadowrocket、Clash Meta for Android、Hiddify），就扫这个 App 自己那一行的码导入；\n- 没装的话，先从列表里挑一个装上（iPhone 装 sing-box 需要大陆以外的 Apple 账号），再扫它那一行的码；\n- 你的 App 不在列表里也没关系：节点是同一份，换 App 或换设备不会丢；\n- 电脑端用 veyl-cli：复制链接粘贴导入；也可以在同一行点「导出配置文件」生成文件再导入（文件里有节点密码，导入后删掉）。\n如果用户问「重新生成」：说清它会让所有设备上的旧配置在下次更新时失效；生成失败时旧码仍然能用。\n不要给通用教程，只讲这页里的东西。",
+    "我在 Veyl 的「在其它设备上使用」里，准备把节点装到其它设备上。\n请按这一页里的几行讲：veyl-cli 是我们的客户端，界面标了「推荐」；手机用户仍按手机 App 讲：\n- 手机上已经装了列表里的某个 App（sing-box、Shadowrocket、Clash Meta for Android、Hiddify），就扫这个 App 自己那一行的码导入；\n- 没装的话，先从列表里挑一个装上（iPhone 装 sing-box 需要大陆以外的 Apple 账号），再扫它那一行的码；\n- 你的 App 不在列表里也没关系：节点是同一份，换 App 或换设备不会丢；\n- 电脑端用 veyl-cli：复制链接粘贴导入；也可以在同一行点「导出配置文件」生成文件再导入（文件里有节点密码，导入后删掉）。\n还没装 veyl-cli 的话，这一行底部有官网下载入口，直接指过去，不要自己给下载地址。\n如果用户问「重新生成」：说清它会让所有设备上的旧配置在下次更新时失效；生成失败时旧码仍然能用。\n不要给通用教程，只讲这页里的东西。",
   "advanced.mobileExport.state.error":
     "补充事实（回答时用上这条，但别照抄原文）：导出页现在暂时生成不了导入码，重试也可能不成功。",
   "advanced.mobileExport.state.loginRequired":
@@ -1294,6 +1294,7 @@ export const zh = {
   "mobile.veylcli.meta": "Windows / macOS",
   "mobile.veylcli.step": "在 veyl-cli 里粘贴链接",
   "mobile.veylcli.hint": "把链接粘贴到 veyl-cli 即可导入。",
+  "mobile.veylcli.download": "还没有 veyl-cli？去官网下载",
   "mobile.veylcli.exportFile": "导出配置文件",
   "mobile.veylcli.exporting": "正在导出…",
   "mobile.veylcli.exported": "已保存配置文件。",

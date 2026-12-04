@@ -10,7 +10,7 @@ import type {
 } from "../agent/bridge";
 import { isServerNodeReady } from "../myservers/labels";
 import { copyText } from "../ui/clipboard";
-import { useT } from "../i18n";
+import { useT, useLanguage } from "../i18n";
 import type { MessageKey } from "../i18n";
 
 /** 内部格式：只用于取数据，不出现在任何界面文本里。 */
@@ -175,6 +175,7 @@ export function MobileExport({
   onAskAi,
 }: Props) {
   const tr = useT();
+  const language = useLanguage();
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [openId, setOpenId] = useState<RowId>(DEFAULT_ID);
   const [copyState, setCopyState] = useState<CopyState>("idle");
@@ -687,6 +688,22 @@ export function MobileExport({
   const canExportProfile = Boolean(
     bridge.pickProfileSavePath && bridge.mobileExportSaveFile,
   );
+  // 官方下载只在官网站点上维护：从节点链接取站点源，按界面语言指向下载区，不分平台与版本。
+  // 前提是控制面 origin 与站点 origin 相同（ProfileOrigin 用同一个 base_url）；控制面迁子域时这里要跟着改。
+  const siteOrigin = (() => {
+    if (phase.kind !== "ok") return null;
+    const first = phase.formats.singbox?.url ?? Object.values(phase.formats)[0]?.url;
+    if (!first) return null;
+    try {
+      const origin = new URL(first).origin;
+      return origin.startsWith("https://") ? origin : null;
+    } catch {
+      return null;
+    }
+  })();
+  const veylCliDownloadUrl = siteOrigin
+    ? `${siteOrigin}/${language === "en" ? "en/" : ""}#download`
+    : null;
   const veylCliPanel = importStep(
     { name: "veyl-cli", format: "singbox" },
     {
@@ -709,23 +726,32 @@ export function MobileExport({
             : tr("mobile.veylcli.exportFile")}
         </button>
       ) : null,
-      afterActions: canExportProfile ? (
+      afterActions: (
         <>
-          {exportState === "saved" ? (
-            <p className="mobile-export__status" role="status">
-              {tr("mobile.veylcli.exported")}
+          {canExportProfile ? (
+            <>
+              {exportState === "saved" ? (
+                <p className="mobile-export__status" role="status">
+                  {tr("mobile.veylcli.exported")}
+                </p>
+              ) : null}
+              {exportState === "failed" ? (
+                <p className="mobile-export__error" role="alert">
+                  {tr("mobile.veylcli.exportFailed")}
+                </p>
+              ) : null}
+              <p className="mobile-export__step-note">
+                {tr("mobile.veylcli.fileNote")}
+              </p>
+            </>
+          ) : null}
+          {veylCliDownloadUrl ? (
+            <p className="mobile-export__step-note">
+              {externalLink(veylCliDownloadUrl, tr("mobile.veylcli.download"))}
             </p>
           ) : null}
-          {exportState === "failed" ? (
-            <p className="mobile-export__error" role="alert">
-              {tr("mobile.veylcli.exportFailed")}
-            </p>
-          ) : null}
-          <p className="mobile-export__step-note">
-            {tr("mobile.veylcli.fileNote")}
-          </p>
         </>
-      ) : null,
+      ),
     },
   );
 

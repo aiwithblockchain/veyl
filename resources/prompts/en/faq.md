@@ -81,7 +81,7 @@
 ## Q11. How do I use it on my phone
 
 - **Applies when**: signed in, with at least one ready server node
-- **Answer**: the entry is `Use on other devices` in the My servers rail — it needs a signed-in account and one ready server node, and without both the row isn't there. On a phone pick an app and scan to import — sing-box and Hiddify scan the same code; on a computer pick veyl-cli, paste the link, or use `Export profile` (the file contains the node password — delete it after importing). Only paid nodes are exported; free and trial nodes aren't included; the configuration carries Veyl's own domain. Installing sing-box on iPhone needs an Apple account outside mainland China.
+- **Answer**: the entry is `Use on other devices` in the My servers rail — it needs a signed-in account and one ready server node, and without both the row isn't there. On a phone pick an app and scan to import — sing-box and Hiddify scan the same code; on a computer pick veyl-cli, paste the link, or use `Export profile` (the file contains the node password — delete it after importing); if it isn't installed yet, the official download entry is at the bottom of that panel. Only paid nodes are exported; free and trial nodes aren't included; the configuration carries Veyl's own domain. Installing sing-box on iPhone needs an Apple account outside mainland China.
 - **Don't say**: don't give a generic tutorial; don't say free nodes can be exported.
 - **Related**: `product.md` §3.5
 

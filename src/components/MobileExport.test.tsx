@@ -211,6 +211,29 @@ describe("MobileExport：英文界面", () => {
     ).toBeTruthy();
     expect(screen.getByText("Use on other devices")).toBeTruthy();
   });
+
+  it("veyl-cli 官网下载入口指向 /en/#download", async () => {
+    setLanguage("en");
+    render(
+      <MobileExport
+        bridge={makeBridge(async () => OK)}
+        onBack={vi.fn()}
+        onLogin={vi.fn()}
+        onGoServers={vi.fn()}
+        onAskAi={vi.fn()}
+      />,
+    );
+    const page = await screen.findByRole("main", {
+      name: "Use on other devices",
+    });
+    fireEvent.click(within(page).getByRole("tab", { name: /^veyl-cli/ }));
+    const download = await within(page).findByRole("link", {
+      name: /Download it/,
+    });
+    expect(download.getAttribute("href")).toBe(
+      "https://veyl.dessage.xyz/en/#download",
+    );
+  });
 });
 
 describe("在其它设备上使用：按设备或 App 分类", () => {
@@ -356,7 +379,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     );
   });
 
-  it("veyl-cli：只有复制链接，没有二维码与下载步骤", async () => {
+  it("veyl-cli：只有复制链接与官网下载入口，没有二维码与下载步骤", async () => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText: vi.fn(async () => {}) },
@@ -370,6 +393,18 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       within(page).queryByRole("img", { name: "导入二维码" }),
     ).toBeNull();
     expect(page.querySelector(".mobile-export__platform")).toBeNull();
+
+    // 官方下载只在官网站点维护：应用只给一个指向下载区的入口，不分平台与版本。
+    const download = await within(page).findByRole("link", {
+      name: /去官网下载/,
+    });
+    expect(download.getAttribute("href")).toBe(
+      "https://veyl.dessage.xyz/#download",
+    );
+    fireEvent.click(download);
+    expect(bridge.openExternal).toHaveBeenCalledWith(
+      "https://veyl.dessage.xyz/#download",
+    );
 
     const copy = await within(page).findByRole("button", {
       name: "复制链接",
