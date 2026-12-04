@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 import { ConfigSheet } from "./components/ConfigSheet";
 import { HomePage } from "./components/HomePage";
@@ -106,6 +107,42 @@ export default function App() {
     activeProfile?.sync_state,
     profilesState.autoRefresh,
   ]);
+
+  // 回前台对账：连接态由 useConnection 自己重拉；这里补一次配置列表，
+  // 让 App 被系统回收期间落下的变更（节点数、同步状态）在回前台时收敛。
+  // 5s 内再次可见（拉通知栏、分屏切换）不重复打后端。
+  const lastReconcileRef = useRef(0);
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastReconcileRef.current < 5000) return;
+      lastReconcileRef.current = now;
+      void profilesState.reload();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () =>
+      document.removeEventListener("visibilitychange", onVisible);
+  }, [profilesState.reload]);
+
+  // 连接成功后查一次通知权限：被拒不拦截连接，只在本会话提示一次。
+  const notificationCheckedRef = useRef(false);
+  useEffect(() => {
+    if (conn.connection.state !== "connected") return;
+    if (notificationCheckedRef.current) return;
+    notificationCheckedRef.current = true;
+    invoke<{ status: "granted" | "denied" | "unsupported" | "unknown" }>(
+      "notification_permission",
+    )
+      .then((result) => {
+        if (result.status === "denied") {
+          showSnackbar(zh.home.notificationDenied);
+        }
+      })
+      .catch(() => {
+        // 命令不可用（桌面 dev）或系统不提供该权限：不打扰。
+      });
+  }, [conn.connection.state, showSnackbar]);
 
   const refreshActiveProfile = useCallback(() => {
     if (activeProfile) void profilesState.refreshProfile(activeProfile.id);

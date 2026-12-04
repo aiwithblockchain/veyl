@@ -147,7 +147,8 @@ pub async fn connection_speeds(
     Ok(service.connection_speeds(&profile_id).await)
 }
 
-/// 通知权限状态：`{"status": "unsupported" | "granted" | "denied"}`。
+/// 通知权限状态：`{"status": "unsupported" | "granted" | "denied"}`；
+/// 读取失败时前端落 `unknown`（本命令不返回它）。
 #[tauri::command]
 pub fn notification_permission(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     tauri_plugin_veyl_tunnel::debug_call(&app, "notificationPermission", ())

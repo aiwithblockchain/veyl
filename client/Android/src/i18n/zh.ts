@@ -54,6 +54,8 @@ export const zh = {
     accountBlockedHint: "账户恢复后刷新配置即可继续同步。",
     zeroNodesHint:
       "这套配置没有可用节点。可以先刷新配置，或导入新的订阅链接。",
+    notificationDenied:
+      "通知被拒，连接状态不会常驻通知栏，可在设置里开启。",
     refreshAria: "刷新当前配置",
     nodeCaption: "当前节点",
     currentConnection: "当前连接",

@@ -10,11 +10,13 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.TunOptions
+import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -31,6 +33,10 @@ class VeylVpnService : VpnService() {
         const val EXTRA_PROFILE_ID = "xyz.dessage.veyl.tunnel.extra.PROFILE_ID"
         private const val START_TIMEOUT_MS = 55_000L
         private const val STOP_TIMEOUT_MS = 8_000L
+        /** onCreate 后等 onStartCommand 的宽限；正常 startService 与 onCreate 同批到达。 */
+        private const val START_COMMAND_GRACE_MS = 1_800L
+        private const val MARKER_DIR = "veyl"
+        private const val MARKER_FILE = "tunnel-active"
 
         fun startIntent(context: Context, config: String? = null, profileId: String? = null): Intent =
             Intent(context, VeylVpnService::class.java).setAction(ACTION_START).apply {
@@ -66,8 +72,12 @@ class VeylVpnService : VpnService() {
     private var worker: Thread? = null
     private var foregroundStarted = false
 
+    /** 本次 Service 实例是否收到过 onStartCommand；crashed-service 重启可能只跑 onCreate。 */
+    private var startCommandReceived = false
+
     private lateinit var startWatchdog: Runnable
     private lateinit var stopWatchdog: Runnable
+    private lateinit var orphanCleanup: Runnable
 
     override fun onCreate() {
         super.onCreate()
@@ -95,14 +105,36 @@ class VeylVpnService : VpnService() {
                 }.start()
             }
         }
+        // 系统按 start-requested 重启 crashed service 时可能只投递 onCreate、不投递 onStartCommand，
+        // 旧进程留下的前台态与通知会一直挂着。宽限期后同时满足三条才收尾：
+        //   1) 本实例没收到 onStartCommand；
+        //   2) 运行时是 IDLE（本次进程没有在跑隧道）；
+        //   3) 活动标记还在——它只由 startTunnel 在收到命令后写入，所以合法但投递慢的启动
+        //      此时还没有标记，不会被误杀；而上次进程崩溃留下的标记正好命中目标场景。
+        orphanCleanup = Runnable {
+            if (startCommandReceived) return@Runnable
+            if (TunnelRuntime.status.state != ConnectionState.IDLE) return@Runnable
+            if (!activeMarkerFile().isFile) return@Runnable
+            Log.w(TAG, "service restarted without onStartCommand; cleaning up orphan foreground state")
+            cleanupForeground()
+            clearActiveMarker()
+            stopSelf()
+        }
+        mainHandler.postDelayed(orphanCleanup, START_COMMAND_GRACE_MS)
         logNotificationPermission()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startCommandReceived = true
+        mainHandler.removeCallbacks(orphanCleanup)
         when (intent?.action) {
             ACTION_STOP -> requestStop()
-            else -> startTunnel(intent)
+            ACTION_START -> startTunnel(intent)
+            // 空 Intent 或未知 action：系统拉起（典型是 always-on），没有配置可恢复，不能当失败。
+            else -> handleUnconfiguredStart(intent)
         }
+        // START_NOT_STICKY：进程被杀后系统不会带上次的 Intent 重启服务。
+        // always-on 的重新拉起由系统以空 Intent 发起，由 handleUnconfiguredStart 收尾。
         return START_NOT_STICKY
     }
 
@@ -118,9 +150,41 @@ class VeylVpnService : VpnService() {
     override fun onDestroy() {
         mainHandler.removeCallbacks(startWatchdog)
         mainHandler.removeCallbacks(stopWatchdog)
+        mainHandler.removeCallbacks(orphanCleanup)
+        // 正常停止走 finishService；撤销、进程回收等路径在这里兜底，别留下前台通知。
+        cleanupForeground()
+        clearActiveMarker()
         // 保留 FAILED 终态（撤销/超时），正常停止时状态已经是 IDLE。
         TunnelRuntime.shutdown()
         super.onDestroy()
+    }
+
+    /**
+     * 空 Intent / 未知 action 的系统拉起：本应用不落盘配置，无法恢复隧道，所以不是连接失败。
+     * 只清理收尾并 stopSelf，避免用户看到假 FAILED。用活动标记与 always-on 设置区分来源：
+     * 标记还在 → 上次会话跨进程重启丢了配置；always-on 指向本应用 → 系统开机拉起；否则是普通空 Intent。
+     */
+    private fun handleUnconfiguredStart(intent: Intent?) {
+        val state = TunnelRuntime.status.state
+        if (state == ConnectionState.CONNECTING ||
+            state == ConnectionState.CONNECTED ||
+            state == ConnectionState.DISCONNECTING
+        ) {
+            Log.i(TAG, "ignore start without config while state=$state")
+            return
+        }
+        val alwaysOnApp = runCatching {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ALWAYS_ON_VPN_APP)
+        }.getOrNull()
+        val source = when {
+            activeMarkerFile().isFile -> "process-restart（活动标记还在，配置随进程丢失）"
+            alwaysOnApp == packageName -> "always-on（系统按 always-on 设置拉起，未携带配置）"
+            else -> "stray（普通空 Intent，未配置 always-on）"
+        }
+        Log.i(TAG, "ignore start without config: source=$source action=${intent?.action}")
+        clearActiveMarker()
+        cleanupForeground()
+        stopSelf()
     }
 
     // ---------- 启动 ----------
@@ -156,6 +220,8 @@ class VeylVpnService : VpnService() {
         }
         val profileId = intent?.getStringExtra(EXTRA_PROFILE_ID)
 
+        // 活动标记：进程被回收后，空 Intent 的系统拉起据此认出「上次会话丢了配置」。
+        markActive()
         mainHandler.removeCallbacks(startWatchdog)
         mainHandler.postDelayed(startWatchdog, START_TIMEOUT_MS)
 
@@ -210,8 +276,33 @@ class VeylVpnService : VpnService() {
     }
 
     private fun finishService() {
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        cleanupForeground()
+        clearActiveMarker()
         stopSelf()
+    }
+
+    private fun cleanupForeground() {
+        // 不 early-return：crashed-service 重启的新进程里 foregroundStarted 是 false，
+        // 但系统还挂着旧进程的 isForeground 与通知，这里要一并清掉。
+        foregroundStarted = false
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(TunnelNotification.NOTIFICATION_ID)
+        }
+    }
+
+    private fun activeMarkerFile(): File = File(File(filesDir, MARKER_DIR), MARKER_FILE)
+
+    private fun markActive() {
+        runCatching {
+            val file = activeMarkerFile()
+            file.parentFile?.mkdirs()
+            file.writeText("")
+        }.onFailure { Log.w(TAG, "write active marker failed: ${it.message}") }
+    }
+
+    private fun clearActiveMarker() {
+        runCatching { activeMarkerFile().delete() }
     }
 
     // ---------- libbox 平台回调 ----------
