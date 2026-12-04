@@ -349,4 +349,65 @@ describe("配置详情的连接入口", () => {
     fireEvent.click(button);
     await waitFor(() => expect(onTestNodes).toHaveBeenCalled());
   });
+
+  it("断开连接后保留上次的测速结果，不回退成未测", async () => {
+    const onTestNodes = vi.fn(async () => [
+      { tag: "悉尼", delay_ms: 42, error: null },
+      { tag: "新加坡", delay_ms: 30, error: null },
+    ]);
+    const props = {
+      detail: detail(),
+      busy: false,
+      onConnect: () => {},
+      onDisconnect: () => {},
+      onSwitchNode: () => {},
+      onSetScope: () => {},
+      onSetMode: () => {},
+      onTestNodes,
+      autoTested: { current: new Set(["p1"]) },
+    };
+    const { rerender } = render(
+      <ProfileDetail {...props} connection={connected} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "测速" }));
+    await waitFor(() => expect(screen.getByText("42 ms")).toBeTruthy());
+
+    // 断开：测速结果属于缓存，不该随连接状态消失（与主客户端一致）。
+    rerender(<ProfileDetail {...props} connection={idle} />);
+    expect(screen.getByText("42 ms")).toBeTruthy();
+    expect(screen.getByText("30 ms")).toBeTruthy();
+    expect(screen.queryByText("未测")).toBeNull();
+  });
+
+  it("换配置后清空上一次的测速结果", async () => {
+    const onTestNodes = vi.fn(async () => [
+      { tag: "悉尼", delay_ms: 42, error: null },
+      { tag: "新加坡", delay_ms: 30, error: null },
+    ]);
+    const props = {
+      detail: detail(),
+      busy: false,
+      onConnect: () => {},
+      onDisconnect: () => {},
+      onSwitchNode: () => {},
+      onSetScope: () => {},
+      onSetMode: () => {},
+      onTestNodes,
+      // 两个配置都当作已自动测过，免得换配置后自动测速把结果又填回来。
+      autoTested: { current: new Set(["p1", "p2"]) },
+    };
+    const { rerender } = render(<ProfileDetail {...props} connection={idle} />);
+    fireEvent.click(screen.getByRole("button", { name: "测速" }));
+    await waitFor(() => expect(screen.getByText("42 ms")).toBeTruthy());
+
+    // 换到另一套配置：上一次的读数不再属于它，整片回到未测。
+    rerender(
+      <ProfileDetail
+        {...props}
+        connection={idle}
+        detail={{ ...detail(), profile: { ...detail().profile, id: "p2" } }}
+      />,
+    );
+    expect(screen.getAllByText("未测")).toHaveLength(2);
+  });
 });

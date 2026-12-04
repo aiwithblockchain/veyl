@@ -25,6 +25,7 @@ pub mod speed;
 pub mod state;
 pub mod store;
 pub mod subscription_url;
+pub mod update;
 pub mod wake;
 mod tun_identity;
 
@@ -55,6 +56,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // 身份最先注入：连接路径一碰 TUN 就会读它。
             tun_identity::install();
@@ -216,6 +218,14 @@ pub fn run() {
             autosync::spawn(app.handle().clone());
             // 睡眠唤醒探活：5 秒一跳的墙钟检查，判定到唤醒才真正探活。
             wake::spawn(app.handle().clone());
+            // 自动升级：10 秒后静默检查一次；发现新版本后台自动下载，
+            // 就绪后由界面提示安装。静默检查只在发布构建里跑：debug 构建
+            // 面向开发，不打扰；设置页的手动检查是显式用户操作，不受此限。
+            let updates = std::sync::Arc::new(update::UpdateManager::new(app.handle().clone()));
+            app.manage(updates.clone());
+            if !cfg!(debug_assertions) {
+                update::spawn_startup_check(&updates);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -242,6 +252,9 @@ pub fn run() {
             settings::settings_set_autostart,
             settings::settings_set_auto_connect,
             settings::settings_open_login_items,
+            update::app_update_status,
+            update::app_update_check,
+            update::app_update_install,
         ])
         .on_window_event(|window, event| {
             // 关窗只隐藏：隧道与进程继续跑，菜单栏还在（技术设计 §3.4）。

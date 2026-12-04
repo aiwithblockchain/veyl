@@ -58,6 +58,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 # 再次启动时唤回已有窗口，而不是起第二个进程（技术设计 §3.4）。
 tauri-plugin-single-instance = "2"
+# 应用自动升级：清单静态托管，插件负责验签与调用安装器。
+tauri-plugin-updater = "~2.14"
 # 应用日志：写数据目录，供设置页的日志视图读取。
 log = { version = "0.4", features = ["std"] }
 chrono = "0.4"
