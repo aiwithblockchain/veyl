@@ -1,6 +1,6 @@
 # 当前工作进展
 
-> 日期：2026-11-24
+> 日期：2026-11-24（此后进展见 git log 与 `docs/design/`；本页不再逐批更新）
 > 用途：单一进展入口。只展开**未完成与阻塞**；已完成的事项压缩成一行并带提交号。
 > 更新方式：每批交付或决定变化时改这一份，不再散落在各任务书的状态行里。
 
@@ -90,7 +90,7 @@
 - 连接页探测 tooltip 仍读 `probe.error.message`，若后端把它清空会显示空 title。
 - `trial.error.fetchWith` 已无引用，待清理。
 - `tools.md` §4.13 / §4.54 仍有「全部软件 / 本机代理」旧用词，未收口。
-- `docs/design/issue-report-api.md`、`docs/design/node-diagnosis-flow.md` 是未提交的设计草案（后者主张取代现有修复动作设计），待产品确认。
+- 旧草案 `issue-report-api.md` / `node-diagnosis-flow.md` 已归档；问题报告见 `docs/design/settings/design.md`「高级分区」，诊断入口见 `docs/design/nodes/design.md`「诊断入口」。
 - 旧 Host 没有 `my_server_account` 命令时，服务器列表的兜底拉取会被未登录守卫挡住；Host 与界面同包发布，只在版本错配或热更时出现，未加旁路（`9885e09`）。
 - 可选字段：`vpn.rs` 的 `config_name` / `node_name` 为空串时仍会推出 fact，卡片会显示空值；属可选字段、无中文兜底，未收（`c8a142f` 复核记录）。
 - 偶发：`agent::questions::memory_tests::explaining_a_setting_marks_a_pending_explanation` 在并行全量中挂过一次；事后单跑 20 次全过，判为时序 flake，尚未复现。

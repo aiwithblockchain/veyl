@@ -3,6 +3,8 @@
 > 日期：2026-11-03
 > 依据：`docs/user-flows.md`、`docs/center-panel.md`、`docs/configs-and-nav.md`、`docs/config-execution.md`、`docs/capabilities.md`
 > 状态：**待产品负责人确认，未开工**
+>
+> **历史计划（2026-11-03）**：本文件不再作为进度来源；当前进度见 git log 与各模块文档，文中旧文档引用已归档。
 
 ---
 

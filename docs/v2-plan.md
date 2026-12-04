@@ -50,7 +50,7 @@ V1 的目标是「能用、能卖」：自建服务器、按天计费、AI 能�
 
 1. **接入 `tauri-plugin-updater`**：`tauri.conf.json` 增加 `plugins.updater`，`endpoints` 指向控制面的新路由（建议 `https://veyl.dessage.xyz/v1/update/latest`），`pubkey` 写入公钥。
 2. **控制面新增 `/v1/update/latest`**：按 Tauri updater 约定的 JSON 返回当前版本、发布日期、各平台的下载地址与 `.sig`；数据来源可以是 GitHub Releases API 的缓存，也可以是部署时写入的常量。
-3. **签名密钥**：私钥只放本机 keychain 与 CI secret（见 `docs/build-and-release.md`），**永不入库**；公钥写进配置。
+3. **签名密钥**：私钥只放本机 keychain 与 CI secret（见 `docs/design/platform-runtime/design.md`「构建与发布」），**永不入库**；公钥写进配置。
 4. **客户端行为**：启动后静默检查一次；设置页提供「检查更新」；下载完成不强制重启，正在连接或正在建机时只提示、不打断。
 5. **失败可见**：检查失败、下载失败、签名校验失败分别有明确文案，签名校验失败必须拒绝安装。
 
@@ -68,13 +68,13 @@ V1 的目标是「能用、能卖」：自建服务器、按天计费、AI 能�
 
 | 功能 | 当前状态 | 出处 |
 |---|---|---|
-| 未消费余额的退款规则 | 余额是负债，退款规则 V1 不实现；真实支付跑起来后必须补 | `docs/design/login-and-payment.md:1181` |
-| Google 登录、第三方登录、多设备登录管理、改邮箱、注销账户 | 本期只做邮箱验证码登录 | `docs/design/my-servers.md:339` |
-| 手机导出面板「就地刷新」登录态 | 打开弹层时恰好未登录，需关掉重开；就地刷新要重建弹层与已展开行状态，不值得 V1 引入 | `docs/design/mobile-export-ui.md:1180` |
-| 多 AI 服务商接入 | V1 写死 DeepSeek，蓝图见 `docs/multi-provider.md`（看到它不要当成任务开工） | `docs/multi-provider.md:12` |
+| 未消费余额的退款规则 | 余额是负债，退款规则 V1 不实现；真实支付跑起来后必须补 | `docs/design/account-payment/design.md`「扣费与退款」 |
+| Google 登录、第三方登录、多设备登录管理、改邮箱、注销账户 | 本期只做邮箱验证码登录 | `docs/design/account-payment/design.md`「登录与设备」 |
+| 手机导出面板「就地刷新」登录态 | 打开弹层时恰好未登录，需关掉重开；就地刷新要重建弹层与已展开行状态，不值得 V1 引入 | `docs/design/my-servers/design.md`「移动端导出」 |
+| 多 AI 服务商接入 | V1 写死 DeepSeek，蓝图见 `docs/design/ai-chat/design.md`「服务商管理」（看到它不要当成任务开工） | `docs/design/ai-chat/design.md`「服务商管理」 |
 | 恢复「被排除」的节点 | V1 排除即不可撤销；将来要恢复就加显式命令，不在下次刷新时悄悄放回 | `docs/data-model.md:293` |
-| 移动客户端分发补偿（托管 APK / 镜像 / 加密传输） | 本期不做任何补偿；若做，先定「来源与 sha256 校验 / 更新触发 / 篡改责任」三件事 | `docs/design/mobile-export-technical.md:29` |
-| 四级用户的节点发布 | 不占左栏，将来放设置页 | `docs/center-panel.md:209` |
+| 移动客户端分发补偿（托管 APK / 镜像 / 加密传输） | 本期不做任何补偿；若做，先定「来源与 sha256 校验 / 更新触发 / 篡改责任」三件事 | `docs/design/my-servers/design.md`「移动端导出」 |
+| 四级用户的节点发布 | 不占左栏，将来放设置页 | `docs/design/config-connection/design.md`「中间控制台与布局」 |
 | 节点端口 / 密码轮换（不销毁服务器） | 触发条件是「开始好用、后来不通」且 ping 通、sing-box 不通；一开始就不通的节点直接提示重建。做法是登录机器改 sing-box 配置、调防火墙、重启服务，再让客户端重新取凭据。见下方 §4.1 | 2026-11-20 讨论 |
 
 ### 4.1 节点端口 / 密码轮换（补充）

@@ -1,6 +1,6 @@
 # 任务：docs 文档按功能模块重组
 
-> **状态**：P3 进行中（2026-12-04）：主仓、crates、client 三端代码与 README 的旧文档引用已迁；`agent/src`、`cloudflare/`、veyl-ui skill 归其它会话，未改
+> **状态**：P4 已完成（2026-12-04）：链接、契约版本与章节号校验通过，遗留项已登记；下一步 P5
 > **开始**：2026-12-01
 > **完成条件**：模块文档全部落地、引用全部迁完、legacy 清空后删除本文件
 
@@ -219,3 +219,24 @@ docs/
 6. **契约检查漂移（已解决，2026-12-04）**：Windows 后台服务三条命令（`tun_service_status` / `install_tun_service` / `os_platform`）早已实现并注册，但不在 `commands.md` §2、`tun_service.rs` 也不在检查器的命令文件表；把它补进契约 §2 第 136–138 行与 §7.43，`commands.md` 升到 `2.118.0`，检查器纳入该文件。`helper-guide-requested` / `helper-guide-settled` 由 App 消费，chatStore 的 switch 补两条无副作用 case。
 7. **pc 删除正在使用的配置不会断开（待产品定）**：移动端删除当前配置会先断开隧道，pc 只清本机副本与密钥，运行中的隧道继续到用户手动断开。客户端模块文档按现状记录；是否统一需要产品拍板。
 8. **P3 未覆盖的旧引用（归口其它会话）**：`cloudflare/`（control-plane 与 admin 的注释指向旧设计）、`agent/src/*.rs`（指向 `agent/docs` 与旧 traffic-billing）、`client/docs` 源文档自身的上游引用、`client/pc/docs/review-2026-12-02.md` 的记录性引用。主仓与三端客户端的代码 / README 已无死引用；`.claude/skills/veyl-ui/SKILL.md` 已按两个 destination 与紧凑舞台整份重写（2026-12-04）。
+
+## 9. P4 校验记录（2026-12-04）
+
+**范围**：`docs/`（不含 `legacy/`）、根 README、`client/` 与 `agent/` README、契约、代码注释中的文档引用。
+
+1. **Markdown 链接**：120 个 md，模块文档与根文档全部可达。例外：
+   - `client/iOS/.../.build/checkouts/swift-rs/README.md` 的 `TODO` 是第三方构建缓存，不属仓库文档；
+   - `docs/contracts/tun-backend.md` 头部 4 个上游链接指向已归档文档（契约冻结，待架构师决定是否只改引用）。
+2. **代码引用**：主仓、`crates/`、`client/pc`、`agent/README` 已无死引用（`03ffc5f5`）；veyl-ui skill 已重写（`f7964740`）。仍指向旧设计的见 §8.8。
+3. **契约版本**：`commands.md` 2.118.0 / `tools.md` 3.62.0 / `events.md` 2.32.0 / `runtime.md` 2.8.0 / `tun-backend.md` 1.9.1 / `routing.md` 1.5.0；模块文档引用与环境一致；代码常量 `tools::envelope` 3.62.0、`runtime` 2.8.0、`events` 2.32.0 与契约一致；`contracts.sh` 通过。`data-model.md` 头部旧版本引用已同步。
+4. **章节号**：模块文档只对契约用 §；修 1 处内部 §（`nodes/flows.md`「停机与墓碑」）与 1 处错误契约号（`node_forget` §7.44 → §7.20）。脚本核对：模块文档引用的每个 § 都在契约里有对应标题。
+5. **根文档**：`data-model` / `v2-plan` / `review-checklist` / `status` / `user-segments` 的旧引用改为模块文档；`requirements` / `implementation-plan` / `test-plan` 顶部加历史草案说明；`acceptance-*`、`real-device-walkthrough` 作为执行记录保留原样。
+6. **测试手册**：`i18n-regression.md` 的设置页清单改为三个 tab；`e2e-acceptance.md` 第 8 章（四 tab 设置改版）标为历史章节。
+7. **未解决（需决策或外部条件）**：
+   - `commands.md` §7.10 说 Windows 随包运行时用 Authenticode 验签，实现是 `VEYL_RUNTIME_SHA256` 构建期哈希（`runtime/signature.rs` 明写「尚未接入 Authenticode」）；契约与实现不一致，待架构师。
+   - 端点说明写 dev-channel 构建连 dev、运行时不接受环境变量；实际 debug 构建也连 dev，且 debug 下 `VEYL_CONTROL_PLANE_ENV=production` 可覆盖。待契约同步。
+   - `tun-backend.md` 头部「Windows 真机待验收」：仓库内没有 Windows 真机验收记录，暂不改。
+   - `updates.veyl.app` 的归属与可用性未核实（运行时升级非主路径）。
+   - Windows 没有系统 DNS 接管是否为待补缺口，待平台负责人确认。
+   - agent 真机验收仍未进行（§8.2）。
+   - `release.sh` 固定要求 5 个资产，首版 DMG-only 不能直接用 `--upload`（§8.5）。
