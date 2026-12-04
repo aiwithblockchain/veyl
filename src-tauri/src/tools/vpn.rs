@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use super::display::{Changed, Fact, FactKey};
 use super::envelope::{self, AivpnError, NextAction, ToolOutcome};
+use super::helper_guide;
 use super::services::{ServiceError, VpnToolServices};
 
 pub struct VpnConnectTool {
@@ -50,22 +51,69 @@ impl Tool for VpnConnectTool {
     }
 
     async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
+        // 权限等待绑定到这一轮请求：用户点 Stop 时由 `ai_cancel` 整轮收起。
+        let scope = crate::tools::policy::current_request_id(&ctx.session_id);
         let outcome = match self.services.vpn_connect(None).await {
-            Ok(data) => {
-                let summary = connect_summary(&data);
-                let facts = connect_facts(&data);
-                ToolOutcome::ok(summary, data)
-                    .with_display(facts, Changed::None)
-                    .with_next(NextAction {
-                        label: "断开连接".to_string(),
-                        tool: "VpnDisconnect".to_string(),
-                        args: json!({}),
-                    })
-            }
-            Err(error) => connect_failure_outcome(error),
+            Ok(data) => connect_success_outcome(data),
+            Err(error) => self.connect_failure(error, scope.as_deref()).await,
         };
         envelope::finish(ctx, "VpnConnect", outcome)
     }
+}
+
+impl VpnConnectTool {
+    /// 权限类失败（`tun_denied` / `helper_requires_approval` / 可引导的
+    /// `helper_missing`）：发 `helper-guide-requested`（`source = "connect"`），
+    /// 等用户允许；批准后重试一次。取消 / 超时返回原错误并说明「没有建立连接」；
+    /// 其它失败立即返回。`start` 返回 None（检查时就绪）时直接重试。
+    async fn connect_failure(&self, error: anyhow::Error, scope: Option<&str>) -> ToolOutcome {
+        if !helper_guide::is_guideable(&error, self.services.as_ref()).await {
+            return connect_failure_outcome(error);
+        }
+        let readiness = helper_guide::ServicesReadiness(self.services.as_ref());
+        let mut guide =
+            helper_guide::start(helper_guide::Source::Connect, scope, &readiness).await;
+        let waited = match guide.as_mut() {
+            None => None,
+            Some(guide) => Some(
+                helper_guide::wait(guide, &readiness, helper_guide::WaitConfig::default()).await,
+            ),
+        };
+        if let Some(outcome) = waited {
+            if outcome != helper_guide::WaitOutcome::Approved {
+                return with_wait_note(connect_failure_outcome(error), outcome);
+            }
+        }
+        match self.services.vpn_connect(None).await {
+            Ok(data) => connect_success_outcome(data),
+            Err(retry) => connect_failure_outcome(retry),
+        }
+    }
+}
+
+fn connect_success_outcome(data: Value) -> ToolOutcome {
+    let summary = connect_summary(&data);
+    let facts = connect_facts(&data);
+    ToolOutcome::ok(summary, data)
+        .with_display(facts, Changed::None)
+        .with_next(NextAction {
+            label: "断开连接".to_string(),
+            tool: "VpnDisconnect".to_string(),
+            args: json!({}),
+        })
+}
+
+/// 等待以取消 / 超时结束时，补一句「连接没有发起」。
+fn with_wait_note(mut outcome: ToolOutcome, waited: helper_guide::WaitOutcome) -> ToolOutcome {
+    let note = match waited {
+        helper_guide::WaitOutcome::Timeout => "等待授权超时，没有建立连接。",
+        _ => "已取消等待授权，没有建立连接。",
+    };
+    if !outcome.summary.is_empty() && !outcome.summary.ends_with('。') {
+        outcome.summary.push('。');
+    }
+    outcome.summary.push_str(note);
+    outcome
 }
 
 /// 连接成功后的摘要：模型下一步就要向用户报「用的哪条线路、代理地址、出口 IP」。
@@ -422,6 +470,49 @@ mod tests {
         assert_eq!(reported.details.as_ref().unwrap()["reason"], "no_config");
         assert_eq!(outcome.next_actions.len(), 1);
         assert_eq!(outcome.next_actions[0].tool, "DiagRun");
+    }
+
+    /// 权限类失败的引导改由 `helper-guide-requested` 事件打开：卡片上不再挂动作。
+    /// 错误码、details 与下一步都不变。
+    fn permission_failure(reason: &str) -> anyhow::Error {
+        anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".to_string(),
+            message: "需要允许后台助手".to_string(),
+            retryable: false,
+            details: Some(json!({ "reason": reason })),
+        })
+    }
+
+    #[test]
+    fn permission_failures_carry_no_guide_action() {
+        for reason in ["tun_denied", "helper_requires_approval", "helper_missing"] {
+            let outcome = connect_failure_outcome(permission_failure(reason));
+            assert!(outcome.display.actions.is_empty(), "{reason}");
+            assert_eq!(outcome.next_actions[0].tool, "DiagRun", "{reason}");
+        }
+    }
+
+    /// 等待以取消 / 超时结束时，摘要要说明「连接没有发起」。
+    #[test]
+    fn a_wait_that_ends_without_approval_adds_a_note() {
+        let cancelled = with_wait_note(
+            connect_failure_outcome(permission_failure("tun_denied")),
+            helper_guide::WaitOutcome::Cancelled,
+        );
+        assert!(
+            cancelled.summary.contains("已取消等待授权，没有建立连接。"),
+            "{}",
+            cancelled.summary
+        );
+        let timed_out = with_wait_note(
+            connect_failure_outcome(permission_failure("tun_denied")),
+            helper_guide::WaitOutcome::Timeout,
+        );
+        assert!(
+            timed_out.summary.contains("等待授权超时，没有建立连接。"),
+            "{}",
+            timed_out.summary
+        );
     }
 
     /// 运行时没装不是「诊断一下」能解决的：直接带到高级设置的后台组件行。

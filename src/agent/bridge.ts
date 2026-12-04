@@ -559,6 +559,20 @@ export type TunHelperRegistration =
   | "not_found"
   | "unsupported";
 
+/**
+ * 后台助手就绪结论：后端把「差什么」收成一个值，界面不再自己拼注册态与运行态。
+ * 旧 Host 不返回该字段，保持 undefined 以便与 unsupported 区分。
+ */
+export type TunHelperReadiness =
+  | "none"
+  | "approval"
+  | "install"
+  | "update"
+  | "restart"
+  | "reinstall"
+  | "unregistered"
+  | "unsupported";
+
 export interface TunHelperInfo {
   runningBuild: string | null;
   /** 人读的版本号（旧 helper 不返回时为 null）；界面只显示这个，不显示构建哈希。 */
@@ -571,6 +585,8 @@ export interface TunHelperInfo {
   registration: TunHelperRegistration;
   /** 代理崩溃恢复（用户级 LaunchAgent）的注册态；旧 Host 缺省按 `unsupported`。 */
   proxyGuardRegistration?: TunHelperRegistration;
+  /** 就绪结论；旧 Host 没有该字段，保持 undefined。 */
+  readiness?: TunHelperReadiness;
 }
 
 export interface TunHelperRestartResult {
@@ -1431,6 +1447,11 @@ export interface AgentBridge {
   tunHelperRestart(): Promise<TunHelperRestartResult>;
   /** 把用户送到「系统设置 › 通用 › 登录项与扩展」，由用户自己允许后台助手。 */
   tunHelperOpenSettings(): Promise<void>;
+  /**
+   * 结束一次 AI 工具发起的后台助手授权等待（commands.md §7.42）。
+   * 只有工具来源的引导需要；幂等，未知 id 也成功。
+   */
+  helperGuideCancel?(requestId: string): Promise<void>;
 
   /** Windows 后台服务状态（只读）。macOS 返回恒定的已安装、运行中。 */
   tunServiceStatus(): Promise<TunServiceStatus>;

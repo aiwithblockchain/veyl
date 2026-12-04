@@ -139,7 +139,10 @@ export function StageQuickToggles({
     }
     const backLabel = modeLabel(connectMode);
     let text: string;
-    if (result.restored === false) {
+    if (result.restored === null && result.message) {
+      // 停连前就被拒止（没有 restored，库也没改）：直接说原因，不套「已回到」。
+      text = result.message;
+    } else if (result.restored === false) {
       text = t("stage.modeFail.disconnected", { target: modeLabel(target) });
     } else if (result.restored === true) {
       text = t("stage.modeFail.restored", {

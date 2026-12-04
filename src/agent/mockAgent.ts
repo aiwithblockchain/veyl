@@ -1652,6 +1652,12 @@ export class MockAgentBridge implements AgentBridge {
       HELPER_REGISTRATIONS.find(
         (item) => item === mockFlag("veyl.mock.helper.registration"),
       ) ?? "enabled";
+    // 就绪结论与真实 Host 同形：被拒或强制等批准 → approval，其余按就绪。
+    const readiness: TunHelperInfo["readiness"] =
+      mockFlag("veyl.mock.configSetMode") === "denied" ||
+      registration === "requires_approval"
+        ? "approval"
+        : "none";
     return {
       runningBuild: state === "running" ? "2026.11.1" : state === "stale" ? "2026.10.2" : null,
       helperVersion: state === "running" ? "2026.11.1" : state === "stale" ? "2026.10.2" : null,
@@ -1661,6 +1667,7 @@ export class MockAgentBridge implements AgentBridge {
       needsAdminRestart: mockFlag("veyl.mock.helper.admin") === "1",
       registration,
       proxyGuardRegistration: registration,
+      readiness,
     };
   }
 
@@ -1708,6 +1715,11 @@ export class MockAgentBridge implements AgentBridge {
 
   async tunHelperOpenSettings(): Promise<void> {
     await sleep(40);
+  }
+
+  /** Mock 没有 AI 工具等待：取消只是空操作。 */
+  async helperGuideCancel(_requestId: string): Promise<void> {
+    await sleep(0);
   }
 
   async tunServiceStatus(): Promise<TunServiceStatus> {

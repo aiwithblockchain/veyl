@@ -223,8 +223,19 @@ pub async fn ai_cancel(
     state: State<'_, Arc<AppState>>,
     request_id: String,
 ) -> Result<Value, String> {
-    // 令牌存在 AppState 里，不依赖会话实例：spawn 前、切 provider 后都能取消。
-    Ok(json!({ "cancelled": state.cancel_request(&request_id) }))
+    Ok(json!({
+        "cancelled": cancel_request_scope(state.inner().as_ref(), &request_id),
+    }))
+}
+
+/// 取消一轮 AI 请求；令牌取消成功时连带收起它的后台助手授权等待——
+/// claurst 不会因令牌取消而丢弃正在执行的工具 future，等待会挂到 5 分钟。
+fn cancel_request_scope(state: &AppState, request_id: &str) -> bool {
+    let cancelled = state.cancel_request(request_id);
+    if cancelled {
+        crate::tools::helper_guide::cancel_scope(request_id);
+    }
+    cancelled
 }
 
 /// 状态快照；事件不可达时 UI 的兜底（契约 §5）。
@@ -2097,6 +2108,16 @@ pub async fn tun_helper_info(state: State<'_, Arc<AppState>>) -> Result<Value, V
 #[tauri::command]
 pub async fn tun_helper_prepare(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
     state.services.tun_helper_prepare().await.map_err(error_value)
+}
+
+/// 结束一次 AI 工具发起的后台助手授权等待（`events.md` §4.34 / §4.35）。
+///
+/// 只置取消标记：工具在下一次轮询时停止等待并记 `cancelled`；不改变助手注册态。
+/// 幂等：未知 `request_id` 与重复取消都返回成功。
+#[tauri::command]
+pub fn helper_guide_cancel(request_id: String) -> Value {
+    crate::tools::helper_guide::cancel(&request_id);
+    json!({ "ok": true })
 }
 
 /// 换新后台组件映像。仅 UI；TUN 在跑时拒绝。
@@ -4056,6 +4077,26 @@ mod send_message_tests {
         );
         assert!(!token.is_cancelled());
         state.finish_request(&second);
+    }
+
+    /// Stop 也要收起后台助手授权等待：命令成功取消时记下这一轮的 scope；
+    /// 未知请求名不产生取消，也不会误伤别的等待。
+    #[tokio::test]
+    async fn cancelling_a_request_also_cancels_its_helper_guide_scope() {
+        let state = test_state();
+        let request = AppState::next_request_id();
+        state.reserve_request(&request, "ses_stop_guide").unwrap();
+        assert!(cancel_request_scope(&state, &request));
+        assert!(
+            crate::tools::helper_guide::scope_is_cancelled(&request),
+            "成功取消必须把 scope 记下来，覆盖 Stop 早于登记的窗口"
+        );
+        assert!(
+            !cancel_request_scope(&state, "req_unknown"),
+            "未知请求不算取消"
+        );
+        assert!(!crate::tools::helper_guide::scope_is_cancelled("req_unknown"));
+        state.finish_request(&request);
     }
 
     /// 点「停止」时还有未答问题：取消必须立刻把工具解开，而不是等 15 分钟超时。

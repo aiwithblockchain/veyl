@@ -118,4 +118,48 @@ describe("接管方式切换的等待授权", () => {
     expect(screen.queryByText(/已切到/)).toBeNull();
     expect(screen.queryByText(/没能切换到/)).toBeNull();
   });
+
+  it("停连前拒止（restored 为 null）时直接播原因文案", async () => {
+    const onSetConnectMode = vi.fn(async () => ({
+      ok: false,
+      restored: null,
+      actualMode: "system_proxy" as const,
+      message: "后台组件文件校验失败，只能重新安装 Veyl。",
+    }));
+    renderToggles({ onSetConnectMode });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "接管方式，当前 Proxy 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    expect(
+      await screen.findByText("后台组件文件校验失败，只能重新安装 Veyl。"),
+    ).toBeTruthy();
+    // 库没改过：不套「已回到 Proxy 模式」，也不出现恢复中。
+    expect(screen.queryByText(/已回到/)).toBeNull();
+    expect(screen.queryByText("正在恢复…")).toBeNull();
+  });
+
+  it("有过回滚（restored 为 true）时仍播既有恢复文案，不播 message", async () => {
+    const onSetConnectMode = vi.fn(async () => ({
+      ok: false,
+      restored: true,
+      actualMode: "system_proxy" as const,
+      message: "后台组件没能注册，可能需要重新安装 Veyl。",
+    }));
+    renderToggles({ onSetConnectMode });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "接管方式，当前 Proxy 模式" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    expect(await screen.findByText(/已回到 Proxy 模式/)).toBeTruthy();
+    expect(
+      screen.queryByText("后台组件没能注册，可能需要重新安装 Veyl。"),
+    ).toBeNull();
+  });
 });

@@ -904,10 +904,10 @@ export const en: Record<MessageKey, string> = {
 
   // Background helper permission
   "helper.title": "Allow the background helper",
-  "helper.body":
-    "Full-traffic mode needs you to allow Veyl's background helper in System Settings › General › Login Items & Extensions. After allowing it, come back and start the VPN again.",
-  "helper.body.mode":
-    "Full-traffic mode needs you to allow Veyl's background helper in System Settings › General › Login Items & Extensions. After allowing it, come back and choose Tun mode again.",
+  "helper.body.tool":
+    "Full-traffic mode needs you to allow Veyl's background helper in System Settings › General › Login Items & Extensions. After you allow it, it continues automatically.",
+  "helper.timeout":
+    "Haven't detected the permission yet. Close this and try again.",
   "helper.error":
     "Couldn't open System Settings. Open System Settings › General › Login Items & Extensions manually.",
   "helper.openSettings": "Open System Settings",
@@ -1665,6 +1665,16 @@ export const en: Record<MessageKey, string> = {
   "tunHelper.need": "Update needed: full-traffic mode will ask for system permission once.",
   "tunHelper.updating": "Updating…",
   "tunHelper.update": "Update",
+  "tunHelper.unregistered":
+    "The background component couldn't register. Veyl may need to be reinstalled.",
+  "tunHelper.restart": "Restart the background component",
+  "tunHelper.restarting": "Restarting…",
+  "tunHelper.retryRegister": "Retry registration",
+  "tunHelper.registering": "Registering…",
+  "tunHelper.registerFailed": "Registration didn't complete. Try again.",
+  "tunHelper.adminNeeded": "Restarting may require administrator approval.",
+  "tunHelper.tunRunning":
+    "TUN is connected. Disconnect before restarting the background component.",
   "settings.consult.prompt": "I'm on Veyl's Settings screen, currently on the \"{section}\" section. Current values here: {facts}.\nFirst read the parts of the product docs about settings, then use one or two sentences to say what the two or three main items in this section each do. If what I ask next belongs to another section, point that out.\nDon't list every setting, and don't assume what I want to change.",
   "settings.consult.fact.provider": "Provider: {name}",
   "settings.consult.fact.protocol": "API type: {protocol}",
@@ -1938,6 +1948,10 @@ export const en: Record<MessageKey, string> = {
   "error.reason.insecureProfileOrigin": "That export address isn't secure, so it was refused.",
   "error.reason.mobileTokenCorrupt": "The export credential is corrupt. Regenerate it.",
   "error.reason.helperMissing": "Couldn't install the background helper. Try again.",
+  "error.reason.helperRequiresReinstall":
+    "The background component failed its file check, so Veyl needs to be reinstalled.",
+  "error.reason.helperRegistrationFailed":
+    "The background component couldn't register. Veyl may need to be reinstalled.",
   "error.reason.helperFileInvalid":
     "The background helper files are unusable. Reinstall Veyl. Proxy mode and direct connections still work.",
   "error.reason.helperBusy": "The background helper is getting ready. Try again in a moment.",

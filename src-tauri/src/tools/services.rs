@@ -540,6 +540,7 @@ impl VpnToolServices for NotWiredServices {
             "state": "not_running",
             "needs_admin_restart": false,
             "registration": "unsupported",
+            "readiness": "unsupported",
             "proxy_guard_registration": "unsupported",
         }))
     }
@@ -3944,9 +3945,9 @@ pub struct WiredServices {
     /// 测试用：放行回滚前暂停。
     #[cfg(test)]
     rebuild_rollback_release: std::sync::atomic::AtomicBool,
-    /// 测试用：切 Tun 预检的结论覆盖（None = 走真实查询）。
+    /// 测试用：切 Tun 预检的就绪结论覆盖（None = 走真实查询）。
     #[cfg(test)]
-    helper_not_ready_for_test: std::sync::Mutex<Option<bool>>,
+    helper_readiness_for_test: std::sync::Mutex<Option<&'static str>>,
 }
 
 /// 切换接管方式的在途闸门。持有 guard 期间同配置的第二次调用会被拒绝。
@@ -4037,7 +4038,7 @@ impl WiredServices {
             #[cfg(test)]
             rebuild_rollback_release: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
-            helper_not_ready_for_test: std::sync::Mutex::new(None),
+            helper_readiness_for_test: std::sync::Mutex::new(None),
         }
     }
 
@@ -5910,71 +5911,165 @@ impl WiredServices {
     }
 }
 
-/// 切到 Tun 前后台助手是否还没准备好。与界面 `helperAwaitingApproval` 同一判断：
-/// macOS 等用户在系统设置里批准（文件校验失败只能重装，不拦）；Windows 服务
-/// 未安装 / 未运行 / 二进制过期。`tun_helper_prepare` 在 Windows 恒为
-/// `unsupported`，所以 Windows 必须直接查服务状态。查询失败按就绪处理，
-/// 交给连接路径报真实错误。
+/// AI 工具等待的阻塞集合：只有 `approval | install | update` 才进
+/// 「发引导 + 等 5 分钟」。
 ///
-/// 本函数只读；`not_registered` 由调用方（`config_set_mode`）先做一次只注册的
-/// `privilege::prepare`，再调用这里判断是否停在「等批准」。
-async fn helper_awaiting_approval(
+/// `reinstall`（macOS 文件校验失败）与 `unregistered`（注册没成功）**不在这里**：
+/// 去系统设置允许修不好文件损坏，注册失败也不会因为等下去自己变好，等待只会
+/// 白等超时。工具要立即失败，把「只能重装」交给模型。
+/// 注意它与**用户动作**的阻塞集合不同：`config_set_mode` 的预检对 `reinstall` /
+/// `unregistered` 同样在停连前拦下并说明原因，只是不进工具等待。
+/// `restart` / `unsupported` / `none` 两个集合都放行——`restart` 由连接过程尝试
+/// 一次管理员重启；`unsupported` 交给真实动作报错。
+pub(crate) fn helper_readiness_blocks(readiness: &str) -> bool {
+    matches!(readiness, "approval" | "install" | "update")
+}
+
+/// 用户动作（切 Tun）在停连前要拦下的就绪结论 → `(reason, message)`。
+///
+/// 返回 `None` 表示放行：`none` / `restart` / `unsupported`。
+/// `reinstall` / `unregistered` 分别用独立 reason，界面与工具都按普通错误处理，
+/// 不会把人送进一个点了也没用的授权引导。
+pub(crate) fn helper_blocking_reason(readiness: &str) -> Option<(&'static str, &'static str)> {
+    match readiness {
+        "approval" | "install" | "update" => Some((
+            "helper_requires_approval",
+            "接管全部流量需要先允许 Veyl 的后台助手；这次没有改动连接",
+        )),
+        "reinstall" => Some((
+            "helper_requires_reinstall",
+            "后台组件文件校验失败，只能重新安装 Veyl；这次没有改动连接",
+        )),
+        "unregistered" => Some((
+            "helper_registration_failed",
+            "后台组件没能注册，可能需要重新安装 Veyl；这次没有改动连接",
+        )),
+        _ => None,
+    }
+}
+
+/// macOS 的只读映射（`commands.md` `tun_helper_info.readiness`）：不注册、不打开设置。
+///
+/// 判定顺序固定：`unsupported` → `file_invalid`（`reinstall`）→ `requires_approval`
+/// → `not_registered` / `not_found`（`unregistered`）→ `enabled`。
+/// `unsupported` 排在最前是有意的：macOS 13 以下重装也装不上，不能报「只能重装」。
+/// `not_registered` / `not_found` 不带「等批准」：调用方先 `privilege::prepare`，
+/// 注册成功会变成 `requires_approval`，注册失败则停在 `unregistered`。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn helper_readiness(info: &crate::tun::helper_update::HelperInfo) -> &'static str {
+    use crate::tun::helper_update::HelperState;
+    match info.registration.as_str() {
+        "unsupported" => "unsupported",
+        // 文件校验失败只能重装 App；排在注册态判断之前，别把它说成「等批准」。
+        _ if info.state == HelperState::FileInvalid => "reinstall",
+        "requires_approval" => "approval",
+        "not_registered" | "not_found" => "unregistered",
+        "enabled" => {
+            // `stale` 字段与 state 理论上一致；不一致时按「需要重启」保守处理。
+            if info.state == HelperState::Running && !info.stale && !info.needs_admin_restart {
+                "none"
+            } else {
+                "restart"
+            }
+        }
+        _ => "unsupported",
+    }
+}
+
+/// Windows：服务未安装**或没在运行**都算 `install`（安装命令会一并启动）；
+/// 在跑但二进制过期算 `update`。查询不到按 `unsupported`（不阻塞）。
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn windows_helper_readiness(status: Option<&Value>) -> &'static str {
+    let Some(status) = status else {
+        return "unsupported";
+    };
+    let flag = |key: &str| status.get(key).and_then(Value::as_bool) == Some(true);
+    if !flag("installed") || !flag("running") {
+        return "install";
+    }
+    if flag("stale") {
+        return "update";
+    }
+    "none"
+}
+
+/// macOS 的就绪结论：`tauri dev` 的裸二进制不在 `.app` 里，SMAppService 注册
+/// 不可能成功，一律按 `unsupported` 放行——让真实连接返回 `dev_unbundled`
+/// （提示用 `tun-dev.sh`），而不是在预检里把人送去「重装」。
+///
+/// `in_app_bundle` 单独传参，测试不必依赖跑测试的进程路径。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn macos_helper_readiness(
+    in_app_bundle: bool,
+    info: &crate::tun::helper_update::HelperInfo,
+) -> &'static str {
+    if in_app_bundle {
+        helper_readiness(info)
+    } else {
+        "unsupported"
+    }
+}
+
+/// 当前平台的就绪结论（只读；macOS 读 `helper.info()`，Windows 查服务状态）。
+/// 查询失败按 `unsupported` 处理，不拦动作。
+async fn helper_readiness_now(
     helper: &Arc<crate::tun::helper_update::HelperUpdater>,
-) -> bool {
+) -> &'static str {
     let _ = &helper;
     #[cfg(target_os = "macos")]
     {
         let helper = Arc::clone(helper);
+        let in_app_bundle = veyl_tun::privilege::smappservice::runs_in_app_bundle();
         return match tokio::task::spawn_blocking(move || helper.info()).await {
-            Ok(info) => {
-                info.registration == "requires_approval"
-                    && info.state != crate::tun::helper_update::HelperState::FileInvalid
-            }
-            Err(_) => false,
+            Ok(info) => macos_helper_readiness(in_app_bundle, &info),
+            Err(_) => "unsupported",
         };
     }
     #[cfg(target_os = "windows")]
     {
         return match tokio::task::spawn_blocking(crate::tun_service::tun_service_status).await {
-            Ok(Ok(status)) => {
-                status.get("installed").and_then(Value::as_bool) != Some(true)
-                    || status.get("running").and_then(Value::as_bool) != Some(true)
-                    || status.get("stale").and_then(Value::as_bool) == Some(true)
-            }
-            _ => false,
+            Ok(Ok(status)) => windows_helper_readiness(Some(&status)),
+            _ => "unsupported",
         };
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        false
+        "unsupported"
     }
 }
 
+/// 动作是否需要先拦下来引导：消费与 `tun_helper_info.readiness` 同一个判定。
+async fn helper_awaiting_approval(
+    helper: &Arc<crate::tun::helper_update::HelperUpdater>,
+) -> bool {
+    helper_readiness_blocks(helper_readiness_now(helper).await)
+}
+
 impl WiredServices {
-    /// 见自由函数 `helper_awaiting_approval`。
+    /// 当前后台组件就绪结论（只读），与 `tun_helper_info.readiness` 同一判定。
     ///
-    /// 测试默认就绪（`None`），避免结果取决于跑测试这台机器真实的后台助手状态；
+    /// 测试默认 `none`，避免结果取决于跑测试这台机器真实的后台助手状态；
     /// 需要的用例显式注入结论。
-    async fn tun_helper_not_ready(&self) -> bool {
+    async fn helper_readiness(&self) -> &'static str {
         #[cfg(test)]
         {
-            self.helper_not_ready_for_test
+            self.helper_readiness_for_test
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .unwrap_or(false)
+                .unwrap_or("none")
         }
         #[cfg(not(test))]
         {
-            helper_awaiting_approval(&self.helper).await
+            helper_readiness_now(&self.helper).await
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn set_helper_not_ready_for_test(&self, not_ready: bool) {
+    pub(crate) fn set_helper_readiness_for_test(&self, readiness: &'static str) {
         *self
-            .helper_not_ready_for_test
+            .helper_readiness_for_test
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(not_ready);
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(readiness);
     }
 }
 
@@ -6327,9 +6422,23 @@ impl VpnToolServices for WiredServices {
         let info = tokio::task::spawn_blocking(move || helper.info())
             .await
             .map_err(|error| svc_error("INTERNAL", format!("读取后台组件状态失败：{error}")))?;
+        // macOS 直接用这份 info 映射（未打包的 dev 裸二进制按 unsupported 放行）；
+        // Windows 查服务状态（info 的 registration 恒为 unsupported，不能拿来判断）。
+        #[cfg(target_os = "macos")]
+        let readiness = macos_helper_readiness(
+            veyl_tun::privilege::smappservice::runs_in_app_bundle(),
+            &info,
+        );
+        #[cfg(not(target_os = "macos"))]
+        let readiness = helper_readiness_now(&self.helper).await;
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut value =
             serde_json::to_value(info).map_err(|error| svc_error("INTERNAL", error))?;
+        // 所有平台都带就绪结论；取值与阻塞集合见 `commands.md` §7.8.1。
+        // 旧 Host 缺这个字段时前端按 unsupported 处理（不阻塞）。
+        if let Value::Object(map) = &mut value {
+            map.insert("readiness".into(), Value::String(readiness.into()));
+        }
         // 代理看门狗也是后台助手，设置页同一行显示它的注册态。
         // Windows 没有 proxy-guard；字段缺省时前端按 unsupported 处理。
         #[cfg(target_os = "macos")]
@@ -8575,6 +8684,32 @@ impl VpnToolServices for WiredServices {
             ));
         }
 
+        // 与 `config_set_mode` / `vpn_connect` 同一判定：运行中的是 Tun 时，
+        // 后台助手没就绪就不许先停连接——否则用户会在 stop 之后、重连失败时
+        // 才看到原因。实际运行中的 Tun 通常已就绪，这条是防御性的。
+        if running && config.connection_mode == configs::CONNECTION_TUN {
+            #[cfg(all(target_os = "macos", not(test)))]
+            {
+                let _ = tokio::task::spawn_blocking(veyl_tun::privilege::prepare).await;
+            }
+            let readiness = self.helper_readiness().await;
+            if let Some((reason, message)) = helper_blocking_reason(readiness) {
+                return Err(svc_error_with_details(
+                    "PRECONDITION_FAILED",
+                    message,
+                    json!({
+                        "reason": reason,
+                        "readiness": readiness,
+                        "changed": false,
+                        "connected": true,
+                        "connect_changed": "none",
+                        "config_id": config.id.clone(),
+                        "mode": configs::CONNECTION_TUN,
+                    }),
+                ));
+            }
+        }
+
         if running {
             self.runtime_stop(false).await?;
         }
@@ -8765,24 +8900,26 @@ impl VpnToolServices for WiredServices {
         }
 
         // 切到 Tun 前先看后台助手：等批准（macOS）或服务不可用（Windows）时
-        // 不停现有连接、不写库，交给界面 / AI 去引导。与前端 prepare-first 共用
-        // 同一判断；失败后什么都不变。
+        // 不停现有连接、不写库，交给界面 / AI 去引导；文件校验失败 / 注册失败
+        // 同样在停连前拦下，只是用独立 reason 让工具立即失败、不进等待。
         if running && mode == configs::CONNECTION_TUN {
             // 全新安装（或注册被清掉）时注册态是 `not_registered`，此时直接查状态
             // 不会拦，runtime_start 才在背后注册并停下 Proxy。先补一次「只注册、
             // 不开系统设置」的准备（与 `tun_helper_prepare` 同一函数），失败忽略，
             // 由下面的状态判断与连接路径报真实原因。Windows 的 prepare 恒为
-            // unsupported，不调用；它的服务状态由 `tun_helper_not_ready` 直接查。
+            // unsupported，不调用；它的服务状态由 `helper_readiness` 直接查。
             #[cfg(all(target_os = "macos", not(test)))]
             {
                 let _ = tokio::task::spawn_blocking(veyl_tun::privilege::prepare).await;
             }
-            if self.tun_helper_not_ready().await {
+            let readiness = self.helper_readiness().await;
+            if let Some((reason, message)) = helper_blocking_reason(readiness) {
                 return Err(svc_error_with_details(
                     "PRECONDITION_FAILED",
-                    "接管全部流量需要先允许 Veyl 的后台助手；这次没有改动连接",
+                    message,
                     json!({
-                        "reason": "helper_requires_approval",
+                        "reason": reason,
+                        "readiness": readiness,
                         "changed": false,
                         "connected": true,
                         "config_id": config.id.clone(),
@@ -9770,8 +9907,8 @@ impl WiredServices {
             .await
     }
 
-    /// 决策段：只在持锁时调用。幂等判断 → 停旧 → 记代数，三件事必须在同一临界区，
-    /// 否则连点两次会互相看漏。
+    /// 决策段：只在持锁时调用。幂等判断 → 就绪预检 → 停旧 → 记代数，四件事必须在
+    /// 同一临界区，否则连点两次会互相看漏，预检晚一步就会先断网再报错。
     async fn decide_connection(
         &self,
         config: &configs::Config,
@@ -9807,6 +9944,39 @@ impl WiredServices {
         }
 
         let mut old_stopped = false;
+        // 目标是 Tun：后台助手未就绪时必须在停旧连接之前拦下，别先断网再报错。
+        // 与 `config_set_mode` 的预检同一判定（`helper_blocking_reason`）：`none` /
+        // `restart` / `unsupported` 放行，`restart` 由后续连接过程尝试管理员重启。
+        // 这里只查一次、不进入 5 分钟等待；「什么都没停、没写库」由 details 说明。
+        //
+        // 注意：预检在运行期操作锁内做 `privilege::prepare` 与一次 XPC `helper.info()`。
+        // 正常情况下很快；若 helper 卡住，并发的 start / stop 会被排到 XPC deadline
+        // （20 秒）后才拿到锁，表现为 `runtime_busy`，不是数据损坏。要挪到锁外必须
+        // 在决策段内复核，否则停旧连接会抢在预检前面。
+        if config.connection_mode == configs::CONNECTION_TUN {
+            // 全新安装 / 注册被清掉时先补一次「只注册、不开系统设置」的准备，
+            // 与 `config_set_mode`、`tun_helper_prepare` 同一函数；失败忽略，
+            // 由下面的状态判断与连接路径报真实原因。
+            #[cfg(all(target_os = "macos", not(test)))]
+            {
+                let _ = tokio::task::spawn_blocking(veyl_tun::privilege::prepare).await;
+            }
+            let readiness = self.helper_readiness().await;
+            if let Some((reason, message)) = helper_blocking_reason(readiness) {
+                return Err(svc_error_with_details(
+                    "PRECONDITION_FAILED",
+                    message,
+                    json!({
+                        "reason": reason,
+                        "readiness": readiness,
+                        "changed": false,
+                        "connected": connection.connected,
+                        "config_id": config.id.clone(),
+                        "mode": config.connection_mode.clone(),
+                    }),
+                ));
+            }
+        }
         if connection.connected || connection.launching {
             log::info!(
                 "连接前先停旧连接：connected={} launching={} old={:?} target={}",
@@ -12950,7 +13120,7 @@ mod config_service_tests {
         services
             .tun
             .force_running_for_test(4343, Some(config_id.as_str()));
-        services.set_helper_not_ready_for_test(true);
+        services.set_helper_readiness_for_test("approval");
 
         let error = services
             .config_set_mode(Some(config_id.clone()), configs::CONNECTION_TUN, true)
@@ -12960,6 +13130,7 @@ mod config_service_tests {
         assert_eq!(service.code, "PRECONDITION_FAILED");
         let details = service.details.as_ref().unwrap();
         assert_eq!(details["reason"], "helper_requires_approval");
+        assert_eq!(details["readiness"], "approval");
         assert_eq!(details["changed"], false);
         assert_eq!(details["connected"], true);
         assert_eq!(details["config_id"], config_id);
@@ -12982,6 +13153,259 @@ mod config_service_tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 只有重装才能修好的两种就绪结论：同样在停连前拦下，但用独立 reason，
+    /// 工具不会为它们进入 5 分钟等待。
+    #[tokio::test]
+    async fn config_set_mode_refuses_tun_before_stopping_for_unfixable_helpers() {
+        for (readiness, reason, message) in [
+            ("reinstall", "helper_requires_reinstall", "只能重新安装 Veyl"),
+            (
+                "unregistered",
+                "helper_registration_failed",
+                "没能注册",
+            ),
+        ] {
+            let dir = temp_dir();
+            let services = services(&dir);
+            let created = services
+                .config_create(create_input("要重装"))
+                .await
+                .unwrap();
+            let config_id = created["config_id"].as_str().unwrap().to_string();
+            services
+                .tun
+                .force_running_for_test(4344, Some(config_id.as_str()));
+            services.set_helper_readiness_for_test(readiness);
+
+            let error = services
+                .config_set_mode(Some(config_id.clone()), configs::CONNECTION_TUN, true)
+                .await
+                .unwrap_err();
+            let service = error.downcast_ref::<ServiceError>().unwrap();
+            assert_eq!(service.code, "PRECONDITION_FAILED", "{readiness}");
+            assert!(service.message.contains(message), "{}", service.message);
+            let details = service.details.as_ref().unwrap();
+            assert_eq!(details["reason"], reason, "{readiness}");
+            assert_eq!(details["readiness"], readiness, "{readiness}");
+            assert_eq!(details["changed"], false, "{readiness}");
+            assert_eq!(details["connected"], true, "{readiness}");
+            assert!(
+                matches!(
+                    services.tun.status(),
+                    crate::tun::session::TunState::Running { .. }
+                ),
+                "{readiness}：不能先停连再失败"
+            );
+            assert_eq!(
+                services
+                    .config_detail(Some(config_id.clone()))
+                    .await
+                    .unwrap()["connect_mode"],
+                configs::CONNECTION_SYSTEM_PROXY,
+                "{readiness}：不能写库"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// 所有平台都必须带 `readiness`：前端与工具只认这一个结论，
+    /// 缺字段会被当成 `unsupported` 而放行。这里只断言字段存在且取值合法，
+    /// 真机状态（macOS 注册态 / Windows 服务）由映射函数测试覆盖。
+    #[tokio::test]
+    async fn tun_helper_info_always_reports_readiness() {
+        let dir = temp_dir();
+        let services = services(&dir);
+        let info = services.tun_helper_info().await.unwrap();
+        let readiness = info["readiness"].as_str().expect("缺 readiness 字段");
+        assert!(
+            [
+                "none",
+                "approval",
+                "install",
+                "update",
+                "restart",
+                "reinstall",
+                "unregistered",
+                "unsupported",
+            ]
+            .contains(&readiness),
+            "非法 readiness：{readiness}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 连接一套 Tun 配置时，后台助手未就绪必须在**停旧连接之前**拦下：
+    /// 旧连接原样保留、库不动，details 说明「什么都没改」。
+    ///
+    /// 全局单配置下不可能有第二套配置，所以旧连接用一个库里已不存在的 id
+    /// （升级 / 迁移后 `connection.config_id` 复原不到配置的形态）：幂等分支
+    /// 要求 id 相同，这样才能真正走到预检。
+    #[tokio::test]
+    async fn connect_refuses_tun_before_stopping_when_the_helper_is_not_ready() {
+        for (readiness, reason, message) in [
+            ("approval", "helper_requires_approval", "先允许 Veyl 的后台助手"),
+            (
+                "reinstall",
+                "helper_requires_reinstall",
+                "只能重新安装 Veyl",
+            ),
+            (
+                "unregistered",
+                "helper_registration_failed",
+                "没能注册",
+            ),
+        ] {
+            let dir = temp_dir();
+            let services = services(&dir);
+            let mut input = create_input("要连 Tun");
+            input.connect_mode = configs::CONNECTION_TUN.into();
+            input.listen_port = None;
+            let created = services.config_create(input).await.unwrap();
+            let config_id = created["config_id"].as_str().unwrap().to_string();
+            services
+                .tun
+                .force_running_for_test(4346, Some("cfg_previous"));
+            services.set_helper_readiness_for_test(readiness);
+            assert_eq!(
+                services
+                    .config_detail(Some(config_id.clone()))
+                    .await
+                    .unwrap()["last_used_at"],
+                Value::Null,
+                "{readiness}：拒止前 last_used_at 应为空"
+            );
+
+            let error = services
+                .vpn_connect(Some(config_id.clone()))
+                .await
+                .unwrap_err();
+            let service = error.downcast_ref::<ServiceError>().unwrap();
+            assert_eq!(service.code, "PRECONDITION_FAILED", "{readiness}");
+            assert!(service.message.contains(message), "{}", service.message);
+            let details = service.details.as_ref().unwrap();
+            assert_eq!(details["reason"], reason, "{readiness}");
+            assert_eq!(details["readiness"], readiness, "{readiness}");
+            assert_eq!(details["changed"], false, "{readiness}");
+            assert_eq!(details["connected"], true, "{readiness}");
+            assert_eq!(details["connect_changed"], "none", "{readiness}");
+            assert_eq!(details["config_id"], config_id, "{readiness}");
+            assert_eq!(details["mode"], configs::CONNECTION_TUN, "{readiness}");
+            assert!(
+                details.get("restored").is_none(),
+                "{readiness}：预检失败不能伪造 restored"
+            );
+
+            assert!(
+                matches!(
+                    services.tun.status(),
+                    crate::tun::session::TunState::Running { pid: 4346 }
+                ),
+                "{readiness}：旧连接必须原样保留"
+            );
+            assert_eq!(
+                services.active_config_id().as_deref(),
+                Some(config_id.as_str()),
+                "{readiness}：库不能被改写"
+            );
+            let detail = services
+                .config_detail(Some(config_id.clone()))
+                .await
+                .unwrap();
+            assert_eq!(detail["connect_mode"], configs::CONNECTION_TUN);
+            assert_eq!(
+                detail["last_used_at"],
+                Value::Null,
+                "{readiness}：拒止不能刷新 last_used_at"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// 同一套配置已经连接：幂等返回当前快照，预检不能误拦
+    /// （已连上本身就证明后台助手可用）。
+    #[tokio::test]
+    async fn an_already_connected_config_bypasses_the_helper_precheck() {
+        let dir = temp_dir();
+        let services = services(&dir);
+        let mut input = create_input("已连上");
+        input.connect_mode = configs::CONNECTION_TUN.into();
+        input.listen_port = None;
+        let created = services.config_create(input).await.unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        services
+            .tun
+            .force_running_for_test(4347, Some(&config_id));
+        services.set_helper_readiness_for_test("approval");
+
+        let snapshot = services
+            .vpn_connect(Some(config_id.clone()))
+            .await
+            .unwrap();
+        assert_eq!(snapshot["already_running"], true);
+        assert!(
+            matches!(
+                services.tun.status(),
+                crate::tun::session::TunState::Running { pid: 4347 }
+            ),
+            "幂等路径不能停掉已连接的运行时"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 预检只管 Tun：Proxy 目标在同样的未就绪状态下照常放行。
+    #[tokio::test]
+    async fn connect_does_not_precheck_the_helper_for_proxy_targets() {
+        let dir = temp_dir();
+        let services = services(&dir);
+        let created = services
+            .config_create(create_input("代理"))
+            .await
+            .unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        let target = services.require_config(&config_id).unwrap();
+        services.set_helper_readiness_for_test("approval");
+
+        assert!(
+            matches!(
+                services.decide_connection(&target).await,
+                Ok(ConnectionDecision::Start { .. })
+            ),
+            "Proxy 目标不该被后台助手预检拦下"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 放行集合（none / restart / unsupported）不拦连接：
+    /// `restart` 交给后续连接过程尝试一次管理员重启。
+    #[tokio::test]
+    async fn connect_allows_ready_or_restartable_helpers() {
+        for readiness in ["none", "restart", "unsupported"] {
+            let dir = temp_dir();
+            let services = services(&dir);
+            let mut input = create_input("Tun");
+            input.connect_mode = configs::CONNECTION_TUN.into();
+            input.listen_port = None;
+            let created = services.config_create(input).await.unwrap();
+            let config_id = created["config_id"].as_str().unwrap().to_string();
+            let target = services.require_config(&config_id).unwrap();
+            services.set_helper_readiness_for_test(readiness);
+
+            assert!(
+                matches!(
+                    services.decide_connection(&target).await,
+                    Ok(ConnectionDecision::Start { .. })
+                ),
+                "{readiness} 应当放行"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[tokio::test]
@@ -13047,7 +13471,169 @@ mod config_service_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// TUN 连接时 route_get 必须报「已生效」，而不是「下次连接生效」。
+    /// 分流切换同样不许「先停连再发现助手没就绪」：运行中的是 Tun 时先预检，
+    /// 命中就什么都不停、不写路由。
+    #[tokio::test]
+    async fn route_set_mode_refuses_before_stopping_when_the_helper_is_not_ready() {
+        for (readiness, reason, message) in [
+            ("approval", "helper_requires_approval", "先允许 Veyl 的后台助手"),
+            (
+                "reinstall",
+                "helper_requires_reinstall",
+                "只能重新安装 Veyl",
+            ),
+            (
+                "unregistered",
+                "helper_registration_failed",
+                "没能注册",
+            ),
+        ] {
+            let dir = temp_dir();
+            let services = services(&dir);
+            let mut input = create_input("Tun 分流");
+            input.connect_mode = configs::CONNECTION_TUN.into();
+            input.listen_port = None;
+            let created = services.config_create(input).await.unwrap();
+            let config_id = created["config_id"].as_str().unwrap().to_string();
+            // 写入路径已拒绝 proxy_selected；这里直接摆出旧数据，从它切到 direct
+            // 必然走「停连再重连」分支。
+            services
+                .update_routing_mode(&config_id, configs::ROUTING_PROXY_SELECTED)
+                .unwrap();
+            services
+                .tun
+                .force_running_for_test(4348, Some(&config_id));
+            services.set_helper_readiness_for_test(readiness);
+
+            let error = services
+                .route_set_mode(Some(config_id.clone()), configs::ROUTING_DIRECT, true)
+                .await
+                .unwrap_err();
+            let service = error.downcast_ref::<ServiceError>().unwrap();
+            assert_eq!(service.code, "PRECONDITION_FAILED", "{readiness}");
+            assert!(service.message.contains(message), "{}", service.message);
+            let details = service.details.as_ref().unwrap();
+            assert_eq!(details["reason"], reason, "{readiness}");
+            assert_eq!(details["readiness"], readiness, "{readiness}");
+            assert_eq!(details["changed"], false, "{readiness}");
+            assert_eq!(details["connected"], true, "{readiness}");
+            assert_eq!(details["connect_changed"], "none", "{readiness}");
+            assert_eq!(details["config_id"], config_id, "{readiness}");
+            assert_eq!(details["mode"], configs::CONNECTION_TUN, "{readiness}");
+            assert!(
+                details.get("restored").is_none(),
+                "{readiness}：预检失败不能伪造 restored"
+            );
+
+            assert!(
+                matches!(
+                    services.tun.status(),
+                    crate::tun::session::TunState::Running { pid: 4348 }
+                ),
+                "{readiness}：连接必须原样保留"
+            );
+            assert_eq!(
+                services
+                    .route_get(Some(config_id.clone()))
+                    .await
+                    .unwrap()["routing_mode"],
+                configs::ROUTING_PROXY_SELECTED,
+                "{readiness}：路由不能先写"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// 就绪时行为不变：照旧先停旧连接、写路由，再按原逻辑重连。
+    #[tokio::test]
+    async fn route_set_mode_stops_then_reconnects_when_the_helper_is_ready() {
+        struct ReadyTun(std::sync::atomic::AtomicUsize);
+
+        impl TunBackend for ReadyTun {
+            fn availability(
+                &self,
+            ) -> Result<crate::tun::privilege::HelperStatus, TunError> {
+                Ok(crate::tun::privilege::HelperStatus::Enabled)
+            }
+
+            fn ensure_available(
+                &self,
+            ) -> Result<crate::tun::privilege::HelperStatus, TunError> {
+                Ok(crate::tun::privilege::HelperStatus::Enabled)
+            }
+
+            fn start(&self, _config: &str) -> Result<StartReply, TunError> {
+                unreachable!("新配置没有节点，走不到后端启动")
+            }
+
+            fn stop(&self) -> Result<(), TunError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn status(&self) -> Result<TunSnapshot, TunError> {
+                Ok(TunSnapshot {
+                    running: false,
+                    pid: None,
+                    clash_api: None,
+                    since: None,
+                    last_error: None,
+                    dns_hijack: Default::default(),
+                    helper_build: None,
+                    helper_version: None,
+                    helper_pid: None,
+                })
+            }
+
+            fn restart(&self) -> Result<(), TunError> {
+                Ok(())
+            }
+        }
+
+        let dir = temp_dir();
+        let mut services = services(&dir);
+        let tun = Arc::new(ReadyTun(Default::default()));
+        services.tun = Arc::new(crate::tun::session::TunSession::with_backend(
+            tun.clone(),
+            "ready",
+        ));
+        let mut input = create_input("Tun 分流放行");
+        input.connect_mode = configs::CONNECTION_TUN.into();
+        input.listen_port = None;
+        let created = services.config_create(input).await.unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        services
+            .update_routing_mode(&config_id, configs::ROUTING_PROXY_SELECTED)
+            .unwrap();
+        services
+            .tun
+            .force_running_for_test(4349, Some(&config_id));
+        services.set_helper_readiness_for_test("none");
+
+        let data = services
+            .route_set_mode(Some(config_id.clone()), configs::ROUTING_DIRECT, true)
+            .await
+            .unwrap();
+        assert_eq!(data["routing_mode"], configs::ROUTING_DIRECT, "{data}");
+        assert_eq!(data["reconnect"], "reconnect_failed", "{data}");
+        assert_eq!(
+            services
+                .route_get(Some(config_id.clone()))
+                .await
+                .unwrap()["routing_mode"],
+            configs::ROUTING_DIRECT,
+            "库里的分流方式必须已写成 direct"
+        );
+        assert_eq!(
+            tun.0.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "就绪时必须照旧先停旧连接"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn route_get_reports_the_tun_connection_as_applied() {
         let dir = temp_dir();
@@ -19904,5 +20490,158 @@ mod connect_changed_tests {
             })),
         );
         assert_eq!(connect_changed_state(&error), "restored");
+    }
+}
+
+#[cfg(test)]
+mod helper_readiness_tests {
+    use super::*;
+    use crate::tun::helper_update::{HelperInfo, HelperState};
+
+    fn info(registration: &str, state: HelperState) -> HelperInfo {
+        HelperInfo {
+            running_build: None,
+            expected_build: "2026.11.1".to_string(),
+            stale: state == HelperState::Stale,
+            state,
+            needs_admin_restart: false,
+            registration: registration.to_string(),
+        }
+    }
+
+    #[test]
+    fn macos_maps_every_state_to_the_contract_readiness() {
+        assert_eq!(
+            helper_readiness(&info("requires_approval", HelperState::NotRunning)),
+            "approval"
+        );
+        // 还没注册成功：通常是注册失败，需要修复 / 重装；不算「等批准」。
+        assert_eq!(
+            helper_readiness(&info("not_registered", HelperState::NotRunning)),
+            "unregistered"
+        );
+        assert_eq!(
+            helper_readiness(&info("not_found", HelperState::NotRunning)),
+            "unregistered"
+        );
+        assert_eq!(
+            helper_readiness(&info("enabled", HelperState::Running)),
+            "none"
+        );
+        // state 与 stale 不一致：保守按 restart，不能说成可用。
+        let mut inconsistent = info("enabled", HelperState::Running);
+        inconsistent.stale = true;
+        assert_eq!(helper_readiness(&inconsistent), "restart");
+        // 已批准但没起 / 过期 / 起不来：都不拦动作，连接过程会尝试一次管理员重启。
+        for state in [
+            HelperState::Stale,
+            HelperState::NotRunning,
+            HelperState::StartFailed,
+        ] {
+            assert_eq!(helper_readiness(&info("enabled", state)), "restart", "{state:?}");
+        }
+        assert_eq!(
+            helper_readiness(&info("enabled", HelperState::FileInvalid)),
+            "reinstall"
+        );
+        assert_eq!(
+            helper_readiness(&info("requires_approval", HelperState::FileInvalid)),
+            "reinstall",
+            "文件校验失败优先于等批准"
+        );
+        assert_eq!(
+            helper_readiness(&info("unsupported", HelperState::NotRunning)),
+            "unsupported"
+        );
+        // unsupported 优先于 file_invalid：macOS 13 以下重装也装不上，不能报「只能重装」。
+        assert_eq!(
+            helper_readiness(&info("unsupported", HelperState::FileInvalid)),
+            "unsupported"
+        );
+    }
+
+    #[test]
+    fn needing_admin_restart_is_a_restart_not_a_guide() {
+        let mut value = info("enabled", HelperState::NotRunning);
+        value.needs_admin_restart = true;
+        assert_eq!(helper_readiness(&value), "restart");
+    }
+
+    #[test]
+    fn windows_maps_service_state_to_the_same_readiness() {
+        let status = |installed: bool, running: bool, stale: bool| {
+            json!({ "installed": installed, "running": running, "stale": stale })
+        };
+        assert_eq!(
+            windows_helper_readiness(Some(&status(false, false, false))),
+            "install"
+        );
+        assert_eq!(
+            windows_helper_readiness(Some(&status(true, false, false))),
+            "install",
+            "装了没起也算 install：安装命令会一并启动"
+        );
+        assert_eq!(
+            windows_helper_readiness(Some(&status(true, true, true))),
+            "update"
+        );
+        assert_eq!(
+            windows_helper_readiness(Some(&status(true, true, false))),
+            "none"
+        );
+        assert_eq!(windows_helper_readiness(None), "unsupported");
+    }
+
+    /// `tauri dev` 的裸二进制不在 `.app` 里：注册不可能成功，必须按 `unsupported`
+    /// 放行，让真实连接返回 `dev_unbundled`（提示用 `tun-dev.sh`），
+    /// 而不是在预检里报「只能重新安装 Veyl」。
+    #[test]
+    fn an_unbundled_dev_binary_is_never_blocked() {
+        let not_registered = info("not_registered", HelperState::NotRunning);
+        let readiness = macos_helper_readiness(false, &not_registered);
+        assert_eq!(readiness, "unsupported");
+        assert!(
+            helper_blocking_reason(readiness).is_none(),
+            "未打包的 dev 进程不能被预检拦住"
+        );
+        // 包内同一状态仍是 unregistered：注册失败要说明「可能需要重装」。
+        assert_eq!(macos_helper_readiness(true, &not_registered), "unregistered");
+    }
+
+    #[test]
+    fn only_approval_install_update_enter_the_tool_wait() {
+        for blocked in ["approval", "install", "update"] {
+            assert!(helper_readiness_blocks(blocked), "{blocked}");
+        }
+        // `reinstall` / `unregistered` 不进等待：等 5 分钟也修不好，立即失败交给模型。
+        // `helper_awaiting_approval` 消费这里。
+        for allowed in ["reinstall", "unregistered", "restart", "unsupported", "none"] {
+            assert!(!helper_readiness_blocks(allowed), "{allowed}");
+        }
+    }
+
+    /// 停连前的用户动作集合比工具等待宽：`reinstall` / `unregistered` 也要拦，
+    /// 但用独立 reason，界面与工具都按普通错误处理。
+    #[test]
+    fn user_actions_block_more_readiness_values_than_the_tool_wait() {
+        for (readiness, reason) in [
+            ("approval", "helper_requires_approval"),
+            ("install", "helper_requires_approval"),
+            ("update", "helper_requires_approval"),
+            ("reinstall", "helper_requires_reinstall"),
+            ("unregistered", "helper_registration_failed"),
+        ] {
+            let (actual, message) =
+                helper_blocking_reason(readiness).unwrap_or_else(|| panic!("{readiness} 应当拦"));
+            assert_eq!(actual, reason, "{readiness}");
+            assert!(message.contains("这次没有改动连接"), "{readiness}: {message}");
+        }
+        for allowed in ["restart", "unsupported", "none"] {
+            assert!(helper_blocking_reason(allowed).is_none(), "{allowed}");
+        }
+        let reinstall = helper_blocking_reason("reinstall").unwrap().1;
+        assert!(reinstall.contains("只能重新安装"));
+        let unregistered = helper_blocking_reason("unregistered").unwrap().1;
+        assert!(unregistered.contains("没能注册"));
     }
 }

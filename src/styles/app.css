@@ -1283,6 +1283,7 @@ body[data-resizing] {
   padding: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
+  container-type: inline-size;
 }
 
 .settings-pane::-webkit-scrollbar {
@@ -1631,7 +1632,6 @@ body[data-resizing] {
 
 /* 节点刷新：间隔 + 立即同步 + 三个开关 + 逐类状态 */
 .settings-sync__row {
-  flex-direction: column;
   align-items: stretch;
 }
 
@@ -1806,6 +1806,7 @@ body[data-resizing] {
 
 .settings-subhead {
   margin-top: 8px;
+  margin-bottom: 12px;
   font-size: 11px;
   font-weight: 500;
   color: var(--ink-3);
@@ -1837,45 +1838,114 @@ body[data-resizing] {
   color: var(--warn-text);
 }
 
+/* 设置行统一两行网格：标签在左、动作在右上，说明独占下一行；
+   没有说明的行自然只剩第一行。 */
 .settings-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 16px;
+  row-gap: 4px;
   min-height: 40px;
+  margin-bottom: 4px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--line);
 }
 
 .settings-row:last-of-type {
   border-bottom: 0;
+  margin-bottom: 0;
   padding-bottom: 0;
 }
 
-/* 行右侧的按钮不被说明压缩：长文案折行，按钮保持单行。 */
-.settings-row > .btn {
-  flex: 0 0 auto;
+/* 说明包装层摊平成网格项：其子元素直接参与两行布局。 */
+.settings-row__main {
+  display: contents;
 }
 
-/* 左侧说明要能收缩，否则无空格长串（路径、错误码）会把右侧动作区顶出可视范围。 */
-.settings-row > div {
-  min-width: 0;
+.settings-row > .core-upgrade__main {
+  display: contents;
+}
+
+.settings-row > .tun-helper {
+  display: contents;
+}
+
+.settings-row__label {
+  grid-column: 1;
+  grid-row: 1;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+/* 说明不再按任意字符断行：只在必要时断（路径、错误码仍可断）。 */
+.settings-row__value {
+  grid-column: 1 / -1;
+  margin-top: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.settings-row__main > *,
+.settings-row > .core-upgrade__main > *,
+.settings-row > .tun-helper > * {
+  grid-column: 1 / -1;
+}
+
+.settings-row__main > .settings-row__label,
+.settings-row > .core-upgrade__main > .settings-row__label,
+.settings-row > .tun-helper > .settings-row__label {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+/* 右侧动作与标签同一行，不折行。 */
+.settings-row > .btn,
+.settings-row > .settings-row__aside,
+.settings-row > .settings-seg,
+.settings-row > .settings-checkbox {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  white-space: nowrap;
+}
+
+.settings-row > .settings-checkbox {
+  align-self: center;
+}
+
+.settings-row__main > .settings-feedback,
+.settings-row > .core-upgrade__main > .settings-feedback,
+.settings-row > .tun-helper > .settings-feedback {
+  margin: 4px 0;
+}
+
+/* 同步行的两段各占满整行；否则右段会挤在第 1 列、比其它行的动作区左移一个列间距。 */
+.settings-row > .settings-sync__head,
+.settings-row > .settings-sync__body {
+  grid-column: 1 / -1;
 }
 
 .settings-row__btn--wide {
   min-width: 96px;
 }
 
-.settings-row__label {
-  font-size: 14px;
-  color: var(--ink);
-}
+/* 内容列 < 420 时动作落到说明下方、左对齐，不挤压正文、不溢出。 */
+@container (max-width: 419px) {
+  .settings-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
-.settings-row__value {
-  margin-top: 2px;
-  font-size: 14px;
-  color: var(--ink-3);
-  word-break: break-all;
+  .settings-row > .btn,
+  .settings-row > .settings-row__aside,
+  .settings-row > .settings-seg,
+  .settings-row > .settings-checkbox {
+    grid-column: 1;
+    grid-row: auto;
+    justify-self: start;
+  }
 }
 
 /* 设置 › 账户：邮箱整行省略，金额与账号菜单同一格式。 */
@@ -2523,7 +2593,7 @@ body[data-resizing] {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: none;
+  flex-wrap: nowrap;
 }
 
 /* 本地代理端口：默认态与编辑态共用同一行高，切换时不跳 */
@@ -2644,7 +2714,6 @@ body[data-resizing] {
 /* 后台组件 */
 
 .tun-helper {
-  flex: 1;
   min-width: 0;
 }
 
@@ -2669,7 +2738,6 @@ body[data-resizing] {
 }
 
 .core-upgrade__main {
-  flex: 1;
   min-width: 0;
 }
 
@@ -8854,8 +8922,10 @@ details[open] > .settings-fold__summary::before {
 }
 
 .mobile-export__inner {
-  width: min(960px, 100%);
+  width: min(860px, 100%);
   margin: 0 auto;
+  /* 按内容列宽度查询：中间区被右栏挤窄时，列表与详情一起换排。 */
+  container-type: inline-size;
 }
 
 .mobile-export__topbar {
@@ -8922,20 +8992,18 @@ details[open] > .settings-fold__summary::before {
   color: var(--ink-2);
 }
 
+/* 两栏：左列定宽、右详情吃满剩余；≥520 不换行，≤519 才在下面回退。 */
 .mobile-export__layout {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 32px;
+  display: grid;
+  grid-template-columns: minmax(168px, 200px) minmax(0, 1fr);
+  column-gap: 24px;
+  align-items: start;
   margin-top: 28px;
-  /* 中间列会被右栏挤窄：按本栏宽度重排，而不是按窗口宽度。 */
-  container-type: inline-size;
 }
 
-/* 左列是纵向 tablist：行高固定，选中态与左栏一致。 */
+/* 左列是纯纵向 tablist；回退时改成可换行的 chip 行。 */
 .mobile-export__apps {
   display: flex;
-  flex: 0 0 240px;
   flex-direction: column;
   gap: 2px;
   margin: 0;
@@ -9048,10 +9116,11 @@ details[open] > .settings-fold__summary::before {
 }
 
 /* 右列详情：① 先下载 → ② 再导入，编号与物理顺序一致。 */
+/* 右列详情：自己也是容器，导入块按这一列的宽度决定竖排还是并排。 */
 .mobile-export__panel {
-  flex: 1 1 420px;
   min-width: 0;
   padding: 0;
+  container-type: inline-size;
 }
 
 .mobile-export__app-title {
@@ -9119,7 +9188,6 @@ details[open] > .settings-fold__summary::before {
 
 .mobile-export__import {
   display: flex;
-  flex-wrap: wrap;
   align-items: flex-start;
   gap: 24px;
 }
@@ -9277,22 +9345,45 @@ details[open] > .settings-fold__summary::before {
   color: var(--link-hover);
 }
 
-/* 中间列被右栏挤窄：列表改为整行两列，详情落到下方，码才进得了首屏。
-   726 = 左 240 + 间距 32 + 导入块最小 454（码 200 + 24 + 文案 230）；
-   低于它两栏就放不下，必须换排。 */
-@container (max-width: 725px) {
+/* 内容 ≤519 才回退：列表变可换行的 chip 行，详情整宽落到下方。 */
+@container (max-width: 519px) {
+  .mobile-export__layout {
+    display: block;
+  }
+
   .mobile-export__apps {
-    flex-basis: 100%;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
   }
 
   .mobile-export__app-row {
-    min-height: 44px;
+    flex: none;
+    width: auto;
+    min-height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--hair);
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  /* 横向 chip 没有左竖条的位置：选中改成描边强调。 */
+  .mobile-export__app-row.is-active {
+    box-shadow: none;
+    border-color: var(--focus);
+  }
+
+  .mobile-export__app-meta {
+    display: none;
+  }
+
+  .mobile-export__panel {
+    margin-top: 20px;
   }
 }
 
-/* 再窄：导入块竖排，200 码与文案各占一行，避免横向溢出。 */
+/* 右列自身窄于 520：导入块竖排，码在上、操作在下，避免横向溢出。 */
 @container (max-width: 519px) {
   .mobile-export__import {
     flex-direction: column;
@@ -9305,6 +9396,10 @@ details[open] > .settings-fold__summary::before {
 
   .mobile-export__qr {
     align-self: center;
+    /* 右列可能比码窄：跟着缩，不撑出横向滚动。 */
+    width: min(200px, 100%);
+    height: auto;
+    aspect-ratio: 1;
   }
 
   .mobile-export__security {

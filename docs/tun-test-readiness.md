@@ -93,8 +93,8 @@ ditto "src-tauri/target/universal-apple-darwin/release/bundle/macos/Veyl.app" "/
 ### 2.4 首次连接的流程（会看到什么）
 
 1. 新建配置时把接管方式切到 TUN（`src/components/NewConfigDialog.tsx:15`；2026-11-17 起默认是 Proxy 模式），点连接；
-2. 第一次会**失败**并返回 `tun_denied`，同时自动打开「系统设置 › 登录项与扩展」。
-   调用链：`ensure_registered()` → `status() == NotRegistered` → `registerAndReturnError()` → 仍是 `RequiresApproval` → `open_login_items()` + 报错（`smappservice.rs:52-74`）；
+2. 第一次会**失败**并返回 `tun_denied` / `helper_requires_approval`，界面弹后台助手引导（**后端不再自动打开系统设置**，打开动作只由引导里的按钮触发）。
+   调用链：`ensure_registered()` → `status() == NotRegistered` → `registerAndReturnError()` → 仍是 `RequiresApproval` → 返回 `tun_denied`（`smappservice.rs` `ensure_registered_with`）；
 3. 用户在系统设置里把 Veyl 的后台助手打开；
 4. **再点一次连接**——App 不会自动重试，这是当前行为，不是 bug。
 

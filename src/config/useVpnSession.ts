@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentBridge, ConfigCreateInput, NodeAttachInput } from "../agent/bridge";
+import type {
+  AgentBridge,
+  ConfigCreateInput,
+  NodeAttachInput,
+  TunHelperInfo,
+  TunHelperReadiness,
+} from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
 import { errorText } from "../i18n/errorText";
 import { t as translate } from "../i18n";
@@ -183,11 +189,31 @@ function isHelperAdminFailure(error: unknown): boolean {
 
 /**
  * `helper_missing` 只在一种情况下值得引导：
- * macOS 是后台助手已注册、等用户在系统设置里批准；
+ * 新 Host 的 readiness 为 approval / install / update（能靠用户动作修好）；
+ * 旧 Host 没有 readiness 时回落到平台判断：macOS 是后台助手已注册、等批准，
  * Windows 是后台服务未安装或未运行，需要管理员权限装一次。
  * 读不到状态按否处理；文件校验失败只能重装，也不弹授权引导。
  */
 export async function helperAwaitingApproval(bridge: AgentBridge): Promise<boolean> {
+  let info: TunHelperInfo | null = null;
+  try {
+    info = await bridge.tunHelperInfo();
+  } catch {
+    info = null;
+  }
+  // 新 Host 用 readiness 收敛判断；只有缺失（旧 Host）时才去问平台。
+  if (info?.readiness !== undefined) {
+    const guide =
+      info.readiness === "approval" ||
+      info.readiness === "install" ||
+      info.readiness === "update";
+    uiLog(
+      "debug",
+      `helper_missing readiness=${info.readiness} decision=${guide ? "guide" : "error"}`,
+      "tun-service",
+    );
+    return guide;
+  }
   let platform: string | null = null;
   try {
     platform = await bridge.osPlatform();
@@ -207,7 +233,15 @@ export async function helperAwaitingApproval(bridge: AgentBridge): Promise<boole
       );
       return guide;
     }
-    const info = await bridge.tunHelperInfo();
+    if (info === null) {
+      // 命令不存在或读取失败：不再重查第二次。
+      uiLog(
+        "debug",
+        `helper_missing platform=${platform ?? "unknown"} decision=error query_failed`,
+        "tun-service",
+      );
+      return false;
+    }
     const guide =
       info.registration === "requires_approval" && info.state !== "file_invalid";
     uiLog(
@@ -223,6 +257,21 @@ export async function helperAwaitingApproval(bridge: AgentBridge): Promise<boole
       "tun-service",
     );
     return false;
+  }
+}
+
+/**
+ * 读后台助手的就绪结论；返回 null 只表示「旧 Host 缺该字段」或「查询失败」，
+ * 不代表 unsupported。下一批用它做轮询时不要把 null 当成不支持。
+ */
+export async function helperReadiness(
+  bridge: AgentBridge,
+): Promise<TunHelperReadiness | null> {
+  try {
+    const info = await bridge.tunHelperInfo();
+    return info.readiness ?? null;
+  } catch {
+    return null;
   }
 }
 

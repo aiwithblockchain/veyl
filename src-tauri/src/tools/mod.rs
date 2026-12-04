@@ -11,6 +11,7 @@ pub mod description;
 pub mod diag;
 pub mod display;
 pub mod envelope;
+pub mod helper_guide;
 pub mod http_check;
 pub mod issue_report;
 pub mod issue_wall;

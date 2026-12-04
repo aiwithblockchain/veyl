@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentBridge, OsPlatform } from "../agent/bridge";
+import type { AgentBridge, OsPlatform, TunHelperInfo } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
 import { cachedPlatform, rememberPlatform } from "../agent/platform";
 import { useT } from "../i18n";
@@ -11,11 +11,19 @@ interface Props {
   bridge: AgentBridge;
   onClose: () => void;
   onOpenSettings: () => Promise<void>;
-  /** 引导来源：切模式时让用户回来说「再点一次 Tun 模式」，别指到启动 VPN。 */
-  reason?: "connect" | "mode";
   /** Windows 后台服务装好后的回调：App 关闭引导并重试一次连接。 */
   onInstalled?: () => void;
+  /** AI 工具发起的引导：用户在等它自己继续，界面不得重试或取消。 */
+  toolOrigin?: boolean;
+  /** 系统设置打开成功后的处理；默认回落 onClose。 */
+  onHandoff?: () => void;
+  /** 用户动作来源：就绪后自动继续一次（App 负责关闭弹层并重试原动作）。 */
+  onReady?: () => void;
 }
+
+/** 用户动作来源的等待：每秒查一次就绪结论，最多等 5 分钟。 */
+const READY_POLL_INTERVAL_MS = 1000;
+const READY_POLL_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** 平台解析：与设置页共用缓存，取不到不缓存。 */
 
@@ -29,22 +37,31 @@ export function HelperPermissionDialog({
   bridge,
   onClose,
   onOpenSettings,
-  reason = "connect",
   onInstalled,
+  toolOrigin = false,
+  onHandoff,
+  onReady,
 }: Props) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** null：平台还没解析完，正文与主按钮都不渲染，避免首帧显示错平台的操作。 */
   const [platform, setPlatform] = useState<OsPlatform | null>(null);
+  /** 用户动作来源等满 5 分钟仍未就绪：停止轮询，提示可以关闭后重试。 */
+  const [timedOut, setTimedOut] = useState(false);
   const busyRef = useRef(false);
   const primaryRef = useRef<HTMLButtonElement>(null);
+  const onReadyRef = useRef(onReady);
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
 
   useEffect(() => {
     if (!open) return;
     busyRef.current = false;
     setBusy(false);
     setError(null);
+    setTimedOut(false);
     const cached = cachedPlatform(bridge);
     if (cached) {
       uiLog("debug", `helper_dialog platform=${cached} cached=true`, "tun-service");
@@ -83,6 +100,66 @@ export function HelperPermissionDialog({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  // 用户动作来源：等用户完成系统操作，就绪后交给 App 关闭弹层并重试一次。
+  // 工具来源不轮询：它由 helper-guide-settled 收尾，工具自己重试。
+  useEffect(() => {
+    if (!open || platform === null || toolOrigin) return;
+    let stopped = false;
+    let ticks = 0;
+    let timer: number | null = null;
+    // 上一次查完再排下一次：XPC 慢时不叠加并发查询。
+    const tick = async () => {
+      ticks += 1;
+      let info: TunHelperInfo | null = null;
+      try {
+        info = await bridge.tunHelperInfo();
+      } catch {
+        info = null;
+      }
+      if (stopped) return;
+      // approval / install / update 会阻塞；旧 Host 缺 readiness 时按平台回落。
+      let ready: boolean;
+      if (info === null) {
+        ready = false;
+      } else if (info.readiness !== undefined) {
+        ready =
+          info.readiness !== "approval" &&
+          info.readiness !== "install" &&
+          info.readiness !== "update";
+      } else if (platform === "windows") {
+        // 旧 Host 的 Windows registration 恒为 unsupported：只能看服务三态。
+        try {
+          const status = await bridge.tunServiceStatus();
+          ready = status.installed && status.running && !status.stale;
+        } catch {
+          ready = false;
+        }
+      } else {
+        ready = !(
+          info.registration === "requires_approval" && info.state !== "file_invalid"
+        );
+      }
+      if (stopped) return;
+      if (ready) {
+        stopped = true;
+        onReadyRef.current?.();
+        return;
+      }
+      if (ticks >= READY_POLL_TIMEOUT_MS / READY_POLL_INTERVAL_MS) {
+        stopped = true;
+        uiLog("debug", "helper_dialog readiness poll timeout", "tun-service");
+        setTimedOut(true);
+        return;
+      }
+      timer = window.setTimeout(() => void tick(), READY_POLL_INTERVAL_MS);
+    };
+    timer = window.setTimeout(() => void tick(), READY_POLL_INTERVAL_MS);
+    return () => {
+      stopped = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [open, platform, toolOrigin, bridge]);
+
   if (!open || platform === null) return null;
 
   const isWindows = platform === "windows";
@@ -94,7 +171,14 @@ export function HelperPermissionDialog({
     setError(null);
     try {
       await onOpenSettings();
-      onClose();
+      if (toolOrigin) {
+        // 工具来源：只交接，工具继续等并在批准后自己收尾。
+        onHandoff?.();
+        return;
+      }
+      // 用户来源：不关闭弹层，停在上面等轮询自动继续。
+      busyRef.current = false;
+      setBusy(false);
     } catch {
       setError(t("helper.error"));
       busyRef.current = false;
@@ -183,10 +267,13 @@ export function HelperPermissionDialog({
           </button>
         </header>
         <p className="confirm__text">
-          {isWindows
-            ? t("helper.win.body")
-            : t(reason === "mode" ? "helper.body.mode" : "helper.body")}
+          {isWindows ? t("helper.win.body") : t("helper.body.tool")}
         </p>
+        {timedOut ? (
+          <p className="confirm__text" role="status">
+            {t("helper.timeout")}
+          </p>
+        ) : null}
         {isWindows ? (
           <p className="confirm__text">{t("helper.win.proxyHint")}</p>
         ) : null}

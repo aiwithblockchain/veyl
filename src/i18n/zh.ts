@@ -862,10 +862,9 @@ export const zh = {
 
   // 后台助手授权
   "helper.title": "需要允许后台助手",
-  "helper.body":
-    "接管全部流量需要你在系统设置里允许 Veyl 的后台助手：系统设置 › 通用 › 登录项与扩展。允许后回到这里，再点一次「启动 VPN」。",
-  "helper.body.mode":
-    "接管全部流量需要你在系统设置里允许 Veyl 的后台助手：系统设置 › 通用 › 登录项与扩展。允许后回到这里，再点一次「Tun 模式」。",
+  "helper.body.tool":
+    "接管全部流量需要你在系统设置里允许 Veyl 的后台助手：系统设置 › 通用 › 登录项与扩展。允许后会自动继续。",
+  "helper.timeout": "还没检测到允许，可以关闭后重试。",
   "helper.error": "没能打开系统设置，请手动打开「系统设置 › 通用 › 登录项与扩展」。",
   "helper.openSettings": "打开系统设置",
 
@@ -1576,6 +1575,14 @@ export const zh = {
   "tunHelper.need": "需要更新：连接「全部流量」时会请求一次系统授权。",
   "tunHelper.updating": "更新中…",
   "tunHelper.update": "更新",
+  "tunHelper.unregistered": "后台组件没能注册，可能需要重新安装 Veyl。",
+  "tunHelper.restart": "重启后台组件",
+  "tunHelper.restarting": "正在重启…",
+  "tunHelper.retryRegister": "重试注册",
+  "tunHelper.registering": "正在注册…",
+  "tunHelper.registerFailed": "重新注册没有完成，可以再试一次。",
+  "tunHelper.adminNeeded": "重启可能需要管理员授权。",
+  "tunHelper.tunRunning": "TUN 正在连接，先断开再重启后台组件。",
   "settings.consult.prompt": "我在 Veyl 的设置页，当前在「{section}」分区。这一区当前的值是：{facts}。\n先读产品文档里与设置有关的部分，然后直接用一两句话说明这一区最主要的两三项各自是做什么的；如果我接下来问的其实是别的分区，再提醒我换过去。\n不要逐项罗列所有设置，不要假设我要改什么。",
   "settings.consult.fact.provider": "服务商：{name}",
   "settings.consult.fact.protocol": "接口类型：{protocol}",
@@ -1847,6 +1854,8 @@ export const zh = {
   "error.reason.insecureProfileOrigin": "导出地址不安全，已拒绝。",
   "error.reason.mobileTokenCorrupt": "导出凭据已损坏，重新生成一次。",
   "error.reason.helperMissing": "安装后台助手失败，可以再试一次。",
+  "error.reason.helperRequiresReinstall": "后台组件文件校验失败，只能重新安装 Veyl。",
+  "error.reason.helperRegistrationFailed": "后台组件没能注册，可能需要重新安装 Veyl。",
   "error.reason.helperFileInvalid":
     "后台组件文件不可用，请重新安装 Veyl。代理模式与直连仍可用。",
   "error.reason.helperBusy": "后台组件正在准备，稍后再试。",
