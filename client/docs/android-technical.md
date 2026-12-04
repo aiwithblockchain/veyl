@@ -446,7 +446,7 @@ IDLE
 | 日志 | `filesDir/veyl/logs/` | 2 MiB 轮转、保留 7 天、敏感信息打码 |
 | 偏好（选中节点/分流） | `profiles.json` 内 | 私有目录 |
 
-- `android:allowBackup="false"`：避免配置与令牌进入系统备份。
+- `android:allowBackup="false"`：避免配置与令牌进入系统备份。libbox 运行期还会把含节点凭据的装配结果明文写到 `filesDir/configuration.json`（崩溃时复制进 `crash_reports/<时间>/`），Kotlin 在所有隧道终止路径、command server 关闭之后 best-effort 删除该文件；`crash_reports/` 副本暂不处理（当前没有导出日志功能）。该项只挡云备份——Android 12+ 的 D2D 迁移在部分 OEM 机型上无法从 manifest 关闭（官方文档明确）。残余窗口：进程被强杀且之后从未创建过 Service 时，快照会留到下一次终止再删（应用私有目录且云备份已关）。
 - 不写外部存储；不导出配置（第一版不做）。
 - Keystore 密钥别名 `veyl.subscription.v1`；解密失败 / 条目损坏时**删除并按缺失处理**，允许重新导入覆盖（PC 评审 B5）。
 - 卸载 App 会带走私有目录与 Keystore 条目；首次启动按 `profiles.json` 回收孤儿目录与临时文件（共享核心 `Store::recover`）。

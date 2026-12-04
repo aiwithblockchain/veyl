@@ -12,6 +12,7 @@ import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.SystemProxyStatus
+import java.io.File
 
 /**
  * 进程内的 libbox 运行时：五态状态机 + CommandServer + 进程级 TUN fd。
@@ -22,6 +23,13 @@ import io.nekohasekai.libbox.SystemProxyStatus
 object TunnelRuntime {
     private const val TAG = "VeylTunnel"
     private const val START_TIMEOUT_MS = 55_000L
+
+    /** libbox 的 Go 侧会把装配后的配置（含节点凭据）明文写到 filesDir 下的这个文件。 */
+    private const val CONFIG_SNAPSHOT_FILE = "configuration.json"
+
+    /** start 时注入的 application context：stop/abort/shutdown 没有 Context 参数时删快照用。 */
+    @Volatile
+    private var appContext: Context? = null
 
     /**
      * 系统授权弹窗的兜底：长时间停在弹窗上时别让 CONNECTING 卡死后续重试。
@@ -135,6 +143,7 @@ object TunnelRuntime {
         profileId: String?,
         onStopRequested: () -> Unit,
     ): Boolean {
+        appContext = context.applicationContext
         val server = prepareStart(context, platform, profileId, onStopRequested)
         try {
             // CommandServer.start() 必须先于 startOrReloadService：它负责建立 command.sock。
@@ -155,6 +164,7 @@ object TunnelRuntime {
             }
             runCatching { server.closeService() }
             runCatching { server.close() }
+            deleteConfigSnapshot(context)
             if (aborted) {
                 Log.i(TAG, "start aborted by stop request")
                 return false
@@ -186,6 +196,7 @@ object TunnelRuntime {
             Log.i(TAG, "start aborted by stop request")
             runCatching { server.closeService() }
             runCatching { server.close() }
+            deleteConfigSnapshot(context)
             return false
         }
         Log.i(TAG, "libbox service started")
@@ -217,6 +228,7 @@ object TunnelRuntime {
             stopCallback = null
             startInFlight = false
             Log.e(TAG, "libbox prepare failed: ${error.message}", t)
+            deleteConfigSnapshot(context)
             machine.failed(error)
             throw t
         }
@@ -243,6 +255,8 @@ object TunnelRuntime {
             val current = commandServer
             if (current == null) {
                 machine.idle()
+                // 没有 server 也可能是上一次进程留下的快照，顺手清掉。
+                deleteConfigSnapshot(null)
                 return
             }
             commandServer = null
@@ -251,6 +265,8 @@ object TunnelRuntime {
         runCatching { server.closeService() }
             .onFailure { Log.w(TAG, "closeService failed: ${it.message}") }
         runCatching { server.close() }
+        // 按收尾顺序在 close 之后删除；运行期 libbox 不读该文件。
+        deleteConfigSnapshot(null)
         machine.idle()
         Log.i(TAG, "libbox service stopped")
     }
@@ -368,13 +384,18 @@ object TunnelRuntime {
             runCatching { server.closeService() }
             runCatching { server.close() }
         }
+        // 强制收尾同样是最终 teardown；快照只在 server 关掉之后删。
+        deleteConfigSnapshot(null)
         machine.failed(error)
         Log.w(TAG, "tunnel aborted: ${error.code} ${error.message}")
     }
 
-    /** Service 销毁时清资源，但保留 FAILED 终态（撤销/超时要能在销毁后被读到）。 */
+    /**
+     * Service 销毁时清资源，但保留 FAILED 终态（撤销/超时要能在销毁后被读到）。
+     * 返回 false 表示 start 仍在飞：native 收尾与快照删除由 start 线程负责，调用方不要重复删除。
+     */
     @Synchronized
-    fun shutdown() {
+    fun shutdown(): Boolean {
         cancelConsentTimeout()
         startApproved = false
         // start 仍可能在飞：保留进程级启动看门狗，让状态最终收敛；否则取消。
@@ -386,7 +407,7 @@ object TunnelRuntime {
             // 它返回时会看到 stopRequested，自行 close server/TUN 并收尾。
             stopRequested = true
             Log.i(TAG, "shutdown while start in flight, start thread will clean up")
-            return
+            return false
         }
         CommandBridge.close()
         val server = commandServer
@@ -397,9 +418,11 @@ object TunnelRuntime {
             runCatching { server.closeService() }
             runCatching { server.close() }
         }
+        deleteConfigSnapshot(null)
         if (machine.status.state != ConnectionState.FAILED) {
             machine.idle()
         }
+        return true
     }
 
     @Synchronized
@@ -414,6 +437,20 @@ object TunnelRuntime {
         }
         closeTunLocked()
         tun = pfd
+    }
+
+    /**
+     * libbox 的 Go 侧把含节点凭据的明文配置快照写到 `filesDir/configuration.json`。隧道终止后
+     * best-effort 删除，避免它随 Auto Backup 外流；调用方按收尾顺序在 command server 关闭后调用
+     * （运行期 libbox 不读该文件）。`crash_reports/` 下的副本暂不处理：当前没有导出日志功能。
+     */
+    fun deleteConfigSnapshot(context: Context?) {
+        val ctx = context ?: appContext ?: return
+        val file = File(ctx.filesDir, CONFIG_SNAPSHOT_FILE)
+        if (!file.exists()) return
+        if (!file.delete()) {
+            Log.w(TAG, "delete libbox config snapshot failed")
+        }
     }
 
     private fun closeTunLocked() {

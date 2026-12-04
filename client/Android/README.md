@@ -186,7 +186,7 @@ client/Android/
 `gen/android` 入库策略：生成物提交；插件源码在 `plugins/veyl-tunnel/android/`，service /
 权限由插件 `build.rs` 用 `tauri_plugin::mobile::update_android_manifest` 注入。
 
-`gen/android` 里有四处手工改动，重新 `tauri android init` 前必须备份重放：
+`gen/android` 里有五处手工改动，重新 `tauri android init` 前必须备份重放：
 
 1. 根 `build.gradle.kts` 的 `allprojects { repositories { flatDir { dirs(...plugins/veyl-tunnel/android/libs) } } }`
    ——插件模块声明了 `flatDir`，但 libbox AAR 的解析发生在 app 上下文；
@@ -195,6 +195,10 @@ client/Android/
    「Release 构建与签名」）；
 4. `app/src/main/java/.../MainActivity.kt` 的 `onConfigurationChanged` 里重新
    `enableEdgeToEdge()`——模板 manifest 的 `configChanges` 含 `uiMode`，Activity 不重建，
-   不重算就会在暗色下保留浅色导航栏（见 A2-4 修复）。
+   不重算就会在暗色下保留浅色导航栏（见 A2-4 修复）；
+5. `app/src/main/AndroidManifest.xml` 的 `<application android:allowBackup="false">`——libbox
+   运行期会把含节点凭据的配置明文快照写到 `filesDir/configuration.json`，关掉 Auto Backup
+   防止它被系统备份带走（Kotlin 在终止路径上也会删除该文件）。只挡云备份：Android 12+ 的
+   D2D 迁移在部分 OEM 机型上无法从 manifest 关闭（官方文档明确）。
 
 A0 遗留问题与去向见 `client/docs/android-technical.md` §14.2。

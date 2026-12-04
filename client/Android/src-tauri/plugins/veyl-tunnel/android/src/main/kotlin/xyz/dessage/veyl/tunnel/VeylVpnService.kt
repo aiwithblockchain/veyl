@@ -169,7 +169,12 @@ class VeylVpnService : VpnService() {
         cleanupForeground()
         clearActiveMarker()
         // 保留 FAILED 终态（撤销/超时），正常停止时状态已经是 IDLE。
-        TunnelRuntime.shutdown()
+        val cleaned = TunnelRuntime.shutdown()
+        if (cleaned) {
+            // 兜底：本进程若没有 start 记录（如恢复前就没有配置），清掉上一进程留下的明文快照。
+            // start 仍在飞时 shutdown 返回 false，快照由 start 线程在 server 关闭后删除。
+            TunnelRuntime.deleteConfigSnapshot(this)
+        }
         super.onDestroy()
     }
 
