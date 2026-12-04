@@ -423,7 +423,7 @@ class VeylVpnService : VpnService() {
         }
 
         val builder = Builder()
-            .setSession("veyl")
+            .setSession("veyl-cli")
             .setMtu(options.getMTU())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)

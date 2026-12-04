@@ -210,7 +210,7 @@ object TunnelRuntime {
         profileId: String?,
         onStopRequested: () -> Unit,
     ): CommandServer {
-        check(commandServer == null) { "veyl-tunnel: 隧道已在运行" }
+        check(commandServer == null) { "隧道已在运行" }
         stopRequested = false
         failedAbort = false
         // 放行标志只服务于守卫那一次；进入真正的启动流程后不再保留。
@@ -469,6 +469,9 @@ object TunnelRuntime {
 
     private fun setupLibbox(context: Context) {
         if (setupDone) return
+        val versionName = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "0.1.2"
         Libbox.setup(
             SetupOptions().apply {
                 basePath = context.filesDir.path
@@ -477,8 +480,8 @@ object TunnelRuntime {
                 logMaxLines = 3000
                 debug = true
                 crashReportSource = "veyl-android"
-                appVersion = "0.1.0"
-                appMarketingVersion = "0.1.0"
+                appVersion = versionName
+                appMarketingVersion = versionName
                 oomKillerEnabled = false
                 powerReportEnabled = false
                 // 与 SFA 的 Bugs.fixAndroidStack 同口径：绕开 golang/go#68760 的 JNI 回调栈问题。
@@ -509,7 +512,7 @@ object TunnelRuntime {
             }
 
         override fun connectSSHAgent(): Int =
-            throw UnsupportedOperationException("veyl-tunnel: SSH agent 未实现")
+            throw UnsupportedOperationException("SSH agent 尚未实现")
 
         override fun triggerNativeCrash() {}
 

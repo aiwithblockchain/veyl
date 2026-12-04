@@ -149,7 +149,7 @@ object TunnelNotification {
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "veyl 隧道",
+                "veyl-cli 隧道",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "VPN 隧道运行状态"
@@ -172,7 +172,7 @@ object TunnelNotification {
         val body = if (node.isNullOrEmpty()) text else "$text · $node"
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setContentTitle("veyl")
+            .setContentTitle("veyl-cli")
             .setContentText(body)
             // launcher 自适应图标做小图标会显示白块，这里用系统图标。
             .setSmallIcon(android.R.drawable.stat_sys_warning)

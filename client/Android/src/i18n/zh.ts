@@ -1,7 +1,7 @@
 import type { CommandError } from "../types";
 
 /** 品牌名集中在这里；界面文案不要再写死。 */
-const BRAND = "veyl";
+const BRAND = "veyl-cli";
 
 /**
  * 界面文案的唯一出处。当前只有中文；接入多语言时在这里加语言表，
@@ -212,7 +212,7 @@ export const zh = {
     retry: "重新连接",
     importSubscription: "导入订阅链接",
     startingService: "正在建立隧道…",
-    permissionNote: "在系统弹窗里允许 veyl 使用 VPN。",
+    permissionNote: "在系统弹窗里允许 veyl-cli 使用 VPN。",
     switching: "正在切换节点…",
     swapNode: "换节点",
     nodeUntested: "未测",

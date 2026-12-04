@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">"veyl"</string>
-    <string name="main_activity_title">"veyl"</string>
+    <string name="app_name">"veyl-cli"</string>
+    <string name="main_activity_title">"veyl-cli"</string>
 </resources>

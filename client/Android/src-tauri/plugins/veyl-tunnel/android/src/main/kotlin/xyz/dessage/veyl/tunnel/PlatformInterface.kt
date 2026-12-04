@@ -68,7 +68,7 @@ class VeylPlatformInterface(private val service: VeylVpnService) : PlatformInter
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
             sourceAddress == null || destinationAddress == null
         ) {
-            error("veyl-tunnel: findConnectionOwner 不支持（API < 29 或地址为空）")
+            error("当前系统不支持查询连接归属（需要 Android 10 及以上）")
         }
         return try {
             val cm = service.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

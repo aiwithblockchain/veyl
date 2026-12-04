@@ -133,7 +133,7 @@ Gradle 侧（`gen/android/app/build.gradle.kts`）在缺凭据时会让任何 `*
 - 直接把 `dist/android-release/` 里对应 ABI 的 APK 发给测试者（微信/网盘/`adb install -r`）。
 - 覆盖安装必须使用同一签名（同一个 keystore）；签名变了只能卸载重装。
 - 升级版本号：改 `src-tauri/tauri.conf.json` 的 `version`，`tauri.android.versionCode`
-  随构建生成；`0.1.0` 为当前内测版本。
+  随构建生成；`0.1.2` 为当前内测版本。
 - 测试者遇到问题时请附 `adb logcat -s VeylVpnService VeylTunnel` 日志。
 
 ## 许可证与源码
