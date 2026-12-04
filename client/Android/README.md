@@ -1,7 +1,8 @@
 # veyl Android
 
-Tauri 2 + React 的 Android 客户端。A0 spike 已完成：Kotlin 插件、libbox、VpnService
-在真机上跑通（TUN 建立、出站走节点、系统标记 VPN VALIDATED）；业务界面在 A1 接入。
+Tauri 2 + React 的 Android 客户端。隧道层是 Kotlin 插件 `veyl-tunnel` + libbox（sing-box），
+业务界面在 `src/`。隧道/状态机/测速/热切换均已接入；兼容性只做过 Android 15 真机验收
+（见文末「兼容与已知限制」）。
 
 ## 环境
 
@@ -17,7 +18,7 @@ Tauri 2 + React 的 Android 客户端。A0 spike 已完成：Kotlin 插件、lib
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 ```
 
-## 命令
+## 开发命令
 
 ```bash
 cd client/Android
@@ -52,24 +53,104 @@ TAURI_DEV_HOST=127.0.0.1 npx tauri android dev
 
 或让手机与电脑走同一有线网络。
 
-## A0 调试隧道（临时入口，A1 删除）
-
-配置不放仓库，从应用私有目录读 `files/veyl-dev-profile.json`（必须是控制面「移动端
-导出」的原样 sing-box 配置，`route.rules` 里的 `sniff` / `hijack-dns` 不能删）：
+### 调试日志
 
 ```bash
-adb push profile.json /data/local/tmp/veyl-dev-profile.json
-adb shell run-as xyz.dessage.veyl.android cp /data/local/tmp/veyl-dev-profile.json files/veyl-dev-profile.json
+adb logcat -s VeylVpnService VeylTunnel VeylPlatform VeylTunnelPlugin \
+  VeylCommandBridge VeylStatusChannel
 ```
 
-App 设置页 →「A0 连接测试 / 断开」；日志：
+## Release 构建与签名
+
+### 一次性准备
+
+生成 keystore（**务必离线备份**；丢失后已安装的包无法再升级）：
 
 ```bash
-adb logcat -s VeylVpnService VeylTunnel VeylPlatform VeylTunnelPlugin
+keytool -genkeypair -v \
+  -keystore ~/veyl-release.jks -alias veyl \
+  -keyalg RSA -keysize 4096 -validity 10000
 ```
 
-预期日志：`TUN established: fd=…`、反复 `protect(fd=…) ok`、
-`addDisallowedApplication(… ) ok`、`default interface: …`。
+凭据存放二选一（**绝不提交到仓库**；`*.jks` / `*.key` 已在根 `.gitignore`）：
+
+```bash
+# A. 环境变量
+export VEYL_ANDROID_KEYSTORE=~/veyl-release.jks
+export VEYL_ANDROID_KEYSTORE_PASSWORD=...
+export VEYL_ANDROID_KEY_ALIAS=veyl
+export VEYL_ANDROID_KEY_PASSWORD=...
+
+# B. macOS keychain（推荐；密码字段是一段 JSON）
+security add-generic-password -s veyl-android-keystore -a "$USER" -w \
+  '{"keystore":"/Users/you/veyl-release.jks","storePassword":"...","keyAlias":"veyl","keyPassword":"..."}'
+```
+
+### 打包
+
+```bash
+cd client/Android
+bash scripts/release-android.sh
+```
+
+脚本按「环境变量 → keychain」读取凭据，缺任意一项直接失败并打印上面的生成命令，**不会
+产出 unsigned 包**。脚本内部执行的实际命令（不带 `--debug` 即 release；`-t` 接受多值）：
+
+```bash
+npx tauri android build --apk --split-per-abi -t aarch64 armv7
+```
+
+构建前脚本会清空 `app/build/outputs/apk/release`，避免历次残留的 APK 混进 `dist`；拷贝
+后逐个用 `apksigner verify --print-certs` 验签（找不到 `apksigner` 时退化为检查 APK 内的
+v1 签名文件或 APK Signing Block），任何未签名或签名损坏的包都会让脚本直接失败。
+
+产物：
+
+```
+client/Android/dist/android-release/
+  app-arm64-v8a-release.apk      # 绝大多数手机
+  app-armeabi-v7a-release.apk    # 老 32 位设备（libbox 只覆盖这两个 ABI）
+  SHA256SUMS
+```
+
+`dist/` 已被 `.gitignore` 覆盖（与前端产物同目录），不会入库。
+
+Gradle 侧（`gen/android/app/build.gradle.kts`）在缺凭据时会让任何 `*Release` 任务在配置期
+失败；只跑 debug 与 IDE 同步不受影响。
+
+### minify 与 ABI split 的取舍
+
+- **R8 开启**：release 沿用 Tauri 生成模板的 `optimization { enable = true }`。插件通过
+  `consumerProguardFiles("proguard-rules.pro")` 保留 `io.nekohasekai.libbox.**`、`go.**`
+  与插件类（gomobile JNI 按名调用）；Tauri 自带的 consumer rules 已覆盖 `@TauriPlugin` /
+  `@InvokeArg` / Jackson。规则在首次 release 构建时若报缺失，优先补规则，不关 minify。
+- **ABI split**：libbox AAR 约 55 MB，universal 包会把 arm64 与 armeabi-v7a 都塞进去。
+  内测分发按 ABI 给单个 APK，体积减半；Play 上架时改出 AAB 即可，不需要 split。
+
+## 内测分发
+
+- 直接把 `dist/android-release/` 里对应 ABI 的 APK 发给测试者（微信/网盘/`adb install -r`）。
+- 覆盖安装必须使用同一签名（同一个 keystore）；签名变了只能卸载重装。
+- 升级版本号：改 `src-tauri/tauri.conf.json` 的 `version`，`tauri.android.versionCode`
+  随构建生成；`0.1.0` 为当前内测版本。
+- 测试者遇到问题时请附 `adb logcat -s VeylVpnService VeylTunnel` 日志。
+
+## 许可证与源码
+
+- 隧道内核是 [sing-box](https://github.com/SagerNet/sing-box)（GPL-3.0），本仓库锁定
+  `v1.14.4`，用 `scripts/build-libbox-android.sh` 本地构建 libbox AAR（AAR 不入库）。
+- 本应用与 SagerNet 无关联；grep 用的上游源码与许可证随 AAR 一起分发说明，App 内
+  「关于」页已写明「内核 sing-box，GPL-3.0」与源码地址。
+- 对外分发二进制时需同时提供对应源码获取方式（上述 GitHub 仓库 + 锁定的 commit）。
+
+## 兼容与已知限制
+
+- 真机只验过 **Android 15（SM-F711U1）**；Android 13/14 与 minSdk 24–32 均为「未测 /
+  依据 API 文档判断」，见 `client/docs/android-technical.md` §12.4。
+- 只支持 arm64-v8a 与 armeabi-v7a；x86 模拟器可以开发调试，但不打 release。
+- Always-on VPN / Lockdown 第一版不支持：系统没有配置时以空 Intent 拉起服务，直接
+  `stopSelf`，不做假连接。
+- 从最近任务划掉不保证停止隧道；以 App 内状态（`tunnelStatus`）为准。
 
 ## 工具链记录（2026-12-04 实测）
 
@@ -92,24 +173,24 @@ adb logcat -s VeylVpnService VeylTunnel VeylPlatform VeylTunnelPlugin
 client/Android/
   package.json / vite.config.ts / index.html / tsconfig*.json
   scripts/build-libbox-android.sh     libbox AAR 构建（产物不入库）
-  src/                                React（A0 占位 + 设置页调试卡）
+  scripts/release-android.sh          release 打包（签名 + ABI split + sha256）
+  src/                                React
+  dist/android-release/               release 产物（不入库）
   src-tauri/
     Cargo.toml / src/                 Tauri 壳
-    plugins/veyl-tunnel/              Rust 插件 + android/（Kotlin + Gradle 模块）
+    plugins/veyl-tunnel/              Rust 插件 + android/（Kotlin + Gradle 模块 + ProGuard）
     gen/android/                      tauri android init 生成（已入库）
 ```
 
-`gen/android` 入库策略：生成物提交；**不要手改插件源码或 manifest**——插件源码在
-`plugins/veyl-tunnel/android/`，service / 权限由插件 `build.rs` 用
-`tauri_plugin::mobile::update_android_manifest` 注入。
+`gen/android` 入库策略：生成物提交；插件源码在 `plugins/veyl-tunnel/android/`，service /
+权限由插件 `build.rs` 用 `tauri_plugin::mobile::update_android_manifest` 注入。
 
-`gen/android` 里有两处手工改动，重新 `tauri android init` 前必须备份重放：
+`gen/android` 里有三处手工改动，重新 `tauri android init` 前必须备份重放：
 
-1. 根 `build.gradle.kts` 的 `allprojects { repositories { flatDir { dirs(rootProject.file("../../plugins/veyl-tunnel/android/libs")) } } }`
+1. 根 `build.gradle.kts` 的 `allprojects { repositories { flatDir { dirs(...plugins/veyl-tunnel/android/libs) } } }`
    ——插件模块声明了 `flatDir`，但 libbox AAR 的解析发生在 app 上下文；
-2. `gradle.properties` 的 `systemProp.http(s).nonProxyHosts` 公共仓库直连白名单。
+2. `gradle.properties` 的 `systemProp.http(s).nonProxyHosts` 公共仓库直连白名单；
+3. `app/build.gradle.kts` 的 `signingConfigs` / release `signingConfig` 与缺凭据守卫（见
+   「Release 构建与签名」）。
 
-## 已知遗留
-
-A0 遗留问题与去向见 `client/docs/android-technical.md` §14.2（状态机窄竞态、接口监测
-失聪、通知权限、exported/build.rs 失败处理等）。
+A0 遗留问题与去向见 `client/docs/android-technical.md` §14.2。

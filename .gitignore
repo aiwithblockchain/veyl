@@ -33,6 +33,8 @@ rustc-ice-*.txt
 *.pfx
 *.key
 *.pem
+*.jks
+*.keystore
 *.mobileprovision
 *.provisionprofile
 notary-profile*
