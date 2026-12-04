@@ -361,7 +361,13 @@ mkdir -p "$STAGE"
 ditto "$APP_PATH" "$STAGE/$PRODUCT.app"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
-hdiutil create -volname "$PRODUCT $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+# macOS 26/27 把 hdiutil create 标成弃用，改用 diskutil image create from；
+# 旧系统没有这个子命令。按能力探测而不是版本号：macOS 13/14 自动回退 hdiutil。
+if diskutil image create from --help >/dev/null 2>&1; then
+  diskutil image create from --format UDZO --volumeName "$PRODUCT $VERSION" "$STAGE" "$DMG" >/dev/null
+else
+  hdiutil create -volname "$PRODUCT $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+fi
 cleanup_stage
 # 后面还要签 DMG（会写文件），锁留到收尾再放；这里只把 staging 的清理摘掉。
 trap cleanup_all EXIT
