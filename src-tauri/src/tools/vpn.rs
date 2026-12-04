@@ -51,9 +51,11 @@ impl Tool for VpnConnectTool {
     }
 
     async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
+        // 权限等待绑定到这一轮请求：用户点 Stop 时由 `ai_cancel` 整轮收起。
+        let scope = crate::tools::policy::current_request_id(&ctx.session_id);
         let outcome = match self.services.vpn_connect(None).await {
             Ok(data) => connect_success_outcome(data),
-            Err(error) => self.connect_failure(error).await,
+            Err(error) => self.connect_failure(error, scope.as_deref()).await,
         };
         envelope::finish(ctx, "VpnConnect", outcome)
     }
@@ -64,12 +66,13 @@ impl VpnConnectTool {
     /// `helper_missing`）：发 `helper-guide-requested`（`source = "connect"`），
     /// 等用户允许；批准后重试一次。取消 / 超时返回原错误并说明「没有建立连接」；
     /// 其它失败立即返回。`start` 返回 None（检查时就绪）时直接重试。
-    async fn connect_failure(&self, error: anyhow::Error) -> ToolOutcome {
+    async fn connect_failure(&self, error: anyhow::Error, scope: Option<&str>) -> ToolOutcome {
         if !helper_guide::is_guideable(&error, self.services.as_ref()).await {
             return connect_failure_outcome(error);
         }
         let readiness = helper_guide::ServicesReadiness(self.services.as_ref());
-        let mut guide = helper_guide::start(helper_guide::Source::Connect, &readiness).await;
+        let mut guide =
+            helper_guide::start(helper_guide::Source::Connect, scope, &readiness).await;
         let waited = match guide.as_mut() {
             None => None,
             Some(guide) => Some(

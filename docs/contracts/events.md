@@ -1504,7 +1504,7 @@ type HelperGuideRequestedPayload = {
 | `source` | 闭集：`connect` = `VpnConnect` 的授权引导；`mode` = `ConfigSetMode` 的授权引导 |
 | 安全 | payload 只有上述字段，不带路径、命令、URL 或任何自由文本；模型无法控制或伪造 |
 
-UI 处理：`source` 决定文案（与界面自己发起的引导同一套弹层）；用户关闭 / 取消时调 `commands.md` §7.42 `helper_guide_cancel { request_id }`。**工具来源的引导不要再触发界面自己的「装好后重试」**——批准后由工具自动重试一次，避免双重执行。
+UI 处理：`source` 决定文案（与界面自己发起的引导同一套弹层）；用户关闭 / 取消时调 `commands.md` §7.42 `helper_guide_cancel { request_id }`。**工具来源的引导不要再触发界面自己的「装好后重试」**——批准后由工具自动重试一次，避免双重执行。整轮 AI 请求被取消时（用户点 Stop → `commands.md` `ai_cancel`），Host 按请求 id 收起这次等待，随后按 §4.35 收到 `outcome: "cancelled"`，处理方式与用户关闭弹层相同。
 
 ### 4.35 `helper-guide-settled`（2.32.0 新增）
 
@@ -1522,7 +1522,7 @@ type HelperGuideSettledPayload = {
 | `outcome` | 含义 |
 |---|---|
 | `approved` | 助手已就绪；工具会用原参数重试一次服务调用，并在同一次 AI 回复里报告结果 |
-| `cancelled` | 界面调了 `helper_guide_cancel`（用户关闭 / 取消）；工具返回原权限错误 |
+| `cancelled` | 界面调了 `helper_guide_cancel`（用户关闭 / 取消），或 `ai_cancel` 取消了整轮 AI 请求（用户点 Stop）；工具返回原权限错误 |
 | `timeout` | 5 分钟上限到了（实现常量）；工具返回原权限错误 |
 
 UI 处理：收到就关闭本次引导弹层；`request_id` 对不上的忽略（前向兼容）。不带路径、命令或自由文本。

@@ -155,6 +155,8 @@ impl Tool for ConfigSetModeTool {
 impl ConfigSetModeTool {
     async fn run(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutcome, AivpnError> {
         let mode = parse_input(&input)?;
+        // 权限等待绑定到这一轮请求：用户点 Stop 时由 `ai_cancel` 整轮收起。
+        let scope = policy::current_request_id(&ctx.session_id);
 
         // 第一次不带确认：未连接时服务层直接执行，正在连（含启动窗口）时回
         // `confirmation_required`。门禁与「会不会断线」的判断都在服务层，工具不先查状态。
@@ -180,7 +182,7 @@ impl ConfigSetModeTool {
                     // 权限类失败进入「发引导 → 等用户允许 → 重试一次」；
                     // 其它失败保留首次错误码，回滚结果由 details.restored 表达。
                     Err(error) => {
-                        self.recover_helper_permission(error, &config_id, &mode)
+                        self.recover_helper_permission(error, &config_id, &mode, scope.as_deref())
                             .await
                     }
                 }
@@ -256,12 +258,14 @@ impl ConfigSetModeTool {
         error: anyhow::Error,
         config_id: &str,
         mode: &str,
+        scope: Option<&str>,
     ) -> Result<ToolOutcome, AivpnError> {
         if !helper_guide::is_guideable(&error, self.services.as_ref()).await {
             return Err(service_error(error));
         }
         let readiness = helper_guide::ServicesReadiness(self.services.as_ref());
-        let mut guide = helper_guide::start(helper_guide::Source::Mode, &readiness).await;
+        let mut guide =
+            helper_guide::start(helper_guide::Source::Mode, scope, &readiness).await;
         let waited = match guide.as_mut() {
             None => None,
             Some(guide) => Some(

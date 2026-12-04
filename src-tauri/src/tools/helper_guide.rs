@@ -89,6 +89,8 @@ impl Readiness for ServicesReadiness<'_> {
 struct Pending {
     cancelled: bool,
     started: Instant,
+    /// 发起这次等待的 AI 请求 id；用户点 Stop 时按它整轮取消。
+    scope: Option<String>,
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Pending>> {
@@ -103,6 +105,28 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<String, Pending>> {
 }
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Stop 可能早于 `start` 登记（服务调用 / 就绪检查还在跑），所以取消要落到
+/// 请求 id 本身：保留 60 秒，足够覆盖从取消到登记的最长间隔。
+const CANCELLED_SCOPE_TTL: Duration = Duration::from_secs(60);
+
+fn cancelled_scopes() -> &'static Mutex<HashMap<String, Instant>> {
+    static CANCELLED: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    CANCELLED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cancelled_scopes_lock() -> std::sync::MutexGuard<'static, HashMap<String, Instant>> {
+    cancelled_scopes()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 该请求是否已被 Stop 取消；查询时顺带清理过期项。
+pub(crate) fn scope_is_cancelled(scope: &str) -> bool {
+    let mut cancelled = cancelled_scopes_lock();
+    cancelled.retain(|_, at| at.elapsed() < CANCELLED_SCOPE_TTL);
+    cancelled.contains_key(scope)
+}
 
 fn next_request_id() -> String {
     let nanos = SystemTime::now()
@@ -169,9 +193,27 @@ impl Drop for Guide {
 
 /// 登记待决请求并发 `helper-guide-requested`。
 ///
+/// `scope` 是发起等待的 AI 请求 id：用户点 Stop 时 `cancel_scope` 按它整轮
+/// 取消（claurst 不会因为令牌取消而丢弃正在执行的工具 future）。`None` 表示
+/// 不绑定请求，任何 AI 取消都不影响它。
+///
 /// 返回 `None` 表示检查时助手已经就绪（用户可能刚批准）：不用弹引导，调用方
 /// 直接重试原服务调用即可。清理超过总等待上限的残留登记，避免工具异常退出后泄漏。
-pub async fn start<R: Readiness + ?Sized>(source: Source, readiness: &R) -> Option<Guide> {
+pub async fn start<R: Readiness + ?Sized>(
+    source: Source,
+    scope: Option<&str>,
+    readiness: &R,
+) -> Option<Guide> {
+    // Stop 早于登记：不弹引导、不登记，直接给一个未 armed 的句柄；`wait` 的
+    // 「登记不存在」路径会立刻按取消收尾。
+    if let Some(scope) = scope {
+        if scope_is_cancelled(scope) {
+            return Some(Guide {
+                id: next_request_id(),
+                armed: false,
+            });
+        }
+    }
     if !readiness.awaiting_approval().await {
         return None;
     }
@@ -185,6 +227,7 @@ pub async fn start<R: Readiness + ?Sized>(source: Source, readiness: &R) -> Opti
             Pending {
                 cancelled: false,
                 started: Instant::now(),
+                scope: scope.map(str::to_string),
             },
         );
     }
@@ -214,7 +257,12 @@ pub async fn wait<R: Readiness + ?Sized>(
             break WaitOutcome::Cancelled;
         }
         if !readiness.awaiting_approval().await {
-            break WaitOutcome::Approved;
+            // Stop 与「恰好就绪」同刻到达时让 Stop 优先：不为一个已取消的请求重试。
+            break if is_cancelled(&request_id) {
+                WaitOutcome::Cancelled
+            } else {
+                WaitOutcome::Approved
+            };
         }
         let now = Instant::now();
         if now >= deadline {
@@ -231,6 +279,23 @@ pub async fn wait<R: Readiness + ?Sized>(
 pub fn cancel(request_id: &str) {
     if let Some(entry) = lock().get_mut(request_id) {
         entry.cancelled = true;
+    }
+}
+
+/// 一整轮 AI 请求被取消（用户点 Stop）时调用：把登记里属于该请求的等待全部
+/// 标记为取消，`wait` 在下一次轮询看到后按 `Cancelled` 收尾；同时记下这个
+/// 请求，覆盖「Stop 早于 `start` 登记」的情况。其它请求与不绑定请求
+/// （`scope = None`）的等待不受影响；幂等。
+pub fn cancel_scope(scope: &str) {
+    {
+        let mut cancelled = cancelled_scopes_lock();
+        cancelled.retain(|_, at| at.elapsed() < CANCELLED_SCOPE_TTL);
+        cancelled.insert(scope.to_string(), Instant::now());
+    }
+    for entry in lock().values_mut() {
+        if entry.scope.as_deref() == Some(scope) {
+            entry.cancelled = true;
+        }
     }
 }
 
@@ -285,13 +350,13 @@ mod tests {
     #[tokio::test]
     async fn an_already_ready_helper_needs_no_guide() {
         let (fake, _) = Fake::new(false);
-        assert!(start(Source::Mode, &fake).await.is_none());
+        assert!(start(Source::Mode, None, &fake).await.is_none());
     }
 
     #[tokio::test]
     async fn approval_while_waiting_returns_approved() {
         let (fake, flag) = Fake::new(true);
-        let mut guide = start(Source::Connect, &fake).await.expect("应当登记");
+        let mut guide = start(Source::Connect, None, &fake).await.expect("应当登记");
         flag.store(false, Ordering::Relaxed);
         assert_eq!(
             wait(&mut guide, &fake, config()).await,
@@ -307,7 +372,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_stops_the_wait_even_if_the_helper_is_still_pending() {
         let (fake, _) = Fake::new(true);
-        let mut guide = start(Source::Mode, &fake).await.expect("应当登记");
+        let mut guide = start(Source::Mode, None, &fake).await.expect("应当登记");
         cancel(guide.id());
         assert_eq!(
             wait(&mut guide, &fake, config()).await,
@@ -315,10 +380,155 @@ mod tests {
         );
     }
 
+    /// 用户点 Stop：`cancel_scope` 只取消这一轮请求的等待，其它请求与
+    /// 不绑定请求的等待不受影响。
+    #[tokio::test]
+    async fn cancel_scope_only_stops_waits_of_that_request() {
+        let (fake, _) = Fake::new(true);
+        let mut mine = start(Source::Mode, Some("req_a"), &fake)
+            .await
+            .expect("应当登记");
+        let mut other = start(Source::Mode, Some("req_b"), &fake)
+            .await
+            .expect("应当登记");
+        let mut unbound = start(Source::Connect, None, &fake)
+            .await
+            .expect("应当登记");
+
+        cancel_scope("req_a");
+        assert!(is_cancelled(mine.id()));
+        assert!(!is_cancelled(other.id()), "别的请求不能被一起取消");
+        assert!(!is_cancelled(unbound.id()), "没有请求 id 的等待不受影响");
+
+        assert_eq!(
+            wait(&mut mine, &fake, config()).await,
+            WaitOutcome::Cancelled
+        );
+        // 收尾后登记清空、句柄已 disarm：不会再有第二条 settled。
+        assert!(!lock().contains_key(mine.id()));
+
+        cancel(other.id());
+        assert_eq!(
+            wait(&mut other, &fake, config()).await,
+            WaitOutcome::Cancelled
+        );
+        cancel(unbound.id());
+        assert_eq!(
+            wait(&mut unbound, &fake, config()).await,
+            WaitOutcome::Cancelled
+        );
+    }
+
+    /// Stop 之后最多一个轮询间隔就收尾，不会等满总超时。
+    #[tokio::test]
+    async fn a_cancelled_scope_settles_on_the_next_poll() {
+        let (fake, _) = Fake::new(true);
+        let mut guide = start(Source::Connect, Some("req_stop"), &fake)
+            .await
+            .expect("应当登记");
+        let id = guide.id().to_string();
+        cancel_scope("req_stop");
+        let started = Instant::now();
+        assert_eq!(
+            wait(&mut guide, &fake, config()).await,
+            WaitOutcome::Cancelled
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(150),
+            "应当在短轮询内返回，实际 {:?}",
+            started.elapsed()
+        );
+        assert!(!lock().contains_key(&id));
+        // 登记已清理、句柄已 disarm：再等同一个句柄不再登记，不会多发 settled。
+        assert_eq!(
+            wait(&mut guide, &fake, config()).await,
+            WaitOutcome::Cancelled
+        );
+    }
+
+    /// Stop 早于登记（工具还在服务调用 / 就绪检查里）：不弹引导、不登记，
+    /// `wait` 立刻按取消收尾。
+    #[tokio::test]
+    async fn a_scope_cancelled_before_starting_never_waits() {
+        let (fake, _) = Fake::new(true);
+        cancel_scope("req_early");
+        let mut guide = start(Source::Mode, Some("req_early"), &fake)
+            .await
+            .expect("已取消的请求也要返回句柄，便于调用方统一收尾");
+        let id = guide.id().to_string();
+        assert!(!lock().contains_key(&id), "Stop 早于登记时不能再登记");
+        assert_eq!(
+            wait(&mut guide, &fake, config()).await,
+            WaitOutcome::Cancelled
+        );
+        assert!(!lock().contains_key(&id));
+    }
+
+    /// `wait` 正睡在轮询间隔里时从别处取消：下一轮就返回，不等满总超时。
+    #[tokio::test]
+    async fn cancelling_during_the_poll_sleep_settles_on_the_next_round() {
+        let (fake, _) = Fake::new(true);
+        let mut guide = start(Source::Connect, Some("req_sleep"), &fake)
+            .await
+            .expect("应当登记");
+        let id = guide.id().to_string();
+        let config = WaitConfig {
+            poll: Duration::from_millis(30),
+            timeout: Duration::from_secs(5),
+        };
+        let stopper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            cancel_scope("req_sleep");
+        });
+        let started = Instant::now();
+        assert_eq!(
+            wait(&mut guide, &fake, config).await,
+            WaitOutcome::Cancelled
+        );
+        stopper.await.unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "应当在下一次轮询返回，实际 {:?}",
+            started.elapsed()
+        );
+        assert!(!lock().contains_key(&id));
+    }
+
+    /// Stop 与「恰好就绪」同一轮到达：取消优先，不为已取消的请求重试。
+    #[tokio::test]
+    async fn a_stop_that_races_approval_wins() {
+        struct ReadyOnSecondCheck {
+            calls: AtomicU64,
+        }
+
+        #[async_trait]
+        impl Readiness for ReadyOnSecondCheck {
+            async fn awaiting_approval(&self) -> bool {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return true;
+                }
+                // 就绪与 Stop 在同一刻到达。
+                cancel_scope("req_race");
+                false
+            }
+        }
+
+        let readiness = ReadyOnSecondCheck {
+            calls: AtomicU64::new(0),
+        };
+        let mut guide = start(Source::Mode, Some("req_race"), &readiness)
+            .await
+            .expect("应当登记");
+        assert_eq!(
+            wait(&mut guide, &readiness, config()).await,
+            WaitOutcome::Cancelled
+        );
+    }
+
     #[tokio::test]
     async fn a_never_approved_helper_times_out() {
         let (fake, _) = Fake::new(true);
-        let mut guide = start(Source::Mode, &fake).await.expect("应当登记");
+        let mut guide = start(Source::Mode, None, &fake).await.expect("应当登记");
         let short = WaitConfig {
             poll: Duration::from_millis(5),
             timeout: Duration::from_millis(30),
@@ -326,12 +536,13 @@ mod tests {
         assert_eq!(wait(&mut guide, &fake, short).await, WaitOutcome::Timeout);
     }
 
-    /// 用户点 Stop 时 claurst 会丢弃工具 future（连带 `Guide`）：
-    /// Drop 必须按取消收尾并清理登记。
+    /// 工具 future 被丢弃的其它场景（整轮请求结束等）由 `Guide` 的 Drop 兜底：
+    /// 按取消收尾并清理登记。用户点 Stop 不走这里，走 `cancel_scope`
+    /// （claurst 不会丢弃执行中的工具 future）。
     #[tokio::test]
     async fn dropping_the_wait_future_settles_as_cancelled() {
         let (fake, _) = Fake::new(true);
-        let mut guide = start(Source::Mode, &fake).await.expect("应当登记");
+        let mut guide = start(Source::Mode, None, &fake).await.expect("应当登记");
         let id = guide.id().to_string();
         let lingering = WaitConfig {
             poll: Duration::from_secs(5),
@@ -350,7 +561,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_the_guide_before_waiting_settles_as_cancelled() {
         let (fake, _) = Fake::new(true);
-        let guide = start(Source::Mode, &fake).await.expect("应当登记");
+        let guide = start(Source::Mode, None, &fake).await.expect("应当登记");
         let id = guide.id().to_string();
         assert!(lock().contains_key(&id));
         drop(guide);
