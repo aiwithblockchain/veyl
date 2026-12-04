@@ -414,13 +414,13 @@
 
 **验收**：手动刷新、前台 60 分钟刷新、401 保留旧配置与隧道、零节点 `NO_NODES`、429/网络失败保留旧配置；真机走查（用户执行）。
 
-**A1-5 顺延的跟进项**（2026-12-04 评审记录）：
+**A1-5 顺延的跟进项**（2026-12-04 评审记录；以下各项已由 `ed405642` 处理，保留背景供追溯）：
 
-- **core 持锁丢子状态**：`Tunnel::connect` 全程持 op lock，`statusChannel` 里的 `requesting_permission` / `starting_service` 在锁释放后因 `updatedAt` 更旧被严格比较丢弃，UI 只看到 `substate=null` 的 CONNECTING（Android 授权/启动文案分支暂不可达，先保留）。修投递路径（bridge status 回调额外 emit，或 core 不持锁覆盖 host.start，或 connect 先 ack 再推终态）时一并处理；修好后 `requesting_permission → IDLE → starting_service` 会变成可见闪跳，届时要么让服务守卫放行 CONNECTING(starting_service)，要么给 grant 后的状态换个不回 IDLE 的表示。
-- **拒绝原因被压成通用启动失败**：`bridge.rs` 把 start 错误统一成 `StartFailed`，UI 看不到「VPN 授权被拒绝」。需要 `TunnelError` 变体或 detail 透传。
-- **consent 计入 55s 启动看门狗**：用户思考过久会先推一条 FAILED（随后被 `prepareStart` 重置；正常路径下被 core 的旧事件过滤，UI 不停在假失败）。调整超时归属时把 consent 排除在启动计时之外。
-- **配置列表逻辑重复**：`SettingsPage` 与 `ConfigSheet` 各有一份行/⋯/对话框编排（约 150 行）。抽 `ConfigList` 组件，两处共用。
-- **CommandClient 断流不重建**：`disconnected` 回调只记日志，outbounds 推送断掉后所有测速只能等超时，且 `connect()` 因 client 非空早退。需要按 client 实例区分迟到回调并重建（A1-8 评审记录）。
+- ✅ **core 持锁丢子状态**：已改为 `apply_external_status` 不取 op 锁、按 `updatedAt` 排序应用；`requesting_permission → starting_service` 现在能到 UI，Kotlin 授权后不再回 IDLE（`startApproved` 一次性放行服务守卫）。
+- ✅ **拒绝原因被压成通用启动失败**：新增 `TunnelError::PermissionDenied`（`VPN_PERMISSION_DENIED`），bridge 与 `start_host` 保留该码。
+- ✅ **consent 计入启动看门狗**：consent 用独立的 55 s 兜底（比命令/await 的 60 s 早 5 s 收敛），启动阶段的 55 s 仍由 `prepareStart` 重置。
+- ✅ **配置列表逻辑重复**：抽成 `ConfigList` 组件，`ConfigSheet` 与 `SettingsPage` 共用，403/401 原因统一展示。
+- ✅ **CommandClient 断流不重建**：按 client 实例令牌过滤迟到回调，下一次调用懒重建。
 
 ---
 
@@ -438,7 +438,7 @@
 **内容**：
 
 - 划掉任务 / 主进程被回收 / 服务被杀后重启 App 的状态恢复。
-- `onRevoke`、`onDestroy`、空 Intent `stopSelf`、always-on 启动的检测。
+- `onRevoke`、`onDestroy`、空 Intent `stopSelf`、always-on 启动的检测；`<service>` 显式声明 `SUPPORTS_ALWAYS_ON=false` 退出系统常驻候选（`ed405642`）。
 - 飞行模式、断网恢复后的一键重连。
 - 通知权限被拒的提示。
 - 键盘抬升判定补高度变化源：改名/导入对话框在错误条、粘贴提示出现后可能从「放得下」变成被盖住而不再抬；用 ResizeObserver 观察面板高度，或把高度变化加进 effect 依赖。
@@ -552,7 +552,7 @@
 
 A1 主要路径已实测：
 
-- 首次授权连接：卸载撤销授权 → 连接弹 VPN 授权 → 确定后 0.3 s 内 `connected`（日志顺序 `requesting_permission → idle → starting_service → connected`）。
+- 首次授权连接：卸载撤销授权 → 连接弹 VPN 授权 → 确定后 0.3 s 内 `connected`（当时日志顺序 `requesting_permission → idle → starting_service → connected`；`ed405642` 后已改为不回 idle，顺序为 `requesting_permission → starting_service → connected`）。
 - 通知权限：撤销 `POST_NOTIFICATIONS` → 连接时弹请求 → 允许后设置页显示「已允许」，连接正常。
 - 配置抽屉、导入框（聚焦与键盘抬升）、设置页四组内容；A0 调试卡已移除。
 - 节点与测速：连接后自动测速、全部测速进度、单节点重测、冷启动读 `speeds.json`（「上次测得 · N 分钟前」）、抽屉底部安全区。
