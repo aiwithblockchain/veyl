@@ -112,14 +112,13 @@ export function SettingsPage({
     });
   };
 
-  const notificationText = (() => {
-    if (notification === "granted") return zh.settings.notificationGranted;
-    if (notification === "denied") return zh.settings.notificationDenied;
+  const notificationValue = (() => {
+    if (notification === "granted") return zh.settings.notificationOn;
     if (notification === "unsupported") {
-      return zh.settings.notificationUnsupported;
+      return zh.settings.notificationNoPermission;
     }
     if (notification === "unknown") return zh.settings.notificationUnknown;
-    return zh.common.loading;
+    return zh.settings.notificationLoading;
   })();
 
   return (
@@ -162,13 +161,11 @@ export function SettingsPage({
       </section>
 
       <section className="card settings-group">
-        <p className="eyebrow">{zh.settings.notifications}</p>
         <div className="settings-row">
           <div className="settings-row__text">
             <span className="settings-row__title">
               {zh.settings.notificationTitle}
             </span>
-            <p className="settings-row__desc">{notificationText}</p>
             {openSettingsFailed ? (
               <p className="settings-row__desc settings-row__desc--error">
                 {zh.settings.openSettingsFailed}
@@ -181,9 +178,11 @@ export function SettingsPage({
               className="btn btn--ghost"
               onClick={openNotificationSettings}
             >
-              {zh.settings.openSystemSettings}
+              {zh.settings.notificationOff}
             </button>
-          ) : null}
+          ) : (
+            <span className="settings-row__value">{notificationValue}</span>
+          )}
         </div>
       </section>
 
@@ -199,16 +198,17 @@ export function SettingsPage({
         </div>
         <div className="settings-row">
           <div className="settings-row__text">
-            <p className="settings-row__desc">{zh.settings.license}</p>
-            <p className="settings-row__desc">{zh.settings.disclaimer}</p>
+            <span className="settings-row__title">
+              {zh.settings.licenseTitle}
+            </span>
           </div>
+          <span className="settings-row__value">{zh.settings.license}</span>
         </div>
       </section>
 
       <section className="card settings-group">
         <p className="eyebrow">{zh.settings.alwaysOnTitle}</p>
         <p className="settings-row__desc">{zh.settings.alwaysOnBody}</p>
-        <p className="settings-row__desc">{zh.settings.alwaysOnPath}</p>
       </section>
     </main>
   );

@@ -140,8 +140,9 @@ Gradle 侧（`gen/android/app/build.gradle.kts`）在缺凭据时会让任何 `*
 
 - 隧道内核是 [sing-box](https://github.com/SagerNet/sing-box)（GPL-3.0），本仓库锁定
   `v1.14.4`，用 `scripts/build-libbox-android.sh` 本地构建 libbox AAR（AAR 不入库）。
-- 本应用与 SagerNet 无关联；grep 用的上游源码与许可证随 AAR 一起分发说明，App 内
-  「关于」页已写明「内核 sing-box，GPL-3.0」与源码地址。
+- 本应用与 SagerNet 无关联；上游源码与许可证随 AAR 一起分发说明。App 内
+  「关于」页只标注归属「sing-box · GPL-3.0」，源码获取方式以本仓库、Release
+  说明与上游官网为准。
 - 对外分发二进制时需同时提供对应源码获取方式（上述 GitHub 仓库 + 锁定的 commit）。
 
 ## 兼容与已知限制
@@ -149,8 +150,9 @@ Gradle 侧（`gen/android/app/build.gradle.kts`）在缺凭据时会让任何 `*
 - 真机只验过 **Android 15（SM-F711U1）**；Android 13/14 与 minSdk 24–32 均为「未测 /
   依据 API 文档判断」，见 `client/docs/android-technical.md` §12.4。
 - 只支持 arm64-v8a 与 armeabi-v7a；x86 模拟器可以开发调试，但不打 release。
-- Always-on VPN / Lockdown 第一版不支持：系统没有配置时以空 Intent 拉起服务，直接
-  `stopSelf`，不做假连接。
+- 常驻 VPN 已支持（A2-4）：系统在开机 / 重启后以空 Intent 拉起服务，从 Keystore
+  密文恢复上次手动连接的配置，不经 Activity 重新授权；恢复失败保留服务与错误通知
+  （lockdown 下按系统策略断网），无配置时 `stopSelf`，不做假连接。
 - 从最近任务划掉不保证停止隧道；以 App 内状态（`tunnelStatus`）为准。
 
 ## 工具链记录（2026-12-04 实测）
