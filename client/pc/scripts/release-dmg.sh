@@ -290,14 +290,33 @@ assemble_and_sign_app() {
   codesign --verify --deep --strict --verbose=2 "$app"
 }
 
-# 公证 Accepted 之后还要从 Apple CloudKit 取票才能 staple；这一步网络瞬断
-# （-1005 "The network connection was lost."）很常见，重试几次而不是整包重来。
+# 公证 Accepted 之后，CloudKit 上的票不是立刻可查：刚接受就 staple 常报 -1005
+# 或「response is inconsistent with expections」（其实是记录还没出现）。实测
+# 接受后几分钟才取得到。所以每 15 秒轮询一次，默认最多等 10 分钟；只有真正
+# 超时才失败。可通过 VEYL_CLI_STAPLE_TIMEOUT 调整（秒）。
 staple_with_retry() {
-  local target="$1" attempt=1
-  until xcrun stapler staple "$target"; do
-    [ "$attempt" -ge 3 ] && return 1
-    printf '  staple 失败，%s 秒后重试（第 %s 次）…\n' "$((attempt * 5))" "$attempt" >&2
-    sleep $((attempt * 5))
+  local target="$1"
+  local timeout="${VEYL_CLI_STAPLE_TIMEOUT:-600}"
+  case "$timeout" in
+    ''|*[!0-9]*)
+      printf '  警告：VEYL_CLI_STAPLE_TIMEOUT=%s 不是正整数，改用 600 秒\n' "$timeout" >&2
+      timeout=600
+      ;;
+  esac
+  local deadline=$((SECONDS + timeout))
+  local attempt=1
+  local log="$BUILD_DIR/stapler.log"
+  while :; do
+    if xcrun stapler staple "$target" >"$log" 2>&1; then
+      return 0
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      printf '  staple 超时（%s 秒），最后一次输出：\n' "$timeout" >&2
+      tail -20 "$log" >&2
+      return 1
+    fi
+    printf '  staple 未就绪（票可能还没分发），15 秒后重试（第 %s 次重试）…\n' "$attempt" >&2
+    sleep 15
     attempt=$((attempt + 1))
   done
 }
