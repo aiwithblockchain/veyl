@@ -24,7 +24,7 @@
 
 ## 2. 数据模型
 
-三端元数据同形（落盘 snake_case，前端 DTO snake_case）：
+三端元数据大部分同形（落盘 snake_case，前端 DTO snake_case），平台差异在字段注释里标出：
 
 ```ts
 type Profile = {
@@ -38,12 +38,13 @@ type Profile = {
   sync_state: "ok" | "failed" | "unauthorized" | "never";
   sync_error: string | null;    // 只放固定短语，不含 URL / 响应体
   created_at: number;
-  selected_node: string | null; // 用户选过的 tag，未连接也保留
   traffic_scope: "smart" | "global";
-  // 仅 pc：
-  kernel_check?: "passed" | "unavailable";
-  connect_mode?: "tun" | "system_proxy";
-  last_node?: string | null;
+  // 移动端：
+  selected_node: string | null; // 用户选过的 tag，未连接也保留
+  // 仅 pc（以下字段不在移动端模型里）：
+  kernel_check: "passed" | "unavailable";
+  connect_mode: "tun" | "system_proxy";
+  current_node: string | null;  // 最近实际使用的 tag；连接成功或切换后写回
 };
 ```
 
@@ -52,8 +53,8 @@ type Profile = {
 - 落盘：
   - `<data_dir>/profiles.json`：元数据，原子写（临时文件 + rename）；
   - `<data_dir>/profiles/<id>/profile.json`：原始 sing-box JSON，重新装配的唯一来源；
-  - pc 另有 `<id>.source` 指纹文件，用于导入查重（文件按内容哈希，订阅按「主机 + 令牌」）。
-- 密钥：pc 走 `keyring`（macOS Keychain / Windows 凭据管理器）；iOS 走 Keychain（仅主 App）；Android 走 Keystore 加密后落盘。扩展、前台服务都拿不到令牌。
+  - pc 另有 `<data_dir>/profiles/<id>/source.sha256`：导入查重用的来源指纹（文件按内容哈希，订阅按「主机 + 令牌」）。
+- 密钥：pc 走 `keyring`（macOS Keychain / Windows 凭据管理器）；iOS 走 Keychain（仅主 App）；Android 走 Keystore 加密后落盘。扩展与前台服务不读取令牌；Android 插件与 `VpnService` 同进程同 UID，技术上能读应用私有目录，但服务层不读。
 
 ## 3. 订阅拉取
 
@@ -66,12 +67,13 @@ type Profile = {
 | 2xx | `Ok(body)` | 解析、校验、保存 |
 | 401 | `Unauthorized` | `sync_state = unauthorized`，停止自动刷新，保留旧配置与当前隧道 |
 | 403 | `Forbidden` | 同上，文案区分「账户已停用」 |
-| 429 | `RateLimited { retry_after }` | 按 `Retry-After` 退避，标记失败 |
+| 429 | `RateLimited { retry_after }` | 标记失败；`retry_after` 只进入用户可见文案，自动重试仍按固定节奏（见下） |
 | 5xx / 网络 / 超时 | `Failed(SyncError)` | 标记失败，保留旧配置 |
 | 结构非法 | `InvalidConfig` | 保留旧配置，标记失败 |
 
 - 同一配置的并发刷新单飞：后到的调用复用进行中的结果。
-- 自动更新节奏：pc 启动后 3 秒一次、之后每 60 分钟；移动端启动与前台周期（不承诺后台）。
+- 自动更新节奏：pc 启动后 3 秒一次、之后每 60 分钟；iOS 只在前台、只刷当前配置，且距上次成功同步 ≥60 分钟；Android 目前没有自动刷新，只有手动刷新（A1-9 再定）。
+- `retry_after` 只用于文案（「请求过于频繁，N 秒后重试」），没有调度消费者；触发后的下一次重试仍走上一条的固定节奏。
 - 拉取成功后**先保存，下次连接生效**；运行中不整份热替换配置（节点热切只改 selector）。
 
 ## 4. 配置装配
@@ -93,7 +95,9 @@ type Profile = {
 
 ### 4.2 iOS / Android
 
-- 原样使用服务端 profile 的 `inbounds` / `dns` / `route`（与官方客户端同构）；只改两处：主 selector 的默认节点（`selected_node`）与流量范围注入（`smart` 保持服务端分流，`global` 把默认出站指向当前节点）。
+- 原样保留服务端 profile 的 `inbounds` / `dns` / `route`（与官方客户端同构）；**丢弃 `experimental`**，`log` 固定为 `{"level":"warn"}`。
+- 流量范围不是只改默认出站：注入（或复用）一个本地 `selector`（direct + proxy），把可改写的 direct 规则出站换成它；`route.final` 指向 direct 或缺失时补一条兜底规则。没有可改写规则时智能与全局等价。`global` 与 `smart` 的差别只在这个 selector 的默认值。
+- 节点选择改写主 selector 的默认节点（`selected_node`）；tag 不在配置里时保持模板默认，不阻断连接。
 - 第一版只有链接导入，所以不存在「自备配置缺 TUN 入站」；文件导入启用后按服务端模板补最小 TUN 入站，否则会「已连接但流量为 0」。
 - 移动端只有结构校验一道门，没有 `sing-box check`；结构合法但内核不认的配置在连接时以 `TUNNEL_START_FAILED` 暴露。
 
@@ -101,7 +105,7 @@ type Profile = {
 
 ### 5.1 pc
 
-- TUN：随包 sing-box 子进程 + 特权通道（macOS helper / Windows LocalSystem 服务）；就绪判定 = 进程存活 + Clash API `GET /version` 200（≤15 秒）+ 日志无 FATAL。
+- TUN：随包 sing-box 子进程 + 特权通道（macOS helper / Windows LocalSystem 服务）；就绪判定 = 进程存活 + Clash API `GET /version` 200（≤15 秒）。
 - Proxy：当前用户跑随包内核，设置系统代理；备份原代理与 PAC，断开时还原并校验。
 - 断开：停进程 → 还原 DNS / 路由 / 系统代理 → 校验；进程异常退出转 `failed`，下次启动做残留清理。
 - 节点切换：Clash API `PUT /proxies/<selector>` 热切，不重启；未连接只改本地选择。
@@ -116,9 +120,10 @@ type Profile = {
 
 ## 6. 测速与实时速率
 
-- 延迟只走内核：pc 用 Clash `GET /proxies/{tag}/delay`（3 秒探测超时、6 秒请求超时、失败隔 1 秒重试一次）；移动端由宿主执行 URLTest，结果经 `speedChannel` 推送。
+- 延迟只走内核：pc 用 Clash `GET /proxies/{tag}/delay`（3 秒探测超时、6 秒请求超时、失败隔 1 秒重试一次）；iOS 由扩展执行 URLTest，结果经 `speedChannel` 推送。
+- **Android 的 URLTest、热切换与测速快照属 A1-7 / A1-8，未发布**：HEAD 上 `speedTest` / `selectOutbound` 是拒绝桩，`speedSnapshot` 返回 null。
 - 结果三态：`ok` / `unreachable` / `untested`；无延迟数值不算可达。
-- 冷启动快照：移动端宿主把上次结果写 `speeds.json`（iOS App Group、Android 私有目录），前端先显示缓存并标 `from_cache`。
+- 冷启动快照：iOS 把上次结果写 App Group 的 `speeds.json`，前端先显示缓存并标 `from_cache`；Android 快照随 A1-8 落地。
 - 实时速率：轮询控制口 `/connections` 的累计字节，两次采样差值除以时间；pc 2 秒采样。
 
 ## 7. 失败路径
