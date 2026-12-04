@@ -13,7 +13,7 @@ Windows TUN 的**安装侧**刚刚补到位，一条真机证据都没有。这�
 | `veyl-cli-service --install` / `--uninstall` | `src-tauri\src\bin\veyl-cli-service\{main,install}.rs` | 退出码与 UAC 两种形态（同意式 / 凭据式）；服务是否按 LocalSystem + 自动启动注册并起来；`%ProgramData%\veyl-cli` 的 ACL 是否真的只剩 SYSTEM/Administrators 可写 |
 | 客户端哈希钉住值 | 同上，写 `%ProgramData%\veyl-cli\state\client.sha256` | 装完文件内容是不是 `v1 <veyl-cli.exe 的 sha256>`；换一个构建产物来连是否被拒；重新构建 App 后不重装服务是否如预期被拒 |
 | dev 装/卸脚本改为薄封装 | `scripts\windows\dev-install-service.ps1`、`dev-uninstall-service.ps1` | 装完能否连 TUN（含运行时是否就位）；卸载后服务、安装目录、数据目录是否都没了；带代理租约时卸载脚本是否拒绝继续 |
-| 规则投放 | 开发路径：`dev.ps1` 备好归档 + `dev-install-service.ps1` 解包；正式安装路径未做 | 带 `rule_set` 的 TUN 配置在 dev 下能连（dev 脚本会平铺到 `%ProgramData%\veyl-cli\rules\`）；正式包仍会 `rule_set_missing`（见 §4） |
+| 规则投放 | `veyl-cli-service --install` 从 sidecar 旁的 `resources\rules` 校验并解包投放；开发安装（`target\debug` 旁没有 resources）仍由 `dev-install-service.ps1` 投放 | 带 `rule_set` 的 TUN 配置在 dev 与正式安装下都能连；`%ProgramData%\veyl-cli\rules\` 下能看到平铺的 `<id>.srs` |
 
 **上面这些结论目前只到「编译期 + 语法解析」**：`scripts/check-windows.sh` 做的是交叉编译与 PowerShell 语法解析，而语法解析查不出参数名写错、未定义变量、类型不匹配（见 S5）。拿到机器之前，任何「已修好」的说法都只是代码层推理。
 
@@ -67,7 +67,8 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\dev.ps1
 `client\pc\src-tauri\resources\runtime\`）→ 构建 App、`veyl-cli-service`、`veyl-cli-proxy-guard`
 → 把运行时放到 App 可执行文件同级的 `runtime\` → 启动。
 
-TUN 还要装服务（管理员 PowerShell，一次即可）：
+TUN 还要装服务（一次即可；`--install` / `--uninstall` 在非提权调用下会自己弹
+UAC 重新拉起，普通窗口直接跑也行）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-service.ps1
@@ -106,7 +107,7 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
 
 | # | 操作 | 判定 |
 |---|---|---|
-| T0 | 装完服务后直接看布局 | `C:\Program Files\veyl-cli\` 下有 `veyl-cli.exe`、`veyl-cli-service.exe`、`veyl-cli-proxy-guard.exe`、`runtime\sing-box.exe`、`runtime\wintun.dll`。缺运行时会让后面所有连接都以 `runtime_missing` 失败，先在这里断掉 |
+| T0 | 装完服务后直接看布局 | 应用（currentUser 安装）在 `%LOCALAPPDATA%\veyl-cli\`：`veyl-cli.exe`、`veyl-cli-service.exe`、`veyl-cli-proxy-guard.exe`、`runtime\sing-box.exe`、`runtime\wintun.dll`、`resources\rules\veyl-rules-*.tar.zst`；特权服务与运行时副本在 `C:\Program Files\veyl-cli\`（`veyl-cli-service.exe` + `runtime\`）。缺运行时会以 `runtime_missing` 失败，先在这里断掉 |
 | T1 | 管理员装完服务后，普通用户 `& "C:\Program Files\veyl-cli\veyl-cli-service.exe" --client status` | 返回 `ok=true`，五个字段齐全 |
 | T2 | 连接（TUN 模式） | 网卡出现 Wintun 适配器，带 `198.20.0.1/16` 与 IPv6 ULA `fdfe:7663:6c69::1/64` 两个地址；`Get-NetRoute -InterfaceAlias "<Wintun 适配器>"` 里能看到经 TUN 网关的 v4/v6 默认段（sing-tun 按排除表拆成多段写入，**没有单条 `0.0.0.0/0` 或 `::/0`**）；流量计数非 0 |
 | T2b | 连接后访问本地回环（例如本地工具回调 `http://[::1]:<port>`） | 不报 WSAEACCES，请求到达本地监听。纯 IPv4 TUN 时 sing-tun 会给整机 WFP 加 IPv6 block，连 `::1` 一起封——IPv6 ULA 就是为避开这个分支（主客户端 2026-12-03 真机结论） |
@@ -118,17 +119,18 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
 
 ## 4. 已知阻塞（现在就可以预期会失败）
 
-1. **TUN 的规则集：开发路径已补齐，正式安装路径仍未做**。服务从
+1. **TUN 的规则集：已补齐（正式路径由 `--install` 投放）**。服务从
    `%ProgramData%\veyl-cli\rules\<tag>.srs` 取规则。
-   - 开发路径：`dev.ps1` 会把 `veyl-rules-*.tar.zst` 放进 `resources\rules\`（`build.rs`
-     把哈希编进二进制，App 预检才会放行带 `rule_set` 的配置）；`dev-install-service.ps1`
-     以管理员身份按 `manifest.json` 把归档平铺成 `<id>.srs`，`dev-tun.ps1` 也会检查这一步。
-   - 正式路径：NSIS 安装器 / `veyl-cli-service --install` 自己不会投放规则，正式包带
-     `rule_set` 的配置仍会以 `rule_set_missing` 失败（`protocol.rs` 的
-     `reject_remote_rule_sets` 会点名缺哪个 tag）。`ensure_data_layout` 已经会创建
-     `rules` 并上 `PRIVATE_SDDL`，缺的只是解包投放这一步。
-   - 归档在开发态位于 `client\pc\src-tauri\resources\rules\`，正式包会在
-     `<安装目录>\resources\rules\`。
+   - `veyl-cli-service --install`（NSIS 安装钩子与 dev 脚本都走它）解包 sidecar
+     旁的 `resources\rules\veyl-rules-*.tar.zst`：整包 sha256（SOURCE.txt +
+     编译期锚点）→ 解压到数据目录内 staging → 逐项核对 manifest 的
+     id/路径/字节数/sha256 → 平铺 `<id>.srs` 后原子替换 `rules\`。
+   - release 包缺归档或校验失败会**失败关闭**（安装失败并回滚）；dev 安装
+     （`target\debug` 旁没有 resources）跳过，由 `dev-install-service.ps1`
+     从 `src-tauri\resources\rules` 投放。
+   - `SOURCE.txt` 必须与归档同源（`archive_sha256` 对得上）；打包脚本每次都会
+     用仓库根的副本覆盖 `client\pc\src-tauri\resources\rules\SOURCE.txt`，覆盖后
+     工作区出现改动就提交它。
 
 > 之前列在这里的「release 对端校验变量没注入」与「正式安装包（NSIS）没做」两条，
 > 已由 `scripts\release-windows.ps1` 与 `src-tauri\tauri.release-windows.conf.json` 的
@@ -143,7 +145,10 @@ powershell -ExecutionPolicy Bypass -File client\pc\scripts\windows\dev-install-s
 # 正式构建：必须注入对端校验策略，且必须能签名（VEYL_WIN_SIGN_CMD 或 VEYL_WIN_CERT_THUMBPRINT）
 pwsh client\pc\scripts\release-windows.ps1 -Publisher "Veyl" -CertThumbprints <证书指纹>
 
-# 本机没有签名环境、只验证打包流程：debug 版 + 未签名放行，不可分发
+# 本机没有签名环境、做真机验收：release 版 + 不签名（无控制台，release 语义；不可分发）
+pwsh client\pc\scripts\release-windows.ps1 -AllowUnsigned
+
+# 只验证打包流程、要快：debug 版（带控制台窗口），不可分发
 pwsh client\pc\scripts\release-windows.ps1 -AllowUnsignedDev
 
 # 只看会做什么，不校验策略/凭据、不构建
@@ -189,20 +194,32 @@ pwsh client\pc\scripts\release-windows.ps1 -DryRun
   客户端（`veyl-cli.exe`）；sidecar 一起签是为整包一致、分发信誉 / SmartScreen，
   以及将来若加核验不用回头补。
 
-安装后布局（对应 §3 的 T0；**预期**，externalBin 的落点要在真机上确认）：
+安装后布局（对应 §3 的 T0）：
 
 ```
-<安装根>\veyl-cli.exe
-<安装根>\veyl-cli-service.exe          ← externalBin
-<安装根>\veyl-cli-proxy-guard.exe      ← externalBin，必须与 App 同级
-<安装根>\runtime\sing-box.exe
-<安装根>\runtime\wintun.dll
-<安装根>\resources\rules\veyl-rules-*.tar.zst
+%LOCALAPPDATA%\veyl-cli\                ← App（installMode=currentUser，装文件不弹 UAC）
+  veyl-cli.exe
+  veyl-cli-service.exe                  ← externalBin
+  veyl-cli-proxy-guard.exe              ← externalBin，必须与 App 同级
+  runtime\sing-box.exe
+  runtime\wintun.dll
+  resources\rules\veyl-rules-*.tar.zst
+C:\Program Files\veyl-cli\              ← `--install` 特权服务自己铺的目录
+  veyl-cli-service.exe
+  runtime\sing-box.exe
+  runtime\wintun.dll
 ```
 
-> 服务注册走 `veyl-cli-service.exe --install`（dev 下由
-> `scripts\windows\dev-install-service.ps1` 薄封装调用）；NSIS 安装器本身
-> **不注册服务**——正式发布时由安装器装、还是由 App 首次切 TUN 时装，尚未决定。
+> 服务注册走 `veyl-cli-service.exe --install`，由 NSIS 安装钩子
+> （`src-tauri\windows\installer-hooks.nsh`）在文件就位后调用；`--install`
+> 在非提权调用下自己弹一次 UAC 提权（`--elevated` 防递归）：钉住
+> `<安装根>\veyl-cli.exe` 的 SHA-256、投放运行时与规则、注册 LocalSystem
+> 服务并启动。钩子先给一句「马上会弹 UAC」的预告，用户点取消就不装；授权
+> 取消或安装失败时用「重试/取消」循环，用户回来后可原地重试。取消授权时
+> 安装本身完成，但 TUN 不可用。卸载钩子在删文件前调用 `--uninstall`
+> （服务自提权）清理服务、Wintun 适配器、系统代理与 `%ProgramFiles%\veyl-cli`、
+> `%ProgramData%\veyl-cli`；已知限制见钩子文件头（静默卸载跳过服务清理；
+> 代理租约不还原）。
 
 真机验收打包时的建议顺序（成本从低到高，前一步过了再走下一步）：
 

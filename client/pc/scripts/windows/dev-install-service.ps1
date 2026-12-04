@@ -14,9 +14,10 @@
   钉住的也是它——换另一个构建产物来连会被拒。debug 构建的 --client 调试工具
   调用方不是被钉住的客户端，同样会被拒，验证请走 App 的 TUN 流程。
 
-  规则投放这里没有：服务端从 %ProgramData%\veyl-cli\rules\*.srs 取规则集，而往
-  那里写的那段还没做（见 docs\windows-verification.md §4）。带 rule_set 的配置在
-  TUN 下会以 rule_set_missing 失败，Proxy 模式不受影响。
+  规则投放：产品路径（`--install`）只从 sidecar 旁的 `resources\rules` 投放，
+  而开发安装（`target\debug` 旁没有 resources）靠本脚本下面的 Publish-VeylCliRules
+  从 `src-tauri\resources\rules` 解包平铺到 `%ProgramData%\veyl-cli\rules\`；
+  不投放的话带 rule_set 的 TUN 配置会以 rule_set_missing 失败（Proxy 不受影响）。
 #>
 param(
   [string]$Binary = (Join-Path $PSScriptRoot "..\..\src-tauri\target\debug\veyl-cli-service.exe"),
@@ -30,8 +31,9 @@ $pcRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 
 # 规则集只认 tag：服务从 %ProgramData%\veyl-cli\rules\<tag>.srs 取文件。
 # 归档里的布局是 geosite/<name>.srs，按 manifest 的 id 平铺成 <id>.srs。
-# 正式安装路径（NSIS → --install）还没实现这一步；开发路径在这里补齐，
-# 否则带 rule_set 的 TUN 配置会返回 rule_set_missing。
+# 产品路径由 veyl-cli-service --install 从 sidecar 旁的 resources\rules 投放；
+# 开发安装（target\debug 旁没有 resources）在这里补齐，否则带 rule_set 的
+# TUN 配置会返回 rule_set_missing。
 function Publish-VeylCliRules {
     param([Parameter(Mandatory = $true)][string]$PcRoot)
 

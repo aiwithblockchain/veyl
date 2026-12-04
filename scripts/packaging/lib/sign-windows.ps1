@@ -1,4 +1,4 @@
-# 用法：
+﻿# 用法：
 #   pwsh scripts/packaging/lib/sign-windows.ps1 -Path build\packages\Veyl-0.1.0-x64-setup.exe
 #   由 build-msi.ps1 -Sign 调用，一般不需要手工执行。
 #

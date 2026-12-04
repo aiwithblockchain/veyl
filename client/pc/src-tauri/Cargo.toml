@@ -10,6 +10,21 @@ default-run = "veyl-cli"
 name = "veyl_cli_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# `*-bin` 只为把三个 sidecar 从 tauri 的「外置二进制」自动收集里排除：
+# Tauri 会把 crate 里 required-features 已显式启用的 [[bin]] 再按 cargo 产物
+# 打一份，和 externalBin 暂存的 sidecar 同名（W5-05：installer.nsi 里两条
+# File /oname=veyl-cli-service.exe，后者把前者覆盖掉，签名也一起丢）。
+# tauri build 不显式传这些特性，于是不再重复打包：service / guard 只来自
+# binaries/ 暂存，安装包里也不会多一个 veyl-cli-helper.exe 空壳（Windows 上
+# 它编译成空壳）。
+# 留在 default 里是为了裸跑 `cargo build --bin ...`（dev.ps1、release-dmg.sh、
+# release-windows.ps1）的调用点：删掉会让它们报 "target requires the features"。
+default = ["helper-bin", "guard-bin", "service-bin"]
+helper-bin = []
+guard-bin = []
+service-bin = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 # 随包 runtime 与规则归档的哈希（见 build.rs）。
@@ -18,18 +33,22 @@ sha2 = "0.10"
 [[bin]]
 name = "veyl-cli-helper"
 path = "src/bin/veyl-cli-helper/main.rs"
+# 见 [features]：阻止 tauri 打包器把 cargo 产物收进安装包（Windows 下是空壳）。
+required-features = ["helper-bin"]
 
 # 代理看门狗：App 异常退出后还原系统代理（用户级 LaunchAgent 拉起）。
 # 不依赖 Tauri：源码用 #[path] 与 App 共用 proxy/{lease,recovery,guard,macos_wire}.rs。
 [[bin]]
 name = "veyl-cli-proxy-guard"
 path = "src/bin/veyl-cli-proxy-guard/main.rs"
+required-features = ["guard-bin"]
 
 # Windows 特权服务：LocalSystem 下建 TUN。实现全在 veyl_tun::windows，
 # 这里只有身份注入。其它平台是空壳，但 [[bin]] 声明必须跨平台存在。
 [[bin]]
 name = "veyl-cli-service"
 path = "src/bin/veyl-cli-service/main.rs"
+required-features = ["service-bin"]
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
@@ -62,6 +81,11 @@ base64 = "0.22"
 
 # TUN 接管与提权协议层：与主客户端共用同一份实现。
 veyl-tun = { path = "../../../crates/veyl-tun" }
+
+# `--install` 投放随包规则归档：解压归档并逐项核对 manifest。
+# 与 veyl-tun 已依赖的是同一组 crate，不引入新的版本。
+tar = "0.4"
+zstd = "0.13"
 
 # 代理租约与看门狗的 flock / getuid。
 [target.'cfg(unix)'.dependencies]

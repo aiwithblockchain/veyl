@@ -35,7 +35,8 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
 use windows_sys::Win32::System::Services::SERVICE_RUNNING;
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentThreadId, OpenThread, ResetEvent, WaitForSingleObject, THREAD_TERMINATE,
+    CreateEventW, GetCurrentThreadId, OpenProcess, OpenThread, ResetEvent, WaitForSingleObject,
+    INFINITE, PROCESS_SYNCHRONIZE, THREAD_TERMINATE,
 };
 use windows_sys::Win32::System::IO::{
     CancelIoEx, CancelSynchronousIo, GetOverlappedResult, OVERLAPPED,
@@ -464,11 +465,21 @@ pub fn request_stop() {
 /// `on_reply_failed` 只在 `start` 已经成功、但回复没能在
 /// `TUN_REPLY_DEADLINE_START` 内送达时调用（契约 §1.3「服务端超时要回滚」）。
 /// 调用方负责停掉已经 spawn 的进程——否则会留下一个客户端不知道存在的 TUN。
-pub fn serve<F, G>(log: Arc<ServiceLog>, dispatch: F, on_reply_failed: G) -> Result<(), String>
+///
+/// `on_client_gone` 在 `start` 成功且回复送达后由**进程看门狗线程**调用：
+/// 客户端被强杀时来不及发 `Stop`，服务端必须自己发现并拆隧道（验收 T4）。
+pub fn serve<F, G, H>(
+    log: Arc<ServiceLog>,
+    dispatch: F,
+    on_reply_failed: G,
+    on_client_gone: H,
+) -> Result<(), String>
 where
-    F: Fn(&Request) -> Response,
+    F: Fn(&Request, Option<u32>) -> Response,
     G: Fn(&Request),
+    H: Fn(u32) + Send + Sync + 'static,
 {
+    let on_client_gone: Arc<dyn Fn(u32) + Send + Sync> = Arc::new(on_client_gone);
     let listener = Listener::new(&log)?;
     let pipe = listener.create_pipe()?;
     CURRENT_PIPE.store(pipe.raw() as usize, Ordering::SeqCst);
@@ -512,7 +523,7 @@ where
                     peer.pid, peer.image
                 ));
                 // `peer` 持有客户端进程句柄到会话结束，防止 pid 在验证后被复用。
-                if let Err(error) = session(&pipe, &log, &dispatch, &on_reply_failed, &peer) {
+                if let Err(error) = session(&pipe, &log, &dispatch, &on_reply_failed, &on_client_gone, &peer) {
                     log.warn(format!("连接结束：{error}"));
                 }
             }
@@ -548,10 +559,11 @@ fn session<F, G>(
     log: &ServiceLog,
     dispatch: &F,
     on_reply_failed: &G,
-    _peer: &peer::PeerSession,
+    on_client_gone: &Arc<dyn Fn(u32) + Send + Sync>,
+    peer: &peer::PeerSession,
 ) -> Result<(), String>
 where
-    F: Fn(&Request) -> Response,
+    F: Fn(&Request, Option<u32>) -> Response,
     G: Fn(&Request),
 {
     if STOP.load(Ordering::SeqCst) {
@@ -571,7 +583,7 @@ where
     let dispatched = Instant::now();
     let (request, response) = match ipc::parse_request(&frame) {
         Ok(request) => {
-            let response = dispatch(&request);
+            let response = dispatch(&request, Some(peer.pid));
             (Some(request), response)
         }
         Err(error) => (None, Response::error("bad_request", error)),
@@ -597,8 +609,41 @@ where
         }
     }
 
+    // 客户端被强杀时来不及发 `Stop`：`Start` 成功且回复已送达的连接挂一个
+    // 进程看门狗，客户端进程一退出就由服务端拆隧道（验收 T4）。
+    // 回复没送达的连接已在上面回滚，不重复挂。
+    if succeeded && written.is_ok() && !late {
+        if let Some(Request::Start { .. }) = &request {
+            watch_client(peer.pid, Arc::clone(on_client_gone));
+        }
+    }
+
     written.map_err(|error| format!("写回复失败：{error}"))?;
     Ok(())
+}
+
+/// `Start` 成功后盯住客户端进程：进程退出（含被强杀）时回调 `on_gone`，
+/// 由服务端拆隧道、还原路由。
+///
+/// 句柄在会话线程里**同步**打开：此刻客户端才刚通过 `peer::verify`，进程
+/// 一定还在；拿到句柄后进程对象被钉住，之后 pid 被复用也等不到错的人。
+/// 打不开（客户端已经退出）就立即回调：宁可多拆一次，也不留没人管的隧道。
+fn watch_client(pid: u32, on_gone: Arc<dyn Fn(u32) + Send + Sync>) {
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        on_gone(pid);
+        return;
+    }
+    // HANDLE 是裸指针，`Send` 不成立；与 `flush_reply` 同一手法，转 usize 传。
+    let raw = handle as usize;
+    std::thread::spawn(move || {
+        let handle = raw as HANDLE;
+        let waited = unsafe { WaitForSingleObject(handle, INFINITE) };
+        unsafe { CloseHandle(handle) };
+        if waited == WAIT_OBJECT_0 {
+            on_gone(pid);
+        }
+    });
 }
 
 /// 等客户端把回复从管道里读走。

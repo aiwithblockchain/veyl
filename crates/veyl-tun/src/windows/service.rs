@@ -122,10 +122,12 @@ fn run_console() {
 
     let dispatch = server.clone();
     let rollback = server.clone();
+    let watcher = server.clone();
     match pipe::serve(
         log.clone(),
-        move |request| dispatch.dispatch(request),
+        move |request, client_pid| dispatch.dispatch(request, client_pid),
         move |request| rollback.abort_started(request),
+        move |client_pid| watcher.stop_for_client(client_pid),
     ) {
         Ok(()) => {
             server.shutdown();
@@ -275,10 +277,12 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     // 不降级、不换名字——换名字等于把「先到先得」的窗口留给攻击者。
     let dispatch = server.clone();
     let rollback = server.clone();
+    let watcher = server.clone();
     match pipe::serve(
         log.clone(),
-        move |request| dispatch.dispatch(request),
+        move |request, client_pid| dispatch.dispatch(request, client_pid),
         move |request| rollback.abort_started(request),
+        move |client_pid| watcher.stop_for_client(client_pid),
     ) {
         Ok(()) => {
             // STOP / SHUTDOWN 之后由这里收掉 sing-box；子进程不会随服务退出自动结束。

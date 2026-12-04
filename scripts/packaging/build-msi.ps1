@@ -1,4 +1,4 @@
-# 用法：
+﻿# 用法：
 #   pwsh scripts/packaging/build-msi.ps1           只构建未签名 NSIS 安装包
 #   pwsh scripts/packaging/build-msi.ps1 -Sign     构建并签名（没有凭据直接失败）
 #
