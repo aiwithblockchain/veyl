@@ -93,7 +93,7 @@ impl std::error::Error for SeedTrialExpired {}
 pub const SEED_TRIAL_EXPIRED_MESSAGE: &str =
     "试用节点已过期，不再更新。换用自己的节点，或新建一台服务器。";
 
-/// 六条种子写入路径共用的判定（`docs/design/trial-seed-expiry.md` §3.5）。
+/// 六条种子写入路径共用的判定（`docs/design/nodes/design.md`「免费节点」）。
 ///
 /// 只有 `Expired` 返回 `Err`；读状态失败按「未过期」放行并记 warn——
 /// 闸门是防续期，不是安全边界，不能因为数据库暂时读不出来拦住正常用户。

@@ -524,7 +524,7 @@ fn install(start: bool, log: &InstallLog) -> i32 {
     log::debug!("install: ACL 完成");
     println!("完成");
 
-    // 哈希钉住（`docs/windows-channel-auth-hash.md` §3.3）：把 sidecar 同目录
+    // 哈希钉住（`docs/design/platform-runtime/design.md`「Windows TUN」）：把 sidecar 同目录
     // 客户端 `veyl-cli.exe` 的 SHA-256 写进受保护的 `state/client.sha256`。之后
     // 服务端只接受字节与钉住值一致的客户端。失败即中止：服务起来了却谁都
     // 连不上，不如保持安装失败、让界面重试。

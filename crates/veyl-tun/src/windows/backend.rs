@@ -35,7 +35,7 @@ impl TunBackend for WinPipeBackend {
     }
 
     /// **不安装、不提权、不弹窗。** 服务未装或未运行时明确返回 `helper_missing`；
-    /// 安装归 W5 的提权安装器（`docs/windows-tun.md` §3.2），应用里静默安装
+    /// 安装归 W5 的提权安装器（`docs/design/platform-runtime/design.md`「Windows TUN」），应用里静默安装
     /// 既做不到（普通用户建不了服务），也不该做。
     fn ensure_available(&self) -> Result<HelperStatus, TunError> {
         let status = self.availability()?;

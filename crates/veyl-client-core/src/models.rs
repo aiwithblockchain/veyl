@@ -1,6 +1,6 @@
 //! 订阅拉取共用的最小模型。
 //!
-//! 规则见 `client/docs/client-apps-technical.md` §6.2 与 `client/docs/ios-technical.md` §9。
+//! 规则见 `docs/design/client-apps/design.md`「订阅拉取」。
 //! 失败原因用固定枚举表达，不携带服务端响应体、URL 或令牌——这些内容一旦进入
 //! 日志或被持久化，就可能把凭据带出去（PC 评审 B6）。
 

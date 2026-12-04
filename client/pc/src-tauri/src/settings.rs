@@ -2,8 +2,8 @@
 //!
 //! 日志不在这里。应用自 2026-12-03 起不提供查看日志的界面——设置页的日志视图与
 //! 连接失败处的「查看日志」入口都已去掉，日志只写盘。要看就直接开文件：macOS 的位置
-//! 见 `docs/macos-verification.md` 开头那张表，Windows 的见
-//! `docs/windows-verification.md` 的「记录」一节。
+//! 见 `client/pc/docs/macos-verification.md` 开头那张表，Windows 的见
+//! `client/pc/docs/windows-verification.md` 的「记录」一节。
 //!
 //! 这里刻意不写章节号：这一轮交接里已经三次指向了不存在的东西（验收清单的行号、
 //! 「开头那张表」、某个 § 号），共同点都是引用了**会整行增删的清单**里的位置。

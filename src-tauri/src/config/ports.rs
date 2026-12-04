@@ -5,7 +5,7 @@ use rand::Rng;
 
 use crate::runtime::{RuntimeError, RuntimeResult};
 
-/// 用户设置里本地代理端口的默认值（`docs/design/port-stability.md` §2）。
+/// 用户设置里本地代理端口的默认值（`docs/design/settings/design.md`「连接分区」）。
 pub const DEFAULT_PROXY_PORT: u16 = 7890;
 /// 用户设置的端口被占用时，依次顺延的相邻端口。
 pub const FALLBACK_PROXY_PORTS: std::ops::RangeInclusive<u16> = 7890..=7899;

@@ -1,4 +1,4 @@
-//! 问题报告的脱敏（`docs/design/issue-report.md` §6 / §6.1）。
+//! 问题报告的脱敏（`docs/design/settings/design.md`「高级分区」）。
 //!
 //! 处理顺序固定：**整值替换（节点地址 / 节点名 / 配置名）→ `logging::mask_secrets`
 //! → 模式规则（IP、域名、URL、邮箱、手机号、家目录）**。顺序反了，`mask_secrets`

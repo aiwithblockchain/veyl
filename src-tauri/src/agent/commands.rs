@@ -2569,7 +2569,7 @@ pub async fn node_create(
         .map_err(error_value)
 }
 
-/// 仅 UI：编辑自定义节点（`url` 只改名称，`manual` 可改连接参数）。见 `docs/design/node-edit.md`。
+/// 仅 UI：编辑自定义节点（`url` 只改名称，`manual` 可改连接参数）。见 `docs/design/nodes/design.md`「编辑、移除与墓碑」。
 #[tauri::command]
 pub async fn node_update(
     state: State<'_, Arc<AppState>>,

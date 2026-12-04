@@ -142,7 +142,7 @@ pub fn resolve_quit_decision(action: &str) -> Option<bool> {
     Some(quit_prompt().decide(decision))
 }
 
-/// 退出请求的来源，决定是否需要先问一次（`docs/design/quit-dialog.md` §0）。
+/// 退出请求的来源，决定是否需要先问一次（`docs/design/config-connection/design.md`「恢复、重置与退出」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitRoute {
     /// 应用菜单「退出 Veyl」/ Cmd+Q：用户主动要离开窗口，任何时候都问一次。
@@ -1132,7 +1132,7 @@ mod tests {
     use super::*;
 
     /// 菜单「退出 Veyl」/ Cmd+Q 是用户主动离开窗口，任何时候都弹窗
-    /// （2026-11-17 产品决定，`docs/design/quit-dialog.md` §0）。
+    /// （2026-11-17 产品决定，`docs/design/config-connection/design.md`「恢复、重置与退出」）。
     #[test]
     fn menu_quit_always_asks() {
         assert!(QuitRoute::Menu.asks_before_quitting());

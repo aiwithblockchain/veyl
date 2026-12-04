@@ -738,7 +738,7 @@ mod macos {
     use std::ffi::{c_char, c_void, CString};
     use std::path::Path;
 
-    /// 授权对话框正文，`docs/design/helper-update.md` §4.3.1 定稿。
+    /// 授权对话框正文，`docs/design/platform-runtime/design.md`「后台组件更新与看门狗」定稿。
     /// 标题从 Monterey 起固定是 "osascript"（经 osascript 调用的已知限制），
     /// 所以身份说明和「哪些功能不受影响」必须写在正文里。
     pub(super) const ADMIN_PROMPT: &str = "Veyl 更新后台组件，它负责让「全部流量」走 VPN。不是新权限，只用于这个功能，这次之后不再需要手动授权；代理模式不需要授权。";

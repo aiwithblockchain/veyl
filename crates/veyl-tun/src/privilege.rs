@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-/// 错误码，与 `docs/tun-mode.md` §8 对齐。
+/// 错误码，与 `docs/design/platform-runtime/design.md`「失败路径」对齐。
 pub const ERR_HELPER_MISSING: &str = "helper_missing";
 pub const ERR_HELPER_INSTALL_FAILED: &str = "helper_install_failed";
 pub const ERR_TUN_DENIED: &str = "tun_denied";
@@ -57,7 +57,7 @@ impl PrivilegeError {
         self
     }
 
-    /// 权限类失败**不是**网络故障（`docs/tun-mode.md` §8）。
+    /// 权限类失败**不是**网络故障（`docs/design/platform-runtime/design.md`「失败路径」）。
     pub fn is_permission_problem(&self) -> bool {
         matches!(
             self.code,

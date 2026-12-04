@@ -1,6 +1,6 @@
 //! 把服务端下发的 sing-box 配置装配成 veyl-cli 自己的运行时配置。
 //!
-//! 规则见 `client/docs/client-apps-technical.md` §3.2：**只改必须改的三处**
+//! 规则见 `docs/design/client-apps/design.md`「配置装配」：**只改必须改的三处**
 //! （`inbounds`、`experimental`、`log`），其余字段原样保留——服务端模板已经过
 //! 真机验收（TUN、DNS、规则顺序都踩过坑），自己重拼会丢掉那些结论。
 //!

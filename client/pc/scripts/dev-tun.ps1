@@ -13,7 +13,7 @@
 #       强制重装服务并重新钉住客户端哈希
 #
 # 为什么需要它：client/pc 的 TUN 走「LocalSystem 服务 + 命名管道」，服务端按
-# 安装时钉住的客户端 SHA-256 放行（docs/windows-channel-auth-hash.md）。每次
+# 安装时钉住的客户端 SHA-256 放行（docs/design/platform-runtime/design.md「Windows TUN」）。每次
 # 重建 veyl-cli.exe 后都要重新 --install 钉一次；本脚本把构建、装服务与启动
 # 串起来，服务与 pin 都已是最新时不弹 UAC。
 #

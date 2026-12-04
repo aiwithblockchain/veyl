@@ -73,7 +73,7 @@ npm run deploy
 - Release 三个资产 `curl -L` 均返回 200。
 - 官网 `https://veyl.dessage.xyz/` 与 `/en/`：Windows 项显示 `v<version>`、zip 可下载、
   页面 SHA-256 与 `SHA256SUMS.txt` 中 zip 的值一致。
-- 安装与卸载验证按 `docs/windows-handover.md` §9 执行。
+- 安装与卸载验证按 `docs/design/platform-runtime/design.md`「Windows TUN」执行。
 
 ## 注意
 

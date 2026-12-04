@@ -254,7 +254,7 @@ fn file_sha256_hex(path: &Path) -> std::io::Result<String> {
     file_sha256(path).map(|digest| hex::encode(digest))
 }
 
-/// 客户端钉住是否过期（`docs/windows-channel-auth-hash.md` §3.5）：
+/// 客户端钉住是否过期（`docs/design/platform-runtime/design.md`「Windows TUN」）：
 /// `state/client.sha256` 缺失/格式错，或与当前客户端镜像的 SHA-256 不同。
 ///
 /// 这个命令由非提权 App 调用；`state` 目录对 Users 只读，读取应成功。

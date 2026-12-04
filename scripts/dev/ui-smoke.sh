@@ -66,7 +66,7 @@ DEV_OUTPUT="$LOG_DIR/.smoke-dev-output"
 START_EPOCH=$(date +%s)
 SMOKE_PGID=""
 
-# 只收自己拉起来的进程组（见 docs/build-and-release.md §5.4）：
+# 只收自己拉起来的进程组（见 docs/design/platform-runtime/design.md「构建与发布」）：
 # 不用 pkill 按模式匹配，避免杀掉同机其它 Tauri 项目的 dev 进程。
 cleanup() {
   echo "清理进程…"

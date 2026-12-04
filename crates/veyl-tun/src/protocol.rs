@@ -167,7 +167,7 @@ pub fn runtime_sha256() -> Option<&'static str> {
 ///
 /// 但它不是「来源可信」的证明——哈希是从归档本身算出来的，构建期就被换掉的话验不出来。
 /// 真正的信任根是签名封存 bundle，以及 SMAppService 启动 helper 时对 helper 的验签
-/// （见 `docs/tun-privilege.md`）。
+/// （见 `docs/design/platform-runtime/design.md`「组件与信任边界」）。
 ///
 /// 它的作用是让 helper 不必从包里读 manifest 再自证：先认这个值，再认归档里的清单。
 #[cfg(unix)]
