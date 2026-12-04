@@ -338,7 +338,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 133 | `node_refresh_settings_set` | `{ serversEnabled?, seedEnabled?, subscriptionsEnabled? }` | `NodeRefreshSettings` | **2.101.0 新增（仅 UI）**；部分更新，只写传了的开关；非布尔 → `INVALID_ARGUMENT / invalid_value`，写库失败 → `INTERNAL`；不写间隔、不发事件（§7.41） |
 | 134 | `tun_helper_prepare` | `{}` | `{ registration }` | **2.108.0 新增（仅 UI）**；切到 Tun 模式时提前注册后台助手，只补「注册」，不打开系统设置；`registration` 取值同 `tun_helper_info.registration`（2.106.0），`NotRegistered` / `NotFound` 时注册一次并重读状态，失败只记日志（§7.8.5） |
 | 135 | `helper_guide_cancel` | `{ requestId }` | `{ ok: true }` | **2.114.0 新增（仅 UI）**；结束一次 AI 工具发起的后台助手授权等待；幂等，未知 / 重复取消都成功；只置取消标记，不改助手状态（§7.42） |
-| 136 | `tun_service_status` | `{}` | `{ installed, running, stale }` | **2.118.0 新增（仅 UI）**；Windows 后台服务状态：`installed` 已注册、`running` 正在运行、`stale` 服务二进制与随包 sidecar 不同或客户端哈希钉住过期；macOS / 其它平台恒为 `{ installed: true, running: true, stale: false }`，界面只在 Windows 分支读；SCM 查询失败 → `INTERNAL`（§7.43） |
+| 136 | `tun_service_status` | `{}` | `{ installed, running, stale }` | **2.118.0 新增（仅 UI）**；Windows 后台服务状态：`installed` 已注册、`running` 正在运行、`stale` 服务二进制与随包 sidecar 不同或客户端哈希钉住过期；macOS / 其它平台恒为 `{ installed: true, running: true, stale: false }`，界面只在 Windows 分支读；服务不存在、SCM 或服务打不开按未安装返回，只有状态查询失败 → `INTERNAL`（§7.43） |
 | 137 | `install_tun_service` | `{}` | `{ ok, installed, running, exitCode }` | **2.118.0 新增（仅 UI）**；UAC 提权安装 / 更新 Windows 后台服务，拉起后最长等 10 分钟；非 Windows → `unsupported`；并发安装 → `install_in_progress`；找不到服务二进制 → `service_binary_not_found`；用户拒绝 UAC → `cancelled`；超时 → `install_timeout`（§7.43） |
 | 138 | `os_platform` | `{}` | `"macos" \| "windows" \| "other"` | **2.118.0 新增（仅 UI）**；编译目标平台，界面据此决定是否走 Windows 服务链路；只认 `macos` / `windows`，其余按 `other`（§7.43） |
 
@@ -2955,9 +2955,9 @@ Windows 的 TUN 后端是一个常驻 Windows 服务（`veyl-service.exe`），�
 | 项 | 规则 |
 |---|---|
 | `os_platform` | 返回编译目标：`macos` / `windows` / `other`；界面只认前两个，其余按 `other` 处理，不进入 Windows 服务链路 |
-| `tun_service_status` | 只读查询 SCM：`installed` 服务已注册、`running` 服务正在运行、`stale` 已安装且（安装目录的服务二进制与随包 sidecar 不同，或 `client.sha256` 钉住与当前客户端镜像不符）。macOS / 其它平台不进 SCM，恒返回 `{ installed: true, running: true, stale: false }`；查询 SCM 出错 → `INTERNAL` |
-| `install_tun_service` | 同步命令，内部放到阻塞线程：`ShellExecuteExW(runas)` 拉起服务二进制 `--install`，等进程退出（上限 10 分钟），结束后重新查一次状态。返回 `{ ok, installed, running, exitCode }`，`ok = 退出码为 0`，状态以查询结果为准 |
-| `install_tun_service` 错误 | `unsupported`（非 Windows）、`install_in_progress`（进程内互斥）、`service_binary_not_found`（随包与已安装目录都找不到 `veyl-service.exe`，错误串不含路径）、`cancelled`（用户拒绝 UAC）、`install_failed`（拉起安装程序失败，带 Win32 码）、`install_timeout`（10 分钟未结束）、`INTERNAL`（等待 / 读退出码 / SCM 查询失败）。错误形状 `{ code, message }`；`tun_helper_info.readiness` 的 Windows 分支与它共用结论 |
+| `tun_service_status` | 只读查询 SCM：`installed` 服务已注册、`running` 服务正在运行、`stale` 已安装且（安装目录的服务二进制与随包 sidecar 不同，或 `client.sha256` 钉住与当前客户端镜像不符；钉住文件缺失或格式错也算 stale）。macOS / 其它平台不进 SCM，恒返回 `{ installed: true, running: true, stale: false }`。服务不存在、`OpenSCManager` 或 `OpenService` 失败都按未安装返回 `{ installed: false, running: false, stale: false }`；只有 `QueryServiceStatusEx` 失败 → `INTERNAL` |
+| `install_tun_service` | 异步命令；安装与等待放进阻塞线程（`spawn_blocking`）：`ShellExecuteExW(runas)` 拉起服务二进制 `--install`，等进程退出（上限 10 分钟），结束后重新查一次状态。返回 `{ ok, installed, running, exitCode }`，`ok = 退出码为 0`，状态以查询结果为准 |
+| `install_tun_service` 错误 | `unsupported`（非 Windows）、`install_in_progress`（进程内互斥）、`service_binary_not_found`（随包与已安装目录都找不到 `veyl-service.exe`，错误串不含路径）、`cancelled`（用户拒绝 UAC）、`install_failed`（拉起安装程序失败，带 Win32 码）、`install_timeout`（10 分钟未结束）、`INTERNAL`（等进程 / 读退出码 / 查状态 / 安装任务失败）。错误形状 `{ code, message }`；`tun_helper_info.readiness` 的 Windows 分支与它共用结论 |
 | 不做 | 不代用户确认 UAC；服务名与安装目录只进本地日志，不进界面错误串 |
 
 ---
