@@ -480,8 +480,11 @@ impl Tunnel {
         let _ = self.reconcile_locked().await;
         match self.snapshot().state {
             ConnectionState::Idle => return Ok(self.snapshot()),
-            // Failed 说明宿主已经不在运行；跳过 stop，直接回 idle。
+            // Failed 不再等于「宿主已经不在运行」：Android 的 always-on 恢复失败会刻意保留
+            // 前台服务与通知（VeylVpnService.keepServiceOnFailure），不 stop 就会残留服务/VPN。
+            // best-effort 收尾，失败或超时都不阻塞回到 idle。
             ConnectionState::Failed => {
+                let _ = self.stop_host().await;
                 return Ok(self.transition(ConnectionState::Idle, clear_connection));
             }
             ConnectionState::Disconnecting => return Err(TunnelError::InvalidState),
@@ -1253,7 +1256,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disconnect_from_failed_skips_stop() {
+    async fn disconnect_from_failed_stops_the_host() {
         let (host, _events, tunnel) = setup(vec![Err(TunnelError::StartFailed)]);
         tunnel
             .connect("p1", Some("node-a"), "{}".into())
@@ -1262,7 +1265,22 @@ mod tests {
 
         let snapshot = tunnel.disconnect().await.unwrap();
         assert_eq!(snapshot.state, ConnectionState::Idle);
-        assert_eq!(host.stops.load(Ordering::SeqCst), 0);
+        // Failed 不等于宿主已停：Android 的 always-on 失败会保留服务，必须补一次 stop。
+        assert_eq!(host.stops.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn disconnect_from_failed_ignores_stop_errors() {
+        let (host, _events, tunnel) = setup(vec![Err(TunnelError::StartFailed)]);
+        tunnel
+            .connect("p1", Some("node-a"), "{}".into())
+            .await
+            .unwrap_err();
+        *host.stop_result.lock().unwrap() = Err(TunnelError::StopFailed);
+
+        let snapshot = tunnel.disconnect().await.unwrap();
+        assert_eq!(snapshot.state, ConnectionState::Idle);
+        assert_eq!(host.stops.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
