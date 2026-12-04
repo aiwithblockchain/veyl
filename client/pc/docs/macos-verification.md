@@ -122,7 +122,7 @@
 | H4 | 可分发包 | 需要 Developer ID Application 证书 + `VEYL_CLI_NOTARY_PROFILE`（公证）。**本机两样都有**（Team `2XYK8RBB6M`），`release-dmg.sh` 默认就会挑 Developer ID，可出可分发包 | ✅ 已验证（2026-12-04，1.0.5：universal App、两个分架构 App 与 DMG 共 4 次公证全部 `Accepted`；DMG 85 MB，sha256 `cf102405…`，`spctl` 报 `Notarized Developer ID`，`stapler validate` 通过） |
 | H5 | 自动更新包（分架构） | `build/updater/veyl-cli_<版本>_{aarch64,x64}.app.tar.gz` + 同名 `.sig`：tar 顶层恰为 `veyl-cli.app`、无 `._*`；aarch64 包三个 Mach-O 全 arm64、x64 包全 x86_64；runtime/规则/三个 plist 齐全、无 `veyl-cli-service`；`.sig` 以 `dW50` 开头、key id 与 `tauri.conf.json` 公钥一致，对**最终 tar 字节** Ed25519 验签通过；解包 App 的 codesign / stapler / spctl 均通过 | ✅ 已验证（2026-12-04，1.0.5：aarch64 68 MB sha256 `80e1a19b…`、x64 69 MB sha256 `0f38e46c…`；两个签名均 `Signature Verified Successfully`） |
 | H6 | 参数语义 | `--current-arch` 只出本机架构；`--skip-updater` 不调用 `veyl_updater_key_load`（不读更新器私钥）、只出 DMG；`--skip-notarize` 跳过 App/更新包/DMG 公证并打印「不可分发」警告 | ✅ 已验证（2026-12-04：`--skip-updater --skip-notarize --current-arch` 跑通，`TEST_EXIT=0`；日志显示只构建 aarch64、未加载更新器私钥、无更新包、有警告） |
-| H7 | 构建锁 | `release-dmg.sh` 在构建与更新包阶段持锁，DMG 公证前释放；与 `dev.sh` 共用同一把锁，锁被占用时快速失败 | ✅ 静态核对（2026-12-04：acquire 在所有构建之前、release 在 DMG 公证之前，两者都用 `scripts/lib/build-lock.sh`）；未做并发实测 |
+| H7 | 构建锁 | `release-dmg.sh` 在构建与更新包阶段持锁，DMG 公证前释放；与 `dev.sh` 共用同一把锁，锁被占用时快速失败 | ✅ 已验证（2026-12-04：持锁时 `dev.sh --no-open` 0 秒内以 rc=1 退出，未进 cargo、未启动 App；死 PID 残留锁可接管；acquire 在所有构建之前、release 在 DMG 公证之前） |
 
 > **公证后取票**：notarytool 返回 `Accepted` 后，票在 CloudKit 上仍可能暂时查不到，`stapler staple` 会报 `-1005` 或 `response is inconsistent`。脚本现在每 15 秒轮询、默认最多等 10 分钟（`VEYL_CLI_STAPLE_TIMEOUT` 可调），不要看到 `-1005` 就整包重来。
 

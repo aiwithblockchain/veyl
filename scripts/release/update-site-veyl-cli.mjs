@@ -64,6 +64,7 @@ function platformCard(downloadLabel, ariaLabel) {
   const href = `${RELEASES}/download/veyl-cli-v${version}/${zipFile}`;
   return (
     `        <div class="platform" role="listitem"><span class="platform__name">Windows</span>` +
+    `<span class="platform__state">v${version} · Windows 10/11 · x64</span>` +
     `<a class="platform__dl" href="${href}" aria-label="${ariaLabel}">` +
     `${downloadLabel} <span class="platform__dl-ver">v${version}</span> ` +
     `<span class="arrow" aria-hidden="true">↗</span></a></div>`
