@@ -91,12 +91,16 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
         }
         if (consent != null) {
             pendingStartArgs = args
+            // 系统弹窗期间就要进 connecting/requesting_permission，让 UI 能显示「等待系统授权」；
+            // consent 为 null 时不推这一跳，直接进 STARTING_SERVICE。
+            TunnelRuntime.requestPermission(args.profileId)
             // core 经 spawn_blocking 调进来，授权必须在 UI 线程发起。
             activity.runOnUiThread {
                 try {
                     startActivityForResult(invoke, consent, "onTunnelPermissionResult")
                 } catch (t: Throwable) {
                     Log.e(TAG, "launch vpn consent failed", t)
+                    TunnelRuntime.permissionAborted("拉起授权弹窗失败：${t.message}")
                     invoke.reject("拉起 VPN 授权失败：${t.message}", "TUNNEL_START_FAILED")
                 }
             }
@@ -110,10 +114,12 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
         val args = pendingStartArgs
         pendingStartArgs = null
         if (result.resultCode != Activity.RESULT_OK) {
+            TunnelRuntime.permissionAborted("VPN 授权被拒绝")
             invoke.reject("VPN 授权被拒绝", "VPN_PERMISSION_DENIED")
             return
         }
         if (args == null) {
+            TunnelRuntime.permissionAborted("启动参数丢失")
             invoke.reject("启动参数丢失", "TUNNEL_START_FAILED")
             return
         }
@@ -283,6 +289,8 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun beginTunnelStart(invoke: Invoke, args: TunnelStartArgs) {
         val context = activity.applicationContext
+        // 先在状态机侧收敛：requesting_permission 还挂着时，VpnService 的守卫会拒绝启动。
+        TunnelRuntime.permissionGranted()
         // 启动前的基线：Service 的 prepareStart 还没跑，当前可能还是上一次的 FAILED。
         val baseline = TunnelRuntime.status.updatedAt
         try {

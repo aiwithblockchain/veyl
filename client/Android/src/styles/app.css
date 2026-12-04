@@ -1,7 +1,7 @@
 /*
  * Android 全局样式与外壳。
- * 主页 hero、配置/节点抽屉、导入对话框在 A1-5～A1-7 单独实现，
- * 这里只放会被复用的基础件（顶栏、卡片、按钮、表单、列表行）。
+ * hero 在 A1-5 已实现；配置/节点抽屉、导入对话框在 A1-6～A1-7 单独实现。
+ * 这里放外壳与会被复用的基础件（顶栏、卡片、按钮、表单、列表行）。
  */
 
 *,
@@ -78,6 +78,7 @@ button:disabled {
 }
 
 .topbar__lead {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: var(--space-1);
@@ -86,13 +87,18 @@ button:disabled {
 }
 
 .topbar__brand {
+  max-width: 100%;
+  overflow: hidden;
   font-size: var(--text-title-lg);
   font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topbar__titles {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -100,9 +106,13 @@ button:disabled {
 }
 
 .topbar__title {
+  max-width: 100%;
+  overflow: hidden;
   font-size: var(--text-title-lg);
   font-weight: 600;
   line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topbar__subtitle {
@@ -117,6 +127,31 @@ button:disabled {
 .topbar__spacer {
   width: var(--touch-min);
   height: var(--touch-min);
+}
+
+.topbar__config {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--touch-min);
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: inherit;
+  text-align: left;
+}
+
+.topbar__config:active {
+  background: var(--pressed);
+}
+
+.topbar .icon-button {
+  flex: 0 0 auto;
 }
 
 /* ---------- 页面 ---------- */
@@ -167,6 +202,186 @@ button:disabled {
   border-radius: var(--r-md);
 }
 
+/* ---------- Hero ---------- */
+
+.hero {
+  gap: var(--space-4);
+}
+
+.hero__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.hero__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.hero__dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--ink-4);
+}
+
+.hero__dot.is-ok {
+  background: var(--green);
+}
+
+.hero__dot.is-working {
+  background: var(--amber);
+}
+
+.hero__dot.is-failed {
+  background: var(--red);
+}
+
+.hero__label {
+  font-size: var(--text-headline);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.hero__timer {
+  flex: 0 0 auto;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-display);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.hero__note {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-body-sm);
+  line-height: 1.6;
+}
+
+/* ---------- 分段控件 ---------- */
+
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  background: var(--paper);
+  border: 1px solid var(--hair-strong);
+  border-radius: 999px;
+}
+
+.segmented__item {
+  min-height: var(--touch-min);
+  padding: 0 var(--space-4);
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  color: var(--ink-3);
+  font-size: var(--text-label);
+  font-weight: 500;
+}
+
+.segmented__item.is-active {
+  background: var(--ink);
+  color: var(--canvas);
+}
+
+/* ---------- 错误 ---------- */
+
+.error-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  border-left: 3px solid var(--red);
+  border-radius: var(--r-sm);
+}
+
+.error-note__title {
+  margin: 0;
+  color: var(--red);
+  font-size: var(--text-label);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.error-note__text {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--text-body-sm);
+  line-height: 1.6;
+}
+
+.error-note__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+/* ---------- 节点卡 ---------- */
+
+.node-card__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.node-card__label {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-size: var(--text-label-sm);
+}
+
+.node-card__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-title);
+  font-weight: 600;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-card__latency {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  background: var(--pressed);
+  border-radius: 999px;
+  color: var(--ink-3);
+  font-size: var(--text-label-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.node-card__latency.is-ok {
+  color: var(--green);
+}
+
+.node-card__latency.is-bad {
+  color: var(--red);
+}
+
+.node-card__action {
+  align-self: flex-start;
+}
+
+/* ---------- 空态 ---------- */
+
+.empty {
+  gap: var(--space-4);
+}
+
 /* ---------- 按钮 ---------- */
 
 .btn {
@@ -199,6 +414,11 @@ button:disabled {
   width: 100%;
 }
 
+/* 主操作放大到 56dp；放在 .btn 之后，靠源码顺序覆盖 48dp。 */
+.hero__primary {
+  min-height: var(--hero-primary-height);
+}
+
 .btn:active:not(:disabled) {
   transform: translateY(1px);
 }
@@ -209,6 +429,22 @@ button:disabled {
 
 .btn--ghost:active:not(:disabled) {
   background: var(--pressed);
+}
+
+.btn__spinner {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: btn-spin 800ms linear infinite;
+}
+
+@keyframes btn-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* ---------- 图标按钮 ---------- */

@@ -210,6 +210,58 @@ object TunnelRuntime {
     }
 
     /**
+     * 拉起系统 VPN 授权弹窗前调用：进入 connecting/requesting_permission，让 UI 显示
+     * 「等待系统授权」。复用进程级启动看门狗——弹窗被系统吞掉或 Activity 重建时，
+     * 55 s 后由 [abortWithError] 收敛到 FAILED，而不是永远停在 CONNECTING。
+     */
+    @Synchronized
+    fun requestPermission(profileId: String?) {
+        Log.i(TAG, "requesting VPN permission, profile=$profileId")
+        machine.connecting(TunnelSubstate.REQUESTING_PERMISSION, profileId)
+        armStartTimeout()
+    }
+
+    /**
+     * 授权被取消（用户拒绝 / 启动参数丢失 / 拉起弹窗失败）时收敛回 IDLE。
+     * 只在仍处于「等待授权」时生效；看门狗已置 FAILED 时不覆盖，保留超时错误。
+     */
+    @Synchronized
+    fun permissionAborted(reason: String) {
+        val current = machine.status
+        if (current.state == ConnectionState.CONNECTING &&
+            current.substate == TunnelSubstate.REQUESTING_PERMISSION
+        ) {
+            cancelStartTimeout()
+            machine.idle()
+            Log.i(TAG, "permission aborted: $reason")
+        } else {
+            Log.i(
+                TAG,
+                "permission abort ignored in state=${current.state}/${current.substate?.wire}: $reason",
+            )
+        }
+    }
+
+    /**
+     * 授权通过、即将拉起 VpnService 时调用：把 requesting_permission 收敛回 IDLE。
+     *
+     * 必须先行，否则 VeylVpnService.startTunnel 的「连接中」守卫会看到 CONNECTING 直接返回，
+     * prepareStart 永远不执行，全新安装/撤销权限后的首次连接必失败。
+     * 看门狗已置 FAILED 时是 no-op：服务守卫对 FAILED 放行，prepareStart 会重置后正常起。
+     */
+    @Synchronized
+    fun permissionGranted() {
+        val current = machine.status
+        if (current.state == ConnectionState.CONNECTING &&
+            current.substate == TunnelSubstate.REQUESTING_PERMISSION
+        ) {
+            cancelStartTimeout()
+            machine.idle()
+            Log.i(TAG, "permission granted, hand over to VpnService")
+        }
+    }
+
+    /**
      * 强制失败收尾（启动/停止超时、系统撤销）。关闭 server 与 TUN 后把状态置 FAILED，
      * 不经过 IDLE，好让 UI 看到原因。
      *

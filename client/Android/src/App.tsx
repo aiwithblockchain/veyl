@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
+import { HomePage } from "./components/HomePage";
+import type { PrimaryAction } from "./components/HeroCard";
+import { TopBar } from "./components/TopBar";
+import { useConnection } from "./api/useConnection";
+import { useProfiles } from "./api/useProfiles";
+import { zh } from "./i18n/zh";
+import type { TrafficScope } from "./types";
+
 type Route = "home" | "settings";
 
 type PingState = { ok: boolean; text: string };
@@ -16,6 +24,27 @@ export default function App() {
   const [route, setRoute] = useState<Route>(() => routeFromHistory());
   const [ping, setPing] = useState<PingState | null>(null);
   const [tunnel, setTunnel] = useState<PingState | null>(null);
+  const [scope, setScope] = useState<TrafficScope>("smart");
+
+  const profilesState = useProfiles();
+  const activeProfile =
+    profilesState.profiles.find(
+      (profile) => profile.id === profilesState.activeId,
+    ) ?? null;
+
+  const reloadProfiles = useCallback(() => {
+    void profilesState.reload();
+  }, [profilesState.reload]);
+  const ignoreNotice = useCallback(() => {}, []);
+  const conn = useConnection(activeProfile, {
+    onProfilesChanged: reloadProfiles,
+    onNotice: ignoreNotice,
+  });
+
+  // 分段控件目前只记本机偏好；持久化到 profile 需要后端命令（A1-9 接）。
+  useEffect(() => {
+    setScope(activeProfile?.traffic_scope ?? "smart");
+  }, [activeProfile?.id, activeProfile?.traffic_scope]);
 
   // 浏览器用 history 模拟 Android 返回键；真机由 Kotlin 转发返回事件（A1 后续接入）。
   useEffect(() => {
@@ -36,6 +65,22 @@ export default function App() {
       return;
     }
     setRoute("home");
+  }, []);
+
+  const openConfig = useCallback(() => {
+    // 配置抽屉在 A1-6 接入。
+  }, []);
+
+  const openNodes = useCallback(() => {
+    // 节点抽屉在 A1-7 接入。
+  }, []);
+
+  const importProfile = useCallback(() => {
+    // 导入对话框在 A1-6 接入。
+  }, []);
+
+  const handleScopeChange = useCallback((next: TrafficScope) => {
+    setScope(next);
   }, []);
 
   const handlePing = useCallback(async () => {
@@ -81,31 +126,99 @@ export default function App() {
     }
   }, []);
 
+  const primary: PrimaryAction | null = (() => {
+    if (!activeProfile) return null;
+    if (conn.statusLoading) {
+      return {
+        label: zh.common.connectionLoading,
+        onClick: () => {},
+        disabled: true,
+      };
+    }
+    if (conn.switching) {
+      return {
+        label: zh.status.switching,
+        onClick: () => {},
+        disabled: true,
+      };
+    }
+    switch (conn.connection.state) {
+      case "connected":
+        return {
+          label: zh.android.disconnect,
+          onClick: () => {
+            void conn.disconnect();
+          },
+          disabled: profilesState.busy,
+        };
+      case "connecting":
+        return {
+          label: zh.status.connecting,
+          onClick: () => {},
+          disabled: true,
+        };
+      case "disconnecting":
+        return {
+          label: zh.status.disconnecting,
+          onClick: () => {},
+          disabled: true,
+        };
+      case "failed":
+        return {
+          label: zh.android.retry,
+          onClick: () => {
+            void conn.connect(activeProfile.id);
+          },
+          disabled: profilesState.busy || activeProfile.node_count === 0,
+        };
+      default:
+        return {
+          label: zh.android.connect,
+          onClick: () => {
+            void conn.connect(activeProfile.id);
+          },
+          disabled: profilesState.busy || activeProfile.node_count === 0,
+        };
+    }
+  })();
+
   return (
     <div className="app" data-route={route}>
       {route === "home" ? (
         <>
-          <TopBar subtitle="还没有配置" onOpenSettings={openSettings} />
-          <main className="screen">
-            <section className="card">
-              <p className="eyebrow">A1-4 · UI 基础</p>
-              <h1 className="screen__title">界面骨架已就绪</h1>
-              <p className="screen__body">
-                顶栏、导航与基础样式已接好；主页 hero、配置与节点抽屉在
-                A1-5～A1-7 接入。
-              </p>
-            </section>
-          </main>
+          <TopBar
+            configName={activeProfile?.name}
+            loading={profilesState.loading && !activeProfile}
+            onOpenConfig={openConfig}
+            onOpenSettings={openSettings}
+          />
+          <HomePage
+            profile={activeProfile}
+            profilesLoading={profilesState.loading}
+            loadError={profilesState.loadError}
+            connection={conn.connection}
+            statusLoading={conn.statusLoading}
+            switching={conn.switching}
+            requestError={conn.requestError}
+            nodesLoading={conn.nodesLoading}
+            selectedNode={conn.selectedNode}
+            latency={null}
+            scope={scope}
+            primary={primary}
+            onImport={importProfile}
+            onReload={reloadProfiles}
+            onOpenNodes={openNodes}
+            onScopeChange={handleScopeChange}
+            onDismissError={conn.dismissError}
+          />
         </>
       ) : (
         <>
-          <TopBar title="设置" onBack={closeSettings} />
+          <TopBar title={zh.settings.title} onBack={closeSettings} />
           <main className="screen">
             <section className="card">
-              <h1 className="screen__title">设置</h1>
-              <p className="screen__body">
-                配置管理、通知权限与关于将在 A1-6 接入。
-              </p>
+              <h1 className="screen__title">{zh.settings.title}</h1>
+              <p className="screen__body">{zh.settings.pending}</p>
             </section>
             <section className="card">
               <p className="eyebrow">调试</p>
@@ -160,75 +273,5 @@ export default function App() {
         </>
       )}
     </div>
-  );
-}
-
-type TopBarProps = {
-  title?: string;
-  subtitle?: string;
-  onBack?: () => void;
-  onOpenSettings?: () => void;
-};
-
-function TopBar({ title, subtitle, onBack, onOpenSettings }: TopBarProps) {
-  return (
-    <header className="topbar">
-      <div className="topbar__lead">
-        {onBack ? (
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="返回"
-            onClick={onBack}
-          >
-            <BackIcon />
-          </button>
-        ) : null}
-        <div className="topbar__titles">
-          {onBack ? (
-            <span className="topbar__title">{title}</span>
-          ) : (
-            <span className="topbar__brand">veyl</span>
-          )}
-          {subtitle ? (
-            <span className="topbar__subtitle">{subtitle}</span>
-          ) : null}
-        </div>
-      </div>
-      {onOpenSettings ? (
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="设置"
-          onClick={onOpenSettings}
-        >
-          <SettingsIcon />
-        </button>
-      ) : (
-        <span className="topbar__spacer" />
-      )}
-    </header>
-  );
-}
-
-function BackIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path
-        fill="currentColor"
-        d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
-      />
-    </svg>
-  );
-}
-
-function SettingsIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path
-        fill="currentColor"
-        d="M19.43 12.98c.04-.32.07-.64.07-.98s-.03-.66-.07-.98l2.11-1.65a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1c-.52-.4-1.08-.73-1.69-.98l-.38-2.65A.5.5 0 0 0 14 2h-4a.5.5 0 0 0-.49.42l-.38 2.65c-.61.25-1.17.59-1.69.98l-2.49-1a.5.5 0 0 0-.61.22l-2 3.46a.5.5 0 0 0 .12.64l2.11 1.65c-.04.32-.07.65-.07.98s.03.66.07.98l-2.11 1.65a.5.5 0 0 0-.12.64l2 3.46c.14.24.44.34.61.22l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.04.24.25.42.49.42h4c.25 0 .46-.18.49-.42l.38-2.65c.61-.25 1.17-.59 1.69-.98l2.49 1c.17.12.47.02.61-.22l2-3.46a.5.5 0 0 0-.12-.64l-2.11-1.65zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"
-      />
-    </svg>
   );
 }

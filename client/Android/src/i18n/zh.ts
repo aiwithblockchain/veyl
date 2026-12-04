@@ -12,12 +12,12 @@ export const zh = {
 
   status: {
     idle: "未连接",
-    connecting: "正在连接",
+    connecting: "连接中",
     requestingPermission: "等待授权…",
     installingProfile: "安装配置中…",
     connected: "已连接",
-    disconnecting: "断开中…",
-    switching: "切换中…",
+    disconnecting: "断开中",
+    switching: "切换中",
     failed: "连接失败",
   },
 
@@ -31,6 +31,7 @@ export const zh = {
     retry: "重试",
     reload: "重新读取",
     dismiss: "知道了",
+    back: "返回",
     cancel: "取消",
     close: "关闭",
     delete: "删除",
@@ -44,6 +45,8 @@ export const zh = {
 
   home: {
     configFallback: "还没有配置",
+    configAria: (name: string) => `当前配置：${name}`,
+    configEmptyAria: "选择配置",
     refreshAria: "刷新当前配置",
     nodeCaption: "当前节点",
     currentConnection: "当前连接",
@@ -59,6 +62,7 @@ export const zh = {
 
   settings: {
     title: "设置",
+    pending: "配置管理、通知权限与关于将在 A1-6 接入。",
     configSection: "配置",
     lastSync: (text: string) => `上次同步 ${text}`,
     neverSynced: "从未同步",
@@ -170,6 +174,27 @@ export const zh = {
     retestMerged: (text: string) => `${text} · 重测`,
     testAria: (name: string, retest: boolean) =>
       `${retest ? "重测" : "测速"}：${name}`,
+  },
+
+  /** Android 专用短文案；与 iOS 共用键但措辞不同的都放这里。 */
+  android: {
+    connect: "连接",
+    disconnect: "断开",
+    retry: "重新连接",
+    importSubscription: "导入订阅链接",
+    startingService: "正在建立隧道…",
+    permissionNote: "在系统弹窗里允许 veyl 使用 VPN。",
+    switching: "正在切换节点…",
+    swapNode: "换节点",
+    nodeUntested: "未测",
+    nodeUnreachable: "测不通",
+    nodeLabel: "节点",
+    nodeLoading: "读取中…",
+    nodeUnselected: "未选择",
+    nodeNone: "没有可用节点",
+    scopeLabel: "流量范围",
+    scopeSmart: "智能",
+    scopeGlobal: "全局",
   },
 } as const;
 

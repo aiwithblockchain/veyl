@@ -1,5 +1,6 @@
 /*
- * Android 设计 token —— 唯一来源是 client/docs/android-ui.md §4。
+ * Android 设计 token —— 唯一来源是 client/docs/android-ui.md §4（视觉系统）
+ * 与 §5.1（主按钮高度）。
  * 只放变量，不放组件样式。
  */
 
@@ -47,6 +48,8 @@
 
   --touch-min: 48px;
   --row-min: 56px;
+  /* 主操作放大到 56dp（Material 3 标准为 40dp），§5.1。 */
+  --hero-primary-height: 56px;
 
   --r-sm: 12px;
   --r-md: 16px;
