@@ -124,7 +124,9 @@ $nsisBuildCmd = "npm $($nsisBuildArgs -join ' ')"
 
 $releaseExists = $false
 if (Get-Command gh -ErrorAction SilentlyContinue) {
-    & gh release view $tag 2>$null | Out-Null
+    # gh 对「release 不存在」会往 stderr 写 release not found；PS 5.1 在
+    # Stop 偏好下把重定向过的原生命令 stderr 转成终止错误，必须就地兜住。
+    try { & gh release view $tag 2>$null | Out-Null } catch {}
     $releaseExists = ($LASTEXITCODE -eq 0)
 }
 
