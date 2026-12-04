@@ -344,6 +344,8 @@ export function useConnection(activeProfile: Profile | null, options: Options) {
     disconnect,
     switchNode,
     clearRequestError,
+    // 只清命令错误，不动快照里的 error（失败态会随重试/状态变化自己消失）。
+    dismissError: clearRequestError,
     clearNodesError,
     reloadNodes,
   };

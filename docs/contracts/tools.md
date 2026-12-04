@@ -1,6 +1,6 @@
 # 契约：P1 工具清单
 
-> 契约版本：`3.61.0`
+> 契约版本：`3.62.0`
 > 状态：部分落地——已落第 2 组（删三个旧分流工具，43 → 40，3.27.0）、第 3 组（节点写入三工具合并为 `NodeImport`，40 → 38，3.28.0）、第 4 组（`CatalogOptions` 改名 `ServerOptions`，38 不变，3.29.0）、前置批：工具去重（删 `RuntimeStart` / `RuntimeStop`，38 → 36，3.30.0；不占组号）与第 5 组（3.31.0 新增 `MyServerWallet`，36 → 37；3.32.0 新增 `LlmProviders`，37 → 38；3.34.0 给 `MyServers` 补 `paid_until` / `billing_state` 两个计费字段；3.35.0 在 `LlmProviders` 的 content 里补 service provider id；3.36.0 收口 `OpenSettings`：账户移出设置；3.37.0 让 `MyServers` 透出流量四字段与账号级流量池；3.38.0 修正 `MyServers` 的 content 计费与流量措辞；3.39.0 让 `MyServers` 透出 `provider_gone` 并停止给它报日价；3.40.0 把 `MyServers` 的流量用词与界面统一为「已累计」；3.41.0 补齐五个工具的 `content`：`ConfigDetail` 的 `config_id` / 来源 / 不可用原因、`HttpCheck` 的 `via`、`NetConfigGet` 的代理指向与 DNS、`DeepseekSetupKey` 的 `url` 与步骤正文、`IssueReport` 收集阶段的日志行号与检查项；3.42.0 批 2：`JobGet` / `CatalogRefresh` 的 content 与 data 对齐、`MyServers` 日价措辞与 facts 上限 4 行、`RouteGet` / `NodeProbe` 描述纠偏、三处描述改「后台组件」；3.43.0 删除 `DeepseekSetupKey` / `DeepseekSaveKey`，AI 不再配置 AI 服务，工具数 38 → 36；3.44.0 逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail/ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称；**3.45.0 把 `config_id` 从 8 个工具入参中移除，工具一律操作当前配置**）。**第 5 组完成；3.45.0 后工具面 36。3.46.0 让 `NodeImport` 的 `url` / `text` 两种来源接受 sing-box 配置（只收 `type: shadowsocks`），工具面仍为 36。**3.47.0 剩余工具梳理：`VpnDisconnect` 成功/失败口径、`MyServerFailure` 入参改 `server_id`、`DiagRun` 与残留词汇统一「后台组件」；3.48.0 给 `NodeImport` 的 `url` / `text` 标 `sensitive`（订阅地址与整段 ss:// 文本常含密码，不再明文进审计），工具面仍为 36。**3.49.0 `CatalogRefresh` 增加 `source`（`veyl` / `community`），`DefaultProfileStatus` 扩为只读状态汇总（种子 / 公开免费 / 我的服务器，不含订阅），工具面仍为 36。3.50.0 节点来源与订阅引导：`ConfigDetail` 的 `source` 中文映射补 `community` → 公开免费（实现此前漏映射、content 打印英文枚举）；`NodeImport` 明确为一次性导入、不创建订阅、不自动更新；`OpenSettings` 放行 `connection.sync`（节点刷新）；工具面仍为 36。3.51.0 问题报告与问题墙：`IssueReport` 的行号引用只能落在收集阶段 `content` 给出的行区间、不得指引模型读 `data.materials`；`submit_issue_to_public_wall` 把 `diagnosis` 的必填项与 `session_id` 的幂等语义写进契约（`sha256(会话, session_id)`）；`read_public_issue_wall` 列表时间标签改「发布 {created_at}」、不可信内容边界升级为首尾各一句。工具面仍为 36。3.52.0 运行时与连接类：`CoreListVersions` 的 `content` 首行与 `data` 类型对齐实现（`installed` = `version`/`state`，`available` = `version`/`channel`/`license`，删掉未实现字段）；`RuntimeLogs` 一律说「后台组件日志」；`NodeSwitch` 补 `runtime_switch_failed` 两个子原因与「不重试」口径；`VpnConnect` 的 `TunConnectData` 补 `port_fallback` / `route_region` / `system_dns`；`RuntimeStatus` 删掉 `next_actions` 表。工具面仍为 36。3.53.0 删除 `RuntimeRestart`（与 `VpnDisconnect` + `VpnConnect` 组合重复；该命令从未注册，服务层一并删除），工具面 36 → 35。3.54.0 我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（排除的只是主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度单位改 GiB、`RouteGet` 描述去掉 selected-service categories；删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34。3.55.0 全量收口：`ConfigUpdate` 校验与生效口径、`ConfigDetail` 未选定当前节点、`JobGet` 只留后台组件升级、`RouteGet` / `RouteSetMode` 未连接与幂等口径、`NodeImport` 手动重建与 userinfo 拒绝、`NodeProbe` 固定文案、`CoreUpgrade` 指向 `JobGet`。3.56.0 补审口径：`HttpCheck` 的 CF 挑战/失败分类/地址族/参数原因、`ConfigSetMode` 失败固定句与 `changed`、`CoreUpgrade` 的 `sha256`/`BUSY`/`artifact_changed`/12s、`AskUserQuestion` 8 项上限、`OpenSettings` row 归属与 10 个 id、`NetConfigGet` 地址缺失与 `UNSUPPORTED`；工具面仍为 34。3.57.0 `ConfigSetMode` 的后台助手拒止：`helper_requires_approval`（未停连、未写库）与 `display.actions` 的 `open_helper_guide`；3.58.0 起两个工具的权限失败改为发引导并等待批准、批准后自动重试一次，`open_helper_guide` 停止生成；3.59.0 把「只能重装 / 注册失败」拆成独立 reason（`helper_requires_reinstall` / `helper_registration_failed`），工具不为它们进入等待，权限类失败的 `details` 可带 `readiness`；3.60.0 `VpnConnect` 在目标 Tun 时于**停旧连接之前**做同一 readiness 预检，三种 reason 直接生效；3.61.0 `RouteSetMode` 在运行中的 Tun 上补同一预检、不进入引导等待；工具面仍为 34。**
 >
 > ⚠️ 本文件 3.56.0 落地的工具面是 **34 个**：第 2 组删 `RouteTargetsSet` / `CategoryList` / `RulesStatus`；第 3 组把三个节点写入工具合并为 `NodeImport`；第 4 组把 `CatalogOptions` 改名 `ServerOptions`；前置批（工具去重，不占组号）删掉与 `VpnConnect` / `VpnDisconnect` 重复的 `RuntimeStart` / `RuntimeStop`，并从 `ConfigUpdate` 去掉 `routing_mode`；3.53.0 再删 `RuntimeRestart`（36 → 35；`runtime_restart` 从未注册，服务层一并删除）；3.54.0 删 `CatalogSearch`（35 → 34，远端节点目录服务从未部署）；3.54.1 凭据轮换预算 90 → 180 秒；3.55.0 只改内容口径与错误码；3.56.0 补审口径，工具面仍为 34；第 5 组两片新增只读工具 `MyServerWallet`（§4.58）与 `LlmProviders`（§4.60）。§4.59 是已撤回的提案（`TrialStatus`），不属于本版；工具集合与数字以 §3 及实现侧 `vpn_tools()` 为准（分批计划见 `docs/design/ai-tools-decisions.md` §0）。
@@ -17,13 +17,32 @@
 
 三条硬规则：
 
-1. Agent 只能通过本文列出的工具操作应用，**不注册 shell、文件、网络抓取类工具**。
+1. Agent 只能通过本文列出的 Veyl 工具操作应用，**不注册 shell、文件写入/编辑、网络抓取类工具**；会话运行时额外内置 **3 个只读文件工具** `Read` / `Glob` / `Grep`（见 §0.1），只用于读取随包内容文档与脱敏日志，**没有任何写入、编辑或命令执行能力**。
 2. 模型看不到凭据。所有含 `uuid` / `password` / `private_key` / `token` 的字段不得出现在工具返回值里。
 3. 工具入参一律按 JSON Schema 严格校验（`additionalProperties: false`），Host 在 `execute` 内再做一次业务校验。claurst 本身不执行 schema 校验，所以 schema 外的键由各工具在 `execute` 内处理：`ConfigUpdate` / `NodeImport` / `ConfigSetMode` 拒绝并返回 `INVALID_ARGUMENT / unknown_argument`，其余工具忽略多余键、只读已知字段。
 
 统一约定：字段 **snake_case**、时间 **ISO 8601 UTC + `Z`**（落库实体的时间字段为 Unix 毫秒，见 `commands.md` §1.5）、错误码 **大写下划线**。本文件里所有 `contract_version` 的字面量恒等于本文件头部版本；实现侧只允许有一个常量对应本文件。
 
 > **3.0.0 的模型变化**：`profile`（一个节点 = 一条配置）换成 `config`（一套方案）+ `node`（一台服务器）。工具名与入参同步改名，旧名**不保留别名**。命令与工具的对应关系见 `commands.md` §12。
+
+### 0.1 运行时内置只读工具
+
+会话运行时会额外注册 3 个 claurst 内置文件工具。它们不是 §4 的 Veyl 工具，返回不经过 §1 的工具信封，也不受 `contract_version` 约束。
+
+| 工具 | 用途 |
+|---|---|
+| `Read` | 读取随包内容文档（`product.md` / `faq.md`）与脱敏后的日志 |
+| `Glob` | 按通配符列出路径，用于定位上述文件 |
+| `Grep` | 按内容检索上述文件 |
+
+硬约束：
+
+1. **没有写权限。** `Edit` / `Write` / `Bash`（`PtyBash`）不注册；模型不能通过文件工具改动任意本机文件（Veyl 工具仍会按各自契约改应用状态或落盘），也不能执行命令。
+2. 会话以 `BypassPermissions` 运行、不弹权限卡；裁决按路径分两类：没有路径的请求一律放行，带路径的请求只放行白名单内的路径。`Grep` 的目录遍历会跟随符号链接，遍历到的文件按真实位置再做一次同一组根目录的判定，防止白名单目录里的外部链接绕过入口校验。
+3. 这三个工具只用于读取随包内容文档、应用日志与代理看门狗日志（不含凭据）；sing-box / helper 日志不开放，诊断走 `RuntimeLogs`（已脱敏）。
+4. **可读根目录只有三处**：释放后的内容文档目录（`<data_dir>/prompts/<lang>`）、本次会话的 override 目录（`<data_dir>/prompts/override/<lang>`）、应用 / 代理日志目录；`<data_dir>` 按 dev 与正式包分别解析（`.veyl-dev` / `.veyl`）。helper / sing-box 日志含节点地址与连接目标，不开放给模型；诊断走已脱敏的 `RuntimeLogs`。
+5. 相对路径按会话工作目录解析（工作目录本身不在白名单内），所以读文档与日志要用绝对路径；系统提示词里已给出这些目录。
+6. `Glob` / `Grep` 未给 `path` 时默认在内容文档目录内搜索，不回退到工作目录。入口越界（绝对路径在白名单外、`..` 穿越、符号链接指向外部、`Glob` 的绝对或含 `..` 的 pattern）返回工具错误 `path_not_allowed`，错误消息只带请求路径与允许目录；遍历阶段才发现越界（白名单目录内的链接指向外部）时，**整个 `Grep` / `Glob` 调用返回权限错误**，不返回部分结果、不 panic、不带文件内容。
 
 ---
 
@@ -108,7 +127,7 @@ pub struct ToolResult {
 
 ```ts
 type ToolEnvelope = {
-  contract_version: "3.61.0";
+  contract_version: "3.62.0";
   ok: boolean;
   summary: string;                       // 与 ToolResult.content 一致
   data: Record<string, unknown> | null;  // 成功时的结构化结果
@@ -835,7 +854,7 @@ type DiagCheck = {
 };
 
 type DiagReport = {
-  contract_version: "3.61.0";
+  contract_version: "3.62.0";
   generated_at: string;
   app_version: string;
   platform: "darwin" | "windows" | "linux";
@@ -972,7 +991,7 @@ type DiagReport = {
 
 ```ts
 type Job = {
-  contract_version: "3.61.0";
+  contract_version: "3.62.0";
   job_id: string;
   kind: "core_upgrade";     // 3.55.0：只保留后台组件升级；core_install / diag 没有生产者
   origin: "ui" | "agent";   // 任务发起方；旧记录按 "ui"
@@ -2444,6 +2463,12 @@ type LlmProvidersData = {
 ---
 
 ## 8. 变更记录
+
+### 3.62.0（未发布，2026-12-04：会话内置文件工具收敛为只读）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 版本升到 `3.62.0`；会话运行时的内置文件工具收敛为 `Read` / `Glob` / `Grep` 三个只读工具，移除 `Edit` / `Write` / `Bash`（`PtyBash`）。§0 规则 1 改为「不注册 shell、文件写入/编辑、网络抓取类工具」，新增 §0.1 列出只读工具、用途、「无写权限」硬约束与路径白名单：只开放内容文档、override 与应用 / 代理日志三处根目录，helper / sing-box 日志因含节点地址不开放；入口校验返回 `path_not_allowed`，`Grep` 遍历结果按真实位置再由权限层判定。Veyl 工具面不变（仍 34 个） | 能力收缩 | 用户决议 2026-12-04；解决 §0 与实现的冲突 |
 
 ### 3.61.0（未发布，2026-12-04：`RouteSetMode` 停连前预检）
 

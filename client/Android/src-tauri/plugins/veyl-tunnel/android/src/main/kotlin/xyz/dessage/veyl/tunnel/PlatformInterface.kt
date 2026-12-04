@@ -234,19 +234,34 @@ class VeylPlatformInterface(private val service: VeylVpnService) : PlatformInter
     override fun closeNeighborMonitor(listener: NeighborUpdateListener?) {}
 
     /**
-     * libbox 在 `updateDefaultInterface` 里用 index 到这里枚举的网卡中查找默认接口；
-     * 返回空会让 NetworkManager 一直认为「missing default interface」，出站全部失败。
+     * libbox 在 `updateDefaultInterface` 里用 index 到这里的表里按 index 查找；
+     * 空表会让 NetworkManager 一直认为「missing default interface」，出站全部失败。
+     * 单个网卡构造失败只跳过它，整体失败返回空表，但不把异常抛回 native。
      */
     override fun getInterfaces(): NetworkInterfaceIterator {
         val interfaces = runCatching {
             NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-        }.getOrDefault(emptyList())
+                .mapNotNull { ni ->
+                    runCatching { ni.toLibboxInterface() }.getOrElse { t ->
+                        Log.w(TAG, "skip interface ${ni.name}: ${t.message}")
+                        null
+                    }
+                }
+        }.getOrElse { t ->
+            Log.w(TAG, "enumerate interfaces failed: ${t.message}")
+            emptyList()
+        }
         return object : NetworkInterfaceIterator {
             private val iterator = interfaces.iterator()
 
             override fun hasNext(): Boolean = iterator.hasNext()
 
-            override fun next(): LibboxNetworkInterface = iterator.next().toLibboxInterface()
+            override fun next(): LibboxNetworkInterface {
+                if (!iterator.hasNext()) {
+                    throw NoSuchElementException("veyl-tunnel: no more interfaces")
+                }
+                return iterator.next()
+            }
         }
     }
 

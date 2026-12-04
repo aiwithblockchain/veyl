@@ -34,7 +34,7 @@ fn context() -> ToolContext {
     ToolContext {
         working_dir: dir.clone(),
         permission_mode: PermissionMode::BypassPermissions,
-        permission_handler: Arc::new(AivpnPermissionHandler::new(dir.clone())),
+        permission_handler: Arc::new(AivpnPermissionHandler::new(Vec::new())),
         cost_tracker: CostTracker::with_model("test"),
         session_id: "boundary-test".to_string(),
         file_history: Arc::new(parking_lot::Mutex::new(FileHistory::new())),
@@ -656,7 +656,7 @@ async fn every_tool_survives_garbage_input() {
             let env = envelope(&result);
             // 盯文档字面量，而不是常量自己：常量漏改时这条才会红。
             assert_eq!(
-                env["contract_version"], "3.61.0",
+                env["contract_version"], "3.62.0",
                 "{name} 的信封契约版本不对：{env}"
             );
             assert!(

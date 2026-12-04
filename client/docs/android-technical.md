@@ -1,7 +1,7 @@
 # Android 客户端技术设计（veyl-android）
 
-- 日期：2026-12-02，2026-12-03 按 iOS 已落地能力修订
-- 状态：设计稿，待评审
+- 日期：2026-12-02，2026-12-03 按 iOS 已落地能力修订，2026-12-04 回写 A0 结论
+- 状态：定稿（A0 spike 已完成，A1 起进入实现）
 - 依赖：
   - 需求：[`client-apps.md`](client-apps.md)（FR-1…FR-16、CA-1…CA-13）
   - 三端总体设计：[`client-apps-technical.md`](client-apps-technical.md)（§4、§6.0、§6.2、§6.3）
@@ -18,7 +18,7 @@
 - **与 iOS 功能对齐（2026-12-03）**：第一版包含**节点热切换**（libbox command server `selectOutbound`）、**测速**（command client `urlTest`，含冷启动缓存）、Smart/Global 切换。原设计把热切换排到 A2、测速列为不做，本次修正。
 - **共享核心**：新建 `crates/veyl-client-core`，把 iOS 已验证的 Rust 模块搬进去，iOS 与 Android 共用；不再复制第三份。Android 侧只剩 Tauri 壳、命令层与 Kotlin 插件。
 - **进程模型**：第一版**同进程前台服务**（`VpnService` 与 Tauri App 同一进程），配置与状态落应用私有文件，为将来拆 `:tunnel` 进程留好接缝（§8.4）。
-- **自身流量**：libbox 自己的出站连接**必须**走 `PlatformInterface.autoDetectInterfaceControl(fd)` → `VpnService.protect(fd)`；应用自身整包是否经 TUN，优先尝试 `addDisallowedApplication(自己的包名)`，A0 真机确认，失败则接受控制面走隧道（与 iOS 一致）。
+- **自身流量**：libbox 自己的出站连接**必须**走 `PlatformInterface.autoDetectInterfaceControl(fd)` → `VpnService.protect(fd)`；应用自身整包是否经 TUN，用 `addDisallowedApplication(自己的包名)`（A0 真机已确认生效；失败机型则接受控制面走隧道，与 iOS 一致）。
 - **UI**：按 Android / Material 3 重新设计，不复用 iOS 的布局与组件；只复用 `api/` 钩子、`types.ts`、`i18n/zh.ts` 与 Rust 契约（[`android-ui.md`](android-ui.md)）。
 - **配置策略**：原样使用服务端 profile 的 TUN/DNS/分流，只做内存内改写：Smart/Global 注入本地选择器，节点切换改选择器默认值。
 - **令牌**：Android Keystore AES-GCM 加密后落盘；配置只进应用私有目录；日志不出现令牌、URL、节点地址。
@@ -116,8 +116,8 @@ client/Android/
       android/              Kotlin 插件与 VpnService（android_path 指向这里）
         build.gradle.kts
         src/main/kotlin/...
-        libs/libbox.aar     gitignore，脚本构建/下载
-    gen/android/            Tauri 生成的 Android 工程（提交；A0 确认恢复策略）
+        libs/libbox.aar     gitignore，脚本构建
+    gen/android/            Tauri 生成的 Android 工程（提交；手工改动见 §11）
 crates/veyl-client-core/
   src/                      从 client/iOS/src-tauri/src 抽出的平台无关业务模块 + Tauri 移动桥
 ```
@@ -233,13 +233,13 @@ client.disconnect()
 
 | 方法 | Android 实现 |
 |---|---|
-| `openTun(options): Int` | `VpnService.Builder` 填 address / route / dns / mtu → `establish().detachFd()` |
+| `openTun(options): Int` | `VpnService.Builder` 填 address / route / dns / mtu → 返回 `pfd.fd`；fd 由进程级运行时持有并负责关闭（不 `detachFd`） |
 | `autoDetectInterfaceControl(fd)` | `protect(fd)`（**必须**；否则 libbox 出站回环） |
-| `findConnectionOwner(...)` | API 29+ 用 `ConnectivityManager.getConnectionOwnerUid`；API 24–28 若需要 owner，Kotlin 调 libbox 导出的 `FindConnectionOwner`（A0 核对绑定名），否则返回空 `ConnectionOwner`，接受该版本上进程规则不可用。v1.14.4 **没有 `useProcFS` 方法** |
+| `findConnectionOwner(...)` | API 29+ 用 `ConnectivityManager.getConnectionOwnerUid`；**未命中、地址为空、API < 29 或调用异常时直接抛**（Go 侧按 error 处理，A0 实现），因此 API 24–28 上进程规则不可用。返回类型是 `ConnectionOwner`（v1.12.17 是 int32，这是最关键的签名变化）。v1.14.4 **没有 `useProcFS` 方法** |
 | `startDefaultInterfaceMonitor` / `close…` | `ConnectivityManager.NetworkCallback` |
 | `getInterfaces` | `NetworkInterface.getNetworkInterfaces()` + `ConnectivityManager` |
 | `localDNSTransport` / `readWIFIState` / `clearDNSCache` | 最小实现或空实现；A0 按 AAR 签名补齐 |
-| 其余（shell / bridge / tailscale） | 空实现；A0 确认不会在启动路径被调用 |
+| 其余（shell / bridge / tailscale） | 空实现；A0 实测启动路径不会调用它们 |
 
 > 参考实现：本地 `openmesh-cli` 的 `OpenMeshVpnService.kt` 与 `OpenMeshBoxService.kt` 可作为**接口形状**对照；它用的是 sing-box **v1.12.17**（`go-cli-lib/go.mod`），不是 v1.14.4，具体方法名与字段必须以 v1.14.4 的 AAR 为准。仓库不引入其代码。
 
@@ -279,7 +279,7 @@ React connect(profileId)
 - 零节点不发起连接。
 - `connect(profile_id)` 显式传 id；若它不是 active，先切 active 再连，失败回滚原来的 active（与 iOS `Service::connect` 一致）。
 - 授权被拒 → `VPN_PERMISSION_DENIED`，提示是权限问题，不是网络故障。
-- libbox 启动失败 → `TUNNEL_START_FAILED`，附内核首条错误（截断、打码）。
+- libbox 启动失败 → `TUNNEL_START_FAILED`，附内核首条错误（A0 原样输出；截断与打码在 A1-2 实现）。
 - **启动超时以先到者为准**：Rust 侧 60 s、Kotlin 内部 55 s。Kotlin 先触发时上报 `TUNNEL_START_TIMEOUT` 并主动 `close` + `stopForeground` + `stopSelf`；Rust 先触发时统一映射为小写 `start_failed`。
 
 ### 4.3 断开
@@ -357,6 +357,8 @@ React/UI 打开节点面板 → Rust speed_test(profile_id, tags)
 | `log` | 设为 `warn`，不写外部路径；libbox 日志走平台接口 |
 | Smart/Global | 注入 `veyl-android-local` 选择器并改写分流规则（§4.5）；tag 由 Android 壳传入共享核心 |
 | 节点切换 | 改写主选择器（`route.final` 指向的 selector；否则第一个 selector）的 `default` |
+
+> **A0 实测（2026-12-04）**：配置必须用控制面「移动端导出」的原样内容，`route.rules` 里的 `sniff` 与 `hijack-dns` 不能删。只保留 tun + dns 而没有 `hijack-dns` 时，DNS 会作为普通 UDP 被代理到 tun 内的 DNS 地址（如 `172.18.0.2:53`），形成自环。
 
 ### 5.2 结构校验
 
@@ -442,11 +444,12 @@ IDLE
 
 ### 8.1 VpnService 生命周期
 
-- `VpnService.prepare(context)` 返回非 null 时拉起系统授权；结果经 Activity 回调交给插件（A0 确认 Tauri 插件 Activity 的 `startActivityForResult` 入口）。
+- `VpnService.prepare(context)` 返回非 null 时拉起系统授权；结果经 Activity 回调交给插件（A0 已确认 Tauri 插件 Activity 的 `startActivityForResult` 入口）。
 - 授权成功后 `startForeground`，再启动 libbox；失败/断开时必须 `stopForeground` + `stopSelf`。
+- **A0 已验证**：`VpnService.prepare` 从 Tauri 插件 Activity 用 `startActivityForResult` 拉起，允许/拒绝两条分支都走 `@ActivityCallback`；`specialUse` 前台服务在 Android 15 真机被接受。
 - **前台服务类型**：`android:foregroundServiceType="specialUse"`，并声明
   `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="vpn"/>`；
-  权限 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`。A0 按目标 SDK / Play 政策再核实一次。
+  权限 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`。A0 已在 Android 15 真机确认被接受；Play 声明要求留 A3。
 - 通知：低重要性常驻通知，内容「已连接 · 展示名」，动作「断开」，点击打开 App；展示名对含 `.` / `:` 的 tag 打码，避免锁屏暴露节点地址。
 - Android 13+ 首次连接请求 `POST_NOTIFICATIONS`；被拒不影响隧道，但通知不可见，需在设置页提示。
 
@@ -472,18 +475,21 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 
 ### 8.2 libbox 集成
 
-- AAR 从锁定 tag（与桌面 / iOS 一致，当前 `v1.14.4`）用官方 `build_libbox` 构建；仓库只记录版本、命令与 sha256，不提交 AAR。
-- 构建命令（本地已核对 `cmd/internal/build_libbox`）：
+- AAR 由 `client/Android/scripts/build-libbox-android.sh` 构建：锁定 `v1.14.4`，浅克隆到 `~/.cache/veyl-android/libbox/v1.14.4/src`（`VEYL_LIBBOX_BUILD_DIR` 可覆盖），执行
   ```
-  go run ./cmd/internal/build_libbox -target android -platform android/arm64
-  # 或 -target android 构建全部 ABI；主 variant -androidapi 24，legacy -androidapi 21
+  go run ./cmd/internal/build_libbox -target android -platform android/arm64,android/arm
   ```
-  - 需要 JDK 17、Android SDK、NDK；`-javapkg=io.nekohasekai`、`-libname=box` 由官方脚本设置。
-  - 第一版只用 `libbox.aar`（API 24），不需要 legacy variant。
-- 启动：`Libbox.setup(SetupOptions)` → `Libbox.newCommandServer(handler, vpnService)` → `startOrReloadService(config, OverrideOptions())`；停止：`closeService()` + `close()`。
-- `PlatformInterface.openTun(options)` 用 `VpnService.Builder` 建 TUN，填 address / route / DNS / MTU，`establish().detachFd()` 交回。
-- 工作目录 `filesDir/veyl/libbox/`；日志转发到 Android log 与私有日志文件，节点地址打码。
-- 内核首条错误截断、打码后回传；不把完整配置写日志。
+  一次产出 `libbox.aar`（API 24）与 `libbox-legacy.aar`（API 21，去掉 naive outbound）；脚本只把 `libbox.aar` 拷到插件 `android/libs/`，并计算记录 sha256（同时写 `libbox.aar.sha256`）。AAR 不入库。
+- `-javapkg=io.nekohasekai` / `-libname=box` 是 `build_libbox` 源码里写死的 gomobile 参数，**不是它的命令行 flag**；`build_libbox` 的 flag 只有 `-target` / `-platform` / `-debug`。脚本不会自动安装 gomobile。
+- 工具链要求：Go ≥ 1.25.5（`go.mod`）；OpenJDK 17（`build_libbox` 强校验 `java --version` 含 `openjdk 17`）；Android SDK（`licenses/android-sdk-license`、`build-tools`、`platforms/android-24+` 的 `android.jar`）；`$(go env GOPATH)/bin` 下同时有 `gomobile` 与 `gobind`（`github.com/sagernet/gomobile` v0.1.12，与 go.mod 对齐）。
+- NDK：可复现版本 `28.0.13004108`；脚本按「显式 `ANDROID_NDK_HOME` → `<sdk>/ndk/28.0.13004108` → `<sdk>/ndk` 最高版本（`sort -V`）」选择，用非固定版本会警告（本机 27 也能构建通过，但与官方产物不完全一致）。
+- **2026-12-04 实测**：libbox v1.14.4，AAR `sha256 6c7ad926aef72571821cb4fed73e9e38adecc7281a9b49d597e117f404b7b21b`；sing-box `v1.14.4 @ c005f35300ce76427dc285481ec5695f5b179cd2`；ABI `arm64-v8a` + `armeabi-v7a`，约 55 MB；构建环境 NDK 28.0.13004108 / gomobile v0.1.12 / go 1.27.3 / Temurin 17。
+- 启动顺序：`Libbox.setup(SetupOptions)` → `CommandServer(handler, platform)` → `start()` → `startOrReloadService(config, OverrideOptions())`。**`CommandServer.start()` 必须先于 `startOrReloadService`**（它负责建立 command.sock）。停止：`closeService()` → `close()`。
+- `PlatformInterface.openTun(TunOptions)` 返回 **int fd**（不是 `ParcelFileDescriptor`）：实现里用 `VpnService.Builder` 建 TUN 后返回 `pfd.fd`；fd 由进程级运行时统一持有和关闭。
+- `PlatformInterface.getInterfaces()` **必须返回真实网卡表**：libbox 用 `updateDefaultInterface` 传来的 index 在接口表里按 index 查找，空表会导致默认接口恒为 nil，出站全部报 `no available network interface`。`flags` 用 Linux IFF 值：UP `0x1`、BROADCAST `0x2`、LOOPBACK `0x8`、POINTOPOINT `0x10`、RUNNING `0x40`、MULTICAST `0x1000`。
+- v1.14.4 的 `PlatformInterface` 共 26 个方法，签名一律以 AAR `javap` 为准。与 openmesh 参考的 v1.12.17 相比，关键变化是 `findConnectionOwner` 返回 `ConnectionOwner`（原 int32），另有 shell / bridge / neighbor / notification 等方法的增删；具体差分以 AAR 为准，不在文档里逐一维护。
+- `SetupOptions`（A0 取值）：`basePath` / `workingPath` = `filesDir`，`tempPath` = `cacheDir`，`logMaxLines` 3000，`debug=true`，`crashReportSource="veyl-android"`，`appVersion` / `appMarketingVersion`，`oomKillerEnabled=false`，`powerReportEnabled=false`。日志转发到 Android log（A0 为 `debug=true` 原样输出；打码与截断在 A1-2 实现）。
+- 内核首条错误 A0 原样回传（截断与打码在 A1-2 实现）；不把完整配置写日志。
 
 ### 8.3 自身流量与回环
 
@@ -492,8 +498,10 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 1. **libbox 的出站连接**（连节点、下载规则集）：必须 `protect(fd)`。实现 `PlatformInterface.autoDetectInterfaceControl(fd)` → `VpnService.protect(fd)`，并让 `usePlatformAutoDetectInterfaceControl()` 返回 `true`。这是 libbox 的既定契约，openmesh 与 SFA 都这样做；不实现会出现出站回环。
 2. **App 自身整包是否经 TUN**（Rust 订阅拉取、WebView）：
    - 首选 `VpnService.Builder.addDisallowedApplication(context.packageName)`，让自身流量绕过 VPN；这样订阅刷新不依赖隧道是否健康。
-   - **A0 必须真机验证**该调用对自己包名是否生效；若不生效或抛异常，退回「控制面走隧道」——与 iOS 当前口径一致，不阻塞连接；此时只保证 libbox 出站被 `protect`。
+   - **A0 已真机验证生效**（日志 `ok`，见 §8.3）；若后续机型失败，退回「控制面走隧道」——与 iOS 当前口径一致，不阻塞连接；此时只保证 libbox 出站被 `protect`。
    - 不使用 `addAllowedApplication`（需要枚举其它应用，不可维护）。
+
+**A0 真机结果（2026-12-04）**：`protect(fd)` 反复 `ok`，无出站回环；`addDisallowedApplication(自身包名)` 返回 `ok`，自身流量不被 TUN 接管，控制面可直连，因此不需要退回「控制面走隧道」。
 
 ### 8.4 进程模型
 
@@ -567,12 +575,16 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 
 ## 11. 构建与依赖
 
-- 环境：JDK 17、Android SDK（`platforms;android-37.0` + `build-tools;37.0.0`；app 的 compileSdk / targetSdk 为 37）、NDK、`adb`；Rust targets `aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
-- Tauri 2 Android：`npx tauri android init` 生成 `gen/android`；提交策略 A0 决定（推荐提交生成物、手改只走 build.rs 注入）；`npm run tauri android build`（debug/dev）与 CI release。
-- 插件：Kotlin 源放在 `src-tauri/plugins/veyl-tunnel/android/`，由 `android_path` 接入；`gen/android` 重新生成不会丢插件源码。A0 验证 `tauri android init` 重复执行是否覆盖 `gen/android` 的手工改动，并确定「提交生成物 + 脚本恢复」策略。
-- libbox：`scripts/build-libbox-android.sh` 从锁定 tag 构建、校验 sha256 后放到插件 `android/libs/libbox.aar`（gitignore）；本地开发首次构建由脚本完成，CI 复用缓存。
+- 环境（A0 实测）：Temurin JDK 17；Android SDK `platforms;android-36` / `android-37.0`、`build-tools;36.0.0` / `37.0.0`；NDK `28.0.13004108`（`27.0.12077973` 也能构建，会警告）；`adb`（platform-tools）；Rust targets `aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
+- Gradle / AGP / Kotlin（`gen/android`）：AGP 9.5.2、Kotlin 2.2.10；app `compileSdk` / `targetSdk` 37、`minSdk` 24，jvmTarget / Java 源目标 1.8。`tauri-android` 库自身 compileSdk 36。
+- `gen/android` 已入库（含 `settings.gradle`、根 `build.gradle.kts`、`app/`）。其中有两处**手工改动**，重新 `tauri android init` 前必须备份并重放：
+  1. 根 `build.gradle.kts` 的 `allprojects { repositories { flatDir { dirs(rootProject.file("../../plugins/veyl-tunnel/android/libs")) } } }`——插件模块声明了 flatDir，但 libbox 的解析发生在消费方（app）上下文，只在插件模块里声明不够；
+  2. `gradle.properties` 的 `systemProp.http(s).nonProxyHosts` 公共仓库直连白名单。
+- 插件：Kotlin 源放在 `src-tauri/plugins/veyl-tunnel/android/`，由 `android_path` 接入；`gen/android` 重新生成不会丢插件源码。插件 `build.rs` 用 `tauri_plugin::mobile::update_android_manifest` 注入 VpnService 声明与权限，**不手改 manifest**。
+- libbox：`scripts/build-libbox-android.sh` 从锁定 tag 构建、计算并记录 sha256 后放到插件 `android/libs/libbox.aar`（整个 `libs/` gitignore）；版本、sha256、ABI 与工具链版本见 §8.2。
+- 开发服务器：本机 Wi-Fi 开了客户端隔离，`tauri android dev` 连不上开发服务器；改用 USB + `adb reverse tcp:1420 tcp:1420` 并设 `TAURI_DEV_HOST=127.0.0.1`，或走有线。真机验证也走 `npx tauri android build --debug --apk` + `adb install`。
 - 签名：keystore 从环境 / 密钥管理读取，不入库；AAB / APK 按渠道出。
-- 体积：APK/AAB 构建后实测；超阈值时按 ABI split。
+- 体积：APK/AAB 构建后实测；超阈值时按 ABI split（libbox 默认只出 arm64-v8a + armeabi-v7a）。
 - GPL：随包附 sing-box LICENSE 与源码获取说明，关于页标注「与上游无关联」；合规结论仍按总体设计 §9/§13 待法务确认。
 - 商店分发（按需）：Google Play 的 VPN 政策与国内商店资质按需求 R2 先核实，再决定是否提交 AAB；第一版以内测 APK 为主。
 
@@ -627,7 +639,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 | 阶段 | 内容 | 出口条件 |
 |---|---|---|
 | **P0 共享核心** | 新建 `crates/veyl-client-core`，把 iOS 已验证的 Rust 模块搬入，iOS 留转发层 | core 与 iOS 两条 `cargo test` 全绿、真机连接回归通过；交叉 review |
-| **A0 spike（约 5–6 天，含结论回写）** | 空 Tauri Android 工程 + Kotlin 插件 + libbox + VpnService；硬编码一份 dev profile | 真机连上并上网；确认 libbox Kotlin API、前台服务类型、minSdk/ABI、`protect` 与自身包名排除 |
+| **A0 spike（约 5–6 天，含结论回写）** | 空 Tauri Android 工程 + Kotlin 插件 + libbox + VpnService；硬编码一份 dev profile | ✅ 2026-12-04：真机连上并上网；libbox Kotlin API、前台服务类型、minSdk/ABI、`protect` 与自身包名排除均已确认（§14） |
 | **A1 产品闭环（3–4 周）** | 导入链接、配置列表、连接/断开、节点热切换与回退、Smart/Global、测速与冷缓存、手动刷新、错误与日志、Material 3 界面 | A-1…A-9 在真机通过 |
 | **A2 加固（1–2 周）** | 进程死亡/撤销/飞行模式、401、Private DNS、IPv6、通知权限、打包与 GPL 材料、真机矩阵 | 真机清单全绿；APK 可分发给内测 |
 | **A3 商店（按需）** | Google Play VPN 政策、国内商店资质、商店材料 | 政策核实通过；AAB 可提交 |
@@ -636,30 +648,49 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 
 ---
 
-## 14. 待核实
+## 14. A0 结论与遗留事项
 
-| # | 事项 | 何时 |
+A0 于 2026-12-04 收口：真机 SM-F711U1 上 TUN 建立、出站走 shadowsocks、系统标记 VPN `CONNECTED` + `VALIDATED`，浏览器可上网。
+
+### 14.1 待核实项结论
+
+| # | 事项 | 结论 |
 |---|---|---|
-| 1 | libbox 1.14.4 的 Kotlin AAR 签名：`SetupOptions` / `CommandServer` / `CommandClient` / `PlatformInterface` 全量方法 | A0 |
-| 2 | Android 14+ 前台服务类型、`specialUse` 子类型与 Play 声明要求 | A0 |
-| 3 | minSdk 24、ABI 覆盖、NDK / Go / gomobile 版本固定 | A0 |
-| 4 | Tauri 2.13 Android 插件注册、`Channel` 在 Kotlin 侧的签名与线程模型 | A0 |
-| 5 | `addDisallowedApplication(context.packageName)` 对自身包名是否生效 / 是否抛异常 | A0 |
-| 6 | `protect(fd)` 在 libbox 出站路径上的实际调用时机与失败日志 | A0 |
-| 7 | `VpnService.prepare` 从 Tauri 插件 Activity 拉起授权与回调 | A0 |
-| 8 | `gen/android` 重复 `tauri android init` 的覆盖行为与提交策略 | A0 |
-| 9 | IPv6 / Private DNS 对 TUN 的影响（profile 带 `::/0` 时是否需按底层网络裁剪） | A1 |
-| 10 | 控制面拉取在隧道内的行为（自身包名排除不生效时的兼容口径） | A1 |
-| 11 | command server 热切换与 `urlTest` 在 Android 上的结果时延与并发上限 | A0/A1 |
-| 12 | 进程死亡 / 划掉任务 / OEM 清理对前台服务与隧道的影响 | A1 |
-| 13 | GPL-3.0 分发合规方式 | 发版前 |
-| 14 | applicationId、应用名、图标最终确认 | A0 |
-| 15 | Always-on VPN / Lockdown 的产品态度 | A2 |
-| 16 | Google Play 对 VPN 类应用的政策与国内商店资质 | A3 / 商店发布前 |
-| 17 | 真机型号与 Android 版本矩阵 | A0 |
-| 18 | Android 返回键 / 预测性返回 / insets 的插件实现方式 | A1 |
-| 19 | 测速快照文件格式与清理时机（与 iOS `speeds.json` 对齐） | A1 |
-| 20 | UI 设计稿评审与实现分批（见 `android-ui.md` / `android-plan.md`） | A1 前 |
+| 1 | libbox v1.14.4 Kotlin API 签名 | **已核实**（AAR `javap`）：`PlatformInterface` 26 个方法；`openTun(TunOptions) → int`；`SetupOptions` 字段见 §8.2；`CommandServer.start()` 先于 `startOrReloadService`。`CommandClient` 留 A1-8 实测。 |
+| 2 | Android 14/15 前台服务类型 | **已核实**：`specialUse` + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE=vpn` 在 Android 15 被接受；Play 声明要求留 A3。 |
+| 3 | minSdk / ABI / NDK / Go / gomobile | **已确定**：minSdk 24；ABI `arm64-v8a` + `armeabi-v7a`；NDK 可复现版本 28.0.13004108（27 可用但警告）；go 1.27.3；gomobile v0.1.12；AAR sha256 `6c7ad926…b7b21b`。 |
+| 4 | Tauri 插件注册 / Channel / 线程模型 | **插件注册已核实**（ping 真机通过）；`Channel` 类型为 `app.tauri.plugin.Channel`（`__CHANNEL__:<id>` 反序列化），实际使用在 A1-3 验证；同步命令阻塞 wry 的 IPC executor（不在 UI 线程），等待 Activity 结果或长命令需改异步。 |
+| 5 | `addDisallowedApplication(自身包名)` | **已核实生效**：日志 `ok`，自身流量不经 TUN，控制面直连。 |
+| 6 | `protect(fd)` 调用时机与失败日志 | **已核实**：`autoDetectInterfaceControl` 反复 `ok`，无回环。 |
+| 7 | `VpnService.prepare` 授权回调 | **已核实**：插件 Activity `startActivityForResult` + `@ActivityCallback`，允许/拒绝两条分支可用。 |
+| 8 | `gen/android` 覆盖与提交策略 | **已定**：`gen/android` 入库；根 `build.gradle.kts` 的 `allprojects` flatDir 与 `gradle.properties` 直连白名单是手工改动，重跑 `tauri android init` 前备份重放（§11）。 |
+| 9 | IPv6 / Private DNS | 推迟 **A2-2**（A0 用 IPv4 验证；profile 带 `::/0` 与底层无 IPv6 的行为待测）。 |
+| 10 | 控制面拉取在隧道内的行为 | 自身包名排除生效，走底层网络直连；**A1-9** 复核 401/刷新路径。 |
+| 11 | command server 热切换 / `urlTest` 时延与并发 | 推迟 **A1-8**。 |
+| 12 | 进程死亡 / 划掉任务 / OEM 清理 | 推迟 **A1-2 / A2-1**。 |
+| 13 | GPL-3.0 分发合规 | 发版前（A2-3）。 |
+| 14 | applicationId / 应用名 / 图标 | **已定**：`xyz.dessage.veyl.android`、`veyl`、粉色 blob 图标（源自 iOS AppIcon）。 |
+| 15 | Always-on VPN / Lockdown | 推迟 **A2**。 |
+| 16 | Google Play VPN 政策 / 国内商店 | 推迟 **A3**。 |
+| 17 | 真机型号与版本矩阵 | 已有 SM-F711U1（Android 15）；完整矩阵在 **A2-2**。 |
+| 18 | 返回键 / 预测性返回 / insets | **A1-4/A1-5**；A1-4 已用 history 在浏览器模拟，真机验证在 A1-5。 |
+| 19 | 测速快照格式与清理 | **A1-7/A1-8**（对齐 iOS `speeds.json`）。 |
+| 20 | UI 设计稿与实现分批 | `android-ui.md` 已定稿，按 A1-4～A1-7 实现。 |
+
+### 14.2 A0 遗留问题与去向
+
+| 问题 | 影响 | 去向 |
+|---|---|---|
+| 状态机窄竞态：`stop` 发生在 `STARTING` 且 start 线程尚未返回时，紧接着 `connect` 可能收到「隧道已在运行」 | 亚秒级误报 | **A1-2**（给启动加超时与状态机） |
+| `getInterfaces().next()` 抛异常会越过 JNI 到 Go | 极端情况下进程 abort | **A1-2**（整体兜底） |
+| `NetworkInterface.metered` 恒 false | hybrid/fallback 策略下非默认接口 expensive 不准 | **A1-2** |
+| Private DNS / IPv6 / 真机版本矩阵 | 与 §14.1 #9 对应 | **A2-2** |
+| `CommandServerHandler.serviceStop()` 在 libbox 线程回调，当前直接调 `stopTunnel` | 线程模型未定义 | **A1-3**（统一切主线程/串行队列） |
+| VPN 启动后接口监测可能失聪（`registerDefaultNetworkCallback` 返回 tun 或收不到底层变化） | 切换网络后出口不更新 | **A2-2** |
+| 通知权限未请求、小图标用 launcher 图 | Android 13+ 通知可能不显示 | **A1-2 / A1-3** |
+| `SetupOptions.fixAndroidStack` 未开启 | 特定机型栈修复缺失 | **A1-2** 评估 |
+| `exported` / `build.rs` 注入失败只打 warning | 注入失败会静默 | **A1-2**（构建期显式失败） |
+| `reload` 路径可能二次 `establish()` | 热重载后 TUN 泄漏风险 | **A1-8** |
 
 ---
 

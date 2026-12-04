@@ -1,6 +1,6 @@
 # 任务：docs 文档按功能模块重组
 
-> **状态**：P1 完成（2026-12-04）：194 份旧文档已迁入 `docs/legacy/`，8 个模块目录已建，`docs/README.md` 已重建；P2 待开始
+> **状态**：P2 进行中（2026-12-04）：legacy 已分级；「配置与连接」三份文档完成并确认为模板，其余七个模块待写
 > **开始**：2026-12-01
 > **完成条件**：模块文档全部落地、引用全部迁完、legacy 清空后删除本文件
 
@@ -52,10 +52,10 @@ docs/
 | 模块 | 目录 | 覆盖范围 |
 |---|---|---|
 | 对话与 AI | `design/ai-chat/` | 右栏对话、AI 工具、提示词与内容文档、BYOK/多 Provider、AI 编排协议（产出布局的那一侧） |
-| 配置与连接 | `design/config-connection/` | 配置列表与导航、新建/切换配置、Proxy/TUN 连接状态机、分流、中间控制台（区域本身 + 块词汇表 + 兜底渲染） |
-| 节点 | `design/nodes/` | 客户端视角的节点池、节点组、导入/编辑/移除、测速与探测、刷新、诊断入口 |
-| 我的服务器 | `design/my-servers/` | 买机向导、服务器列表/详情、DO 自带账号、生命周期与销毁、移动端导出、**目标机 agent（部署、证书、计量、自愈）** |
-| 账户与支付 | `design/account-payment/` | 登录、余额与订阅、Stripe、流量计费、账单 |
+| 配置与连接 | `design/config-connection/` | 全局单配置与连接舞台、Proxy/Tun 状态机、流量范围、节点切换与测速、中间控制台（区域本身 + 块词汇表 + 兜底渲染）、网络恢复与退出 |
+| 节点 | `design/nodes/` | 客户端视角的节点池与来源分组、导入/编辑/移除、测速与探测、刷新、诊断入口 |
+| 我的服务器 | `design/my-servers/` | 买机向导、服务器列表/详情、生命周期与销毁、移动端导出、**目标机 agent（部署、证书、计量、自愈）** |
+| 账户与支付 | `design/account-payment/` | 登录与设备身份、账户层与充值、Stripe 支付、订阅、流量计费与账单 |
 | 设置 | `design/settings/` | 设置信息架构、连接设置、高级设置 |
 | 平台与运行时 | `design/platform-runtime/` | TUN（macOS/Windows）、特权助手、自动升级、i18n、构建发布、运维平台 |
 | 客户端 | `design/client-apps/` | pc / Android / iOS 三端：订阅导入、远程配置、连接；与桌面端的边界与分发 |
@@ -96,7 +96,7 @@ docs/
 - 导入与编辑：`design/node-import-ui.md`、`node-edit.md`、`node-remove.md`
 - 刷新与可恢复：`design/node-refresh-unified.md`、`node-rotation-and-sync.md`
 - 诊断入口（流程在客户端侧，设备侧细节链接到我的服务器）：`design/node-diagnosis-flow.md`、`node-diagnosis-by-source.md`
-- 节点组：`design/remote-groups.md`、`remote-groups-ui.md`
+- 节点组（未实现，不并入模块）：`design/remote-groups.md`、`remote-groups-ui.md`
 - 免费节点：`design/free-node-sources.md`、`seed-publishing.md`、`seed-refresh.md`、`trial-seed-expiry.md`
 - 订阅/更新计划：`design/subscription-and-node-refresh-plan.md`
 - `shadowsocks.md`（根）
@@ -106,7 +106,8 @@ docs/
 
 - `design/my-servers.md`、`my-servers-rail-entry.md`、`servers-list-detail.md`、`servers-trial-hint.md`
 - 详情页：`design/my-server-detail-layout.md`、`my-server-detail-states.md`、`my-server-events.md`
-- 向导与开通：`design/server-wizard.md`、`byo-digitalocean.md`、`provisioning-lockout.md`、`provider-gone.md`
+- 向导与开通：`design/server-wizard.md`、`provisioning-lockout.md`、`provider-gone.md`
+- `design/byo-digitalocean.md`（未实现，不并入模块）
 - `design/shared-firewall.md`
 - 移动端导出：`design/mobile-export.md`、`mobile-export-ui.md`、`mobile-export-technical.md`
 - **agent 实体**（`agent/` 是独立项目，设计文档全部并入本模块）：
@@ -167,7 +168,8 @@ docs/
 |---|---|---|
 | P0 | 拍板模块切分与归属 | 本文件（已完成） |
 | P1 | 建目录；旧文档整体 `git mv docs/legacy/`；agent/docs、client/docs 分类迁移；`docs/README.md` 改建索引 | 空壳新结构 + 完整 legacy |
-| P2 | 逐模块重写三份文档 | 模块文档 |
+| P1.5 | legacy 分级：154 份旧文档逐份判定归属模块 / 类型 / 状态 / 合并目标；明确作废与评审记录移入 `docs/legacy/obsolete/`；写 `docs/legacy/README.md` 索引 | 分级索引 + obsolete 目录（10 份边界已定：2 作废、1 归 testing、7 留作素材） |
+| P2 | 逐模块重写三份文档（进行中：配置与连接完成，模板已确认） | 模块文档 |
 | P3 | 同步改代码注释与 README 里的文档引用（按模块），含 `agent/README.md` | 无死引用 |
 | P4 | 全仓校验：链接、章节号、contracts 版本一致 | 校验通过记录 |
 | P5 | 清理 `docs/legacy/`，删除本任务文档 | 完成 |
@@ -186,15 +188,15 @@ docs/
 
 | 模块 | 需求 | 设计 | 流程 | 代码引用已迁 | 备注 |
 |---|---|---|---|---|---|
-| 配置与连接 | ☐ | ☐ | ☐ | ☐ | |
-| 节点 | ☐ | ☐ | ☐ | ☐ | |
-| 我的服务器 | ☐ | ☐ | ☐ | ☐ | 含 agent 13 份素材 |
-| 账户与支付 | ☐ | ☐ | ☐ | ☐ | |
-| 对话与 AI | ☐ | ☐ | ☐ | ☐ | |
-| 设置 | ☐ | ☐ | ☐ | ☐ | |
-| 平台与运行时 | ☐ | ☐ | ☐ | ☐ | |
+| 配置与连接 | ☑ | ☑ | ☑ | ☐ | 模板已确认 |
+| 节点 | ☑ | ☑ | ☑ | ☐ | |
+| 我的服务器 | ☑ | ☑ | ☑ | ☐ | 含 agent 素材；agent 真机验收待统一进行，P4 前处理 |
+| 账户与支付 | ☑ | ☑ | ☑ | ☐ | |
+| 对话与 AI | ☑ | ☑ | ☑ | ☐ | |
+| 设置 | ☑ | ☑ | ☑ | ☐ | |
+| 平台与运行时 | ☑ | ☑ | ☑ | ☐ | |
 | 客户端 | ☐ | ☐ | ☐ | ☐ | 来源 client/docs |
-| README 索引 | ☐ | — | — | — | |
+| README 索引 | ☑ | — | — | — | 模块状态表已更新；客户端仍待重写 |
 | legacy 清理 | ☐ | — | — | — | |
 
 ## 7. 已定决策
@@ -206,3 +208,11 @@ docs/
 5. **server-agent / node-agent-mcp / claurst-mcp-integration 归我的服务器**，节点模块只写客户端侧诊断流程。
 6. **agent 是独立实体**：`agent/docs` 的设计内容全部并入我的服务器模块，评审记录进 legacy，真机清单进 testing。
 7. **客户端独立成第八个模块**：`client/docs` 两份并入 `design/client-apps/`，与桌面端模块的交叉点在移动端导出。
+
+## 8. P2 发现的问题
+
+1. **工具面（已解决，2026-12-04）**：原实现注册 6 个内置文件/终端工具，与 `tools.md` §0 冲突。决定收敛为只读：保留 `Read` / `Glob` / `Grep`，移除 `Edit` / `Write` / `Bash`；外层加路径白名单（内容文档、override、应用/代理日志，越界返回 `path_not_allowed`），权限处理器按真实路径做结果级校验以挡住符号链接遍历；helper / sing-box 日志不开放，诊断走 `RuntimeLogs`。契约升到 `3.62.0`（§0.1），四处版本号已同步。
+2. **agent 真机验收**：systemd、二进制下载与控制面联调尚未在真实 Ubuntu 上验收；我的服务器模块文档保留了 `<!-- 待核对 -->`，P4 前统一进行。
+3. **平台模块发现的契约不一致（待架构师）**：① `commands.md` §7.10 说 Windows 随包运行时用 Authenticode 验签，代码按 `VEYL_RUNTIME_SHA256` 哈希；② `commands.md` §7.37 只写 dev-channel 连 dev，实际 debug 构建也连 dev；③ `tun-backend.md` 头部「Windows 真机待验收」是否已过期。
+4. **待核对**：运行时清单域名 `updates.veyl.app` 的归属与可用性；Windows 当前没有系统 DNS 接管是否为待补缺口；`docs/testing/i18n-regression.md` 设置页仍写 4 个 tab（当前 3 个）。
+5. **发布脚本限制**：首个版本只发 DMG 时不能直接用 `release.sh --upload`（脚本固定要求 4 个更新资产），发布前单独处理。
