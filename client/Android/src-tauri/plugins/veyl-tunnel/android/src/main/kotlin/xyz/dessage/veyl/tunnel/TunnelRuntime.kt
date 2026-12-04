@@ -1,6 +1,8 @@
 package xyz.dessage.veyl.tunnel
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import io.nekohasekai.libbox.CommandServer
@@ -12,29 +14,40 @@ import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.SystemProxyStatus
 
 /**
- * 进程内的 libbox 运行时。A0-3b 只做「硬编码配置启动 / 停止」，
- * A1 会在这里接五态状态机与重启对账。
+ * 进程内的 libbox 运行时：五态状态机 + CommandServer + 进程级 TUN fd。
  *
  * TUN fd 归这里所有：Service 实例可能先于 start 线程销毁，fd 放进程级才能保证关闭。
+ * 状态经 [statusListener] 推给插件（A1-3 接 statusChannel）。
  */
 object TunnelRuntime {
     private const val TAG = "VeylTunnel"
 
-    enum class State { IDLE, STARTING, RUNNING, STOPPING, FAILED }
+    private val machine = TunnelStateMachine { status ->
+        Log.i(TAG, "status: ${status.toJson()}")
+        statusListener?.invoke(status)
+    }
 
+    /** A1-3 会把它接到 Tauri `Channel<TunnelStatusUpdate>`。 */
     @Volatile
-    var state: State = State.IDLE
-        private set
+    var statusListener: ((TunnelStatus) -> Unit)? = null
 
-    @Volatile
-    var lastError: String? = null
-        private set
+    val status: TunnelStatus get() = machine.status
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var commandServer: CommandServer? = null
     private var setupDone = false
     private var stopCallback: (() -> Unit)? = null
     private var stopRequested = false
     private var tun: ParcelFileDescriptor? = null
+
+    /** start 线程是否仍在 libbox 启动流程里；此期间 stop 不 close native，交给 start 线程收尾。 */
+    @Volatile
+    private var startInFlight = false
+
+    /** 已经由 abortWithError 强制置 FAILED；start 线程收尾时不得再翻回 IDLE。 */
+    @Volatile
+    private var failedAbort = false
 
     /**
      * 启动 libbox。RUNNING 返回 true；被并发 stop 取消返回 false；失败置 FAILED 并抛出。
@@ -43,9 +56,10 @@ object TunnelRuntime {
         context: Context,
         platform: PlatformInterface,
         configJson: String,
+        profileId: String?,
         onStopRequested: () -> Unit,
     ): Boolean {
-        val server = prepareStart(context, platform, onStopRequested)
+        val server = prepareStart(context, platform, profileId, onStopRequested)
         try {
             // CommandServer.start() 必须先于 startOrReloadService：它负责建立 command.sock。
             server.start()
@@ -53,14 +67,12 @@ object TunnelRuntime {
         } catch (t: Throwable) {
             val aborted = synchronized(this) {
                 val wasStopRequested = stopRequested
+                startInFlight = false
                 if (commandServer === server) commandServer = null
                 stopCallback = null
                 closeTunLocked()
-                if (wasStopRequested) {
-                    state = State.IDLE
-                } else {
-                    lastError = t.describe()
-                    state = State.FAILED
+                if (wasStopRequested && !failedAbort && machine.status.state != ConnectionState.FAILED) {
+                    machine.idle()
                 }
                 wasStopRequested
             }
@@ -70,19 +82,23 @@ object TunnelRuntime {
                 Log.i(TAG, "start aborted by stop request")
                 return false
             }
-            Log.e(TAG, "libbox start failed: $lastError", t)
+            val error = startFailedError(t)
+            Log.e(TAG, "libbox start failed: ${error.message}", t)
+            machine.failed(error)
             throw t
         }
 
         val aborted = synchronized(this) {
+            startInFlight = false
             if (stopRequested) {
                 if (commandServer === server) commandServer = null
                 stopCallback = null
                 closeTunLocked()
-                state = State.IDLE
+                if (!failedAbort && machine.status.state != ConnectionState.FAILED) machine.idle()
                 true
             } else {
-                state = State.RUNNING
+                // 在锁内迁移到 CONNECTED，避免与并发 stop 的 DISCONNECTING/IDLE 互相覆盖。
+                machine.connected()
                 false
             }
         }
@@ -100,60 +116,122 @@ object TunnelRuntime {
     private fun prepareStart(
         context: Context,
         platform: PlatformInterface,
+        profileId: String?,
         onStopRequested: () -> Unit,
     ): CommandServer {
         check(commandServer == null) { "veyl-tunnel: 隧道已在运行" }
-        state = State.STARTING
-        lastError = null
         stopRequested = false
+        failedAbort = false
+        startInFlight = true
         stopCallback = onStopRequested
+        machine.connecting(TunnelSubstate.STARTING_SERVICE, profileId)
 
         val server = try {
             setupLibbox(context)
             CommandServer(handler, platform)
         } catch (t: Throwable) {
-            lastError = t.describe()
-            state = State.FAILED
+            val error = startFailedError(t)
             stopCallback = null
-            Log.e(TAG, "libbox prepare failed: $lastError", t)
+            startInFlight = false
+            Log.e(TAG, "libbox prepare failed: ${error.message}", t)
+            machine.failed(error)
             throw t
         }
         commandServer = server
         return server
     }
 
-    /**
-     * 停止。STARTING 时只置 stopRequested 并关闭已建立的 TUN，
-     * 由 start 线程在 openTun/返回处自行收尾，避免在 native 启动过程中 close server。
-     */
-    @Synchronized
+    /** 停止入口：先置 DISCONNECTING；start 在飞时只打标记，不与 native 启动流程并发 close。 */
     fun stop() {
+        beginStop()
+        val server = synchronized(this) {
+            stopCallback = null
+            closeTunLocked()
+            if (startInFlight) {
+                Log.i(TAG, "stop requested while start in flight, start thread will clean up")
+                return
+            }
+            val current = commandServer
+            if (current == null) {
+                machine.idle()
+                return
+            }
+            commandServer = null
+            current
+        }
+        runCatching { server.closeService() }
+            .onFailure { Log.w(TAG, "closeService failed: ${it.message}") }
+        runCatching { server.close() }
+        machine.idle()
+        Log.i(TAG, "libbox service stopped")
+    }
+
+    @Synchronized
+    fun beginStop() {
         stopRequested = true
+        if (machine.status.state != ConnectionState.DISCONNECTING) {
+            machine.disconnecting()
+        }
+    }
+
+    /**
+     * 强制失败收尾（启动/停止超时、系统撤销）。关闭 server 与 TUN 后把状态置 FAILED，
+     * 不经过 IDLE，好让 UI 看到原因。
+     *
+     * [expected] 非空时只在对应状态生效（启动超时 → CONNECTING，停止超时 → DISCONNECTING）；
+     * IDLE / FAILED 下不重复置失败。
+     */
+    fun abortWithError(error: TunnelErrorInfo, expected: ConnectionState? = null) {
+        val server = synchronized(this) {
+            val currentState = machine.status.state
+            val applicable = when (expected) {
+                null -> currentState != ConnectionState.FAILED
+                else -> currentState == expected
+            }
+            if (!applicable) {
+                Log.i(TAG, "abort ignored in state=$currentState (expected=$expected)")
+                return
+            }
+            if (startInFlight) {
+                Log.w(TAG, "force abort while start in flight: ${error.code}")
+            }
+            stopRequested = true
+            stopCallback = null
+            startInFlight = false
+            failedAbort = true
+            closeTunLocked()
+            val current = commandServer
+            commandServer = null
+            current
+        }
+        if (server != null) {
+            runCatching { server.closeService() }
+            runCatching { server.close() }
+        }
+        machine.failed(error)
+        Log.w(TAG, "tunnel aborted: ${error.code} ${error.message}")
+    }
+
+    /** Service 销毁时清资源，但保留 FAILED 终态（撤销/超时要能在销毁后被读到）。 */
+    @Synchronized
+    fun shutdown() {
+        if (startInFlight) {
+            // 不能在这里 close native：start 线程可能停在 startOrReloadService 里。
+            // 它返回时会看到 stopRequested，自行 close server/TUN 并收尾。
+            stopRequested = true
+            Log.i(TAG, "shutdown while start in flight, start thread will clean up")
+            return
+        }
+        val server = commandServer
+        commandServer = null
         stopCallback = null
         closeTunLocked()
-
-        val server = commandServer
-        when {
-            server == null -> {
-                state = State.IDLE
-                Log.i(TAG, "stop requested, nothing running")
-            }
-
-            state == State.STARTING -> {
-                // 不在这里 close server：start 线程返回时会看到 stopRequested 并收尾。
-                state = State.IDLE
-                Log.i(TAG, "stop requested while starting, start thread will clean up")
-            }
-
-            else -> {
-                state = State.STOPPING
-                runCatching { server.closeService() }
-                    .onFailure { Log.w(TAG, "closeService failed: ${it.message}") }
-                runCatching { server.close() }
-                commandServer = null
-                state = State.IDLE
-                Log.i(TAG, "libbox service stopped")
-            }
+        if (server != null) {
+            runCatching { server.closeService() }
+            runCatching { server.close() }
+        }
+        if (machine.status.state != ConnectionState.FAILED) {
+            machine.idle()
         }
     }
 
@@ -171,26 +249,18 @@ object TunnelRuntime {
         tun = pfd
     }
 
-    @Synchronized
-    fun closeTun() {
-        closeTunLocked()
-    }
-
-    /** Service 侧的非 libbox 失败（缺配置、读写失败等），让 UI 能查到原因。 */
-    @Synchronized
-    fun markFailure(message: String) {
-        stopRequested = true
-        stopCallback = null
-        closeTunLocked()
-        if (state != State.FAILED) {
-            lastError = message
-            state = State.FAILED
-        }
-    }
-
     private fun closeTunLocked() {
         tun?.let { runCatching { it.close() } }
         tun = null
+    }
+
+    private fun startFailedError(t: Throwable): TunnelErrorInfo {
+        val message = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        return TunnelErrorInfo(
+            code = "TUNNEL_START_FAILED",
+            message = message,
+            hint = "重试；反复失败时重启 App。",
+        )
     }
 
     private fun setupLibbox(context: Context) {
@@ -207,14 +277,13 @@ object TunnelRuntime {
                 appMarketingVersion = "0.1.0"
                 oomKillerEnabled = false
                 powerReportEnabled = false
+                // 与 SFA 的 Bugs.fixAndroidStack 同口径：绕开 golang/go#68760 的 JNI 回调栈问题。
+                fixAndroidStack = true
             },
         )
         setupDone = true
         Log.i(TAG, "libbox ${Libbox.version()} setup, base=${context.filesDir.path}")
     }
-
-    private fun Throwable.describe(): String =
-        message?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
 
     private val handler = object : CommandServerHandler {
         override fun serviceReload() {
@@ -223,7 +292,8 @@ object TunnelRuntime {
 
         override fun serviceStop() {
             Log.i(TAG, "serviceStop requested by libbox")
-            stopCallback?.invoke()
+            // libbox 在 JNI 回调线程里调这里，统一回主线程再停服务。
+            mainHandler.post { stopCallback?.invoke() }
         }
 
         override fun setSystemProxyEnabled(enabled: Boolean) {}

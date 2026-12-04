@@ -55,7 +55,7 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
         if (result.resultCode == Activity.RESULT_OK) {
             startTunnel(invoke)
         } else {
-            invoke.reject("VPN 授权被拒绝", "VPN_DENIED")
+            invoke.reject("VPN 授权被拒绝", "VPN_PERMISSION_DENIED")
         }
     }
 
@@ -71,12 +71,22 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    /** 供 UI 轮询：dev_start 是异步的，失败原因通过这里带出去。 */
+    /** 供 A0 调试卡轮询；A1-3 会换成正式的 `tunnelStatus`。 */
     @Command
     fun devStatus(invoke: Invoke) {
+        val status = TunnelRuntime.status
+        val legacy = when (status.state) {
+            ConnectionState.CONNECTING -> "STARTING"
+            ConnectionState.CONNECTED -> "RUNNING"
+            ConnectionState.DISCONNECTING -> "STOPPING"
+            ConnectionState.FAILED -> "FAILED"
+            ConnectionState.IDLE -> "IDLE"
+        }
         val result = JSObject()
-        result.put("state", TunnelRuntime.state.name)
-        result.put("lastError", TunnelRuntime.lastError ?: "")
+        result.put("state", legacy)
+        result.put("wireState", status.state.wire)
+        result.put("substate", status.substate?.wire ?: "")
+        result.put("lastError", status.error?.message ?: "")
         invoke.resolve(result)
     }
 

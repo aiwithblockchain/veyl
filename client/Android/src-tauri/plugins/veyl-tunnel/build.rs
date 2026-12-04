@@ -6,7 +6,8 @@ fn main() {
         .build();
 
     if let Err(error) = inject_android_manifest() {
-        println!("cargo:warning=veyl-tunnel: 注入 AndroidManifest 失败：{error}");
+        // 注入失败会让 VpnService / 权限缺失，必须在构建期失败而不是静默继续。
+        panic!("veyl-tunnel: 注入 AndroidManifest 失败：{error}");
     }
 }
 

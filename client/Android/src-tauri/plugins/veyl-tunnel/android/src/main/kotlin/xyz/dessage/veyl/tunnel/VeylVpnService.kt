@@ -1,112 +1,217 @@
 package xyz.dessage.veyl.tunnel
 
-import android.app.NotificationChannel
+import android.Manifest
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
-import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.TunOptions
 import java.io.File
 import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * A0-3b 的最小 VpnService：从应用私有目录读 sing-box 配置，建立 TUN，
- * 由 [TunnelRuntime] 驱动 libbox。状态机、授权回调与通知细节在 A1-2 重做。
+ * 五态 VpnService：授权后由插件启动，前台服务常驻；状态机在 [TunnelRuntime]。
+ * 启动 / 停止超时在这里看门狗：启动 55 s、停止 8 s。
  */
 class VeylVpnService : VpnService() {
     companion object {
         private const val TAG = "VeylVpnService"
         const val ACTION_START = "xyz.dessage.veyl.tunnel.action.START"
         const val ACTION_STOP = "xyz.dessage.veyl.tunnel.action.STOP"
+        const val EXTRA_CONFIG = "xyz.dessage.veyl.tunnel.extra.CONFIG"
+        const val EXTRA_PROFILE_ID = "xyz.dessage.veyl.tunnel.extra.PROFILE_ID"
         const val DEV_PROFILE_NAME = "veyl-dev-profile.json"
-        private const val CHANNEL_ID = "veyl-tunnel"
-        private const val NOTIFICATION_ID = 1
+        private const val DEV_PROFILE_ID = "dev"
+        private const val START_TIMEOUT_MS = 55_000L
+        private const val STOP_TIMEOUT_MS = 8_000L
 
-        fun startIntent(context: android.content.Context): Intent =
-            Intent(context, VeylVpnService::class.java).setAction(ACTION_START)
+        fun startIntent(context: Context, config: String? = null, profileId: String? = null): Intent =
+            Intent(context, VeylVpnService::class.java).setAction(ACTION_START).apply {
+                config?.let { putExtra(EXTRA_CONFIG, it) }
+                profileId?.let { putExtra(EXTRA_PROFILE_ID, it) }
+            }
 
-        fun stopIntent(context: android.content.Context): Intent =
+        fun stopIntent(context: Context): Intent =
             Intent(context, VeylVpnService::class.java).setAction(ACTION_STOP)
+
+        private fun revokedError() = TunnelErrorInfo(
+            code = "VPN_REVOKED",
+            message = "系统或用户撤销了 VPN",
+            hint = "重新连接；反复出现时检查系统 VPN 设置。",
+        )
+
+        private fun startTimeoutError() = TunnelErrorInfo(
+            code = "TUNNEL_START_TIMEOUT",
+            message = "启动超时（55 秒）",
+            hint = "重试；弱网下稍后再试。",
+        )
+
+        private fun stopTimeoutError() = TunnelErrorInfo(
+            code = "TUNNEL_STOP_TIMEOUT",
+            message = "停止超时（8 秒），已强制收尾",
+            hint = "重新检查连接状态。",
+        )
     }
 
     private lateinit var platform: VeylPlatformInterface
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stopInProgress = AtomicBoolean(false)
     private var worker: Thread? = null
+    private var foregroundStarted = false
+
+    private lateinit var startWatchdog: Runnable
+    private lateinit var stopWatchdog: Runnable
 
     override fun onCreate() {
         super.onCreate()
         platform = VeylPlatformInterface(this)
-        createNotificationChannel()
+        TunnelNotification.ensureChannel(this)
+        startWatchdog = Runnable {
+            if (TunnelRuntime.status.state == ConnectionState.CONNECTING) {
+                mainHandler.post { failWith(startTimeoutError(), ConnectionState.CONNECTING) }
+            }
+        }
+        stopWatchdog = Runnable {
+            if (stopInProgress.get() && TunnelRuntime.status.state == ConnectionState.DISCONNECTING) {
+                Thread {
+                    TunnelRuntime.abortWithError(stopTimeoutError(), ConnectionState.DISCONNECTING)
+                    mainHandler.post { finishService() }
+                }.start()
+            }
+        }
+        logNotificationPermission()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopTunnel()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> requestStop()
+            else -> startTunnel(intent)
         }
-        startTunnel()
         return START_NOT_STICKY
     }
 
     override fun onRevoke() {
         Log.i(TAG, "VPN revoked by system")
-        stopTunnel()
+        stopInProgress.set(true)
+        Thread {
+            TunnelRuntime.abortWithError(revokedError())
+            mainHandler.post { finishService() }
+        }.start()
     }
 
     override fun onDestroy() {
-        stopTunnel()
+        mainHandler.removeCallbacks(startWatchdog)
+        mainHandler.removeCallbacks(stopWatchdog)
+        // 保留 FAILED 终态（撤销/超时），正常停止时状态已经是 IDLE。
+        TunnelRuntime.shutdown()
         super.onDestroy()
     }
 
-    private fun startTunnel() {
-        startForegroundCompat()
+    // ---------- 启动 ----------
 
+    private fun startTunnel(intent: Intent?) {
+        if (!foregroundStarted) {
+            startForegroundCompat()
+        }
         if (worker?.isAlive == true) {
             Log.i(TAG, "start already in progress")
             return
         }
-        if (TunnelRuntime.state == TunnelRuntime.State.RUNNING ||
-            TunnelRuntime.state == TunnelRuntime.State.STARTING
+        val state = TunnelRuntime.status.state
+        if (state == ConnectionState.CONNECTING ||
+            state == ConnectionState.CONNECTED ||
+            state == ConnectionState.DISCONNECTING ||
+            stopInProgress.get()
         ) {
-            Log.i(TAG, "tunnel already running")
+            Log.i(TAG, "ignore start while state=$state stopInProgress=${stopInProgress.get()}")
             return
         }
 
-        val profile = File(filesDir, DEV_PROFILE_NAME)
-        if (!profile.isFile) {
-            fail("缺少 ${DEV_PROFILE_NAME}：请先按交付说明把配置推到 files/${DEV_PROFILE_NAME}")
-            return
-        }
-        val configJson = runCatching { profile.readText() }.getOrElse {
-            fail("读取 $DEV_PROFILE_NAME 失败：${it.message}")
-            return
-        }
+        val configJson = intent?.getStringExtra(EXTRA_CONFIG) ?: readDevProfile()
+        if (configJson == null) return
+        val profileId = intent?.getStringExtra(EXTRA_PROFILE_ID) ?: DEV_PROFILE_ID
+
+        mainHandler.removeCallbacks(startWatchdog)
+        mainHandler.postDelayed(startWatchdog, START_TIMEOUT_MS)
 
         worker = Thread({
             try {
-                if (TunnelRuntime.start(this, platform, configJson) { stopTunnel() }) {
-                    notifyForeground("隧道运行中")
+                if (TunnelRuntime.start(this, platform, configJson, profileId) { requestStop() }) {
+                    mainHandler.removeCallbacks(startWatchdog)
+                    mainHandler.post { updateNotification() }
                 }
             } catch (t: Throwable) {
-                fail("libbox 启动失败：${t.message ?: t.javaClass.simpleName}")
+                mainHandler.removeCallbacks(startWatchdog)
+                val message = t.message ?: t.javaClass.simpleName
+                mainHandler.post {
+                    failWith(
+                        TunnelErrorInfo(
+                            "TUNNEL_START_FAILED",
+                            message,
+                            hint = "重试；反复失败时重启 App。",
+                        ),
+                        ConnectionState.CONNECTING,
+                    )
+                }
             }
         }, "veyl-tunnel-start").also { it.start() }
     }
 
-    @Synchronized
-    private fun stopTunnel() {
-        TunnelRuntime.stop()
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        stopSelf()
+    private fun readDevProfile(): String? {
+        val profile = File(filesDir, DEV_PROFILE_NAME)
+        if (!profile.isFile) {
+            failWith(
+                TunnelErrorInfo(
+                    code = "TUNNEL_START_FAILED",
+                    message = "缺少 ${DEV_PROFILE_NAME}：先把配置推送到 files/${DEV_PROFILE_NAME}",
+                ),
+            )
+            return null
+        }
+        return runCatching { profile.readText() }.getOrElse {
+            failWith(TunnelErrorInfo("TUNNEL_START_FAILED", "读取 $DEV_PROFILE_NAME 失败：${it.message}"))
+            null
+        }
     }
 
-    private fun fail(message: String) {
-        Log.e(TAG, message)
-        TunnelRuntime.markFailure(message)
+    // ---------- 停止 ----------
+
+    private fun requestStop() {
+        if (!stopInProgress.compareAndSet(false, true)) return
+        TunnelRuntime.beginStop()
+        mainHandler.removeCallbacks(startWatchdog)
+        mainHandler.postDelayed(stopWatchdog, STOP_TIMEOUT_MS)
+        updateNotification()
+        Thread({
+            TunnelRuntime.stop()
+            mainHandler.removeCallbacks(stopWatchdog)
+            mainHandler.post { finishService() }
+        }, "veyl-tunnel-stop").start()
+    }
+
+    private fun failWith(error: TunnelErrorInfo, expected: ConnectionState? = null) {
+        Log.e(TAG, "tunnel failed: ${error.code} ${error.message}")
+        // closeService 可能阻塞，失败收尾放到工作线程，主线程只负责收通知。
+        Thread({
+            TunnelRuntime.abortWithError(error, expected)
+            mainHandler.post {
+                updateNotification()
+                finishService()
+            }
+        }, "veyl-tunnel-fail").start()
+    }
+
+    private fun finishService() {
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
@@ -208,7 +313,7 @@ class VeylVpnService : VpnService() {
             }
         }
 
-        // A0-3b 要验证的项：排除自身包名是否生效。失败只记录，不阻断启动。
+        // 排除自身包名，让控制面走底层网络；失败只记录，不阻断启动。
         try {
             builder.addDisallowedApplication(packageName)
             Log.i(TAG, "addDisallowedApplication($packageName) ok")
@@ -230,45 +335,38 @@ class VeylVpnService : VpnService() {
 
     // ---------- 通知 ----------
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "veyl 隧道",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "VPN 隧道运行状态"
-            setShowBadge(false)
-        }
-        manager.createNotificationChannel(channel)
-    }
-
     private fun startForegroundCompat() {
-        val notification = buildNotification("正在建立隧道")
+        val notification = TunnelNotification.build(this, TunnelRuntime.status)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
-                NOTIFICATION_ID,
+                TunnelNotification.NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            startForeground(TunnelNotification.NOTIFICATION_ID, notification)
+        }
+        foregroundStarted = true
+    }
+
+    private fun updateNotification() {
+        if (!foregroundStarted) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        runCatching {
+            manager.notify(
+                TunnelNotification.NOTIFICATION_ID,
+                TunnelNotification.build(this, TunnelRuntime.status),
+            )
         }
     }
 
-    private fun notifyForeground(text: String) {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(NOTIFICATION_ID, buildNotification(text))
+    /** Android 13+ 未授予 POST_NOTIFICATIONS 时服务照跑，但通知可能不显示；先记下来。 */
+    private fun logNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        Log.i(TAG, "POST_NOTIFICATIONS granted=$granted")
     }
-
-    private fun buildNotification(text: String) =
-        NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("veyl")
-            .setContentText(text)
-            .setSmallIcon(if (applicationInfo.icon != 0) applicationInfo.icon else android.R.drawable.stat_sys_warning)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setSilent(true)
-            .build()
 }
