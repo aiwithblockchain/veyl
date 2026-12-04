@@ -129,6 +129,8 @@ object TunnelRuntime {
             } else {
                 // 在锁内迁移到 CONNECTED，避免与并发 stop 的 DISCONNECTING/IDLE 互相覆盖。
                 machine.connected()
+                // 同一把锁内接 command client：与 stop 的 close 串行，避免竞态与 client 泄漏。
+                CommandBridge.connect()
                 false
             }
         }
@@ -182,6 +184,8 @@ object TunnelRuntime {
         val server = synchronized(this) {
             stopCallback = null
             closeTunLocked()
+            // 与 start 的 connect 同一把锁：先关 client 再关 command server。
+            CommandBridge.close()
             if (startInFlight) {
                 Log.i(TAG, "stop requested while start in flight, start thread will clean up")
                 return
@@ -291,6 +295,7 @@ object TunnelRuntime {
             startInFlight = false
             failedAbort = true
             closeTunLocked()
+            CommandBridge.close()
             val current = commandServer
             commandServer = null
             current
@@ -317,6 +322,7 @@ object TunnelRuntime {
             Log.i(TAG, "shutdown while start in flight, start thread will clean up")
             return
         }
+        CommandBridge.close()
         val server = commandServer
         commandServer = null
         stopCallback = null

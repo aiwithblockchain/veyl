@@ -420,6 +420,7 @@
 - **拒绝原因被压成通用启动失败**：`bridge.rs` 把 start 错误统一成 `StartFailed`，UI 看不到「VPN 授权被拒绝」。需要 `TunnelError` 变体或 detail 透传。
 - **consent 计入 55s 启动看门狗**：用户思考过久会先推一条 FAILED（随后被 `prepareStart` 重置；正常路径下被 core 的旧事件过滤，UI 不停在假失败）。调整超时归属时把 consent 排除在启动计时之外。
 - **配置列表逻辑重复**：`SettingsPage` 与 `ConfigSheet` 各有一份行/⋯/对话框编排（约 150 行）。抽 `ConfigList` 组件，两处共用。
+- **CommandClient 断流不重建**：`disconnected` 回调只记日志，outbounds 推送断掉后所有测速只能等超时，且 `connect()` 因 client 非空早退。需要按 client 实例区分迟到回调并重建（A1-8 评审记录）。
 
 ---
 

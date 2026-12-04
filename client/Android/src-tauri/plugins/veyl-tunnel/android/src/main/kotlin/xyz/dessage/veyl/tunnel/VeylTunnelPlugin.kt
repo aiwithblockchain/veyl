@@ -39,6 +39,22 @@ class SecretsAccountArgs {
     lateinit var account: String
 }
 
+@InvokeArg
+class SelectOutboundArgs {
+    var group: String = ""
+    var outbound: String = ""
+}
+
+@InvokeArg
+class SpeedTestArgs {
+    var tags: List<String> = emptyList()
+}
+
+@InvokeArg
+class SpeedSnapshotArgs {
+    var profileId: String = ""
+}
+
 @TauriPlugin
 class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
     companion object {
@@ -55,9 +71,6 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
 
     private var statusSender: StatusChannelSender? = null
     private var pendingStartArgs: TunnelStartArgs? = null
-
-    /** A1-8 用它推测速快照；现在只保存引用。 */
-    private var speedChannel: Channel? = null
 
     @Command
     fun ping(invoke: Invoke) {
@@ -86,7 +99,8 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
 
         val sender = StatusChannelSender(args.statusChannel)
         statusSender = sender
-        speedChannel = args.speedChannel
+        CommandBridge.profileId = args.profileId
+        CommandBridge.speedChannel = args.speedChannel
         // 监听器只做非阻塞投递，不回调 TunnelRuntime。
         TunnelRuntime.statusListener = { status -> sender.post(status) }
         sender.post(TunnelRuntime.status)
@@ -156,9 +170,10 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
             timeoutCode = "TUNNEL_STOP_TIMEOUT",
             baseline = baseline,
             onDone = {
-                // 别让 A0 调试入口继续往已停止的 Channel 里发状态。
+                // 停止后不再往旧 Channel 发状态或测速快照。
                 TunnelRuntime.statusListener = null
                 statusSender = null
+                CommandBridge.speedChannel = null
             },
         )
     }
@@ -211,20 +226,61 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun selectOutbound(invoke: Invoke) {
-        // A1-8 接入 libbox command client 后实现。
-        invoke.reject("not_ready: selectOutbound 将在 A1-8 接入", "not_ready")
+        val args = try {
+            invoke.parseArgs(SelectOutboundArgs::class.java)
+        } catch (t: Throwable) {
+            invoke.reject("参数解析失败：${t.message}", "invalid_argument")
+            return
+        }
+        val error = CommandBridge.selectOutbound(args.group, args.outbound)
+        val result = JSObject()
+        if (error == null) {
+            result.put("ok", true)
+        } else {
+            result.put("ok", false)
+            result.put("error", error)
+        }
+        invoke.resolve(result)
     }
 
     @Command
     fun speedTest(invoke: Invoke) {
-        // A1-8 接入 libbox command client 后实现。
-        invoke.reject("urltest_failed: speedTest 将在 A1-8 接入", "urltest_failed")
+        val args = try {
+            invoke.parseArgs(SpeedTestArgs::class.java)
+        } catch (t: Throwable) {
+            invoke.reject("参数解析失败：${t.message}", "invalid_argument")
+            return
+        }
+        val results = try {
+            CommandBridge.speedTest(activity.applicationContext, args.tags)
+        } catch (t: Throwable) {
+            Log.e(TAG, "speedTest failed", t)
+            invoke.reject("urltest_failed: ${t.message}", "urltest_failed")
+            return
+        }
+        if (results == null) {
+            invoke.reject("not_ready: 隧道未运行", "not_ready")
+            return
+        }
+        val result = JSObject()
+        result.put("results", results)
+        invoke.resolve(result)
     }
 
     @Command
     fun speedSnapshot(invoke: Invoke) {
-        // 还没有落盘的测速快照；返回 null 让 core 视为无缓存。
-        invoke.resolve()
+        val args = try {
+            invoke.parseArgs(SpeedSnapshotArgs::class.java)
+        } catch (t: Throwable) {
+            invoke.reject("参数解析失败：${t.message}", "invalid_argument")
+            return
+        }
+        val snapshot = CommandBridge.snapshot(activity.applicationContext, args.profileId)
+        if (snapshot == null) {
+            invoke.resolve()
+        } else {
+            invoke.resolve(JSObject(snapshot.toString()))
+        }
     }
 
     // ---------- A1-6b 通知权限（设置页用） ----------
