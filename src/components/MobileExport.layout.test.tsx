@@ -56,14 +56,17 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(layout).toContain(
       "grid-template-columns: minmax(168px, 200px) minmax(0, 1fr)",
     );
-    expect(layout).toContain("column-gap: 24px");
+    expect(layout).toContain("column-gap: 28px");
     expect(layout).toContain("align-items: start");
     expect(layout).not.toContain("flex");
 
     const apps = rule(".mobile-export__apps");
     expect(apps).toContain("display: flex");
     expect(apps).toContain("flex-direction: column");
-    expect(apps).toContain("gap: 2px");
+    expect(apps).toContain("gap: 0");
+    expect(apps).toContain("border: 1px solid var(--hair)");
+    expect(apps).toContain("border-radius: var(--r-md)");
+    expect(apps).toContain("overflow: hidden");
     expect(apps).not.toContain("flex-basis");
     expect(apps).not.toContain("min-width");
 
@@ -72,16 +75,32 @@ describe("在其它设备上使用：中间页版式", () => {
       "min-width: 0",
       "container-type: inline-size",
     );
+    // 两栏边界由左列描边盒承担：详情列不再画第二条竖线。
+    expect(rule(".mobile-export__panel")).not.toContain("border-left");
+    expect(rule(".mobile-export__panel")).not.toContain("padding-left");
     expect(rule(".mobile-export__panel")).not.toContain("flex:");
     expectDecls(".mobile-export__app-title", "font-size: 20px", "font-weight: 600");
   });
 
-  it("左列行高 48；选中态用 --card 底 + 左 2px --focus", () => {
-    expectDecls(".mobile-export__app-row", "min-height: 48px");
+  it("左列行高 48；行与行有分隔线；选中态用 --card 底 + 左 2px --focus", () => {
+    expectDecls(".mobile-export__app-row", "min-height: 48px", "border-radius: 0");
+    expectDecls(
+      ".mobile-export__app-row + .mobile-export__app-row",
+      "border-top: 1px solid var(--hair)",
+    );
     expectDecls(
       ".mobile-export__app-row.is-active",
       "background: var(--card)",
       "box-shadow: inset 2px 0 var(--focus)",
+    );
+  });
+
+  it("详情里的两步之间有分隔线", () => {
+    expectDecls(
+      ".mobile-export__step + .mobile-export__step",
+      "margin-top: 24px",
+      "padding-top: 24px",
+      "border-top: 1px solid var(--hair)",
     );
   });
 

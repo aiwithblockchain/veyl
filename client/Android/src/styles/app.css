@@ -826,12 +826,14 @@ button:disabled {
 }
 
 .config-row__meta {
+  display: -webkit-box;
   overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   color: var(--ink-3);
   font-size: var(--text-body-sm);
   line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* 选中行底色上 --ink-3 的对比度不足 4.5:1，元信息改用 --ink-2。 */
