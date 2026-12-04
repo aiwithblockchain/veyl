@@ -1,7 +1,7 @@
 # Legacy 文档分级索引
 
 > P1.5 分级结果。旧文档共 **154 份 .md** 已全部判定：
-> **89 份现行**、**30 份被取代（仍可作素材）**、**7 份未实现（不并入模块）**、**27 份作废（已移入 `obsolete/`）**；
+> **88 份现行**、**31 份被取代（仍可作素材）**、**7 份未实现（不并入模块）**、**27 份作废（已移入 `obsolete/`）**；
 > 另有 **1 份**（`i18n-regression.md`）归入 `docs/testing/`。
 > （现行里含原型说明 `design/prototype/README.md` 1 份，归在「原型与截图」组，不单列模块表。）
 >
@@ -119,19 +119,19 @@
 | 文件 | 类型 | 状态 | 合并目标 |
 |---|---|---|---|
 | `design/account-billing-ui.md` | 设计素材 | 现行 | `account-payment/design.md`「账户入口与账单」 |
-| `design/login-and-payment.md` | 需求/设计素材 | 现行 | `account-payment/design.md`「登录与支付」 |
+| `design/login-and-payment.md` | 需求/设计素材 | 现行 | `account-payment/design.md`「登录与支付」（文档头部状态已过期，以代码为准） |
 | `design/software-subscription.md` | 设计素材 | 被取代 | `account-payment/design.md`「订阅模型」 |
 | `design/subscriptions-1a-contract.md` | 决策记录 | 被取代 | `account-payment/design.md`「订阅契约」；已并入 `contracts/` |
-| `design/payment-facts.md` | 决策记录 | 现行 | `account-payment/design.md`「支付事实核对」 |
+| `design/payment-facts.md` | 决策记录 | 被取代 | —（Dodo 历史，Stripe 已取代） |
 | `design/payment-tiers.md` | 设计素材 | 现行 | `account-payment/design.md`「充值档位」 |
 | `design/stripe-migration.md` | 决策记录 | 现行 | `account-payment/design.md`「Dodo → Stripe」 |
 | `design/stripe-launch-runbook.md` | 执行手册 | 现行 | `account-payment/design.md`「Stripe 上线」 |
 | `design/us-entity-payment-setup.md` | 决策记录 | 现行 | `account-payment/design.md`「美国主体与收款」 |
-| `design/traffic-billing.md` | 设计素材 | 现行 | `account-payment/design.md`「流量额度与计费」 |
+| `design/traffic-billing.md` | 设计素材 | 现行 | `account-payment/design.md`「流量额度与计费」（文档头部「App 侧未接」已过期，以代码为准） |
 | `design/billing-notes.md` | 决策记录 | 被取代 | `account-payment/design.md`「计费结论」；草稿 |
-| `design/wallet-refresh.md` | 设计素材 | 现行 | `account-payment/flows.md`「余额刷新」 |
-| `design/referral-rewards.md` | 设计素材 | 现行 | `account-payment/design.md`「推荐奖励」 |
-| `design/referral-binding-window.md` | 设计素材 | 现行 | `account-payment/flows.md`「邀请码对话框」 |
+| `design/wallet-refresh.md` | 设计素材 | 现行 | `account-payment/flows.md`「余额刷新」（文档头部状态已过期，以代码为准） |
+| `design/referral-rewards.md` | 设计素材 | 现行 | `account-payment/design.md`「推荐奖励」（文档头部状态已过期，以代码为准） |
+| `design/referral-binding-window.md` | 设计素材 | 现行 | `account-payment/flows.md`「邀请码对话框」（文档头部状态已过期，以代码为准） |
 | `root/dodo-compliance-request.md` | 决策记录 | 被取代 | `account-payment/design.md`「支付主体历史」 |
 
 ## 六、设置（`design/settings/`）
