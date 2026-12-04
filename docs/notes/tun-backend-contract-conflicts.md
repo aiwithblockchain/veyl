@@ -4,6 +4,8 @@
 > 范围：`docs/tun-privilege.md`（macOS）、`docs/windows-tun.md`（Windows）、`docs/tun-privilege-implementation-plan.md`（计划）
 > 产出契约：[`../contracts/tun-backend.md`](../contracts/tun-backend.md)
 > 性质：**核对记录**。冲突的裁决已写进契约；本文留的是「当时看到了什么、依据哪一行、后来怎么定的」，供实现方与审查方复核。
+>
+> **历史记录（2026-11-05）**：文中引用的 `tun-privilege.md` / `windows-tun.md` / 实施计划已归档删除；结论以 `docs/contracts/tun-backend.md` 为准。
 
 状态：**已定** = 契约里已有对应条款；**待办** = 只剩文案/实现工作，契约不变。
 

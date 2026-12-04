@@ -6,7 +6,7 @@
 
 **要讨论的**：`CREDENTIAL_SIGNING_JWK` 这条链路完整走一遍——控制面什么时候签、payload 里有什么、客户端怎么验、验过之后写到哪、15 分钟有效期到了怎么办、为什么客户端要内置公钥而不是每次问服务端。
 
-**为什么值得单独讲**：这是用户能连上自己服务器的唯一钥匙。现在它的设计散在 `docs/design/my-servers.md`、`docs/contracts/commands.md` 和源码里，没有一处从头讲到尾；出问题时不容易判断「是签发错了还是验签错了」。
+**为什么值得单独讲**：这是用户能连上自己服务器的唯一钥匙。现在它的设计散在 `docs/design/my-servers/design.md`「DO 资源、防火墙与凭据」、`docs/contracts/commands.md` 和源码里，没有一处从头讲到尾；出问题时不容易判断「是签发错了还是验签错了」。
 
 **已定的事实（讨论时不用再定）**：
 - 私钥只在 Cloudflare secret（`CREDENTIAL_SIGNING_JWK`），公钥内置在客户端 `src-tauri/src/control_plane/credentials.rs` 的 `CREDENTIAL_KEYS`
@@ -18,7 +18,7 @@
 
 **要做**：系统设置里增加语言开关（中文 / English）。界面文案、AI 对话过程都要按这个设置展示；AI 的思考过程也用同一种语言。提示词已经按 `resources/prompts/zh/` 与 `resources/prompts/en/` 两套维护，切换时按设置选目录（参考 TweetPilot 的 `prompt_lang_dir()`：按语言前缀归一，`en-GB` / `en-AU` 都算 `en`，只支持 zh / en 两档）。
 
-**状态**：2026-11-21 用户提出，尚未开发；**任务书见 `docs/design/i18n.md`**（含分批、验收与四个待拍问题）。两套提示词文件已建立占位（`product.md`、`faq.md`），`system.md` 待 `first-run.md` 退役时一并建。
+**状态**：已实现（2026-12），见 `docs/design/platform-runtime/design.md`「语言」；本条目待删除。两套提示词文件已建立占位（`product.md`、`faq.md`），`system.md` 待 `first-run.md` 退役时一并建。
 
 **边界**：切换后已存在的会话是否跟着换语言、还是新会话才生效，实施前要先定（`i18n.md` §6 Q1）。
 
