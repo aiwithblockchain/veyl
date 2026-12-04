@@ -1,7 +1,7 @@
 # Android 客户端开发计划（veyl-android）
 
-- 日期：2026-12-03
-- 状态：计划稿，待评审
+- 日期：2026-12-03，2026-12-04 回写 A0 实际交付
+- 状态：执行中（A0 已完成；A1 起按批次推进）
 - 设计依据：[`android-technical.md`](android-technical.md)、[`android-ui.md`](android-ui.md)
 - 适用范围：`client/Android`、`crates/veyl-client-core`、`client/iOS`（仅共享核心抽取阶段）
 
@@ -10,7 +10,7 @@
 ## 0. 结论摘要
 
 - 先做 **P0 共享核心抽取**，再做 **A0 spike**；A0 可与 P0 并行，因为它用硬编码配置，不依赖共享核心。
-- A0 出口是「真机连上并上网」，同时收敛 libbox Kotlin API、前台服务类型、minSdk/ABI、`protect` 与自身包名排除。
+- **A0 已于 2026-12-04 完成**（真机连上并上网；libbox Kotlin API、前台服务类型、minSdk/ABI、`protect` 与自身包名排除均确认，见 `android-technical.md` §14）；遗留问题分配到 A1/A2。
 - A1 按「Rust 接线 → Kotlin 状态机 → 插件命令 → UI → 热切换/测速 → 刷新与错误」拆成 9 个批次，每批 2–4 个文件，独立评审。
 - A2 做生命周期、撤销、Private DNS、IPv6、通知权限、打包与 GPL；A3 商店按需。
 - **所有批次遵守仓库派活规矩**：一次一个批次；不 commit、不跑构建、不启动 App（由用户执行）；交付 → review → 按 review 改 → 下一批。
@@ -213,13 +213,13 @@
 - 新增 `client/Android/src-tauri/tauri.conf.json`（identifier `xyz.dessage.veyl.android`）
 - 新增 `client/Android/src-tauri/capabilities/default.json`
 - `npx tauri android init` 生成 `client/Android/src-tauri/gen/android/`
-- 生成各平台图标（`npm run tauri icon`，母版复用 `client/pc/src-tauri/icons/source/app-icon.png`）
+- 生成各平台图标（`npx tauri icon`；母版用 `client/iOS/src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png`，粉色 blob，与 iOS 一致）
 - 记录 Gradle / AGP / Kotlin / JDK 版本；dev 本地 `localhost` cleartext 用 `networkSecurityConfig`（仅 debug）
 
 **验收**：
 
 - `npx tauri android dev` 在真机启动，显示占位页（用户执行）。
-- `gen/android` 的提交策略确定：重复 `tauri android init` 是否覆盖手工改动；写入 A0 结论。
+- `gen/android` 的提交策略已定：生成物入库；根 `build.gradle.kts` 的 `allprojects` flatDir 与 `gradle.properties` 直连白名单是手工改动，重跑 `tauri android init` 前备份重放（见 `README.md` / `android-technical.md` §11）。
 - 构建工具链版本写入 `client/Android/README.md`。
 
 **不要动**：iOS、主客户端、`crates/`。
@@ -251,11 +251,14 @@
 
 **文件**：
 
-- 新增 `client/Android/scripts/build-libbox-android.sh`（锁定 `v1.14.4`，`-target android`，校验 sha256，装到插件 `android/libs/`）
-- 修改 `.../android/build.gradle.kts`（`implementation(files("libs/libbox.aar"))`）
-- 新增 `client/Android/src-tauri/plugins/veyl-tunnel/android/.gitignore`（忽略 `libs/libbox.aar` 与构建产物）
+- 新增 `client/Android/scripts/build-libbox-android.sh`：锁 `v1.14.4`，浅克隆到 `~/.cache/veyl-android/libbox/v1.14.4/src`（`VEYL_LIBBOX_BUILD_DIR` 可覆盖），执行 `go run ./cmd/internal/build_libbox -target android -platform android/arm64,android/arm`（默认只出 arm64-v8a + armeabi-v7a，`VEYL_LIBBOX_PLATFORMS=android` 可改全 ABI），把 `libbox.aar` 拷到插件 `android/libs/` 并写 `libbox.aar.sha256`
+- 修改 `.../android/build.gradle.kts`：`flatDir` + `implementation(mapOf("name" to "libbox", "ext" to "aar"))`，用 `exists()` 包住（AAR 未生成时工程仍能编译）
+- 修改根 `gen/android/build.gradle.kts`：同样加 flatDir（AAR 解析发生在 app 上下文，只在插件模块声明不够）
+- 修改 `.../android/.gitignore`：忽略 `/libs/`、`/build`、`/.tauri`
 
-**验收**：脚本幂等；AAR 存在时 Gradle 同步通过；记录 sha256 与工具链版本。
+**前置（脚本报错但不会自动安装）**：Go ≥ 1.25.5、OpenJDK 17、Android SDK（`licenses/android-sdk-license`、`build-tools`、`platforms/android-24+` 的 `android.jar`）、NDK、`$(go env GOPATH)/bin` 下同时有 `gomobile` 与 `gobind`（`github.com/sagernet/gomobile` v0.1.12）。`-javapkg` / `-libname` 是 build_libbox 源码写死的参数，不是命令行 flag。
+
+**验收**：脚本能从干净目录一次产出 AAR；重复执行幂等；AAR 缺失时 Android 工程仍能编译；记录 sha256 与工具链版本；AAR 生成后 `./gradlew :tauri-plugin-veyl-tunnel:assembleDebug` 通过（需先有一次 Android 构建生成 `tauri.settings.gradle`）。
 
 **不要动**：VpnService、Rust 核心、UI。
 
@@ -263,31 +266,46 @@
 
 **目标**：真机建立 TUN 并上网；确认 libbox Kotlin API 与平台接口。
 
-**文件**：
+**文件**（实际交付）：
 
-- 新增 `.../android/src/main/kotlin/.../VeylVpnService.kt`
-- 新增 `.../android/src/main/kotlin/.../PlatformInterface.kt`（`openTun` / `protect` / 接口监测 / 空实现）
-- 新增 `.../android/src/main/kotlin/.../TunnelRuntime.kt`（单例状态 + setup）
-- 修改插件 `build.rs`：用 `tauri_plugin::mobile::update_android_manifest` 注入 service / 权限 / `specialUse` 子类型（不手改 `gen/android`）
+- 新增 `.../android/src/main/kotlin/.../VeylVpnService.kt`（VpnService；前台服务；openTun；TUN fd 由运行时持有）
+- 新增 `.../android/src/main/kotlin/.../PlatformInterface.kt`（`VeylPlatformInterface`：openTun 委托、`protect(fd)`、接口监测、26 个方法全实现）
+- 新增 `.../android/src/main/kotlin/.../TunnelRuntime.kt`（单例状态、`Libbox.setup`、CommandServer、停止/竞态处理）
+- 修改 `.../VeylTunnelPlugin.kt`（`devStart` / `devStop` / `devStatus`，`VpnService.prepare` + `@ActivityCallback`）
+- 修改插件 `src/lib.rs`、`build.rs`、`permissions/default.toml`（dev_start / dev_stop / dev_status 与 ACL）
+- 修改插件 `android/build.gradle.kts`（`androidx.activity`，ActivityResult 回调）
+- 修改 `client/Android/src/App.tsx`（设置页 A0 连接/断开 + dev_status 轮询；临时入口，A1 删）
 
-**验收**（真机，用户执行）：
+**结果（2026-12-04，真机 SM-F711U1 / Android 15）**：
 
-- 用一份 dev profile 硬编码启动，系统 VPN 标志出现，浏览器能上网。
-- `protect(fd)` 日志出现且不失败；libbox 出站不循环。
-- 记录：`SetupOptions` / `CommandServer` / `PlatformInterface` 的实际 Java 签名；前台服务类型；minSdk / ABI；`addDisallowedApplication(自己的包名)` 是否生效。
-- 启动 55 s 超时与停止 8 s 超时的行为。
+- TUN 建立、出站走 shadowsocks、系统 VPN `CONNECTED` + `VALIDATED`，浏览器可上网；libbox 内部启动约 0.16 s，端到端（点按到首包，冷启动含 DNS/规则准备）约 10 s，后者作为 A1-9 规则集缓存的基线。
+- `protect(fd)` 反复 `ok`；`addDisallowedApplication(自身包名)` `ok`；`specialUse` 前台服务被接受。
+- 结论见 `android-technical.md` §8 / §14。
 
-**不要动**：Rust 核心、UI（A0 只用占位页 + 一个按钮）。
+**不要动**：Rust 核心、A1 的界面组件。
 
 ### A0-3c：A0 结论回写
 
 **文件**：
 
-- 修改 `client/docs/android-technical.md` §14（逐条标结论）
-- 修改 `client/Android/README.md`（环境、构建、AAR、真机步骤）
-- 必要时修改 `client/docs/android-plan.md` 的批次
+- 修改 `client/docs/android-technical.md` §14（待核实项逐条标结论，新增 §14.2 遗留问题与去向）
+- 修改 `client/Android/README.md`（工具链版本、命令、真机步骤、gen/android 提交策略、Gradle 直连说明）
+- 修改 `client/docs/android-plan.md`（A0 实际交付与本节的遗留分配）
 
-**验收**：A0 的待核实项有明确结论；未解决项写清风险与下一步。
+**验收**：A0 的待核实项有明确结论；未解决项写清风险与去向。**2026-12-04 已完成。**
+
+### A0 遗留问题分配
+
+| 问题 | 去向 |
+|---|---|
+| 状态机窄竞态：`stop` 落在 `STARTING` 且 start 线程未返回时再 `connect` 会短暂报「隧道已在运行」 | A1-2（启动超时 + 状态机） |
+| `CommandServerHandler.serviceStop()` 在 libbox 线程直接回调停服务，线程模型未定义 | A1-3（统一切主线程/串行队列） |
+| VPN 启动后接口监测可能失聪（默认回调返回 tun 或收不到底层变化） | A2-2 |
+| Private DNS / IPv6 / 真机版本矩阵 | A2-2 |
+| 通知权限请求、通知小图标 | A1-2 / A1-3 |
+| `SetupOptions.fixAndroidStack` 评估 | A1-2 |
+| `exported` 与 `build.rs` 注入失败只打 warning | A1-2（构建期显式失败） |
+| reload 路径可能二次 `establish()` | A1-8 |
 
 ---
 
