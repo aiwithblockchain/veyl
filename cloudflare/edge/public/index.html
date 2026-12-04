@@ -283,6 +283,8 @@
   .platform:last-child { padding-right: 0; }
   .platform__name { font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
   .platform__state { font: 500 11.5px/1.5 var(--mono); color: var(--ink-3); }
+  .platform a.platform__state { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+  .platform a.platform__state:hover { color: var(--ink-2); }
   @media (max-width: 820px) {
     .platforms { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 0; }
     .platform { padding: 0 20px; }
@@ -637,7 +639,7 @@
 
       <div class="platforms" role="list" aria-label="veyl-cli 支持的平台">
         <div class="platform" role="listitem"><span class="platform__name">macOS</span><span class="platform__state">即将推出</span></div>
-        <div class="platform" role="listitem"><span class="platform__name">Windows</span><span class="platform__state">即将推出</span></div>
+        <div class="platform" role="listitem"><span class="platform__name">Windows</span><a class="platform__state" href="https://github.com/aiwithblockchain/veyl/releases/download/veyl-cli-v1.0.2/veyl-cli-1.0.2-x64-setup.zip">v1.0.2 · 下载 ↗</a></div>
         <div class="platform" role="listitem"><span class="platform__name">iOS</span><span class="platform__state">计划中</span></div>
         <div class="platform" role="listitem"><span class="platform__name">Android</span><span class="platform__state">计划中</span></div>
       </div>
