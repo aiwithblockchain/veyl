@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 #
 # 用法：
-#   bash client/pc/scripts/release-dmg.sh                  完整流程（签名 + 公证，需要证书与 profile）
-#   bash client/pc/scripts/release-dmg.sh --skip-notarize  只签名，不公证
-#   bash client/pc/scripts/release-dmg.sh --current-arch   只出本机架构（默认 universal）
+#   bash client/pc/scripts/release-dmg.sh                  完整流程（DMG + 两个架构的自动更新包，签名 + 公证）
+#   bash client/pc/scripts/release-dmg.sh --skip-notarize  只签名，不公证（DMG 与更新包都不公证）
+#   bash client/pc/scripts/release-dmg.sh --skip-updater   只出 DMG（本地快速验证，不读更新包私钥）
+#   bash client/pc/scripts/release-dmg.sh --current-arch   只出本机架构（DMG 与更新包都只出本机架构）
 #   bash client/pc/scripts/release-dmg.sh --help
 #
-# 产物：client/pc/build/packages/veyl-cli-<version>.dmg
+# 产物：
+#   client/pc/build/packages/veyl-cli-<version>.dmg
+#       官网手动下载用；默认 universal，--current-arch 时只出本机架构
+#   client/pc/build/updater/veyl-cli_<version>_aarch64.app.tar.gz(.sig)
+#   client/pc/build/updater/veyl-cli_<version>_x64.app.tar.gz(.sig)
+#       自动更新包；与更新清单的 darwin-aarch64 / darwin-x86_64 条目一一对应
 # 日志：client/pc/build/logs/release-dmg-<时间戳>.log
 #
 # 签名与公证（环境变量）：
@@ -14,8 +20,14 @@
 #   VEYL_CLI_NOTARY_PROFILE  notarytool 保存的 profile 名；公证时必填
 #   VEYL_CLI_INSTALL_DIR     仅 dev.sh 使用，本脚本不读
 #
+# 更新包私钥：已设置 TAURI_SIGNING_PRIVATE_KEY 时直接沿用（CI）；否则从仓库根
+# scripts/release/updater-key.sh 的钥匙串条目读取（veyl-tauri-updater 与
+# veyl-tauri-updater-password），只进环境变量，退出即清，永不打印。
+# 更新包签名顺序是硬规则：.app 签名 + 公证 + staple 之后才 tar -czf，再对最终
+# tar.gz 跑 signer sign——.sig 必须对应发布的字节。
+#
 # 本机没有 Developer ID 证书时自动退回 ad-hoc 并跳过公证：
-# 产物只能本机运行，DMG 可以拿来验证打包流程，不能分发。
+# DMG 只能本机运行；更新包（tar.gz + .sig）也只能本机验证，不能分发。
 #
 # 前置：macOS、node/npm、cargo、Xcode Command Line Tools；
 #       universal 需要 `rustup target add x86_64-apple-darwin`；
@@ -24,16 +36,20 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 BUILD_DIR="$ROOT/build"
 PACKAGES_DIR="$BUILD_DIR/packages"
+UPDATER_DIR="$BUILD_DIR/updater"
 LOGS_DIR="$BUILD_DIR/logs"
 
 SKIP_NOTARIZE=0
 CURRENT_ARCH=0
+SKIP_UPDATER=0
 for arg in "$@"; do
   case "$arg" in
     --skip-notarize) SKIP_NOTARIZE=1 ;;
     --current-arch) CURRENT_ARCH=1 ;;
+    --skip-updater) SKIP_UPDATER=1 ;;
     -h|--help)
       awk 'NR == 1 { next }
            /^#/ { sub(/^# ?/, ""); if ($0 == "" && !seen) next; seen = 1; print; next }
@@ -64,12 +80,35 @@ printf '== veyl-cli macOS 打包 ==\n'
 printf '目录：%s\n' "$ROOT"
 printf '日志：%s\n\n' "$LOG"
 
-for tool in node npm cargo rustup security codesign hdiutil ditto xcrun python3 shasum lipo; do
+for tool in node npm cargo rustup security codesign hdiutil ditto xcrun python3 shasum lipo tar; do
   command -v "$tool" >/dev/null 2>&1 || die "缺少命令：$tool"
 done
 [ -d "$ROOT/node_modules" ] || die "缺少 node_modules。先执行：cd \"$ROOT\" && npm install"
 
+# 更新包私钥：SKIP_UPDATER=0 时先做可用性预检，缺私钥立刻失败，不白跑一轮
+# universal 构建；--skip-updater 完全不碰钥匙串，也不要求根脚本存在。
+# 私钥与密码只进环境变量，退出即清，永不打印。
+if [ "$SKIP_UPDATER" -eq 0 ]; then
+  [ -f "$REPO_ROOT/scripts/release/updater-key.sh" ] \
+    || die "缺少仓库根脚本：$REPO_ROOT/scripts/release/updater-key.sh"
+  # shellcheck source=../../../scripts/release/updater-key.sh
+  source "$REPO_ROOT/scripts/release/updater-key.sh"
+  veyl_updater_key_present \
+    || die "更新包签名私钥不可用（TAURI_SIGNING_PRIVATE_KEY 未设置，钥匙串里也没有 veyl-tauri-updater）。
+  先执行 bash scripts/release/updater-key.sh --check 排查；只出 DMG 可加 --skip-updater。"
+fi
+
+# build-lock.sh 会挂 EXIT 清理；这里顶掉它，退出时还锁之外还要清掉私钥环境变量
+# （--skip-updater 时私钥库没有加载，跳过）。
+cleanup_all() {
+  release_build_lock
+  if declare -F veyl_updater_key_clear >/dev/null 2>&1; then
+    veyl_updater_key_clear
+  fi
+}
+
 acquire_build_lock "$BUILD_DIR/build.lock"
+trap cleanup_all EXIT
 
 VERSION="$(python3 - "$ROOT/package.json" <<'PY'
 import json, sys
@@ -94,16 +133,29 @@ printf '版本：%s\n产品名：%s\n' "$VERSION" "$PRODUCT"
 # shellcheck source=lib/tun-macos.sh
 source "$ROOT/scripts/lib/tun-macos.sh"
 
+# 更新包资产名里的架构标签，与更新清单平台键的映射必须逐字保持一致：
+#   darwin-aarch64 ↔ veyl-cli_<v>_aarch64.app.tar.gz
+#   darwin-x86_64  ↔ veyl-cli_<v>_x64.app.tar.gz
+arch_tag() {
+  case "$1" in
+    aarch64-apple-darwin) printf 'aarch64' ;;
+    x86_64-apple-darwin) printf 'x64' ;;
+    *) die "未知架构：$1" ;;
+  esac
+}
+
 if [ "$CURRENT_ARCH" -eq 1 ]; then
   TARGET="$(rustc -vV | sed -n 's/^host: //p')"
-  printf '架构：%s（--current-arch）\n' "$TARGET"
+  UPDATER_TARGETS=("$TARGET")
+  printf '架构：%s（--current-arch；DMG 与更新包都只出本机架构）\n' "$TARGET"
 else
   for t in aarch64-apple-darwin x86_64-apple-darwin; do
     rustup target list --installed 2>/dev/null | grep -qx "$t" \
       || die "缺少 $t。先执行：rustup target add $t；或加 --current-arch 只出本机架构"
   done
   TARGET="universal-apple-darwin"
-  printf '架构：universal（arm64 + x86_64）\n'
+  UPDATER_TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
+  printf '架构：universal（arm64 + x86_64）；更新包分架构构建\n'
 fi
 
 # 本机可能同时装着别的公司的 Developer ID，不能只看第一张：必须按 OU 找到
@@ -167,7 +219,8 @@ printf '\n[构建] 特权 helper 与代理看门狗\n'
 # 必须先于 .app：Tauri 的打包阶段要求 crate 里**每个** [[bin]] 已经在目标目录里，
 # 缺一个就整个打包失败。veyl-cli-service 是 Windows 专用的空壳，最终会被
 # assemble_tun_bundle 从 .app 里删掉（见 lib/tun-macos.sh），但这里仍要备好它，
-# 否则打包阶段找不到文件。universal 时只需 lipo 出 universal 目录里那份。
+# 否则打包阶段找不到文件。universal 时只需 lipo 出 universal 目录里那份；
+# 更新包按架构构建，单架构目录里的那份也在本轮备好。
 if [ "$TARGET" = "universal-apple-darwin" ]; then
   for arch in aarch64-apple-darwin x86_64-apple-darwin; do
     (cd "$ROOT/src-tauri" && cargo build --release --target "$arch" \
@@ -191,44 +244,74 @@ else
   GUARD_BIN="$ROOT/src-tauri/target/$TARGET/release/veyl-cli-proxy-guard"
 fi
 
-printf '\n[1/6] 构建前端与 .app\n'
-(cd "$ROOT" && npm run tauri -- build --target "$TARGET" --bundles app)
+# ── 共用函数：universal DMG 与分架构更新包走同一套构建/组装/签名/公证 ──────
 
-APP_PATH="$ROOT/src-tauri/target/$TARGET/release/bundle/macos/$PRODUCT.app"
-[ -d "$APP_PATH" ] || die "找不到构建产物：$APP_PATH"
+# 构建指定 target 的 .app（tauri build），路径写进全局 APP_PATH。
+# 额外参数用于更新包传入 --config src-tauri/tauri.updater.conf.json。
+build_app_bundle() {
+  local target="$1"
+  shift
+  (cd "$ROOT" && npm run tauri -- build --target "$target" --bundles app "$@") \
+    || die "tauri build 失败（$target）"
+  APP_PATH="$ROOT/src-tauri/target/$target/release/bundle/macos/$PRODUCT.app"
+  [ -d "$APP_PATH" ] || die "找不到构建产物：$APP_PATH"
+}
 
-BINARY="$APP_PATH/Contents/MacOS/$PRODUCT"
-[ -f "$BINARY" ] || die "找不到可执行文件：$BINARY"
-if [ "$TARGET" = "universal-apple-darwin" ]; then
-  ARCHS="$(lipo -archs "$BINARY")"
-  printf '  lipo -archs: %s\n' "$ARCHS"
-  case "$ARCHS" in
-    *arm64*x86_64*|*x86_64*arm64*) ;;
-    *) die "不是 universal 二进制：$ARCHS" ;;
+# 校验可执行文件架构与 target 一致（universal 要同时含 arm64 与 x86_64）。
+assert_binary_arch() {
+  local app="$1" target="$2"
+  local binary="$app/Contents/MacOS/$PRODUCT"
+  [ -f "$binary" ] || die "找不到可执行文件：$binary"
+  local archs
+  archs="$(lipo -archs "$binary")"
+  printf '  lipo -archs: %s\n' "$archs"
+  case "$target" in
+    universal-apple-darwin)
+      case "$archs" in
+        *arm64*x86_64*|*x86_64*arm64*) ;;
+        *) die "不是 universal 二进制：$archs" ;;
+      esac
+      ;;
+    aarch64-apple-darwin) [ "$archs" = "arm64" ] || die "不是 arm64 二进制：$archs" ;;
+    x86_64-apple-darwin) [ "$archs" = "x86_64" ] || die "不是 x86_64 二进制：$archs" ;;
+    *) die "未知架构：$target" ;;
   esac
-fi
+}
 
-printf '\n[构建] 特权 helper\n'
-# 已在 [1/6] 之前构建好（打包阶段要求它存在）。
-assemble_tun_bundle "$APP_PATH" "$HELPER_BIN" "$GUARD_BIN" || die "组装 .app 失败"
+# 组装 helper/看门狗/plist/运行时，再按当前签名身份签名并校验。
+assemble_and_sign_app() {
+  local app="$1" helper="$2" guard="$3"
+  assemble_tun_bundle "$app" "$helper" "$guard" || die "组装 .app 失败"
+  case "${SIGN_ID:-}" in
+    "Developer ID Application: "*) VEYL_SIGN_TIMESTAMP=1 ;;
+    *) VEYL_SIGN_TIMESTAMP=0 ;;
+  esac
+  sign_cli_app "$app" || die "签名失败"
+  codesign --verify --deep --strict --verbose=2 "$app"
+}
 
-printf '\n[2/6] 签名 App\n'
-case "${SIGN_ID:-}" in
-  "Developer ID Application: "*) VEYL_SIGN_TIMESTAMP=1 ;;
-  *) VEYL_SIGN_TIMESTAMP=0 ;;
-esac
-sign_cli_app "$APP_PATH" || die "签名失败"
-codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+# 公证 .app 并 staple。notarytool 只接受 zip / dmg / pkg，不接受 .app 目录；
+# 只在未被 --skip-notarize 跳过时调用。
+notarize_app_bundle() {
+  local app="$1" label="$2"
+  local app_zip="$BUILD_DIR/$PRODUCT-$VERSION-$label.zip"
+  rm -f "$app_zip"
+  ditto -c -k --keepParent "$app" "$app_zip"
+  xcrun notarytool submit "$app_zip" --keychain-profile "$VEYL_CLI_NOTARY_PROFILE" --wait
+  rm -f "$app_zip"
+  xcrun stapler staple "$app"
+}
+
+printf '\n[1/6] 构建前端与 .app\n'
+build_app_bundle "$TARGET"
+assert_binary_arch "$APP_PATH" "$TARGET"
+
+printf '\n[2/6] 组装并签名 App\n'
+assemble_and_sign_app "$APP_PATH" "$HELPER_BIN" "$GUARD_BIN"
 
 if [ "$SKIP_NOTARIZE" -eq 0 ]; then
   printf '\n[3/6] 公证 App 并 staple\n'
-  # notarytool 只接受 zip / dmg / pkg，不接受 .app 目录。
-  APP_ZIP="$BUILD_DIR/$PRODUCT-$VERSION.zip"
-  rm -f "$APP_ZIP"
-  ditto -c -k --keepParent "$APP_PATH" "$APP_ZIP"
-  xcrun notarytool submit "$APP_ZIP" --keychain-profile "$VEYL_CLI_NOTARY_PROFILE" --wait
-  rm -f "$APP_ZIP"
-  xcrun stapler staple "$APP_PATH"
+  notarize_app_bundle "$APP_PATH" "$TARGET"
 else
   printf '\n[3/6] 跳过公证\n'
 fi
@@ -239,8 +322,8 @@ DMG="$PACKAGES_DIR/$PRODUCT-$VERSION.dmg"
 cleanup_stage() {
   rm -rf "$STAGE" 2>/dev/null || true
 }
-# 这里会顶掉 build-lock.sh 挂的 EXIT 清理，所以要把还锁也接上。
-trap 'cleanup_stage; release_build_lock' EXIT
+# 这里会顶掉 build-lock.sh 挂的 EXIT 清理，所以要把还锁与清私钥也接上。
+trap 'cleanup_stage; cleanup_all' EXIT
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 ditto "$APP_PATH" "$STAGE/$PRODUCT.app"
@@ -249,7 +332,7 @@ rm -f "$DMG"
 hdiutil create -volname "$PRODUCT $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 cleanup_stage
 # 后面还要签 DMG（会写文件），锁留到收尾再放；这里只把 staging 的清理摘掉。
-trap 'release_build_lock' EXIT
+trap cleanup_all EXIT
 printf '  %s\n' "$DMG"
 
 printf '\n[5/6] 签名 DMG\n'
@@ -257,6 +340,77 @@ if [ "$SIGN_ID" = "-" ]; then
   codesign --force --sign - "$DMG"
 else
   codesign --force --sign "$SIGN_ID" "$DMG"
+fi
+
+# ── 自动更新包（分架构）────────────────────────────────────────────────────
+# 与 scripts/release/build-macos-updater.sh 的口径一致：自动更新包必须分架构出
+# （对 aarch64/x86_64 各跑一次 tauri build --target <triple> --config
+# src-tauri/tauri.updater.conf.json），universal DMG 只留给官网手动下载。
+if [ "$SKIP_UPDATER" -eq 0 ]; then
+  printf '\n== 自动更新包（分架构）==\n'
+  # 私钥只经环境变量传给 tauri；未设置时从钥匙串加载，退出即清，永不打印。
+  # createUpdaterArtifacts 只在 tauri.updater.conf.json 里，构建必须显式 --config。
+  veyl_updater_key_load || die "签名私钥不可用；没有 .sig 的更新包不能发"
+  mkdir -p "$UPDATER_DIR"
+  if [ "$SIGN_ID" = "-" ]; then
+    printf '警告：ad-hoc 签名下生成的更新包不可分发（其他机器上会被 Gatekeeper 拦截），\n' >&2
+    printf '      tar.gz 与 .sig 仅用于本机验证。\n' >&2
+  fi
+
+  for triple in "${UPDATER_TARGETS[@]}"; do
+    tag="$(arch_tag "$triple")"
+    out="$UPDATER_DIR/${PRODUCT}_${VERSION}_${tag}.app.tar.gz"
+    printf '\n[更新包] %s\n' "$triple"
+
+    build_app_bundle "$triple" --config src-tauri/tauri.updater.conf.json
+    assert_binary_arch "$APP_PATH" "$triple"
+    helper="$ROOT/src-tauri/target/$triple/release/veyl-cli-helper"
+    guard="$ROOT/src-tauri/target/$triple/release/veyl-cli-proxy-guard"
+    assemble_and_sign_app "$APP_PATH" "$helper" "$guard"
+
+    if [ "$SKIP_NOTARIZE" -eq 0 ]; then
+      printf '  公证 App 并 staple\n'
+      notarize_app_bundle "$APP_PATH" "$tag"
+    else
+      printf '  --skip-notarize：更新包未公证，装到本机之外会被 Gatekeeper 拦截\n' >&2
+    fi
+
+    # Tauri 在 bundle 阶段已产出一份 .app.tar.gz(.sig)：那是组装 helper / plist /
+    # 运行时并签名**之前**的 app，不能用于更新；删掉，按签名后的 .app 重新打包。
+    bundle_dir="$(dirname "$APP_PATH")"
+    rm -f "$bundle_dir/$PRODUCT.app.tar.gz" "$bundle_dir/$PRODUCT.app.tar.gz.sig"
+    rm -f "$out" "$out.sig"
+    # 必须 --no-mac-metadata：扩展属性会变成 AppleDouble（._veyl-cli.app）条目，
+    # tauri-plugin-updater 用 tar-rs 逐条解包，遇到就会失败。
+    COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$out" -C "$bundle_dir" "$PRODUCT.app"
+
+    # 更新器解包时丢掉第一层路径（tauri-plugin-updater：entry.path().iter().skip(1)），
+    # 所以 tar 的顶层必须恰好是 $PRODUCT.app；bsdtar 的 -t 会隐藏 AppleDouble 条目，
+    # 这里用 python 读原始条目名。
+    python3 - "$out" "$PRODUCT.app" <<'PY'
+import sys, tarfile
+
+out, product = sys.argv[1], sys.argv[2]
+names = tarfile.open(out).getnames()
+if not names:
+    sys.exit(f"更新包是空的：{out}")
+apples = [n for n in names if n.startswith("._") or "/._" in n]
+if apples:
+    sys.exit(f"更新包含 AppleDouble 条目（{len(apples)} 个，首个 {apples[0]}）；"
+             "tauri-plugin-updater 解包会失败，需用 --no-mac-metadata 重新打包")
+first = names[0].rstrip("/")
+if first != product:
+    sys.exit(f"更新包顶层不是 {product}，而是 {first or '<空>'}")
+PY
+
+    # .sig 必须对应最终 tar.gz 的字节：对打包出来的文件签，不对 app 签。
+    (cd "$ROOT" && npm run tauri -- signer sign "$out") || die "更新包签名失败：$out"
+    [ -s "$out.sig" ] || die "没有产出签名：$out.sig"
+    [ "$(head -c 4 "$out.sig")" = "dW50" ] \
+      || die "更新包签名格式异常（应为 minisign base64，dW50 开头）：$out.sig；内容不打印"
+
+    printf '  已产出：%s（%s）\n' "$out" "$(du -h "$out" | cut -f1)"
+  done
 fi
 
 # 到这里 target/ 与 .app 都不再被写了：公证只动那个 DMG，可能等好几分钟，不占着锁。
@@ -272,7 +426,38 @@ else
   printf '\n[6/6] 跳过 DMG 公证\n'
 fi
 
+ASSETS=("$DMG")
+if [ "$SKIP_UPDATER" -eq 0 ]; then
+  for triple in "${UPDATER_TARGETS[@]}"; do
+    out="$UPDATER_DIR/${PRODUCT}_${VERSION}_$(arch_tag "$triple").app.tar.gz"
+    ASSETS+=("$out" "$out.sig")
+  done
+fi
+
 printf '\n完成\n'
-printf '  产物：%s\n' "$DMG"
+printf '  DMG：%s\n' "$DMG"
 printf '  大小：%s\n' "$(du -h "$DMG" | cut -f1)"
 printf '  摘要：%s\n' "$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+if [ "$SKIP_UPDATER" -eq 0 ]; then
+  for triple in "${UPDATER_TARGETS[@]}"; do
+    out="$UPDATER_DIR/${PRODUCT}_${VERSION}_$(arch_tag "$triple").app.tar.gz"
+    printf '  更新包（%s）：%s\n' "$triple" "$out"
+    printf '    大小：%s  摘要：%s\n' "$(du -h "$out" | cut -f1)" "$(shasum -a 256 "$out" | cut -d' ' -f1)"
+  done
+else
+  printf '  --skip-updater：未生成自动更新包\n'
+fi
+
+printf '\n发布资产（%d 个）：\n' "${#ASSETS[@]}"
+for asset in "${ASSETS[@]}"; do
+  printf '  %s\n' "$asset"
+done
+printf '\n上传到 GitHub release（tag veyl-cli-v%s）：\n' "$VERSION"
+printf '  gh release upload veyl-cli-v%s' "$VERSION"
+for asset in "${ASSETS[@]}"; do
+  printf ' "%s"' "$asset"
+done
+printf '\n'
+if [ "$SKIP_UPDATER" -eq 0 ]; then
+  printf '\n上传后在发布机重跑 release-publish.ps1 -ManifestOnly，把 darwin 条目折入更新清单。\n'
+fi
