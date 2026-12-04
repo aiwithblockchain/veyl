@@ -4,7 +4,7 @@
 > `src/agent/bridge.ts`（节点与订阅命令）、`src/config/useNodeProbes.ts`、`src/config/useSubscriptions.ts`、
 > `src/components/ConnectionStage.tsx`、`src/components/NodeImportDialog.tsx`、`src/myservers/pendingServerNodes.ts`、`src/myservers/tombstones.ts`；
 > Rust：`nodes.rs`（解析）、`subscriptions.rs`、`community_nodes.rs`、`seed.rs`、`node_refresh.rs`、`tools/probe_batch.rs`；
-> 契约：`commands.md 2.117.0`（§4.0–§4.8、§7.19、§7.38–§7.41）、`events.md 2.32.0`（§4.10、§4.11、§4.19、§4.20、§4.24、§4.32、§4.33）、`runtime.md 2.8.0`。
+> 契约：`commands.md 2.118.0`（§4.0–§4.8、§7.19、§7.38–§7.41）、`events.md 2.32.0`（§4.10、§4.11、§4.19、§4.20、§4.24、§4.32、§4.33）、`runtime.md 2.8.0`。
 
 ## 1. 数据模型
 

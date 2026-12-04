@@ -850,6 +850,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         case AGENT_EVENTS.myServerAccountCleared:
         // 改名由「我的服务器」就地更新，不进对话流。
         case AGENT_EVENTS.myServerRenamed:
+        // 后台助手授权等待由 App 的引导弹层消费，不进对话流。
+        case AGENT_EVENTS.helperGuideRequested:
+        case AGENT_EVENTS.helperGuideSettled:
         // 试用到期、AI 指路与舞台选择由 App 消费，不进对话流。
         case AGENT_EVENTS.trialExpired:
         case AGENT_EVENTS.settingsPoint:

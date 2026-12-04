@@ -4,7 +4,7 @@
 > `MobileExport.tsx`、`src/myservers/labels.ts`、`useMyServers.ts`、`src/agent/bridge.ts`；
 > 控制面：`cloudflare/control-plane/src/orders.ts`、`servers.ts`、`billing.ts`、`provision.ts`、`traffic.ts`；
 > agent：`agent/`（`server.rs`、`cert.rs`、`rotation.rs`、`traffic.rs`、`health.rs`、`README.md`）；
-> 契约：`commands.md 2.117.0`（§7.14–7.17、7.21–7.23、7.27、7.28、7.35）、`events.md 2.32.0`（§4.22、4.23、4.24、4.27、4.28）。
+> 契约：`commands.md 2.118.0`（§7.14–7.17、7.21–7.23、7.27、7.28、7.35）、`events.md 2.32.0`（§4.22、4.23、4.24、4.27、4.28）。
 
 本文只写当前真实行为。支付、余额与账单细节见 `../account-payment/design.md`「余额与支付」；节点诊断见
 `../nodes/design.md`「诊断入口」；客户端的使用与导入见 `../client-apps/design.md`（P2 后续模块）。

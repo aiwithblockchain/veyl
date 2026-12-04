@@ -2,7 +2,7 @@
 
 > 依据：`src/components/AccountSurface.tsx`、`MyServerLogin.tsx`、`MyServerTopUp.tsx`、`BillingLedgerTable.tsx`、`InvitePromptDialog.tsx`、
 > `src/myservers/useMyServers.ts`；控制面 `auth_email.ts`、`topups.ts`、`webhooks/stripe.ts`、`wallet.ts`、`traffic.ts`、`referral.ts`；
-> 契约：`commands.md 2.117.0`、`events.md 2.32.0`。
+> 契约：`commands.md 2.118.0`、`events.md 2.32.0`。
 
 ## 1. 未登录
 

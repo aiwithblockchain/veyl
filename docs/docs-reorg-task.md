@@ -216,3 +216,4 @@ docs/
 3. **平台模块发现的契约不一致（待架构师）**：① `commands.md` §7.10 说 Windows 随包运行时用 Authenticode 验签，代码按 `VEYL_RUNTIME_SHA256` 哈希；② `commands.md` §7.37 只写 dev-channel 连 dev，实际 debug 构建也连 dev；③ `tun-backend.md` 头部「Windows 真机待验收」是否已过期。
 4. **待核对**：运行时清单域名 `updates.veyl.app` 的归属与可用性；Windows 当前没有系统 DNS 接管是否为待补缺口；`docs/testing/i18n-regression.md` 设置页仍写 4 个 tab（当前 3 个）。
 5. **发布脚本限制**：首个版本只发 DMG 时不能直接用 `release.sh --upload`（脚本固定要求 4 个更新资产），发布前单独处理。
+6. **契约检查漂移（已解决，2026-12-04）**：Windows 后台服务三条命令（`tun_service_status` / `install_tun_service` / `os_platform`）早已实现并注册，但不在 `commands.md` §2、`tun_service.rs` 也不在检查器的命令文件表；把它补进契约 §2 第 136–138 行与 §7.43，`commands.md` 升到 `2.118.0`，检查器纳入该文件。`helper-guide-requested` / `helper-guide-settled` 由 App 消费，chatStore 的 switch 补两条无副作用 case。

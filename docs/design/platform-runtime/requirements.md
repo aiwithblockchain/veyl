@@ -6,7 +6,7 @@
 > `crates/veyl-tun/*`（含 `helper/macos`、`windows/*`、`helper_update.rs`）、
 > `src-tauri/src/{proxy/guard.rs,proxy/guard_launch.rs}`、
 > `scripts/packaging/*`、`scripts/release/*`、`src-tauri/resources/launchd/*`；
-> 契约：`runtime.md 2.8.0`、`tun-backend.md 1.9.1`、`commands.md 2.117.0`
+> 契约：`runtime.md 2.8.0`、`tun-backend.md 1.9.1`、`commands.md 2.118.0`
 > （§7.10、§7.37、§7.8.1）、`events.md 2.32.0`（§4.17–4.18、§4.29–4.31）。
 
 本文只写当前真实行为。设置页界面归 `../settings/`；连接状态与健康判定归

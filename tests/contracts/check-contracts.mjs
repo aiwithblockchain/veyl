@@ -351,6 +351,8 @@ const COMMAND_IMPL_FILES = [
   "src-tauri/src/probe.rs",
   // 应用自动升级的命令按模块自持，不并进 agent/commands.rs。
   "src-tauri/src/update/commands.rs",
+  // Windows 后台服务按模块自持。
+  "src-tauri/src/tun_service.rs",
 ];
 
 function rustCommands() {

@@ -3,7 +3,7 @@
 > 依据：`src/components/MyServersRail.tsx`、`MyServersPage.tsx`、`MyServerDetail.tsx`、`MyServerWizard.tsx`、`MobileExport.tsx`、
 > `src/myservers/labels.ts`、`useMyServers.ts`、`src/agent/bridge.ts`；控制面 `orders.ts`、`servers.ts`、`billing.ts`；
 > agent `agent/README.md`、`agent/src/{server,cert,rotation,traffic}.rs`；
-> 契约：`commands.md 2.117.0`、`events.md 2.32.0`。
+> 契约：`commands.md 2.118.0`、`events.md 2.32.0`。
 
 ## 1. 打开我的服务器
 

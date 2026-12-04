@@ -3,7 +3,7 @@
 > 依据：`src/components/Settings.tsx`（分区、连接、高级、语言、端口、修复、运行时、版本）、
 > `src/components/RuntimeUpgrade.tsx`、`TunHelper.tsx`、`src/components/UpdateSettingsRow`（`Settings.tsx` 内）、
 > `src/App.tsx`（入口与咨询面板）、`src/agent/bridge.ts`、`src-tauri/src/store/settings.rs`、`src-tauri/src/llm.rs`；
-> 契约：`commands.md 2.117.0`（§7.4、7.9、7.10–7.11、7.26、7.29、7.41）、`events.md 2.32.0`（§4.25、4.29–4.31、4.34–4.35）。
+> 契约：`commands.md 2.118.0`（§7.4、7.9、7.10–7.11、7.26、7.29、7.41）、`events.md 2.32.0`（§4.25、4.29–4.31、4.34–4.35）。
 
 ## 1. 组件与状态
 

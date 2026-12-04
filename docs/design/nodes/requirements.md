@@ -4,7 +4,7 @@
 > `src/components/NodeImportDialog.tsx`（手动添加 / 编辑）、`src/config/useNodeProbes.ts`（测速）、
 > `src/config/useSubscriptions.ts`（订阅）、`src/myservers/pendingServerNodes.ts` + `src/myservers/tombstones.ts`（服务器节点与墓碑）、
 > `src/App.tsx`（公开节点、统一刷新、试用）；
-> 契约：`commands.md 2.117.0`、`events.md 2.32.0`、`runtime.md 2.8.0`。
+> 契约：`commands.md 2.118.0`、`events.md 2.32.0`、`runtime.md 2.8.0`。
 
 本文只写当前真实行为。节点属于应用唯一的全局配置；连接状态、接管方式与切换语义见
 `../config-connection/design.md`「节点切换与测速」与 `../config-connection/flows.md`，本文不重复。

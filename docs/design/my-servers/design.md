@@ -4,7 +4,7 @@
 > `MyServersPage.tsx`、`MyServerDetail.tsx`、`MyServerWizard.tsx`、`MobileExport.tsx`、`src/myservers/labels.ts`、`useMyServers.ts`；
 > 控制面：`cloudflare/control-plane/src/orders.ts`、`servers.ts`、`billing.ts`、`provision.ts`、`traffic.ts`、`certs.ts`、
 > `providers/digitalocean.ts`；agent：`agent/src/{server,cert,rotation,traffic,health,agent}.rs`、`agent/README.md`；
-> 契约：`commands.md 2.117.0`（§7.14–7.17、7.21–7.23、7.27、7.28、7.35）、`events.md 2.32.0`（§4.22、4.23、4.24、4.27、4.28）。
+> 契约：`commands.md 2.118.0`（§7.14–7.17、7.21–7.23、7.27、7.28、7.35）、`events.md 2.32.0`（§4.22、4.23、4.24、4.27、4.28）。
 
 ## 1. 数据模型
 

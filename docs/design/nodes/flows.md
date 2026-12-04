@@ -2,7 +2,7 @@
 
 > 依据：`src/components/ConnectionStage.tsx`、`src/components/NodeImportDialog.tsx`、`src/config/useNodeProbes.ts`、
 > `src/config/useSubscriptions.ts`、`src/App.tsx`、`src/myservers/pendingServerNodes.ts`、`src/myservers/tombstones.ts`；
-> 契约：`commands.md 2.117.0`、`events.md 2.32.0`。
+> 契约：`commands.md 2.118.0`、`events.md 2.32.0`。
 
 ## 1. 空态
 

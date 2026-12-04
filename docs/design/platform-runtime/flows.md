@@ -3,7 +3,7 @@
 > 依据：`src-tauri/src/runtime/*`、`src-tauri/src/update/*`、`src-tauri/src/{i18n,logging,tun_service}.rs`、
 > `src-tauri/src/control_plane/env.rs`、`src-tauri/src/proxy/*`、`crates/veyl-tun/*`、
 > `scripts/packaging/*`、`scripts/release/*`；
-> 契约：`runtime.md 2.8.0`、`tun-backend.md 1.9.1`、`commands.md 2.117.0`、`events.md 2.32.0`。
+> 契约：`runtime.md 2.8.0`、`tun-backend.md 1.9.1`、`commands.md 2.118.0`、`events.md 2.32.0`。
 
 ## 1. 首次启动与随包运行时
 
