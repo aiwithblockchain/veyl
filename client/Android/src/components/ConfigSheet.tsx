@@ -395,7 +395,7 @@ type RenameProps = {
   onSaved: () => void;
 };
 
-function RenameDialog({
+export function RenameDialog({
   profile,
   busy,
   error,
@@ -495,7 +495,7 @@ type DeleteProps = {
   onConfirm: () => Promise<void>;
 };
 
-function DeleteDialog({
+export function DeleteDialog({
   live,
   busy,
   error,

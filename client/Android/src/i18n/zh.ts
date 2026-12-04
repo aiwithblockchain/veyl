@@ -62,8 +62,21 @@ export const zh = {
 
   settings: {
     title: "设置",
-    pending: "配置管理、通知权限与关于将在 A1-6 接入。",
     configSection: "配置",
+    notifications: "通知",
+    notificationTitle: "连接通知",
+    notificationGranted: "已允许，连接时会在通知栏显示常驻状态。",
+    notificationDenied:
+      "未允许。通知被拒不影响连接，只是看不到常驻状态。",
+    notificationUnsupported: "当前系统版本无需单独授权。",
+    notificationUnknown: "无法读取通知权限状态，请到系统设置查看。",
+    openSystemSettings: "去系统设置",
+    openSettingsFailed: "没能打开系统设置，请手动到系统设置里允许通知。",
+    versionTitle: "版本",
+    license: "内核 sing-box，GPL-3.0。源码：github.com/SagerNet/sing-box。",
+    disclaimer: "与上游项目无关联。",
+    alwaysOnTitle: "常驻 VPN",
+    alwaysOnBody: "暂不支持系统常驻 VPN（always-on）。",
     lastSync: (text: string) => `上次同步 ${text}`,
     neverSynced: "从未同步",
     autoRefresh: "前台超过 60 分钟自动刷新一次",

@@ -419,6 +419,7 @@
 - **core 持锁丢子状态**：`Tunnel::connect` 全程持 op lock，`statusChannel` 里的 `requesting_permission` / `starting_service` 在锁释放后因 `updatedAt` 更旧被严格比较丢弃，UI 只看到 `substate=null` 的 CONNECTING（Android 授权/启动文案分支暂不可达，先保留）。修投递路径（bridge status 回调额外 emit，或 core 不持锁覆盖 host.start，或 connect 先 ack 再推终态）时一并处理；修好后 `requesting_permission → IDLE → starting_service` 会变成可见闪跳，届时要么让服务守卫放行 CONNECTING(starting_service)，要么给 grant 后的状态换个不回 IDLE 的表示。
 - **拒绝原因被压成通用启动失败**：`bridge.rs` 把 start 错误统一成 `StartFailed`，UI 看不到「VPN 授权被拒绝」。需要 `TunnelError` 变体或 detail 透传。
 - **consent 计入 55s 启动看门狗**：用户思考过久会先推一条 FAILED（随后被 `prepareStart` 重置；正常路径下被 core 的旧事件过滤，UI 不停在假失败）。调整超时归属时把 consent 排除在启动计时之外。
+- **配置列表逻辑重复**：`SettingsPage` 与 `ConfigSheet` 各有一份行/⋯/对话框编排（约 150 行）。抽 `ConfigList` 组件，两处共用。
 
 ---
 

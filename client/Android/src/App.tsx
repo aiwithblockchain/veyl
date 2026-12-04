@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 
 import { ConfigSheet } from "./components/ConfigSheet";
 import { HomePage } from "./components/HomePage";
 import type { PrimaryAction } from "./components/HeroCard";
 import { ImportDialog } from "./components/ImportDialog";
+import { SettingsPage } from "./components/SettingsPage";
 import { Snackbar, type SnackbarMessage } from "./components/Snackbar";
 import { TopBar } from "./components/TopBar";
 import { useConnection } from "./api/useConnection";
@@ -13,8 +13,6 @@ import { zh } from "./i18n/zh";
 import type { ImportResult, TrafficScope } from "./types";
 
 type Route = "home" | "settings";
-
-type PingState = { ok: boolean; text: string };
 
 const ROUTE_KEY = "veylRoute";
 
@@ -28,8 +26,6 @@ export default function App() {
   const [configOpen, setConfigOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [snackbar, setSnackbar] = useState<SnackbarMessage | null>(null);
-  const [ping, setPing] = useState<PingState | null>(null);
-  const [tunnel, setTunnel] = useState<PingState | null>(null);
   const [scope, setScope] = useState<TrafficScope>("smart");
 
   const profilesState = useProfiles();
@@ -120,49 +116,6 @@ export default function App() {
 
   const handleScopeChange = useCallback((next: TrafficScope) => {
     setScope(next);
-  }, []);
-
-  const handlePing = useCallback(async () => {
-    try {
-      const pong = await invoke<string>("plugin:veyl-tunnel|ping");
-      setPing({ ok: true, text: pong });
-    } catch (failure) {
-      setPing({ ok: false, text: String(failure) });
-    }
-  }, []);
-
-  const runTunnelCommand = useCallback(async (command: string) => {
-    try {
-      const result = await invoke<string>(`plugin:veyl-tunnel|${command}`);
-      setTunnel({ ok: true, text: result });
-    } catch (failure) {
-      setTunnel({ ok: false, text: String(failure) });
-    }
-  }, []);
-
-  const startTunnel = useCallback(async () => {
-    try {
-      const result = await invoke<string>("plugin:veyl-tunnel|dev_start");
-      setTunnel({ ok: true, text: result });
-      // dev_start 是异步的：轮询几次把 RUNNING/FAILED 带回来。
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 700));
-        const status = await invoke<{ state: string; lastError: string }>(
-          "plugin:veyl-tunnel|dev_status",
-        );
-        if (status.state === "RUNNING") {
-          setTunnel({ ok: true, text: "running" });
-          return;
-        }
-        if (status.state === "FAILED") {
-          setTunnel({ ok: false, text: status.lastError || "启动失败" });
-          return;
-        }
-      }
-      setTunnel({ ok: true, text: "starting（暂未确认，看 logcat）" });
-    } catch (failure) {
-      setTunnel({ ok: false, text: String(failure) });
-    }
   }, []);
 
   const primary: PrimaryAction | null = (() => {
@@ -262,61 +215,27 @@ export default function App() {
       ) : (
         <>
           <TopBar title={zh.settings.title} onBack={closeSettings} />
-          <main className="screen">
-            <section className="card">
-              <h1 className="screen__title">{zh.settings.title}</h1>
-              <p className="screen__body">{zh.settings.pending}</p>
-            </section>
-            <section className="card">
-              <p className="eyebrow">调试</p>
-              <p className="screen__body">
-                仅供 A0 真机验证插件通道；正式界面不保留。
-              </p>
-              <button
-                type="button"
-                className="btn btn--ghost"
-                onClick={() => void handlePing()}
-              >
-                插件 ping
-              </button>
-              {ping ? (
-                <p
-                  className={`code-note${ping.ok ? "" : " code-note--error"}`}
-                  role="status"
-                >
-                  {ping.ok ? `Kotlin: ${ping.text}` : `错误：${ping.text}`}
-                </p>
-              ) : null}
-              <p className="screen__body">
-                A0 连接测试：读取 files/
-                {`veyl-dev-profile.json`}，建立 TUN。临时入口，A1 删除。
-              </p>
-              <div>
-                <button
-                  type="button"
-                  className="btn btn--primary btn--block"
-                  onClick={() => void startTunnel()}
-                >
-                  A0 连接测试
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--ghost btn--block"
-                  onClick={() => void runTunnelCommand("dev_stop")}
-                >
-                  断开
-                </button>
-              </div>
-              {tunnel ? (
-                <p
-                  className={`code-note${tunnel.ok ? "" : " code-note--error"}`}
-                  role="status"
-                >
-                  {tunnel.ok ? `隧道：${tunnel.text}` : `错误：${tunnel.text}`}
-                </p>
-              ) : null}
-            </section>
-          </main>
+          <SettingsPage
+            profiles={profilesState.profiles}
+            activeId={profilesState.activeId}
+            busy={profilesState.busy}
+            refreshingId={profilesState.refreshingId}
+            disabled={importOpen}
+            liveProfileId={liveProfileId}
+            liveBusy={liveBusy}
+            loadError={profilesState.loadError}
+            actionError={profilesState.actionError}
+            connectionError={conn.requestError}
+            onSelect={profilesState.selectProfile}
+            onRemove={profilesState.removeProfile}
+            onRename={profilesState.renameProfile}
+            onRefresh={profilesState.refreshProfile}
+            onReload={reloadProfiles}
+            onClearError={profilesState.clearActionError}
+            onClearConnectionError={conn.dismissError}
+            onImport={importProfile}
+            onDisconnect={conn.disconnect}
+          />
         </>
       )}
 

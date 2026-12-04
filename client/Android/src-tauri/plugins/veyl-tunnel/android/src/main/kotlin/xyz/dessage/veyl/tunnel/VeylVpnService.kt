@@ -15,7 +15,6 @@ import androidx.core.content.ContextCompat
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.TunOptions
-import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -30,8 +29,6 @@ class VeylVpnService : VpnService() {
         const val ACTION_STOP = "xyz.dessage.veyl.tunnel.action.STOP"
         const val EXTRA_CONFIG = "xyz.dessage.veyl.tunnel.extra.CONFIG"
         const val EXTRA_PROFILE_ID = "xyz.dessage.veyl.tunnel.extra.PROFILE_ID"
-        const val DEV_PROFILE_NAME = "veyl-dev-profile.json"
-        private const val DEV_PROFILE_ID = "dev"
         private const val START_TIMEOUT_MS = 55_000L
         private const val STOP_TIMEOUT_MS = 8_000L
 
@@ -146,9 +143,18 @@ class VeylVpnService : VpnService() {
             return
         }
 
-        val configJson = intent?.getStringExtra(EXTRA_CONFIG) ?: readDevProfile()
-        if (configJson == null) return
-        val profileId = intent?.getStringExtra(EXTRA_PROFILE_ID) ?: DEV_PROFILE_ID
+        val configJson = intent?.getStringExtra(EXTRA_CONFIG)
+        if (configJson == null) {
+            failWith(
+                TunnelErrorInfo(
+                    code = "TUNNEL_START_FAILED",
+                    message = "缺少启动配置",
+                    hint = "重新连接；反复出现时重启 App。",
+                ),
+            )
+            return
+        }
+        val profileId = intent?.getStringExtra(EXTRA_PROFILE_ID)
 
         mainHandler.removeCallbacks(startWatchdog)
         mainHandler.postDelayed(startWatchdog, START_TIMEOUT_MS)
@@ -174,23 +180,6 @@ class VeylVpnService : VpnService() {
                 }
             }
         }, "veyl-tunnel-start").also { it.start() }
-    }
-
-    private fun readDevProfile(): String? {
-        val profile = File(filesDir, DEV_PROFILE_NAME)
-        if (!profile.isFile) {
-            failWith(
-                TunnelErrorInfo(
-                    code = "TUNNEL_START_FAILED",
-                    message = "缺少 ${DEV_PROFILE_NAME}：先把配置推送到 files/${DEV_PROFILE_NAME}",
-                ),
-            )
-            return null
-        }
-        return runCatching { profile.readText() }.getOrElse {
-            failWith(TunnelErrorInfo("TUNNEL_START_FAILED", "读取 $DEV_PROFILE_NAME 失败：${it.message}"))
-            null
-        }
     }
 
     // ---------- 停止 ----------

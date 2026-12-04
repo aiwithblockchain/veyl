@@ -144,6 +144,8 @@ pub fn run() {
             commands::connection_status,
             commands::speed_test,
             commands::connection_speeds,
+            commands::notification_permission,
+            commands::open_notification_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

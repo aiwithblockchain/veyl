@@ -382,6 +382,74 @@ button:disabled {
   gap: var(--space-4);
 }
 
+/* ---------- 设置 ---------- */
+
+.settings-group {
+  gap: var(--space-3);
+}
+
+.settings-import {
+  margin-top: var(--space-1);
+}
+
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 0 0 var(--space-2) var(--space-5);
+}
+
+.settings-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--hair);
+}
+
+.settings-row:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.settings-row__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-row__title {
+  font-size: var(--text-title);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.settings-row__desc {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+}
+
+.settings-row__desc--error {
+  color: var(--red);
+}
+
+.settings-row__value {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-size: var(--text-body-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 行内动作不参与压缩，避免「去系统设置」被挤成两行。 */
+.settings-row > .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 /* ---------- 按钮 ---------- */
 
 .btn {
