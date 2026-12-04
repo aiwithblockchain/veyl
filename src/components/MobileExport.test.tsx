@@ -64,11 +64,11 @@ const CLIENT_PLATFORMS: Record<
 const CMFA_ANDROID = CLIENT_PLATFORMS.cmfa[0].url;
 
 const APP_NAMES = [
+  "veyl-cli",
   "sing-box",
   "Shadowrocket",
   "Clash Meta for Android",
   "Hiddify",
-  "veyl-cli",
   "我的 App 不在列表里",
 ];
 
@@ -214,7 +214,7 @@ describe("MobileExport：英文界面", () => {
 });
 
 describe("在其它设备上使用：按设备或 App 分类", () => {
-  it("默认选中 sing-box：六行顺序、引导句与归属句", async () => {
+  it("默认选中 veyl-cli：六行顺序、引导句与归属句", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
 
@@ -225,12 +225,13 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       page.querySelectorAll(".mobile-export__app-name"),
     ).map((node) => node.textContent);
     expect(names).toEqual(APP_NAMES);
-    // 页面永不为空：默认选中 sing-box，右侧已有详情。
+    // 页面永不为空：默认选中 veyl-cli（推荐项），右侧已有详情。
     expect(page.querySelectorAll(".mobile-export__panel")).toHaveLength(1);
-    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe("true");
+    expect(row(page, "veyl-cli").getAttribute("aria-selected")).toBe("true");
     expect(
-      within(page).getByRole("heading", { name: "sing-box" }),
+      within(page).getByRole("heading", { name: "veyl-cli" }),
     ).toBeTruthy();
+    expect(within(page).getByText("在 veyl-cli 里粘贴链接")).toBeTruthy();
     expect(
       within(page).getByText(
         "列表里的第三方 App 不是我们开发的，Veyl 只提供节点。",
@@ -283,10 +284,10 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const list = within(page).getByRole("tablist", { name: "客户端列表" });
 
     fireEvent.keyDown(list, { key: "ArrowDown" });
-    expect(row(page, "Shadowrocket").getAttribute("aria-selected")).toBe(
+    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe(
       "true",
     );
-    expect(document.activeElement).toBe(row(page, "Shadowrocket"));
+    expect(document.activeElement).toBe(row(page, "sing-box"));
 
     fireEvent.keyDown(list, { key: "End" });
     expect(row(page, "我的 App 不在列表里").getAttribute("aria-selected")).toBe(
@@ -294,7 +295,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     );
 
     fireEvent.keyDown(list, { key: "Home" });
-    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe("true");
+    expect(row(page, "veyl-cli").getAttribute("aria-selected")).toBe("true");
 
     fireEvent.keyDown(list, { key: "ArrowUp" });
     expect(row(page, "我的 App 不在列表里").getAttribute("aria-selected")).toBe(
@@ -308,21 +309,21 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const list = within(page).getByRole("tablist", { name: "客户端列表" });
 
     fireEvent.keyDown(list, { key: "ArrowRight" });
-    expect(row(page, "Shadowrocket").getAttribute("aria-selected")).toBe(
+    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe(
       "true",
     );
-    expect(document.activeElement).toBe(row(page, "Shadowrocket"));
+    expect(document.activeElement).toBe(row(page, "sing-box"));
 
     fireEvent.keyDown(list, { key: "ArrowRight" });
     expect(
-      row(page, "Clash Meta for Android").getAttribute("aria-selected"),
+      row(page, "Shadowrocket").getAttribute("aria-selected"),
     ).toBe("true");
 
     fireEvent.keyDown(list, { key: "ArrowLeft" });
-    expect(row(page, "Shadowrocket").getAttribute("aria-selected")).toBe(
+    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe(
       "true",
     );
-    expect(document.activeElement).toBe(row(page, "Shadowrocket"));
+    expect(document.activeElement).toBe(row(page, "sing-box"));
 
     // 左到头再往左：循环到最后一行。
     fireEvent.keyDown(list, { key: "ArrowLeft" });
@@ -632,7 +633,9 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
   it("页头：返回带服务器名，问 AI 在右上；归属句在内容末尾", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
-    await within(page).findByRole("img", { name: "导入二维码" });
+    await waitFor(() =>
+      expect(page.querySelector(".mobile-export__panel")).not.toBeNull(),
+    );
 
     const topbar = page.querySelector<HTMLElement>(".mobile-export__topbar");
     expect(topbar).toBeTruthy();
@@ -658,13 +661,13 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(inner?.lastElementChild).toBe(attribution);
   });
 
-  it("sing-box 带推荐标签：纯文本、只有一行、不可聚焦", async () => {
+  it("veyl-cli 带推荐标签：纯文本、只有一行、不可聚焦", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
 
     const badges = page.querySelectorAll(".mobile-export__badge");
     expect(badges).toHaveLength(1);
-    expect(row(page, "sing-box").contains(badges[0] as Node)).toBe(true);
+    expect(row(page, "veyl-cli").contains(badges[0] as Node)).toBe(true);
     const badge = badges[0] as HTMLElement;
     expect(badge.tagName).toBe("SPAN");
     expect(badge.getAttribute("role")).toBeNull();
@@ -689,9 +692,8 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(within(panel).queryAllByRole("button")).toHaveLength(0);
     expect(within(panel).queryByRole("link")).toBeNull();
     expect(within(panel).queryByRole("img")).toBeNull();
-    // 兜底行不下载也不取码：默认 sing-box 的码之外没有新请求。
-    await waitFor(() => expect(bridge.mobileClientsQr).toHaveBeenCalledTimes(1));
-    expect(bridge.mobileClientsQr).toHaveBeenCalledWith("singbox");
+    // 兜底行不下载也不取码：默认是 veyl-cli，本来就不会请求下载码。
+    expect(bridge.mobileClientsQr).toHaveBeenCalledTimes(0);
   });
 
   it("格式词不出现在任何可见文本、alt、title、aria-label 里", async () => {
@@ -738,7 +740,9 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
   it("焦点在页面外（右栏 / 弹层）时 Esc 不退页", async () => {
     const bridge = makeBridge(async () => OK);
     const { page, onBack } = setup(bridge);
-    await within(page).findByRole("img", { name: "导入二维码" });
+    await waitFor(() =>
+      expect(page.querySelector(".mobile-export__panel")).not.toBeNull(),
+    );
 
     // 右栏输入框：焦点不在页面里，Esc 留给它所在的那一层。
     const composer = document.createElement("textarea");
@@ -766,6 +770,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
   it("切换 App 不重发导出数据，切回时不丢已取到的下载码", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
+    fireEvent.click(row(page, "sing-box"));
     await within(page).findByRole("img", { name: "导入二维码" });
     // 等 sing-box 的下载码真的取到，再切走。
     await waitFor(() =>
@@ -911,6 +916,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
   it("Tab 顺序：返回 → 问 AI → 列表 → 详情里的复制 / 重新生成 / 下载页", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
+    fireEvent.click(row(page, "sing-box"));
     await within(page).findByRole("img", { name: "导入二维码" });
 
     const focusables = Array.from(
@@ -920,7 +926,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(focusables[1]?.textContent).toBe("不会操作？问 AI");
     // 列表只有一个可 Tab 进去的位置：选中行。
     expect(row(page, "sing-box").getAttribute("tabindex")).toBe("0");
-    expect(row(page, "Shadowrocket").getAttribute("tabindex")).toBe("-1");
+    expect(row(page, "veyl-cli").getAttribute("tabindex")).toBe("-1");
 
     const index = (needle: HTMLElement) => focusables.indexOf(needle);
     const copy = within(page).getByRole("button", { name: "复制链接" });
@@ -929,7 +935,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const downloadAndroid = within(page).getByRole("link", {
       name: /Android/,
     });
-    expect(index(row(page, "sing-box"))).toBe(2);
+    expect(index(row(page, "sing-box"))).toBe(3);
     expect(index(downloadIos)).toBe(8);
     expect(index(downloadAndroid)).toBe(9);
     expect(index(copy)).toBe(10);

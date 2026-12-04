@@ -23,7 +23,8 @@ const PLATFORM_LABELS: Record<MobilePlatform, string> = {
 
 const VEYLCLI_ID = "veylcli" as const;
 const OTHER_ID = "other" as const;
-const DEFAULT_ID: MobileClientId = "singbox";
+/** veyl-cli 是我们自己的客户端：既是推荐项，也是进入页面时的默认面板。 */
+const DEFAULT_ID: RowId = VEYLCLI_ID;
 
 type RowId = MobileClientId | typeof VEYLCLI_ID | typeof OTHER_ID;
 
@@ -71,7 +72,7 @@ interface AppDef extends ImportTarget {
   meta: MessageKey;
 }
 
-/** 顺序即界面顺序：按「最可能被用」排，不按平台分组。 */
+/** 顺序即界面顺序：自家客户端在前并标推荐，其余按「最可能被用」排，不按平台分组。 */
 const APPS: AppDef[] = [
   {
     id: "singbox",
@@ -99,7 +100,7 @@ const APPS: AppDef[] = [
   },
 ];
 
-const ROW_IDS: RowId[] = [...APPS.map((app) => app.id), VEYLCLI_ID, OTHER_ID];
+const ROW_IDS: RowId[] = [VEYLCLI_ID, ...APPS.map((app) => app.id), OTHER_ID];
 
 const OTHER_NAME: MessageKey = "mobile.otherName";
 
@@ -828,15 +829,10 @@ export function MobileExport({
             className="mobile-export__apps"
             onKeyDown={onListKeyDown}
           >
-            {APPS.map((item, index) =>
-              renderRow(
-                item.id,
-                item.name,
-                tr(item.meta),
-                index === 0,
-              ),
+            {renderRow(VEYLCLI_ID, "veyl-cli", tr("mobile.veylcli.meta"), true)}
+            {APPS.map((item) =>
+              renderRow(item.id, item.name, tr(item.meta)),
             )}
-            {renderRow(VEYLCLI_ID, "veyl-cli", tr("mobile.veylcli.meta"))}
             {renderRow(OTHER_ID, tr(OTHER_NAME), null)}
           </div>
           <section

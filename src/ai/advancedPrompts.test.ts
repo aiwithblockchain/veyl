@@ -35,4 +35,14 @@ describe("mobileExportPrompt", () => {
       }
     }
   });
+
+  it("推荐口径跟界面走：veyl-cli 是推荐项，不再优先推荐 sing-box", () => {
+    const prompt = mobileExportPrompt("ok");
+    expect(prompt).toContain("veyl-cli");
+    expect(prompt).toContain(t("mobile.recommended"));
+    expect(prompt).not.toMatch(/优先推荐 sing-box|recommend sing-box first/);
+    // 导出页早已是中间页，固定问题里不再提「弹层」。
+    expect(prompt).not.toContain("弹层");
+    expect(prompt).not.toContain("panel");
+  });
 });
