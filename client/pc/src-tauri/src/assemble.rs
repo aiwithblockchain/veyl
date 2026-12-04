@@ -974,6 +974,16 @@ pub fn sanitize_for_helper(assembled: Assembled) -> AppResult<Value> {
         .with_hint("重新导入配置；反复出现就回主客户端重新导出。"));
     }
 
+    // Windows 隧道只有 IPv4 出口（v6 ULA 只为避开 sing-tun 的 WFP 阻断）。
+    // 两层一起上，与主客户端 `config/builder.rs` 的做法一致：
+    // 1) DNS 限定 `ipv4_only`：AAAA 不返回，应用（浏览器）根本不会尝试 v6；
+    // 2) 路由层 `ip_version: 6 → reject` 兜底字面量 v6 与 DNS 缓存里的旧 AAAA。
+    // 只靠路由 reject 不够：reject 对 TCP 是握手后关闭，Chrome 把它当
+    // 「连上了又断」，不触发 IPv4 回退、反复重试 v6——2026-12-04 真机：同一
+    // AAAA 重试 340 次，页面 CSS/JS 全部 ERR_CONNECTION_CLOSED。
+    #[cfg(target_os = "windows")]
+    ensure_ipv4_only_dns(object)?;
+
     if let Some(route) = object.get_mut("route").and_then(Value::as_object_mut) {
         route.remove("default_http_client");
 
@@ -996,6 +1006,8 @@ pub fn sanitize_for_helper(assembled: Assembled) -> AppResult<Value> {
         ensure_transport_rules(route);
         #[cfg(target_os = "windows")]
         ensure_ipv6_reject_rule(route)?;
+        #[cfg(target_os = "windows")]
+        ensure_quic_reject_rule(route);
 
         if let Some(unknown) = route
             .keys()
@@ -1104,6 +1116,56 @@ fn ensure_ipv6_reject_rule(route: &mut Map<String, Value>) -> AppResult<()> {
     Ok(())
 }
 
+/// Windows TUN 的 AAAA 抑制：DNS 默认策略限定为 `ipv4_only`。
+///
+/// 与主客户端 `config/builder.rs` 同一结论（常量 `veyl_tun::TUN_DNS_STRATEGY`）：
+/// 隧道没有 IPv6 出口，DNS 就不能返回 AAAA，否则浏览器会为每个 v6 地址发起
+/// 被 reject 的连接，且不优雅回退（见 `sanitize_for_helper` 里的说明）。
+///
+/// `dns` 缺失或不是对象时失败关闭：放行等于让每个 AAAA 变一次被重置的连接。
+/// 配置里已有 `strategy` 时强制覆盖为 `ipv4_only`——隧道没有 v6 出口，
+/// `prefer_ipv4` 之类的偏好会重新引入 v6 尝试。
+#[cfg(target_os = "windows")]
+fn ensure_ipv4_only_dns(object: &mut Map<String, Value>) -> AppResult<()> {
+    let dns = object
+        .get_mut("dns")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| {
+            AppError::new(
+                "CONFIG_INVALID",
+                "Windows TUN 需要 dns 对象，才能把解析限定为 IPv4",
+            )
+            .with_hint("重新导入配置；反复出现就回主客户端重新导出。")
+        })?;
+    dns.insert(
+        "strategy".into(),
+        json!(veyl_tun::TUN_DNS_STRATEGY),
+    );
+    Ok(())
+}
+
+/// Windows TUN：拒绝落不到直连规则的 QUIC（UDP）连接，浏览器随即回退 TCP。
+///
+/// 与主客户端同一教训（2026-11-20 真机）：YouTube 页面只用 QUIC 发起，
+/// 经节点的 UDP 没有回包，浏览器一直等 QUIC 也不回退 TCP，表现是「连上了但
+/// 视频打不开」。规则追加在分流规则之后：命中直连规则的 QUIC 不受影响，
+/// 只有要出海（落到 final=proxy）的 QUIC 被拒。幂等。
+#[cfg(target_os = "windows")]
+fn ensure_quic_reject_rule(route: &mut Map<String, Value>) {
+    let Some(rules) = route.get_mut("rules").and_then(Value::as_array_mut) else {
+        // route.rules 不是数组时 `ensure_ipv6_reject_rule` 已失败关闭。
+        return;
+    };
+    let is_quic_reject = |rule: &Value| {
+        rule.get("protocol").and_then(Value::as_str) == Some("quic")
+            && rule.get("action").and_then(Value::as_str) == Some("reject")
+    };
+    if rules.iter().any(is_quic_reject) {
+        return;
+    }
+    rules.push(json!({ "protocol": "quic", "action": "reject" }));
+}
+
 #[cfg(test)]
 mod helper_tests {
     use super::*;
@@ -1112,6 +1174,14 @@ mod helper_tests {
         json!({
             "log": {"level": "info"},
             "http_clients": [{"tag": "veyl-download", "detour": "proxy"}],
+            "dns": {
+                "servers": [
+                    {"type": "https", "tag": "dns", "server": "1.1.1.1", "detour": "proxy"},
+                    {"type": "udp", "tag": "dns-cn", "server": "223.5.5.5"}
+                ],
+                "rules": [{"rule_set": ["geosite-cn"], "server": "dns-cn"}],
+                "final": "dns"
+            },
             "inbounds": [{"type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "dns_address": ["172.18.0.2"]}],
             "outbounds": [
                 {"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"},
@@ -1216,8 +1286,9 @@ mod helper_tests {
         assert_eq!(reject6, 2, "sniff / hijack-dns 之后");
         assert_eq!(rules[0]["action"], "sniff");
         assert_eq!(rules[1]["action"], "hijack-dns");
-        assert_eq!(rules.len(), 4);
         assert_eq!(rules[3]["action"], "route", "原分流规则紧跟其后");
+        assert_eq!(rules[4]["protocol"], "quic", "QUIC 拒绝在最后");
+        assert_eq!(rules.len(), 5);
     }
 
     /// 模板里已经带了同类规则时不重复插入（服务端模板将来同步这条时）。
@@ -1237,6 +1308,85 @@ mod helper_tests {
             .filter(|rule| rule["ip_version"] == 6 && rule["action"] == "reject")
             .count();
         assert_eq!(count, 1);
+    }
+
+    /// Windows TUN 必须在 DNS 层限定 ipv4_only：路由层 reject 是握手后关闭，
+    /// 浏览器不回落 IPv4、反复重试 v6（2026-12-04 真机 Chrome 340 次重试）。
+    /// 与主客户端 `config/builder.rs` 用同一个常量。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_sets_ipv4_only_dns() {
+        let out = for_helper(&routed(), TrafficScope::Smart).unwrap();
+        assert_eq!(out["dns"]["strategy"], veyl_tun::TUN_DNS_STRATEGY);
+    }
+
+    /// 配置里带了别的 strategy 也必须覆盖为 ipv4_only：隧道没有 v6 出口，
+    /// `prefer_ipv4` 之类偏好会重新引入 v6 尝试。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_overrides_any_dns_strategy() {
+        let mut config = routed();
+        config["dns"]["strategy"] = json!("prefer_ipv4");
+        let out = for_helper(&config, TrafficScope::Smart).unwrap();
+        assert_eq!(out["dns"]["strategy"], veyl_tun::TUN_DNS_STRATEGY);
+    }
+
+    /// QUIC 拒绝规则追加在分流规则之后：命中直连规则的 QUIC 不受影响，
+    /// 只有落不到直连（最终走节点）的 QUIC 被拒，浏览器回退 TCP。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_rejects_egress_quic_after_split_rules() {
+        let out = for_helper(&routed(), TrafficScope::Smart).unwrap();
+        let rules = out["route"]["rules"].as_array().unwrap();
+        let last = rules.last().unwrap();
+        assert_eq!(last["protocol"], "quic");
+        assert_eq!(last["action"], "reject");
+        let split = rules
+            .iter()
+            .position(|rule| rule["rule_set"] == json!(["geosite-cn"]))
+            .unwrap();
+        assert!(split < rules.len() - 1, "QUIC 规则必须在分流规则之后");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_quic_reject_is_not_duplicated() {
+        let mut config = routed();
+        config["route"]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"protocol": "quic", "action": "reject"}));
+        let out = for_helper(&config, TrafficScope::Smart).unwrap();
+        let count = out["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|rule| rule["protocol"] == "quic" && rule["action"] == "reject")
+            .count();
+        assert_eq!(count, 1);
+    }
+
+    /// `dns` 缺失时注入不了 ipv4_only 策略，失败关闭。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_tun_refuses_missing_dns() {
+        let mut config = routed();
+        config.as_object_mut().unwrap().remove("dns");
+        let error = for_helper(&config, TrafficScope::Smart).unwrap_err();
+        assert_eq!(error.code, "CONFIG_INVALID");
+    }
+
+    /// macOS 的 DNS 与路由必须逐字保留：不注入 strategy，也没有 QUIC 规则。
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn macos_helper_config_never_gets_the_ipv4_only_dns_or_quic_rule() {
+        let out = for_helper(&routed(), TrafficScope::Smart).unwrap();
+        assert!(out["dns"].get("strategy").is_none(), "macOS 不能注入 strategy");
+        let rules = out["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules.iter().all(|rule| rule["protocol"] != "quic"),
+            "macOS 不能出现 QUIC 拒绝规则"
+        );
     }
 
     /// 注入失败必须失败关闭：`route` 不是对象时整段清洗会被跳过，
@@ -1275,6 +1425,14 @@ mod helper_tests {
         assert!(
             rules.iter().all(|rule| rule.get("ip_version").is_none()),
             "系统代理模式不能出现 ip_version 规则"
+        );
+        assert!(
+            rules.iter().all(|rule| rule["protocol"] != "quic"),
+            "系统代理模式不能出现 QUIC 拒绝规则"
+        );
+        assert!(
+            assembled.runtime["dns"].get("strategy").is_none(),
+            "系统代理模式不能注入 DNS strategy"
         );
     }
 

@@ -2313,6 +2313,11 @@ mod tests {
 
     fn raw_config() -> String {
         serde_json::json!({
+            "dns": {
+                "servers": [{"type": "udp", "tag": "dns-cn", "server": "223.5.5.5"}],
+                "rules": [],
+                "final": "dns-cn"
+            },
             "outbounds": [
                 {"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"},
                 {"type": "vless", "tag": "node-a", "server": "a.example.com", "server_port": 443},
@@ -2523,6 +2528,11 @@ mod tests {
     /// 带分流规则的配置：让智能/全局有东西可切。
     fn scoped_config() -> String {
         serde_json::json!({
+            "dns": {
+                "servers": [{"type": "udp", "tag": "dns-cn", "server": "223.5.5.5"}],
+                "rules": [],
+                "final": "dns-cn"
+            },
             "outbounds": [
                 {"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"},
                 {"type": "vless", "tag": "node-a", "server": "a.example.com", "server_port": 443},
@@ -3084,6 +3094,11 @@ mod tests {
         let backend = FakeBackend::new(Ok(start_reply(&clash)));
         let manager = manager(backend, &clash);
         let raw = serde_json::json!({
+            "dns": {
+                "servers": [{"type": "udp", "tag": "dns-cn", "server": "223.5.5.5"}],
+                "rules": [],
+                "final": "dns-cn"
+            },
             "outbounds": [
                 {"type": "selector", "tag": "proxy", "outbounds": ["悉尼", "node-b"], "default": "悉尼"},
                 {"type": "shadowsocks", "tag": "悉尼", "server": "a.example.com", "server_port": 443},
@@ -3111,6 +3126,11 @@ mod tests {
         let backend = FakeBackend::new(Ok(start_reply(&clash)));
         let manager = manager(backend, &clash);
         let raw = serde_json::json!({
+            "dns": {
+                "servers": [{"type": "udp", "tag": "dns-cn", "server": "223.5.5.5"}],
+                "rules": [],
+                "final": "dns-cn"
+            },
             "outbounds": [
                 {"type": "selector", "tag": "proxy", "outbounds": ["悉尼", "direct"], "default": "悉尼"},
                 {"type": "shadowsocks", "tag": "悉尼", "server": "a.example.com", "server_port": 443},
