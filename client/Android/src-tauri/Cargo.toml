@@ -1,6 +1,6 @@
 [package]
 name = "veyl-android"
-version = "0.1.0"
+version = "0.1.1"
 description = "Veyl Android 客户端"
 authors = ["Veyl"]
 edition = "2021"
