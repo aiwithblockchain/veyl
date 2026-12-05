@@ -31,6 +31,11 @@
   （`active_version` + `installs`，每条记 `source = bundled | installed`、sha256、安装时间）。
 - `<data>/runtime.pid` 与 `<data>/probe.pid` 记录运行中进程，应用崩溃后下次启动回收。
 - 运行时日志 `<data>/logs/runtime-<version>.log`；helper 日志 `<data>/helper-logs/`。
+- Windows OS 级兜底：应用进程自持的常驻内核（系统代理模式的 `sing-box`，以及同样经由
+  `runtime::process::spawn` 的测速临时内核）在 spawn 后挂进带
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object，句柄持有到应用进程退出——
+  正常退出、崩溃、被任务管理器强杀，内核都由系统一并终止，不留孤儿窗口。
+- TUN 的内核由服务（Session 0）持有，**不**挂应用 job：应用退出时误杀隧道，语义正好相反。
 
 ### 2.2 选择与安装
 
@@ -130,7 +135,10 @@
   `%TEMP%\veyl-service-uninstall.exe` 再运行 `--uninstall`，避免锁住安装目录镜像。
   `--uninstall` 停服务、删服务、清运行时与数据目录、移除 Wintun 适配器、清代理与 DNS 缓存。
 - 静默卸载先跳过服务清理，避免无界面时 UAC 卡死（已知限制）。
-- 服务二进制与随包 sidecar 不同、或客户端哈希钉住过期 → `stale = true`，下次连接前要求重新安装服务。
+- 服务二进制与随包 sidecar 不同、或客户端哈希钉住过期 → `stale = true`。连接「全部流量」前按
+  `readiness = "update"` 拦下（不发起连接），进入既有的后台组件引导：用户点一次 UAC 更新服务后
+  自动继续连接。`state/client.sha256` 缺失 / 不可读 / 格式错同样按 stale 处理——「不确定」不能
+  静默当成「一致」，否则服务端持续拒绝客户端时界面永远不提示更新。
 
 ### 4.2 命名管道与鉴权
 
@@ -281,13 +289,14 @@
 | 随包运行时验签失败 | 报错，不运行；不使用已安装版本冒充 |
 | 已安装运行时校验失败 | 记 WARN，改用随包 |
 | 运行时日志轮转失败 | 记 WARN，继续启动 |
+| 内核挂 Job Object 失败 | fail-closed：进程还活着就杀掉内核并报启动失败（不留无 OS 兜底的内核）；spawn→assign 之间已自己退出则原样交回，走 `RUNTIME_EXITED` 既有诊断 |
 | macOS helper 未批准 | 连接失败并引导批准；下次连接再次请求 |
 | helper 注册损坏 | 先重新注册，失败再「注销 → 重新注册」，随后重试一次；仍失败报 `helper_missing` |
 | `start` 超时 | 先查 `status`，已起就接上；确认未起才报失败 |
 | 系统 DNS 接管失败 | 连接继续；`system_dns = unchanged` + 常驻提示 |
 | DNS 还原后解析不可用 | 在线时退公网兜底；离线时不覆盖用户 DNS |
 | Windows UAC 取消 | 服务未安装；下次连接再请求 |
-| Windows 服务二进制过期 | 标记 `stale`，下次连接前重新安装 |
+| Windows 服务二进制过期 / 客户端哈希钉住失配 | 标记 `stale`，连接前拦下并进入「更新并连接」引导（一次 UAC，更新后自动重连） |
 | App 更新签名失败 | 拒绝安装，删包与标记，记录失败版本 |
 | App 更新下载失败 | 静默失败（下次启动再检查）；手动检查显示原因 |
 | 运行时升级验签/哈希失败 | 不安装，保留当前运行时 |

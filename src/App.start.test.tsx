@@ -899,6 +899,69 @@ describe("切到 Tun 的后台助手拒止（后端判定）", () => {
     );
   }, 20_000);
 
+  it("Windows：服务过期（哈希钉住失配）时连接直接进「更新并连接」，不发起 runtimeStart", async () => {
+    Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
+    rememberPlatform(bridge, "windows");
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [SUMMARY],
+      active_config_id: CONFIG_ID,
+    });
+    vi.spyOn(bridge, "configDetail").mockResolvedValue(DETAIL);
+    vi.spyOn(bridge, "getRuntimeSnapshot").mockResolvedValue(null);
+    const info = vi.spyOn(bridge, "tunHelperInfo").mockResolvedValue({
+      runningBuild: null,
+      helperVersion: null,
+      expectedBuild: "2026.11.1",
+      stale: true,
+      state: "stale",
+      needsAdminRestart: false,
+      registration: "unsupported",
+      readiness: "update",
+    } as never);
+    const start = vi
+      .spyOn(bridge, "runtimeStart")
+      .mockResolvedValue(startResult());
+    const install = vi.spyOn(bridge, "installTunService").mockResolvedValue({
+      ok: true,
+      installed: true,
+      running: true,
+      exitCode: 0,
+    } as never);
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "连接节点" }));
+
+    // 不再拿旧服务去连：直接弹既有的更新引导，文案/按钮是「更新并连接」。
+    expect(
+      await screen.findByRole("dialog", { name: t("helper.win.updateTitle") }),
+    ).toBeTruthy();
+    expect(start).not.toHaveBeenCalled();
+
+    // 用户点一次（只这一次 UAC）：更新完成后自动继续连接。
+    info.mockResolvedValue({
+      runningBuild: "2026.11.1",
+      helperVersion: "2026.11.1",
+      expectedBuild: "2026.11.1",
+      stale: false,
+      state: "running",
+      needsAdminRestart: false,
+      registration: "unsupported",
+      readiness: "none",
+    } as never);
+    fireEvent.click(
+      screen.getByRole("button", { name: t("helper.win.updateAndConnect") }),
+    );
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1), {
+      timeout: 4000,
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: t("helper.win.updateTitle") }),
+      ).toBeNull(),
+    );
+  }, 20_000);
+
   it("自动重试切模式再失败：显示错误提示，不再重开引导", async () => {
     const { setMode } = prepare();
     rememberPlatform(bridge, "macos");

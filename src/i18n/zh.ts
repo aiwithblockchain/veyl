@@ -873,6 +873,11 @@ export const zh = {
   "helper.win.body":
     "Tun 模式依赖 Veyl 的后台服务。安装时 Windows 会请求一次管理员权限。",
   "helper.win.install": "以管理员身份安装",
+  "helper.win.updateTitle": "需要更新后台服务",
+  "helper.win.updateBody":
+    "后台服务还是旧版本（或与本机 Veyl 不匹配），需要更新后才能连接「全部流量」。Windows 会请求一次管理员权限，更新完成后会自动继续连接。",
+  "helper.win.updateAndConnect": "更新并连接",
+  "helper.win.updating": "正在更新…",
   "helper.win.update": "更新",
   "helper.win.installing": "正在安装…",
   "helper.win.cancelled": "已取消，可以再试一次。",

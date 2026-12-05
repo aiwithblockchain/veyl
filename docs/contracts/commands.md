@@ -2955,7 +2955,7 @@ Windows 的 TUN 后端是一个常驻 Windows 服务（`veyl-service.exe`），�
 | 项 | 规则 |
 |---|---|
 | `os_platform` | 返回编译目标：`macos` / `windows` / `other`；界面只认前两个，其余按 `other` 处理，不进入 Windows 服务链路 |
-| `tun_service_status` | 只读查询 SCM：`installed` 服务已注册、`running` 服务正在运行、`stale` 已安装且（安装目录的服务二进制与随包 sidecar 不同，或 `client.sha256` 钉住与当前客户端镜像不符；钉住文件缺失或格式错也算 stale）。macOS / 其它平台不进 SCM，恒返回 `{ installed: true, running: true, stale: false }`。服务不存在、`OpenSCManager` 或 `OpenService` 失败都按未安装返回 `{ installed: false, running: false, stale: false }`；只有 `QueryServiceStatusEx` 失败 → `INTERNAL` |
+| `tun_service_status` | 只读查询 SCM：`installed` 服务已注册、`running` 服务正在运行、`stale` 已安装且（安装目录的服务二进制与随包 sidecar 不同，或 `client.sha256` 钉住与当前客户端镜像不符；钉住文件缺失、不可读或格式错也算 stale）。macOS / 其它平台不进 SCM，恒返回 `{ installed: true, running: true, stale: false }`。服务不存在、`OpenSCManager` 或 `OpenService` 失败都按未安装返回 `{ installed: false, running: false, stale: false }`；只有 `QueryServiceStatusEx` 失败 → `INTERNAL`。UI 在连接 `tun` 配置前消费同一结论：`readiness = update` 时不发起连接，进入「更新并连接」引导 |
 | `install_tun_service` | 异步命令；安装与等待放进阻塞线程（`spawn_blocking`）：`ShellExecuteExW(runas)` 拉起服务二进制 `--install`，等进程退出（上限 10 分钟），结束后重新查一次状态。返回 `{ ok, installed, running, exitCode }`，`ok = 退出码为 0`，状态以查询结果为准 |
 | `install_tun_service` 错误 | `unsupported`（非 Windows）、`install_in_progress`（进程内互斥）、`service_binary_not_found`（随包与已安装目录都找不到 `veyl-service.exe`，错误串不含路径）、`cancelled`（用户拒绝 UAC）、`install_failed`（拉起安装程序失败，带 Win32 码）、`install_timeout`（10 分钟未结束）、`INTERNAL`（等进程 / 读退出码 / 查状态 / 安装任务失败）。错误形状 `{ code, message }`；`tun_helper_info.readiness` 的 Windows 分支与它共用结论 |
 | 不做 | 不代用户确认 UAC；服务名与安装目录只进本地日志，不进界面错误串 |

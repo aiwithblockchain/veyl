@@ -691,17 +691,14 @@ describe("连接前告知后台组件授权", () => {
     });
 
     expect(result_).toEqual({ ok: false, reason: "helper_requires_approval" });
-    expect(bridge.tunServiceStatus).toHaveBeenCalledTimes(1);
+    // 连接前预检查一次服务三态，helper_missing 引导再查一次。
+    expect(bridge.tunServiceStatus).toHaveBeenCalledTimes(2);
   });
 
-  it("Windows：服务在跑但二进制过期也切成授权引导", async () => {
+  it("Windows：服务在跑但二进制过期（或 pin 失配）时不发起连接，直接进更新流程", async () => {
     const bridge = makeStartBridge("tun", {
       runtimeStart: async () => {
-        throw {
-          code: "PRECONDITION_FAILED",
-          message: "安装后台助手失败",
-          details: { reason: "helper_missing" },
-        };
+        throw new Error("服务过期时不应真的发起连接");
       },
     });
     (bridge as unknown as { osPlatform: unknown }).osPlatform = vi.fn(
@@ -718,8 +715,110 @@ describe("连接前告知后台组件授权", () => {
       result_ = await result.current.start();
     });
 
-    expect(result_).toEqual({ ok: false, reason: "helper_requires_approval" });
-    expect(bridge.tunServiceStatus).toHaveBeenCalledTimes(1);
+    // 不进 runtimeStart：旧服务会直接拒绝哈希不符的客户端。
+    expect(bridge.runtimeStart).not.toHaveBeenCalled();
+    expect(result_).toEqual({
+      ok: false,
+      reason: "helper_requires_approval",
+      readiness: "update",
+    });
+    expect(isHelperPermissionReason(result_?.reason)).toBe(true);
+    expect(result.current.connection).toBe("idle");
+    expect(result.current.checkingHelper).toBe(false);
+  });
+
+  it("新 Host readiness=update：连接前不发起 runtimeStart", async () => {
+    const bridge = makeStartBridge("tun");
+    (bridge as unknown as { tunHelperInfo: unknown }).tunHelperInfo = vi.fn(
+      async () => ({
+        runningBuild: "2026.11.1",
+        expectedBuild: "2026.11.1",
+        stale: true,
+        state: "stale" as const,
+        needsAdminRestart: false,
+        registration: "enabled" as const,
+        readiness: "update" as const,
+      }),
+    );
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.activeConfig).not.toBeNull());
+
+    let result_: ActionResult | undefined;
+    await act(async () => {
+      result_ = await result.current.start();
+    });
+
+    expect(bridge.runtimeStart).not.toHaveBeenCalled();
+    expect(bridge.tunServiceStatus).not.toHaveBeenCalled();
+    expect(result_).toEqual({
+      ok: false,
+      reason: "helper_requires_approval",
+      readiness: "update",
+    });
+  });
+
+  it("Windows：哈希拒绝（服务断开不回包）后重查 stale，转成更新引导", async () => {
+    const bridge = makeStartBridge("tun", {
+      runtimeStart: async () => {
+        throw {
+          code: "PRECONDITION_FAILED",
+          message: "与 Veyl 特权服务的连接失败",
+          details: { reason: "tun_start_failed", local_code: "transport_error" },
+        };
+      },
+    });
+    (bridge as unknown as { osPlatform: unknown }).osPlatform = vi.fn(
+      async () => "windows",
+    );
+    // 预检时状态还正常；连接时服务端拒绝了哈希——失败后重查才看到 stale。
+    (bridge as unknown as { tunServiceStatus: unknown }).tunServiceStatus = vi
+      .fn()
+      .mockResolvedValueOnce({ installed: true, running: true, stale: false })
+      .mockResolvedValue({ installed: true, running: true, stale: true });
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.activeConfig).not.toBeNull());
+
+    let result_: ActionResult | undefined;
+    await act(async () => {
+      result_ = await result.current.start();
+    });
+
+    expect(bridge.runtimeStart).toHaveBeenCalledTimes(1);
+    expect(result_).toEqual({
+      ok: false,
+      reason: "helper_requires_approval",
+      readiness: "update",
+    });
+    expect(isHelperPermissionReason(result_?.reason)).toBe(true);
+  });
+
+  it("Windows：服务不 stale 时哈希拒绝仍按普通错误，不误引导", async () => {
+    const bridge = makeStartBridge("tun", {
+      runtimeStart: async () => {
+        throw {
+          code: "PRECONDITION_FAILED",
+          message: "与 Veyl 特权服务的连接失败",
+          details: { reason: "tun_start_failed", local_code: "transport_error" },
+        };
+      },
+    });
+    (bridge as unknown as { osPlatform: unknown }).osPlatform = vi.fn(
+      async () => "windows",
+    );
+    (bridge as unknown as { tunServiceStatus: unknown }).tunServiceStatus = vi.fn(
+      async () => ({ installed: true, running: true, stale: false }),
+    );
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.activeConfig).not.toBeNull());
+
+    let result_: ActionResult | undefined;
+    await act(async () => {
+      result_ = await result.current.start();
+    });
+
+    expect(result_?.ok).toBe(false);
+    expect(result_?.reason).toBe("tun_start_failed");
+    expect(isHelperPermissionReason(result_?.reason)).toBe(false);
   });
 
   it("取不到平台：回退 macOS 的注册判断，引导不丢", async () => {

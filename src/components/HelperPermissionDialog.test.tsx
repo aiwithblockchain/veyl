@@ -178,6 +178,28 @@ describe("HelperPermissionDialog", () => {
     expect(screen.queryByRole("button", { name: "打开系统设置" })).toBeNull();
   });
 
+  it("Windows 更新模式：文案与按钮是「更新并连接」，点击走同一安装命令", async () => {
+    const bridge = windowsBridge();
+    const onInstalled = vi.fn();
+    render(
+      <HelperPermissionDialog
+        open
+        bridge={bridge}
+        onClose={vi.fn()}
+        onOpenSettings={vi.fn(async () => {})}
+        onInstalled={onInstalled}
+        updateMode
+      />,
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "需要更新后台服务" }),
+    ).toBeTruthy();
+    expect(screen.getByText(/需要更新后才能连接「全部流量」/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "更新并连接" }));
+    await waitFor(() => expect(bridge.installTunService).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledTimes(1));
+  });
+
   it("Windows：点安装调用后端，成功后回调 onInstalled", async () => {
     const bridge = windowsBridge();
     const onInstalled = vi.fn();

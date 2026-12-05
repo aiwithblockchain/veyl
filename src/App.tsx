@@ -434,6 +434,8 @@ export default function App() {
   const [appNotice, setAppNotice] = useState<AppNotice | null>(null);
   // 连接失败但原因只是「系统还没允许后台助手」：弹引导，不用 toast。
   const [helperGuideOpen, setHelperGuideOpen] = useState(false);
+  // 引导的文案/按钮按「安装」还是「更新」区分（Windows 服务过期）。
+  const [helperGuideUpdate, setHelperGuideUpdate] = useState(false);
   // 引导的来源：连好/装好后重试对应动作，而不是一律重新连接。
   const [helperGuideSource, setHelperGuideSource] = useState<"connect" | "mode" | null>(
     null,
@@ -455,16 +457,18 @@ export default function App() {
     setHelperGuideRequestId(null);
     setHelperGuideOpen(false);
     setHelperGuideSource(null);
+    setHelperGuideUpdate(false);
     void bridge.helperGuideCancel?.(pending).catch(() => {});
   }, [bridge]);
   const openHelperGuide = (
     source: "connect" | "mode",
-    options?: { autoRetry?: boolean },
+    options?: { autoRetry?: boolean; update?: boolean },
   ) => {
     // 界面自己发起的引导不能孤立一个还在等的工具：有待决 id 就先取消它（会 cancel + 关弹层）。
     cancelPendingHelperGuide();
     helperGuideRetryRef.current = false;
     helperGuideAutoRetryRef.current = options?.autoRetry === true;
+    setHelperGuideUpdate(options?.update === true);
     setHelperGuideSource(source);
     setHelperGuideOpen(true);
   };
@@ -1229,6 +1233,7 @@ export default function App() {
         helperGuideRequestIdRef.current = event.payload.request_id;
         helperGuideRetryRef.current = false;
         helperGuideAutoRetryRef.current = false;
+        setHelperGuideUpdate(false);
         setHelperGuideRequestId(event.payload.request_id);
         setHelperGuideSource(event.payload.source);
         setHelperGuideOpen(true);
@@ -1240,6 +1245,7 @@ export default function App() {
         setHelperGuideRequestId(null);
         setHelperGuideOpen(false);
         setHelperGuideSource(null);
+        setHelperGuideUpdate(false);
       }
       if (event.name === AGENT_EVENTS.routingChanged) {
         // AI 通过 RouteSetMode 改了分流：事件里的值就是权威值，不保留本地旧值。
@@ -2125,7 +2131,11 @@ export default function App() {
           reason === "helper_requires_approval" ||
           (reason === "helper_missing" && (await helperAwaitingApproval(bridge))))
       ) {
-        openHelperGuide("mode", { autoRetry: true });
+        // 服务过期（含客户端哈希钉住失配）用「更新并连接」文案；其余用安装文案。
+        openHelperGuide("mode", {
+          autoRetry: true,
+          update: bridgeError.details?.readiness === "update",
+        });
         // 后端已停连且回滚失败：引导照弹，但必须让用户看到连接真的断了。
         if (restored === false) {
           return {
@@ -2161,7 +2171,10 @@ export default function App() {
         );
       }
       if (!result.ok && !options?.retryOnly && isHelperPermissionReason(result.reason)) {
-        openHelperGuide("connect", { autoRetry: true });
+        openHelperGuide("connect", {
+          autoRetry: true,
+          update: result.readiness === "update",
+        });
         return false;
       }
       showActionResult(result, translate("app.startFailed"));
@@ -2188,6 +2201,7 @@ export default function App() {
     if (helperGuideRetryRef.current) return;
     helperGuideRetryRef.current = true;
     setHelperGuideOpen(false);
+    setHelperGuideUpdate(false);
     if (helperGuideRequestIdRef.current) {
       uiLog("debug", "tun_service tool_origin installed wait_settled", "tun-service");
       return;
@@ -3770,6 +3784,7 @@ export default function App() {
         bridge={bridge}
         open={helperGuideOpen}
         toolOrigin={helperGuideRequestId !== null}
+        updateMode={helperGuideUpdate}
         onReady={retryAfterHelperGuide}
         onClose={() => {
           // 工具来源：关弹层即取消等待，不走界面自己的重试。
@@ -3779,6 +3794,7 @@ export default function App() {
           }
           setHelperGuideOpen(false);
           setHelperGuideSource(null);
+          setHelperGuideUpdate(false);
         }}
         onHandoff={() => {
           // 只有工具来源会走到这里：收起弹层，工具继续等并在批准后自己收尾。
