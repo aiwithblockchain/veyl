@@ -13,7 +13,6 @@ import type {
   CommandError,
   Profile,
   SpeedEntry,
-  SpeedProgress,
   TunnelNode,
 } from "../types";
 
@@ -69,13 +68,11 @@ export function useSpeedTest(
   const updatedAtRef = useRef(updatedAt);
   updatedAtRef.current = updatedAt;
   const [running, setRunning] = useState(false);
-  const [progress, setProgress] = useState<SpeedProgress | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const cacheRef = useRef(cache);
   cacheRef.current = cache;
   const runIdRef = useRef(0);
-  const cancelRef = useRef(false);
   const busyRef = useRef(false);
   const keysRef = useRef<Record<string, string>>({});
   const canTestRef = useRef(canTest);
@@ -179,11 +176,9 @@ export function useSpeedTest(
   }, [applySnapshot]);
 
   const stopRunning = useCallback(() => {
+    // 只作废这一轮的结果；「测速中」和请求锁保持到请求真正返回，
+    // 否则按钮会提前恢复，连点就能再起一轮。
     runIdRef.current += 1;
-    cancelRef.current = true;
-    busyRef.current = false;
-    setRunning(false);
-    setProgress(null);
   }, []);
 
   // 配置刷新 / 节点集合变化：清空该 profile 的结果，并停掉进行中的测速。
@@ -338,33 +333,23 @@ export function useSpeedTest(
     setNotice(null);
     const targetProfileId = activeProfile.id;
     const tags = nodes.map((node) => node.id);
-    const runId = ++runIdRef.current;
-    cancelRef.current = false;
     busyRef.current = true;
+    const runId = ++runIdRef.current;
     setRunning(true);
-    setProgress({ done: 0, total: tags.length });
 
-    let done = 0;
-    for (let offset = 0; offset < tags.length; offset += BATCH_SIZE) {
-      if (
-        cancelRef.current ||
-        runIdRef.current !== runId ||
-        !canTestRef.current
-      ) {
-        break;
+    try {
+      for (let offset = 0; offset < tags.length; offset += BATCH_SIZE) {
+        if (runIdRef.current !== runId || !canTestRef.current) break;
+        const batch = tags.slice(offset, offset + BATCH_SIZE);
+        const outcome = await runBatch(runId, targetProfileId, batch);
+        if (runIdRef.current !== runId) return;
+        if (outcome === "not_ready") break;
       }
-      const batch = tags.slice(offset, offset + BATCH_SIZE);
-      const outcome = await runBatch(runId, targetProfileId, batch);
-      if (runIdRef.current !== runId) return;
-      if (outcome === "not_ready") break;
-      done += batch.length;
-      setProgress({ done, total: tags.length });
+    } finally {
+      // 锁只在请求真正返回后释放；这期间所有重复点击都被 busyRef 挡掉。
+      busyRef.current = false;
+      setRunning(false);
     }
-
-    if (runIdRef.current !== runId) return;
-    busyRef.current = false;
-    setRunning(false);
-    setProgress(null);
   }, [activeProfile, canTest, nodes, runBatch]);
 
   // 连接建立后自动测一轮；同一配置 + 同步版本 + 节点集合只自动跑一次，
@@ -392,21 +377,18 @@ export function useSpeedTest(
       if (!activeProfile || !canTest || busyRef.current) return;
       setNotice(null);
       const targetProfileId = activeProfile.id;
-      const runId = ++runIdRef.current;
-      cancelRef.current = false;
       busyRef.current = true;
+      const runId = ++runIdRef.current;
       setRunning(true);
-      await runBatch(runId, targetProfileId, [tag]);
-      if (runIdRef.current !== runId) return;
-      busyRef.current = false;
-      setRunning(false);
+      try {
+        await runBatch(runId, targetProfileId, [tag]);
+      } finally {
+        busyRef.current = false;
+        setRunning(false);
+      }
     },
     [activeProfile, canTest, runBatch],
   );
-
-  const cancel = useCallback(() => {
-    cancelRef.current = true;
-  }, []);
 
   const forgetProfile = useCallback(
     (targetProfileId: string) => {
@@ -435,11 +417,9 @@ export function useSpeedTest(
     results,
     lastTestedAt,
     running,
-    progress,
     notice,
     testAll,
     testOne,
-    cancel,
     forgetProfile,
     syncFromHost,
   };

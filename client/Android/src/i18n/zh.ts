@@ -47,6 +47,7 @@ export const zh = {
     configFallback: "还没有配置",
     configAria: (name: string) => `当前配置：${name}`,
     configEmptyAria: "选择配置",
+    configLabel: "配置",
     unauthorizedReason:
       "这套配置暂时无法同步；已有节点与当前连接不受影响。",
     unauthorizedHint:
@@ -82,16 +83,10 @@ export const zh = {
     versionTitle: "版本",
     licenseTitle: "许可证",
     license: "sing-box · GPL-3.0",
-    alwaysOnTitle: "常驻 VPN",
-    alwaysOnBody: "在系统设置中开启「始终开启的 VPN」，重启后自动恢复连接。",
     syncToday: (time: string) => `今天 ${time}`,
     syncFailed: "同步失败",
     neverSynced: "从未同步",
-    autoRefresh: "前台超过 60 分钟自动刷新一次",
-    refreshed: "已刷新。",
     about: "关于",
-    selectConfig: "选择配置",
-    manage: "管理配置",
     importNew: "导入新配置",
   },
 
@@ -130,6 +125,7 @@ export const zh = {
     moreAria: (name: string) => `${name} 的更多操作`,
     refreshAria: (name: string) => `刷新「${name}」`,
     refresh: "刷新",
+    refreshing: "刷新中",
     current: "当前",
     nameLabel: "配置名称",
     loadFailedTitle: "读不到配置列表",
@@ -186,9 +182,7 @@ export const zh = {
     failed: "测速失败",
     unavailableError: "节点不可用。",
     testAll: "全部测速",
-    runningProgress: (done: number, total: number) =>
-      `测速中 ${done}/${total}`,
-    cancelTest: "取消测速",
+    running: "测速中",
     fastest: (name: string) => `最快 ${name} · 切换`,
     fasterSwitch: (name: string) => `更快：${name} · 切换最快`,
     ignore: "忽略",

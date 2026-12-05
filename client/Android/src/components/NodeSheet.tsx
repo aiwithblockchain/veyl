@@ -7,7 +7,6 @@ import { formatAgo } from "../utils/time";
 import type {
   CommandError,
   SpeedEntry,
-  SpeedProgress,
   TunnelNode,
 } from "../types";
 
@@ -21,7 +20,6 @@ type Props = {
   switchError: CommandError | null;
   speed: Record<string, SpeedEntry>;
   speedRunning: boolean;
-  speedProgress: SpeedProgress | null;
   speedNotice: string | null;
   lastTestedAt: number | null;
   onSwitch: (tag: string) => Promise<void>;
@@ -29,7 +27,6 @@ type Props = {
   onDismissSwitchError: () => void;
   onTestAll: () => void;
   onTestOne: (tag: string) => void;
-  onCancelTest: () => void;
   onSync: () => void;
   onClose: () => void;
 };
@@ -44,7 +41,6 @@ export function NodeSheet({
   switchError,
   speed,
   speedRunning,
-  speedProgress,
   speedNotice,
   lastTestedAt,
   onSwitch,
@@ -52,23 +48,11 @@ export function NodeSheet({
   onDismissSwitchError,
   onTestAll,
   onTestOne,
-  onCancelTest,
   onSync,
   onClose,
 }: Props) {
   const [pendingTag, setPendingTag] = useState<string | null>(null);
-  // 取消测速放到独立位置，并延迟启用，避免连点「全部测速」误取消。
-  const [cancelArmed, setCancelArmed] = useState(false);
   const busy = switching || pendingTag !== null;
-
-  useEffect(() => {
-    if (!speedRunning) {
-      setCancelArmed(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setCancelArmed(true), 300);
-    return () => window.clearTimeout(timer);
-  }, [speedRunning]);
 
   // 每次打开抽屉从宿主内存缓存回填一次。
   useEffect(() => {
@@ -109,19 +93,7 @@ export function NodeSheet({
               aria-busy={speedRunning}
               onClick={onTestAll}
             >
-              {speedRunning ? (
-                <>
-                  <span className="btn__spinner" aria-hidden="true" />
-                  {speedProgress
-                    ? zh.speed.runningProgress(
-                        speedProgress.done,
-                        speedProgress.total,
-                      )
-                    : zh.speed.testing}
-                </>
-              ) : (
-                zh.speed.testAll
-              )}
+              {speedRunning ? zh.speed.running : zh.speed.testAll}
             </button>
             <button
               type="button"
@@ -183,16 +155,6 @@ export function NodeSheet({
                 <p className="sheet__note">
                   {zh.speed.lastTestedAgo(formatAgo(lastTestedAt))}
                 </p>
-              ) : null}
-              {speedRunning ? (
-                <button
-                  type="button"
-                  className="btn btn--ghost btn--block"
-                  disabled={!cancelArmed}
-                  onClick={onCancelTest}
-                >
-                  {zh.speed.cancelTest}
-                </button>
               ) : null}
 
               <ul className="node-list">

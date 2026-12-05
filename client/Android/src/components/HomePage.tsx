@@ -1,3 +1,4 @@
+import { ConfigBar } from "./ConfigBar";
 import { ErrorNote } from "./ErrorNote";
 import { HeroCard, type PrimaryAction } from "./HeroCard";
 import { NodeCard } from "./NodeCard";
@@ -26,9 +27,12 @@ type Props = {
   latency: SpeedEntry | null;
   scope: TrafficScope;
   primary: PrimaryAction | null;
+  /** 当前配置正在刷新：配置条上的刷新按钮转圈并禁用。 */
+  profileRefreshing: boolean;
   onImport: () => void;
   onReload: () => void;
   onRefreshProfile: () => void;
+  onOpenConfig: () => void;
   onOpenNodes: () => void;
   onScopeChange: (scope: TrafficScope) => void;
   onDismissError: () => void;
@@ -50,9 +54,11 @@ export function HomePage({
   latency,
   scope,
   primary,
+  profileRefreshing,
   onImport,
   onReload,
   onRefreshProfile,
+  onOpenConfig,
   onOpenNodes,
   onScopeChange,
   onDismissError,
@@ -120,6 +126,18 @@ export function HomePage({
 
   return (
     <main className="screen">
+      <ConfigBar
+        profile={profile}
+        refreshing={profileRefreshing}
+        disabled={
+          profilesBusy ||
+          profileRefreshing ||
+          profile.sync_state === "unauthorized"
+        }
+        onRefresh={onRefreshProfile}
+        onOpenPicker={onOpenConfig}
+      />
+
       <HeroCard
         connection={connection}
         statusLoading={statusLoading}

@@ -316,12 +316,7 @@ export default function App() {
     <div className="app" data-route={route}>
       {route === "home" ? (
         <>
-          <TopBar
-            configName={activeProfile?.name}
-            loading={profilesState.loading && !activeProfile}
-            onOpenConfig={openConfig}
-            onOpenSettings={openSettings}
-          />
+          <TopBar onOpenSettings={openSettings} />
           <HomePage
             profile={activeProfile}
             profilesLoading={profilesState.loading}
@@ -341,9 +336,14 @@ export default function App() {
             }
             scope={scope}
             primary={primary}
+            profileRefreshing={
+              activeProfile !== null &&
+              profilesState.refreshingId === activeProfile.id
+            }
             onImport={importProfile}
             onReload={reloadProfiles}
             onRefreshProfile={refreshActiveProfile}
+            onOpenConfig={openConfig}
             onOpenNodes={openNodes}
             onScopeChange={handleScopeChange}
             onDismissError={conn.dismissError}
@@ -411,7 +411,6 @@ export default function App() {
           switchError={nodeSwitchError}
           speed={speed.results}
           speedRunning={speed.running}
-          speedProgress={speed.progress}
           speedNotice={speed.notice}
           lastTestedAt={speed.lastTestedAt}
           onSwitch={switchNodeFromSheet}
@@ -419,7 +418,6 @@ export default function App() {
           onDismissSwitchError={() => setNodeSwitchError(null)}
           onTestAll={speed.testAll}
           onTestOne={speed.testOne}
-          onCancelTest={speed.cancel}
           onSync={speed.syncFromHost}
           onClose={closeNodes}
         />
