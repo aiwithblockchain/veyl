@@ -199,6 +199,7 @@ interface StageOverrides {
   onAskAi?: (prompt: string) => void;
   onAskAiAboutNode?: (nodeId: string, prompt: string) => void;
   serverIdForNode?: (nodeId: string) => string | null;
+  serverLookupPending?: boolean;
   onAnalyzeNode?: (target: { serverId: string; nodeName: string }) => void;
   onReconnectAndTest?: () => Promise<boolean>;
   staleConfigNode?: boolean;
@@ -250,6 +251,7 @@ function stageElement(over: StageOverrides = {}) {
       onAskAi={over.onAskAi}
       onAskAiAboutNode={over.onAskAiAboutNode}
       serverIdForNode={over.serverIdForNode}
+      serverLookupPending={over.serverLookupPending}
       onAnalyzeNode={over.onAnalyzeNode}
       onReconnectAndTest={over.onReconnectAndTest}
       staleConfigNode={over.staleConfigNode}
@@ -3432,6 +3434,44 @@ describe("测不通时的智能诊断入口", () => {
     expect(
       within(freeGroup).queryByRole("button", { name: /智能诊断/ }),
     ).toBeNull();
+  });
+
+  it("服务器列表还没加载完：坏行先不弹「问 AI」，列表到齐后再给兜底入口", () => {
+    const onAskAi = vi.fn();
+    const onAskAiAboutNode = vi.fn();
+    const base = {
+      config: withNodes([OWNED], OWNED.node_id),
+      nodeProbes: probes({ results: { o1: failedProbe("o1") } }),
+      onAskAi,
+      onAskAiAboutNode,
+      onAnalyzeNode: vi.fn(),
+      // 列表还没回来：映射不到服务器，诊断入口本来就没有；
+      // 也不能拿固定提示冒充诊断，列表到齐后入口会自己出现。
+      serverIdForNode: () => null,
+    };
+
+    renderStage({ ...base, serverLookupPending: true });
+    const rows = within(
+      screen.getByRole("group", { name: "我的服务器" }),
+    ).getAllByRole("option");
+    expect(within(rows[0]).getByText("测不通")).toBeTruthy();
+    expect(within(rows[0]).queryByRole("button")).toBeNull();
+    cleanup();
+
+    renderStage({ ...base, serverLookupPending: false });
+    const after = within(
+      screen.getByRole("group", { name: "我的服务器" }),
+    ).getAllByRole("option");
+    fireEvent.click(
+      within(after[0]).getByRole("button", {
+        name: "就悉尼0.2u测不通咨询 AI",
+      }),
+    );
+    expect(onAskAiAboutNode).toHaveBeenCalledWith(
+      "o1",
+      expect.stringContaining("悉尼0.2u"),
+    );
+    expect(onAskAi).not.toHaveBeenCalled();
   });
 
   it("手动导入节点测不通：没有任何诊断入口", () => {
