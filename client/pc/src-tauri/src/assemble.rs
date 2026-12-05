@@ -979,6 +979,7 @@ pub fn for_helper(config: &Value, scope: TrafficScope) -> AppResult<Value> {
 /// - `rule_set[]` 的 `type/format/path`：由 helper 按 tag 补。
 pub fn sanitize_for_helper(assembled: Assembled) -> AppResult<Value> {
     let mut out = assembled.runtime;
+    let direct = direct_tag(&out);
     let object = out
         .as_object_mut()
         .ok_or_else(|| AppError::new("CONFIG_INVALID", "配置必须是一个 JSON 对象"))?;
@@ -1030,8 +1031,7 @@ pub fn sanitize_for_helper(assembled: Assembled) -> AppResult<Value> {
         ensure_transport_rules(route);
         #[cfg(target_os = "windows")]
         ensure_ipv6_reject_rule(route)?;
-        #[cfg(target_os = "windows")]
-        ensure_quic_reject_rule(route);
+        ensure_quic_reject_rule(route, direct.as_deref());
 
         if let Some(unknown) = route
             .keys()
@@ -1168,16 +1168,26 @@ fn ensure_ipv4_only_dns(object: &mut Map<String, Value>) -> AppResult<()> {
     Ok(())
 }
 
-/// Windows TUN：拒绝落不到直连规则的 QUIC（UDP）连接，浏览器随即回退 TCP。
+/// TUN（macOS 与 Windows）：拒绝要出海的 QUIC（UDP）连接，浏览器随即回退 TCP。
 ///
-/// 与主客户端同一教训（2026-11-20 真机）：YouTube 页面只用 QUIC 发起，
-/// 经节点的 UDP 没有回包，浏览器一直等 QUIC 也不回退 TCP，表现是「连上了但
-/// 视频打不开」。规则追加在分流规则之后：命中直连规则的 QUIC 不受影响，
-/// 只有要出海（落到 final=proxy）的 QUIC 被拒。幂等。
-#[cfg(target_os = "windows")]
-fn ensure_quic_reject_rule(route: &mut Map<String, Value>) {
+/// 2026-11-20 Windows 真机与 2026-12-05 Android 真机同一教训：YouTube 页面
+/// 只用 QUIC 发起，经节点的 UDP 没有回包，客户端一直等 QUIC 也不回退 TCP，
+/// 表现是「连上了但视频打不开」。规则放在所有分流之后：命中直连规则的 QUIC
+/// 不受影响，只有落到 `final` 的 QUIC 被拒，客户端随即改走 TCP。
+/// `final` 缺失或指向直连出站时没有要出海的流量，不拦（与 `veyl-client-core`
+/// 一致）。幂等。
+///
+/// 前提：入站 sniffer 含 `quic`，否则规则匹配不到任何连接。各端模板与
+/// `veyl_tun::SNIFFERS` 都带，换模板时别漏。
+fn ensure_quic_reject_rule(route: &mut Map<String, Value>, direct: Option<&str>) {
+    let Some(final_tag) = route.get("final").and_then(Value::as_str) else {
+        return;
+    };
+    if Some(final_tag) == direct {
+        return;
+    }
     let Some(rules) = route.get_mut("rules").and_then(Value::as_array_mut) else {
-        // route.rules 不是数组时 `ensure_ipv6_reject_rule` 已失败关闭。
+        // route.rules 缺失或不是数组：没有可注入的位置，保持原样。
         return;
     };
     let is_quic_reject = |rule: &Value| {
@@ -1357,9 +1367,8 @@ mod helper_tests {
 
     /// QUIC 拒绝规则追加在分流规则之后：命中直连规则的 QUIC 不受影响，
     /// 只有落不到直连（最终走节点）的 QUIC 被拒，浏览器回退 TCP。
-    #[cfg(target_os = "windows")]
     #[test]
-    fn windows_tun_rejects_egress_quic_after_split_rules() {
+    fn tun_rejects_egress_quic_after_split_rules() {
         let out = for_helper(&routed(), TrafficScope::Smart).unwrap();
         let rules = out["route"]["rules"].as_array().unwrap();
         let last = rules.last().unwrap();
@@ -1372,9 +1381,8 @@ mod helper_tests {
         assert!(split < rules.len() - 1, "QUIC 规则必须在分流规则之后");
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
-    fn windows_tun_quic_reject_is_not_duplicated() {
+    fn tun_quic_reject_is_not_duplicated() {
         let mut config = routed();
         config["route"]["rules"]
             .as_array_mut()
@@ -1390,6 +1398,20 @@ mod helper_tests {
         assert_eq!(count, 1);
     }
 
+    /// `final` 指向直连的导入配置没有要出海的流量，不注入 QUIC 拒绝
+    /// （与 `veyl-client-core` 的守卫一致）。
+    #[test]
+    fn tun_with_final_direct_does_not_reject_quic() {
+        let mut config = routed();
+        config["route"]["final"] = json!("direct");
+        let out = for_helper(&config, TrafficScope::Smart).unwrap();
+        let rules = out["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules.iter().all(|rule| rule["protocol"] != "quic"),
+            "final=direct 时不该有 QUIC 拒绝规则"
+        );
+    }
+
     /// `dns` 缺失时注入不了 ipv4_only 策略，失败关闭。
     #[cfg(target_os = "windows")]
     #[test]
@@ -1400,17 +1422,16 @@ mod helper_tests {
         assert_eq!(error.code, "CONFIG_INVALID");
     }
 
-    /// macOS 的 DNS 与路由必须逐字保留：不注入 strategy，也没有 QUIC 规则。
+    /// macOS 的 DNS 必须逐字保留（不注入 strategy）；QUIC 拒绝规则与 Windows 一致。
     #[cfg(not(target_os = "windows"))]
     #[test]
-    fn macos_helper_config_never_gets_the_ipv4_only_dns_or_quic_rule() {
+    fn macos_helper_keeps_dns_but_rejects_quic() {
         let out = for_helper(&routed(), TrafficScope::Smart).unwrap();
         assert!(out["dns"].get("strategy").is_none(), "macOS 不能注入 strategy");
         let rules = out["route"]["rules"].as_array().unwrap();
-        assert!(
-            rules.iter().all(|rule| rule["protocol"] != "quic"),
-            "macOS 不能出现 QUIC 拒绝规则"
-        );
+        let last = rules.last().unwrap();
+        assert_eq!(last["protocol"], "quic");
+        assert_eq!(last["action"], "reject", "macOS TUN 同样要拒绝出海 QUIC");
     }
 
     /// 注入失败必须失败关闭：`route` 不是对象时整段清洗会被跳过，

@@ -736,6 +736,11 @@ export function singboxConfig(nodes: ExportedNode[], origin: string): unknown {
         { ip_cidr: ["223.5.5.5/32"], action: "route", outbound: "direct" },
         { rule_set: ["geosite-cn", "geoip-cn"], action: "route", outbound: "direct" },
         { ip_is_private: true, action: "route", outbound: "direct" },
+        // 2026-12-05 真机（Android）：YouTube 只发起 QUIC，而 UDP 经节点没有回包，
+        // 播放器一直等 QUIC 也不回退 TCP，表现是「连上了但视频打不开」。
+        // 规则放在直连之后：命中直连的 QUIC 仍走 direct，只有要出海（落到
+        // final=proxy）的 QUIC 被拒，客户端随即改走 TCP。系统代理模式不经过这里。
+        { protocol: "quic", action: "reject" },
       ],
     },
   };

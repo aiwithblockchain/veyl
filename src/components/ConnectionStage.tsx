@@ -115,6 +115,11 @@ interface Props {
   onAskAiAboutNode?: (nodeId: string, prompt: string) => void;
   /** 节点 id → 服务器 id（自有节点才查得到）；查不到不给诊断入口。 */
   serverIdForNode?: (nodeId: string) => string | null;
+  /**
+   * 服务器列表还在首次加载：节点与服务器的对应关系未知。
+   * 这时不弹「问 AI」兜底——它本来是给「服务器已过期/停机」的，列表到齐后入口会自己出现。
+   */
+  serverLookupPending?: boolean;
   /** 周期同步发现当前连接节点的配置变了：hero 点重连时 stop → start 后重测。 */
   onReconnectAndTest?: () => Promise<boolean>;
   /** 周期同步发现当前连接节点的配置变了：hero 区提示重新连接。 */
@@ -244,6 +249,7 @@ export function ConnectionStage({
   onAskAi,
   onAskAiAboutNode,
   serverIdForNode,
+  serverLookupPending = false,
   onReconnectAndTest,
   staleConfigNode = false,
   onStaleConfigRetry,
@@ -1367,6 +1373,7 @@ export function ConnectionStage({
       !expired &&
       !dangling &&
       !canAnalyze &&
+      !serverLookupPending &&
       node.source === "owned" &&
       Boolean(onAskAi || onAskAiAboutNode);
     /** 行内要放真按钮，容器不能再用 <button>（不能嵌套）。 */
