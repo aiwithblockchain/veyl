@@ -10,6 +10,14 @@ private enum TunnelWireCode {
   static let unsupported = "unsupported"
   static let invalidState = "invalid_state"
   static let secretFailed = "secret_failed"
+  // 与 core 的 WIRE_PERMISSION_DENIED 一致：用户在「添加 VPN 配置」弹窗点了不允许。
+  static let permissionDenied = "VPN_PERMISSION_DENIED"
+}
+
+/// 用户拒绝授权、配置不可用等失败都落在 NEVPNErrorDomain；这类应引导去授权，
+/// 而不是「隧道启动失败、重启 App」。具体码随系统版本变化，按域判定更稳。
+private func isTunnelAuthorizationError(_ error: Error) -> Bool {
+  (error as NSError).domain == NEVPNErrorDomain
 }
 
 private let appGroupIdentifier = "group.xyz.dessage.veyl"
@@ -173,8 +181,10 @@ class VeylTunnelPlugin: Plugin {
         return
       }
       switch result {
-      case .failure:
-        invoke.reject(TunnelWireCode.startFailed)
+      case .failure(let error):
+        invoke.reject(isTunnelAuthorizationError(error)
+          ? TunnelWireCode.permissionDenied
+          : TunnelWireCode.startFailed)
       case .success(let manager):
         do {
           try self.writeConfigEnvelope(profileId: args.profileId, config: configObject)
@@ -186,7 +196,9 @@ class VeylTunnelPlugin: Plugin {
           try manager.connection.startVPNTunnel()
         } catch {
           NSLog("[veyl] tunnelStart startVPNTunnel failed: %@", String(describing: error))
-          invoke.reject(TunnelWireCode.startFailed)
+          invoke.reject(isTunnelAuthorizationError(error)
+            ? TunnelWireCode.permissionDenied
+            : TunnelWireCode.startFailed)
           return
         }
         self.waitForReady(profileId: args.profileId, timeout: startTimeout) { ok, code in

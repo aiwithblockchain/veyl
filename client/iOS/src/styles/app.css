@@ -1172,6 +1172,13 @@ ul {
   color: var(--ink-3);
 }
 
+.import-hint {
+  margin: -8px 0 16px;
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 @keyframes overlay-in {
   from {
     opacity: 0;

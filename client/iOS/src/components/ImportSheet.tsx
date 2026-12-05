@@ -38,6 +38,7 @@ export function ImportSheet({ onClose, onImported, importUrl }: Props) {
   return (
     <Sheet title={zh.importSheet.title} onClose={onClose} closeDisabled={busy}>
       <p className="sheet__lead">{zh.importSheet.body}</p>
+      <p className="import-hint">{zh.importSheet.veylOnly}</p>
 
       <ErrorNote error={error} />
 

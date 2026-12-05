@@ -149,6 +149,7 @@ export const zh = {
   importSheet: {
     title: "导入配置",
     body: "粘贴主客户端给出的订阅链接。链接里带令牌，导入后只保存在本机的密钥里。",
+    veylOnly: "仅支持 Veyl 订阅链接",
     label: "订阅链接",
     paste: "粘贴",
     pasteEmpty: "剪贴板里没有链接。",
