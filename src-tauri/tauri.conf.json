@@ -33,8 +33,15 @@
     "resources": ["resources/rules/"],
     "windows": {
       "nsis": {
+        "template": "windows/installer-template.nsi",
         "installMode": "currentUser",
-        "installerHooks": "windows/installer-hooks.nsh"
+        "installerHooks": "windows/installer-hooks.nsh",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "windows/installer-header.bmp",
+        "headerImage": "windows/installer-page.bmp",
+        "uninstallerHeaderImage": "windows/installer-header.bmp",
+        "languages": ["SimpChinese", "English"]
       }
     },
     "icon": [
