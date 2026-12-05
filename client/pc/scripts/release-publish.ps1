@@ -96,6 +96,9 @@ if (-not $version) { Fail "读取 package.json 版本失败" }
 if ($version -ne $conf.version) { Fail "版本号不一致：package.json $version，tauri.conf.json $($conf.version)" }
 if ($version -ne $cargoVersion) { Fail "版本号不一致：package.json $version，Cargo.toml $cargoVersion" }
 $tag = "veyl-cli-v$version"
+# 更新包统一走官网同域下载端点（Pages Function 代理 GitHub），客户端无需访问 github.com。
+# 换域时同步改 tauri.conf.json 的 updater endpoint 与本行。
+$downloadsBase = "https://veyl.dessage.xyz/dl/veyl"
 
 $packages = Join-Path $repo "build\packages"
 $exeName = "veyl-cli_${version}_x64-setup.exe"
@@ -204,7 +207,7 @@ function Write-UpdateManifest {
     $assetList = Get-ReleaseAssetList
     $signature = Get-ReleaseSignature $sigName $assetList
     $notes = (Get-Content $notesPath -Raw -Encoding utf8).Replace([string][char]0xFEFF, "")
-    $url = "https://github.com/aiwithblockchain/veyl/releases/download/$tag/$exeName"
+    $url = "$downloadsBase/$tag/$exeName"
 
     $platforms = [ordered]@{}
     $platforms."windows-x86_64" = [ordered]@{
@@ -225,7 +228,7 @@ function Write-UpdateManifest {
         $macSignature = Get-ReleaseSignature "$($mac.TarName).sig" $assetList
         $platforms[$mac.Platform] = [ordered]@{
             signature = $macSignature
-            url       = "https://github.com/aiwithblockchain/veyl/releases/download/$tag/$($mac.TarName)"
+            url       = "$downloadsBase/$tag/$($mac.TarName)"
         }
     }
 

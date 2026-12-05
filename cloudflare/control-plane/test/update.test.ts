@@ -156,19 +156,30 @@ describe("/v1/update/latest", () => {
 });
 
 describe("/v1/update/download/:asset", () => {
-  it("302 到 GitHub Release，不自建代理", async () => {
-    const res = await fetchAs(
-      "production",
-      "/v1/update/download/Veyl_0.0.0_aarch64.app.tar.gz",
-    );
+  it("302 到同域 /dl 下载端点，不自建代理", async () => {
+    const asset = `Veyl_${prodManifest.version}_aarch64.app.tar.gz`;
+    const res = await fetchAs("production", `/v1/update/download/${asset}`);
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
-      "https://github.com/aiwithblockchain/veyl/releases/download/v0.0.0/Veyl_0.0.0_aarch64.app.tar.gz",
+      `https://veyl.dessage.xyz/dl/veyl/v${prodManifest.version}/${asset}`,
     );
-    // prod tag 就是 v<version>，不带 update-dev- 前缀。
+    // prod 统一走官网同域下载端点，客户端不再访问 github.com。
     expect(res.headers.get("location")).not.toContain("/download/update-dev-");
     expect(res.headers.get("cache-control")).toBe("public, max-age=300");
     expect(await res.text()).toBe("");
+  });
+
+  it("PUBLIC_SITE_URL 覆盖同域下载域名", async () => {
+    const asset = `Veyl_${prodManifest.version}_aarch64.app.tar.gz`;
+    const res = await worker.fetch(
+      getRequest(`/v1/update/download/${asset}`),
+      { ENVIRONMENT: "production", PUBLIC_SITE_URL: "https://edge.test/" } as never,
+      ctx(),
+    );
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe(
+      `https://edge.test/dl/veyl/v${prodManifest.version}/${asset}`,
+    );
   });
 
   it("dev 环境按 dev 清单的版本拼地址，tag 用 update-dev-<version>", async () => {
@@ -184,15 +195,16 @@ describe("/v1/update/download/:asset", () => {
   });
 
   it("HEAD 同样 302，无正文", async () => {
+    const asset = `Veyl_${prodManifest.version}_aarch64.app.tar.gz`;
     const res = await fetchAs(
       "production",
-      "/v1/update/download/Veyl_0.0.0_aarch64.app.tar.gz",
+      `/v1/update/download/${asset}`,
       {},
       "HEAD",
     );
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
-      "https://github.com/aiwithblockchain/veyl/releases/download/v0.0.0/Veyl_0.0.0_aarch64.app.tar.gz",
+      `https://veyl.dessage.xyz/dl/veyl/v${prodManifest.version}/${asset}`,
     );
     expect(await res.text()).toBe("");
   });
@@ -200,13 +212,13 @@ describe("/v1/update/download/:asset", () => {
   it("跨环境隔离：dev 资产在 prod 端点 404，prod 资产在 dev 端点也 404", async () => {
     const devAssetOnProd = await fetchAs(
       "production",
-      "/v1/update/download/Veyl_0.0.1-dev.0_aarch64.app.tar.gz",
+      `/v1/update/download/Veyl_${devManifest.version}_aarch64.app.tar.gz`,
     );
     expect(devAssetOnProd.status).toBe(404);
 
     const prodAssetOnDev = await fetchAs(
       "dev",
-      "/v1/update/download/Veyl_0.0.0_aarch64.app.tar.gz",
+      `/v1/update/download/Veyl_${prodManifest.version}_aarch64.app.tar.gz`,
     );
     expect(prodAssetOnDev.status).toBe(404);
   });
@@ -215,7 +227,11 @@ describe("/v1/update/download/:asset", () => {
     const broken = structuredClone(prodManifest) as UpdateManifest;
     delete broken.platforms["darwin-x86_64"];
 
-    const res = await serveDownload(broken, "prod", "Veyl_0.0.0_aarch64.app.tar.gz");
+    const res = await serveDownload(
+      broken,
+      "prod",
+      `Veyl_${prodManifest.version}_aarch64.app.tar.gz`,
+    );
     expect(res.status).toBe(500);
     expect(res.headers.get("cache-control")).toBe("no-store");
   });
@@ -223,9 +239,13 @@ describe("/v1/update/download/:asset", () => {
   it("清单 URL 里百分号转义的资产名按解码后匹配", async () => {
     const custom = structuredClone(prodManifest) as UpdateManifest;
     custom.platforms["darwin-aarch64"].url =
-      "https://veyl.dessage.xyz/v1/update/download/Veyl%5F0.0.0_aarch64.app.tar.gz";
+      `https://veyl.dessage.xyz/v1/update/download/Veyl%5F${prodManifest.version}_aarch64.app.tar.gz`;
 
-    const res = await serveDownload(custom, "prod", "Veyl_0.0.0_aarch64.app.tar.gz");
+    const res = await serveDownload(
+      custom,
+      "prod",
+      `Veyl_${prodManifest.version}_aarch64.app.tar.gz`,
+    );
     expect(res.status).toBe(302);
   });
 
