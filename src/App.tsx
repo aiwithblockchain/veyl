@@ -328,6 +328,16 @@ const EVER_CONNECTED_KEY = "veyl.hasEverConnected";
 const PANEL_CLOSED_BY_USER_KEY = "veyl.ui.panelClosedByUser";
 const PANEL_AUTO_OPENED_KEY = "veyl.ui.panelAutoOpened";
 
+/**
+ * 运行时状态对账（`docs/contracts/events.md` §4.1）。
+ *
+ * 事件是主路径，但事件可能丢、IPC 可能抖。UI 在「认为自己连着」或「刚读取
+ * 失败」时每 5 秒拉一次 `runtime_status`；快照与本地分叉时以服务端为准。
+ */
+const RUNTIME_RECONCILE_MS = 5_000;
+/** 读取失败后的恢复窗口：IPC 恢复后必须强制对账，不能让界面停在错的状态。 */
+const RUNTIME_RECONCILE_RECOVERY_MS = 60_000;
+
 /** 折叠行里的页面名：与发起提问的屏幕一一对应。 */
 const QUESTION_SCREEN_LABEL: Record<UiScreen, MessageKey> = {
   onboarding: "app.screen.onboarding",
@@ -734,6 +744,18 @@ export default function App() {
     import.meta.env.VITE_MOCK === "1" || bridge.mode === "mock",
     runtimeAuthorityRef.current,
   );
+  // 快照对账要同时修正 App 的 runtime 与舞台的 connection：用 ref 取最新的
+  // hook 实例，避免把 vpn 放进 refreshSnapshot 的依赖导致订阅反复重建。
+  const vpnRef = useRef(vpn);
+  useEffect(() => {
+    vpnRef.current = vpn;
+  }, [vpn]);
+  // 快照读取失败后的恢复窗口终点：到期前即使界面已显示未连接也继续对账。
+  // 用 ref 而不是 state：轮询定时器每次都读它，不需要为到期再渲染一次。
+  const reconcileUntilRef = useRef(Date.now() + RUNTIME_RECONCILE_RECOVERY_MS);
+  // 一次 runtime_status 可能在后端阻塞（特权探测上限 10 秒）：轮询/健康刷新
+  // 不叠请求；强制对账（crash 事件）允许并发，靠 snapshotSeq 只落最新一份。
+  const snapshotInflightRef = useRef(0);
   // 启动不再预查后台助手：保存为 Tun 也不弹任何引导，等用户真正连接或切模式时由后端判定。
   // 就绪的服务器静默进全局池：详情页不再有连接入口，没人取凭据了。
   useServerNodePooling({
@@ -964,28 +986,104 @@ export default function App() {
     [],
   );
 
-  const refreshSnapshot = useCallback(() => {
-    lastSnapshotAtRef.current = Date.now();
-    const requestId = ++snapshotSeq.current;
-    const versionAtRequest = healthVersion.current;
-    void bridge.getRuntimeSnapshot().then((snapshot) => {
-      if (!snapshot || requestId !== snapshotSeq.current) return;
-      const authority = runtimeAuthorityRef.current;
-      // 滞后快照（典型是断开收尾时的 running）不能把界面状态写回去。
-      if (!authority.acceptsSnapshot(snapshot)) return;
-      authority.markSnapshot(snapshot);
-      const base = snapshotToView(snapshot);
-      setRuntime((current) =>
-        versionAtRequest === healthVersion.current
-          ? base
-          : keepLiveHealth(base, current),
-      );
-    });
-  }, [bridge]);
+  /**
+   * 拉一次运行时快照。`force` 是对账路径：`runtime_status` 是刚问到的服务端
+   * 事实，即使它的 `last_transition_at`（连接起始时刻）早于本地标记也必须
+   * 以它为准——否则「界面已断开、内核还在跑」的分叉永远纠正不回来。
+   * 在途的 start / stop 仍优先：断开返回前不接在线快照，启动完成前不接离线
+   * 快照（`vpn.connection === "starting"`）。
+   *
+   * 读不到（null）不是「未连接」：保留现有状态，拉开恢复窗口继续对账。
+   */
+  const refreshSnapshot = useCallback(
+    (force = false) => {
+      // 常态刷新不叠请求；强制对账允许与在途的普通刷新并发（结果由 seq 排序）。
+      if (!force && snapshotInflightRef.current > 0) return;
+      snapshotInflightRef.current += 1;
+      lastSnapshotAtRef.current = Date.now();
+      const requestedAt = lastSnapshotAtRef.current;
+      const requestId = ++snapshotSeq.current;
+      const versionAtRequest = healthVersion.current;
+      void bridge
+        .getRuntimeSnapshot()
+        .then((snapshot) => {
+          if (!snapshot) {
+            reconcileUntilRef.current = Date.now() + RUNTIME_RECONCILE_RECOVERY_MS;
+            return;
+          }
+          if (requestId !== snapshotSeq.current) return;
+          const online =
+            snapshot.state === "running" || snapshot.state === "degraded";
+          if (force) {
+            if (stoppingRef.current && online) return;
+            if (vpnRef.current.connection === "starting" && !online) return;
+            // 请求发出后本地又完成了 start / stop，或收到了更新的状态事件：
+            // 这次响应已经落后，不能让一次旧的在途快照把结果冲掉。
+            const mark = runtimeAuthorityRef.current.current();
+            if (mark !== null && requestedAt < mark.at) return;
+          } else {
+            // 滞后快照（典型是断开收尾时的 running）不能把界面状态写回去。
+            if (!runtimeAuthorityRef.current.acceptsSnapshot(snapshot)) return;
+          }
+          runtimeAuthorityRef.current.markSnapshot(snapshot);
+          const base = snapshotToView(snapshot);
+          setRuntime((current) =>
+            versionAtRequest === healthVersion.current
+              ? base
+              : keepLiveHealth(base, current),
+          );
+          // 舞台的连接态归 useVpnSession：同一份服务端快照也交给它，
+          // 免得 App 的 runtime 与舞台 connection 各纠各的。
+          vpnRef.current.reconcile(snapshot);
+        })
+        .finally(() => {
+          snapshotInflightRef.current = Math.max(0, snapshotInflightRef.current - 1);
+        });
+    },
+    [bridge],
+  );
 
   useEffect(() => {
     runtimeStateRef.current = runtime.state;
   }, [runtime.state]);
+
+  // 周期对账：事件是主路径；这一拍只覆盖事件丢失、窗口隐藏后 IPC 恢复、
+  // 外部终止这些「没人调 status()」的情况。空闲且过了恢复窗口就不发请求，
+  // 保持常态零开销（契约 events.md §4.1「状态对账」）。
+  useEffect(() => {
+    if (bridge.mode === "mock") return;
+    const timer = window.setInterval(() => {
+      const live =
+        runtimeStateRef.current === "running" ||
+        runtimeStateRef.current === "degraded" ||
+        runtimeStateRef.current === "starting" ||
+        runtimeStateRef.current === "restarting";
+      const active =
+        live ||
+        vpnRef.current.connection !== "idle" ||
+        Date.now() < reconcileUntilRef.current;
+      if (!active) return;
+      refreshSnapshot(true);
+    }, RUNTIME_RECONCILE_MS);
+    return () => window.clearInterval(timer);
+  }, [bridge, refreshSnapshot]);
+
+  // 窗口重新可见 / 获得焦点时强制对账一次：隐藏期间 webview 定时器会被
+  // 节流，启动首探也可能正撞上 IPC 故障。可见后先重置恢复窗口，再立刻拉快照。
+  useEffect(() => {
+    if (bridge.mode === "mock") return;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      reconcileUntilRef.current = Date.now() + RUNTIME_RECONCILE_RECOVERY_MS;
+      refreshSnapshot(true);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [bridge, refreshSnapshot]);
 
   const refreshDefaultProfile = useCallback(async () => {
     try {
@@ -1256,7 +1354,15 @@ export default function App() {
         setFailedAfterConnected(
           isDisconnectFailure(event.payload.from, event.payload.to),
         );
-        refreshSnapshot();
+        // 失败 / 崩溃后的 60 秒保持对账轮询：那可能是误判（IPC 抖动、
+        // 「界面报失败、隧道其实起来了」），服务端快照才能给出真值。
+        if (event.payload.to === "failed" || event.payload.event === "crash") {
+          reconcileUntilRef.current = Date.now() + RUNTIME_RECONCILE_RECOVERY_MS;
+        }
+        // `crash` 是 Host「自己发现后端没了」的结论：必须再向服务端确认一次。
+        // 若隧道其实还在跑（IPC 抖动 / 探测误判），强制对账把它纠正回来；
+        // 真的断了就以这次快照收尾。
+        refreshSnapshot(event.payload.event === "crash");
       }
     });
   }, [bridge, refreshSnapshot, cancelPendingHelperGuide]);

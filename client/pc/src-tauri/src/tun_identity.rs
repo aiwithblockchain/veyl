@@ -50,6 +50,14 @@ pub fn install() {
     });
 }
 
+/// 测试进程不经过 `run()`，没有入口点能调 `install()`；这里补上。
+/// 与主客户端同一做法：漏注入会以 panic 暴露，不会静默回退到别人的身份。
+#[cfg(test)]
+#[ctor::ctor]
+fn install_for_tests() {
+    install();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

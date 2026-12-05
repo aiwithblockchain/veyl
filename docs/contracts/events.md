@@ -12,7 +12,7 @@
 
 ## 0. 本契约的地位
 
-本文档定义 **Tauri event 名称与 payload**。UI 只依赖这些事件渲染，不轮询内部状态。
+本文档定义 **Tauri event 名称与 payload**。UI 以事件为主渲染，不常态轮询内部状态；只允许有限的状态对账轮询（§4.1「状态对账」，仅在 UI 认为自己连着或刚发生读取失败时启用）。
 
 统一约定：
 
@@ -516,6 +516,8 @@ type RuntimeStateChangedPayload = {
 **TUN 也在同一条流里（2.20.0 起）**：TUN 的 sing-box 是特权助手的子进程、不归 `RuntimeManager` 管，但它的状态变化（启动中 / 已连接 / 停止中 / 空闲 / 失败）也以同一形状推进同一条 `runtime-state-changed` 流，`snapshot` 用 TUN 合成的快照（`starting` / `stopping` 下 `mode = "tun"`；`idle` / `failed` 下 `mode = null`，见 `runtime.md` §2.5；`mixed_port = null`、`health.clash_api = false`）。界面与托盘只订阅这一条流——各读一份状态就是「主界面已断开、托盘仍连着」的来源。典型序列：启动 `idle → starting`（`start_req`）→ 成功 `starting → running`（`process_ready`）或失败 `starting → failed`（`give_up`）；断开 `running → stopping`（`stop_req`）→ `stopping → idle`（`stopped`），停不掉时是 `stopping → failed`（`give_up`，带 `last_error`）。换配置连新连接时是完整的 `stopping → idle → starting → running`，中间不会闪错状态。
 
 **TUN 进程自行退出也走这条流（2026-11-25 补记）**：helper 被杀、sing-box 崩溃，或 helper 报告 presence 租约断开、隧道即将停止时，Host 在**自己发现**的那一刻发 `running → idle`，`event = "crash"`：`reason` 为 `"runtime_exited"`（后端报告没有 pid）或 `"helper_shutting_down"`（helper 明确说宽限期后停隧道）；`snapshot` 是空闲快照（`mode = null`、`pid = null`）。用 `crash` 不用 `give_up`：后者是重连放弃。用户主动断开已经发过 `stop_req → stopped`，这条**不重复发**；同一次 `running → stopped` 只发一次，不会因为 5 秒复核反复发。
+
+**状态对账（2026-12-05 补记）**：事件可能丢失、IPC 可能抖动，`runtime-state-changed` 不能作为唯一来源。UI 必须在以下时机用 `runtime_status` 快照对账，并在分叉时**以快照为准**修正：① 应用启动；② 收到 `crash` 或其它异常迁移；③ UI 认为自己处于非 idle 状态时每 5–10 秒一次（空闲且过了恢复窗口不轮询，避免常态开销）；④ 快照读取失败、或收到 `crash` / `failed` 迁移后的 60 秒内强制对账。判定规则：`runtime_status` 是刚读到的服务端事实；`snapshot.last_transition_at` 是本次连接的**起始时刻**，不是数据新旧，**不得**因它早于本地状态标记而丢弃一次对账快照；在途的 `runtime_start` / `runtime_stop` 结果仍优先（断开返回前不接在线快照、启动完成前不接离线快照）。两个方向的修正都要做：UI 已连接而快照 `idle` → 翻回断开；UI 未连接而快照 `running` → 纠正为已连接（启动接手撞上 IPC 抖动的场景），不自动停止服务端确认在跑的隧道。
 
 **为什么带 `snapshot`**：UI 需要的不只是「变成 running 了」，还需要「实际监听在哪个端口、连的是哪套配置、哪个节点」。不带快照的话，每个消费者都要在收到事件后再 `runtime_status()` 一次，而这两次调用之间状态可能又变了——代理卡片会短暂显示上一个端口。把快照挂在迁移事件上，顺序天然一致。
 
@@ -1635,6 +1637,13 @@ PM 已决议：`src/agent/protocol.ts` 的 `AGENT_EVENTS` 是事件名的**唯�
 ---
 
 ## 10. 变更记录
+
+### 2.32.0 配套补记（不升版本，2026-12-05：状态对账）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §0：不再写死「UI 不轮询内部状态」，改为「以事件为主、只允许 §4.1 定义的对账轮询」 | 语义澄清 | — |
+| 2 | §4.1 补记状态对账：启动、`crash`/异常迁移、非 idle 时每 5–10 秒、读取失败恢复后 60 秒内，用 `runtime_status` 快照对账；**快照优先于客户端缓存**，`last_transition_at` 是连接起始时刻、不是数据新旧；在途 start/stop 结果优先；两个方向的分叉都要修正。**事件形状不变，版本不升** | 行为补记 | 2026-12-05 真机：veyl-cli 被另一产品接管后界面仍显示「已连接」；veyl 主应用在服务 IPC 扰动后显示「已断开」而内核仍在跑 |
 
 ### 2.32.0（未发布，2026-12-03：后台助手授权等待）
 

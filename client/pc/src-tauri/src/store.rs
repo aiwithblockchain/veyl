@@ -51,11 +51,14 @@ impl Default for ProfilesFile {
     }
 }
 
+#[derive(Clone)]
 pub struct Store {
     root: PathBuf,
     /// 清单是「读-改-写」，两个命令并发（选择 + 刷新）会互相覆盖；
     /// 写操作串行化，读操作不受影响（文件本身是原子写）。
-    lock: Mutex<()>,
+    /// `Arc` 让 `Store` 可以克隆进阻塞线程（对账时把文件读取移出异步线程），
+    /// 克隆共享同一把锁，串行化语义不变。
+    lock: std::sync::Arc<Mutex<()>>,
 }
 
 impl Store {
@@ -65,7 +68,7 @@ impl Store {
         fsutil::ensure_private_dir(&root.join(PROFILES_DIR))?;
         Ok(Self {
             root,
-            lock: Mutex::new(()),
+            lock: std::sync::Arc::new(Mutex::new(())),
         })
     }
 

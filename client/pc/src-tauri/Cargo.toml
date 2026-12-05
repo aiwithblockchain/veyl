@@ -122,3 +122,8 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 tempfile = "3"
+# 测试进程不走 run()，需要一个静态初始化器补注入 TUN 身份（见 tun_identity.rs）。
+# 与主客户端的 dev-dependency 同版本；只并入测试构建。
+ctor = "0.2"
+# 测试要直接摆出 TUN 连接状态、跳过 5 秒复核窗口；这些钩子只在 test-hooks 下存在。
+veyl-tun = { path = "../../../crates/veyl-tun", features = ["test-hooks"] }

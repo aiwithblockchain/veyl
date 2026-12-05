@@ -53,6 +53,9 @@ impl AppState {
             proxy,
             helper.clone(),
         ));
+        // 隧道被外部停掉（双隧道接管 / helper 被杀）时，让会话发现的断开
+        // 也走 `connection-changed`，否则界面会一直停在「已连接」。
+        connection.install_session_observer();
         Ok(Self {
             data_dir,
             sing_box,

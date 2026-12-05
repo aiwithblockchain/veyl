@@ -1914,9 +1914,27 @@ pub async fn disconnect(state: State<'_, AppState>) -> AppResult<ConnectionSnaps
     state.inner().connection.disconnect().await
 }
 
+/// 连接状态快照。先做一次轻量对账：以服务端快照为准修正本地缓存——
+/// 隧道被外部停掉时翻回未连接，启动/IPC 抖动后内核其实在跑时接手为已连接。
+/// 前端在「界面认为连着」或「最近有失败」时轮询这条命令（见 `App.tsx`）。
 #[tauri::command]
-pub fn connection_status(state: State<'_, AppState>) -> ConnectionSnapshot {
-    state.inner().connection.snapshot()
+pub async fn connection_status(state: State<'_, AppState>) -> AppResult<ConnectionSnapshot> {
+    let store = state.inner().store.clone();
+    let connection = Arc::clone(&state.inner().connection);
+    // `reconcile` 会阻塞在特权探测上（上限 10 秒）；「当前选中配置」的文件
+    // 读取也一起挪进阻塞线程，不给异步工作线程添 IO。
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        connection.reconcile(active_profile_raw(&store))
+    })
+    .await;
+    Ok(state.inner().connection.snapshot())
+}
+
+/// 当前选中配置的 (id, 原始 JSON)：对账接手隧道时用来补连接上下文。
+pub(crate) fn active_profile_raw(store: &Store) -> Option<(String, String)> {
+    let id = store.active_id().ok().flatten()?;
+    let raw = store.read_raw(&id).ok().flatten()?;
+    Some((id, raw))
 }
 
 #[tauri::command]

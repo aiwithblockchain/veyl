@@ -169,6 +169,9 @@ pub struct TunSession {
     /// App 崩溃重启后 TUN 还活着，这时内存里没有 pid。
     /// 首次查状态时向后端问一次，之后不再重复。
     probed: AtomicBool,
+    /// 首次探测的串行化锁：并发的 `status()` 不能一个在问后端、另一个在
+    /// 它回来之前就报「没在跑」（见 `probe_once`）。
+    probe_lock: Mutex<()>,
     /// 是否发起过 start。**只在 stop 成功后清除**。
     ///
     /// 与 pid 分开记：start 超时后本地没有 pid，但 helper 里可能已经有
@@ -275,6 +278,7 @@ impl TunSession {
             dns: Mutex::new(None),
             last_check: Mutex::new(None),
             probed: AtomicBool::new(false),
+            probe_lock: Mutex::new(()),
             start_attempted: AtomicBool::new(false),
             launching: Mutex::new(None),
             stop_in_flight: Mutex::new(false),
@@ -776,6 +780,13 @@ impl TunSession {
         });
     }
 
+    /// 测试用：让下一次 `status()` 不必等 5 秒复核窗口，立即向后端确认。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn force_recheck_due_for_test(&self) {
+        // `last_check = None` 在 `status()` 里等价于「已到期」。
+        *self.last_check.lock().unwrap() = None;
+    }
+
     /// 幂等，且**永远发请求**。
     ///
     /// 不能因为本地缓存是 `Stopped` 就跳过：start 超时/失败时本地没记下 pid，
@@ -913,6 +924,10 @@ impl TunSession {
 
     /// 没有缓存时的一次性接手：先判就绪，再问后端。
     fn probe_once(&self) -> TunState {
+        // 别的线程可能刚刚接手：先看缓存，别让并发的首次探测把它当成「没在跑」。
+        if let Some(pid) = *self.pid.lock().unwrap() {
+            return TunState::Running { pid };
+        }
         // **先判就绪，再决定要不要探测。**
         // 旧顺序是先 `probed.swap(true)` 再判就绪：未就绪时第一次调用
         // 就把标志永久置真，之后即使组件起来了也不会接手。
@@ -921,7 +936,16 @@ impl TunSession {
             self.probed.store(false, Ordering::SeqCst);
             return TunState::Stopped;
         }
+        // 首次探测串行化：两个线程同时 status() 时，输的那个如果直接按
+        // `probed` 报 Stopped，界面会在启动接手时闪成「未连接」——服务端
+        // 其实已经确认在跑（2026-12-05 真机：IPC 扰动恢复后 UI 与服务分叉）。
+        // 等锁的线程在赢家回来后重读缓存，拿到的是后端确认过的真值。
+        let _probe = self.probe_lock.lock().unwrap();
+        if let Some(pid) = *self.pid.lock().unwrap() {
+            return TunState::Running { pid };
+        }
         if self.probed.swap(true, Ordering::SeqCst) {
+            // 之前已经成功确认过「没在跑」。
             return TunState::Stopped;
         }
         match self.backend.status() {
@@ -955,6 +979,12 @@ impl TunSession {
         match self.backend.status() {
             Ok(snapshot) => match snapshot.pid {
                 Some(pid) => {
+                    // 探测期间会话可能已被 stop / 新启动改写：缓存已经不是
+                    // 本次探测的那条连接时，这次快照作废，不能把旧连接的
+                    // pid / since / clash 写回新连接（2026-12-05 评审）。
+                    if *self.pid.lock().unwrap() != Some(cached_pid) {
+                        return self.status_cached();
+                    }
                     self.adopt(&snapshot, pid);
                     TunState::Running { pid }
                 }
@@ -1081,6 +1111,8 @@ mod tests {
         stop_error: Mutex<Option<TunErrorCode>>,
         /// 测试用：`availability()` 报的 helper 状态。
         helper_status: Mutex<HelperStatus>,
+        /// 测试用：`status()` 应答前等这么久，模拟慢 IPC。
+        status_delay: Mutex<Option<Duration>>,
         /// 测试用：让 `stop` 卡住，直到收到放行信号。
         stop_gate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     }
@@ -1098,6 +1130,7 @@ mod tests {
                 start_error: Mutex::new(None),
                 stop_error: Mutex::new(None),
                 helper_status: Mutex::new(HelperStatus::Enabled),
+                status_delay: Mutex::new(None),
                 stop_gate: Mutex::new(None),
             }
         }
@@ -1147,6 +1180,9 @@ mod tests {
         }
         fn status(&self) -> Result<TunSnapshot, TunError> {
             self.statuses.fetch_add(1, Ordering::SeqCst);
+            if let Some(delay) = *self.status_delay.lock().unwrap() {
+                std::thread::sleep(delay);
+            }
             let pid = *self.running.lock().unwrap();
             Ok(TunSnapshot {
                 running: pid.is_some(),
@@ -1214,6 +1250,36 @@ mod tests {
         session.stop().unwrap();
         assert_eq!(backend.stops.load(Ordering::SeqCst), 2);
         assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+    }
+
+    /// 首次 status() 的并发探测：慢 IPC 期间输的那个不能报 Stopped。
+    ///
+    /// 真机（2026-12-05）：服务 IPC 扰动恢复后，界面一度显示未连接、内核其实
+    /// 在跑——两个消费者同时首次探测时，输家按 `probed` 直接回「没在跑」。
+    #[test]
+    fn concurrent_first_probes_never_report_a_running_tunnel_as_stopped() {
+        let backend = Arc::new(FakeBackend::new());
+        // 后端里已经有一个跑着的隧道（App 崩溃接手场景）。
+        *backend.running.lock().unwrap() = Some(7777);
+        *backend.status_delay.lock().unwrap() = Some(Duration::from_millis(80));
+        let session = Arc::new(TunSession::with_backend(backend.clone(), "fake"));
+
+        let first = {
+            let session = Arc::clone(&session);
+            std::thread::spawn(move || session.status())
+        };
+        // 让 first 先进到后端探测里，second 才来抢。
+        std::thread::sleep(Duration::from_millis(10));
+        let second = session.status();
+
+        assert_eq!(
+            second,
+            TunState::Running { pid: 7777 },
+            "并发的首次探测不能把「在跑」报成未连接"
+        );
+        assert_eq!(first.join().unwrap(), TunState::Running { pid: 7777 });
+        // 输家等赢家的结论，不重复问后端。
+        assert_eq!(backend.statuses.load(Ordering::SeqCst), 1);
     }
 
     /// 真机洞：start 超时后本地没有 pid（status 是 Stopped），

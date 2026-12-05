@@ -62,6 +62,16 @@ export interface VpnSession {
   error: string | null;
   /** 重新读取配置列表与详情；左栏错误态就地重试用。 */
   reload: () => void;
+  /**
+   * 服务端快照对账：连接态与快照分叉时以快照为准修正。
+   *
+   * 与事件路径（`runtime-state-changed` 自带快照）不同，这里**不**按
+   * 「快照时刻早于本地标记就丢弃」：`runtime_status` 是刚读到的服务端事实，
+   * `last_transition_at` 是连接的起始时刻，不是数据新旧。典型用途是
+   * 「界面已断开、内核其实在跑」与「界面已连接、内核已被外部停掉」的对账。
+   * 在途的 start / stop 结果仍然优先。
+   */
+  reconcile: (snapshot: RuntimeSnapshot) => void;
   /** 后端还没实现命令时，界面不再让用户点到必然失败的按钮。 */
   nodeSwitchAvailable: boolean;
   nodeProbeAvailable: boolean;
@@ -443,6 +453,25 @@ export function useVpnSession(
       );
     },
     [],
+  );
+
+  /**
+   * 对账入口：服务端快照说了算。
+   *
+   * 绕过 `runtimeAuthority.acceptsSnapshot` 的「快照时刻早于本地标记就丢弃」：
+   * 那个判断防的是断开收尾时的滞后 running 快照，而 `runtime_status` 是刚读到
+   * 的服务端事实（TUN 的快照时刻就是连接起始时刻，可以很旧）。在途动作仍优先：
+   * 断开返回前不接在线快照，连接流程结束前不接离线快照。
+   */
+  const reconcile = useCallback(
+    (snap: RuntimeSnapshot) => {
+      const online = snap.state === "running" || snap.state === "degraded";
+      if (stopPendingRef.current && online) return;
+      if (startingRef.current && !online) return;
+      runtimeAuthority.current.markSnapshot(snap);
+      applySnapshot(snap);
+    },
+    [applySnapshot],
   );
 
   const applyMock = useCallback(
@@ -1153,6 +1182,7 @@ export function useVpnSession(
     loading,
     error,
     reload,
+    reconcile,
     nodeSwitchAvailable,
     nodeProbeAvailable,
     preparingHelper,
