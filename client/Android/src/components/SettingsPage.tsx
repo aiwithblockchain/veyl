@@ -4,6 +4,10 @@ import { getVersion } from "@tauri-apps/api/app";
 
 import { ConfigList } from "./ConfigList";
 import { zh } from "../i18n/zh";
+import {
+  REFRESH_INTERVAL_HOURS,
+  type RefreshIntervalHours,
+} from "../settings/refreshInterval";
 import type { CommandError, Profile } from "../types";
 
 type NotificationState = "granted" | "denied" | "unsupported" | "unknown";
@@ -28,6 +32,8 @@ type Props = {
   onClearConnectionError: () => void;
   onImport: () => void;
   onDisconnect: () => Promise<boolean>;
+  refreshIntervalHours: RefreshIntervalHours;
+  onRefreshIntervalChange: (hours: RefreshIntervalHours) => void;
 };
 
 export function SettingsPage({
@@ -50,6 +56,8 @@ export function SettingsPage({
   onClearConnectionError,
   onImport,
   onDisconnect,
+  refreshIntervalHours,
+  onRefreshIntervalChange,
 }: Props) {
   const [notification, setNotification] =
     useState<NotificationState | null>(null);
@@ -150,6 +158,33 @@ export function SettingsPage({
           onDisconnect={onDisconnect}
           onOverlayChange={setOverlayOpen}
         />
+
+        <div className="settings-row settings-row--stack">
+          <div className="settings-row__text">
+            <span className="settings-row__title">
+              {zh.settings.autoRefreshTitle}
+            </span>
+            <p className="settings-row__desc">
+              {zh.settings.autoRefreshBody}
+            </p>
+          </div>
+          <select
+            className="settings-select"
+            aria-label={zh.settings.autoRefreshTitle}
+            value={refreshIntervalHours}
+            onChange={(event) =>
+              onRefreshIntervalChange(
+                Number(event.target.value) as RefreshIntervalHours,
+              )
+            }
+          >
+            {REFRESH_INTERVAL_HOURS.map((hours) => (
+              <option key={hours} value={hours}>
+                {zh.settings.refreshEvery(hours)}
+              </option>
+            ))}
+          </select>
+        </div>
 
         <button
           type="button"

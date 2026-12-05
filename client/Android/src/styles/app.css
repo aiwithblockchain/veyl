@@ -605,6 +605,24 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.settings-row--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+
+.settings-select {
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: var(--touch-min);
+  padding: 0 var(--space-3);
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--text-body-sm);
+}
+
 /* 行内动作不参与压缩，避免「去系统设置」被挤成两行。 */
 .settings-row > .btn {
   flex: 0 0 auto;

@@ -79,6 +79,10 @@ export const zh = {
     notificationNoPermission: "无需授权",
     notificationUnknown: "无法读取",
     notificationLoading: "读取中…",
+    autoRefreshTitle: "自动刷新",
+    autoRefreshBody:
+      "打开 App 或回到前台时检查一次，距上次同步超过设定时间就刷新；后台不会定时刷新。",
+    refreshEvery: (hours: number) => `每 ${hours} 小时`,
     openSettingsFailed: "没能打开系统设置，请手动到系统设置里允许通知。",
     versionTitle: "版本",
     licenseTitle: "许可证",

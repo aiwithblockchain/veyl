@@ -13,12 +13,16 @@ import { useConnection } from "./api/useConnection";
 import { useProfiles } from "./api/useProfiles";
 import { useSpeedTest } from "./api/useSpeedTest";
 import { zh } from "./i18n/zh";
+import {
+  readRefreshIntervalHours,
+  writeRefreshIntervalHours,
+  type RefreshIntervalHours,
+} from "./settings/refreshInterval";
 import type { CommandError, ImportResult, TrafficScope } from "./types";
 
 type Route = "home" | "settings";
 
 const ROUTE_KEY = "veylRoute";
-const SIXTY_MINUTES = 60 * 60 * 1000;
 
 function routeFromHistory(): Route {
   const state = window.history.state as Record<string, unknown> | null;
@@ -34,6 +38,9 @@ export default function App() {
     useState<CommandError | null>(null);
   const [snackbar, setSnackbar] = useState<SnackbarMessage | null>(null);
   const [scope, setScope] = useState<TrafficScope>("smart");
+  const [refreshIntervalHours, setRefreshIntervalHours] = useState(
+    readRefreshIntervalHours,
+  );
 
   const profilesState = useProfiles();
   const activeProfile =
@@ -70,7 +77,7 @@ export default function App() {
     setScope(activeProfile?.traffic_scope ?? "smart");
   }, [activeProfile?.id, activeProfile?.traffic_scope]);
 
-  // 前台每 60s 检查一次：超过 60 分钟未同步才自动刷新，同一 id:last_synced_at 只试一次。
+  // 打开 App 与回前台时各检查一次：距上次同步超过设定间隔才自动刷新；不做轮询。
   const autoAttemptRef = useRef<string | null>(null);
   useEffect(() => {
     const maybeRefresh = () => {
@@ -82,14 +89,13 @@ export default function App() {
         return;
       }
       const last = activeProfile.last_synced_at ?? 0;
-      if (Date.now() - last < SIXTY_MINUTES) return;
+      if (Date.now() - last < refreshIntervalHours * 60 * 60 * 1000) return;
       const key = `${activeProfile.id}:${last}`;
       if (autoAttemptRef.current === key) return;
       autoAttemptRef.current = key;
       void profilesState.autoRefresh(activeProfile.id);
     };
     maybeRefresh();
-    const interval = window.setInterval(maybeRefresh, 60_000);
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
         autoAttemptRef.current = null;
@@ -98,7 +104,6 @@ export default function App() {
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [
@@ -106,6 +111,7 @@ export default function App() {
     activeProfile?.last_synced_at,
     activeProfile?.sync_state,
     profilesState.autoRefresh,
+    refreshIntervalHours,
   ]);
 
   // 回前台对账：连接态由 useConnection 自己重拉；这里补一次配置列表，
@@ -147,6 +153,11 @@ export default function App() {
   const refreshActiveProfile = useCallback(() => {
     if (activeProfile) void profilesState.refreshProfile(activeProfile.id);
   }, [activeProfile, profilesState.refreshProfile]);
+
+  const changeRefreshInterval = useCallback((hours: RefreshIntervalHours) => {
+    setRefreshIntervalHours(hours);
+    writeRefreshIntervalHours(hours);
+  }, []);
 
   // 浏览器用 history 模拟 Android 返回键；真机由 Kotlin 转发返回事件（A1 后续接入）。
   useEffect(() => {
@@ -373,6 +384,8 @@ export default function App() {
             onClearConnectionError={conn.dismissError}
             onImport={importProfile}
             onDisconnect={conn.disconnect}
+            refreshIntervalHours={refreshIntervalHours}
+            onRefreshIntervalChange={changeRefreshInterval}
           />
         </>
       )}
