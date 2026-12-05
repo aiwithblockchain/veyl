@@ -804,6 +804,52 @@ ul {
   color: var(--ink-2);
 }
 
+.settings__refresh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 4px 8px;
+}
+
+.settings__refresh-label {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.settings__refresh-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.settings__refresh-select {
+  appearance: none;
+  -webkit-appearance: none;
+  min-width: 128px;
+  padding: 7px 30px 7px 12px;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-sm);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 14px;
+  text-align: left;
+}
+
+.settings__refresh-select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.settings__refresh-picker svg {
+  position: absolute;
+  right: 10px;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+
 .settings__sync {
   padding: 0 4px 10px;
   font-size: 12px;

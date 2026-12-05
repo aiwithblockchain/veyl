@@ -62,7 +62,10 @@ export const zh = {
     configSection: "配置",
     lastSync: (text: string) => `上次同步 ${text}`,
     neverSynced: "从未同步",
-    autoRefresh: "前台超过 60 分钟自动刷新一次",
+    autoRefreshLabel: "自动刷新",
+    autoRefreshHint:
+      "打开 App 或回到前台时检查一次，距上次同步超过设定时间就刷新；后台不会定时刷新。",
+    refreshInterval: (minutes: number) => `每 ${minutes / 60} 小时`,
     refreshed: "已刷新。",
     about: "关于",
     selectConfig: "选择配置",

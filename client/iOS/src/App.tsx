@@ -11,13 +11,15 @@ import { SettingsPage } from "./components/SettingsPage";
 import { TabBar, type Tab } from "./components/TabBar";
 import { useVisualViewport } from "./hooks/useVisualViewport";
 import { zh } from "./i18n/zh";
+import {
+  readRefreshIntervalMinutes,
+  writeRefreshIntervalMinutes,
+} from "./settings/refreshInterval";
 import type { ImportResult } from "./types";
 import { fastestNode } from "./utils/speed";
 import pkg from "../package.json";
 
 type SheetKind = "config" | "import" | "nodes" | null;
-
-const SIXTY_MINUTES = 60 * 60 * 1000;
 
 export default function App() {
   useVisualViewport();
@@ -28,8 +30,15 @@ export default function App() {
   const [importFromUnauthorized, setImportFromUnauthorized] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [fastestDismissed, setFastestDismissed] = useState(false);
+  const [refreshIntervalMinutes, setRefreshIntervalMinutes] = useState(
+    readRefreshIntervalMinutes,
+  );
   const autoAttemptRef = useRef<string | null>(null);
   const switchInFlightRef = useRef(false);
+
+  const changeRefreshInterval = (minutes: number) => {
+    setRefreshIntervalMinutes(writeRefreshIntervalMinutes(minutes));
+  };
 
   const activeProfile =
     profilesState.profiles.find(
@@ -55,8 +64,9 @@ export default function App() {
     setFastestDismissed(false);
   }, [connection.since, conn.selectedId]);
 
-  // 前台超过 60 分钟自动刷新一次；离开前台不刷新。
+  // 打开 App 或回到前台时检查一次；不轮询，后台不刷新。
   useEffect(() => {
+    const intervalMs = refreshIntervalMinutes * 60_000;
     const maybeRefresh = () => {
       if (document.visibilityState !== "visible" || !activeProfile) return;
       if (
@@ -66,14 +76,13 @@ export default function App() {
         return;
       }
       const last = activeProfile.last_synced_at ?? 0;
-      if (Date.now() - last < SIXTY_MINUTES) return;
+      if (Date.now() - last < intervalMs) return;
       const key = `${activeProfile.id}:${last}`;
       if (autoAttemptRef.current === key) return;
       autoAttemptRef.current = key;
       void profilesState.autoRefresh(activeProfile.id);
     };
     maybeRefresh();
-    const interval = window.setInterval(maybeRefresh, 60_000);
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
         autoAttemptRef.current = null;
@@ -82,7 +91,6 @@ export default function App() {
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [
@@ -90,6 +98,7 @@ export default function App() {
     activeProfile?.last_synced_at,
     activeProfile?.sync_state,
     profilesState.autoRefresh,
+    refreshIntervalMinutes,
   ]);
 
   const openImport = () => {
@@ -324,6 +333,8 @@ export default function App() {
           onImportNewLink={openImportNewLink}
           onDismissError={profilesState.clearActionError}
           onDismissRequestError={conn.clearRequestError}
+          refreshIntervalMinutes={refreshIntervalMinutes}
+          onRefreshIntervalChange={changeRefreshInterval}
         />
       )}
 

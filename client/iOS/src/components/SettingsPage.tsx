@@ -1,7 +1,8 @@
 import { zh } from "../i18n/zh";
+import { REFRESH_INTERVAL_OPTIONS } from "../settings/refreshInterval";
 import type { CommandError, Profile } from "../types";
 import { ErrorNote } from "./ErrorNote";
-import { PlusIcon } from "./icons";
+import { ChevronDown, PlusIcon } from "./icons";
 import { ProfileManager } from "./ProfileManager";
 import appIconUrl from "../assets/app-icon.png";
 
@@ -25,6 +26,8 @@ type Props = {
   onImportNewLink: () => void;
   onDismissError: () => void;
   onDismissRequestError: () => void;
+  refreshIntervalMinutes: number;
+  onRefreshIntervalChange: (minutes: number) => void;
 };
 
 export function SettingsPage({
@@ -47,6 +50,8 @@ export function SettingsPage({
   onImportNewLink,
   onDismissError,
   onDismissRequestError,
+  refreshIntervalMinutes,
+  onRefreshIntervalChange,
 }: Props) {
   return (
     <div className="page settings">
@@ -88,8 +93,30 @@ export function SettingsPage({
         <div className="section__head">
           <h2 className="section__title">{zh.settings.configSection}</h2>
         </div>
+        <div className="settings__refresh">
+          <label className="settings__refresh-label" htmlFor="refresh-interval">
+            {zh.settings.autoRefreshLabel}
+          </label>
+          <span className="settings__refresh-picker">
+            <select
+              id="refresh-interval"
+              className="settings__refresh-select"
+              value={refreshIntervalMinutes}
+              onChange={(event) =>
+                onRefreshIntervalChange(Number(event.target.value))
+              }
+            >
+              {REFRESH_INTERVAL_OPTIONS.map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {zh.settings.refreshInterval(minutes)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown />
+          </span>
+        </div>
         <div className="settings__sync">
-          <p>{zh.settings.autoRefresh}</p>
+          <p>{zh.settings.autoRefreshHint}</p>
         </div>
         <div className="settings__list-card">
           {loading && profiles.length === 0 ? (
