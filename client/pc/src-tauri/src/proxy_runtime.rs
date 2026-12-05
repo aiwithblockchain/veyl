@@ -109,6 +109,11 @@ impl RuntimeProcess for ProxyRuntime {
         // 配置里有节点凭据：0600 原子写。
         crate::fsutil::write_json(&config_path, config)
             .map_err(|error| format!("写代理配置失败：{error}"))?;
+        // 从这里到 spawn 成功之间任何一步失败，都要把刚写下的这份配置删掉，
+        // 别让节点凭据留在盘上。
+        let remove_config = || {
+            let _ = crate::fsutil::remove_file_if_exists(&config_path);
+        };
 
         if let Some(log_dir) = self.log_path().parent() {
             let _ = std::fs::create_dir_all(log_dir);
@@ -117,10 +122,14 @@ impl RuntimeProcess for ProxyRuntime {
             .create(true)
             .append(true)
             .open(self.log_path())
-            .map_err(|error| format!("打开代理日志失败：{error}"))?;
-        let log_err = log
-            .try_clone()
-            .map_err(|error| format!("复制代理日志句柄失败：{error}"))?;
+            .map_err(|error| {
+                remove_config();
+                format!("打开代理日志失败：{error}")
+            })?;
+        let log_err = log.try_clone().map_err(|error| {
+            remove_config();
+            format!("复制代理日志句柄失败：{error}")
+        })?;
 
         let mut command = Command::new(&self.binary);
         command
@@ -139,10 +148,19 @@ impl RuntimeProcess for ProxyRuntime {
             command.creation_flags(veyl_tun::windows::CREATE_NO_WINDOW);
         }
         let child = command.spawn().map_err(|error| {
+            remove_config();
             format!(
                 "启动随包内核失败（{}）：{error}",
                 self.binary.display()
             )
+        })?;
+        // 应用退出兜底：挂进 KillOnJobClose 的作业对象——应用正常退出、崩溃、
+        // 被任务管理器强杀，内核都由系统一并带走。失败就杀掉内核（fail-closed）：
+        // 不留下没有 OS 兜底的常驻进程；元数据清扫与看门狗仍保留作纵深防御。
+        #[cfg(windows)]
+        let child = attach_kill_on_close_job(child, &self.binary).map_err(|error| {
+            remove_config();
+            error
         })?;
         let pid = child.id();
 
@@ -243,6 +261,31 @@ impl RuntimeProcess for ProxyRuntime {
 impl ProxyRuntime {
     pub fn binary(&self) -> &Path {
         &self.binary
+    }
+}
+
+/// 把刚拉起的代理内核挂进 KillOnJobClose 的作业对象。
+///
+/// 失败分两种：进程已经退出（spawn→assign 之间自己退了，没有孤儿）就原样交回
+/// 调用方，走既有的「启动后立刻退出」诊断；还活着就杀掉内核并报错（fail-closed），
+/// 不留下一个没有 OS 级兜底的常驻进程。
+#[cfg(windows)]
+fn attach_kill_on_close_job(mut child: Child, binary: &Path) -> Result<Child, String> {
+    match veyl_tun::windows::job::assign_to_global(child.id()) {
+        Ok(()) => Ok(child),
+        Err(error) => {
+            // 进程已退出但仍被 Child 句柄持有的时候，实测 Assign 会返回
+            // ERROR_ACCESS_DENIED：这没有孤儿，不能当成挂 job 失败。
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return Ok(child);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!(
+                "无法保证代理内核随应用退出（已停止内核 {}）：{error}",
+                binary.display()
+            ))
+        }
     }
 }
 
@@ -357,6 +400,38 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert!(!runtime.is_alive());
         runtime.stop().unwrap();
+    }
+
+    /// spawn→assign 竞态：进程在挂 job 前自己退出时，Assign 会失败
+    /// （ERROR_ACCESS_DENIED）。没有孤儿，必须原样交回调用方走「启动后立刻
+    /// 退出」的诊断，而不是报挂 job 失败。先等进程真正退出再调用，不赌时序。
+    #[cfg(windows)]
+    #[test]
+    fn a_child_that_exited_before_attach_is_handed_back() {
+        let binary = PathBuf::from(
+            std::env::var_os("COMSPEC")
+                .unwrap_or_else(|| "C:\\Windows\\System32\\cmd.exe".into()),
+        );
+        let mut child = Command::new(&binary)
+            .args(["/C", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match child.try_wait().unwrap() {
+                Some(_) => break,
+                None if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                None => panic!("子进程没有在 10 秒内退出"),
+            }
+        }
+        let child = attach_kill_on_close_job(child, &binary)
+            .expect("已退出的进程没有孤儿，必须交回调用方");
+        drop(child);
     }
 
     #[test]

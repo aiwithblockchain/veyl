@@ -86,12 +86,49 @@ pub async fn spawn(options: &SpawnOptions) -> RuntimeResult<Child> {
         command.creation_flags(0x0800_0000);
     }
 
-    command.spawn().map_err(|e| {
+    let child = command.spawn().map_err(|e| {
         RuntimeError::Process(format!(
             "failed to spawn {}: {e}",
             options.binary.display()
         ))
-    })
+    })?;
+
+    // 应用退出兜底：挂进 KillOnJobClose 的作业对象——应用正常退出、崩溃、
+    // 被任务管理器强杀，内核都由系统一并带走。失败就杀掉内核（fail-closed）：
+    // 不留下没有 OS 兜底的常驻进程；元数据清扫与看门狗仍保留作纵深防御。
+    #[cfg(windows)]
+    let child = attach_kill_on_close_job(child, &options.binary).await?;
+
+    Ok(child)
+}
+
+/// 把刚拉起的运行时挂进 KillOnJobClose 的作业对象。
+///
+/// 失败分两种：进程已经退出（没有孤儿）就原样交回调用方，走既有的
+/// 「启动后立刻退出」诊断；还活着就杀掉内核并报错（fail-closed），不留下
+/// 没有 OS 级兜底的常驻进程。`id()` 为 `None` 表示进程已在 spawn 后被回收，
+/// 同样没有孤儿。
+#[cfg(windows)]
+async fn attach_kill_on_close_job(mut child: Child, binary: &Path) -> RuntimeResult<Child> {
+    let Some(pid) = child.id() else {
+        return Ok(child);
+    };
+    match veyl_tun::windows::job::assign_to_global(pid) {
+        Ok(()) => Ok(child),
+        Err(error) => {
+            // 进程已退出但仍被 Child 句柄持有的时候，实测 Assign 会返回
+            // ERROR_ACCESS_DENIED：这没有孤儿，不能当成挂 job 失败。
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return Ok(child);
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(RuntimeError::Process(format!(
+                "failed to guarantee {} dies with the app (kernel stopped): {error}",
+                binary.display()
+            )))
+        }
+    }
 }
 
 /// 先发 SIGTERM 等 `grace`，超时再强杀。

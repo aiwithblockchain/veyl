@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub mod acl;
 pub mod conflict;
 pub mod ipc;
+pub mod job;
 pub mod log;
 pub mod mutex;
 pub mod peer;

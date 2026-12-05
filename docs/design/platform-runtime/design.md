@@ -31,6 +31,11 @@
   （`active_version` + `installs`，每条记 `source = bundled | installed`、sha256、安装时间）。
 - `<data>/runtime.pid` 与 `<data>/probe.pid` 记录运行中进程，应用崩溃后下次启动回收。
 - 运行时日志 `<data>/logs/runtime-<version>.log`；helper 日志 `<data>/helper-logs/`。
+- Windows OS 级兜底：应用进程自持的常驻内核（系统代理模式的 `sing-box`，以及同样经由
+  `runtime::process::spawn` 的测速临时内核）在 spawn 后挂进带
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object，句柄持有到应用进程退出——
+  正常退出、崩溃、被任务管理器强杀，内核都由系统一并终止，不留孤儿窗口。
+- TUN 的内核由服务（Session 0）持有，**不**挂应用 job：应用退出时误杀隧道，语义正好相反。
 
 ### 2.2 选择与安装
 
@@ -284,6 +289,7 @@
 | 随包运行时验签失败 | 报错，不运行；不使用已安装版本冒充 |
 | 已安装运行时校验失败 | 记 WARN，改用随包 |
 | 运行时日志轮转失败 | 记 WARN，继续启动 |
+| 内核挂 Job Object 失败 | fail-closed：进程还活着就杀掉内核并报启动失败（不留无 OS 兜底的内核）；spawn→assign 之间已自己退出则原样交回，走 `RUNTIME_EXITED` 既有诊断 |
 | macOS helper 未批准 | 连接失败并引导批准；下次连接再次请求 |
 | helper 注册损坏 | 先重新注册，失败再「注销 → 重新注册」，随后重试一次；仍失败报 `helper_missing` |
 | `start` 超时 | 先查 `status`，已起就接上；确认未起才报失败 |
