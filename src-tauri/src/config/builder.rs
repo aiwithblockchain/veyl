@@ -335,6 +335,7 @@ pub fn build_routed_multi(
     // Android 2026-12-05 真机同现象）。规则放在分流之后：国内直连规则命中的
     // QUIC 仍走 direct，只有真正要出海的 QUIC 被拒，客户端随即改走 TCP。
     // macOS 与 Windows 的 TUN 一视同仁；系统代理模式不走 TUN，不受影响。
+    // 前提是前面的 sniffer 含 quic（transport 规则里已带），否则规则匹配不到。
     if input.connect_mode.is_tun() {
         rules.push(json!({ "protocol": "quic", "action": "reject" }));
     }

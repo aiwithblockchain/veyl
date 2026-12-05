@@ -483,6 +483,9 @@ pub fn inject_scope(runtime: &mut Value, scope: TrafficScope, scope_tag: &str) -
 /// （Windows 2026-11-20、Android 2026-12-05 真机同现象：连上了但视频打不开）。
 /// 规则放在所有分流之后：国内/内网直连命中的 QUIC 不受影响，只有落到
 /// `final` 为代理的 QUIC 被拒，客户端随即改走 TCP。幂等。
+///
+/// 前提：入站 sniffer 含 `quic`，否则规则匹配不到任何连接。各端模板都带，
+/// 换模板时别漏。
 fn ensure_quic_reject_rule(runtime: &mut Value) {
     let direct = direct_tag(runtime);
     let final_tag = runtime
