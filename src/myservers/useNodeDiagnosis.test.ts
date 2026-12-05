@@ -7,7 +7,8 @@ import {
 
 const facts: DiagnosisFacts = {
   serverId: "srv_1",
-  region: "us",
+  nodeName: "旧金山 2 · DigitalOcean",
+  region: "sfo2",
   createdAt: "2026-11-01T00:00:00Z",
   state: "active",
   localNodeId: "nd_local_1",
@@ -35,6 +36,15 @@ describe("交给 AI 的节点诊断清单", () => {
     expect(payload).not.toContain("nd_local_1");
     expect(payload).not.toContain("8443");
     expect(payload).not.toContain("veyl-ui.log");
+  });
+
+  it("清单写明这次诊断的节点名：AI 不能拿当前连接或其它节点代替", () => {
+    const context = buildContext(facts, emptyCollected());
+
+    // 节点名与 in_use 一起给出：这台被诊断的节点不是当前连接时，模型仍能认准它。
+    expect(context.node.name).toBe("旧金山 2 · DigitalOcean");
+    expect(context.node.in_use).toBe(true);
+    expect(JSON.stringify(context)).toContain("旧金山 2 · DigitalOcean");
   });
 
   it("保留 node.in_use，且 port_changed 仍按 facts.port 计算", () => {

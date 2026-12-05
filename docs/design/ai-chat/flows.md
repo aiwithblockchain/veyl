@@ -2,7 +2,7 @@
 
 > 依据：`src/App.tsx`、`src/components/{Onboarding,AiPanel,Composer,ToolCallCard,AskQuestionCard}.tsx`、`src/state/chatStore.ts`、
 > `src/agent/{bridge,protocol}.ts`；Host `src-tauri/src/{llm.rs,claurst_session/*,tools/*}`；
-> 契约：`tools.md 3.62.0`、`commands.md 2.118.0`、`events.md 2.32.0`。
+> 契约：`tools.md 3.63.0`、`commands.md 2.118.0`、`events.md 2.32.0`。
 
 ## 1. 首次启动：三个入口
 

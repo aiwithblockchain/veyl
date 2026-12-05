@@ -31,6 +31,7 @@ function logLines(): string[] {
 function facts(over: Partial<DiagnosisFacts> = {}): DiagnosisFacts {
   return {
     serverId: "srv_1",
+    nodeName: "新加坡 1 · DigitalOcean",
     region: "sgp1",
     createdAt: "2026-11-01T00:00:00Z",
     state: "active",

@@ -2159,5 +2159,5 @@ export const en: Record<MessageKey, string> = {
   "diagnosis.probeError.ioError": "The probe program failed.",
   "diagnosis.probeError.generic": "The probe couldn't run.",
   "assistant.prompt.nodeDiagnosis":
-    "Here is what the node diagnosis panel collected. Read the product docs and FAQ first, then explain the likely cause and what I should do next; never mention passwords, tokens, full links, or internal ids.\n{context}",
+    "Here is what the node diagnosis panel collected. The node under `node` is the one this diagnosis is about; it may not be the node you are currently connected to. A healthy current connection does not mean this node works, and no other node's speed test result (including the currently connected node's) may be substituted for it. Read the product docs and FAQ first, then explain the likely cause and what I should do next; never mention passwords, tokens, full links, or internal ids.\n{context}",
 };

@@ -3,7 +3,7 @@
 > 依据：`src/agent/{bridge,protocol}.ts`、`src/state/chatStore.ts`、`src/components/{AiPanel,Composer,ToolCallCard,toolDisplay,AskQuestionCard,AssistantTab}.tsx`、
 > `src/App.tsx`、`src/components/Onboarding.tsx`、`src/components/Settings.tsx`（AI 服务商）；
 > Host：`src-tauri/src/llm.rs`、`src-tauri/src/claurst_session/{mod,prompts,layout,provider}.rs`、`src-tauri/src/tools/*`；
-> 契约：`tools.md 3.62.0`、`commands.md 2.118.0`（§7.25–7.26、§8）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
+> 契约：`tools.md 3.63.0`、`commands.md 2.118.0`（§7.25–7.26、§8）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
 
 ## 1. 数据模型
 
