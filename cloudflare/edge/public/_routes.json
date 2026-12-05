@@ -1,5 +1,5 @@
 {
   "version": 1,
   "include": ["/*"],
-  "exclude": ["/", "/index.html", "/favicon.png", "/logo.png", "/site.css", "/issues", "/issues/", "/issues.html", "/issues.js", "/site-lang.js", "/legal", "/legal/*", "/en", "/en/*", "/updates/*"]
+  "exclude": ["/", "/index.html", "/favicon.png", "/logo.png", "/site.css", "/site-download.js", "/issues", "/issues/", "/issues.html", "/issues.js", "/site-lang.js", "/legal", "/legal/*", "/en", "/en/*", "/updates/*"]
 }

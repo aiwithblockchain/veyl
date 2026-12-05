@@ -7,8 +7,8 @@
 // 只重写中英两个站点页面
 // （cloudflare/edge/public/index.html 与 cloudflare/edge/public/en/index.html）
 // 里 <!-- releases:start --> … <!-- releases:end --> 标记块中的两行：
-//   Windows 行：zip 主下载、exe 直链、zip 的 SHA-256；
-//   macOS 行：DMG 直链。
+//   Windows 行：zip 主下载、exe 直链（均走 /dl）、zip 的 SHA-256；
+//   macOS 行：/dl 的 DMG 链接。
 // 标记块外内容保持原样。
 //
 // 硬规则（任一不满足即非零退出，且不写任何文件）：
@@ -45,6 +45,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const START = "<!-- releases:start -->";
 const END = "<!-- releases:end -->";
 const RELEASES = "https://github.com/aiwithblockchain/veyl/releases";
+const DOWNLOADS = "/dl/veyl";
 const PACKAGES = join(ROOT, "build/packages");
 
 function fail(message) {
@@ -115,10 +116,10 @@ function windowsRow({ downloadLabel, meta, shaLabel, button, exeLabel, allLabel 
     `            <div class="dl__meta dl__meta--sha">${shaLabel} · <code>${sha256}</code></div>`,
     `          </div>`,
     `          <div class="dl__action">`,
-    `            <a class="btn" href="${RELEASES}/download/v${version}/${zipFile}" aria-label="${downloadLabel}">`,
+    `            <a class="btn" href="${DOWNLOADS}/v${version}/${zipFile}" aria-label="${downloadLabel}">`,
     `              ${button} <span class="arrow" aria-hidden="true">↗</span>`,
     `            </a>`,
-    `            <a class="dl__alt" href="${RELEASES}/download/v${version}/${exeFile}">${exeLabel}</a>`,
+    `            <a class="dl__alt" href="${DOWNLOADS}/v${version}/${exeFile}">${exeLabel}</a>`,
     `            <a class="dl__alt" href="${RELEASES}">${allLabel}</a>`,
     `          </div>`,
     `        </div>`,
@@ -133,7 +134,7 @@ function macosRow({ meta, button, allLabel, ariaLabel }) {
     `            <div class="dl__meta">v${version} · ${meta}</div>`,
     `          </div>`,
     `          <div class="dl__action">`,
-    `            <a class="btn" href="${RELEASES}/download/v${version}/Veyl-${version}.dmg" aria-label="${ariaLabel}">`,
+    `            <a class="btn" href="${DOWNLOADS}/v${version}/Veyl-${version}.dmg" aria-label="${ariaLabel}">`,
     `              ${button} <span class="arrow" aria-hidden="true">↗</span>`,
     `            </a>`,
     `            <a class="dl__alt" href="${RELEASES}">${allLabel}</a>`,

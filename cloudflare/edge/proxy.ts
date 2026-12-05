@@ -2,6 +2,8 @@
 // 而 Workers Custom Domain 要求 zone 在 Cloudflare，所以域名由 Pages 承接，请求经
 // service binding 转给控制面 Worker——不过公网，也不依赖 workers.dev。
 
+import { download } from "./download";
+
 interface FetcherLike {
   fetch(request: Request): Promise<Response>;
 }
@@ -21,5 +23,8 @@ export async function forward(request: Request, env: EdgeEnv): Promise<Response>
 }
 
 export function onRequest(context: { request: Request; env: EdgeEnv }): Promise<Response> {
+  if (new URL(context.request.url).pathname.startsWith("/dl/")) {
+    return download(context.request);
+  }
   return forward(context.request, context.env);
 }

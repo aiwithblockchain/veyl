@@ -5,7 +5,7 @@
 //
 // 只重写中英两个站点页面里
 // <!-- veyl-cli-release:start --> … <!-- veyl-cli-release:end -->
-// 标记块内的 Windows 卡片：版本号 + 指向 GitHub Release ZIP 资产的下载链接。
+// 标记块内的 Windows 卡片：版本号 + /dl 下载链接。
 // 标记块外内容（macOS / iOS / Android 卡片、样式与其它区块）保持原样。
 //
 // 硬规则（任一不满足即非零退出，且不写任何文件）：
@@ -27,7 +27,6 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const START = "<!-- veyl-cli-release:start -->";
 const END = "<!-- veyl-cli-release:end -->";
-const RELEASES = "https://github.com/aiwithblockchain/veyl/releases";
 const PACKAGES = join(ROOT, "build/packages");
 
 function fail(message) {
@@ -61,7 +60,7 @@ if (!existsSync(join(PACKAGES, zipFile))) {
 }
 
 function platformCard(downloadLabel, ariaLabel) {
-  const href = `${RELEASES}/download/veyl-cli-v${version}/${zipFile}`;
+  const href = `/dl/veyl/veyl-cli-v${version}/${zipFile}`;
   return (
     `        <div class="platform" role="listitem"><span class="platform__name">Windows</span>` +
     `<span class="platform__state">v${version} · Windows 10/11 · x64</span>` +
