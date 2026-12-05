@@ -494,25 +494,26 @@ Function WelcomeShow
     Abort
   ${EndIf}
   nsDialogs::SetRTL $(^RTL)
+  ; 页面背景色 = 品牌横带图底部的浅色，两者无缝衔接（对照 MUI 欢迎页的 SetCtlColors 页面底色用法）
+  SetCtlColors $1 "" "FAFAF8"
 
   ; 把页面扩展到向导的整个客户区（约 497x361 px，含被隐藏的底栏按钮区域），
-  ; 背景图才能真正“整页”铺满；向导窗口本身尺寸不变，切页不跳动。
+  ; 品牌横带才能真正贴满顶边；向导窗口本身尺寸不变，切页不跳动。
   ; 之后 100% / u 坐标都以扩展后的整窗客户区为基准。
   System::Call 'USER32::GetClientRect(p$HWNDPARENT,@r0)'
   System::Call '*$0(i,i,i.r2,i.r3)'
   System::Call 'USER32::SetWindowPos(p$1,p0,i0,i0,ir2,ir3,i0x14)'
 
-  ; 背景图铺满（/RESIZETOFIT 把图拉伸到控件尺寸；高 DPI 下随 DLU 面板一起放大）
-  ${NSD_CreateBitmap} 0 0 100% 100% ""
+  ; 顶部品牌横带（/RESIZETOFIT 拉伸到控件尺寸；控件区之外没有任何字符控件压图，
+  ; 不依赖控件 z-order——LoadAndSetImage 会在显示阶段把图控件提到顶层）
+  ${NSD_CreateBitmap} 0 0 100% 117u ""
   Pop $VeylPageBg
   ${NSD_SetStretchedImage} $VeylPageBg "$PLUGINSDIR\veyl-pagebg.bmp" $2
-  ; LoadAndSetImage 会把控件提到 z-order 顶层；压回底层，否则盖住文字与按钮
-  System::Call 'user32::SetWindowPos(p$VeylPageBg, i1, i0, i0, i0, i0, i0x13)'
 
-  ; 版本号：深青品牌区、字标下方（SetCtlColors 颜色按 RRGGBB 解析）
-  ${NSD_CreateLabel} 106u 87u 160u 10u "v${VERSION}"
+  ; 版本号：浅色操作区首行（SetCtlColors 颜色按 RRGGBB 解析）
+  ${NSD_CreateLabel} 20u 122u 160u 10u "v${VERSION}"
   Pop $1
-  SetCtlColors $1 0xC9D6D9 transparent
+  SetCtlColors $1 0x6B7280 transparent
   CreateFont $3 "$(^Font)" "8" "400"
   SendMessage $1 ${WM_SETFONT} $3 1
 
@@ -579,17 +580,16 @@ Function FinishShow
     Abort
   ${EndIf}
   nsDialogs::SetRTL $(^RTL)
+  SetCtlColors $1 "" "FAFAF8"
 
-  ; 与欢迎页一致：扩展到整窗客户区，整页背景铺满
+  ; 与欢迎页一致：扩展到整窗客户区，品牌横带贴满顶边
   System::Call 'USER32::GetClientRect(p$HWNDPARENT,@r0)'
   System::Call '*$0(i,i,i.r2,i.r3)'
   System::Call 'USER32::SetWindowPos(p$1,p0,i0,i0,ir2,ir3,i0x14)'
 
-  ${NSD_CreateBitmap} 0 0 100% 100% ""
+  ${NSD_CreateBitmap} 0 0 100% 117u ""
   Pop $VeylPageBg
   ${NSD_SetStretchedImage} $VeylPageBg "$PLUGINSDIR\veyl-pagebg.bmp" $2
-  ; 同欢迎页：图片控件需压回 z-order 底层
-  System::Call 'user32::SetWindowPos(p$VeylPageBg, i1, i0, i0, i0, i0, i0x13)'
 
   ; 标题：浅色操作区
   ${NSD_CreateLabel} 20u 138u -40u 26u "$(VeylFinishTitle)"
