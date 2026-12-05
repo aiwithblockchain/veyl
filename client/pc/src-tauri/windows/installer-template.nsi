@@ -473,6 +473,7 @@ Page custom FinishShow FinishLeave
 Var VeylRunAppCheckbox
 Var VeylDesktopShortcutCheckbox
 Var VeylPageBg
+Var VeylInstallDirLabel
 
 ; 整页背景图只在 .onGUIInit 提取一次（两个自定义页共用；静默模式不经过这里）。
 !define MUI_CUSTOMFUNCTION_GUIINIT VeylGuiInit
@@ -517,11 +518,18 @@ Function WelcomeShow
   CreateFont $3 "$(^Font)" "8" "400"
   SendMessage $1 ${WM_SETFONT} $3 1
 
-  ; 安装位置说明：浅色操作区左上
+  ; 安装位置说明：浅色操作区左上；句柄保留，选目录后要刷新文案
   ${NSD_CreateLabel} 20u 138u -40u 22u "$(VeylInstallTo)$INSTDIR"
-  Pop $1
-  SetCtlColors $1 0x6B7280 transparent
+  Pop $VeylInstallDirLabel
+  SetCtlColors $VeylInstallDirLabel 0x6B7280 transparent
   CreateFont $3 "$(^Font)" "9" "400"
+  SendMessage $VeylInstallDirLabel ${WM_SETFONT} $3 1
+
+  ; 更改安装目录：系统文件夹选择框；选完即时更新 $INSTDIR 与说明文案
+  ${NSD_CreateButton} 20u 154u 92u 14u "$(VeylChangeDir)"
+  Pop $1
+  ${NSD_OnClick} $1 WelcomeChangeDirClick
+  CreateFont $3 "$(^Font)" "8" "400"
   SendMessage $1 ${WM_SETFONT} $3 1
 
   ; 右下角主按钮：点击 = 推进向导（等价于点 Next）；设为默认按钮，回车也能触发
@@ -555,6 +563,16 @@ Function WelcomeInstallClick
   ; 模拟点击向导 Next 的惯例做法：WM_COMMAND 的 wParam 低字为 IDOK(1)，
   ; 高字为 BN_CLICKED(0)。按钮只是被隐藏、仍然 enabled，所以 NSIS 会照常翻页。
   SendMessage $HWNDPARENT ${WM_COMMAND} 1 0
+FunctionEnd
+
+Function WelcomeChangeDirClick
+  ; 系统文件夹选择框，初始目录用当前 $INSTDIR；取消时返回 error，保持原值
+  nsDialogs::SelectFolderDialog "$(VeylChooseDir)" "$INSTDIR"
+  Pop $0
+  ${If} $0 != error
+    StrCpy $INSTDIR $0
+    ${NSD_SetText} $VeylInstallDirLabel "$(VeylInstallTo)$INSTDIR"
+  ${EndIf}
 FunctionEnd
 
 Function WelcomeLeave
@@ -729,6 +747,8 @@ LangString choowHowToInstall 0 ""
 !if "${LANGFILE_IDNAME}" == "SimpChinese"
 LangString VeylInstallButton 0 "安装"
 LangString VeylInstallTo 0 "将安装到："
+LangString VeylChangeDir 0 "更改…"
+LangString VeylChooseDir 0 "选择安装目录"
 LangString VeylFinishTitle 0 "安装完成"
 LangString VeylRunApp 0 "运行 veyl-cli"
 LangString VeylCreateDesktop 0 "创建桌面快捷方式"
@@ -736,6 +756,8 @@ LangString VeylFinishButton 0 "完成"
 !else
 LangString VeylInstallButton 0 "Install"
 LangString VeylInstallTo 0 "Install to: "
+LangString VeylChangeDir 0 "Change..."
+LangString VeylChooseDir 0 "Choose install folder"
 LangString VeylFinishTitle 0 "Installation Complete"
 LangString VeylRunApp 0 "Run veyl-cli"
 LangString VeylCreateDesktop 0 "Create desktop shortcut"

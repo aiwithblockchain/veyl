@@ -50,6 +50,9 @@ pub async fn run(binary: &Path, config: &Path) -> KernelCheck {
     let mut command = tokio::process::Command::new(binary);
     command.arg("check").arg("-c").arg(config);
     command.kill_on_drop(true);
+    // 预检在用户会话里跑：不设 CREATE_NO_WINDOW 每次都会闪一个控制台窗口。
+    #[cfg(windows)]
+    command.creation_flags(veyl_tun::windows::CREATE_NO_WINDOW);
 
     match tokio::time::timeout(TIMEOUT, command.output()).await {
         Err(_) => KernelCheck::Failed("内核校验超时（10 秒）".to_string()),

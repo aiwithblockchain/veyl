@@ -1670,13 +1670,11 @@ fn uninstall(install_log: &InstallLog) -> i32 {
 
     println!("[3/8] 检查 Wintun 适配器残留");
     log::debug!("uninstall: step=Wintun 适配器");
-    let present = crate::win::wintun::adapter_present(crate::win::wintun::ADAPTER_NAME);
+    let adapter = crate::win::wintun::adapter_name();
+    let present = crate::win::wintun::adapter_present(adapter);
     log::debug!("uninstall: Wintun 适配器存在={present}");
     // 设备删除是异步的：先给它一点时间自己消失，再按标记清 phantom 设备。
-    let _ = crate::win::wintun::wait_until_gone(
-        crate::win::wintun::ADAPTER_NAME,
-        Duration::from_secs(5),
-    );
+    let _ = crate::win::wintun::wait_until_gone(adapter, Duration::from_secs(5));
     match crate::win::wintun::remove_adapter() {
         Ok(true) => {
             install_log.line("uninstall-wintun", "removed");
@@ -1689,7 +1687,7 @@ fn uninstall(install_log: &InstallLog) -> i32 {
             log::debug!("uninstall: Wintun 适配器仍在，PnP 移除未命中");
             println!("      适配器仍存在，但没能从 PnP 列表移除");
             log.warn("卸载：Wintun 适配器仍在，PnP 移除未命中");
-            eprintln!("警告：Wintun 适配器可能残留（tun0）");
+            eprintln!("警告：Wintun 适配器可能残留（{adapter}）");
         }
         Ok(false) => {
             install_log.line("uninstall-wintun", "absent");

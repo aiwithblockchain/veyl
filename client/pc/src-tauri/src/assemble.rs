@@ -485,9 +485,16 @@ fn tun_inbound(config: &Value) -> Value {
     if !inbound.contains_key("tag") {
         inbound.insert("tag".into(), Value::String("tun-in".into()));
     }
-    // 模板可能带 interface_name。写死名字在 macOS 上是 `bad tun name`（主客户端
-    // 实测结论）：留空让系统分配 utunN，Windows 交给 Wintun 自己命名。
+    // 模板可能带 interface_name。macOS 写死名字是 `bad tun name`（主客户端实测）：
+    // 留空让系统分配 utunN。Windows 反过来必须写死本产品自己的名字——sing-box
+    // 默认建的 `tun0` 两个产品会撞名，一方启动时另一方正在使用的适配器会让
+    // create adapter 报「文件已存在」（2026-12-05 真机）。
     inbound.remove("interface_name");
+    #[cfg(target_os = "windows")]
+    inbound.insert(
+        "interface_name".into(),
+        Value::String(veyl_tun::identity::tun_interface_name_windows().into()),
+    );
     // Windows 必须同时分配 IPv6 ULA：sing-tun 在「TUN 只有 IPv4 地址」时会给
     // 整机 WFP 加 IPv6 block（`ALE_AUTH_CONNECT_V6`），连 `::1` 回环一起封——
     // 绑定 localhost 的本地工具直接 WSAEACCES。有 v6 地址就不再命中那个分支；
@@ -550,7 +557,14 @@ fn clash_api(params: &ConnectParams) -> Value {
 mod tests {
     use super::*;
 
+    /// Windows 的 interface_name 取自注入的身份；测试进程不经过 `run()`，
+    /// 没有入口点调 `install()`，这里补装一次（重复调用无害）。
+    fn install_identity() {
+        crate::tun_identity::install();
+    }
+
     fn params() -> ConnectParams {
+        install_identity();
         ConnectParams {
             clash_port: 19090,
             clash_secret: "preview-secret".into(), // secret-scan:allow 测试夹具
@@ -615,7 +629,14 @@ mod tests {
         // 服务端模板宣告的 DNS 地址属于它自己的网段，必须换掉，且不再带 IPv6。
         assert_eq!(inbounds[0]["dns_address"], json!([platform::dns_address()]));
         assert!(!inbounds[0]["dns_address"].to_string().contains("172.18.0.2"));
-        // 模板里的 interface_name 要丢掉：写死名字在 macOS 上 bad tun name。
+        // 模板里的 interface_name 必须被替换：macOS 留空（写死名字 bad tun name）；
+        // Windows 写成本产品自己的名字（默认 `tun0` 会与另一个产品的存活隧道撞名）。
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            inbounds[0]["interface_name"],
+            veyl_tun::identity::tun_interface_name_windows()
+        );
+        #[cfg(not(target_os = "windows"))]
         assert!(inbounds[0].get("interface_name").is_none());
     }
 
@@ -789,6 +810,7 @@ mod tests {
     }
 
     fn with_scope(scope: TrafficScope) -> ConnectParams {
+        install_identity();
         ConnectParams {
             clash_port: 19090,
             clash_secret: "s".into(), // secret-scan:allow 测试夹具

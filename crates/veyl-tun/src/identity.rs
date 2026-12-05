@@ -47,6 +47,10 @@ pub struct Identity {
     pub tun_address_macos: &'static str,
     /// Windows 用 fakeip 段，与 macOS 的网段不能互换。
     pub tun_address_windows: &'static str,
+    /// Windows TUN 适配器（连接）名，写进 sing-box 配置的 `interface_name`。
+    /// 两个产品必须不同：不指定时 sing-box 默认都建 `tun0`，一方启动会与另一方
+    /// 正在使用的隧道撞名（create adapter 报 ALREADY_EXISTS）。macOS 不读这个值。
+    pub tun_interface_name_windows: &'static str,
     /// 随包 `sing-box` 的 sha256，空串表示这次构建没带运行时。
     pub runtime_sha256: &'static str,
     /// 规则归档的 sha256，空串表示这次构建没带归档。
@@ -126,6 +130,7 @@ mod test_fixture {
                 trust_root: crate::defaults::TRUST_ROOT,
                 tun_address_macos: crate::defaults::TUN_ADDRESS_MACOS,
                 tun_address_windows: crate::defaults::TUN_ADDRESS_WINDOWS,
+                tun_interface_name_windows: "veyl-tun-test",
                 runtime_sha256: "",
                 rules_archive_sha256: "",
                 wintun_sha256: "",
@@ -199,6 +204,11 @@ pub fn tun_address_macos() -> &'static str {
 
 pub fn tun_address_windows() -> &'static str {
     identity().tun_address_windows
+}
+
+/// Windows TUN 适配器（连接）名；两个产品必须不同，见字段注释。
+pub fn tun_interface_name_windows() -> &'static str {
+    identity().tun_interface_name_windows
 }
 
 /// 本平台实际使用的 TUN 网段。

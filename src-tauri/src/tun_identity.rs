@@ -26,6 +26,8 @@ pub fn build() -> Identity {
         trust_root: defaults::TRUST_ROOT,
         tun_address_macos: defaults::TUN_ADDRESS_MACOS,
         tun_address_windows: defaults::TUN_ADDRESS_WINDOWS,
+        // 与 veyl-cli 的 `veyl-cli-tun` 不同：两边同时连 TUN 时不抢同一个 Wintun 适配器。
+        tun_interface_name_windows: "veyl-tun",
         runtime_sha256: env!("VEYL_RUNTIME_SHA256"),
         rules_archive_sha256: env!("VEYL_RULES_ARCHIVE_SHA256"),
         wintun_sha256: match option_env!("VEYL_WINTUN_SHA256") {
@@ -73,6 +75,8 @@ mod tests {
         assert_eq!(id.trust_root, "/Library/Application Support/Veyl");
         assert_eq!(id.tun_address_macos, "172.19.0.1/30");
         assert_eq!(id.tun_address_windows, "198.18.0.1/15");
+        // 与 veyl-cli 的 `veyl-cli-tun` 错开：两边同时连 TUN 时不撞同一个适配器。
+        assert_eq!(id.tun_interface_name_windows, "veyl-tun");
         assert_eq!(id.helper_binary_name, "veyl-helper");
         assert_eq!(id.bundle_identifier, "io.github.aiwithblockchain.veyl");
     }
