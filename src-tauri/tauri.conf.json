@@ -27,6 +27,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "copyright": "© 2026 Veyl",
     "macOS": {
       "minimumSystemVersion": "13.0"
     },

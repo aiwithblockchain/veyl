@@ -23,7 +23,7 @@ ManifestDPIAwareness PerMonitorV2
 ; 配置会被静默忽略。
 ;
 ; 图片语义（与 stock 模板不同）：
-;   header_image             -> PAGEBG：500x330 整页背景（欢迎页/完成页）
+;   header_image             -> PAGEBG：500x181 整页背景（欢迎页/完成页）
 ;   sidebar_image            -> 150x57 进度页页眉（MUI_HEADERIMAGE）
 ;   uninstaller_header_image -> 150x57 卸载器页眉
 ;
@@ -162,9 +162,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !endif
 
 ; 图片语义（本模板与 stock 不同，改配置前先看这里）：
-;   header_image             -> PAGEBG：500x330 整页背景，铺在自定义欢迎页/
-;                               完成页上；它不再是 MUI 页眉图，不要拿去当
-;                               MUI_HEADERIMAGE_BITMAP。
+;   header_image             -> PAGEBG：500x181 整页背景，铺在自定义欢迎页/
+;                               完成页的品牌横带上；横带控件区约 497x180，比例与
+;                               图一致（500:181 ≈ 497:180），/RESIZETOFIT 拉伸不再压扁。
+;                               它不再是 MUI 页眉图，不要拿去当 MUI_HEADERIMAGE_BITMAP。
 ;   sidebar_image            -> 150x57 页眉图，用于进度页/重装页（MUI_HEADERIMAGE）。
 ;   uninstaller_header_image -> 150x57 页眉图，用于卸载器页面。
 !if "${HEADERIMAGE}" == ""
@@ -447,10 +448,16 @@ Var AppStartMenuFolder
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
 ; 4. 进度页：保留 MUI_PAGE_INSTFILES，只换肤（品牌色进度条、默认收起日志）
-!define MUI_INSTFILESPAGE_COLORS "F6537B FFFFFF"
-; "colored" 才会让进度条使用上面的 InstallColors；单独 "smooth" 只是平滑样式。
-; 注意 colored 会关闭该控件的视觉主题（实机确认观感）。
-!define MUI_INSTFILESPAGE_PROGRESSBAR "smooth colored"
+;
+; MUI_INSTFILESPAGE_COLORS + InstProgressFlags "colored" 只在没有视觉主题的经典
+; 进度条上生效；Win10 有主题时实测仍是系统绿（#06B025）。品牌色改在 InstFilesShow
+; 里运行时设置：先去掉进度条控件的视觉主题，再发 PBM_SETBARCOLOR/PBM_SETBKCOLOR。
+; 常量 PBM_SETBARCOLOR(0x409)/PBM_SETBKCOLOR(0x2001) 已由 MUI2 引入的 WinMessages.nsh 定义。
+!define MUI_INSTFILESPAGE_PROGRESSBAR "smooth"
+
+; stock 进度页完成态页眉：安装结束停留本页时提示点击“下一步”；自定义完成页仍然保留。
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(VeylFinishHeader)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(VeylFinishHeaderSub)"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW InstFilesShow
 !insertmacro MUI_PAGE_INSTFILES
 
@@ -458,6 +465,20 @@ Function InstFilesShow
   ; 只留进度条与取消按钮；安装日志默认收起
   SetDetailsView hide
   SetDetailsPrint none
+
+  ; 取 instfiles 页对话框与控件（与 MUI2 InstallFiles.nsh 相同：FindWindow + GetDlgItem）。
+  FindWindow $1 "#32770" "" $HWNDPARENT
+  ; 隐藏“显示详情(D)”按钮（stock 控件 ID 1027）：日志固定收起，点开只会是空面板。
+  ; 控件挂在页内对话框下，GetDlgItem 只查直接子控件，所以基址用 $1 而不是 $HWNDPARENT。
+  GetDlgItem $0 $1 1027
+  ShowWindow $0 ${SW_HIDE}
+  ; 进度条控件 ID 1004：去视觉主题后 PBM_SETBARCOLOR/PBM_SETBKCOLOR 才生效。
+  ; System::Call 调的是 Windows 自带 uxtheme.dll，不依赖 NSIS UXTHEME 插件。
+  GetDlgItem $2 $1 1004
+  System::Call 'UXTHEME::SetWindowTheme(p$2,w" ",w" ")'
+  ; COLORREF 为 0x00BBGGRR：#F6537B 品牌色 → 0x7B53F6；背景白 0xFFFFFF
+  SendMessage $2 ${PBM_SETBARCOLOR} 0 0x7B53F6
+  SendMessage $2 ${PBM_SETBKCOLOR} 0 0xFFFFFF
 FunctionEnd
 
 ; 5. 完成页（自定义，整页品牌背景）
@@ -514,8 +535,8 @@ Function WelcomeShow
   ; 版本号：浅色操作区首行（SetCtlColors 颜色按 RRGGBB 解析）
   ${NSD_CreateLabel} 20u 122u 160u 10u "v${VERSION}"
   Pop $1
-  SetCtlColors $1 0x6B7280 transparent
-  CreateFont $3 "$(^Font)" "8" "400"
+  SetCtlColors $1 0x4B5563 transparent
+  CreateFont $3 "$(^Font)" "9" "400"
   SendMessage $1 ${WM_SETFONT} $3 1
 
   ; 安装位置说明：浅色操作区左上；句柄保留，选目录后要刷新文案
@@ -526,7 +547,7 @@ Function WelcomeShow
   SendMessage $VeylInstallDirLabel ${WM_SETFONT} $3 1
 
   ; 更改安装目录：系统文件夹选择框；选完即时更新 $INSTDIR 与说明文案
-  ${NSD_CreateButton} 20u 154u 92u 14u "$(VeylChangeDir)"
+  ${NSD_CreateButton} 20u 164u 92u 17u "$(VeylChangeDir)"
   Pop $1
   ${NSD_OnClick} $1 WelcomeChangeDirClick
   CreateFont $3 "$(^Font)" "8" "400"
@@ -750,6 +771,8 @@ LangString VeylInstallTo 0 "将安装到："
 LangString VeylChangeDir 0 "更改…"
 LangString VeylChooseDir 0 "选择安装目录"
 LangString VeylFinishTitle 0 "安装完成"
+LangString VeylFinishHeader 0 "即将完成"
+LangString VeylFinishHeaderSub 0 "点击「下一步」查看完成选项。"
 LangString VeylRunApp 0 "运行 Veyl"
 LangString VeylCreateDesktop 0 "创建桌面快捷方式"
 LangString VeylFinishButton 0 "完成"
@@ -759,6 +782,8 @@ LangString VeylInstallTo 0 "Install to: "
 LangString VeylChangeDir 0 "Change..."
 LangString VeylChooseDir 0 "Choose install folder"
 LangString VeylFinishTitle 0 "Installation Complete"
+LangString VeylFinishHeader 0 "Almost done"
+LangString VeylFinishHeaderSub 0 "Click Next to review the final options."
 LangString VeylRunApp 0 "Run Veyl"
 LangString VeylCreateDesktop 0 "Create desktop shortcut"
 LangString VeylFinishButton 0 "Finish"
