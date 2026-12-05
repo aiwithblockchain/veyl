@@ -1,7 +1,8 @@
 //! 连接状态机：装配 → 交给 helper → 等就绪 → 断开 / 切节点。
 //!
 //! 就绪判定按技术设计 §3.3：进程仍在 + Clash API `GET /version` 返回 200，
-//! 15 秒内没起来就停掉隧道并判失败。设备是否 UP、路由是否接管只做诊断展示，
+//! 期限内没起来就停掉隧道并判失败（Windows 30 秒、macOS 15 秒，见
+//! `READY_TIMEOUT`）。设备是否 UP、路由是否接管只做诊断展示，
 //! 不作为就绪门槛——它们比控制口慢，也更容易被系统策略影响。
 
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,16 @@ use veyl_tun::backend::TunErrorCode;
 use veyl_tun::privilege::{open_login_items, HelperStatus};
 use veyl_tun::session::{TunLaunchMeta, TunSession, TunState};
 
+/// 收到 `start` 回复之后、等控制口（Clash API `/version`）应答的探测窗口。
+///
+/// Windows 用 30 秒而不是 15 秒：这只是回包之后的兜底探测窗口。真正的排队
+/// 发生在服务端 `start` 内部（等跨进程 Wintun 适配器锁 + 等内核就绪才回包），
+/// 由共享 crate 的 `TUN_REPLY_DEADLINE_START` 管，不占这里的窗口。内核刚起、
+/// 控制口还没开始监听时给足余量。macOS 走自己的 XPC helper，没有这条排队
+/// 路径，保持 15 秒。
+#[cfg(target_os = "windows")]
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(not(target_os = "windows"))]
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const READY_INTERVAL: Duration = Duration::from_millis(300);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -136,7 +147,7 @@ pub struct ConnectionManager {
     inner: Mutex<Inner>,
     /// 连接/断开/切节点串行化，避免两次点击交叉执行。
     op: tokio::sync::Mutex<()>,
-    /// 连接进行中请求取消：`wait_ready` 每轮检查，断开不用干等 15 秒。
+    /// 连接进行中请求取消：`wait_ready` 每轮检查，断开不用干等整个就绪期限。
     cancel: std::sync::atomic::AtomicBool,
     /// 应用正在退出。sticky：一旦置位，后续 `connect` 一律拒绝。
     closing: std::sync::atomic::AtomicBool,
@@ -1107,7 +1118,10 @@ impl ConnectionManager {
             if Instant::now() >= deadline {
                 return Err(AppError::new(
                     "READY_TIMEOUT",
-                    "内核起来了，但控制口 15 秒内没有响应",
+                    format!(
+                        "内核起来了，但控制口 {} 秒内没有响应",
+                        self.ready_timeout.as_secs()
+                    ),
                 )
                 .with_hint("重试一次；仍然不行就换一个节点再试。"));
             }
@@ -1134,7 +1148,10 @@ impl ConnectionManager {
             if Instant::now() >= deadline {
                 return Err(AppError::new(
                     "READY_TIMEOUT",
-                    "隧道起来了，但控制口 15 秒内没有响应",
+                    format!(
+                        "隧道起来了，但控制口 {} 秒内没有响应",
+                        self.ready_timeout.as_secs()
+                    ),
                 )
                 .with_hint("重试一次；仍然不行就换一个节点再试。"));
             }
@@ -1147,7 +1164,7 @@ impl ConnectionManager {
     // -----------------------------------------------------------------------
 
     pub async fn disconnect(&self) -> AppResult<ConnectionSnapshot> {
-        // 先请求取消：连接若还在等就绪，会在下一轮（≤300ms）退出，不用干等 15 秒。
+        // 先请求取消：连接若还在等就绪，会在下一轮（≤300ms）退出，不用干等整个期限。
         self.cancel
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let _guard = self.op.lock().await;
@@ -1879,7 +1896,9 @@ fn user_reason(code: TunErrorCode) -> &'static str {
         TunErrorCode::RuleSetMissing | TunErrorCode::RuntimeMissing => {
             "随包的运行时或规则缺失，安装包不完整。"
         }
-        TunErrorCode::TunStartFailed => "隧道没有启动成功。",
+        TunErrorCode::TunStartFailed => {
+            "隧道没有启动成功：内核未就绪，或后台组件启动较慢 / 被另一个应用占用。"
+        }
         TunErrorCode::Internal => "后台助手返回了意外的结果。",
     }
 }
@@ -1947,12 +1966,16 @@ fn hint_for(code: TunErrorCode) -> &'static str {
         TunErrorCode::Timeout | TunErrorCode::TransportError | TunErrorCode::Internal => {
             "先重试一次；反复出现就重启应用再连。"
         }
-        // 内核起来又退出：这一类里节点是合理嫌疑。
+        // 内核没起来 / 没就绪：可能是内核自己失败（节点是合理嫌疑），也可能是
+        // 后台组件启动较慢，或被另一个应用（主客户端）的启动占着适配器锁——
+        // 后者重试即可，换节点没用。所以先重试，反复失败再换节点。
         //
         // 整个 match **故意不写 `_`**：`TunErrorCode` 没有 `non_exhaustive`，列全之后
         // 「还剩哪些码没归宿」就是编译期的事实，不是注释里的说法；将来共享 crate 加了新码，
         // 这里当场编不过，逼人决定它归哪一类，而不是被默认话术默默接住。
-        TunErrorCode::TunStartFailed => "先重试一次；反复出现就换个节点再试。",
+        TunErrorCode::TunStartFailed => {
+            "先重试一次；后台组件启动较慢或被另一个应用占用时，重试即可。反复失败再换一个节点。"
+        }
     }
 }
 
@@ -2790,7 +2813,7 @@ mod tests {
         assert_eq!(backend.stops.load(Ordering::SeqCst), 0, "没启动就不用停");
     }
 
-    /// 连接还在等就绪时用户点断开：不该干等 15 秒，也不能留下隧道。
+    /// 连接还在等就绪时用户点断开：不该干等整个期限，也不能留下隧道。
     #[tokio::test]
     async fn disconnecting_during_connect_cancels_and_cleans_up() {
         let clash = fake_clash(false);
@@ -3248,8 +3271,12 @@ mod tests {
             assert!(hint.contains("重启应用"), "{code:?} → {hint}");
         }
 
-        // 内核起来又退出：节点是合理嫌疑。
-        assert!(hint_for(TunErrorCode::TunStartFailed).contains("换个节点"));
+        // 内核没起来 / 没就绪：先重试（可能是后台组件被另一个应用占着适配器锁），
+        // 节点只是「反复失败」之后的嫌疑，不能一上来就引导换节点。
+        let hint = hint_for(TunErrorCode::TunStartFailed);
+        assert!(hint.contains("重试"), "先重试：{hint}");
+        assert!(hint.contains("被另一个应用占用"), "要点明锁竞争场景：{hint}");
+        assert!(hint.contains("反复失败再换一个节点"), "{hint}");
     }
 
     // -----------------------------------------------------------------------

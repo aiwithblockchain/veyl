@@ -141,7 +141,7 @@
   路径只写日志，不参与准入；Authenticode 验签代码保留但不参与当前准入。
 - 客户端验服务端：发送任何字节前，用 SCM 查服务 PID，与 `GetNamedPipeServerProcessId` 比对；
   不一致或服务未运行 → 关闭，不发送配置。
-- 超时：连接 5 s、服务端等首帧 5 s、`status` / `stop` 10 s、`start` 30 s。
+- 超时：连接 5 s、服务端等首帧 5 s、`status` / `stop` 10 s、`start` 90 s（含等跨进程 Wintun 适配器锁 ≤90 s 与内核就绪 ≤30 s，见 `docs/contracts/tun-backend.md` §1.3）。
 - `restart` 在 Windows 返回 `unsupported`；helper 更新只能靠重新安装服务。
 
 ### 4.3 配置差异

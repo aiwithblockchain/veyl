@@ -105,7 +105,7 @@ type Profile = {
 
 ### 5.1 pc
 
-- TUN：随包 sing-box 子进程 + 特权通道（macOS helper / Windows LocalSystem 服务）；就绪判定 = 进程存活 + Clash API `GET /version` 200（≤15 秒）。
+- TUN：随包 sing-box 子进程 + 特权通道（macOS helper / Windows LocalSystem 服务）；就绪判定 = 进程存活 + Clash API `GET /version` 200（回包后的探测窗口 macOS ≤15 秒、Windows ≤30 秒）。Windows 的 `start` 回复在服务端已等过跨进程 Wintun 适配器锁与内核就绪（回复预算 90 秒，见 `docs/contracts/tun-backend.md` §1.3）。
 - Proxy：当前用户跑随包内核，设置系统代理；备份原代理与 PAC，断开时还原并校验。
 - 断开：停进程 → 还原 DNS / 路由 / 系统代理 → 校验；进程异常退出转 `failed`，下次启动做残留清理。
 - 节点切换：Clash API `PUT /proxies/<selector>` 热切，不重启；未连接只改本地选择。

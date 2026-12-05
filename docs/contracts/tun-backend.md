@@ -1,6 +1,6 @@
 # 契约：TUN 特权后端
 
-> 契约版本：`1.9.1`
+> 契约版本：`1.10.0`
 > 状态：**已定稿，实现已落地**（2026-11-05 定稿；macOS 已上线，Windows 后端已接入，真机待验收）
 > 定位：`TunBackend` 抽象、请求/回复信封、错误码、快照形状、四条不变式。**只定契约，不含实现。**
 > 上游：[`../tun-privilege-implementation-plan.md`](../tun-privilege-implementation-plan.md)（双平台计划）、[`../tun-privilege.md`](../tun-privilege.md)（macOS 信任模型）、[`../windows-tun.md`](../windows-tun.md)（Windows 设计）、[`../tun-mode.md`](../tun-mode.md)（连接语义与失败处理）
@@ -82,7 +82,7 @@ type TunReply =
 
 **两端可以做到内容同形**：同一组 `method`、同一段配置文本、同一组回复键、同一套错误码。差异只在承载与对端校验方式，见 §6。
 
-### 1.3 超时（两端都有，不可省；**最终值，2026-11-05 定稿**）
+### 1.3 超时（两端都有，不可省；**最终值，2026-11-05 定稿；Windows start 预算 2026-12-05 调整为 90 s**）
 
 两侧都**不得**无限阻塞在 `read` 上。macOS 的 libxpc 调用没有内置超时，Windows 的 `ReadFile` 默认也没有——必须在两端自己实现。
 
@@ -91,20 +91,22 @@ type TunReply =
 | `TUN_CONNECT_TIMEOUT` | 5 s | 客户端等连接建立 | 关闭，报本地错误 `timeout` |
 | `TUN_FIRST_FRAME_TIMEOUT` | 5 s | **服务端**等首帧 | `DisconnectNamedPipe`，不读后续字节，不产生任何进程或写盘 |
 | `TUN_REPLY_DEADLINE_CONTROL` | 10 s | **客户端**等 `status` / `stop` / `restart` 的完整回复 | 关闭，报本地错误 `timeout` |
-| `TUN_REPLY_DEADLINE_START` | macOS `90 s`；Windows `30 s` | **客户端**等 `start` 的完整回复 | 关闭，报本地错误 `timeout`；**但必须先核对 `status`**（见下） |
+| `TUN_REPLY_DEADLINE_START` | macOS `90 s`；Windows `90 s`（2026-12-05 起） | **客户端**等 `start` 的完整回复 | 关闭，报本地错误 `timeout`；**但必须先核对 `status`**（见下；Windows 例外：服务端 late 必回滚，无 reconcile） |
 | `HELPER_PROBE_DEADLINE` | 3 s（仅 macOS） | macOS 连接前预检：客户端等助手对存活探测 `status` 的回复 | 视为通道不可达；launchd job state 仍为 `running` 时按「助手在忙」处理，不修复注册 |
 
 `start` 单独给足时间，不是保守：Windows 首次 `start` 要把 `sing-box.exe`（约 78 MB）与 `wintun.dll` 复制到服务目录，在慢盘、Defender 实时扫描、企业终端的加密盘上都会显著变慢；macOS 首次 `start` 要验整个 `.app` 的签名、读取并哈希随包 `sing-box`（约 173 MB）、必要时写盘再过一次签名校验。2026-11-11 真机实测 macOS 冷启动 `runtime=33018ms`（验签 + 读取 + 哈希 + 写盘）+ `check=3626ms`，30 秒期限必然误报失败。
 
 macOS 的 90 s 是算出来的，不是拍的：33 s（实测最慢 runtime）+ 15 s（`RULES_WAIT_DEADLINE`）+ 25 s（`START_PREPARE_DEADLINE`，含 check）+ IPC 与慢盘余量 ≈ 90 s。改这个值要重新核算这三段。
 
+Windows 的 90 s（2026-12-05 起）对齐 macOS，不再按旧的「纯 spawn」语义给 30 s：`start` 现在包含「等跨进程 Wintun 适配器生命周期锁（最多 90 s；同一产品换实例或另一个产品同时启动时排队，通常秒级）+ 内核就绪（Clash 控制口可应答，≤30 s）」才回包。锁内各段本身有界：check ≤30 s、清理旧设备 ≤10 s、内核就绪 ≤30 s、就绪失败后清适配器 ≤10 s，合计 ≤80 s，90 s 只在对方卡死或崩溃时才用得到。改这个值要和锁预算一起核算。
+
 配套规则：
 
-- **超时后必须核对**：客户端等 `start` 超时后，**不得直接判失败**——先查 `status`（最多 10 秒宽限，每秒一次）：隧道已经在跑就按成功接上（用 status 里的 pid / Clash API / since / DNS 状态），只有确认没起来才报 `timeout`。2026-11-11 真机就是「界面报失败、隧道其实已经起来」：用户看到的结论与事实相反。
+- **超时后必须核对**：客户端等 `start` 超时后，**不得直接判失败**——先查 `status`（最多 10 秒宽限，每秒一次）：隧道已经在跑就按成功接上（用 status 里的 pid / Clash API / since / DNS 状态），只有确认没起来才报 `timeout`。2026-11-11 真机就是「界面报失败、隧道其实已经起来」：用户看到的结论与事实相反。**Windows 例外**：服务端对 `start` 有 `late` 判定，超过 `TUN_REPLY_DEADLINE_START` 才回完的回复**必定回滚**（见下一条），客户端没有可核对的在跑隧道；`WinPipeBackend` 超时即报 `timeout`，不做 `status` reconcile。
 - **超时必须可区分**：调用方拿到的是一条明确的 `timeout`，不是「回复解析失败」这种含混结果（§4.4）。
-- **服务端超时要回滚**：`start` 若在 `TUN_REPLY_DEADLINE_START` 内没能把回复写完（客户端此时已断开），必须停掉已经 spawn 的进程并记 `last_error`。**不得**留下一个客户端不知道存在的 TUN。
+- **服务端超时要回滚**：`start` 若在 `TUN_REPLY_DEADLINE_START` 内没能把回复写完（客户端此时已断开），必须停掉已经 spawn 的进程并记 `last_error`。**不得**留下一个客户端不知道存在的 TUN。Windows 还要求：回滚时按有界等待收尸（≤5 s），并再清一次本产品的 Wintun 适配器（≤10 s），避免「适配器已建、控制口没起来」的内核被强杀后留下带路由的存活孤儿网卡。
 - **超时不重试**：超时后不自动重发。重试由用户点「重试」触发，避免在服务卡死时反复 spawn。**唯一豁免**：§4.4 的注册自愈——当 `start` 没拿到回复、紧随的 `status` 探测也确认通道不可达，且完成**一次**注册修复后，允许重发一次原请求（最多一次、不循环）。这不是业务重试，而是修复基础设施后的首次请求，与 §4.4 的 `helper_unavailable` 判定一致。
-- 这些值都是契约常量，**除 `TUN_REPLY_DEADLINE_START` 与 `HELPER_PROBE_DEADLINE` 外两端同一个数**（`TUN_REPLY_DEADLINE_START`：macOS 90 s / Windows 30 s，Windows 侧另行评估；`HELPER_PROBE_DEADLINE` 只有 macOS 有连接前预检，Windows 无此步骤）。改值只改常量，不改变上面几条规则。
+- 这些值都是契约常量，**除 `HELPER_PROBE_DEADLINE`（仅 macOS）外两端同一个数**。改值只改常量，不改变上面几条规则。
 
 ---
 
@@ -140,7 +142,7 @@ pub trait TunBackend: Send + Sync {
 |---|---|
 | `availability` | 不弹窗、不写盘、不启动进程。macOS 对应 `SMAppService.status()`；Windows 对应 `QueryServiceStatusEx` + `OpenSCManager`。 |
 | `ensure_available` | 已 `Enabled` 时直接返回，不重复触发。用户拒绝 → `tun_denied`；注册/安装失败 → `helper_missing`。**允许反复调用**：`tun-mode.md` §8 要求「下次连接再次请求授权」。 |
-| `start` | 先校验对端与配置（§5），再停旧实例、起新实例，**spawn 成功即返回**——不代表隧道已就绪（就绪由调用方探测出口 IP / 默认路由判定）。绝不因「已在运行」失败。 |
+| `start` | 先校验对端与配置（§5），再停旧实例、起新实例。macOS：**spawn 成功即返回**——不代表隧道已就绪（就绪由调用方探测出口 IP / 默认路由判定）。**Windows 例外**：回包前先等 Clash 控制口可应答（跨进程 Wintun 适配器锁 + 内核就绪，见 §1.3），回复形状不变、调用方仍可自探，属更强保证。绝不因「已在运行」失败。 |
 | `stop` | 现有实例存在则终止并等其退出；不存在也返回 `Ok`。不返回 `not_running`。 |
 | `status` | 不依赖调用方缓存。App 崩溃重启后第一次 `status` 必须能拿回 `pid` 与 `clash_api`（§3.2）。 |
 | `restart` | 无参。回 `{ ok: true }` 后 helper 自行 `exit(75)`，launchd 拉起新映像。**旧 helper 返回 `bad_request`**，调用方据此判定版本并转 `needs_admin_restart`，不重试、不比较版本号。重启会中断当前 TUN——调用前必须先 `stop`。 |
@@ -477,12 +479,12 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 | 8 | 任何 TUN 失败路径都不调用 `proxy.enable()`（B5-04） |
 | 9 | `status` 不做磁盘校验、不遍历目录、不扫进程、不 spawn 进程；以 2s 间隔连续调用 5 分钟，进程数与文件 I/O 无增长（§2.1） |
 | 10 | 服务未运行时，同用户进程先占住 `\\.\pipe\veyl-helper`：App 连接后必须判 `peer_unverified` 并关闭，**该进程收不到任何配置字节**，也拿不到连接成功的回复 |
-| 11 | 客户端等回复超时 → 断开并报 `timeout`：`status` / `stop` 按 10 s、`start` 按 30 s 各测一次；服务端等首帧超时 → 断开，不产生进程、不写盘（§1.3） |
-| 12 | 服务端 `start` 在 `TUN_REPLY_DEADLINE_START`（30 s）内写不完回复时，已 spawn 的 sing-box 被停掉，无孤儿进程（§1.3） |
+| 11 | 客户端等回复超时 → 断开并报 `timeout`：`status` / `stop` 按 10 s、`start` 按 90 s（Windows 2026-12-05 起；macOS 一直 90 s）各测一次；服务端等首帧超时 → 断开，不产生进程、不写盘（§1.3） |
+| 12 | 服务端 `start` 在 `TUN_REPLY_DEADLINE_START`（90 s）内写不完回复时，已 spawn 的 sing-box 被停掉、本产品 Wintun 适配器被清除，无孤儿进程/孤儿网卡（§1.3） |
 | 13 | `restart`：收到 `{ ok: true }` 后 helper 进程以**退出码 75** 退出，launchd 拉起新映像；再次 `status` 的 `helper_build` 与重启前不同 |
 | 14 | 旧 helper 收到 `restart` 返回 `bad_request`；调用方不重试、不崩溃，UI 显示「需要管理员重启」；`status` 的 `helper_build` / `helper_version` 缺失时按 `null` 解析，不报错（§1.1.1、§3.2） |
 
-第 10–12 条与 §1.3 的四个超时常量是**最终值（2026-11-05 定稿）**，实现按此验收；核对时以这两处为准，不要按其他文档里的旧数值。
+第 10–12 条与 §1.3 的四个超时常量是**最终值（2026-11-05 定稿；2026-12-05 调整 Windows `TUN_REPLY_DEADLINE_START` 为 90 s）**，实现按此验收；核对时以这两处为准，不要按其他文档里的旧数值。
 
 ---
 
@@ -499,6 +501,16 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 macOS 侧没有 R1 / R2：XPC 的对端校验由 libxpc 基于连接上的审计令牌完成，不读路径、不依赖磁盘状态；签名有效性由系统在加载时判定。这也是 §6 第 3 项「机制不同」的实际含义——Windows 自己实现的那一侧，把 macOS 由系统兜住的保证接管过来，也就接管了它的边界。
 
 ## 10. 变更记录
+
+### 1.10.0（2026-12-05，Windows start 串行化 Wintun 适配器创建，回复预算对齐 90 s）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §1.3：Windows `TUN_REPLY_DEADLINE_START` 由 `30 s` 改为 `90 s`，与 macOS 对齐。Windows 的 start 不再是「纯 spawn」：回包前要先等跨进程 Wintun 适配器生命周期锁（最多 90 s，通常秒级）+ 内核就绪（Clash 控制口可应答，≤30 s）；锁内各段有界（check ≤30 s、清理设备 ≤10 s、就绪 ≤30 s、失败清理 ≤10 s，合计 ≤80 s） | 语义变更（破坏性） | 2026-12-05 14:10 真机：veyl 与 veyl-cli 两个内核几乎同时启动，Wintun 设备并发创建在驱动 / PnP 安装里卡死 90 秒，期间整机网络不可用；单独创建正常（同日 12:43 验证） |
+| 2 | §2 `start`：Windows 例外——回包前等 Clash 控制口可应答；回复形状不变、调用方仍可自探，属更强保证 | 行为补充 | 同上 |
+| 3 | §1.3「超时后必须核对」：Windows 例外——服务端 late 必回滚，`WinPipeBackend` 不做 `status` reconcile；回滚要求有界收尸（≤5 s）并再清一次本产品 Wintun 适配器（≤10 s），不留带路由的存活孤儿网卡 | 澄清 | 同上 |
+| 4 | §8 第 11 / 12 条的超时数值随 §1.3 改为 90 s；第 12 条补「本产品 Wintun 适配器被清除」 | 验收同步 | 同上 |
+| 5 | 本文件版本升到 `1.10.0` | 元数据 | — |
 
 ### 1.9.1（2026-12-03，本地码补 `helper_unavailable`；Windows TUN 补 IPv6 ULA）
 

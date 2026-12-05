@@ -47,11 +47,15 @@ use super::log::ServiceLog;
 use super::peer;
 use super::scm;
 
-/// 契约 1.0.4 §1.3 的四个最终值。改值只改这里，不要用同一个笼统常量覆盖不同语义。
+/// 契约 §1.3 的四个最终值。改值只改这里，不要用同一个笼统常量覆盖不同语义。
 pub const TUN_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const TUN_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 pub const TUN_REPLY_DEADLINE_CONTROL: Duration = Duration::from_secs(10);
-pub const TUN_REPLY_DEADLINE_START: Duration = Duration::from_secs(30);
+/// `start` 的回复预算。**不再是旧语义的「纯 spawn」**：Windows 的 start 现在
+/// 要等「适配器生命周期锁（最多 90 秒，通常秒级）+ 内核就绪（Clash 控制口
+/// 可应答，≤30 秒）」才回包，与 macOS 的预算对齐到 90 秒。客户端读回复的
+/// 期限与服务端 `late` 判定共用这一个常量，改一处即全覆盖。
+pub const TUN_REPLY_DEADLINE_START: Duration = Duration::from_secs(90);
 
 /// 写请求本身的时限。契约未单列；一帧最大 2 MiB，5 秒足够把它交给管道。
 /// 读回复用上面按请求类型区分的 deadline。
@@ -145,7 +149,7 @@ pub fn call_with_timeout(
     // 启动前抢占管道名，收走配置（含节点凭据）或伪造 ok。
     verify_server(&pipe)?;
 
-    // `start` 可能要在服务侧复制运行时，给 30 秒；status/stop 10 秒。
+    // `start` 要等适配器锁 + 内核就绪才回包，给 90 秒；status/stop 10 秒。
     let reply_deadline = match request {
         Request::Start { .. } => TUN_REPLY_DEADLINE_START,
         _ => TUN_REPLY_DEADLINE_CONTROL,
@@ -291,7 +295,7 @@ fn timed_out(write: bool, budget: Duration) -> io::Error {
 /// 以 overlapped 方式读写的客户端句柄。
 ///
 /// **整条请求 / 整条回复各只有一个 deadline**：`write_deadline` 在构造时定为
-/// now + 5s，`read_deadline` 为 now + 所选常量（status/stop 10s，start 30s）。
+/// now + 5s，`read_deadline` 为 now + 所选常量（status/stop 10s，start 90s）。
 /// 每次分块 I/O 只等剩余时间；服务端慢速滴字节不会把总时长拖过契约上限。
 struct ClientIo {
     handle: HANDLE,
@@ -1005,7 +1009,7 @@ mod tests {
         assert_eq!(TUN_CONNECT_TIMEOUT, Duration::from_secs(5));
         assert_eq!(TUN_FIRST_FRAME_TIMEOUT, Duration::from_secs(5));
         assert_eq!(TUN_REPLY_DEADLINE_CONTROL, Duration::from_secs(10));
-        assert_eq!(TUN_REPLY_DEADLINE_START, Duration::from_secs(30));
+        assert_eq!(TUN_REPLY_DEADLINE_START, Duration::from_secs(90));
     }
 
     #[test]
@@ -1073,6 +1077,6 @@ mod tests {
     fn an_exhausted_deadline_fails_immediately() {
         let error = timed_out(false, TUN_REPLY_DEADLINE_START);
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(error.to_string().contains("30000"), "{error}");
+        assert!(error.to_string().contains("90000"), "{error}");
     }
 }

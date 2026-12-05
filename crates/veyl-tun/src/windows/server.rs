@@ -8,7 +8,8 @@
 //! 另外写一份 pid 记录供崩溃重启后**三重核对**孤儿（pid + 启动时间 + 镜像路径）。
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
@@ -31,6 +32,20 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 清理旧 Wintun 设备后再等它从网卡列表消失的上限。
 const ADAPTER_RELEASE_WAIT: Duration = Duration::from_secs(10);
+
+/// 内核就绪（Clash 控制口可应答 `GET /version`）的等待上限。
+///
+/// 服务端在**持适配器锁**期间等这一步：控制口能应答时 Wintun 设备已经创建
+/// 完成，另一个产品这时启动才不会和本次创建并发（2026-12-05 真机卡死）。
+/// 超时仍无响应按启动失败处理并停掉内核，不能把锁一直占着。
+const KERNEL_READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 就绪探测的轮询间隔。
+const KERNEL_READY_INTERVAL: Duration = Duration::from_millis(200);
+
+/// `sing-box check` 的时限。check 也在适配器生命周期锁内：挂住的 check 会把
+/// 另一个产品的启动挡在锁外，必须给它和内核就绪同一量级的预算。
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Running {
     pid: u32,
@@ -204,6 +219,15 @@ impl Server {
         // 3. 替换语义：先停旧实例，再起新的（契约 §2）。
         self.stop_child();
 
+        // 3.1 跨进程串行化 Wintun 适配器的创建。
+        //
+        // veyl 与 veyl-cli 的服务是同一份实现；两边几乎同时启动隧道时，两个
+        // Wintun 设备创建并发，后者会在驱动 / PnP 安装里卡死 90 秒并拖垮整机
+        // 网络（2026-12-05 真机）。锁从清理旧设备开始，一直持有到内核控制口
+        // 可应答（见 `windows::mutex` 的模块注释）；等锁超时也照常继续——
+        // 串行化是防系统级卡死，不能反过来让连接失败。
+        let _adapter_lifecycle = crate::windows::mutex::lock_adapter_lifecycle(&self.log);
+
         // 旧 Wintun 设备的删除是异步的；不等它释放就起新的，create adapter 必然失败。
         if let Err(message) = self.ensure_adapter_free() {
             return self.fail("tun_start_failed", message);
@@ -277,7 +301,27 @@ impl Server {
             return self.fail("tun_start_failed", "写 pid 记录失败，已停止刚启动的运行时");
         }
 
+        // 6. 等内核就绪（Clash 控制口可应答）才释放适配器锁。
+        //
+        // 控制口能应答时 Wintun 设备已经创建完成：另一个产品这时再启动就不会
+        // 和本次创建并发。内核在等待期间退出（例如 create adapter 失败）按
+        // 启动失败处理；pid 记录先写好，服务在这个窗口里被强杀时下次启动的
+        // `sweep_stale` 仍能认出并收掉这个进程。
         let clash_addr = format!("127.0.0.1:{port}");
+        if let Err(message) = wait_for_kernel_ready(&mut child, &clash_addr, &secret, &self.log) {
+            reap_unregistered_child(&mut child, &self.log);
+            remove_quietly(&self.log, &config_file);
+            remove_quietly(&self.log, &record_path());
+            // 内核可能在控制口就绪前已经建好适配器（甚至装好路由）：强杀之后
+            // 必须按「只动本产品」的同一套判据再清一次，否则会留下一个带路由的
+            // 存活孤儿网卡。此时锁还没释放，另一个产品不会进来创建。
+            if let Err(error) = self.ensure_adapter_free() {
+                self.log
+                    .warn(format!("就绪失败后清理 Wintun 适配器失败：{error}"));
+            }
+            return self.fail("tun_start_failed", message);
+        }
+
         self.log
             .info(format!("sing-box 已启动 pid={pid} clash={clash_addr}"));
         // secret 不进日志（契约 §3.1）。
@@ -539,20 +583,62 @@ fn listable(value: &Value) -> Vec<&str> {
 }
 
 fn sing_box_check(binary: &Path, config: &Path) -> Result<(), String> {
-    let output = Command::new(binary)
+    let mut child = Command::new(binary)
         .arg("check")
         .arg("-c")
         .arg(config)
         // 与 spawn 用同一个工作目录：相对路径解析与 DLL 查找保持一致。
         .current_dir(binary.parent().unwrap_or(Path::new(".")))
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("无法执行运行时：{error}"))?;
-    if output.status.success() {
+
+    // stderr 从起点就由独立线程读走：错误详情的量不大，但绝不能因为管道
+    // 缓冲写满把子进程卡住（check 挂住 = 适配器锁被无限期占着）。
+    let stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut detail = String::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_string(&mut detail);
+        }
+        detail
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < CHECK_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(format!("等待配置校验失败：{error}"));
+            }
+        }
+    };
+    // 进程已退出（或被终止）：管道写端已关闭，读线程必定收尾。
+    let detail = reader.join().unwrap_or_default();
+    let Some(status) = status else {
+        return Err(format!(
+            "配置校验超过 {} 秒没有结束，已终止",
+            CHECK_TIMEOUT.as_secs()
+        ));
+    };
+    if status.success() {
         return Ok(());
     }
     // stderr 里会出现配置路径；契约 §1.1 要求 message 不含路径。
-    let detail = String::from_utf8_lossy(&output.stderr)
+    let detail = detail
         .replace(&config.to_string_lossy().to_string(), "配置")
         .trim()
         .to_string();
@@ -885,6 +971,100 @@ fn port_is_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
+/// 等内核控制口（Clash API）能应答 `GET /version`，或内核在等待期间退出。
+///
+/// 就绪是「Wintun 适配器已经创建完成」的可靠信号：sing-box 1.14.4 的启动
+/// 顺序是 inbound 先于 service，TUN 入站建完适配器之后 Clash API 才开始
+/// 监听；控制口能应答时设备已经在网卡列表里。服务端在**持适配器锁**期间
+/// 等这一步，另一个产品的下一次创建才不会与本次并发（2026-12-05 真机）。
+fn wait_for_kernel_ready(
+    child: &mut Child,
+    clash_addr: &str,
+    secret: &str,
+    log: &ServiceLog,
+) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(format!(
+                    "运行时在内核就绪前退出（退出码 {}）",
+                    status.code().unwrap_or(-1)
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => log.warn(format!("查询运行时状态失败：{error}")),
+        }
+        // 先看期限再做探测：单次探测最坏约 1.7 秒（连接 + 读写超时），放到
+        // 期限之后会把 30 秒拖成 31 秒以上，且对已超时的端点再发一次没有意义。
+        // 最后一轮探测允许跨过期限一点，但不额外发起新一轮。
+        if started.elapsed() >= KERNEL_READY_TIMEOUT {
+            return Err(format!(
+                "内核 {} 秒内没有就绪，已停止本次启动",
+                KERNEL_READY_TIMEOUT.as_secs()
+            ));
+        }
+        if clash_version_responds(clash_addr, secret) {
+            log.info(format!(
+                "内核控制口已就绪 clash={clash_addr} 耗时={}ms",
+                started.elapsed().as_millis()
+            ));
+            return Ok(());
+        }
+        std::thread::sleep(KERNEL_READY_INTERVAL);
+    }
+}
+
+/// 结束一个尚未登记进 `state` 的子进程：先 kill，再按 `STOP_TIMEOUT` 有界
+/// 等待，超时再强杀一次。`stop_child_locked` 管的是已登记实例并负责清 state；
+/// start 中途失败时进程还没进 state，用这个。
+fn reap_unregistered_child(child: &mut Child, log: &ServiceLog) {
+    let pid = child.id();
+    let _ = child.kill();
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                log.warn(format!("sing-box pid={pid} 未在期限内退出，已强制结束"));
+                return;
+            }
+        }
+    }
+}
+
+/// 对 Clash 控制口发一次 `GET /version`，状态行是 `HTTP/1.x 200` 即认为内核可应答。
+///
+/// 只依赖 `std::net`：服务端不引入 HTTP 客户端，这条探测只需要判断
+/// 「端口上有 HTTP 服务并且回了 200」。
+fn clash_version_responds(clash_addr: &str, secret: &str) -> bool {
+    let Ok(target) = clash_addr.parse::<SocketAddr>() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&target, Duration::from_millis(300)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(700)));
+    let request = format!(
+        "GET /version HTTP/1.1\r\nHost: {clash_addr}\r\nAuthorization: Bearer {secret}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    // 只读状态行：`HTTP/1.x 200 ...`。状态行至少 12 字节，读满即可判断。
+    let mut head = [0u8; 12];
+    match stream.read_exact(&mut head) {
+        Ok(()) => &head[..5] == b"HTTP/" && &head[9..12] == b"200",
+        Err(_) => false,
+    }
+}
+
 /// 规则集只认 tag，文件由服务自己从 `%ProgramData%\<安装目录名>\rules\` 取。
 fn rule_index() -> HashMap<String, PathBuf> {
     let directory = crate::windows::program_data_dir().join("rules");
@@ -1041,6 +1221,62 @@ mod tests {
         let cut = truncate(&text, 400);
         assert_eq!(cut.chars().count(), 401);
         assert!(cut.ends_with('…'));
+    }
+
+    /// 控制口能应答 `GET /version` 时探测必须放行；不依赖真实 sing-box。
+    #[test]
+    fn the_clash_probe_accepts_a_200_version_response() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 1024];
+            let _ = stream.read(&mut buffer);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+        });
+        assert!(clash_version_responds(&addr.to_string(), "secret"));
+        server.join().unwrap();
+    }
+
+    /// 内核在就绪前退出（例如 create adapter 失败）：等就绪必须立即失败，
+    /// 不能把持锁方拖满 30 秒，更不能把死进程当成就绪。
+    #[test]
+    fn a_kernel_that_exits_before_ready_fails_the_wait() {
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit 3"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(crate::windows::CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let error = wait_for_kernel_ready(
+            &mut child,
+            "127.0.0.1:9",
+            "secret",
+            &ServiceLog::disabled(),
+        )
+        .expect_err("内核退出后不可能就绪");
+        assert!(error.contains('3'), "{error}");
+    }
+
+    /// 未登记子进程的回收：已退出的进程也要走同一条有界路径并收尸，
+    /// 不能留下僵尸句柄。
+    #[test]
+    fn an_unregistered_child_is_reaped() {
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(crate::windows::CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        reap_unregistered_child(&mut child, &ServiceLog::disabled());
+        assert!(child.try_wait().unwrap().is_some(), "回收后进程必须已经退出");
     }
 
     fn temp_capture(tag: &str) -> (Arc<SingBoxCapture>, PathBuf) {
