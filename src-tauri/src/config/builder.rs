@@ -330,11 +330,11 @@ pub fn build_routed_multi(
         rules.push(json!({ "ip_version": 6, "action": "reject" }));
     }
     rules.extend(plan.route_rules.iter().cloned());
-    // Windows 真机（2026-11-20）：YouTube 页面只用 QUIC 发起，UDP 经节点没有回包，
-    // 浏览器一直等 QUIC 也不回退 TCP，表现是「连上了但视频打不开」。
-    // 拒绝放在分流之后：国内直连规则命中的 QUIC 仍走 direct，只有真正要出海的
-    // QUIC 被拒，浏览器随即改走 TCP。系统代理模式不走 TUN，不受影响。
-    #[cfg(target_os = "windows")]
+    // YouTube 等客户端只发起 QUIC，而 UDP 经节点没有回包时，它们会一直等 QUIC
+    // 也不回退 TCP，表现是「连上了但视频打不开」（Windows 2026-11-20、
+    // Android 2026-12-05 真机同现象）。规则放在分流之后：国内直连规则命中的
+    // QUIC 仍走 direct，只有真正要出海的 QUIC 被拒，客户端随即改走 TCP。
+    // macOS 与 Windows 的 TUN 一视同仁；系统代理模式不走 TUN，不受影响。
     if input.connect_mode.is_tun() {
         rules.push(json!({ "protocol": "quic", "action": "reject" }));
     }
@@ -856,12 +856,9 @@ mod tests {
         let plan_start = if cfg!(target_os = "windows") { 3 } else { 2 };
         assert_eq!(rules[plan_start]["ip_is_private"], true);
 
-        #[cfg(target_os = "windows")]
-        {
-            let last = rules.last().unwrap();
-            assert_eq!(last["protocol"], "quic");
-            assert_eq!(last["action"], "reject", "Windows TUN 必须在分流后拒绝 QUIC");
-        }
+        let last = rules.last().unwrap();
+        assert_eq!(last["protocol"], "quic");
+        assert_eq!(last["action"], "reject", "TUN 必须在分流后拒绝 QUIC");
 
         let sniffers = rules[0]["sniffer"].as_array().unwrap();
         assert!(

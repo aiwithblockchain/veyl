@@ -479,6 +479,42 @@ pub fn inject_scope(runtime: &mut Value, scope: TrafficScope, scope_tag: &str) -
     }
 }
 
+/// 拒绝要出海的 QUIC。节点 UDP 没有回包时，客户端会一直等 QUIC 而不回退 TCP
+/// （Windows 2026-11-20、Android 2026-12-05 真机同现象：连上了但视频打不开）。
+/// 规则放在所有分流之后：国内/内网直连命中的 QUIC 不受影响，只有落到
+/// `final` 为代理的 QUIC 被拒，客户端随即改走 TCP。幂等。
+fn ensure_quic_reject_rule(runtime: &mut Value) {
+    let direct = direct_tag(runtime);
+    let final_tag = runtime
+        .get("route")
+        .and_then(|route| route.get("final"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let Some(final_tag) = final_tag else {
+        return;
+    };
+    // 纯直连配置没有要出海的流量，不拦。
+    if Some(&final_tag) == direct.as_ref() {
+        return;
+    }
+    let Some(route) = runtime.get_mut("route").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let rules = route
+        .entry("rules")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Some(rules) = rules.as_array_mut() else {
+        return;
+    };
+    let exists = rules.iter().any(|rule| {
+        rule.get("protocol").and_then(Value::as_str) == Some("quic")
+            && rule.get("action").and_then(Value::as_str) == Some("reject")
+    });
+    if !exists {
+        rules.push(json!({ "protocol": "quic", "action": "reject" }));
+    }
+}
+
 /// 生成交给宿主的最终配置：丢弃 `experimental`、`log` 固定 warn，
 /// 应用 Smart/Global 注入与节点选择。节点偏好过期时保持模板默认，不阻断连接。
 pub fn runtime_config(
@@ -493,6 +529,7 @@ pub fn runtime_config(
         map.insert("log".into(), json!({"level": "warn"}));
     }
     let _ = inject_scope(&mut runtime, scope, scope_tag);
+    ensure_quic_reject_rule(&mut runtime);
     if let Some(tag) = selected_node {
         let _ = select_node(&mut runtime, tag);
     }
@@ -821,6 +858,49 @@ mod tests {
         let output = runtime_config(&sample(), TrafficScope::Smart, Some("missing"), TAG);
         let value: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(selector_of(&value, "proxy")["default"], "node-a");
+    }
+
+    #[test]
+    fn runtime_config_rejects_proxy_bound_quic() {
+        let output = runtime_config(&scoped(), TrafficScope::Smart, None, TAG);
+        let value: Value = serde_json::from_str(&output).unwrap();
+        let rules = value["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules.last().unwrap()["protocol"], "quic");
+        assert_eq!(rules.last().unwrap()["action"], "reject");
+    }
+
+    #[test]
+    fn runtime_config_keeps_quic_when_everything_is_direct() {
+        let mut config = scoped();
+        config["route"]["final"] = json!("direct");
+        let output = runtime_config(&config, TrafficScope::Smart, None, TAG);
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert!(
+            value["route"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|rule| rule["protocol"] != "quic"),
+            "纯直连配置不拦 QUIC"
+        );
+    }
+
+    #[test]
+    fn runtime_config_does_not_duplicate_the_quic_reject() {
+        let mut config = scoped();
+        config["route"]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"protocol": "quic", "action": "reject"}));
+        let output = runtime_config(&config, TrafficScope::Smart, None, TAG);
+        let value: Value = serde_json::from_str(&output).unwrap();
+        let count = value["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|rule| rule["protocol"] == "quic" && rule["action"] == "reject")
+            .count();
+        assert_eq!(count, 1);
     }
 
     // -----------------------------------------------------------------------

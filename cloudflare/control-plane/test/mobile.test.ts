@@ -645,13 +645,14 @@ describe("GET /v1/mobile/profile", () => {
           update_interval: "7d",
         },
       ],
-      // 顺序：sniff → hijack-dns → 国内 DNS 直连 → 国内直连 → 私网直连。
+      // 顺序：sniff → hijack-dns → 国内 DNS 直连 → 国内直连 → 私网直连 → QUIC 拒绝。
       rules: [
         { action: "sniff", sniffer: ["http", "tls", "quic", "dns"], timeout: "300ms" },
         { protocol: "dns", action: "hijack-dns" },
         { ip_cidr: ["223.5.5.5/32"], action: "route", outbound: "direct" },
         { rule_set: ["geosite-cn", "geoip-cn"], action: "route", outbound: "direct" },
         { ip_is_private: true, action: "route", outbound: "direct" },
+        { protocol: "quic", action: "reject" },
       ],
     });
     // 手机 DNS 常指向 LAN 路由器：DoH 必须走 proxy 从服务端出网。
@@ -678,6 +679,8 @@ describe("GET /v1/mobile/profile", () => {
     // sniff 必须在 hijack-dns 之前：顺序反了 `protocol: "dns"` 永不命中，静默失效。
     const actions = config.route.rules!.map((rule) => rule.action);
     expect(actions.indexOf("sniff")).toBeLessThan(actions.indexOf("hijack-dns"));
+    // QUIC 拒绝必须是最后一条：命中直连的 QUIC 不受影响，只拦要出海的。
+    expect(config.route.rules!.at(-1)).toEqual({ protocol: "quic", action: "reject" });
   });
 
   it("dns.servers 不得显式 detour 到 direct（1.14 启动即 FATAL）", async () => {
