@@ -75,6 +75,9 @@ pub const INBOUND_KEYS: &[&str] = &[
     "stack",
     "strict_route",
     "dns_mode",
+    // Windows 生成器写死本产品自己的 Wintun 适配器名（两个产品必须不同，
+    // 见 `identity::tun_interface_name_windows`）；不放行会把功能本身挡掉。
+    "interface_name",
 ];
 const OUTBOUND_KEYS: &[&str] = &[
     "type",
@@ -674,8 +677,10 @@ mod tests {
             "log": {"level": "info", "timestamp": true},
             "inbounds": [{
                 "type": "tun", "tag": "tun-in",
-                // Windows 生成器会同时给 IPv4 与 IPv6 ULA 两个地址。
+                // Windows 生成器会同时给 IPv4 与 IPv6 ULA 两个地址，并写死
+                // 本产品自己的适配器名。
                 "address": ["172.19.0.1/30", crate::identity::TUN_ADDRESS_WINDOWS6],
+                "interface_name": crate::identity::tun_interface_name_windows(),
                 "stack": "gvisor", "mtu": 9000, "dns_mode": "hijack",
                 "auto_route": true, "route_exclude_address": ["10.0.0.0/8"]
             }],

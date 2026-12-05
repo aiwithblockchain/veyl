@@ -212,7 +212,8 @@ fn inbound(input: &BuildInput) -> Value {
                 "type": "tun",
                 "tag": "tun-in",
                 // 留空 interface_name：macOS 只接受 utunN，写死名字会 `bad tun name`；
-                // Windows 交给 Wintun 自己命名。
+                // Windows 在下面的 cfg 块里写成本产品自己的名字（sing-box 默认的
+                // `tun0` 会与 veyl-cli 的存活隧道撞名，2026-12-05 真机）。
                 "address": [crate::tun::tun_address()],
                 // stack / mtu 两个平台一致，理由见 `tun::TUN_STACK` / `tun::TUN_MTU`。
                 // 不写这两个字段时 macOS 上 TCP 走内核 NAT、握手不完成（2026-11-09 实测）。
@@ -225,6 +226,9 @@ fn inbound(input: &BuildInput) -> Value {
             });
             #[cfg(target_os = "windows")]
             {
+                // 适配器名写死成本产品自己的：sing-box 默认建 `tun0`，会与
+                // veyl-cli 正在使用的隧道撞名（create adapter 报 ALREADY_EXISTS）。
+                inbound["interface_name"] = json!(veyl_tun::identity::tun_interface_name_windows());
                 // 平台差异（`docs/design/platform-runtime/design.md`「Windows TUN」）：
                 // strict_route 用 WFP 挡住 TUN 之外的 DNS/流量泄漏。
                 inbound["strict_route"] = json!(true);
@@ -798,6 +802,13 @@ mod tests {
             tun["inbounds"][0].get("listen_port").is_none(),
             "TUN 没有代理端口"
         );
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            tun["inbounds"][0]["interface_name"],
+            veyl_tun::identity::tun_interface_name_windows(),
+            "Windows 必须写死本产品自己的适配器名，默认 tun0 会与另一个产品撞名"
+        );
+        #[cfg(not(target_os = "windows"))]
         assert!(
             tun["inbounds"][0].get("interface_name").is_none(),
             "interface_name 留空；写死名字在 macOS 上会 bad tun name"
@@ -930,9 +941,10 @@ mod tests {
         assert_eq!(inbound["stack"], crate::tun::TUN_STACK);
         assert_eq!(inbound["mtu"], crate::tun::TUN_MTU);
         assert_eq!(inbound["strict_route"], true);
-        assert!(
-            inbound.get("interface_name").is_none(),
-            "Wintun 自己命名，不写死"
+        assert_eq!(
+            inbound["interface_name"],
+            veyl_tun::identity::tun_interface_name_windows(),
+            "Windows 必须写死本产品自己的适配器名，默认 tun0 会与另一个产品撞名"
         );
 
         // 生成的排除表里不能有覆盖 TUN 地址的段。

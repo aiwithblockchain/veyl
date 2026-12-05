@@ -39,18 +39,24 @@ impl ProbeKernel {
         crate::fsutil::write_json(&config_path, &runtime)
             .map_err(|error| format!("写测速配置失败：{error}"))?;
 
-        let child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .arg("run")
             .arg("-c")
             .arg(&config_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| {
-                let _ = crate::fsutil::remove_file_if_exists(&config_path);
-                format!("启动测速内核失败（{}）：{error}", binary.display())
-            })?;
+            .stderr(Stdio::null());
+        // 测速内核跑在用户会话里：不设 CREATE_NO_WINDOW 会闪一个控制台窗口。
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(veyl_tun::windows::CREATE_NO_WINDOW);
+        }
+        let child = command.spawn().map_err(|error| {
+            let _ = crate::fsutil::remove_file_if_exists(&config_path);
+            format!("启动测速内核失败（{}）：{error}", binary.display())
+        })?;
 
         let addr = format!("127.0.0.1:{clash_port}");
         let mut probe = Self {

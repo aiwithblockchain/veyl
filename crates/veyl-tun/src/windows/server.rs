@@ -191,10 +191,12 @@ impl Server {
         };
         let rules = rule_index();
         let secret = hex::encode(rand::random::<[u8; 24]>());
-        let prepared = match protocol::prepare_config(config, &rules, port, &secret) {
+        let mut prepared = match protocol::prepare_config(config, &rules, port, &secret) {
             Ok(prepared) => prepared,
             Err(error) => return self.fail(error.code, error.message),
         };
+        // 适配器名由服务端按自己的身份定死：客户端值不可信（见 `force_interface_name`）。
+        force_interface_name(&mut prepared);
         if let Some(message) = self_excluded(&prepared) {
             return self.fail(protocol::ERR_CONFIG_FORBIDDEN, message);
         }
@@ -352,20 +354,44 @@ impl Server {
         Response::ok(snapshot)
     }
 
-    /// 清掉上一个 sing-box 留下的 Wintun 设备，再等它从网卡列表消失。
+    /// 清掉上一次 sing-box 留下的 Wintun 设备，再等它从网卡列表消失。
     ///
     /// **不能只看 `adapter_present`**：半删除状态的设备已经不在网卡列表里，
     /// 但仍占着名字，`WintunCreateAdapter` 会报 ALREADY_EXISTS（2026-11-20 真机）。
-    /// 所以每次启动前都按 `sing-tun` / `sing-box` 标记扫一遍 PnP 设备并移除。
+    ///
+    /// 三步，**只动本产品的死设备**：
+    /// 1. 按 `sing-tun` / `sing-box` 标记移除 phantom（无主）设备；
+    /// 2. 本产品名字的适配器还在时，按「名字 → GUID」只删这一个——它只可能是
+    ///    本产品上次异常退出留下的存活设备。两个产品的 PnP 友好名相同，按名字
+    ///    批量删会误杀另一个产品正在使用的隧道（2026-12-05 真机：veyl-cli 的
+    ///    服务启动时删掉了 veyl 正在使用的 tun0，两个内核先后退出）；
+    /// 3. 等它从网卡列表消失。
     fn ensure_adapter_free(&self) -> Result<(), String> {
-        let name = crate::windows::wintun::ADAPTER_NAME;
+        let name = crate::windows::wintun::adapter_name();
         match crate::windows::wintun::remove_adapter() {
-            Ok(true) => self
-                .log
-                .info("已移除上一次留下的 sing-tun Wintun 设备（含 phantom）"),
+            Ok(true) => self.log.info("已移除幽灵状态的 Wintun 设备"),
             Ok(false) => {}
             // 还有残留却没删掉：继续 start 只会让 sing-box 再报一次难懂的适配器错误。
-            Err(error) => return Err(format!("清理旧的 Wintun 设备失败：{error}")),
+            Err(error) => return Err(format!("清理幽灵状态的 Wintun 设备失败：{error}")),
+        }
+
+        if crate::windows::wintun::adapter_present(name) {
+            match crate::windows::wintun::adapter_guid_by_name(name) {
+                Some(guid) => match crate::windows::wintun::remove_adapter_by_instance_id(&guid) {
+                    Ok(true) => self
+                        .log
+                        .info(format!("已移除本产品上次遗留的 Wintun 适配器 {name}（{guid}）")),
+                    Ok(false) => self.log.warn(format!(
+                        "Wintun 适配器 {name} 还在，但按 GUID {guid} 没找到对应设备"
+                    )),
+                    Err(error) => {
+                        return Err(format!("移除本产品遗留的 Wintun 适配器失败：{error}"))
+                    }
+                },
+                None => self.log.warn(format!(
+                    "Wintun 适配器 {name} 在网卡列表里，但取不到它的 GUID，改为等待它消失"
+                )),
+            }
         }
 
         if !crate::windows::wintun::adapter_present(name) {
@@ -440,6 +466,30 @@ impl Server {
                 message: message.to_string(),
                 at,
             });
+        }
+    }
+}
+
+/// 把 tun 入站的 `interface_name` 强制覆盖成本产品自己的适配器名。
+///
+/// 与 `force_clash_api` 同一思路：特权配置里由服务端决定的字段不能采信客户端。
+/// 两个产品的 sing-box PnP 友好名相同，适配器名一旦撞上另一个产品的存活隧道，
+/// create adapter 会报 ALREADY_EXISTS、清理时还可能误删（2026-12-05 真机）；
+/// 旧客户端不带这个键时还会回落到 sing-box 默认的 `tun0`，同样会撞。
+fn force_interface_name(config: &mut Value) {
+    let Some(inbounds) = config.get_mut("inbounds").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for inbound in inbounds {
+        // `require_tun_only` 已经拦过其它类型；这里只挑 tun，防御性写法。
+        if inbound.get("type").and_then(Value::as_str) != Some("tun") {
+            continue;
+        }
+        if let Some(map) = inbound.as_object_mut() {
+            map.insert(
+                "interface_name".into(),
+                Value::String(crate::windows::wintun::adapter_name().into()),
+            );
         }
     }
 }
@@ -963,6 +1013,26 @@ mod tests {
     fn a_config_without_excludes_or_addresses_is_not_this_checks_business() {
         assert_eq!(self_excluded(&json!({"inbounds": [{"type": "tun"}]})), None);
         assert_eq!(self_excluded(&json!({})), None);
+    }
+
+    /// 客户端送来别的适配器名（或旧客户端根本不传）时，服务端必须按自己的
+    /// 身份覆盖：名字撞上另一个产品的存活隧道会让 create adapter 报
+    /// ALREADY_EXISTS，清理时还可能误删（2026-12-05 真机）。
+    #[test]
+    fn the_tun_interface_name_is_forced_to_the_services_own_adapter() {
+        let mut config = json!({
+            "inbounds": [
+                {"type": "tun", "tag": "tun-in", "interface_name": "tun0"},
+                {"type": "tun", "tag": "tun-in-2"}
+            ]
+        });
+        force_interface_name(&mut config);
+        let expected = crate::windows::wintun::adapter_name();
+        assert_eq!(config["inbounds"][0]["interface_name"], expected);
+        assert_eq!(
+            config["inbounds"][1]["interface_name"], expected,
+            "旧客户端不传该键时也必须补上，否则回落到默认的 tun0"
+        );
     }
 
     #[test]

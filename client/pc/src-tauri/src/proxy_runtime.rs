@@ -122,20 +122,28 @@ impl RuntimeProcess for ProxyRuntime {
             .try_clone()
             .map_err(|error| format!("复制代理日志句柄失败：{error}"))?;
 
-        let child = Command::new(&self.binary)
+        let mut command = Command::new(&self.binary);
+        command
             .arg("run")
             .arg("-c")
             .arg(&config_path)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
-            .stderr(Stdio::from(log_err))
-            .spawn()
-            .map_err(|error| {
-                format!(
-                    "启动随包内核失败（{}）：{error}",
-                    self.binary.display()
-                )
-            })?;
+            .stderr(Stdio::from(log_err));
+        // 代理运行时以当前用户身份在会话里跑：不传 CREATE_NO_WINDOW 时每次
+        // 启动都会弹一个控制台窗口（Tauri 是 windows 子系统进程，拉起控制台
+        // 程序必须显式隐藏；服务里那份 spawn 已经传了同样的标志）。
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(veyl_tun::windows::CREATE_NO_WINDOW);
+        }
+        let child = command.spawn().map_err(|error| {
+            format!(
+                "启动随包内核失败（{}）：{error}",
+                self.binary.display()
+            )
+        })?;
         let pid = child.id();
 
         let meta = RuntimeMeta {

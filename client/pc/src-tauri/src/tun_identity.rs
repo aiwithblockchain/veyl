@@ -28,6 +28,8 @@ pub fn build() -> Identity {
         trust_root: "/Library/Application Support/veyl-cli",
         tun_address_macos: crate::platform::TUN_ADDRESS_MACOS,
         tun_address_windows: crate::platform::TUN_ADDRESS_WINDOWS,
+        // 与主客户端的 `veyl-tun` 不同：两边同时连 TUN 时不抢同一个 Wintun 适配器。
+        tun_interface_name_windows: "veyl-cli-tun",
         runtime_sha256: env!("VEYL_RUNTIME_SHA256"),
         rules_archive_sha256: env!("VEYL_RULES_ARCHIVE_SHA256"),
         wintun_sha256: env!("VEYL_WINTUN_SHA256"),
@@ -70,5 +72,7 @@ mod tests {
         assert_eq!(id.data_dir_name, ".veyl-cli");
         assert_eq!(id.dns_forwarder_ip, "127.0.0.2");
         assert_eq!(id.bundle_identifier, "io.github.aiwithblockchain.veyl.cli");
+        // 与主客户端的 `veyl-tun` 错开：两边同时连 TUN 时不撞同一个适配器。
+        assert_eq!(id.tun_interface_name_windows, "veyl-cli-tun");
     }
 }
