@@ -1033,6 +1033,14 @@ button:disabled {
   gap: var(--space-4);
 }
 
+/* 导入页常驻范围说明：第三方订阅不解析，用状态色强调，不做成错误条。 */
+.import-hint {
+  margin: -8px 0 0;
+  color: var(--amber);
+  font-size: var(--text-label-sm);
+  line-height: 1.5;
+}
+
 .import-form {
   display: flex;
   flex-direction: column;

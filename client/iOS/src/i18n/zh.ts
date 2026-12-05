@@ -125,6 +125,7 @@ export const zh = {
   importSheet: {
     title: "导入配置",
     body: "粘贴主客户端给出的订阅链接。链接里带令牌，导入后只保存在本机的密钥里。",
+    veylOnly: "仅支持 Veyl 订阅链接",
     label: "订阅链接",
     // 链接里的 veyl 是协议凭据用户名，不是品牌名，不能改成 veyl-cli。
     placeholder: "https://veyl:…@主机/v1/mobile/profile",

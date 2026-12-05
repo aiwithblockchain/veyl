@@ -100,6 +100,7 @@ export function ImportDialog({ onClose, onImported, importUrl }: Props) {
       >
         <div ref={contentRef} className="fullscreen__content">
           <p className="screen__body">{zh.importSheet.body}</p>
+          <p className="import-hint">{zh.importSheet.veylOnly}</p>
 
           {error ? <ErrorNote error={error} /> : null}
 
