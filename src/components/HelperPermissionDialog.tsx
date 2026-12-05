@@ -15,6 +15,8 @@ interface Props {
   onInstalled?: () => void;
   /** AI 工具发起的引导：用户在等它自己继续，界面不得重试或取消。 */
   toolOrigin?: boolean;
+  /** Windows 服务过期（二进制旧 / 客户端哈希钉住失配）：文案与主按钮改成「更新并连接」。 */
+  updateMode?: boolean;
   /** 系统设置打开成功后的处理；默认回落 onClose。 */
   onHandoff?: () => void;
   /** 用户动作来源：就绪后自动继续一次（App 负责关闭弹层并重试原动作）。 */
@@ -39,6 +41,7 @@ export function HelperPermissionDialog({
   onOpenSettings,
   onInstalled,
   toolOrigin = false,
+  updateMode = false,
   onHandoff,
   onReady,
 }: Props) {
@@ -254,7 +257,11 @@ export function HelperPermissionDialog({
       >
         <header className="modal__head">
           <h2 id="helper-permission-title" className="modal__title">
-            {isWindows ? t("helper.win.title") : t("helper.title")}
+            {isWindows
+              ? updateMode
+                ? t("helper.win.updateTitle")
+                : t("helper.win.title")
+              : t("helper.title")}
           </h2>
           <button
             type="button"
@@ -267,7 +274,11 @@ export function HelperPermissionDialog({
           </button>
         </header>
         <p className="confirm__text">
-          {isWindows ? t("helper.win.body") : t("helper.body.tool")}
+          {isWindows
+            ? updateMode
+              ? t("helper.win.updateBody")
+              : t("helper.win.body")
+            : t("helper.body.tool")}
         </p>
         {timedOut ? (
           <p className="confirm__text" role="status">
@@ -295,8 +306,12 @@ export function HelperPermissionDialog({
           >
             {isWindows
               ? busy
-                ? t("helper.win.installing")
-                : t("helper.win.install")
+                ? updateMode
+                  ? t("helper.win.updating")
+                  : t("helper.win.installing")
+                : updateMode
+                  ? t("helper.win.updateAndConnect")
+                  : t("helper.win.install")
               : t("helper.openSettings")}
           </button>
         </div>

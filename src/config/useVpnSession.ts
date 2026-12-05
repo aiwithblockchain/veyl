@@ -3,10 +3,12 @@ import type {
   AgentBridge,
   ConfigCreateInput,
   NodeAttachInput,
+  OsPlatform,
   TunHelperInfo,
   TunHelperReadiness,
 } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
+import { cachedPlatform, rememberPlatform } from "../agent/platform";
 import { errorText } from "../i18n/errorText";
 import { t as translate } from "../i18n";
 import { AGENT_EVENTS } from "../agent/protocol";
@@ -36,6 +38,8 @@ export interface ActionResult {
   stopped?: boolean;
   /** 后端 `details.reason`；界面需要按原因分支时用，不解析 message。 */
   reason?: string;
+  /** 后台组件就绪结论（`helper_requires_approval` 时）：界面据此选「安装」或「更新」文案。 */
+  readiness?: TunHelperReadiness;
 }
 
 export interface ProbeResult {
@@ -168,16 +172,60 @@ function isMissingCommand(error: unknown): boolean {
   return /unknown command/i.test(message) || /command\s+\S+\s+not\s+found/i.test(message);
 }
 
-/** 连接「全部流量」会先换后台组件；旧组件需要一次管理员授权。 */
-async function helperNeedsAdmin(bridge: AgentBridge): Promise<boolean> {
+/** Windows：已安装的服务是否过期（二进制旧或客户端哈希钉住失配）。 */
+async function serviceUpdateRequired(bridge: AgentBridge): Promise<boolean> {
   try {
-    const info = await bridge.tunHelperInfo();
-    // 文件校验失败只能重装，授权帮不上忙，不要许诺一个不会出现的弹窗。
-    return info.needsAdminRestart && info.state !== "file_invalid";
+    const status = await bridge.tunServiceStatus();
+    return status.installed && status.stale;
   } catch {
-    // 旧后端没有这条命令：按不需要授权处理，连接照旧。
+    // 旧 Host 没有这条命令：按「不确定」放行，由真实连接报错。
     return false;
   }
+}
+
+/**
+ * 连接「全部流量」前的后台组件预检。
+ *
+ * - `updateRequired`：服务过期（二进制旧 / 客户端哈希钉住失配）。服务端会
+ *   直接断开哈希不符的客户端，拿旧服务去连必然失败——**不发起连接**，转成
+ *   既有的「更新组件」引导（提权重装服务后自动重连）。
+ * - `needsAdmin`：只决定遮罩文案（系统即将弹一次授权），不影响连接。
+ *
+ * 新 Host 的 `readiness` 是唯一结论；旧 Host 缺该字段时按平台回落：
+ * Windows 查服务三态，与 `helperAwaitingApproval` 同源。
+ */
+async function helperPreflight(
+  bridge: AgentBridge,
+): Promise<{ needsAdmin: boolean; updateRequired: boolean }> {
+  let info: TunHelperInfo | null = null;
+  try {
+    info = await bridge.tunHelperInfo();
+  } catch {
+    info = null;
+  }
+  // 文件校验失败只能重装，授权帮不上忙，不要许诺一个不会出现的弹窗。
+  const needsAdmin =
+    info !== null && info.needsAdminRestart && info.state !== "file_invalid";
+  if (info?.readiness === "update") {
+    return { needsAdmin, updateRequired: true };
+  }
+  if (info?.readiness !== undefined) {
+    return { needsAdmin, updateRequired: false };
+  }
+  let platform: OsPlatform | null = cachedPlatform(bridge) ?? null;
+  if (platform === null) {
+    try {
+      platform = await bridge.osPlatform();
+      rememberPlatform(bridge, platform);
+    } catch {
+      // 取不到平台（旧 Host 没有这条命令）：按 macOS 的既有判断继续。
+      platform = null;
+    }
+  }
+  if (platform !== "windows") {
+    return { needsAdmin, updateRequired: false };
+  }
+  return { needsAdmin, updateRequired: await serviceUpdateRequired(bridge) };
 }
 
 /** 没有更细的 reason 时，权限类错误码按「这次没授权」处理。 */
@@ -827,14 +875,27 @@ export function useVpnSession(
         return { ok: true };
       }
 
-      // 接管全部流量先换后台组件；旧组件会弹一次管理员授权。
-      // 这一步只决定文案，不影响「已经在连接」这件事。
+      // 接管全部流量先查后台组件：服务过期（含客户端哈希钉住失配）时
+      // 不发起连接，直接进入既有的「更新组件」引导（提权重装后自动重连）。
+      // 旧组件需要一次管理员授权时只决定遮罩文案，不影响连接本身。
       let needsAdmin = false;
       if (willCheckHelper) {
-        needsAdmin = await helperNeedsAdmin(bridge);
+        const preflight = await helperPreflight(bridge);
         // 查询期间被取消：不发起连接，状态由 stop() 负责收尾。
         if (stale()) return { ok: true };
         setCheckingHelper(false);
+        if (preflight.updateRequired) {
+          uiLog(
+            "debug",
+            "connect preflight: helper update required, skip runtimeStart",
+            "tun-service",
+          );
+          // 什么都没连：把点按后的「连接中」收回到空闲，交给界面弹引导。
+          setConnection((current) => (current === "starting" ? "idle" : current));
+          setStartingConfigId(null);
+          return { ok: false, reason: "helper_requires_approval", readiness: "update" };
+        }
+        needsAdmin = preflight.needsAdmin;
       }
       if (needsAdmin) {
         setPreparingHelper(true);
@@ -879,6 +940,22 @@ export function useVpnSession(
       const reason = actionReason(err);
       // 后端把这代 start 作废（断开 / 换配置抢先）：静默收尾，不弹错误。
       if (reason === "cancelled") return { ok: true };
+      // Windows 服务端拒绝哈希不符的客户端时直接断开、不回包：客户端只能看到
+      // 管道中断（tun_start_failed / timeout）。失败后重查服务状态，过期就转成
+      // 更新引导——这是「哈希拒绝」到可操作提示的映射，不让用户对着通用错误重试。
+      if (
+        willCheckHelper &&
+        (reason === "tun_start_failed" || reason === "timeout") &&
+        (await serviceUpdateRequired(bridge))
+      ) {
+        if (stale()) return { ok: true };
+        uiLog(
+          "debug",
+          "connect failure: helper stale, route to update guide",
+          "tun-service",
+        );
+        return { ok: false, reason: "helper_requires_approval", readiness: "update" };
+      }
       // helper_missing 原本只给一行错误；只有注册确实在等批准时才切成引导路径。
       if (reason === "helper_missing" && (await helperAwaitingApproval(bridge))) {
         if (stale()) return { ok: true };

@@ -254,21 +254,29 @@ fn file_sha256_hex(path: &Path) -> std::io::Result<String> {
     file_sha256(path).map(|digest| hex::encode(digest))
 }
 
+/// 钉住文本与当前客户端哈希是否构成 stale（纯函数，便于单测）。
+///
+/// 读取失败（文件缺失 / 权限 / IO）由调用方传 `None`；解析失败、任一侧缺失
+/// 都按 stale 处理——与 `client_pin_matches` 的约定一致：**「不确定」不能静默
+/// 当成「一致」**，否则服务端持续拒绝客户端时界面永远不提示更新。
+fn client_pin_stale(pin_text: Option<&str>, actual: Option<&str>) -> bool {
+    let pinned = pin_text.and_then(parse_client_pin);
+    !client_pin_matches(pinned.as_deref(), actual)
+}
+
 /// 客户端钉住是否过期（`docs/design/platform-runtime/design.md`「Windows TUN」）：
-/// `state/client.sha256` 缺失/格式错，或与当前客户端镜像的 SHA-256 不同。
+/// `state/client.sha256` 缺失/不可读/格式错，或与当前客户端镜像的 SHA-256 不同。
 ///
 /// 这个命令由非提权 App 调用；`state` 目录对 Users 只读，读取应成功。
 #[cfg(target_os = "windows")]
 fn client_pin_is_stale() -> bool {
-    let pin = std::fs::read_to_string(
+    let pin_text = std::fs::read_to_string(
         veyl_tun::windows::program_data_dir()
             .join("state")
             .join("client.sha256"),
     )
-    .ok()
-    .and_then(|text| parse_client_pin(&text));
-    let actual = current_client_hash();
-    !client_pin_matches(pin.as_deref(), actual)
+    .ok();
+    client_pin_stale(pin_text.as_deref(), current_client_hash())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -352,9 +360,14 @@ pub fn tun_service_status() -> Result<Value, Value> {
     match service_state() {
         Ok((installed, running)) => {
             // stale = 服务二进制与随包 sidecar 不同，或客户端哈希钉住过期。
-            let stale = installed && (installed_binary_is_stale() || client_pin_is_stale());
+            // 两者分开算再 OR：日志要能区分「旧 exe」与「pin 失配」，
+            // 后者正是服务端拒绝客户端（哈希不符）时界面必须引导更新的原因。
+            let binary_stale = installed_binary_is_stale();
+            let pin_stale = client_pin_is_stale();
+            let stale = installed && (binary_stale || pin_stale);
             log::debug!(
-                "tun_service_status: installed={installed} running={running} stale={stale}"
+                "tun_service_status: installed={installed} running={running} stale={stale} \
+                 binary_stale={binary_stale} pin_stale={pin_stale}"
             );
             Ok(json!({
                 "installed": installed,
@@ -672,5 +685,28 @@ mod tests {
         assert!(!client_pin_matches(None, Some(&hash)));
         assert!(!client_pin_matches(Some(&hash), None));
         assert!(!client_pin_matches(Some(&hash), Some(&"cd".repeat(32))));
+    }
+
+    /// `tun_service_status.stale` 的 pin 半边：只有「合法钉住且与当前客户端
+    /// 哈希一致」才不是 stale。`client.sha256` 缺失 / 不可读（调用方传 None）、
+    /// 格式错、当前 exe 哈希取不到（actual=None）一律按 stale——「不确定」不能
+    /// 静默当成「一致」，否则服务端拒绝客户端时界面永远不会引导更新。
+    #[test]
+    fn client_pin_staleness_covers_mismatch_and_unreadable_pin() {
+        let hash = "ab".repeat(32);
+        let pinned = format!("v1 {hash}\n");
+        assert!(!client_pin_stale(Some(&pinned), Some(&hash)));
+        assert!(!client_pin_stale(Some(&pinned), Some(&hash.to_uppercase())));
+        // pin 失配：服务端会拒绝当前客户端，必须 stale。
+        assert!(client_pin_stale(Some(&format!("v1 {}\n", "cd".repeat(32))), Some(&hash)));
+        // client.sha256 缺失或读取失败：read_to_string 失败 → None。
+        assert!(client_pin_stale(None, Some(&hash)));
+        // 文件在但格式错（含被截断、多行）。
+        assert!(client_pin_stale(Some("garbage"), Some(&hash)));
+        assert!(client_pin_stale(Some(&format!("v1 {hash}\nv1 {hash}\n")), Some(&hash)));
+        // 当前客户端镜像哈希取不到：无法确认一致，按 stale。
+        assert!(client_pin_stale(Some(&pinned), None));
+        // 两侧都缺：stale。
+        assert!(client_pin_stale(None, None));
     }
 }

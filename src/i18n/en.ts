@@ -917,6 +917,11 @@ export const en: Record<MessageKey, string> = {
   "helper.win.body":
     "Tun mode relies on Veyl's background service. Windows will ask for administrator permission once during installation.",
   "helper.win.install": "Install as administrator",
+  "helper.win.updateTitle": "Background service update required",
+  "helper.win.updateBody":
+    "The background service is out of date (or doesn't match this copy of Veyl). Windows will ask for administrator permission once to update it, then the connection continues automatically.",
+  "helper.win.updateAndConnect": "Update and connect",
+  "helper.win.updating": "Updating…",
   "helper.win.update": "Update",
   "helper.win.installing": "Installing…",
   "helper.win.cancelled": "Cancelled — you can try again.",
