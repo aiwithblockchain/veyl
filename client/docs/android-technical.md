@@ -186,6 +186,8 @@ SpeedSnapshot { profileId?, updatedAt?, results: [...], fromCache? }
 > `tunnelStart` 的字段名以共享核心 `MobileTunnelHost` 的 payload 为准：`config` / `profileId` / `statusChannel` / `speedChannel`（不是 `configJson`）。`updatedAt` 必须是**带毫秒**的 ISO-8601 UTC（例如 `2026-12-03T00:00:00.123Z`）；Rust 用它丢弃迟到事件，秒级精度会在同一秒内误丢。
 
 - `tunnelStart` **必须在 libbox 真正 ready 之后才返回 Ok**；Rust 以返回值判定 connected。
+- **`@Command` 方法在主线程执行**：阻塞实现（如 `speedTest` 的 urlTest 等待）必须切到后台线程，
+  完成后回主线程 `resolve/reject`；否则命令期间 WebView 无法重绘，按钮状态与排队点击都会失真。
 - `state` 五态：`idle / connecting / connected / disconnecting / failed`。
 - `substate` 仅 `connecting` 时出现：`requesting_permission`、`starting_service`。共享核心的 `TunnelSubstate` 需新增 `StartingService`（对 iOS 是加法，不影响现有序列化）。
 - 传输层错误码用小写 wire 码：`start_failed / stop_failed / unsupported / invalid_state / switch_failed / secret_failed`。**状态里的 `error.code` 有两个来源**：Rust 状态机产生的是小写 wire 码；Kotlin 宿主上报的授权 / 撤销 / 超时等是 UPPER_SNAKE（`VPN_PERMISSION_DENIED`、`VPN_REVOKED`、`TUNNEL_START_TIMEOUT`…）。例外：宿主返回 `VPN_PERMISSION_DENIED` 时，Rust 映射为 `TunnelError::PermissionDenied` 并以同一 UPPER_SNAKE 码透传（其余 Rust 自产码仍小写）。UI 依据 `state` 与 `message/hint` 展示，**不得按 code 字符串硬编码匹配**（同 `client/iOS/docs/tunnel-contract.md`）。

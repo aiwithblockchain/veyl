@@ -188,7 +188,7 @@ client/Android/
 `gen/android` 入库策略：生成物提交；插件源码在 `plugins/veyl-tunnel/android/`，service /
 权限由插件 `build.rs` 用 `tauri_plugin::mobile::update_android_manifest` 注入。
 
-`gen/android` 里有五处手工改动，重新 `tauri android init` 前必须备份重放：
+`gen/android` 里有六处手工改动，重新 `tauri android init` 前必须备份重放：
 
 1. 根 `build.gradle.kts` 的 `allprojects { repositories { flatDir { dirs(...plugins/veyl-tunnel/android/libs) } } }`
    ——插件模块声明了 `flatDir`，但 libbox AAR 的解析发生在 app 上下文；
@@ -202,5 +202,8 @@ client/Android/
    运行期会把含节点凭据的配置明文快照写到 `filesDir/configuration.json`，关掉 Auto Backup
    防止它被系统备份带走（Kotlin 在终止路径上也会删除该文件）。只挡云备份：Android 12+ 的
    D2D 迁移在部分 OEM 机型上无法从 manifest 关闭（官方文档明确）。
+6. `app/src/main/AndroidManifest.xml` 的活动 `android:screenOrientation="portrait"` 与
+   `<application>` 下的 `android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY`——
+   App 只做竖屏；后者保留 targetSdk 36+ 在大屏（≥600dp）上的竖屏限制。
 
 A0 遗留问题与去向见 `client/docs/android-technical.md` §14.2。

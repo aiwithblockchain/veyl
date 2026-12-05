@@ -18,11 +18,7 @@ export function TopBar({
   onOpenSettings,
 }: Props) {
   const page = onBack !== undefined;
-  const name = loading
-    ? ""
-    : configName?.trim()
-      ? configName
-      : zh.home.configFallback;
+  const name = loading ? "" : (configName?.trim() ?? "");
   const configLabel = name ? zh.home.configAria(name) : zh.home.configEmptyAria;
 
   return (
@@ -51,12 +47,12 @@ export function TopBar({
             onClick={onOpenConfig}
           >
             <span className="topbar__brand">{zh.appName}</span>
-            <span className="topbar__subtitle">{name}</span>
+            {name ? <span className="topbar__subtitle">{name}</span> : null}
           </button>
         ) : (
           <div className="topbar__titles">
             <span className="topbar__brand">{zh.appName}</span>
-            <span className="topbar__subtitle">{name}</span>
+            {name ? <span className="topbar__subtitle">{name}</span> : null}
           </div>
         )}
       </div>

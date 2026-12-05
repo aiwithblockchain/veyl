@@ -2,12 +2,14 @@ package xyz.dessage.veyl.tunnel
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.ActivityCallback
@@ -57,6 +59,18 @@ class SpeedSnapshotArgs {
 
 @TauriPlugin
 class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
+    /**
+     * 进程被系统杀掉或覆盖安装后，前台通知可能残留在通知栏（服务已死，没人 cancel）。
+     * 插件加载时隧道若未运行，清掉这条残留；系统 VPN 图标由系统持有，重新连接/断开一次即可回收。
+     */
+    override fun load(webView: WebView) {
+        super.load(webView)
+        if (TunnelRuntime.status.state == ConnectionState.IDLE) {
+            activity.getSystemService(NotificationManager::class.java)
+                ?.cancel(TunnelNotification.NOTIFICATION_ID)
+        }
+    }
+
     companion object {
         private const val TAG = "VeylTunnelPlugin"
         private const val START_AWAIT_MS = 60_000L
@@ -255,20 +269,29 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("参数解析失败：${t.message}", "invalid_argument")
             return
         }
-        val results = try {
-            CommandBridge.speedTest(activity.applicationContext, args.tags)
-        } catch (t: Throwable) {
-            Log.e(TAG, "speedTest failed", t)
-            invoke.reject("urltest_failed: ${t.message}", "urltest_failed")
-            return
-        }
-        if (results == null) {
-            invoke.reject("not_ready: 隧道未运行", "not_ready")
-            return
-        }
-        val result = JSObject()
-        result.put("results", results)
-        invoke.resolve(result)
+        val context = activity.applicationContext
+        // Tauri 的 @Command 跑在主线程，而 urlTest 要阻塞等结果：留在主线程会把 WebView
+        // 冻住，按钮来不及切到「测速中」，排队期间的连点也会在测速结束后依次触发。
+        Thread({
+            val results = try {
+                CommandBridge.speedTest(context, args.tags)
+            } catch (t: Throwable) {
+                Log.e(TAG, "speedTest failed", t)
+                activity.runOnUiThread {
+                    invoke.reject("urltest_failed: ${t.message}", "urltest_failed")
+                }
+                return@Thread
+            }
+            activity.runOnUiThread {
+                if (results == null) {
+                    invoke.reject("not_ready: 隧道未运行", "not_ready")
+                    return@runOnUiThread
+                }
+                val result = JSObject()
+                result.put("results", results)
+                invoke.resolve(result)
+            }
+        }, "veyl-speedtest").start()
     }
 
     @Command
