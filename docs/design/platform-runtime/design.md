@@ -7,7 +7,7 @@
 > `crates/veyl-tun/src/helper/macos/*`、`crates/veyl-tun/src/windows/*`、
 > `scripts/packaging/*`、`scripts/release/*`、`src-tauri/resources/launchd/*`、
 > `src-tauri/windows/installer-hooks.nsh`；
-> 契约：`runtime.md 2.8.0`、`tun-backend.md 1.9.1`、`commands.md 2.118.0`
+> 契约：`runtime.md 2.8.0`、`tun-backend.md 1.11.0`、`commands.md 2.118.0`
 > （§7.8.1、§7.10、§7.37）、`events.md 2.32.0`（§4.17–4.18、§4.29–4.31）。
 
 ## 1. 组件与信任边界

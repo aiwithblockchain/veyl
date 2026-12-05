@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use crate::protocol;
 use crate::windows::ipc::{Request, Response};
 use crate::windows::log::ServiceLog;
-use crate::windows::{process, runtime};
+use crate::windows::{conflict, process, runtime};
 
 /// sing-box 自己的日志。与 `service.log` 分开：它按连接打印，量级完全不同。
 const SING_BOX_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -32,6 +32,12 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 清理旧 Wintun 设备后再等它从网卡列表消失的上限。
 const ADAPTER_RELEASE_WAIT: Duration = Duration::from_secs(10);
+
+/// 接管另一个应用的隧道时，等它的适配器从网卡列表消失的上限。
+///
+/// 契约 §1.3 的锁预算给到 90 秒，原有各段合计 ≤80 秒：接管段（停对方内核
+/// ≤5 秒 + 等适配器释放 ≤2 秒）压在这段余量里，持锁总时长仍 ≤87 秒。
+const TAKEOVER_ADAPTER_WAIT: Duration = Duration::from_secs(2);
 
 /// 内核就绪（Clash 控制口可应答 `GET /version`）的等待上限。
 ///
@@ -261,6 +267,29 @@ impl Server {
             );
         }
 
+        // 5.1 跨产品冲突裁决：两个产品的 TUN 同时承载默认路由时，两个内核都
+        //     健康、系统却整体断网（2026-12 真机）。产品决议：后连者生效，
+        //     任何时刻最多一条隧道。判定是纯函数（见 `windows::conflict`）；
+        //     系统操作（停对方内核、删对方适配器）在这里做。
+        //
+        //     位置在自检（check）与端口确认之后、spawn 之前：本方配置无效时
+        //     不能先把对方的隧道杀掉。取得锁（`owns()`）时对方的启动窗口
+        //     不可能与本次接管并发；等锁超时 / 建锁失败按既有降级路径继续，
+        //     此时串行化不保证（见 `windows::mutex` 的模块注释）。
+        match conflict::decide(crate::windows::wintun::adapter_name(), |name| {
+            crate::windows::wintun::adapter_present(name)
+        }) {
+            conflict::Decision::NoConflict => {}
+            conflict::Decision::TakeOver(other) => {
+                if let Err(reason) = self.take_over_other_tunnel(other) {
+                    // 接管不干净就绝不继续：宁可起不来，也不能双隧道共存。
+                    remove_quietly(&self.log, &config_file);
+                    return self.fail("tun_start_failed", format!("清理失败：{reason}"));
+                }
+                self.log.info("检测到另一个应用的隧道，已自动断开并接管");
+            }
+        }
+
         let mut child = match spawn_sing_box(&binary, &config_file, &self.log, &self.sing_box) {
             Ok(child) => child,
             Err(message) => {
@@ -451,6 +480,81 @@ impl Server {
         } else {
             Err(format!("上一次的虚拟网卡 {name} 还没有释放完，请稍后再试"))
         }
+    }
+
+    /// 接管另一个产品的隧道：停它的 sing-box 内核，再定向删它的适配器。
+    ///
+    /// 只在启动流程里、持有适配器生命周期锁时调用（后连者生效）。任何一步
+    /// 失败都返回原因，由调用方按「清理失败」拒绝本次启动——宁可起不来，
+    /// 也绝不让两个隧道同时承载默认路由。
+    ///
+    /// 被停掉内核的一方由它自己的服务感知（`status` / 看门狗清状态），这里
+    /// 只负责让它**停**；它的适配器是存活设备，删除后可能出现 1168 / 87
+    /// 这类「设备已不存在」的竞态，`wintun::remove_adapter_by_name` 已按
+    /// 已消失容忍。
+    fn take_over_other_tunnel(&self, other: conflict::Product) -> Result<(), String> {
+        let adapter = other.adapter_name();
+
+        // a) 对方的 sing-box 由对方服务拉起（父进程是它的服务镜像名）。只杀
+        //    父子关系对上的；终止前还会在同一个进程句柄上再核对镜像名。
+        let kernels = process::find_child_processes(other.service_image(), conflict::KERNEL_IMAGE)
+            .map_err(|error| format!("查找 {} 的内核失败：{error}", other.display_name()))?;
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        let mut killed = 0usize;
+        for pid in &kernels {
+            // 多个内核共享同一个退出等待预算（契约：有界 ≤5 秒）。
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1));
+            match process::terminate_image(*pid, conflict::KERNEL_IMAGE, remaining) {
+                Ok(true) => killed += 1,
+                Ok(false) => {}
+                Err(reason) => return Err(reason),
+            }
+        }
+        if killed > 0 {
+            self.log.info(format!(
+                "已停止 {} 的内核（{killed} 个）",
+                other.display_name()
+            ));
+        }
+
+        // b) 宿主内核已停：按名字 → GUID 定向删除它的存活适配器。取不到 GUID
+        //    时设备可能正在异步消失，下面的统一等待会兜底；删除本身失败也不
+        //    立刻放弃——内核已停，设备仍可能自己消失。
+        let mut removal_error = None;
+        if crate::windows::wintun::adapter_present(adapter) {
+            match crate::windows::wintun::remove_adapter_by_name(adapter) {
+                Ok(true) => self.log.info(format!(
+                    "已移除 {} 的 Wintun 适配器 {adapter}",
+                    other.display_name()
+                )),
+                Ok(false) => self.log.warn(format!(
+                    "{} 的 Wintun 适配器 {adapter} 在网卡列表里，但没找到可移除的设备，等它释放",
+                    other.display_name()
+                )),
+                Err(error) => {
+                    self.log.warn(format!(
+                        "移除 {} 的 Wintun 适配器失败，等它自行释放：{error}",
+                        other.display_name()
+                    ));
+                    removal_error = Some(error);
+                }
+            }
+        }
+
+        // c) 等网卡列表刷新：适配器不消失说明它的路由可能还挂着，不能继续。
+        if !crate::windows::wintun::wait_until_gone(adapter, TAKEOVER_ADAPTER_WAIT) {
+            let detail = removal_error
+                .map(|error| format!("（移除失败：{error}）"))
+                .unwrap_or_default();
+            return Err(format!(
+                "{} 的 Wintun 适配器 {adapter} 没有在 {} 秒内释放{detail}",
+                other.display_name(),
+                TAKEOVER_ADAPTER_WAIT.as_secs()
+            ));
+        }
+        Ok(())
     }
 
     fn stop_child(&self) {

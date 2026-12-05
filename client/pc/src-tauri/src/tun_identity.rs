@@ -54,6 +54,30 @@ pub fn install() {
 mod tests {
     use super::*;
 
+    /// Windows 跨产品冲突检测把本产品的适配器名 / 服务镜像名硬编码在
+    /// `veyl_tun::windows::conflict`：这里钉住它与自身身份、服务二进制的对应
+    /// 关系。任何一侧单独改名（identity、[[bin]] 或共享 crate）而其余不同步，
+    /// 冲突检测会静默失效、重新变成双隧道。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_windows_conflict_names_follow_this_apps_identity() {
+        use veyl_tun::windows::conflict;
+
+        let id = build();
+        assert_eq!(conflict::CLI_ADAPTER_NAME, id.tun_interface_name_windows);
+
+        let bin_name = "veyl-cli-service";
+        let manifest = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+        )
+        .expect("读取 Cargo.toml");
+        assert!(
+            manifest.contains(&format!("name = \"{bin_name}\"")),
+            "服务二进制名变了：共享 crate 的冲突接管常量必须同步 windows/conflict.rs"
+        );
+        assert_eq!(conflict::CLI_SERVICE_IMAGE, format!("{bin_name}.exe"));
+    }
+
     /// 两套 APP 的身份不能撞：撞了就是抢服务名 / 共用信任根。
     #[test]
     fn identity_is_distinct_from_the_main_client() {

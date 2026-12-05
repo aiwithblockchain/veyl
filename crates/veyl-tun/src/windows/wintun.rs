@@ -29,7 +29,9 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     DI_REMOVEDEVICE_GLOBAL, DN_DRIVER_LOADED, DN_STARTED, GUID_DEVCLASS_NET, HDEVINFO,
     SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SP_DEVINFO_DATA, SP_REMOVEDEVICE_PARAMS,
 };
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_BUFFER_OVERFLOW, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_BUFFER_OVERFLOW, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
     IP_ADAPTER_ADDRESSES_LH,
@@ -329,6 +331,22 @@ unsafe fn query_registry_string(key: HKEY, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..len]))
 }
 
+/// 按连接名定向移除**指定的**网络 PnP 设备，名字 → GUID → 设备。
+///
+/// 跨产品冲突接管专用：后连者先停掉先连者的 sing-box 内核，再调用这里删除它的
+/// 存活适配器。与 [`remove_adapter`] 只清 phantom 不同，这里允许删除 present
+/// 设备——两个产品的 PnP 友好名相同（`sing-tun Tunnel`），只能按连接名 →
+/// GUID 定向删除，绝不能按名字批量删。
+///
+/// 名字取不到 GUID 时返回 `Ok(false)`（设备可能正在异步消失）；调用方仍需等
+/// 它从网卡列表消失后才可继续启动自己的内核。
+pub fn remove_adapter_by_name(name: &str) -> Result<bool, String> {
+    match adapter_guid_by_name(name) {
+        Some(guid) => remove_adapter_by_instance_id(&guid),
+        None => Ok(false),
+    }
+}
+
 /// 移除一个设备：先走类安装器（`DIF_REMOVE`），走不通再直接
 /// `SetupDiRemoveDevice`（非 present / 半删除的设备走不通常规路径）。
 /// 失败返回 Win32 错误码。
@@ -347,9 +365,27 @@ unsafe fn remove_device(set: HDEVINFO, mut info: SP_DEVINFO_DATA) -> Result<(), 
         return Ok(());
     }
     if SetupDiRemoveDevice(set, &mut info) == 0 {
-        return Err(GetLastError());
+        let code = GetLastError();
+        // 设备已经不在（PnP 异步移除、另一个产品同时清理都可能在两步之间把它
+        // 删掉）：按已消失处理，不把竞态报成清理失败。
+        if already_gone(code) {
+            return Ok(());
+        }
+        return Err(code);
     }
     Ok(())
+}
+
+/// `ERROR_NO_SUCH_DEV_NODE`（winerror.h，1168）：设备节点已经不存在。
+/// windows-sys 0.59 的 `Win32_Foundation` 没有这个常量，按契约记录数值。
+const ERROR_NO_SUCH_DEV_NODE: u32 = 1168;
+
+/// Win32 错误码是否表示「设备已经不存在」——清理路径把它当已消失。
+///
+/// 1168 与 `ERROR_INVALID_PARAMETER`(87) 是评审确认过的两种真机返回值：
+/// 设备在我们枚举与删除之间被异步移除时，SetupAPI 会用这两个码报「找不到」。
+fn already_gone(code: u32) -> bool {
+    code == ERROR_NO_SUCH_DEV_NODE || code == ERROR_INVALID_PARAMETER
 }
 
 unsafe fn device_property(set: HDEVINFO, info: &SP_DEVINFO_DATA, property: u32) -> Option<String> {
@@ -384,4 +420,19 @@ unsafe fn wide_eq(ptr: *const u16, expected: &str) -> bool {
         index += 1;
     }
     *ptr.add(index) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 设备在枚举与删除之间被异步移除：1168 / 87 必须按「已消失」处理，
+    /// 其它错误码仍要如实上报（不能把真失败吞成成功）。
+    #[test]
+    fn only_the_documented_errors_mean_the_device_is_already_gone() {
+        assert!(already_gone(1168), "ERROR_NO_SUCH_DEV_NODE");
+        assert!(already_gone(ERROR_INVALID_PARAMETER));
+        assert!(!already_gone(0));
+        assert!(!already_gone(5), "ERROR_ACCESS_DENIED 是真失败");
+    }
 }
