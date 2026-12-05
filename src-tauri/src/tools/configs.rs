@@ -542,8 +542,9 @@ impl Tool for NodeProbeTool {
     }
 
     fn description(&self) -> &str {
-        "测试单个节点连通性：经后台组件真实转发一次请求测延迟（已连接时用当前连接；\
-         未连接时单独起一个临时测速实例）。结果是三态：能连上、连不上、没测成。\
+        "测试指定节点的连通性：经后台组件真实转发一次请求测这个节点，结果只代表这个节点。\
+         已连接时当前连接只提供探测引擎，不代表在测当前连接（未连接时单独起一个临时测速实例）。\
+         结果是三态：能连上、连不上、没测成。\
          节点不可达是正常结果，不算工具错误。\n\
          说「能连上 / 连不上 / 没测成」和毫秒数；没测成时说原因，不要说成连不上。不说 TCP/TLS/握手。\n\
          批量测速只在界面做，不要循环调用本工具模拟批量。"
@@ -983,6 +984,16 @@ impl Tool for NodeImportTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_probe_description_scopes_the_result_to_the_named_node() {
+        use std::sync::Arc;
+
+        let tool = NodeProbeTool::new(Arc::new(crate::tools::services::NotWiredServices));
+        let description = Tool::description(&tool);
+        assert!(description.contains("测试指定节点"));
+        assert!(description.contains("探测引擎"));
+    }
 
     /// 缺字段不推 fact：英文界面不能收到「未命名」这样的中文兜底。
     #[test]

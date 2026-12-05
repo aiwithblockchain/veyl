@@ -57,6 +57,8 @@ export type ReconnectOutcome =
  */
 export interface DiagnosisFacts {
   serverId: string;
+  /** 用户可见的节点名；AI 靠它认准这次诊断的是哪台，不是当前连接。 */
+  nodeName: string;
   region: string;
   /** 建机时刻（ISO 8601）。 */
   createdAt: string;
@@ -88,6 +90,8 @@ export interface DiagnosisContext {
     state: string;
   };
   node: {
+    /** 这次诊断的那台节点（用户选中的节点），可能不是当前连接的节点。 */
+    name: string;
     in_use: boolean;
   };
   connectivity: {
@@ -693,6 +697,7 @@ export function buildContext(
       state: facts.state,
     },
     node: {
+      name: facts.nodeName,
       in_use: facts.nodeInUse,
     },
     connectivity: {

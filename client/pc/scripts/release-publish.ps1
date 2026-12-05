@@ -4,6 +4,11 @@
 #       到 GitHub 点 Publish 后，再跑 -SiteOnly 生成更新清单并改写官网页面。
 #   pwsh client\pc\scripts\release-publish.ps1 -Publish
 #       同上，但 release 直接公开，并立即生成更新清单、改写官网页面（完整一键）。
+#       同一个 tag 已被 macOS 侧先建过（release-dmg.sh 上传了 DMG 与两个
+#       .app.tar.gz）时不用换命令：资产改为追加到已有 release（--clobber，
+#       资产名各平台不重叠），Windows 说明接在已有说明后面。该 release 已公开
+#       时不带 -Publish 会被拒绝——追加资产会让它立刻对外可见。
+#       产物已经打好时用 -SkipBuild -Publish。
 #   pwsh client\pc\scripts\release-publish.ps1 -SiteOnly
 #       已发布后只生成更新清单并改写官网页面（会先确认 release 已不是草稿）。
 #       历史版本（构建早于 updater 签名的 release，没有 .sig 资产）生成清单会失败、
@@ -91,6 +96,9 @@ if (-not $version) { Fail "读取 package.json 版本失败" }
 if ($version -ne $conf.version) { Fail "版本号不一致：package.json $version，tauri.conf.json $($conf.version)" }
 if ($version -ne $cargoVersion) { Fail "版本号不一致：package.json $version，Cargo.toml $cargoVersion" }
 $tag = "veyl-cli-v$version"
+# 更新包统一走官网同域下载端点（Pages Function 代理 GitHub），客户端无需访问 github.com。
+# 换域时同步改 tauri.conf.json 的 updater endpoint 与本行。
+$downloadsBase = "https://veyl.dessage.xyz/dl/veyl"
 
 $packages = Join-Path $repo "build\packages"
 $exeName = "veyl-cli_${version}_x64-setup.exe"
@@ -199,7 +207,7 @@ function Write-UpdateManifest {
     $assetList = Get-ReleaseAssetList
     $signature = Get-ReleaseSignature $sigName $assetList
     $notes = (Get-Content $notesPath -Raw -Encoding utf8).Replace([string][char]0xFEFF, "")
-    $url = "https://github.com/aiwithblockchain/veyl/releases/download/$tag/$exeName"
+    $url = "$downloadsBase/$tag/$exeName"
 
     $platforms = [ordered]@{}
     $platforms."windows-x86_64" = [ordered]@{
@@ -220,7 +228,7 @@ function Write-UpdateManifest {
         $macSignature = Get-ReleaseSignature "$($mac.TarName).sig" $assetList
         $platforms[$mac.Platform] = [ordered]@{
             signature = $macSignature
-            url       = "https://github.com/aiwithblockchain/veyl/releases/download/$tag/$($mac.TarName)"
+            url       = "$downloadsBase/$tag/$($mac.TarName)"
         }
     }
 
@@ -381,26 +389,90 @@ $notes = $notesTemplate -f $version
 Set-Content -Path (Join-Path $packages $notesName) -Value $notes -Encoding utf8
 
 # ── 上传 GitHub Release ─────────────────────────────────────────────────────
-Write-Host "`n[3/4] 创建 GitHub Release（$(if ($Publish) { '直接公开' } else { '草稿' })）"
+# 同一个 tag 可能已经被另一个平台先建过（macOS 侧 release-dmg.sh 先上传 DMG 与
+# 两个 .app.tar.gz，见文件头）：gh release create 此时必然失败，所以先查 tag
+# 在不在，在就改成追加资产。资产名各平台不重叠，--clobber 只让重跑幂等。
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Fail "缺少 gh CLI：https://cli.github.com" }
-$ghArgs = @(
-    "release", "create", $tag,
-    (Join-Path $packages $zipName),
-    (Join-Path $packages $exeName),
-    (Join-Path $packages $sigName),
-    (Join-Path $packages $sumsName),
-    "--title", "veyl-cli $version",
-    "--notes-file", (Join-Path $packages $notesName)
-)
-if (-not $Publish) { $ghArgs += "--draft" }
-& gh @ghArgs
-if ($LASTEXITCODE -ne 0) {
-    Fail "gh release create 失败（标签 $tag 可能已存在，或网络/权限问题）"
+$releaseExists = $false
+$releaseIsDraft = $false
+$releaseBody = ""
+try {
+    # gh 对不存在的 tag 会往 stderr 写错误；PS 5.1 在 Stop 偏好下会把它变成
+    # 终止错误，必须就地兜住，否则走不到 $LASTEXITCODE 分支。
+    $viewJson = [string](& gh release view $tag --json isDraft,body 2>$null | Out-String)
+    if ($LASTEXITCODE -eq 0 -and $viewJson.Trim()) {
+        $viewInfo = $viewJson | ConvertFrom-Json
+        $releaseExists = $true
+        $releaseIsDraft = [bool]$viewInfo.isDraft
+        $releaseBody = [string]$viewInfo.body
+    }
+} catch { }
+
+if ($releaseExists) {
+    # 往已公开的 release 追加资产等于立刻对外可见，不做「不声不响地发出去」：
+    # 必须是 -Publish，它同时负责生成清单与页面。
+    if (-not $releaseIsDraft -and -not $Publish) {
+        Fail "release $tag 已公开：追加 Windows 资产会立即对外可见。确认发布请加 -Publish（会同时生成更新清单与页面）"
+    }
+    Write-Host "`n[3/4] 追加资产到已存在的 release（$(if ($releaseIsDraft) { '草稿' } else { '已公开' })）"
+    & gh release upload $tag `
+        (Join-Path $packages $zipName) `
+        (Join-Path $packages $exeName) `
+        (Join-Path $packages $sigName) `
+        (Join-Path $packages $sumsName) `
+        --clobber
+    if ($LASTEXITCODE -ne 0) { Fail "gh release upload 失败（标签 $tag）" }
+
+    # 说明按平台分段落：先建 release 的 macOS 侧只会写 DMG 段，这里把 Windows
+    # 段追在后面。已有本次 exe 名就视为写过，重跑不重复追加。
+    $mergedNotes = $null
+    $editArgs = @()
+    $exePattern = [regex]::Escape($exeName)
+    if ($Publish -and $releaseBody -notmatch $exePattern) {
+        $mergedNotes = Join-Path $packages "release-notes-veyl-cli-v$version-merged.md"
+        $mergedText = if ($releaseBody.Trim()) {
+            $releaseBody.TrimEnd() + "`r`n`r`n---`r`n`r`n" + $notes
+        } else {
+            $notes
+        }
+        [System.IO.File]::WriteAllText($mergedNotes, $mergedText, (New-Object System.Text.UTF8Encoding($false)))
+        $editArgs += @("--notes-file", $mergedNotes)
+    }
+    # -Publish 必须真的把草稿公开：后面生成的清单与官网页面都指向这些资产，
+    # 留在 draft 会让匿名下载 404、客户端更新检查失效。
+    if ($Publish -and $releaseIsDraft) {
+        $editArgs += "--draft=false"
+    }
+    if ($editArgs.Count -gt 0) {
+        & gh release edit $tag @editArgs
+        $editExit = $LASTEXITCODE
+        if ($mergedNotes) { Remove-Item -LiteralPath $mergedNotes -Force }
+        if ($editExit -ne 0) { Fail "gh release edit 失败（标签 $tag）" }
+    }
+} else {
+    Write-Host "`n[3/4] 创建 GitHub Release（$(if ($Publish) { '直接公开' } else { '草稿' })）"
+    $ghArgs = @(
+        "release", "create", $tag,
+        (Join-Path $packages $zipName),
+        (Join-Path $packages $exeName),
+        (Join-Path $packages $sigName),
+        (Join-Path $packages $sumsName),
+        "--title", "veyl-cli $version",
+        "--notes-file", (Join-Path $packages $notesName)
+    )
+    if (-not $Publish) { $ghArgs += "--draft" }
+    & gh @ghArgs
+    if ($LASTEXITCODE -ne 0) {
+        Fail "gh release create 失败（标签 $tag 可能已存在，或网络/权限问题）"
+    }
 }
 
 # ── 官网页面 ────────────────────────────────────────────────────────────────
 if ($Publish) {
     Write-Host "`n[4/4] 生成更新清单并改写官网页面"
+    # 清单与页面只能指向已公开的 release：草稿资产匿名不可下载，会让客户端 404。
+    # 追加分支里 -draft=false 万一没生效，这里兜住。
+    Assert-ReleasePublished
     Write-UpdateManifest
     Update-Site
     Write-Host ""
@@ -410,7 +482,7 @@ if ($Publish) {
     Write-Host "  git push origin main"
     Write-Host "  cd cloudflare/edge && npm run deploy"
 } else {
-    Write-Host "`n[4/4] 草稿已创建：官网页面与更新清单暂不生成（链接与资产要等 release 公开后才可下载）"
+    Write-Host "`n[4/4] 草稿已就绪：官网页面与更新清单暂不生成（链接与资产要等 release 公开后才可下载）"
     Write-Host ""
     Write-Host "下一步："
     Write-Host "  1) 打开上面的 Release 页面检查并点 Publish；"

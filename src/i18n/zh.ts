@@ -2038,7 +2038,7 @@ export const zh = {
   "diagnosis.probeError.ioError": "探测程序出错，没能完成。",
   "diagnosis.probeError.generic": "探测没能执行。",
   "assistant.prompt.nodeDiagnosis":
-    "这是节点诊断面板收集到的信息。先读产品说明与 FAQ，再判断原因，告诉我下一步该做什么；不要提密码、令牌、完整链接或内部 id。\n{context}",
+    "这是节点诊断面板收集到的信息。清单里的 node 是这次诊断的那台节点，不一定是当前连接的节点；当前连接正常不代表它可用，不要拿其它节点（包括当前连接的节点）的测速结果代替它。先读产品说明与 FAQ，再判断原因，告诉我下一步该做什么；不要提密码、令牌、完整链接或内部 id。\n{context}",
 };
 
 export type MessageKey = keyof typeof zh;

@@ -4,7 +4,7 @@
 > `Composer.tsx`、`ToolCallCard.tsx`、`toolDisplay.ts`、`AskQuestionCard.tsx`、`AssistantOverlay.tsx`；
 > `src/agent/{bridge,protocol}.ts`、`src/state/chatStore.ts`；
 > Host：`src-tauri/src/llm.rs`、`src-tauri/src/claurst_session/{mod,prompts,layout,provider}.rs`、`src-tauri/src/tools/*`；
-> 契约：`tools.md 3.62.0`、`commands.md 2.118.0`（§7.25–7.26、§8）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
+> 契约：`tools.md 3.63.0`、`commands.md 2.118.0`（§7.25–7.26、§8）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
 
 本文只写当前真实行为。块词汇表与中间控制台归 `../config-connection/design.md`「中间控制台与布局」；本文只写 AI 侧协议。
 
@@ -52,7 +52,7 @@
 
 ## 6. 工具
 
-- 工具面以 `tools.md 3.62.0` 为准：34 个 Veyl 工具，按运行时/配置节点/连接与流量范围/诊断问题/网络目录/服务器账户/设置提问分组；另有 3 个只读内置文件工具（Read / Glob / Grep），只能读取随包内容文档、override 与应用 / 代理日志。
+- 工具面以 `tools.md 3.63.0` 为准：34 个 Veyl 工具，按运行时/配置节点/连接与流量范围/诊断问题/网络目录/服务器账户/设置提问分组；另有 3 个只读内置文件工具（Read / Glob / Grep），只能读取随包内容文档、override 与应用 / 代理日志。
 - 结果信封：模型只读正文；界面只读结构化事实与下一步动作；错误带稳定码与可重试信息。
 - 工具过程展示：用户看到「在做什么 / 结果」，不显示工具名与内部 id；技术细节可展开。
 - 参数预览默认展示，Key / 令牌 / 密码 / uuid 等敏感字段打码。

@@ -2484,6 +2484,8 @@ export default function App() {
     const platform = platformName();
     const facts: DiagnosisFacts = {
       serverId: server.server_id,
+      // 面板诊断的是用户点的那一行，不一定是当前连接的节点。
+      nodeName: target.nodeName || server.name,
       region: server.region,
       createdAt: server.created_at,
       state: server.state,
@@ -2827,6 +2829,7 @@ export default function App() {
       profile: "connection",
       facts: {
         serverId: server?.server_id ?? "",
+        nodeName: node?.name ?? runtimeNow.node_name ?? "",
         region: server?.region ?? "",
         createdAt: server?.created_at ?? "",
         state: server?.state ?? runtimeNow.state,

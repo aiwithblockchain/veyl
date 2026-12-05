@@ -1454,6 +1454,61 @@ describe("节点诊断入口（连接页）", () => {
     ).toBeTruthy();
   });
 
+  it("问 AI 的清单锁定用户点的那台节点，而不是当前连接的节点", async () => {
+    prepare([SERVER]);
+    // 当前连接仍是配置里的种子节点「东京 01」；用户点的是测不通的自有节点。
+    vi.mocked(bridge.configDetail).mockResolvedValue(ownedDetail(8388));
+    vi.spyOn(bridge, "nodeProbeSnapshot").mockResolvedValue(
+      unreachableProbeSnapshot() as never,
+    );
+    vi.spyOn(bridge, "nodeProbeReachability").mockResolvedValue({
+      icmp: { ok: false, rtt_ms: null, loss: 100 },
+      tcp: { ok: false, ms: null, error: "timeout" },
+    });
+    vi.spyOn(bridge, "llmProviderList").mockResolvedValue({
+      providers: [
+        {
+          providerId: "deepseek",
+          name: "DeepSeek",
+          protocol: "openai",
+          baseUrl: "https://api.deepseek.com",
+          model: "deepseek-chat",
+          hasKey: true,
+          isActive: true,
+          isBuiltin: true,
+        },
+      ],
+      activeProviderId: "deepseek",
+    } as never);
+    const send = vi
+      .spyOn(bridge, "sendMessage")
+      .mockResolvedValue({ requestId: "req_node_diagnosis" });
+
+    await openDiagnosisFromRow();
+    fireEvent.click(screen.getByRole("button", { name: "开始分析" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "智能诊断：新加坡 1 01",
+    });
+    fireEvent.click(
+      await within(dialog).findByRole("button", { name: "问 AI" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        send.mock.calls.some(([, text]) => text?.includes("节点诊断面板")),
+      ).toBe(true),
+    );
+    const prompt =
+      send.mock.calls.find(([, text]) => text?.includes("节点诊断面板"))?.[1] ??
+      "";
+    expect(prompt).toContain('"name": "新加坡 1 01"');
+    expect(prompt).toContain('"in_use": false');
+    // 提示词明确诊断对象可能与当前连接不同，避免模型改用当前连接的测速结果。
+    expect(prompt).toContain("不一定是当前连接的节点");
+    // 当前连接的是「东京 01」：它不能成为这次诊断的对象。
+    expect(prompt).not.toContain("东京 01");
+  });
+
   it("面板打开后本地端口已被同步改过：同步配置判为无变化", async () => {
     prepare([SERVER]);
     let localPort = 8388;
