@@ -37,7 +37,7 @@
 ### 3.3 节点刷新
 
 - 读 `serverSyncIntervalGet` 与 `nodeRefreshSettingsGet`；写 `serverSyncIntervalSet` 与 `nodeRefreshSettingsSet`。
-- 间隔档位：0 / 120 / 240 / 360 / 600 / 1440 分钟；0 在下拉里显示「仅手动」，选中后标签下方说明「启动时也不刷新。」。
+- 间隔档位：0 / 120 / 240 / 360 / 600 / 1440 分钟；0 在下拉里显示「仅手动」，选中后标签下方说明「启动时也不刷新。」
 - 三个类开关：我的服务器、Veyl 节点、订阅；公开免费节点只显示状态与「去控制台开启」，不是开关。
 - 「立即同步」调用 `nodeRefreshAll`；进度来自 `node-refresh-progress`，结果按类展示。
 - 细节归 `../nodes/design.md`「刷新编排」。
