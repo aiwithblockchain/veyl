@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -413,5 +413,54 @@ describe("主界面", () => {
       await screen.findByRole("heading", { name: "还没有配置" }),
     ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "设置" })).toBeNull();
+  });
+
+  it("后台隧道被外部停掉后，状态轮询把界面翻回未连接", async () => {
+    let status: Record<string, unknown> = {
+      state: "connected",
+      config_id: profile.id,
+      pid: 4242,
+      node: "东京 01",
+      uptime_seconds: 1,
+      selected_node: "东京 01",
+    };
+    invokeMock.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "profiles_list":
+          return [profile];
+        case "profiles_active":
+          return profile.id;
+        case "profile_detail":
+          return {
+            profile,
+            source_label: profile.source.host,
+            nodes: [{ tag: "东京 01", kind: "shadowsocks" }],
+            scope_supported: true,
+          };
+        case "connection_status":
+          return status;
+        default:
+          return null;
+      }
+    });
+
+    vi.useFakeTimers();
+    try {
+      render(<App />);
+      // 首屏：列表 + 首次 connection_status 都已落地。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText("已连接")).toBeTruthy();
+
+      // 另一个产品接管：服务端把内核停掉，客户端只会在下一次 status 发现。
+      status = { state: "idle", uptime_seconds: null, selected_node: null };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(screen.getByText("未连接")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

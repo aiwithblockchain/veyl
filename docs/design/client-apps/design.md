@@ -118,6 +118,15 @@ type Profile = {
 - iOS：主 App 写 `veyl/config.json` 到 App Group，`NEVPNManager` 启动扩展；扩展只做 libbox 宿主，写 `veyl/tunnel-status.json`（starting 2 秒刷新、ready 30 秒心跳、原子写）。就绪是**双层**：`NEVPNStatus = connected` 且扩展 `ready`；状态文件还要属于当前 profile 且足够新。
 - 节点切换：优先 `selectOutbound` 热切；失败回退「改写 selector 默认 + stop → start」，回退成功不写偏好。
 
+### 5.3 状态对账（以服务端快照为准）
+
+三端的「UI 连接状态」都不能由**自己发起的动作**单方面维持；它必须能被服务端确认的状态纠正。共同规则：
+
+- **服务端快照是唯一事实源**：pc 的 TUN 以特权组件 `status` 快照为准（`docs/contracts/tun-backend.md` §2），移动端以隧道扩展 / `VpnService` 的状态回传为准。IPC 失败、问不到不等于断开；后端确认在跑时，本地显示「未连接」也必须纠正。
+- **对账时机**：应用启动；收到运行时 `crash` / 异常事件；UI 认为自己连着时每 5–10 秒一次轻量查询（空闲且过了恢复窗口不查，避免常态开销）；读取失败恢复后的 60 秒内强制全量对账。发现分叉时以服务端为准修正 UI（连接中 → 断开；断开展示 → 纠正为连接态）。
+- **不引入第二份可写状态**：修正只发生在状态派生 / 同步层（pc 的 `ConnectionManager::reconcile`、主应用 `useVpnSession.reconcile` + `RuntimeAuthority`），UI 只订阅事件与快照。
+- **pc 的进程侧兜底**：`TunSession` 自己发现后端消失时通过状态观察者回调（veyl-cli 与主应用都必须安装，并进同一条 `connection-changed` / `runtime-state-changed` 流）；veyl-cli 另有 5 秒健康循环，窗口隐藏、webview 定时器被节流时也照样对账。并发首次 `status` 由会话内锁串行化，输家不得把「在跑」报成未连接。
+
 ## 6. 测速与实时速率
 
 - 延迟只走内核：pc 用 Clash `GET /proxies/{tag}/delay`（3 秒探测超时、6 秒请求超时、失败隔 1 秒重试一次）；iOS 由扩展、Android 由插件经 libbox command client 执行 URLTest，结果经 `speedChannel` 推送。

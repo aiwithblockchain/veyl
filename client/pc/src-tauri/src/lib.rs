@@ -10,6 +10,7 @@ pub mod data_paths;
 pub mod error;
 pub mod fetch;
 pub mod fsutil;
+pub mod health;
 pub mod kernel_check;
 pub mod lifecycle;
 pub mod logging;
@@ -218,6 +219,9 @@ pub fn run() {
             autosync::spawn(app.handle().clone());
             // 睡眠唤醒探活：5 秒一跳的墙钟检查，判定到唤醒才真正探活。
             wake::spawn(app.handle().clone());
+            // 周期性状态对账：窗口隐藏（定时器被节流）时也保证界面与托盘
+            // 跟着后台隧道的真实状态走。
+            health::spawn(app.handle().clone());
             // 自动升级：10 秒后静默检查一次；发现新版本后台自动下载，
             // 就绪后由界面提示安装。静默检查只在发布构建里跑：debug 构建
             // 面向开发，不打扰；设置页的手动检查是显式用户操作，不受此限。

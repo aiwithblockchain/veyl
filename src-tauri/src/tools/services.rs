@@ -4375,7 +4375,18 @@ impl WiredServices {
 
     /// 当前连接（TUN 或代理）的完整快照。`runtime_status` 与状态事件共用。
     async fn connection_status(&self) -> crate::runtime::RuntimeStatus {
-        if let crate::tun::session::TunState::Running { pid } = self.tun.status() {
+        // `TunSession::status()` 在缓存过期时会做一次最长 10 秒的特权探测；
+        // 前端对账轮询（5–10 秒一次）会高频走到这里，不能阻塞异步工作线程。
+        // 问不到时退回只读缓存：与「问不到不等于断开」同一口径。
+        let tun = Arc::clone(&self.tun);
+        let tun_state = match tokio::task::spawn_blocking(move || tun.status()).await {
+            Ok(state) => state,
+            Err(error) => {
+                log::warn!("TUN 状态探测线程异常，改用缓存：{error}");
+                self.tun.status_cached()
+            }
+        };
+        if let crate::tun::session::TunState::Running { pid } = tun_state {
             let meta = self.tun_meta_with_fallback(self.tun.launch_meta());
             let (data_plane, health_checked_at) = self.tun.data_plane_health();
             crate::runtime::RuntimeStatus::tun(crate::runtime::TunSnapshotInput {

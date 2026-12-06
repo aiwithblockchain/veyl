@@ -48,6 +48,15 @@ async function helperNeedsPermission(error: CommandError): Promise<boolean> {
   }
 }
 
+/**
+ * 对账轮询：状态事件是主路径，但事件可能丢失（窗口隐藏时 webview 定时器还会
+ * 被系统节流）。只在「界面认为连着」或「最近一次读取失败」时真正发请求，
+ * 空闲时保持零开销；后端 `connection_status` 会先向服务端对账再回快照。
+ */
+const RECONCILE_INTERVAL_MS = 5_000;
+/** 读取失败后的恢复窗口：IPC 抖动恢复后必须把界面拉回服务端真值。 */
+const RECONCILE_RECOVERY_MS = 60_000;
+
 export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -63,6 +72,16 @@ export default function App() {
   const [helperGuideOpen, setHelperGuideOpen] = useState(false);
   // 打开导入弹层的那个按钮：关闭（Esc / 取消 / 导入成功）后把焦点还回去。
   const importTrigger = useRef<HTMLElement | null>(null);
+  // 对账轮询读它判断「界面是不是认为连着」；不放进 effect 依赖，避免每次
+  // 快照更新都重建定时器。
+  const connectionRef = useRef<ConnectionSnapshot | null>(null);
+  // 读取失败后的恢复窗口终点：即使界面已被翻成未连接，也要再对一段账。
+  const reconcileUntilRef = useRef(Date.now() + RECONCILE_RECOVERY_MS);
+  // 一次对账可能在后端阻塞（特权探测上限 10 秒），别让定时器叠请求。
+  const reconcileBusyRef = useRef(false);
+  // 本地动作（连接 / 断开 / 切模式）的发起时刻：动作之后发起的对账结果
+  // 才允许落到界面上，避免在途的旧快照把命令结果冲掉。
+  const localActionAtRef = useRef(0);
 
   const openImport = (event: MouseEvent<HTMLElement>) => {
     importTrigger.current = event.currentTarget;
@@ -107,6 +126,8 @@ export default function App() {
       .then(setConnection)
       .catch(async (failure) => {
         // 读不到连接状态不是「未连接」：如实说出来，别把它吞成 null。
+        // 下一次 IPC 恢复后由对账轮询把真值补回来。
+        reconcileUntilRef.current = Date.now() + RECONCILE_RECOVERY_MS;
         setConnection(null);
         setError(await toCommandError(failure));
       });
@@ -145,6 +166,38 @@ export default function App() {
       stops.forEach((stop) => void stop.then((off) => off()));
     };
   }, [reload]);
+
+  useEffect(() => {
+    connectionRef.current = connection;
+  }, [connection]);
+
+  // 周期对账：隧道被外部停掉时，服务端要等下一次 status 才发现；窗口隐藏时
+  // webview 定时器会被节流，不能只靠事件。这里每 5 秒问一次
+  // `connection_status`（后端先对账再回快照），UI 仍只订阅事件与快照。
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const phase = connectionRef.current?.state ?? "idle";
+      if (phase === "idle" && Date.now() >= reconcileUntilRef.current) return;
+      if (reconcileBusyRef.current) return;
+      reconcileBusyRef.current = true;
+      const requestedAt = Date.now();
+      connectionApi
+        .status()
+        .then((snapshot) => {
+          // 请求发出后本地又发起了连接 / 断开：以命令结果为准，丢掉这次旧快照。
+          if (requestedAt < localActionAtRef.current) return;
+          setConnection(snapshot);
+        })
+        .catch(() => {
+          // 读取失败不是「未连接」：保留上一份快照，拉开恢复窗口继续对账。
+          reconcileUntilRef.current = Date.now() + RECONCILE_RECOVERY_MS;
+        })
+        .finally(() => {
+          reconcileBusyRef.current = false;
+        });
+    }, RECONCILE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const select = async (id: string) => {
     setView("config");
@@ -238,6 +291,7 @@ export default function App() {
 
   const connect = async () => {
     if (!activeId) return;
+    localActionAtRef.current = Date.now();
     setBusy(true);
     setError(null);
     try {
@@ -256,6 +310,7 @@ export default function App() {
   };
 
   const disconnect = async () => {
+    localActionAtRef.current = Date.now();
     setBusy(true);
     try {
       setConnection(await connectionApi.disconnect());
@@ -268,6 +323,7 @@ export default function App() {
 
   const switchNode = async (tag: string) => {
     if (!activeId) return;
+    localActionAtRef.current = Date.now();
     try {
       setConnection(await connectionApi.switchNode(tag, activeId));
     } catch (failure) {
@@ -277,6 +333,7 @@ export default function App() {
 
   const setScope = async (scope: TrafficScope) => {
     if (!activeId) return;
+    localActionAtRef.current = Date.now();
     setBusy(true);
     setError(null);
     try {
@@ -294,6 +351,7 @@ export default function App() {
     // 切到 Tun 模式前先查一次：只在「装着在等批准」时弹引导、模式不动。
     // 后续再连也连不上，先把人送去系统设置比让他白试一次强。
     if (mode === "tun" && (await helperAwaitingApproval())) return false;
+    localActionAtRef.current = Date.now();
     setBusy(true);
     setError(null);
     try {

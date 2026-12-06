@@ -186,6 +186,55 @@ describe("useVpnSession 状态迁移", () => {
     expect(result.current.connection).toBe("connected");
   });
 
+  it("对账：服务端快照说已断开时，界面从已连接翻回未连接", async () => {
+    const { bridge } = makeSnapshotBridge(runtimeSnapshot("running"));
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.connection).toBe("connected"));
+
+    // 外部终止：事件可能没到，对账快照虽然时刻更旧，但它是服务端刚给的事实。
+    act(() => result.current.reconcile(runtimeSnapshot("idle", STALE_AT)));
+
+    expect(result.current.connection).toBe("idle");
+    expect(result.current.connectedConfigId).toBeNull();
+  });
+
+  it("对账：服务端快照说在跑时，界面从未连接纠正为已连接（旧时刻也认）", async () => {
+    const { bridge } = makeSnapshotBridge(runtimeSnapshot("idle"));
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.connection).toBe("idle");
+
+    // 事件丢失 / 启动接手撞上 IPC 抖动：快照时刻（连接起始）比本地标记旧，
+    // 普通刷新会按陈旧数据丢弃，对账必须认。
+    act(() => result.current.reconcile(runtimeSnapshot("running", STALE_AT)));
+
+    expect(result.current.connection).toBe("connected");
+    expect(result.current.connectedConfigId).toBe("cfg_1");
+  });
+
+  it("断开在途时对账不把界面推回已连接", async () => {
+    const { bridge } = makeSnapshotBridge(runtimeSnapshot("running"));
+    const { result } = renderHook(() => useVpnSession(bridge, false));
+    await waitFor(() => expect(result.current.connection).toBe("connected"));
+
+    const gate = deferred<void>();
+    (bridge as unknown as { runtimeStop: unknown }).runtimeStop = vi.fn(
+      () => gate.promise,
+    );
+    act(() => {
+      void result.current.stop();
+    });
+    await waitFor(() => expect(result.current.connection).toBe("stopping"));
+
+    act(() => result.current.reconcile(runtimeSnapshot("running")));
+    expect(result.current.connection).toBe("stopping");
+
+    await act(async () => {
+      gate.resolve();
+    });
+    await waitFor(() => expect(result.current.connection).toBe("idle"));
+  });
+
   it("服务器改名就地更新节点名，不重拉配置详情", async () => {
     const bus: { emit: ((event: AgentEvent) => void) | null } = { emit: null };
     let detailCalls = 0;

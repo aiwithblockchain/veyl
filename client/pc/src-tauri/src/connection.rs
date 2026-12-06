@@ -35,6 +35,13 @@ const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const READY_INTERVAL: Duration = Duration::from_millis(300);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(1);
 const STOP_DEADLINE: Duration = Duration::from_secs(10);
+/// 启动后的对账窗口：起算点是 `ConnectionManager` 的构造（`AppState::new`，
+/// setup 早期），不是第一次健康 tick。启动那次接手 / 查询可能正撞上 IPC
+/// 抖动，这段时间即使本地显示未连接，也持续向服务端确认（见 `needs_reconcile`）。
+const STARTUP_RECONCILE_WINDOW: Duration = Duration::from_secs(60);
+/// 失败后的对账窗口（从进入 `Failed` 起算）：断开失败 / 启动失败时内核可能
+/// 残留，必须持续确认，直到服务端明确说没在跑。
+const FAILED_RECONCILE_WINDOW: Duration = Duration::from_secs(60);
 /// 唤醒探活的尝试间隔：第一次立即，其余给网络就绪留时间。
 const WAKE_BACKOFF: [Duration; 3] = [
     Duration::ZERO,
@@ -92,6 +99,14 @@ pub struct ConnectionSnapshot {
     pub selected_node: Option<String>,
     /// system proxy 模式下本机代理地址；TUN 模式为 null。
     pub proxy_endpoint: Option<String>,
+}
+
+/// 已连接的秒数；`since` 是 helper 报的 ISO 起始时刻（接手老连接时用）。
+/// 解析不了就不知道，不编一个 0 出来。
+fn uptime_from_since(since: &str) -> Option<u64> {
+    let started = chrono::DateTime::parse_from_rfc3339(since).ok()?;
+    let elapsed = chrono::Utc::now() - started.with_timezone(&chrono::Utc);
+    Some(elapsed.num_seconds().max(0) as u64)
 }
 
 struct Inner {
@@ -157,6 +172,10 @@ pub struct ConnectionManager {
     /// 连接期间每 2 秒一次的上/下行速率；断开时中止。
     traffic_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     traffic_observer: Mutex<Option<Arc<dyn Fn(Traffic) + Send + Sync>>>,
+    /// 进程内连接管理器的启动时刻：健康对账的启动窗口从这里算。
+    created_at: Instant,
+    /// 最近一次进入 `Failed` 的时刻；失败后的对账窗口从这里算。
+    failed_at: Mutex<Option<Instant>>,
 }
 
 /// 唤醒探活的结果。`Recovered` 表示已经切到能用的节点。
@@ -212,6 +231,8 @@ impl ConnectionManager {
             observer: Mutex::new(None),
             traffic_task: Mutex::new(None),
             traffic_observer: Mutex::new(None),
+            created_at: Instant::now(),
+            failed_at: Mutex::new(None),
         }
     }
 
@@ -281,6 +302,8 @@ impl ConnectionManager {
             observer: Mutex::new(None),
             traffic_task: Mutex::new(None),
             traffic_observer: Mutex::new(None),
+            created_at: Instant::now(),
+            failed_at: Mutex::new(None),
         }
     }
 
@@ -353,6 +376,209 @@ impl ConnectionManager {
         *self.traffic_observer.lock().unwrap() = Some(observer);
     }
 
+    /// 让会话自己发现的断开也走同一条 `connection-changed` 事件流。
+    ///
+    /// `TunSession` 只在有人调 `status()` 且发现后端没了时回调（helper 被杀、
+    /// sing-box 崩溃、双隧道接管停掉我们的内核）。CLI 过去没装这个观察者，
+    /// 状态一直停在「已连接」；事件链路断在这里（评审 2026-12-02 P1-6）。
+    pub fn install_session_observer(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.session
+            .set_state_observer(Arc::new(move |_from, to, reason| {
+                if !matches!(to, TunState::Stopped) {
+                    return;
+                }
+                let Some(this) = weak.upgrade() else {
+                    return;
+                };
+                this.mark_stopped_from_session(reason);
+            }));
+    }
+
+    /// 会话确认后端已退出：把本地缓存同步为未连接并推给界面。
+    ///
+    /// 主动断开有自己的 `disconnect → Idle` 路径（会话在 `stopping` 期间不回调），
+    /// 这里只处理「外部终止」。
+    fn mark_stopped_from_session(&self, reason: &str) {
+        // 连接 / 断开流程在跑时由那条路径收尾，不在这里抢写。
+        let Ok(_op) = self.op.try_lock() else {
+            return;
+        };
+        let connected = {
+            let inner = self.inner.lock().unwrap();
+            inner.active_mode == Some(ConnectMode::Tun)
+                && matches!(inner.state, ConnectionState::Connected { .. })
+        };
+        if !connected {
+            return;
+        }
+        // 状态写入持 op，emit 放到放锁之后（托盘 / 菜单回调会同步执行）。
+        self.write_idle_state();
+        drop(_op);
+        self.stop_traffic();
+        log::warn!("TUN 后端已退出（{reason}），连接状态回到未连接");
+        self.emit();
+    }
+
+    /// 以服务端快照为准对账本地状态。
+    ///
+    /// 连接 / 断开动作的返回值与事件是主路径；这个方法只覆盖主路径覆盖不到的
+    /// 分叉：隧道被外部停掉（双隧道接管、helper 被杀）时界面停在「已连接」，
+    /// 或启动期 IPC 抖动让本地停在「未连接」而内核其实在跑。
+    ///
+    /// 阻塞调用：`status()` 缓存过期时会做一次最长 10 秒的特权探测，
+    /// 必须在阻塞线程池里跑。`active` 是当前选中的配置（id, 原始 JSON），
+    /// 只用于本地是 Idle 时把接手来的隧道记成「哪套配置」。
+    pub fn reconcile(&self, active: Option<(String, String)>) {
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        // 决策段：确认没有连接 / 断开在跑，并记下此刻**完整**状态。探测可能
+        // 阻塞 10 秒，**不能持 op 锁**，否则用户点断开要排在探测后面。
+        // 写回时必须复核「还是同一条连接」（`inner.state == phase`）：
+        // 探测期间用户可能已经重连，旧探测结果不得翻转 / 覆盖新连接。
+        let phase = {
+            let Ok(_op) = self.op.try_lock() else {
+                return;
+            };
+            let phase = { self.inner.lock().unwrap().state.clone() };
+            match phase {
+                // 在途启动 / 断开由那条路径自己收尾，这里不碰。
+                ConnectionState::Connecting { .. } | ConnectionState::Disconnecting => return,
+                other => other,
+            }
+        };
+        match &phase {
+            ConnectionState::Connected { .. } => {
+                if !self.is_tun_mode() {
+                    return;
+                }
+                match self.session.status() {
+                    TunState::Running { pid: live } => {
+                        // 服务端确认在跑：把 pid / since 同步回缓存（接手场景）。
+                        // 先取值再拿 op：会话查询尽量不占用户命令的锁。
+                        let session_since = self.session.connected_since();
+                        // 探针期间可能已有新连接，写回前重新拿 op 并核对身份。
+                        let Ok(_op) = self.op.try_lock() else {
+                            return;
+                        };
+                        let mut inner = self.inner.lock().unwrap();
+                        if inner.state != phase {
+                            return;
+                        }
+                        if let ConnectionState::Connected { pid, since, .. } = &mut inner.state {
+                            *pid = live;
+                            if since.is_empty() {
+                                *since = session_since.unwrap_or_default();
+                            }
+                        }
+                    }
+                    TunState::Stopped => {
+                        let Ok(_op) = self.op.try_lock() else {
+                            return;
+                        };
+                        // 探针期间用户可能已重连：只翻「还是探测时那条」连接。
+                        let still_ours = {
+                            let inner = self.inner.lock().unwrap();
+                            inner.state == phase && inner.active_mode == Some(ConnectMode::Tun)
+                        };
+                        if !still_ours {
+                            return;
+                        }
+                        // 状态写入持 op，emit 放到放锁之后。
+                        self.write_idle_state();
+                        drop(_op);
+                        self.stop_traffic();
+                        log::warn!("后台隧道已被外部停止，连接状态回到未连接");
+                        self.emit();
+                    }
+                }
+            }
+            ConnectionState::Idle | ConnectionState::Failed { .. } => {
+                if self.session.is_launching() {
+                    return;
+                }
+                // 只有服务端明确确认「在跑」才接手；问不到时保持未连接，下一轮再试。
+                if let TunState::Running { pid } = self.session.status() {
+                    self.adopt_running(pid, active, &phase);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 健康循环用：本地认为连着、失败后 60 秒内，或还在启动窗口内
+    /// （启动那次可能正撞上 IPC 抖动），才值得去问服务端；其余时候保持常态零开销。
+    pub fn needs_reconcile(&self) -> bool {
+        let active_or_starting = {
+            let inner = self.inner.lock().unwrap();
+            matches!(
+                inner.state,
+                ConnectionState::Connected { .. } | ConnectionState::Connecting { .. }
+            )
+        };
+        let failed_recently = self
+            .failed_at
+            .lock()
+            .unwrap()
+            .map(|at| at.elapsed() < FAILED_RECONCILE_WINDOW)
+            .unwrap_or(false);
+        active_or_starting
+            || failed_recently
+            || self.created_at.elapsed() < STARTUP_RECONCILE_WINDOW
+    }
+
+    fn is_tun_mode(&self) -> bool {
+        self.inner.lock().unwrap().active_mode == Some(ConnectMode::Tun)
+    }
+
+    /// 服务端确认隧道在跑、本地却没有连接：把状态补成已连接（外部残留 /
+    /// 启动接手时 IPC 抖动漏掉的连接）。
+    ///
+    /// `phase` 是探测开始前的状态：探测期间若已有新的连接 / 失败推进了状态，
+    /// 这次结果作废，不能拿旧探测覆盖新状态。
+    fn adopt_running(&self, pid: u32, active: Option<(String, String)>, phase: &ConnectionState) {
+        // 先取值再拿 op：会话查询尽量不占用户命令的锁。
+        let since = self.session.connected_since().unwrap_or_default();
+        let (config_id, selector, scope) = match active {
+            Some((id, raw)) => {
+                let parsed = assemble::parse(&raw).ok();
+                let selector = parsed.as_ref().and_then(selector_of);
+                let scope = parsed
+                    .as_ref()
+                    .map(|config| assemble::scope_plan(config, crate::models::TrafficScope::Smart))
+                    .filter(|plan| plan.supported());
+                (id, selector, scope)
+            }
+            None => (String::new(), None, None),
+        };
+        // 探针期间用户可能发起了连接 / 断开：不抢写。
+        let Ok(_op) = self.op.try_lock() else {
+            return;
+        };
+        {
+            let mut inner = self.inner.lock().unwrap();
+            // 状态已被别的路径推进：本次探测结果作废。
+            if inner.state != *phase {
+                return;
+            }
+            inner.active_mode = Some(ConnectMode::Tun);
+            inner.selector = selector;
+            inner.scope = scope;
+            inner.state = ConnectionState::Connected {
+                config_id,
+                pid,
+                since,
+                node: None,
+            };
+            *self.failed_at.lock().unwrap() = None;
+        }
+        // 状态写入持 op，emit 放到放锁之后（托盘 / 菜单回调会同步执行）。
+        drop(_op);
+        log::info!("对账：服务端确认隧道在跑，接手已连接状态 pid={pid}");
+        self.emit();
+    }
+
     fn start_traffic(&self, addr: &str, secret: &str) {
         self.stop_traffic();
         let http = self.http.clone();
@@ -399,35 +625,54 @@ impl ConnectionManager {
     }
 
     pub fn snapshot(&self) -> ConnectionSnapshot {
-        let inner = self.inner.lock().unwrap();
-        let uptime_seconds = match inner.state {
-            ConnectionState::Connected { .. } => inner
-                .started_at
+        // 锁内只复制，解锁后再算 uptime：TUN 接手（started_at 为空）时旧实现
+        // 会在这里问会话、最多卡 10 秒的后端 IPC，把所有状态迁移堵在锁外
+        // （评审 2026-12-02 B15）。
+        let (state, selected_node, mixed_port, started_at) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                inner.state.clone(),
+                inner.selected_node.clone(),
+                inner.mixed_port,
+                inner.started_at,
+            )
+        };
+        let uptime_seconds = match &state {
+            ConnectionState::Connected { since, .. } => started_at
                 .map(|at| at.elapsed().as_secs())
-                .or_else(|| self.session.uptime_seconds()),
+                .or_else(|| uptime_from_since(since)),
             _ => None,
         };
         ConnectionSnapshot {
-            state: inner.state.clone(),
+            state,
             uptime_seconds,
-            selected_node: inner.selected_node.clone(),
-            proxy_endpoint: inner
-                .mixed_port
-                .map(|port| format!("127.0.0.1:{port}")),
+            selected_node,
+            proxy_endpoint: mixed_port.map(|port| format!("127.0.0.1:{port}")),
         }
     }
 
     fn set_state(&self, state: ConnectionState) {
+        let failed = matches!(state, ConnectionState::Failed { .. });
         {
             let mut inner = self.inner.lock().unwrap();
             inner.state = state;
         }
+        *self.failed_at.lock().unwrap() = failed.then(Instant::now);
         self.emit();
     }
 
     /// 回到未连接，并清掉这次连接的模式 / 选择器。
     fn set_idle(&self) {
         self.stop_traffic();
+        self.write_idle_state();
+        self.emit();
+    }
+
+    /// 只改内存状态（调用方负责 `emit`）。
+    ///
+    /// 给「写状态时持 op、发事件前先放锁」的路径用：`emit` 回调会同步做
+    /// 托盘 / 菜单更新，不能让用户命令一直等在这把锁上。
+    fn write_idle_state(&self) {
         {
             let mut inner = self.inner.lock().unwrap();
             inner.state = ConnectionState::Idle;
@@ -437,7 +682,7 @@ impl ConnectionManager {
             inner.mixed_port = None;
             inner.started_at = None;
         }
-        self.emit();
+        *self.failed_at.lock().unwrap() = None;
     }
 
     /// 当前运行时的控制口：TUN 走 helper，代理模式走用户级内核。
@@ -2070,6 +2315,11 @@ mod tests {
         running_pid: std::sync::atomic::AtomicU32,
         /// 后端报告的控制口；接手后要能问出当前节点。
         clash: Mutex<Option<ClashApi>>,
+        /// 测试用：`status` 返回这个错误（模拟 IPC 暂时不可用）。
+        status_error: Mutex<Option<TunErrorCode>>,
+        /// 测试用：`status` 先取快照、再等这个放行信号才回包（模拟探测结果
+        /// 在途期间用户已重连）。`(放行发送端, 等待端)`。
+        status_gate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     }
 
     impl FakeBackend {
@@ -2083,6 +2333,8 @@ mod tests {
                 running: AtomicBool::new(false),
                 running_pid: std::sync::atomic::AtomicU32::new(0),
                 clash: Mutex::new(None),
+                status_error: Mutex::new(None),
+                status_gate: Mutex::new(None),
             })
         }
     }
@@ -2117,8 +2369,12 @@ mod tests {
         }
 
         fn status(&self) -> Result<TunSnapshot, TunError> {
+            if let Some(code) = *self.status_error.lock().unwrap() {
+                return Err(TunError::new(code, "fake status error"));
+            }
+            // 先取快照再等放行：模拟「探测结果在等待期间已经定型、送达更晚」。
             let pid = self.running_pid.load(Ordering::SeqCst);
-            Ok(TunSnapshot {
+            let snapshot = TunSnapshot {
                 running: self.running.load(Ordering::SeqCst),
                 pid: (pid > 0).then_some(pid),
                 clash_api: self.clash.lock().unwrap().clone(),
@@ -2128,7 +2384,14 @@ mod tests {
                 helper_build: None,
                 helper_version: None,
                 helper_pid: None,
-            })
+            };
+            let gate = self.status_gate.lock().unwrap();
+            if let Some((entered, release)) = gate.as_ref() {
+                let _ = entered.send(());
+                let _ = release.recv();
+            }
+            drop(gate);
+            Ok(snapshot)
         }
 
         fn restart(&self) -> Result<(), TunError> {
@@ -2741,6 +3004,267 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(*clash.scope_now.lock().unwrap(), "proxy");
+    }
+
+    /// 外部终止（双隧道接管 / helper 被杀）：对账必须以服务端快照为准
+    /// 把界面从「已连接」翻回「未连接」，并推出 `connection-changed`。
+    #[tokio::test]
+    async fn an_external_stop_flips_a_connected_tunnel_to_idle_on_reconcile() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        let session = Arc::new(TunSession::with_backend(backend.clone(), "fake"));
+        let manager = ConnectionManager::for_tests(session.clone(), reqwest::Client::new());
+        manager
+            .adopt_existing(None)
+            .await
+            .expect("应当接手已在跑的隧道");
+        let events = Arc::new(AtomicUsize::new(0));
+        let seen = events.clone();
+        manager.set_observer(Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        // 另一个产品接管：服务端把我们的内核停掉，本地缓存还不知道。
+        backend.running.store(false, Ordering::SeqCst);
+        backend.running_pid.store(0, Ordering::SeqCst);
+        session.force_recheck_due_for_test();
+        manager.reconcile(None);
+
+        assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
+        assert_eq!(
+            events.load(Ordering::SeqCst),
+            1,
+            "对账修正必须推 connection-changed"
+        );
+    }
+
+    /// IPC 短暂失败不能判成断开；恢复后以服务端真值为准，外部终止随后照常翻转。
+    #[tokio::test]
+    async fn an_ipc_blip_keeps_the_connection_and_reconciliation_recovers() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        let session = Arc::new(TunSession::with_backend(backend.clone(), "fake"));
+        let manager = ConnectionManager::for_tests(session.clone(), reqwest::Client::new());
+        manager.adopt_existing(None).await.expect("应当接手");
+
+        // IPC 抖动：问不到后端不等于断开。
+        *backend.status_error.lock().unwrap() = Some(TunErrorCode::Timeout);
+        session.force_recheck_due_for_test();
+        manager.reconcile(None);
+        assert!(
+            matches!(manager.snapshot().state, ConnectionState::Connected { .. }),
+            "问不到后端时不能把连接判死"
+        );
+
+        // 恢复后后端确认仍在跑：保持已连接。
+        *backend.status_error.lock().unwrap() = None;
+        session.force_recheck_due_for_test();
+        manager.reconcile(None);
+        assert!(matches!(
+            manager.snapshot().state,
+            ConnectionState::Connected { .. }
+        ));
+
+        // 恢复后的外部终止：同一轮对账翻回未连接。
+        backend.running.store(false, Ordering::SeqCst);
+        backend.running_pid.store(0, Ordering::SeqCst);
+        session.force_recheck_due_for_test();
+        manager.reconcile(None);
+        assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
+    }
+
+    /// 反向分叉：本地显示未连接，但服务端确认隧道在跑（启动接手撞上 IPC 抖动）。
+    /// 对账要把它补成已连接，而不是一直停在未连接。
+    #[tokio::test]
+    async fn reconciliation_adopts_a_running_tunnel_when_local_state_is_idle() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(7777, Ordering::SeqCst);
+        let session = Arc::new(TunSession::with_backend(backend.clone(), "fake"));
+        let manager = ConnectionManager::for_tests(session, reqwest::Client::new());
+        assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
+
+        manager.reconcile(Some(("p1".into(), raw_config())));
+
+        match &manager.snapshot().state {
+            ConnectionState::Connected {
+                config_id, pid, ..
+            } => {
+                assert_eq!(config_id, "p1");
+                assert_eq!(*pid, 7777);
+            }
+            other => panic!("期望已连接，拿到 {other:?}"),
+        }
+
+        // 已连接后的下一轮对账不应重复推事件。
+        let events = Arc::new(AtomicUsize::new(0));
+        let seen = events.clone();
+        manager.set_observer(Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+        manager.reconcile(Some(("p1".into(), raw_config())));
+        assert_eq!(events.load(Ordering::SeqCst), 0);
+    }
+
+    /// 会话自己发现的断开（不经过 connect / disconnect）也必须进事件流：
+    /// CLI 过去没装 `TunSession` 的状态观察者，界面永远停在「已连接」。
+    #[tokio::test]
+    async fn the_session_observer_flips_the_manager_when_the_backend_dies() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        let session = Arc::new(TunSession::with_backend(backend.clone(), "fake"));
+        let manager = Arc::new(ConnectionManager::for_tests(
+            session.clone(),
+            reqwest::Client::new(),
+        ));
+        manager.install_session_observer();
+        manager.adopt_existing(None).await.expect("应当接手");
+
+        let events = Arc::new(AtomicUsize::new(0));
+        let seen = events.clone();
+        manager.set_observer(Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        backend.running.store(false, Ordering::SeqCst);
+        backend.running_pid.store(0, Ordering::SeqCst);
+        session.force_recheck_due_for_test();
+        assert_eq!(session.status(), TunState::Stopped);
+
+        assert!(
+            matches!(manager.snapshot().state, ConnectionState::Idle),
+            "会话发现的断开必须同步到界面状态"
+        );
+        assert_eq!(events.load(Ordering::SeqCst), 1);
+    }
+
+    /// 对账探测在途时用户重连：旧探测结果（已停）不能把新连接翻回未连接。
+    #[tokio::test]
+    async fn a_stale_stopped_probe_never_flips_a_newer_connection() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        let session = Arc::new(TunSession::with_backend(backend.clone(), "fake"));
+        let manager = Arc::new(ConnectionManager::for_tests(
+            session.clone(),
+            reqwest::Client::new(),
+        ));
+        manager.adopt_existing(None).await.expect("应当接手");
+
+        // 下一次复核读到「已停」，但先扣住不送回。
+        backend.running.store(false, Ordering::SeqCst);
+        backend.running_pid.store(0, Ordering::SeqCst);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *backend.status_gate.lock().unwrap() = Some((entered_tx, release_rx));
+        session.force_recheck_due_for_test();
+
+        let reconciler = Arc::clone(&manager);
+        let probe = std::thread::spawn(move || reconciler.reconcile(None));
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("对账探测应进入后端调用");
+
+        // 探测在途时用户重连成功：新 pid。
+        let mut reply = start_reply(&clash);
+        reply.pid = 5555;
+        *backend.reply.lock().unwrap() = Ok(reply);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        backend.running_pid.store(5555, Ordering::SeqCst);
+
+        release_tx.send(()).unwrap();
+        probe.join().unwrap();
+
+        match &manager.snapshot().state {
+            ConnectionState::Connected { pid, .. } => {
+                assert_eq!(*pid, 5555, "新连接不能被旧探测结果翻回未连接");
+            }
+            other => panic!("期望新连接仍已连接，拿到 {other:?}"),
+        }
+        assert_eq!(
+            session.status_cached(),
+            TunState::Running { pid: 5555 },
+            "旧探测也不能把会话缓存写回旧连接"
+        );
+    }
+
+    /// 对账探测在途时用户重连：旧结果里的旧 pid 不能写回新连接。
+    #[tokio::test]
+    async fn a_stale_running_probe_never_overwrites_a_newer_connection() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        backend.running.store(true, Ordering::SeqCst);
+        backend.running_pid.store(4242, Ordering::SeqCst);
+        let session = Arc::new(TunSession::with_backend(backend.clone(), "fake"));
+        let manager = Arc::new(ConnectionManager::for_tests(
+            session.clone(),
+            reqwest::Client::new(),
+        ));
+        manager.adopt_existing(None).await.expect("应当接手");
+
+        // 下一次复核读到旧连接仍在跑，但先扣住不送回。
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *backend.status_gate.lock().unwrap() = Some((entered_tx, release_rx));
+        session.force_recheck_due_for_test();
+
+        let reconciler = Arc::clone(&manager);
+        let probe = std::thread::spawn(move || reconciler.reconcile(None));
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("对账探测应进入后端调用");
+
+        let mut reply = start_reply(&clash);
+        reply.pid = 5555;
+        *backend.reply.lock().unwrap() = Ok(reply);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        backend.running_pid.store(5555, Ordering::SeqCst);
+
+        release_tx.send(()).unwrap();
+        probe.join().unwrap();
+
+        match &manager.snapshot().state {
+            ConnectionState::Connected { pid, .. } => {
+                assert_eq!(*pid, 5555, "旧结果的 pid 不能覆盖新连接");
+            }
+            other => panic!("期望新连接仍已连接，拿到 {other:?}"),
+        }
+        assert_eq!(
+            session.status_cached(),
+            TunState::Running { pid: 5555 },
+            "旧探测结果不能把会话缓存写回旧 pid"
+        );
+    }
+
+    /// 失败后的 60 秒内仍要持续对账：断开失败 / 启动失败时内核可能残留。
+    #[test]
+    fn a_failed_state_keeps_reconciling_inside_its_window() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let session = Arc::new(TunSession::with_backend(backend, "fake"));
+        let mut manager = ConnectionManager::for_tests(session, reqwest::Client::new());
+        // 把启动窗口拨到过去，只剩「失败窗口」这一条会命中。
+        manager.created_at = Instant::now() - Duration::from_secs(120);
+        assert!(!manager.needs_reconcile(), "空闲且过了启动窗口应零开销");
+
+        manager.set_state(ConnectionState::Failed {
+            code: "STOP_FAILED".into(),
+            message: String::new(),
+            reason: String::new(),
+            hint: String::new(),
+        });
+        assert!(manager.needs_reconcile(), "失败后必须继续对账");
+
+        manager.set_idle();
+        assert!(!manager.needs_reconcile(), "回到空闲后恢复零开销");
     }
 
     /// 退出路径的同步收尾：不依赖 tokio，也必须真的停掉后端。
