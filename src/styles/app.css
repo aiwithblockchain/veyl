@@ -1617,8 +1617,9 @@ body[data-resizing] {
   border-color: var(--link);
 }
 
-/* 同步间隔下拉：与同一行的 input / 按钮同高同边框。 */
+/* 同步间隔下拉：与同一行的 input / 按钮同高同边框；定宽，不随最长选项撑开。 */
 .settings-sync__select {
+  width: 120px;
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--line-strong);
@@ -1635,12 +1636,24 @@ body[data-resizing] {
   align-items: stretch;
 }
 
+/* 标签在左、控件在右；放不下时控件整体换到下一行，不挤压标签。 */
 .settings-sync__head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  column-gap: 16px;
+  row-gap: 10px;
   width: 100%;
+}
+
+.settings-sync__head-main {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.settings-sync__head > .settings-row__aside {
+  flex: 0 0 auto;
 }
 
 .settings-sync__body {

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentBridge, LlmProvider } from "../agent/bridge";
+import type { AgentBridge, LlmProvider, SyncIntervalMinutes } from "../agent/bridge";
 import { emptyRuntimeView } from "../agent/bridge";
 import type { RuntimeView } from "../agent/protocol";
 import { Settings } from "./Settings";
@@ -81,6 +81,7 @@ function renderSettings(
     onConnectModeChanged,
     assistant,
     onConsultAi,
+    syncInterval,
   }: {
     connectMode?: "tun" | "system_proxy" | null;
     assistant?: ReactNode;
@@ -97,6 +98,7 @@ function renderSettings(
     onAskAi?: (text: string, section: string) => void;
     onReportProblem?: () => void;
     onConsultAi?: (prompt: string) => boolean;
+    syncInterval?: SyncIntervalMinutes;
   } = {},
 ) {
   return render(
@@ -120,6 +122,7 @@ function renderSettings(
       onConnectModeChanged={onConnectModeChanged}
       assistant={assistant}
       onConsultAi={onConsultAi}
+      syncInterval={syncInterval}
       initialSection={section}
     />,
   );
@@ -475,6 +478,15 @@ describe("咨询 AI 的提示词", () => {
     // 不再反问模块，也不留占位符。
     expect(prompt).not.toContain("想咨询哪个模块");
     expect(prompt).not.toMatch(/\{\w+\}/);
+  });
+
+  it("手动档的咨询事实保留「启动时也不刷新」，不只剩「仅手动」", async () => {
+    const onConsultAi = vi.fn((_prompt: string) => true);
+    renderSettings(makeBridge(), { syncInterval: 0, onConsultAi });
+    fireEvent.click(await screen.findByRole("button", { name: "咨询 AI" }));
+
+    const prompt = onConsultAi.mock.calls[0][0] as string;
+    expect(prompt).toContain("节点刷新间隔：仅手动；启动时也不刷新。");
   });
 
   it("流量范围按两档给事实，direct 按界面写成智能，旧的三值不再出现", async () => {

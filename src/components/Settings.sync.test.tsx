@@ -148,17 +148,30 @@ describe("设置 › 节点刷新", () => {
     expect(
       Array.from(select.options).map((option) => option.textContent),
     ).toEqual([
-      "仅手动（启动时也不刷新）",
+      "仅手动",
       "2 小时",
       "4 小时",
       "6 小时",
       "10 小时",
       "24 小时",
     ]);
+    // 默认 6 小时：手动档的说明不出现。
+    expect(screen.queryByText("启动时也不刷新。")).toBeNull();
     expect(screen.getByRole("switch", { name: "我的服务器" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Veyl 节点" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "订阅" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "立即同步" })).toBeTruthy();
+  });
+
+  it("手动档时把「启动时也不刷新」放在标签下方，不塞进下拉选项", () => {
+    renderSettings({ syncInterval: 0 as SyncIntervalMinutes, onSyncIntervalChange: () => {} });
+
+    const select = screen.getByLabelText("刷新间隔") as HTMLSelectElement;
+    expect(select.selectedOptions[0].textContent).toBe("仅手动");
+    expect(select.getAttribute("aria-describedby")).toBe("settings-sync-manual-hint");
+    const row = refreshRow();
+    expect(row.textContent).toContain("启动时也不刷新。");
+    expect(select.textContent).not.toContain("启动时也不刷新");
   });
 
   it("切换间隔只回调新值", () => {

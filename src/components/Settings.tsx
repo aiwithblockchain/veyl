@@ -827,7 +827,7 @@ export function Settings({
         translate("settings.consult.fact.sync", {
           interval:
             syncInterval === 0
-              ? translate("settings.sync.manualHint")
+              ? translate("settings.sync.manualFact")
               : syncInterval < 60
                 ? translate("settings.sync.minutes", { count: syncInterval })
                 : translate("settings.sync.hours", { count: syncInterval / 60 }),
@@ -2215,10 +2215,15 @@ export function Settings({
               {...pointAttrs("connection.sync")}
             >
               <div className="settings-sync__head">
-                <div>
+                <div className="settings-sync__head-main">
                   <div className="settings-row__label">
                     {t("settings.sync.rowLabel")}
                   </div>
+                  {syncInterval === 0 ? (
+                    <div className="settings-row__value" id="settings-sync-manual-hint">
+                      {t("settings.sync.manualHint")}
+                    </div>
+                  ) : null}
                   {syncIntervalUnsaved ? (
                     <div className="settings-row__value">
                       {t("settings.sync.unsaved")}
@@ -2234,6 +2239,9 @@ export function Settings({
                   <select
                     className="settings-sync__select"
                     aria-label={t("settings.sync.interval")}
+                    aria-describedby={
+                      syncInterval === 0 ? "settings-sync-manual-hint" : undefined
+                    }
                     value={syncInterval}
                     disabled={!onSyncIntervalChange}
                     onChange={(event) =>
@@ -2242,7 +2250,7 @@ export function Settings({
                       )
                     }
                   >
-                    <option value={0}>{t("settings.sync.manualHint")}</option>
+                    <option value={0}>{t("settings.sync.manualOption")}</option>
                     {([2, 4, 6, 10, 24] as const).map((hours) => (
                       <option key={hours} value={hours * 60}>
                         {t("settings.sync.hours", { count: hours })}
