@@ -6608,6 +6608,11 @@ body[data-resizing] {
   gap: 4px;
 }
 
+/* 抽屉自带 14px 内边距：这一行不再加左右外边距（间距由抽屉的 gap 给），与抽屉内容左对齐。 */
+.rail-drawer .rail__action-row {
+  margin: 0;
+}
+
 /* 加载骨架（配置栏与控制台共用） */
 .skeleton-row {
   display: flex;
@@ -9031,15 +9036,27 @@ details[open] > .settings-fold__summary::before {
 .mobile-export__inner {
   width: min(860px, 100%);
   margin: 0 auto;
+}
+
+/* 内容卡片：标题到归属句铺在 --card 上，描边取开关安静态的同一个色
+   （--line-strong）。容器查询挂在卡片上，量到的才是两栏真正可用的宽度。 */
+.mobile-export__surface {
+  margin-top: 20px;
+  padding: 28px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--card);
   /* 按内容列宽度查询：中间区被右栏挤窄时，列表与详情一起换排。 */
   container-type: inline-size;
 }
 
+/* 页面导航：与卡片内容同一条左边界，横向让出卡片的内边距。 */
 .mobile-export__topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  padding: 0 28px;
 }
 
 .mobile-export__back {
@@ -9073,7 +9090,7 @@ details[open] > .settings-fold__summary::before {
 }
 
 .mobile-export__title {
-  margin: 20px 0 0;
+  margin: 0;
   font-size: 22px;
   font-weight: 600;
   line-height: 1.3;
@@ -9238,12 +9255,63 @@ details[open] > .settings-fold__summary::before {
   container-type: inline-size;
 }
 
+/* 标题行：App 名在左，下载入口在右。 */
+.mobile-export__app-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
 .mobile-export__app-title {
-  margin: 0 0 16px;
+  margin: 0;
   font-size: 20px;
   font-weight: 600;
   line-height: 1.3;
   color: var(--ink);
+}
+
+/* 下载入口：平时只是一句链接，悬停或点击才弹出平台码卡片。
+   卡片是这个盒子的子元素，鼠标移进去不算离开，才点得到里面的下载链接。 */
+.mobile-export__download {
+  position: relative;
+  flex: none;
+}
+
+.mobile-export__download-trigger {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--link);
+  cursor: pointer;
+}
+
+.mobile-export__download-trigger:hover,
+.mobile-export__download-trigger.is-open {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+
+.mobile-export__download-trigger:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+.mobile-export__download-card {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 20;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: var(--shadow-float);
 }
 
 .mobile-export__step + .mobile-export__step {
@@ -9263,21 +9331,6 @@ details[open] > .settings-fold__summary::before {
   color: var(--ink);
 }
 
-.mobile-export__step-num {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--hair-strong);
-  border-radius: 50%;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  color: var(--ink-2);
-}
-
 .mobile-export__step-title + * {
   margin-top: 8px;
 }
@@ -9289,11 +9342,10 @@ details[open] > .settings-fold__summary::before {
   color: var(--ink-3);
 }
 
-/* ① 每个平台一个码：码在上、平台名在下，整块仍明显轻于 ②。 */
+/* 下载卡里：每个平台一列，码在上、平台名在下。 */
 .mobile-export__platforms {
   display: flex;
   gap: 24px;
-  margin-top: 12px;
 }
 
 .mobile-export__platform {
@@ -9303,22 +9355,16 @@ details[open] > .settings-fold__summary::before {
   gap: 6px;
 }
 
+/* 码 200 定高，右侧说明通常更矮：文字相对码垂直居中，不要顶在上面留一片空。 */
 .mobile-export__import {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 24px;
 }
 
-/* veyl-cli 行：没有二维码，链接区占满整行。 */
+/* 没有二维码的行（veyl-cli、我的 App 不在列表里）：链接区占满整行。 */
 .mobile-export__import--link {
   display: block;
-}
-
-.mobile-export__fallback {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--ink-3);
 }
 
 .mobile-export__attribution {
@@ -9355,12 +9401,7 @@ details[open] > .settings-fold__summary::before {
   height: 100%;
 }
 
-/* 未登录 / 失败：码不显示，只留 200 空位。 */
-.mobile-export__qr.is-empty {
-  border-color: transparent;
-  background: transparent;
-}
-
+/* 未登录 / 失败：码位整个不渲染，说明整行铺开（见 MobileExport 的 hasQr）。 */
 .mobile-export__qr-skeleton {
   width: 100%;
   height: 100%;
@@ -9507,7 +9548,24 @@ details[open] > .settings-fold__summary::before {
 @container (max-width: 519px) {
   .mobile-export__import {
     flex-direction: column;
+    /* 竖排后这 24px 从「两栏之间的横向栏距」变成了「码与说明之间的竖向间距」，
+       同一张码下显得散；收到 12。 */
+    gap: 12px;
     align-items: stretch;
+  }
+
+  /* 码已经水平居中（下面的 align-self），说明与按钮跟着走同一条中心线，整块才对齐。
+     veyl-cli 与兜底行没有码，没有这条中心线可对，保持左对齐。 */
+  .mobile-export__import:not(.mobile-export__import--link) .mobile-export__side,
+  .mobile-export__import:not(.mobile-export__import--link) + .mobile-export__security {
+    text-align: center;
+  }
+
+  /* 这三个是 flex 行：光有 text-align 摆不动按钮，要 justify。 */
+  .mobile-export__import:not(.mobile-export__import--link) .mobile-export__step-title,
+  .mobile-export__import:not(.mobile-export__import--link) .mobile-export__actions,
+  .mobile-export__import:not(.mobile-export__import--link) .mobile-export__confirm-actions {
+    justify-content: center;
   }
 
   .mobile-export__side {
@@ -9527,9 +9585,32 @@ details[open] > .settings-fold__summary::before {
   }
 }
 
+/* 右列比下载卡还窄（两张码并排最少 298px）：改成竖排，卡片跟着收窄。
+   选择竖排而不是把码缩小 —— 码缩到 96 就不那么好扫了。 */
+@container (max-width: 320px) {
+  .mobile-export__download-card {
+    padding: 12px;
+  }
+
+  .mobile-export__platforms {
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+  }
+}
+
 @media (max-width: 760px) {
   .mobile-export {
     padding: 28px;
+  }
+
+  /* 窄窗口同步收卡片内边距，别把两栏挤没。 */
+  .mobile-export__surface {
+    padding: 20px;
+  }
+
+  .mobile-export__topbar {
+    padding: 0 20px;
   }
 }
 

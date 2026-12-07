@@ -33,12 +33,21 @@ describe("在其它设备上使用：中间页版式", () => {
       "overflow-y: auto",
       "padding: 32px 40px 40px",
     );
-    expectDecls(
-      ".mobile-export__inner",
-      "width: min(860px, 100%)",
-      "container-type: inline-size",
-    );
+    expectDecls(".mobile-export__inner", "width: min(860px, 100%)");
     expectDecls(".mobile-export__layout", "margin-top: 28px");
+  });
+
+  it("内容卡片：描边取开关安静态同一个色，容器查询挂在卡片上", () => {
+    const surface = rule(".mobile-export__surface");
+    expect(surface).toContain("border: 1px solid var(--line-strong)");
+    expect(surface).toContain("border-radius: var(--r-md)");
+    expect(surface).toContain("background: var(--card)");
+    expect(surface).toContain("padding: 28px");
+    // 容器查询必须量卡片的内容盒：挂在外层会被卡片内边距骗宽，两栏换排点就偏了。
+    expect(surface).toContain("container-type: inline-size");
+    expect(rule(".mobile-export__inner")).not.toContain("container-type");
+    // 返回 / 问 AI 在卡片外，靠同值横向内边距与卡片内容对齐成一条左边界。
+    expectDecls(".mobile-export__topbar", "padding: 0 28px");
   });
 
   it("页头：标题 22/600，返回与问 AI 分居两端", () => {
@@ -121,10 +130,12 @@ describe("在其它设备上使用：中间页版式", () => {
       "width: 100%",
       "height: 100%",
     );
+    // 没有码时码位整个不渲染，所以不再有「透明占位」那条规则。
+    expect(hasRule(".mobile-export__qr.is-empty")).toBe(false);
   });
 
   it("① 每个平台一张卡并排；安全句在码下 10、宽 200", () => {
-    expectDecls(".mobile-export__platforms", "gap: 24px", "margin-top: 12px");
+    expectDecls(".mobile-export__platforms", "gap: 24px");
     expectDecls(
       ".mobile-export__platform",
       "flex-direction: column",
@@ -138,6 +149,38 @@ describe("在其它设备上使用：中间页版式", () => {
     );
     // 导入块不靠 flex-wrap 折行：窄时由右列容器查询改成竖排。
     expect(rule(".mobile-export__import")).not.toContain("flex-wrap");
+    // 码 200 定高、说明更矮：说明相对码垂直居中，不顶在上边。
+    expectDecls(".mobile-export__import", "align-items: center");
+  });
+
+  it("下载入口：标题行右侧的触发项，卡片悬停 / 点击才出现", () => {
+    expectDecls(
+      ".mobile-export__app-head",
+      "display: flex",
+      "justify-content: space-between",
+      "margin-bottom: 16px",
+    );
+    // 卡片是触发项的兄弟（同一盒子），鼠标移进去不算离开，才点得到下载链接。
+    expectDecls(".mobile-export__download", "position: relative");
+    expectDecls(
+      ".mobile-export__download-card",
+      "position: absolute",
+      "right: 0",
+      "border: 1px solid var(--line-strong)",
+      "background: var(--card)",
+    );
+  });
+
+  it("右列窄于 320：下载卡的码竖排，卡片跟着收窄", () => {
+    // 容器查询用「区块开头 → 下一个 @media」切片：按第一个 } 抓会漏掉区块里的第二条规则。
+    const start = css.indexOf("@container (max-width: 320px)");
+    expect(start, "缺少窄容器查询").toBeGreaterThan(-1);
+    const seg = css.slice(start, css.indexOf("@media (max-width: 760px)"));
+    expect(seg).toContain(".mobile-export__download-card {");
+    expect(seg).toContain("padding: 12px");
+    expect(seg).toContain(".mobile-export__platforms {");
+    expect(seg).toContain("flex-direction: column");
+    expect(seg).toContain("gap: 16px");
   });
 
   it("内容 ≤519 回退：可换行 chip 行 + 整宽详情；右列 <520 导入竖排", () => {
@@ -160,8 +203,17 @@ describe("在其它设备上使用：中间页版式", () => {
 
     expect(panel).toContain(".mobile-export__import {");
     expect(panel).toContain("flex-direction: column");
+    // 竖排后栏距变成码与说明之间的竖向间距：24 太散，收到 12。
+    expect(panel).toContain("gap: 12px");
     expect(panel).toContain("min-width: 0");
     expect(panel).toContain("width: min(200px, 100%)");
+    // 竖排下码居中，说明与按钮跟着走同一条中心线；没有码的行（--link）保持左对齐。
+    expect(panel).toContain(
+      ".mobile-export__import:not(.mobile-export__import--link) .mobile-export__side,",
+    );
+    expect(panel).toContain("text-align: center");
+    expect(panel).toContain("justify-content: center");
+    expect(panel).toContain("+ .mobile-export__security {");
 
     // 旧的 725 / 699 两列网格、419 单列回退与视口版导入竖排都不存在。
     // 只看导出页段落：其它区块允许有自己的容器查询（如设置页 419）。

@@ -1289,7 +1289,9 @@ export const zh = {
   "mobile.backTo": "返回「{name}」",
   "mobile.recommended": "推荐",
   "mobile.otherName": "我的 App 不在列表里",
-  "mobile.otherNote": "节点是同一份，换 App 或设备不会丢。",
+  "mobile.otherStep": "在你的 App 里粘贴链接",
+  "mobile.otherNote":
+    "节点是同一份，换 App 或设备不会丢。打开你自己的 App 找导入，粘上链接就行；读不了就从上面挑一个。",
   "mobile.attribution": "列表里的第三方 App 不是我们开发的，Veyl 只提供节点。",
   "mobile.askAi": "不会操作？问 AI",
   "mobile.meta.singbox": "iPhone（需大陆以外 Apple 账号）/ Android",

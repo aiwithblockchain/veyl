@@ -274,6 +274,26 @@ export function MyServersRail({
       </p>
     ) : null;
 
+  /**
+   * 底部「在其它设备上使用」：停靠左栏与抽屉共用同一条，只是点击后的收尾不同。
+   * 抽成函数是为了不让两处各写一遍按钮与同一套门禁条件。
+   */
+  const mobileRow = (activate: (trigger: HTMLElement) => void) =>
+    showMobile && onMobile && !loading && !error ? (
+      <button
+        type="button"
+        className={`rail__action-row ${mobileSelected ? "is-active" : ""}`.trim()}
+        aria-current={mobileSelected ? "page" : undefined}
+        disabled={disabled}
+        onClick={(event) => activate(event.currentTarget)}
+      >
+        <span className="rail__new-row__icon">
+          <IconPhone size={14} />
+        </span>
+        <span>{t("rail.useOnPhone")}</span>
+      </button>
+    ) : null;
+
   return (
     <aside
       id="config-rail"
@@ -343,20 +363,7 @@ export function MyServersRail({
           <div className="rail__body">{content}</div>
           {trialNote}
           {servers.length > 0 ? buildCta() : null}
-          {showMobile && onMobile && !loading && !error ? (
-            <button
-              type="button"
-              className={`rail__action-row ${mobileSelected ? "is-active" : ""}`.trim()}
-              aria-current={mobileSelected ? "page" : undefined}
-              disabled={disabled}
-              onClick={(event) => onMobile(event.currentTarget)}
-            >
-              <span className="rail__new-row__icon">
-                <IconPhone size={14} />
-              </span>
-              <span>{t("rail.useOnPhone")}</span>
-            </button>
-          ) : null}
+          {mobileRow((trigger) => onMobile?.(trigger))}
         </>
       )}
 
@@ -426,6 +433,11 @@ export function MyServersRail({
             {/* 抽屉同样受限高滚动，长列表不会溢出视口。 */}
             <div className="rail__body">{content}</div>
             {trialNote}
+            {mobileRow((trigger) => {
+              // 抽屉是遮罩层：不关掉会盖住刚打开的导出页。
+              setDrawerOpen(false);
+              onMobile?.(trigger);
+            })}
           </div>
         </div>
       ) : null}

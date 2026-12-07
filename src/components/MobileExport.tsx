@@ -163,7 +163,7 @@ interface Props {
 type CopyState = "idle" | "ok" | "fail";
 
 /**
- * 「我的服务器」中间区的导出页：左列选客户端，右列放该客户端的下载与导入。
+ * 「我的服务器」中间区的导出页：左列选客户端，右列以导入为主、下载为辅。
  * 容器是页面，不再有弹层、遮罩与焦点陷阱；返回由 onBack 交给宿主。
  */
 export function MobileExport({
@@ -186,11 +186,16 @@ export function MobileExport({
   const [rotating, setRotating] = useState(false);
   const [rotated, setRotated] = useState(false);
   const [rotateError, setRotateError] = useState<string | null>(null);
+  /** 下载卡：悬停开着是临时的，点击开着是钉住的（触屏与键盘只有点击这一条路）。 */
+  const [downloadHover, setDownloadHover] = useState(false);
+  const [downloadPinned, setDownloadPinned] = useState(false);
+  const downloadOpen = downloadHover || downloadPinned;
   const [clientQr, setClientQr] = useState<
     Partial<Record<MobileClientId, MobileClientsQrData>>
   >({});
   const clientQrRef = useRef(clientQr);
   const loadingClientsRef = useRef<Set<MobileClientId>>(new Set());
+  const downloadRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const pageRef = useRef<HTMLElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -255,6 +260,18 @@ export function MobileExport({
     }
   }, [confirming]);
 
+  // 下载卡钉住时，点触发项与卡片之外就收起来；悬停那条路由 onMouseLeave 管。
+  useEffect(() => {
+    if (!downloadPinned) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (downloadRef.current?.contains(event.target as Node)) return;
+      setDownloadPinned(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () =>
+      document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [downloadPinned]);
+
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
@@ -283,11 +300,17 @@ export function MobileExport({
         setConfirming(false);
         return;
       }
+      // 下载卡同理：Esc 只收卡片。
+      if (downloadOpen) {
+        setDownloadHover(false);
+        setDownloadPinned(false);
+        return;
+      }
       onBack();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirming, onBack]);
+  }, [confirming, downloadOpen, onBack]);
 
   const loadClientQr = useCallback(
     (id: MobileClientId) => {
@@ -326,6 +349,9 @@ export function MobileExport({
     setRotated(false);
     setRotateError(null);
     setConfirming(false);
+    // 换了一行，上一行的下载卡不该留着。
+    setDownloadHover(false);
+    setDownloadPinned(false);
     // 在途的导出结果不再属于当前界面。
     saveRunRef.current += 1;
     setOpenId(id);
@@ -459,9 +485,6 @@ export function MobileExport({
 
   const stepTitle = (app: ImportTarget) => (
     <h3 className="mobile-export__step-title">
-      <span className="mobile-export__step-num" aria-hidden="true">
-        2
-      </span>
       {tr("mobile.scanWith", { app: app.name })}
     </h3>
   );
@@ -551,7 +574,7 @@ export function MobileExport({
           <div className="mobile-export__actions">
             <button
               type="button"
-              className="btn btn--ghost"
+              className="btn btn--primary"
               onClick={() => void copy(entry.url)}
             >
               <span role="status">
@@ -615,15 +638,16 @@ export function MobileExport({
       );
     }
 
-    const empty = withQr && qr === null;
+    // 没有码（未登录 / 失败）就不留码位：说明整行铺开，不白占 200px。
+    const hasQr = withQr && qr !== null;
     return (
       <section className="mobile-export__step">
         <div
-          className={`mobile-export__import${withQr ? "" : " mobile-export__import--link"}`}
+          className={`mobile-export__import${hasQr ? "" : " mobile-export__import--link"}`}
         >
-          {withQr ? (
+          {hasQr ? (
             <div
-              className={`mobile-export__qr ${empty ? "is-empty" : ""}`.trim()}
+              className="mobile-export__qr"
               aria-busy={phase.kind === "loading" ? true : undefined}
             >
               {qr}
@@ -641,9 +665,13 @@ export function MobileExport({
     );
   };
 
-  // ① 是 ② 的前提：码 120 + 两行文字，块限宽 380，明显轻于主块。
-  // ① 每个平台一个码：iPhone 与 Android 的安装入口本来就不同，一个码写死一边就是死路。
-  const downloadStep = (app: AppDef) => {
+  /**
+   * 下载入口：标题行右侧的一个按钮，悬停或点击才弹出平台码卡片。
+   * 下载是辅助动作，常驻版面上会跟导入抢位置；码仍每平台一张
+   * （iPhone 与 Android 的安装入口本来就不同，一个码写死一边就是死路）。
+   * 卡片必须是触发项的兄弟：鼠标移进卡片时不能算离开，否则点不到里面的下载链接。
+   */
+  const downloadEntry = (app: AppDef) => {
     // 码没有就跟兜底链接：链接在、码不在，也照样能装上。
     const platforms =
       clientQr[app.id]?.platforms ??
@@ -652,16 +680,28 @@ export function MobileExport({
         qr_data_url: null,
       }));
     return (
-      <section className="mobile-export__step">
-        <h3 className="mobile-export__step-title">
-          <span className="mobile-export__step-num" aria-hidden="true">
-            1
-          </span>
+      <div
+        ref={downloadRef}
+        className="mobile-export__download"
+        onMouseEnter={() => setDownloadHover(true)}
+        onMouseLeave={() => setDownloadHover(false)}
+      >
+        <button
+          type="button"
+          className={`mobile-export__download-trigger${downloadOpen ? " is-open" : ""}`}
+          aria-expanded={downloadOpen}
+          aria-controls="mobile-export-download-card"
+          onClick={() => setDownloadPinned((pinned) => !pinned)}
+        >
           {tr("mobile.downloadFirst")}
-        </h3>
-        <div className="mobile-export__platforms">
-          {platforms
-            ? platforms.map((entry) => (
+        </button>
+        {downloadOpen ? (
+          <div
+            id="mobile-export-download-card"
+            className="mobile-export__download-card"
+          >
+            <div className="mobile-export__platforms">
+              {platforms.map((entry) => (
                 <div className="mobile-export__platform" key={entry.platform}>
                   {entry.qr_data_url ? (
                     <div className="mobile-export__download-qr">
@@ -677,10 +717,11 @@ export function MobileExport({
                   ) : null}
                   {externalLink(entry.url, PLATFORM_LABELS[entry.platform])}
                 </div>
-              ))
-            : null}
-        </div>
-      </section>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </div>
     );
   };
 
@@ -755,6 +796,21 @@ export function MobileExport({
     },
   );
 
+  /**
+   * 兜底行：不知道对方装的是哪个 App，就给推荐路径那一份链接（与 sing-box、veyl-cli 同源）。
+   * 认不了这一份的客户端回上面挑一个 —— 客户端要哪种由它自己决定，这里没法猜。
+   */
+  const otherPanel = importStep(
+    { name: tr(OTHER_NAME), format: "singbox" },
+    {
+      withQr: false,
+      title: (
+        <h3 className="mobile-export__step-title">{tr("mobile.otherStep")}</h3>
+      ),
+      note: tr("mobile.otherNote"),
+    },
+  );
+
   const renderRow = (
     id: RowId,
     name: string,
@@ -787,27 +843,34 @@ export function MobileExport({
     );
   };
 
+  /** 标题行：App 名在左；有下载入口的行在右（其余行留空）。 */
+  const appHead = (name: string, trailing?: ReactNode) => (
+    <div className="mobile-export__app-head">
+      <h2 className="mobile-export__app-title">{name}</h2>
+      {trailing}
+    </div>
+  );
+
   const app = APPS.find((item) => item.id === openId);
   let panel: ReactNode = null;
   if (openId === OTHER_ID) {
     panel = (
       <>
-        <h2 className="mobile-export__app-title">{tr(OTHER_NAME)}</h2>
-        <p className="mobile-export__fallback">{tr("mobile.otherNote")}</p>
+        {appHead(tr(OTHER_NAME))}
+        {otherPanel}
       </>
     );
   } else if (openId === VEYLCLI_ID) {
     panel = (
       <>
-        <h2 className="mobile-export__app-title">veyl-cli</h2>
+        {appHead("veyl-cli")}
         {veylCliPanel}
       </>
     );
   } else if (app) {
     panel = (
       <>
-        <h2 className="mobile-export__app-title">{app.name}</h2>
-        {downloadStep(app)}
+        {appHead(app.name, downloadEntry(app))}
         {importStep(app)}
       </>
     );
@@ -820,22 +883,24 @@ export function MobileExport({
       aria-labelledby="mobile-export-title"
     >
       <div className="mobile-export__inner">
-        <header className="mobile-export__head">
-          <div className="mobile-export__topbar">
-            <button type="button" className="mobile-export__back" onClick={onBack}>
-              <span aria-hidden>‹</span>
-              {tr("mobile.backTo", {
-                name: backToName ?? tr("activity.servers"),
-              })}
-            </button>
-            <button
-              type="button"
-              className="btn btn--link mobile-export__ask-ai"
-              onClick={() => onAskAi(phase.kind)}
-            >
-              {tr("mobile.askAi")}
-            </button>
-          </div>
+        {/* 返回 / 问 AI 是页面导航，留在内容卡片外；内边距与卡片一致才和标题同一条左边界。 */}
+        <div className="mobile-export__topbar">
+          <button type="button" className="mobile-export__back" onClick={onBack}>
+            <span aria-hidden>‹</span>
+            {tr("mobile.backTo", {
+              name: backToName ?? tr("activity.servers"),
+            })}
+          </button>
+          <button
+            type="button"
+            className="btn btn--link mobile-export__ask-ai"
+            onClick={() => onAskAi(phase.kind)}
+          >
+            {tr("mobile.askAi")}
+          </button>
+        </div>
+
+        <div className="mobile-export__surface">
           <h1
             id="mobile-export-title"
             ref={titleRef}
@@ -845,33 +910,33 @@ export function MobileExport({
             {tr("mobile.title")}
           </h1>
           <p className="mobile-export__intro">{tr("mobile.intro")}</p>
-        </header>
 
-        <div className="mobile-export__layout">
-          <div
-            role="tablist"
-            aria-orientation="vertical"
-            aria-label={tr("mobile.appsAria")}
-            className="mobile-export__apps"
-            onKeyDown={onListKeyDown}
-          >
-            {renderRow(VEYLCLI_ID, "veyl-cli", tr("mobile.veylcli.meta"), true)}
-            {APPS.map((item) =>
-              renderRow(item.id, item.name, tr(item.meta)),
-            )}
-            {renderRow(OTHER_ID, tr(OTHER_NAME), null)}
+          <div className="mobile-export__layout">
+            <div
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label={tr("mobile.appsAria")}
+              className="mobile-export__apps"
+              onKeyDown={onListKeyDown}
+            >
+              {renderRow(VEYLCLI_ID, "veyl-cli", tr("mobile.veylcli.meta"), true)}
+              {APPS.map((item) =>
+                renderRow(item.id, item.name, tr(item.meta)),
+              )}
+              {renderRow(OTHER_ID, tr(OTHER_NAME), null)}
+            </div>
+            <section
+              id="mobile-export-panel"
+              role="tabpanel"
+              aria-labelledby={`mobile-app-${openId}`}
+              className="mobile-export__panel"
+            >
+              {panel}
+            </section>
           </div>
-          <section
-            id="mobile-export-panel"
-            role="tabpanel"
-            aria-labelledby={`mobile-app-${openId}`}
-            className="mobile-export__panel"
-          >
-            {panel}
-          </section>
-        </div>
 
-        <p className="mobile-export__attribution">{tr("mobile.attribution")}</p>
+          <p className="mobile-export__attribution">{tr("mobile.attribution")}</p>
+        </div>
       </div>
     </main>
   );

@@ -395,12 +395,36 @@ describe("左栏底部的在其它设备上使用", () => {
     expect(body).toContain("font-weight: 600");
   });
 
-  it("抽屉模式不出现：「新建节点」已在抽屉里", () => {
-    const { container } = renderWithMobile({
-      compact: true,
-      onMobile: () => {},
-    });
+  it("抽屉模式：入口在抽屉里，点了先关抽屉再打开导出页", () => {
+    const onMobile = vi.fn();
+    const { container } = renderWithMobile({ compact: true, onMobile });
+
+    // 没开抽屉时只有计数按钮，不渲染这一行。
     expect(container.querySelector(".rail__action-row")).toBeNull();
+    fireEvent.click(container.querySelector(".rail__drawer-btn") as HTMLElement);
+
+    const row = container.querySelector<HTMLButtonElement>(".rail__action-row");
+    expect(row).toBeTruthy();
+    expect(row?.textContent).toBe("在其它设备上使用");
+    // fireEvent 才会把随后的重渲染刷进 act：原生 .click() 读不到关闭结果。
+    fireEvent.click(row as HTMLElement);
+    expect(onMobile).toHaveBeenCalledTimes(1);
+    expect(onMobile.mock.calls[0][0]).toBe(row);
+    // 抽屉是遮罩层：不关掉会盖住刚打开的导出页。
+    expect(container.querySelector(".rail-drawer")).toBeNull();
+  });
+
+  it("抽屉模式：加载中或读取失败时抽屉里也不出现", () => {
+    for (const over of [{ loading: true }, { error: "down" }]) {
+      const { container } = renderWithMobile({
+        compact: true,
+        onMobile: () => {},
+        ...over,
+      });
+      fireEvent.click(container.querySelector(".rail__drawer-btn") as HTMLElement);
+      expect(container.querySelector(".rail__action-row")).toBeNull();
+      cleanup();
+    }
   });
 
   it("列表加载中或读取失败时不出现", () => {

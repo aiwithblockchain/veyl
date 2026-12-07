@@ -1371,8 +1371,9 @@ export const en: Record<MessageKey, string> = {
   "mobile.backTo": "Back to {name}",
   "mobile.recommended": "Recommended",
   "mobile.otherName": "My app isn't listed",
+  "mobile.otherStep": "Paste the link into your app",
   "mobile.otherNote":
-    "It's the same node across apps and devices, so switching loses nothing.",
+    "It's the same node across apps and devices, so switching loses nothing. Open your app, find Import, and paste the link; if it can't read this one, pick an app from the list above.",
   "mobile.attribution": "Third-party apps in the list aren't ours; Veyl only provides the node.",
   "mobile.askAi": "Need help? Ask AI",
   "mobile.meta.singbox": "iPhone (needs an Apple account outside mainland China) / Android",

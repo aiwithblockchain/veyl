@@ -147,6 +147,14 @@ function row(page: HTMLElement, name: string) {
   });
 }
 
+/** 下载入口平时收着，点一下才出平台码卡片；要断言码或下载链接先调它。 */
+function openDownload(page: HTMLElement) {
+  fireEvent.click(
+    within(page).getByRole("button", { name: "还没有 App？先下载" }),
+  );
+  return page.querySelector(".mobile-export__download-card") as HTMLElement;
+}
+
 /** 渲染结果里所有用户能读到的文字：可见文本 + alt / title / aria-label。 */
 function readableText(root: HTMLElement): string {
   const parts: string[] = [root.textContent ?? ""];
@@ -535,28 +543,23 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     ).toBeNull();
   });
 
-  it("右列是两个编号步骤：① 先下载、② 再导入，标题带 App 名", async () => {
+  it("标题行：App 名在左、下载入口在右；正文只剩导入一块", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
 
     fireEvent.click(row(page, "sing-box"));
-    const titles = Array.from(
-      page.querySelectorAll(".mobile-export__step-title"),
+    const head = page.querySelector(".mobile-export__app-head") as HTMLElement;
+    expect(head.querySelector(".mobile-export__app-title")?.textContent).toBe(
+      "sing-box",
     );
-    expect(titles).toHaveLength(2);
-    expect(titles[0]?.textContent).toContain("还没有 App？先下载");
-    expect(titles[1]?.textContent).toContain("用 sing-box 扫码导入");
-    const numbers = titles.map(
-      (title) => title.querySelector(".mobile-export__step-num")?.textContent,
-    );
-    expect(numbers).toEqual(["1", "2"]);
-    for (const title of titles) {
-      expect(
-        title.querySelector(".mobile-export__step-num")?.getAttribute(
-          "aria-hidden",
-        ),
-      ).toBe("true");
-    }
+    expect(
+      within(head).getByRole("button", { name: "还没有 App？先下载" }),
+    ).toBeTruthy();
+
+    // 下载不再是正文里的一块：详情只剩导入这一块。
+    const titles = page.querySelectorAll(".mobile-export__step-title");
+    expect(titles).toHaveLength(1);
+    expect(titles[0]?.textContent).toContain("用 sing-box 扫码导入");
 
     for (const name of [
       "Shadowrocket",
@@ -565,7 +568,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     ]) {
       fireEvent.click(row(page, name));
       const next = page.querySelectorAll(".mobile-export__step-title");
-      expect(next[1]?.textContent).toContain(`用 ${name} 扫码导入`);
+      expect(next[0]?.textContent).toContain(`用 ${name} 扫码导入`);
     }
   });
 
@@ -586,6 +589,10 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(
       within(page).getByRole("button", { name: "重新生成" }),
     ).toBeTruthy();
+    // 复制链接是这一页唯一的主按钮：底色与左栏「新建节点」同一套 btn--primary。
+    expect(
+      within(page).getByRole("button", { name: "复制链接" }).className,
+    ).toContain("btn--primary");
 
     const step = img.closest(".mobile-export__step") as HTMLElement;
     const security = step.querySelector(".mobile-export__security");
@@ -601,24 +608,25 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     ).toBe(false);
   });
 
-  it("① 每个平台一个码：iPhone 与 Android 各一张，各自带链接", async () => {
+  it("下载卡每个平台一个码：iPhone 与 Android 各一张，各自带链接", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
 
     fireEvent.click(row(page, "sing-box"));
     await within(page).findByRole("img", { name: "导入二维码" });
+    const card = openDownload(page);
 
     await waitFor(() =>
-      expect(page.querySelectorAll(".mobile-export__platform")).toHaveLength(2),
+      expect(card.querySelectorAll(".mobile-export__platform")).toHaveLength(2),
     );
     expect(
-      within(page).getByRole("link", { name: /iPhone/ }).getAttribute("href"),
+      within(card).getByRole("link", { name: /iPhone/ }).getAttribute("href"),
     ).toBe(CLIENT_PLATFORMS.singbox[0].url);
     expect(
-      within(page).getByRole("link", { name: /Android/ }).getAttribute("href"),
+      within(card).getByRole("link", { name: /Android/ }).getAttribute("href"),
     ).toBe(CLIENT_PLATFORMS.singbox[1].url);
     // 每张卡里只有一个码，且都是下载码，不是导入码。
-    expect(page.querySelectorAll(".mobile-export__download-qr")).toHaveLength(2);
+    expect(card.querySelectorAll(".mobile-export__download-qr")).toHaveLength(2);
   });
 
   it("只有一个平台的客户端只出一张码", async () => {
@@ -627,11 +635,12 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
 
     fireEvent.click(row(page, "Shadowrocket"));
     await within(page).findByRole("img", { name: "导入二维码" });
+    const card = openDownload(page);
     await waitFor(() =>
-      expect(page.querySelectorAll(".mobile-export__platform")).toHaveLength(1),
+      expect(card.querySelectorAll(".mobile-export__platform")).toHaveLength(1),
     );
-    expect(within(page).getByRole("link", { name: /iPhone/ })).toBeTruthy();
-    expect(within(page).queryByRole("link", { name: /Android/ })).toBeNull();
+    expect(within(card).getByRole("link", { name: /iPhone/ })).toBeTruthy();
+    expect(within(card).queryByRole("link", { name: /Android/ })).toBeNull();
   });
 
   it("下载码 120、白卡同尺寸：码本身可扫，卡只留静区", async () => {
@@ -639,30 +648,77 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const { page } = setup(bridge);
 
     fireEvent.click(row(page, "Clash Meta for Android"));
-    await waitFor(() => {
-      const img = page.querySelector<HTMLImageElement>(
-        ".mobile-export__download-qr-img",
-      );
-      expect(img?.getAttribute("src")).toBe(CLIENT_QR);
-    });
-    const img = page.querySelector<HTMLImageElement>(
+    await within(page).findByRole("img", { name: "导入二维码" });
+    const card = openDownload(page);
+    await waitFor(() =>
+      expect(
+        card
+          .querySelector<HTMLImageElement>(".mobile-export__download-qr-img")
+          ?.getAttribute("src"),
+      ).toBe(CLIENT_QR),
+    );
+    const img = card.querySelector<HTMLImageElement>(
       ".mobile-export__download-qr-img",
     );
     expect(img?.getAttribute("alt")).toBe("");
     expect(img?.getAttribute("aria-hidden")).toBe("true");
     expect(img?.getAttribute("width")).toBe("120");
     expect(img?.getAttribute("height")).toBe("120");
-    expect(page.querySelector(".mobile-export__download-qr")).toBeTruthy();
-    expect(
-      within(page).getByRole("heading", { name: "还没有 App？先下载" }),
-    ).toBeTruthy();
+    expect(card.querySelector(".mobile-export__download-qr")).toBeTruthy();
 
-    const link = within(page).getByRole("link", { name: /Android/ });
+    const link = within(card).getByRole("link", { name: /Android/ });
     await waitFor(() =>
       expect(link.getAttribute("href")).toBe(CMFA_ANDROID),
     );
     fireEvent.click(link);
     expect(bridge.openExternal).toHaveBeenCalledWith(CMFA_ANDROID);
+  });
+
+  it("下载卡：悬停打开、移开收起", async () => {
+    const bridge = makeBridge(async () => OK);
+    const { page } = setup(bridge);
+    fireEvent.click(row(page, "sing-box"));
+    await within(page).findByRole("img", { name: "导入二维码" });
+
+    const wrap = page.querySelector(".mobile-export__download") as HTMLElement;
+    expect(page.querySelector(".mobile-export__download-card")).toBeNull();
+    // React 的 onMouseEnter/Leave 由 mouseover/mouseout 合成，所以这里发的是这两个。
+    fireEvent.mouseOver(wrap);
+    expect(page.querySelector(".mobile-export__download-card")).toBeTruthy();
+    fireEvent.mouseOut(wrap);
+    expect(page.querySelector(".mobile-export__download-card")).toBeNull();
+  });
+
+  it("下载卡：点击钉住后移开不关；点卡片外或 Esc 关闭，Esc 不离开页面", async () => {
+    const bridge = makeBridge(async () => OK);
+    const { page, onBack } = setup(bridge);
+    fireEvent.click(row(page, "sing-box"));
+    await within(page).findByRole("img", { name: "导入二维码" });
+
+    const wrap = page.querySelector(".mobile-export__download") as HTMLElement;
+    const trigger = within(page).getByRole("button", {
+      name: "还没有 App？先下载",
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.mouseOut(wrap);
+    // 点击是钉住：鼠标移开仍然开着。
+    expect(page.querySelector(".mobile-export__download-card")).toBeTruthy();
+
+    // 点卡片与触发项之外收起。
+    fireEvent.pointerDown(
+      page.querySelector(".mobile-export__attribution") as HTMLElement,
+    );
+    expect(page.querySelector(".mobile-export__download-card")).toBeNull();
+
+    // Esc 只收卡片，不退回上一页。
+    fireEvent.click(trigger);
+    expect(page.querySelector(".mobile-export__download-card")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(page.querySelector(".mobile-export__download-card")).toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
   });
 
   it("页头：返回带服务器名，问 AI 在右上；归属句在内容末尾", async () => {
@@ -687,13 +743,17 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
 
     const inner = page.querySelector<HTMLElement>(".mobile-export__inner");
     expect(page.firstElementChild).toBe(inner);
-    const attribution = inner?.querySelector<HTMLElement>(
+    // 卡片外只剩返回 / 问 AI 那一行：导航在卡片上方，标题到归属句都在卡片里。
+    const surface = inner?.querySelector<HTMLElement>(".mobile-export__surface");
+    expect(inner?.firstElementChild).toBe(topbar);
+    expect(inner?.lastElementChild).toBe(surface);
+    const attribution = surface?.querySelector<HTMLElement>(
       ".mobile-export__attribution",
     );
     expect(attribution?.textContent).toContain(
       "列表里的第三方 App 不是我们开发的，Veyl 只提供节点。",
     );
-    expect(inner?.lastElementChild).toBe(attribution);
+    expect(surface?.lastElementChild).toBe(attribution);
   });
 
   it("veyl-cli 带推荐标签：纯文本、只有一行、不可聚焦", async () => {
@@ -713,7 +773,11 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(focusables).not.toContain(badge);
   });
 
-  it("兜底行：只有一句说明，不放按钮，也没有下载入口", async () => {
+  it("兜底行：给复制链接与重新生成，但没有码，也没有下载入口", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn(async () => {}) },
+    });
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
 
@@ -721,13 +785,26 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const panel = page.querySelector<HTMLElement>(
       ".mobile-export__panel",
     ) as HTMLElement;
+    expect(panel.textContent).toContain("在你的 App 里粘贴链接");
+
+    // 说明与按钮都在节点读出来之后：和其余几行同一个加载节奏。
+    const copy = await within(panel).findByRole("button", { name: "复制链接" });
     expect(panel.textContent).toContain(
       "节点是同一份，换 App 或设备不会丢。",
     );
-    expect(within(panel).queryAllByRole("button")).toHaveLength(0);
-    expect(within(panel).queryByRole("link")).toBeNull();
+
+    // 不知道对方用哪个 App，就给推荐路径那一份链接（与 sing-box、veyl-cli 同源）。
+    fireEvent.click(copy);
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(SINGBOX_URL);
+    expect(
+      within(panel).getByRole("button", { name: "重新生成" }),
+    ).toBeTruthy();
+
+    // 认不了这一份的回上面挑一个：这里不给码，也不给下载入口。
     expect(within(panel).queryByRole("img")).toBeNull();
-    // 兜底行不下载也不取码：默认是 veyl-cli，本来就不会请求下载码。
+    expect(within(panel).queryByRole("link")).toBeNull();
+    expect(panel.querySelector(".mobile-export__platform")).toBeNull();
+    // 兜底行不取下载码：默认是 veyl-cli，本来就不会请求下载码。
     expect(bridge.mobileClientsQr).toHaveBeenCalledTimes(0);
   });
 
@@ -808,15 +885,18 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     fireEvent.click(row(page, "sing-box"));
     await within(page).findByRole("img", { name: "导入二维码" });
     // 等 sing-box 的下载码真的取到，再切走。
+    const card = openDownload(page);
     await waitFor(() =>
-      expect(page.querySelectorAll(".mobile-export__download-qr-img")).toHaveLength(
-        2,
-      ),
+      expect(
+        card.querySelectorAll(".mobile-export__download-qr-img"),
+      ).toHaveLength(2),
     );
     expect(bridge.mobileExportGet).toHaveBeenCalledTimes(1);
 
     fireEvent.click(row(page, "Clash Meta for Android"));
     await within(page).findByRole("img", { name: "导入二维码" });
+    // 换行把上一行的下载卡收起来，不留在版面上。
+    expect(page.querySelector(".mobile-export__download-card")).toBeNull();
     fireEvent.click(row(page, "Shadowrocket"));
     await within(page).findByRole("img", { name: "导入二维码" });
     expect(bridge.mobileExportGet).toHaveBeenCalledTimes(1);
@@ -842,14 +922,21 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(
       within(page).queryByRole("button", { name: /复制/ }),
     ).toBeNull();
-    expect(within(page).getByRole("link", { name: /iPhone/ })).toBeTruthy();
-    expect(within(page).getByRole("link", { name: /Android/ })).toBeTruthy();
+    // 没有码就不留码位：整行给登录引导，不空出 200px。
+    expect(page.querySelector(".mobile-export__qr")).toBeNull();
+    expect(
+      page.querySelector(".mobile-export__import--link"),
+    ).toBeTruthy();
+    // 下载与登录态无关：入口在标题行里，点开就有两个平台的链接。
+    const card = openDownload(page);
+    expect(within(card).getByRole("link", { name: /iPhone/ })).toBeTruthy();
+    expect(within(card).getByRole("link", { name: /Android/ })).toBeTruthy();
 
     fireEvent.click(within(page).getByRole("button", { name: "登录" }));
     expect(onLogin).toHaveBeenCalled();
   });
 
-  it("没有可用付费服务器：① 照常，② 只给说明与「去创建服务器」", async () => {
+  it("没有可用付费服务器：导入块只给说明与「去创建服务器」，下载入口照常", async () => {
     const bridge = makeBridge(async () => ({ state: "no_ready_server" }));
     const { page, onGoServers } = setup(bridge);
 
@@ -859,12 +946,13 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
         "客户端只导出你自己创建的付费节点。免费和试用节点不包含。",
       ),
     ).toBeTruthy();
-    // ① 装 App 与服务器状态无关：下载码与链接照常。
+    // 下载与服务器状态无关：入口在标题行里，点开就有链接。
     expect(
-      within(page).getByRole("heading", { name: "还没有 App？先下载" }),
+      within(page).getByRole("button", { name: "还没有 App？先下载" }),
     ).toBeTruthy();
-    expect(within(page).getByRole("link", { name: /iPhone/ })).toBeTruthy();
-    // ② 不出现空码位、骨架、复制或重新生成。
+    const card = openDownload(page);
+    expect(within(card).getByRole("link", { name: /iPhone/ })).toBeTruthy();
+    // 导入块不出现空码位、骨架、复制或重新生成。
     expect(page.querySelector(".mobile-export__qr")).toBeNull();
     expect(page.querySelector(".mobile-export__qr-skeleton")).toBeNull();
     expect(
@@ -922,7 +1010,12 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       await within(page).findByText("暂时生成不了。"),
     ).toBeTruthy();
     expect(within(page).getByRole("button", { name: "重试" })).toBeTruthy();
-    expect(within(page).getByRole("link", { name: /iPhone/ })).toBeTruthy();
+    // 生成不了也不留码位：重试按钮整行铺开。
+    expect(page.querySelector(".mobile-export__qr")).toBeNull();
+    expect(page.querySelector(".mobile-export__import--link")).toBeTruthy();
+    // 下载与生成结果无关：入口在，点开有该平台的链接。
+    const card = openDownload(page);
+    expect(within(card).getByRole("link", { name: /iPhone/ })).toBeTruthy();
 
     fireEvent.click(row(page, "Hiddify"));
     expect(
@@ -948,11 +1041,13 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     ).toBeTruthy();
   });
 
-  it("Tab 顺序：返回 → 问 AI → 列表 → 详情里的复制 / 重新生成 / 下载页", async () => {
+  it("Tab 顺序：返回 → 问 AI → 列表 → 详情里的下载入口 / 复制 / 重新生成", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
     fireEvent.click(row(page, "sing-box"));
     await within(page).findByRole("img", { name: "导入二维码" });
+    // 下载链接要等卡片展开才在 DOM 里。
+    openDownload(page);
 
     const focusables = Array.from(
       page.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'),
@@ -964,6 +1059,9 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(row(page, "veyl-cli").getAttribute("tabindex")).toBe("-1");
 
     const index = (needle: HTMLElement) => focusables.indexOf(needle);
+    const trigger = within(page).getByRole("button", {
+      name: "还没有 App？先下载",
+    });
     const copy = within(page).getByRole("button", { name: "复制链接" });
     const rotate = within(page).getByRole("button", { name: "重新生成" });
     const downloadIos = within(page).getByRole("link", { name: /iPhone/ });
@@ -971,10 +1069,12 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       name: /Android/,
     });
     expect(index(row(page, "sing-box"))).toBe(3);
-    expect(index(downloadIos)).toBe(8);
-    expect(index(downloadAndroid)).toBe(9);
-    expect(index(copy)).toBe(10);
-    expect(index(rotate)).toBe(11);
+    // 下载入口在标题行里，排在正文的复制 / 重新生成之前。
+    expect(index(trigger)).toBe(8);
+    expect(index(downloadIos)).toBe(9);
+    expect(index(downloadAndroid)).toBe(10);
+    expect(index(copy)).toBe(11);
+    expect(index(rotate)).toBe(12);
   });
 
   it("页头问 AI：点击交给 App", async () => {
@@ -1161,9 +1261,11 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       ["Hiddify", "hiddify"],
     ] as const) {
       fireEvent.click(row(page, name));
+      await within(page).findByRole("img", { name: "导入二维码" });
+      const card = openDownload(page);
       const expected = await reference.mobileClientsQr?.(id);
       for (const entry of expected?.platforms ?? []) {
-        const link = await within(page).findByRole("link", {
+        const link = await within(card).findByRole("link", {
           name: new RegExp(entry.platform === "ios" ? "iPhone" : "Android"),
         });
         expect(link.getAttribute("href")).toBe(entry.url);
