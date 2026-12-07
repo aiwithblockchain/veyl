@@ -64,6 +64,8 @@ targets:
         CFBundleName: veyl-cli
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # 只用标准加密（TLS）；免得每个构建在 App Store Connect 再答一次出口合规。
+        ITSAppUsesNonExemptEncryption: false
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
