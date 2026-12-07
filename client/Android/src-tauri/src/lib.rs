@@ -29,6 +29,7 @@ fn data_dir_from(app_data_dir: PathBuf) -> PathBuf {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_veyl_tunnel::init())
         .setup(|app| {
             let data_dir = data_dir_from(app.path().app_data_dir()?);
@@ -146,6 +147,7 @@ pub fn run() {
             commands::connection_speeds,
             commands::notification_permission,
             commands::open_notification_settings,
+            commands::open_privacy_policy,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

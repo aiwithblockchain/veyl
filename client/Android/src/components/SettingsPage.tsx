@@ -63,6 +63,7 @@ export function SettingsPage({
     useState<NotificationState | null>(null);
   const [version, setVersion] = useState<string | null>(null);
   const [openSettingsFailed, setOpenSettingsFailed] = useState(false);
+  const [privacyFailed, setPrivacyFailed] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
   // 记录最后一次请求；卸载或再次刷新时让旧响应作废。
   const notificationRequestRef = useRef(0);
@@ -117,6 +118,13 @@ export function SettingsPage({
     setOpenSettingsFailed(false);
     void invoke("open_notification_settings").catch(() => {
       setOpenSettingsFailed(true);
+    });
+  };
+
+  const openPrivacyPolicy = () => {
+    setPrivacyFailed(false);
+    void invoke("open_privacy_policy").catch(() => {
+      setPrivacyFailed(true);
     });
   };
 
@@ -238,6 +246,25 @@ export function SettingsPage({
             </span>
           </div>
           <span className="settings-row__value">{zh.settings.license}</span>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row__text">
+            <span className="settings-row__title">
+              {zh.settings.privacyTitle}
+            </span>
+            {privacyFailed ? (
+              <p className="settings-row__desc settings-row__desc--error">
+                {zh.settings.openPrivacyFailed}
+              </p>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={openPrivacyPolicy}
+          >
+            {zh.settings.privacyOpen}
+          </button>
         </div>
       </section>
     </main>

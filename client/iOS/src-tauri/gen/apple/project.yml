@@ -62,6 +62,8 @@ targets:
         CFBundleName: veyl-cli
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # 只用标准加密（TLS）；免得每个构建在 App Store Connect 再答一次出口合规。
+        ITSAppUsesNonExemptEncryption: false
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
@@ -69,10 +71,12 @@ targets:
     settings:
       base:
         ENABLE_BITCODE: false
+        # Xcode 27 默认开启脚本沙箱，会拒绝 Rust 构建脚本读取 gen/apple/.tauri。
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         CODE_SIGN_ENTITLEMENTS: ../../ios/veyl.entitlements
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-        MARKETING_VERSION: 1.0.2
-        CURRENT_PROJECT_VERSION: "1.0.2"
+        MARKETING_VERSION: 1.0.3
+        CURRENT_PROJECT_VERSION: "1.0.3"
         ARCHS: [arm64]
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
@@ -119,12 +123,15 @@ targets:
         CODE_SIGN_ENTITLEMENTS: ../../ios/tunnel/veylTunnel.entitlements
         SWIFT_VERSION: "5.0"
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-        MARKETING_VERSION: 1.0.2
-        CURRENT_PROJECT_VERSION: "1.0.2"
+        MARKETING_VERSION: 1.0.3
+        CURRENT_PROJECT_VERSION: "1.0.3"
         ARCHS: [arm64]
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         GENERATE_INFOPLIST_FILE: false
         INFOPLIST_FILE: ../../ios/tunnel/Info.plist
+        # gomobile 生成的 Libbox.objc.h 把 init 标成 nullable，与 NSObject 的
+        # nonnull 冲突，每个 wrapper 类报一条；头文件是构建产物，只能按组关掉。
+        OTHER_SWIFT_FLAGS: "$(inherited) -Xcc -Wno-nullability"
         SKIP_INSTALL: true
         TARGETED_DEVICE_FAMILY: "1,2"
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
