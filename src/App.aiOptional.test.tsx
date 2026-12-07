@@ -608,7 +608,10 @@ describe("未配置 AI 的动作入口", () => {
       name: "需要允许后台助手",
     });
     // 焦点在引导里：外层浮层的陷阱已让出，不会把它拉回去。
-    expect(guide.contains(document.activeElement)).toBe(true);
+    // 聚焦在被动 effect 里，可能晚于对话框提交：全量并发时同步断言会偶发落空，等它落地。
+    await waitFor(() =>
+      expect(guide.contains(document.activeElement)).toBe(true),
+    );
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() =>
