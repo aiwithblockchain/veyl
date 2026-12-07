@@ -4,6 +4,11 @@ import { useConnection } from "./api/useConnection";
 import { useProfiles } from "./api/useProfiles";
 import { useSpeedTest } from "./api/useSpeedTest";
 import { ConfigPickerSheet } from "./components/ConfigPickerSheet";
+import {
+  DataNotice,
+  readDataNoticeAcknowledged,
+  writeDataNoticeAcknowledged,
+} from "./components/DataNotice";
 import { HomePage } from "./components/HomePage";
 import { ImportSheet } from "./components/ImportSheet";
 import { NodeSheet } from "./components/NodeSheet";
@@ -32,6 +37,9 @@ export default function App() {
   const [fastestDismissed, setFastestDismissed] = useState(false);
   const [refreshIntervalMinutes, setRefreshIntervalMinutes] = useState(
     readRefreshIntervalMinutes,
+  );
+  const [noticeAccepted, setNoticeAccepted] = useState(
+    readDataNoticeAcknowledged,
   );
   const autoAttemptRef = useRef<string | null>(null);
   const switchInFlightRef = useRef(false);
@@ -68,6 +76,7 @@ export default function App() {
   useEffect(() => {
     const intervalMs = refreshIntervalMinutes * 60_000;
     const maybeRefresh = () => {
+      if (!noticeAccepted) return;
       if (document.visibilityState !== "visible" || !activeProfile) return;
       if (
         activeProfile.sync_state === "unauthorized" ||
@@ -84,6 +93,7 @@ export default function App() {
     };
     maybeRefresh();
     const onVisibility = () => {
+      if (!noticeAccepted) return;
       if (document.visibilityState === "visible") {
         autoAttemptRef.current = null;
         maybeRefresh();
@@ -99,6 +109,7 @@ export default function App() {
     activeProfile?.sync_state,
     profilesState.autoRefresh,
     refreshIntervalMinutes,
+    noticeAccepted,
   ]);
 
   const openImport = () => {
@@ -141,7 +152,7 @@ export default function App() {
     activeProfile,
     conn.nodes,
     conn.nodesLoading,
-    connectedToActive,
+    noticeAccepted && connectedToActive,
     connection.since,
   );
   const openNodes = () => {
@@ -266,6 +277,23 @@ export default function App() {
       disabled: profilesState.busy || activeProfile.node_count === 0,
     };
   })();
+
+  if (!noticeAccepted) {
+    return (
+      <div className="app">
+        <DataNotice
+          onAccept={() => {
+            try {
+              writeDataNoticeAcknowledged();
+            } catch {
+              // 写失败也要进入主界面，不能永久卡在说明页。
+            }
+            setNoticeAccepted(true);
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="app">
