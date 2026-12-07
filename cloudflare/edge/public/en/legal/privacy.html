@@ -58,7 +58,7 @@
 <main>
   <div class="wrap">
     <h1>Privacy Policy</h1>
-    <p class="updated">Last updated: November 23, 2026</p>
+    <p class="updated">Last updated: December 7, 2026</p>
 
     <h2>1. Who is responsible</h2>
     <p>
@@ -137,6 +137,15 @@
       analytics. The site stores only your language preference in your browser's local storage
       (key <code>veyl.lang</code>). The desktop client keeps the login session token and your own
       configuration on your device.
+    </p>
+    <p>
+      The mobile client (veyl-cli for Android) does not offer sign-up, login, or payments. It stores
+      only the subscription link you paste (which contains an access token) and a copy of your
+      configuration in the app's private storage on your device; the subscription link is encrypted
+      with the Android Keystore. After you open the app or return to the foreground, the client
+      sends that token to our directory service when a sync is due, to request the latest
+      configuration; when connected, traffic is routed through the server on your account. The
+      mobile client contains no advertising, analytics, or crash-reporting SDKs.
     </p>
 
     <h2>6. How we use data</h2>

@@ -292,17 +292,20 @@ impl Installer {
         self.install_bundled().await
     }
 
-    /// 随包的运行时：打包后在 `Contents/Resources/runtime/`，
-    /// 开发时在源码树的 `resources/runtime/`。
+    /// 随包的运行时：macOS 打包后在 `.app/Contents/Resources/runtime/`，
+    /// Windows 安装后在 `<安装目录>/resources/runtime/`（Tauri 资源布局，
+    /// 见 `tauri.windows.conf.json`），开发时在源码树的 `resources/runtime/`。
     ///
-    /// 同一条路径 TUN 的 helper 也在用（`tun/privilege` 那边），
-    /// 只是它从自己所在的 bundle 推，这里从主程序推。
+    /// Windows 的安装布局是**可执行文件相对**的，不能只认 macOS 的
+    /// `../Resources`：用户机器没有源码树，`CARGO_MANIFEST_DIR` 兜底在那里
+    /// 不存在，少认一种布局就会报「安装包里没有运行时」。
     pub fn bundled_runtime_path() -> Option<PathBuf> {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                let candidate = dir.join("../Resources/runtime").join(BINARY_NAME);
-                if candidate.is_file() {
-                    return Some(candidate);
+                for candidate in bundled_runtime_candidates(dir) {
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
                 }
             }
         }
@@ -622,6 +625,18 @@ impl Installer {
     }
 }
 
+/// 可执行文件旁边可能放随包运行时的位置，按优先级排列。
+fn bundled_runtime_candidates(exe_dir: &Path) -> [PathBuf; 3] {
+    [
+        // macOS：`Contents/MacOS/<exe>` → `Contents/Resources/runtime/`
+        exe_dir.join("../Resources/runtime").join(BINARY_NAME),
+        // Windows（Tauri 资源布局）：`<安装目录>/resources/runtime/`
+        exe_dir.join("resources/runtime").join(BINARY_NAME),
+        // 扁平布局：`<安装目录>/runtime/`（例如资源映射改了落点的安装包）
+        exe_dir.join("runtime").join(BINARY_NAME),
+    ]
+}
+
 /// 秒级时间戳（< 1e11）换算成毫秒；已经是毫秒的原样返回。
 fn normalize_to_ms(value: i64) -> i64 {
     if value > 0 && value < 100_000_000_000 {
@@ -780,6 +795,44 @@ mod tests {
     fn release_helper_is_consistent() {
         let r = release("00", 1);
         assert_eq!(r.artifact.format.extension(), "tar.gz");
+    }
+
+    /// Windows 安装布局：随包运行时在 `<安装目录>/resources/runtime/`，
+    /// 必须只凭「可执行文件旁边」就能找到。用户机器没有源码树，
+    /// `CARGO_MANIFEST_DIR` 兜底不存在——1.1.3 报「后台组件没有可用版本」
+    /// 就是只认了 macOS 布局。
+    #[test]
+    fn the_windows_install_layout_finds_the_bundled_runtime() {
+        let dir =
+            std::env::temp_dir().join(format!("veyl-install-layout-{:016x}", rand::random::<u64>()));
+        let runtime_dir = dir.join("resources/runtime");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        std::fs::write(runtime_dir.join(BINARY_NAME), b"fake").unwrap();
+
+        let found = bundled_runtime_candidates(&dir)
+            .into_iter()
+            .find(|path| path.is_file());
+        assert_eq!(
+            found.as_deref(),
+            Some(runtime_dir.join(BINARY_NAME).as_path()),
+            "Windows 安装布局（resources/runtime）必须命中"
+        );
+
+        // 扁平布局（<安装目录>/runtime/）也要认，换资源映射不破坏既有安装。
+        let flat = dir.join("runtime");
+        std::fs::create_dir_all(&flat).unwrap();
+        std::fs::write(flat.join(BINARY_NAME), b"fake").unwrap();
+        std::fs::remove_dir_all(&runtime_dir).unwrap();
+        let found = bundled_runtime_candidates(&dir)
+            .into_iter()
+            .find(|path| path.is_file());
+        assert_eq!(
+            found.as_deref(),
+            Some(flat.join(BINARY_NAME).as_path()),
+            "扁平布局（runtime）必须命中"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 随包运行时的判定口径是**平台签名**，不是构建期哈希。

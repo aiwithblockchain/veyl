@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use tauri::{Emitter, State};
+use tauri_plugin_opener::OpenerExt;
 
 use veyl_client_core::models::{NodeBrief, ProfileView, SpeedSnapshot, SpeedTestResult};
 use veyl_client_core::service::{Service, ServiceError, SpeedEventSink};
@@ -159,3 +160,13 @@ pub fn notification_permission(app: tauri::AppHandle) -> Result<serde_json::Valu
 pub fn open_notification_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     tauri_plugin_veyl_tunnel::debug_call(&app, "openNotificationSettings", ())
 }
+
+/// 用系统浏览器打开隐私政策；商店要求 App 内能直接到达这份文档。
+#[tauri::command]
+pub fn open_privacy_policy(app: tauri::AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(PRIVACY_POLICY_URL, None::<&str>)
+        .map_err(|error| error.to_string())
+}
+
+const PRIVACY_POLICY_URL: &str = "https://veyl.dessage.xyz/legal/privacy.html";
