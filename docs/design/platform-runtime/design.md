@@ -42,7 +42,8 @@
 - `select_runtime`：已安装且校验通过 > 随包。
   - 已安装校验失败：记 WARN，改用随包；不回落到「无运行时」。
   - 随包也不可用：返回明确错误，**不执行未通过校验的二进制**。
-- 随包路径：打包后 `<exe>/../Resources/runtime/sing-box`；开发时 `src-tauri/resources/runtime/`。
+- 随包路径按「可执行文件旁边」解析：macOS `.app/Contents/Resources/runtime/sing-box`；
+  Windows 安装目录 `resources/runtime/sing-box.exe`（也认扁平 `runtime/`）；开发时 `src-tauri/resources/runtime/`。
 - 安装随包（本地拷贝，不联网）：校验随包签名 → 从二进制读版本（不信文件名）→ 复制到
   `runtime/.bundled-<nonce>` → 计算实际字节 sha256 → 校验版本 → rename 为 `runtime/<version>` 并置为 active。
 - macOS 随包校验：`codesign` 静态要求
