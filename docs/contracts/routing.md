@@ -1,6 +1,6 @@
 # 契约：分流与 DNS
 
-> 契约版本：`1.6.1`（**已并入**。并入时基线：`commands.md` 2.3.1 / `events.md` 2.1.0 / `tools.md` 3.2.0 / `runtime.md` 2.1.0 / `data-model.md` 3。此后各文件独立演进，一律以各文件头为准，本行不再追更）
+> 契约版本：`1.7.0`（**已并入**。并入时基线：`commands.md` 2.3.1 / `events.md` 2.1.0 / `tools.md` 3.2.0 / `runtime.md` 2.1.0 / `data-model.md` 3。此后各文件独立演进，一律以各文件头为准，本行不再追更）
 > 状态：**已定稿并并入**，2026-11-04。`capabilities.md` 由 PM 维护，本文件不改它。
 > 依据：`docs/user-flows.md` §1.4、`docs/config-execution.md` §7、`docs/capabilities.md` G/I 组、`docs/tun-mode.md` §3/§5、`docs/upgrade.md` §3、`docs/review-checklist.md` B3-01～B3-08
 > 实现：`src-tauri/src/config/`（生成）、`src-tauri/src/rules/`（资源与更新）、Clash API（热切换）
@@ -157,7 +157,11 @@ app_data/rules/<version>/
   "rules": [
     { "ip_is_private": true, "action": "route", "outbound": "direct" },
     { "domain_suffix": ["veyl.dessage.xyz"], "action": "route", "outbound": "direct" },
-    { "domain": ["account.apple.com", "appleid.apple.com", "idmsa.apple.com", "gsa.apple.com", "iforgot.apple.com"], "action": "route", "outbound": "route-local" },
+    { "domain": [
+        "account.apple.com", "appleid.apple.com", "idmsa.apple.com", "gsa.apple.com", "iforgot.apple.com",
+        "amp-account.apps.apple.com", "auth.apps.apple.com", "buy.apps.apple.com",
+        "p56-buy.itunes.apple.com", "api.apple-cloudkit.com"
+      ], "action": "route", "outbound": "route-local" },
     { "rule_set": ["geosite-cn", "geoip-cn"], "action": "route", "outbound": "route-local" }
   ],
   "final": "proxy"
@@ -257,7 +261,7 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 
 ### 3.8 国内可直连的境外服务
 
-有些境外厂商的服务在中国大陆**可以直连**，但经机房（节点）出口访问时会被对方按来源 IP 拒绝。2026-12-08 实测：中国用户 + TUN + 智能模式（`region = cn`、`mode = direct`，出口为自建 DigitalOcean 新加坡节点）访问 `https://account.apple.com/` 返回 **502**（响应头 `Server: Apple`，是 Apple 自己的错误页）；`appleid.apple.com` 502/302 抖动、`iforgot.apple.com` 502。同一隧道出口访问 `idmsa.apple.com`、`www.icloud.com`、`www.apple.com` 正常（后者解析到国区 CDN，本来就走直连）；去掉隧道直连 Apple 账号页正常。**隧道没坏**——是分流把这几台账号主机送出了国，而 Apple 拒绝机房来源 IP。它们不在 `cn.srs`，也不在 `apple@cn.srs`，`geosite-cn` 覆盖不到。
+有些境外厂商的服务在中国大陆**可以直连**，但经机房（节点）出口访问时会被对方按来源 IP 拒绝。2026-12-08 实测：中国用户 + TUN + 智能模式（`region = cn`、`mode = direct`，出口为自建 DigitalOcean 新加坡节点）访问 `https://account.apple.com/` 返回 **502**（响应头 `Server: Apple`，是 Apple 自己的错误页）；`appleid.apple.com` 502/302 抖动、`iforgot.apple.com` 502。同一隧道出口访问 `idmsa.apple.com`、`www.icloud.com`、`www.apple.com` 正常（后者解析到国区 CDN，本来就走直连）；去掉隧道直连 Apple 账号页正常。**隧道没坏**——是分流把这几台账号主机送出了国，而 Apple 拒绝机房来源 IP。它们不在 `cn.srs`，也不在 `apple@cn.srs`，`geosite-cn` 覆盖不到。另有一类表现为访问被判异常：直连路径正常，经机房出口访问时被 Apple 判定这次访问非法/异常（账号页报错、动作被拦，不返回 502），按同一机制列入清单，判据见下文「怎么扩充」第 3 类。这类里时延差只是辅助观察，不单独作为纳入理由。
 
 因此 CN 的默认家族在直连层**之前**多一条独立的**国内可直连的境外服务**规则（不以 `.srs` 命中为前提）：
 
@@ -265,17 +269,18 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 - `route.rules` 排在「内网直连 → 控制通道直连」之后、「本地规则集 → `route-local`」之前，出站是 **`route-local`**；`dns.rules` 用**同一份清单**把同一组域名指向 `dns-local-1`，排在控制通道 DNS 规则之后、geosite 规则之前。**route 与 DNS 不允许写两份清单**（§6.2 同源不变量）。
 
   清单不在代码里：它是随安装包分发、与规则归档同目录的 `src-tauri/resources/rules/direct-exceptions.json`，安装时拷进 `rules/<version>/`；`rules::plan::build` 从 `InstalledRules.direct_exceptions` 读 `regions["cn"]`。生成结果与语义和 1.6.0 的常量实现一致，只是数据的住处变了。
-- **为什么两种模式都生成、且出站用 `route-local`**：A↔B 热切只拨 `route-local` selector、不重建配置（§4.1）。若规则只在 `direct` 生成，切到智能后运行配置里没有它，Apple 账号仍走节点、要重连才修；反向切到全局又会残留一条 `direct` 直连例外。两边都生成并写 `route-local`，selector 默认值决定去向：智能下 `direct`，全局下 `proxy`。DNS 侧不随热切变化，所以同样两种模式都写 `dns-local-1`。**全局模式下的 DNS 变化**：这条规则出站是 `route-local`→`proxy`，经节点送回，行为与改动前一致；但解析仍指向 `dns-local-1`，即这 5 台主机在 CN 的全局模式下由远程 DoH 改为本地解析。这沿用 `geosite-cn` 在 `proxy_all` 下已本地解析的既定口径（§6.2）。
+- **为什么两种模式都生成、且出站用 `route-local`**：A↔B 热切只拨 `route-local` selector、不重建配置（§4.1）。若规则只在 `direct` 生成，切到智能后运行配置里没有它，Apple 账号仍走节点、要重连才修；反向切到全局又会残留一条 `direct` 直连例外。两边都生成并写 `route-local`，selector 默认值决定去向：智能下 `direct`，全局下 `proxy`。DNS 侧不随热切变化，所以同样两种模式都写 `dns-local-1`。**全局模式下的 DNS 变化**：这条规则出站是 `route-local`→`proxy`，经节点送回，行为与改动前一致；但解析仍指向 `dns-local-1`，即清单里这些主机在 CN 的全局模式下由远程 DoH 改为本地解析。这沿用 `geosite-cn` 在 `proxy_all` 下已本地解析的既定口径（§6.2）。
 - 不依赖任何 `.srs`：本地层因规则集缺失降级（`local_downgraded`）时，这条清单规则仍然生效。
 - 按 `domain`（精确主机）匹配，不用 `domain_suffix`，避免把同域下的其它主机一并带进直连层。
 - 自定义规则（`rule_custom` / `config_rules`）尚未实现；实现后按 §3.6 应排在预置规则之前，届时才谈得上「用户把这些主机改回走 VPN」。
 
 **数据坏了会怎样**：清单文件缺失、读不动或 JSON 解析失败时，加载一律退成空清单并打 `warn`——只少一条直连例外（行为退回修复前），**不会让路由构建失败**，也不影响连接。清单不参与规则归档的 manifest 校验（它随安装包签名分发），也没有联网更新通道；更新随 App 版本发布。
 
-**怎么扩充**：操作路径是「改 `direct-exceptions.json` → 在下面的表格里补依据 → 随版本发布」。清单只收两类境外主机，**不能凭记忆加**：
+**怎么扩充**：操作路径是「改 `direct-exceptions.json` → 在下面的表格里补依据 → 随版本发布」。清单只收三类境外主机，**不能凭记忆加**：
 
 1. **实测例外**：在**直连路径**下实测可达、且经机房出口会被拒绝。这是本清单的主体，加之前必须同时验证这两点。
 2. **随链路纳入**：已确认属于同一条账号链路的主机，为避免流程中途换路可以一并纳入，但必须在表里如实标注「未单独实测」，不得把它算作实测依据。
+3. **经机房出口被判异常（非 502）**：它与第 1 类的验证路径相同（直连可达 vs 经节点异常），区别只在拒绝形式：不返回 502，而是页面判异常、动作被拦；时延差（每条 TCP/TLS 连接多约 0.2–0.35s、域名解析多约 0.1s）降为辅助证据，不作纳入主判据，但两路数字仍需记录。
 
 当前清单（即 `direct-exceptions.json` 的 `regions.cn`）：
 
@@ -286,8 +291,17 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 | `idmsa.apple.com` | 隧道出口 200；属 Apple 账号登录链路，一并直连避免流程中途换路（未单独做直连对照） |
 | `gsa.apple.com` | Apple 账号服务主机，随账号流程一并纳入；已确认不在 `cn.srs`，未单独实测 |
 | `iforgot.apple.com` | 隧道出口 502，直连正常 |
+| `amp-account.apps.apple.com` | 经节点访问 App Store 账号页被判异常（用户实测）；**账号页主接口**。辅证：直连 TLS 0.41s vs 经节点 0.67s（+0.26s） |
+| `auth.apps.apple.com` | 经节点访问 App Store 账号页被判异常（用户实测）；账号鉴权。辅证：直连 TLS 0.40s vs 经节点 0.65s（+0.25s） |
+| `buy.apps.apple.com` | 经节点访问 App Store 账号页被判异常（用户实测）；购买接口。辅证：直连 TLS 0.22s vs 经节点 0.55s（+0.33s）。直连时支付请求源 IP 为本地 IP（与不经 VPN 时一致）。 |
+| `p56-buy.itunes.apple.com` | 经节点访问 App Store 账号页被判异常（用户实测）；iTunes Store 购买接口。辅证：直连 TLS 0.22s vs 经节点 0.56s（+0.34s）。直连时支付请求源 IP 为本地 IP（与不经 VPN 时一致）。 |
+| `api.apple-cloudkit.com` | 经节点访问 App Store 账号页被判异常（用户实测）；账号页依赖的 CloudKit 接口。辅证：直连 TLS 0.11s vs 经节点 0.32s（+0.21s）。CloudKit 为第三方 App 共用接口，全局模式下这部分也直连。 |
 
-与 geosite/geoip 层的关系：这组主机**不在** `cn.srs` / `apple@cn.srs`，规则集覆盖不到；geosite/geoip 仍是主体直连层，本清单只补「在中国大陆可直连、经机房出口被拒」这一类例外。将来同类服务（如微软账号）沿用同一机制扩充这份数据文件，而不是新增规则集。
+DNS 侧同样是辅助证据：直连本地解析 14ms，经节点远程 DoH 110ms。
+
+后 5 行（App Store 账号页）来自同一次账号页访问的整体实测：日志确认这些主机当时都走节点，切直连后页面恢复；未逐主机单独复现。
+
+与 geosite/geoip 层的关系：这组主机**不在** `cn.srs` / `apple@cn.srs`，规则集覆盖不到；geosite/geoip 仍是主体直连层，本清单只补「在中国大陆可直连、经机房出口被判异常」这一类例外。将来同类服务（如微软账号）沿用同一机制扩充这份数据文件，而不是新增规则集。
 
 ---
 
@@ -764,6 +778,14 @@ applied_route_revision: number | null;  // 本次连接生成配置时的 config
 ---
 
 ## 14. 变更记录
+
+### 1.7.0（2026-12-08，直连例外清单扩到 10 台，新增「经机房出口被判异常」纳入依据）
+
+| # | 变更 | 类型 | 来源 |
+|---|---|---|---|
+| 1 | §3.8 清单的 `regions.cn` 从 5 台扩到 10 台：新增 `amp-account.apps.apple.com`、`auth.apps.apple.com`、`buy.apps.apple.com`、`p56-buy.itunes.apple.com`、`api.apple-cloudkit.com`；原有 5 台及其顺序不变 | 数据扩充 | 用户真机实测：经节点访问 App Store 账号页被 Apple 判为异常，直连正常 |
+| 2 | §3.8「怎么扩充」由两类改为三类，新增第 3 类**经机房出口被判异常（非 502）**：它与第 1 类的验证路径相同（直连可达 vs 经节点异常），区别只在拒绝形式——不返回 502，而是页面判异常、动作被拦；时延差（每条 TCP/TLS 连接多约 0.2–0.35s、DNS 多约 0.1s）降为辅助证据，不作主判据，两路数字仍需记录 | 纳入依据新增（语义增加，故升 minor） | 用户实测与拍板 |
+| 3 | 同机对照数字（辅助证据，TLS 握手为端到端耗时，直连 vs 经自建新加坡节点）：`amp-account.apps.apple.com` 0.41s / 0.67s、`auth.apps.apple.com` 0.40s / 0.65s、`buy.apps.apple.com` 0.22s / 0.55s、`p56-buy.itunes.apple.com` 0.22s / 0.56s、`api.apple-cloudkit.com` 0.11s / 0.32s；DNS 直连本地解析 14ms、经节点远程 DoH 110ms | 实测记录 | 2026-12-08 真机 |
 
 ### 1.6.1（2026-12-08，直连例外清单改为随包数据文件）
 

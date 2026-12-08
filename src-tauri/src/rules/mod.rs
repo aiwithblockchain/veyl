@@ -1133,13 +1133,18 @@ mod tests {
     /// 随包数据本身用独立字面量钉住：清单被清空、删除或混入额外主机（如误加
     /// `icloud.com`）时这里会红。**增删主机时，数据文件与本字面量必须同步改。**
     #[test]
-    fn bundled_direct_exceptions_cover_apple_accounts() {
-        const HOSTS: [&str; 5] = [
+    fn bundled_direct_exceptions_match_expected_hosts() {
+        const HOSTS: [&str; 10] = [
             "account.apple.com",
             "appleid.apple.com",
             "idmsa.apple.com",
             "gsa.apple.com",
             "iforgot.apple.com",
+            "amp-account.apps.apple.com",
+            "auth.apps.apple.com",
+            "buy.apps.apple.com",
+            "p56-buy.itunes.apple.com",
+            "api.apple-cloudkit.com",
         ];
         let parsed: DirectExceptions =
             serde_json::from_str(include_str!("../../resources/rules/direct-exceptions.json"))

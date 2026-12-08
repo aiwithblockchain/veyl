@@ -32,7 +32,7 @@ bash scripts/dev/tun-dev.sh --kill-existing
 
 ## 分流直连清单
 
-国内可直连、但经节点出口会被对方拒绝的境外主机（Apple 账号这一类），记在 `src-tauri/resources/rules/direct-exceptions.json` 的 `regions.cn`——**加主机改这个文件，不改代码**。纳入判据（只收实测例外与随链路纳入两类）和实测要求见 `docs/contracts/routing.md` §3.8；清单缺失或损坏时退空清单并打 warn，不阻断连接。
+国内可直连、但经节点出口会被对方拒绝的境外主机（Apple 账号这一类），记在 `src-tauri/resources/rules/direct-exceptions.json` 的 `regions.cn`——**加主机改这个文件，不改代码**。纳入判据（实测例外、随链路纳入、经机房出口被判异常三类）和实测要求见 `docs/contracts/routing.md` §3.8；清单缺失或损坏时退空清单并打 warn，不阻断连接。
 
 ## 给子会话派活
 

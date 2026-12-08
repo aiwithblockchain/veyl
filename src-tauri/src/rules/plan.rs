@@ -450,10 +450,10 @@ mod tests {
         }
     }
 
-    /// 默认夹具的直连例外清单，与随包数据一致。
+    /// 默认夹具的直连例外清单（取前 5 台真实主机，不代表完整清单）。
     ///
     /// 这里输入与期望都用 `APPLE_ACCOUNT_HOSTS`，属于自证；数据内容本身由
-    /// `rules::tests::bundled_direct_exceptions_cover_apple_accounts` 独立钉住，
+    /// `rules::tests::bundled_direct_exceptions_match_expected_hosts` 独立钉住，
     /// 本夹具只负责驱动生成逻辑。
     fn apple_direct_exceptions() -> DirectExceptions {
         DirectExceptions {
@@ -636,7 +636,7 @@ mod tests {
                 plan.route_rules[local_index]["outbound"], "route-local",
                 "{mode}"
             );
-            // 两种模式都在控制面与本地层之间生成常量规则（A↔B 热切不重建配置）。
+            // 两种模式都在控制面与本地层之间生成清单规则（A↔B 热切不重建配置）。
             assert_eq!(local_index, 3, "{mode}");
             assert_eq!(
                 plan.route_rules[2]["domain"],
