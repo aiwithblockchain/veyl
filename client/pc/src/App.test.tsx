@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 import App from "./App";
 
@@ -11,6 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 const invokeMock = vi.mocked(invoke);
+const listenMock = vi.mocked(listen);
 
 const profile = {
   id: "p1",
@@ -106,6 +108,141 @@ describe("主界面", () => {
     );
     const active = document.activeElement as HTMLElement;
     expect(active.closest(".rail__head")).toBeTruthy();
+  });
+
+  it("自动刷新事件到达后，详情节点与选中态立即更新", async () => {
+    const updated = {
+      ...profile,
+      node_count: 2,
+      last_synced_at: 1_763_000_100_000,
+    };
+    let detailCalls = 0;
+    invokeMock.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "profiles_list":
+          return [profile];
+        case "profiles_active":
+          return profile.id;
+        case "profile_detail": {
+          detailCalls += 1;
+          return detailCalls === 1
+            ? {
+                profile,
+                source_label: profile.source.host,
+                nodes: [{ tag: "东京 01", kind: "shadowsocks" }],
+                selected_node: "东京 01",
+                scope_supported: true,
+              }
+            : {
+                profile: updated,
+                source_label: updated.source.host,
+                nodes: [{ tag: "大阪 01", kind: "shadowsocks" }],
+                selected_node: "大阪 01",
+                scope_supported: true,
+              };
+        }
+        case "connection_status":
+          return { state: "idle", uptime_seconds: null, selected_node: null };
+        default:
+          return null;
+      }
+    });
+
+    render(<App />);
+    expect(await screen.findByText("东京 01")).toBeTruthy();
+
+    // 后端自动刷新完成后的 sync-changed：元数据之外，节点列表与选中态也要更新。
+    const handler = listenMock.mock.calls.find(
+      (call) => call[0] === "sync-changed",
+    )?.[1] as unknown as
+      | ((event: { payload: unknown }) => void)
+      | undefined;
+    expect(handler).toBeTruthy();
+
+    await act(async () => {
+      handler!({ payload: updated });
+    });
+
+    await waitFor(() => expect(detailCalls).toBe(2));
+    expect(await screen.findByText("大阪 01")).toBeTruthy();
+    expect(screen.queryByText("东京 01")).toBeNull();
+    expect(
+      screen.getByText("大阪 01").closest("button")?.getAttribute("aria-current"),
+    ).toBe("true");
+  });
+
+  it("重取还在飞时连续事件合并：最终只多取一次，界面是最新的", async () => {
+    const step1 = { ...profile, node_count: 2, last_synced_at: 1_763_000_100_000 };
+    const step3 = { ...profile, node_count: 3, last_synced_at: 1_763_000_300_000 };
+    const detailFor = (item: typeof profile, tag: string) => ({
+      profile: item,
+      source_label: item.source.host,
+      nodes: [{ tag, kind: "shadowsocks" }],
+      selected_node: tag,
+      scope_supported: true,
+    });
+
+    let detailCalls = 0;
+    let releaseSecond: (() => void) | null = null;
+    let releaseThird: (() => void) | null = null;
+    invokeMock.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "profiles_list":
+          return [profile];
+        case "profiles_active":
+          return profile.id;
+        case "profile_detail": {
+          detailCalls += 1;
+          if (detailCalls === 1) return detailFor(profile, "东京 01");
+          if (detailCalls === 2) {
+            await new Promise<void>((resolve) => {
+              releaseSecond = resolve;
+            });
+            return detailFor(step1, "大阪 01");
+          }
+          await new Promise<void>((resolve) => {
+            releaseThird = resolve;
+          });
+          return detailFor(step3, "京都 01");
+        }
+        case "connection_status":
+          return { state: "idle", uptime_seconds: null, selected_node: null };
+        default:
+          return null;
+      }
+    });
+
+    render(<App />);
+    expect(await screen.findByText("东京 01")).toBeTruthy();
+
+    const handler = listenMock.mock.calls.find(
+      (call) => call[0] === "sync-changed",
+    )?.[1] as unknown as
+      | ((event: { payload: unknown }) => void)
+      | undefined;
+
+    await act(async () => {
+      handler!({ payload: step1 });
+    });
+    expect(detailCalls).toBe(2);
+
+    // 第一次重取还没回来：再来一条事件只合并，不会并发再发一次。
+    await act(async () => {
+      handler!({ payload: step3 });
+    });
+    expect(detailCalls).toBe(2);
+
+    await act(async () => {
+      releaseSecond!();
+    });
+    await waitFor(() => expect(detailCalls).toBe(3));
+
+    await act(async () => {
+      releaseThird!();
+    });
+    await waitFor(() => expect(screen.getByText("京都 01")).toBeTruthy());
+    expect(screen.queryByText("大阪 01")).toBeNull();
+    expect(detailCalls).toBe(3);
   });
 
   it("切换流量范围把选择交给后端", async () => {

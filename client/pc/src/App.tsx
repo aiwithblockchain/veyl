@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
@@ -79,6 +86,13 @@ export default function App() {
   const reconcileUntilRef = useRef(Date.now() + RECONCILE_RECOVERY_MS);
   // 一次对账可能在后端阻塞（特权探测上限 10 秒），别让定时器叠请求。
   const reconcileBusyRef = useRef(false);
+  // 打开着的详情：事件回调是长生命周期监听，直接读 state 会拿到旧值。
+  const detailRef = useRef<ProfileDetail | null>(null);
+  // 自动刷新触发的详情重取：同一时刻只飞一个，连续事件合并成一次。
+  const detailSyncRef = useRef<{ running: boolean; pending: string | null }>({
+    running: false,
+    pending: null,
+  });
   // 本地动作（连接 / 断开 / 切模式）的发起时刻：动作之后发起的对账结果
   // 才允许落到界面上，避免在途的旧快照把命令结果冲掉。
   const localActionAtRef = useRef(0);
@@ -116,6 +130,37 @@ export default function App() {
       setLoadError(await toCommandError(failure));
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  // 布局时机同步，避免「详情刚提交、事件紧跟着到达」时监听读到旧值。
+  useLayoutEffect(() => {
+    detailRef.current = detail;
+  }, [detail]);
+
+  // 自动刷新只替换了元数据；节点列表 / 选中节点 / 分流支持都在详情里，得重取一次。
+  // 只对「当前打开的那份配置」生效，失败保留旧数据、不额外弹错。
+  const refetchDetail = useCallback(async (id: string) => {
+    const sync = detailSyncRef.current;
+    sync.pending = id;
+    if (sync.running) return;
+    sync.running = true;
+    try {
+      while (sync.pending) {
+        const target = sync.pending;
+        sync.pending = null;
+        try {
+          const next = await api.detail(target);
+          // 期间用户可能已经切走：只在仍停在这份配置时替换。
+          setDetail((current) =>
+            current && current.profile.id === next.profile.id ? next : current,
+          );
+        } catch {
+          // 重取失败保留旧数据；下一次事件或手动刷新还会再试。
+        }
+      }
+    } finally {
+      sync.running = false;
     }
   }, []);
 
@@ -160,12 +205,16 @@ export default function App() {
             ? { ...current, profile: updated }
             : current,
         );
+        // 元数据替换不等于数据更新：节点列表、选中节点、分流支持都在详情里。
+        if (detailRef.current?.profile.id === updated.id) {
+          void refetchDetail(updated.id);
+        }
       }),
     ];
     return () => {
       stops.forEach((stop) => void stop.then((off) => off()));
     };
-  }, [reload]);
+  }, [reload, refetchDetail]);
 
   useEffect(() => {
     connectionRef.current = connection;
