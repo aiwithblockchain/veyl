@@ -4,9 +4,17 @@ import geoipCnMrs from "../assets/rules/geoip-cn.mrs";
 import geoipCn from "../assets/rules/geoip-cn.srs";
 import geositeCnMrs from "../assets/rules/geosite-cn.mrs";
 import geositeCn from "../assets/rules/geosite-cn.srs";
+import directExceptions from "../../../src-tauri/resources/rules/direct-exceptions.json";
 import { route, type Env } from "../src/index";
 import { b64u, fromB64u, randomBytes, sealSecret, signAccessToken } from "../src/lib/crypto";
-import { handleMobile, type MobileEnv } from "../src/mobile";
+import {
+  clashYaml,
+  handleMobile,
+  sanitizedDirectExceptionHosts,
+  shadowrocketClashYaml,
+  singboxConfig,
+  type MobileEnv,
+} from "../src/mobile";
 import { assertSqlMatchesSchema } from "./helpers/schemaGuard";
 
 const ACCOUNT = "acct_mobile00000000000000";
@@ -14,6 +22,8 @@ const DEVICE = "dev_mobile000000000000000";
 const MOBILE_KEY = b64u(new Uint8Array(32).fill(7));
 const CREDENTIAL_KEY = b64u(new Uint8Array(32).fill(9));
 const PROFILE_URL = "https://example.com/v1/mobile/profile";
+/** 直连例外清单只有一份源；期望值也从同一份文件取，不在测试里再抄一遍。 */
+const EXCEPTION_HOSTS: string[] = sanitizedDirectExceptionHosts(directExceptions);
 
 type Row = Record<string, unknown>;
 
@@ -361,7 +371,7 @@ interface MobileConfig {
   log: { level: string };
   dns?: {
     servers: Array<{ type: string; tag: string; server: string; detour?: string }>;
-    rules?: Array<{ rule_set: string[]; server: string }>;
+    rules?: Array<{ rule_set?: string[]; domain?: string[]; server: string }>;
     final: string;
   };
   inbounds?: Array<{
@@ -401,12 +411,60 @@ interface MobileConfig {
       sniffer?: string[];
       timeout?: string;
       rule_set?: string[];
+      domain?: string[];
       ip_cidr?: string[];
       outbound?: string;
       ip_is_private?: boolean;
     }>;
   };
 }
+
+describe("直连例外清单清洗", () => {
+  it("区域键大小写不敏感，脏条目被清洗并去重", () => {
+    expect(
+      sanitizedDirectExceptionHosts({
+        regions: {
+          CN: [
+            " Account.Apple.com ",
+            "account.apple.com",
+            "",
+            ".example.com",
+            "bad/route",
+            "wild*card",
+            "a b",
+            42,
+          ],
+        },
+      }),
+    ).toEqual(["account.apple.com"]);
+  });
+
+  it("缺 cn 键、空数组或形状不对退空数组", () => {
+    expect(sanitizedDirectExceptionHosts({ regions: { jp: ["x.example.com"] } })).toEqual([]);
+    expect(sanitizedDirectExceptionHosts({ regions: { cn: [] } })).toEqual([]);
+    expect(sanitizedDirectExceptionHosts({ regions: { cn: "x" } })).toEqual([]);
+    expect(sanitizedDirectExceptionHosts({ regions: null })).toEqual([]);
+    expect(sanitizedDirectExceptionHosts({})).toEqual([]);
+    expect(sanitizedDirectExceptionHosts(null)).toEqual([]);
+  });
+
+  it("空清单时三份输出都不生成直连例外规则（空 domain 是 catch-all）", () => {
+    const nodes = [{ tag: "node-1", host: "198.51.100.10", port: 8388, password: "pw" }]; // secret-scan:allow 测试夹具
+    const config = singboxConfig(nodes, "https://example.com", []) as MobileConfig;
+    expect(config.route.rules!.some((rule) => rule.domain !== undefined)).toBe(false);
+    expect(config.dns!.rules!.some((rule) => rule.domain !== undefined)).toBe(false);
+    // 本地层本身仍在：只少了例外规则。
+    expect(config.route.rules!.some((rule) => rule.rule_set !== undefined)).toBe(true);
+
+    const clash = clashYaml(nodes, "https://example.com", []);
+    expect(clash).not.toContain("DOMAIN,");
+    expect(clash).toContain('  - "RULE-SET,cn-domain,DIRECT"');
+
+    const shadowrocket = shadowrocketClashYaml(nodes, []);
+    expect(shadowrocket).not.toContain("DOMAIN,");
+    expect(shadowrocket).toContain('  - "DOMAIN-SUFFIX,cn,DIRECT"');
+  });
+});
 
 describe("POST /v1/mobile/token", () => {
   it("幂等：重复调用返回同一个令牌，只落一行", async () => {
@@ -645,11 +703,12 @@ describe("GET /v1/mobile/profile", () => {
           update_interval: "7d",
         },
       ],
-      // 顺序：sniff → hijack-dns → 国内 DNS 直连 → 国内直连 → 私网直连 → QUIC 拒绝。
+      // 顺序：sniff → hijack-dns → 国内 DNS 直连 → 直连例外 → 国内直连 → 私网直连 → QUIC 拒绝。
       rules: [
         { action: "sniff", sniffer: ["http", "tls", "quic", "dns"], timeout: "300ms" },
         { protocol: "dns", action: "hijack-dns" },
         { ip_cidr: ["223.5.5.5/32"], action: "route", outbound: "direct" },
+        { domain: EXCEPTION_HOSTS, action: "route", outbound: "direct" },
         { rule_set: ["geosite-cn", "geoip-cn"], action: "route", outbound: "direct" },
         { ip_is_private: true, action: "route", outbound: "direct" },
         { protocol: "quic", action: "reject" },
@@ -663,7 +722,10 @@ describe("GET /v1/mobile/profile", () => {
         { type: "https", tag: "dns", server: "1.1.1.1", detour: "proxy" },
         { type: "udp", tag: "dns-cn", server: "223.5.5.5" },
       ],
-      rules: [{ rule_set: ["geosite-cn"], server: "dns-cn" }],
+      rules: [
+        { domain: EXCEPTION_HOSTS, server: "dns-cn" },
+        { rule_set: ["geosite-cn"], server: "dns-cn" },
+      ],
       final: "dns",
     });
     // Apple / SFA 只有声明 TUN 入站才会真正建隧道，auto_route 必须为真。
@@ -747,6 +809,9 @@ describe("GET /v1/mobile/profile", () => {
     expect(response?.headers.get("Content-Type")).toBe("text/yaml; charset=utf-8");
     expect(response?.headers.get("Cache-Control")).toBe("no-store");
     expect(response?.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    const exceptionRules = EXCEPTION_HOSTS.map(
+      (host) => `  - ${JSON.stringify(`DOMAIN,${host},DIRECT`)}\n`,
+    ).join("");
     expect(await response!.text()).toBe(
       "proxies:\n" +
         '  - name: "东京 1 号"\n' +
@@ -777,6 +842,7 @@ describe("GET /v1/mobile/profile", () => {
         '    path: "./providers/cn-ip.mrs"\n' +
         "    interval: 86400\n" +
         "rules:\n" +
+        exceptionRules +
         '  - "RULE-SET,cn-domain,DIRECT"\n' +
         '  - "RULE-SET,cn-ip,DIRECT"\n' +
         '  - "DOMAIN-SUFFIX,cn,DIRECT"\n' +
@@ -824,13 +890,19 @@ describe("GET /v1/mobile/profile", () => {
     expect(yaml).toContain("    behavior: ipcidr");
     expect(yaml).toContain("    format: mrs");
     const rules = [
+      ...EXCEPTION_HOSTS.map((host) => `  - ${JSON.stringify(`DOMAIN,${host},DIRECT`)}`),
       '  - "RULE-SET,cn-domain,DIRECT"',
       '  - "RULE-SET,cn-ip,DIRECT"',
       '  - "DOMAIN-SUFFIX,cn,DIRECT"',
       '  - "MATCH,Veyl"',
     ].map((line) => yaml.indexOf(line));
     expect(rules).toEqual([...rules].sort((left, right) => left - right));
-    expect(new Set(rules).size).toBe(4);
+    expect(new Set(rules).size).toBe(EXCEPTION_HOSTS.length + 4);
+    // 直连例外必须在两个 RULE-SET 之前：规则集是兜底直连层，例外先于它命中。
+    const firstRuleSet = rules[EXCEPTION_HOSTS.length];
+    for (const exception of rules.slice(0, EXCEPTION_HOSTS.length)) {
+      expect(exception).toBeLessThan(firstRuleSet);
+    }
     expect(yaml).not.toContain("GEOIP");
     // Clash 不配 DNS：DOMAIN-SUFFIX 在解析前匹配；加 dns 只会覆盖用户设置并多一层故障面。
     expect(yaml).not.toContain("\ndns:");
@@ -964,6 +1036,9 @@ describe("GET /v1/mobile/profile", () => {
     expect(response?.status).toBe(200);
     expect(response?.headers.get("Content-Type")).toBe("text/yaml; charset=utf-8");
     expect(response?.headers.get("Cache-Control")).toBe("no-store");
+    const exceptionRules = EXCEPTION_HOSTS.map(
+      (host) => `  - ${JSON.stringify(`DOMAIN,${host},DIRECT`)}\n`,
+    ).join("");
     expect(await response!.text()).toBe(
       "proxies:\n" +
         '  - name: "东京 1 号"\n' +
@@ -979,6 +1054,7 @@ describe("GET /v1/mobile/profile", () => {
         "    proxies:\n" +
         '      - "东京 1 号"\n' +
         "rules:\n" +
+        exceptionRules +
         '  - "DOMAIN-SUFFIX,cn,DIRECT"\n' +
         '  - "GEOIP,CN,DIRECT"\n' +
         '  - "MATCH,Veyl"\n',
@@ -1006,6 +1082,66 @@ describe("GET /v1/mobile/profile", () => {
     expect(yaml).not.toContain("rule-providers");
     expect(yaml).not.toContain(".mrs");
     expect(yaml).not.toContain("RULE-SET");
+  });
+
+  it("直连例外清单：四份输出同源，且排在本地层之前", async () => {
+    // 清单文件被清空/改坏时，上面三处「不生成」的用例会过，但这条必须先钉住真实清单非空。
+    expect(EXCEPTION_HOSTS.length).toBeGreaterThan(0);
+    // 字面锚：期望值不从这里推导，只钉一份死清单，排序后比较（顺序对规则无语义，
+    // 无关重排不该判红）。增删主机时数据文件与本字面量同步改，与桌面
+    // bundled_direct_exceptions_match_expected_hosts 同一约定。
+    expect([...EXCEPTION_HOSTS].sort()).toEqual([
+      "account.apple.com",
+      "appleid.apple.com",
+      "idmsa.apple.com",
+      "gsa.apple.com",
+      "iforgot.apple.com",
+      "amp-account.apps.apple.com",
+      "auth.apps.apple.com",
+      "buy.apps.apple.com",
+      "p56-buy.itunes.apple.com",
+      "api.apple-cloudkit.com",
+    ].sort());
+    expect(EXCEPTION_HOSTS.length).toBe(10);
+    const { db, env, accessToken } = await setup();
+    await seedServer(db, { id: "srv_exceptions", name: "东京 1 号", createdAt: 1 });
+    const token = await createToken(env, accessToken);
+
+    const singboxResponse = await handleMobile(profileRequest(token), env);
+    const singbox = (await singboxResponse!.json()) as MobileConfig;
+    const routeRules = singbox.route.rules!;
+    const routeException = routeRules.find((rule) => rule.domain !== undefined);
+    expect(routeException).toEqual({
+      domain: EXCEPTION_HOSTS,
+      action: "route",
+      outbound: "direct",
+    });
+    const firstRuleSet = routeRules.findIndex((rule) => rule.rule_set !== undefined);
+    expect(routeRules.indexOf(routeException!)).toBeLessThan(firstRuleSet);
+
+    const dnsRules = singbox.dns!.rules!;
+    expect(dnsRules[0]).toEqual({ domain: EXCEPTION_HOSTS, server: "dns-cn" });
+    expect(dnsRules[1]).toEqual({ rule_set: ["geosite-cn"], server: "dns-cn" });
+
+    const yamlRules = (yaml: string) =>
+      yaml
+        .split("\n")
+        .filter((line) => line.startsWith('  - "') && line.endsWith('"'))
+        .map((line) => JSON.parse(line.slice(4)) as string);
+    const expected = EXCEPTION_HOSTS.map((host) => `DOMAIN,${host},DIRECT`);
+
+    const clashResponse = await handleMobile(profileRequest(token, { format: "clash" }), env);
+    const clashRules = yamlRules(await clashResponse!.text());
+    expect(clashRules.slice(0, EXCEPTION_HOSTS.length)).toEqual(expected);
+    expect(clashRules[EXCEPTION_HOSTS.length]).toBe("RULE-SET,cn-domain,DIRECT");
+
+    const shadowrocketResponse = await handleMobile(
+      profileRequest(token, { format: "shadowrocket" }),
+      env,
+    );
+    const shadowrocketRules = yamlRules(await shadowrocketResponse!.text());
+    expect(shadowrocketRules.slice(0, EXCEPTION_HOSTS.length)).toEqual(expected);
+    expect(shadowrocketRules[EXCEPTION_HOSTS.length]).toBe("DOMAIN-SUFFIX,cn,DIRECT");
   });
 
   it("Shadowrocket 配置：特殊字符按双引号标量转义，YAML 结构不破", async () => {

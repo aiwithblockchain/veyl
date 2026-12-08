@@ -73,6 +73,29 @@ async function main() {
 
   const archiveBytes = await fsp.readFile(archive);
   const archiveSha = sha256(archiveBytes);
+
+  // 直连例外清单与归档同目录、一起随包；主 App 的 Rust 侧解析它，这里只校验形状。
+  const exceptionsPath = path.join(RESOURCES_DIR, "direct-exceptions.json");
+  if (!fs.existsSync(exceptionsPath)) {
+    throw new Error("缺少 src-tauri/resources/rules/direct-exceptions.json");
+  }
+  let exceptions;
+  try {
+    exceptions = JSON.parse(await fsp.readFile(exceptionsPath, "utf8"));
+  } catch (error) {
+    throw new Error(`direct-exceptions.json 解析失败：${error.message}`);
+  }
+  if (exceptions.schema !== 1) {
+    throw new Error(`direct-exceptions.json schema 应为 1，实际 ${exceptions.schema}`);
+  }
+  const cnDomains = exceptions.regions?.cn;
+  if (
+    !Array.isArray(cnDomains) ||
+    cnDomains.length === 0 ||
+    !cnDomains.every((value) => typeof value === "string" && value.trim())
+  ) {
+    throw new Error("direct-exceptions.json 的 regions.cn 必须是非空字符串数组");
+  }
   const source = await fsp.readFile(path.join(RESOURCES_DIR, "SOURCE.txt"), "utf8");
   const recorded = source.match(/^archive_sha256:\s*([0-9a-f]{64})$/m)?.[1];
   if (!recorded) throw new Error("SOURCE.txt 缺少 archive_sha256");

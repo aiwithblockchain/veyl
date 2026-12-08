@@ -6,6 +6,7 @@
 
 pub mod plan;
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -561,11 +562,22 @@ pub struct CategoriesFile {
     pub categories: Vec<Category>,
 }
 
+/// 直连例外清单（`direct-exceptions.json`）。`schema` / `version` 字段只供人排查，
+/// 加载时只消费 `regions`；文件缺失或损坏退成空表，不阻断连接。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DirectExceptions {
+    #[serde(default)]
+    pub regions: BTreeMap<String, Vec<String>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct InstalledRules {
     pub root: PathBuf,
     pub manifest: RulesManifest,
     pub categories: Vec<Category>,
+    /// 国内可直连的境外服务清单（`direct-exceptions.json`，与规则归档同目录）。
+    /// 缺失或损坏时为空表：只少一条直连例外，不能让整条路由建不出来。
+    pub direct_exceptions: DirectExceptions,
 }
 
 impl InstalledRules {
@@ -680,6 +692,84 @@ fn verify_installed(root: &Path, manifest: &RulesManifest) -> Result<(), String>
     Ok(())
 }
 
+/// 读 `direct-exceptions.json`。缺失、读不动、解析失败都退回空表：数据坏了只会
+/// 少一条直连例外（行为退回修复前），不能变成连接失败。
+fn load_direct_exceptions(root: &Path) -> DirectExceptions {
+    let path = root.join("direct-exceptions.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            log::warn!("缺少直连例外清单（{}），直连例外不会生效", path.display());
+            return DirectExceptions::default();
+        }
+        Err(error) => {
+            log::warn!("读取直连例外清单失败（{}）：{error}", path.display());
+            return DirectExceptions::default();
+        }
+    };
+    match serde_json::from_slice::<DirectExceptions>(&bytes) {
+        Ok(parsed) => DirectExceptions {
+            regions: parsed
+                .regions
+                .into_iter()
+                .map(|(region, domains)| {
+                    (region.trim().to_ascii_lowercase(), sanitized_domains(domains))
+                })
+                .collect(),
+        },
+        Err(error) => {
+            log::warn!("解析直连例外清单失败（{}）：{error}", path.display());
+            DirectExceptions::default()
+        }
+    }
+}
+
+/// 最小校验：丢掉空串、含空格 / `/` / `*` 或以 `.` 开头的条目，统一小写，
+/// 按顺序去重。坏条目只丢自己，不让整份清单失效。
+fn sanitized_domains(domains: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for domain in domains {
+        let domain = domain.trim().to_ascii_lowercase();
+        if domain.is_empty()
+            || domain.starts_with('.')
+            || domain.contains(|c: char| matches!(c, ' ' | '/' | '*'))
+        {
+            continue;
+        }
+        if seen.insert(domain.clone()) {
+            out.push(domain);
+        }
+    }
+    out
+}
+
+/// 随包直连例外清单与归档放在同一目录（`SOURCE.txt` 旁边）。升级后归档版本号
+/// 没变、机器上已有解压好的旧目录时也要拿到新清单，所以两条安装路径都要拷。
+/// 按内容比较，相同就不写。
+fn copy_bundled_direct_exceptions(archive: &Path, target: &Path) {
+    let Some(source) = archive.parent().map(|parent| parent.join("direct-exceptions.json"))
+    else {
+        return;
+    };
+    if !source.is_file() {
+        log::warn!(
+            "随包缺直连例外清单（{}），直连例外不会生效",
+            source.display()
+        );
+        return;
+    }
+    let destination = target.join("direct-exceptions.json");
+    if let (Ok(existing), Ok(incoming)) = (std::fs::read(&destination), std::fs::read(&source)) {
+        if existing == incoming {
+            return;
+        }
+    }
+    if let Err(error) = std::fs::copy(&source, &destination) {
+        log::warn!("拷贝随包直连例外清单失败：{error}");
+    }
+}
+
 fn read_installed(root: &Path) -> Result<InstalledRules, String> {
     let manifest: RulesManifest = serde_json::from_slice(
         &std::fs::read(root.join("manifest.json"))
@@ -695,6 +785,7 @@ fn read_installed(root: &Path) -> Result<InstalledRules, String> {
         root: root.to_path_buf(),
         manifest,
         categories: categories.categories,
+        direct_exceptions: load_direct_exceptions(root),
     })
 }
 
@@ -730,6 +821,7 @@ pub fn install_bundled(
     let target = rules_root.join(&version);
 
     if target.join("manifest.json").is_file() {
+        copy_bundled_direct_exceptions(&archive, &target);
         let installed = read_installed(&target)?;
         if verify_installed(&target, &installed.manifest).is_ok() {
             let already_active = {
@@ -759,6 +851,9 @@ pub fn install_bundled(
         let mut tar = tar::Archive::new(decoder);
         tar.unpack(&tmp)
             .map_err(|error| format!("展开规则归档失败：{error}"))?;
+        // 归档里没有这份清单；先拷进 tmp 再 read_installed，否则每次新解压
+        // 都会误报一次「缺少直连例外清单」。
+        copy_bundled_direct_exceptions(&archive, &tmp);
         let installed = read_installed(&tmp)?;
         verify_installed(&tmp, &installed.manifest)?;
         Ok(())
@@ -771,6 +866,7 @@ pub fn install_bundled(
 
     let _ = std::fs::remove_dir_all(&target);
     std::fs::rename(&tmp, &target).map_err(|error| format!("切换规则目录失败：{error}"))?;
+    copy_bundled_direct_exceptions(&archive, &target);
     let installed = read_installed(&target)?;
     save_state(store, &installed, &version, &version)?;
     prune_old_dirs(&rules_root, &version);
@@ -948,6 +1044,12 @@ mod tests {
             format!("archive_sha256: {hash}\n"),
         )
         .unwrap();
+        // 清单与归档同目录，安装时由 install_bundled 拷进版本目录。
+        std::fs::write(
+            dir.join("direct-exceptions.json"),
+            br#"{"schema":1,"version":"x","regions":{"cn":[" Account.Apple.COM ","","*bad","/path",".dot","account.apple.com"]}}"#,
+        )
+        .unwrap();
         archive
     }
 
@@ -985,7 +1087,146 @@ mod tests {
         let categories = categories(&store, &data_dir);
         assert_eq!(categories.len(), 1);
 
+        // 归档旁那份清单被拷进版本目录，且条目已清洗。
+        assert!(data_dir
+            .join("rules/2026-11-04.1/direct-exceptions.json")
+            .is_file());
+        assert_eq!(
+            installed.direct_exceptions.regions.get("cn"),
+            Some(&vec!["account.apple.com".to_string()])
+        );
+
         std::env::remove_var("VEYL_RULES_ARCHIVE");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 归档版本号没变、版本目录已解压：早退路径也要把新清单拷进去。
+    #[test]
+    fn same_version_install_refreshes_direct_exceptions() {
+        let _env_guard = crate::test_support::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir = std::env::temp_dir().join(format!("veyl-rules-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = write_fake_archive(&dir, "2026-11-04.1");
+        std::env::set_var("VEYL_RULES_ARCHIVE", &archive);
+
+        let store = Store::open_in_memory().unwrap();
+        let data_dir = dir.join("data");
+        install_bundled(&store, &data_dir, None).unwrap();
+
+        std::fs::write(
+            dir.join("direct-exceptions.json"),
+            br#"{"regions":{"cn":["new.example.com"]}}"#,
+        )
+        .unwrap();
+        let installed = install_bundled(&store, &data_dir, None).unwrap();
+        assert_eq!(
+            installed.direct_exceptions.regions.get("cn"),
+            Some(&vec!["new.example.com".to_string()])
+        );
+
+        std::env::remove_var("VEYL_RULES_ARCHIVE");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 随包数据本身用独立字面量钉住：清单被清空、删除或混入额外主机（如误加
+    /// `icloud.com`）时这里会红。**增删主机时，数据文件与本字面量必须同步改。**
+    #[test]
+    fn bundled_direct_exceptions_match_expected_hosts() {
+        const HOSTS: [&str; 10] = [
+            "account.apple.com",
+            "appleid.apple.com",
+            "idmsa.apple.com",
+            "gsa.apple.com",
+            "iforgot.apple.com",
+            "amp-account.apps.apple.com",
+            "auth.apps.apple.com",
+            "buy.apps.apple.com",
+            "p56-buy.itunes.apple.com",
+            "api.apple-cloudkit.com",
+        ];
+        let parsed: DirectExceptions =
+            serde_json::from_str(include_str!("../../resources/rules/direct-exceptions.json"))
+                .unwrap();
+        let mut cn = parsed.regions.get("cn").expect("随包清单要有 cn 列表").clone();
+        let mut expected = HOSTS
+            .iter()
+            .map(|host| host.to_string())
+            .collect::<Vec<_>>();
+        cn.sort();
+        expected.sort();
+        assert_eq!(cn.len(), expected.len(), "随包清单条数变化：{cn:?}");
+        assert_eq!(cn, expected, "随包清单内容与字面量不一致");
+    }
+
+    #[test]
+    fn missing_direct_exceptions_file_yields_empty_map() {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-direct-exceptions-{:016x}",
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(load_direct_exceptions(&dir).regions.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 坏 JSON 不能 panic，也不能变成连接失败：退回空表。
+    #[test]
+    fn broken_direct_exceptions_file_yields_empty_map() {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-direct-exceptions-{:016x}",
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("direct-exceptions.json"), b"{not json").unwrap();
+        assert!(load_direct_exceptions(&dir).regions.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn direct_exceptions_are_sanitized_on_load() {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-direct-exceptions-{:016x}",
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("direct-exceptions.json"),
+            br#"{"regions":{"cn":[" Account.Apple.COM ","","*bad","a/b","x y",".dot","account.apple.com"]}}"#,
+        )
+        .unwrap();
+        let loaded = load_direct_exceptions(&dir);
+        assert_eq!(
+            loaded.regions.get("cn"),
+            Some(&vec!["account.apple.com".to_string()])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// region key 也要归一化：写 `"CN"` 或带空格的 key 不能静默失效。
+    #[test]
+    fn direct_exception_region_keys_are_normalised() {
+        let dir = std::env::temp_dir().join(format!(
+            "veyl-direct-exceptions-{:016x}",
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("direct-exceptions.json"),
+            br#"{"regions":{"CN":["account.apple.com"]," JP ":["example.jp"]}}"#,
+        )
+        .unwrap();
+        let loaded = load_direct_exceptions(&dir);
+        assert_eq!(
+            loaded.regions.get("cn"),
+            Some(&vec!["account.apple.com".to_string()])
+        );
+        assert_eq!(
+            loaded.regions.get("jp"),
+            Some(&vec!["example.jp".to_string()])
+        );
+        assert!(!loaded.regions.contains_key("CN"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

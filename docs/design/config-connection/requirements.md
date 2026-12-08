@@ -3,7 +3,7 @@
 > 依据：`src/App.tsx`（外壳、启动/空态、连接处理）、`src/components/ConnectionStage.tsx`（连接舞台与节点列表）、
 > `src/components/StageQuickToggles.tsx`（接管方式 / 流量范围）、`src/config/useVpnSession.ts`（连接与配置会话）、
 > `src/ui/dataPlane.ts`（已连接不通判定）、`src/ui/usePaneLayout.ts`（分栏拖拽持久化）；
-> 契约：`commands.md 2.118.0`、`events.md 2.32.0`、`runtime.md 2.8.0`、`routing.md 1.5.0`。
+> 契约：`commands.md 2.118.0`、`events.md 2.32.0`、`runtime.md 2.8.0`、`routing.md 1.7.0`。
 
 本文只写当前真实行为。界面术语固定为 **Proxy 模式 / Tun 模式**、**智能 / 全局**，不引入旧术语。
 

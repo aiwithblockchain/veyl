@@ -3277,6 +3277,38 @@ check("内容文档版本字段（契约）", () => {
   return problems;
 });
 
+// --- 手机 profile 的直连例外清单：只允许一份源 ---
+
+check("手机 profile 直连例外清单：JSON 有效且只有一份源（契约）", () => {
+  const problems = [];
+  const rel = "src-tauri/resources/rules/direct-exceptions.json";
+  let parsed;
+  try {
+    parsed = JSON.parse(read(rel));
+  } catch (err) {
+    return [`${rel} 读取或解析失败：${err.message}`];
+  }
+  if (parsed.schema !== 1) {
+    problems.push(`${rel} 的 schema 应为 1，实际 ${JSON.stringify(parsed.schema)}`);
+  }
+  const hosts = parsed.regions?.cn;
+  if (!Array.isArray(hosts) || hosts.length === 0) {
+    problems.push(`${rel} 的 regions.cn 应是非空数组`);
+  } else if (!hosts.every((host) => typeof host === "string" && host.trim() !== "")) {
+    problems.push(`${rel} 的 regions.cn 含非字符串或空字符串`);
+  }
+  const mobile = read("cloudflare/control-plane/src/mobile.ts");
+  // 必须是真实 import 行；注释里提到路径不算，防止「副本抄进来但没接线」。
+  const importLine =
+    /^\s*import\s+.+?\bfrom\s+["'][^"']*src-tauri\/resources\/rules\/direct-exceptions\.json["']/m;
+  if (!importLine.test(mobile)) {
+    problems.push(
+      "cloudflare/control-plane/src/mobile.ts 没有 import direct-exceptions.json——清单只允许一份源，不能另抄副本",
+    );
+  }
+  return problems;
+});
+
 // --- 输出 ---
 
 const strict = process.env.AIVPN_CONTRACT_STRICT === "1";

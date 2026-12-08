@@ -2,9 +2,62 @@
 // 账户级远程配置令牌的创建 / 轮换，以及给 sing-box 官方客户端的 profile 生成。
 // 令牌只存哈希（查找）与 AES-GCM 密文（回显）；日志、审计、错误体都不出现令牌。
 
+import directExceptions from "../../../src-tauri/resources/rules/direct-exceptions.json";
 import { authenticate, bumpRateLimit, isResponse } from "./auth";
 import { b64u, openSecret, randomBytes, sealSecret, sha256B64u } from "./lib/crypto";
 import { apiError, json } from "./lib/http";
+
+/**
+ * 清洗清单（镜像桌面 `rules::mod::sanitized_domains`）：区域键大小写不敏感地找 `cn`，
+ * 主机只收非空字符串，丢掉前导点与含空格 / 斜杠 / 星号的值，小写去重保序。
+ * 空数组必须让三处输出都不生成规则：sing-box 里空 `domain` 规则是 catch-all。
+ * 与桌面实现的已知无害差异：这里用 toLowerCase（Rust 侧是 to_ascii_lowercase）；
+ * regions 同时有 cn/CN 时这里取第一个匹配项（桌面后者覆盖）；文件整体解析失败时
+ * 桌面退空表，这里只丢无效条目——这一条是**有意**比桌面宽松（单条目容错更利于
+ * 清单渐进维护），不是待对齐的不一致。
+ */
+export function sanitizedDirectExceptionHosts(source: unknown): string[] {
+  const regions =
+    source && typeof source === "object" && !Array.isArray(source)
+      ? (source as { regions?: unknown }).regions
+      : undefined;
+  if (!regions || typeof regions !== "object" || Array.isArray(regions)) return [];
+  const entry = Object.entries(regions as Record<string, unknown>).find(
+    ([key]) => key.trim().toLowerCase() === "cn",
+  );
+  if (!entry || !Array.isArray(entry[1])) return [];
+
+  const seen = new Set<string>();
+  const hosts: string[] = [];
+  for (const value of entry[1]) {
+    if (typeof value !== "string") continue;
+    const host = value.trim().toLowerCase();
+    if (
+      host === "" ||
+      host.startsWith(".") ||
+      host.includes(" ") ||
+      host.includes("/") ||
+      host.includes("*")
+    ) {
+      continue;
+    }
+    if (!seen.has(host)) {
+      seen.add(host);
+      hosts.push(host);
+    }
+  }
+  return hosts;
+}
+
+/** 国内可直连、但经节点出口会被对方拒绝的境外主机。清单只有一份源（桌面随包文件，
+ * 判据见 docs/contracts/routing.md §3.8），profile 与桌面共用，不在这里维护副本。 */
+const CN_DIRECT_EXCEPTION_HOSTS: readonly string[] =
+  sanitizedDirectExceptionHosts(directExceptions);
+if (CN_DIRECT_EXCEPTION_HOSTS.length === 0) {
+  console.warn(
+    "direct-exceptions.json 的 regions.cn 为空或无效，手机 profile 不生成直连例外规则",
+  );
+}
 
 export interface MobileEnv {
   DB?: D1Database;
@@ -533,7 +586,11 @@ function clashProxyBlocks(nodes: ExportedNode[]): string[] {
 }
 
 /** 最小 Clash 配置：节点、select 组、国内分流 rule-provider 与兜底规则（§3.7.3）。 */
-function clashYaml(nodes: ExportedNode[], origin: string): string {
+export function clashYaml(
+  nodes: ExportedNode[],
+  origin: string,
+  exceptionHosts: readonly string[] = CN_DIRECT_EXCEPTION_HOSTS,
+): string {
   const lines = clashProxyBlocks(nodes);
   if (nodes.length > 0) {
     // 国内分流用我们自己托管的 .mrs（mihomo MRS 格式），不依赖客户端从 GitHub 拉 geodata。
@@ -555,6 +612,10 @@ function clashYaml(nodes: ExportedNode[], origin: string): string {
   }
   lines.push("rules:");
   if (nodes.length > 0) {
+    // 国内可直连、经节点出口会被拒绝的境外主机先直连（routing.md §3.8），再进国内规则集。
+    for (const host of exceptionHosts) {
+      lines.push(`  - ${yamlScalar(`DOMAIN,${host},DIRECT`)}`);
+    }
     // 为什么不给 Clash 配 `dns`：`DOMAIN-SUFFIX`/`RULE-SET` 按域名或 IP 匹配，域名规则发生在解析之前，
     // DNS 走境外也照样直连；dns 块只会覆盖用户在 CMFA 里自己设的 DNS，并多出「policy 写错整块失效」
     // 的故障面。（sing-box 侧必须配，因为 geoip-cn 要匹配解析后的 IP。）
@@ -607,11 +668,18 @@ function ssList(nodes: ExportedNode[]): string {
  * 为什么不用 `rule-providers`：Shadowrocket 即使导入带 `.mrs` 远程规则集的 Clash，
  * 也不保证去拉取，规则落空等于全部走节点。内联规则不依赖远端。
  */
-function shadowrocketClashYaml(nodes: ExportedNode[]): string {
+export function shadowrocketClashYaml(
+  nodes: ExportedNode[],
+  exceptionHosts: readonly string[] = CN_DIRECT_EXCEPTION_HOSTS,
+): string {
   const lines = clashProxyBlocks(nodes);
   lines.push("rules:");
   if (nodes.length > 0) {
     // 顺序同原 Surge 配置：域名后缀先于 GEOIP，MATCH 兜底。GEOIP 用客户端自带库。
+    // 国内可直连的境外主机放最前（routing.md §3.8）：它们不在 cn 后缀里，GEOIP 也未必命中。
+    for (const host of exceptionHosts) {
+      lines.push(`  - ${yamlScalar(`DOMAIN,${host},DIRECT`)}`);
+    }
     lines.push(`  - ${yamlScalar("DOMAIN-SUFFIX,cn,DIRECT")}`);
     lines.push(`  - ${yamlScalar("GEOIP,CN,DIRECT")}`);
   }
@@ -660,7 +728,11 @@ async function singboxProfile(
 }
 
 /** 非零节点的 profile。抽成纯函数：运行期测试把这份配置交给真实内核启动。 */
-export function singboxConfig(nodes: ExportedNode[], origin: string): unknown {
+export function singboxConfig(
+  nodes: ExportedNode[],
+  origin: string,
+  exceptionHosts: readonly string[] = CN_DIRECT_EXCEPTION_HOSTS,
+): unknown {
   const outbounds: ShadowsocksOutbound[] = nodes.map((node) => ({
     type: "shadowsocks",
     tag: node.tag,
@@ -687,7 +759,14 @@ export function singboxConfig(nodes: ExportedNode[], origin: string): unknown {
         // 1.14 启动即 FATAL（`detour to an empty direct outbound makes no sense`）。不写就是直连。
         { type: "udp", tag: "dns-cn", server: "223.5.5.5" },
       ],
-      rules: [{ rule_set: ["geosite-cn"], server: "dns-cn" }],
+      // 与 route 例外规则同一份清单（routing.md §6.2 同源不变量）。
+      // 空清单不能落成 `domain: []`：sing-box 会把它当 catch-all，整条 VPN 失效。
+      rules: [
+        ...(exceptionHosts.length > 0
+          ? [{ domain: exceptionHosts, server: "dns-cn" }]
+          : []),
+        { rule_set: ["geosite-cn"], server: "dns-cn" },
+      ],
       final: "dns",
     },
     // Apple / SFA 只在配置声明 TUN 入站时才创建系统隧道；auto_route 必须为真，
@@ -734,6 +813,12 @@ export function singboxConfig(nodes: ExportedNode[], origin: string): unknown {
         { protocol: "dns", action: "hijack-dns" },
         // 国内 DNS 的查询必须直连：只靠 geoip-cn 可能不命中，查询就会经节点出去、拿到海外视角的解析结果。
         { ip_cidr: ["223.5.5.5/32"], action: "route", outbound: "direct" },
+        // 国内可直连的境外主机在本地层之前直连（routing.md §3.8）。写 direct：veyl-cli 在全局
+        // 模式会把带域名的 direct 规则改写成 scope selector（智能直连、全局走节点），与桌面
+        // route-local 同义；官方客户端不注入 scope，恒直连。空清单不能落成 `domain: []`（catch-all）。
+        ...(exceptionHosts.length > 0
+          ? [{ domain: exceptionHosts, action: "route", outbound: "direct" }]
+          : []),
         { rule_set: ["geosite-cn", "geoip-cn"], action: "route", outbound: "direct" },
         { ip_is_private: true, action: "route", outbound: "direct" },
         // 2026-12-05 真机（Android）：YouTube 只发起 QUIC，而 UDP 经节点没有回包，

@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use protocol::ProtocolError;
 use xpc::xpc_object_t;
 
+mod conflict;
 mod dns;
 mod dns_forwarder;
 
@@ -1472,6 +1473,35 @@ impl Supervisor {
             self.stop_requested.load(Ordering::SeqCst),
             started_at.elapsed(),
         )?;
+
+        // 跨产品冲突裁决（契约 `tun-backend.md` §2.3）：后连者生效，同一时刻
+        // 只允许一条隧道承载默认路由。位置必须在自检之后——本方配置无效时
+        // 不能先把对方的隧道杀掉；也必须在启动预算检查之后：接管不会让预算
+        // 检查失败；最坏 25+5 秒才 spawn，仍远低于 90 秒回复上限。
+        //
+        // 被停掉的一方由它自己的 helper 感知（既有的子进程退出检查清状态、
+        // 还原系统 DNS），客户端凭 5 秒状态对账回到「未连接」。
+        let phase = Instant::now();
+        match conflict::take_over() {
+            Ok(Some(other)) => self.note_for(
+                uid,
+                &format!(
+                    "检测到另一个应用的隧道，已停止 {} 的内核并接管 耗时={}ms",
+                    other.display_name(),
+                    phase.elapsed().as_millis()
+                ),
+            ),
+            Ok(None) => {}
+            Err(reason) => {
+                // 接管不干净就绝不继续：宁可起不来，也不能双隧道共存。
+                self.note_for(uid, &format!("[warn] 接管失败：{reason}"));
+                let _ = std::fs::remove_file(self.config_path());
+                return Err(ProtocolError::new(
+                    protocol::ERR_TUN_START_FAILED,
+                    format!("清理失败：{reason}"),
+                ));
+            }
+        }
 
         // 上次的 sing-box 已经停掉（见上面的 stop_child），此刻没有写入者。
         // 相对已校验的 dirfd 打开；之后父链被换掉也写不到别处去。

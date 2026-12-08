@@ -56,7 +56,7 @@ MaxMind GeoLite2 等上游。**各项上游条款未逐条确认，正式商用�
   全部流量照旧走代理且界面无异常（比不分流更糟）。
 - 用我们自己托管的 `.mrs`：`rule-providers` → `cn-domain`（`behavior: domain`）、`cn-ip`（`behavior: ipcidr`），
   都带 `format: mrs`、`interval: 86400`，URL 指向 profile 同一 origin。
-- 规则顺序固定：`RULE-SET,cn-domain,DIRECT` → `RULE-SET,cn-ip,DIRECT` → `DOMAIN-SUFFIX,cn,DIRECT` →
+- 规则顺序固定：`DOMAIN,<host>,DIRECT`（直连例外清单，来自仓库 `src-tauri/resources/rules/direct-exceptions.json`，`routing.md` §3.8）→ `RULE-SET,cn-domain,DIRECT` → `RULE-SET,cn-ip,DIRECT` → `DOMAIN-SUFFIX,cn,DIRECT` →
   `MATCH,Veyl`。**末尾的 `.cn` 不能删**：provider 初始化失败时 mihomo 只记日志、规则落空，
   它是最后的兜底，保证「至少不比只做 `.cn` 时更差」。
 - **Clash 不配 `dns`**：`DOMAIN-SUFFIX` / `RULE-SET` 的域名匹配发生在解析之前，DNS 走境外也照样直连；

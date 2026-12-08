@@ -161,11 +161,7 @@ fn ensure_registered_with(
         HelperStatus::NotRegistered | HelperStatus::NotFound => {
             // 注册本身可能直接抛出，也可能注册成功但停在 RequiresApproval。
             if let Err(detail) = register() {
-                return Err(PrivilegeError::new(
-                    ERR_HELPER_INSTALL_FAILED,
-                    "安装后台助手失败",
-                )
-                .with_detail(detail));
+                return registration_failed(detail, "安装后台助手失败", recheck);
             }
             after_registration(recheck())
         }
@@ -188,6 +184,24 @@ fn after_registration(status: HelperStatus) -> Result<(), PrivilegeError> {
             "后台助手安装后仍然不可用",
         )
         .with_detail(format!("注册后状态：{}", other.as_str()))),
+    }
+}
+
+/// 注册抛错后按重读到的状态决定下一步。
+///
+/// 抛错不等于没登记：真机 2026-12-08 上 `register()` 报 "Operation not
+/// permitted"，同一秒 backgroundtaskmanagementd 记 `should post approval=true`
+/// ——系统其实已经登记、在等用户允许。直接报「安装失败」会把用户送去重装，
+/// 所以先重读状态：停在待批准就按权限处理，已启用就按成功，状态没变才算装不上。
+fn registration_failed(
+    detail: String,
+    message: &'static str,
+    recheck: impl FnOnce() -> HelperStatus,
+) -> Result<(), PrivilegeError> {
+    match recheck() {
+        HelperStatus::RequiresApproval => Err(denied(approval_message()).with_detail(detail)),
+        HelperStatus::Enabled => Ok(()),
+        _ => Err(PrivilegeError::new(ERR_HELPER_INSTALL_FAILED, message).with_detail(detail)),
     }
 }
 
@@ -223,11 +237,7 @@ fn repair_registration_with(
     }
     match register() {
         Ok(()) => after_registration(recheck()),
-        Err(detail) => Err(PrivilegeError::new(
-            ERR_HELPER_INSTALL_FAILED,
-            "修复后台助手注册失败",
-        )
-        .with_detail(detail)),
+        Err(detail) => registration_failed(detail, "修复后台助手注册失败", recheck),
     }
 }
 
@@ -330,12 +340,44 @@ mod tests {
         let error = ensure_registered_with(
             HelperStatus::NotFound,
             || Err("Operation not permitted".to_string()),
-            || panic!("注册失败后不该再读状态"),
+            || HelperStatus::NotFound,
         )
         .unwrap_err();
         assert_eq!(error.code, ERR_HELPER_INSTALL_FAILED);
         assert_eq!(error.detail.as_deref(), Some("Operation not permitted"));
         assert!(!error.message.contains("安装包里没有"));
+    }
+
+    /// 真机 2026-12-08：`register()` 报 "Operation not permitted"，但系统其实
+    /// 已经登记、正在等用户允许（同一秒 `backgroundtaskmanagementd` 记
+    /// `should post approval=true`）。重读状态为待批准 → 走授权引导，
+    /// 不能报「安装失败」把用户送去重装。
+    #[test]
+    fn a_register_error_that_leaves_the_helper_awaiting_approval_is_tun_denied() {
+        let error = ensure_registered_with(
+            HelperStatus::NotFound,
+            || Err("The operation couldn't be completed. Operation not permitted".to_string()),
+            || HelperStatus::RequiresApproval,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ERR_TUN_DENIED);
+        assert!(error.message.contains("登录项与扩展"));
+        assert_eq!(
+            error.detail.as_deref(),
+            Some("The operation couldn't be completed. Operation not permitted"),
+            "系统原文要保留给排障"
+        );
+    }
+
+    /// 抛错但重读到已启用：系统侧其实已经装好，按成功处理，不能误报安装失败。
+    #[test]
+    fn a_register_error_that_finds_the_helper_enabled_is_success() {
+        assert!(ensure_registered_with(
+            HelperStatus::NotFound,
+            || Err("Operation not permitted".to_string()),
+            || HelperStatus::Enabled,
+        )
+        .is_ok());
     }
 
     /// 注册成功但停在审批态：只返回 `tun_denied`，**不打开系统设置**（由界面按钮负责）。
@@ -459,10 +501,24 @@ mod tests {
             HelperStatus::Enabled,
             || Err("Operation not permitted".into()),
             || Ok(()),
-            || panic!("注册失败后不该再读状态"),
+            || HelperStatus::NotFound,
         )
         .unwrap_err();
         assert_eq!(error.code, ERR_HELPER_INSTALL_FAILED);
+        assert_eq!(error.detail.as_deref(), Some("Operation not permitted"));
+    }
+
+    /// 修复路径同样按重读状态分流：register 抛错但系统已转为待批准 → `tun_denied`。
+    #[test]
+    fn a_repair_error_that_leaves_the_helper_awaiting_approval_is_tun_denied() {
+        let error = repair_registration_with(
+            HelperStatus::Enabled,
+            || Err("Operation not permitted".into()),
+            || Ok(()),
+            || HelperStatus::RequiresApproval,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ERR_TUN_DENIED);
         assert_eq!(error.detail.as_deref(), Some("Operation not permitted"));
     }
 
