@@ -6,8 +6,11 @@ import { describe, expect, it } from "vitest";
 /**
  * jsdom 不加载样式表，版式只能从源文件断言；
  * 这里钉住 §22 给出的页面数值，避免以后被顺手改回去。
+ *
+ * 读入后统一换行：Windows 工作区（core.autocrlf）里是多行选择器 `,\r\n`，
+ * 而下面的断言按 `\n` 拼多行选择器；不归一化的话同一份文件在 Windows 上必挂。
  */
-const css = readFileSync("src/styles/app.css", "utf8");
+const css = readFileSync("src/styles/app.css", "utf8").replace(/\r\n/g, "\n");
 
 function rule(selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
