@@ -34,7 +34,6 @@ export const zh = {
     cancel: "取消",
     close: "关闭",
     delete: "删除",
-    confirmDelete: "确认删除",
   },
 
   tabs: {
@@ -127,6 +126,7 @@ export const zh = {
     reimport: "导入新链接",
     refreshLiveHint: "已刷新，重连后生效。",
     meta: (count: number) => `${count} 个节点`,
+    deleteTitle: (name: string) => `删除「${name}」？`,
     deleteConfirm: "删除后本机副本与已保存的链接都会消失。",
     deleteConfirmConnected:
       "删除后本机副本与已保存的链接都会消失，当前连接会断开。",
