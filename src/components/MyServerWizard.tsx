@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   AgentBridge,
@@ -76,7 +76,7 @@ function BalanceShortDialog({
   // 关闭后焦点由向导还给「创建」，这里不再自动归还。
   useFocusTrap(open, dialogRef, false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) primaryRef.current?.focus();
   }, [open]);
 

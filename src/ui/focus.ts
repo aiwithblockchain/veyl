@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useLayoutEffect, type RefObject } from "react";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -19,7 +19,9 @@ export function useFocusTrap(
   ref: RefObject<HTMLElement | null>,
   restoreFocus = true,
 ) {
-  useEffect(() => {
+  // 初始聚焦用布局 effect，与提交同帧；声明在本 hook 之后的自有聚焦 effect
+  // 会在同一提交里覆盖它（弹层「trap 先落、再改到主按钮」依赖这个顺序），别改回被动 effect。
+  useLayoutEffect(() => {
     if (!open) return;
     const node = ref.current;
     if (!node) return;

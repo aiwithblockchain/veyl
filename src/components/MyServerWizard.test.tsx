@@ -481,6 +481,10 @@ describe("建机余额门槛（余额 ≥ 日价 × 7）", () => {
     );
     expect(bridge.myServerCreate).not.toHaveBeenCalled();
     expect(bridge.myServerCheckout).not.toHaveBeenCalled();
+    // 打开即聚焦「去充值」：trap 先落到第一个按钮（取消），对话框再改回主按钮。
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "去充值" }),
+    );
     // 弹层打开时底部不再同时摆一条红色报错。
     expect(screen.queryByRole("alert")).toBeNull();
 

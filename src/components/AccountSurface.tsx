@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   AgentBridge,
   MyServerAccount,
@@ -283,7 +283,7 @@ export function AccountSurface({
   }, [account?.account_id]);
 
   // 展开后焦点进第一个档位；收起由 Esc 或主按钮负责送回。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!topupOpen) return;
     topupRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
   }, [topupOpen]);
