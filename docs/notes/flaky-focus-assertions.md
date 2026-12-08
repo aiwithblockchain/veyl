@@ -143,7 +143,7 @@ useEffect(() => {
 
 **③ `App.settings` 那条 1040ms：不动。** 是 `findByRole` 默认超时到点，属「等不够」；单独加超时只会掩盖真的变慢。
 
-**落地状态（2026-12-08）**：批 1、2a、2b、3a–3d 全部完成并经交叉评审提交（`dd8713f5`、`1ca6c88e`、`ef049fce`、`6975e96c`、`51063cf3`、`88022ae4`、`caf8b5a0`）。主 App（`src/`）非测试文件 56 处 `.focus()` / 23 文件里，A 类（元素已挂载即聚焦）已全部改为布局 effect，剩余只有事件处理/回调与 `useFocusTrap` 内部；测试侧为这一族加的等待已全部回退为同步断言。`useFocusTrap` 的初始聚焦也改为布局 effect——声明在它之后的自有聚焦 effect 会覆盖它。每批自验都跑 `tsc --noEmit`（批 3d 的 `ConnectionOverlay` 未用 import 只有 tsc 能抓到，vitest 不报）。可选、未做：`App.servers.test:1445/1449` 两处同步化清理（来自节点诊断功能 `dfdfc0a9`/`4febe720`，非本族补丁）。
+**落地状态（2026-12-08）**：批 1、2a、2b、3a–3d 全部完成并经交叉评审提交（`dd8713f5`、`1ca6c88e`、`ef049fce`、`6975e96c`、`51063cf3`、`88022ae4`、`caf8b5a0`）。主 App（`src/`）非测试文件 56 处 `.focus()` / 23 文件里，A 类（元素已挂载即聚焦）已全部改为布局 effect，剩余只有事件处理/回调与 `useFocusTrap` 内部；测试侧为这一族加的等待已全部回退为同步断言。`useFocusTrap` 的初始聚焦也改为布局 effect——声明在它之后的自有聚焦 effect 会覆盖它。每批自验与评审都跑 `tsc --noEmit`（批 3d 的 `ConnectionOverlay` 未用 import 是评审跑 tsc 才抓到的，vitest 不报）。可选、未做：`App.servers.test:1445/1449` 两处同步化清理（来自节点诊断功能 `dfdfc0a9`/`4febe720`，非本族补丁）。
 
 ---
 
