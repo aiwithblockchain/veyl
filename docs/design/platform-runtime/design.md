@@ -72,6 +72,11 @@
   `not_found` 表示系统注册库没有该项或 App 不在可注册位置，不是「bundle 里没有 plist」。
 - `ensure_available` 幂等：已 `enabled` 直接返回；用户拒绝 → `tun_denied`；注册失败 → `helper_missing`；
   `requires_approval` 也归 `tun_denied`，但文案必须与「用户拒绝」不同。
+- **`register()` 抛错不等于没登记**（2026-12-08 真机）：系统在「待批准」时可能直接抛
+  `Operation not permitted`，同一秒 backgroundtaskmanagementd 记录已登记、正要弹授权。
+  抛错后必须先重读状态再下结论：`requires_approval` → `tun_denied`（授权引导），
+  `enabled` → 照常进入 XPC 预检，只有状态仍是 `not_found` / `not_registered` 才算安装失败。
+  `repair_registration_with` 的最终一次注册同样适用。
 - `tun_helper_prepare` 只补注册，不打开系统设置；失败只记日志，不阻断切模式。
 
 ### 3.2 XPC 与超时
