@@ -7,8 +7,9 @@ import android.util.Log
  * always-on 恢复用的配置存储：装配后的 sing-box JSON 与 profileId 写进 [KeystoreSecrets]
  * 的独立 account（同一套 AES-GCM 实现），落盘只有密文，日志里不出现配置内容或 id。
  *
- * 只在手动 `tunnelStart` 时写入；断开不删除——系统 always-on 会在下次开机 / 网络变化时
- * 以无 extras 的方式拉起服务，只能靠这份密文恢复。配置被删除时由 [clearIfProfile] 清理。
+ * 手动 `tunnelStart` 与订阅同步成功后的 `tunnelStage` 都会写入；断开不删除——系统 always-on
+ * 会在下次开机 / 网络变化时以无 extras 的方式拉起服务，只能靠这份密文恢复。配置被删除时由
+ * [clearIfProfile] 清理。
  */
 object TunnelConfigStore {
     private const val TAG = "VeylConfigStore"

@@ -178,6 +178,16 @@ pub trait TunnelHost: Send + Sync {
         config_json: String,
         profile_id: String,
     ) -> HostFuture<'a, Result<(), TunnelError>>;
+    /// 只持久化一份装配后的配置，供系统 always-on 恢复时使用；不启动、不影响运行中的隧道。
+    ///
+    /// 默认什么都不做：没有 always-on 概念的宿主不必实现。
+    fn stage<'a>(
+        &'a self,
+        _config_json: String,
+        _profile_id: String,
+    ) -> HostFuture<'a, Result<(), TunnelError>> {
+        Box::pin(async { Ok(()) })
+    }
     fn stop<'a>(&'a self) -> HostFuture<'a, Result<(), TunnelError>>;
     fn status<'a>(&'a self) -> HostFuture<'a, Result<TunnelStatusUpdate, TunnelError>>;
     fn speed_test<'a>(
@@ -472,6 +482,11 @@ impl Tunnel {
                 Err(error)
             }
         }
+    }
+
+    /// 只持久化配置给 always-on 恢复用；不取 op 锁、不改状态，可与连接/断开并行。
+    pub async fn stage(&self, config_json: String, profile_id: String) -> Result<(), TunnelError> {
+        self.host.stage(config_json, profile_id).await
     }
 
     pub async fn disconnect(&self) -> Result<ConnectionSnapshot, TunnelError> {

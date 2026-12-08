@@ -31,6 +31,12 @@ class TunnelStartArgs {
 }
 
 @InvokeArg
+class TunnelStageArgs {
+    lateinit var config: String
+    lateinit var profileId: String
+}
+
+@InvokeArg
 class SecretsSetArgs {
     lateinit var account: String
     lateinit var value: String
@@ -92,6 +98,23 @@ class VeylTunnelPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     // ---------- A1-3 正式命令 ----------
+
+    /**
+     * 核心在每次订阅同步成功后重新持久化装配好的配置，供 always-on 恢复用：
+     * 只写加密存储，不启动服务、不影响正在运行的隧道。写入失败在
+     * [TunnelConfigStore.save] 内已按尽力而为处理，这里只有参数解析失败才 reject。
+     */
+    @Command
+    fun tunnelStage(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(TunnelStageArgs::class.java)
+        } catch (t: Throwable) {
+            invoke.reject("参数解析失败：${t.message}", "invalid_argument")
+            return
+        }
+        TunnelConfigStore.save(activity.applicationContext, args.config, args.profileId)
+        invoke.resolve()
+    }
 
     @Command
     fun tunnelStart(invoke: Invoke) {

@@ -446,6 +446,40 @@ impl Service {
         Ok(snapshot)
     }
 
+    /// 同步成功后把「最新 body 装配出来的配置」持久化给 always-on 恢复用。
+    ///
+    /// 运行中的隧道不动（换规则要重连才生效，这是产品取舍）；这里只保证系统下次
+    /// 拉起服务时拿到的是新规则，而不是上次手动连接时的旧配置。装配失败、配置
+    /// 不可连接都直接跳过——不能让一次持久化失败把刷新结果变成错误。
+    async fn stage_active_config(&self, id: &str) {
+        let active = self.store.active_id().ok().flatten();
+        if active.as_deref() != Some(id) {
+            return;
+        }
+        let (Ok(Some(profile)), Ok(Some(raw))) = (self.store.get(id), self.store.read_raw(id))
+        else {
+            return;
+        };
+        let Ok(value) = assemble::parse(&raw) else {
+            return;
+        };
+        if assemble::ensure_connectable(&value).is_err() {
+            return;
+        }
+        let selected = profile.selected_node.as_deref().filter(|tag| {
+            assemble::nodes_of(&value)
+                .iter()
+                .any(|node| node.tag == *tag)
+        });
+        let config = assemble::runtime_config(
+            &value,
+            profile.traffic_scope,
+            selected,
+            &self.scope_tag,
+        );
+        let _ = self.tunnel.stage(config, id.to_string()).await;
+    }
+
     pub async fn disconnect(&self) -> Result<ConnectionSnapshot, ServiceError> {
         let snapshot = self.tunnel.disconnect().await?;
         *self
@@ -685,6 +719,8 @@ impl Service {
                         let updated = self.store.refresh(id, &body, node_count, now_millis())?;
                         // 节点集合可能变了，旧测速结果不再对应这套配置。
                         self.clear_speeds(id);
+                        // 规则/节点可能变了：把新装配结果持久化，常驻恢复才不会用旧规则。
+                        self.stage_active_config(id).await;
                         Ok(updated)
                     }
                     Err(error) => {
@@ -744,6 +780,21 @@ mod tests {
         {"type": "direct", "tag": "direct"}
       ],
       "route": {"final": "proxy"}
+    }"#;
+
+    /// 刷新后拿到的新 body：多一条 Apple 直连规则，装配结果必须跟着变。
+    const UPDATED_PROFILE: &str = r#"{
+      "outbounds": [
+        {"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"},
+        {"type": "shadowsocks", "tag": "node-a", "server": "a.example.com"},
+        {"type": "direct", "tag": "direct"}
+      ],
+      "route": {
+        "rules": [
+          {"domain": ["account.apple.com"], "action": "route", "outbound": "direct"}
+        ],
+        "final": "proxy"
+      }
     }"#;
 
     fn token() -> String {
@@ -1019,6 +1070,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refresh_stages_the_new_config_for_always_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        let fetcher = Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into())));
+        let host = Arc::new(RecordingHost::new(vec![Ok(())]));
+        let service = Arc::new(Service::with_tunnel(
+            store,
+            Arc::new(FakeSecrets::default()),
+            fetcher.clone(),
+            Tunnel::new(host.clone(), Arc::new(FixedClock), Arc::new(NoopConnectionEvents)),
+            TAG,
+        ));
+
+        let profile = service.import_url(&link()).await.unwrap();
+        service.connect(&profile.id).await.unwrap();
+        assert_eq!(host.starts(), 1);
+        assert!(host.stages().is_empty(), "连接本身只走 start，不重复 stage");
+
+        fetcher.set(FetchOutcome::Ok(UPDATED_PROFILE.into()));
+        let updated = service.refresh(&profile.id).await.unwrap();
+        assert_eq!(updated.sync_state, SyncState::Ok);
+
+        let staged = host.stages();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].1, profile.id);
+        assert!(
+            staged[0].0.contains("account.apple.com"),
+            "暂存的必须是重新装配后的新规则：{}",
+            staged[0].0
+        );
+        // 原始 body 没有 log 字段，只有 runtime_config 会补上——证明暂存走的是装配而不是原文。
+        assert!(
+            staged[0].0.contains("\"level\":\"warn\""),
+            "暂存的必须是 runtime_config 的产物：{}",
+            staged[0].0
+        );
+
+        // 失败的同步不能覆盖已暂存的配置。
+        fetcher.set(FetchOutcome::Failed(SyncError::Server { status: 503 }));
+        assert!(service.refresh(&profile.id).await.is_err());
+        assert_eq!(host.stages().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn refresh_does_not_stage_a_profile_that_is_not_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        let fetcher = Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into())));
+        let host = Arc::new(RecordingHost::new(vec![Ok(())]));
+        let service = Arc::new(Service::with_tunnel(
+            store,
+            Arc::new(FakeSecrets::default()),
+            fetcher.clone(),
+            Tunnel::new(host.clone(), Arc::new(FixedClock), Arc::new(NoopConnectionEvents)),
+            TAG,
+        ));
+
+        let active = service.import_url(&link()).await.unwrap();
+        let other = service.import_url(&link()).await.unwrap();
+        service.connect(&active.id).await.unwrap();
+
+        fetcher.set(FetchOutcome::Ok(UPDATED_PROFILE.into()));
+        service.refresh(&other.id).await.unwrap();
+        assert!(host.stages().is_empty(), "非活动配置的同步不应动常驻配置");
+    }
+
+    #[tokio::test]
+    async fn refresh_stages_even_when_not_connected() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        let fetcher = Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into())));
+        let host = Arc::new(RecordingHost::new(vec![]));
+        let service = Arc::new(Service::with_tunnel(
+            store,
+            Arc::new(FakeSecrets::default()),
+            fetcher.clone(),
+            Tunnel::new(host.clone(), Arc::new(FixedClock), Arc::new(NoopConnectionEvents)),
+            TAG,
+        ));
+
+        let profile = service.import_url(&link()).await.unwrap();
+        fetcher.set(FetchOutcome::Ok(UPDATED_PROFILE.into()));
+        service.refresh(&profile.id).await.unwrap();
+
+        assert_eq!(host.starts(), 0, "暂存不能顺手启动隧道");
+        let staged = host.stages();
+        assert_eq!(staged.len(), 1);
+        assert!(staged[0].0.contains("account.apple.com"), "{}", staged[0].0);
+        assert_eq!(
+            service.connection_status().await.state,
+            ConnectionState::Idle
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_stage_does_not_fail_the_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        let fetcher = Arc::new(StaticFetcher::new(FetchOutcome::Ok(VALID_PROFILE.into())));
+        let host = Arc::new(RecordingHost::new(vec![]));
+        let service = Arc::new(Service::with_tunnel(
+            store,
+            Arc::new(FakeSecrets::default()),
+            fetcher.clone(),
+            Tunnel::new(host.clone(), Arc::new(FixedClock), Arc::new(NoopConnectionEvents)),
+            TAG,
+        ));
+
+        let profile = service.import_url(&link()).await.unwrap();
+        host.set_stage_result(Err(TunnelError::StartFailed));
+        fetcher.set(FetchOutcome::Ok(UPDATED_PROFILE.into()));
+
+        let updated = service.refresh(&profile.id).await.unwrap();
+        assert_eq!(updated.sync_state, SyncState::Ok);
+        assert_eq!(host.stages().len(), 1, "失败的暂存同样记录，便于排查");
+    }
+
+    #[tokio::test]
     async fn refresh_401_marks_unauthorized_and_stops() {
         let fixture = fixture(FetchOutcome::Ok(VALID_PROFILE.into()));
         let url = link();
@@ -1184,6 +1353,8 @@ mod tests {
 
     struct RecordingHost {
         starts: Mutex<Vec<(String, String)>>,
+        stages: Mutex<Vec<(String, String)>>,
+        stage_result: Mutex<Result<(), TunnelError>>,
         stops: AtomicUsize,
         start_results: Mutex<VecDeque<Result<(), TunnelError>>>,
         stop_result: Mutex<Result<(), TunnelError>>,
@@ -1200,6 +1371,8 @@ mod tests {
         fn new(start_results: Vec<Result<(), TunnelError>>) -> Self {
             Self {
                 starts: Mutex::new(Vec::new()),
+                stages: Mutex::new(Vec::new()),
+                stage_result: Mutex::new(Ok(())),
                 stops: AtomicUsize::new(0),
                 start_results: Mutex::new(start_results.into()),
                 stop_result: Mutex::new(Ok(())),
@@ -1231,6 +1404,14 @@ mod tests {
 
         fn starts(&self) -> usize {
             self.starts.lock().unwrap().len()
+        }
+
+        fn stages(&self) -> Vec<(String, String)> {
+            self.stages.lock().unwrap().clone()
+        }
+
+        fn set_stage_result(&self, result: Result<(), TunnelError>) {
+            *self.stage_result.lock().unwrap() = result;
         }
 
         fn stops(&self) -> usize {
@@ -1293,6 +1474,16 @@ mod tests {
             if result.is_ok() {
                 *self.status.lock().unwrap() = ConnectionState::Idle;
             }
+            Box::pin(async move { result })
+        }
+
+        fn stage<'a>(
+            &'a self,
+            config_json: String,
+            profile_id: String,
+        ) -> HostFuture<'a, Result<(), TunnelError>> {
+            self.stages.lock().unwrap().push((config_json, profile_id));
+            let result = *self.stage_result.lock().unwrap();
             Box::pin(async move { result })
         }
 

@@ -37,6 +37,11 @@ private struct StartArgs: Decodable {
   let speedChannel: Channel?
 }
 
+private struct StageArgs: Decodable {
+  let config: String
+  let profileId: String
+}
+
 private struct AccountArgs: Decodable {
   let account: String
 }
@@ -149,6 +154,44 @@ class VeylTunnelPlugin: Plugin {
 
   @objc public func tunnelPing(_ invoke: Invoke) {
     invoke.resolve("pong")
+  }
+
+  @objc public func tunnelStage(_ invoke: Invoke) {
+    let args: StageArgs
+    do {
+      args = try invoke.parseArgs(StageArgs.self)
+    } catch {
+      invoke.reject(TunnelWireCode.invalidState)
+      return
+    }
+    guard !args.profileId.isEmpty,
+          let configData = args.config.data(using: .utf8),
+          let configObject = try? JSONSerialization.jsonObject(with: configData)
+    else {
+      invoke.reject(TunnelWireCode.invalidState)
+      return
+    }
+    // 信封只给下次 tunnelStart 消费；若 manager 仍是别的 profileId，写进去会让扩展
+    // 重启时 profileMismatch，所以不一致就跳过，等 tunnelStart 一并写 manager+信封。
+    findManager { [weak self] manager in
+      guard let self else {
+        invoke.reject(TunnelWireCode.startFailed)
+        return
+      }
+      if let manager,
+         self.configurationProfileID(manager) != args.profileId
+      {
+        invoke.resolve()
+        return
+      }
+      do {
+        try self.writeConfigEnvelope(profileId: args.profileId, config: configObject)
+        invoke.resolve()
+      } catch {
+        NSLog("[veyl] tunnelStage writeConfigEnvelope failed: %@", String(describing: error))
+        invoke.reject(TunnelWireCode.startFailed)
+      }
+    }
   }
 
   @objc public func tunnelStart(_ invoke: Invoke) {

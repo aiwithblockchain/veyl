@@ -146,6 +146,25 @@ impl TunnelHost for MobileTunnelHost {
         })
     }
 
+    fn stage<'a>(
+        &'a self,
+        config_json: String,
+        profile_id: String,
+    ) -> HostFuture<'a, Result<(), TunnelError>> {
+        Box::pin(async move {
+            let payload = json!({
+                "config": config_json,
+                "profileId": profile_id,
+            });
+            let bridge = self.bridge.clone();
+            match tokio::task::spawn_blocking(move || bridge.call("tunnelStage", payload)).await {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(error)) => Err(tunnel_error_for("tunnelStage", &error)),
+                Err(_) => Err(TunnelError::StartFailed),
+            }
+        })
+    }
+
     fn status<'a>(&'a self) -> HostFuture<'a, Result<TunnelStatusUpdate, TunnelError>> {
         Box::pin(async move {
             let bridge = self.bridge.clone();
@@ -430,6 +449,21 @@ mod tests {
         let calls = bridge.calls();
         assert_eq!(calls[0].0, "tunnelStop");
         assert_eq!(calls[0].1, json!({}));
+    }
+
+    #[tokio::test]
+    async fn stage_sends_only_the_config_and_profile() {
+        let (bridge, host) = host();
+        host.stage("{\"route\":{}}".into(), "p1".into())
+            .await
+            .unwrap();
+        let calls = bridge.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "tunnelStage");
+        assert_eq!(
+            calls[0].1,
+            json!({"config": "{\"route\":{}}", "profileId": "p1"})
+        );
     }
 
     #[tokio::test]
