@@ -141,28 +141,6 @@ fn dedup_preserve(ids: Vec<String>) -> Vec<String> {
     out
 }
 
-/// 国内可直连的境外服务：这些主机在中国大陆直连可达，但经机房出口会被对方
-/// 按来源 IP 拒绝。首个成员是 Apple 账号一组——2026-12-08 实测，同一隧道出口
-/// 访问 `account.apple.com` / `appleid.apple.com` / `iforgot.apple.com` 返回
-/// 502/302，而直连正常。
-///
-/// 纳入依据只有两类（见 `docs/contracts/routing.md` §3.8）：
-/// 1. 实测例外：直连路径可达、且经机房出口被拒，两点都必须实测；
-/// 2. 随链路纳入：已确认属于同一账号链路的主机，可一并纳入，但必须标注
-///    「未单独实测」，不得当作实测依据。`idmsa.apple.com`（隧道 200）与
-///    `gsa.apple.com`（未单独实测）属于这一类。
-///
-/// **扩充前不能凭记忆加**。这些主机不在 `geosite-cn` 能覆盖的 `cn.srs` 里，
-/// 靠这条常量规则兜底。route 与 dns 都用这份清单生成，不写第二份。测试用独立
-/// 字面量 `APPLE_ACCOUNT_HOSTS` 钉住内容，增删主机时两处同步更新。
-pub const CN_DIRECT_SERVICE_DOMAINS: &[&str] = &[
-    "account.apple.com",
-    "appleid.apple.com",
-    "idmsa.apple.com",
-    "gsa.apple.com",
-    "iforgot.apple.com",
-];
-
 /// 覆盖中国大陆的「默认走 VPN 家族」（`direct` / `proxy_all`）：两种模式共用
 /// 同一份运行配置，A↔B 热切只拨 `route-local` 选择器、不重建配置，所以规则必须
 /// 两边都生成。出站用 `route-local`：智能模式下它默认 `direct`，全局模式下默认
@@ -228,6 +206,17 @@ pub fn build(input: &RouteInput<'_>) -> Result<RoutePlan, PlanError> {
     }
     let region = normalized_region(input.region);
     let local_mode = mode != "proxy_selected";
+
+    // 国内可直连的境外服务：清单来自随包数据文件（`direct-exceptions.json`），
+    // route 与 dns 共用同一份切片；清单为空、或模式/地区不匹配时不生成。
+    let cn_direct_services = input
+        .rules
+        .direct_exceptions
+        .regions
+        .get("cn")
+        .map(Vec::as_slice)
+        .filter(|domains| !domains.is_empty())
+        .filter(|_| cn_route_local_service_applies(region.as_deref(), mode));
 
     let (referenced, local_downgraded) = if local_mode {
         let ids = local_layer(region.as_deref());
@@ -296,9 +285,9 @@ pub fn build(input: &RouteInput<'_>) -> Result<RoutePlan, PlanError> {
     // `route-local`：direct 默认 direct，proxy_all 默认 proxy，A↔B 热切只拨这个
     // selector，所以规则必须两种模式都生成。规则集缺失降级不影响这条——它不依赖
     // 任何 `.srs`。
-    if cn_route_local_service_applies(region.as_deref(), mode) {
+    if let Some(domains) = cn_direct_services {
         route_rules.push(json!({
-            "domain": CN_DIRECT_SERVICE_DOMAINS,
+            "domain": domains,
             "action": "route",
             "outbound": "route-local",
         }));
@@ -356,11 +345,11 @@ pub fn build(input: &RouteInput<'_>) -> Result<RoutePlan, PlanError> {
             "server": "dns-local-1",
         }));
     }
-    // 国内可直连的境外服务同 route 同源：与上面那条直连规则用同一份常量。位置在
+    // 国内可直连的境外服务同 route 同源：与上面那条直连规则用同一份清单。位置在
     // 控制面之后、geosite 规则之前。A/B 两种模式都生成——DNS 不随模式热切。
-    if cn_route_local_service_applies(region.as_deref(), mode) {
+    if let Some(domains) = cn_direct_services {
         dns_rules.push(json!({
-            "domain": CN_DIRECT_SERVICE_DOMAINS,
+            "domain": domains,
             "server": "dns-local-1",
         }));
     }
@@ -417,11 +406,12 @@ pub fn build(input: &RouteInput<'_>) -> Result<RoutePlan, PlanError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::{ManifestItem, ManifestSource, RulesManifest};
+    use crate::rules::{DirectExceptions, ManifestItem, ManifestSource, RulesManifest};
 
     fn rules() -> InstalledRules {
         InstalledRules {
             root: std::path::PathBuf::from("/rules/2026-11-04.1"),
+            direct_exceptions: apple_direct_exceptions(),
             manifest: RulesManifest {
                 schema: 1,
                 version: "2026-11-04.1".into(),
@@ -460,6 +450,25 @@ mod tests {
         }
     }
 
+    /// 默认夹具的直连例外清单，与随包数据一致。
+    ///
+    /// 这里输入与期望都用 `APPLE_ACCOUNT_HOSTS`，属于自证；数据内容本身由
+    /// `rules::tests::bundled_direct_exceptions_cover_apple_accounts` 独立钉住，
+    /// 本夹具只负责驱动生成逻辑。
+    fn apple_direct_exceptions() -> DirectExceptions {
+        DirectExceptions {
+            regions: [(
+                "cn".to_string(),
+                APPLE_ACCOUNT_HOSTS
+                    .iter()
+                    .map(|host| host.to_string())
+                    .collect(),
+            )]
+            .into_iter()
+            .collect(),
+        }
+    }
+
     /// 缺 cn 规则集的夹具：模拟本地层降级。
     fn rules_without_cn_sets() -> InstalledRules {
         let mut rules = rules();
@@ -475,11 +484,12 @@ mod tests {
     }
 
     fn plan_region(mode: &str, region: &Region, targets: &[&str]) -> RoutePlan {
+        let rules = rules();
         build(&RouteInput {
             mode,
             region,
             targets: &targets.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
-            rules: &rules(),
+            rules: &rules,
             control_domains: &[],
         })
         .unwrap()
@@ -487,11 +497,12 @@ mod tests {
 
     /// 带 App 控制通道域名的计划；控制通道默认直连。
     fn plan_region_with_control(mode: &str, region: &Region, targets: &[&str]) -> RoutePlan {
+        let rules = rules();
         build(&RouteInput {
             mode,
             region,
             targets: &targets.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
-            rules: &rules(),
+            rules: &rules,
             control_domains: &[crate::control_plane::env::BASE_DOMAIN.to_string()],
         })
         .unwrap()
@@ -629,7 +640,7 @@ mod tests {
             assert_eq!(local_index, 3, "{mode}");
             assert_eq!(
                 plan.route_rules[2]["domain"],
-                json!(CN_DIRECT_SERVICE_DOMAINS),
+                json!(APPLE_ACCOUNT_HOSTS),
                 "{mode}"
             );
             assert_eq!(plan.route_rules[2]["outbound"], "route-local", "{mode}");
@@ -654,7 +665,7 @@ mod tests {
             assert_eq!(geosite_dns, 2, "{mode}");
             assert_eq!(
                 plan.dns["rules"][1]["domain"],
-                json!(CN_DIRECT_SERVICE_DOMAINS),
+                json!(APPLE_ACCOUNT_HOSTS),
                 "{mode}"
             );
             assert_eq!(plan.dns["rules"][1]["server"], "dns-local-1", "{mode}");
@@ -703,7 +714,7 @@ mod tests {
                 .all(|rule| rule.get("domain_suffix").is_none()), "{mode}");
             assert_eq!(
                 dns_rules[0]["domain"],
-                json!(CN_DIRECT_SERVICE_DOMAINS),
+                json!(APPLE_ACCOUNT_HOSTS),
                 "{mode}"
             );
             assert_eq!(dns_rules[0]["server"], "dns-local-1", "{mode}");
@@ -790,8 +801,52 @@ mod tests {
         }
     }
 
-    /// 规则集缺失降级成「无本地直连层」时，这条常量规则仍要生效——它不依赖 `.srs`。
-    /// 两种模式都要验：降级只影响本地层，不能把常量规则一起带走。
+    /// 清单为空（数据文件缺失或损坏）时不生成这条规则。这里必须断言「没有任何
+    /// 带 `domain` 键的规则」——只查 `account.apple.com` 的话，删掉 build 里的
+    /// 空清单过滤仍会全绿。两种空法都要覆盖：没有 `cn` 键，以及键在但列表为空
+    /// （后者能钉住 `!domains.is_empty()` 过滤）。
+    #[test]
+    fn empty_direct_exceptions_emit_no_rule() {
+        let empty_cn = DirectExceptions {
+            regions: [("cn".to_string(), Vec::new())].into_iter().collect(),
+        };
+        for (label, exceptions) in [
+            ("missing-cn", DirectExceptions::default()),
+            ("empty-cn", empty_cn),
+        ] {
+            for mode in ["direct", "proxy_all"] {
+                let mut rules = rules();
+                rules.direct_exceptions = exceptions.clone();
+                let plan = build(&RouteInput {
+                    mode,
+                    region: &Region::Cn,
+                    targets: &[],
+                    rules: &rules,
+                    control_domains: &[],
+                })
+                .unwrap();
+                // 内网直连 + 本地层，正好两条。
+                assert_eq!(plan.route_rules.len(), 2, "{label}/{mode}");
+                assert!(
+                    !plan
+                        .route_rules
+                        .iter()
+                        .any(|rule| rule.get("domain").is_some()),
+                    "{label}/{mode} 不该有任何 domain 路由规则"
+                );
+                let dns_rules = plan.dns["rules"].as_array().unwrap();
+                // 只剩 geosite 一条。
+                assert_eq!(dns_rules.len(), 1, "{label}/{mode}");
+                assert!(
+                    !dns_rules.iter().any(|rule| rule.get("domain").is_some()),
+                    "{label}/{mode} 不该有任何 domain 解析规则"
+                );
+            }
+        }
+    }
+
+    /// 规则集缺失降级成「无本地直连层」时，这条清单规则仍要生效——它不依赖 `.srs`。
+    /// 两种模式都要验：降级只影响本地层，不能把清单规则一起带走。
     #[test]
     fn cn_direct_services_survive_rule_set_downgrade() {
         for mode in ["direct", "proxy_all"] {
@@ -802,7 +857,7 @@ mod tests {
                 targets: &[],
                 rules: &rules,
                 control_domains: &[],
-            })
+                })
             .unwrap();
             assert!(plan.referenced.is_empty(), "{mode} 夹具应触发降级");
             let route = plan

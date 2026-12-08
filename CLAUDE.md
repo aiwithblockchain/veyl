@@ -30,6 +30,10 @@ bash scripts/dev/tun-dev.sh --kill-existing
 - 功能全部落地后，要再做一次**端到端流程走查 + 跨层契约核对**（界面 → Host → 契约 → 控制面 → 账本），不能只靠每批的局部评审。
 - 发 `dev-channel` 包前必须跑 `cargo test --manifest-path src-tauri/Cargo.toml --release --features dev-channel --lib veyl_paths::tests::the_helper_crate_sees_the_same_channel -- --exact`：它钉住 dev-channel feature 是否透传到 `veyl-tun` 的数据目录（debug 构建会被 `debug_assertions` 掩盖）。`scripts/release/build-macos-updater.sh` 已把它设成 dev-channel 发布门禁。
 
+## 分流直连清单
+
+国内可直连、但经节点出口会被对方拒绝的境外主机（Apple 账号这一类），记在 `src-tauri/resources/rules/direct-exceptions.json` 的 `regions.cn`——**加主机改这个文件，不改代码**。纳入判据（只收实测例外与随链路纳入两类）和实测要求见 `docs/contracts/routing.md` §3.8；清单缺失或损坏时退空清单并打 warn，不阻断连接。
+
 ## 给子会话派活
 
 **一次只给一个子会话一个批次，不要塞整块功能。** 这条对所有会话生效——协调会话、PM、评审会话派单时都按它执行。

@@ -39,6 +39,8 @@
 | [free-airport-assessment.md](free-airport-assessment.md) | 免费机场接入评估 |
 | [review-checklist.md](review-checklist.md) | 提交前的验收门禁 |
 
+> 分流直连清单：往「国内可直连的境外主机」里加主机，改 `src-tauri/resources/rules/direct-exceptions.json` 的 `regions.cn`，不改代码；纳入判据与实测要求见 [contracts/routing.md](contracts/routing.md) §3.8。
+
 ## 契约
 
 `docs/contracts/` 是已冻结的接口契约：命令、事件、工具、运行时、分流、目录、TUN 后端。它们与代码里的 `contract_version` 常量、`scripts/test/contracts.sh` 绑定。**不要为了适配实现去改契约**；契约需要变更时先报架构师。

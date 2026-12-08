@@ -1,6 +1,6 @@
 # 契约：分流与 DNS
 
-> 契约版本：`1.6.0`（**已并入**。并入时基线：`commands.md` 2.3.1 / `events.md` 2.1.0 / `tools.md` 3.2.0 / `runtime.md` 2.1.0 / `data-model.md` 3。此后各文件独立演进，一律以各文件头为准，本行不再追更）
+> 契约版本：`1.6.1`（**已并入**。并入时基线：`commands.md` 2.3.1 / `events.md` 2.1.0 / `tools.md` 3.2.0 / `runtime.md` 2.1.0 / `data-model.md` 3。此后各文件独立演进，一律以各文件头为准，本行不再追更）
 > 状态：**已定稿并并入**，2026-11-04。`capabilities.md` 由 PM 维护，本文件不改它。
 > 依据：`docs/user-flows.md` §1.4、`docs/config-execution.md` §7、`docs/capabilities.md` G/I 组、`docs/tun-mode.md` §3/§5、`docs/upgrade.md` §3、`docs/review-checklist.md` B3-01～B3-08
 > 实现：`src-tauri/src/config/`（生成）、`src-tauri/src/rules/`（资源与更新）、Clash API（热切换）
@@ -166,7 +166,7 @@ app_data/rules/<version>/
 
 第二条是 App 自己的控制通道（当前控制面 host + `veyl.dessage.xyz` 后缀，覆盖种子源），**永远直连**，见 §3.6。
 
-第三条是「国内可直连的境外服务」（§3.8）。它**在 `direct` 与 `proxy_all` 下都生成**，出站写 `route-local` 而不是 `direct`：智能模式下 selector 默认 `direct`，全局模式下默认 `proxy`，于是 A↔B 热切（只拨 selector、不重建配置）两个方向都成立。域名清单由同一份常量生成，DNS 侧同样两条模式都生成。
+第三条是「国内可直连的境外服务」（§3.8）。它**在 `direct` 与 `proxy_all` 下都生成**，出站写 `route-local` 而不是 `direct`：智能模式下 selector 默认 `direct`，全局模式下默认 `proxy`，于是 A↔B 热切（只拨 selector、不重建配置）两个方向都成立。route 与 DNS 用同一份清单生成，DNS 侧同样两条模式都生成。
 
 生成时 `route-local` 的 `default` 按库里的模式填：`direct` 模式填 `direct`，`proxy_all` 填 `proxy`。运行时热切只是改这一个 selector 的当前值。
 
@@ -232,7 +232,7 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 
 - **Windows TUN 的 IPv6 拒绝**：`sniff` / `hijack-dns` 之后、plan 规则（`ip_is_private` 起）之前，Windows TUN 固定插一条 `{"ip_version": 6, "action": "reject"}`（`config/builder.rs` 的 `build_routed_multi`）。它不依赖任何分流命中：**进入隧道的** IPv6 目的地一律拒绝；排除表内的 v6 段（`fc00::/7`、`fe80::/10`、`ff00::/8`、`::1/128`、`64:ff9b::/96`、`2002::/16`、节点旁路 `/128` 及用户 `/64` 以内排除）直连物理网卡，属预期直连。macOS 与系统代理模式没有这条规则。
 - **控制通道直连**（`domain_suffix` → `direct`）紧跟内网直连，排在所有分流之前，用户规则也不能覆盖。控制面与种子源由 App 自己管理，**不能交给 App 管理的隧道**：2026-11-22 真机实测，轮换正在使用的节点时节点重启，经隧道发出的 `/credentials` 与 `/v1/servers` 连续 `tls handshake eof`，本机凭据只能等用户断开后才补上，智能诊断也拿不到数据。域名列表由 `control_plane::env::control_domain_suffixes()` 给出（当前控制面 host + `veyl.dessage.xyz`）；探测用的临时运行时传空列表，不生成这条规则。
-- **国内可直连的境外服务**（仅 `region = cn` 且 `mode` 为 `direct` / `proxy_all`）：一条 `domain` → `route-local`；两种模式共用同一份配置，热切只拨 selector，所以规则必须两边都生成。同一份常量也生成 `dns.rules` 的 `dns-local-1`；不看规则集是否降级。见 §3.8。
+- **国内可直连的境外服务**（仅 `region = cn` 且 `mode` 为 `direct` / `proxy_all`）：一条 `domain` → `route-local`；两种模式共用同一份配置，热切只拨 selector，所以规则必须两边都生成。同一份清单也生成 `dns.rules` 的 `dns-local-1`；不看规则集是否降级。见 §3.8。
 - 自定义规则在预置规则**之前**，用户覆盖优先。
 - 顺序错是**静默失效**，B3-03 会用脚本断言索引严格递增。
 
@@ -262,18 +262,22 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 因此 CN 的默认家族在直连层**之前**多一条独立的**国内可直连的境外服务**规则（不以 `.srs` 命中为前提）：
 
 - **只在 `region = cn` 且 `mode` 为 `direct` / `proxy_all` 时生成**；`proxy_selected`（没有 `route-local` 出站）与其它地区不生成。
-- `route.rules` 排在「内网直连 → 控制通道直连」之后、「本地规则集 → `route-local`」之前，出站是 **`route-local`**；`dns.rules` 用**同一份常量**（实现：`rules::plan::CN_DIRECT_SERVICE_DOMAINS`）把同一组域名指向 `dns-local-1`，排在控制通道 DNS 规则之后、geosite 规则之前。**route 与 DNS 不允许写两份清单**（§6.2 同源不变量）。
+- `route.rules` 排在「内网直连 → 控制通道直连」之后、「本地规则集 → `route-local`」之前，出站是 **`route-local`**；`dns.rules` 用**同一份清单**把同一组域名指向 `dns-local-1`，排在控制通道 DNS 规则之后、geosite 规则之前。**route 与 DNS 不允许写两份清单**（§6.2 同源不变量）。
+
+  清单不在代码里：它是随安装包分发、与规则归档同目录的 `src-tauri/resources/rules/direct-exceptions.json`，安装时拷进 `rules/<version>/`；`rules::plan::build` 从 `InstalledRules.direct_exceptions` 读 `regions["cn"]`。生成结果与语义和 1.6.0 的常量实现一致，只是数据的住处变了。
 - **为什么两种模式都生成、且出站用 `route-local`**：A↔B 热切只拨 `route-local` selector、不重建配置（§4.1）。若规则只在 `direct` 生成，切到智能后运行配置里没有它，Apple 账号仍走节点、要重连才修；反向切到全局又会残留一条 `direct` 直连例外。两边都生成并写 `route-local`，selector 默认值决定去向：智能下 `direct`，全局下 `proxy`。DNS 侧不随热切变化，所以同样两种模式都写 `dns-local-1`。**全局模式下的 DNS 变化**：这条规则出站是 `route-local`→`proxy`，经节点送回，行为与改动前一致；但解析仍指向 `dns-local-1`，即这 5 台主机在 CN 的全局模式下由远程 DoH 改为本地解析。这沿用 `geosite-cn` 在 `proxy_all` 下已本地解析的既定口径（§6.2）。
-- 不依赖任何 `.srs`：本地层因规则集缺失降级（`local_downgraded`）时，这条常量规则仍然生效。
+- 不依赖任何 `.srs`：本地层因规则集缺失降级（`local_downgraded`）时，这条清单规则仍然生效。
 - 按 `domain`（精确主机）匹配，不用 `domain_suffix`，避免把同域下的其它主机一并带进直连层。
 - 自定义规则（`rule_custom` / `config_rules`）尚未实现；实现后按 §3.6 应排在预置规则之前，届时才谈得上「用户把这些主机改回走 VPN」。
 
-**怎么扩充**：清单只收两类境外主机，**不能凭记忆加**：
+**数据坏了会怎样**：清单文件缺失、读不动或 JSON 解析失败时，加载一律退成空清单并打 `warn`——只少一条直连例外（行为退回修复前），**不会让路由构建失败**，也不影响连接。清单不参与规则归档的 manifest 校验（它随安装包签名分发），也没有联网更新通道；更新随 App 版本发布。
+
+**怎么扩充**：操作路径是「改 `direct-exceptions.json` → 在下面的表格里补依据 → 随版本发布」。清单只收两类境外主机，**不能凭记忆加**：
 
 1. **实测例外**：在**直连路径**下实测可达、且经机房出口会被拒绝。这是本清单的主体，加之前必须同时验证这两点。
 2. **随链路纳入**：已确认属于同一条账号链路的主机，为避免流程中途换路可以一并纳入，但必须在表里如实标注「未单独实测」，不得把它算作实测依据。
 
-当前清单：
+当前清单（即 `direct-exceptions.json` 的 `regions.cn`）：
 
 | 主机 | 依据（2026-12-08） |
 |---|---|
@@ -283,7 +287,7 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 | `gsa.apple.com` | Apple 账号服务主机，随账号流程一并纳入；已确认不在 `cn.srs`，未单独实测 |
 | `iforgot.apple.com` | 隧道出口 502，直连正常 |
 
-与 geosite/geoip 层的关系：这组主机**不在** `cn.srs` / `apple@cn.srs`，规则集覆盖不到；geosite/geoip 仍是主体直连层，本清单只补「在中国大陆可直连、经机房出口被拒」这一类例外。将来同类服务（如微软账号）沿用同一机制扩充这份常量，而不是新增规则集。
+与 geosite/geoip 层的关系：这组主机**不在** `cn.srs` / `apple@cn.srs`，规则集覆盖不到；geosite/geoip 仍是主体直连层，本清单只补「在中国大陆可直连、经机房出口被拒」这一类例外。将来同类服务（如微软账号）沿用同一机制扩充这份数据文件，而不是新增规则集。
 
 ---
 
@@ -402,7 +406,7 @@ DNS 规则与 `final` **由同一个 `RoutePlan` 生成**，按「地区 + 模�
 保证解析也不借道隧道。它不参与「本地 / 目标」分类，不算第二份域名清单。
 
 **国内可直连境外服务例外**：CN 的默认家族（`direct` / `proxy_all`）在控制通道规则之后再插一条
-`{ "domain": [§3.8 的常量], "server": "dns-local-1" }`，与 `route.rules` 的直连规则同源（§3.8），
+`{ "domain": [§3.8 的清单], "server": "dns-local-1" }`，与 `route.rules` 的直连规则同源（§3.8），
 同样不算第二份清单。两种模式都生成——A↔B 热切时 DNS 本来就不变（§6.4）。
 
 **同源不变量（覆盖两种形态，必须写成测试）**
@@ -761,13 +765,20 @@ applied_route_revision: number | null;  // 本次连接生成配置时的 config
 
 ## 14. 变更记录
 
+### 1.6.1（2026-12-08，直连例外清单改为随包数据文件）
+
+| # | 变更 | 类型 | 来源 |
+|---|---|---|---|
+| 1 | §3.8 的清单从 1.6.0 的代码常量改为随包数据文件 `src-tauri/resources/rules/direct-exceptions.json`，随安装包分发、与规则归档同目录，安装时拷进 `rules/<version>/`；`rules::plan::build` 从 `InstalledRules.direct_exceptions` 读 `regions["cn"]`，route 与 DNS 仍同源。生成结果与语义不变，仅数据住处改变 | 实现变更（取代 1.6.0 的「实现常量」） | 清单需要随包更新，不必为改数据重编 |
+| 2 | 加载失败（文件缺失 / 读不动 / JSON 解析失败）退成空清单并打 `warn`，只少一条直连例外、不阻断路由构建；不参与 manifest 校验（随安装包签名），无联网更新 | 已知边界 | 数据损坏时行为退回修复前 |
+
 ### 1.6.0（2026-12-08，国内可直连的境外服务）
 
 | # | 变更 | 类型 | 来源 |
 |---|---|---|---|
 | 1 | 新增 §3.8：`region = cn` 且 `mode` 为 `direct` / `proxy_all` 时，`route.rules` 在控制通道之后、本地层之前加一条 `domain` → `route-local`，`dns.rules` 用同一份常量指向 `dns-local-1`；不依赖 `.srs`，规则集降级时仍生效 | 规则新增 | 2026-12-08 隧道出口实测：`account.apple.com` 502（`Server: Apple`）、`appleid`/`iforgot` 502/302，直连正常；这几台主机不在 `cn.srs` / `apple@cn.srs` |
 | 2 | 出站用 `route-local` 且 A/B 两种模式都生成：A↔B 热切只拨 selector、不重建配置；若只在 `direct` 生成，切到智能后规则缺席、切到全局后残留直连例外 | 语义修正（评审 Mira） | 热切实现只改 `route-local` 选择器 |
-| 3 | §3.6 顺序、§6.2 DNS 例外、§6.4 热切说明同步；实现常量为 `rules::plan::CN_DIRECT_SERVICE_DOMAINS` | 实现约束 | 同上 |
+| 3 | §3.6 顺序、§6.2 DNS 例外、§6.4 热切说明同步；当时为代码常量（1.6.1 迁到数据文件） | 实现约束 | 同上 |
 
 ### 1.5.0（2026-11-22，控制通道直连）
 

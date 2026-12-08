@@ -29,7 +29,7 @@ use veyl_lib::config::{
 };
 use veyl_lib::rules::plan::{self, RouteInput, RoutePlan};
 use veyl_lib::rules::{
-    Category, InstalledRules, ManifestItem, ManifestSource, Region, RulesManifest,
+    Category, DirectExceptions, InstalledRules, ManifestItem, ManifestSource, Region, RulesManifest,
 };
 
 fn sing_box() -> Option<PathBuf> {
@@ -63,6 +63,12 @@ fn node() -> NodeDescriptor {
             method: "aes-256-gcm".into(),
         },
     }
+}
+
+/// 随包直连例外清单：让真实启动用例也覆盖这条规则，不用空表糊过去。
+fn bundled_direct_exceptions() -> DirectExceptions {
+    serde_json::from_str(include_str!("../resources/rules/direct-exceptions.json"))
+        .expect("随包直连例外清单必须可解析")
 }
 
 fn installed_rules() -> InstalledRules {
@@ -105,6 +111,7 @@ fn installed_rules() -> InstalledRules {
             rule_sets: vec!["geosite-openai".into()],
             dns_classifiable: true,
         }],
+        direct_exceptions: bundled_direct_exceptions(),
     }
 }
 
