@@ -2200,6 +2200,10 @@ mod tests {
     }
 
     /// 空目录首次启动：数据目录自己 0700，helper 日志目录 0755。
+    ///
+    /// 权限位只在 Unix 存在（生产的 `prepare_app_data_dir` 也只在 `cfg(unix)` 下设权限），
+    /// Windows 的测试构建没有 `MetadataExt::mode()`，这条测试只能跑在 Unix 上。
+    #[cfg(unix)]
     #[test]
     fn first_start_creates_private_data_dir_and_helper_logs() {
         use std::os::unix::fs::MetadataExt;

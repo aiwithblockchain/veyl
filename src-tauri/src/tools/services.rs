@@ -16787,8 +16787,10 @@ mod config_service_tests {
 /// 系统代理真的被调用（走假 backend）、端口真的被挑出来并被监听。
 /// 而「sing-box 会不会接受这份配置」「mixed 端口上是不是 sing-box 在服务」
 /// 这两件事**没有验证**——那需要真实二进制，属于 `tests/generated_config_check.rs` 的职责。
-
-#[cfg(test)]
+///
+/// 这组流程测试用 `/bin/sh` 脚本冒充运行时（见 `install_fake_runtime`），
+/// 只能在 Unix 上跑：Windows 的测试构建里没有权限位也没有 `/bin/sh`。
+#[cfg(all(test, unix))]
 mod main_flow_tests {
     use super::*;
     use crate::proxy::backup::MemoryBackupStore;
@@ -16862,7 +16864,11 @@ mod main_flow_tests {
     ///
     /// 用 `/bin/sh` 而不是现写复杂脚本：`check` 立即退 0，`run` 直接 exec 成
     /// `sleep`，不额外 fork 一层，负载下也不会卡住。
+    ///
+    /// Windows 的测试构建里没有 `/bin/sh` 也没有权限位，用到这份假运行时的
+    /// 流程测试都在 Unix 上跑（各测试自己带 `cfg(unix)`）。
     fn install_fake_runtime(dir: &Path) -> PathBuf {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
 
         let runtime_dir = dir.join("runtime").join("test");
@@ -16873,6 +16879,7 @@ mod main_flow_tests {
             "#!/bin/sh\nif [ \"$1\" = check ]; then exit 0; fi\nexec sleep 120\n",
         )
         .unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let state = json!({
