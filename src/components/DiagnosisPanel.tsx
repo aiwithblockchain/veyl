@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useT } from "../i18n";
 import type { MessageKey } from "../i18n";
 import {
@@ -121,7 +121,7 @@ export function DiagnosisPanel({
   }, [onClose, trapPaused]);
 
   // 旧动作按钮消失后，焦点跟着新的主按钮；没有下一步就回到关闭。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (firstRenderRef.current) {
       firstRenderRef.current = false;
       return;

@@ -712,7 +712,7 @@ describe("节点诊断面板", () => {
 
     await start();
     const update = await screen.findByRole("button", { name: "同步配置" });
-    await waitFor(() => expect(document.activeElement).toBe(update));
+    expect(document.activeElement).toBe(update);
     expect(
       document.querySelector(".diagnosis__steps")?.getAttribute("aria-live"),
     ).toBe("polite");
@@ -731,7 +731,7 @@ describe("节点诊断面板", () => {
     );
 
     const cancel = screen.getByRole("button", { name: "取消" });
-    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(document.activeElement).toBe(cancel);
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);

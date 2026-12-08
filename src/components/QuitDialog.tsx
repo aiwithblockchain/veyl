@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef } from "react";
 import type { QuitDecisionAction } from "../agent/bridge";
 import { useFocusTrap } from "../ui/focus";
 import { useT } from "../i18n";
@@ -40,7 +40,7 @@ export function QuitDialog({ busy, error, connected, onDecision }: Props) {
   useFocusTrap(true, dialogRef);
 
   // 焦点陷阱默认落在第一个可聚焦元素（×）；这里按要求移到主按钮。
-  useEffect(() => {
+  useLayoutEffect(() => {
     primaryRef.current?.focus();
   }, []);
 

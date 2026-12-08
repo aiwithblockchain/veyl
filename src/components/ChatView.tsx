@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { NextAction } from "../agent/protocol";
 import type { PendingQuestion } from "../agent/bridge";
 import { isConfirmQuestionKind } from "../agent/bridge";
@@ -59,7 +59,7 @@ export function ChatView({
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!focusMessagesSignal) return;
     scrollRef.current?.focus({ preventScroll: true });
   }, [focusMessagesSignal]);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ConfigConnectMode, RuntimeView } from "../agent/protocol";
 import type { VpnConnectionState } from "../config/useVpnSession";
 import { useFocusTrap } from "../ui/focus";
@@ -144,7 +144,7 @@ export function ConnectionOverlay({
 
   useFocusTrap(active, cardRef);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) {
       setSlow(false);
       return;
