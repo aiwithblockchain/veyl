@@ -77,6 +77,28 @@ export default function App() {
   const [view, setView] = useState<"config" | "settings">("config");
   /** 后台助手被系统拦下时弹的引导框。 */
   const [helperGuideOpen, setHelperGuideOpen] = useState(false);
+  // 有重试动作时弹层自己轮询、放行后自动继续；没有（启动预查）只做一次性引导。
+  const [helperGuideAuto, setHelperGuideAuto] = useState(false);
+  // 批准后要重试的动作（连接 / 切模式）：弹层里的轮询一到「已放行」执行一次。
+  const helperRetryRef = useRef<(() => void) | null>(null);
+  const openHelperGuide = useCallback((retry: (() => void) | null) => {
+    helperRetryRef.current = retry;
+    setHelperGuideAuto(retry !== null);
+    setHelperGuideOpen(true);
+  }, []);
+  const helperApproved = useCallback(async () => {
+    try {
+      return (await settingsApi.get()).helper_status === "enabled";
+    } catch {
+      return false;
+    }
+  }, []);
+  const onHelperReady = useCallback(() => {
+    setHelperGuideOpen(false);
+    const retry = helperRetryRef.current;
+    helperRetryRef.current = null;
+    retry?.();
+  }, []);
   // 打开导入弹层的那个按钮：关闭（Esc / 取消 / 导入成功）后把焦点还回去。
   const importTrigger = useRef<HTMLElement | null>(null);
   // 对账轮询读它判断「界面是不是认为连着」；不放进 effect 依赖，避免每次
@@ -314,17 +336,20 @@ export default function App() {
    * 未注册 / 找不到 / 不支持都照常放行——注册发生在连接路径里，那时系统设置里
    * 还没有可批准的东西，拦下来只会把人导向一个空列表。
    */
-  const helperAwaitingApproval = useCallback(async (): Promise<boolean> => {
-    try {
-      const info = await settingsApi.get();
-      if (info.helper_status !== "requires_approval") return false;
-      setHelperGuideOpen(true);
-      return true;
-    } catch {
-      // 查不到就不拦：预查是锦上添花，不能因为它挡住正常操作。
-      return false;
-    }
-  }, []);
+  const helperAwaitingApproval = useCallback(
+    async (retry: (() => void) | null = null): Promise<boolean> => {
+      try {
+        const info = await settingsApi.get();
+        if (info.helper_status !== "requires_approval") return false;
+        openHelperGuide(retry);
+        return true;
+      } catch {
+        // 查不到就不拦：预查是锦上添花，不能因为它挡住正常操作。
+        return false;
+      }
+    },
+    [openHelperGuide],
+  );
 
   // 启动预查：当前这套已经是 Tun 模式时，只在「等批准」时弹一次引导。整个会话
   // 只查一次——用户在引导之外另有安排时，不该每次刷新都被拦一遍。
@@ -344,12 +369,18 @@ export default function App() {
     setBusy(true);
     setError(null);
     try {
-      setConnection(await connectionApi.connect(activeId));
+      const snapshot = await connectionApi.connect(activeId);
+      setConnection(snapshot);
+      // 连接失败被折叠进 `failed` 快照返回（见后端 `connect_profile`），
+      // 不抛错：后台助手没放行时同样要弹引导，不能只丢一行错误。
+      if (snapshot.state === "failed" && (await helperNeedsPermission(snapshot))) {
+        openHelperGuide(() => void connect());
+      }
     } catch (failure) {
       const commandError = await toCommandError(failure);
       // 系统没放行后台助手：给引导，而不是丢一行错误了事。
       if (await helperNeedsPermission(commandError)) {
-        setHelperGuideOpen(true);
+        openHelperGuide(() => void connect());
       } else {
         setError(commandError);
       }
@@ -399,13 +430,33 @@ export default function App() {
     if (!activeId) return false;
     // 切到 Tun 模式前先查一次：只在「装着在等批准」时弹引导、模式不动。
     // 后续再连也连不上，先把人送去系统设置比让他白试一次强。
-    if (mode === "tun" && (await helperAwaitingApproval())) return false;
+    if (mode === "tun" && (await helperAwaitingApproval(() => void setMode(mode))))
+      return false;
     localActionAtRef.current = Date.now();
     setBusy(true);
     setError(null);
+    // 只有这次切换真的会断开再重连（当前是已连接）时，失败快照才属于本次切换；
+    // 未连接时后端原样返回旧快照，里面可能还留着上次的 failed，不能拿它开引导。
+    const wasConnected = connection?.state === "connected";
     try {
-      setConnection(await api.setConnectMode(activeId, mode));
+      const snapshot = await api.setConnectMode(activeId, mode);
+      setConnection(snapshot);
       await reload(activeId);
+      if (snapshot.state === "failed") {
+        // 与连接一致：权限类失败弹引导并在放行后重试一次。
+        if (wasConnected && (await helperNeedsPermission(snapshot))) {
+          // 切模式失败时后端已回滚并断开；放行后重新应用模式，再补一次连接，
+          // 否则「自动继续」只把模式换过去、连接仍是断的。
+          openHelperGuide(() => {
+            void (async () => {
+              if (await setMode(mode)) await connect();
+            })();
+          });
+        }
+        // 后端失败时已经回滚接管方式，这里返回 false，
+        // 详情页不会再提示「已切到 X」。
+        return false;
+      }
       return true;
     } catch (failure) {
       setError(await toCommandError(failure));
@@ -499,6 +550,7 @@ export default function App() {
                 onSetMode={(mode) => setMode(mode)}
                 onTestNodes={testNodes}
                 autoTested={autoTestedRef}
+                guideOpen={helperGuideOpen}
               />
             )}
           </div>
@@ -519,8 +571,13 @@ export default function App() {
 
       <HelperPermissionDialog
         open={helperGuideOpen}
-        onClose={() => setHelperGuideOpen(false)}
+        onClose={() => {
+          helperRetryRef.current = null;
+          setHelperGuideOpen(false);
+        }}
         onOpenSettings={() => settingsApi.openLoginItems()}
+        isApproved={helperGuideAuto ? helperApproved : undefined}
+        onReady={helperGuideAuto ? onHelperReady : undefined}
       />
     </div>
   );

@@ -901,6 +901,9 @@ pub async fn profile_set_connect_mode(
     log::info!("接管方式 profile={} -> {mode:?}", profile.id);
 
     if !was_connected_here {
+        // 没有连接可断：模式切换取代上一次失败的结论，别把旧 `Failed`
+        // 原样交给界面（界面会把它当成本次切换失败）。
+        state.connection.clear_failed();
         return Ok(state.connection.snapshot());
     }
 
@@ -915,7 +918,19 @@ pub async fn profile_set_connect_mode(
         return Err(error);
     }
     match connect_profile(state.inner(), &id).await {
-        Ok(snapshot) => Ok(snapshot),
+        Ok(snapshot) => {
+            // 连接失败被 `connect_profile` 折成 `Failed` 快照返回、不再是 `Err`：
+            // 原来 `Err` 路径上的回滚要在这里补上，否则模式停在新的接管方式、
+            // 连接却是断的，界面与库里的状态对不上。
+            if matches!(
+                snapshot.state,
+                crate::connection::ConnectionState::Failed { .. }
+            ) {
+                rollback(state.inner(), &mut profile);
+                emit_profiles(&app, state.inner());
+            }
+            Ok(snapshot)
+        }
         Err(error) => {
             rollback(state.inner(), &mut profile);
             emit_profiles(&app, state.inner());

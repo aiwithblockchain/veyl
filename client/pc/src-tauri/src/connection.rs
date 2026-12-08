@@ -651,6 +651,16 @@ impl ConnectionManager {
         }
     }
 
+    /// 模式切换取代上一次失败：没有连接可断时把陈旧的 `Failed` 清回 `Idle`。
+    ///
+    /// 失败属于上一次尝试；留着会让「未连接时切到 Proxy」看起来还是刚才那次
+    /// 失败，前端还会把它当成这次切换的结果。
+    pub fn clear_failed(&self) {
+        if matches!(self.snapshot().state, ConnectionState::Failed { .. }) {
+            self.set_idle();
+        }
+    }
+
     fn set_state(&self, state: ConnectionState) {
         let failed = matches!(state, ConnectionState::Failed { .. });
         {
@@ -994,7 +1004,13 @@ impl ConnectionManager {
                         log::warn!("TUN 授权前置诊断：{detail}");
                     }
                     let (code, message) = match error.code {
-                        TunErrorCode::TunDenied => ("TUN_DENIED", approval_message()),
+                        TunErrorCode::TunDenied => {
+                            // 与上面 `Ok(RequiresApproval)` 分支同一行为：待批准
+                            // 时把系统设置带到前台。这条路径来自注册抛错后重读
+                            // 到待批准，之前漏了打开设置，用户只能自己找过去。
+                            open_login_items();
+                            ("TUN_DENIED", approval_message())
+                        }
                         other => (tun_code(other), error.message.clone()),
                     };
                     return Err(self.fail_with(
@@ -2632,8 +2648,34 @@ mod tests {
         ConnectionManager::for_tests(session, reqwest::Client::new())
     }
 
-    struct FailingRefresh(&'static str);
+    /// 未连接时切模式要取代上一次失败的结论：陈旧的 `Failed` 清回 `Idle`，
+    /// 否则界面会把上次失败的快照当成本次切换的结果。
+    #[test]
+    fn clearing_a_stale_failure_returns_to_idle() {
+        let clash = fake_clash(true);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
 
+        manager.set_state(ConnectionState::Failed {
+            code: "TUN_DENIED".into(),
+            message: "需要允许后台助手".into(),
+            reason: "后台助手还没有被系统允许。".into(),
+            hint: String::new(),
+        });
+        assert!(matches!(
+            manager.snapshot().state,
+            ConnectionState::Failed { .. }
+        ));
+
+        manager.clear_failed();
+        assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
+
+        // 已经是 Idle 时什么也不做。
+        manager.clear_failed();
+        assert!(matches!(manager.snapshot().state, ConnectionState::Idle));
+    }
+
+    struct FailingRefresh(&'static str);
     impl HelperRefresh for FailingRefresh {
         fn ensure_current_for_connect(&self) -> Result<(), (String, &'static str)> {
             Err(("后台组件换新后没有启动起来。".into(), self.0))

@@ -21,6 +21,8 @@ type Props = {
   onTestNodes: (silent?: boolean) => Promise<NodeDelay[]>;
   /** 本次会话里已经自动测过的配置：进入详情页只自动跑一次。 */
   autoTested: { current: Set<string> };
+  /** 授权引导弹层打开时，失败条让位给弹层：同一段话不出现两遍。 */
+  guideOpen?: boolean;
 };
 
 const MODE_OPTIONS = [
@@ -144,6 +146,7 @@ export function ProfileDetail({
   onSetMode,
   onTestNodes,
   autoTested,
+  guideOpen = false,
 }: Props) {
   const { profile, nodes, scope_supported } = detail;
   const [delays, setDelays] = useState<Record<string, NodeDelay>>({});
@@ -493,7 +496,7 @@ export function ProfileDetail({
         </div>
       </div>
 
-      {state === "failed" && connection?.state === "failed" ? (
+      {!guideOpen && state === "failed" && connection?.state === "failed" ? (
         <div className="notice notice--error" role="alert">
           <p>{connection.message}</p>
           {connection.reason ? <p>{connection.reason}</p> : null}
