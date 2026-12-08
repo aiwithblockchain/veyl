@@ -109,7 +109,7 @@ useEffect(() => {
 
 ---
 
-## 6. 已做的改动（**均未提交**）
+## 6. 已做的改动（记录时均未提交）
 
 ```
  M src/components/MyServerTopUp.test.tsx          ← 焦点断言包 waitFor（§3.1 那条）
@@ -124,16 +124,17 @@ useEffect(() => {
 - **`:1005` 是撤销，不是新改**。那处聚焦其实是在 `catch` 里**同步**调用的（`MyServerDetail.tsx:247`），等 `readOnly === false` 成立时它早就落好了；包 `waitFor` 既无必要，又把「失败后必须立刻送回焦点」偷偷放宽成「1 秒内」，属修过头。
 - `HelperPermissionDialog` / `App.aiOptional` 的注释里原先写了「与 findByRole 的轮询赛跑」这个机制 —— **该机制已被我们自己的实验证伪**（把 `osPlatform` 拖到 30ms 宏任务，旧写法照样通过），注释已改成事实陈述。
 
-另：`bbfec23a` 提交里已经进了其中两处改动（作者 hopwesley），那条提交信息里还留着那句被证伪的机制说法。已发布的 main 不重写历史，以本文 §4 的更正为准。
+另：`bbfec23a` 提交里已经进了其中两处改动（作者 hopwesley），那条提交信息里还留着那句被证伪的机制说法。已发布的 main 不重写历史，以本文 §4 的更正为准——§4 更正的是「`act` 会同步冲刷被动 effect」这个前提；`findByRole` 只是把断言推后，不是根因。
 
-**2026-12-08 复核**：本 checkout（main@6126bb9b）工作区干净，上面列的四条 `M` 与 `App.shell.test.tsx` 探针都**不在树里**；实际落进 main 的只有 `bbfec23a` 的两处（`App.aiOptional.test.tsx`、`HelperPermissionDialog.test.tsx`）。方案 B 落地时按当前代码重做，不按 §6 这份清单。
+**2026-12-08 复核**：这些改动都不以未提交形式存在。其中两处 `waitFor`（`App.aiOptional.test.tsx`、`HelperPermissionDialog.test.tsx`）已随 `bbfec23a` 进 main；另两处（`MyServerTopUp.test.tsx`、`MyServerDetail.test.tsx`）与 `App.shell` 探针从未进树，那两处至今仍是同步断言。方案 B 落地时按当前代码重做，不按 §6 这份清单。随着批 2b（`ef049fce`）回退 `waitFor`，`bbfec23a` 带进来的「与 findByRole 的轮询赛跑」注释也一并删除，当前树里已无。
 
 ## 7. 拍板结论（2026-12-08）
 
 **① 根治方案：B（产品侧把聚焦从 `useEffect` 换成 `useLayoutEffect`）**
 
 - 理由：焦点应和内容同一帧到位。被动 effect 留下的那段「界面已更新、焦点未落」不只是测试脆弱，读屏用户也察觉得到；B 把整个家族从根上消掉，A 只是把已知用例的断言放宽成「1 秒内」。
-- **边界（重要）**：只转换「元素已挂载即聚焦」这类——effect 体直接指向同一提交里已渲染的元素（ref 指向本次渲染的元素，或在其内部 querySelector 已渲染的节点）。**依赖异步数据、或读的是别的 effect/回调里才填好的 ref 的，保持 `useEffect`**（链式 effect 仍是异步的，塞进布局 effect 不会让焦点变同步）。
+- **边界（重要）**：判据是**触发聚焦的那次提交里目标元素是否已渲染**——effect 体直接指向同一提交里已渲染的元素（ref 指向本次渲染的元素，或在其内部 querySelector 已渲染的节点），就转布局 effect。状态由异步回调推进不构成例外：只要推进会渲染出目标元素，聚焦就发生在同一次提交（`MyServerTopUp` 的 `waiting`/`paid`、`HelperPermissionDialog` 的 `platform` 都是这样）。只有目标 DOM/ref 要等后续提交、或由别的 effect/回调才填好（链式）时，才保持 `useEffect`。
+- 与 trap 的约定：`useFocusTrap` 先声明，自有聚焦 effect 声明在它之后；同一提交里先落 trap 的首个可聚焦元素，再由自有 effect 覆盖。
 - 处理函数里同步调用的 `focus()` 本来就不在 effect 里，不动。
 - B 之后，测试侧为这一族加的 `waitFor` 可以回退，断言保持同步（不要放宽成「1 秒内」）。
 - 实现分批派给主 App 开发会话，每批经 review 后由协调会话提交。
@@ -142,7 +143,7 @@ useEffect(() => {
 
 **③ `App.settings` 那条 1040ms：不动。** 是 `findByRole` 默认超时到点，属「等不够」；单独加超时只会掩盖真的变慢。
 
-**落地状态（2026-12-08）**：批 1、2a、2b、3a–3d 全部完成并经交叉评审提交（`dd8713f5`、`1ca6c88e`、`ef049fce`、`6975e96c`、`51063cf3`、`88022ae4`、`caf8b5a0`）。全仓 56 处 `.focus()` / 23 文件里，A 类（元素已挂载即聚焦）已全部改为布局 effect，剩余只有事件处理/回调与 `useFocusTrap` 内部；测试侧为这一族加的等待已全部回退为同步断言。`useFocusTrap` 的初始聚焦也改为布局 effect——声明在它之后的自有聚焦 effect 会覆盖它。可选、未做：`App.servers.test:1445/1449` 两处同步化清理。
+**落地状态（2026-12-08）**：批 1、2a、2b、3a–3d 全部完成并经交叉评审提交（`dd8713f5`、`1ca6c88e`、`ef049fce`、`6975e96c`、`51063cf3`、`88022ae4`、`caf8b5a0`）。主 App（`src/`）非测试文件 56 处 `.focus()` / 23 文件里，A 类（元素已挂载即聚焦）已全部改为布局 effect，剩余只有事件处理/回调与 `useFocusTrap` 内部；测试侧为这一族加的等待已全部回退为同步断言。`useFocusTrap` 的初始聚焦也改为布局 effect——声明在它之后的自有聚焦 effect 会覆盖它。每批自验都跑 `tsc --noEmit`（批 3d 的 `ConnectionOverlay` 未用 import 只有 tsc 能抓到，vitest 不报）。可选、未做：`App.servers.test:1445/1449` 两处同步化清理（来自节点诊断功能 `dfdfc0a9`/`4febe720`，非本族补丁）。
 
 ---
 
