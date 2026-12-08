@@ -122,7 +122,16 @@ fn a_collected_report_lists_missing_logs_without_failing() {
         .filter(|file| file["missing"] == true)
         .collect();
     assert!(!missing.is_empty());
-    assert!(data["materials"]["logs"].as_array().unwrap().is_empty());
+    // Windows 的报告源含机器级路径 %ProgramData%\Veyl\logs\service.log：
+    // 跑过主应用服务的开发机上它可能真实存在，此时 materials 非空不代表数据目录有日志。
+    #[cfg(target_os = "windows")]
+    let logs_expected_empty =
+        !std::path::Path::new(r"C:\ProgramData\Veyl\logs\service.log").exists();
+    #[cfg(not(target_os = "windows"))]
+    let logs_expected_empty = true;
+    if logs_expected_empty {
+        assert!(data["materials"]["logs"].as_array().unwrap().is_empty());
+    }
     assert!(generated_dir(&root, &data).join("报告.md").is_file());
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&data_dir);

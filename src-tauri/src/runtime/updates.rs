@@ -1420,8 +1420,10 @@ mod tests {
             .collect();
         assert_eq!(versions, vec!["1.15.0"]);
 
+        // 「别的平台」要按宿主选：在 Windows 上 darwin 才是别的平台。
+        let other_platform = if cfg!(target_os = "windows") { "darwin" } else { "windows" };
         manifest.releases.push(UpdateRelease {
-            platform: "windows".into(),
+            platform: other_platform.into(),
             ..release("9.0.0")
         });
         let versions: Vec<String> = manager

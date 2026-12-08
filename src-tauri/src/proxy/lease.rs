@@ -413,6 +413,8 @@ mod tests {
         assert!(value["error"].is_null());
     }
 
+    // flock 只在 Unix 可用（见 FileLock::try_exclusive 的非 unix 分支）。
+    #[cfg(unix)]
     #[test]
     fn the_lock_is_released_when_its_holder_dies() {
         // 同一进程内 macOS 的 flock 会“转换/复用”已有锁，测不出争用；

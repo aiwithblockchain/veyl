@@ -901,6 +901,8 @@ mod tests {
             .is_empty());
     }
 
+    // 走代理租约锁（flock 只在 Unix 可用）。
+    #[cfg(unix)]
     #[test]
     fn the_lease_is_written_before_apply_and_removed_after_disable() {
         let dir = temp_dir("lease-order");
@@ -922,6 +924,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // 走代理租约锁（flock 只在 Unix 可用）。
+    #[cfg(unix)]
     #[test]
     fn left_alone_archives_the_backup_and_clears_the_table() {
         let dir = temp_dir("left-alone");
@@ -947,6 +951,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // 走代理租约锁（flock 只在 Unix 可用）。
+    #[cfg(unix)]
     #[test]
     fn startup_consumes_the_watchdog_report_and_clears_the_backup() {
         let dir = temp_dir("watchdog-report");
@@ -979,6 +985,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // 走代理租约锁（flock 只在 Unix 可用）。
+    #[cfg(unix)]
     #[test]
     fn startup_restores_from_the_lease_without_leaving_a_report() {
         let dir = temp_dir("lease-recovery");
@@ -1007,6 +1015,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // 走代理租约锁（flock 只在 Unix 可用）。
+    #[cfg(unix)]
     #[test]
     fn startup_settles_an_already_restored_lease() {
         let dir = temp_dir("startup-already");
@@ -1026,6 +1036,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // 走代理租约锁（flock 只在 Unix 可用）。
+    #[cfg(unix)]
     #[test]
     fn the_lease_lock_times_out_while_the_watchdog_holds_it() {
         use std::io::{BufRead, BufReader};

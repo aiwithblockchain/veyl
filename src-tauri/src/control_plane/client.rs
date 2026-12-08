@@ -385,8 +385,20 @@ mod tests {
         let _ = runtime.block_on(dead.get_public("/v1/catalog"));
         let error = crate::control_plane::auth::control_plane_unreachable()
             .expect("传输层失败应当判成不可达");
-        assert_eq!(error.code, "UPSTREAM_ERROR");
-        assert_eq!(error.reason(), Some("provider_unavailable"));
+        // 具体形态依网络栈而定：拒绝连接记 UPSTREAM_ERROR，被过滤成重传超时记 TIMEOUT。
+        // 两者的共同语义是「网络类不可达」，断言只钉这一层。
+        assert!(
+            matches!(error.code.as_str(), "UPSTREAM_ERROR" | "TIMEOUT"),
+            "传输层失败必须是网络类不可达，实际 {}",
+            error.code
+        );
+        // reason 与 code 成对：UPSTREAM_ERROR → provider_unavailable；TIMEOUT → timeout。
+        let expected_reason = if error.code == "TIMEOUT" {
+            "timeout"
+        } else {
+            "provider_unavailable"
+        };
+        assert_eq!(error.reason(), Some(expected_reason));
     }
 
     #[test]
