@@ -141,6 +141,37 @@ fn dedup_preserve(ids: Vec<String>) -> Vec<String> {
     out
 }
 
+/// 国内可直连的境外服务：这些主机在中国大陆直连可达，但经机房出口会被对方
+/// 按来源 IP 拒绝。首个成员是 Apple 账号一组——2026-12-08 实测，同一隧道出口
+/// 访问 `account.apple.com` / `appleid.apple.com` / `iforgot.apple.com` 返回
+/// 502/302，而直连正常。
+///
+/// 纳入依据只有两类（见 `docs/contracts/routing.md` §3.8）：
+/// 1. 实测例外：直连路径可达、且经机房出口被拒，两点都必须实测；
+/// 2. 随链路纳入：已确认属于同一账号链路的主机，可一并纳入，但必须标注
+///    「未单独实测」，不得当作实测依据。`idmsa.apple.com`（隧道 200）与
+///    `gsa.apple.com`（未单独实测）属于这一类。
+///
+/// **扩充前不能凭记忆加**。这些主机不在 `geosite-cn` 能覆盖的 `cn.srs` 里，
+/// 靠这条常量规则兜底。route 与 dns 都用这份清单生成，不写第二份。测试用独立
+/// 字面量 `APPLE_ACCOUNT_HOSTS` 钉住内容，增删主机时两处同步更新。
+pub const CN_DIRECT_SERVICE_DOMAINS: &[&str] = &[
+    "account.apple.com",
+    "appleid.apple.com",
+    "idmsa.apple.com",
+    "gsa.apple.com",
+    "iforgot.apple.com",
+];
+
+/// 覆盖中国大陆的「默认走 VPN 家族」（`direct` / `proxy_all`）：两种模式共用
+/// 同一份运行配置，A↔B 热切只拨 `route-local` 选择器、不重建配置，所以规则必须
+/// 两边都生成。出站用 `route-local`：智能模式下它默认 `direct`，全局模式下默认
+/// `proxy`（送回节点）。`proxy_selected` 没有 `route-local` 出站，非中国也没有
+/// 「国内直连」的依据，都不生成。
+fn cn_route_local_service_applies(region: Option<&str>, mode: &str) -> bool {
+    region == Some("cn") && matches!(mode, "direct" | "proxy_all")
+}
+
 fn local_layer(region: Option<&str>) -> Vec<String> {
     match region {
         Some("cn") => vec!["geosite-cn".into(), "geoip-cn".into()],
@@ -261,6 +292,18 @@ pub fn build(input: &RouteInput<'_>) -> Result<RoutePlan, PlanError> {
         }));
     }
 
+    // 国内可直连的境外服务：排在内网/控制面之后、本地规则集之前。出站走
+    // `route-local`：direct 默认 direct，proxy_all 默认 proxy，A↔B 热切只拨这个
+    // selector，所以规则必须两种模式都生成。规则集缺失降级不影响这条——它不依赖
+    // 任何 `.srs`。
+    if cn_route_local_service_applies(region.as_deref(), mode) {
+        route_rules.push(json!({
+            "domain": CN_DIRECT_SERVICE_DOMAINS,
+            "action": "route",
+            "outbound": "route-local",
+        }));
+    }
+
     let (route_final, outbound_local) = if local_mode {
         if !referenced.is_empty() {
             route_rules.push(json!({
@@ -310,6 +353,14 @@ pub fn build(input: &RouteInput<'_>) -> Result<RoutePlan, PlanError> {
     if !input.control_domains.is_empty() {
         dns_rules.push(json!({
             "domain_suffix": input.control_domains,
+            "server": "dns-local-1",
+        }));
+    }
+    // 国内可直连的境外服务同 route 同源：与上面那条直连规则用同一份常量。位置在
+    // 控制面之后、geosite 规则之前。A/B 两种模式都生成——DNS 不随模式热切。
+    if cn_route_local_service_applies(region.as_deref(), mode) {
+        dns_rules.push(json!({
+            "domain": CN_DIRECT_SERVICE_DOMAINS,
             "server": "dns-local-1",
         }));
     }
@@ -409,6 +460,16 @@ mod tests {
         }
     }
 
+    /// 缺 cn 规则集的夹具：模拟本地层降级。
+    fn rules_without_cn_sets() -> InstalledRules {
+        let mut rules = rules();
+        rules
+            .manifest
+            .items
+            .retain(|item| item.id != "geosite-cn" && item.id != "geoip-cn");
+        rules
+    }
+
     fn plan(mode: &str, region: &str, targets: &[&str]) -> RoutePlan {
         plan_region(mode, &Region::from_code(region), targets)
     }
@@ -444,8 +505,14 @@ mod tests {
         assert_eq!(plan.route_final, "proxy");
         assert_eq!(plan.outbound_local, Some("direct"));
         assert_eq!(plan.dns["final"], "dns-remote-1");
-        assert_eq!(plan.dns["rules"][0]["server"], "dns-local-1");
-        assert_eq!(plan.dns["rules"][0]["rule_set"][0], "geosite-cn");
+        // geosite 规则前还有「国内可直连境外服务」那条，按内容找而不是按索引。
+        let geosite_rule = plan.dns["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|rule| rule["rule_set"][0] == "geosite-cn")
+            .expect("cn direct 需要 geosite 解析规则");
+        assert_eq!(geosite_rule["server"], "dns-local-1");
     }
 
     #[test]
@@ -548,7 +615,24 @@ mod tests {
                 "{mode}"
             );
             assert_eq!(plan.route_rules[1]["outbound"], "direct", "{mode}");
-            assert_eq!(plan.route_rules[2]["rule_set"][0], "geosite-cn", "{mode}");
+
+            let local_index = plan
+                .route_rules
+                .iter()
+                .position(|rule| rule["rule_set"][0] == "geosite-cn")
+                .expect("本地规则集规则");
+            assert_eq!(
+                plan.route_rules[local_index]["outbound"], "route-local",
+                "{mode}"
+            );
+            // 两种模式都在控制面与本地层之间生成常量规则（A↔B 热切不重建配置）。
+            assert_eq!(local_index, 3, "{mode}");
+            assert_eq!(
+                plan.route_rules[2]["domain"],
+                json!(CN_DIRECT_SERVICE_DOMAINS),
+                "{mode}"
+            );
+            assert_eq!(plan.route_rules[2]["outbound"], "route-local", "{mode}");
 
             // 解析也走本地，不借道隧道。
             assert_eq!(
@@ -557,7 +641,23 @@ mod tests {
                 "{mode}"
             );
             assert_eq!(plan.dns["rules"][0]["server"], "dns-local-1", "{mode}");
-            assert_eq!(plan.dns["rules"][1]["rule_set"][0], "geosite-cn", "{mode}");
+            let geosite_dns = plan.dns["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|rule| rule["rule_set"][0] == "geosite-cn")
+                .expect("geosite 解析规则");
+            assert_eq!(
+                plan.dns["rules"][geosite_dns]["server"], "dns-local-1",
+                "{mode}"
+            );
+            assert_eq!(geosite_dns, 2, "{mode}");
+            assert_eq!(
+                plan.dns["rules"][1]["domain"],
+                json!(CN_DIRECT_SERVICE_DOMAINS),
+                "{mode}"
+            );
+            assert_eq!(plan.dns["rules"][1]["server"], "dns-local-1", "{mode}");
         }
     }
 
@@ -583,14 +683,142 @@ mod tests {
         assert_eq!(plan.dns["rules"][0]["server"], "dns-local-1");
     }
 
-    /// 没有控制通道域名时不能凭空多出规则（探测运行时就是这么生成的）。
+    /// 没有控制通道域名时不能凭空多出控制面规则。探测运行时用的是 `proxy_all`
+    /// （`probe_batch.rs`），而两种默认模式现在都会生成「国内可直连境外服务」
+    /// 常量规则，所以这里只断言控制面规则不出现，不假设该常量规则缺席。
     #[test]
     fn empty_control_domains_emit_no_extra_rules() {
-        let plan = plan("direct", "cn", &[]);
-        assert_eq!(plan.route_rules.len(), 2);
-        assert!(plan.route_rules[1].get("domain_suffix").is_none());
-        assert_eq!(plan.dns["rules"].as_array().unwrap().len(), 1);
-        assert!(plan.dns["rules"][0].get("domain_suffix").is_none());
+        for mode in ["direct", "proxy_all"] {
+            let plan = plan(mode, "cn", &[]);
+            assert_eq!(plan.route_rules.len(), 3, "{mode}");
+            assert!(plan
+                .route_rules
+                .iter()
+                .all(|rule| rule.get("domain_suffix").is_none()), "{mode}");
+            let dns_rules = plan.dns["rules"].as_array().unwrap();
+            // 常量规则在前、geosite 在后，仍没有控制面规则。
+            assert_eq!(dns_rules.len(), 2, "{mode}");
+            assert!(dns_rules
+                .iter()
+                .all(|rule| rule.get("domain_suffix").is_none()), "{mode}");
+            assert_eq!(
+                dns_rules[0]["domain"],
+                json!(CN_DIRECT_SERVICE_DOMAINS),
+                "{mode}"
+            );
+            assert_eq!(dns_rules[0]["server"], "dns-local-1", "{mode}");
+            assert_eq!(dns_rules[1]["rule_set"][0], "geosite-cn", "{mode}");
+            assert_eq!(dns_rules[1]["server"], "dns-local-1", "{mode}");
+        }
+    }
+
+    /// 五个 Apple 账号主机用字面量独立钉住：常量被清空成 `&[]` 时这组用例必须红。
+    const APPLE_ACCOUNT_HOSTS: [&str; 5] = [
+        "account.apple.com",
+        "appleid.apple.com",
+        "idmsa.apple.com",
+        "gsa.apple.com",
+        "iforgot.apple.com",
+    ];
+
+    fn rule_domains(rule: &Value) -> Vec<&str> {
+        rule["domain"]
+            .as_array()
+            .map(|values| values.iter().filter_map(|value| value.as_str()).collect())
+            .unwrap_or_default()
+    }
+
+    /// 国内可直连的境外服务：cn 的 `direct` 与 `proxy_all` 都生成，出站走
+    /// `route-local`，dns 与 route 同源。
+    #[test]
+    fn cn_direct_services_route_local_and_resolved_locally() {
+        for mode in ["direct", "proxy_all"] {
+            let plan = plan(mode, "cn", &[]);
+            let route = plan
+                .route_rules
+                .iter()
+                .find(|rule| rule_domains(rule) == APPLE_ACCOUNT_HOSTS)
+                .expect("cn 默认家族需要国内可直连境外服务规则");
+            assert_eq!(route["outbound"], "route-local", "{mode}");
+            let route_domains = rule_domains(route);
+            for host in APPLE_ACCOUNT_HOSTS {
+                assert!(route_domains.contains(&host), "{mode} route 缺 {host}");
+            }
+
+            let dns = plan.dns["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|rule| rule_domains(rule) == APPLE_ACCOUNT_HOSTS)
+                .expect("cn 默认家族需要对应的本地解析规则");
+            assert_eq!(dns["server"], "dns-local-1", "{mode}");
+            let dns_domains = rule_domains(dns);
+            for host in APPLE_ACCOUNT_HOSTS {
+                assert!(dns_domains.contains(&host), "{mode} dns 缺 {host}");
+            }
+        }
+    }
+
+    /// 热切不变量：cn + proxy_all 的同一条规则出站仍是 `route-local`，此时
+    /// selector 默认为 `proxy`，于是这些域名在全局模式下经节点送回。
+    #[test]
+    fn cn_proxy_all_routes_the_rule_through_route_local() {
+        let plan = plan("proxy_all", "cn", &[]);
+        let route = plan
+            .route_rules
+            .iter()
+            .find(|rule| rule_domains(rule) == APPLE_ACCOUNT_HOSTS)
+            .expect("cn + proxy_all 也要有这条规则");
+        assert_eq!(route["outbound"], "route-local");
+        assert_eq!(plan.outbound_local, Some("proxy"));
+    }
+
+    /// 只覆盖 cn 的默认家族：proxy_selected（没有 `route-local` 出站）与非中国
+    /// 都不生成这条规则。
+    #[test]
+    fn cn_direct_services_only_apply_to_cn_default_family() {
+        for (mode, region) in [
+            ("proxy_selected", "cn"),
+            ("direct", "jp"),
+            ("proxy_all", "jp"),
+        ] {
+            let plan = plan(mode, region, &["openai"]);
+            let route_text = serde_json::to_string(&plan.route_rules).unwrap();
+            assert!(!route_text.contains("account.apple.com"), "{mode}/{region}");
+            let dns_text = serde_json::to_string(&plan.dns["rules"]).unwrap();
+            assert!(!dns_text.contains("account.apple.com"), "{mode}/{region}");
+        }
+    }
+
+    /// 规则集缺失降级成「无本地直连层」时，这条常量规则仍要生效——它不依赖 `.srs`。
+    /// 两种模式都要验：降级只影响本地层，不能把常量规则一起带走。
+    #[test]
+    fn cn_direct_services_survive_rule_set_downgrade() {
+        for mode in ["direct", "proxy_all"] {
+            let rules = rules_without_cn_sets();
+            let plan = build(&RouteInput {
+                mode,
+                region: &Region::Cn,
+                targets: &[],
+                rules: &rules,
+                control_domains: &[],
+            })
+            .unwrap();
+            assert!(plan.referenced.is_empty(), "{mode} 夹具应触发降级");
+            let route = plan
+                .route_rules
+                .iter()
+                .find(|rule| rule_domains(rule) == APPLE_ACCOUNT_HOSTS)
+                .expect("降级后仍要有这条规则");
+            assert_eq!(route["outbound"], "route-local", "{mode}");
+            let dns = plan.dns["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|rule| rule_domains(rule) == APPLE_ACCOUNT_HOSTS)
+                .expect("降级后仍要本地解析");
+            assert_eq!(dns["server"], "dns-local-1", "{mode}");
+        }
     }
 
     #[test]
