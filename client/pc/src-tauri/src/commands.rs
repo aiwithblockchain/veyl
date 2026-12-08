@@ -541,7 +541,7 @@ pub fn detail(state: &AppState, id: &str) -> AppResult<ProfileDetail> {
         .store
         .get(id)?
         .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
-    let (nodes, scope_supported) = match state.store.read_raw(id)? {
+    let (nodes, scope_supported, default) = match state.store.read_raw(id)? {
         Some(text) => {
             // 配置坏了要明确报错，不能显示成「0 个节点」——那会被当成真的没有节点。
             let config = assemble::parse(&text).map_err(|error| {
@@ -552,12 +552,16 @@ pub fn detail(state: &AppState, id: &str) -> AppResult<ProfileDetail> {
             (
                 assemble::nodes_of(&config),
                 assemble::scope_support(&config),
+                assemble::default_node(&config),
             )
         }
-        None => (Vec::new(), false),
+        None => (Vec::new(), false, None),
     };
     let valid_tags: Vec<String> = nodes.iter().map(|node| node.tag.clone()).collect();
-    let remembered = remembered_node(&profile, &valid_tags);
+    // 记住过、且仍在列表里就用它；否则回退到配置默认节点——内核没被指定时用的
+    // 就是那一个，界面得和它一致，不能空着。回退值只用于高亮，不写 current_node
+    // （「记住的是实际用过」这一语义由连接成功后的写回负责）。
+    let remembered = remembered_node(&profile, &valid_tags).or(default);
     restore_remembered_node(state, remembered.clone());
     Ok(ProfileDetail {
         source_label: source_label(&profile),
@@ -1754,11 +1758,37 @@ mod tests {
             })
             .unwrap();
         let detail_view = detail(&state, &profile.id).unwrap();
-        assert_eq!(detail_view.selected_node, None);
+        // 记住的 tag 已失效：回退到配置默认节点（selector.default），而不是留空——
+        // 界面高亮要与内核实际会用的节点一致。
+        assert_eq!(detail_view.selected_node.as_deref(), Some("node-a"));
         assert_eq!(
-            state.connection.selected_node(),
-            None,
-            "失效的 tag 不能继续显示"
+            state.connection.selected_node().as_deref(),
+            Some("node-a"),
+            "失效的 tag 不能继续显示，但要回退到配置默认节点"
+        );
+    }
+
+    /// 新导入、从未连接过的配置也要有选中节点：回退到配置默认，界面不空着。
+    #[tokio::test]
+    async fn detail_selects_the_config_default_before_any_connect() {
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+
+        let detail_view = detail(&state, &profile.id).unwrap();
+        assert_eq!(detail_view.selected_node.as_deref(), Some("node-a"));
+        assert_eq!(state.connection.selected_node().as_deref(), Some("node-a"));
+        // 回退值只用于高亮，不写「记住的节点」。
+        assert_eq!(
+            state
+                .store
+                .get(&profile.id)
+                .unwrap()
+                .unwrap()
+                .current_node,
+            None
         );
     }
 

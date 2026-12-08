@@ -324,6 +324,62 @@ fn proxy_tag(config: &Value) -> Option<String> {
         })
 }
 
+/// 配置自带的默认节点：没有记住任何节点时，内核实际会用的那一个。
+///
+/// selector 的选法与连接/切节点一致（`connection::selector_of`：`route.final`
+/// 指向的优先，其次第一个 selector），再按内核在该 selector 里的默认项取：
+/// `default`（必须是真正的节点）→ 该 selector 的第一个节点成员 →
+/// `route.final` 本身是节点 → 节点列表第一个。注入的 scope selector 成员是
+/// direct / proxy，不是节点 tag，因此不会被误选。
+pub fn default_node(config: &Value) -> Option<String> {
+    let nodes = nodes_of(config);
+    if nodes.is_empty() {
+        return None;
+    }
+    let is_node = |tag: &str| nodes.iter().any(|node| node.tag == tag);
+
+    if let Some(selector) = crate::connection::selector_of(config) {
+        let outbound = config
+            .get("outbounds")
+            .and_then(Value::as_array)
+            .and_then(|outbounds| {
+                outbounds.iter().find(|outbound| {
+                    outbound.get("tag").and_then(Value::as_str) == Some(selector.as_str())
+                })
+            });
+        if let Some(outbound) = outbound {
+            if let Some(tag) = outbound.get("default").and_then(Value::as_str) {
+                if is_node(tag) {
+                    return Some(tag.to_string());
+                }
+            }
+            if let Some(tag) = outbound
+                .get("outbounds")
+                .and_then(Value::as_array)
+                .and_then(|members| {
+                    members
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .find(|member| is_node(member))
+                })
+            {
+                return Some(tag.to_string());
+            }
+        }
+    }
+
+    if let Some(final_tag) = config
+        .get("route")
+        .and_then(|route| route.get("final"))
+        .and_then(Value::as_str)
+    {
+        if is_node(final_tag) {
+            return Some(final_tag.to_string());
+        }
+    }
+    nodes.first().map(|node| node.tag.clone())
+}
+
 /// 主客户端生成的 `route-local` 若是 [direct, proxy]，直接复用。
 fn existing_scope_selector(outbounds: &[Value], direct: &str, proxy: &str) -> Option<String> {
     outbounds.iter().find_map(|outbound| {
@@ -862,6 +918,58 @@ mod tests {
         let rules = assembled.runtime["route"]["rules"].as_array().unwrap();
         assert_eq!(rules[3]["outbound"], tag);
         assert_eq!(rules[2]["outbound"], "direct");
+    }
+
+    #[test]
+    fn default_node_follows_the_final_selector_then_its_first_member() {
+        assert_eq!(default_node(&sample()).as_deref(), Some("node-a"));
+
+        // final 指向的 selector 没有 default：用它的第一个节点成员，而不是全球第一个节点。
+        let mut config = sample();
+        config["outbounds"][0] = json!({"type": "selector", "tag": "proxy", "outbounds": ["node-b"]});
+        assert_eq!(default_node(&config).as_deref(), Some("node-b"));
+
+        // 没有任何 selector 时，final 指向的节点就是默认。
+        let mut config = sample();
+        config["outbounds"] = json!([
+            {"type": "vless", "tag": "node-a", "server": "a.example.com", "server_port": 443},
+            {"type": "hysteria2", "tag": "node-b", "server": "b.example.com", "server_port": 443},
+            {"type": "direct", "tag": "direct"}
+        ]);
+        config["route"]["final"] = json!("node-b");
+        assert_eq!(default_node(&config).as_deref(), Some("node-b"));
+
+        // final 也不是节点：退到节点列表第一个。
+        config["route"]["final"] = json!("direct");
+        assert_eq!(default_node(&config).as_deref(), Some("node-a"));
+
+        config["outbounds"] = json!([]);
+        assert_eq!(default_node(&config), None);
+    }
+
+    /// 多个 selector：跟 `route.final` 指向的那个，而不是排在前面的。
+    #[test]
+    fn default_node_follows_the_final_selector_not_the_first_one() {
+        let mut config = sample();
+        config["outbounds"] = json!([
+            {"type": "selector", "tag": "hk", "outbounds": ["node-hk"], "default": "node-hk"},
+            {"type": "vless", "tag": "node-hk", "server": "hk.example.com", "server_port": 443},
+            {"type": "selector", "tag": "proxy", "outbounds": ["node-b"]},
+            {"type": "vless", "tag": "node-a", "server": "a.example.com", "server_port": 443},
+            {"type": "hysteria2", "tag": "node-b", "server": "b.example.com", "server_port": 443},
+            {"type": "direct", "tag": "direct"}
+        ]);
+        config["route"] = json!({"final": "proxy"});
+        assert_eq!(default_node(&config).as_deref(), Some("node-b"));
+    }
+
+    /// 注入的 scope selector 的 default 是 direct / proxy，不能被当成默认节点。
+    #[test]
+    fn default_node_ignores_the_injected_scope_selector() {
+        let mut params = params();
+        params.scope = TrafficScope::Global;
+        let assembled = assemble(&sample(), &params).unwrap();
+        assert_eq!(default_node(&assembled.runtime).as_deref(), Some("node-a"));
     }
 
     #[test]
