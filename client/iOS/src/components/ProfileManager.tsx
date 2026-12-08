@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { zh, syncLabel } from "../i18n/zh";
 import { formatSyncTime } from "../utils/time";
@@ -314,110 +315,116 @@ export function ProfileManager({
       {/*
         iOS 操作习惯：菜单从底部浮起，遮罩隔开列表；点遮罩或「取消」关闭。
         浮层挂在列表外，展开时不会改变任何一行的高度。
+        portal 到 body：`.page` 的滚动容器会裁剪 fixed 浮层，遮罩盖不住 tab bar。
       */}
-      {menuProfile ? (
-        <div
-          className="overlay"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setMenuFor(null);
-          }}
-        >
-          <div
-            ref={sheetRef}
-            className="action-sheet"
-            role="menu"
-            aria-label={zh.profiles.moreAria(menuProfile.name)}
-          >
-            <div className="action-sheet__panel">
-              <p className="action-sheet__caption" role="presentation">
-                {menuProfile.name}
-              </p>
-              <button
-                type="button"
-                role="menuitem"
-                className="action-sheet__item"
-                disabled={busy}
-                onClick={() => startEditing(menuProfile)}
-              >
-                {zh.actions.rename}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="action-sheet__item is-danger"
-                disabled={busy}
-                onClick={() => {
-                  setMenuFor(null);
-                  setConfirmFor(menuProfile.id);
-                }}
-              >
-                {zh.actions.delete}
-              </button>
-            </div>
-            <button
-              type="button"
-              role="menuitem"
-              className="action-sheet__cancel"
-              onClick={() => setMenuFor(null)}
+      {createPortal(
+        <>
+          {menuProfile ? (
+            <div
+              className="overlay"
+              role="presentation"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) setMenuFor(null);
+              }}
             >
-              {zh.actions.cancel}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {/* 删除确认：系统风格居中弹窗，点取消或遮罩返回列表。 */}
-      {confirmProfile ? (
-        <div
-          className="overlay overlay--center"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setConfirmFor(null);
-          }}
-        >
-          <div
-            ref={confirmRef}
-            className="confirm-dialog"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="profile-delete-title"
-            aria-describedby="profile-delete-body"
-            tabIndex={-1}
-          >
-            <h2 className="confirm-dialog__title" id="profile-delete-title">
-              {zh.profiles.deleteTitle(confirmProfile.name)}
-            </h2>
-            <p className="confirm-dialog__body" id="profile-delete-body">
-              {confirmProfile.id === liveProfileId
-                ? zh.profiles.deleteConfirmConnected
-                : zh.profiles.deleteConfirm}
-            </p>
-            <div className="confirm-dialog__actions">
-              <button
-                type="button"
-                className="confirm-dialog__button"
-                disabled={busy}
-                onClick={() => setConfirmFor(null)}
+              <div
+                ref={sheetRef}
+                className="action-sheet"
+                role="menu"
+                aria-label={zh.profiles.moreAria(menuProfile.name)}
               >
-                {zh.actions.cancel}
-              </button>
-              <button
-                type="button"
-                className="confirm-dialog__button is-danger"
-                disabled={busy}
-                onClick={() => {
-                  const id = confirmProfile.id;
-                  setConfirmFor(null);
-                  onRemove(id);
-                }}
-              >
-                {zh.actions.delete}
-              </button>
+                <div className="action-sheet__panel">
+                  <p className="action-sheet__caption" role="presentation">
+                    {menuProfile.name}
+                  </p>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="action-sheet__item"
+                    disabled={busy}
+                    onClick={() => startEditing(menuProfile)}
+                  >
+                    {zh.actions.rename}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="action-sheet__item is-danger"
+                    disabled={busy}
+                    onClick={() => {
+                      setMenuFor(null);
+                      setConfirmFor(menuProfile.id);
+                    }}
+                  >
+                    {zh.actions.delete}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="action-sheet__cancel"
+                  onClick={() => setMenuFor(null)}
+                >
+                  {zh.actions.cancel}
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      ) : null}
+          ) : null}
+
+          {/* 删除确认：系统风格居中弹窗，点取消或遮罩返回列表。 */}
+          {confirmProfile ? (
+            <div
+              className="overlay overlay--center"
+              role="presentation"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) setConfirmFor(null);
+              }}
+            >
+              <div
+                ref={confirmRef}
+                className="confirm-dialog"
+                role="alertdialog"
+                aria-modal="true"
+                aria-labelledby="profile-delete-title"
+                aria-describedby="profile-delete-body"
+                tabIndex={-1}
+              >
+                <h2 className="confirm-dialog__title" id="profile-delete-title">
+                  {zh.profiles.deleteTitle(confirmProfile.name)}
+                </h2>
+                <p className="confirm-dialog__body" id="profile-delete-body">
+                  {confirmProfile.id === liveProfileId
+                    ? zh.profiles.deleteConfirmConnected
+                    : zh.profiles.deleteConfirm}
+                </p>
+                <div className="confirm-dialog__actions">
+                  <button
+                    type="button"
+                    className="confirm-dialog__button"
+                    disabled={busy}
+                    onClick={() => setConfirmFor(null)}
+                  >
+                    {zh.actions.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    className="confirm-dialog__button is-danger"
+                    disabled={busy}
+                    onClick={() => {
+                      const id = confirmProfile.id;
+                      setConfirmFor(null);
+                      onRemove(id);
+                    }}
+                  >
+                    {zh.actions.delete}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </>,
+        document.body,
+      )}
     </div>
   );
 }
