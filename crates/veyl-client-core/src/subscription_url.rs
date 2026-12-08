@@ -80,6 +80,21 @@ impl SubscriptionUrl {
         }
     }
 
+    /// 纯主机名（不含端口、IPv6 不带方括号）。DoH 解析与固定地址只认主机名。
+    pub fn hostname(&self) -> &str {
+        let host = self.url.host_str().unwrap_or("");
+        // url crate 给 IPv6 字面量带方括号（`[::1]`），传给 DoH 与解析器前要去掉。
+        match host.strip_prefix('[') {
+            Some(rest) => rest.strip_suffix(']').unwrap_or(host),
+            None => host,
+        }
+    }
+
+    /// 实际连接端口：显式端口，否则按 scheme 取默认值。
+    pub fn port_or_known_default(&self) -> Option<u16> {
+        self.url.port_or_known_default()
+    }
+
     /// 不含凭据的请求地址。认证走 `Authorization` 头，令牌不进请求行。
     pub fn request_url(&self) -> String {
         format!("{}://{}{}", self.url.scheme(), self.host(), PROFILE_PATH)
@@ -255,6 +270,24 @@ mod tests {
         let raw = format!("http://veyl:{}@127.0.0.1:8123/v1/mobile/profile", token());
         let parsed = SubscriptionUrl::parse(&raw).unwrap();
         assert_eq!(parsed.host(), "127.0.0.1:8123");
+    }
+
+    /// url crate 给 IPv6 字面量带方括号；`hostname()` 必须去掉，
+    /// 否则 DoH 的字面量判断失效，IPv6 订阅链接会白跑一次查询。
+    #[test]
+    fn strips_ipv6_brackets_from_the_hostname() {
+        let raw = format!("https://veyl:{}@[::1]:8443/v1/mobile/profile", token());
+        let parsed = SubscriptionUrl::parse(&raw).unwrap();
+        assert_eq!(parsed.hostname(), "::1");
+        assert_eq!(parsed.host(), "[::1]:8443");
+        assert_eq!(parsed.port_or_known_default(), Some(8443));
+    }
+
+    #[test]
+    fn reports_the_port_actually_connected() {
+        let parsed = SubscriptionUrl::parse(&link("vpn.example.com")).unwrap();
+        assert_eq!(parsed.hostname(), "vpn.example.com");
+        assert_eq!(parsed.port_or_known_default(), Some(443));
     }
 
     #[test]

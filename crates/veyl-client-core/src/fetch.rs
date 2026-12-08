@@ -4,44 +4,127 @@
 //! Basic 认证、连接 10s / 总 20s、512 KiB 上限、**不跟随重定向**
 //! （跟随会把 `Authorization` 带到别的主机）、按状态码给出确定的同步状态。
 //!
+//! 传输层失败（超时、连不上、连接中断）在同一轮里最多尝试 [`ATTEMPTS`] 次：
+//! 移动网络和受干扰的线路上单次成功率可能只有一半，一次失败就放弃会让
+//! 「同步超时」变成常态。401/403/429/5xx 是服务端给出的确定答复，不重试。
+//!
+//! 解析优先走 DoH（[`crate::doh`]）：系统解析在部分网络里会一直卡到连接超时，
+//! 请求根本发不出去。DoH 拿到地址后钉给 reqwest，失败再回落系统解析；
+//! 整轮（含 DoH）受 [`ROUND_BUDGET`] 约束，重试复用同一个地址，不会重复查询。
+//!
 //! 返回的是 [`FetchOutcome`] 而不是 `Result`：401/403/429 是「同步状态」，
 //! 不是错误——调用方要据此保留旧配置并停止自动更新。失败原因只保留状态码与
 //! 固定短语，**不回显服务端响应体**（PC 评审 B6）。
 
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use crate::doh;
 use crate::models::{FetchOutcome, MAX_BODY_BYTES, SyncError};
 use crate::subscription_url::SubscriptionUrl;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
+/// 一轮拉取的总时限（含 DoH 与重试）：界面上「导入/刷新」不能无限转圈。
+const ROUND_BUDGET: Duration = Duration::from_secs(30);
+/// 单轮拉取的总尝试次数（含首次）。
+const ATTEMPTS: usize = 3;
+/// 第 n 次重试前等待 `RETRY_BACKOFF * n`，给 DNS 缓存和瞬时抖动一点恢复时间。
+const RETRY_BACKOFF: Duration = Duration::from_millis(500);
 
 /// 建一个只给订阅拉取用的客户端：不跟随重定向、不读环境代理、固定超时。
 ///
 /// 保持私有——[`fetch_profile`] 自己持有它，调用方无法换成会跟随重定向的 client。
-fn client(user_agent: &str) -> Result<reqwest::Client, SyncError> {
-    reqwest::Client::builder()
+/// `pinned` 是 DoH 解析结果：命中时把主机名钉到这些地址，绕开系统解析。
+fn client(
+    user_agent: &str,
+    url: &SubscriptionUrl,
+    pinned: Option<&[IpAddr]>,
+) -> Result<reqwest::Client, SyncError> {
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(user_agent)
-        .build()
-        .map_err(|_| SyncError::Client)
+        .user_agent(user_agent);
+
+    if let Some(addresses) = pinned.filter(|list| !list.is_empty()) {
+        let port = url.port_or_known_default().unwrap_or(443);
+        let targets: Vec<SocketAddr> = addresses
+            .iter()
+            .map(|address| SocketAddr::new(*address, port))
+            .collect();
+        builder = builder.resolve_to_addrs(url.hostname(), &targets);
+    }
+
+    builder.build().map_err(|_| SyncError::Client)
 }
 
 /// 拉取 profile。网络客户端由本模块创建，重定向策略不会被调用方覆盖。
 ///
 /// `user_agent` 由各端注入（形如 `<app>/<version>`），原样发出，不在这里拼版本。
+/// 传输层失败会重试，客户端复用同一条连接池；每次尝试仍受
+/// [`CONNECT_TIMEOUT`] / [`TOTAL_TIMEOUT`] 约束，整轮受 [`ROUND_BUDGET`] 约束。
 pub async fn fetch_profile(url: &SubscriptionUrl, user_agent: &str) -> FetchOutcome {
-    let client = match client(user_agent) {
+    fetch_profile_with(url, user_agent, doh::ENDPOINT).await
+}
+
+/// `doh_endpoint` 只为测试注入；正式路径走 [`fetch_profile`]。
+async fn fetch_profile_with(
+    url: &SubscriptionUrl,
+    user_agent: &str,
+    doh_endpoint: &str,
+) -> FetchOutcome {
+    // 预算从 DoH 之前开始算：解析也是这一轮的一部分，不能让它额外加时间。
+    let deadline = tokio::time::Instant::now() + ROUND_BUDGET;
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let pinned = doh::resolve_with(doh_endpoint, url.hostname(), remaining).await;
+    let client = match client(user_agent, url, pinned.as_deref()) {
         Ok(client) => client,
         Err(error) => return FetchOutcome::Failed(error),
     };
 
+    let mut attempt = 0;
+    // 预算到点时的收尾要保住上一轮更具体的原因（连接被拒 vs 单纯超时）。
+    let mut last: Option<FetchOutcome> = None;
+    loop {
+        attempt += 1;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return last.unwrap_or(FetchOutcome::Failed(SyncError::Timeout));
+        }
+
+        let outcome = fetch_once(&client, url, remaining.min(TOTAL_TIMEOUT)).await;
+        if attempt >= ATTEMPTS || !retryable(&outcome) {
+            return outcome;
+        }
+
+        let pause = RETRY_BACKOFF * attempt as u32;
+        if deadline.saturating_duration_since(tokio::time::Instant::now()) <= pause {
+            return outcome;
+        }
+        last = Some(outcome);
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// 请求根本没完成才值得重试；服务端已经表态（401/403/429/5xx、结构非法）时
+/// 再打一次只会拖长失败反馈。
+fn retryable(outcome: &FetchOutcome) -> bool {
+    matches!(
+        outcome,
+        FetchOutcome::Failed(SyncError::Timeout | SyncError::Connect | SyncError::Network)
+    )
+}
+
+async fn fetch_once(
+    client: &reqwest::Client,
+    url: &SubscriptionUrl,
+    timeout: Duration,
+) -> FetchOutcome {
     let response = match client
         .get(url.request_url())
         .basic_auth("veyl", Some(url.token()))
-        .timeout(TOTAL_TIMEOUT)
+        .timeout(timeout)
         .send()
         .await
     {
@@ -218,6 +301,8 @@ mod tests {
     fn pins_the_contract_limits() {
         assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(10));
         assert_eq!(TOTAL_TIMEOUT, Duration::from_secs(20));
+        assert_eq!(ROUND_BUDGET, Duration::from_secs(30));
+        assert_eq!(ATTEMPTS, 3);
     }
 
     #[tokio::test]
@@ -418,6 +503,138 @@ mod tests {
         match fetch(addr).await {
             FetchOutcome::Failed(SyncError::Connect) => {}
             other => panic!("期望连接失败，拿到 {other:?}"),
+        }
+    }
+
+    /// 第一次连接被服务端直接断掉、第二次成功：传输层失败会重试。
+    #[tokio::test]
+    async fn retries_a_dropped_connection() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let attempt = hits_clone.fetch_add(1, Ordering::SeqCst);
+                let _ = read_request(&mut stream);
+                if attempt == 0 {
+                    // 读完请求就断开：reqwest 看到的是「连接中断」。
+                    continue;
+                }
+                let _ = stream.write_all(&response("200 OK", &[], b"{\"ok\":true}"));
+                let _ = stream.flush();
+            }
+        });
+
+        match fetch(addr).await {
+            FetchOutcome::Ok(body) => assert_eq!(body, "{\"ok\":true}"),
+            other => panic!("期望第二次成功，拿到 {other:?}"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    /// 一直断：最多试 `ATTEMPTS` 次就放弃，不无限重试。
+    #[tokio::test]
+    async fn gives_up_after_the_attempt_limit() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                let _ = read_request(&mut stream);
+            }
+        });
+
+        match fetch(addr).await {
+            FetchOutcome::Failed(SyncError::Network | SyncError::Connect) => {}
+            other => panic!("期望传输层失败，拿到 {other:?}"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), ATTEMPTS);
+    }
+
+    /// 401 是服务端的确定答复，不该重试。
+    #[tokio::test]
+    async fn does_not_retry_server_decisions() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let addr = serve(move |_| {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            response("401 Unauthorized", &[], b"")
+        });
+
+        assert!(matches!(fetch(addr).await, FetchOutcome::Unauthorized));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// DoH 解析出的地址要真的用上：主机名是 `.invalid`（系统解析必然失败），
+    /// 只有钉住才可能连到本地监听。连接一到就断开，TLS 必然失败，这里只数连接。
+    #[tokio::test]
+    async fn pins_the_doh_answer() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if let Ok(stream) = stream {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                    drop(stream);
+                }
+            }
+        });
+        let doh_server = serve(|_| {
+            response(
+                "200 OK",
+                &[("Content-Type", "application/json")],
+                b"{\"Status\":0,\"Answer\":[{\"type\":1,\"data\":\"127.0.0.1\"}]}",
+            )
+        });
+
+        let raw = format!(
+            "https://veyl:{}@veyl-test.invalid:{}/v1/mobile/profile",
+            token(),
+            addr.port()
+        );
+        let url = SubscriptionUrl::parse(&raw).unwrap();
+        let endpoint = format!("http://127.0.0.1:{}/resolve", doh_server.port());
+
+        let outcome = fetch_profile_with(&url, TEST_UA, &endpoint).await;
+        assert!(
+            matches!(outcome, FetchOutcome::Failed(_)),
+            "明文端口上的 TLS 应当失败：{outcome:?}"
+        );
+        assert!(
+            hits.load(Ordering::SeqCst) >= 1,
+            "DoH 钉住的地址没有被使用"
+        );
+    }
+
+    /// DoH 不可用（端点连不上）时回落系统解析，请求照常完成。
+    #[tokio::test]
+    async fn falls_back_to_system_resolution_when_doh_fails() {
+        let profile = serve(|_| response("200 OK", &[], b"{\"ok\":true}"));
+        let dead = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            drop(listener);
+            addr
+        };
+
+        let raw = format!(
+            "http://veyl:{}@localhost:{}/v1/mobile/profile",
+            token(),
+            profile.port()
+        );
+        let url = SubscriptionUrl::parse(&raw).unwrap();
+        let endpoint = format!("http://127.0.0.1:{}/resolve", dead.port());
+
+        match fetch_profile_with(&url, TEST_UA, &endpoint).await {
+            FetchOutcome::Ok(body) => assert_eq!(body, "{\"ok\":true}"),
+            other => panic!("期望回落系统解析后成功，拿到 {other:?}"),
         }
     }
 }

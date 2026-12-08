@@ -58,7 +58,7 @@
 <main>
   <div class="wrap">
     <h1>Privacy Policy</h1>
-    <p class="updated">Last updated: December 7, 2026</p>
+    <p class="updated">Last updated: December 8, 2026</p>
 
     <h2>1. Who is responsible</h2>
     <p>
@@ -144,8 +144,10 @@
       configuration in the app's private storage on your device; the subscription link is encrypted
       with the Android Keystore. After you open the app or return to the foreground, the client
       sends that token to our directory service when a sync is due, to request the latest
-      configuration; when connected, traffic is routed through the server on your account. The
-      mobile client contains no advertising, analytics, or crash-reporting SDKs.
+      configuration; when connected, traffic is routed through the server on your account. To
+      resolve the subscription domain, the client may use Alibaba Cloud Public DNS over
+      DNS-over-HTTPS, sending that domain name (without the access token) to that service as a
+      query. The mobile client contains no advertising, analytics, or crash-reporting SDKs.
     </p>
 
     <h2>6. How we use data</h2>
@@ -166,6 +168,7 @@
       <li>payment processors (including Stripe), to take payments, screen for fraud, and handle disputes;</li>
       <li>cloud infrastructure providers, to create and operate servers;</li>
       <li>email and hosting providers, to deliver login codes and operate the website;</li>
+      <li>a public DNS provider (Alibaba Cloud Public DNS), solely to resolve the mobile client's subscription domain into an address; the query never contains the access token;</li>
       <li>authorities, where required by law.</li>
     </ul>
 
