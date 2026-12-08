@@ -100,12 +100,8 @@ describe("HelperPermissionDialog", () => {
       />,
     );
     await screen.findByRole("dialog", { name: "需要允许后台助手" });
-    // 聚焦在被动 effect 里，可能晚于对话框提交：全量并发时 React 冲刷 effect 的
-    // 时机与 findByRole 的轮询赛跑，同步断言会偶发落空。等焦点落地再断言。
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByRole("button", { name: "打开系统设置" }),
-      ),
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "打开系统设置" }),
     );
   });
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentBridge, OsPlatform, TunHelperInfo } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
 import { cachedPlatform, rememberPlatform } from "../agent/platform";
@@ -90,7 +90,7 @@ export function HelperPermissionDialog({
     };
   }, [open, bridge]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open && platform !== null) primaryRef.current?.focus();
   }, [open, platform]);
 
