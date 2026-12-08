@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { useFocusTrap } from "../ui/focus";
 import { IconClose } from "./icons";
@@ -34,7 +34,7 @@ export function InvitePromptDialog({
   useFocusTrap(open, dialogRef);
 
   // 排队在 trap 之后：Trap 先把焦点移入，这里再落到输入框上。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     inputRef.current?.focus();
     setCode("");

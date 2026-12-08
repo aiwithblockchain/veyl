@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useT } from "../i18n";
 import { useFocusTrap } from "../ui/focus";
 import { IconClose } from "./icons";
@@ -17,7 +17,7 @@ export function AiRequiredDialog({ open, onConfigure, onClose }: Props) {
   useFocusTrap(open, dialogRef);
 
   // 排队在 trap 之后：Trap 先把焦点移入，这里再落到主按钮上。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     primaryRef.current?.focus();
   }, [open]);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PendingQuestion } from "../agent/bridge";
 import { isConfirmQuestionKind } from "../agent/bridge";
 import type { NextAction } from "../agent/protocol";
@@ -143,7 +143,7 @@ export function AiPanel({
   const confirmRef = useRef<HTMLDivElement>(null);
   useFocusTrap(Boolean(confirming), confirmRef);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editingId) return;
     editRef.current?.focus();
     editRef.current?.select();

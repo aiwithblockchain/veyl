@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   ConfigSetModeConfirmData,
   CoreUpgradeConfirmData,
@@ -115,7 +115,7 @@ export function AskQuestionDialog({ question, onAnswer, onExpire, connected = fa
     return () => window.clearTimeout(timer);
   }, [question?.questionId, question?.expiresAt, question?.kind]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!question || !blocking) return;
     submittingRef.current = false;
     setSubmitting(false);

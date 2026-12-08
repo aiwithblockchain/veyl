@@ -209,19 +209,19 @@ describe("AskQuestionDialog：节点连接密码更换确认卡", () => {
   it("default_index=1：默认焦点在取消", async () => {
     renderQuestion(rotateQuestion());
     const cancel = await screen.findByRole("button", { name: "取消" });
-    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(document.activeElement).toBe(cancel);
   });
 
   it("没给 default_index 也默认落在取消", async () => {
     renderQuestion(rotateQuestion({ defaultIndex: null }));
     const cancel = await screen.findByRole("button", { name: "取消" });
-    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(document.activeElement).toBe(cancel);
   });
 
   it("default_index=0 时焦点落在更换", async () => {
     renderQuestion(rotateQuestion({ defaultIndex: 0 }));
     const reset = await screen.findByRole("button", { name: "更换" });
-    await waitFor(() => expect(document.activeElement).toBe(reset));
+    expect(document.activeElement).toBe(reset);
   });
 
   it("Esc 按取消选项原文回传", async () => {
@@ -299,7 +299,7 @@ describe("AskQuestionDialog：问题墙上报确认卡", () => {
   it("Host 把默认焦点指向确认时，仍然落在取消", async () => {
     renderQuestion(issueSubmitQuestion({ defaultIndex: 0 }));
     const cancel = await screen.findByRole("button", { name: "取消" });
-    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(document.activeElement).toBe(cancel);
   });
 
   it("Esc 按取消选项原文回传", async () => {
