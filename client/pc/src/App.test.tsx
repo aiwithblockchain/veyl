@@ -44,6 +44,8 @@ describe("主界面", () => {
           };
         case "connection_status":
           return { state: "idle", uptime_seconds: null, selected_node: null };
+        case "profile_edit_url":
+          return profile;
         default:
           return null;
       }
@@ -462,5 +464,34 @@ describe("主界面", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("菜单里的编辑信息打开编辑弹层，保存后把新链接交给后端", async () => {
+    render(<App />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "更多操作 vpn.example.com" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑信息" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("编辑配置信息");
+    // 现有链接带令牌，界面上不该出现：输入框是空的。
+    expect((screen.getByLabelText("订阅链接") as HTMLInputElement).value).toBe("");
+
+    const link = `https://veyl:mp_${"a".repeat(43)}@vpn.example.com/v1/mobile/profile`;
+    fireEvent.change(screen.getByLabelText("订阅链接"), {
+      target: { value: link },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("profile_edit_url", {
+        id: "p1",
+        url: link,
+      }),
+    );
+    // 换好后自己收起弹层，左栏重新读一遍（这条配置还在，名字没变）。
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });

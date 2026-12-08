@@ -97,6 +97,7 @@ type Props = {
   onImport: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onRefresh: (id: string) => Promise<void>;
   onRename: (id: string, name: string) => void;
+  onEdit: (id: string) => void;
   onDelete: (id: string) => void;
   busy: boolean;
   settingsActive: boolean;
@@ -110,6 +111,7 @@ export function ProfileList({
   onImport,
   onRefresh,
   onRename,
+  onEdit,
   onDelete,
   busy,
   settingsActive,
@@ -317,6 +319,20 @@ export function ProfileList({
                   >
                     重命名
                   </button>
+                  {/* 只有订阅来源有链接可换：本地文件要换内容就是重新导入一份。 */}
+                  {profile.source.kind === "subscription" ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="profile-row__menu-item"
+                      onClick={() => {
+                        setMenuFor(null);
+                        onEdit(profile.id);
+                      }}
+                    >
+                      编辑信息
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     role="menuitem"

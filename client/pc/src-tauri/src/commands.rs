@@ -234,7 +234,7 @@ fn fetch_error(outcome: FetchOutcome) -> AppError {
     match outcome {
         FetchOutcome::Unauthorized => AppError::new("UNAUTHORIZED", "订阅链接已失效")
             .with_reason("主客户端重新生成过令牌，旧链接不再有效")
-            .with_hint("回主客户端复制新的链接，重新导入。"),
+            .with_hint("回主客户端重新生成并复制新链接。"),
         FetchOutcome::Forbidden => AppError::new("FORBIDDEN", "账户当前不可用")
             .with_hint("回主客户端确认账户状态。"),
         FetchOutcome::RateLimited(Some(seconds)) => AppError::new(
@@ -493,6 +493,81 @@ pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
             mark_sync(state, profile, SyncState::Failed, Some(message))
         }
     }
+}
+
+/// 就地换上一条新链接（配置右键菜单的「编辑信息」）。
+///
+/// 令牌轮换后链接失效，用户手里只有一条新链接；导入它只会多出一条各刷各的配置。
+/// 这里换成在原来这条上换链接：名称、接管方式、流量范围与创建时间都留在原地。
+///
+/// **拉取与校验全程不写本机**：链接形态不对、拉不通、装配或内核校验不过，都不落任何东西，
+/// 旧配置与旧链接原样可用。
+pub async fn edit_url(state: &AppState, id: &str, raw_url: &str) -> AppResult<Profile> {
+    // 与 refresh 同一把锁：两条路径都会写 raw / runtime，不能交叉。
+    let _serial = state.sync_lock.lock().await;
+
+    let current = state
+        .store
+        .get(id)?
+        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
+    if matches!(current.source, ProfileSource::File { .. }) {
+        return Err(AppError::invalid("文件导入的配置没有订阅链接")
+            .with_hint("本地文件要换内容就删掉重新导入一份。"));
+    }
+    let url = SubscriptionUrl::parse(raw_url)?;
+
+    let body = match fetch::fetch_profile(&state.http, &url).await {
+        FetchOutcome::Ok(body) => body,
+        other => return Err(fetch_error(other)),
+    };
+    let prepared = prepare(state, &body).await?;
+
+    // 拉取最长 20 秒，这期间用户可能改了名、换了接管方式，甚至删了这份配置。
+    // 写之前以磁盘为准：只覆盖与来源和节点有关的字段，别把旧快照整份盖回去。
+    let Some(mut updated) = state.store.get(id)? else {
+        return Err(AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"));
+    };
+
+    // 密钥先写：系统钥匙串被拒是最常见的失败，这时还什么都没动过。反过来（先把节点
+    // 落盘、最后写链接）会留下「节点已换新、链接还是旧的、状态却写着已同步」的静默
+    // 错位，而 401 之后的配置又不会再被自动刷新，只能等人自己猜出来。
+    // 密钥写好之后才落盘：这一段失败会停在「新链接 + 旧节点」，报错看得见，
+    // 再点一次保存（或刷新）就能前滚——重试是幂等的。
+    secret_set(state.secrets.clone(), id, url.as_str()).await?;
+
+    let raw_text = serde_json::to_string(&prepared.raw)
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    state.store.write_raw(id, &raw_text)?;
+    match &prepared.runtime {
+        Some(runtime) => state.store.write_runtime(id, runtime)?,
+        None => state.store.remove_runtime(id)?,
+    }
+
+    // 换了订阅之后记住的节点可能已经不在新节点里：清掉，界面才不会高亮一个不存在的 tag。
+    let tags: Vec<&str> = prepared.nodes.iter().map(|node| node.tag.as_str()).collect();
+    if updated
+        .current_node
+        .as_deref()
+        .is_some_and(|tag| !tags.contains(&tag))
+    {
+        updated.current_node = None;
+    }
+    updated.source = ProfileSource::Subscription { host: url.host() };
+    updated.node_count = prepared.nodes.len();
+    updated.last_synced_at = Some(now_millis());
+    updated.sync_state = SyncState::Ok;
+    updated.sync_error = None;
+    updated.kernel_check = prepared.kernel;
+    state.store.upsert(&updated)?;
+
+    // 指纹只用来提示重复，写不进去不该把已经换好的链接判失败。
+    if let Err(error) = state
+        .store
+        .write_source_hash(id, &subscription_fingerprint(&url))
+    {
+        log::warn!("写入订阅指纹失败 code={}", error.code);
+    }
+    Ok(updated)
 }
 
 fn mark_sync(
@@ -817,6 +892,30 @@ pub fn profile_rename(
     Ok(profile)
 }
 
+/// 换上一条新链接（「编辑信息」）。名称与连接偏好留在原地，节点按新链接更新。
+#[tauri::command]
+pub async fn profile_edit_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    url: String,
+) -> AppResult<Profile> {
+    let result = edit_url(state.inner(), &id, &url).await;
+    match &result {
+        Ok(profile) => log::info!(
+            "编辑订阅链接 profile={} nodes={}",
+            profile.id,
+            profile.node_count
+        ),
+        // 与导入同一条理由：出问题时就靠这行 code 去盘上的日志里定位。
+        Err(error) => log::warn!("编辑订阅链接失败 profile={id} code={}", error.code),
+    }
+    // 失败也广播：密钥写完而落盘失败时磁盘上已经有了新链接，界面必须照实重读，
+    // 不能停在一份比磁盘更旧的说法上。
+    emit_profiles(&app, state.inner());
+    result
+}
+
 /// 切换智能/全局。已连接这套配置时先热切选择器，成功才落盘。
 #[tauri::command]
 pub async fn profile_set_traffic_scope(
@@ -1036,6 +1135,18 @@ mod tests {
             "outbounds": [
                 {"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"},
                 {"type": "vless", "tag": "node-a", "server": "a.example.com", "server_port": 443},
+                {"type": "direct", "tag": "direct"}
+            ],
+            "route": {"final": "proxy"}
+        })
+    }
+
+    /// 换链接用的第二份配置：节点名与 `sample_config()` 不同，用来证明节点真的换了。
+    fn config_with_node(tag: &str) -> serde_json::Value {
+        serde_json::json!({
+            "outbounds": [
+                {"type": "selector", "tag": "proxy", "outbounds": [tag], "default": tag},
+                {"type": "vless", "tag": tag, "server": "b.example.com", "server_port": 443},
                 {"type": "direct", "tag": "direct"}
             ],
             "route": {"final": "proxy"}
@@ -1419,8 +1530,12 @@ mod tests {
         format!("mp_{}", "b".repeat(43))
     }
 
+    fn url_for_token(addr: std::net::SocketAddr, token: &str) -> String {
+        format!("http://veyl:{token}@127.0.0.1:{}/v1/mobile/profile", addr.port())
+    }
+
     fn url_for(addr: std::net::SocketAddr) -> String {
-        format!("http://veyl:{}@127.0.0.1:{}/v1/mobile/profile", token(), addr.port())
+        url_for_token(addr, &token())
     }
 
     #[tokio::test]
@@ -1502,6 +1617,375 @@ mod tests {
         assert_eq!(after.sync_state, SyncState::Failed);
         assert_eq!(after.node_count, 1);
         assert!(state.store.read_raw(&profile.id).unwrap().is_some());
+    }
+
+    /// 换链接：节点换新，名称 / 接管方式 / 流量范围 / 创建时间都留在原地。
+    #[tokio::test]
+    async fn editing_a_link_keeps_the_profile_and_swaps_the_nodes() {
+        let first = sample_config().to_string();
+        let second = config_with_node("node-b").to_string();
+        let addr_a = serve(move |_| ok_json(&first));
+        let addr_b = serve(move |_| ok_json(&second));
+
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let imported = import_url(&state, &url_for(addr_a)).await.unwrap();
+
+        // 用户已经把这条配置改成自己的样子：改名、切接管方式与流量范围、选过一个节点。
+        rename(&state, &imported.id, "我的订阅").unwrap();
+        let mut tuned = state.store.get(&imported.id).unwrap().unwrap();
+        tuned.connect_mode = crate::models::ConnectMode::SystemProxy;
+        tuned.traffic_scope = crate::models::TrafficScope::Global;
+        tuned.current_node = Some("node-a".to_string());
+        state.store.upsert(&tuned).unwrap();
+
+        let edited = edit_url(&state, &imported.id, &url_for(addr_b))
+            .await
+            .unwrap();
+
+        // 还是同一条配置：名字、连接偏好与创建时间都没被这次编辑碰过。
+        assert_eq!(edited.id, imported.id);
+        assert_eq!(edited.name, "我的订阅");
+        assert_eq!(edited.connect_mode, crate::models::ConnectMode::SystemProxy);
+        assert_eq!(edited.traffic_scope, crate::models::TrafficScope::Global);
+        assert_eq!(edited.created_at, imported.created_at);
+        // 换了的只有来源与节点。
+        match &edited.source {
+            ProfileSource::Subscription { host } => {
+                assert_eq!(host.as_str(), format!("127.0.0.1:{}", addr_b.port()))
+            }
+            other => panic!("来源应当还是订阅：{other:?}"),
+        }
+        assert_eq!(edited.node_count, 1);
+        assert_eq!(edited.sync_state, SyncState::Ok);
+        assert!(edited.sync_error.is_none());
+        // node-a 不在新订阅里：记住的节点要清掉，界面才不会高亮一个不存在的节点。
+        assert_eq!(edited.current_node, None);
+
+        let raw = state.store.read_raw(&imported.id).unwrap().unwrap();
+        assert!(raw.contains("node-b"));
+        assert!(!raw.contains("node-a"));
+        assert_eq!(
+            state.secrets.get(&imported.id).unwrap().as_deref(),
+            Some(url_for(addr_b).as_str())
+        );
+        // 指纹跟着链接走，否则新链接下次导入会被误判成「和已导入的那条重复」。
+        assert_eq!(
+            find_duplicate_url(&state, &url_for(addr_b))
+                .unwrap()
+                .map(|item| item.id),
+            Some(imported.id.clone())
+        );
+        assert!(find_duplicate_url(&state, &url_for(addr_a)).unwrap().is_none());
+    }
+
+    /// 最常见的失效恢复：同一台主机换令牌，指纹必须跟着换。
+    #[tokio::test]
+    async fn a_rotated_token_on_the_same_host_moves_the_fingerprint() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let before_body = sample_config().to_string();
+        let after_body = config_with_node("node-b").to_string();
+        let addr = serve(move |_| {
+            let count = hits.fetch_add(1, Ordering::SeqCst);
+            if count == 0 {
+                ok_json(&before_body)
+            } else {
+                ok_json(&after_body)
+            }
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let old_link = url_for_token(addr, &token());
+        let new_link = url_for_token(addr, &format!("mp_{}", "c".repeat(43)));
+        let profile = import_url(&state, &old_link).await.unwrap();
+
+        let edited = edit_url(&state, &profile.id, &new_link).await.unwrap();
+
+        assert_eq!(edited.node_count, 1);
+        // 主机没变：来源标签仍是同一台。
+        match &edited.source {
+            ProfileSource::Subscription { host } => {
+                assert_eq!(host.as_str(), format!("127.0.0.1:{}", addr.port()))
+            }
+            other => panic!("来源应当还是订阅：{other:?}"),
+        }
+        assert_eq!(
+            find_duplicate_url(&state, &new_link).unwrap().map(|item| item.id),
+            Some(profile.id.clone())
+        );
+        assert!(
+            find_duplicate_url(&state, &old_link).unwrap().is_none(),
+            "旧令牌不该再指向这条配置"
+        );
+        assert_eq!(
+            state.secrets.get(&profile.id).unwrap().as_deref(),
+            Some(new_link.as_str())
+        );
+    }
+
+    /// 新链接拉不通：旧配置、旧链接、旧状态一样都不动。
+    #[tokio::test]
+    async fn editing_to_a_link_that_fails_keeps_everything_untouched() {
+        let body = sample_config().to_string();
+        let good = serve(move |_| ok_json(&body));
+        let revoked = serve(move |_| status("401 Unauthorized"));
+
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_url(&state, &url_for(good)).await.unwrap();
+
+        let before = state.store.get(&profile.id).unwrap().unwrap();
+        let before_hash = state.store.source_hash(&profile.id);
+        let before_raw = state.store.read_raw(&profile.id).unwrap();
+        let before_secret = state.secrets.get(&profile.id).unwrap();
+
+        let error = edit_url(&state, &profile.id, &url_for(revoked))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "UNAUTHORIZED");
+
+        let after = state.store.get(&profile.id).unwrap().unwrap();
+        assert_eq!(after.source, before.source);
+        assert_eq!(after.node_count, before.node_count);
+        assert_eq!(after.sync_state, before.sync_state);
+        assert_eq!(after.sync_error, before.sync_error);
+        assert_eq!(after.last_synced_at, before.last_synced_at);
+        assert_eq!(state.store.source_hash(&profile.id), before_hash);
+        assert_eq!(state.store.read_raw(&profile.id).unwrap(), before_raw);
+        assert_eq!(state.secrets.get(&profile.id).unwrap(), before_secret);
+    }
+
+    /// 文件来源没有订阅链接可改：要换内容就是重新导入一份。
+    #[tokio::test]
+    async fn editing_a_file_profile_is_rejected() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let body = sample_config().to_string();
+        let counter = hits.clone();
+        let addr = serve(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            ok_json(&body)
+        });
+        let data = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = write_config(source_dir.path());
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_file(&state, &source.to_string_lossy()).await.unwrap();
+        let before_raw = state.store.read_raw(&profile.id).unwrap();
+
+        let error = edit_url(&state, &profile.id, &url_for(addr))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("订阅"), "{}", error.message);
+        assert_eq!(state.store.read_raw(&profile.id).unwrap(), before_raw);
+        assert!(state.secrets.get(&profile.id).unwrap().is_none());
+        // 来源不合在拉取之前就判掉：一份本地配置不该为这次误点发出任何请求。
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "不该发出请求");
+    }
+
+    /// 链接形态不对：连请求都不该发出去。
+    #[tokio::test]
+    async fn editing_with_a_malformed_link_is_rejected() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let body = sample_config().to_string();
+        let counter = hits.clone();
+        let addr = serve(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            ok_json(&body)
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_url(&state, &url_for(addr)).await.unwrap();
+        let before = hits.load(Ordering::SeqCst);
+
+        let error = edit_url(
+            &state,
+            &profile.id,
+            "https://vpn.example.com/v1/mobile/profile",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+        assert_eq!(hits.load(Ordering::SeqCst), before, "不该发出请求");
+    }
+
+    /// 密钥写不进去（系统钥匙串被拒是最常见的一种）：配置一点都不能动。
+    #[tokio::test]
+    async fn editing_keeps_everything_in_place_when_the_secret_cannot_be_written() {
+        struct SwitchableStore {
+            inner: crate::secrets::MemoryStore,
+            refuse: std::sync::atomic::AtomicBool,
+        }
+        impl crate::secrets::SecretStore for SwitchableStore {
+            fn get(&self, account: &str) -> Result<Option<String>, String> {
+                self.inner.get(account)
+            }
+            fn set(&self, account: &str, value: &str) -> Result<(), String> {
+                if self.refuse.load(Ordering::SeqCst) {
+                    return Err("钥匙串拒绝了这次写入".to_string());
+                }
+                self.inner.set(account, value)
+            }
+            fn delete(&self, account: &str) -> Result<(), String> {
+                self.inner.delete(account)
+            }
+        }
+
+        let first = sample_config().to_string();
+        let second = config_with_node("node-b").to_string();
+        let addr_a = serve(move |_| ok_json(&first));
+        let addr_b = serve(move |_| ok_json(&second));
+
+        let data = tempfile::tempdir().unwrap();
+        let http = crate::fetch::client().unwrap();
+        let session = Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select()));
+        let helper = Arc::new(veyl_tun::helper_update::HelperUpdater::new(session.backend()));
+        let switchable = Arc::new(SwitchableStore {
+            inner: crate::secrets::MemoryStore::new(),
+            refuse: std::sync::atomic::AtomicBool::new(false),
+        });
+        let secrets: Arc<dyn crate::secrets::SecretStore> = switchable.clone();
+        let state = AppState {
+            data_dir: data.path().to_path_buf(),
+            sing_box: std::path::PathBuf::from("/nonexistent/sing-box"),
+            store: Store::new(data.path()).unwrap(),
+            secrets: secrets.clone(),
+            connection: Arc::new(crate::connection::ConnectionManager::for_tests(
+                session,
+                http.clone(),
+            )),
+            helper,
+            http,
+            settings: crate::app_settings::SettingsStore::load(data.path()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            shutdown_started: std::sync::atomic::AtomicBool::new(false),
+        };
+
+        let profile = import_url(&state, &url_for(addr_a)).await.unwrap();
+        let before = state.store.get(&profile.id).unwrap().unwrap();
+        let before_hash = state.store.source_hash(&profile.id);
+        let before_raw = state.store.read_raw(&profile.id).unwrap();
+        let before_secret = secrets.get(&profile.id).unwrap();
+
+        // 到这里为止一切正常，从这次编辑起钥匙串开始拒绝写入。
+        switchable.refuse.store(true, Ordering::SeqCst);
+        let error = edit_url(&state, &profile.id, &url_for(addr_b))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("保存订阅链接失败"), "{}", error.message);
+
+        // 密钥先写：写不进去就什么都没变，不留「节点已换新、链接还是旧的」。
+        let after = state.store.get(&profile.id).unwrap().unwrap();
+        assert_eq!(after.source, before.source);
+        assert_eq!(after.node_count, before.node_count);
+        assert_eq!(after.sync_state, before.sync_state);
+        assert_eq!(after.last_synced_at, before.last_synced_at);
+        assert_eq!(state.store.source_hash(&profile.id), before_hash);
+        assert_eq!(state.store.read_raw(&profile.id).unwrap(), before_raw);
+        assert_eq!(secrets.get(&profile.id).unwrap(), before_secret);
+    }
+
+    /// 拉取卡住时用户改了名字：回来不能把旧快照的名字盖回去。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_edit_that_outlives_a_rename_keeps_the_new_name() {
+        let first = sample_config().to_string();
+        let second = config_with_node("node-b").to_string();
+        let stall = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let arrived_tx = std::sync::Mutex::new(arrived_tx);
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let stall_for_server = stall.clone();
+        // 第一次请求（导入）直接回；第二次（编辑）先挂住，等测试改完名字再放行。
+        let addr = serve(move |_| {
+            let body = if stall_for_server.load(Ordering::SeqCst) {
+                let _ = arrived_tx.lock().unwrap().send(());
+                let _ = release_rx.lock().unwrap().recv();
+                &second
+            } else {
+                &first
+            };
+            ok_json(body)
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::for_tests(data.path().to_path_buf()));
+        let profile = import_url(&state, &url_for(addr)).await.unwrap();
+
+        stall.store(true, Ordering::SeqCst);
+        let task = {
+            let state = state.clone();
+            let id = profile.id.clone();
+            tokio::spawn(async move { edit_url(&state, &id, &url_for(addr)).await })
+        };
+        arrived_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("编辑应当发出请求");
+        rename(&state, &profile.id, "改过的名字").unwrap();
+        release_tx.send(()).unwrap();
+
+        let edited = task.await.unwrap().unwrap();
+        assert_eq!(edited.name, "改过的名字");
+        assert_eq!(state.store.list().unwrap()[0].name, "改过的名字");
+        // 名字之外的部分照常按这次编辑走：节点换新了。
+        assert!(state
+            .store
+            .read_raw(&profile.id)
+            .unwrap()
+            .unwrap()
+            .contains("node-b"));
+    }
+
+    /// 拉取卡住时用户删掉了配置：回来不能把它写回去，也别留下没人认领的密钥。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_edit_that_outlives_a_delete_does_not_bring_it_back() {
+        let body = sample_config().to_string();
+        let stall = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let arrived_tx = std::sync::Mutex::new(arrived_tx);
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let stall_for_server = stall.clone();
+        let addr = serve(move |_| {
+            if stall_for_server.load(Ordering::SeqCst) {
+                let _ = arrived_tx.lock().unwrap().send(());
+                let _ = release_rx.lock().unwrap().recv();
+            }
+            ok_json(&body)
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::for_tests(data.path().to_path_buf()));
+        let old_link = url_for_token(addr, &token());
+        let new_link = url_for_token(addr, &format!("mp_{}", "c".repeat(43)));
+        let profile = import_url(&state, &old_link).await.unwrap();
+
+        stall.store(true, Ordering::SeqCst);
+        let task = {
+            let state = state.clone();
+            let id = profile.id.clone();
+            let url = new_link.clone();
+            tokio::spawn(async move { edit_url(&state, &id, &url).await })
+        };
+        arrived_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("编辑应当发出请求");
+        state.store.remove(&profile.id).unwrap();
+        release_tx.send(()).unwrap();
+
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+        assert!(
+            state.store.list().unwrap().is_empty(),
+            "删掉的配置不能被这次编辑写回来"
+        );
+        // 存在性检查排在写密钥之前：删都删了，不能再往密钥存储里塞一条新的。
+        assert_eq!(
+            state.secrets.get(&profile.id).unwrap().as_deref(),
+            Some(old_link.as_str()),
+            "这条配置已经删了，新链接不该被写进密钥存储"
+        );
     }
 
     #[tokio::test]

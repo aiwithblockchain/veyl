@@ -16,6 +16,7 @@ import {
   type TrafficScope,
 } from "./api";
 import { ErrorNote } from "./components/ErrorNote";
+import { EditProfileDialog } from "./components/EditProfileDialog";
 import { HelperPermissionDialog } from "./components/HelperPermissionDialog";
 import { ImportDialog } from "./components/ImportDialog";
 import { ProfileDetail as DetailView } from "./components/ProfileDetail";
@@ -67,6 +68,8 @@ export default function App() {
   const [error, setError] = useState<CommandError | null>(null);
   const [loadError, setLoadError] = useState<CommandError | null>(null);
   const [importing, setImporting] = useState(false);
+  /** 正在「编辑信息」的那条配置：只对订阅来源出现这个入口。 */
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [view, setView] = useState<"config" | "settings">("config");
   /** 后台助手被系统拦下时弹的引导框。 */
   const [helperGuideOpen, setHelperGuideOpen] = useState(false);
@@ -389,6 +392,14 @@ export default function App() {
     return typeof chosen === "string" ? chosen : null;
   };
 
+  /**
+   * 「编辑信息」的目标配置。
+   *
+   * 按 id 从当前列表里现取：拉取最长 20 秒，这期间它可能被改名甚至删掉——
+   * 借用一份旧快照只会把过期的名字显示出去，删掉了就顺手把这个弹层收掉。
+   */
+  const editing = profiles.find((item) => item.id === editingId) ?? null;
+
   return (
     <div className="shell">
       <ProfileList
@@ -398,6 +409,7 @@ export default function App() {
         onImport={openImport}
         onRefresh={(id) => refresh(id)}
         onRename={(id, name) => void rename(id, name)}
+        onEdit={setEditingId}
         onDelete={(id) => void remove(id)}
         busy={busy}
         settingsActive={view === "settings"}
@@ -465,6 +477,19 @@ export default function App() {
           findDuplicateUrl={api.findDuplicateUrl}
           findDuplicate={api.findDuplicateFile}
           importFile={api.importFile}
+        />
+      ) : null}
+
+      {editing ? (
+        <EditProfileDialog
+          profile={editing}
+          save={api.editUrl}
+          findDuplicateUrl={api.findDuplicateUrl}
+          onSaved={(profile) => {
+            setEditingId(null);
+            void reload(profile.id);
+          }}
+          onClose={() => setEditingId(null)}
         />
       ) : null}
 

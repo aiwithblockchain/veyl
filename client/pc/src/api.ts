@@ -91,6 +91,9 @@ export const api = {
   refresh: (id: string) => invoke<Profile>("profile_refresh", { id }),
   rename: (id: string, name: string) =>
     invoke<Profile>("profile_rename", { id, name }),
+  /** 就地换上一条新链接：名称、接管方式与流量范围保留，节点按新链接更新。 */
+  editUrl: (id: string, url: string) =>
+    invoke<Profile>("profile_edit_url", { id, url }),
   remove: (id: string) => invoke<void>("profile_remove", { id }),
   detail: (id: string) => invoke<ProfileDetail>("profile_detail", { id }),
   setTrafficScope: (id: string, scope: TrafficScope) =>

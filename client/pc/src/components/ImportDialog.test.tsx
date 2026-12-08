@@ -82,7 +82,7 @@ describe("导入弹层", () => {
       code: "UNAUTHORIZED",
       message: "订阅链接已失效",
       reason: "主客户端重新生成过令牌",
-      hint: "回主客户端复制新的链接，重新导入。",
+      hint: "回主客户端重新生成并复制新链接。",
     };
     setup({ importUrl: async () => Promise.reject(failure) });
 
@@ -94,7 +94,7 @@ describe("导入弹层", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("订阅链接已失效");
     expect(alert.textContent).toContain("主客户端重新生成过令牌");
-    expect(alert.textContent).toContain("回主客户端复制新的链接");
+    expect(alert.textContent).toContain("回主客户端重新生成并复制新链接");
   });
 
   it("从文件导入走原生选择器，没选就什么都不做", async () => {

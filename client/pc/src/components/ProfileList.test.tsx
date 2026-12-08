@@ -32,6 +32,7 @@ function renderList(
       onImport={() => {}}
       onRefresh={async () => {}}
       onRename={() => {}}
+      onEdit={() => {}}
       onDelete={() => {}}
       busy={false}
       settingsActive={false}
@@ -155,6 +156,41 @@ describe("配置列表", () => {
     fireEvent.click(screen.getByRole("button", { name: "更多操作 配置一" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
     expect(screen.getByLabelText("配置名称")).toBeTruthy();
+  });
+
+  it("更多菜单里的编辑信息在重命名与删除之间，点它交给上层", () => {
+    const onEdit = vi.fn();
+    renderList({ profiles: [profile({})], activeId: "p1", onEdit });
+
+    fireEvent.click(screen.getByRole("button", { name: "更多操作 配置一" }));
+    const items = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    expect(items).toEqual(["重命名", "编辑信息", "删除"]);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑信息" }));
+    expect(onEdit).toHaveBeenCalledWith("p1");
+    // 点了菜单项就收起菜单，不留一个悬在行上的浮层。
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("本地文件没有编辑信息这一项", () => {
+    renderList({
+      profiles: [
+        profile({
+          source: { kind: "file", path: "profiles/p1/raw.json", name: "a.json" },
+          sync_state: "never",
+          last_synced_at: null,
+        }),
+      ],
+      activeId: "p1",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "更多操作 配置一" }));
+    expect(
+      screen
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["重命名", "删除"]);
   });
 
   it("删除要先确认，并且写清后果", () => {

@@ -243,6 +243,7 @@ pub fn run() {
             commands::profile_find_duplicate_url,
             commands::profile_refresh,
             commands::profile_rename,
+            commands::profile_edit_url,
             commands::profile_set_traffic_scope,
             commands::profile_set_connect_mode,
             commands::nodes_test,
