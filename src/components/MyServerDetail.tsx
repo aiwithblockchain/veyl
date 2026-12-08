@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { AgentBridge, MyServer, MyServerState } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
 import { ServerProgress } from "./ServerProgress";
-import { IconPencil } from "./icons";
+import { IconCheck, IconCopy, IconPencil } from "./icons";
 import {
   billingNoticeText,
   formatUsdCents,
@@ -726,15 +726,23 @@ export function MyServerDetail({
                 <span className="num">{server.ip}</span>
                 <button
                   type="button"
-                  className="copy-btn"
+                  className="copy-btn copy-btn--icon"
+                  data-state={ipCopy}
                   onClick={() => void copyIp()}
                   aria-label={tr("detail.copyIp")}
+                  title={
+                    ipCopy === "copied"
+                      ? tr("chat.copy.copied")
+                      : ipCopy === "failed"
+                        ? tr("chat.copy.failed")
+                        : tr("detail.copyIp")
+                  }
                 >
-                  {ipCopy === "copied"
-                    ? tr("chat.copy.copied")
-                    : ipCopy === "failed"
-                      ? tr("chat.copy.failed")
-                      : tr("detail.copy")}
+                  {ipCopy === "copied" ? (
+                    <IconCheck size={14} />
+                  ) : (
+                    <IconCopy size={14} />
+                  )}
                 </button>
                 <span className="sr-only" role="status">
                   {ipCopy === "copied"

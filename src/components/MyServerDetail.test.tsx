@@ -1088,7 +1088,11 @@ describe("事实区的 IP", () => {
     expect(screen.getByText("IP")).toBeTruthy();
     expect(screen.getByText("45.76.20.100")).toBeTruthy(); // secret-scan:allow 测试夹具
     expect(screen.queryByText(/8388/)).toBeNull();
-    expect(screen.getByRole("button", { name: "复制 IP" })).toBeTruthy();
+    const copyButton = screen.getByRole("button", { name: "复制 IP" });
+    // 图标按钮：不带文字，宽度由样式定住，名字只从 aria-label 来。
+    expect(copyButton.textContent).toBe("");
+    expect(copyButton.querySelector("svg")).toBeTruthy();
+    expect(copyButton.classList.contains("copy-btn--icon")).toBe(true);
 
     // 行序：地区 → IP → 节点。
     const labels = [...document.querySelectorAll(".myservers__facts dt")].map(
@@ -1116,7 +1120,7 @@ describe("事实区的 IP", () => {
     expect(screen.queryByRole("button", { name: "复制 IP" })).toBeNull();
   });
 
-  it("复制成功变「已复制」，1.5 秒后还原", async () => {
+  it("复制成功：图标换勾，1.5 秒后还原", async () => {
     vi.useFakeTimers();
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -1124,22 +1128,24 @@ describe("事实区的 IP", () => {
     });
     renderDetail();
 
-    fireEvent.click(screen.getByRole("button", { name: "复制 IP" }));
+    const button = () => screen.getByRole("button", { name: "复制 IP" });
+    expect(button().dataset.state).toBe("idle");
+
+    fireEvent.click(button());
     await act(async () => {});
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("45.76.20.100"); // secret-scan:allow 测试夹具
-    expect(
-      screen.getByRole("button", { name: "复制 IP" }).textContent,
-    ).toBe("已复制");
+    expect(button().dataset.state).toBe("copied");
+    // 反馈在悬停提示里，图标按钮本身不带文字。
+    expect(button().getAttribute("title")).toBe("已复制");
 
     act(() => {
       vi.advanceTimersByTime(1500);
     });
-    expect(
-      screen.getByRole("button", { name: "复制 IP" }).textContent,
-    ).toBe("复制");
+    expect(button().dataset.state).toBe("idle");
+    expect(button().getAttribute("title")).toBe("复制 IP");
   });
 
-  it("复制失败显示「复制失败」，同样 1.5 秒还原", async () => {
+  it("复制失败留下复制图标并转「失败」，同样 1.5 秒还原", async () => {
     vi.useFakeTimers();
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -1151,18 +1157,16 @@ describe("事实区的 IP", () => {
     });
     renderDetail();
 
-    fireEvent.click(screen.getByRole("button", { name: "复制 IP" }));
+    const button = () => screen.getByRole("button", { name: "复制 IP" });
+    fireEvent.click(button());
     await act(async () => {});
-    expect(
-      screen.getByRole("button", { name: "复制 IP" }).textContent,
-    ).toBe("复制失败");
+    expect(button().dataset.state).toBe("failed");
+    expect(button().getAttribute("title")).toBe("复制失败");
 
     act(() => {
       vi.advanceTimersByTime(1500);
     });
-    expect(
-      screen.getByRole("button", { name: "复制 IP" }).textContent,
-    ).toBe("复制");
+    expect(button().dataset.state).toBe("idle");
   });
 });
 
@@ -1207,8 +1211,8 @@ describe("IP 复制在途时切服务器", () => {
     await act(async () => {});
 
     expect(
-      screen.getByRole("button", { name: "复制 IP" }).textContent,
-    ).toBe("复制");
+      screen.getByRole("button", { name: "复制 IP" }).dataset.state,
+    ).toBe("idle");
   });
 });
 

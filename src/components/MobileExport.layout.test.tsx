@@ -50,6 +50,18 @@ describe("在其它设备上使用：中间页版式", () => {
     expectDecls(".mobile-export__topbar", "padding: 0 28px");
   });
 
+  it("归属句上方一条分割线，与上面的内容分开", () => {
+    expectDecls(
+      ".mobile-export__attribution",
+      "border-top: 1px solid var(--hair)",
+      "padding-top: 16px",
+    );
+  });
+
+  it("复制链接只在自己上方留 4：上面已有侧栏间距与标题的兄弟外边距", () => {
+    expectDecls(".mobile-export__actions", "margin-top: 4px");
+  });
+
   it("页头：标题 22/600，返回与问 AI 分居两端", () => {
     expectDecls(
       ".mobile-export__topbar",
@@ -66,7 +78,8 @@ describe("在其它设备上使用：中间页版式", () => {
       "grid-template-columns: minmax(168px, 200px) minmax(0, 1fr)",
     );
     expect(layout).toContain("column-gap: 28px");
-    expect(layout).toContain("align-items: start");
+    // 两栏等高居中：右栏比左栏矮时别吊在顶上。
+    expect(layout).toContain("align-items: center");
     expect(layout).not.toContain("flex");
 
     const apps = rule(".mobile-export__apps");
@@ -195,6 +208,9 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(list).toContain("flex-direction: row");
     expect(list).toContain("flex-wrap: wrap");
     expect(list).toContain("gap: 8px");
+    // chip 行下面一条线，把它和下面的详情分开。
+    expect(list).toContain("border-bottom: 1px solid var(--hair)");
+    expect(list).toContain("padding-bottom: 16px");
     // 可换行，不做横向滚动（滚动条会让人看不出还有更多）。
     expect(list).not.toContain("overflow-x");
     expect(list).toContain(".mobile-export__app-meta {");
@@ -214,6 +230,9 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(panel).toContain("text-align: center");
     expect(panel).toContain("justify-content: center");
     expect(panel).toContain("+ .mobile-export__security {");
+    // 复制链接与码共一条中轴：两侧等宽 1fr 把它挤到正中，右边那组排第三列不参与居中。
+    expect(panel).toContain("grid-template-columns: 1fr auto 1fr");
+    expect(panel).toContain(".mobile-export__action-beside {");
 
     // 旧的 725 / 699 两列网格、419 单列回退与视口版导入竖排都不存在。
     // 只看导出页段落：其它区块允许有自己的容器查询（如设置页 419）。

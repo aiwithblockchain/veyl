@@ -74,6 +74,8 @@
   --btn-primary-hover: #24262E;
   --scroll-thumb: rgba(20, 22, 28, 0.14);
   --scroll-thumb-hover: rgba(20, 22, 28, 0.24);
+  /* 纵向滚动条实占宽度：滚动区要靠它给内容补宽，改动这里会牵动舞台版心。 */
+  --scrollbar-w: 10px;
 
   --shadow-card: 0 1px 0 rgba(20, 22, 28, 0.03), 0 8px 24px rgba(20, 22, 28, 0.05);
   --shadow-float: 0 18px 48px rgba(20, 22, 28, 0.14),
@@ -196,8 +198,8 @@ pre {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: var(--scrollbar-w);
+  height: var(--scrollbar-w);
 }
 
 ::-webkit-scrollbar-thumb {
@@ -5058,6 +5060,25 @@ body[data-resizing] {
   color: var(--ink);
 }
 
+/* 复制只用图标（MyServerDetail 的 IP）：做成 26×26 方按钮，图标即状态 ——
+   成功换成勾，失败留在复制图标上转红；描边跟着走，不再靠文案换行。 */
+.copy-btn--icon {
+  justify-content: center;
+  gap: 0;
+  width: 26px;
+  padding: 0;
+}
+
+.copy-btn--icon[data-state="copied"] {
+  border-color: currentColor;
+  color: var(--green);
+}
+
+.copy-btn--icon[data-state="failed"] {
+  border-color: currentColor;
+  color: var(--red);
+}
+
 .myservers__detail-head {
   display: flex;
   align-items: baseline;
@@ -7430,7 +7451,12 @@ details[open] > .settings-fold__summary::before {
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  overflow-y: auto;
+  /* 滚动条占 10px，随内容出现会把节点卡挤得比上方 Hero 窄一条滚动条。
+     scrollbar-gutter: stable 在 WebKit 里不为自定义滚动条留位（Chromium 会），
+     所以改用 scroll 让滚动条常驻；再向右借同宽，滚动条就落在版心外侧的留白里。
+     结果：有无滚动条、内容长短，节点卡都与 Hero 同宽。 */
+  overflow-y: scroll;
+  margin-right: calc(var(--scrollbar-w) * -1);
 }
 
 /* AI 编排区：内容为空时就是留白。 */
@@ -9089,6 +9115,14 @@ details[open] > .settings-fold__summary::before {
   font-size: 14px;
 }
 
+/* 重新生成只剩一个图标：去掉文字下划线，把点击区补成方正的一块。
+   左侧不再留内边距 —— 与上一个按钮的间距由 .mobile-export__actions 的 gap 给，
+   再叠 10px 会让图标显得离得太远；右侧留着保住点击区。它始终是这一排的最后一个。 */
+.mobile-export__rotate {
+  padding: 0 10px 0 0;
+  text-decoration: none;
+}
+
 .mobile-export__title {
   margin: 0;
   font-size: 22px;
@@ -9121,7 +9155,9 @@ details[open] > .settings-fold__summary::before {
   display: grid;
   grid-template-columns: minmax(168px, 200px) minmax(0, 1fr);
   column-gap: 28px;
-  align-items: start;
+  /* 左栏列表（6 行）通常比右栏内容高，居中让右栏别吊在顶上、下面空一片。
+     两栏都参与居中，但实际总是左栏定行高，所以列表不会移动。 */
+  align-items: center;
   margin-top: 28px;
 }
 
@@ -9369,6 +9405,9 @@ details[open] > .settings-fold__summary::before {
 
 .mobile-export__attribution {
   margin: 32px 0 0;
+  /* 与上面的内容分家：一条细线 + 16px，别让归属句像正文的一部分。 */
+  padding-top: 16px;
+  border-top: 1px solid var(--hair);
   font-size: 12px;
   line-height: 1.5;
   color: var(--ink-3);
@@ -9447,7 +9486,15 @@ details[open] > .settings-fold__summary::before {
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin-top: 12px;
+  /* 上面还有侧栏的 8px 间距与标题的 8px 兄弟外边距，这里再给 12 就离标题太远。 */
+  margin-top: 4px;
+}
+
+/* 这两个分组只在窄版里当盒子用；常态用 contents 让按钮直接参与这一排的 flex，
+   宽版（两栏）的版式与分组前完全一致。 */
+.mobile-export__action-main,
+.mobile-export__action-beside {
+  display: contents;
 }
 
 .mobile-export__confirm {
@@ -9517,6 +9564,9 @@ details[open] > .settings-fold__summary::before {
     overflow: visible;
     border: 0;
     border-radius: 0;
+    /* chip 行下面加一条线，把它和下面的客户端详情分开。 */
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--hair);
   }
 
   .mobile-export__app-row {
@@ -9561,11 +9611,33 @@ details[open] > .settings-fold__summary::before {
     text-align: center;
   }
 
-  /* 这三个是 flex 行：光有 text-align 摆不动按钮，要 justify。 */
+  /* 这两个是 flex 行：光有 text-align 摆不动按钮，要 justify。 */
   .mobile-export__import:not(.mobile-export__import--link) .mobile-export__step-title,
-  .mobile-export__import:not(.mobile-export__import--link) .mobile-export__actions,
   .mobile-export__import:not(.mobile-export__import--link) .mobile-export__confirm-actions {
     justify-content: center;
+  }
+
+  /* 复制链接与二维码共一条竖直中轴：两侧各一个等宽 1fr 把它挤到正中，右边那组
+     挂在第三列、不参与居中。右侧太宽时两个 1fr 会被撑得不相等，中轴随之略移 ——
+     有意这样退化：宁可略微偏一点，也不让它溢出面板。 */
+  .mobile-export__import:not(.mobile-export__import--link) .mobile-export__actions {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+  }
+
+  .mobile-export__action-main {
+    display: block;
+    grid-column: 2;
+    justify-self: center;
+  }
+
+  .mobile-export__action-beside {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    grid-column: 3;
+    justify-self: start;
   }
 
   .mobile-export__side {

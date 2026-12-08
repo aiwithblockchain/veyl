@@ -10,6 +10,7 @@ import type {
 } from "../agent/bridge";
 import { isServerNodeReady } from "../myservers/labels";
 import { copyText } from "../ui/clipboard";
+import { IconRefresh } from "./icons";
 import { useT, useLanguage } from "../i18n";
 import type { MessageKey } from "../i18n";
 
@@ -572,30 +573,36 @@ export function MobileExport({
             <p className="mobile-export__step-note">{opts.note}</p>
           ) : null}
           <div className="mobile-export__actions">
-            <button
-              type="button"
-              className="btn btn--primary"
-              onClick={() => void copy(entry.url)}
-            >
-              <span role="status">
-                {copyState === "ok"
-                  ? tr("chat.copy.copied")
-                  : copyState === "fail"
-                    ? tr("chat.copy.failed")
-                    : tr("topup.copyLink")}
-              </span>
-            </button>
-            {opts.extraActions}
-            {confirming ? null : (
+            <div className="mobile-export__action-main">
               <button
-                ref={rotateLinkRef}
                 type="button"
-                className="btn btn--link"
-                onClick={startRotate}
+                className="btn btn--primary"
+                onClick={() => void copy(entry.url)}
               >
-                {tr("mobile.regenerate")}
+                <span role="status">
+                  {copyState === "ok"
+                    ? tr("chat.copy.copied")
+                    : copyState === "fail"
+                      ? tr("chat.copy.failed")
+                      : tr("topup.copyLink")}
+                </span>
               </button>
-            )}
+            </div>
+            <div className="mobile-export__action-beside">
+              {opts.extraActions}
+              {confirming ? null : (
+                <button
+                  ref={rotateLinkRef}
+                  type="button"
+                  className="btn btn--link mobile-export__rotate"
+                  aria-label={tr("mobile.regenerate")}
+                  title={tr("mobile.regenerate")}
+                  onClick={startRotate}
+                >
+                  <IconRefresh size={16} />
+                </button>
+              )}
+            </div>
           </div>
           {confirming ? (
             <div className="mobile-export__confirm">

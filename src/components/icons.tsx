@@ -143,3 +143,25 @@ export function IconPhone({ size = 16, className }: IconProps) {
     </>,
   );
 }
+
+/** 重新生成：缺口的圆 + 箭头，与左栏「同步」用同一套画法。 */
+export function IconRefresh({ size = 16, className }: IconProps) {
+  return base(size, className, <path d="M13 8a5 5 0 1 1-1.46-3.54M13 3v3.2H9.8" />);
+}
+
+/** 复制：两张叠放的纸，上面那张只留顶边与左边。 */
+export function IconCopy({ size = 14, className }: IconProps) {
+  return base(
+    size,
+    className,
+    <>
+      <rect x="5.6" y="5.6" width="8.4" height="8.4" rx="1.4" />
+      <path d="M11 2.6H4.2a1.6 1.6 0 0 0-1.6 1.6v6.8" />
+    </>,
+  );
+}
+
+/** 复制成功：勾。与复制图标同尺寸，替换时按钮不跳。 */
+export function IconCheck({ size = 14, className }: IconProps) {
+  return base(size, className, <path d="M3.6 8.6l3 3L12.4 4.6" />);
+}
