@@ -114,7 +114,8 @@ bash scripts/build-libbox.sh
 
 ## 扩展启动链路（openTun）
 
-- 配置：App Group 容器下 `veyl/config.json`，信封
+- 配置：App Group 容器下 `Library/veyl/config.json`（1.0.4 及更早为组根
+  `veyl/config.json`，App 写入或扩展读取时自动迁移），信封
   `{"schemaVersion":1,"profileId":"…","writtenAt":"ISO8601","config":{…}}`。
   TUN 入站由主 App 装配，扩展不改 inbound。
 - 启动参数：`providerConfiguration` 只放 `{profileId, schemaVersion}`；
@@ -135,9 +136,22 @@ bash scripts/seed-appgroup-config.sh --udid booted \
 ```
 
 模拟器没有真实 utun，扩展无法进入 `ready`，只能验证编译与启动前逻辑。
-真机验证：用 Xcode 装 App 与扩展 → 通过 Xcode 的 Devices 窗口把
-`veyl/config.json` 放进 App Group 容器 → 启动 VPN → 看 Console `[veyl]` 日志与
-`veyl/tunnel-status.json`。
+真机验证按这个顺序：装 App 与扩展 → 在 App 里连接一次（`tunnelStart` /
+`tunnelStage` 会建好 `Library/veyl` 并写出信封）→ 关掉 VPN → 用 devicectl
+覆盖成要测的配置：
+
+```bash
+xcrun devicectl device copy to --device <udid> \
+  --domain-type appGroupDataContainer \
+  --domain-identifier group.xyz.dessage.veyl \
+  --source ./config.json \
+  --destination Library/veyl/config.json
+```
+
+覆盖后从系统设置里开启 VPN，不要从 App 里连接——从 App 连接会先经
+`writeConfigEnvelope` 把信封重写成 App 自己的配置。信封里的 `profileId`
+必须与当前 profile 一致，否则扩展报 `PROFILE_MISMATCH`。
+之后看 Console `[veyl]` 日志与 `veyl/tunnel-status.json`。
 
 ## 本地构建（模拟器）
 

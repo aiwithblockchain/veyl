@@ -57,8 +57,8 @@ if [ -z "$GROUP_DIR" ]; then
   exit 3
 fi
 
-mkdir -p "$GROUP_DIR/veyl"
-python3 -I - "$PROFILE" "$PROFILE_ID" "$GROUP_DIR/veyl/config.json" <<'PY'
+mkdir -p "$GROUP_DIR/Library/veyl"
+python3 -I - "$PROFILE" "$PROFILE_ID" "$GROUP_DIR/Library/veyl/config.json" <<'PY'
 import json, sys
 from datetime import datetime, timezone
 
@@ -76,4 +76,4 @@ with open(out_path, "w") as f:
 print(out_path)
 PY
 
-echo "==> wrote $GROUP_DIR/veyl/config.json"
+echo "==> wrote $GROUP_DIR/Library/veyl/config.json"

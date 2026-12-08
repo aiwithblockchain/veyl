@@ -118,7 +118,7 @@ type Profile = {
 - 状态：`idle → connecting → connected → disconnecting → idle`，失败进 `failed`；`connecting` 可带子状态 `requesting_permission` / `installing_profile` / `starting_service`。
 - 错误码（wire）：`unsupported` / `invalid_state` / `start_failed` / `stop_failed` / `switch_failed` / `VPN_PERMISSION_DENIED`（Android 专属：首次连接拒绝系统 VPN 授权，宿主经 bridge 透传；全大写是该组唯一例外）；命令层另映射 `NOT_READY` / `TIMEOUT` / `URLTEST_FAILED`。
 - Android：Kotlin `VpnService` + libbox AAR；系统授权 → `startForeground` 常驻通知 → libbox 启动；状态经 channel / 事件回传。进程被杀不自动重连。
-- iOS：主 App 写 `veyl/config.json` 到 App Group，`NEVPNManager` 启动扩展；扩展只做 libbox 宿主，写 `veyl/tunnel-status.json`（starting 2 秒刷新、ready 30 秒心跳、原子写）。就绪是**双层**：`NEVPNStatus = connected` 且扩展 `ready`；状态文件还要属于当前 profile 且足够新。
+- iOS：主 App 写 `Library/veyl/config.json` 到 App Group（1.0.4 及更早写在组根 `veyl/config.json`，App 写入或扩展读取时自动迁移到新位置），`NEVPNManager` 启动扩展；扩展只做 libbox 宿主，写 `veyl/tunnel-status.json`（starting 2 秒刷新、ready 30 秒心跳、原子写）。就绪是**双层**：`NEVPNStatus = connected` 且扩展 `ready`；状态文件还要属于当前 profile 且足够新。
 - 同步成功后**暂存配置**：刷新的是当前活动配置时，用最新 body 重新装配（流量范围 + 选中节点）并交宿主持久化，当前未连接也照做；运行中的隧道与运行配置不动，暂存失败静默，不影响同步结果。
 - 暂存是给系统侧恢复用的：Android always-on 会在系统侧重新拉起服务，iOS 在扩展进程被系统重启时会重读 App Group 的信封（扩展重启后它是唯一配置来源）；以前落盘的只是手动连接那一刻的配置，服务端改了分流规则后恢复仍用旧规则（Apple 域名 502 的根因之一）。
 - 只在同步成功后暂存；应用启动时不按 `profileId` / `last_synced_at` 校验后再重新装配。

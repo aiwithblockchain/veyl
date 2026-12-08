@@ -345,7 +345,7 @@ IDLE
 | 配置元数据 | App 沙盒 `Library/Application Support/veyl/profiles.json` | Data Protection `completeUntilFirstUserAuthentication`；排除 iCloud 备份 |
 | 原始配置 | 沙盒 `Library/Application Support/veyl/profiles/<id>/profile.json` | 含节点凭据，仅 App 可读；同上保护与备份排除 |
 | 偏好（`selected_node` / `traffic_scope`） | 随配置元数据存 `profiles.json` | 未连接时也要能显示用户选过的节点与分流 |
-| 扩展交接配置 | App Group `veyl/config.json` | 原子写；`completeUntilFirstUserAuthentication`，供扩展在锁屏后读取；排除备份 |
+| 扩展交接配置 | App Group `Library/veyl/config.json`（1.0.4 及更早为组根 `veyl/config.json`，App 写入或扩展读取时自动迁移） | 原子写；`completeUntilFirstUserAuthentication`，供扩展在锁屏后读取；排除备份 |
 | 订阅链接 | Keychain（service = `xyz.dessage.veyl`，account = profile id） | 默认 access group，不申请 `keychain-access-groups`；`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`；不进 App Group |
 | 日志 | 沙盒 `Library/Logs/veyl/` + App Group `veyl/logs/` | 轮转、打码；扩展日志写 App Group 供主 App 读取 |
 

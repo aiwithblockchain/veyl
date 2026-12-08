@@ -22,7 +22,10 @@ private func isTunnelAuthorizationError(_ error: Error) -> Bool {
 
 private let appGroupIdentifier = "group.xyz.dessage.veyl"
 private let tunnelBundleIdentifier = "xyz.dessage.veyl.tunnel"
-private let configRelativePath = "veyl/config.json"
+// 与 ios/tunnel/SharedConstants.swift 镜像：插件是独立 SPM 模块，编不到那份文件。
+private let configRelativePath = "Library/veyl/config.json"
+/// 1.0.4 及更早的信封位置；写入前先搬到新路径，避免扩展读到两份。
+private let legacyConfigRelativePath = "veyl/config.json"
 private let statusRelativePath = "veyl/tunnel-status.json"
 private let speedsRelativePath = "veyl/speeds.json"
 private let configSchemaVersion = 1
@@ -824,6 +827,31 @@ class VeylTunnelPlugin: Plugin {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
   }
 
+  /// 信封位置。与扩展侧 TunnelStorage.configFileURL 同一套规则：新路径没有文件、
+  /// 旧路径有时，先把旧信封搬到新路径再返回，保证升级后 always-on 恢复仍读到它。
+  private func configFileURL(in group: URL) -> URL {
+    let current = group.appendingPathComponent(configRelativePath)
+    let legacy = group.appendingPathComponent(legacyConfigRelativePath)
+    let fileManager = FileManager.default
+    if fileManager.fileExists(atPath: current.path) {
+      return current
+    }
+    guard fileManager.fileExists(atPath: legacy.path) else {
+      return current
+    }
+    do {
+      try fileManager.createDirectory(
+        at: current.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+      )
+      try fileManager.moveItem(at: legacy, to: current)
+    } catch {
+      // 并发下扩展可能刚把旧文件复制走并删除，这时旧路径已不存在，改看新路径。
+      return fileManager.fileExists(atPath: current.path) ? current : legacy
+    }
+    return current
+  }
+
   private func writeConfigEnvelope(profileId: String, config: Any) throws {
     guard let group = appGroupURL else {
       throw NSError(
@@ -832,8 +860,11 @@ class VeylTunnelPlugin: Plugin {
         userInfo: [NSLocalizedDescriptionKey: "App Group unavailable"]
       )
     }
-    let directory = group.appendingPathComponent("veyl", isDirectory: true)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = configFileURL(in: group)
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
     let envelope: [String: Any] = [
       "schemaVersion": configSchemaVersion,
       "profileId": profileId,
@@ -841,7 +872,6 @@ class VeylTunnelPlugin: Plugin {
       "config": config,
     ]
     let data = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])
-    let url = group.appendingPathComponent(configRelativePath)
     try data.write(to: url, options: .atomic)
     try? FileManager.default.setAttributes(
       [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],

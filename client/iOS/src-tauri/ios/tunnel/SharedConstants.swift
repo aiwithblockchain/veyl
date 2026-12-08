@@ -8,7 +8,11 @@ enum SharedConstants {
 
     static let errorDomain = "xyz.dessage.veyl.tunnel"
 
-    static let configRelativePath = "veyl/config.json"
+    // 信封放在 Library 下：App Group 根目录不在 devicectl 的容器访问白名单里，
+    // 放根目录没法做验收核对。status/speeds/logs 仍留在根目录。
+    static let configRelativePath = "Library/veyl/config.json"
+    /// 1.0.4 及更早的信封位置；读取时迁移到 configRelativePath，迁移后删除旧文件。
+    static let legacyConfigRelativePath = "veyl/config.json"
     static let statusRelativePath = "veyl/tunnel-status.json"
     static let speedsRelativePath = "veyl/speeds.json"
     static let logsRelativePath = "veyl/logs"

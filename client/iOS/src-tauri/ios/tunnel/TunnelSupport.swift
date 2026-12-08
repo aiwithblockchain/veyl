@@ -23,6 +23,37 @@ enum TunnelStorage {
         containerURL?.appendingPathComponent(path)
     }
 
+    /// 信封的唯一入口。新路径没有文件、旧路径有时，把旧信封搬到新路径，
+    /// 保证 1.0.4 升级上来的机器仍能恢复连接。
+    static func configFileURL() -> URL? {
+        guard let current = url(forRelativePath: SharedConstants.configRelativePath) else {
+            return nil
+        }
+        let fileManager = FileManager.default
+        if fileManager.fileExists(atPath: current.path) {
+            return current
+        }
+        guard
+            let legacy = url(forRelativePath: SharedConstants.legacyConfigRelativePath),
+            fileManager.fileExists(atPath: legacy.path)
+        else {
+            return current
+        }
+        do {
+            try fileManager.createDirectory(
+                at: current.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            // 同卷 rename 是原子的：中途被杀不会留半份文件，保护级别随 inode 保留。
+            try fileManager.moveItem(at: legacy, to: current)
+            ExtensionLogger.shared.log("config migrated to Library")
+        } catch {
+            // 并发下 App 可能刚把旧文件搬走，这时旧路径已不存在，改看新路径。
+            return fileManager.fileExists(atPath: current.path) ? current : legacy
+        }
+        return current
+    }
+
     static func protectFile(at url: URL) {
         try? FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
@@ -42,7 +73,7 @@ struct TunnelConfigEnvelope {
     let nodeTags: [String]
 
     static func load(expectedProfileID: String) throws -> TunnelConfigEnvelope {
-        guard let url = TunnelStorage.url(forRelativePath: SharedConstants.configRelativePath) else {
+        guard let url = TunnelStorage.configFileURL() else {
             throw TunnelFailure(.configMissing, message: "App Group container unavailable")
         }
         guard let data = try? Data(contentsOf: url) else {

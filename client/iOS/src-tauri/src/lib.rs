@@ -28,7 +28,8 @@ pub mod tunnel;
 
 /// iOS 上 Tauri 的 `app_data_dir()` 是 `Library/Application Support/xyz.dessage.veyl`；
 /// 再拼 `veyl` 得到 `Library/Application Support/xyz.dessage.veyl/veyl/`。
-/// 配置与令牌在主 App 沙盒；扩展只读 App Group `group.xyz.dessage.veyl` 的 `veyl/config.json`。
+/// 配置与令牌在主 App 沙盒；扩展只读 App Group `group.xyz.dessage.veyl` 的 `Library/veyl/config.json`
+/// （1.0.4 及更早为组根 `veyl/config.json`，两端读取时自动迁移）。
 /// **I0 需在真机包的产物里核对一次实际路径。**
 const DATA_DIR_NAME: &str = "veyl";
 
