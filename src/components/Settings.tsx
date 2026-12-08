@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type {
   AgentBridge,
@@ -601,7 +601,7 @@ export function Settings({
   }, [proxyPort, portEditing]);
 
   // 进入编辑态：自动聚焦并全选端口号。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!portEditing) return;
     const input = portInputRef.current;
     if (!input) return;
@@ -610,7 +610,7 @@ export function Settings({
   }, [portEditing]);
 
   // 保存成功 / 取消 / Esc 退出编辑后，焦点回到「编辑」，键盘用户不用从头 Tab。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (portEditing || !returnPortFocusRef.current) return;
     returnPortFocusRef.current = false;
     portEditButtonRef.current?.focus();
@@ -985,7 +985,7 @@ export function Settings({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, closeSettings, resetPhase, closeReset, portEditing, cancelProxyPortEdit, trapPaused]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (resetPhase === "confirm") resetCancelRef.current?.focus();
     if (resetPhase === "result") resetCloseRef.current?.focus();
     if (resetPhase === "idle" && returnFocusRef.current) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentBridge, MyServer, MyServerState } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
 import { ServerProgress } from "./ServerProgress";
@@ -189,7 +189,7 @@ export function MyServerDetail({
     ipCopyTimer.current = window.setTimeout(() => setIpCopy("idle"), 1500);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (renaming) {
       nameInputRef.current?.focus();
       nameInputRef.current?.select();
@@ -381,7 +381,7 @@ export function MyServerDetail({
   };
 
   // 结果出来后把焦点送回入口（与轮换一致）；换服务器时由下面的复位收走。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (upgradePhase.kind === "running" || !restoreUpgradeFocus.current) return;
     restoreUpgradeFocus.current = false;
     upgradeButtonRef.current?.focus();
@@ -404,7 +404,7 @@ export function MyServerDetail({
   }, [armRotateTimer]);
 
   // 确认态：默认聚焦「取消」，Esc 取消，8 秒无交互自动收回（块内交互续时）。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (rotatePhase !== "confirming") return;
     rotateCancelRef.current?.focus();
     armRotateTimer();
@@ -426,7 +426,7 @@ export function MyServerDetail({
   }, [rotatePhase, armRotateTimer]);
 
   // 确认块卸载后把焦点送回入口；超时收回不动焦点（用户可能已经在别处操作）。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (rotatePhase === "confirming" || !restoreRotateFocus.current) return;
     restoreRotateFocus.current = false;
     rotateButtonRef.current?.focus();

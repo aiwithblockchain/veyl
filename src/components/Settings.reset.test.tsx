@@ -201,10 +201,8 @@ describe("设置 → 遇到问题 → 修复网络", () => {
       "btn--danger-ghost",
     );
 
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        within(dialog).getByRole("button", { name: "取消" }),
-      ),
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "取消" }),
     );
   });
 
@@ -280,7 +278,7 @@ describe("设置 → 遇到问题 → 修复网络", () => {
       ).toBeNull(),
     );
     expect(screen.getByText("上次重置：刚刚 · 8 项全部完成")).toBeTruthy();
-    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(document.activeElement).toBe(trigger);
   });
 
   it("关键步骤失败时给出下一步和手动清理路由，跳过的行显示未执行", async () => {

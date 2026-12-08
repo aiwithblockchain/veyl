@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentBridge, CoreInfo, CoreUpdateCandidate } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
 import { formatByteSize } from "../format";
@@ -723,7 +723,7 @@ export function RuntimeUpgradeRow({
   const actionsRef = useRef<HTMLDivElement>(null);
 
   // 点击后按钮会随状态换掉；焦点掉到 body 时接回新出现的第一个动作。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof document === "undefined") return;
     if (document.activeElement !== document.body) return;
     actionsRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
