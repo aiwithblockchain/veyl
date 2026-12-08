@@ -1,0 +1,167 @@
+# 全量测试「偶发失败」排查：焦点断言一族
+
+> 日期：2026-12-08
+> 状态：**待确认**。已定位一族问题、改了 4 处、撤销 1 处误改；根治方案需要拍板（见文末「待确认」）。
+> 复现命令在文末，可直接跑。
+
+---
+
+## 1. 结论摘要
+
+全量 `vitest run` 偶尔挂一两条、重跑就绿的现象，**绝大多数是同一族问题**：
+
+> **焦点是在被动 `useEffect` 里落的，而用例在「DOM 已更新」之后就同步断言焦点。**
+
+落焦点的时机不由用例掌握（React 把被动 effect 排在提交之后的另一个任务里），于是同一个用例时绿时红。
+
+三条事实：
+
+| | 结论 |
+|---|---|
+| 家族可复现吗 | **可以**。CPU 过度订阅下 40 轮摇出 2–3 次（见 §2） |
+| 个别成员稀有吗 | **极稀有**。`App.shell.test.tsx` 那条 **130 余轮全量**一次没撞上 |
+| 是测试问题还是产品问题 | **两者都沾**。见 §4 —— 中间存在一段「DOM 已更新、焦点尚未落」的可观测窗口 |
+
+---
+
+## 2. 观察到的失败样本
+
+除最后一条外，**全部都不是超时**（几十到一百多毫秒就失败），说明是断言当场不成立，不是「等不够」。
+
+| 文件 | 用例 | 耗时 | 出现条件 |
+|---|---|---|---|
+| `components/MyServerTopUp.test.tsx` | 打开收银台：面板不关，档位整块换成等待块 | — | 加压 10 轮 **2 次** |
+| `components/BillingLedgerTable.test.tsx` | 显示更多每次 +100，焦点落到新出现的第一行 | 164ms | 过度订阅 40 轮 1 次 |
+| `components/AccountSurface.test.tsx` | 充值成功打开收银台：面板留着就地等待，主按钮让位 | 98ms | 同上 |
+| `components/AccountSurface.test.tsx` | 有邀请奖励时摘要多一段「邀请奖励」… | 70ms | 同上 |
+| `components/MyServerWizard.test.tsx` | 只有 6 天费用：不下单，先弹确认层… | 62 / 68ms | 同上（2 次） |
+| `App.shell.test.tsx` | 余额不足弹层按 Esc 只关弹层…焦点回到创建 | 47ms | **未加压**的自然跑 1 次（130 余轮仅此 1 次） |
+| `App.settings.test.tsx` | 手动添加落到当前配置，主界面节点数随之变化 | **1040ms** | 只在 CPU 被榨干时；**属另一类，见 §5** |
+
+---
+
+## 3. 两个已定性的机制
+
+### 3.1 MyServerTopUp：等的是回调，焦点在 effect 里
+
+```tsx
+// 产品代码
+setCheckout({ … });      // 触发重渲染
+closeInvitePrompt();
+onCheckoutOpened();      // ← 同步回调
+```
+```tsx
+// 用例等的是回调
+await waitFor(() => expect(onCheckoutOpened).toHaveBeenCalledTimes(1));
+…
+expect(document.activeElement).toBe(wait);   // ← 此刻 effect 可能还没跑
+```
+落焦点在 `useEffect(() => { if (waiting) waitingRef.current?.focus(); }, [waiting])`。
+加压下 10 轮挂 2 轮，失败时 `activeElement` 是 **`<body>`**。
+
+### 3.2 BillingLedgerTable：DOM 已经更新，焦点还没落
+
+失败现场（过度订阅下）：
+```
+351| fireEvent.click(screen.getByRole("button", { name: "显示更多" }));
+352| expect(rows()).toHaveLength(140);          ← 过了：140 行已经渲染
+353| expect(document.activeElement?.getAttribute("data-entry-id")).toBe("e41");
+     received: null                             ← 焦点还没落上去
+```
+
+```tsx
+// 产品代码：焦点在被动 effect 里
+useEffect(() => {
+  const id = pendingFocusRef.current;
+  if (!id) return;
+  pendingFocusRef.current = null;
+  bodyRef.current?.querySelector(`tr[data-entry-id="${id}"]`)?.focus();
+}, [visible]);
+```
+
+---
+
+## 4. 一个反直觉的发现（建议重点看）
+
+排查中我们一直用一个前提来判断哪些用例「安全」：
+
+> `fireEvent` 被 `act` 包着，React 会在 act 结束时同步冲刷被动 effect，所以 `fireEvent` 之后同步断言是安全的。
+
+**§3.2 的现场推翻了它** —— 那是 `fireEvent.click`，DOM 也确实更新了（140 行数得出来），但 effect 里的 `focus()` 还没执行。
+
+也就是说，产品里存在一段**可观测的中间态：界面已经更新、焦点还没跟上**。这不只是测试脆弱性问题：
+
+- 测试侧的表现就是本次这一族的偶发失败；
+- 用户侧的表现是**焦点晚一帧到位**。对读屏用户，「点了按钮 → 新内容出现 → 焦点还在原地」这一帧是能被察觉的。
+
+产品代码里目前**没有任何 `useLayoutEffect`**，焦点一律走被动 `useEffect`。
+
+---
+
+## 5. 另一类：App.settings 那条不是同族
+
+```
+× 手动添加落到当前配置，主界面节点数随之变化   1040ms
+  TestingLibraryElementError: Unable to find role="button" and name "添加节点"
+```
+
+**1040ms 就是 `findByRole` 默认 1000ms 超时到点**，属于「等不够」，不是「断早了」。它只在 CPU 被榨干（我们额外塞满核心）时出现；真实环境点一下标签页几毫秒就更新完，1000ms 绰绰有余。**建议不动** —— 给它单独加超时只会掩盖「真的变慢了」。
+
+---
+
+## 6. 已做的改动（**均未提交**）
+
+```
+ M src/components/MyServerTopUp.test.tsx          ← 焦点断言包 waitFor（§3.1 那条）
+ M src/components/MyServerDetail.test.tsx         ← :899 包 waitFor；:1005 撤销误改
+ M src/components/HelperPermissionDialog.test.tsx ← 包 waitFor + 更正注释理由
+ M src/App.aiOptional.test.tsx                    ← 同上（同一个对话框）
+ M src/App.shell.test.tsx                         ← ⚠️ 临时探针，**不要提交**
+```
+
+两条说明：
+
+- **`:1005` 是撤销，不是新改**。那处聚焦其实是在 `catch` 里**同步**调用的（`MyServerDetail.tsx:247`），等 `readOnly === false` 成立时它早就落好了；包 `waitFor` 既无必要，又把「失败后必须立刻送回焦点」偷偷放宽成「1 秒内」，属修过头。
+- `HelperPermissionDialog` / `App.aiOptional` 的注释里原先写了「与 findByRole 的轮询赛跑」这个机制 —— **该机制已被我们自己的实验证伪**（把 `osPlatform` 拖到 30ms 宏任务，旧写法照样通过），注释已改成事实陈述。
+
+另：`bbfec23a` 提交里已经进了其中两处改动（作者 hopwesley），那条提交信息里还留着那句被证伪的机制说法。
+
+---
+
+## 7. 待确认（需要拍板）
+
+**① 根治方案选哪个**
+
+| | 做法 | 代价 | 效果 |
+|---|---|---|---|
+| **A. 测试侧** | 这类断言统一改成仓库既有的 `await waitFor(...)` 惯例 | 改多个测试文件 | 覆盖已发现的这些；将来新写的同步断言还会再犯 |
+| **B. 产品侧** | 把聚焦从 `useEffect` 换成 `useLayoutEffect` | 全仓聚焦写法，属产品决定 | 焦点**跟提交一起落**，§4 那段中间态消失，整个家族根治；对读屏用户也更正确 |
+
+我们倾向 **B**，但它动的是全仓的聚焦写法，需要你确认。
+
+**② `App.shell.test.tsx` 那个临时探针留不留**
+
+那条用例 130 轮没复现，探针改成「正常跑不写、只在落空时记一行 `/tmp/flake-probe.log`」。留着，下次自然出现时能一眼定性；但它**不该进提交**。
+
+**③ `App.settings` 那条（§5）要不要处理** —— 我们建议不动。
+
+---
+
+## 附：复现命令
+
+过度订阅（10 核机器上开 20 个 worker），家族成员约 40 轮出 2–3 次：
+
+```bash
+for i in $(seq 1 40); do
+  npx vitest run --maxWorkers=20 > /tmp/run-$i.log 2>&1
+  grep -E "^\s+×" /tmp/run-$i.log
+done
+```
+
+给 CPU 加压（会先撞上 `App.settings` 那条超时，属另一类）：
+
+```bash
+yes > /dev/null & yes > /dev/null & yes > /dev/null &
+for i in $(seq 1 10); do npx vitest run > /tmp/run-$i.log 2>&1; done
+kill %1 %2 %3
+```
