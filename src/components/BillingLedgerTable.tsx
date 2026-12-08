@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type {
   AgentBridge,
   BillingEntryKind,
@@ -232,7 +232,7 @@ function BillingLedgerBody({
   /** 「显示更多」之后要聚焦的第一条新行；渲染完成再取节点。 */
   const pendingFocusRef = useRef<string | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const id = pendingFocusRef.current;
     if (!id) return;
     pendingFocusRef.current = null;

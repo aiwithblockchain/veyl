@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MyServerTopup, MyServerWallet } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
 import { errorText } from "../i18n/errorText";
@@ -109,7 +109,7 @@ export function MyServerTopUp({
     balanceCents > checkout.baselineCents;
   const waiting = checkout !== null && !paid;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (customOpen) customInputRef.current?.focus();
   }, [customOpen]);
 
@@ -117,15 +117,15 @@ export function MyServerTopUp({
     openRef.current = open;
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (waiting) waitingRef.current?.focus();
   }, [waiting]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (paid) paidRef.current?.focus();
   }, [paid]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (returnToGrid && checkout === null) {
       gridRef.current?.focus();
       setReturnToGrid(false);
