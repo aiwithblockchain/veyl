@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { ConfigConnectMode, ConfigRouteMode } from "../agent/protocol";
 import { modeScopePrompt } from "../ai/advancedPrompts";
@@ -234,7 +234,7 @@ export function StageQuickToggles({
   }, [openLayer]);
 
   // 确认条：焦点先落在取消；Esc 取消（助手面板内先归助手），点条外取消。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!pending) return;
     cancelRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {

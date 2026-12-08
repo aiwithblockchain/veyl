@@ -1189,7 +1189,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       ),
     ).toBeTruthy();
     const cancel = within(page).getByRole("button", { name: "取消" });
-    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(document.activeElement).toBe(cancel);
     const confirm = within(page).getByRole("button", { name: "重新生成" });
     expect(confirm.className).toContain("btn--danger-ghost");
 

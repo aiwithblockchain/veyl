@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type {
   AgentBridge,
@@ -218,7 +218,7 @@ export function MobileExport({
   }, [clientQr]);
 
   // 进入页面把焦点放到标题：左栏那一行还在，读屏用户需要知道中间换了一页。
-  useEffect(() => {
+  useLayoutEffect(() => {
     titleRef.current?.focus();
   }, []);
 
@@ -247,7 +247,7 @@ export function MobileExport({
     void load();
   }, [load]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (confirming) {
       wasConfirmingRef.current = true;
       cancelRef.current?.focus();

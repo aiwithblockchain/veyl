@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type {
   AgentEvent,
@@ -1703,7 +1703,7 @@ export default function App() {
   };
 
   // tab 和浮层是互斥渲染：关闭后 tab 在本次 commit 才挂载，所以在这里补焦点。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!returnFocusToTabRef.current) return;
     returnFocusToTabRef.current = false;
     assistantTabRef.current?.focus();

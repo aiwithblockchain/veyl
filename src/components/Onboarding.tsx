@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   AgentBridge,
   LlmProtocol,
@@ -76,7 +76,7 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
     void bridge.getDeepSeekKey().catch(() => {});
   }, [bridge]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!customOpen && focusKeyOnReturn.current) {
       focusKeyOnReturn.current = false;
       keyInputRef.current?.focus();
