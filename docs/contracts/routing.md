@@ -269,12 +269,14 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 - `route.rules` 排在「内网直连 → 控制通道直连」之后、「本地规则集 → `route-local`」之前，出站是 **`route-local`**；`dns.rules` 用**同一份清单**把同一组域名指向 `dns-local-1`，排在控制通道 DNS 规则之后、geosite 规则之前。**route 与 DNS 不允许写两份清单**（§6.2 同源不变量）。
 
   清单不在代码里：它是随安装包分发、与规则归档同目录的 `src-tauri/resources/rules/direct-exceptions.json`，安装时拷进 `rules/<version>/`；`rules::plan::build` 从 `InstalledRules.direct_exceptions` 读 `regions["cn"]`。生成结果与语义和 1.6.0 的常量实现一致，只是数据的住处变了。
+
+  控制面 profile 不做地区门控：它没有 `region` 概念，`request.cf.country` 记的是拉取地不是使用地；现有 profile 本来就无条件把 `geosite-cn` / `geoip-cn` 直连，例外清单按同一口径无条件生成。
 - **为什么两种模式都生成、且出站用 `route-local`**：A↔B 热切只拨 `route-local` selector、不重建配置（§4.1）。若规则只在 `direct` 生成，切到智能后运行配置里没有它，Apple 账号仍走节点、要重连才修；反向切到全局又会残留一条 `direct` 直连例外。两边都生成并写 `route-local`，selector 默认值决定去向：智能下 `direct`，全局下 `proxy`。DNS 侧不随热切变化，所以同样两种模式都写 `dns-local-1`。**全局模式下的 DNS 变化**：这条规则出站是 `route-local`→`proxy`，经节点送回，行为与改动前一致；但解析仍指向 `dns-local-1`，即清单里这些主机在 CN 的全局模式下由远程 DoH 改为本地解析。这沿用 `geosite-cn` 在 `proxy_all` 下已本地解析的既定口径（§6.2）。
 - 不依赖任何 `.srs`：本地层因规则集缺失降级（`local_downgraded`）时，这条清单规则仍然生效。
 - 按 `domain`（精确主机）匹配，不用 `domain_suffix`，避免把同域下的其它主机一并带进直连层。
 - 自定义规则（`rule_custom` / `config_rules`）尚未实现；实现后按 §3.6 应排在预置规则之前，届时才谈得上「用户把这些主机改回走 VPN」。
 
-**数据坏了会怎样**：清单文件缺失、读不动或 JSON 解析失败时，加载一律退成空清单并打 `warn`——只少一条直连例外（行为退回修复前），**不会让路由构建失败**，也不影响连接。清单不参与规则归档的 manifest 校验（它随安装包签名分发），也没有联网更新通道；更新随 App 版本发布。
+**数据坏了会怎样**：清单文件缺失、读不动或 JSON 解析失败时，加载一律退成空清单并打 `warn`——只少一条直连例外（行为退回修复前），**不会让路由构建失败**，也不影响连接。清单不参与规则归档的 manifest 校验（它随安装包签名分发），也没有联网更新通道。桌面端随 App 版本发布更新；手机与 CLI 的 profile 由控制面直接引用同一份清单生成（sing-box JSON 的 route 与 DNS 各一条、Clash / Shadowrocket 为逐主机 DOMAIN 规则），控制面重新部署后生效——客户端下次拉取 profile 时拿到新规则（PC 启动后自动刷新一次、之后每小时；手机端按各自刷新策略）。
 
 **怎么扩充**：操作路径是「改 `direct-exceptions.json` → 在下面的表格里补依据 → 随版本发布」。清单只收三类境外主机，**不能凭记忆加**：
 
@@ -786,6 +788,7 @@ applied_route_revision: number | null;  // 本次连接生成配置时的 config
 | 1 | §3.8 清单的 `regions.cn` 从 5 台扩到 10 台：新增 `amp-account.apps.apple.com`、`auth.apps.apple.com`、`buy.apps.apple.com`、`p56-buy.itunes.apple.com`、`api.apple-cloudkit.com`；原有 5 台及其顺序不变 | 数据扩充 | 用户真机实测：经节点访问 App Store 账号页被 Apple 判为异常，直连正常 |
 | 2 | §3.8「怎么扩充」由两类改为三类，新增第 3 类**经机房出口被判异常（非 502）**：它与第 1 类的验证路径相同（直连可达 vs 经节点异常），区别只在拒绝形式——不返回 502，而是页面判异常、动作被拦；时延差（每条 TCP/TLS 连接多约 0.2–0.35s、DNS 多约 0.1s）降为辅助证据，不作主判据，两路数字仍需记录 | 纳入依据新增（语义增加，故升 minor） | 用户实测与拍板 |
 | 3 | 同机对照数字（辅助证据，TLS 握手为端到端耗时，直连 vs 经自建新加坡节点）：`amp-account.apps.apple.com` 0.41s / 0.67s、`auth.apps.apple.com` 0.40s / 0.65s、`buy.apps.apple.com` 0.22s / 0.55s、`p56-buy.itunes.apple.com` 0.22s / 0.56s、`api.apple-cloudkit.com` 0.11s / 0.32s；DNS 直连本地解析 14ms、经节点远程 DoH 110ms | 实测记录 | 2026-12-08 真机 |
+| 4 | 手机与 CLI 的 profile 也引用同一份清单：控制面 sing-box JSON 在 223.5.5.5 之后、geosite/geoip 之前加 domain 直连规则，dns.rules 首位加同清单→dns-cn；Clash 与 Shadowrocket 在 RULE-SET / DOMAIN-SUFFIX,cn 之前插逐主机 DOMAIN 规则。不做地区门控，随控制面部署生效 | 覆盖手机与 CLI（PC / Android / iOS 客户端均导入该 profile） | 控制面直接 import 仓库 direct-exceptions.json，单一源 |
 
 ### 1.6.1（2026-12-08，直连例外清单改为随包数据文件）
 

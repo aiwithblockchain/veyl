@@ -2221,7 +2221,7 @@ type MobileExportData =
 - URL 的 origin 只取 `control_plane::env` 的解析结果；拼接前校验 `https://` 且 host 不以 `.workers.dev` 结尾，否则 `PRECONDITION_FAILED / insecure_profile_origin`。
 - 四种格式共用同一枚令牌；`mobile_export_rotate` 一次让四个 URL 同时失效（`/profile/ss` **返回过的节点链接**不在此列，见 §7.22）。
 - 二维码：`singbox` 为 `sing-box://import-remote-profile?url=<urlencoded url>#Veyl`；`clash` / `ss` / `shadowrocket` 均为 URL 本身；同一套 SVG 生成逻辑。
-- `shadowrocket` 返回体是 **Clash YAML**（`text/yaml; charset=utf-8`），结构与 `/profile/clash` 相同（`proxies` / `proxy-groups`），但**不带 `rule-providers`**，规则内联 `DOMAIN-SUFFIX,cn,DIRECT` / `GEOIP,CN,DIRECT` / `MATCH,Veyl`（零节点只出 `MATCH,DIRECT`）。2026-11-24 起由 Surge 风格文本改为此形态；路径、`format` 取值与前端映射不变。
+- `shadowrocket` 返回体是 **Clash YAML**（`text/yaml; charset=utf-8`），结构与 `/profile/clash` 相同（`proxies` / `proxy-groups`），但**不带 `rule-providers`**，规则最前是逐主机 `DOMAIN,<host>,DIRECT`（数量与主机取自 `direct-exceptions.json` 的 `regions.cn`；直连例外清单，`routing.md` §3.8），其后才是 `DOMAIN-SUFFIX,cn,DIRECT` / `GEOIP,CN,DIRECT` / `MATCH,Veyl`（零节点只出 `MATCH,DIRECT`）。2026-11-24 起由 Surge 风格文本改为此形态；路径、`format` 取值与前端映射不变。
 - **界面按 App 展示**：sing-box 官方 / Shadowrocket / CMFA / Hiddify 四行，格式只做内部映射（技术设计 §3.7.8 / §3.7.12）；Shadowrocket 行取 `shadowrocket`（带规则），`ss` 不外露。
 - `url` 含令牌：**UI 不得渲染为文本 / `alt` / `title`，不得进入事件、日志或 AI 上下文**；命令不落本地库、不写 `secrets.enc`。
 - 错误：`PRECONDITION_FAILED`（`insecure_profile_origin`；控制面返回 `login_required` 时归一为本命令的 `login_required`）、`RATE_LIMITED`（`retryable = true`）、`UPSTREAM_ERROR`、`TIMEOUT`、`INTERNAL`（`qr_encode_failed` / `mobile_token_corrupt`）。
@@ -3706,6 +3706,12 @@ type RulesStatus = {
 ---
 
 ## 16. 变更记录
+
+### 2.118.0 配套补记（不升版本，2026-12-08：手机 profile 直连例外）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §7.21 的 shadowrocket 规则描述补上直连例外行：最前是逐主机 `DOMAIN,<host>,DIRECT`，其后才是 `RULE-SET` / `DOMAIN-SUFFIX,cn`。Host 命令形状不变，版本不升；清单与判据在 `routing.md` §3.8 | 行为补记 | 清单与判据在 `routing.md` §3.8 |
 
 ### 2.118.0 配套补记（不升版本，2026-12-05：状态对账）
 
