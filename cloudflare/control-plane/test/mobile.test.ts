@@ -371,6 +371,7 @@ interface MobileConfig {
   log: { level: string };
   dns?: {
     servers: Array<{ type: string; tag: string; server: string; detour?: string }>;
+    strategy?: string;
     rules?: Array<{ rule_set?: string[]; domain?: string[]; server: string }>;
     final: string;
   };
@@ -722,6 +723,8 @@ describe("GET /v1/mobile/profile", () => {
         { type: "https", tag: "dns", server: "1.1.1.1", detour: "proxy" },
         { type: "udp", tag: "dns-cn", server: "223.5.5.5" },
       ],
+      // 隧道没有 IPv6 出口：解析阶段就只取 A（routing.md §6.3，桌面 TUN 同结论）。
+      strategy: "ipv4_only",
       rules: [
         { domain: EXCEPTION_HOSTS, server: "dns-cn" },
         { rule_set: ["geosite-cn"], server: "dns-cn" },
@@ -758,6 +761,19 @@ describe("GET /v1/mobile/profile", () => {
     for (const server of config.dns!.servers) {
       expect(server.detour).not.toBe("direct");
     }
+  });
+
+  it("dns.strategy 固定 ipv4_only：隧道没有 IPv6 出口，AAAA 不进解析结果", async () => {
+    const { db, env, accessToken } = await setup();
+    await seedServer(db, { id: "srv_dns_strategy", name: "香港 01", createdAt: 1 });
+    const token = await createToken(env, accessToken);
+
+    const response = await handleMobile(profileRequest(token), env);
+    expect(response?.status).toBe(200);
+    const config = (await response!.json()) as MobileConfig;
+    // 手机网络常先给 AAAA；直连拨号会 `network is unreachable` 且不回落 A。
+    // 与桌面 TUN 同一结论（routing.md §6.3），改这一项属于契约变更。
+    expect(config.dns?.strategy).toBe("ipv4_only");
   });
 
   it("查询到服务器但全部不可用时 503，不伪装成零节点", async () => {

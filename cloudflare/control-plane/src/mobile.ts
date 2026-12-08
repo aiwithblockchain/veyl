@@ -759,6 +759,9 @@ export function singboxConfig(
         // 1.14 启动即 FATAL（`detour to an empty direct outbound makes no sense`）。不写就是直连。
         { type: "udp", tag: "dns-cn", server: "223.5.5.5" },
       ],
+      // 隧道没有 IPv6 出口（routing.md §6.3）：prefer_ipv4 只是优先，解析结果仍带 AAAA，
+      // 进了隧道的 v6 目的地是黑洞。手机网络给 AAAA 很常见，必须从解析阶段就只取 A。
+      strategy: "ipv4_only",
       // 与 route 例外规则同一份清单（routing.md §6.2 同源不变量）。
       // 空清单不能落成 `domain: []`：sing-box 会把它当 catch-all，整条 VPN 失效。
       rules: [

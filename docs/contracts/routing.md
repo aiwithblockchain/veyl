@@ -1,6 +1,6 @@
 # 契约：分流与 DNS
 
-> 契约版本：`1.7.0`（**已并入**。并入时基线：`commands.md` 2.3.1 / `events.md` 2.1.0 / `tools.md` 3.2.0 / `runtime.md` 2.1.0 / `data-model.md` 3。此后各文件独立演进，一律以各文件头为准，本行不再追更）
+> 契约版本：`1.7.1`（**已并入**。并入时基线：`commands.md` 2.3.1 / `events.md` 2.1.0 / `tools.md` 3.2.0 / `runtime.md` 2.1.0 / `data-model.md` 3。此后各文件独立演进，一律以各文件头为准，本行不再追更）
 > 状态：**已定稿并并入**，2026-11-04。`capabilities.md` 由 PM 维护，本文件不改它。
 > 依据：`docs/user-flows.md` §1.4、`docs/config-execution.md` §7、`docs/capabilities.md` G/I 组、`docs/tun-mode.md` §3/§5、`docs/upgrade.md` §3、`docs/review-checklist.md` B3-01～B3-08
 > 实现：`src-tauri/src/config/`（生成）、`src-tauri/src/rules/`（资源与更新）、Clash API（热切换）
@@ -443,6 +443,7 @@ DNS 规则与 `final` **由同一个 `RoutePlan` 生成**，按「地区 + 模�
   - macOS 的 TUN 接口仅分配 IPv4（`172.19.0.1/30`）；Windows 分配 IPv4（`198.18.0.1/15`）+ IPv6 ULA（`fdfe:7665:796c::1/64`），但**不接管 IPv6**：ULA 只为避免 sing-tun 在「TUN 无 v6 地址」时给整机 WFP 加 IPv6 block（那会连 `::1` 回环一起封）。**进入隧道的** IPv6 目的地由路由规则一律拒绝；排除表内的 v6 段直连物理网卡，属预期直连（§3.6）。`prefer_ipv4` 只是「优先」，解析结果里仍会带 AAAA；这些流量进入一个没有 IPv6 出口的 TUN，表现就是黑洞，或绕过隧道的泄漏。macOS 真机：`www.facebook.com` 的 AAAA 被客户端优先使用，指向系统里别人留下的 `utun0`–`utun3`，`curl` 反复报 `SSL_ERROR_SYSCALL`；只有支持 happy eyeballs 的客户端才会回落到 IPv4。
   - `ipv4_only` 直接不要 AAAA，把这个分支消灭在解析阶段。
   - **这是「没有 IPv6 出口」的结论，不是平台差异遗留**：Windows 的 ULA 不构成 IPv6 接管（没有出口，隧道内 v6 目的地被拒绝）。将来给 TUN 做 IPv6 接管时，`tun/mod.rs` 的 `TUN_DNS_STRATEGY`、生成器的覆盖逻辑与本节要一起改回来。改 `strategy` 属于契约变更，不是实现细节。
+- **控制面下发、手机 / CLI / PC 订阅导入的 profile 同一结论**：`cloudflare/control-plane` 的 `singboxConfig` 在 `dns` 上固定 `strategy: "ipv4_only"`。手机网络给 AAAA 很常见，profile 的 TUN 同样没有 IPv6 出口；不固定的话，清单内直连域名的 AAAA 会 `network is unreachable` 且不回落 A（2026-12-08 Android 真机，`www.apple.com`）。PC 以订阅导入该 profile 时同样继承这一项：`veyl-client-core` 的 `runtime_config` 只换 `inbounds` / `experimental` / `log`、不剥 `dns`，所以系统代理模式也会只取 A；代理模式下直连域名不经 sing-box，行为不变。
 - **已知边界**：`ipv4_only` 下 AAAA 返回空，只提供 IPv6 入口的站点在 TUN 模式下不可用。要支持纯 IPv6 站点必须先做 IPv6 接管，**不能**只把 `strategy` 改回 `prefer_ipv4`——那样又回到 AAAA 黑洞。
 
 ### 6.4 DNS 与热切
@@ -780,6 +781,12 @@ applied_route_revision: number | null;  // 本次连接生成配置时的 config
 ---
 
 ## 14. 变更记录
+
+### 1.7.1（2026-12-08，手机 / CLI profile 固定 `ipv4_only`）
+
+| # | 变更 | 类型 | 来源 |
+|---|---|---|---|
+| 1 | §6.3：控制面 `singboxConfig` 的 `dns.strategy` 固定 `ipv4_only`，与桌面 TUN 同一结论。手机网络常返回 AAAA，profile 的 TUN 没有 IPv6 出口，AAAA 直连是黑洞且不回落 A。覆盖手机 / CLI；PC 订阅导入时同样继承（`runtime_config` 不剥 `dns`，系统代理模式也只取 A） | 契约变更（覆盖控制面 profile） | 2026-12-08 Android 真机：`www.apple.com` 的 AAAA 直连 `network is unreachable`，页面不加载 |
 
 ### 1.7.0（2026-12-08，直连例外清单扩到 10 台，新增「经机房出口被判异常」纳入依据）
 
