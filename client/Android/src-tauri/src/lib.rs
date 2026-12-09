@@ -21,13 +21,19 @@ const DATA_DIR_NAME: &str = "veyl";
 /// 流量范围注入的选择器 tag；两端各用一个，避免共享配置里撞名。
 const SCOPE_SELECTOR_TAG: &str = "veyl-android-local";
 
+/// Android 上跳过 C/C++ 终止器的进程退出；场景见 `run` 里的说明。
+#[cfg(target_os = "android")]
+extern "C" {
+    fn _exit(code: std::os::raw::c_int) -> !;
+}
+
 fn data_dir_from(app_data_dir: PathBuf) -> PathBuf {
     app_data_dir.join(DATA_DIR_NAME)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_veyl_tunnel::init())
@@ -149,8 +155,21 @@ pub fn run() {
             commands::open_notification_settings,
             commands::open_privacy_policy,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    #[cfg(target_os = "android")]
+    {
+        // tao 在最后一个窗口销毁后调用 std::process::exit(0)。进程里还有 libbox（Go）
+        // 与 WebView / HWUI（Chromium）线程，exit 的 C/C++ 终止器会和它们竞争已销毁的
+        // pthread mutex：真机（SM-F711U1 / Android 14）实测打出 FORTIFY abort。
+        // 改用 _exit：进程即将消失，Android 不依赖这些析构。
+        let exit_code = app.run_return(|_, _| {});
+        unsafe { _exit(exit_code) }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    app.run(|_, _| {});
 }
 
 #[cfg(test)]

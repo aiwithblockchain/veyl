@@ -417,7 +417,7 @@ IDLE
 - 事件不包含配置内容、令牌、节点地址；`node` 只放展示名，含 `.` / `:` 的 tag 统一下发打码后的文案。
 - 迟到事件按 `updatedAt` 丢弃（共享核心已实现；Kotlin 必须带毫秒）。
 - 存活语义：
-  - 从最近任务划掉 App：前台服务通常继续；App 每次启动/回前台先调 `tunnelStatus()`，服务在跑且带配置 → 恢复为 `CONNECTED`；服务不在 → IDLE。
+  - 从最近任务划掉 App = 结束整个进程（v0.1.5 起）：连接中先同步停隧道（关 libbox 与 TUN、删明文配置快照）再退出，重开 App 需重新连接；按 Home 不影响隧道。例外：系统开了 always-on VPN 时，划掉后系统可能重新拉起 VpnService 并恢复连接。App 每次启动/回前台先调 `tunnelStatus()`，服务在跑且带配置 → 恢复为 `CONNECTED`；服务不在 → IDLE。
   - `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent / VpnService action 且没有持久化配置时立即 `stopSelf`（有配置则恢复，见下）。
   - 服务进程被系统杀死 → 隧道停止；下次启动仍以 `tunnelStatus()` 为准。
   - **always-on VPN：支持**。系统以 null Intent 或 `android.net.VpnService` action 拉起服务时，
@@ -526,7 +526,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 
 - 插件命令、状态 Channel、command client 都在同一进程，链路最短；iOS 已验证的状态机与 reconcile 逻辑可以直接复用。
 - 拆 `:tunnel` 进程会引入配置交接（Binder / Intent）、状态回传（AIDL / Messenger / 文件）、命令转发三套接口，每个都要单独定契约与测试，A0/A1 成本翻倍。
-- 文档原有验收已接受「从最近任务划掉不保证停止前台服务」；同进程下前台服务在原生 Android 上通常存活，OEM 激进清理属于已知平台行为。
+- v0.1.5 起从最近任务划掉 App = 结束整个进程：连接中先同步停隧道（关 libbox 与 TUN、删明文配置快照）再退出，重开 App 需重新连接；按 Home 不结束进程。进程退出走 `_exit` 跳过 native 终止器：tao 在最后一个窗口销毁后调 `std::process::exit`，其 C/C++ 终止器与 WebView / HWUI、libbox（Go）线程的终止器竞争已销毁的 pthread mutex，真机（SM-F711U1 / Android 14）实测 FORTIFY abort。always-on 开启时系统仍可能在划掉后重新拉起服务。
 
 **为将来拆分留接缝**（第一版就做，成本很低）：
 
@@ -534,18 +534,18 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 - 服务状态同时写 `filesDir/veyl/running/status.json`（starting / ready / failed + 节点 + 时间），插件 `tunnelStatus` 优先读内存，读不到读文件。
 - 命令全部走「插件 → 服务单例」的进程内调用；将来把单例换成 Binder 代理即可，Rust 侧不变。
 
-**升级条件**：真机验收中若「划掉任务 / 主进程被回收」导致隧道频繁意外断开，再把 VpnService 声明为 `android:process=":tunnel"`，把 `config.json` / `status.json` 升级为正式交接契约。该改动只动 manifest 与 Kotlin 插件，Rust 核心不变。
+**升级条件**：划掉任务在 v0.1.5 起会主动停隧道并结束进程；若产品要求划掉后隧道继续，再把 VpnService 声明为 `android:process=":tunnel"`，把 `config.json` / `status.json` 升级为正式交接契约。该改动只动 manifest 与 Kotlin 插件，Rust 核心不变。
 
 ### 8.5 系统约束
 
 - 手动连接只能由用户前台动作启动（Android 12+ 后台启动限制）；always-on 的时间点由系统策略决定，不做开机自启与自动重连。
-- 从最近任务划掉 App 不保证停止前台服务：服务可能继续持有隧道。App 启动/回前台必须先 `tunnelStatus()`，以服务状态为准（§6）。
+- 从最近任务划掉 App 会结束进程：连接中先停隧道（关 libbox 与 TUN、删明文配置快照）再退出，重开需重新连接；按 Home 不结束进程。例外：always-on 开启时系统可能重新拉起 VpnService 并恢复连接。App 启动/回前台仍必须先 `tunnelStatus()`，以服务状态为准（§6）。
 - `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent / VpnService action 且无持久化配置时 `stopSelf`，不伪造连接。
 - 系统回收服务后隧道停止；`onRevoke`、`onDestroy` 必须清理 libbox 与通知。
 - **Always-on VPN：支持系统设置（A2-4）**。系统以 null Intent / `android.net.VpnService` action 拉起时，从 Keystore 密文（`always-on.config` / `always-on.profileId`）恢复上次手动连接的配置，不经 Activity、不再请求授权；恢复失败保留服务与错误通知让 lockdown 下的断网可见，无配置时 `stopSelf`。App 内不提供开关。已知窄窗口（不是 bug）：恢复线程已进入 `launchWorker` 后，手动连接会因 start-in-progress 守卫被忽略，命令可能由恢复流程的 `CONNECTED` 满足、跑的是密文旧配置；`restoreToken` 只覆盖读盘与待投递窗口，要让手动启动抢占恢复线程需要更大改动。
 - **Private DNS（系统 DoT）不影响 hijack-dns**：VPN 网络的 DNS 由 `Builder.addDnsServer` 固定为隧道内的 `172.18.0.2` / `fdfe:dcba:9876::2`，系统解析器把查询发进 TUN；`dns_mode: "hijack"` 下 `{protocol:"dns", action:"hijack-dns"}`（sniff 之后）直接应答。Private DNS 的关 / 自动 / 开启只作用于底层物理网络的解析器，不会绕过 VPN 的 DNS 地址。依据 AOSP 网络模型与配置结构的判断，Android 15 已走查，其余版本未测（见 §12.4）。
 - **IPv6 不做按底层网络裁剪**：mobile export 的 TUN 同时声明 `172.18.0.1/30` 与 ULA `fdfe:dcba:9876::1/126`，auto_route 下 `openTunFromLibbox` 在 v6 地址存在时补 `::/0`（与 SFA 同口径）。底层网络没有 IPv6 时，v6 流量进隧道后由代理远端出网；命中「直连」规则的 v6 目标会失败并按正常 AAAA→A 回落，与不装 VPN 时一致。`getInterfaces()` 返回真实接口表（link-local 去掉 `%scope`），libbox 只按 index 找默认接口，不依赖全局 v6 地址。结论：**无需改动**（依据 sing-box v1.14.4：配置只给 TUN 地址，`protocol/tun/inbound.go` 的 `Inet6RouteAddress` 只来自配置的 `route_address`；API 33+ 的 `::/0` 由 `openTunFromLibbox` 补，更低版本来自 `experimental/libbox/service.go:64` 的 `BuildAutoRouteRanges`）。
-- **crashed-service 重启后新实例只执行了 onCreate（Android 15 真机观察）**：划掉任务后系统按 start-requested 重启服务，日志里新实例只出现 onCreate；`onStartCommand` 是否投递无法从日志确认，旧进程的前台态与通知会残留。`onCreate` 挂 1.8 s 兜底按防御保留：未收到命令 + 运行时 IDLE + 活动标记（`filesDir/veyl/tunnel-active`）存在时，清前台通知、清标记并 `stopSelf()`；标记只在 `startTunnel` 写入，正常但投递慢的启动不会被误杀。
+- **crashed-service 重启后新实例只执行了 onCreate（修复前 v0.1.4 及以前的 Android 15 真机观察）**：划掉任务后系统按 start-requested 重启服务，日志里新实例只出现 onCreate；`onStartCommand` 是否投递无法从日志确认，旧进程的前台态与通知会残留。`onCreate` 挂 1.8 s 兜底按防御保留：未收到命令 + 运行时 IDLE + 活动标记（`filesDir/veyl/tunnel-active`）存在时，清前台通知、清标记并 `stopSelf()`；标记只在 `startTunnel` 写入，正常但投递慢的启动不会被误杀。
 
 ---
 
@@ -619,7 +619,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 - **设备**：目标覆盖 Android 13/14/15，按可用真机尽力执行；minSdk 24 的最低版本机器尽量补一台。模拟器只用于开发，不作为验收。
 - 授权：允许/拒绝/撤销三条路径；拒绝后重试仍能弹。
 - 连接：导入链接 → 连接 → 浏览器能上网，通知常驻。
-- 生命周期：最近任务划掉后隧道是否仍在（以服务为准）、重启 App 的状态恢复、空 Intent 重建服务、always-on 启动。
+- 生命周期：划掉后进程结束、隧道停止（重开 App 才能重连）；开启 always-on 时，系统可能重新拉起并恢复连接。另验重启 App 的状态恢复、空 Intent 重建服务、always-on 启动。
 - 节点切换：热切换不断流、出口 IP 变化；热切失败回退重启；切换失败回退原配置。
 - 测速：连接中测单节点 / 全部；结果三态；冷启动读上次快照；未连接时测速被拒。
 - 分流：Smart/Global 生效且能恢复；切换后重启隧道。
@@ -643,7 +643,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 | CA-6 自动更新 | 受限：每次进入前台刷新一次，后台不承诺 |
 | CA-7 令牌轮换 | 适用 |
 | CA-8 零节点 | 适用 |
-| CA-9 退出 | **平台改写**：App 内断开或系统撤销后隧道关闭；从最近任务划掉不保证关闭（前台服务可能继续），以 `tunnelStatus()` 为准 |
+| CA-9 退出 | **平台改写**：App 内断开或系统撤销后隧道关闭；从最近任务划掉 = 停隧道并结束进程（v0.1.5 起），以重开 App 后的状态为准。例外：always-on 开启时系统可能重新拉起并恢复连接 |
 | CA-10 断网恢复 | 第一版不承诺自动恢复；真机验证「断网后可一键重连」 |
 | CA-11 日志 | 适用 |
 | CA-12 冷启动规则集 | 适用：首次连接拉取成功；规则源不可达时可见失败 |
