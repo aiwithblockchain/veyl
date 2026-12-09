@@ -1820,7 +1820,7 @@ export function ConnectionStage({
               </h3>
               <button
                 type="button"
-                className="stage-group-head__action"
+                className="stage-group-head__action stage-group-head__action--add"
                 onClick={openCreateSubscription}
               >
                 {t("console.subscription.add")}
@@ -1989,7 +1989,7 @@ export function ConnectionStage({
               {onAddNode ? (
                 <button
                   type="button"
-                  className="stage-group-head__action"
+                  className="stage-group-head__action stage-group-head__action--add"
                   onClick={onAddNode}
                 >
                   {t("settings.import.title")}
@@ -1998,7 +1998,7 @@ export function ConnectionStage({
               {subscriptions.list.length === 0 ? (
                 <button
                   type="button"
-                  className="stage-group-head__action"
+                  className="stage-group-head__action stage-group-head__action--add"
                   onClick={openCreateSubscription}
                 >
                   {t("console.subscription.add")}

@@ -41,3 +41,15 @@ describe("连接舞台：节点区滚动条不吃版心", () => {
     );
   });
 });
+
+describe("自定义节点组：添加节点 / 添加订阅用主题红", () => {
+  it("两处动作给 --link、hover 深一档；基类本身仍是灰", () => {
+    expectDecls(".stage-group-head__action--add", "color: var(--link)");
+    expectDecls(
+      ".stage-group-head__action--add:hover:not(:disabled)",
+      "color: var(--link-hover)",
+    );
+    // 修饰类只加在「添加节点 / 添加订阅」上：同组的「刷新」与免费组的「关闭」仍走基类的灰。
+    expectDecls(".stage-group-head__action", "color: var(--ink-3)");
+  });
+});

@@ -22,13 +22,15 @@ function expectDecls(selector: string, ...decls: string[]) {
 }
 
 describe("服务器详情：就地复制按钮只剩图标", () => {
-  it("方按钮：内边距让给宽度，图标居中", () => {
+  it("方按钮：内边距让给宽度，图标居中，不描边", () => {
     expectDecls(
       ".copy-btn--icon",
       "justify-content: center",
       "gap: 0",
       "width: 26px",
       "padding: 0",
+      // 用 border-color 而非 border: 0 —— 尺寸不变，与同行按钮仍同高。
+      "border-color: transparent",
     );
   });
 
@@ -36,16 +38,21 @@ describe("服务器详情：就地复制按钮只剩图标", () => {
     expectDecls(".copy-btn", "height: 26px");
   });
 
-  it("成功转绿、失败转红，描边跟着图标走", () => {
+  it("成功转绿、失败转红：状态只靠图标颜色", () => {
     expectDecls(
       '.copy-btn--icon[data-state="copied"]',
-      "border-color: currentColor",
       "color: var(--green)",
     );
     expectDecls(
       '.copy-btn--icon[data-state="failed"]',
-      "border-color: currentColor",
       "color: var(--red)",
+    );
+    // 两个状态都不再改描边。
+    expect(rule('.copy-btn--icon[data-state="copied"]')).not.toContain(
+      "border-color",
+    );
+    expect(rule('.copy-btn--icon[data-state="failed"]')).not.toContain(
+      "border-color",
     );
   });
 });

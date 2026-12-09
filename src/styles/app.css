@@ -5061,21 +5061,21 @@ body[data-resizing] {
 }
 
 /* 复制只用图标（MyServerDetail 的 IP）：做成 26×26 方按钮，图标即状态 ——
-   成功换成勾，失败留在复制图标上转红；描边跟着走，不再靠文案换行。 */
+   成功换成勾，失败留在复制图标上转红；不描边，状态全靠图标本身。
+   用 border-color 而不是 border: 0 —— 盒子尺寸不变，与同行的按钮仍同高。 */
 .copy-btn--icon {
   justify-content: center;
   gap: 0;
   width: 26px;
   padding: 0;
+  border-color: transparent;
 }
 
 .copy-btn--icon[data-state="copied"] {
-  border-color: currentColor;
   color: var(--green);
 }
 
 .copy-btn--icon[data-state="failed"] {
-  border-color: currentColor;
   color: var(--red);
 }
 
@@ -7895,6 +7895,17 @@ details[open] > .settings-fold__summary::before {
 
 .stage-group-head__action:hover:not(:disabled) { color: var(--ink); }
 .stage-group-head__action:disabled { opacity: 0.6; cursor: default; }
+
+/* 自定义节点组里「添加节点 / 添加订阅」是这一组的正面动作：给主题红，跟正文的灰分开。
+   同组的「刷新」与免费组的「关闭」不跟着变，所以用修饰类，不动共享类。
+   hover 用同一族更深的一档（与 .btn--link 的文字链接同一套色）。 */
+.stage-group-head__action--add {
+  color: var(--link);
+}
+
+.stage-group-head__action--add:hover:not(:disabled) {
+  color: var(--link-hover);
+}
 
 /* 撤销同意是这一组唯一的退出动作，必须看起来可点：下划线 + 常规灰，hover 加深。
    标题右侧其余动作保持原样，只有这一处加。 */
