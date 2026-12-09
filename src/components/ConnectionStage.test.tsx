@@ -20,6 +20,7 @@ vi.mock("../log/uiLog", () => ({ uiLog: vi.fn() }));
 
 afterEach(() => {
   cleanup();
+  localStorage.removeItem("veyl.ui.trialExpiredDismissed.v1");
 });
 
 const CONFIG: ConfigDetail = {
@@ -2450,15 +2451,12 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(onCommunityRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it("免费标签零节点：不出现卡级空态，由Veyl 试用组自己的说明承担", () => {
+  it("免费标签零节点：到期给紧凑提醒，不出现卡级空态", () => {
     renderStage({ config: configWith([]), trialState: "expired" });
 
     expect(screen.queryByText("这条配置没有节点了")).toBeNull();
-    expect(
-      within(screen.getByRole("group", { name: "Veyl 试用" })).getByText(
-        "已过期",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("试用已到期：免费节点已不可用")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "知道了" })).toBeTruthy();
   });
 
   it("免费标签已同意且离线：由重试说明承担空态，不叠卡级空态", () => {
@@ -2547,9 +2545,10 @@ describe("混池节点卡：试用 + 自建", () => {
     });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
 
-    const official = screen.getByRole("group", { name: "Veyl 试用" });
-    expect(within(official).getByText("已过期")).toBeTruthy();
-    expect(within(official).queryByText("节点还没准备好")).toBeNull();
+    const official = screen.queryByRole("group", { name: "Veyl 试用" });
+    expect(official).toBeNull();
+    expect(screen.getByText("试用已到期：免费节点已不可用")).toBeTruthy();
+    expect(screen.queryByText("节点还没准备好")).toBeNull();
   });
 
   it("空池首次导入：自动切到自定义标签", () => {
@@ -2641,10 +2640,9 @@ describe("混池节点卡：试用 + 自建", () => {
         trialExpiresAt: inDays(-0.1),
       }),
     );
-    // 到期后组标题不再有倒计时，组内换成一句过期说明。
+    // 到期后组标题不再有倒计时，整组换成一条紧凑提醒。
     expect(hintText()).toBeUndefined();
-    const official = screen.getByRole("group", { name: "Veyl 试用" });
-    expect(within(official).getByText("已过期")).toBeTruthy();
+    expect(screen.getByText("试用已到期：免费节点已不可用")).toBeTruthy();
   });
 
   it("最快标记仍在Veyl 试用组的行内，不进组标题", () => {
@@ -2842,7 +2840,7 @@ describe("免费节点到期后就地拒绝", () => {
   const inHours = (hours: number) =>
     new Date(Date.now() + hours * 3_600_000).toISOString();
 
-  it("试用到期：Veyl 试用组保留标题与过期说明，不再有确认按钮", () => {
+  it("试用到期：只留紧凑提醒，确认后整组消失并记到本地", () => {
     const onSwitchNode = vi.fn(async () => ({ ok: true as const }));
     const onStart = vi.fn();
     renderStage({
@@ -2853,13 +2851,31 @@ describe("免费节点到期后就地拒绝", () => {
     });
 
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    const official = screen.getByRole("group", { name: "Veyl 试用" });
-    expect(within(official).getByText("已过期")).toBeTruthy();
-    // 到期后不再列可点行，也没有「知道了」。
-    expect(official.querySelector(".stage-node")).toBeNull();
-    expect(screen.queryByRole("button", { name: "知道了" })).toBeNull();
+    // 不再有「Veyl 试用」组标题和过期元信息，只留一条提醒。
+    expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
+    expect(screen.queryByText("已过期")).toBeNull();
+    expect(screen.getByText("试用已到期：免费节点已不可用")).toBeTruthy();
+    // 到期后不再列可点行。
+    expect(document.querySelector("#stage-node-list .stage-node")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "知道了" }));
+
+    expect(screen.queryByText("试用已到期：免费节点已不可用")).toBeNull();
+    expect(localStorage.getItem("veyl.ui.trialExpiredDismissed.v1")).toBe("1");
     expect(onSwitchNode).not.toHaveBeenCalled();
     expect(onStart).not.toHaveBeenCalled();
+  });
+
+  it("到期提醒确认过：重新打开面板不再出现", () => {
+    localStorage.setItem("veyl.ui.trialExpiredDismissed.v1", "1");
+    renderStage({
+      config: configWith([OWNED, FREE], FREE.node_id),
+      trialExpiresAt: inHours(-1),
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+    expect(screen.queryByText("试用已到期：免费节点已不可用")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
   });
 
   it("当前选中是过期行：主按钮禁用并给说明，换成自建后恢复", () => {
@@ -2916,11 +2932,10 @@ describe("免费节点到期后就地拒绝", () => {
       screen.getByRole("group", { name: "我的服务器" }),
     ).getByRole("option");
     expect(ownedRow.getAttribute("aria-disabled")).toBeNull();
-    // 到期的免费节点不再列成可选行，Veyl 试用组只留过期说明。
+    // 到期的免费节点不再列成可选行，Veyl 试用组只留一条紧凑提醒。
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
-    const official = screen.getByRole("group", { name: "Veyl 试用" });
-    expect(within(official).getByText("已过期")).toBeTruthy();
-    expect(official.querySelector(".stage-node")).toBeNull();
+    expect(screen.getByText("试用已到期：免费节点已不可用")).toBeTruthy();
+    expect(document.querySelector("#stage-node-list .stage-node")).toBeNull();
     expect(onSwitchNode).not.toHaveBeenCalled();
     expect(
       (screen.getByRole("button", { name: "断开连接" }) as HTMLButtonElement)

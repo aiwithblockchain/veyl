@@ -38,6 +38,9 @@ import type { AppUpdateController } from "../update/types";
 import { UpdateBanner } from "../update/UpdateBanner";
 import { StageQuickToggles, type ModeSwitchResult } from "./StageQuickToggles";
 
+/** 试用到期提醒的确认状态：只记在本机，版本号对不上就重新提醒。 */
+const TRIAL_EXPIRED_DISMISSED_KEY = "veyl.ui.trialExpiredDismissed.v1";
+
 interface Props {
   config: ConfigDetail | null;
   connection: VpnConnectionState;
@@ -283,6 +286,10 @@ export function ConnectionStage({
   const [nodeQuery, setNodeQuery] = useState("");
   /** 公开免费节点「只显示可用」：只看最近一次测速 ok 的行；测速仍覆盖整组，别漏测被藏起来的人。 */
   const [onlyReachable, setOnlyReachable] = useState(false);
+  /** 到期提醒点过「知道了」后整组消失，重新打开面板也不再出现。 */
+  const [trialExpiredDismissed, setTrialExpiredDismissed] = useState(
+    () => localStorage.getItem(TRIAL_EXPIRED_DISMISSED_KEY) === "1",
+  );
   /** 最近一次手动测速来自哪个栏目：反馈只落在发起的那一栏。 */
   const [probeScope, setProbeScope] = useState<TabSource | null>(null);
   /** 关闭公开节点组的二次确认。 */
@@ -2328,56 +2335,78 @@ export function ConnectionStage({
 
               {activeSource === "free" ? (
                 <>
-                  <div
-                    className="stage-node-group stage-node-group--free"
-                    role="group"
-                    aria-label={t("console.group.official")}
-                  >
-                    <header className="stage-group-head">
-                      <h3 className="stage-group-head__title">
-                        {t("console.group.official")}
-                        {!trialEnded && seedEntries.length > 0 ? (
-                          <span className="stage-group-head__count">
-                            {t("console.group.count", {
-                              count: seedEntries.length,
-                            })}
-                          </span>
-                        ) : null}
-                      </h3>
-                      {trialMeta !== null ? (
-                        <span className="stage-group-head__meta">
-                          {trialMeta}
-                        </span>
-                      ) : null}
-                    </header>
-                    {/* 顺序有意义：到期按时间判（trialEnded），不能只看 state 字符串。 */}
-                    {trialState === "available" && seedEntries.length === 0 ? (
-                      <p className="stage-group-empty">
-                        <span>{t("console.trial.startNote")}</span>
-                        {onTrialStart ? (
+                  {/* 顺序有意义：到期按时间判（trialEnded），不能只看 state 字符串。 */}
+                  {trialEnded ? (
+                    trialExpiredDismissed ? null : (
+                      <div className="stage-node-group stage-node-group--free">
+                        <p className="stage-group-empty">
+                          <span>{t("console.trial.expiredNotice")}</span>
                           <button
                             type="button"
                             className="stage-note__link"
-                            onClick={onTrialStart}
+                            onClick={() => {
+                              setTrialExpiredDismissed(true);
+                              localStorage.setItem(
+                                TRIAL_EXPIRED_DISMISSED_KEY,
+                                "1",
+                              );
+                            }}
                           >
-                            {t("console.trial.start")}
+                            {t("console.trial.expiredAck")}
                           </button>
-                        ) : null}
-                      </p>
-                    ) : trialEnded ? (
-                      <p className="stage-group-empty">
-                        {t("console.trial.expiredInline")}
-                      </p>
-                    ) : trialState === "active" && seedEntries.length === 0 ? (
-                      <p className="stage-group-empty">
-                        {t("console.trial.preparing")}
-                      </p>
-                    ) : (
-                      <div role="listbox" aria-label={t("console.group.official")}>
-                        {visibleSeed.map((entry) => renderNode(entry))}
+                        </p>
                       </div>
-                    )}
-                  </div>
+                    )
+                  ) : (
+                    <div
+                      className="stage-node-group stage-node-group--free"
+                      role="group"
+                      aria-label={t("console.group.official")}
+                    >
+                      <header className="stage-group-head">
+                        <h3 className="stage-group-head__title">
+                          {t("console.group.official")}
+                          {seedEntries.length > 0 ? (
+                            <span className="stage-group-head__count">
+                              {t("console.group.count", {
+                                count: seedEntries.length,
+                              })}
+                            </span>
+                          ) : null}
+                        </h3>
+                        {trialMeta !== null ? (
+                          <span className="stage-group-head__meta">
+                            {trialMeta}
+                          </span>
+                        ) : null}
+                      </header>
+                      {trialState === "available" && seedEntries.length === 0 ? (
+                        <p className="stage-group-empty">
+                          <span>{t("console.trial.startNote")}</span>
+                          {onTrialStart ? (
+                            <button
+                              type="button"
+                              className="stage-note__link"
+                              onClick={onTrialStart}
+                            >
+                              {t("console.trial.start")}
+                            </button>
+                          ) : null}
+                        </p>
+                      ) : trialState === "active" && seedEntries.length === 0 ? (
+                        <p className="stage-group-empty">
+                          {t("console.trial.preparing")}
+                        </p>
+                      ) : (
+                        <div
+                          role="listbox"
+                          aria-label={t("console.group.official")}
+                        >
+                          {visibleSeed.map((entry) => renderNode(entry))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div
                     className="stage-node-group stage-node-group--free"
