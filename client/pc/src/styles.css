@@ -1287,8 +1287,8 @@ input {
 
 .about__row {
   display: grid;
-  grid-template-columns: 80px 1fr;
-  gap: 16px;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
   font-size: 13px;
   align-items: baseline;
 }
