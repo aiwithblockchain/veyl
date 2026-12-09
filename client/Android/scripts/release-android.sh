@@ -123,7 +123,12 @@ verify_signed() {
             return 1
         fi
         dn="$(printf '%s\n' "$out" | sed -n 's/^.*certificate DN: //p' | head -n 1)"
-        printf '  签名通过：%s%s\n' "$name" "${dn:+（$dn）}"
+        # 不能写成 ${dn:+（$dn）}：bash 3.2 在 UTF-8 locale 下会把全角括号并进变量名。
+        if [ -n "$dn" ]; then
+            printf '  签名通过：%s（%s）\n' "$name" "$dn"
+        else
+            printf '  签名通过：%s\n' "$name"
+        fi
         return 0
     fi
     # v1：META-INF 下的签名文件；v2/v3：APK Signing Block 魔数。
