@@ -1,11 +1,13 @@
 package xyz.dessage.veyl.android
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.enableEdgeToEdge
 import xyz.dessage.veyl.tunnel.ConnectionState
 import xyz.dessage.veyl.tunnel.TunnelRuntime
+import xyz.dessage.veyl.tunnel.VeylVpnService
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,13 +24,16 @@ class MainActivity : TauriActivity() {
   }
 
   /**
-   * 划掉任务时 Android 先销毁 Activity，Tauri 随后在最后一个窗口销毁时退出整个进程
-   * （tao 的 `std::process::exit`）。此时进程里还有 libbox（Go）与 WebView / HWUI
-   * （Chromium）线程，exit 的 C/C++ 终止器会和它们竞争已销毁的 pthread mutex：真机
-   * （SM-F711U1 / Android 14）实测打出 FORTIFY abort 并把隧道一起带走。
+   * 划掉任务时 Android 先销毁 Activity，Tauri 在 `super.onDestroy()` 里收到窗口销毁，
+   * 用 `_exit` 结束整个进程。旧路径（tao 的 `std::process::exit`）会跑 C/C++ 终止器，
+   * 与 WebView / HWUI、libbox（Go）线程竞争已销毁的 pthread mutex：真机
+   * SM-F711U1 / Android 14 实测 FORTIFY abort。所以在销毁前要做两件事：
    *
-   * 连接状态下先同步停隧道（关闭 libbox 与 TUN、删掉明文配置快照），再在 Activity
-   * 正常销毁后直接结束进程，跳过 native 终止器。
+   * 1. 隧道在跑时同步停掉（关闭 libbox 与 TUN、删掉明文配置快照）；
+   * 2. 无条件显式 `stopService`：进程退出时服务若仍处于 start-requested，AMS 会按
+   *    crashed service 再拉起一次（真机 0.1.5 验收观察）。
+   *
+   * 正常情况下进程在 `super.onDestroy()` 内就退出了；末尾的 halt 只是兜底。
    */
   override fun onDestroy() {
     val stopping = !isChangingConfigurations &&
@@ -56,9 +61,15 @@ class MainActivity : TauriActivity() {
         TunnelRuntime.deleteConfigSnapshot(applicationContext)
       }
     }
+    // 无条件停服务（不在跑时返回 false）：覆盖「服务已被 start-requested 拉起、运行时
+    // 状态仍是 IDLE」这类 stopping 块不会进的窄窗口，避免 AMS 按 crashed service 重启。
+    if (!isChangingConfigurations) {
+      runCatching { applicationContext.stopService(Intent(this, VeylVpnService::class.java)) }
+    }
     super.onDestroy()
     if (stopping) {
-      Log.i(TAG, "task removed with tunnel stopped; halting process")
+      // 兜底：正常情况下 Tauri 已在 super.onDestroy() 里用 `_exit` 结束进程。
+      Log.w(TAG, "process still alive after Tauri exit path; halting")
       Runtime.getRuntime().halt(0)
     }
   }
