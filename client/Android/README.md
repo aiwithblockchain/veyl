@@ -154,9 +154,10 @@ Gradle 侧（`gen/android/app/build.gradle.kts`）在缺凭据时会让任何 `*
   密文恢复上次手动连接的配置，不经 Activity 重新授权；恢复失败保留服务与错误通知
   （lockdown 下按系统策略断网），无配置时 `stopSelf`，不做假连接。
 - 从最近任务划掉 App 会结束整个进程：连接中划掉时先停隧道（关 libbox / TUN、删明文
-  配置快照）并显式 stopService（避免 AMS 按 crashed service 再拉起一次），随后由 Tauri
-  的退出路径在 `super.onDestroy()` 内结束进程；重开 App 需重新连接；若系统设置了
-  always-on VPN，划掉后系统可能重新拉起服务并从暂存配置恢复连接；按 Home 切后台不影响隧道。
+  配置快照）并显式 stopService（避免 AMS 按 crashed service 再拉起一次），随后在
+  `super.onDestroy()` 返回后由 `halt(0)` 结束进程（跳过 native 终止器，与 Tauri 退出
+  路径的 `_exit` 同语义）；重开 App 需重新连接；若系统设置了 always-on VPN，划掉后
+  系统可能重新拉起服务并从暂存配置恢复连接；按 Home 切后台不影响隧道。
 
 ## 工具链记录（2026-12-04 实测）
 

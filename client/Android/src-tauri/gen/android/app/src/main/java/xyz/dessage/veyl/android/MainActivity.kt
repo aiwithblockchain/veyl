@@ -24,16 +24,18 @@ class MainActivity : TauriActivity() {
   }
 
   /**
-   * 划掉任务时 Android 先销毁 Activity，Tauri 在 `super.onDestroy()` 里收到窗口销毁，
-   * 用 `_exit` 结束整个进程。旧路径（tao 的 `std::process::exit`）会跑 C/C++ 终止器，
-   * 与 WebView / HWUI、libbox（Go）线程竞争已销毁的 pthread mutex：真机
-   * SM-F711U1 / Android 14 实测 FORTIFY abort。所以在销毁前要做两件事：
+   * 划掉任务时 Android 先销毁 Activity，进程随后结束。旧路径（tao 的
+   * `std::process::exit`）会跑 C/C++ 终止器，与 WebView / HWUI、libbox（Go）线程
+   * 竞争已销毁的 pthread mutex：真机 SM-F711U1 / Android 14 实测 FORTIFY abort。
+   * 所以在销毁前要做两件事：
    *
    * 1. 隧道在跑时同步停掉（关闭 libbox 与 TUN、删掉明文配置快照）；
    * 2. 无条件显式 `stopService`：进程退出时服务若仍处于 start-requested，AMS 会按
    *    crashed service 再拉起一次（真机 0.1.5 验收观察）。
    *
-   * 正常情况下进程在 `super.onDestroy()` 内就退出了；末尾的 halt 只是兜底。
+   * Tauri 的窗口销毁事件在 `onDestroy()` 返回后才处理，实测划掉任务时由末尾的
+   * `halt(0)` 结束进程（跳过 native 终止器，退出码 0）；Tauri 退出路径里的 `_exit`
+   * 是同一语义的另一条收尾路径。
    */
   override fun onDestroy() {
     val stopping = !isChangingConfigurations &&
@@ -68,7 +70,7 @@ class MainActivity : TauriActivity() {
     }
     super.onDestroy()
     if (stopping) {
-      // 兜底：正常情况下 Tauri 已在 super.onDestroy() 里用 `_exit` 结束进程。
+      // Tauri 的窗口销毁事件在 onDestroy() 返回后才处理，划掉任务时通常走到这里。
       Log.w(TAG, "process still alive after Tauri exit path; halting")
       Runtime.getRuntime().halt(0)
     }

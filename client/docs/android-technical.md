@@ -417,7 +417,7 @@ IDLE
 - 事件不包含配置内容、令牌、节点地址；`node` 只放展示名，含 `.` / `:` 的 tag 统一下发打码后的文案。
 - 迟到事件按 `updatedAt` 丢弃（共享核心已实现；Kotlin 必须带毫秒）。
 - 存活语义：
-  - 从最近任务划掉 App = 结束整个进程（v0.1.5 起）：连接中先同步停隧道（关 libbox 与 TUN、删明文配置快照）并显式 `stopService`（清掉 AMS 的 start-requested 记录，避免按 crashed service 再拉起），随后由 Tauri 的退出路径在 `super.onDestroy()` 内结束进程；重开 App 需重新连接；按 Home 不影响隧道。例外：系统开了 always-on VPN 时，划掉后系统可能重新拉起 VpnService 并恢复连接。App 每次启动/回前台先调 `tunnelStatus()`，服务在跑且带配置 → 恢复为 `CONNECTED`；服务不在 → IDLE。
+  - 从最近任务划掉 App = 结束整个进程（v0.1.5 起）：连接中先同步停隧道（关 libbox 与 TUN、删明文配置快照）并显式 `stopService`（清掉 AMS 的 start-requested 记录，避免按 crashed service 再拉起），随后在 `super.onDestroy()` 返回后由 `halt(0)` 结束进程（跳过 native 终止器；Tauri 退出路径的 `_exit` 同语义）；重开 App 需重新连接；按 Home 不影响隧道。例外：系统开了 always-on VPN 时，划掉后系统可能重新拉起 VpnService 并恢复连接。App 每次启动/回前台先调 `tunnelStatus()`，服务在跑且带配置 → 恢复为 `CONNECTED`；服务不在 → IDLE。
   - `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent / VpnService action 且没有持久化配置时立即 `stopSelf`（有配置则恢复，见下）。
   - 服务进程被系统杀死 → 隧道停止；下次启动仍以 `tunnelStatus()` 为准。
   - **always-on VPN：支持**。系统以 null Intent 或 `android.net.VpnService` action 拉起服务时，
@@ -526,7 +526,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 
 - 插件命令、状态 Channel、command client 都在同一进程，链路最短；iOS 已验证的状态机与 reconcile 逻辑可以直接复用。
 - 拆 `:tunnel` 进程会引入配置交接（Binder / Intent）、状态回传（AIDL / Messenger / 文件）、命令转发三套接口，每个都要单独定契约与测试，A0/A1 成本翻倍。
-- v0.1.5 起从最近任务划掉 App = 结束整个进程：连接中先同步停隧道（关 libbox 与 TUN、删明文配置快照）并显式 `stopService`（避免 AMS 按 crashed service 重启），随后在 `super.onDestroy()` 内由 Tauri 的退出路径结束进程（`_exit`，跳过 native 终止器：tao 在最后一个窗口销毁后调 `std::process::exit`，其 C/C++ 终止器与 WebView / HWUI、libbox（Go）线程竞争已销毁的 pthread mutex，真机（SM-F711U1 / Android 14）实测 FORTIFY abort；Kotlin 末尾的 `halt(0)` 只是 Tauri 未按期退出时的兜底）。重开 App 需重新连接；按 Home 不结束进程。always-on 开启时系统仍可能在划掉后重新拉起服务。
+- v0.1.5 起从最近任务划掉 App = 结束整个进程：连接中先同步停隧道（关 libbox 与 TUN、删明文配置快照）并显式 `stopService`（避免 AMS 按 crashed service 重启），随后在 `super.onDestroy()` 返回后结束进程——Tauri 的窗口销毁事件在 onDestroy 返回后才处理，实测由 Kotlin 的 `halt(0)` 收尾；`halt` 与 Tauri 退出路径的 `_exit` 都跳过 native 终止器（旧路径下 tao 在最后一个窗口销毁后调 `std::process::exit`，其 C/C++ 终止器与 WebView / HWUI、libbox（Go）线程竞争已销毁的 pthread mutex，真机（SM-F711U1 / Android 14）实测 FORTIFY abort）。重开 App 需重新连接；按 Home 不结束进程。always-on 开启时系统仍可能在划掉后重新拉起服务。
 
 **为将来拆分留接缝**（第一版就做，成本很低）：
 
@@ -539,7 +539,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 ### 8.5 系统约束
 
 - 手动连接只能由用户前台动作启动（Android 12+ 后台启动限制）；always-on 的时间点由系统策略决定，不做开机自启与自动重连。
-- 从最近任务划掉 App 会结束进程：连接中先停隧道（关 libbox 与 TUN、删明文配置快照）并显式 `stopService`（清 AMS start-requested，不再按 crashed service 重启），退出由 Tauri 在 `super.onDestroy()` 内完成（`_exit`，Kotlin 的 `halt` 仅兜底）；重开需重新连接；按 Home 不结束进程。例外：always-on 开启时系统可能重新拉起 VpnService 并恢复连接。App 启动/回前台仍必须先 `tunnelStatus()`，以服务状态为准（§6）。
+- 从最近任务划掉 App 会结束进程：连接中先停隧道（关 libbox 与 TUN、删明文配置快照）并显式 `stopService`（清 AMS start-requested，不再按 crashed service 重启），退出在 `super.onDestroy()` 返回后完成（连接中实测走 Kotlin 的 `halt(0)`；未连接划掉不进 halt 分支，走 Tauri 退出路径的 `_exit`）；重开需重新连接；按 Home 不结束进程。例外：always-on 开启时系统可能重新拉起 VpnService 并恢复连接。App 启动/回前台仍必须先 `tunnelStatus()`，以服务状态为准（§6）。
 - `onStartCommand` 返回 `START_NOT_STICKY`；空 Intent / VpnService action 且无持久化配置时 `stopSelf`，不伪造连接。
 - 系统回收服务后隧道停止；`onRevoke`、`onDestroy` 必须清理 libbox 与通知。
 - **Always-on VPN：支持系统设置（A2-4）**。系统以 null Intent / `android.net.VpnService` action 拉起时，从 Keystore 密文（`always-on.config` / `always-on.profileId`）恢复上次手动连接的配置，不经 Activity、不再请求授权；恢复失败保留服务与错误通知让 lockdown 下的断网可见，无配置时 `stopSelf`。App 内不提供开关。已知窄窗口（不是 bug）：恢复线程已进入 `launchWorker` 后，手动连接会因 start-in-progress 守卫被忽略，命令可能由恢复流程的 `CONNECTED` 满足、跑的是密文旧配置；`restoreToken` 只覆盖读盘与待投递窗口，要让手动启动抢占恢复线程需要更大改动。
