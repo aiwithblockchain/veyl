@@ -1981,6 +1981,12 @@ export const en: Record<MessageKey, string> = {
   "error.reason.helperStartFailed": "The background helper didn't start. Try again.",
   "error.reason.proxyRestoreFailed":
     "The system proxy couldn't be restored, so the connection was left on. Try again.",
+  "error.reason.proxyApplyFailed":
+    "Couldn't change the system proxy. This account may not be allowed to change network settings, and company-managed computers can block it. Try an administrator account.",
+  "error.reason.rulesNotReady":
+    "Rule data isn't ready, so the connection didn't start. Restart Veyl and try again; if it still fails, copy the diagnostics and send them to the assistant.",
+  "error.reason.nodeCredentialsMissing":
+    "This node has no stored credentials on this machine, so the connection didn't start. Open Settings → Node refresh and click “Sync now”; re-add manually added nodes.",
   "error.reason.superseded": "A newer action replaced this one; nothing to do.",
   "error.reason.configLaunching": "The config is starting. Try again once it connects or stops.",
   "error.reason.configNotRunning": "This config isn't the one currently connected.",

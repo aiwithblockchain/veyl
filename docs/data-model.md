@@ -1,6 +1,6 @@
 # 数据模型
 
-> 版本：`12`（对应契约 `commands.md` 2.118.0 / `events.md` 2.32.0 / `tools.md` 3.63.0 / `runtime.md` 2.8.0）
+> 版本：`12`（对应契约 `commands.md` 2.119.0 / `events.md` 2.32.0 / `tools.md` 3.64.0 / `runtime.md` 2.8.0）
 > 日期：2026-11-30（2026-12-04 同步契约版本与文档引用）
 > 范围：配置、节点、问题、布局，以及它们与 `secrets.enc`、种子缓存的关系
 > 依据：`docs/design/config-connection/design.md`「全局单配置」、`docs/design/nodes/design.md`「数据模型」、`docs/issue-management.md`「问题记录」
