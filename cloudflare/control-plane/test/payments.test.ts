@@ -6,6 +6,7 @@ import { handleTopups } from "../src/topups";
 import { route } from "../src/index";
 import type { Env } from "../src/index";
 import { handleStripeWebhook } from "../src/webhooks/stripe";
+import { createCheckoutSession } from "../src/payments/stripe";
 import { signAccessToken } from "../src/lib/crypto";
 import { FakeD1 } from "./helpers/fakeD1";
 
@@ -519,7 +520,9 @@ describe("充值", () => {
   it("Stripe key 前缀与环境不匹配时 fail closed", async () => {
     for (const [environment, key] of [
       ["production", "sk_test_wallet"],
+      ["production", "rk_test_wallet"],
       ["dev", "sk_live_wallet"],
+      ["dev", "rk_live_wallet"],
     ] as const) {
       const db = new FakeD1();
       const base = await makeEnv(db, environment);
@@ -584,7 +587,30 @@ describe("充值", () => {
     expect(form.get("consent_collection[terms_of_service]")).toBe("required");
     expect(form.get("payment_method_types")).toBeNull();
     expect(form.get("payment_method_options[wechat_pay][client]")).toBe("web");
+    expect(form.get("payment_intent_data[statement_descriptor_suffix]")).toBe("VEYL");
     expect(upstream.checkoutHeaders?.get("idempotency-key")).toBe(db.rows("topups")[0].id);
+  });
+
+  it("非法 statement descriptor 后缀不建会话", async () => {
+    for (const suffix of ["BAD*SUFFIX", "   "]) {
+      const db = new FakeD1();
+      const env = await makeEnv(db);
+      const upstream = stubUpstream();
+
+      const result = await createCheckoutSession(env as never, {
+        cents: 2400,
+        email: "buyer@example.com",
+        returnUrl: "https://control.example.com/payment/return",
+        metadata: { topup_id: "top_invalid_suffix" },
+        statementDescriptorSuffix: suffix,
+      });
+      expect(result, JSON.stringify(suffix)).toEqual({
+        ok: false,
+        reason: "upstream",
+        detail: "invalid_statement_descriptor_suffix",
+      });
+      expect(upstream.checkoutForm, JSON.stringify(suffix)).toBeNull();
+    }
   });
 
   it("生产环境 logo 跟随生产站 origin", async () => {
@@ -1699,6 +1725,19 @@ describe("Stripe 单账户配置（stripe-migration.md §3）", () => {
     expect(upstream.checkoutHeaders?.get("authorization")).toBe("Bearer sk_test_wallet");
   });
 
+  it("受限密钥 rk_live_ 在生产环境可用", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db, "production");
+    const upstream = stubUpstream();
+
+    const res = await handleTopups(topupRequest(base, 2400), {
+      ...base,
+      STRIPE_SECRET_KEY: "rk_live_wallet",
+    } as never);
+    expect(res?.status).toBe(200);
+    expect(upstream.checkoutHeaders?.get("authorization")).toBe("Bearer rk_live_wallet");
+  });
+
   it("缺 secret key → 502 checkout_unavailable，不建会话不落单", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
@@ -1797,10 +1836,12 @@ describe("Stripe 单账户配置（stripe-migration.md §3）", () => {
     expect(db.rows("accounts")[0].balance_cents).toBe(0);
   });
 
-  it("生产环境配 sk_test_（或 dev 配 sk_live_）视同未配置", async () => {
+  it("生产环境配测试密钥（或 dev 配 live 密钥）视同未配置", async () => {
     for (const [environment, key] of [
       ["production", "sk_test_wallet"],
+      ["production", "rk_test_wallet"],
       ["dev", "sk_live_wallet"],
+      ["dev", "rk_live_wallet"],
     ] as const) {
       const db = new FakeD1();
       const base = await makeEnv(db, environment);

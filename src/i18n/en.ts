@@ -592,7 +592,7 @@ export const en: Record<MessageKey, string> = {
   "app.loginExpired": "Your session expired. Sign in again.",
   "app.proxyRestored": "Veyl didn't exit cleanly last time; network settings were restored.",
   "app.proxyRestoreFailed":
-    "Network settings couldn't be restored automatically. Open Settings → Troubleshooting → Force reset network.",
+    "Network settings couldn't be restored automatically. Reopening Veyl will try again; if it still fails, copy the diagnostics and send them to the assistant.",
   "app.sync.updatedOne": "“{name}” was updated",
   "app.sync.updatedMany": "{count} nodes were updated",
   "app.sync.intervalFailed": "Couldn't save the refresh interval",
@@ -1339,7 +1339,7 @@ export const en: Record<MessageKey, string> = {
   "wizard.planUnsupportedAria": "{plan}: not available in this region",
   "wizard.planUnsupported": "Not available in this region",
   "wizard.perDay": "Per day",
-  "wizard.traffic": "{gib} GB outbound per month",
+  "wizard.traffic": "{gib} GiB outbound per month",
   "wizard.unavailable": "Unavailable",
   "wizard.summaryAria": "Setup summary",
   "wizard.retryHint": "Click \"Create\" to try again.",
@@ -1981,6 +1981,12 @@ export const en: Record<MessageKey, string> = {
   "error.reason.helperStartFailed": "The background helper didn't start. Try again.",
   "error.reason.proxyRestoreFailed":
     "The system proxy couldn't be restored, so the connection was left on. Try again.",
+  "error.reason.proxyApplyFailed":
+    "Couldn't change the system proxy. This account may not be allowed to change network settings, and company-managed computers can block it. Try an administrator account.",
+  "error.reason.rulesNotReady":
+    "Rule data isn't ready, so the connection didn't start. Restart Veyl and try again; if it still fails, copy the diagnostics and send them to the assistant.",
+  "error.reason.nodeCredentialsMissing":
+    "This node has no stored credentials on this machine, so the connection didn't start. Open Settings → Node refresh and click “Sync now”; re-add manually added nodes.",
   "error.reason.superseded": "A newer action replaced this one; nothing to do.",
   "error.reason.configLaunching": "The config is starting. Try again once it connects or stops.",
   "error.reason.configNotRunning": "This config isn't the one currently connected.",
@@ -2017,7 +2023,7 @@ export const en: Record<MessageKey, string> = {
   "error.code.runtimeExited": "The background component exited.",
   "error.code.runtimeHealthFailed": "The connection failed its health check.",
   "error.code.tunStartFailed":
-    "Full takeover didn't start. Try again; if it keeps failing, force-reset the network in Settings.",
+    "Full takeover didn't start. Try again; if it keeps failing, quit and reopen Veyl, or restart your computer.",
   "error.reason.tunTakeoverRolledBack":
     "Full takeover wasn't ready, so it stopped and rolled back. Try again; if it keeps failing, force-reset the network in Settings.",
   "error.reason.tunTakeoverUncertain":

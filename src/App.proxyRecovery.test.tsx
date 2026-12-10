@@ -92,7 +92,7 @@ describe("异常退出后的网络设置恢复提示", () => {
     const toast = container.querySelector(".app-toast");
     expect(toast?.className).toContain("app-toast--error");
     expect(toast?.textContent).toContain(
-      "网络设置没能自动恢复。打开「设置 → 遇到问题 → 强制重置网络」。",
+      "网络设置没能自动恢复。重开 Veyl 会自动再试一次；仍不行就复制诊断信息发给助手。",
     );
 
     await act(async () => {

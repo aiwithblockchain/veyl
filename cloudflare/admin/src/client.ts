@@ -128,9 +128,11 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
 
   /** 待上报是给人看一眼的量级，不是精确账单；原文放在括号里。 */
   function humanBytes(bytes: number): string {
-    if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(1)} GB`;
-    if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
-    if (bytes >= 1_024) return `${(bytes / 1_024).toFixed(1)} KB`;
+    // 按 1024 换算，单位就得写 GiB/MiB/KiB：和客户端 `formatTrafficGib` 同口径，
+    // 同一份字节数在运维页和用户界面不会出现两种单位。
+    if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(1)} GiB`;
+    if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MiB`;
+    if (bytes >= 1_024) return `${(bytes / 1_024).toFixed(1)} KiB`;
     return `${bytes} B`;
   }
 

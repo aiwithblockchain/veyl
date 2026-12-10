@@ -326,6 +326,10 @@ pub fn run() {
     std::thread::spawn(move || {
         while !SHUTDOWN.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(200));
+            // 界面不可见时没人轮询 `status`：连接期 DNS 复核必须由这里驱动，
+            // 否则网络事件把 DNS 冲掉后永远发现不了（2026-12-10 真机）。
+            // 真正的 `scutil` 复核仍由 `DNS_RECHECK_INTERVAL` 节流。
+            watchdog.background_dns_tick();
         }
         watchdog.stop();
         clear_start_record(&watchdog.root);
@@ -487,7 +491,9 @@ fn handle_message(
             let legacy = dns::legacy_peer_from_config(&supervisor.config_path());
             match dns::restore_or_clear(legacy.as_deref(), &|line| supervisor.note(line)) {
                 Ok(()) => {
-                    if let Err(fix) = dns::ensure_no_dangling_loopback() {
+                    if let Err(fix) =
+                        dns::ensure_no_dangling_loopback(&|line| supervisor.note(line))
+                    {
                         supervisor.note(&format!("[warn] 回环兜底改写失败：{fix}"));
                     }
                     unsafe { xpc::dict_set_bool(reply, "ok", true) };
@@ -754,6 +760,21 @@ fn spawn_idle_watchdog(supervisor: Arc<Supervisor>) {
     });
 }
 
+/// 复核路径的日志去重：每类结论只在变化时记一次，恢复接管时一并清空。
+///
+/// 断网 / 重接管持续失败时复核每 5 秒跑一轮，每一轮都记会刷爆 helper.log；
+/// 这里存的是「上一次已经记过的结论」，不是当前状态——判定与日志都靠它去重。
+#[derive(Debug, Default)]
+struct RecheckDedupe {
+    /// 上一次记录过的重接管失败原因。
+    retake_failure: Option<String>,
+    /// 上一次记录过的探针读失败原因（`复核系统 DNS 失败`）。
+    probe_failure: Option<String>,
+    /// 上一次记录过的迁移「旧服务 -> 新服务」。重接管一直失败时 `dns_service`
+    /// 不变，没有它就会每轮都记一条同样的迁移。
+    migration: Option<String>,
+}
+
 struct Supervisor {
     root: PathBuf,
     child: Mutex<Option<Child>>,
@@ -787,8 +808,15 @@ struct Supervisor {
     /// 单独存一份而不是塞进 `Running`：激活发生在 `register_child` 之后，
     /// 但 status 可能在激活完成前被问到。
     last_dns: Mutex<Option<dns::DnsHijack>>,
-    /// 本次连接写进系统的地址（公网 DNS）；连接期复核用。
-    dns_target: Mutex<Option<String>>,
+    /// 本次连接写进系统的完整地址组（转发器模式是回环首选 + 公网次选）。
+    /// 连接期复核与自动重新接管都用它，必须整组写回，不能只记首选。
+    dns_targets: Mutex<Option<Vec<String>>>,
+    /// 本次接管写入的服务 id。主服务换成别的服务时必须迁移——新服务里可能
+    /// 还留着上一次连接写的同组地址，只问「目标在不在」会把它当成仍然接管。
+    dns_service: Mutex<Option<String>>,
+    /// 复核路径的日志去重状态：重接管失败 / 探针读失败 / 迁移各按结论去重，
+    /// 恢复接管时一并清空。见 `RecheckDedupe`。
+    recheck_dedupe: Mutex<RecheckDedupe>,
     /// 上一次复核系统 DNS 的时刻。轮询很频繁，`scutil` 要起进程，必须节流。
     dns_checked_at: Mutex<Option<Instant>>,
     /// 本次连接的 DNS 接管路径：`forwarder` / `system` / `none`。
@@ -832,7 +860,9 @@ impl Supervisor {
             leases: Mutex::new(std::collections::HashSet::new()),
             shutting_down: AtomicBool::new(false),
             last_dns: Mutex::new(None),
-            dns_target: Mutex::new(None),
+            dns_targets: Mutex::new(None),
+            dns_service: Mutex::new(None),
+            recheck_dedupe: Mutex::new(RecheckDedupe::default()),
             dns_checked_at: Mutex::new(None),
             dns_via: Mutex::new(None),
             last_request: Mutex::new(Instant::now()),
@@ -1184,7 +1214,7 @@ impl Supervisor {
         let _ = dns::restore_or_clear(legacy.as_deref(), &|line| self.note(line));
         // 崩溃后系统 DNS 可能停在 [本 APP 的回环地址, 223.5.5.5]：转发器此刻不在，
         // 按不变量改回公网，别让用户开机就顶着一个死回环。
-        if let Err(error) = dns::ensure_no_dangling_loopback() {
+        if let Err(error) = dns::ensure_no_dangling_loopback(&|line| self.note(line)) {
             self.note(&format!("[warn] 启动清扫时回环兜底改写失败：{error}"));
         }
         for path in [self.config_path(), self.pid_path()] {
@@ -1211,7 +1241,9 @@ impl Supervisor {
         if exited {
             *self.running.lock().unwrap() = None;
             *self.last_dns.lock().unwrap() = None;
-            *self.dns_target.lock().unwrap() = None;
+            *self.dns_targets.lock().unwrap() = None;
+            *self.dns_service.lock().unwrap() = None;
+            *self.recheck_dedupe.lock().unwrap() = RecheckDedupe::default();
             *self.dns_checked_at.lock().unwrap() = None;
             // 子进程自己退出了：DNS 不能继续指向已经消失的隧道。
             let report = dns::restore();
@@ -1222,20 +1254,66 @@ impl Supervisor {
         self.running.lock().unwrap().clone()
     }
 
+    /// 后台 watchdog 每 200ms 调一次：界面不可见时没有人轮询 `status`，
+    /// 连接期复核必须由这里驱动。真正的 `scutil` 复核仍由
+    /// `DNS_RECHECK_INTERVAL`（5 秒）节流。
+    fn background_dns_tick(&self) {
+        self.background_dns_tick_with(|| self.recheck_dns());
+    }
+
+    /// 只在连接运行中复核；停止后即使有残留状态也不得再动系统 DNS。
+    fn background_dns_tick_with(&self, recheck: impl FnOnce()) {
+        let running = self.running.lock().unwrap().is_some();
+        if !running {
+            return;
+        }
+        recheck();
+    }
+
     /// 连接期复核系统 DNS 是否还指向隧道。
     ///
-    /// 换 Wi-Fi 或用户手动改 DNS 会冲掉我们的键，`dns.applied` 必须回落，
-    /// 否则界面会一直显示「已接管」。
+    /// 换 Wi-Fi 或用户手动改 DNS 会冲掉我们的键（2026-12-10 真机：网络事件把
+    /// 主服务 DNS 冲回路由器下发的地址，被投毒域名整机不可用）。发现整组地址
+    /// 缺了任何一个，就按首次的完整目标列表**自动重新接管**，而不是只把界面
+    /// 标成失败。
     ///
-    /// **节流到 5 秒**：`status` 是轮询热路径，每次起一个 `scutil` 代价太高。
-    /// 这里刻意用轮询而不是 SCDynamicStore 通知——当前结构没有可挂的事件循环，
-    /// 5 秒的滞后对「换网络后提示降级」够用；真要缩短再上通知，这是有意的取舍。
+    /// **节流到 5 秒**：`status` 与后台 watchdog 都是高频调用，每次起 `scutil`
+    /// 代价太高。这里刻意用轮询而不是 SCDynamicStore 通知——当前结构没有可挂的
+    /// 事件循环，5 秒的滞后对这个场景够用；真要缩短再上通知，这是有意的取舍。
     fn recheck_dns(&self) {
+        self.recheck_dns_with(
+            dns::primary_dns_state,
+            |targets| {
+                // 激活链路（含旧服务还原、残留收养、重试失败）的诊断走用户日志：
+                // launchd 的 plist 没有 StandardErrorPath，只写 stderr 真机看不到。
+                let hijack = dns::activate_with_targets(targets, &|line| self.note(line));
+                if hijack.applied {
+                    // 换了解析目标必须清缓存，否则 mDNSResponder 会继续用旧（被污染）的答案。
+                    let _ = flush_system_dns();
+                }
+                hijack
+            },
+            || {
+                // 写入之后才发现连接已停：把刚写的 DNS 还回去（没有快照时是空操作）。
+                // 撤销的结果同样要进用户日志——这条路径只在竞态下走，真机排查全靠它。
+                let report = dns::restore();
+                self.log_restore("重接管撤销", &report);
+            },
+        )
+    }
+
+    /// `probe` / `retake` / `undo` 抽成参数，测试不用真的读写系统 DNS。
+    fn recheck_dns_with(
+        &self,
+        probe: impl Fn() -> Result<dns::PrimaryDns, String>,
+        retake: impl Fn(&[String]) -> dns::DnsHijack,
+        undo: impl Fn(),
+    ) {
         let Some(current) = self.last_dns() else {
             return;
         };
-        let target = self.dns_target.lock().unwrap().clone();
-        let Some(target) = target else {
+        let targets = self.dns_targets.lock().unwrap().clone();
+        let Some(targets) = targets else {
             return;
         };
         let due = {
@@ -1251,10 +1329,19 @@ impl Supervisor {
         if !due {
             return;
         }
+        // 连接代次：重接管**不再全程持有 `running` 锁**——activate 带重试与回滚，
+        // 持锁期间 stop 拿不到状态、status 也会被卡住（用户点断开像卡死）。
+        // 停止与写后收尾见下方的代次 + 二次检查。
+        let generation = self.generation.load(Ordering::SeqCst);
         // 转发器模式：先确认监听还活着。线程意外退出时系统 DNS 仍指着回环，
         // 实际只有次选 223.5.5.5 在工作——要能重建就重建，重建不了就如实降级。
+        // 这一段很短，且必须与 stop 互斥：停止之后不能再把监听拉起来。
         let via = *self.dns_via.lock().unwrap();
         if via == Some("forwarder") {
+            let running = self.running.lock().unwrap();
+            if running.is_none() {
+                return;
+            }
             let utun = self.current_tun_index();
             if dns_forwarder::is_running() {
                 // 读不到索引（配置没落盘、ifconfig 失败）时保留上一次的绑定，
@@ -1267,37 +1354,137 @@ impl Supervisor {
                     "DNS 转发器已停止（解析退到次选公网 DNS）：{error}"
                 ));
                 if outcome != current {
-                    crate::helper_note!("DNS 转发器重建失败：{error}");
+                    self.note(&format!("DNS 转发器重建失败：{error}"));
                     *self.last_dns.lock().unwrap() = Some(outcome);
                 }
                 // 不变量兜底：转发器不在就不能让系统 DNS 停在回环上。
-                if let Err(fix) = dns::ensure_no_dangling_loopback() {
-                    crate::helper_note!("回环兜底改写失败：{fix}");
+                if let Err(fix) =
+                    dns::ensure_no_dangling_loopback(&|line| self.note(line))
+                {
+                    self.note(&format!("回环兜底改写失败：{fix}"));
                 }
                 return;
             } else {
-                crate::helper_note!("DNS 转发器已重建");
+                self.note("DNS 转发器已重建");
             }
         }
-        let probe = dns::target_still_applied(&target);
-        if let Err(error) = &probe {
-            // 读不到系统 DNS 不等于失效：保留上一次的结论，下次再查。
-            crate::helper_note!("复核系统 DNS 失败：{error}");
-        }
-        let Some(outcome) = dns_recheck_outcome(probe) else {
+        // 非转发器路径也要挡住已经停止的连接。复核与重接管本身不持锁：
+        // `scutil` 与 `activate_with_targets` 可能耗时，不能让 stop/status 等它。
+        if self.running.lock().unwrap().is_none() {
             return;
+        }
+        let state = match probe() {
+            Ok(state) => {
+                self.recheck_dedupe.lock().unwrap().probe_failure = None;
+                state
+            }
+            Err(error) => {
+                // 读不到系统 DNS 不等于失效：保留上一次的结论，下次再查。
+                // 断网期间每 5 秒都会失败：同一原因只记一次，读通了才清空。
+                let first_time = {
+                    let mut dedupe = self.recheck_dedupe.lock().unwrap();
+                    if dedupe.probe_failure.as_deref() == Some(error.as_str()) {
+                        false
+                    } else {
+                        dedupe.probe_failure = Some(error.clone());
+                        true
+                    }
+                };
+                if first_time {
+                    self.note(&format!("复核系统 DNS 失败：{error}"));
+                }
+                return;
+            }
         };
-        if outcome == current {
+        let recorded_service = self.dns_service.lock().unwrap().clone();
+        // 只问「目标还在不在」不够：换网后新主服务里可能已经留着上一次连接写进去
+        // 的同一组地址（2026-12-10 真机：拔 USB 网卡后 Wi-Fi 服务带着旧回环）。
+        // 只有「本次接管的服务就是当前主服务」时，目标齐全才算仍接管；主服务换了、
+        // 或者根本没记录（上一次接管失败），都要走迁移/重接管。
+        let owned = recorded_service.as_deref() == Some(state.service.as_str());
+        let all_present = dns::servers_contain_all(&state.servers, &targets);
+        if owned && all_present {
+            *self.recheck_dedupe.lock().unwrap() = RecheckDedupe::default();
+            // 双向：用户把 DNS 改回来、或网络恢复后，界面要能回到「已接管」，
+            // 不能一降级就锁死到下次重连。
+            if current.applied {
+                return;
+            }
+            self.note("系统 DNS 已重新含我们写入的地址，恢复接管状态");
+            *self.last_dns.lock().unwrap() = Some(dns::DnsHijack::applied());
             return;
         }
-        // 双向：用户把 DNS 改回来、或网络恢复后，界面要能回到「已接管」，
-        // 不能一降级就锁死到下次重连。
-        if outcome.applied {
-            crate::helper_note!("系统 DNS 已重新含我们写入的地址，恢复接管状态");
-        } else {
-            crate::helper_note!("系统 DNS 已不再含我们写入的地址（连接期间网络或 DNS 设置变了）");
+        if let Some(recorded) = recorded_service.as_deref() {
+            if recorded != state.service {
+                // 重接管持续失败时 `dns_service` 不会更新，这里会每 5 秒命中一次：
+                // 只在「服务对」发生变化的那一轮记录，与失败原因共用一套去重。
+                let pair = format!("{recorded} -> {}", state.service);
+                let first_time = {
+                    let mut dedupe = self.recheck_dedupe.lock().unwrap();
+                    if dedupe.migration.as_deref() == Some(pair.as_str()) {
+                        false
+                    } else {
+                        dedupe.migration = Some(pair);
+                        true
+                    }
+                };
+                if first_time {
+                    self.note(&format!(
+                        "主服务已从 {recorded} 换到 {}，迁移 DNS 接管",
+                        state.service
+                    ));
+                }
+            }
         }
-        *self.last_dns.lock().unwrap() = Some(outcome);
+        // 地址被冲掉 / 主服务换了：只把 `applied` 标成 false 会让界面一直显示降级，
+        // 实际解析仍走被改写后的 DNS。按首次的完整目标列表重新接管，成功就恢复 applied。
+        let retaken = retake(&targets);
+        // 写后二次检查：重接管不持 `running` 锁，这期间 stop 可能已经发生。
+        let generation_now = self.generation.load(Ordering::SeqCst);
+        let stopped = self.running.lock().unwrap().is_none();
+        if generation_now != generation {
+            // 期间换了新一代连接：DNS 与界面状态都归它管，这里不写。
+            return;
+        }
+        if stopped {
+            // stop 可能已经还原过（此时 undo 是空操作），也可能被我们写在了它之后：
+            // 两种都要保证最终不残留我们的地址。
+            undo();
+            self.note("重新接管期间连接已停止，已还原系统 DNS");
+            return;
+        }
+        if retaken.applied {
+            // 重接管成功但没回报服务 id 时，用探针读到的服务推进归属：
+            // 保留旧值会让下一轮 owned=false，每 5 秒重复迁移一次。
+            let service = retaken
+                .service
+                .clone()
+                .unwrap_or_else(|| state.service.clone());
+            *self.dns_service.lock().unwrap() = Some(service);
+            *self.recheck_dedupe.lock().unwrap() = RecheckDedupe::default();
+            self.note(&format!("系统 DNS 已重新接管 {}", targets.join(", ")));
+        } else {
+            let reason = retaken
+                .reason
+                .clone()
+                .unwrap_or_else(|| "未知原因".to_string());
+            // 失败会每 5 秒重试；同一连接内同一个原因只记一次，别把 helper.log 刷爆。
+            let first_time = {
+                let mut dedupe = self.recheck_dedupe.lock().unwrap();
+                if dedupe.retake_failure.as_deref() == Some(reason.as_str()) {
+                    false
+                } else {
+                    dedupe.retake_failure = Some(reason.clone());
+                    true
+                }
+            };
+            if first_time {
+                self.note(&format!(
+                    "[warn] 系统 DNS 已不含我们写入的地址，重新接管失败：{reason}"
+                ));
+            }
+        }
+        *self.last_dns.lock().unwrap() = Some(retaken);
     }
 
     fn start(&self, config: &str, uid: u32) -> Result<Started, ProtocolError> {
@@ -1633,7 +1820,7 @@ impl Supervisor {
         } else {
             vec![dns::SYSTEM_DNS_TARGET.to_string()]
         };
-        let hijack = dns::activate_with_targets(&targets);
+        let hijack = dns::activate_with_targets(&targets, &|line| self.note_for(uid, line));
         if hijack.applied {
             // 换了解析目标必须清缓存，否则 mDNSResponder 会继续用旧（被污染）的答案。
             let _ = flush_system_dns();
@@ -1641,7 +1828,9 @@ impl Supervisor {
             // 转发器已经没有用了：不要把本 APP 的回环地址:53 继续占着。
             dns_forwarder::stop();
             // 接管失败且回滚也失败时，系统 DNS 可能还停在回环上——兜底改回公网。
-            if let Err(fix) = dns::ensure_no_dangling_loopback() {
+            if let Err(fix) =
+                dns::ensure_no_dangling_loopback(&|line| self.note_for(uid, line))
+            {
                 self.note_for(uid, &format!("[warn] 回环兜底改写失败：{fix}"));
             }
             self.note_for(
@@ -1654,7 +1843,9 @@ impl Supervisor {
         }
         let via = dns_via_label(forwarder, hijack.applied);
         *self.last_dns.lock().unwrap() = Some(hijack.clone());
-        *self.dns_target.lock().unwrap() = Some(targets[0].clone());
+        *self.dns_targets.lock().unwrap() = Some(targets);
+        *self.dns_service.lock().unwrap() = hijack.service.clone();
+        *self.recheck_dedupe.lock().unwrap() = RecheckDedupe::default();
         *self.dns_via.lock().unwrap() = Some(via);
         *self.dns_checked_at.lock().unwrap() = Some(Instant::now());
         self.note_for(
@@ -1785,12 +1976,14 @@ impl Supervisor {
         // 顺序不能反：系统 DNS 先还原，查询不会再打到回环，然后才停监听。
         dns_forwarder::stop();
         // 还原失败时系统 DNS 可能仍是 [本 APP 的回环地址, 223.5.5.5]：兜底改回公网。
-        if let Err(error) = dns::ensure_no_dangling_loopback() {
+        if let Err(error) = dns::ensure_no_dangling_loopback(&|line| self.note(line)) {
             self.note(&format!("[warn] 停止时回环兜底改写失败：{error}"));
         }
         let dns_ms = dns_started.elapsed().as_millis();
         *self.last_dns.lock().unwrap() = None;
-        *self.dns_target.lock().unwrap() = None;
+        *self.dns_targets.lock().unwrap() = None;
+        *self.dns_service.lock().unwrap() = None;
+        *self.recheck_dedupe.lock().unwrap() = RecheckDedupe::default();
         *self.dns_checked_at.lock().unwrap() = None;
         *self.dns_via.lock().unwrap() = None;
 
@@ -2613,17 +2806,6 @@ fn dns_via_label(forwarder: bool, applied: bool) -> &'static str {
         (true, true) => "forwarder",
         (false, true) => "system",
         _ => "none",
-    }
-}
-
-/// 复核探测结果的解释。单独抽出来，测试不用真的去读系统 DNS。
-///
-/// 双向：读到我们的地址 = 已接管，读不到 = 降级，读不到系统 DNS 保留上一次结论。
-fn dns_recheck_outcome(probe: Result<bool, String>) -> Option<dns::DnsHijack> {
-    match probe {
-        Ok(true) => Some(dns::DnsHijack::applied()),
-        Ok(false) => Some(dns::DnsHijack::failed("连接期间网络或 DNS 设置变了")),
-        Err(_) => None,
     }
 }
 
@@ -3569,26 +3751,426 @@ mod tests {
         dir
     }
 
+    const SERVICE: &str = "SVC";
+
+    fn primary(service: &str, servers: &[&str]) -> dns::PrimaryDns {
+        dns::PrimaryDns {
+            service: service.to_string(),
+            servers: servers.iter().map(|value| value.to_string()).collect(),
+        }
+    }
+
+    /// 连接运行中的 Supervisor，已接管，目标列表与首次一致。
+    fn supervisor_in_a_live_connection(tag: &str, targets: &[&str]) -> Supervisor {
+        let supervisor = Supervisor::new(temp(tag));
+        *supervisor.running.lock().unwrap() = Some(Running {
+            pid: 4242,
+            clash_addr: "127.0.0.1:9090".to_string(),
+            clash_secret: "test".to_string(),
+            since: String::new(),
+        });
+        *supervisor.last_dns.lock().unwrap() = Some(dns::DnsHijack::applied());
+        *supervisor.dns_targets.lock().unwrap() =
+            Some(targets.iter().map(|value| value.to_string()).collect());
+        *supervisor.dns_service.lock().unwrap() = Some(SERVICE.to_string());
+        *supervisor.dns_via.lock().unwrap() = Some("system");
+        *supervisor.dns_checked_at.lock().unwrap() = None;
+        supervisor
+    }
+
+    /// 大多数用例不关心「写后撤销」，补一个空实现，免得每处都多传一个闭包。
+    impl Supervisor {
+        fn recheck_for_test(
+            &self,
+            probe: impl Fn() -> Result<dns::PrimaryDns, String>,
+            retake: impl Fn(&[String]) -> dns::DnsHijack,
+        ) {
+            self.recheck_dns_with(probe, retake, || {});
+        }
+    }
+
+    /// 2026-12-10 真机：网络事件把主服务 DNS 冲回路由器下发的地址，连接期
+    /// 必须自动重新接管，而且写回的是首次的**完整**目标列表（回环 + 公网）。
     #[test]
-    fn a_changed_system_dns_downgrades_the_hijack_status() {
-        let failed = dns_recheck_outcome(Ok(false)).expect("探测到已改写必须降级");
-        assert!(!failed.applied);
-        assert!(failed
-            .reason
-            .unwrap_or_default()
-            .contains("网络或 DNS"));
+    fn a_lost_dns_target_is_reapplied_with_the_full_list() {
+        let supervisor = supervisor_in_a_live_connection("retake", &["127.0.0.1", "223.5.5.5"]);
+        let retaken_with = std::sync::Mutex::new(Vec::new());
+        supervisor.recheck_for_test(
+            || Ok(primary(SERVICE, &[])),
+            |targets| {
+                *retaken_with.lock().unwrap() = targets.to_vec();
+                dns::DnsHijack::applied()
+            },
+        );
+        assert_eq!(
+            *retaken_with.lock().unwrap(),
+            vec!["127.0.0.1".to_string(), "223.5.5.5".to_string()],
+            "重新接管必须写回首次的完整目标列表，不能只写回环"
+        );
         assert!(
-            dns_recheck_outcome(Err("scutil 失败".into())).is_none(),
-            "读不到不等于失效，保留上一次的结论"
+            supervisor.last_dns().expect("连接中必须有状态").applied,
+            "重新接管成功后界面必须回到已接管"
         );
     }
 
-    /// 降级不能是单向闩锁：用户把 DNS 改回来要能恢复「已接管」。
+    /// 重新接管失败时保持 failed，原因取自这次写入失败，不是固定文案。
     #[test]
-    fn a_restored_system_dns_brings_the_hijack_status_back() {
-        let applied = dns_recheck_outcome(Ok(true)).expect("地址回来了必须恢复");
-        assert!(applied.applied);
-        assert!(applied.reason.is_none(), "恢复后不能留着上一次的原因");
+    fn a_failed_retake_keeps_the_hijack_failed_with_the_reason() {
+        let supervisor = supervisor_in_a_live_connection("retake-fail", &["127.0.0.1", "223.5.5.5"]);
+        supervisor.recheck_for_test(
+            || Ok(primary(SERVICE, &[])),
+            |_| dns::DnsHijack::failed("主服务 DNS 写不进去"),
+        );
+        let state = supervisor.last_dns().expect("连接中必须有状态");
+        assert!(!state.applied);
+        assert_eq!(state.reason.as_deref(), Some("主服务 DNS 写不进去"));
+    }
+
+    /// 主服务换成另一个服务时，即使新服务里已经有同组目标（上一次连接的残留），
+    /// 也必须迁移：还原旧服务 → 按新服务重采并接管。
+    #[test]
+    fn a_service_switch_migrates_even_when_the_new_service_already_has_the_targets() {
+        let supervisor =
+            supervisor_in_a_live_connection("migrate", &["127.0.0.1", "223.5.5.5"]);
+        let retaken = std::cell::Cell::new(0);
+        supervisor.recheck_for_test(
+            || Ok(primary("NEW", &["127.0.0.1", "223.5.5.5"])),
+            |targets| {
+                retaken.set(retaken.get() + 1);
+                assert_eq!(
+                    targets,
+                    &["127.0.0.1".to_string(), "223.5.5.5".to_string()][..],
+                    "迁移必须写回完整目标列表"
+                );
+                let mut hijack = dns::DnsHijack::applied();
+                hijack.service = Some("NEW".to_string());
+                hijack
+            },
+        );
+        assert_eq!(
+            retaken.get(),
+            1,
+            "主服务换了就必须迁移，不能因为目标还在就跳过"
+        );
+        assert_eq!(
+            supervisor.dns_service.lock().unwrap().as_deref(),
+            Some("NEW"),
+            "复核必须记住新的服务，否则下一轮还会重复迁移"
+        );
+        assert!(supervisor.last_dns().expect("连接中必须有状态").applied);
+    }
+
+    /// 重接管成功但没回报服务 id 时，归属必须推进到探针读到的服务：保留旧值
+    /// 会让下一轮 `owned = false`，每 5 秒重复迁移一次。
+    #[test]
+    fn a_retake_without_a_service_advances_ownership_to_the_probed_service() {
+        let supervisor = supervisor_in_a_live_connection("retake-advance", &["223.5.5.5"]);
+        let retaken = std::cell::Cell::new(0);
+        let run = |service: &str, servers: &[&str]| {
+            *supervisor.dns_checked_at.lock().unwrap() = None;
+            supervisor.recheck_dns_with(
+                || Ok(primary(service, servers)),
+                |_| {
+                    retaken.set(retaken.get() + 1);
+                    // 降级/旧路径可能不回报服务 id。
+                    dns::DnsHijack::applied()
+                },
+                || {},
+            );
+        };
+
+        // 主服务换到 NEW 且目标缺失：迁移 + 重接管，重接管没带服务 id。
+        run("NEW", &[]);
+        assert_eq!(retaken.get(), 1);
+        assert_eq!(
+            supervisor.dns_service.lock().unwrap().as_deref(),
+            Some("NEW"),
+            "没有回报服务 id 时必须用探针读到的服务推进归属"
+        );
+
+        // 下一轮目标齐全：归属已推进，不能再迁移一次。
+        run("NEW", &["223.5.5.5"]);
+        assert_eq!(retaken.get(), 1, "归属推进后同一服务不应再迁移");
+    }
+
+    /// 失败日志去重：同一原因只记一次，原因变了再记，恢复成功后重置。
+    /// 日志本身不抓，断言 `recheck_dedupe.retake_failure` 的变化。
+    #[test]
+    fn a_repeated_retake_failure_is_recorded_once_per_reason_until_recovery() {
+        let supervisor = supervisor_in_a_live_connection("retake-dedup", &["223.5.5.5"]);
+        let rounds = std::cell::Cell::new(0);
+        let probe_applied = std::cell::Cell::new(false);
+        let run = |reason: &str| {
+            // 跳过 5 秒节流：用例要在一次运行内连续触发多轮。
+            *supervisor.dns_checked_at.lock().unwrap() = None;
+            rounds.set(rounds.get() + 1);
+            supervisor.recheck_dns_with(
+                || {
+                    let servers = if probe_applied.get() {
+                        vec!["223.5.5.5".to_string()]
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(dns::PrimaryDns {
+                        service: SERVICE.to_string(),
+                        servers,
+                    })
+                },
+                |_| dns::DnsHijack::failed(reason),
+                || {},
+            );
+        };
+
+        run("写不进去");
+        assert_eq!(
+            supervisor.recheck_dedupe.lock().unwrap().retake_failure.as_deref(),
+            Some("写不进去")
+        );
+
+        run("写不进去");
+        assert_eq!(rounds.get(), 2, "同一原因仍会重试，只是不再记日志");
+        assert_eq!(
+            supervisor.recheck_dedupe.lock().unwrap().retake_failure.as_deref(),
+            Some("写不进去"),
+            "同一原因不应重复记录"
+        );
+
+        run("服务已被删除");
+        assert_eq!(
+            supervisor.recheck_dedupe.lock().unwrap().retake_failure.as_deref(),
+            Some("服务已被删除"),
+            "原因变化必须再记一次"
+        );
+
+        probe_applied.set(true);
+        run("写不进去");
+        assert!(
+            supervisor.recheck_dedupe.lock().unwrap().retake_failure.is_none(),
+            "恢复成功后必须重置"
+        );
+        assert!(supervisor.last_dns().expect("连接中必须有状态").applied);
+    }
+
+    /// 迁移日志去重：重接管持续失败时 `dns_service` 不变，服务对只在变化时记一次，
+    /// 恢复接管后清空。不加这一层，断网期间每 5 秒就有一条同样的迁移。
+    #[test]
+    fn a_repeated_migration_is_logged_once_per_service_pair() {
+        let supervisor = supervisor_in_a_live_connection("migrate-dedup", &["223.5.5.5"]);
+        let run = |service: &str| {
+            *supervisor.dns_checked_at.lock().unwrap() = None;
+            supervisor.recheck_dns_with(
+                || {
+                    Ok(dns::PrimaryDns {
+                        service: service.to_string(),
+                        servers: Vec::new(),
+                    })
+                },
+                |_| dns::DnsHijack::failed("写不进去"),
+                || {},
+            );
+        };
+
+        run("NEW");
+        assert_eq!(
+            supervisor.recheck_dedupe.lock().unwrap().migration.as_deref(),
+            Some("SVC -> NEW")
+        );
+        run("NEW");
+        assert_eq!(
+            supervisor.recheck_dedupe.lock().unwrap().migration.as_deref(),
+            Some("SVC -> NEW"),
+            "同一服务对不应重复记录"
+        );
+        run("OTHER");
+        assert_eq!(
+            supervisor.recheck_dedupe.lock().unwrap().migration.as_deref(),
+            Some("SVC -> OTHER"),
+            "服务对变化必须再记一次"
+        );
+
+        // 读回记录的服务且目标齐全 → 恢复接管，去重状态一并清空。
+        *supervisor.dns_checked_at.lock().unwrap() = None;
+        supervisor.recheck_dns_with(
+            || Ok(primary(SERVICE, &["223.5.5.5"])),
+            |_| panic!("恢复接管时不应再写系统 DNS"),
+            || {},
+        );
+        assert!(
+            supervisor.recheck_dedupe.lock().unwrap().migration.is_none(),
+            "恢复接管后必须清空"
+        );
+    }
+
+    /// 探针读失败去重：断网期间每 5 秒都会失败，同一原因只记一次，读通了才清空。
+    #[test]
+    fn a_repeated_probe_failure_is_recorded_once_per_reason() {
+        let supervisor = supervisor_in_a_live_connection("probe-dedup", &["223.5.5.5"]);
+        let error = std::cell::Cell::new("读不到主服务");
+        let run = || {
+            *supervisor.dns_checked_at.lock().unwrap() = None;
+            supervisor.recheck_dns_with(
+                || Err(error.get().to_string()),
+                |_| panic!("探针失败时不能重接管"),
+                || {},
+            );
+        };
+
+        run();
+        assert_eq!(
+            supervisor
+                .recheck_dedupe
+                .lock()
+                .unwrap()
+                .probe_failure
+                .as_deref(),
+            Some("读不到主服务")
+        );
+        run();
+        assert_eq!(
+            supervisor
+                .recheck_dedupe
+                .lock()
+                .unwrap()
+                .probe_failure
+                .as_deref(),
+            Some("读不到主服务"),
+            "同一原因不应重复记录"
+        );
+        error.set("scutil 超时");
+        run();
+        assert_eq!(
+            supervisor
+                .recheck_dedupe
+                .lock()
+                .unwrap()
+                .probe_failure
+                .as_deref(),
+            Some("scutil 超时"),
+            "原因变化必须再记一次"
+        );
+
+        *supervisor.dns_checked_at.lock().unwrap() = None;
+        supervisor.recheck_dns_with(
+            || Ok(primary(SERVICE, &["223.5.5.5"])),
+            |_| panic!("目标齐全时不应重接管"),
+            || {},
+        );
+        assert!(
+            supervisor
+                .recheck_dedupe
+                .lock()
+                .unwrap()
+                .probe_failure
+                .is_none(),
+            "读通后必须清空"
+        );
+    }
+    /// 写完发现连接已停就必须把刚写的 DNS 还回去，且不再写界面状态。
+    #[test]
+    fn a_stop_during_the_retake_undoes_the_write() {
+        let supervisor = supervisor_in_a_live_connection(
+            "stop-during-retake",
+            &["127.0.0.1", "223.5.5.5"],
+        );
+        let undos = std::cell::Cell::new(0);
+        let live = &supervisor;
+        supervisor.recheck_dns_with(
+            || Ok(primary(SERVICE, &[])),
+            |_| {
+                // 模拟用户在这段写入期间点了断开：stop 已经把 running 置空。
+                // 复核若持有这把锁，这一行会直接卡死，用例也就跑不完。
+                *live.running.lock().unwrap() = None;
+                dns::DnsHijack::failed("重接管结果不该被写入")
+            },
+            || undos.set(undos.get() + 1),
+        );
+        assert_eq!(undos.get(), 1, "停止后必须把刚写的 DNS 还回去");
+        let state = supervisor.last_dns().expect("现场状态由 stop 清理");
+        assert!(state.applied, "停止后不得再把失败结果写进界面状态");
+        assert!(state.reason.is_none());
+    }
+
+    /// 5 秒节流窗口内不得重复起 `scutil`；窗口过去后必须恢复复核。
+    #[test]
+    fn the_recheck_is_throttled_to_the_interval() {
+        let supervisor = supervisor_in_a_live_connection("throttle", &["223.5.5.5"]);
+        *supervisor.dns_checked_at.lock().unwrap() = Some(Instant::now());
+        let probes = std::cell::Cell::new(0);
+        supervisor.recheck_for_test(
+            || {
+                probes.set(probes.get() + 1);
+                Ok(primary(SERVICE, &["223.5.5.5"]))
+            },
+            |_| dns::DnsHijack::applied(),
+        );
+        assert_eq!(probes.get(), 0, "窗口内不得再次复核");
+
+        *supervisor.dns_checked_at.lock().unwrap() = Some(
+            Instant::now()
+                .checked_sub(DNS_RECHECK_INTERVAL + Duration::from_millis(1))
+                .expect("刚启动的机器也有 5 秒历史"),
+        );
+        supervisor.recheck_for_test(
+            || {
+                probes.set(probes.get() + 1);
+                Ok(primary(SERVICE, &["223.5.5.5"]))
+            },
+            |_| dns::DnsHijack::applied(),
+        );
+        assert_eq!(probes.get(), 1, "窗口过去后必须恢复复核");
+    }
+
+    /// 读不到系统 DNS 只记日志：不改结论，更不能触发重新接管。
+    #[test]
+    fn a_failed_probe_keeps_the_previous_conclusion() {
+        let supervisor = supervisor_in_a_live_connection("probe-error", &["223.5.5.5"]);
+        let retakes = std::cell::Cell::new(0);
+        supervisor.recheck_for_test(
+            || Err("scutil 读不到".to_string()),
+            |_| {
+                retakes.set(retakes.get() + 1);
+                dns::DnsHijack::applied()
+            },
+        );
+        assert_eq!(retakes.get(), 0, "读不到不等于失效");
+        assert!(supervisor.last_dns().expect("连接中必须有状态").applied);
+    }
+
+    /// 地址重新出现（用户改回来 / 网络恢复）→ 恢复 applied，不触发重新接管。
+    #[test]
+    fn a_reappearing_target_restores_applied_without_a_retake() {
+        let supervisor = supervisor_in_a_live_connection("reappear", &["223.5.5.5"]);
+        *supervisor.last_dns.lock().unwrap() =
+            Some(dns::DnsHijack::failed("连接期间网络或 DNS 设置变了"));
+        let retakes = std::cell::Cell::new(0);
+        supervisor.recheck_for_test(
+            || Ok(primary(SERVICE, &["223.5.5.5"])),
+            |_| {
+                retakes.set(retakes.get() + 1);
+                dns::DnsHijack::applied()
+            },
+        );
+        assert_eq!(retakes.get(), 0);
+        assert!(supervisor.last_dns().expect("连接中必须有状态").applied);
+    }
+
+    /// 后台 watchdog 只在连接运行中复核：停止后不得再动系统 DNS。
+    #[test]
+    fn the_background_tick_does_not_recheck_after_stop() {
+        let supervisor = supervisor_in_a_live_connection("bg-stop", &["223.5.5.5"]);
+        *supervisor.running.lock().unwrap() = None;
+        let checks = std::cell::Cell::new(0);
+        supervisor.background_dns_tick_with(|| checks.set(checks.get() + 1));
+        assert_eq!(checks.get(), 0, "停止后后台不得复核");
+
+        *supervisor.running.lock().unwrap() = Some(Running {
+            pid: 4242,
+            clash_addr: "127.0.0.1:9090".to_string(),
+            clash_secret: "test".to_string(),
+            since: String::new(),
+        });
+        supervisor.background_dns_tick_with(|| checks.set(checks.get() + 1));
+        assert_eq!(checks.get(), 1, "连接运行中后台必须复核");
     }
 
     /// `dns_via` 是这次排查缺的那一格：路径必须能分出来。

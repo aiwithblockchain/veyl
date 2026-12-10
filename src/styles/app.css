@@ -7228,23 +7228,33 @@ body[data-resizing] {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 32px;
   margin-top: 16px;
+  border-radius: var(--r-sm);
   cursor: pointer;
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
   letter-spacing: 0.02em;
   list-style: none;
+  transition: color 120ms ease;
 }
 
 .settings-fold__summary::-webkit-details-marker {
   display: none;
 }
 
+/* 默认状态就给出可展开的提示：箭头与文字同档，跟随整行颜色。 */
 .settings-fold__summary::before {
   content: "▸";
-  font-size: 11px;
-  color: var(--ink-3);
+  flex: none;
+  font-size: 13px;
+  line-height: 1;
+  color: inherit;
+}
+
+.settings-fold__summary:hover {
+  color: var(--ink);
 }
 
 details[open] > .settings-fold__summary::before {

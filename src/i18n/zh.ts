@@ -568,7 +568,7 @@ export const zh = {
   // 全局提示与错误
   "app.loginExpired": "登录已过期，请重新登录。",
   "app.proxyRestored": "上次没退出干净，网络设置已恢复。",
-  "app.proxyRestoreFailed": "网络设置没能自动恢复。打开「设置 → 遇到问题 → 强制重置网络」。",
+  "app.proxyRestoreFailed": "网络设置没能自动恢复。重开 Veyl 会自动再试一次；仍不行就复制诊断信息发给助手。",
   "app.sync.updatedOne": "「{name}」配置已更新",
   "app.sync.updatedMany": "{count} 个节点配置已更新",
   "app.sync.intervalFailed": "刷新间隔保存失败",
@@ -1259,7 +1259,7 @@ export const zh = {
   "wizard.planUnsupportedAria": "{plan}：该地区不提供这个档位",
   "wizard.planUnsupported": "该地区不提供这个档位",
   "wizard.perDay": "每天",
-  "wizard.traffic": "每月 {gib} GB 出站",
+  "wizard.traffic": "每月 {gib} GiB 出站",
   "wizard.unavailable": "不可用",
   "wizard.summaryAria": "创建摘要",
   "wizard.retryHint": "可以点「创建」再试一次。",
@@ -1885,6 +1885,9 @@ export const zh = {
   "error.reason.helperAdminCancelled": "这次没有完成授权，可以再试一次。",
   "error.reason.helperStartFailed": "后台助手没能启动，可以再试一次。",
   "error.reason.proxyRestoreFailed": "系统代理没能恢复，所以这次没有断开。可以再试一次。",
+  "error.reason.proxyApplyFailed": "没能修改系统代理。当前账户可能没有修改网络设置的权限，公司管理的电脑也会被限制。换管理员账户再试。",
+  "error.reason.rulesNotReady": "规则数据还没准备好，连接没有开始。重启 Veyl 再试；仍不行就复制诊断信息发给助手。",
+  "error.reason.nodeCredentialsMissing": "这个节点在本机没有凭据，连接没有开始。到「设置 → 节点刷新」点「立即同步」；手动添加的节点重新添加。",
   "error.reason.superseded": "这次操作已被新的操作取代，不需要处理。",
   "error.reason.configLaunching": "配置正在启动，等它连上或断开后再试。",
   "error.reason.configNotRunning": "当前连接的不是这套配置。",
@@ -1921,7 +1924,7 @@ export const zh = {
   "error.code.runtimeExited": "后台组件已退出。",
   "error.code.runtimeHealthFailed": "连接健康检查没通过。",
   "error.code.tunStartFailed":
-    "接管全部流量没有起来。可以重试；仍失败就到设置里强制重置网络。",
+    "接管全部流量没有起来。可以重试；仍失败就退出 Veyl 重开，或者重启电脑后再试。",
   "error.reason.tunTakeoverRolledBack":
     "接管全部流量没有准备就绪，已自动停止并回滚。可以重试；仍失败就到设置里强制重置网络。",
   "error.reason.tunTakeoverUncertain":

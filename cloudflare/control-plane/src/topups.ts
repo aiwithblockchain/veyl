@@ -89,6 +89,8 @@ export async function startTopupSession(
     email: input.email,
     returnUrl,
     metadata: { topup_id: topupId, account_id: input.accountId },
+    // 账户前缀 OMNIWIN，卡账单显示 `OMNIWIN* VEYL`。
+    statementDescriptorSuffix: "VEYL",
   });
   if (!session.ok) {
     await db

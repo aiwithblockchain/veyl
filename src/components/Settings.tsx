@@ -481,6 +481,10 @@ export function Settings({
     runtime.state === "stopping";
   const showCleanupProxy =
     !runtimeActive && (connectMode === "system_proxy" || runtime.system_proxy_enabled);
+  // 强制重置只有 macOS 实现（后端同一判定）；Windows 上不摆一个点了必然失败的入口。
+  // 只认 UA 里的 "Windows"：/Win/i 在 UA 含 "darwin" 时也会命中。
+  const canResetNetwork =
+    typeof navigator === "undefined" || !/Windows/i.test(navigator.userAgent);
   const [section, setSection] = useState<SectionId>("ai");
   /** 咨询 AI：设置缩左、助手并排。 */
   const [consulting, setConsulting] = useState(false);
@@ -2621,40 +2625,42 @@ export function Settings({
               ) : null}
             </div>
 
-            <div className="danger-zone" {...pointAttrs("advanced.reset")}>
-              <div className="danger-zone__body">
-                <div className="danger-zone__title">{t("settings.advanced.resetTitle")}</div>
-                <p className="settings-row__value">
-                  {t("settings.advanced.resetValue")}
-                </p>
-                <p className="settings-note">{t("settings.advanced.resetNote")}</p>
-                {lastReset ? (
-                  <p
-                    className={`settings-note ${
-                      lastReset.failed > 0 ? "reset-last--warn" : ""
-                    }`}
-                  >
-                    {lastReset.failed > 0
-                      ? t("settings.reset.lastPartial", {
-                          time: resetTimeLabel(lastReset.at),
-                          count: lastReset.failed,
-                        })
-                      : t("settings.reset.lastDone", {
-                          time: resetTimeLabel(lastReset.at),
-                          count: lastReset.total,
-                        })}
+            {canResetNetwork ? (
+              <div className="danger-zone" {...pointAttrs("advanced.reset")}>
+                <div className="danger-zone__body">
+                  <div className="danger-zone__title">{t("settings.advanced.resetTitle")}</div>
+                  <p className="settings-row__value">
+                    {t("settings.advanced.resetValue")}
                   </p>
-                ) : null}
+                  <p className="settings-note">{t("settings.advanced.resetNote")}</p>
+                  {lastReset ? (
+                    <p
+                      className={`settings-note ${
+                        lastReset.failed > 0 ? "reset-last--warn" : ""
+                      }`}
+                    >
+                      {lastReset.failed > 0
+                        ? t("settings.reset.lastPartial", {
+                            time: resetTimeLabel(lastReset.at),
+                            count: lastReset.failed,
+                          })
+                        : t("settings.reset.lastDone", {
+                            time: resetTimeLabel(lastReset.at),
+                            count: lastReset.total,
+                          })}
+                    </p>
+                  ) : null}
+                </div>
+                <button
+                  ref={resetTriggerRef}
+                  type="button"
+                  className="btn btn--danger-ghost"
+                  onClick={() => setResetPhase("confirm")}
+                >
+                  {t("settings.advanced.resetTitle")}
+                </button>
               </div>
-              <button
-                ref={resetTriggerRef}
-                type="button"
-                className="btn btn--danger-ghost"
-                onClick={() => setResetPhase("confirm")}
-              >
-                {t("settings.advanced.resetTitle")}
-              </button>
-            </div>
+            ) : null}
 
             <div className="settings-group">
               <details className="settings-fold">

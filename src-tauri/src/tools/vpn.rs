@@ -182,20 +182,39 @@ fn connect_failure_outcome(error: anyhow::Error) -> ToolOutcome {
     };
     let mut mapped = AivpnError::new(&service.code, &service.message);
     mapped.retryable = service.retryable;
-    // 技术类错误（START_TIMEOUT / EXITED）常带 runtime_log_tail：保留原键，只补通用下一步。
+    // 技术类错误（START_TIMEOUT / EXITED）常带 runtime_log_tail：保留原键，只补下一步。
+    // 原因已知时给对应动作：系统代理、规则、凭据这几类换节点没有用。
+    let reason = service
+        .details
+        .as_ref()
+        .and_then(|details| details.get("reason"))
+        .and_then(Value::as_str);
+    let hint = match reason {
+        Some("proxy_apply_failed") => {
+            "系统代理没设上：确认当前账户能修改网络设置（公司管理的电脑常被限制），再试一次"
+        }
+        Some("node_credentials_missing") => {
+            "这个节点在本机没有凭据：到设置里的节点刷新点「立即同步」，手动添加的节点重新添加一次"
+        }
+        Some("rules_not_ready") => "规则数据没准备好：重启 Veyl 再试",
+        _ => "换一个同地区节点，或运行 DiagRun 诊断",
+    };
     let mut details = service.details.clone();
     match details.as_mut() {
-        None => details = Some(json!({ "hint": "换一个同地区节点，或运行 DiagRun 诊断" })),
+        None => details = Some(json!({ "hint": hint })),
         Some(Value::Object(map)) if !map.contains_key("hint") => {
-            map.insert(
-                "hint".to_string(),
-                json!("换一个同地区节点，或运行 DiagRun 诊断"),
-            );
+            map.insert("hint".to_string(), json!(hint));
         }
         _ => {}
     }
     mapped.details = details;
-    let next = if service.code == "RUNTIME_NOT_INSTALLED" {
+    let next = if reason == Some("node_credentials_missing") {
+        NextAction {
+            label: "刷新节点数据".to_string(),
+            tool: "OpenSettings".to_string(),
+            args: json!({ "section": "connection", "row": "connection.sync" }),
+        }
+    } else if service.code == "RUNTIME_NOT_INSTALLED" {
         NextAction {
             label: "检查后台组件版本".to_string(),
             tool: "OpenSettings".to_string(),
@@ -563,6 +582,39 @@ mod tests {
         let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
         assert_eq!(details["runtime_log_tail"], "panic: boom");
         assert_eq!(details["hint"], "换一个同地区节点，或运行 DiagRun 诊断");
+    }
+
+    /// 原因可识别时 hint 指向真正有用的动作，而不是「换节点」。
+    #[test]
+    fn a_proxy_apply_failure_gets_a_permission_hint() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".to_string(),
+            message: String::new(),
+            retryable: false,
+            details: Some(json!({ "reason": "proxy_apply_failed" })),
+        });
+        let outcome = connect_failure_outcome(error);
+        let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
+        assert_eq!(details["reason"], "proxy_apply_failed");
+        assert!(details["hint"].as_str().unwrap().contains("网络设置"));
+    }
+
+    /// 凭据缺失不能让人「换节点」或「诊断」：下一步是去设置里刷新节点数据。
+    #[test]
+    fn missing_node_credentials_point_at_node_refresh() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".to_string(),
+            message: String::new(),
+            retryable: false,
+            details: Some(json!({ "reason": "node_credentials_missing" })),
+        });
+        let outcome = connect_failure_outcome(error);
+        let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
+        assert!(details["hint"].as_str().unwrap().contains("立即同步"));
+        assert_eq!(outcome.next_actions[0].tool, "OpenSettings");
+        assert_eq!(outcome.next_actions[0].label, "刷新节点数据");
+        assert_eq!(outcome.next_actions[0].args["section"], "connection");
+        assert_eq!(outcome.next_actions[0].args["row"], "connection.sync");
     }
 
     /// 服务成功返回的是 `RuntimeStatus`：没有 `system_proxy_restored`，文案也不能依赖它。

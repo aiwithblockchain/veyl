@@ -228,9 +228,9 @@ describe("查看健康面板", () => {
     expect(text).toContain("2 分钟前"); // last_read_at = now - 120
     expect(text).toContain("本次进程已读到");
     expect(text).toContain("累计读到的字节");
-    expect(text).toContain("1.1 GB（1,234,567,890 字节）");
+    expect(text).toContain("1.1 GiB（1,234,567,890 字节）");
     expect(text).toContain("待上报（含在途批次）");
-    expect(text).toContain("4.0 KB（4,096 字节）");
+    expect(text).toContain("4.0 KiB（4,096 字节）");
     // 重建次数为 0 时不占一行。
     expect(text).not.toContain("规则重建");
 
@@ -325,8 +325,8 @@ describe("查看健康面板", () => {
     // 计量块的每个值都降到 .missing，不再和本次读数混在一起。
     for (const expected of [
       "2 分钟前",
-      "1.1 GB（1,234,567,890 字节）",
-      "4.0 KB（4,096 字节）",
+      "1.1 GiB（1,234,567,890 字节）",
+      "4.0 KiB（4,096 字节）",
     ]) {
       const node = values.find((value) => value.textContent === expected);
       expect(node).toBeTruthy();
@@ -449,7 +449,7 @@ describe("查看健康面板", () => {
       }),
     );
     expect(text).toContain("状态文件隔离");
-    expect(text).toContain("1 次（最近 2 天前，累计丢弃 4.0 MB）");
+    expect(text).toContain("1 次（最近 2 天前，累计丢弃 4.0 MiB）");
 
     const zero = await run(
       installer({

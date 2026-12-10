@@ -352,6 +352,28 @@ describe("设置 → 遇到问题 → 修复网络", () => {
     expect(within(result).queryByText("已完成")).toBeNull();
   });
 
+  it("Windows 上不出现强制重置网络入口", () => {
+    const userAgent = window.navigator.userAgent;
+    Object.defineProperty(window.navigator, "userAgent", {
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      configurable: true,
+    });
+    try {
+      renderSettings(makeBridge());
+      expect(document.querySelector(".danger-zone")).toBeNull();
+      expect(
+        screen.queryByText("重置网络", { selector: ".danger-zone__title" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "重置网络" })).toBeNull();
+      expect(screen.queryByText("重置网络")).toBeNull();
+    } finally {
+      Object.defineProperty(window.navigator, "userAgent", {
+        value: userAgent,
+        configurable: true,
+      });
+    }
+  });
+
   it("确认前 Esc 只关重置弹层，不关设置", async () => {
     renderSettings(makeBridge());
     await openConfirm();

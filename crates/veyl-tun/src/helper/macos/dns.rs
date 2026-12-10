@@ -162,29 +162,38 @@ fn strip_legacy_peer(servers: &mut Vec<String>, search: &mut Vec<String>) -> boo
     true
 }
 
-/// 摘掉上次崩溃前写进去的地址。返回清理后是否还能当「用户原本有自定义 DNS」。
+/// 摘掉上一次连接（上一代进程或上一个网络）写进去的地址。
 ///
-/// 只在本次要写回环时调用（转发器模式）。判定依据是**回环在列表里**——
-/// 那是我们写的铁证；一旦成立，整套目标地址（回环 + 公网次选）都当残留摘掉，
-/// 否则崩溃重启后会把 `223.5.5.5` 当成用户的原始值写回去。列表里其它地址
+/// **只在本次要写回环时调用**（转发器模式）：回退到 system 模式时，用户自己
+/// 占着 `127.0.0.1:53`（dnsmasq 之类）往往正是转发器绑不上的原因——把他的
+/// 回环当残留摘掉，断开后会永久丢失。判定依据是**回环在列表里**，那是我们
+/// 写的铁证；一旦成立，整套目标地址（回环 + 公网次选）都当残留摘掉，否则
+/// 崩溃重启后会把 `223.5.5.5` 当成用户的原始值写回去。列表里其它地址
 /// （用户自己的）保持不动。
+///
+/// 返回 `(had_state, adopt_public)`；摘完只剩我们时改成公网目标并置
+/// `adopt_public = true`，调用方要先把这个值写进服务，快照也记它——停止时至少
+/// 能还原到可用 DNS，不会再留下指向已停转发器的死回环。
 fn strip_stale_targets(
     servers: &mut Vec<String>,
     search: &mut Vec<String>,
     had_state: bool,
     targets: &[String],
-) -> bool {
+    log: &dyn Fn(&str),
+) -> (bool, bool) {
     let loopback = super::dns_forwarder::listen_ip();
     if !servers.iter().any(|value| value == loopback) {
-        return had_state;
+        return (had_state, false);
     }
     servers.retain(|value| value != loopback && !targets.iter().any(|target| target == value));
-    crate::helper_note!("忽略上次残留的 DNS（{targets:?}）作为原始值");
+    log(&format!("忽略上次残留的 DNS（{targets:?}）作为原始值"));
     if servers.is_empty() {
+        // 只剩我们的残留：原值不可用，搜索域一并清掉，收养为公网目标。
         search.clear();
-        return false;
+        servers.push(SYSTEM_DNS_TARGET.to_string());
+        return (true, true);
     }
-    had_state
+    (had_state, false)
 }
 
 /// 一次系统 DNS 还原的执行记录，给停止路径写人类可读日志用。
@@ -337,6 +346,9 @@ static SAVED: Mutex<Option<SavedDns>> = Mutex::new(None);
 pub(super) struct DnsHijack {
     pub applied: bool,
     pub reason: Option<String>,
+    /// 本次接管实际写入的服务（`State:/Network/Service/<uuid>`）。
+    /// 复核用它判断主服务有没有换过：换了就必须迁移，不能只看「目标还在不在」。
+    pub service: Option<String>,
 }
 
 impl DnsHijack {
@@ -344,6 +356,7 @@ impl DnsHijack {
         Self {
             applied: true,
             reason: None,
+            service: None,
         }
     }
 
@@ -351,7 +364,13 @@ impl DnsHijack {
         Self {
             applied: false,
             reason: Some(reason.into()),
+            service: None,
         }
+    }
+
+    fn with_service(mut self, service: String) -> Self {
+        self.service = Some(service);
+        self
     }
 }
 
@@ -376,24 +395,31 @@ const RETRY_DELAY: Duration = Duration::from_millis(400);
 /// 转发器模式写两条地址（本 APP 的回环地址首选 + 公网次选）：次选是兜底，转发器
 /// 线程挂了或 helper 被强杀时，mDNSResponder 会自动退到它，机器不会失去解析。
 /// 回退路径（转发器起不来）只写一条公网地址。还原逻辑按「整组是否都还是我们写的」判定。
-pub(super) fn activate_with_targets(targets: &[String]) -> DnsHijack {
+/// `log` 是链路诊断的出口：start / 复核都传 `Supervisor::note_for` / `note`，
+/// 写进 `~/.veyl/helper-logs/helper.log`。launchd 的 plist 没有
+/// `StandardErrorPath`，只写 stderr 的日志在真机上永远看不到——2026-12-10
+/// 排查「复核到底跑没跑」时 helper.log 里一条都没有。
+pub(super) fn activate_with_targets(targets: &[String], log: &dyn Fn(&str)) -> DnsHijack {
     if targets.is_empty() {
         return DnsHijack::failed("没有可写入的 DNS 地址");
     }
     let owners = targets.to_vec();
-    activate_with(move || activate_once(&owners))
+    activate_with(move || activate_once(&owners, log), log)
 }
 
 /// 重试逻辑单独抽出来，测试可以注入「第一次失败、第二次成功」的时序。
-fn activate_with(mut attempt: impl FnMut() -> Result<(), String>) -> DnsHijack {
+fn activate_with(
+    mut attempt: impl FnMut() -> Result<String, String>,
+    log: &dyn Fn(&str),
+) -> DnsHijack {
     match attempt() {
-        Ok(()) => return DnsHijack::applied(),
+        Ok(service) => return DnsHijack::applied().with_service(service),
         Err(first) => {
             std::thread::sleep(RETRY_DELAY);
             match attempt() {
-                Ok(()) => DnsHijack::applied(),
+                Ok(service) => DnsHijack::applied().with_service(service),
                 Err(second) => {
-                    crate::helper_note!("系统 DNS 未接管（第一次：{first}；重试：{second}）");
+                    log(&format!("系统 DNS 未接管（第一次：{first}；重试：{second}）"));
                     DnsHijack::failed(second)
                 }
             }
@@ -405,17 +431,29 @@ fn activate_with(mut attempt: impl FnMut() -> Result<(), String>) -> DnsHijack {
 ///
 /// **幂等**：已经改过（`SAVED` 有值）就不再读一遍当前值。否则第二次 start 会把
 /// 我们自己设的地址记成「原始值」，之后再也恢复不回去。
-fn activate_once(targets: &[String]) -> Result<(), String> {
+///
+/// 成功时返回实际写入的服务 id（复核靠它判断主服务是否换过）。
+fn activate_once(targets: &[String], log: &dyn Fn(&str)) -> Result<String, String> {
     let targets_owned = targets.to_vec();
 
     let mut guard = SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // 快照可能属于旧服务（连接期间换过网络）：复用前先确认它还是当前主服务，
     // 否则会把 DNS 写进一个已经不存在的服务。发现不一致就丢掉重采，宁可丢原始值。
-    let stale = match guard.as_ref() {
-        Some(saved) => primary_service().ok().as_deref() != Some(saved.service.as_str()),
-        None => false,
+    let current_primary = primary_service().ok();
+    // 只有**确实读到了另一个服务**才算换网。读失败（scutil 瞬时故障）不能当成
+    // stale：那会把原始 DNS 快照白白丢掉，和「读不到不改写」的承诺相反。
+    let stale = match (guard.as_ref(), current_primary.as_deref()) {
+        (Some(saved), Some(current)) => saved.service != current,
+        _ => false,
     };
     if stale {
+        // 旧服务上还留着我们写的地址：丢弃快照前先把它还回去。停止时的
+        // `restore_locked` 只认新服务；不清旧服务，断开后那个接口的解析会一直
+        // 打到已经停掉的转发器（换 Wi-Fi → 有线时最常见）。
+        if let Some(previous) = guard.as_ref() {
+            let previous = previous.clone();
+            restore_stale_service(&previous, log);
+        }
         *guard = None;
     }
     let recorded = guard.as_ref().map(|saved| saved.service.clone());
@@ -429,15 +467,23 @@ fn activate_once(targets: &[String]) -> Result<(), String> {
             // 只要它出现在列表里就摘掉（不必整组相等：激活时我们确认过还没接管）。
             // 注意**不能**把本次要写的公网地址也当残留：那可能是用户自己设的。
             let had_state = had_state && strip_legacy_peer(&mut servers, &mut search);
-            // 上一次崩溃前写进去的回环地址不能当「原始值」：重启后没有监听，
-            // 恢复时写回去等于让系统去问一个空端口。只在本次也要写回环时清理
-            // （转发器模式），且**只清回环**——公网地址可能是用户自己设的。
+            // 上一次连接（可能是上一代进程，也可能是换网后留下的）写下的回环还在
+            // 这个服务里：本次还没有它的快照，先收养——整套目标地址当残留摘掉，
+            // 只剩我们时改成公网目标并把它记成原始值。这样停止/回滚时有可还原的
+            // 可用 DNS，不会留下指向已停转发器的死回环。
+            // **只在转发器模式调用**：system 模式不写回环，服务里的 127.0.0.1
+            // 只能是用户自己的本地解析器，不能动。
             let writes_loopback = targets
                 .iter()
                 .any(|value| value == super::dns_forwarder::listen_ip());
-            let mut had_state = had_state;
-            if writes_loopback {
-                had_state = strip_stale_targets(&mut servers, &mut search, had_state, targets);
+            let (had_state, adopt_public) = if writes_loopback {
+                strip_stale_targets(&mut servers, &mut search, had_state, targets, log)
+            } else {
+                (had_state, false)
+            };
+            if adopt_public {
+                // 先真的落一次公网目标：后面写完整目标即使失败，回滚也只会写回可用值。
+                write_service_dns(&service, &[SYSTEM_DNS_TARGET], &[])?;
             }
             // 服务级没有原始值时靠它兜底，绝不能让机器落进「没有 DNS」。
             let mut global_servers = global_dns_servers().unwrap_or_default();
@@ -463,14 +509,58 @@ fn activate_once(targets: &[String]) -> Result<(), String> {
         let report = restore_locked(&mut guard, None);
         return Err(join_restore_error(error, &report));
     }
-    if let Err(error) = verify_written(&service, targets, None) {
+    if let Err(error) = verify_written(&service, targets, None, log) {
         let report = restore_locked(&mut guard, None);
         return Err(join_restore_error(error, &report));
     }
-    crate::helper_note!(
+    if let Some(saved) = guard.as_mut() {
+        // 快照必须与本次真正写进去的目标一致：`ensure_no_dangling_loopback`
+        // 会把回环从 `saved.written` 里摘掉，但 Supervisor 的目标列表不会变；
+        // 复核再接管写回整组后若不同步，停止时 `restore_action` 会判「不全是
+        // 我们的」→ RemovePeer，把死回环留在系统里。
+        saved.written = targets_owned.clone();
+    }
+    log(&format!(
         "系统 DNS 已指向 {refs:?}（查询走隧道，由 hijack-dns 回答；服务 {service}）"
-    );
-    Ok(())
+    ));
+    Ok(service)
+}
+
+/// 主服务换了之后，先用**旧快照**把旧服务的 DNS 还回去，再按新服务重采。
+///
+/// 停止时的 `restore_locked` 只认 `saved.service`（新服务）；旧服务键里还留着
+/// 我们写的地址，不在这里清，断开后那个接口的解析会一直打到已经停掉的转发器。
+/// **不跑 `verify_after_restore`**：这是连接期路径，不能为旧服务再付 1.5 秒的
+/// 解析验证；写不进去只记 warn，不阻断新服务的接管。
+fn restore_stale_service(saved: &SavedDns, log: &dyn Fn(&str)) {
+    let mut local = Some(saved.clone());
+    let mut report = RestoreReport {
+        service: Some(saved.service.clone()),
+        target: Some(saved.written.clone()),
+        ..RestoreReport::new("none")
+    };
+    let read = read_service_dns(&saved.service);
+    // 旧服务整个消失了（换网络后原服务被移除）：没有键可还原，别用 rescue
+    // 往一条已经不在的服务上重新写 DNS。
+    if matches!(&read, Ok((false, _, _))) {
+        log(&format!(
+            "主服务已切换，旧服务 {} 已没有 DNS 键，跳过还原",
+            saved.service
+        ));
+        return;
+    }
+    match apply_restore(&mut local, saved, read, None, &mut report) {
+        Ok(()) => log(&format!(
+            "主服务已切换，旧服务 {} 的 DNS 已处理（分支 {}）",
+            saved.service,
+            report.branch
+        )),
+        Err(error) => log(&format!(
+            "[warn] 主服务已切换，旧服务 {} 的 DNS 还原失败（分支 {}）：{error}",
+            saved.service,
+            report.branch
+        )),
+    }
 }
 
 /// 只在还没有快照时记录原始值，并返回真正生效的那份。
@@ -533,18 +623,24 @@ pub(super) fn restore_at_exit() {
 /// 不能把「不断网」押在 mDNSResponder 会回落到次选上：监听假死、回滚失败、
 /// SIGKILL 之后都可能只剩一个死回环。这条幂等，复核失败、启动失败、stop 前
 /// 都调一次。
-pub(super) fn ensure_no_dangling_loopback() -> Result<bool, String> {
-    ensure_no_dangling_loopback_within(None)
+pub(super) fn ensure_no_dangling_loopback(log: &dyn Fn(&str)) -> Result<bool, String> {
+    ensure_no_dangling_loopback_within(None, log)
 }
 
 /// 退出路径专用：拿锁最多自旋到 deadline，整条改写也压在 deadline 内；超时就
 /// 放弃，残留交给下次启动的 sweep。launchd 等着旧进程退出——拉起越快，
 /// SIGKILL 留下的死回环窗口越短，所以这里绝不能阻塞。
 pub(super) fn ensure_no_dangling_loopback_at_exit() -> Result<bool, String> {
-    ensure_no_dangling_loopback_within(Some(Instant::now() + Duration::from_millis(500)))
+    ensure_no_dangling_loopback_within(
+        Some(Instant::now() + Duration::from_millis(500)),
+        &|line| crate::helper_note!("{line}"),
+    )
 }
 
-fn ensure_no_dangling_loopback_within(deadline: Option<Instant>) -> Result<bool, String> {
+fn ensure_no_dangling_loopback_within(
+    deadline: Option<Instant>,
+    log: &dyn Fn(&str),
+) -> Result<bool, String> {
     // 不变量只在「没有监听者」时成立：转发器还活着就什么都不做，避免把
     // 正在工作的主路径改掉。
     if super::dns_forwarder::is_running() {
@@ -610,18 +706,33 @@ fn ensure_no_dangling_loopback_within(deadline: Option<Instant>) -> Result<bool,
     if !external_commands_are_simulated() && !deadline_passed(deadline) {
         let _ = super::flush_system_dns_within(deadline);
     }
-    crate::helper_note!("转发器不在，已把系统 DNS 从回环改回 {refs:?}");
+    log(&format!("转发器不在，已把系统 DNS 从回环改回 {refs:?}"));
     Ok(true)
 }
 
-/// 连接期复核：系统主解析器里是否仍然有我们写进去的地址。
+
+/// 连接期复核用的主服务状态：服务 id + 它当前的 DNS 地址。
 ///
-/// 连接期间换 Wi-Fi 或用户手动改 DNS 会把我们的键冲掉；靠它把
-/// `dns.applied` 纠正回 false，界面才会显示降级。
-pub(super) fn target_still_applied(target: &str) -> Result<bool, String> {
+/// 只问「目标在不在」不够：上一代连接可能在**另一个**服务键上留下同样的地址，
+/// 换网后新主服务里目标仍然「在」，但快照属于旧服务。必须同时看服务 id。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PrimaryDns {
+    pub service: String,
+    pub servers: Vec<String>,
+}
+
+/// 一次读主服务、再一次读它的 DNS 键；复核每 5 秒跑一次，不能一个地址起一次。
+pub(super) fn primary_dns_state() -> Result<PrimaryDns, String> {
     let service = primary_service()?;
     let (_, servers, _) = read_service_dns(&service)?;
-    Ok(readback_confirms(&servers, target))
+    Ok(PrimaryDns { service, servers })
+}
+
+/// 整组判定：每一个目标都还在列表里。顺序无关，重复也无关。
+pub(super) fn servers_contain_all(servers: &[String], targets: &[String]) -> bool {
+    targets
+        .iter()
+        .all(|target| readback_confirms(servers, target))
 }
 
 /// 退出路径的总时限：超过就放弃（launchd 等着旧进程退出，不能卡死）。
@@ -1323,6 +1434,7 @@ fn verify_written(
     service: &str,
     targets: &[String],
     deadline: Option<Instant>,
+    log: &dyn Fn(&str),
 ) -> Result<(), String> {
     for _ in 0..VERIFY_ATTEMPTS {
         if deadline_passed(deadline) {
@@ -1333,10 +1445,10 @@ fn verify_written(
             let primary = targets.first().map(String::as_str).unwrap_or_default();
             let hint = primary_nameserver();
             if hint.as_deref() != Some(primary) {
-                crate::helper_note!(
+                log(&format!(
                     "服务级 DNS 已含 {targets:?}，但 resolver #1 是 {hint:?}；按写入成功处理"
-                );
-                log_resolver_head();
+                ));
+                log_resolver_head(log);
             }
             return Ok(());
         }
@@ -1348,12 +1460,12 @@ fn verify_written(
 }
 
 /// 把 `scutil --dns` 的头几行打进日志，下次真机失败能直接看出是哪种情形。
-fn log_resolver_head() {
+fn log_resolver_head(log: &dyn Fn(&str)) {
     let Some(text) = run_scutil(&["--dns"]) else {
         return;
     };
     let head: Vec<&str> = text.lines().take(8).collect();
-    crate::helper_note!("scutil --dns 头部：{}", head.join(" | "));
+    log(&format!("scutil --dns 头部：{}", head.join(" | ")));
 }
 
 fn primary_nameserver() -> Option<String> {
@@ -2119,6 +2231,409 @@ mod tests {
         text
     }
 
+    fn dns_state_text(servers: &[String]) -> String {
+        let refs: Vec<&str> = servers.iter().map(String::as_str).collect();
+        dns_state_fixture(&refs)
+    }
+
+    /// 换网络后重接管：旧服务上只剩我们写的地址，必须先用旧快照还原，
+    /// 快照随后只保留新服务。否则停止时只还原新服务，旧接口永远指着已停的转发器。
+    #[test]
+    fn a_network_switch_restores_the_old_service_and_saves_only_the_new_one() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        use std::rc::Rc;
+
+        #[derive(Clone)]
+        struct Services {
+            primary: String,
+            dns: HashMap<String, Vec<String>>,
+        }
+
+        let _serial = RESTORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let targets = vec![
+            crate::helper::macos::dns_forwarder::listen_ip().to_string(),
+            SYSTEM_DNS_TARGET.to_string(),
+        ];
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SavedDns {
+            service: "OLD".into(),
+            written: targets.clone(),
+            had_state: true,
+            servers: vec!["192.168.1.1".into()],
+            search: vec!["lan".into()],
+            global_servers: Vec::new(),
+        });
+        let mut dns = HashMap::new();
+        dns.insert("OLD".to_string(), targets.clone());
+        let state = Rc::new(RefCell::new(Services {
+            primary: "NEW".into(),
+            dns,
+        }));
+
+        let fake_state = Rc::clone(&state);
+        install_script_fake(Some(Box::new(move |script: &str| {
+            if script.contains("show State:/Network/Global/IPv4") {
+                return Ok(format!(
+                    "<dictionary> {{\n  PrimaryService : {}\n}}",
+                    fake_state.borrow().primary
+                ));
+            }
+            if script.contains("show State:/Network/Global/DNS") {
+                // 没有全局 DNS 可用：新服务也没有原始值，走「原本自动」的快照。
+                return Ok(String::new());
+            }
+            if let Some(values) = script
+                .lines()
+                .find_map(|line| line.strip_prefix("d.add ServerAddresses * "))
+            {
+                let servers: Vec<String> =
+                    values.split_whitespace().map(str::to_string).collect();
+                let service = script
+                    .lines()
+                    .find_map(|line| line.strip_prefix("set State:/Network/Service/"))
+                    .and_then(|rest| rest.strip_suffix("/DNS"))
+                    .map(str::to_string);
+                if let Some(service) = service {
+                    fake_state
+                        .borrow_mut()
+                        .dns
+                        .insert(service, servers);
+                }
+            }
+            for service in ["OLD", "NEW"] {
+                if script.contains(&format!("show State:/Network/Service/{service}/DNS")) {
+                    return Ok(match fake_state.borrow().dns.get(service) {
+                        Some(servers) => dns_state_text(servers),
+                        None => "No such key".to_string(),
+                    });
+                }
+            }
+            Ok(String::new())
+        })));
+
+        let hijack = activate_with_targets(&targets, &|_| {});
+        let final_state = state.borrow().clone();
+        let saved = SAVED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        install_script_fake(None);
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
+        assert!(hijack.applied, "{hijack:?}");
+        assert_eq!(
+            final_state.dns.get("OLD").map(Vec::as_slice),
+            Some(&["192.168.1.1".to_string()][..]),
+            "旧服务必须还原成它的原始 DNS"
+        );
+        assert_eq!(
+            final_state.dns.get("NEW").map(Vec::as_slice),
+            Some(targets.as_slice()),
+            "新服务必须被接管"
+        );
+        let saved = saved.expect("新服务应留下快照，供停止时还原");
+        assert_eq!(saved.service, "NEW", "快照只能剩新服务");
+        assert!(saved.servers.is_empty(), "新服务原本是自动，不该截到我们的地址");
+        assert_eq!(saved.written, targets);
+    }
+
+    /// scutil 瞬时读不到主服务：不能当成换网（快照必须保住），写入仍按快照里
+    /// 记录的服务走，不能写错服务。
+    #[test]
+    fn a_failed_primary_read_keeps_the_snapshot_and_writes_the_recorded_service() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let _serial = RESTORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let targets = vec![SYSTEM_DNS_TARGET.to_string()];
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SavedDns {
+            service: "OLD".into(),
+            written: targets.clone(),
+            had_state: true,
+            servers: vec!["10.0.0.53".into()],
+            search: Vec::new(),
+            global_servers: Vec::new(),
+        });
+        let state = Rc::new(RefCell::new(Vec::<String>::new()));
+        let fake_state = Rc::clone(&state);
+        install_script_fake(Some(Box::new(move |script: &str| {
+            if script.contains("show State:/Network/Global/IPv4") {
+                // 模拟瞬时读失败：scutil 没有给出 PrimaryService。
+                return Ok(String::new());
+            }
+            if let Some(values) = script
+                .lines()
+                .find_map(|line| line.strip_prefix("d.add ServerAddresses * "))
+            {
+                if script.contains("set State:/Network/Service/OLD/DNS") {
+                    *fake_state.borrow_mut() =
+                        values.split_whitespace().map(str::to_string).collect();
+                }
+            }
+            if script.contains("show State:/Network/Service/OLD/DNS") {
+                let now = fake_state.borrow().clone();
+                return Ok(if now.is_empty() {
+                    "No such key".to_string()
+                } else {
+                    dns_state_text(&now)
+                });
+            }
+            Ok(String::new())
+        })));
+
+        let hijack = activate_with_targets(&targets, &|_| {});
+        let final_state = state.borrow().clone();
+        let saved = SAVED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        install_script_fake(None);
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
+        assert!(hijack.applied, "{hijack:?}");
+        assert_eq!(final_state, targets, "写入必须落到快照记录的服务上");
+        let saved = saved.expect("读失败不能丢掉原始快照");
+        assert_eq!(saved.service, "OLD");
+        assert_eq!(saved.servers, vec!["10.0.0.53".to_string()]);
+    }
+
+    /// 复用快照的重接管写回整组目标后，快照里的 `written` 必须同步：否则停止时
+    /// `restore_action` 判「当前值不全是我们的」→ RemovePeer，把死回环留在系统里
+    /// （`ensure_no_dangling_loopback` 会先把它从快照里摘掉，但目标列表不会变）。
+    #[test]
+    fn a_rewrite_with_the_full_targets_syncs_the_snapshot() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let _serial = RESTORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let loopback = crate::helper::macos::dns_forwarder::listen_ip().to_string();
+        let targets = vec![loopback, SYSTEM_DNS_TARGET.to_string()];
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SavedDns {
+            service: "OLD".into(),
+            written: vec![SYSTEM_DNS_TARGET.to_string()],
+            had_state: true,
+            servers: vec!["10.0.0.53".into()],
+            search: Vec::new(),
+            global_servers: Vec::new(),
+        });
+        let state = Rc::new(RefCell::new(Vec::<String>::new()));
+        let fake_state = Rc::clone(&state);
+        install_script_fake(Some(Box::new(move |script: &str| {
+            if script.contains("show State:/Network/Global/IPv4") {
+                return Ok("<dictionary> {\n  PrimaryService : OLD\n}".to_string());
+            }
+            if let Some(values) = script
+                .lines()
+                .find_map(|line| line.strip_prefix("d.add ServerAddresses * "))
+            {
+                if script.contains("set State:/Network/Service/OLD/DNS") {
+                    *fake_state.borrow_mut() =
+                        values.split_whitespace().map(str::to_string).collect();
+                }
+            }
+            if script.contains("show State:/Network/Service/OLD/DNS") {
+                return Ok(dns_state_text(fake_state.borrow().as_slice()));
+            }
+            Ok(String::new())
+        })));
+
+        let hijack = activate_with_targets(&targets, &|_| {});
+        let saved = SAVED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        install_script_fake(None);
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
+        assert!(hijack.applied, "{hijack:?}");
+        let saved = saved.expect("快照必须保留");
+        assert_eq!(saved.service, "OLD");
+        assert_eq!(
+            saved.written, targets,
+            "写回整组目标后快照必须同步，否则停止时按 RemovePeer 处理会留下死回环"
+        );
+        assert_eq!(saved.servers, vec!["10.0.0.53".to_string()], "原始值不变");
+    }
+
+    /// 本次接管前主服务里已经有上一代留下的回环：先收养成公网目标、落快照，
+    /// 再写完整目标。停止时能还原到 223.5.5.5，不会再留下死回环。
+    #[test]
+    fn a_residual_loopback_is_adopted_as_the_public_target() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let _serial = RESTORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let loopback = crate::helper::macos::dns_forwarder::listen_ip().to_string();
+        let targets = vec![loopback.clone(), SYSTEM_DNS_TARGET.to_string()];
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        let current = Rc::new(RefCell::new(vec![
+            loopback.clone(),
+            SYSTEM_DNS_TARGET.to_string(),
+        ]));
+        let writes = Rc::new(RefCell::new(Vec::<Vec<String>>::new()));
+        let fake_current = Rc::clone(&current);
+        let fake_writes = Rc::clone(&writes);
+        install_script_fake(Some(Box::new(move |script: &str| {
+            if script.contains("show State:/Network/Global/IPv4") {
+                return Ok("<dictionary> {\n  PrimaryService : ABC\n}".to_string());
+            }
+            if script.contains("show State:/Network/Global/DNS") {
+                return Ok(String::new());
+            }
+            if let Some(values) = script
+                .lines()
+                .find_map(|line| line.strip_prefix("d.add ServerAddresses * "))
+            {
+                let servers: Vec<String> =
+                    values.split_whitespace().map(str::to_string).collect();
+                if script.contains("set State:/Network/Service/ABC/DNS") {
+                    fake_writes.borrow_mut().push(servers.clone());
+                    *fake_current.borrow_mut() = servers;
+                }
+            }
+            if script.contains("show State:/Network/Service/ABC/DNS") {
+                return Ok(dns_state_text(fake_current.borrow().as_slice()));
+            }
+            Ok(String::new())
+        })));
+
+        let hijack = activate_with_targets(&targets, &|_| {});
+        let final_state = current.borrow().clone();
+        let write_order = writes.borrow().clone();
+        let saved = SAVED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        install_script_fake(None);
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
+        assert!(hijack.applied, "{hijack:?}");
+        assert_eq!(hijack.service.as_deref(), Some("ABC"));
+        assert_eq!(
+            write_order,
+            vec![vec![SYSTEM_DNS_TARGET.to_string()], targets.clone()],
+            "必须先落公网目标，再写完整目标"
+        );
+        assert_eq!(final_state, targets);
+        let saved = saved.expect("收养后必须留下快照");
+        assert_eq!(saved.service, "ABC");
+        assert_eq!(
+            saved.servers,
+            vec![SYSTEM_DNS_TARGET.to_string()],
+            "快照记公网目标，停止时才能还原到可用 DNS"
+        );
+        assert!(saved.had_state);
+    }
+
+    /// system 模式（目标只有公网地址）不摘服务里的回环：那只能是用户自己的
+    /// 本地解析器（dnsmasq 之类，往往正是转发器绑不上的原因），摘掉会让用户
+    /// 断开后永久丢失；只清洗「本次要写回环」的转发器模式。
+    #[test]
+    fn a_system_mode_activation_keeps_the_users_loopback() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let _serial = RESTORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let loopback = crate::helper::macos::dns_forwarder::listen_ip().to_string();
+        let targets = vec![SYSTEM_DNS_TARGET.to_string()];
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        let current = Rc::new(RefCell::new(vec![
+            loopback.clone(),
+            "10.0.0.53".to_string(),
+        ]));
+        let fake_current = Rc::clone(&current);
+        install_script_fake(Some(Box::new(move |script: &str| {
+            if script.contains("show State:/Network/Global/IPv4") {
+                return Ok("<dictionary> {\n  PrimaryService : ABC\n}".to_string());
+            }
+            if script.contains("show State:/Network/Global/DNS") {
+                return Ok(String::new());
+            }
+            if let Some(values) = script
+                .lines()
+                .find_map(|line| line.strip_prefix("d.add ServerAddresses * "))
+            {
+                let servers: Vec<String> =
+                    values.split_whitespace().map(str::to_string).collect();
+                if script.contains("set State:/Network/Service/ABC/DNS") {
+                    *fake_current.borrow_mut() = servers;
+                }
+            }
+            if script.contains("show State:/Network/Service/ABC/DNS") {
+                return Ok(dns_state_text(fake_current.borrow().as_slice()));
+            }
+            Ok(String::new())
+        })));
+
+        let hijack = activate_with_targets(&targets, &|_| {});
+        let saved = SAVED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        install_script_fake(None);
+        *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
+        assert!(hijack.applied, "{hijack:?}");
+        let saved = saved.expect("接管后必须留下快照");
+        assert_eq!(
+            saved.servers,
+            vec![loopback, "10.0.0.53".to_string()],
+            "system 模式下服务里的回环是用户自己的，必须原样记为原始值"
+        );
+        assert!(saved.had_state);
+    }
+
+    /// 复核入口一次读出「主服务 + 它的 DNS」，整组判定要求每个地址都在。
+    #[test]
+    fn a_primary_state_reads_the_service_once_and_requires_every_target() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        // (主服务读取次数, 服务 DNS 读取次数)
+        let reads = Rc::new(Cell::new((0u32, 0u32)));
+        let counts = Rc::clone(&reads);
+        install_script_fake(Some(Box::new(move |script: &str| {
+            if script.contains("show State:/Network/Global/IPv4") {
+                counts.set((counts.get().0 + 1, counts.get().1));
+                return Ok("<dictionary> {\n  PrimaryService : ABC\n}".to_string());
+            }
+            if script.contains("show State:/Network/Service/ABC/DNS") {
+                counts.set((counts.get().0, counts.get().1 + 1));
+                return Ok(dns_state_fixture(&["127.0.0.1", "223.5.5.5"]));
+            }
+            Ok(String::new())
+        })));
+
+        let state = primary_dns_state();
+        let counts = reads.get();
+        install_script_fake(None);
+
+        let state = state.expect("主服务要能读到");
+        assert_eq!(state.service, "ABC", "复核必须知道这是哪个服务");
+        assert!(servers_contain_all(
+            &state.servers,
+            &["127.0.0.1".to_string(), "223.5.5.5".to_string()]
+        ));
+        assert!(
+            !servers_contain_all(
+                &state.servers,
+                &["127.0.0.1".to_string(), "10.9.9.9".to_string()]
+            ),
+            "整组里缺一个就不算仍接管"
+        );
+        assert_eq!(counts, (1, 1), "一次复核只允许读一次主服务");
+    }
+
     /// P1：转发器不在、系统 DNS 还指着回环时，必须由我们把 DNS 改回公网，
     /// 不能把「不断网」押在 mDNSResponder 会回落到次选上。
     #[test]
@@ -2160,7 +2675,7 @@ mod tests {
             Ok(String::new())
         })));
 
-        assert_eq!(ensure_no_dangling_loopback(), Ok(true));
+        assert_eq!(ensure_no_dangling_loopback(&|_| {}), Ok(true));
         assert_eq!(*state.borrow(), vec![SYSTEM_DNS_TARGET.to_string()]);
         let saved = SAVED
             .lock()
@@ -2173,7 +2688,7 @@ mod tests {
             "快照也要同步摘掉回环，否则之后的 restore 会判错"
         );
         // 幂等：第二次什么都不做。
-        assert_eq!(ensure_no_dangling_loopback(), Ok(false));
+        assert_eq!(ensure_no_dangling_loopback(&|_| {}), Ok(false));
 
         install_script_fake(None);
         *SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
@@ -2451,8 +2966,9 @@ mod tests {
         assert!(search.is_empty(), "只剩我们的残留时按「本来没有」处理");
     }
 
-    /// 崩溃重启后，系统里可能还留着我们上次写的回环 DNS：把它当「原始值」
-    /// 记下来，断开时又写回去，等于让系统去问一个没人监听的端口。
+    /// 崩溃/换网后，系统里可能还留着我们上次写的回环 DNS：这次没有它的快照，
+    /// 不能当「原始值」记下来（断开时写回去等于让系统去问没人监听的端口）；
+    /// 只剩我们时收养成公网目标，停止时至少能还原到可用 DNS。
     #[test]
     fn capturing_the_original_drops_a_stale_loopback() {
         let loopback = crate::helper::macos::dns_forwarder::listen_ip();
@@ -2460,22 +2976,32 @@ mod tests {
         // 回环在列表里 = 我们上次写的：公网次选也一并当残留，不能写回成用户原始值。
         let mut servers = vec![loopback.to_string(), SYSTEM_DNS_TARGET.to_string()];
         let mut search = vec!["lan".to_string()];
-        assert!(!strip_stale_targets(&mut servers, &mut search, true, &targets));
-        assert!(servers.is_empty());
-        assert!(search.is_empty());
+        let (had_state, adopt) =
+            strip_stale_targets(&mut servers, &mut search, true, &targets, &|_| {});
+        assert!(had_state);
+        assert!(adopt, "只剩我们时必须落一次公网目标");
+        assert_eq!(servers, vec![SYSTEM_DNS_TARGET.to_string()]);
+        assert!(search.is_empty(), "只剩我们的残留时搜索域一并清掉");
 
-        // 用户自己的地址保留。
+        // 用户自己的地址保留，不收养。
         let mut mixed = vec![loopback.to_string(), "8.8.8.8".to_string()];
         let mut search = vec!["lan".to_string()];
-        assert!(strip_stale_targets(&mut mixed, &mut search, true, &targets));
+        let (had_state, adopt) =
+            strip_stale_targets(&mut mixed, &mut search, true, &targets, &|_| {});
+        assert!(had_state);
+        assert!(!adopt);
         assert_eq!(mixed, vec!["8.8.8.8".to_string()]);
-        assert_eq!(search, vec!["lan".to_string()]);
+        assert_eq!(search, vec!["lan".to_string()], "用户的搜索域要留");
 
         // 没有回环：不是我们的，什么都不动（公网地址可能是用户自己设的）。
         let mut clean = vec![SYSTEM_DNS_TARGET.to_string()];
         let mut search = vec!["lan".to_string()];
-        assert!(strip_stale_targets(&mut clean, &mut search, true, &targets));
+        let (had_state, adopt) =
+            strip_stale_targets(&mut clean, &mut search, true, &targets, &|_| {});
+        assert!(had_state);
+        assert!(!adopt);
         assert_eq!(clean, vec![SYSTEM_DNS_TARGET.to_string()]);
+        assert_eq!(search, vec!["lan".to_string()]);
     }
 
     /// 这次事故的根因就是「写了一个被排除表覆盖的地址」。直接盯住固定排除表：
@@ -2534,25 +3060,35 @@ mod tests {
     #[test]
     fn activation_retries_once_before_reporting_failure() {
         let mut attempts = 0;
-        let result = activate_with(|| {
-            attempts += 1;
-            if attempts == 1 {
-                Err("服务还没就绪".to_string())
-            } else {
-                Ok(())
-            }
-        });
+        let result = activate_with(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err("服务还没就绪".to_string())
+                } else {
+                    Ok("ABC".to_string())
+                }
+            },
+            &|_| {},
+        );
         assert!(result.applied, "第二次成功就算接管成功");
+        assert_eq!(result.service.as_deref(), Some("ABC"), "复核要能知道写进了哪个服务");
         assert_eq!(attempts, 2);
 
         let mut attempts = 0;
-        let result = activate_with(|| {
-            attempts += 1;
-            Err(format!("第 {attempts} 次失败"))
-        });
+        let logs: std::cell::RefCell<Vec<String>> = Default::default();
+        let result = activate_with(
+            || {
+                attempts += 1;
+                Err(format!("第 {attempts} 次失败"))
+            },
+            &|line| logs.borrow_mut().push(line.to_string()),
+        );
         assert!(!result.applied);
         assert_eq!(attempts, 2, "只重试一次，不能无限重试");
         assert_eq!(result.reason.as_deref(), Some("第 2 次失败"));
+        assert_eq!(logs.borrow().len(), 1, "失败结论必须经过日志出口，不能只走 stderr");
+        assert!(logs.borrow()[0].contains("系统 DNS 未接管"));
     }
 
     /// TUN 地址改过之后，旧残留还在旧常量上：两个候选都要试。

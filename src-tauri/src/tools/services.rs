@@ -1124,6 +1124,7 @@ fn connect_changed_base(error: &anyhow::Error) -> &'static str {
                 | "no_config"
                 | "config_not_found"
                 | "rules_not_ready"
+                | "node_credentials_missing"
                 | "helper_missing"
                 | "helper_install_failed"
                 | "tun_denied"
@@ -1140,7 +1141,7 @@ fn connect_changed_base(error: &anyhow::Error) -> &'static str {
             service.code.as_str(),
             "RUNTIME_START_TIMEOUT" | "RUNTIME_EXITED"
         )
-        || (service.code == "INTERNAL" && service.message.starts_with("设置系统代理失败"));
+        || reason == Some("proxy_apply_failed");
     if after_start {
         "restored"
     } else {
@@ -1282,6 +1283,8 @@ fn connect_phase(code: &str, reason: Option<&str>) -> &'static str {
         Some("node_server_unresolved") => "节点服务器解析",
         Some("takeover_incomplete") => "路由接管",
         Some("rules_not_ready") => "规则数据",
+        Some("proxy_apply_failed") => "系统代理",
+        Some("node_credentials_missing") => "节点凭据",
         Some("helper_missing") | Some("helper_install_failed") | Some("tun_denied") => "特权助手",
         _ => match code {
             "RUNTIME_NOT_INSTALLED" => "运行时",
@@ -5105,7 +5108,13 @@ impl WiredServices {
 
         let password = crate::secrets::get_secret(&node.password_ref)
             .map_err(|error| svc_error("SECRET_STORE", error))?
-            .ok_or_else(|| svc_error("PRECONDITION_FAILED", "节点凭据缺失，请重新导入该节点"))?;
+            .ok_or_else(|| {
+                svc_error_with_details(
+                    "PRECONDITION_FAILED",
+                    "节点凭据缺失，请重新导入该节点",
+                    json!({ "reason": "node_credentials_missing" }),
+                )
+            })?;
 
         Ok((node, password))
     }
@@ -11204,7 +11213,11 @@ impl WiredServices {
             log::error!("连接 设置系统代理失败 port={mixed_port}：{error}");
             self.rollback_proxy_after_enable_failure(started.pid, context)
                 .await;
-            return Err(svc_error("INTERNAL", format!("设置系统代理失败：{error}")));
+            return Err(svc_error_with_details(
+                "PRECONDITION_FAILED",
+                format!("设置系统代理失败：{error}"),
+                json!({ "reason": "proxy_apply_failed" }),
+            ));
         }
         log::info!("连接 系统代理已设置 127.0.0.1:{mixed_port}");
         self.manager.set_system_proxy_enabled(true).await;
@@ -12046,7 +12059,11 @@ impl WiredServices {
             ));
         }
         if let Err(error) = self.proxy.enable(port) {
-            return Err(svc_error("INTERNAL", format!("设置系统代理失败：{error}")));
+            return Err(svc_error_with_details(
+                "PRECONDITION_FAILED",
+                format!("设置系统代理失败：{error}"),
+                json!({ "reason": "proxy_apply_failed" }),
+            ));
         }
         self.manager.set_system_proxy_enabled(true).await;
         let expected = format!("127.0.0.1:{port}");
@@ -20403,6 +20420,7 @@ mod connect_changed_tests {
         for reason in [
             "no_config",
             "rules_not_ready",
+            "node_credentials_missing",
             "helper_missing",
             "tun_denied",
         ] {
@@ -20456,7 +20474,11 @@ mod connect_changed_tests {
         let timeout = error("RUNTIME_START_TIMEOUT", "x", None);
         assert_eq!(connect_changed_state(&timeout), "restored");
 
-        let proxy = error("INTERNAL", "设置系统代理失败：x", None);
+        let proxy = error(
+            "PRECONDITION_FAILED",
+            "设置系统代理失败：x",
+            Some(json!({ "reason": "proxy_apply_failed" })),
+        );
         assert_eq!(connect_changed_state(&proxy), "restored");
     }
 
