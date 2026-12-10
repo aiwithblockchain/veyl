@@ -220,6 +220,8 @@
   禁止 userinfo；传输响应上限 64 KiB。存储走 Worker secret，单条上限 5 KB（变量与密钥同计），
   清单信封必须控制在 5 KB 以内；更长清单改用 KV/R2，不要放宽这个上限。
 - 信封 `{ payload, sig, key_id }`；Ed25519 验 base64 解码后的原始字节；公钥编译进二进制。
+  默认信任根是仓库内 `src-tauri/runtime-update-pubkeys.txt`（`key_id=hex`，只放公钥），
+  本地开发可用同名环境变量 `VEYL_UPDATE_PUBKEYS` 覆盖。
 - 校验 schema、`generated_at`（30 天内）、`min_app_version`；下载后先比清单 sha256，
   再验平台签名（更新源产物必须由我们重签）。
 - 检查结果可缓存到 `<data>/runtime/manifest-v1.json` + `.sig`（`0600`）；缓存只允许展示，

@@ -1256,6 +1256,16 @@ mod tests {
     }
 
     #[test]
+    fn builtin_pubkeys_are_configured() {
+        let keys = builtin_keys();
+        assert!(
+            !keys.is_empty(),
+            "VEYL_UPDATE_PUBKEYS 为空：build.rs 未读到 runtime-update-pubkeys.txt，运行时升级会永远不可用"
+        );
+        assert!(keys.iter().all(|(id, _)| !id.is_empty()));
+    }
+
+    #[test]
     fn a_signed_manifest_is_accepted() {
         let (envelope, public) = sign_payload(&manifest_json(
             &Utc::now().to_rfc3339(),

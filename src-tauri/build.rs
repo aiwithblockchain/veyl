@@ -63,14 +63,27 @@ fn main() {
 
     // 4. 更新清单的 Ed25519 公钥。
     //
-    //    格式 `key_id=hex[,key_id=hex]`，只放**公钥**：私钥在 CI secret 里，
-    //    本地开发用 scripts/dev/update-keys.sh 生成到 ~/.veyl/dev-keys/，
-    //    构建时通过同名环境变量注入。未配置时升级功能不可用（而不是跳过验签）。
+    //    格式 `key_id=hex[,key_id=hex]`，只放**公钥**：私钥在离线机器上。
+    //    正式构建的信任根是仓库里的 runtime-update-pubkeys.txt；
+    //    本地开发用 scripts/dev/update-keys.sh 生成测试密钥后，
+    //    通过同名环境变量覆盖（环境变量非空时优先）。未配置时升级功能不可用
+    //    （而不是跳过验签）。
     println!("cargo:rerun-if-env-changed=VEYL_UPDATE_PUBKEYS");
-    println!(
-        "cargo:rustc-env=VEYL_UPDATE_PUBKEYS={}",
-        std::env::var("VEYL_UPDATE_PUBKEYS").unwrap_or_default()
-    );
+    const PUBKEY_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/runtime-update-pubkeys.txt");
+    println!("cargo:rerun-if-changed={PUBKEY_FILE}");
+    let pubkeys = std::env::var("VEYL_UPDATE_PUBKEYS").unwrap_or_default();
+    let pubkeys = if pubkeys.trim().is_empty() {
+        let from_file = std::fs::read_to_string(PUBKEY_FILE).unwrap_or_default();
+        if from_file.trim().is_empty() {
+            println!(
+                "cargo:warning=缺少或为空的 runtime-update-pubkeys.txt：运行时升级将不可用（fail-closed）"
+            );
+        }
+        from_file
+    } else {
+        pubkeys
+    };
+    println!("cargo:rustc-env=VEYL_UPDATE_PUBKEYS={}", pubkeys.trim());
 
     // 5. 规则归档的 sha256。
     //
