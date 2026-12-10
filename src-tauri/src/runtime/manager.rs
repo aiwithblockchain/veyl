@@ -78,6 +78,8 @@ pub struct TunSnapshotInput {
     pub system_dns: Option<String>,
     /// 最近一次数据面探测的结论；连接后还没探过时为 true（契约 §2.3.1）。
     pub data_plane: bool,
+    /// 数据面失败后对当前节点的归因；未知为 `None`（契约 §2.3.2）。
+    pub node_reachable: Option<bool>,
     /// 上面那个结论的探测时刻；还没探过时是连接时刻。
     pub health_checked_at: String,
 }
@@ -118,6 +120,8 @@ pub struct HealthSnapshot {
     pub process: bool,
     pub clash_api: bool,
     pub data_plane: bool,
+    /// TUN 数据面失败后对当前节点的归因；`None` 是未知（契约 §2.3.2）。
+    pub node_reachable: Option<bool>,
     pub exit_ip: Option<String>,
     pub consecutive_failures: u32,
     pub checked_at: String,
@@ -131,6 +135,7 @@ impl Default for HealthSnapshot {
             clash_api: false,
             // 契约：未探测时 data_plane = true，UI 才能区分「未探测」与「失败」。
             data_plane: true,
+            node_reachable: None,
             exit_ip: None,
             consecutive_failures: 0,
             checked_at: now_iso(),
@@ -236,6 +241,7 @@ impl RuntimeStatus {
                 process: true,
                 clash_api: false,
                 data_plane: input.data_plane,
+                node_reachable: input.node_reachable,
                 exit_ip: None,
                 // TUN 不查控制面，这个计数按代理模式的口径留 0；
                 // 「不通」由 `data_plane` 单独表达。
@@ -292,6 +298,7 @@ impl RuntimeStatus {
                 process: false,
                 clash_api: false,
                 data_plane: false,
+                node_reachable: None,
                 exit_ip: None,
                 consecutive_failures: 0,
                 checked_at: now.clone(),
@@ -2191,14 +2198,32 @@ mod tests {
             uptime_seconds: Some(10),
             system_dns: None,
             data_plane: false,
+            node_reachable: Some(false),
             health_checked_at: "2026-11-12T00:00:10Z".into(),
         });
         assert!(!status.health.data_plane);
+        assert_eq!(status.health.node_reachable, Some(false));
         assert_eq!(status.health.checked_at, "2026-11-12T00:00:10Z");
         // TUN 没有控制面通道：如实给 false，不当成故障（契约 §2.3.1）。
         assert!(!status.health.clash_api);
         assert!(status.health.process);
         assert_eq!(status.health.consecutive_failures, 0);
+
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(
+            json["health"]["node_reachable"],
+            serde_json::Value::Bool(false),
+            "归因必须出现在快照里"
+        );
+    }
+
+    /// 代理模式 / 未探测时归因恒为 `null`，且字段不能缺——前端按 null 表示未知。
+    #[test]
+    fn the_default_health_snapshot_reports_node_reachability_as_unknown() {
+        let health = HealthSnapshot::default();
+        assert_eq!(health.node_reachable, None);
+        let json = serde_json::to_value(&health).unwrap();
+        assert_eq!(json["node_reachable"], serde_json::Value::Null);
     }
 
     #[test]

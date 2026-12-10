@@ -746,11 +746,15 @@ impl TunSession {
         !self.data_plane.lock().unwrap().gate.up()
     }
 
-    /// 记一次节点可达性归因。数据面为 `true` 时一律回未知——恢复后旧结论作废。
+    /// 记一次节点可达性归因，返回结论是否变化（事件补发据此判断）。
+    /// 数据面为 `true` 时一律回未知——恢复后旧结论作废。
     /// `None` 表示这次测不了（无节点 id / 无 Clash 凭据 / 节点不在本次运行配置里）。
-    pub fn record_node_reachability(&self, reachable: Option<bool>) {
+    pub fn record_node_reachability(&self, reachable: Option<bool>) -> bool {
         let mut snapshot = self.data_plane.lock().unwrap();
-        snapshot.node_reachable = if snapshot.gate.up() { None } else { reachable };
+        let next = if snapshot.gate.up() { None } else { reachable };
+        let changed = snapshot.node_reachable != next;
+        snapshot.node_reachable = next;
+        changed
     }
 
     /// 当前连接对节点的归因：`None` 未知/未测，`Some(true/false)` 可达/不可达。
@@ -758,17 +762,17 @@ impl TunSession {
         self.data_plane.lock().unwrap().node_reachable
     }
 
-    /// 只写入仍属于当前节点的结论。节点探测可能拖 6 秒，期间热切会改 meta；
-    /// 迟到的结果必须丢弃，不能贴到新节点上。
-    pub fn record_node_reachability_for(&self, node_id: &str, reachable: Option<bool>) {
+    /// 只写入仍属于当前节点的结论，返回是否变化。
+    /// 节点探测可能拖 6 秒，期间热切会改 meta；迟到的结果必须丢弃，不能贴到新节点上。
+    pub fn record_node_reachability_for(&self, node_id: &str, reachable: Option<bool>) -> bool {
         let current = {
             let meta = self.meta.lock().unwrap();
             meta.as_ref().and_then(|meta| meta.node_id.clone())
         };
         if current.as_deref() != Some(node_id) {
-            return;
+            return false;
         }
-        self.record_node_reachability(reachable);
+        self.record_node_reachability(reachable)
     }
 
     /// 测试用：摆出「正在跑 + 记得是哪套配置」，并可带一个 Clash 端点。
@@ -1846,9 +1850,19 @@ mod tests {
         session.record_data_plane(false);
 
         assert_eq!(session.node_reachability(), None, "还没测时是未知");
-        session.record_node_reachability(Some(false));
+        assert!(
+            session.record_node_reachability(Some(false)),
+            "首次写入算变化"
+        );
         assert_eq!(session.node_reachability(), Some(false));
-        session.record_node_reachability(Some(true));
+        assert!(
+            !session.record_node_reachability(Some(false)),
+            "同值不算变化，不能重复补发"
+        );
+        assert!(
+            session.record_node_reachability(Some(true)),
+            "结论翻转算变化"
+        );
         assert_eq!(session.node_reachability(), Some(true));
     }
 
@@ -1859,7 +1873,10 @@ mod tests {
         session.force_running_for_test(9, Some("cfg"));
         session.begin_data_plane();
 
-        session.record_node_reachability(Some(false));
+        assert!(
+            !session.record_node_reachability(Some(false)),
+            "被忽略的写入不算变化"
+        );
         assert_eq!(session.node_reachability(), None);
     }
 
@@ -1923,19 +1940,22 @@ mod tests {
         session.record_data_plane(false);
         session.record_data_plane(false);
 
-        session.record_node_reachability_for("node-a", Some(false));
+        assert!(session.record_node_reachability_for("node-a", Some(false)));
         assert_eq!(session.node_reachability(), Some(false));
 
         session.set_current_node("node-b", "B");
         assert_eq!(session.node_reachability(), None);
 
-        session.record_node_reachability_for("node-a", Some(true));
+        assert!(
+            !session.record_node_reachability_for("node-a", Some(true)),
+            "迟到的旧节点结论必须丢弃，且不算变化"
+        );
         assert_eq!(
             session.node_reachability(),
             None,
             "迟到的旧节点结论必须丢弃"
         );
-        session.record_node_reachability_for("node-b", Some(true));
+        assert!(session.record_node_reachability_for("node-b", Some(true)));
         assert_eq!(session.node_reachability(), Some(true));
     }
 
@@ -1948,8 +1968,26 @@ mod tests {
         session.record_data_plane(false);
         session.record_data_plane(false);
 
-        session.record_node_reachability_for("node-a", Some(false));
+        assert!(
+            !session.record_node_reachability_for("node-a", Some(false)),
+            "没有 meta 时不能写入，也不算变化"
+        );
         assert_eq!(session.node_reachability(), None);
+    }
+
+    /// 从「不可达」回到「未知」也要算变化：无凭据/无节点 id 时界面必须收到补发。
+    #[test]
+    fn recording_unknown_after_a_result_counts_as_a_change() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(9, Some("cfg"));
+        session.begin_data_plane();
+        session.record_data_plane(false);
+        session.record_data_plane(false);
+        session.record_node_reachability(Some(false));
+
+        assert!(session.record_node_reachability(None));
+        assert_eq!(session.node_reachability(), None);
+        assert!(!session.record_node_reachability(None), "同值不再补发");
     }
 
     /// 没有用户流量不是失败：判据只有探测请求的结果，

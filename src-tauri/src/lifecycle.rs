@@ -564,6 +564,9 @@ fn tun_running(tun: &TunSession) -> bool {
 /// TUN 数据面探测间隔（契约 `runtime.md` §2.3.1：10s 一次、5s 超时）。
 const TUN_DATA_PLANE_INTERVAL: Duration = Duration::from_secs(10);
 
+/// `runtime.md` §7：同一秒内的健康变化只发一次。归因补发同样受这条约束。
+const HEALTH_EVENT_DEBOUNCE: Duration = Duration::from_secs(1);
+
 /// 驱动 TUN 的数据面探测。
 ///
 /// 代理模式由 `RuntimeManager::supervise` 自己的 10s 循环探；TUN 的 sing-box
@@ -585,6 +588,7 @@ pub fn spawn_tun_data_plane_loop(tun: Arc<TunSession>) {
     tauri::async_runtime::spawn(async move {
         let mut identity: Option<String> = None;
         let mut schedule = ProbeSchedule::new(Instant::now());
+        let mut last_emit: Option<Instant> = None;
         loop {
             // 与托盘轮询同频；`tun.status()` 自带 5s 缓存，这一跳很便宜。
             tokio::time::sleep(TRAY_RECHECK_INTERVAL).await;
@@ -596,6 +600,7 @@ pub fn spawn_tun_data_plane_loop(tun: Arc<TunSession>) {
                 identity = current;
                 tun.begin_data_plane();
                 schedule.reset(Instant::now());
+                last_emit = None;
                 if identity.is_none() {
                     continue;
                 }
@@ -610,16 +615,43 @@ pub fn spawn_tun_data_plane_loop(tun: Arc<TunSession>) {
             tun.record_data_plane(ok);
             // 先按原节拍发健康事件，节点归因不拖慢界面。
             emit_tun_health(&tun);
+            last_emit = Some(Instant::now());
             // 数据面已判定失败时，在同一个 10 秒节拍里额外测一次当前节点。
             // 结论只存会话状态（三态），本批不推导、不切节点、不上界面。
             if tun.should_probe_node() {
-                if let Some((node_id, reachable)) = probe_current_node(&tun).await {
-                    // 探测最长 6 秒，期间可能热切节点；迟到的结论不能贴到新节点上。
-                    tun.record_node_reachability_for(&node_id, reachable);
+                let outcome = probe_current_node(&tun).await;
+                // 探测最长 6 秒，期间可能热切节点；`record_node_reachability_for`
+                // 按 node id 丢弃迟到结论，快照保持热切时清好的 null，
+                // 最迟下一拍（≤10s）由新节点探测覆盖。
+                let changed = record_probe_outcome(&tun, outcome);
+                if should_reemit_health(changed, last_emit, Instant::now()) {
+                    emit_tun_health(&tun);
+                    last_emit = Some(Instant::now());
                 }
             }
         }
     });
+}
+
+/// 归因补发的门槛：结论有变化，且距上一拍事件 ≥ 1s（`runtime.md` §7 去抖）。
+/// 不足 1s 就不发——下一拍的基线事件会带上新值，最迟 10s 到。
+fn should_reemit_health(changed: bool, last_emit: Option<Instant>, now: Instant) -> bool {
+    if !changed {
+        return false;
+    }
+    match last_emit {
+        Some(at) => now.saturating_duration_since(at) >= HEALTH_EVENT_DEBOUNCE,
+        None => true,
+    }
+}
+
+/// 把一次节点探测结果写进会话状态；探测不可执行时显式写 `None`，
+/// 不能留着上一轮的结论。返回结论是否变化。
+fn record_probe_outcome(tun: &TunSession, outcome: Option<(String, Option<bool>)>) -> bool {
+    match outcome {
+        Some((node_id, reachable)) => tun.record_node_reachability_for(&node_id, reachable),
+        None => tun.record_node_reachability(None),
+    }
 }
 
 /// 数据面探测节拍：10 秒一次，连接身份变化时重置。抽成纯结构是为了单测
@@ -691,6 +723,7 @@ fn emit_tun_health(tun: &TunSession) {
             process: true,
             clash_api: false,
             data_plane,
+            node_reachable: tun.node_reachability(),
             exit_ip: None,
             // 这个计数按控制面口径统计；TUN 不查控制面，恒为 0。
             consecutive_failures: 0,
@@ -1238,6 +1271,54 @@ mod tests {
             None
         );
         assert_eq!(classify_node_probe(Err(DelayError::ProxyNotFound)), None);
+    }
+
+    /// 归因补发：值没变不发；不足 1s 不发（下一拍基线事件会带新值）；≥1s 才发。
+    #[test]
+    fn attribution_events_reemit_only_on_change_and_after_the_debounce() {
+        let start = Instant::now();
+        assert!(
+            !should_reemit_health(false, Some(start), start + Duration::from_secs(5)),
+            "值没变不补发"
+        );
+        assert!(
+            !should_reemit_health(true, Some(start), start + Duration::from_millis(999)),
+            "不足 1s 不补发"
+        );
+        assert!(
+            should_reemit_health(true, Some(start), start + Duration::from_secs(1)),
+            "≥1s 且值变化才补发"
+        );
+        assert!(
+            should_reemit_health(true, None, start),
+            "没有上一拍时直接发"
+        );
+    }
+
+    /// 无节点 id / 无 Clash 凭据时探测不可执行：必须显式写回未知，
+    /// 不能把上一轮的结论留在快照里。
+    #[tokio::test]
+    async fn an_unavailable_node_probe_records_unknown() {
+        let tun = crate::tun::session::TunSession::with_backend(
+            std::sync::Arc::new(crate::tun::backend::UnsupportedBackend),
+            "test",
+        );
+        tun.force_running_for_test(41, Some("cfg"));
+        tun.begin_data_plane();
+        tun.record_data_plane(false);
+        tun.record_data_plane(false);
+        tun.record_node_reachability(Some(false));
+
+        let outcome = probe_current_node(&tun).await;
+        assert_eq!(outcome, None, "没有节点 id 时测不了");
+        assert!(record_probe_outcome(&tun, outcome), "回到未知算变化");
+        assert_eq!(tun.node_reachability(), None);
+
+        tun.set_current_node("node-a", "A");
+        let outcome = probe_current_node(&tun).await;
+        assert_eq!(outcome, None, "没有 Clash 凭据同样测不了");
+        assert!(!record_probe_outcome(&tun, outcome), "已经是未知，不再变化");
+        assert_eq!(tun.node_reachability(), None);
     }
 
     /// 菜单「退出 Veyl」/ Cmd+Q 是用户主动离开窗口，任何时候都弹窗
