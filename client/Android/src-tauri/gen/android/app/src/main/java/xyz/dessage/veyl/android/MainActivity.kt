@@ -33,9 +33,9 @@ class MainActivity : TauriActivity() {
    * 2. 无条件显式 `stopService`：进程退出时服务若仍处于 start-requested，AMS 会按
    *    crashed service 再拉起一次（真机 0.1.5 验收观察）。
    *
-   * Tauri 的窗口销毁事件在 `onDestroy()` 返回后才处理，实测划掉任务时由末尾的
-   * `halt(0)` 结束进程（跳过 native 终止器，退出码 0）；Tauri 退出路径里的 `_exit`
-   * 是同一语义的另一条收尾路径。
+   * 退出在 `super.onDestroy()` 这一步完成：Tauri 的窗口销毁事件交给 Rust 事件循环，
+   * `run_return` 返回后紧接 `_exit`，可能在本次调用返回前就结束进程；进程仍在时由
+   * 末尾的 `halt(0)` 兜底。两者同语义（跳过 native 终止器，退出码 0）。
    */
   override fun onDestroy() {
     val stopping = !isChangingConfigurations &&
@@ -70,7 +70,7 @@ class MainActivity : TauriActivity() {
     }
     super.onDestroy()
     if (stopping) {
-      // Tauri 的窗口销毁事件在 onDestroy() 返回后才处理，划掉任务时通常走到这里。
+      // 兜底：Tauri 的退出路径没在 onDestroy() 内结束进程时走到这里。
       Log.w(TAG, "process still alive after Tauri exit path; halting")
       Runtime.getRuntime().halt(0)
     }
