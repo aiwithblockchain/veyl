@@ -7228,37 +7228,72 @@ body[data-resizing] {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 32px;
+  min-height: 40px;
   margin-top: 16px;
+  padding: 8px 12px;
+  border: 1px solid var(--hair);
   border-radius: var(--r-sm);
+  background: var(--card);
   cursor: pointer;
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
   letter-spacing: 0.02em;
   list-style: none;
-  transition: color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .settings-fold__summary::-webkit-details-marker {
   display: none;
 }
 
-/* 默认状态就给出可展开的提示：箭头与文字同档，跟随整行颜色。 */
-.settings-fold__summary::before {
-  content: "▸";
-  flex: none;
+.settings-fold__title {
+  min-width: 0;
+}
+
+/* 右侧动作提示：两个 span 都常驻，由 details 的 open 状态切换显隐。 */
+.settings-fold__hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.settings-fold__hint-close {
+  display: none;
+}
+
+details[open] > .settings-fold__summary .settings-fold__hint-open {
+  display: none;
+}
+
+details[open] > .settings-fold__summary .settings-fold__hint-close {
+  display: inline;
+}
+
+.settings-fold__chevron {
+  display: inline-block;
   font-size: 13px;
   line-height: 1;
-  color: inherit;
+  transition: transform 120ms ease;
+}
+
+details[open] > .settings-fold__summary .settings-fold__chevron {
+  transform: rotate(180deg);
 }
 
 .settings-fold__summary:hover {
+  border-color: var(--hair-strong);
   color: var(--ink);
 }
 
-details[open] > .settings-fold__summary::before {
-  content: "▾";
+.settings-fold__summary:hover .settings-fold__hint {
+  color: var(--ink);
 }
 
 .settings-fold__body {

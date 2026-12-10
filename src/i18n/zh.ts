@@ -1352,6 +1352,8 @@ export const zh = {
   "settings.advanced.resetTitle": "重置网络",
   "settings.advanced.restartOnboarding": "重新运行引导",
   "settings.advanced.version": "版本",
+  "settings.fold.expand": "展开",
+  "settings.fold.collapse": "收起",
   "settings.update.check": "检查更新",
   "settings.update.checking": "检查中…",
   "settings.update.downloading": "正在下载更新 {percent}%",
@@ -1897,6 +1899,8 @@ export const zh = {
   "error.reason.configInUse": "这套配置正在使用，先断开再删除。",
   "error.reason.switchInProgress": "正在切换配置或接管方式，稍后再试。",
   "error.reason.runtimeBusy": "后台组件正在忙，前一个操作结束后再试。",
+  "error.reason.runtimeDirLocked":
+    "运行时文件被占用或没有访问权限，连接没有开始。重启电脑后再打开 Veyl；仍不行就删除应用数据目录里的 runtime 文件夹，再重开 Veyl。",
   "error.reason.nodeServerUnresolved":
     "当前节点的服务器地址解析不出来，连接没有开始。检查网络或换一个节点后再试。",
 

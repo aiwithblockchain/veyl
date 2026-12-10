@@ -349,12 +349,17 @@ describe("遇到问题 tab", () => {
     ) as HTMLElement | null;
     expect(summary).not.toBeNull();
     expect(fold.querySelector(":scope > .settings-fold__body")).not.toBeNull();
+    // 两个提示都常驻，显隐交给 details[open]，由 CSS 切换。
+    expect(within(summary!).getByText("展开")).toBeTruthy();
+    expect(within(summary!).getByText("收起")).toBeTruthy();
 
     summary!.focus();
     expect(document.activeElement).toBe(summary);
 
     fireEvent.click(summary!);
     expect(fold.open).toBe(true);
+    expect(within(summary!).getByText("展开")).toBeTruthy();
+    expect(within(summary!).getByText("收起")).toBeTruthy();
     fireEvent.click(summary!);
     expect(fold.open).toBe(false);
   });

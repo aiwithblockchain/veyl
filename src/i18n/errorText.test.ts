@@ -370,6 +370,7 @@ describe("字典覆盖", () => {
       "helper_busy",
       "helper_lease_unavailable",
       "dev_unbundled",
+      "runtime_dir_locked",
       "tun_denied",
       "helper_admin_cancelled",
       "helper_start_failed",
@@ -412,6 +413,14 @@ describe("字典覆盖", () => {
     for (const reason of reasons) {
       expect(ERROR_REASON_TEXT[reason]).toBeDefined();
     }
+    expect(
+      errorText(
+        { code: "PRECONDITION_FAILED", details: { reason: "runtime_dir_locked" } },
+        FALLBACK,
+      ),
+    ).toBe(
+      "运行时文件被占用或没有访问权限，连接没有开始。重启电脑后再打开 Veyl；仍不行就删除应用数据目录里的 runtime 文件夹，再重开 Veyl。",
+    );
     for (const code of [
       "billing_unpaid",
       "settle_insufficient",

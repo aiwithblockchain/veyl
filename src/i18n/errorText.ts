@@ -163,6 +163,8 @@ export const ERROR_REASON_TEXT: Record<string, ReasonEntry> = {  // 登录 / 账
   helper_busy: "error.reason.helperBusy",
   helper_lease_unavailable: "error.reason.helperLeaseUnavailable",
   dev_unbundled: "error.reason.devUnbundled",
+  // 运行时目录被遗留进程锁住或无权限（RuntimeError::Io + PermissionDenied）。
+  runtime_dir_locked: "error.reason.runtimeDirLocked",
 
   // 连接 / 接管（§1.6 补词）
   tun_denied: "error.reason.tunDenied",

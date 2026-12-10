@@ -2664,7 +2664,22 @@ export function Settings({
 
             <div className="settings-group">
               <details className="settings-fold">
-                <summary className="settings-fold__summary">{t("settings.advanced.fold")}</summary>
+                <summary className="settings-fold__summary">
+                  <span className="settings-fold__title">
+                    {t("settings.advanced.fold")}
+                  </span>
+                  <span className="settings-fold__hint">
+                    <span className="settings-fold__hint-open">
+                      {t("settings.fold.expand")}
+                    </span>
+                    <span className="settings-fold__hint-close">
+                      {t("settings.fold.collapse")}
+                    </span>
+                    <span className="settings-fold__chevron" aria-hidden="true">
+                      ▾
+                    </span>
+                  </span>
+                </summary>
                 <div className="settings-fold__body">
                   <div {...pointAttrs("advanced.core")}>
                     <RuntimeUpgradeRow controller={coreUpgrade} />

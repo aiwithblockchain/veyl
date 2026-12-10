@@ -1442,6 +1442,8 @@ export const en: Record<MessageKey, string> = {
   "settings.advanced.resetTitle": "Reset network",
   "settings.advanced.restartOnboarding": "Run onboarding again",
   "settings.advanced.version": "Version",
+  "settings.fold.expand": "Expand",
+  "settings.fold.collapse": "Collapse",
   "settings.update.check": "Check for updates",
   "settings.update.checking": "Checking…",
   "settings.update.downloading": "Downloading update {percent}%",
@@ -1996,6 +1998,8 @@ export const en: Record<MessageKey, string> = {
   "error.reason.configInUse": "This config is in use. Disconnect before deleting it.",
   "error.reason.switchInProgress": "A config or mode switch is in progress. Try again shortly.",
   "error.reason.runtimeBusy": "The background component is busy. Try again after the current action finishes.",
+  "error.reason.runtimeDirLocked":
+    "The runtime files are in use or can't be accessed, so the connection didn't start. Restart your computer and open Veyl again; if it still fails, delete the runtime folder in the app data folder and reopen Veyl.",
   "error.reason.nodeServerUnresolved":
     "Couldn't resolve the current node's server address, so the connection didn't start. Check your network or pick another node.",
 
