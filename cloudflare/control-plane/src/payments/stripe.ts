@@ -52,13 +52,14 @@ function trimmedSecret(value: string | undefined): string {
 }
 
 function keyModeMatches(env: StripeEnv, key: string): boolean {
-  const expected = env.ENVIRONMENT === "production" ? "sk_live_" : "sk_test_";
-  return key.startsWith(expected);
+  const mode = env.ENVIRONMENT === "production" ? "live" : "test";
+  // 新版 Dashboard 建的受限密钥是 `rk_` 前缀，标准密钥是 `sk_`；两者模式相同才可用。
+  return key.startsWith(`sk_${mode}_`) || key.startsWith(`rk_${mode}_`);
 }
 
 /**
  * 建会话只读一对密钥：STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET。
- * 环境模式必须匹配：prod 只认 `sk_live_`，dev 只认 `sk_test_`。
+ * 环境模式必须匹配：prod 只认 live（sk_live_ / rk_live_），dev 只认 test（sk_test_ / rk_test_）。
  * 没有 webhook secret 就不能验签：用户会被扣款却永远不入账，必须提前拒绝。
  */
 function resolveCheckoutSecrets(env: StripeEnv): ResolvedCheckoutSecrets {
@@ -67,7 +68,7 @@ function resolveCheckoutSecrets(env: StripeEnv): ResolvedCheckoutSecrets {
 
   if (!secretKey) return { ok: false, problem: "missing_key" };
   if (!keyModeMatches(env, secretKey)) {
-    const expected = env.ENVIRONMENT === "production" ? "sk_live_" : "sk_test_";
+    const expected = env.ENVIRONMENT === "production" ? "sk_live_ / rk_live_" : "sk_test_ / rk_test_";
     console.error(
       `[stripe] key_mode_mismatch environment=${env.ENVIRONMENT ?? "unknown"} expected=${expected}`,
     );

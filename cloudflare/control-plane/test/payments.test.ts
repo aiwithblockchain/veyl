@@ -520,7 +520,9 @@ describe("充值", () => {
   it("Stripe key 前缀与环境不匹配时 fail closed", async () => {
     for (const [environment, key] of [
       ["production", "sk_test_wallet"],
+      ["production", "rk_test_wallet"],
       ["dev", "sk_live_wallet"],
+      ["dev", "rk_live_wallet"],
     ] as const) {
       const db = new FakeD1();
       const base = await makeEnv(db, environment);
@@ -1723,6 +1725,19 @@ describe("Stripe 单账户配置（stripe-migration.md §3）", () => {
     expect(upstream.checkoutHeaders?.get("authorization")).toBe("Bearer sk_test_wallet");
   });
 
+  it("受限密钥 rk_live_ 在生产环境可用", async () => {
+    const db = new FakeD1();
+    const base = await makeEnv(db, "production");
+    const upstream = stubUpstream();
+
+    const res = await handleTopups(topupRequest(base, 2400), {
+      ...base,
+      STRIPE_SECRET_KEY: "rk_live_wallet",
+    } as never);
+    expect(res?.status).toBe(200);
+    expect(upstream.checkoutHeaders?.get("authorization")).toBe("Bearer rk_live_wallet");
+  });
+
   it("缺 secret key → 502 checkout_unavailable，不建会话不落单", async () => {
     const db = new FakeD1();
     const base = await makeEnv(db);
@@ -1821,10 +1836,12 @@ describe("Stripe 单账户配置（stripe-migration.md §3）", () => {
     expect(db.rows("accounts")[0].balance_cents).toBe(0);
   });
 
-  it("生产环境配 sk_test_（或 dev 配 sk_live_）视同未配置", async () => {
+  it("生产环境配测试密钥（或 dev 配 live 密钥）视同未配置", async () => {
     for (const [environment, key] of [
       ["production", "sk_test_wallet"],
+      ["production", "rk_test_wallet"],
       ["dev", "sk_live_wallet"],
+      ["dev", "rk_live_wallet"],
     ] as const) {
       const db = new FakeD1();
       const base = await makeEnv(db, environment);
