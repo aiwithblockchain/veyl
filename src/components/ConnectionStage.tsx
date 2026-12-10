@@ -19,7 +19,7 @@ import { BridgeError } from "../agent/errors";
 import { useSubscriptions } from "../config/useSubscriptions";
 import type { VpnConnectionState } from "../config/useVpnSession";
 import type { NodeProbesController } from "../config/useNodeProbes";
-import { dataPlaneDown } from "../ui/dataPlane";
+import { dataPlaneDown, nodeReachable, nodeUnreachable } from "../ui/dataPlane";
 import { formatClock } from "../ui/format";
 import { failureHeadline } from "../ui/middleArea";
 import { displayNodeNames, formatLatency } from "../ui/nodeList";
@@ -1266,6 +1266,12 @@ export function ConnectionStage({
     : hasUsableNode
       ? t("console.noTrafficOtherNode")
       : t("console.noTrafficNoNode");
+  // 原因句只说归因，指路仍交给上面的动作句；未知（null / 旧后端缺字段）不显示原因。
+  const noTrafficCause = nodeUnreachable(runtime, now)
+    ? t("console.noTrafficCauseNodeDown")
+    : nodeReachable(runtime, now)
+      ? t("console.noTrafficCauseExit")
+      : "";
 
   const primaryKind:
     | "connecting"
@@ -2043,7 +2049,10 @@ export function ConnectionStage({
             <p className="sr-only" role="status">
               {connected
                 ? noTraffic
-                  ? t("console.srNoTraffic", { action: noTrafficAction })
+                  ? t("console.srNoTraffic", {
+                      cause: noTrafficCause,
+                      action: noTrafficAction,
+                    })
                   : degraded
                     ? t("console.state.degraded")
                     : t("console.state.connected")
@@ -2136,6 +2145,7 @@ export function ConnectionStage({
             </p>
           ) : noTraffic ? (
             <p className="stage-note">
+              {noTrafficCause}
               {noTrafficAction}
               {onReportProblem ? (
                 <button

@@ -279,6 +279,20 @@ function runtime(over: Partial<RuntimeView> = {}): RuntimeView {
   return { ...base, ...over, health: { ...base.health, ...(over.health ?? {}) } };
 }
 
+/** 数据面失败、归因为指定三态的运行时。 */
+function noTrafficRuntime(nodeReachable: boolean | null): RuntimeView {
+  return runtime({
+    state: "running",
+    connected_since: new Date().toISOString(),
+    health: {
+      ...emptyRuntimeView().health,
+      data_plane: false,
+      node_reachable: nodeReachable,
+      checked_at: new Date().toISOString(),
+    },
+  });
+}
+
 describe("连接舞台", () => {
   it("未连接：状态灯不带任何 tone class，用默认灰", () => {
     renderStage();
@@ -343,6 +357,48 @@ describe("连接舞台", () => {
     expect(screen.queryByText(/^00:00:/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重新连接" }));
     expect(onReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("归因不可达：原因句 + 原有动作句拼成一段", async () => {
+    renderStage({ connection: "connected", runtime: noTrafficRuntime(false) });
+
+    await screen.findAllByText("已连接，不通");
+    const action =
+      "网页打不开时，点上面的「重新连接」；还是不行，就换一个节点再试。";
+    expect(document.querySelector(".stage-note")?.textContent).toBe(
+      `当前节点连不上。${action}`,
+    );
+    expect(document.querySelector(".stage-band .sr-only")?.textContent).toBe(
+      `已连接，不通。当前节点连不上。${action}`,
+    );
+  });
+
+  it("归因节点可达：说明问题在本机路径，动作句不变", async () => {
+    renderStage({ connection: "connected", runtime: noTrafficRuntime(true) });
+
+    await screen.findAllByText("已连接，不通");
+    const cause =
+      "节点能连上，但流量没出去，问题更像在本机的隧道或代理设置上。";
+    const action =
+      "网页打不开时，点上面的「重新连接」；还是不行，就换一个节点再试。";
+    expect(document.querySelector(".stage-note")?.textContent).toBe(
+      `${cause}${action}`,
+    );
+    expect(document.querySelector(".stage-band .sr-only")?.textContent).toBe(
+      `已连接，不通。${cause}${action}`,
+    );
+  });
+
+  it("归因未知：可见文案与读屏都与现有逐字一致", async () => {
+    renderStage({ connection: "connected", runtime: noTrafficRuntime(null) });
+
+    await screen.findAllByText("已连接，不通");
+    const action =
+      "网页打不开时，点上面的「重新连接」；还是不行，就换一个节点再试。";
+    expect(document.querySelector(".stage-note")?.textContent).toBe(action);
+    expect(document.querySelector(".stage-band .sr-only")?.textContent).toBe(
+      `已连接，不通。${action}`,
+    );
   });
 
   it("托管节点失败：主按钮是智能诊断，旁边保留重新连接", async () => {

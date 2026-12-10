@@ -634,6 +634,10 @@ export const en: Record<MessageKey, string> = {
   // Connection console
   "console.noTrafficAction":
     "If pages won't load, click \"Reconnect\" above; if that doesn't help, switch to another node.",
+  // 下面两条原因句的句尾空格用于与动作句直接拼接（ConnectionStage noTrafficCause），勿删。
+  "console.noTrafficCauseNodeDown": "The current node is unreachable. ",
+  "console.noTrafficCauseExit":
+    "The node is reachable, but traffic isn't getting out — the problem is more likely in your local tunnel or proxy settings. ",
   "console.noTrafficOtherNode":
     "Click \"Disconnect\" to stop the tunnel, then pick a node and connect.",
   "console.noTrafficNoNode":
@@ -650,7 +654,7 @@ export const en: Record<MessageKey, string> = {
   "console.state.idle": "Not connected",
   "console.state.connected": "Connected",
   "console.state.degraded": "Unstable connection",
-  "console.srNoTraffic": "Connected, no traffic. {action}",
+  "console.srNoTraffic": "Connected, no traffic. {cause}{action}",
   "console.balanceRunway": "About {amount}/day · balance runs out in {days} days",
   "console.balanceRunwayEmpty": "Balance is too low — service will stop soon.",
   "console.node.switching": "Switching",

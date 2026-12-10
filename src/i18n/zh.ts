@@ -606,6 +606,8 @@ export const zh = {
 
   // 连接控制台
   "console.noTrafficAction": "网页打不开时，点上面的「重新连接」；还是不行，就换一个节点再试。",
+  "console.noTrafficCauseNodeDown": "当前节点连不上。",
+  "console.noTrafficCauseExit": "节点能连上，但流量没出去，问题更像在本机的隧道或代理设置上。",
   "console.noTrafficOtherNode": "先点「断开」停掉隧道，再选一个节点连接。",
   "console.noTrafficNoNode": "没有可用节点了，点「断开」停掉隧道，再去处理节点。",
   "console.switchFailed": "没能切换节点，再试一次。",
@@ -620,7 +622,7 @@ export const zh = {
   "console.state.idle": "未连接",
   "console.state.connected": "已连接",
   "console.state.degraded": "连接不稳定",
-  "console.srNoTraffic": "已连接，不通。{action}",
+  "console.srNoTraffic": "已连接，不通。{cause}{action}",
   "console.balanceRunway": "账户每天约 {amount} · 约 {days} 天后余额用尽",
   "console.balanceRunwayEmpty": "余额不足，服务即将停止",
   "console.node.switching": "切换中",
