@@ -1,6 +1,6 @@
 # 契约：Runtime Manager
 
-> 契约版本：`2.8.0`
+> 契约版本：`2.9.0`
 > 状态：已定稿（批 0 + 批 3，2026-11-03）
 > 冻结前评审：PM / Alice / Bob
 > 上游：`docs/architecture.md` §2、`docs/phase-1-technical-design.md` §4.5、`docs/tun-mode.md`
@@ -17,7 +17,7 @@
 - 所有 JSON 字段使用 **snake_case**；所有时间是 **ISO 8601 UTC，带 `Z` 后缀**（`2026-11-02T09:15:03Z`），不带毫秒之外的其他格式。
 - 所有错误码是 **大写下划线**（`RUNTIME_START_TIMEOUT`）。
 - `contract_version` 出现在每一个对外结构里；破坏性变更必须升次版本号并同步本文档。
-- **本文件里所有 `contract_version` 的字面量恒等于本文件版本**（当前 `2.8.0`），升版时全文替换。实现侧只允许有一个常量对应本文件，不得按结构分别发不同版本号。
+- **本文件里所有 `contract_version` 的字面量恒等于本文件版本**（当前 `2.9.0`），升版时全文替换。实现侧只允许有一个常量对应本文件，不得按结构分别发不同版本号。
 
 **P1 范围**：单版本、单进程、系统代理模式。多版本并行、TUN、外部 MCP 宿主不在本契约内。
 
@@ -116,10 +116,11 @@ type HealthCheckName =
   | "traffic";
 
 type HealthSnapshot = {
-  contract_version: "2.8.0";
+  contract_version: "2.9.0";
   process: boolean;
   clash_api: boolean;
   data_plane: boolean;
+  node_reachable: boolean | null;  // TUN 数据面失败后的节点归因；未知为 null（§2.3.2）
   exit_ip: string | null;          // 最近一次探测到的出口 IP，未探测时为 null
   consecutive_failures: number;    // 连续失败次数，成功即清零
   checked_at: string;              // ISO 8601 UTC
@@ -136,7 +137,7 @@ type HealthSnapshot = {
 | `false` | **连续两次**探测失败（约 20s）。单次失败不改值——上游或探测 URL 抖一下不该让界面闪红 |
 
 - 探测 URL 固定 `http://cp.cloudflare.com/generate_204`（`DEFAULT_DATA_PLANE_PROBE`），**10s 一次、5s 超时**。
-- **两种模式都必须探测。** `system_proxy` 经本地 mixed 入站；`tun` 直接发起普通请求、由 TUN 接管（TUN 不按进程排除 Veyl 自身）。**不得因为「TUN 没有 Clash API」就跳过探测、把 `data_plane` 写死成 `true`**——那正是「连上了但打不开网页，界面仍显示已连接」的来源。
+- **两种模式都必须探测。** `system_proxy` 经本地 mixed 入站；`tun` 直接发起普通请求、由 TUN 接管（TUN 不按进程排除 Veyl 自身）。**不得因为「TUN 健康检查不探 Clash API」就跳过探测、把 `data_plane` 写死成 `true`**——那正是「连上了但打不开网页，界面仍显示已连接」的来源。
 - 探测本身要经过当前连接路径，**不得**绕开它（否则测的是用户的裸网络，不是节点）。
 
 **各模式下每项检查是否适用**（消费方不得跨模式读）：
@@ -146,10 +147,27 @@ type HealthSnapshot = {
 | `process` | 有效 | 有效（helper 子进程存活） |
 | `clash_api` | 有效 | **不适用**：恒为 `false`，**不得**当成控制面故障 |
 | `data_plane` | 有效 | 有效（2.7.0 起必须探测） |
+| `node_reachable` | 不适用：恒为 `null` | 有效：仅 `data_plane = false` 后可能有值（§2.3.2） |
 | `exit_ip` | 有效 | 不适用：恒为 `null` |
 | `node_latency` | 有效 | 不适用：恒为 `null` |
 
-> TUN 没有 Clash API，所以「控制面」和「数据面」在 TUN 下只剩数据面一个信号。`clash_api = false` 在 `tun` 下不构成任何告警。
+> TUN 健康检查不探 Clash API，所以「控制面」和「数据面」在 TUN 下只剩数据面一个信号，`clash_api = false` 不构成任何告警。节点归因（§2.3.2）例外：它用 sing-box 内部 Clash API 的 delay 探测当前节点，但不改变 `clash_api` 字段的口径。
+
+#### 2.3.2 `node_reachable` 的判定口径（2.9.0 新增）
+
+`node_reachable` 只在 TUN 模式、且 `data_plane` 已判为 `false` 后，回答「失败是不是当前节点造成的」。它不是健康检查项，不参与状态迁移、不触发自动重启。
+
+| 值 | 含义 |
+|---|---|
+| `true` | 对当前节点做了一次 Clash `/proxies/node-<id>/delay` 探测并成功 |
+| `false` | 探测失败：节点侧 HTTP 错误或超时 |
+| `null` | 未知：Proxy 模式、尚未失败、节点不在运行配置（404）、连不上控制口或控制口超时（`ApiUnavailable`）、没有会话节点信息、已恢复 |
+
+- 探测对象是**本会话当前节点**（连接时的 `node_id`，热切换后更新）；不得用配置里的「当前节点」代替。
+- 唯一手段是 sing-box 内部 Clash API 的 `/proxies/node-<id>/delay`；不裸 TCP。控制口连不上或无响应（`ApiUnavailable`）**不等于**节点不可达，必须落 `null`；控制口有响应但节点侧报错或超时按 `false`。
+- 频率由数据面循环驱动（10s 一次）；只在 `data_plane = false` 时探测，恢复后停止。
+- `checked_at` 取自**同一批**数据面采样，探测完成不刷新它。消费方按 `checked_at` 的 30s 新鲜度判断：过期或缺失按 `null` 展示。
+- 清空：`data_plane` 恢复 `true`、重连/新建会话、热切换节点、停止，均复位为 `null`。
 
 ### 2.4 流量快照
 
@@ -181,7 +199,7 @@ type TrafficStats = {
 
 ```ts
 type RuntimeSnapshot = {
-  contract_version: "2.8.0";
+  contract_version: "2.9.0";
   state: RuntimeState;
   mode: RuntimeMode | null;
   pid: number | null;
@@ -249,7 +267,7 @@ type RuntimeSnapshot = {
 
 **字段恒存在**：所有字段在任何状态下都必须出现在 JSON 里，不可省略键。没有值写 `null`——省略键会让 TypeScript 消费方拿到 `undefined`，绕过类型检查、静默失败。
 
-#### 2.5.2 地区的来源（2.8.0）
+#### 2.5.2 地区的来源（2.8.0 新增）
 
 `route_region` 与所有地区的判定读同一个 `effective_region`，优先级固定：
 
@@ -273,7 +291,7 @@ type RuntimeSnapshot = {
 
 ```ts
 type AivpnError = {
-  contract_version: "2.8.0";
+  contract_version: "2.9.0";
   code: AivpnErrorCode;
   message: string;        // 面向用户，可本地化
   retryable: boolean;
@@ -579,6 +597,7 @@ type ClashConnections = {
 | `RUNTIME_STOP_TIMEOUT` | 优雅停止 5s 超时 | 是 | `{ "pid": 1234 }` |
 | `RUNTIME_SWITCH_FAILED` | 在线切换节点失败（进程未重启，出口未变） | 是 | `{ "from_node_id": "...", "to_node_id": "..." }` |
 
+
 ### 6.3 错误码命名规则
 
 - `RUNTIME_*` 前缀只用于 Runtime Manager 直接产出的错误。
@@ -701,6 +720,16 @@ Runtime Manager 通过 Host 发出以下事件，payload 定义见 `docs/contrac
 ---
 
 ## 12. 变更记录
+
+### 2.9.0（2026-12-10，TUN 节点可达性归因）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 契约版本升到 `2.9.0`；`HealthSnapshot` 新增 `node_reachable: boolean \| null` | 字段新增（非破坏性） | 数据面失败时界面分不清节点挂了还是本机路径有问题 |
+| 2 | 新增 §2.3.2：仅 TUN、`data_plane = false` 后对当前节点做 Clash delay；未知与失败严格区分；`checked_at` 与数据面同批采样，消费方按 30s 新鲜度读 | 新增章节 | 同上 |
+| 3 | §2.3.1 适用表增 `node_reachable` 行；纠正「TUN 没有 Clash API」表述为「健康检查不探，节点归因使用内部 Clash API delay」 | 语义澄清 | 防止消费方把归因能力与 `clash_api` 字段混为一谈 |
+| 4 | `events.md` §4.2 补：health 内字段由 `runtime.md` 版本化，新增字段不升事件版本 | 说明 | 事件形状未变 |
+| 5 | 元数据：全文 `contract_version` 字面量替换为 `2.9.0`（实现侧唯一常量是 `manager.rs::CONTRACT_VERSION`） | 元数据 | §0 版本约定 |
 
 ### 2.8.0（2026-11-12，地区来源统一）
 

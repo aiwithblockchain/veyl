@@ -470,7 +470,7 @@ type AiRequestEndPayload = {
 };
 ```
 
-`error` 是 `AivpnError`（形状见 `runtime.md` §2.6；`tools.md` §1.4 引用同一形状，不另写一份）。**`ai-request-end` 里的 `error.contract_version` 取本事件契约的版本（2.26.0）**；同一个形状出现在工具结果里时取 `tools.md` 的版本。前端不比较两者，按 `code` + `details.reason` 用。
+`error` 是 `AivpnError`（形状见 `runtime.md` §2.6；`tools.md` §1.4 引用同一形状，不另写一份）。**`ai-request-end` 里的 `error.contract_version` 取本事件契约的版本（2.32.0）**；同一个形状出现在工具结果里时取 `tools.md` 的版本。前端不比较两者，按 `code` + `details.reason` 用。
 
 来源：
 
@@ -525,7 +525,7 @@ type RuntimeStateChangedPayload = {
 
 - `snapshot.state === to`。不一致说明有人绕过了单写者，属于实现缺陷。
 - `snapshot.mixed_port` 是 `to = "running" | "degraded"` 时 `proxy_card` 的唯一端口来源（`proxy_params` 的 `runtime` 来源）。
-- `snapshot.contract_version` 跟 **`runtime.md`**（当前 `2.8.0`），与顶层的 `contract_version`（本文件 `2.26.0`）**可以不同**：一个声明快照形状的版本，一个声明事件形状的版本，两处都对。消费方不要拿其中一个去校验另一个。
+- `snapshot.contract_version` 跟 **`runtime.md`**（当前 `2.9.0`），与顶层的 `contract_version`（本文件 `2.32.0`）**可以不同**：一个声明快照形状的版本，一个声明事件形状的版本，两处都对。消费方不要拿其中一个去校验另一个。
 - payload ≤ 64 KB；`RuntimeSnapshot` 本身远小于上限，不需要截断。
 
 UI 处理：更新状态栏与顶部主按钮；`to = "failed"` 时显示诊断入口；用 `snapshot.mixed_port` 重渲染代理卡。
@@ -556,6 +556,8 @@ type RuntimeHealthChangedPayload = {
   emitted_at: string;
 };
 ```
+
+`health` 的形状由 `runtime.md` 版本化：health 内新增字段只升 `runtime.md` 的契约版本，不升本事件版本（本文件的 `contract_version` 不变）。
 
 触发：健康检查每 2s 一次，每次检查后发一条（`health_interval`）；健康快照变化时也会发，仍有 ≥ 1s 去抖。
 
