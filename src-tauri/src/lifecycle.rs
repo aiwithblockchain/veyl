@@ -257,6 +257,10 @@ pub fn install_signal_cleanup(proxy: Arc<ProxyController>) {
                 break;
             }
 
+            // 信号到了就当作正在退出：2 秒硬超时窗口里不能再让启动恢复
+            // 弹授权框，那边的等待循环看到标记就会放弃。
+            proxy.note_shutdown();
+
             // 硬超时：清理线程卡在 networksetup 或数据库锁上时也必须退出。
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_secs(2));
@@ -1030,6 +1034,7 @@ fn start_shutdown_with<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         let cancel_on_panic = on_cancelled.clone();
         let panic_app = app.clone();
+        let panic_parts = parts.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run_shutdown(app, parts, applied, intent, on_cancelled);
         }));
@@ -1041,6 +1046,7 @@ fn start_shutdown_with<R: Runtime>(
             if let Some(hook) = cancel_on_panic {
                 hook();
             }
+            recover_after_cancelled_exit(&panic_parts);
             hide_main_window(&panic_app);
         }
     });
@@ -1054,7 +1060,7 @@ fn run_shutdown<R: Runtime>(
     on_cancelled: Option<CancelHook>,
 ) {
     match perform_shutdown(&parts, &mut applied) {
-        Ok(()) => finish_shutdown(app, intent, on_cancelled),
+        Ok(()) => finish_shutdown(&app, &parts, intent, on_cancelled),
         Err(reason) => {
             log::warn!("退出已中止：{reason}");
             let dialog_app = app.clone();
@@ -1065,20 +1071,18 @@ fn run_shutdown<R: Runtime>(
                 }
                 ForceChoice::Force => {
                     force_cleanup(&parts);
-                    finish_shutdown(dialog_app, intent, on_cancelled);
+                    finish_shutdown(&dialog_app, &parts, intent, on_cancelled);
                 }
                 ForceChoice::Cancel => {
                     // 用户选择留下继续用，退出流程作废。
                     QUITTING.store(false, Ordering::SeqCst);
                     EXIT_PROMPT_OPEN.store(false, Ordering::SeqCst);
-                    // 与真实代理状态对账：撤代理可能已经成功但校验失败。
-                    let proxy_on = parts.proxy.current_endpoint().ok().flatten().is_some();
-                    tauri::async_runtime::block_on(
-                        parts.manager.set_system_proxy_enabled(proxy_on),
-                    );
                     if let Some(hook) = on_cancelled {
                         hook();
                     }
+                    // 对账也挪进兜底函数统一做：撤代理可能已经成功但校验失败，
+                    // 不能沿用退出前的开关状态。
+                    recover_after_cancelled_exit(&parts);
                     hide_main_window(&dialog_app);
                 }
             });
@@ -1089,7 +1093,8 @@ fn run_shutdown<R: Runtime>(
 /// 清理成功后的终点。退出走 `app.exit(0)`；升级重启必须回到主线程，
 /// 原因见 `restart_for_update`。
 fn finish_shutdown<R: Runtime>(
-    app: AppHandle<R>,
+    app: &AppHandle<R>,
+    parts: &Parts,
     intent: ExitIntent,
     on_cancelled: Option<CancelHook>,
 ) {
@@ -1104,6 +1109,7 @@ fn finish_shutdown<R: Runtime>(
                 if let Some(hook) = on_cancelled {
                     hook();
                 }
+                recover_after_cancelled_exit(parts);
             }
         }
     }
@@ -1145,13 +1151,106 @@ fn ask_proxy_failure<R: Runtime>(
     });
 }
 
+/// 退出时对系统代理做什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShutdownProxyAction {
+    /// 启动恢复已 settle：用 `Ask` 撤销一次，并校验端点。
+    Restore,
+    /// 等满上限仍未 settle：跳过撤销，残留备份交给看门狗与下次启动。
+    Skip,
+}
+
+/// 只有「等满上限仍未 settle」（大概率正卡在 osascript 里）才跳过撤销：
+/// 此时再调 disable 要么并发失败、要么再弹一个授权框，失败还会把退出变成
+/// 错误弹窗。其余情况（含启动恢复被退出标记劝退后已 settle）一次还原掉。
+fn shutdown_proxy_action(still_pending: bool) -> ShutdownProxyAction {
+    if still_pending {
+        ShutdownProxyAction::Skip
+    } else {
+        ShutdownProxyAction::Restore
+    }
+}
+
+/// 退出作废后的收尾（用户取消 / 重启调度失败 / 退出流程 panic）：
+/// 清退出标记，必要时在后台补一次代理恢复，并按真实系统代理刷新 manager 开关。
+///
+/// 触发条件：启动恢复已 settle，且 `applied_endpoint()` 仍为 `Some`
+/// （表里还有我们写的备份）。结果：spawn_blocking 里先确认运行时仍是 `Idle`、
+/// 退出没有被重新发起，再按启动恢复同一套判定 `recover_on_startup(Prompt::Never)`
+/// 还原一次，成败只记日志；随后无论成败都重新对账一次。
+/// 没有备份、启动恢复仍在途、或运行时已非 Idle（用户可能刚手动连接）时
+/// 不做恢复，所以不会和用户主动发起的连接抢系统代理。
+///
+/// 这里有意用 `Never`、不弹管理员授权框：走到这一步说明用户刚取消过退出，
+/// 或者刚在撤销代理的授权框上点了取消——立刻再弹框是新的打扰，也让「取消」
+/// 变得不安全。需要提权才能还原时按现有路径失败，备份保留，交给下次启动的
+/// Never→Ask 重试。
+fn recover_after_cancelled_exit(parts: &Parts) {
+    parts.proxy.clear_shutdown();
+    // 在途启动恢复自己会收尾，它持有的是同一个备份；这里再起一次恢复
+    // 会和它并发写，谁先谁后都不安全。
+    if !parts.proxy.startup_recovery_is_settled() {
+        log::info!("退出已取消：启动恢复仍在进行，交给它自己收尾，不再并发恢复");
+        return;
+    }
+    let has_backup = match parts.proxy.applied_endpoint() {
+        Ok(None) => false,
+        Ok(Some(_)) => true,
+        Err(error) => {
+            log::warn!("退出已取消：读取代理备份失败，跳过兜底恢复：{error}");
+            return;
+        }
+    };
+    let proxy = Arc::clone(&parts.proxy);
+    let manager = Arc::clone(&parts.manager);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = tauri::async_runtime::block_on(manager.status()).state;
+        if state != crate::runtime::RuntimeState::Idle {
+            log::info!("退出已取消：运行时非空闲（{state:?}），跳过代理兜底恢复");
+            return;
+        }
+        // 用户取消后立刻又点了退出：第二轮退出会用 Ask 撤代理，
+        // 这里再恢复会与它并发抢同一个系统代理。
+        if proxy.shutdown_requested() {
+            log::info!("退出已取消：用户已重新发起退出，放弃代理兜底恢复");
+            return;
+        }
+        if has_backup {
+            match proxy.recover_on_startup(crate::proxy::Prompt::Never) {
+                Ok(Some(report)) => log::warn!(
+                    "退出已取消：兜底恢复代理 {:?}，端点 {}，当前 {:?}",
+                    report.status,
+                    report.endpoint,
+                    report.current
+                ),
+                Ok(None) => log::info!("退出已取消：兜底恢复时代理备份已不在"),
+                Err(error) => log::warn!("退出已取消：兜底恢复代理失败：{error}"),
+            }
+        }
+        // 恢复成功会清掉备份、失败会保留：两种情况下都按真实系统代理
+        // 刷新一次，否则界面上的「系统代理已开启」会失真。
+        reconcile_manager_proxy_flag(&proxy, &manager);
+    });
+}
+
+/// 按真实系统代理状态刷新 manager 的「系统代理已开启」。
+fn reconcile_manager_proxy_flag(proxy: &ProxyController, manager: &RuntimeManager) {
+    let proxy_on = proxy.current_endpoint().ok().flatten().is_some();
+    tauri::async_runtime::block_on(manager.set_system_proxy_enabled(proxy_on));
+}
+
 /// §4.6：撤代理并校验 → 停运行时 → 删明文配置。
 ///
 /// `applied` 跨重试保留：disable 成功后备份会被清掉，重试时仍要拿它做校验。
+///
+/// 退出总时长上限 ≈ stop_probe + 停 TUN 10s + 等启动恢复 settle 10s
+/// + disable（`Ask` 时最长 120s 授权），不是整体 10 秒。
 fn perform_shutdown(
     parts: &Parts,
     applied: &mut Option<crate::proxy::ProxyEndpoint>,
 ) -> Result<(), String> {
+    // 退出意图先置位：启动恢复线程据此立即放弃等窗口、不再弹管理员授权框。
+    parts.proxy.note_shutdown();
     // 探针运行时是测速临时进程，先停掉，不参与连接状态。
     tauri::async_runtime::block_on(parts.manager.stop_probe());
     // 先停 TUN：它的 sing-box 由 helper 持有，退出后 App 的租约也会断，
@@ -1173,23 +1272,41 @@ fn perform_shutdown(
             .map_err(|error| format!("读取代理备份失败：{error}"))?;
     }
 
-    parts
-        .proxy
-        .disable(crate::proxy::Prompt::Ask)
-        .map_err(|error| format!("撤销系统代理失败：{error}"))?;
-    log::info!("系统代理已撤销");
+    // 启动恢复可能正弹管理员授权框：先有界地等它结束（最多 10 秒），
+    // 避免两个 osascript 并发写系统代理。超时只 warn，退出不能被卡死。
+    let pending_at_entry = !parts.proxy.startup_recovery_is_settled();
+    let still_pending = pending_at_entry
+        && !tauri::async_runtime::block_on(
+            parts
+                .proxy
+                .wait_startup_recovery_settled(std::time::Duration::from_secs(10)),
+        );
+    match shutdown_proxy_action(still_pending) {
+        ShutdownProxyAction::Restore => {
+            parts
+                .proxy
+                .disable(crate::proxy::Prompt::Ask)
+                .map_err(|error| format!("撤销系统代理失败：{error}"))?;
+            log::info!("系统代理已撤销");
 
-    // 只校验我们写进去的那个端点：用户本来就可能自建本地代理，不能一律拦截。
-    if let Some(endpoint) = applied.as_ref() {
-        let still = parts
-            .proxy
-            .endpoint_in_use(endpoint)
-            .map_err(|error| format!("校验系统代理失败：{error}"))?;
-        if !still.is_empty() {
-            return Err(format!(
-                "{endpoint} 仍被这些网络服务使用：{}",
-                still.join("、")
-            ));
+            // 只校验我们写进去的那个端点：用户本来就可能自建本地代理，不能一律拦截。
+            if let Some(endpoint) = applied.as_ref() {
+                let still = parts
+                    .proxy
+                    .endpoint_in_use(endpoint)
+                    .map_err(|error| format!("校验系统代理失败：{error}"))?;
+                if !still.is_empty() {
+                    return Err(format!(
+                        "{endpoint} 仍被这些网络服务使用：{}",
+                        still.join("、")
+                    ));
+                }
+            }
+        }
+        ShutdownProxyAction::Skip => {
+            // 此时调的 disable 会和卡住的那次抢授权或直接失败，失败又把退出卡成
+            // 错误弹窗。备份还在，看门狗与下次启动的恢复会接住。
+            log::warn!("启动代理恢复仍在进行，跳过退出时的代理撤销，交给看门狗与下次启动");
         }
     }
 
@@ -1205,6 +1322,8 @@ fn perform_shutdown(
 
 /// 强制退出：跳过代理校验，但仍尽力停运行时、清明文配置。
 fn force_cleanup(parts: &Parts) {
+    // 强制退出不再等待任何恢复：先置退出标记，恢复线程立即收尾。
+    parts.proxy.note_shutdown();
     tauri::async_runtime::block_on(parts.manager.stop_probe());
     if let Err(error) = parts
         .tun
@@ -1224,6 +1343,18 @@ fn force_cleanup(parts: &Parts) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shutdown_restores_the_proxy_only_once_the_recovery_settled() {
+        // 启动恢复已被退出标记劝退、仍在 10 秒内 settle：Ask 一次还原。
+        assert_eq!(
+            shutdown_proxy_action(false),
+            ShutdownProxyAction::Restore,
+            "已 settle 时必须撤代理并校验端点"
+        );
+        // 等满 10 秒仍未 settle（大概率在 osascript 里）：跳过，不能卡住退出。
+        assert_eq!(shutdown_proxy_action(true), ShutdownProxyAction::Skip);
+    }
 
     /// 数据面探测不得越过 10 秒节拍：9.999s 不触发，10s 整触发。
     #[test]

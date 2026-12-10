@@ -15,6 +15,7 @@ mod macos;
 mod windows;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -74,11 +75,33 @@ pub fn recovery_needs_admin_retry(_report: &RecoveryReport) -> bool {
     false
 }
 
+/// 启动恢复线程每一轮的判定。退出意图优先于窗口状态：
+/// 用户已经开始退出，就不再等窗口、也不再弹授权框（`Abandon`），
+/// 调用方按 `Abandoned` 收尾，绝不进入 `Retried`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryGate {
+    KeepWaiting,
+    Retry,
+    Abandon,
+}
+
+pub fn startup_recovery_gate(window_shown: bool, shutdown_requested: bool) -> RecoveryGate {
+    if shutdown_requested {
+        RecoveryGate::Abandon
+    } else if window_shown {
+        RecoveryGate::Retry
+    } else {
+        RecoveryGate::KeepWaiting
+    }
+}
+
 /// 后台重试为什么结束，决定最终发布哪份恢复报告。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryRetryOutcome {
     /// 主窗口 30 秒内没显示出来：用户还没操作，最初的失败提示仍然成立。
     WindowMissing,
+    /// 窗口已显示后用户开始退出：不再重试，沿用最初结果。
+    Abandoned,
     /// 窗口起来了但运行时已不空闲：用户已经连上，连接路径自己处理了残留代理，
     /// 此时再报「恢复失败」是假警报。
     RuntimeBusy,
@@ -89,7 +112,7 @@ pub enum RecoveryRetryOutcome {
 /// 后台重试结束后该发布哪份恢复报告：
 /// - `Retried` 且拿到报告 → 用重试报告；
 /// - `Retried` 但没拿到（Ok(None) / 失败）→ 沿用最初结果；
-/// - `WindowMissing` → 沿用最初结果；
+/// - `WindowMissing` / `Abandoned` → 沿用最初结果；
 /// - `RuntimeBusy` → `None`。
 pub fn startup_recovery_publication(
     outcome: RecoveryRetryOutcome,
@@ -98,7 +121,7 @@ pub fn startup_recovery_publication(
 ) -> Option<RecoveryReport> {
     match outcome {
         RecoveryRetryOutcome::Retried => retry_report.or(original),
-        RecoveryRetryOutcome::WindowMissing => original,
+        RecoveryRetryOutcome::WindowMissing | RecoveryRetryOutcome::Abandoned => original,
         RecoveryRetryOutcome::RuntimeBusy => None,
     }
 }
@@ -231,6 +254,8 @@ pub struct ProxyController {
     /// 启动恢复闸门：`false` = 后台还在等窗口/授权，读恢复结果与连接入口
     /// 都要先等它 settle。默认 `true`，只有 lib.rs 计划后台重试时才置 pending。
     startup_recovery: watch::Sender<bool>,
+    /// 退出流程已经开始的标记：启动恢复线程据此尽快收尾，不再等窗口、不再弹框。
+    shutdown_requested: AtomicBool,
     /// 每次 `enable()` 安装/唤醒 LaunchAgent。测试为 false。
     #[cfg(target_os = "macos")]
     install_guard: bool,
@@ -244,6 +269,7 @@ impl ProxyController {
             lease: None,
             lease_lock: Mutex::new(None),
             startup_recovery: watch::Sender::new(true),
+            shutdown_requested: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
             install_guard: false,
         }
@@ -260,6 +286,7 @@ impl ProxyController {
             lease: None,
             lease_lock: Mutex::new(None),
             startup_recovery: watch::Sender::new(true),
+            shutdown_requested: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
             install_guard: false,
         }
@@ -319,6 +346,21 @@ impl ProxyController {
             }
         };
         tokio::time::timeout(cap, wait).await.is_ok()
+    }
+
+    /// 退出流程开始：启动恢复线程据此尽快收尾，不再等窗口、不再弹授权框。
+    pub fn note_shutdown(&self) {
+        self.shutdown_requested.store(true, Ordering::SeqCst);
+    }
+
+    pub fn shutdown_requested(&self) -> bool {
+        self.shutdown_requested.load(Ordering::SeqCst)
+    }
+
+    /// 退出作废（用户取消 / 重启调度失败 / panic 收尾）：应用继续运行，
+    /// 清掉退出标记，避免后台恢复线程一直被劝退。
+    pub fn clear_shutdown(&self) {
+        self.shutdown_requested.store(false, Ordering::SeqCst);
     }
 
     /// 首次启用时先备份；重复调用不会覆盖原始备份。
@@ -1610,6 +1652,26 @@ mod tests {
     }
 
     #[test]
+    fn startup_publication_keeps_the_original_when_shutdown_abandoned_the_retry() {
+        let original = Some(recovery_report(
+            RecoveryStatus::Failed,
+            RecoverySource::Startup,
+        ));
+        // 即使重试线程手里有一份结果，退出作废也不发布它。
+        let retried = recovery_report(RecoveryStatus::Restored, RecoverySource::Startup);
+        let published = startup_recovery_publication(
+            RecoveryRetryOutcome::Abandoned,
+            Some(retried),
+            original,
+        );
+        assert_eq!(
+            published.unwrap().status,
+            RecoveryStatus::Failed,
+            "退出作废时必须沿用最初的失败结果，不能报 Retried"
+        );
+    }
+
+    #[test]
     fn startup_publication_drops_the_report_when_the_runtime_was_busy() {
         let original = Some(recovery_report(
             RecoveryStatus::Failed,
@@ -1618,5 +1680,28 @@ mod tests {
         let published =
             startup_recovery_publication(RecoveryRetryOutcome::RuntimeBusy, None, original);
         assert!(published.is_none(), "用户已连上时不能再报恢复失败");
+    }
+
+    #[test]
+    fn a_shutdown_request_abandons_a_pending_recovery_instead_of_retrying() {
+        let ctrl = controller(Box::leak(Box::new(Fake::new(None))));
+        assert!(!ctrl.shutdown_requested());
+        assert_eq!(
+            startup_recovery_gate(false, false),
+            RecoveryGate::KeepWaiting
+        );
+        assert_eq!(startup_recovery_gate(true, false), RecoveryGate::Retry);
+
+        ctrl.note_shutdown();
+        assert!(ctrl.shutdown_requested());
+        // 即使窗口已经显示，退出标记也必须优先：不进入 Retried、不弹 Ask。
+        assert_eq!(startup_recovery_gate(true, true), RecoveryGate::Abandon);
+        assert_eq!(startup_recovery_gate(false, true), RecoveryGate::Abandon);
+
+        // 退出作废（用户取消 / 重启失败 / panic）必须能清掉标记，
+        // 否则下一次恢复会被一直劝退。
+        ctrl.clear_shutdown();
+        assert!(!ctrl.shutdown_requested());
+        assert_eq!(startup_recovery_gate(true, false), RecoveryGate::Retry);
     }
 }

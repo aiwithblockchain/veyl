@@ -312,14 +312,27 @@ pub fn run() {
                     let deadline =
                         std::time::Instant::now() + std::time::Duration::from_secs(30);
                     let mut window_shown = false;
+                    let mut abandoned = false;
                     loop {
                         let shown = retry_app
                             .get_webview_window("main")
                             .and_then(|window| window.is_visible().ok())
                             .unwrap_or(false);
-                        if shown {
-                            window_shown = true;
-                            break;
+                        // 退出意图优先：用户开始退出后不再等窗口。
+                        match crate::proxy::startup_recovery_gate(
+                            shown,
+                            retry_proxy.shutdown_requested(),
+                        ) {
+                            crate::proxy::RecoveryGate::KeepWaiting => {}
+                            crate::proxy::RecoveryGate::Retry => {
+                                window_shown = true;
+                                break;
+                            }
+                            crate::proxy::RecoveryGate::Abandon => {
+                                log::info!("退出已开始，启动代理恢复不再等待窗口");
+                                abandoned = true;
+                                break;
+                            }
                         }
                         if std::time::Instant::now() >= deadline {
                             log::warn!("启动代理恢复：主窗口未显示，放弃管理员授权重试");
@@ -328,14 +341,29 @@ pub fn run() {
                         std::thread::sleep(std::time::Duration::from_millis(200));
                     }
 
+                    // 窗口已显示、即将弹 Ask 前再检查一次退出意图：
+                    // 不让退出流程与持续 120 秒的授权框叠在一起。
+                    if !abandoned
+                        && crate::proxy::startup_recovery_gate(
+                            true,
+                            retry_proxy.shutdown_requested(),
+                        ) == crate::proxy::RecoveryGate::Abandon
+                    {
+                        log::info!("退出已开始，启动代理恢复不再弹管理员授权框");
+                        abandoned = true;
+                    }
+
                     // 用户可能已经手动连上：只在运行时仍闲置时补这一次恢复，
                     // 否则会把新连接的系统代理还原掉。
                     let runtime_idle = window_shown
+                        && !abandoned
                         && matches!(
                             tauri::async_runtime::block_on(retry_manager.status()).state,
                             crate::runtime::RuntimeState::Idle
                         );
-                    let retry_outcome = if !window_shown {
+                    let retry_outcome = if abandoned {
+                        crate::proxy::RecoveryRetryOutcome::Abandoned
+                    } else if !window_shown {
                         crate::proxy::RecoveryRetryOutcome::WindowMissing
                     } else if runtime_idle {
                         crate::proxy::RecoveryRetryOutcome::Retried
@@ -372,8 +400,9 @@ pub fn run() {
                         None
                     };
 
-                    // 没拿到重试结果（窗口没起来 / 重试本身没产出）时沿用最初的
-                    // Never 结果；运行时已非空闲说明用户已连上，此时发布 None。
+                    // 没拿到重试结果（窗口没起来 / 用户开始退出 / 重试本身没产出）
+                    // 时沿用最初的 Never 结果；运行时已非空闲说明用户已连上，
+                    // 此时发布 None。
                     let published = crate::proxy::startup_recovery_publication(
                         retry_outcome,
                         retry_report,
