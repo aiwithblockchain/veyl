@@ -27,6 +27,7 @@
 #
 # 环境变量：
 #   VEYL_RUST_LOG     应用日志级别，默认 debug（--release 时为 info）
+#   RUSTUP_TOOLCHAIN  --release 时未设置则用 1.100.1（默认工具链编 release 会坏 proc-macro）
 #   VEYL_DEV_ID_APP   指定签名身份（留空则自动挑：先 Developer ID，再 Apple Development，
 #                     都要求 Team 与 VEYL_TEAM_ID 一致）
 #   VEYL_TEAM_ID      期望的 Team ID，默认 2XYK8RBB6M（与 build.rs 的默认值一致）
@@ -79,6 +80,9 @@ if [ "$BUILD_MODE" = "release" ]; then
   DEFAULT_BINS_TARGET="$ROOT/src-tauri/target/relbins"
   DEFAULT_RUST_LOG="info"
   DATA_DIR_NAME=".veyl"
+  # 系统默认工具链 1.97.1 编 release 会坏 proc-macro（2026-12 实测），
+  # 调用方已显式指定时尊重调用方。
+  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.100.1}"
 else
   TARGET_PROFILE="debug"
   CARGO_PROFILE_ARG=""
@@ -177,7 +181,11 @@ terminate_app() {
 printf '== Veyl TUN 开发包 ==\n'
 printf '仓库：%s\n' "$ROOT"
 printf '安装：%s\n' "$APP_DEST"
-printf 'Team：%s\n\n' "$TEAM"
+printf 'Team：%s\n' "$TEAM"
+if [ "$BUILD_MODE" = "release" ]; then
+  printf '工具链：%s\n' "$RUSTUP_TOOLCHAIN"
+fi
+printf '\n'
 
 # ---- 0. 资源前置检查：缺了就在构建前失败，别让用户装上才发现 TUN 起不来 ----
 RUNTIME_SRC="$ROOT/src-tauri/resources/runtime/sing-box"
