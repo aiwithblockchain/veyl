@@ -24,7 +24,7 @@ const READ_WINDOW_MS = 60_000;
 const READ_LIMIT = 60;
 const DEFAULT_PAGE = 20;
 const MAX_PAGE = 50;
-const DEFAULT_SITE_BASE = "https://veyl.dessage.xyz";
+const DEFAULT_SITE_BASE = "https://veyl.dessage.org";
 
 const PLATFORMS = ["macos", "windows", "linux"] as const;
 const ARCHES = ["arm64", "x64"] as const;

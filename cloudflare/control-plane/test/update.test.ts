@@ -161,7 +161,7 @@ describe("/v1/update/download/:asset", () => {
     const res = await fetchAs("production", `/v1/update/download/${asset}`);
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
-      `https://veyl.dessage.xyz/dl/veyl/v${prodManifest.version}/${asset}`,
+      `https://veyl.dessage.org/dl/veyl/v${prodManifest.version}/${asset}`,
     );
     // prod 统一走官网同域下载端点，客户端不再访问 github.com。
     expect(res.headers.get("location")).not.toContain("/download/update-dev-");
@@ -204,7 +204,7 @@ describe("/v1/update/download/:asset", () => {
     );
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
-      `https://veyl.dessage.xyz/dl/veyl/v${prodManifest.version}/${asset}`,
+      `https://veyl.dessage.org/dl/veyl/v${prodManifest.version}/${asset}`,
     );
     expect(await res.text()).toBe("");
   });

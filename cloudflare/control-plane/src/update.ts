@@ -32,7 +32,7 @@ export const REQUIRED_PLATFORMS = ["darwin-aarch64", "darwin-x86_64", "windows-x
  * dev 包单独打 `update-dev-<version>` 草稿 release，正式 release 页面看不到 dev 资产。 */
 const RELEASE_REPO = "aiwithblockchain/veyl";
 // 与 wrangler.jsonc 的 PUBLIC_SITE_URL 一致；缺省时也给同域下载端点。
-const DEFAULT_SITE_BASE = "https://veyl.dessage.xyz";
+const DEFAULT_SITE_BASE = "https://veyl.dessage.org";
 
 const LATEST_PATH = "/v1/update/latest";
 const DOWNLOAD_PREFIX = "/v1/update/download/";

@@ -38,9 +38,9 @@
 	"vars": {
 		"ENVIRONMENT": "production",
 		// 官网站点：问题墙帖子链接与允许的跨域来源。
-		"PUBLIC_SITE_URL": "https://veyl.dessage.xyz",
+		"PUBLIC_SITE_URL": "https://veyl.dessage.org",
 		// 写进 cloud-init 的回传地址；必须与部署后的实际地址一致。
-		"ENROLL_BASE_URL": "https://veyl.dessage.xyz",
+		"ENROLL_BASE_URL": "https://veyl.dessage.org",
 		// 生产使用独立的凭据签名密钥（dev 是 cp-2026-11），公钥内置在客户端。
 		"CREDENTIAL_KEY_ID": "cp-2026-12",
 		// UI 快捷充值档（USD 分）：仅快捷按钮，不是支付白名单。$6 / $10 / $25 / $50 / $100。
@@ -50,7 +50,7 @@
 		"MAX_TOPUP_CENTS": "50000",
 		// 日价（USD 分/天）是唯一售价真源，月价 = 日价 × 30。
 		"PLAN_DAILY_PRICE_CENTS": "{\"s-1vcpu-512mb-10gb\":30,\"s-1vcpu-1gb\":40,\"s-1vcpu-2gb\":80}",
-		"APP_PAYMENT_RETURN_URL": "https://veyl.dessage.xyz/payment/return",
+		"APP_PAYMENT_RETURN_URL": "https://veyl.dessage.org/payment/return",
 		// 推荐奖励（referral-rewards.md §6）：2026-12-02 生产打开，供发布版实测。
 		// 全局止损仍在：每天 $100、每月 $1000（两笔之和）。
 		"REFERRAL_ENABLED": "true",
@@ -95,8 +95,8 @@
 			// 这是有意保留的——不然 dev 没法测计费。
 			"vars": {
 				"ENVIRONMENT": "dev",
-				"PUBLIC_SITE_URL": "https://veyl-edge-dev.pages.dev",
-				"ENROLL_BASE_URL": "https://dev.veyl.dessage.xyz",
+				"PUBLIC_SITE_URL": "https://veyl-dev.dessage.org",
+				"ENROLL_BASE_URL": "https://veyl-dev.dessage.org",
 				"CREDENTIAL_KEY_ID": "cp-2026-11",
 				// UI 快捷充值档（USD 分）：仅快捷按钮，不是支付白名单。$6 / $10 / $25 / $50 / $100。
 				"TOPUP_DENOMINATIONS_CENTS": "[600,1000,2500,5000,10000]",
@@ -105,7 +105,7 @@
 				"MAX_TOPUP_CENTS": "50000",
 				// 日价（USD 分/天）是唯一售价真源，月价 = 日价 × 30。
 				"PLAN_DAILY_PRICE_CENTS": "{\"s-1vcpu-512mb-10gb\":30,\"s-1vcpu-1gb\":40,\"s-1vcpu-2gb\":80}",
-				"APP_PAYMENT_RETURN_URL": "https://dev.veyl.dessage.xyz/payment/return",
+				"APP_PAYMENT_RETURN_URL": "https://veyl-dev.dessage.org/payment/return",
 				// dev 打开做真机验证；生产保持关闭，验证通过后再单独打开。
 				"REFERRAL_ENABLED": "true",
 				// 好友用码付款后：推荐人 $2.10（最低档 7 天），充值人 $0.30（最低档 1 天）。
