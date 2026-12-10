@@ -278,7 +278,10 @@ pub fn command_line(pid: u32) -> Option<String> {
 /// 三条同时成立才认：
 /// 1. argv[0]（exe 路径）与记录的 `binary` 相同——规范化后大小写不敏感比较；
 /// 2. 记录里的 `config` 落在 `data_dir` 之下；
-/// 3. 命令行里确实带着这份配置（sing-box 的 `-c` 值，规范化后按 token 比较）。
+/// 3. 命令行里确实带着这份配置——规范化后按「带边界的子串」比较。
+///
+/// 不能按空白切 token：macOS 的 `ps` 把参数用空格连起来、不加引号，
+/// `Application Support` 这类带空格的路径会被切成两段。
 ///
 /// **绝不按镜像名判断**：`sing-box.exe` 这个名字用户机器上可能还有别的客户端。
 /// Windows 的 exe 位于 `<data_dir>/runtime/<version>/sing-box.exe`，
@@ -291,12 +294,12 @@ pub fn matches_owned_runtime(
 ) -> bool {
     let command_line = strip_bom(command_line);
     let expected = normalize_path(binary);
-    let config = normalize_path(config);
+    let recorded_config = normalize_path(config);
     let root = normalize_path(data_dir);
-    if expected.is_empty() || config.is_empty() || root.is_empty() {
+    if expected.is_empty() || recorded_config.is_empty() || root.is_empty() {
         return false;
     }
-    if config != root && !config.starts_with(&format!("{root}/")) {
+    if recorded_config != root && !recorded_config.starts_with(&format!("{root}/")) {
         return false;
     }
 
@@ -307,9 +310,67 @@ pub fn matches_owned_runtime(
         return false;
     }
 
-    split_command_line(command_line)
-        .iter()
-        .any(|token| normalize_path(token) == config)
+    // 记录里存的是 spawn 时的原样路径；canonicalize 可能把 `/var` 解析成
+    // `/private/var`，而 `ps` 里仍是原样。两种形态都试。
+    command_line_mentions(command_line, &recorded_config)
+        || command_line_mentions(command_line, &lexically_normalize(config))
+}
+
+/// 命令行里是否出现 `needle`，且两侧都有 token 边界。
+///
+/// `ps` 不加引号、按空格连参数，不能切 token 再比；直接找子串，但必须落在
+/// 参数边界上，避免 `config.json.bak` 或更长的兄弟路径被误认。
+fn command_line_mentions(command_line: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let haystack = normalize_command_line(command_line);
+    for (pos, _) in haystack.match_indices(needle) {
+        let after = pos + needle.len();
+        if starts_token(&haystack, pos) && ends_token(&haystack, after) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 前一个字符是开头 / 空白 / 引号 / `=`；或者 needle 丢了根斜杠时，
+/// 前一个字符是 `/` 且这个 `/` 本身在 token 开头（`-c "C:/...`、`-c /Users/...`）。
+fn starts_token(haystack: &str, pos: usize) -> bool {
+    let mut before = haystack[..pos].chars().rev();
+    let Some(prev) = before.next() else {
+        return true;
+    };
+    if prev.is_whitespace() || matches!(prev, '"' | '\'' | '=') {
+        return true;
+    }
+    if prev == '/' {
+        return match before.next() {
+            None => true,
+            Some(before) => before.is_whitespace() || matches!(before, '"' | '\'' | '='),
+        };
+    }
+    false
+}
+
+/// 后一个字符是结尾 / 空白 / 引号 / `=`。
+fn ends_token(haystack: &str, pos: usize) -> bool {
+    match haystack[pos..].chars().next() {
+        None => true,
+        Some(after) => after.is_whitespace() || matches!(after, '"' | '\'' | '='),
+    }
+}
+
+/// 命令行的比较用规范化：去掉所有 BOM、`\` 换 `/`、剥 `\\?\` 前缀、转小写。
+/// 与 `normalize_path` 同口径，但不 canonicalize（命令行不是单一路径）。
+fn normalize_command_line(command_line: &str) -> String {
+    let mut text = command_line.replace('\u{feff}', "").replace('\\', "/");
+    if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        text = format!("//{rest}");
+    } else if let Some(rest) = text.strip_prefix("//?/") {
+        text = rest.to_string();
+    }
+    text.to_lowercase()
 }
 
 /// 取 argv[0]。Windows 的 CIM 结果带引号；macOS 的 `ps` 不带引号，
@@ -331,42 +392,19 @@ fn argv0(command_line: &str, binary: &str) -> Option<String> {
     line.split_whitespace().next().map(str::to_string)
 }
 
-/// 拆命令行：只处理双引号与 `\"` 转义，够取出各个参数。
-fn split_command_line(command_line: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    let mut chars = command_line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => quoted = !quoted,
-            '\\' if quoted && chars.peek() == Some(&'"') => {
-                current.push('"');
-                chars.next();
-            }
-            ch if ch.is_whitespace() && !quoted => {
-                if !current.is_empty() {
-                    tokens.push(std::mem::take(&mut current));
-                }
-            }
-            ch => current.push(ch),
-        }
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens
-}
-
 /// 路径比较用的规范化：能 canonicalize 就用真实路径；拿不到就退化为文本处理。
-/// 统一分隔符、去掉 `.` / `..` / `\\?\` / `\\?\UNC\` 前缀，最后转小写
-/// ——Windows 路径不区分大小写。
 fn normalize_path(path: &str) -> String {
     let trimmed = strip_bom(path).trim_matches('"');
     let resolved = std::fs::canonicalize(trimmed)
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| trimmed.to_string());
-    let mut text = resolved.replace('\\', "/");
+    lexically_normalize(&resolved)
+}
+
+/// 文本层面的路径规范化：统一分隔符、去掉 `\\?\` / `\\?\UNC\` 前缀、
+/// 折叠 `.` / `..`，最后转小写——Windows 路径不区分大小写。
+fn lexically_normalize(path: &str) -> String {
+    let mut text = path.replace('\\', "/");
     if let Some(rest) = text.strip_prefix("//?/UNC/") {
         text = format!("//{rest}");
     } else if let Some(rest) = text.strip_prefix("//?/") {
@@ -535,6 +573,13 @@ mod tests {
         // 记录的配置在 data_dir 下，但命令行里带的是另一份。
         assert!(!matches_owned_runtime(
             &format!("{binary} run -c {data_dir}x/config.json"),
+            &binary,
+            &config,
+            data_dir
+        ));
+        // 更长的相邻文件名不算：token 边界必须对上。
+        assert!(!matches_owned_runtime(
+            &format!("{binary} run -c {config}.bak"),
             &binary,
             &config,
             data_dir
