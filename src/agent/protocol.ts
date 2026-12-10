@@ -338,6 +338,8 @@ export interface HealthSnapshot {
   process: boolean;
   clash_api: boolean;
   data_plane: boolean;
+  /** TUN 数据面失败后对当前节点的归因；旧后端缺字段时按未知处理。 */
+  node_reachable?: boolean | null;
   exit_ip: string | null;
   consecutive_failures: number;
   checked_at: string;

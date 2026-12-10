@@ -1513,6 +1513,7 @@ export const EMPTY_HEALTH = {
   process: false,
   clash_api: false,
   data_plane: false,
+  node_reachable: null,
   exit_ip: null,
   consecutive_failures: 0,
   checked_at: new Date(0).toISOString(),

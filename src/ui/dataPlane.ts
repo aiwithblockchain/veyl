@@ -14,3 +14,19 @@ export function dataPlaneDown(runtime: RuntimeView, now = Date.now()): boolean {
   const at = Date.parse(runtime.health.checked_at);
   return Number.isFinite(at) && now - at <= DATA_PLANE_FRESH_MS;
 }
+
+/**
+ * 节点不可达：数据面已失败，且归因明确指向当前节点。
+ * 未知（null / 旧后端缺字段）不猜——只有 false 才算。
+ */
+export function nodeUnreachable(runtime: RuntimeView, now = Date.now()): boolean {
+  return dataPlaneDown(runtime, now) && runtime.health.node_reachable === false;
+}
+
+/**
+ * 节点可达但流量没出去：问题只可能在本机的隧道 / 路由 / DNS 路径。
+ * 与 `nodeUnreachable` 互斥，且共用 `dataPlaneDown` 的 30s 新鲜度。
+ */
+export function nodeReachable(runtime: RuntimeView, now = Date.now()): boolean {
+  return dataPlaneDown(runtime, now) && runtime.health.node_reachable === true;
+}
