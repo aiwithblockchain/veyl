@@ -228,9 +228,14 @@ impl DataPlaneProbe {
     /// 测的是「TUN 捕获 + 路由 + 节点」整条路径（`runtime.md` §2.3.1）。
     ///
     /// `no_proxy` 只关掉环境变量里的代理，避免测到用户给终端配的代理上。
+    ///
+    /// **禁止连接复用**：TUN 路由在连接建立/拆除的瞬间可能短暂缺位，此时探测
+    /// 会经物理网卡直连成功；连接池会把这个「没走隧道」的连接一直留着复用，
+    /// 之后隧道死了探测仍返回成功，`data_plane` 永远不降级。
     pub fn direct(url: impl Into<String>) -> RuntimeResult<Self> {
         let http = reqwest::Client::builder()
             .no_proxy()
+            .pool_max_idle_per_host(0)
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|e| RuntimeError::ClashApi(format!("probe client: {e}")))?;
@@ -361,6 +366,43 @@ impl DirectIpProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TUN 探测必须每次新建连接：连接池复用会让「路由缺位时经物理网卡建立的
+    /// 直连」一直存活，隧道死了探测仍成功，`data_plane` 永远不降级。
+    #[tokio::test]
+    async fn the_direct_probe_does_not_reuse_a_pooled_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (accepted, mut accepted_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = accepted.send(());
+                tokio::spawn(async move {
+                    let mut request = [0u8; 1024];
+                    let _ = socket.read(&mut request).await;
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    // 留一会儿：若客户端复用连接，就不会再出现新的 accept。
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                });
+            }
+        });
+
+        let probe = DataPlaneProbe::direct(format!("http://{addr}/generate_204")).unwrap();
+        assert!(probe.ok().await);
+        assert!(probe.ok().await);
+
+        let first =
+            tokio::time::timeout(std::time::Duration::from_secs(2), accepted_rx.recv()).await;
+        let second =
+            tokio::time::timeout(std::time::Duration::from_secs(2), accepted_rx.recv()).await;
+        assert!(first.is_ok(), "第一次探测没有建立连接");
+        assert!(second.is_ok(), "第二次探测复用了连接（连接池没有被禁用）");
+        assert!(accepted_rx.try_recv().is_err(), "两次探测只应建立两条连接");
+    }
 
     #[test]
     fn clash_client_targets_the_given_address() {
