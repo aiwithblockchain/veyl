@@ -197,6 +197,10 @@ fn connect_failure_outcome(error: anyhow::Error) -> ToolOutcome {
             "这个节点在本机没有凭据：到设置里的节点刷新点「立即同步」，手动添加的节点重新添加一次"
         }
         Some("rules_not_ready") => "规则数据没准备好：重启 Veyl 再试",
+        Some("runtime_dir_locked") => {
+            "本机运行时文件被占用或没有访问权限，连接没有开始。重启电脑后再打开 Veyl；\
+             仍不行就删除应用数据目录里的 runtime 文件夹，再重开 Veyl。"
+        }
         _ => "换一个同地区节点，或运行 DiagRun 诊断",
     };
     let mut details = service.details.clone();
@@ -615,6 +619,24 @@ mod tests {
         assert_eq!(outcome.next_actions[0].label, "刷新节点数据");
         assert_eq!(outcome.next_actions[0].args["section"], "connection");
         assert_eq!(outcome.next_actions[0].args["row"], "connection.sync");
+    }
+
+    /// 运行时目录被占用：换节点没有用，hint 直接给重启 / 删 runtime 目录的自救办法。
+    #[test]
+    fn a_locked_runtime_dir_gets_self_help_instead_of_switching_nodes() {
+        let error = anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".to_string(),
+            message: String::new(),
+            retryable: false,
+            details: Some(json!({ "reason": "runtime_dir_locked" })),
+        });
+        let outcome = connect_failure_outcome(error);
+        let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
+        let hint = details["hint"].as_str().unwrap();
+        assert!(hint.contains("重启电脑"), "{hint}");
+        assert!(hint.contains("runtime"), "{hint}");
+        assert!(!hint.contains("换一个同地区节点"), "{hint}");
+        assert_eq!(outcome.next_actions[0].tool, "DiagRun");
     }
 
     /// 服务成功返回的是 `RuntimeStatus`：没有 `system_proxy_restored`，文案也不能依赖它。

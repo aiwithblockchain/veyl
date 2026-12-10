@@ -108,6 +108,11 @@ impl RuntimeError {
             RuntimeError::UnsafeArchive { .. } | RuntimeError::Archive(_) => {
                 "PRECONDITION_FAILED"
             }
+            RuntimeError::Io { source, .. }
+                if source.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                "PRECONDITION_FAILED"
+            }
             RuntimeError::Io { .. } | RuntimeError::State(_) => "INTERNAL",
             RuntimeError::Proxy(_) => "INTERNAL",
             RuntimeError::InstallAborted => "CANCELLED",
@@ -126,6 +131,11 @@ impl RuntimeError {
                 Some(serde_json::json!({ "hint": "reinstall_or_upgrade_manually" }))
             }
             RuntimeError::Unsupported { details, .. } => Some(details.clone()),
+            RuntimeError::Io { source, .. }
+                if source.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                Some(serde_json::json!({ "reason": "runtime_dir_locked" }))
+            }
             _ => None,
         }
     }
@@ -176,6 +186,31 @@ mod tests {
     fn config_errors_are_not_retryable() {
         let err = RuntimeError::ConfigInvalid("bad uuid".into());
         assert_eq!(err.code(), "RUNTIME_CONFIG_INVALID");
+        assert!(!err.retryable());
+    }
+
+    #[test]
+    fn permission_denied_on_runtime_dir_is_a_precondition() {
+        let err = RuntimeError::Io {
+            path: PathBuf::from("/home/u/.veyl/runtime/1.14.4"),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        assert_eq!(err.code(), "PRECONDITION_FAILED");
+        assert_eq!(
+            err.details().unwrap()["reason"],
+            serde_json::json!("runtime_dir_locked")
+        );
+        assert!(!err.retryable());
+    }
+
+    #[test]
+    fn other_io_errors_stay_internal_without_details() {
+        let err = RuntimeError::Io {
+            path: PathBuf::from("/home/u/.veyl/runtime/1.14.4"),
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        };
+        assert_eq!(err.code(), "INTERNAL");
+        assert!(err.details().is_none());
         assert!(!err.retryable());
     }
 }

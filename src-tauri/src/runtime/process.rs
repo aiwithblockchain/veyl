@@ -193,6 +193,13 @@ pub fn is_alive(pid: u32) -> bool {
     }
 }
 
+/// 去掉 UTF-8 BOM 与首尾空白。Rust 的 `trim` 不把 BOM 当空白：PowerShell 5.1
+/// 重定向 stdout 时可能带 BOM，不剥掉会让 argv[0] 从 `\u{feff}"C:\...` 开始，
+/// 判据永远失配、回收静默跳过。
+fn strip_bom(text: &str) -> &str {
+    text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
+}
+
 /// 取进程命令行，用于确认「这个 pid 还是我们的 sing-box」。
 pub fn command_line(pid: u32) -> Option<String> {
     #[cfg(unix)]
@@ -206,28 +213,58 @@ pub fn command_line(pid: u32) -> Option<String> {
     }
     #[cfg(windows)]
     {
-        // Windows 没有 ps：tasklist 只能给镜像名，拿不到配置路径，
-        // 因此永远无法满足 `matches_launch` 的回收校验，`reclaim_stale` 会一律跳过。
-        // 已知限制：不按镜像名放宽——用户机器上可能装着别的 sing-box 客户端，
-        // 只匹配镜像名会误杀别人的进程，比留一个孤儿严重得多。
-        // 完整实现需要用 PowerShell/CIM（Win32_Process.CommandLine）取完整命令行。
         use std::os::windows::process::CommandExt;
-        let mut command = std::process::Command::new("tasklist");
-        // CREATE_NO_WINDOW：GUI 进程拉起控制台程序时不弹窗。
-        command.creation_flags(0x0800_0000);
-        let output = command
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if text.is_empty() {
-            return None;
-        }
-        // 明确告知：这次启动不会回收遗留进程，原因是 Windows 上无法确认身份。
-        log::warn!(
-            "Windows 只能取得进程镜像名、无法确认完整命令行，本次启动跳过遗留进程回收（pid={pid}）"
+
+        // 1) PowerShell CIM：唯一能同时拿到 exe 与配置路径的来源，回收判据靠它。
+        //    CREATE_NO_WINDOW：GUI 进程拉起控制台程序时不弹窗。显式指定 UTF-8
+        //    输出，用户名带中文时路径才不会乱码。
+        let mut powershell = std::process::Command::new("powershell");
+        powershell.creation_flags(0x0800_0000);
+        let script = format!(
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
+             (Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine"
         );
-        Some(text)
+        powershell.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()]);
+        if let Ok(output) = powershell.output() {
+            if output.status.success() {
+                let text = strip_bom(&String::from_utf8_lossy(&output.stdout)).to_string();
+                if !text.is_empty() && !text.eq_ignore_ascii_case("null") {
+                    return Some(text);
+                }
+            }
+        }
+
+        // 2) wmic：老系统或 PowerShell 被策略禁用时的退路。
+        let mut wmic = std::process::Command::new("wmic");
+        wmic.creation_flags(0x0800_0000);
+        let filter = format!("ProcessId={pid}");
+        wmic.args([
+            "process",
+            "where",
+            filter.as_str(),
+            "get",
+            "CommandLine",
+            "/value",
+        ]);
+        if let Ok(output) = wmic.output() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines() {
+                let line = strip_bom(line);
+                if let Some(value) = line.strip_prefix("CommandLine=") {
+                    let value = value.trim();
+                    if !value.is_empty() {
+                        return Some(value.to_string());
+                    }
+                }
+            }
+        }
+
+        // 两条路都失败：保持原行为，跳过回收。不按镜像名冒险——用户机器上
+        // 可能装着别的 sing-box 客户端，误杀比留一个孤儿严重得多。
+        log::warn!(
+            "Windows 无法取得 pid={pid} 的完整命令行（PowerShell 与 wmic 均失败），本次启动跳过遗留进程回收"
+        );
+        None
     }
     #[cfg(all(not(unix), not(windows)))]
     {
@@ -236,28 +273,116 @@ pub fn command_line(pid: u32) -> Option<String> {
     }
 }
 
-/// 命令行是否就是我们 spawn 的那个进程。
+/// 命令行是否就是我们自己启动的运行时（回收判据，跨平台纯函数）。
 ///
-/// 必须同时成立：argv[0] 与 spawn 时用的绝对路径完全一致，且命令行里带着配置路径。
-/// 不做子串匹配——`tail -f sing-box.log`、`vim sing-box.conf` 这类用户进程必须跳过，
-/// 认错就会误杀别人的工作。
-pub fn matches_launch(command_line: &str, binary: &str, config: &str) -> bool {
-    let binary = binary.trim();
-    let config = config.trim();
-    if binary.is_empty() || config.is_empty() {
+/// 三条同时成立才认：
+/// 1. argv[0]（exe 路径）与记录的 `binary` 相同——规范化后大小写不敏感比较；
+/// 2. 记录里的 `config` 落在 `data_dir` 之下；
+/// 3. 命令行里确实带着这份配置（sing-box 的 `-c` 值，规范化后按 token 比较）。
+///
+/// **绝不按镜像名判断**：`sing-box.exe` 这个名字用户机器上可能还有别的客户端。
+/// Windows 的 exe 位于 `<data_dir>/runtime/<version>/sing-box.exe`，
+/// `%ProgramData%` 下服务那份不在判据内。任何一条拿不到结论都按「不是」处理。
+pub fn matches_owned_runtime(
+    command_line: &str,
+    binary: &str,
+    config: &str,
+    data_dir: &str,
+) -> bool {
+    let command_line = strip_bom(command_line);
+    let expected = normalize_path(binary);
+    let config = normalize_path(config);
+    let root = normalize_path(data_dir);
+    if expected.is_empty() || config.is_empty() || root.is_empty() {
+        return false;
+    }
+    if config != root && !config.starts_with(&format!("{root}/")) {
         return false;
     }
 
-    // argv[0] 本身可能含空格（macOS 的 Application Support），不能按空白切第一个 token。
-    let Some(rest) = command_line.trim_start().strip_prefix(binary) else {
+    let Some(exe) = argv0(command_line, binary) else {
         return false;
     };
-    let argv0_ends = rest.chars().next().map_or(true, char::is_whitespace);
-    if !argv0_ends {
+    if normalize_path(&exe) != expected {
         return false;
     }
 
-    command_line.contains(config)
+    split_command_line(command_line)
+        .iter()
+        .any(|token| normalize_path(token) == config)
+}
+
+/// 取 argv[0]。Windows 的 CIM 结果带引号；macOS 的 `ps` 不带引号，
+/// 路径里的空格只能靠「与记录里的 binary 前缀一致」切出来。
+fn argv0(command_line: &str, binary: &str) -> Option<String> {
+    let line = command_line.trim();
+    if let Some(rest) = line.strip_prefix('"') {
+        return rest.find('"').map(|end| rest[..end].to_string());
+    }
+    // ps 输出不转义：路径可以有空格。先按记录原样做前缀比对（仅 ASCII 大小写）。
+    if let Some(prefix) = line.get(..binary.len()) {
+        if prefix.eq_ignore_ascii_case(binary) {
+            let rest = &line[binary.len()..];
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                return Some(prefix.to_string());
+            }
+        }
+    }
+    line.split_whitespace().next().map(str::to_string)
+}
+
+/// 拆命令行：只处理双引号与 `\"` 转义，够取出各个参数。
+fn split_command_line(command_line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut chars = command_line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => quoted = !quoted,
+            '\\' if quoted && chars.peek() == Some(&'"') => {
+                current.push('"');
+                chars.next();
+            }
+            ch if ch.is_whitespace() && !quoted => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            ch => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// 路径比较用的规范化：能 canonicalize 就用真实路径；拿不到就退化为文本处理。
+/// 统一分隔符、去掉 `.` / `..` / `\\?\` / `\\?\UNC\` 前缀，最后转小写
+/// ——Windows 路径不区分大小写。
+fn normalize_path(path: &str) -> String {
+    let trimmed = strip_bom(path).trim_matches('"');
+    let resolved = std::fs::canonicalize(trimmed)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| trimmed.to_string());
+    let mut text = resolved.replace('\\', "/");
+    if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        text = format!("//{rest}");
+    } else if let Some(rest) = text.strip_prefix("//?/") {
+        text = rest.to_string();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in text.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/").to_lowercase()
 }
 
 /// 按 pid 优雅终止：SIGTERM → 等 `grace` → SIGKILL。返回是否确实已经退出。
@@ -358,35 +483,120 @@ mod tests {
     }
 
     #[test]
-    fn launch_match_requires_the_same_argv0_and_config() {
-        let binary = "/Applications/Veyl App/sing-box";
-        let config = "/Users/x/Library/Application Support/veyl/config.json";
+    fn owned_runtime_match_requires_our_exe_and_a_config_under_the_data_dir() {
+        let data_dir = "/Users/x/Library/Application Support/veyl";
+        let binary = format!("{data_dir}/runtime/1.14.4/sing-box");
+        let config = format!("{data_dir}/runtime/config.json");
 
-        assert!(matches_launch(
+        assert!(matches_owned_runtime(
             &format!("{binary} run -c {config}"),
-            binary,
-            config
+            &binary,
+            &config,
+            data_dir
         ));
 
         // 命令行里含 sing-box，但不是我们启动的那个进程。
-        assert!(!matches_launch("tail -f sing-box.log", binary, config));
-        assert!(!matches_launch("vim /tmp/sing-box.conf", binary, config));
+        assert!(!matches_owned_runtime(
+            "tail -f sing-box.log",
+            &binary,
+            &config,
+            data_dir
+        ));
+        assert!(!matches_owned_runtime(
+            "vim /tmp/sing-box.conf",
+            &binary,
+            &config,
+            data_dir
+        ));
 
-        // 同一个二进制，但配置不是我们那份。
-        assert!(!matches_launch(
+        // 只按镜像名调用：argv[0] 不是完整 exe 路径，绝不认。
+        assert!(!matches_owned_runtime(
+            &format!("sing-box run -c {config}"),
+            &binary,
+            &config,
+            data_dir
+        ));
+
+        // 同一个目录、但 exe 不是我们那份。
+        assert!(!matches_owned_runtime(
+            &format!("{data_dir}/runtime/1.14.4/sing-box-other run -c {config}"),
+            &binary,
+            &config,
+            data_dir
+        ));
+
+        // 记录里的配置不在 data_dir 下（例如别的 sing-box 客户端）。
+        assert!(!matches_owned_runtime(
             &format!("{binary} run -c /tmp/other.json"),
-            binary,
-            config
+            &binary,
+            "/tmp/other.json",
+            data_dir
+        ));
+        // 记录的配置在 data_dir 下，但命令行里带的是另一份。
+        assert!(!matches_owned_runtime(
+            &format!("{binary} run -c {data_dir}x/config.json"),
+            &binary,
+            &config,
+            data_dir
         ));
 
-        // 路径前缀相同但 argv[0] 不是同一个文件。
-        assert!(!matches_launch(
-            &format!("{binary}-other run -c {config}"),
+        assert!(!matches_owned_runtime("", &binary, &config, data_dir));
+    }
+
+    /// Windows：CIM 给的是带引号、反斜杠的真实命令行；大小写不敏感。
+    /// exe 必须正好是 `<data_dir>/runtime/<version>/sing-box.exe`。
+    #[test]
+    fn windows_command_lines_match_case_insensitively() {
+        let data_dir = r"C:\Users\Alice\.veyl";
+        let binary = r"C:\Users\Alice\.veyl\runtime\1.14.4\sing-box.exe";
+        let config = r"C:\Users\Alice\.veyl\runtime\config.json";
+
+        // CIM 原样：带引号、用户名大小写与记录不同。
+        let line = r#""C:\Users\alice\.veyl\runtime\1.14.4\sing-box.exe" run -c "C:\Users\Alice\.veyl\runtime\config.json""#;
+        assert!(matches_owned_runtime(line, binary, config, data_dir));
+
+        // 未加引号（路径没有空格）也认。
+        let line = r"C:\Users\Alice\.veyl\runtime\1.14.4\sing-box.exe run -c C:\Users\Alice\.veyl\runtime\config.json";
+        assert!(matches_owned_runtime(line, binary, config, data_dir));
+
+        // 别的 sing-box 客户端（%ProgramData% 下服务那份）：exe 不同，不认。
+        let line =
+            r#""C:\ProgramData\Veyl\sing-box.exe" run -c "C:\ProgramData\Veyl\config.json""#;
+        assert!(!matches_owned_runtime(
+            line,
             binary,
-            config
+            r"C:\ProgramData\Veyl\config.json",
+            data_dir
         ));
 
-        assert!(!matches_launch("", binary, config));
+        // exe 是我们那份，但配置在 data_dir 之外。
+        let line = r#""C:\Users\Alice\.veyl\runtime\1.14.4\sing-box.exe" run -c "C:\Temp\config.json""#;
+        assert!(!matches_owned_runtime(
+            line,
+            binary,
+            r"C:\Temp\config.json",
+            data_dir
+        ));
+
+        // 命令行里没有这份配置：不认。
+        let line = r#""C:\Users\Alice\.veyl\runtime\1.14.4\sing-box.exe" run"#;
+        assert!(!matches_owned_runtime(line, binary, config, data_dir));
+    }
+
+    /// PowerShell 5.1 重定向 stdout 可能带 UTF-8 BOM（`trim` 去不掉）：
+    /// 剥掉后仍要能匹配，否则回收会静默跳过。
+    #[test]
+    fn a_byte_order_mark_does_not_break_the_match() {
+        let data_dir = r"C:\Users\Alice\.veyl";
+        let binary = r"C:\Users\Alice\.veyl\runtime\1.14.4\sing-box.exe";
+        let config = r"C:\Users\Alice\.veyl\runtime\config.json";
+
+        let line = format!("\u{feff}\"{binary}\" run -c \"{config}\"");
+        assert!(matches_owned_runtime(&line, binary, config, data_dir));
+
+        // BOM 出现在配置/路径字符串里也不影响规范化比较。
+        let line = format!("\"{binary}\" run -c \"\u{feff}{config}\"");
+        assert!(matches_owned_runtime(&line, binary, config, data_dir));
     }
 
     #[tokio::test]

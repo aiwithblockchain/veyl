@@ -467,6 +467,7 @@ fn idle_snapshot() -> Value {
             "process": false,
             "clash_api": false,
             "data_plane": false,
+            "node_reachable": null,
             "exit_ip": null,
             "consecutive_failures": 0,
             "checked_at": "1970-01-01T00:00:00Z"
@@ -4404,6 +4405,7 @@ impl WiredServices {
                 uptime_seconds: self.tun.uptime_seconds(),
                 system_dns: Some(system_dns_label(self.tun.dns_hijack().as_ref()).to_string()),
                 data_plane,
+                node_reachable: self.tun.node_reachability(),
                 health_checked_at,
             })
         } else {
@@ -4738,7 +4740,10 @@ impl WiredServices {
                     ),
                     json!({ "reason": "runtime_unavailable" }),
                 ),
-                _ => svc_error(error.code(), error),
+                _ => match error.details() {
+                    Some(details) => svc_error_with_details(error.code(), error, details),
+                    None => svc_error(error.code(), error),
+                },
             })
     }
 
@@ -15489,6 +15494,10 @@ mod config_service_tests {
         let status = services.runtime_status().await.unwrap();
         assert_eq!(status["health"]["data_plane"], true, "未探测时乐观为 true");
         assert!(
+            status["health"]["node_reachable"].is_null(),
+            "还没归因时必须是 null，不能缺字段"
+        );
+        assert!(
             status["traffic"].is_null(),
             "没有流量是 null，不能被读成探测失败"
         );
@@ -15506,6 +15515,10 @@ mod config_service_tests {
             status["health"]["data_plane"], false,
             "连续两次失败必须报不通行"
         );
+        assert!(status["health"]["node_reachable"].is_null(), "还没归因");
+        services.tun.record_node_reachability(Some(false));
+        let status = services.runtime_status().await.unwrap();
+        assert_eq!(status["health"]["node_reachable"], false);
         let failed_checked_at = status["health"]["checked_at"].as_str().unwrap().to_string();
 
         // 再查一次快照：checked_at 不能被查询时刻顶替，否则陈旧结论会被当成新鲜。
@@ -15515,6 +15528,10 @@ mod config_service_tests {
         services.tun.record_data_plane(true);
         let status = services.runtime_status().await.unwrap();
         assert_eq!(status["health"]["data_plane"], true, "一次成功立即恢复");
+        assert!(
+            status["health"]["node_reachable"].is_null(),
+            "数据面恢复后旧归因必须清空"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -15555,6 +15572,10 @@ mod config_service_tests {
         assert_eq!(status["state"], "idle");
         assert_eq!(status["upstream_version"], version);
         assert_eq!(status["runtime_source"], crate::runtime::SOURCE_BUNDLED);
+        assert!(
+            status["health"]["node_reachable"].is_null(),
+            "代理模式 / 未连接恒为 null"
+        );
     }
 
     /// TUN 快照必须和代理模式同形状。
@@ -20174,6 +20195,40 @@ mod force_reset_tests {
         dir
     }
 
+    /// 运行时目录不可读（Windows 上的 os error 5，这里用 chmod 000 模拟）：
+    /// 必须带 reason 到达界面，不能退化成 INTERNAL。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_locked_runtime_dir_reaches_the_caller_as_a_precondition() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir();
+        let probe = root.join("probe");
+        std::fs::write(&probe, b"x").unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&probe).is_ok() {
+            // root 不受权限位约束，跳过。
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+
+        let wired = services(&root);
+        let error = wired.ensure_runtime().await.unwrap_err();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        let service = error
+            .downcast_ref::<ServiceError>()
+            .expect("应当是结构化错误");
+        assert_eq!(service.code, "PRECONDITION_FAILED");
+        assert_eq!(
+            service.details.as_ref().unwrap()["reason"],
+            json!("runtime_dir_locked")
+        );
+        assert!(!service.retryable);
+    }
+
     /// 契约：每一步只有 id / ok / detail 三个字段。
     #[test]
     fn a_step_has_exactly_the_contract_fields() {
@@ -20346,7 +20401,7 @@ mod force_reset_tests {
         std::fs::write(&active, "{}").unwrap();
 
         // 用一个临时进程冒充 sing-box：命令行以 binary 开头、包含 config 路径，
-        // 正好满足 `matches_launch` 的三重核对。
+        // 正好满足 `matches_owned_runtime` 的三重核对。
         // 末尾的 `:` 阻止 sh 把自己 exec 成 sleep，否则 argv[0] 会变。
         let mut child = std::process::Command::new("/bin/sh")
             .arg("-c")

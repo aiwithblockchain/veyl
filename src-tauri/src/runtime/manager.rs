@@ -15,7 +15,7 @@ use super::health::{
 };
 use super::process::{self, SpawnOptions};
 
-pub const CONTRACT_VERSION: &str = "2.8.0";
+pub const CONTRACT_VERSION: &str = "2.9.0";
 pub const EVENT_CONTRACT_VERSION: &str = "2.32.0";
 
 /// 契约要求数据面检查默认开启（2026-11-02 拍板），置 `None` 可关闭。
@@ -975,9 +975,7 @@ impl RuntimeManager {
             return;
         }
         match process::command_line(record.pid) {
-            Some(command)
-                if process::matches_launch(&command, &record.binary, &record.config) =>
-            {
+            Some(command) if self.owns_runtime_process(&command, &record) => {
                 if process::terminate_pid(record.pid, self.cfg.stop_grace).await {
                     self.clear_probe_pid();
                     log::warn!("回收了遗留的测速运行时 pid={}", record.pid);
@@ -1199,8 +1197,7 @@ impl RuntimeManager {
         }
 
         match process::command_line(record.pid) {
-            Some(command)
-                if process::matches_launch(&command, &record.binary, &record.config) => {}
+            Some(command) if self.owns_runtime_process(&command, &record) => {}
             Some(_) => {
                 log::warn!(
                     "pid={} 的命令行无法确认是我们启动的 sing-box，跳过回收（保留 runtime.pid 供排查）",
@@ -1244,8 +1241,21 @@ impl RuntimeManager {
             return false;
         }
         process::command_line(record.pid)
-            .map(|command| process::matches_launch(&command, &record.binary, &record.config))
+            .map(|command| self.owns_runtime_process(&command, &record))
             .unwrap_or(false)
+    }
+
+    /// 回收判据：exe 路径与记录里的 `binary` 一致（正常即
+    /// `<data_dir>/runtime/<version>/sing-box(.exe)`），且记录里的配置路径
+    /// 落在 `<data_dir>` 下、命令行里确实带着它。**不按镜像名判断**——
+    /// 用户机器上可能装着别的 sing-box 客户端，也绝不碰 `%ProgramData%` 下服务那份。
+    fn owns_runtime_process(&self, command: &str, record: &RunningPid) -> bool {
+        process::matches_owned_runtime(
+            command,
+            &record.binary,
+            &record.config,
+            &self.cfg.app_data_dir.to_string_lossy(),
+        )
     }
 
     async fn engine(self: Arc<Self>, gen: u64) {

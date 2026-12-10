@@ -597,6 +597,7 @@ type ClashConnections = {
 | `RUNTIME_STOP_TIMEOUT` | 优雅停止 5s 超时 | 是 | `{ "pid": 1234 }` |
 | `RUNTIME_SWITCH_FAILED` | 在线切换节点失败（进程未重启，出口未变） | 是 | `{ "from_node_id": "...", "to_node_id": "..." }` |
 
+**`RuntimeError::Io` 的映射**：本机运行时目录无法替换或删除时（权限拒绝 / 被占用），`Io(PermissionDenied)` 映射为 `PRECONDITION_FAILED`、`details.reason = "runtime_dir_locked"`（`commands.md` 2.120.0），连接没有开始；其余 `Io` 错误仍映射为 `INTERNAL`。
 
 ### 6.3 错误码命名规则
 

@@ -204,13 +204,17 @@ pub fn run() {
     // 日志，出问题时不必再猜「到底用的是哪份」。
     let startup_installer = crate::runtime::Installer::new(&data_dir);
     startup_installer.cleanup_staging();
+    let mut startup_runtime_ready = false;
     match tauri::async_runtime::block_on(startup_installer.select_runtime()) {
-        Ok(runtime) => log::info!(
-            "启动 运行时={}（{}） · {}",
-            runtime.version,
-            runtime.source_label(),
-            short_path(&runtime.binary)
-        ),
+        Ok(runtime) => {
+            startup_runtime_ready = true;
+            log::info!(
+                "启动 运行时={}（{}） · {}",
+                runtime.version,
+                runtime.source_label(),
+                short_path(&runtime.binary)
+            )
+        }
         Err(error) => log::warn!("启动 运行时不可用：{error}"),
     }
     log::info!(
@@ -230,6 +234,7 @@ pub fn run() {
     let setup_store = Arc::clone(&store);
     let rules_data_dir = data_dir.clone();
     let update_data_dir = data_dir.clone();
+    let retry_runtime_dir = data_dir.clone();
 
     let app = tauri::Builder::default()
         // 单实例必须是第一个插件：它的 setup 在 Builder::build 阶段执行，
@@ -283,6 +288,23 @@ pub fn run() {
                 Ok(Some(pid)) => log::warn!("启动时回收了遗留的 sing-box pid={pid}"),
                 Ok(None) => {}
                 Err(error) => log::warn!("回收遗留 sing-box 失败：{error}"),
+            }
+
+            // 运行时安装目录可能被上次遗留的 sing-box 占着：Windows 上目录里有
+            // 正在运行的 exe，重命名旧目录会报「拒绝访问」（os error 5），上面那次
+            // select_runtime 因此失败。孤儿回收之后再选一次。
+            // 这里已经在单实例门禁之后，第二实例不会走到（不会误杀第一实例的进程）。
+            if !startup_runtime_ready {
+                let installer = crate::runtime::Installer::new(&retry_runtime_dir);
+                match tauri::async_runtime::block_on(installer.select_runtime()) {
+                    Ok(runtime) => log::info!(
+                        "启动 运行时（回收后重试）={}（{}） · {}",
+                        runtime.version,
+                        runtime.source_label(),
+                        short_path(&runtime.binary)
+                    ),
+                    Err(error) => log::warn!("启动 运行时仍不可用：{error}"),
+                }
             }
 
             let swept =
