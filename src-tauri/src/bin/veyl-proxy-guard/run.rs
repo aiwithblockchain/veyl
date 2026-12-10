@@ -37,7 +37,11 @@ impl GuardBackend for MacBackend {
     }
 
     fn restore(&self, payload: &serde_json::Value) -> Result<(), String> {
-        macos_wire::restore(payload)
+        // 看门狗是 launchd 拉起的无 GUI 后台进程：绝不能弹管理员授权框。
+        // 标准账户下这里只可能失败，留给下次打开 Veyl 的启动恢复去弹窗。
+        macos_wire::restore(payload, macos_wire::Prompt::Never).inspect_err(|error| {
+            log::warn!("看门狗还原系统代理失败（后台进程不会弹管理员授权）：{error}");
+        })
     }
 
     fn original_endpoint(&self, payload: &serde_json::Value) -> Option<String> {

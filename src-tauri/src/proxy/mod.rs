@@ -19,6 +19,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
+use tokio::sync::watch;
 
 use crate::runtime::RuntimeError;
 use crate::runtime::RuntimeResult;
@@ -31,11 +32,105 @@ use recovery::{decide, Decision};
 pub use backup::{BackupStore as ProxyBackupStore, Endpoint as ProxyEndpoint, ProxyBackup as ProxyBackupSnapshot, SqliteBackupStore};
 pub use lease::RecoveryReport as ProxyRecoveryReport;
 
+/// 写系统代理被「需要管理员」拒绝时的授权策略，按调用路径显式传入。
+/// macOS 会据此决定弹不弹管理员授权框；Windows 没有提权概念，实现里忽略。
+#[cfg(target_os = "macos")]
+pub use macos_wire::Prompt;
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prompt {
+    Ask,
+    Never,
+}
+
+/// 连接失败时把「用户取消授权 / 等待授权超时」带给前端（`details.admin`）。
+/// 只认 `macos_wire` 自己生成的完整错误串。
+#[cfg(target_os = "macos")]
+pub fn admin_outcome(error: &RuntimeError) -> Option<&'static str> {
+    match error {
+        RuntimeError::Proxy(detail) => macos_wire::admin_outcome(detail),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn admin_outcome(_error: &RuntimeError) -> Option<&'static str> {
+    None
+}
+
+/// 启动恢复先用 `Prompt::Never` 快速跑一遍；失败原因若是「需要管理员」，
+/// 说明这次恢复值得在窗口起来后用 `Prompt::Ask` 再试一次。
+#[cfg(target_os = "macos")]
+pub fn recovery_needs_admin_retry(report: &RecoveryReport) -> bool {
+    report.status == RecoveryStatus::Failed
+        && report
+            .error
+            .as_deref()
+            .is_some_and(|text| text.contains(macos_wire::ADMIN_DENIED_MARK))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn recovery_needs_admin_retry(_report: &RecoveryReport) -> bool {
+    false
+}
+
+/// 后台重试为什么结束，决定最终发布哪份恢复报告。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryRetryOutcome {
+    /// 主窗口 30 秒内没显示出来：用户还没操作，最初的失败提示仍然成立。
+    WindowMissing,
+    /// 窗口起来了但运行时已不空闲：用户已经连上，连接路径自己处理了残留代理，
+    /// 此时再报「恢复失败」是假警报。
+    RuntimeBusy,
+    /// 已用 `Prompt::Ask` 重试过一次。
+    Retried,
+}
+
+/// 后台重试结束后该发布哪份恢复报告：
+/// - `Retried` 且拿到报告 → 用重试报告；
+/// - `Retried` 但没拿到（Ok(None) / 失败）→ 沿用最初结果；
+/// - `WindowMissing` → 沿用最初结果；
+/// - `RuntimeBusy` → `None`。
+pub fn startup_recovery_publication(
+    outcome: RecoveryRetryOutcome,
+    retry_report: Option<RecoveryReport>,
+    original: Option<RecoveryReport>,
+) -> Option<RecoveryReport> {
+    match outcome {
+        RecoveryRetryOutcome::Retried => retry_report.or(original),
+        RecoveryRetryOutcome::WindowMissing => original,
+        RecoveryRetryOutcome::RuntimeBusy => None,
+    }
+}
+
+/// 一次 `apply` 的结果：即使最终失败，也带回已经成功写进去的条数。
+/// `enable` 靠它区分「首写即失败」（一条都没写，可以当场作废备份）与
+/// 「写了一半」（必须保留备份交给调用方的 `disable` 去还原）。
+pub struct ApplyAttempt {
+    pub written: usize,
+    pub result: RuntimeResult<()>,
+}
+
+/// 用户动作等启动恢复的上限：30 秒等窗口 + 120 秒授权框 + 30 秒余量。
+/// 命令面（读恢复结果）与连接/断开等入口共用这一个值，不要各写一遍。
+pub const STARTUP_RECOVERY_WAIT_CAP: Duration = Duration::from_secs(180);
+
+/// Windows 的两步注册表写入无法区分「完全没写」与「写了一半」：
+/// 一律按已写一条保守处理，让调用方保留备份交给回滚还原。
+/// 抽成不依赖 cfg 的纯函数，Windows 之外也能单测这层映射。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn conservative_attempt(result: RuntimeResult<()>) -> ApplyAttempt {
+    ApplyAttempt {
+        written: 1,
+        result,
+    }
+}
+
 pub trait PlatformProxy: Send + Sync {
     fn platform(&self) -> &'static str;
     fn capture(&self) -> RuntimeResult<serde_json::Value>;
-    fn apply(&self, port: u16) -> RuntimeResult<()>;
-    fn restore(&self, payload: &serde_json::Value) -> RuntimeResult<()>;
+    fn apply(&self, port: u16, prompt: Prompt) -> ApplyAttempt;
+    fn restore(&self, payload: &serde_json::Value, prompt: Prompt) -> RuntimeResult<()>;
     fn current(&self) -> RuntimeResult<Option<String>>;
 
     /// 当前所有已启用的系统代理端点（`server:port`）。退出前用它确认
@@ -74,14 +169,17 @@ impl PlatformProxy for UnsupportedProxy {
         Ok(serde_json::Value::Null)
     }
 
-    fn apply(&self, _port: u16) -> RuntimeResult<()> {
-        Err(crate::runtime::RuntimeError::Proxy(format!(
-            "system proxy is not supported on {}",
-            std::env::consts::OS
-        )))
+    fn apply(&self, _port: u16, _prompt: Prompt) -> ApplyAttempt {
+        ApplyAttempt {
+            written: 0,
+            result: Err(crate::runtime::RuntimeError::Proxy(format!(
+                "system proxy is not supported on {}",
+                std::env::consts::OS
+            ))),
+        }
     }
 
-    fn restore(&self, _payload: &serde_json::Value) -> RuntimeResult<()> {
+    fn restore(&self, _payload: &serde_json::Value, _prompt: Prompt) -> RuntimeResult<()> {
         Ok(())
     }
 
@@ -111,6 +209,18 @@ pub enum RecoveryOutcome {
     LeftAlone { current: String, endpoint: String },
 }
 
+/// 启动恢复「后台处理中」的守卫：Drop 时 settle。
+/// 后台线程的提前 return 与 panic 都不会漏掉放行。
+pub struct StartupRecoveryGuard {
+    settled: watch::Sender<bool>,
+}
+
+impl Drop for StartupRecoveryGuard {
+    fn drop(&mut self) {
+        self.settled.send_replace(true);
+    }
+}
+
 pub struct ProxyController {
     store: Box<dyn BackupStore>,
     backend: &'static dyn PlatformProxy,
@@ -118,6 +228,9 @@ pub struct ProxyController {
     lease: Option<LeasePaths>,
     /// 拿到后全程持有：看门狗靠它判断 App 死没死。
     lease_lock: Mutex<Option<FileLock>>,
+    /// 启动恢复闸门：`false` = 后台还在等窗口/授权，读恢复结果与连接入口
+    /// 都要先等它 settle。默认 `true`，只有 lib.rs 计划后台重试时才置 pending。
+    startup_recovery: watch::Sender<bool>,
     /// 每次 `enable()` 安装/唤醒 LaunchAgent。测试为 false。
     #[cfg(target_os = "macos")]
     install_guard: bool,
@@ -130,6 +243,7 @@ impl ProxyController {
             backend: backend(),
             lease: None,
             lease_lock: Mutex::new(None),
+            startup_recovery: watch::Sender::new(true),
             #[cfg(target_os = "macos")]
             install_guard: false,
         }
@@ -145,6 +259,7 @@ impl ProxyController {
             backend,
             lease: None,
             lease_lock: Mutex::new(None),
+            startup_recovery: watch::Sender::new(true),
             #[cfg(target_os = "macos")]
             install_guard: false,
         }
@@ -167,13 +282,61 @@ impl ProxyController {
         self.backend.platform()
     }
 
+    /// 启动恢复进入「后台处理中」。返回的守卫在 Drop 时 settle，
+    /// 提前 return / panic 也不会把等待者永远锁住。
+    ///
+    /// **不支持嵌套**：第二次 `begin` 会让第一次的守卫提前 settle。
+    /// 只有 lib.rs 启动时的一处调用，不要并发调用。
+    pub fn begin_startup_recovery(&self) -> StartupRecoveryGuard {
+        debug_assert!(
+            self.startup_recovery_is_settled(),
+            "begin_startup_recovery 不支持嵌套：上一次守卫尚未 settle"
+        );
+        self.startup_recovery.send_replace(false);
+        StartupRecoveryGuard {
+            settled: self.startup_recovery.clone(),
+        }
+    }
+
+    pub fn startup_recovery_is_settled(&self) -> bool {
+        *self.startup_recovery.borrow()
+    }
+
+    /// 等启动恢复发布最终结果；超过 `cap` 返回 `false`（调用方记 warn 后继续）。
+    pub async fn wait_startup_recovery_settled(&self, cap: Duration) -> bool {
+        if self.startup_recovery_is_settled() {
+            return true;
+        }
+        let mut receiver = self.startup_recovery.subscribe();
+        let wait = async {
+            loop {
+                if *receiver.borrow_and_update() {
+                    return;
+                }
+                if receiver.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(cap, wait).await.is_ok()
+    }
+
     /// 首次启用时先备份；重复调用不会覆盖原始备份。
     ///
     /// 固定顺序（设计 §2.3）：`capture() → 写表 → flock → 写租约 → apply()`。
     /// 任一步崩溃都有兜底：没有租约时看门狗不动；下次启动按表恢复。
-    pub fn enable(&self, port: u16) -> RuntimeResult<()> {
+    ///
+    /// `prompt` 传给平台写入：用户主动连接/断开用 `Ask`，信号清理、强制退出、
+    /// 看门狗这类没有 UI 的路径用 `Never`。
+    pub fn enable(&self, port: u16, prompt: Prompt) -> RuntimeResult<()> {
         let endpoint = Endpoint::loopback(port);
-        if self.store.load()?.is_none() {
+        // 进入时表里已有备份 = 旧代理可能还挂在系统里（上次 restore 失败、
+        // 启动恢复失败、repair_set_proxy 重设）。这种情况下首写失败也不能
+        // 作废备份，否则旧代理还在却再也无法还原。
+        // 取舍：macOS 上这种重连失败的回滚 restore 可能再弹一次授权框——
+        // 这是为了还原用户旧代理的有意行为，不要当成 bug 去掉。
+        let had_backup = self.store.load()?.is_some();
+        if !had_backup {
             let payload = self.backend.capture()?;
             self.store.save(&ProxyBackup::new(
                 self.backend.platform(),
@@ -184,17 +347,23 @@ impl ProxyController {
 
         if let Some(paths) = &self.lease {
             self.ensure_lease_lock(paths)?;
-            let mut backup = self.store.load()?.ok_or_else(|| {
-                RuntimeError::Proxy("代理备份在写租约前消失了".into())
-            })?;
-            // 端口回退后重新连接时，表里可能还是上一次的端点。租约和表都
-            // 必须记录「这次真正写进去的端点」，否则看门狗会把当前值当成用户改的。
-            if backup.applied != endpoint {
-                backup.applied = endpoint.clone();
-                if let Err(error) = self.store.save(&backup) {
-                    log::warn!("更新代理备份端点失败：{error}");
-                }
+        }
+
+        // 表里的 applied 必须记录「这次真正写进去的端点」：端口回退后重新连接时，
+        // 表里可能还是上一次的端点，看门狗会把当前值当成用户改的。
+        // 这段与有没有租约无关——没有租约的测试 / selftest 同样要让表与系统一致。
+        let mut backup = self.store
+            .load()?
+            .ok_or_else(|| RuntimeError::Proxy("代理备份在写入前消失了".into()))?;
+        if backup.applied != endpoint {
+            backup.applied = endpoint.clone();
+            if let Err(error) = self.store.save(&backup) {
+                log::warn!("更新代理备份端点失败：{error}");
             }
+        }
+
+        if let Some(paths) = &self.lease {
+            // 写租约用的端点必须与表刚更新的一致。
             let lease = ProxyLease::new(
                 backup.platform.clone(),
                 endpoint.to_string(),
@@ -213,10 +382,23 @@ impl ProxyController {
             }
         }
 
-        self.backend.apply(port)
+        let attempt = self.backend.apply(port, prompt);
+        // 一条都没写进去（典型：用户在管理员授权框里点了取消）且本次 enable 之前
+        // 没有现存备份时，系统里没有任何我们的改动，备份留着只会让之后的 disable
+        // 去还原一个没被破坏的状态，还可能再弹一次授权框；当场作废备份与租约。
+        // 只要写过一条，或进来之前已有备份，就必须保留备份交给调用方的 disable
+        // 走 restore——未启用的服务也可能已经被写入了地址，靠活动端点嗅探会漏掉它。
+        if attempt.written == 0 && attempt.result.is_err() && !had_backup {
+            log::info!("首次写入即失败且没有现存备份，作废本次代理备份与租约");
+            if let Err(clear_error) = self.store.clear() {
+                log::warn!("首写失败后清理代理备份失败：{clear_error}");
+            }
+            self.remove_lease();
+        }
+        attempt.result
     }
 
-    pub fn disable(&self) -> RuntimeResult<()> {
+    pub fn disable(&self, prompt: Prompt) -> RuntimeResult<()> {
         // 仅 debug 构建：验收「退出时撤代理失败必须中止退出」用的故障注入。
         // release 构建里整段被编掉，运行时完全不认这个变量。
         #[cfg(debug_assertions)]
@@ -235,7 +417,7 @@ impl ProxyController {
         };
 
         // restore → 校验 → 清表 → 删租约。中途失败时租约还在，看门狗会重放一次。
-        self.backend.restore(&backup.payload)?;
+        self.backend.restore(&backup.payload, prompt)?;
         let endpoint = backup.applied.to_string();
         if self
             .backend
@@ -277,7 +459,7 @@ impl ProxyController {
     ///
     /// 生产启动路径用 [`recover_on_startup`](Self::recover_on_startup)：
     /// 它先消费看门狗报告、优先用租约，再回落到这张表。
-    pub fn recover_stale(&self) -> RuntimeResult<RecoveryOutcome> {
+    pub fn recover_stale(&self, prompt: Prompt) -> RuntimeResult<RecoveryOutcome> {
         let Some(backup) = self.store.load()? else {
             return Ok(RecoveryOutcome::Nothing);
         };
@@ -286,6 +468,7 @@ impl ProxyController {
             RecoveryInput::Backup(backup),
             RecoverySource::Startup,
             false,
+            prompt,
         )?;
         Ok(match report.status {
             RecoveryStatus::Restored => RecoveryOutcome::Recovered {
@@ -310,9 +493,12 @@ impl ProxyController {
     ///
     /// 返回本次启动的恢复结果给界面；**不落报告文件**（启动恢复当下就有
     /// App 在跑，写文件只会在正常退出后留下过期报告，下次启动误报）。
-    pub fn recover_on_startup(&self) -> RuntimeResult<Option<RecoveryReport>> {
+    ///
+    /// `prompt` 由调用方决定：启动时不能在 setup 主线程等授权框，所以先用
+    /// `Never` 快速试；确认是管理员拒绝后再在窗口起来后用 `Ask` 重试一次。
+    pub fn recover_on_startup(&self, prompt: Prompt) -> RuntimeResult<Option<RecoveryReport>> {
         let Some(paths) = &self.lease else {
-            return Ok(match self.recover_stale()? {
+            return Ok(match self.recover_stale(prompt)? {
                 RecoveryOutcome::Nothing => None,
                 RecoveryOutcome::Recovered { endpoint } => Some(RecoveryReport::new(
                     RecoveryStatus::Restored,
@@ -402,6 +588,7 @@ impl ProxyController {
                 input,
                 RecoverySource::Startup,
                 false,
+                prompt,
             )?;
             if let Some(prior) = prior {
                 // 第二步已经确认过一次，这次只是幂等复读；保留信息量更大的那份。
@@ -424,7 +611,9 @@ impl ProxyController {
 
     /// `SIGTERM` / `SIGINT` / `SIGHUP` 的进程内兜底：按同一套判定还原一次。
     /// 结果写报告文件，供下次启动提示（看门狗没跑或被信号打断时）。
-    pub fn recover_on_signal(&self) -> RuntimeResult<Option<RecoveryReport>> {
+    ///
+    /// 信号清理线程 2 秒后硬退出，绝不能弹授权框——调用方传 `Never`。
+    pub fn recover_on_signal(&self, prompt: Prompt) -> RuntimeResult<Option<RecoveryReport>> {
         let Some(paths) = &self.lease else {
             return Ok(None);
         };
@@ -441,7 +630,7 @@ impl ProxyController {
             return Ok(None);
         };
         let report =
-            self.attempt_recovery(Some(paths), input, RecoverySource::Signal, true)?;
+            self.attempt_recovery(Some(paths), input, RecoverySource::Signal, true, prompt)?;
         Ok(Some(report))
     }
 
@@ -505,6 +694,7 @@ impl ProxyController {
         input: RecoveryInput,
         source: RecoverySource,
         write_report_file: bool,
+        prompt: Prompt,
     ) -> RuntimeResult<RecoveryReport> {
         let (payload, endpoint, platform) = match &input {
             RecoveryInput::Lease(entry) => (
@@ -534,7 +724,7 @@ impl ProxyController {
         let original = self.backend.original_endpoint(&payload);
 
         let report = match decide(current.as_deref(), original.as_deref(), &endpoint) {
-            Decision::Restored => match self.backend.restore(&payload) {
+            Decision::Restored => match self.backend.restore(&payload, prompt) {
                 Ok(()) => match self.backend.active_endpoints() {
                     Ok(endpoints) if !endpoints.iter().any(|value| value == &endpoint) => {
                         self.retire(paths, &input)?;
@@ -698,6 +888,7 @@ enum RecoveryInput {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
     use super::*;
@@ -705,7 +896,17 @@ mod tests {
     struct Fake {
         current: Mutex<Option<String>>,
         applied: Mutex<Vec<u16>>,
-        fail_apply: bool,
+        fail_apply: AtomicBool,
+        /// 写进去之后再报错：模拟「写了一半」。
+        fail_after_write: bool,
+        /// 地址写进去了、开关没打开：活动端点为空，但已经写过一条。
+        write_without_enabling: bool,
+        /// Windows 两步注册表写入中途失败：调用方只能拿到 written=1 + 错误。
+        windows_partial_failure: bool,
+        /// 备份载荷里的「原始状态」，可与 `current` 不同（服务关闭但配了地址）。
+        captured_original: Option<String>,
+        last_written: Mutex<Option<usize>>,
+        restored: Mutex<usize>,
         lease_path: Mutex<Option<PathBuf>>,
         lease_seen_at_apply: Mutex<bool>,
     }
@@ -715,10 +916,26 @@ mod tests {
             Self {
                 current: Mutex::new(current.map(str::to_string)),
                 applied: Mutex::new(vec![]),
-                fail_apply: false,
+                fail_apply: AtomicBool::new(false),
+                fail_after_write: false,
+                write_without_enabling: false,
+                windows_partial_failure: false,
+                captured_original: None,
+                last_written: Mutex::new(None),
+                restored: Mutex::new(0),
                 lease_path: Mutex::new(None),
                 lease_seen_at_apply: Mutex::new(false),
             }
+        }
+
+        fn original(&self) -> Option<String> {
+            self.captured_original
+                .clone()
+                .or_else(|| self.current.lock().unwrap().clone())
+        }
+
+        fn last_written(&self) -> Option<usize> {
+            *self.last_written.lock().unwrap()
         }
     }
 
@@ -728,12 +945,26 @@ mod tests {
         }
 
         fn capture(&self) -> RuntimeResult<serde_json::Value> {
-            Ok(serde_json::json!({ "original": self.current.lock().unwrap().clone() }))
+            Ok(serde_json::json!({ "original": self.original() }))
         }
 
-        fn apply(&self, port: u16) -> RuntimeResult<()> {
-            if self.fail_apply {
-                return Err(crate::runtime::RuntimeError::Proxy("denied".into()));
+        fn apply(&self, port: u16, _prompt: Prompt) -> ApplyAttempt {
+            if self.fail_apply.load(Ordering::SeqCst) {
+                *self.last_written.lock().unwrap() = Some(0);
+                return ApplyAttempt {
+                    written: 0,
+                    result: Err(crate::runtime::RuntimeError::Proxy("denied".into())),
+                };
+            }
+            if self.windows_partial_failure {
+                // Windows 两步写入：第一步已落盘、第二步失败，只能报 written=1。
+                *self.last_written.lock().unwrap() = Some(1);
+                return ApplyAttempt {
+                    written: 1,
+                    result: Err(crate::runtime::RuntimeError::Proxy(
+                        "write ProxyServer: access denied".into(),
+                    )),
+                };
             }
             *self.lease_seen_at_apply.lock().unwrap() = self
                 .lease_path
@@ -743,11 +974,28 @@ mod tests {
                 .map(|path| path.exists())
                 .unwrap_or(false);
             self.applied.lock().unwrap().push(port);
+            *self.last_written.lock().unwrap() = Some(1);
+            if self.write_without_enabling {
+                return ApplyAttempt {
+                    written: 1,
+                    result: Err(crate::runtime::RuntimeError::Proxy("state denied".into())),
+                };
+            }
             *self.current.lock().unwrap() = Some(format!("127.0.0.1:{port}"));
-            Ok(())
+            if self.fail_after_write {
+                return ApplyAttempt {
+                    written: 1,
+                    result: Err(crate::runtime::RuntimeError::Proxy("denied halfway".into())),
+                };
+            }
+            ApplyAttempt {
+                written: 1,
+                result: Ok(()),
+            }
         }
 
-        fn restore(&self, payload: &serde_json::Value) -> RuntimeResult<()> {
+        fn restore(&self, payload: &serde_json::Value, _prompt: Prompt) -> RuntimeResult<()> {
+            *self.restored.lock().unwrap() += 1;
             let original = payload
                 .get("original")
                 .and_then(|v| v.as_str())
@@ -778,11 +1026,11 @@ mod tests {
         let fake = Box::leak(Box::new(Fake::new(Some("corp-proxy:8080"))));
         let ctrl = controller(fake);
 
-        ctrl.enable(2080).unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
         assert_eq!(fake.current().unwrap().as_deref(), Some("127.0.0.1:2080"));
         assert!(ctrl.status().unwrap().has_backup);
 
-        ctrl.disable().unwrap();
+        ctrl.disable(Prompt::Ask).unwrap();
         assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
         assert!(!ctrl.status().unwrap().has_backup);
     }
@@ -792,20 +1040,46 @@ mod tests {
         let fake = Box::leak(Box::new(Fake::new(Some("corp-proxy:8080"))));
         let ctrl = controller(fake);
 
-        ctrl.enable(2080).unwrap();
-        ctrl.enable(2090).unwrap();
-        ctrl.disable().unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
+        ctrl.enable(2090, Prompt::Ask).unwrap();
+        // 再次成功只是改端点：原始备份仍指向用户原来的代理。
+        assert_eq!(fake.current().unwrap().as_deref(), Some("127.0.0.1:2090"));
+        assert_eq!(
+            ctrl.applied_endpoint().unwrap(),
+            Some(Endpoint::loopback(2090))
+        );
+
+        ctrl.disable(Prompt::Ask).unwrap();
+        assert_eq!(
+            *fake.restored.lock().unwrap(),
+            1,
+            "两次成功 enable 后断开只需要还原一次"
+        );
         assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
+        assert!(!ctrl.status().unwrap().has_backup);
+    }
+
+    #[test]
+    fn the_windows_conservative_mapping_always_reports_one_written() {
+        let ok = conservative_attempt(Ok(()));
+        assert_eq!(ok.written, 1, "成功按写了一条");
+        assert!(ok.result.is_ok());
+
+        let err = conservative_attempt(Err(RuntimeError::Proxy(
+            "write ProxyServer: access denied".into(),
+        )));
+        assert_eq!(err.written, 1, "失败也按写了一条，交给回滚还原");
+        assert!(err.result.is_err());
     }
 
     #[test]
     fn recovery_leaves_user_changes_alone() {
         let fake = Box::leak(Box::new(Fake::new(Some("corp-proxy:8080"))));
         let ctrl = controller(fake);
-        ctrl.enable(2080).unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
         *fake.current.lock().unwrap() = Some("user-proxy:3128".into());
 
-        let outcome = ctrl.recover_stale().unwrap();
+        let outcome = ctrl.recover_stale(Prompt::Ask).unwrap();
         assert_eq!(
             outcome,
             RecoveryOutcome::LeftAlone {
@@ -822,9 +1096,9 @@ mod tests {
     fn recovery_restores_our_own_leftover() {
         let fake = Box::leak(Box::new(Fake::new(None)));
         let ctrl = controller(fake);
-        ctrl.enable(2080).unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
 
-        let outcome = ctrl.recover_stale().unwrap();
+        let outcome = ctrl.recover_stale(Prompt::Ask).unwrap();
         assert_eq!(
             outcome,
             RecoveryOutcome::Recovered {
@@ -845,7 +1119,7 @@ mod tests {
             Box::new(crate::proxy::SqliteBackupStore::new(Arc::clone(&store))),
             fake,
         );
-        first.enable(2080).unwrap();
+        first.enable(2080, Prompt::Ask).unwrap();
         assert_eq!(fake.current().unwrap().as_deref(), Some("127.0.0.1:2080"));
         // 模拟异常退出：不调用 disable，直接构造新的控制器走启动恢复。
         drop(first);
@@ -855,7 +1129,7 @@ mod tests {
             fake,
         );
         assert_eq!(
-            second.recover_stale().unwrap(),
+            second.recover_stale(Prompt::Ask).unwrap(),
             RecoveryOutcome::Recovered {
                 endpoint: "127.0.0.1:2080".into()
             }
@@ -867,19 +1141,152 @@ mod tests {
     #[test]
     fn recovery_clears_a_backup_when_proxy_is_already_off() {
         let mut fake = Fake::new(None);
-        fake.fail_apply = true;
+        fake.fail_apply = AtomicBool::new(true);
         let fake = Box::leak(Box::new(fake));
         let ctrl = controller(fake);
-        assert!(ctrl.enable(2080).is_err());
-        assert_eq!(ctrl.recover_stale().unwrap(), RecoveryOutcome::Nothing);
+        assert!(ctrl.enable(2080, Prompt::Ask).is_err());
+        assert_eq!(ctrl.recover_stale(Prompt::Ask).unwrap(), RecoveryOutcome::Nothing);
         assert!(!ctrl.status().unwrap().has_backup);
+    }
+
+    #[test]
+    fn a_first_write_cancelled_rolls_back_without_calling_restore() {
+        let mut fake = Fake::new(Some("corp-proxy:8080"));
+        fake.fail_apply = AtomicBool::new(true);
+        let fake = Box::leak(Box::new(fake));
+        let ctrl = controller(fake);
+
+        assert!(ctrl.enable(2080, Prompt::Ask).is_err());
+        assert_eq!(fake.last_written(), Some(0), "首写失败必须报 0 条");
+        assert!(
+            !ctrl.status().unwrap().has_backup,
+            "一条都没写进去时必须当场清表，不能留给回滚"
+        );
+        assert_eq!(
+            *fake.restored.lock().unwrap(),
+            0,
+            "首写即取消不能再走 restore 弹第二次授权框"
+        );
+        // 调用方的回滚（disable）找不到备份，直接成功，也不会调 restore。
+        ctrl.disable(Prompt::Ask).unwrap();
+        assert_eq!(*fake.restored.lock().unwrap(), 0);
+        assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
+    }
+
+    #[test]
+    fn a_half_written_apply_keeps_the_backup_for_restore_rollback() {
+        let mut fake = Fake::new(Some("corp-proxy:8080"));
+        fake.fail_after_write = true;
+        let fake = Box::leak(Box::new(fake));
+        let ctrl = controller(fake);
+
+        assert!(ctrl.enable(2080, Prompt::Ask).is_err());
+        assert!(
+            matches!(fake.last_written(), Some(n) if n > 0),
+            "半写必须报「写过」，具体条数由平台实现决定"
+        );
+        assert!(
+            ctrl.status().unwrap().has_backup,
+            "已经写了一半：备份必须留给回滚去还原"
+        );
+        ctrl.disable(Prompt::Ask).unwrap();
+        assert_eq!(*fake.restored.lock().unwrap(), 1);
+        assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
+    }
+
+    #[test]
+    fn a_partial_write_to_a_disabled_service_keeps_the_backup_for_restore() {
+        let mut fake = Fake::new(None);
+        // 用户的网络服务原本是关闭的，但配了地址：活动端点为空，
+        // 端点嗅探会误判成「一条没写」，此时绝不能清备份。
+        fake.captured_original = Some("corp-proxy:8080".into());
+        fake.write_without_enabling = true;
+        let fake = Box::leak(Box::new(fake));
+        let ctrl = controller(fake);
+
+        assert!(ctrl.enable(2080, Prompt::Ask).is_err());
+        assert!(
+            matches!(fake.last_written(), Some(n) if n > 0),
+            "地址已经写进去，必须报「写过」"
+        );
+        assert!(
+            ctrl.status().unwrap().has_backup,
+            "没有活动端点也不能当没写过：备份必须保留"
+        );
+        // 回滚走 restore，用户原来的地址被写回。
+        ctrl.disable(Prompt::Ask).unwrap();
+        assert_eq!(*fake.restored.lock().unwrap(), 1);
+        assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
+        assert!(!ctrl.status().unwrap().has_backup);
+    }
+
+    #[test]
+    fn a_failed_reapply_keeps_an_existing_backup() {
+        let fake = Box::leak(Box::new(Fake::new(Some("corp-proxy:8080"))));
+        let ctrl = controller(fake);
+        ctrl.enable(2080, Prompt::Ask).unwrap();
+
+        // 第二次 enable 首条就被拒（旧代理可能还在系统里）：表里已有原始备份，
+        // 绝不能按「一条没写」作废。
+        fake.fail_apply.store(true, Ordering::SeqCst);
+        assert!(ctrl.enable(2090, Prompt::Ask).is_err());
+        assert!(
+            ctrl.status().unwrap().has_backup,
+            "进入 enable 前已有备份时必须保留"
+        );
+
+        ctrl.disable(Prompt::Ask).unwrap();
+        assert_eq!(*fake.restored.lock().unwrap(), 1);
+        assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
+        assert!(!ctrl.status().unwrap().has_backup);
+    }
+
+    // 走代理租约锁（flock 只在 Unix 可用）。
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_reapply_keeps_the_existing_backup_and_lease() {
+        let dir = temp_dir("reapply-lease");
+        let paths = LeasePaths::in_dir(&dir);
+        let fake = Box::leak(Box::new(Fake::new(Some("corp-proxy:8080"))));
+        let ctrl = controller(fake).with_lease(&dir);
+        ctrl.enable(2080, Prompt::Ask).unwrap();
+        assert!(paths.lease().exists(), "首次 enable 应写出租约");
+
+        // 进入前已有备份：本次首写失败不能删租约，看门狗还得据此还原旧代理。
+        fake.fail_apply.store(true, Ordering::SeqCst);
+        assert!(ctrl.enable(2090, Prompt::Ask).is_err());
+        assert!(ctrl.status().unwrap().has_backup, "已有备份必须保留");
+        assert!(paths.lease().exists(), "已有备份时不能删租约");
+
+        ctrl.disable(Prompt::Ask).unwrap();
+        assert!(!paths.lease().exists(), "还原成功后才删租约");
+        assert!(!ctrl.status().unwrap().has_backup);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_windows_style_partial_failure_keeps_the_backup_for_restore() {
+        let mut fake = Fake::new(Some("corp-proxy:8080"));
+        // Windows 两步注册表写入：第二步失败，调用方只拿到 written=1 + 错误。
+        fake.windows_partial_failure = true;
+        let fake = Box::leak(Box::new(fake));
+        let ctrl = controller(fake);
+
+        assert!(ctrl.enable(2080, Prompt::Ask).is_err());
+        assert!(
+            ctrl.status().unwrap().has_backup,
+            "Windows 部分写入必须保留备份"
+        );
+        ctrl.disable(Prompt::Ask).unwrap();
+        assert_eq!(*fake.restored.lock().unwrap(), 1);
+        assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
     }
 
     #[test]
     fn endpoint_in_use_follows_the_applied_endpoint() {
         let fake = Box::leak(Box::new(Fake::new(None)));
         let ctrl = controller(fake);
-        ctrl.enable(4321).unwrap();
+        ctrl.enable(4321, Prompt::Ask).unwrap();
 
         assert_eq!(
             ctrl.applied_endpoint().unwrap(),
@@ -894,7 +1301,7 @@ mod tests {
             .unwrap()
             .is_empty());
 
-        ctrl.disable().unwrap();
+        ctrl.disable(Prompt::Ask).unwrap();
         assert!(ctrl
             .endpoint_in_use(&Endpoint::loopback(4321))
             .unwrap()
@@ -911,7 +1318,7 @@ mod tests {
         *fake.lease_path.lock().unwrap() = Some(paths.lease());
         let ctrl = controller(fake).with_lease(&dir);
 
-        ctrl.enable(2080).unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
         assert!(
             *fake.lease_seen_at_apply.lock().unwrap(),
             "apply 之前必须已经写好租约"
@@ -919,7 +1326,7 @@ mod tests {
         let lease = lease::read_lease(&paths.lease()).unwrap().unwrap();
         assert_eq!(lease.endpoint, "127.0.0.1:2080");
 
-        ctrl.disable().unwrap();
+        ctrl.disable(Prompt::Ask).unwrap();
         assert!(!paths.lease().exists(), "正常断开后租约必须删除");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -932,7 +1339,7 @@ mod tests {
         let paths = LeasePaths::in_dir(&dir);
         let fake = Box::leak(Box::new(Fake::new(Some("corp-proxy:8080"))));
         let ctrl = controller(fake).with_lease(&dir);
-        ctrl.enable(2080).unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
         *fake.current.lock().unwrap() = Some("user-proxy:3128".into());
         // 模拟崩溃：把租约写出来。
         let backup = ctrl.store.load().unwrap().unwrap();
@@ -942,7 +1349,7 @@ mod tests {
         )
         .unwrap();
 
-        let report = ctrl.recover_on_startup().unwrap().unwrap();
+        let report = ctrl.recover_on_startup(Prompt::Ask).unwrap().unwrap();
         assert_eq!(report.status, RecoveryStatus::LeftAlone);
         assert_eq!(report.current.as_deref(), Some("user-proxy:3128"));
         assert!(paths.left_alone().exists(), "旧备份必须留证据");
@@ -959,10 +1366,10 @@ mod tests {
         let paths = LeasePaths::in_dir(&dir);
         let fake = Box::leak(Box::new(Fake::new(Some("corp-proxy:8080"))));
         let ctrl = controller(fake).with_lease(&dir);
-        ctrl.enable(2080).unwrap();
-        ctrl.disable().unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
+        ctrl.disable(Prompt::Ask).unwrap();
         // 再造一份“看门狗已经修好”的表与报告。
-        ctrl.enable(2080).unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
         *fake.current.lock().unwrap() = Some("corp-proxy:8080".into());
         lease::write_report(
             &paths.report(),
@@ -977,7 +1384,7 @@ mod tests {
         .unwrap();
         let _ = lease::remove_if_exists(&paths.lease());
 
-        let report = ctrl.recover_on_startup().unwrap().unwrap();
+        let report = ctrl.recover_on_startup(Prompt::Ask).unwrap().unwrap();
         assert_eq!(report.status, RecoveryStatus::Restored);
         assert_eq!(report.source, RecoverySource::Watchdog);
         assert!(!ctrl.status().unwrap().has_backup, "报告已处理，表必须清掉");
@@ -993,7 +1400,7 @@ mod tests {
         let paths = LeasePaths::in_dir(&dir);
         let fake = Box::leak(Box::new(Fake::new(Some("corp-proxy:8080"))));
         let ctrl = controller(fake).with_lease(&dir);
-        ctrl.enable(2080).unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
         assert_eq!(fake.current().unwrap().as_deref(), Some("127.0.0.1:2080"));
         // 模拟进程被杀：不 disable，租约还在。换一个控制器（等价于下次启动）。
         drop(ctrl);
@@ -1003,7 +1410,7 @@ mod tests {
         )
         .with_lease(&dir);
         // 用同一个存储模拟表里还有备份：直接把租约读出来恢复即可。
-        let report = ctrl.recover_on_startup().unwrap().unwrap();
+        let report = ctrl.recover_on_startup(Prompt::Ask).unwrap().unwrap();
         assert_eq!(report.status, RecoveryStatus::Restored);
         assert_eq!(report.source, RecoverySource::Startup);
         assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
@@ -1023,11 +1430,11 @@ mod tests {
         let paths = LeasePaths::in_dir(&dir);
         let fake = Box::leak(Box::new(Fake::new(Some("corp-proxy:8080"))));
         let ctrl = controller(fake).with_lease(&dir);
-        ctrl.enable(2080).unwrap();
+        ctrl.enable(2080, Prompt::Ask).unwrap();
         // 模拟「租约写了、apply 没写成功」（或已经回到原值）。
         *fake.current.lock().unwrap() = Some("corp-proxy:8080".into());
 
-        let report = ctrl.recover_on_startup().unwrap().unwrap();
+        let report = ctrl.recover_on_startup(Prompt::Ask).unwrap().unwrap();
         assert_eq!(report.status, RecoveryStatus::AlreadyRestored);
         assert_eq!(report.source, RecoverySource::Startup);
         assert!(!paths.lease().exists(), "already_restored 必须删租约");
@@ -1091,5 +1498,125 @@ mod tests {
         ctrl.ensure_lease_lock_for(&paths, Duration::from_millis(500))
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_startup_recovery_gate_blocks_until_the_guard_settles() {
+        let ctrl = controller(Box::leak(Box::new(Fake::new(None))));
+        assert!(ctrl.startup_recovery_is_settled(), "默认已 settle");
+
+        let guard = ctrl.begin_startup_recovery();
+        assert!(!ctrl.startup_recovery_is_settled(), "挂闸门后未 settle");
+        let blocked = tokio::time::timeout(
+            Duration::from_millis(50),
+            ctrl.wait_startup_recovery_settled(Duration::from_secs(5)),
+        )
+        .await;
+        assert!(blocked.is_err(), "pending 时等待不应返回");
+
+        drop(guard);
+        assert!(
+            ctrl.wait_startup_recovery_settled(Duration::from_secs(5))
+                .await,
+            "settle 后等待应立即返回"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_startup_recovery_wait_honours_its_cap() {
+        let ctrl = controller(Box::leak(Box::new(Fake::new(None))));
+        let _guard = ctrl.begin_startup_recovery();
+
+        let started = std::time::Instant::now();
+        let settled = ctrl
+            .wait_startup_recovery_settled(Duration::from_millis(30))
+            .await;
+        assert!(!settled, "闸门一直 pending 时超时应返回 false");
+        assert!(started.elapsed() >= Duration::from_millis(20));
+    }
+
+    #[test]
+    fn the_startup_recovery_gate_settles_when_the_guard_unwinds() {
+        let ctrl = controller(Box::leak(Box::new(Fake::new(None))));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = ctrl.begin_startup_recovery();
+            panic!("boom");
+        }));
+        assert!(result.is_err());
+        assert!(
+            ctrl.startup_recovery_is_settled(),
+            "panic 路径也必须 settle，否则前端永远等不到结果"
+        );
+    }
+
+    #[test]
+    fn the_startup_recovery_gate_settles_when_a_real_thread_panics() {
+        let proxy = std::sync::Arc::new(controller(Box::leak(Box::new(Fake::new(None)))));
+        assert!(proxy.startup_recovery_is_settled());
+
+        let worker = {
+            let proxy = std::sync::Arc::clone(&proxy);
+            std::thread::spawn(move || {
+                let _guard = proxy.begin_startup_recovery();
+                panic!("boom");
+            })
+        };
+        assert!(worker.join().is_err(), "线程应当 panic");
+        assert!(
+            proxy.startup_recovery_is_settled(),
+            "真实线程 panic 也必须 settle"
+        );
+    }
+
+    fn recovery_report(status: RecoveryStatus, source: RecoverySource) -> RecoveryReport {
+        RecoveryReport::new(status, "127.0.0.1:2080", None, None, source)
+    }
+
+    #[test]
+    fn startup_publication_uses_the_retry_report_when_it_exists() {
+        let original = Some(recovery_report(
+            RecoveryStatus::Failed,
+            RecoverySource::Startup,
+        ));
+        let retried = recovery_report(RecoveryStatus::Restored, RecoverySource::Startup);
+        let published = startup_recovery_publication(
+            RecoveryRetryOutcome::Retried,
+            Some(retried),
+            original,
+        );
+        assert_eq!(published.unwrap().status, RecoveryStatus::Restored);
+    }
+
+    #[test]
+    fn startup_publication_keeps_the_original_when_the_window_never_showed() {
+        let original = Some(recovery_report(
+            RecoveryStatus::Failed,
+            RecoverySource::Startup,
+        ));
+        let published =
+            startup_recovery_publication(RecoveryRetryOutcome::WindowMissing, None, original);
+        assert_eq!(published.unwrap().status, RecoveryStatus::Failed);
+    }
+
+    #[test]
+    fn startup_publication_keeps_the_original_when_the_retry_produced_nothing() {
+        let original = Some(recovery_report(
+            RecoveryStatus::Failed,
+            RecoverySource::Startup,
+        ));
+        let published =
+            startup_recovery_publication(RecoveryRetryOutcome::Retried, None, original);
+        assert_eq!(published.unwrap().status, RecoveryStatus::Failed);
+    }
+
+    #[test]
+    fn startup_publication_drops_the_report_when_the_runtime_was_busy() {
+        let original = Some(recovery_report(
+            RecoveryStatus::Failed,
+            RecoverySource::Startup,
+        ));
+        let published =
+            startup_recovery_publication(RecoveryRetryOutcome::RuntimeBusy, None, original);
+        assert!(published.is_none(), "用户已连上时不能再报恢复失败");
     }
 }

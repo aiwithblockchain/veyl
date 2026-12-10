@@ -33,6 +33,9 @@ pub struct AppState {
     credential_generation: AtomicU64,
     /// 本次启动读到的系统代理自动恢复结果；`commands::proxy_recovery_report` 只读一次。
     proxy_recovery: parking_lot::Mutex<Option<crate::proxy::ProxyRecoveryReport>>,
+    /// 启动恢复闸门挂在同一个代理控制器上（lib.rs 在构造后接线）；
+    /// 命令面不直接摸 `WiredServices` 的私有字段。
+    startup_recovery_proxy: parking_lot::Mutex<Option<Arc<crate::proxy::ProxyController>>>,
     working_dir: PathBuf,
 }
 
@@ -78,6 +81,7 @@ impl AppState {
             request_cancels: parking_lot::Mutex::new(HashMap::new()),
             credentials: parking_lot::RwLock::new(credentials),
             proxy_recovery: parking_lot::Mutex::new(None),
+            startup_recovery_proxy: parking_lot::Mutex::new(None),
             working_dir: working_dir(),
         }
     }
@@ -89,6 +93,20 @@ impl AppState {
 
     pub fn proxy_recovery(&self) -> Option<crate::proxy::ProxyRecoveryReport> {
         self.proxy_recovery.lock().clone()
+    }
+
+    /// lib.rs 在 `AppState::new` 之后接线：前端读恢复结果前先等后台闸门 settle。
+    pub fn attach_recovery_gate(&self, proxy: Arc<crate::proxy::ProxyController>) {
+        *self.startup_recovery_proxy.lock() = Some(proxy);
+    }
+
+    /// 等启动恢复发布最终结果。未接线视为已 settle；超时返回 false。
+    pub async fn wait_startup_recovery_settled(&self, cap: std::time::Duration) -> bool {
+        let proxy = self.startup_recovery_proxy.lock().clone();
+        match proxy {
+            Some(proxy) => proxy.wait_startup_recovery_settled(cap).await,
+            None => true,
+        }
     }
 
     /// 保存或清除 DeepSeek Key 后更新内存凭据（兼容旧入口）。
@@ -290,6 +308,49 @@ mod tests {
 
     fn app_state() -> Arc<AppState> {
         Arc::new(AppState::new_without_keychain(Arc::new(NotWiredServices)))
+    }
+
+    #[tokio::test]
+    async fn a_pending_startup_recovery_times_out_to_the_stored_value() {
+        let state = app_state();
+        let proxy = Arc::new(crate::proxy::ProxyController::new(Box::new(
+            crate::proxy::backup::MemoryBackupStore::new(),
+        )));
+        state.attach_recovery_gate(Arc::clone(&proxy));
+        state.set_proxy_recovery(Some(crate::proxy::ProxyRecoveryReport::new(
+            crate::proxy::lease::RecoveryStatus::Failed,
+            "127.0.0.1:2080",
+            None,
+            None,
+            crate::proxy::lease::RecoverySource::Startup,
+        )));
+
+        // 没挂闸门：立刻返回已 settle。
+        assert!(
+            state
+                .wait_startup_recovery_settled(std::time::Duration::from_millis(10))
+                .await
+        );
+
+        let guard = proxy.begin_startup_recovery();
+        // 闸门一直 pending：按上限返回 false，命令侧据此记 warn 并返回当前已存值。
+        assert!(
+            !state
+                .wait_startup_recovery_settled(std::time::Duration::from_millis(30))
+                .await,
+            "闸门 pending 时必须按上限返回 false"
+        );
+        assert!(
+            state.proxy_recovery().is_some(),
+            "超时也必须能返回当前已存值，不能挂死前端"
+        );
+
+        drop(guard);
+        assert!(
+            state
+                .wait_startup_recovery_settled(std::time::Duration::from_millis(100))
+                .await
+        );
     }
 
     #[test]

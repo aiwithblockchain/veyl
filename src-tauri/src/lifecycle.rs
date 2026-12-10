@@ -264,7 +264,7 @@ pub fn install_signal_cleanup(proxy: Arc<ProxyController>) {
                 unsafe { libc::_exit(0) };
             });
 
-            match proxy.recover_on_signal() {
+            match proxy.recover_on_signal(crate::proxy::Prompt::Never) {
                 Ok(Some(report)) => log::warn!("信号清理已完成：{:?}", report.status),
                 Ok(None) => log::info!("信号清理：没有需要恢复的代理"),
                 Err(error) => log::error!("信号清理失败（交给下次启动）：{error}"),
@@ -1175,7 +1175,7 @@ fn perform_shutdown(
 
     parts
         .proxy
-        .disable()
+        .disable(crate::proxy::Prompt::Ask)
         .map_err(|error| format!("撤销系统代理失败：{error}"))?;
     log::info!("系统代理已撤销");
 
@@ -1212,7 +1212,7 @@ fn force_cleanup(parts: &Parts) {
     {
         log::warn!("强制退出时停止 TUN 失败：{}", error.message);
     }
-    if let Err(error) = parts.proxy.disable() {
+    if let Err(error) = parts.proxy.disable(crate::proxy::Prompt::Never) {
         log::warn!("强制退出时撤销系统代理失败：{error}");
     }
     if let Err(error) = tauri::async_runtime::block_on(parts.manager.stop()) {

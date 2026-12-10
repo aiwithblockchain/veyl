@@ -133,7 +133,9 @@ fn run_proxy_status(args: &Args) -> StepResult {
 
 fn run_proxy_enable(args: &Args) -> StepResult {
     let controller = ProxyController::with_file_store(&args.data_dir);
-    controller.enable(args.port).map_err(|e| e.to_string())?;
+    controller
+        .enable(args.port, veyl_lib::proxy::Prompt::Ask)
+        .map_err(|e| e.to_string())?;
     let status = controller.status().map_err(|e| e.to_string())?;
     println!("enabled on port {}", args.port);
     println!("{}", serde_json::to_string_pretty(&status).unwrap());
@@ -142,7 +144,9 @@ fn run_proxy_enable(args: &Args) -> StepResult {
 
 fn run_proxy_disable(args: &Args) -> StepResult {
     let controller = ProxyController::with_file_store(&args.data_dir);
-    controller.disable().map_err(|e| e.to_string())?;
+    controller
+        .disable(veyl_lib::proxy::Prompt::Ask)
+        .map_err(|e| e.to_string())?;
     let status = controller.status().map_err(|e| e.to_string())?;
     println!("disabled");
     println!("{}", serde_json::to_string_pretty(&status).unwrap());
@@ -151,7 +155,10 @@ fn run_proxy_disable(args: &Args) -> StepResult {
 
 fn run_proxy_recover(args: &Args) -> StepResult {
     let controller = ProxyController::with_file_store(&args.data_dir);
-    match controller.recover_stale().map_err(|e| e.to_string())? {
+    match controller
+        .recover_stale(veyl_lib::proxy::Prompt::Ask)
+        .map_err(|e| e.to_string())?
+    {
         RecoveryOutcome::Nothing => println!("nothing to recover"),
         RecoveryOutcome::Recovered { endpoint } => println!("recovered from {endpoint}"),
         RecoveryOutcome::LeftAlone { current, endpoint } => {

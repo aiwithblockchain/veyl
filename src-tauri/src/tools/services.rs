@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::control_plane::catalog::{fetch_catalog, Catalog, CatalogError};
+use crate::proxy::Prompt;
 
 use super::display::remaining_days_text;
 
@@ -1876,13 +1877,21 @@ struct ProxyResetFacts {
 /// `restore_proxy` 的判定，与系统调用隔开以便直接构造事实做测试。
 /// 撤销系统代理并复核。抽成自由函数：重置要把整步挪进 `spawn_blocking`，
 /// 那里拿不到 `&self`，只能持有 `Arc<ProxyController>`。
-fn restore_system_proxy_with(proxy: &crate::proxy::ProxyController) -> anyhow::Result<()> {
+fn restore_system_proxy_with(
+    proxy: &crate::proxy::ProxyController,
+    prompt: Prompt,
+) -> anyhow::Result<()> {
     let applied = proxy.applied_endpoint().ok().flatten();
-    if let Err(error) = proxy.disable() {
+    if let Err(error) = proxy.disable(prompt) {
+        // 授权框被取消 / 等待超时：保留原有 reason 与文案，只把归因带给前端。
+        let mut details = json!({ "reason": "proxy_restore_failed" });
+        if let Some(admin) = crate::proxy::admin_outcome(&error) {
+            details["admin"] = json!(admin);
+        }
         return Err(svc_error_with_details(
             "PRECONDITION_FAILED",
             format!("撤销系统代理失败：{error}"),
-            json!({ "reason": "proxy_restore_failed" }),
+            details,
         ));
     }
     if let Some(endpoint) = applied {
@@ -1911,7 +1920,7 @@ fn reset_restore_proxy_body(
     plan_port: Option<u16>,
 ) -> Value {
     // 与 cleanup_network 共用同一段「还原 + 复核」。
-    let disable_error = restore_system_proxy_with(&proxy)
+    let disable_error = restore_system_proxy_with(&proxy, Prompt::Ask)
         .err()
         .map(|error| user_message(&error));
 
@@ -4164,10 +4173,6 @@ impl WiredServices {
         Ok(())
     }
 
-    fn restore_proxy_action(&self) -> Result<(), anyhow::Error> {
-        self.restore_system_proxy()
-    }
-
     fn flush_dns_action(&self) -> Result<(), String> {
         // 助手可用时走特权通道：macOS 上 mDNSResponder 只有 root 能 HUP。
         if matches!(
@@ -4208,7 +4213,7 @@ impl WiredServices {
             Ok(()) => report.stopped_runtime = true,
             Err(error) => report.failures.push(error),
         }
-        match self.restore_proxy_action() {
+        match self.restore_system_proxy_blocking(Prompt::Ask).await {
             Ok(()) => report.restored_proxy = true,
             Err(error) => report.failures.push(user_message(&error)),
         }
@@ -5629,6 +5634,8 @@ impl WiredServices {
     }
 
     async fn runtime_stop_inner(&self, _force: bool) -> anyhow::Result<Value> {
+        // 启动恢复可能还在后台等授权：先等它结束，避免两边并发改系统代理。
+        self.wait_if_startup_recovery().await;
         let started = std::time::Instant::now();
         let connected = self.connected_config_id().await;
         // 断开前的现场：模式、配置、运行时状态。事后判断「停的时候到底是什么在跑」。
@@ -5729,7 +5736,7 @@ impl WiredServices {
         }
 
         let proxy_started = std::time::Instant::now();
-        let proxy_result = self.restore_system_proxy();
+        let proxy_result = self.restore_system_proxy_blocking(Prompt::Ask).await;
         let proxy_ms = proxy_started.elapsed().as_millis();
         match &proxy_result {
             Ok(()) => log::info!("断开：撤系统代理成功 耗时={proxy_ms}ms"),
@@ -9720,8 +9727,8 @@ impl<'a> RebuildCause<'a> {
 }
 
 impl WiredServices {
-    fn abort_connection(&self, error: anyhow::Error) -> anyhow::Error {
-        if let Err(disable_error) = self.proxy.disable() {
+    async fn abort_connection(&self, error: anyhow::Error) -> anyhow::Error {
+        if let Err(disable_error) = self.disable_proxy_blocking(Prompt::Ask).await {
             log::warn!("连接中止后撤销系统代理失败：{disable_error}");
         }
         error
@@ -9753,8 +9760,59 @@ impl WiredServices {
         )
     }
 
+    /// 同步测试入口；生产异步路径用 [`restore_system_proxy_blocking`](Self::restore_system_proxy_blocking)。
+    #[cfg(test)]
     fn restore_system_proxy(&self) -> anyhow::Result<()> {
-        restore_system_proxy_with(&self.proxy)
+        restore_system_proxy_with(&self.proxy, Prompt::Ask)
+    }
+
+    /// 异步调用方专用：撤代理可能弹管理员授权框（最长 120 秒），
+    /// 必须放到阻塞线程，不能占住 tokio worker 或启动线程。
+    async fn restore_system_proxy_blocking(&self, prompt: Prompt) -> anyhow::Result<()> {
+        let proxy = Arc::clone(&self.proxy);
+        tauri::async_runtime::spawn_blocking(move || restore_system_proxy_with(&proxy, prompt))
+            .await
+            .map_err(|error| svc_error("INTERNAL", format!("撤销系统代理任务失败：{error}")))?
+    }
+
+    async fn enable_proxy_blocking(
+        &self,
+        port: u16,
+        prompt: Prompt,
+    ) -> crate::runtime::RuntimeResult<()> {
+        let proxy = Arc::clone(&self.proxy);
+        match tauri::async_runtime::spawn_blocking(move || proxy.enable(port, prompt)).await {
+            Ok(result) => result,
+            Err(error) => Err(crate::runtime::RuntimeError::Proxy(format!(
+                "设置系统代理任务失败：{error}"
+            ))),
+        }
+    }
+
+    async fn disable_proxy_blocking(
+        &self,
+        prompt: Prompt,
+    ) -> crate::runtime::RuntimeResult<()> {
+        let proxy = Arc::clone(&self.proxy);
+        match tauri::async_runtime::spawn_blocking(move || proxy.disable(prompt)).await {
+            Ok(result) => result,
+            Err(error) => Err(crate::runtime::RuntimeError::Proxy(format!(
+                "撤销系统代理任务失败：{error}"
+            ))),
+        }
+    }
+
+    /// 启动后的代理恢复（管理员授权重试）可能仍在后台写系统代理：
+    /// 用户主动连接/断开/修复前先等它 settle（恢复线程自己有 30+120 秒上限）。
+    /// 超时只记 warn 后继续，不阻断用户动作。
+    async fn wait_if_startup_recovery(&self) {
+        if !self
+            .proxy
+            .wait_startup_recovery_settled(crate::proxy::STARTUP_RECOVERY_WAIT_CAP)
+            .await
+        {
+            log::warn!("等待启动代理恢复结束超时（180 秒），继续执行用户动作");
+        }
     }
 
     /// 代理设置失败后的回滚（架构裁决 A1）：撤代理 → 取锁 → 按实例身份判定 → 停。
@@ -9765,7 +9823,7 @@ impl WiredServices {
     /// **不递增代数**：这是本次启动自己的收尾，不是新的意图。在这里递增会让
     /// 并发另一次启动的「记代」提前过期，导致它误判被取代并收掉自己的新连接。
     async fn rollback_proxy_after_enable_failure(&self, ours: Option<u32>, context: StartContext) {
-        if let Err(error) = self.proxy.disable() {
+        if let Err(error) = self.disable_proxy_blocking(Prompt::Ask).await {
             log::warn!("回滚系统代理失败：{error}");
         }
         // 重建的回滚本来就在锁内；用户的启动在锁外，这里自己取。
@@ -9924,6 +9982,8 @@ impl WiredServices {
     /// 停旧连接、记代数；拉起因配置渲染与 TUN `start` 最长 90 秒，放在锁外；
     /// 拉起返回后重新取锁比对代数，被取代时只收掉**本次**拉起的实例。
     async fn connect_inner(&self, config: &configs::Config) -> anyhow::Result<Value> {
+        // 启动恢复可能还在后台等授权：先等它结束，再决定与启动运行时。
+        self.wait_if_startup_recovery().await;
         let (epoch, old_stopped) = {
             let _ops = self.lock_runtime_ops().await?;
             match self.decide_connection(config).await? {
@@ -10461,7 +10521,7 @@ impl WiredServices {
             return self.runtime_stop_inner(false).await.map(|_| ());
         }
         let connected = self.connected_config_id().await;
-        self.restore_system_proxy()?;
+        self.restore_system_proxy_blocking(Prompt::Ask).await?;
         self.manager.set_system_proxy_enabled(false).await;
         // 代数的递增点只在这里和 `runtime_stop_inner` 各一处：TUN 分支已经走 stop_inner。
         self.bump_runtime_epoch();
@@ -10481,6 +10541,8 @@ impl WiredServices {
         exclude_node_ids: &[String],
         context: StartContext,
     ) -> anyhow::Result<Value> {
+        // 重建等路径会直接走这里（不经 `connect_inner`）：同样要先等启动恢复结束。
+        self.wait_if_startup_recovery().await;
         log::info!(
             "连接开始 config={} mode={} routing={}",
             config.id,
@@ -11009,7 +11071,7 @@ impl WiredServices {
 
         // TUN 不设系统代理：接管靠路由表（`docs/design/config-connection/design.md`「运行时状态机」第 4 步）。
         // 之前若在 proxy 模式，这里要把残留的系统代理撤掉，否则两层同时生效。
-        self.restore_system_proxy()?;
+        self.restore_system_proxy_blocking(Prompt::Ask).await?;
         self.manager.set_system_proxy_enabled(false).await;
 
         log::debug!("连接 TUN 配置已生成");
@@ -11188,7 +11250,7 @@ impl WiredServices {
                 | crate::runtime::RuntimeState::Starting
                 | crate::runtime::RuntimeState::Restarting
         ) {
-            self.restore_system_proxy()?;
+            self.restore_system_proxy_blocking(Prompt::Ask).await?;
             self.manager.set_system_proxy_enabled(false).await;
         }
 
@@ -11207,7 +11269,7 @@ impl WiredServices {
                 } else {
                     svc_error(error.code(), error)
                 };
-                let error = self.abort_connection(error);
+                let error = self.abort_connection(error).await;
                 return Err(self.attach_runtime_log_tail(error, &installed.version));
             }
         };
@@ -11219,18 +11281,22 @@ impl WiredServices {
         );
         if let Err(error) = require_running_state(started.state) {
             log::error!("连接 运行时状态不是 running：{error}");
-            let error = self.abort_connection(error);
+            let error = self.abort_connection(error).await;
             return Err(self.attach_runtime_log_tail(error, &installed.version));
         }
 
-        if let Err(error) = self.proxy.enable(mixed_port) {
+        if let Err(error) = self.enable_proxy_blocking(mixed_port, Prompt::Ask).await {
             log::error!("连接 设置系统代理失败 port={mixed_port}：{error}");
             self.rollback_proxy_after_enable_failure(started.pid, context)
                 .await;
+            let mut details = json!({ "reason": "proxy_apply_failed" });
+            if let Some(admin) = crate::proxy::admin_outcome(&error) {
+                details["admin"] = json!(admin);
+            }
             return Err(svc_error_with_details(
                 "PRECONDITION_FAILED",
                 format!("设置系统代理失败：{error}"),
-                json!({ "reason": "proxy_apply_failed" }),
+                details,
             ));
         }
         log::info!("连接 系统代理已设置 127.0.0.1:{mixed_port}");
@@ -11256,6 +11322,7 @@ impl WiredServices {
         if port.is_some() {
             return Err(svc_error("INVALID_ARGUMENT", "restore_direct 不接受 port"));
         }
+        self.wait_if_startup_recovery().await;
         let applied = self.proxy.applied_endpoint().ok().flatten();
         // 关代理、停运行时、删明文配置是一整段会改运行时的操作：进锁并推进代数。
         let verified = {
@@ -11270,7 +11337,7 @@ impl WiredServices {
             } else {
                 self.bump_runtime_epoch();
             }
-            let mut verified = self.proxy.disable().is_ok();
+            let mut verified = self.disable_proxy_blocking(Prompt::Ask).await.is_ok();
             if let Some(endpoint) = applied {
                 verified = verified
                     && self
@@ -11365,6 +11432,8 @@ impl WiredServices {
     /// 顶层 `ok` 要求八步全过；`verified` 只反映最后一步的复检——
     /// 「跑完了」不等于「恢复好了」，两者不能混。
     async fn force_reset_network(&self) -> anyhow::Result<Value> {
+        // 启动恢复可能还在后台等授权：先等它结束，避免重置与恢复并发改系统代理。
+        self.wait_if_startup_recovery().await;
         // 总预算 15 秒：前端在 18 秒左右解锁关闭按钮，后端必须到点就返回。
         // 每一步各自有界；到点的步骤在 `steps` 里如实标红，不伪造成成功。
         let deadline = tokio::time::Instant::now() + RESET_TOTAL_BUDGET;
@@ -12054,6 +12123,7 @@ impl WiredServices {
                 "set_proxy 需要 port（reason=port_required）",
             ));
         };
+        self.wait_if_startup_recovery().await;
         let Some(plan) = self.manager.current_plan().await else {
             return Err(svc_error(
                 "INVALID_ARGUMENT",
@@ -12072,11 +12142,15 @@ impl WiredServices {
                 "端口不属于当前运行时（reason=port_not_owned）",
             ));
         }
-        if let Err(error) = self.proxy.enable(port) {
+        if let Err(error) = self.enable_proxy_blocking(port, Prompt::Ask).await {
+            let mut details = json!({ "reason": "proxy_apply_failed" });
+            if let Some(admin) = crate::proxy::admin_outcome(&error) {
+                details["admin"] = json!(admin);
+            }
             return Err(svc_error_with_details(
                 "PRECONDITION_FAILED",
                 format!("设置系统代理失败：{error}"),
-                json!({ "reason": "proxy_apply_failed" }),
+                details,
             ));
         }
         self.manager.set_system_proxy_enabled(true).await;
@@ -12096,8 +12170,9 @@ impl WiredServices {
         if port.is_some() {
             return Err(svc_error("INVALID_ARGUMENT", "clear_proxy 不接受 port"));
         }
+        self.wait_if_startup_recovery().await;
         let applied = self.proxy.applied_endpoint().ok().flatten();
-        let mut verified = self.proxy.disable().is_ok();
+        let mut verified = self.disable_proxy_blocking(Prompt::Ask).await.is_ok();
         if let Some(endpoint) = applied {
             verified = verified
                 && self
@@ -12118,7 +12193,7 @@ impl WiredServices {
     /// 启动时的崩溃恢复：有残留代理备份就恢复并清掉。
     pub fn recover_after_crash(&self) -> anyhow::Result<RecoveryOutcome> {
         self.proxy
-            .recover_stale()
+            .recover_stale(Prompt::Ask)
             .map_err(|e| svc_error("INTERNAL", e))
     }
 }
@@ -16863,7 +16938,7 @@ mod config_service_tests {
 mod main_flow_tests {
     use super::*;
     use crate::proxy::backup::MemoryBackupStore;
-    use crate::proxy::PlatformProxy;
+    use crate::proxy::{ApplyAttempt, PlatformProxy};
     use crate::runtime::{RuntimeConfig, RuntimeManager, RuntimeResult, RuntimeState};
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
@@ -16912,12 +16987,15 @@ mod main_flow_tests {
             Ok(json!({ "services": [] }))
         }
 
-        fn apply(&self, port: u16) -> RuntimeResult<()> {
+        fn apply(&self, port: u16, _prompt: Prompt) -> ApplyAttempt {
             self.calls.lock().unwrap().applied.push(port);
-            Ok(())
+            ApplyAttempt {
+                written: 1,
+                result: Ok(()),
+            }
         }
 
-        fn restore(&self, _payload: &Value) -> RuntimeResult<()> {
+        fn restore(&self, _payload: &Value, _prompt: Prompt) -> RuntimeResult<()> {
             self.calls.lock().unwrap().restored += 1;
             Ok(())
         }
@@ -16925,6 +17003,100 @@ mod main_flow_tests {
         fn current(&self) -> RuntimeResult<Option<String>> {
             Ok(None)
         }
+    }
+
+    // ---------- 还原被管理员授权拒绝的后端 ----------
+
+    struct AdminDeniedProxy {
+        detail: &'static str,
+    }
+
+    impl PlatformProxy for AdminDeniedProxy {
+        fn platform(&self) -> &'static str {
+            "admin-denied-test"
+        }
+
+        fn capture(&self) -> RuntimeResult<Value> {
+            Ok(json!({}))
+        }
+
+        fn apply(&self, _port: u16, _prompt: Prompt) -> ApplyAttempt {
+            ApplyAttempt {
+                written: 1,
+                result: Ok(()),
+            }
+        }
+
+        fn restore(&self, _payload: &Value, _prompt: Prompt) -> RuntimeResult<()> {
+            Err(crate::runtime::RuntimeError::Proxy(self.detail.to_string()))
+        }
+
+        fn current(&self) -> RuntimeResult<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    /// 造一次还原失败，返回错误 details。`expected` 同时钉住测试串与生产文案一致。
+    #[cfg(target_os = "macos")]
+    fn restore_failure_details(detail: &'static str, expected: &'static str) -> Value {
+        assert_eq!(
+            crate::proxy::admin_outcome(&crate::runtime::RuntimeError::Proxy(detail.into())),
+            Some(expected),
+            "测试串必须与生产侧生成的授权错误完全一致"
+        );
+        let backend: &'static dyn PlatformProxy = Box::leak(Box::new(AdminDeniedProxy { detail }));
+        let proxy = crate::proxy::ProxyController::with_backend(
+            Box::new(MemoryBackupStore::new()),
+            backend,
+        );
+        // 有备份才会走 restore。
+        proxy.enable(2080, Prompt::Ask).unwrap();
+        let error = restore_system_proxy_with(&proxy, Prompt::Ask).unwrap_err();
+        error
+            .downcast_ref::<ServiceError>()
+            .expect("还原失败应当是 ServiceError")
+            .details
+            .clone()
+            .expect("应当带 details")
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_cancelled_restore_reports_admin_cancelled() {
+        let details =
+            restore_failure_details("没有获得管理员授权，网络设置没有修改", "cancelled");
+        assert_eq!(details["reason"], "proxy_restore_failed");
+        assert_eq!(details["admin"], "cancelled");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_timed_out_restore_reports_admin_timeout() {
+        let details =
+            restore_failure_details("等待管理员授权超时，网络设置没有修改", "timeout");
+        assert_eq!(details["reason"], "proxy_restore_failed");
+        assert_eq!(details["admin"], "timeout");
+    }
+
+    #[tokio::test]
+    async fn user_actions_wait_for_a_pending_startup_recovery() {
+        let h = harness();
+        let guard = h.services.proxy.begin_startup_recovery();
+
+        let blocked = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            h.services.wait_if_startup_recovery(),
+        )
+        .await;
+        assert!(blocked.is_err(), "恢复挂起时用户动作必须等待");
+
+        drop(guard);
+        let allowed = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            h.services.wait_if_startup_recovery(),
+        )
+        .await;
+        assert!(allowed.is_ok(), "恢复 settle 后用户动作必须放行");
     }
 
     // ---------- 假运行时 ----------

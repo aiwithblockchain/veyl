@@ -1,5 +1,5 @@
 use super::macos_wire;
-use super::PlatformProxy;
+use super::{ApplyAttempt, PlatformProxy, Prompt};
 use crate::runtime::{RuntimeError, RuntimeResult};
 
 pub struct MacProxy;
@@ -13,12 +13,17 @@ impl PlatformProxy for MacProxy {
         macos_wire::capture().map_err(RuntimeError::Proxy)
     }
 
-    fn apply(&self, port: u16) -> RuntimeResult<()> {
-        macos_wire::apply(port).map_err(RuntimeError::Proxy)
+    fn apply(&self, port: u16, prompt: Prompt) -> ApplyAttempt {
+        // Ask：用户主动连接时，写系统代理被「需要管理员」拒绝就弹 macOS 授权框。
+        let outcome = macos_wire::apply(port, prompt);
+        ApplyAttempt {
+            written: outcome.written,
+            result: outcome.result.map_err(RuntimeError::Proxy),
+        }
     }
 
-    fn restore(&self, payload: &serde_json::Value) -> RuntimeResult<()> {
-        macos_wire::restore(payload).map_err(RuntimeError::Proxy)
+    fn restore(&self, payload: &serde_json::Value, prompt: Prompt) -> RuntimeResult<()> {
+        macos_wire::restore(payload, prompt).map_err(RuntimeError::Proxy)
     }
 
     fn current(&self) -> RuntimeResult<Option<String>> {

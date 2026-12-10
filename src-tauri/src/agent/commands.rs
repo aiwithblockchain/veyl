@@ -386,8 +386,17 @@ pub async fn app_language_set(language: Option<Value>) -> Result<Value, Value> {
 ///
 /// 恢复发生在 Host `setup` 阶段、webview 注册监听之前，所以用一次性读取而不是事件。
 /// 同一进程内重复调用返回同一个值，不清除、不需要 ack。
+///
+/// 计划了管理员授权重试时，恢复结果由后台线程在窗口起来后发布：读之前先等闸门，
+/// 上限比「等窗口 30s + 授权 120s」略宽；超时就返回当前已存值，不让前端挂死。
 #[tauri::command]
 pub async fn proxy_recovery_report(state: State<'_, Arc<AppState>>) -> Result<Value, Value> {
+    if !state
+        .wait_startup_recovery_settled(crate::proxy::STARTUP_RECOVERY_WAIT_CAP)
+        .await
+    {
+        log::warn!("读取代理恢复结果前等待启动恢复超时，返回当前已存值");
+    }
     Ok(json!({ "recovery": state.proxy_recovery() }))
 }
 

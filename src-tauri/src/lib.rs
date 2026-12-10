@@ -121,11 +121,15 @@ pub fn run() {
 
     // 运行时进入 Failed（重启失败、重试耗尽）时撤销系统代理。
     // 运行时不直接持有代理：分层靠这个钩子，由宿主接线。disable 是幂等的。
+    // 还原可能要管理员授权（最长 120 秒），放到独立线程里，不能堵住运行时任务。
     let failure_proxy = Arc::clone(&proxy);
     manager.set_terminal_failure_hook(Arc::new(move || {
-        if let Err(error) = failure_proxy.disable() {
-            log::warn!("运行时失败后解除系统代理失败：{error}");
-        }
+        let proxy = Arc::clone(&failure_proxy);
+        std::thread::spawn(move || {
+            if let Err(error) = proxy.disable(crate::proxy::Prompt::Ask) {
+                log::warn!("运行时失败后解除系统代理失败：{error}");
+            }
+        });
     }));
 
     // 异常退出后的恢复动作不能在这里做：第二实例会先跑完这些步骤才被单实例插件发现，
@@ -179,6 +183,8 @@ pub fn run() {
         }
     }
     let state = Arc::new(agent::AppState::new(services));
+    // 启动恢复闸门与命令面共用同一个代理控制器；lib 与 services 已共享这个 Arc。
+    state.attach_recovery_gate(Arc::clone(&recovery_parts.proxy));
     let setup_state = Arc::clone(&state);
     // 工具路径没有 AppState 句柄，热更新凭据靠这个弱引用。
     agent::install_app_state(&state);
@@ -267,7 +273,11 @@ pub fn run() {
             // 恢复动作只能放在这里：第二实例在插件 setup 就退出了，
             // 不会撤掉第一实例的代理、杀它的 sing-box、删它的配置。
             // 顺序（设计 §4.1）：拿锁 → 读看门狗报告 → 租约优先 / 表兜底。
-            let recovery_report = match recovery_parts.proxy.recover_on_startup() {
+            // setup 跑在主线程：先用 Never 快速试，绝不能在窗口出来前卡在授权框上。
+            let recovery_report = match recovery_parts
+                .proxy
+                .recover_on_startup(crate::proxy::Prompt::Never)
+            {
                 Ok(report) => report,
                 Err(error) => {
                     log::error!("系统代理恢复失败：{error}");
@@ -282,7 +292,98 @@ pub fn run() {
                     report.current
                 );
             }
-            setup_state.set_proxy_recovery(recovery_report);
+            // 失败原因若是管理员拒绝，等窗口起来后由后台线程用 Ask 再试一次。
+            let retry_with_admin = recovery_report
+                .as_ref()
+                .is_some_and(crate::proxy::recovery_needs_admin_retry);
+
+            if retry_with_admin {
+                // 最终结果由后台线程发布：先挂闸门，前端读恢复结果会等到最终值。
+                // 守卫在 Drop 时 settle，线程的任何提前 return / panic 都不会锁住读侧。
+                let recovery_guard = recovery_parts.proxy.begin_startup_recovery();
+                let retry_proxy = Arc::clone(&recovery_parts.proxy);
+                let retry_manager = Arc::clone(&recovery_parts.manager);
+                let retry_state = Arc::clone(&setup_state);
+                let retry_app = app.handle().clone();
+                std::thread::spawn(move || {
+                    let _guard = recovery_guard;
+
+                    // 等主窗口真正显示出来再弹框；最多等 30 秒。
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    let mut window_shown = false;
+                    loop {
+                        let shown = retry_app
+                            .get_webview_window("main")
+                            .and_then(|window| window.is_visible().ok())
+                            .unwrap_or(false);
+                        if shown {
+                            window_shown = true;
+                            break;
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            log::warn!("启动代理恢复：主窗口未显示，放弃管理员授权重试");
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+
+                    // 用户可能已经手动连上：只在运行时仍闲置时补这一次恢复，
+                    // 否则会把新连接的系统代理还原掉。
+                    let runtime_idle = window_shown
+                        && matches!(
+                            tauri::async_runtime::block_on(retry_manager.status()).state,
+                            crate::runtime::RuntimeState::Idle
+                        );
+                    let retry_outcome = if !window_shown {
+                        crate::proxy::RecoveryRetryOutcome::WindowMissing
+                    } else if runtime_idle {
+                        crate::proxy::RecoveryRetryOutcome::Retried
+                    } else {
+                        log::info!("启动代理恢复：运行时已不空闲，跳过管理员授权重试");
+                        crate::proxy::RecoveryRetryOutcome::RuntimeBusy
+                    };
+
+                    let retry_report = if runtime_idle {
+                        match retry_proxy.recover_on_startup(crate::proxy::Prompt::Ask) {
+                            Ok(Some(report)) => {
+                                log::warn!(
+                                    "系统代理恢复（管理员授权重试）：{:?} · 端点 {} · 当前 {:?}",
+                                    report.status,
+                                    report.endpoint,
+                                    report.current
+                                );
+                                Some(report)
+                            }
+                            Ok(None) => {
+                                log::info!(
+                                    "启动代理恢复：管理员授权重试时已没有需要恢复的代理，保持最初结果"
+                                );
+                                None
+                            }
+                            Err(error) => {
+                                log::error!(
+                                    "系统代理恢复（管理员授权重试）失败，保持最初结果：{error}"
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+
+                    // 没拿到重试结果（窗口没起来 / 重试本身没产出）时沿用最初的
+                    // Never 结果；运行时已非空闲说明用户已连上，此时发布 None。
+                    let published = crate::proxy::startup_recovery_publication(
+                        retry_outcome,
+                        retry_report,
+                        recovery_report,
+                    );
+                    retry_state.set_proxy_recovery(published);
+                });
+            } else {
+                setup_state.set_proxy_recovery(recovery_report);
+            }
 
             match tauri::async_runtime::block_on(recovery_parts.manager.reclaim_stale()) {
                 Ok(Some(pid)) => log::warn!("启动时回收了遗留的 sing-box pid={pid}"),
