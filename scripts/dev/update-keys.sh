@@ -13,7 +13,7 @@
 #
 # 生成的 envelope 可放到测试服务器上，或用 `python3 -m http.server` 配合
 # 修改过的 MANIFEST_URL 做联调——正式构建的地址固定为
-# https://updates.veyl.app/runtime/manifest-v1.json。
+# https://veyl-api.dessage.org/runtime/manifest-v1.json。
 
 set -euo pipefail
 
@@ -38,7 +38,7 @@ case "${1:-}" in
     chmod 600 "$KEY"
     PUB_HEX="$(openssl pkey -in "$KEY" -pubout -outform DER 2>/dev/null | tail -c 32 | od -An -tx1 | tr -d ' \n')"
     printf '私钥：%s（0600）\n' "$KEY"
-    printf '构建时设置：\n  export VEYL_UPDATE_PUBKEYS="%s:%s"\n' "$KEY_ID" "$PUB_HEX"
+    printf '构建时设置：\n  export VEYL_UPDATE_PUBKEYS="%s=%s"\n' "$KEY_ID" "$PUB_HEX"
     ;;
   sign)
     PAYLOAD="${2:-}"

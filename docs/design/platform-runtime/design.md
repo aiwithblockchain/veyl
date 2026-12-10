@@ -216,8 +216,9 @@
 
 ## 7. 运行时升级
 
-- 清单 `https://updates.veyl.app/runtime/manifest-v1.json`；只允许 HTTPS、固定主机、最多 3 次跳转、
-  禁止 userinfo；响应上限 64 KiB。
+- 清单 `https://veyl-api.dessage.org/runtime/manifest-v1.json`；只允许 HTTPS、固定主机、最多 3 次跳转、
+  禁止 userinfo；传输响应上限 64 KiB。存储走 Worker secret，单条上限 5 KB（变量与密钥同计），
+  清单信封必须控制在 5 KB 以内；更长清单改用 KV/R2，不要放宽这个上限。
 - 信封 `{ payload, sig, key_id }`；Ed25519 验 base64 解码后的原始字节；公钥编译进二进制。
 - 校验 schema、`generated_at`（30 天内）、`min_app_version`；下载后先比清单 sha256，
   再验平台签名（更新源产物必须由我们重签）。

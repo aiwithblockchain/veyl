@@ -32,8 +32,8 @@ use super::manifest::ArchiveFormat;
 use super::signature;
 
 /// 清单地址固定，不接受调用方传入。
-pub const MANIFEST_URL: &str = "https://updates.veyl.app/runtime/manifest-v1.json";
-const MANIFEST_HOST: &str = "updates.veyl.app";
+pub const MANIFEST_URL: &str = "https://veyl-api.dessage.org/runtime/manifest-v1.json";
+const MANIFEST_HOST: &str = "veyl-api.dessage.org";
 const MANIFEST_SCHEMA: u32 = 1;
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 3;
@@ -1260,7 +1260,7 @@ mod tests {
         let (envelope, public) = sign_payload(&manifest_json(
             &Utc::now().to_rfc3339(),
             "0.0.0",
-            "https://updates.veyl.app/x.tar.gz",
+            "https://cdn.example.test/x.tar.gz",
         ));
         let verified = verify_envelope(&envelope, &keys(&format!("test={public}"))).unwrap();
         assert_eq!(verified.manifest.releases[0].version, "1.15.0");
@@ -1271,7 +1271,7 @@ mod tests {
         let (envelope, public) = sign_payload(&manifest_json(
             &Utc::now().to_rfc3339(),
             "0.0.0",
-            "https://updates.veyl.app/x.tar.gz",
+            "https://cdn.example.test/x.tar.gz",
         ));
         // 改 payload（base64）里的一个字符，签名就对不上。
         let mut value: serde_json::Value = serde_json::from_slice(&envelope).unwrap();
@@ -1293,7 +1293,7 @@ mod tests {
         let (envelope, public) = sign_payload(&manifest_json(
             &Utc::now().to_rfc3339(),
             "0.0.0",
-            "https://updates.veyl.app/x.tar.gz",
+            "https://cdn.example.test/x.tar.gz",
         ));
         let error = verify_envelope(&envelope, &keys(&format!("other={public}"))).err().unwrap();
         assert_eq!(error.code, "SOURCE_UNAVAILABLE");
@@ -1305,7 +1305,7 @@ mod tests {
         let (envelope, public) = sign_payload(&manifest_json(
             &old,
             "0.0.0",
-            "https://updates.veyl.app/x.tar.gz",
+            "https://cdn.example.test/x.tar.gz",
         ));
         let error = verify_envelope(&envelope, &keys(&format!("test={public}")))
             .err()
@@ -1318,7 +1318,7 @@ mod tests {
         let (envelope, public) = sign_payload(&manifest_json(
             &Utc::now().to_rfc3339(),
             "99.0.0",
-            "https://updates.veyl.app/x.tar.gz",
+            "https://cdn.example.test/x.tar.gz",
         ));
         let error = verify_envelope(&envelope, &keys(&format!("test={public}")))
             .err()
@@ -1331,16 +1331,23 @@ mod tests {
         let (envelope, public) = sign_payload(&manifest_json(
             &Utc::now().to_rfc3339(),
             "0.0.0",
-            "http://updates.veyl.app/x.tar.gz",
+            "http://cdn.example.test/x.tar.gz",
         ));
         assert!(verify_envelope(&envelope, &keys(&format!("test={public}"))).is_err());
     }
 
     #[test]
     fn urls_with_credentials_are_rejected() {
-        assert!(checked_url("https://user:pass@updates.veyl.app/x").is_err());
-        assert!(checked_url("http://updates.veyl.app/x").is_err());
-        assert!(checked_url("https://updates.veyl.app/x").is_ok());
+        assert!(checked_url("https://user:pass@cdn.example.test/x").is_err());
+        assert!(checked_url("http://cdn.example.test/x").is_err());
+        assert!(checked_url("https://cdn.example.test/x").is_ok());
+    }
+
+    /// 清单地址与固定主机是两个手写常量：改一个漏另一个会让跳转策略失效。
+    #[test]
+    fn the_manifest_url_matches_the_pinned_host() {
+        let url = checked_url(MANIFEST_URL).expect("清单地址必须是合法 HTTPS");
+        assert_eq!(url.host_str(), Some(MANIFEST_HOST));
     }
 
     fn release(version: &str) -> UpdateRelease {
@@ -1348,7 +1355,7 @@ mod tests {
             version: version.into(),
             platform: host_platform().into(),
             arch: host_arch().into(),
-            url: format!("https://updates.veyl.app/{version}.tar.gz"),
+            url: format!("https://cdn.example.test/{version}.tar.gz"),
             sha256: "0".repeat(64),
             size: Some(1),
             format: Some("tar.gz".into()),
@@ -1509,7 +1516,7 @@ mod tests {
                 "version": version,
                 "platform": host_platform(),
                 "arch": host_arch(),
-                "url": "https://updates.veyl.app/x.tar.gz",
+                "url": "https://cdn.example.test/x.tar.gz",
                 "sha256": "0".repeat(64),
                 "size": 1024,
                 "yanked": yanked
@@ -1675,7 +1682,7 @@ mod tests {
             "version": "1.15.0",
             "platform": "macos",
             "arch": "aarch64",
-            "url": "https://updates.veyl.app/runtime/x.tar.gz",
+            "url": "https://cdn.example.test/runtime/x.tar.gz",
             "sha256": "aa"
         });
         let release: UpdateRelease = serde_json::from_value(base.clone()).unwrap();
@@ -1701,7 +1708,7 @@ mod tests {
             version: "1.15.0".into(),
             platform: "macos".into(),
             arch: "aarch64".into(),
-            url: "https://updates.veyl.app/runtime/x.tar.gz".into(),
+            url: "https://cdn.example.test/runtime/x.tar.gz".into(),
             sha256: "bb".into(),
             size: None,
             format: None,

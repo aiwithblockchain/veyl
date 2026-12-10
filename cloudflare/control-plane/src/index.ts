@@ -14,6 +14,7 @@ import { handleRules } from "./rules";
 import { handleSeed } from "./seed";
 import { handleUpdate } from "./update";
 import { download } from "./download";
+import { serveRuntimeManifest } from "./runtime_manifest";
 import { handleStripeWebhook } from "./webhooks/stripe";
 import { retrieveCheckoutSession } from "./payments/stripe";
 
@@ -68,6 +69,8 @@ export interface Env {
   REFERRAL_MONTHLY_BUDGET_CENTS?: string;
   /** 官网站点地址：问题墙帖子链接与允许的跨域来源。 */
   PUBLIC_SITE_URL?: string;
+  /** 运行时升级清单的签名信封（JSON 字符串），由发布流程写入 secret。 */
+  RUNTIME_MANIFEST?: string;
   /** 问题墙提交开关：normal | closed（close 只影响提交，公开读取不受影响）。 */
   ISSUE_SUBMIT_MODE?: string;
 }
@@ -383,6 +386,12 @@ export async function route(request: Request, env: Env, ctx?: ExecutionContext):
       version: VERSION,
       now: new Date().toISOString(),
     });
+  }
+
+  // 运行时升级清单：地址固定为 /runtime/manifest-v1.json，客户端校验签名后才使用。
+  // 信封由发布流程注入 secret，不随代码提交；未发布时 404。
+  if (url.pathname === "/runtime/manifest-v1.json") {
+    return serveRuntimeManifest(request, env);
   }
 
   // 下载端点：/dl/veyl/<tag>/<asset> → GitHub Release 资产，经 Worker 取回，
