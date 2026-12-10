@@ -45,7 +45,8 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(surface).toContain("border: 1px solid var(--line-strong)");
     expect(surface).toContain("border-radius: var(--r-md)");
     expect(surface).toContain("background: var(--card)");
-    expect(surface).toContain("padding: 28px");
+    // 页脚（归属句）下方的内边距收到 16，与它上方分割线下的 padding-top 同值。
+    expect(surface).toContain("padding: 28px 28px 16px");
     // 容器查询必须量卡片的内容盒：挂在外层会被卡片内边距骗宽，两栏换排点就偏了。
     expect(surface).toContain("container-type: inline-size");
     expect(rule(".mobile-export__inner")).not.toContain("container-type");
