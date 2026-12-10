@@ -2,6 +2,8 @@
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "veyl-control-plane",
 	"main": "src/index.ts",
+	// API 自定义域：客户端与站点直接访问，不再经 Pages 转发。
+	"routes": [{ "pattern": "veyl-api.dessage.org", "custom_domain": true }],
 	"compatibility_date": "2026-11-01",
 	// 回调样本捕获开关：生产包注入 "0"，dev 包注入 "1"。
 	"define": {
@@ -34,6 +36,8 @@
 	"triggers": {
 		"crons": ["17 * * * *"]
 	},
+	// 邮箱验证码：Cloudflare Email Sending（域已在 Email Service 开通）。
+	"send_email": [{ "name": "EMAIL" }],
 	// 默认环境 = 生产。部署：npm run deploy
 	"vars": {
 		"ENVIRONMENT": "production",
@@ -41,6 +45,8 @@
 		"PUBLIC_SITE_URL": "https://veyl.dessage.org",
 		// 写进 cloud-init 的回传地址；必须与部署后的实际地址一致。
 		"ENROLL_BASE_URL": "https://veyl.dessage.org",
+		// 验证码发件地址：必须落在已开通 Email Sending 的域上。
+		"EMAIL_FROM": "no-reply@dessage.org",
 		// 生产使用独立的凭据签名密钥（dev 是 cp-2026-11），公钥内置在客户端。
 		"CREDENTIAL_KEY_ID": "cp-2026-12",
 		// UI 快捷充值档（USD 分）：仅快捷按钮，不是支付白名单。$6 / $10 / $25 / $50 / $100。
@@ -83,20 +89,24 @@
 	//   未设时 enroll 不下发该字段，agent 只接受业务票）
 	// - MOBILE_TOKEN_ENC_KEY（手机导出令牌加密）
 	// - STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET（唯一一对；prod 用 live，dev 用 test，不混用）
-	// - RESEND_API_KEY / RESEND_FROM_EMAIL（邮箱验证码）
+	// - RESEND_API_KEY / RESEND_FROM_EMAIL（可选：Cloudflare 发信确定性失败时的兜底；稳定后可删）
 	"env": {
 		// 开发 / 联调环境。部署：npm run deploy:dev
 		"dev": {
 			"name": "veyl-control-plane-dev",
+			"routes": [{ "pattern": "veyl-dev-api.dessage.org", "custom_domain": true }],
 			"define": {
 				"__WEBHOOK_SAMPLE__": "\"1\""
 			},
+			// 与生产共用同一发信域；额度也共用。
+			"send_email": [{ "name": "EMAIL" }],
 			// 继承顶层的 cron：每小时第 17 分会用 dev D1 里的真实订单跑续费 / 停机销毁，
 			// 这是有意保留的——不然 dev 没法测计费。
 			"vars": {
 				"ENVIRONMENT": "dev",
 				"PUBLIC_SITE_URL": "https://veyl-dev.dessage.org",
 				"ENROLL_BASE_URL": "https://veyl-dev.dessage.org",
+				"EMAIL_FROM": "no-reply@dessage.org",
 				"CREDENTIAL_KEY_ID": "cp-2026-11",
 				// UI 快捷充值档（USD 分）：仅快捷按钮，不是支付白名单。$6 / $10 / $25 / $50 / $100。
 				"TOPUP_DENOMINATIONS_CENTS": "[600,1000,2500,5000,10000]",

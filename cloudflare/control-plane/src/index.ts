@@ -1,5 +1,6 @@
 import { handleAuth } from "./auth";
 import { handleEmailAuth } from "./auth_email";
+import type { EmailBinding } from "./lib/email";
 import { monthlyUsdFromDaily, planDailyPriceCents } from "./lib/config";
 import { runBilling } from "./billing";
 import { handleOrders } from "./orders";
@@ -12,6 +13,7 @@ import { handleIssues, siteBase } from "./issues";
 import { handleRules } from "./rules";
 import { handleSeed } from "./seed";
 import { handleUpdate } from "./update";
+import { download } from "./download";
 import { handleStripeWebhook } from "./webhooks/stripe";
 import { retrieveCheckoutSession } from "./payments/stripe";
 
@@ -41,6 +43,11 @@ export interface Env {
   /** 统一根证书与私钥（PEM）：agent 的叶证书由控制面签发。 */
   ROOT_CA_CERT_PEM?: string;
   ROOT_CA_KEY_PEM?: string;
+  /** 验证码发信：Cloudflare Email Sending binding 与发件地址。 */
+  EMAIL?: EmailBinding;
+  EMAIL_FROM?: string;
+  /** cloudflare（默认）| resend（回滚用）；Resend 凭据仅作确定性失败兜底。 */
+  EMAIL_PROVIDER?: string;
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
   STRIPE_SECRET_KEY?: string;
@@ -376,6 +383,12 @@ export async function route(request: Request, env: Env, ctx?: ExecutionContext):
       version: VERSION,
       now: new Date().toISOString(),
     });
+  }
+
+  // 下载端点：/dl/veyl/<tag>/<asset> → GitHub Release 资产，经 Worker 取回，
+  // 客户端无需访问 github.com。原先由 Pages Function 承接，迁到 API 主机后在这里处理。
+  if (url.pathname.startsWith("/dl/")) {
+    return download(request);
   }
 
   // 支付回跳页：只做展示，不写库；入账以 webhook 为准。异步方式回跳时可能仍在处理中，
