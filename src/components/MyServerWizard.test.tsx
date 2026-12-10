@@ -719,6 +719,9 @@ describe("档位按地区过滤", () => {
     );
     expect(planCard(/1 核 · 512 MB/).disabled).toBe(false);
     expect(planCard(/1 核 · 2 GB/).disabled).toBe(false);
+    // 月额度单位是 GiB（与账户弹层同一口径），别写回 GB。
+    expect(planCard(/1 核 · 1 GB/).textContent).toContain("每月 1000 GiB 出站");
+    expect(screen.queryByText(/GB 出站/)).toBeNull();
     // 只有地区这一条事实说明，档位区不再重复一句。
     expect(
       screen.getAllByText("只列出现在能开通的地区，可用地区会随时变化。"),

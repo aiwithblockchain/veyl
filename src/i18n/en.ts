@@ -1339,7 +1339,7 @@ export const en: Record<MessageKey, string> = {
   "wizard.planUnsupportedAria": "{plan}: not available in this region",
   "wizard.planUnsupported": "Not available in this region",
   "wizard.perDay": "Per day",
-  "wizard.traffic": "{gib} GB outbound per month",
+  "wizard.traffic": "{gib} GiB outbound per month",
   "wizard.unavailable": "Unavailable",
   "wizard.summaryAria": "Setup summary",
   "wizard.retryHint": "Click \"Create\" to try again.",

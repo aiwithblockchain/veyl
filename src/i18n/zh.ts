@@ -1259,7 +1259,7 @@ export const zh = {
   "wizard.planUnsupportedAria": "{plan}：该地区不提供这个档位",
   "wizard.planUnsupported": "该地区不提供这个档位",
   "wizard.perDay": "每天",
-  "wizard.traffic": "每月 {gib} GB 出站",
+  "wizard.traffic": "每月 {gib} GiB 出站",
   "wizard.unavailable": "不可用",
   "wizard.summaryAria": "创建摘要",
   "wizard.retryHint": "可以点「创建」再试一次。",
