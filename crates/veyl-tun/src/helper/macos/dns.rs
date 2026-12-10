@@ -661,15 +661,6 @@ fn ensure_no_dangling_loopback_within(deadline: Option<Instant>) -> Result<bool,
     Ok(true)
 }
 
-/// 连接期复核：系统主解析器里是否仍然有我们写进去的地址。
-///
-/// 连接期间换 Wi-Fi 或用户手动改 DNS 会把我们的键冲掉；靠它把
-/// `dns.applied` 纠正回 false，界面才会显示降级。
-pub(super) fn target_still_applied(target: &str) -> Result<bool, String> {
-    let service = primary_service()?;
-    let (_, servers, _) = read_service_dns(&service)?;
-    Ok(readback_confirms(&servers, target))
-}
 
 /// 连接期复核（整组）：一次回读主服务，判断是否仍含**全部**我们写入的地址。
 ///
