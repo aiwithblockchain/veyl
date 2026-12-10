@@ -354,6 +354,16 @@ impl ConnectionManager {
         result
     }
 
+    /// 只恢复系统代理，不清孤儿内核。
+    ///
+    /// 退出被中止的兜底路径专用：此时 `runtime.stop()` 还没执行，内核仍活着；
+    /// `recover_proxy_on_startup` 里的 `cleanup_stale` 会把活内核杀掉，系统代理
+    /// 却还指着本机端口——流量全断，和提示文案「当前连接仍在运行」矛盾。
+    /// 冷启动路径继续用带 cleanup 的包装。
+    pub fn recover_proxy_only(&self, prompt: Prompt) -> Result<(), String> {
+        self.proxy.recover_on_startup(prompt)
+    }
+
     /// 启动恢复重试前确认：没有连接在飞，也没有已经建立的连接。
     pub fn startup_recovery_is_safe(&self) -> bool {
         if self.inflight_connections() > 0 {
@@ -363,6 +373,20 @@ impl ConnectionManager {
             self.inner.lock().unwrap().state,
             ConnectionState::Idle | ConnectionState::Failed { .. }
         )
+    }
+
+    /// 退出流程开始：启动恢复线程据此尽快收尾，不再等窗口、不再弹授权框。
+    pub fn note_proxy_shutdown(&self) {
+        self.proxy.note_shutdown();
+    }
+
+    /// 退出被中止（应用继续运行）：清掉标记，后台恢复线程重新可用。
+    pub fn clear_proxy_shutdown(&self) {
+        self.proxy.clear_shutdown();
+    }
+
+    pub fn proxy_shutdown_requested(&self) -> bool {
+        self.proxy.shutdown_requested()
     }
 
     /// 退出是否需要先撤系统代理（Proxy 模式，或 Proxy 内核还在跑）。
@@ -3968,6 +3992,7 @@ mod tests {
         alive: AtomicBool,
         clash: std::sync::Mutex<Option<(String, String)>>,
         start_result: std::sync::Mutex<Result<(), String>>,
+        cleanup_calls: AtomicUsize,
     }
 
     impl ProxyFakeRuntime {
@@ -3978,6 +4003,7 @@ mod tests {
                 alive: AtomicBool::new(false),
                 clash: std::sync::Mutex::new(None),
                 start_result: std::sync::Mutex::new(Ok(())),
+                cleanup_calls: AtomicUsize::new(0),
             })
         }
     }
@@ -4018,7 +4044,9 @@ mod tests {
             self.clash.lock().unwrap().clone()
         }
 
-        fn cleanup_stale(&self) {}
+        fn cleanup_stale(&self) {
+            self.cleanup_calls.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     struct RecordingProxy {
@@ -4207,6 +4235,31 @@ mod tests {
         let error = manager.disconnect().await.unwrap_err();
         assert_eq!(error.code, "PROXY_RESTORE_FAILED");
         assert!(runtime.is_alive(), "还原失败时内核必须继续跑，否则流量会断");
+    }
+
+    /// 退出被中止后的兜底恢复只许碰系统代理：内核还活着，cleanup_stale 会
+    /// 把它杀掉，系统代理却仍指向本机端口——流量全断。
+    #[tokio::test]
+    async fn the_cancelled_exit_fallback_does_not_clean_up_the_running_kernel() {
+        let clash = fake_clash(true);
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        // 还原一直失败：模拟用户在授权框上点了取消。
+        let (manager, runtime) = proxy_manager(&clash, events.clone(), dir.path(), false, true);
+        manager
+            .connect(&proxy_profile(), &raw_config())
+            .await
+            .unwrap();
+        assert!(manager.disconnect().await.is_err());
+
+        let _ = manager.recover_proxy_only(Prompt::Never);
+
+        assert!(runtime.is_alive(), "兜底恢复不能杀还活着的内核");
+        assert_eq!(
+            runtime.cleanup_calls.load(Ordering::SeqCst),
+            0,
+            "兜底恢复不走 cleanup_stale"
+        );
     }
 
     #[tokio::test]

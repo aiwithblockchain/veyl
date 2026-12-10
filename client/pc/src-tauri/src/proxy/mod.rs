@@ -25,6 +25,7 @@ pub mod windows;
 pub mod windows_wire;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -76,6 +77,25 @@ pub fn recovery_needs_admin_retry(error: &str) -> bool {
 #[cfg(not(target_os = "macos"))]
 pub fn recovery_needs_admin_retry(_error: &str) -> bool {
     false
+}
+
+/// 启动恢复线程每一轮的判定。退出意图优先于窗口状态：
+/// 用户已经开始退出，就不再等窗口、也不再弹授权框。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryGate {
+    KeepWaiting,
+    Retry,
+    Abandon,
+}
+
+pub fn startup_recovery_gate(window_shown: bool, shutdown_requested: bool) -> RecoveryGate {
+    if shutdown_requested {
+        RecoveryGate::Abandon
+    } else if window_shown {
+        RecoveryGate::Retry
+    } else {
+        RecoveryGate::KeepWaiting
+    }
 }
 
 /// 系统代理的读写接口。测试用假实现，生产用 [`MacProxy`]。
@@ -179,6 +199,8 @@ pub struct ProxyController {
     backend: Box<dyn ProxyBackend>,
     /// 持有 `proxy-lease.lock`：只要 App 活着，看门狗就抢不到它。
     held: Mutex<Option<FileLock>>,
+    /// 退出流程已经开始：启动恢复线程据此尽快收尾，不再等窗口、不再弹授权框。
+    shutdown_requested: AtomicBool,
 }
 
 impl ProxyController {
@@ -192,7 +214,22 @@ impl ProxyController {
             paths: LeasePaths::in_dir(data_dir),
             backend,
             held: Mutex::new(None),
+            shutdown_requested: AtomicBool::new(false),
         }
+    }
+
+    /// 退出流程开始：启动恢复线程据此尽快收尾，不再等窗口、不再弹授权框。
+    pub fn note_shutdown(&self) {
+        self.shutdown_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// 退出被中止（应用继续运行）：清掉标记，别让后台恢复一直被劝退。
+    pub fn clear_shutdown(&self) {
+        self.shutdown_requested.store(false, Ordering::SeqCst);
+    }
+
+    pub fn shutdown_requested(&self) -> bool {
+        self.shutdown_requested.load(Ordering::SeqCst)
     }
 
     /// 打开系统代理。调用方必须先确认没有别的 Veyl 客户端在占用。
@@ -246,8 +283,6 @@ impl ProxyController {
                 guard_launch_win::clear_logon_recovery();
                 return Err(error);
             }
-            // 已经写过一部分：必须还原。还原失败时保留租约，交给下次启动 /
-            // 看门狗重试；删掉租约等于把用户原来的代理永久丢掉。
             // 已经写过一部分：必须还原。这次还原可能再弹一次授权框（用户刚在
             // 写入时取消过授权），这是有意的取舍——不还原就会把用户原来的代理
             // 永久丢掉。还原失败时保留租约，交给看门狗与下次启动。
@@ -283,8 +318,27 @@ impl ProxyController {
 
     /// 启动时收尾上一次留下的系统代理。返回失败原因，供调用方决定是否在
     /// 窗口可见后用 `Ask` 重试一次；启动阶段没有错误面，失败同时记一条 warn。
+    ///
+    /// 同一进程可能还握着租约锁（`enable` 成功后、或 `disable` 失败保留了
+    /// `held`）：此时再 flock 同一个文件会 EWOULDBLOCK，被误判成「另一个实例
+    /// 持有」。口径与 `disable` 一致：全程持 `held` 互斥量，已持有就按
+    /// `lock_held` 进恢复，顺便和 enable/disable 串行化。
     pub fn recover_on_startup(&self, prompt: Prompt) -> Result<(), String> {
-        let result = self.recover_stale(prompt);
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lock_held = held.is_some();
+        let result = if lock_held {
+            self.recover_inner(true, prompt)
+        } else {
+            self.recover_stale(prompt)
+        };
+        if result.is_ok() && lock_held {
+            // 自己把上次没拆干净的代理还原掉了：这份 held 对应的租约已经没了，
+            // 放掉它，否则下次 enable 会误判成「本次连接已经打开过代理」。
+            *held = None;
+        }
         if let Err(error) = &result {
             log::warn!("清理上次的系统代理失败：{error}");
         }
@@ -680,5 +734,54 @@ mod tests {
             controller.current_lease().is_some(),
             "还原失败必须保留租约"
         );
+    }
+
+    #[test]
+    fn the_startup_recovery_gate_prefers_a_pending_shutdown() {
+        use RecoveryGate::{Abandon, KeepWaiting, Retry};
+        assert_eq!(startup_recovery_gate(false, false), KeepWaiting);
+        assert_eq!(startup_recovery_gate(true, false), Retry);
+        assert_eq!(
+            startup_recovery_gate(true, true),
+            Abandon,
+            "即使窗口可见，开始退出后也不能再弹授权框"
+        );
+        assert_eq!(startup_recovery_gate(false, true), Abandon);
+    }
+
+    #[test]
+    fn a_cancelled_exit_reopens_the_startup_gate() {
+        let (_dir, controller, _fake) = controller(None);
+        assert_eq!(
+            startup_recovery_gate(true, controller.shutdown_requested()),
+            RecoveryGate::Retry
+        );
+        controller.note_shutdown();
+        assert_eq!(
+            startup_recovery_gate(true, controller.shutdown_requested()),
+            RecoveryGate::Abandon
+        );
+        controller.clear_shutdown();
+        assert_eq!(
+            startup_recovery_gate(true, controller.shutdown_requested()),
+            RecoveryGate::Retry,
+            "退出被中止后恢复线程应能重新工作"
+        );
+    }
+
+    /// 本进程已持有租约锁（enable 之后、或 disable 失败保留了 held）：
+    /// 启动恢复必须按「已持有」口径进去，不能再 flock 一次把自己当成另一个实例。
+    #[test]
+    fn startup_recovery_restores_while_this_process_holds_the_lease() {
+        let (_dir, controller, fake) = controller(Some("corp-proxy:8080"));
+        controller.enable(17890, Prompt::Ask).unwrap();
+        assert!(controller.current_lease().is_some());
+
+        controller.recover_on_startup(Prompt::Never).unwrap();
+
+        assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
+        assert!(controller.current_lease().is_none(), "还原成功要清掉租约");
+        // held 已归还：再次 enable 不能报「已经打开过」。
+        controller.enable(17891, Prompt::Ask).unwrap();
     }
 }

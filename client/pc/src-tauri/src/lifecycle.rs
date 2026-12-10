@@ -252,17 +252,10 @@ async fn wait_until(
     }
 }
 
-/// 等主窗口真正可见。
-///
-/// 启动恢复第一次用 `Never`（窗口没出来不能弹授权框）；被管理员拒绝时，
-/// 要等窗口可见后再用 `Ask` 重试一次，用户才看得到授权框属于谁。
-pub async fn wait_for_main_window_visible(app: &AppHandle, cap: Duration) -> bool {
-    wait_until(cap, Duration::from_millis(250), || {
-        app.get_webview_window(MAIN_WINDOW)
-            .and_then(|window| window.is_visible().ok())
-            .unwrap_or(false)
-    })
-    .await
+fn main_window_visible(app: &AppHandle) -> bool {
+    app.get_webview_window(MAIN_WINDOW)
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false)
 }
 
 /// 启动收尾系统代理补授权前，等主窗口真正可见的上限。
@@ -277,14 +270,44 @@ const STARTUP_RECOVERY_WINDOW_WAIT: Duration = Duration::from_secs(30);
 /// 30 秒）与授权框（最长 120 秒）都不能挡住启动流程里的隧道接手与自动连接。
 pub fn retry_startup_proxy_recovery(app: AppHandle, first_error: String) {
     tauri::async_runtime::spawn(async move {
-        let visible = wait_for_main_window_visible(&app, STARTUP_RECOVERY_WINDOW_WAIT).await;
         let connection = app.state::<AppState>().connection.clone();
+        // 每一轮都过闸门：用户开始退出就立刻收尾，不再等窗口、不再弹授权框。
+        // 窗口可见但退出标记已置位时仍然是 Abandon，返回 Retry 才往下走。
+        let mut gate = crate::proxy::RecoveryGate::KeepWaiting;
+        let _ = wait_until(STARTUP_RECOVERY_WINDOW_WAIT, Duration::from_millis(250), || {
+            gate = crate::proxy::startup_recovery_gate(
+                main_window_visible(&app),
+                connection.proxy_shutdown_requested(),
+            );
+            gate != crate::proxy::RecoveryGate::KeepWaiting
+        })
+        .await;
+        match gate {
+            crate::proxy::RecoveryGate::Abandon => {
+                log::info!("启动恢复重试：应用已开始退出，放弃补授权");
+                return;
+            }
+            crate::proxy::RecoveryGate::Retry => {}
+            // wait_until 到时仍没有结论：登录项拉起时窗口一直隐藏，放弃是对的。
+            crate::proxy::RecoveryGate::KeepWaiting => {
+                log::info!(
+                    "启动恢复重试：主窗口 {} 秒内没有显示，放弃补授权",
+                    STARTUP_RECOVERY_WINDOW_WAIT.as_secs()
+                );
+                return;
+            }
+        }
         // 判定与恢复放在同一个阻塞闭包、紧挨着执行：中间不再隔一次调度，
-        // 尽量不给新连接留出交错窗口。
+        // 尽量不给新连接留出交错窗口。进恢复前再判一次退出标记——等窗口的
+        // 这几十秒里用户完全可能已经开始退出。
         let outcome = tauri::async_runtime::spawn_blocking(move || {
+            if connection.proxy_shutdown_requested() {
+                log::info!("启动恢复重试：进入恢复前发现已开始退出，放弃补授权");
+                return None;
+            }
             match crate::connection::startup_recovery_retry(
                 Some(first_error.as_str()),
-                visible,
+                true,
                 connection.startup_recovery_is_safe(),
             ) {
                 crate::connection::StartupRecoveryRetry::Retry => {
@@ -326,7 +349,10 @@ pub fn request_quit(app: &AppHandle) {
 /// 因此这条路径上的 Ask 授权无法中止退出：失败只能保留租约，交给看门狗与
 /// 下次启动恢复。
 pub fn shutdown_blocking(app: &AppHandle) {
-    app.state::<AppState>().connection.disconnect_blocking();
+    let state = app.state::<AppState>();
+    // 先置退出标记：启动恢复线程立刻放弃等窗口与补授权，别和这里并发写代理。
+    state.connection.note_proxy_shutdown();
+    state.connection.disconnect_blocking();
 }
 
 /// 退出前清理：拒绝新连接、等在飞的连接落地、断开隧道，最后退出进程。
@@ -343,6 +369,9 @@ pub fn shutdown_blocking(app: &AppHandle) {
 /// 正常退出必须等授权完成；只有系统代理确实没还原时才中止退出，其余失败
 /// 照常退出，别把人卡在退不出去的状态。
 pub fn begin_shutdown(app: &AppHandle) {
+    // 退出意图先同步置位：异步任务起来之前，启动恢复线程就已经能看到标记，
+    // 不必等 spawn 被调度。
+    app.state::<AppState>().connection.note_proxy_shutdown();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let proxy_exit = {
@@ -371,10 +400,29 @@ pub fn begin_shutdown(app: &AppHandle) {
                     log::warn!("退出时系统代理没有还原，已中止退出：{}", error.message);
                     let state = app.state::<AppState>();
                     state.shutdown_started.store(false, Ordering::SeqCst);
+                    // 应用继续运行：先清退出标记让后台恢复重新可用，再解除拒连。
+                    state.connection.clear_proxy_shutdown();
                     state.connection.abort_shutdown();
                     // 失败态由 disconnect 里的 fail_with 推给界面；窗口叫出来
                     // 就看得见，不再额外发一条 action-error，免得同一段话显示两次。
                     show_main_window(&app);
+                    // 用户刚在授权框上点过取消：兜底恢复只用 Never，绝不再弹框；
+                    // 且只在连接完全空闲、用户没有立刻再次退出时才做。
+                    let connection = state.connection.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if !connection.startup_recovery_is_safe() {
+                            log::info!("退出已中止：连接非空闲，跳过代理兜底恢复");
+                            return;
+                        }
+                        if connection.proxy_shutdown_requested() {
+                            log::info!("退出已中止：用户已重新发起退出，跳过代理兜底恢复");
+                            return;
+                        }
+                        match connection.recover_proxy_only(Prompt::Never) {
+                            Ok(()) => log::info!("退出已中止：后台补做了一次不弹框的代理恢复"),
+                            Err(error) => log::warn!("退出已中止：兜底代理恢复失败：{error}"),
+                        }
+                    });
                     return;
                 }
                 // 代理已还原、只是内核没停下（或线程异常）：照常退出，别把人卡在
