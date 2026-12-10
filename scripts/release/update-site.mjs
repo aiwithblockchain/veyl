@@ -45,7 +45,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const START = "<!-- releases:start -->";
 const END = "<!-- releases:end -->";
 const RELEASES = "https://github.com/aiwithblockchain/veyl/releases";
-const DOWNLOADS = "/dl/veyl";
+const DOWNLOADS = "https://veyl-api.dessage.org/dl/veyl";
 const PACKAGES = join(ROOT, "build/packages");
 
 function fail(message) {

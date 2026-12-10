@@ -60,7 +60,7 @@ if (!existsSync(join(PACKAGES, zipFile))) {
 }
 
 function platformCard(downloadLabel, ariaLabel) {
-  const href = `/dl/veyl/veyl-cli-v${version}/${zipFile}`;
+  const href = `https://veyl-api.dessage.org/dl/veyl/veyl-cli-v${version}/${zipFile}`;
   return (
     `        <div class="platform" role="listitem"><span class="platform__name">Windows</span>` +
     `<span class="platform__state">v${version} · Windows 10/11 · x64</span>` +

@@ -827,11 +827,26 @@ export async function handleIssues(
     return null;
   }
 
-  // 公开 JSON 只允许官网站点跨域读取；同源页面不受影响。
+  // 公开 JSON 不含账号信息，站点也不再经 Pages 同源转发（含过渡期的旧域站点），
+  // 因此放开为任意来源可读；无需凭证，不存在跨站读取的敏感数据。
   const finish = (response: Response): Response => {
-    response.headers.set("access-control-allow-origin", siteBase(env));
+    response.headers.set("access-control-allow-origin", "*");
     return response;
   };
+
+  // 跨域提交 JSON 会先发预检；站点只读，但第三方页面提交时也要能过。
+  if (request.method === "OPTIONS") {
+    return finish(
+      new Response(null, {
+        status: 204,
+        headers: {
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "authorization, content-type, idempotency-key",
+          "access-control-max-age": "600",
+        },
+      }),
+    );
+  }
 
   try {
     if (url.pathname === "/v1/issues") {

@@ -72,7 +72,7 @@
     ) {
       return;
     }
-    const link = event.target instanceof Element ? event.target.closest('a[href^="/dl/"]') : null;
+    const link = event.target instanceof Element ? event.target.closest('a[href*="/dl/"]') : null;
     if (!link) return;
     event.preventDefault();
     startDownload(link);

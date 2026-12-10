@@ -5,15 +5,15 @@
     "platforms":  {
                       "windows-x86_64":  {
                                              "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ254ZUxSK0lTRFBLZGJDYVFTbHhQVnN1V3dmT2hBdHlNMkZxbWh6RUJ4dEhnSkFOc1VZUjZEY3NWS0Myc3BDNUU1Rmp2d1BpR0lET0hxUFZKVDJUbXdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzI5ODIwCWZpbGU6dmV5bC1jbGlfMS4wLjdfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjEuMC43ClpPLzArTC9xZk1vNzJHZGVLVEFUYWlnOEQ5a0sxOVJXVEFkWCtRQU9zRC9adVBDTTF2dnRjakh4aXdsVUpOdmg0TVFkL1pQS3FKU3BDUXpNbzdNL0JRPT0K",
-                                             "url":  "https://veyl.dessage.xyz/dl/veyl/veyl-cli-v1.0.7/veyl-cli_1.0.7_x64-setup.exe"
+                                             "url":  "https://veyl-api.dessage.org/dl/veyl/veyl-cli-v1.0.7/veyl-cli_1.0.7_x64-setup.exe"
                                          },
                       "darwin-aarch64":  {
                                              "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3FrOEg3ZXoyblp0ejFWYk50amRKZGZlQ2x6OUpxTHFMNHlDVXFtWm54Zk51ajk2V29rWmN0WXhIV3hkODlCdDlaR2lFbUFiVG5CdWkvbTFLUkcvb0FvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Nzc2MjE3CWZpbGU6dmV5bC1jbGlfMS4wLjdfYWFyY2g2NC5hcHAudGFyLmd6CnhPcDZpQVp2QUlVVUIzZXdRdXI4QlVLSCtDSXpTN3JLV21xVENSVU9PTTZmWXhiSC9rVWhVdGNjb2x0aHp2TVJHc0pzcmFKc0kzV0JZMm8vSzhuQ0RBPT0K",
-                                             "url":  "https://veyl.dessage.xyz/dl/veyl/veyl-cli-v1.0.7/veyl-cli_1.0.7_aarch64.app.tar.gz"
+                                             "url":  "https://veyl-api.dessage.org/dl/veyl/veyl-cli-v1.0.7/veyl-cli_1.0.7_aarch64.app.tar.gz"
                                          },
                       "darwin-x86_64":  {
                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ21hV0hCSGNBcHFXOUJSN3MrWFpmSTRNTGdKTkNXMEE4Z25VM0ZYWjYxU3JRaTQyZ3ZlTjlqeFBQTWIyamNnb1FHczNqVW1VNmJXMHhBdmtEZ2QrREE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Nzc2MzA0CWZpbGU6dmV5bC1jbGlfMS4wLjdfeDY0LmFwcC50YXIuZ3oKbDVBWENraVFlVThFU3lMREsxSGwwN2twMmIvZW12MHJZWWkvdFVCZk00ZCtLSWlKRXJSYmZPaG5kK1A2YjNObkFNcDlwbmtkbzNzbCt3b3RsMitkRHc9PQo=",
-                                            "url":  "https://veyl.dessage.xyz/dl/veyl/veyl-cli-v1.0.7/veyl-cli_1.0.7_x64.app.tar.gz"
+                                            "url":  "https://veyl-api.dessage.org/dl/veyl/veyl-cli-v1.0.7/veyl-cli_1.0.7_x64.app.tar.gz"
                                         }
                   }
 }

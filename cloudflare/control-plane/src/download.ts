@@ -1,6 +1,6 @@
-// 过渡副本：与 cloudflare/edge/download.ts 并存；站点批删掉 Pages 转发后，只保留这一份。
 // 下载端点：/dl/veyl/<tag>/<asset> → GitHub Release 资产。
 // 由边缘从 GitHub 取回并交给客户端，用户无需能访问 github.com。
+// 官网站点跨域 HEAD 探测下载可用性，所以响应一律带 access-control-allow-origin: *。
 
 const OWNER = "aiwithblockchain";
 const REPO = "veyl";
@@ -25,6 +25,7 @@ function error(status: number, body: string, extra?: HeadersInit): Response {
     "content-type": "text/plain; charset=utf-8",
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
+    "access-control-allow-origin": "*",
   });
   if (extra) {
     new Headers(extra).forEach((value, name) => headers.set(name, value));
@@ -60,6 +61,7 @@ export async function download(request: Request): Promise<Response> {
 
   if (upstream.status === 304) {
     const out = new Headers({ "cache-control": `public, max-age=${MAX_AGE_SECONDS}` });
+    out.set("access-control-allow-origin", "*");
     const etag = upstream.headers.get("etag");
     if (etag) out.set("etag", etag);
     return new Response(null, { status: 304, headers: out });
@@ -73,6 +75,7 @@ export async function download(request: Request): Promise<Response> {
     }
     out.set("cache-control", "no-store");
     out.set("x-content-type-options", "nosniff");
+    out.set("access-control-allow-origin", "*");
     return new Response(request.method === "HEAD" ? null : upstream.body, {
       status: 416,
       headers: out,
@@ -97,6 +100,7 @@ export async function download(request: Request): Promise<Response> {
   }
   out.set("content-disposition", `attachment; filename="${target.asset}"`);
   out.set("x-content-type-options", "nosniff");
+  out.set("access-control-allow-origin", "*");
   out.set(
     "cache-control",
     upstream.status === 206 ? "no-store" : `public, max-age=${MAX_AGE_SECONDS}`,

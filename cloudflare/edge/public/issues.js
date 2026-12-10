@@ -1,7 +1,11 @@
 (function () {
   "use strict";
 
-  var API = "/v1/issues";
+  // 站点不再经 Pages 转发，直接跨域请求控制面；dev 站点走 dev 控制面。
+  var host = location.hostname;
+  var API = (host.indexOf("veyl-dev.") === 0 || host.indexOf("veyl-edge-dev.") === 0 || host.indexOf("dev.veyl.") === 0
+    ? "https://veyl-dev-api.dessage.org/v1/issues"
+    : "https://veyl-api.dessage.org/v1/issues");
   var LANG = (document.documentElement.lang || "").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
   var STRINGS = {
     zh: {

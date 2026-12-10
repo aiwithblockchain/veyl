@@ -1,6 +1,6 @@
-// 边缘入口（docs/design/my-servers.md §2.3）：GoDaddy 的 CNAME 只能指向 *.pages.dev，
-// 而 Workers Custom Domain 要求 zone 在 Cloudflare，所以域名由 Pages 承接，请求经
-// service binding 转给控制面 Worker——不过公网，也不依赖 workers.dev。
+// 边缘入口：旧域站点与已安装客户端（1.1.5 及更早）仍把 /v1、/dl 发到这里，
+// 由 service binding 转给控制面 Worker——不过公网，也不依赖 workers.dev。
+// 新站点已改用 API 主机直连；这一层保留到旧版本客户端完成升级淘汰为止，不要删。
 
 import { download } from "./download";
 

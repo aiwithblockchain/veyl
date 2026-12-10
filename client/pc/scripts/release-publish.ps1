@@ -96,9 +96,9 @@ if (-not $version) { Fail "读取 package.json 版本失败" }
 if ($version -ne $conf.version) { Fail "版本号不一致：package.json $version，tauri.conf.json $($conf.version)" }
 if ($version -ne $cargoVersion) { Fail "版本号不一致：package.json $version，Cargo.toml $cargoVersion" }
 $tag = "veyl-cli-v$version"
-# 更新包统一走官网同域下载端点（Pages Function 代理 GitHub），客户端无需访问 github.com。
+# 更新包统一走控制面 API 主机的 /dl 下载端点（Worker 取回 GitHub 资产），客户端无需访问 github.com。
 # 换域时同步改 tauri.conf.json 的 updater endpoint 与本行。
-$downloadsBase = "https://veyl.dessage.org/dl/veyl"
+$downloadsBase = "https://veyl-api.dessage.org/dl/veyl"
 
 $packages = Join-Path $repo "build\packages"
 $exeName = "veyl-cli_${version}_x64-setup.exe"

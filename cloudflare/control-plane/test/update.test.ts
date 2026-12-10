@@ -156,20 +156,20 @@ describe("/v1/update/latest", () => {
 });
 
 describe("/v1/update/download/:asset", () => {
-  it("302 到同域 /dl 下载端点，不自建代理", async () => {
+  it("302 到请求所在的 API 主机 /dl 端点，不自建代理", async () => {
     const asset = `Veyl_${prodManifest.version}_aarch64.app.tar.gz`;
     const res = await fetchAs("production", `/v1/update/download/${asset}`);
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
-      `https://veyl.dessage.org/dl/veyl/v${prodManifest.version}/${asset}`,
+      `https://control-plane.test/dl/veyl/v${prodManifest.version}/${asset}`,
     );
-    // prod 统一走官网同域下载端点，客户端不再访问 github.com。
+    // prod 统一走自有 API 主机的下载端点，客户端不再访问 github.com。
     expect(res.headers.get("location")).not.toContain("/download/update-dev-");
     expect(res.headers.get("cache-control")).toBe("public, max-age=300");
     expect(await res.text()).toBe("");
   });
 
-  it("PUBLIC_SITE_URL 覆盖同域下载域名", async () => {
+  it("302 不依赖站点域名配置，始终回到请求主机", async () => {
     const asset = `Veyl_${prodManifest.version}_aarch64.app.tar.gz`;
     const res = await worker.fetch(
       getRequest(`/v1/update/download/${asset}`),
@@ -178,7 +178,7 @@ describe("/v1/update/download/:asset", () => {
     );
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
-      `https://edge.test/dl/veyl/v${prodManifest.version}/${asset}`,
+      `https://control-plane.test/dl/veyl/v${prodManifest.version}/${asset}`,
     );
   });
 
@@ -204,7 +204,7 @@ describe("/v1/update/download/:asset", () => {
     );
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
-      `https://veyl.dessage.org/dl/veyl/v${prodManifest.version}/${asset}`,
+      `https://control-plane.test/dl/veyl/v${prodManifest.version}/${asset}`,
     );
     expect(await res.text()).toBe("");
   });
@@ -231,6 +231,7 @@ describe("/v1/update/download/:asset", () => {
       broken,
       "prod",
       `Veyl_${prodManifest.version}_aarch64.app.tar.gz`,
+      "https://control-plane.test",
     );
     expect(res.status).toBe(500);
     expect(res.headers.get("cache-control")).toBe("no-store");
@@ -245,6 +246,7 @@ describe("/v1/update/download/:asset", () => {
       custom,
       "prod",
       `Veyl_${prodManifest.version}_aarch64.app.tar.gz`,
+      "https://control-plane.test",
     );
     expect(res.status).toBe(302);
   });

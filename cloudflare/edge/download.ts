@@ -1,4 +1,5 @@
-// 过渡实现：与 cloudflare/control-plane/src/download.ts 并存；站点批把下载地址切到 API 主机后删除本文件。
+// 过渡实现：与 cloudflare/control-plane/src/download.ts 并存，服务旧域站点与
+// 1.1.5 及更早客户端的下载请求；随 Pages 转发一起保留，直到旧版本客户端淘汰。
 // 下载端点：/dl/veyl/<tag>/<asset> → GitHub Release 资产。
 // 由边缘从 GitHub 取回并交给客户端，用户无需能访问 github.com。
 

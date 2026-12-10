@@ -336,9 +336,7 @@ describe("问题墙提交", () => {
     const listResponse = await route(new Request("https://cp.test/v1/issues"), env);
     expect(listResponse.status).toBe(200);
     expect(listResponse.headers.get("cache-control")).toContain("max-age=60");
-    expect(listResponse.headers.get("access-control-allow-origin")).toBe(
-      "https://veyl.dessage.xyz",
-    );
+    expect(listResponse.headers.get("access-control-allow-origin")).toBe("*");
     const listBody = await bodyOf(listResponse);
     const issues = listBody.issues as Row[];
     expect(issues).toHaveLength(1);
@@ -360,8 +358,17 @@ describe("问题墙提交", () => {
       env,
     );
     expect(detailResponse.status).toBe(200);
-    expect(detailResponse.headers.get("access-control-allow-origin")).toBe(
-      "https://veyl.dessage.xyz",
+    expect(detailResponse.headers.get("access-control-allow-origin")).toBe("*");
+
+    const preflight = await route(
+      new Request("https://cp.test/v1/issues", { method: "OPTIONS" }),
+      env,
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+    expect(preflight.headers.get("access-control-allow-methods")).toBe("GET, POST, OPTIONS");
+    expect(preflight.headers.get("access-control-allow-headers")).toBe(
+      "authorization, content-type, idempotency-key",
     );
     const detailBody = await bodyOf(detailResponse);
     expect(detailBody.issue).toMatchObject({

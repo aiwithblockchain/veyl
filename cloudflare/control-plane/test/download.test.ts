@@ -52,6 +52,7 @@ describe("download", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-disposition")).toBe('attachment; filename="Veyl-1.1.2.dmg"');
     expect(res.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
     expect(await res.text()).toBe("abc");
   });
 
@@ -90,6 +91,7 @@ describe("download", () => {
     expect(post.status).toBe(405);
     expect(post.headers.get("allow")).toBe("GET, HEAD");
     expect(invalid.status).toBe(404);
+    expect(invalid.headers.get("access-control-allow-origin")).toBe("*");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

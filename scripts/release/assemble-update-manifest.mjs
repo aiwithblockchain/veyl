@@ -30,8 +30,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const REPO = "aiwithblockchain/veyl";
 
 const HOSTS = {
-  prod: "https://veyl.dessage.xyz",
-  dev: "https://dev.veyl.dessage.xyz",
+  prod: "https://veyl-api.dessage.org",
+  dev: "https://veyl-dev-api.dessage.org",
 };
 const MANIFESTS = {
   prod: "cloudflare/control-plane/src/update/latest.prod.json",

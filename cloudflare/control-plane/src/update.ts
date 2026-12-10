@@ -8,7 +8,6 @@ import latestProdJson from "./update/latest.prod.json";
 
 export interface UpdateEnv {
   ENVIRONMENT?: string;
-  PUBLIC_SITE_URL?: string;
 }
 
 export interface UpdatePlatform {
@@ -31,8 +30,6 @@ export const REQUIRED_PLATFORMS = ["darwin-aarch64", "darwin-x86_64", "windows-x
 /** 下载路由 302 的目标仓库。prod tag 与 scripts/release/release.sh 一致（v<version>）；
  * dev 包单独打 `update-dev-<version>` 草稿 release，正式 release 页面看不到 dev 资产。 */
 const RELEASE_REPO = "aiwithblockchain/veyl";
-// 与 wrangler.jsonc 的 PUBLIC_SITE_URL 一致；缺省时也给同域下载端点。
-const DEFAULT_SITE_BASE = "https://veyl.dessage.org";
 
 const LATEST_PATH = "/v1/update/latest";
 const DOWNLOAD_PREFIX = "/v1/update/download/";
@@ -197,22 +194,21 @@ function releaseAssetUrl(
   scope: UpdateScope,
   version: string,
   asset: string,
-  siteBase?: string,
+  origin: string,
 ): string {
   if (scope === "prod") {
     // /dl 的 TAG 白名单只接受纯 x.y.z；带后缀的预发布版本走 dev scope。
-    const base = (siteBase?.trim() || DEFAULT_SITE_BASE).replace(/\/+$/, "");
+    const base = origin.replace(/\/+$/, "");
     return `${base}/dl/veyl/v${encodeURIComponent(version)}/${encodeURIComponent(asset)}`;
   }
   return `https://github.com/${RELEASE_REPO}/releases/download/${encodeURIComponent(releaseTag(scope, version))}/${encodeURIComponent(asset)}`;
 }
 
-// 部署顺序：站点带 /dl 的 Pages 部署先上线，再部署控制面；否则 302 会指向尚不存在的端点。
 export async function serveDownload(
   manifest: UpdateManifest,
   scope: UpdateScope,
   rawAsset: string,
-  siteBase?: string,
+  origin: string,
 ): Promise<Response> {
   const broken = scope === "prod" ? prodManifestError(manifest) : null;
   if (broken) return broken;
@@ -233,7 +229,7 @@ export async function serveDownload(
   return new Response(null, {
     status: 302,
     headers: {
-      location: releaseAssetUrl(scope, manifest.version, asset, siteBase),
+      location: releaseAssetUrl(scope, manifest.version, asset, origin),
       "cache-control": CACHE_CONTROL,
     },
   });
@@ -257,7 +253,8 @@ export async function handleUpdate(
       manifest,
       scope,
       pathname.slice(DOWNLOAD_PREFIX.length),
-      env.PUBLIC_SITE_URL,
+      // 302 回到本请求所在的 API 主机（/dl 只在控制面提供），不再借用站点域名。
+      new URL(request.url).origin,
     );
   }
 
