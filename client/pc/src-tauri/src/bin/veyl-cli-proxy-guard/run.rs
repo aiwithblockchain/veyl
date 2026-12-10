@@ -42,7 +42,8 @@ impl GuardBackend for MacBackend {
     }
 
     fn restore(&self, payload: &serde_json::Value) -> Result<(), String> {
-        macos_wire::restore(payload)
+        // 看门狗是 LaunchAgent，没有可见窗口：绝不弹授权框，失败只留日志。
+        macos_wire::restore(payload, macos_wire::Prompt::Never)
     }
 
     fn original_endpoint(&self, payload: &serde_json::Value) -> Option<String> {

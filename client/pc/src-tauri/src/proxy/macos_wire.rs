@@ -1,15 +1,37 @@
 //! macOS 系统代理的读写原语：`networksetup` 调用与备份载荷。
 //!
-//! App（`proxy/macos.rs`）与看门狗二进制（`bin/veyl-proxy-guard`）共用这一份。
+//! App（`proxy/macos.rs`）与看门狗二进制（`bin/veyl-cli-proxy-guard`）共用这一份。
 //! 看门狗刻意不链 `veyl_lib`（避免把 Tauri 拉进几 MB 的常驻进程），所以本文件
 //! 必须自包含：只用 `std` / `serde` / `log`，错误一律是给人看的字符串。
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 /// 与 `RuntimeError::Proxy` 等价的文本错误；调用方决定包成哪种错误类型。
 pub type WireResult<T> = Result<T, String>;
+
+/// 写入被系统以「需要管理员」拒绝时怎么办。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prompt {
+    /// App 的用户主动动作：弹 macOS 管理员授权框，拿到授权后以管理员身份重跑同一条命令。
+    Ask,
+    /// 启动首次恢复、看门狗这类没有可见窗口 / 后台进程的路径：绝不弹窗，失败只留日志。
+    Never,
+}
+
+/// osascript 的授权框标题固定是 `osascript`（平台限制，无法改成 Veyl CLI）。
+const ADMIN_PROMPT: &str = "Veyl CLI 需要管理员权限修改网络设置";
+/// 等用户在授权框里输入密码的上限。超时按取消处理，退出流程不能无限挂住。
+const ELEVATION_TIMEOUT: Duration = Duration::from_secs(120);
+/// 提示用户取消（osascript 以 AppleScript 的 -128 结束）时的固定说法。
+const CANCELLED_MESSAGE: &str = "没有获得管理员授权，网络设置没有修改";
+const TIMEOUT_MESSAGE: &str = "等待管理员授权超时，网络设置没有修改";
+/// `Prompt::Never` 被拒时错误里必带这一句。启动恢复据此判断「值得等窗口可见
+/// 再用 `Ask` 试一次」，避免对所有恢复失败都弹一次授权框。
+pub const ADMIN_DENIED_MARK: &str = "需要管理员权限";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setting {
@@ -101,48 +123,158 @@ pub fn capture() -> WireResult<serde_json::Value> {
         .map_err(|e| format!("serialize macOS proxy backup: {e}"))
 }
 
-pub fn apply(port: u16) -> WireResult<()> {
-    for service in list_services()? {
+/// 一次 `apply` 的结果：即使最终失败，也带回已经成功写进去的写命令条数。
+/// 调用方靠它区分「首写即失败」与「写了一半」：前者可以当场作废备份，
+/// 后者必须保留备份交给还原。
+pub struct ApplyOutcome {
+    pub written: usize,
+    pub result: WireResult<()>,
+}
+
+pub fn apply(port: u16, prompt: Prompt) -> ApplyOutcome {
+    let services = match list_services() {
+        Ok(services) => services,
+        Err(error) => {
+            return ApplyOutcome {
+                written: 0,
+                result: Err(error),
+            }
+        }
+    };
+    apply_steps(
+        &services,
+        port,
+        &mut |args| run_write(args, prompt),
+        &mut |service, kind, server, port, enabled| {
+            verify(service, kind, server, port, enabled)
+        },
+        &mut |service, on| set_auto_proxy_state(service, on, prompt),
+        &mut |service| read_auto_proxy(service),
+    )
+}
+
+/// 写全部服务的代理，并回读确认 PAC 真的被关掉。
+///
+/// 写命令与回读都通过参数注入，测试可以不碰真实 networksetup。PAC 的
+/// `-setautoproxystate` 不在 man 里，只看退出码不够：某些版本可能 rc=0
+/// 却没有真正关闭，那样界面显示已连接、流量却被 PAC 抢走。
+fn apply_steps(
+    services: &[String],
+    port: u16,
+    write: &mut dyn FnMut(&[&str]) -> WireResult<()>,
+    verify_manual: &mut dyn FnMut(&str, Kind, &str, u16, bool) -> WireResult<()>,
+    set_pac: &mut dyn FnMut(&str, bool) -> WireResult<()>,
+    read_pac: &mut dyn FnMut(&str) -> WireResult<AutoProxy>,
+) -> ApplyOutcome {
+    let mut written = 0;
+    for service in services {
+        if !writable_service_name(service) {
+            continue;
+        }
         for kind in KINDS {
-            write(&service, kind, "127.0.0.1", port)?;
+            // 计数粒度是「每条成功的写命令」：地址写成功但开关失败时也算写过，
+            // 否则「关闭但配了地址」的服务会被当成一条没写，备份被错误作废。
+            let (count, result) =
+                write_steps(write, verify_manual, service, kind, "127.0.0.1", port);
+            written += count;
+            if let Err(error) = result {
+                return ApplyOutcome {
+                    written,
+                    result: Err(error),
+                };
+            }
         }
         // PAC 压过手动代理：留着它，上面写进去的端点等于没写（界面显示已连接、
         // 流量却没走我们）。放在手动代理之后，这样中途失败也还有路可走。
-        set_auto_proxy_state(&service, false)?;
+        if let Err(error) = set_pac(service, false) {
+            return ApplyOutcome {
+                written,
+                result: Err(error),
+            };
+        }
+        let actual = match read_pac(service) {
+            Ok(actual) => actual,
+            Err(error) => {
+                return ApplyOutcome {
+                    written,
+                    result: Err(error),
+                }
+            }
+        };
+        if let Err(error) = check_auto_proxy(service, false, None, &actual) {
+            return ApplyOutcome {
+                written,
+                result: Err(error),
+            };
+        }
     }
-    Ok(())
+    ApplyOutcome {
+        written,
+        result: Ok(()),
+    }
 }
 
 /// 只清掉指向本机代理端口段（veyl-cli 的 17890–17899）的那些设置，返回清掉的条数。
 ///
 /// 别的服务一律原样不动：用户的公司代理、别的客户端写进去的值，不能因为清理
 /// 我们自己的残留而被抹掉。没有租约时才用得上（有租约必须走 `restore`）。
-pub fn clear_stale_endpoints(range: std::ops::RangeInclusive<u16>) -> WireResult<usize> {
+pub fn clear_stale_endpoints(
+    range: std::ops::RangeInclusive<u16>,
+    prompt: Prompt,
+) -> WireResult<usize> {
+    let services = list_services()?;
+    clear_stale_steps(
+        &services,
+        range,
+        &mut |args| run_write(args, prompt),
+        &mut |service, kind| read(service, kind),
+        &mut |service, kind| verify_cleared(service, kind, false),
+    )
+}
+
+/// 清残留的写与回读都通过参数注入，测试可以不碰真实 networksetup。
+fn clear_stale_steps(
+    services: &[String],
+    range: std::ops::RangeInclusive<u16>,
+    write: &mut dyn FnMut(&[&str]) -> WireResult<()>,
+    read_one: &mut dyn FnMut(&str, Kind) -> WireResult<Setting>,
+    verify_cleared: &mut dyn FnMut(&str, Kind) -> WireResult<()>,
+) -> WireResult<usize> {
     let mut cleared = 0;
-    for service in list_services()? {
+    for service in services {
+        if !writable_service_name(service) {
+            continue;
+        }
         for kind in KINDS {
-            let setting = read(&service, kind)?;
+            let setting = read_one(service, kind)?;
             let ours = setting.enabled
                 && (setting.server == "127.0.0.1" || setting.server == "localhost")
                 && range.contains(&setting.port);
-            if ours {
-                set_endpoint(&service, kind, "", 0)?;
-                set_state(&service, kind, false)?;
-                cleared += 1;
+            if !ours {
+                continue;
             }
+            write(&[kind.set_arg(), service.as_str(), "", "0"])?;
+            write(&[kind.state_arg(), service.as_str(), "off"])?;
+            // rc=0 不代表真的生效：残留端点会被连接前的冲突检查当成
+            // 「另一个客户端占着端口」，表现为明明没连却连不上。
+            verify_cleared(service, kind)?;
+            cleared += 1;
         }
     }
     Ok(cleared)
 }
 
-pub fn restore(payload: &serde_json::Value) -> WireResult<()> {
+pub fn restore(payload: &serde_json::Value, prompt: Prompt) -> WireResult<()> {
     let payload: MacPayload = serde_json::from_value(payload.clone())
         .map_err(|e| format!("parse macOS proxy backup: {e}"))?;
     for state in payload.services {
-        restore_one(&state.service, Kind::Http, &state.http)?;
-        restore_one(&state.service, Kind::Https, &state.https)?;
-        restore_one(&state.service, Kind::Socks, &state.socks)?;
-        restore_auto_proxy(&state.service, state.auto_proxy.as_ref())?;
+        if !writable_service_name(&state.service) {
+            continue;
+        }
+        restore_one(&state.service, Kind::Http, &state.http, prompt)?;
+        restore_one(&state.service, Kind::Https, &state.https, prompt)?;
+        restore_one(&state.service, Kind::Socks, &state.socks, prompt)?;
+        restore_auto_proxy(&state.service, state.auto_proxy.as_ref(), prompt)?;
     }
     Ok(())
 }
@@ -252,35 +384,98 @@ fn parse_auto_proxy(text: &str) -> AutoProxy {
     auto
 }
 
-/// 只写 server/port，不动开关。
-fn set_endpoint(service: &str, kind: Kind, server: &str, port: u16) -> WireResult<()> {
-    run(&[kind.set_arg(), service, server, &port.to_string()])?;
-    Ok(())
+/// 服务名会进 shell 命令与 AppleScript：含控制字符的直接跳过（极少见，且无法安全转义）。
+fn writable_service_name(service: &str) -> bool {
+    if service.chars().any(char::is_control) {
+        log::warn!("网络服务名含控制字符，跳过代理设置：{service:?}");
+        return false;
+    }
+    true
 }
 
-fn set_state(service: &str, kind: Kind, on: bool) -> WireResult<()> {
-    run(&[kind.state_arg(), service, if on { "on" } else { "off" }])?;
-    Ok(())
+/// 只写 server/port，不动开关。
+fn set_endpoint(
+    service: &str,
+    kind: Kind,
+    server: &str,
+    port: u16,
+    prompt: Prompt,
+) -> WireResult<()> {
+    run_write(
+        &[kind.set_arg(), service, server, &port.to_string()],
+        prompt,
+    )
+}
+
+fn set_state(service: &str, kind: Kind, on: bool, prompt: Prompt) -> WireResult<()> {
+    run_write(
+        &[kind.state_arg(), service, if on { "on" } else { "off" }],
+        prompt,
+    )
 }
 
 /// 写自动代理的 URL。man 里写明这一步会顺带把它打开。
-fn set_auto_proxy_url(service: &str, url: &str) -> WireResult<()> {
-    run(&["-setautoproxyurl", service, url])?;
-    Ok(())
+fn set_auto_proxy_url(service: &str, url: &str, prompt: Prompt) -> WireResult<()> {
+    run_write(&["-setautoproxyurl", service, url], prompt)
 }
 
 /// 自动代理的开关。`-setautoproxystate` 没写进本机 man，但 `networksetup` 认它：
 /// 用不存在的服务名探过（报「参数不合法」而不是用法），本机三个服务上对已经关着的
 /// 状态调用也都是 rc=0、无输出、URL 原样保留。关掉 PAC 只有这一条路，所以失败
 /// 要如实报出来，不能咽下去。
-fn set_auto_proxy_state(service: &str, on: bool) -> WireResult<()> {
-    run(&["-setautoproxystate", service, if on { "on" } else { "off" }])?;
-    Ok(())
+fn set_auto_proxy_state(service: &str, on: bool, prompt: Prompt) -> WireResult<()> {
+    run_write(
+        &["-setautoproxystate", service, if on { "on" } else { "off" }],
+        prompt,
+    )
 }
 
-fn write(service: &str, kind: Kind, server: &str, port: u16) -> WireResult<()> {
-    set_endpoint(service, kind, server, port)?;
-    set_state(service, kind, true)
+/// 写一组（地址 + 开关）并回读，返回**已成功的写命令条数**与最终结果。
+///
+/// 计数按每条成功的 networksetup 写命令算：地址成功 +1，开关成功再 +1。
+/// 回读失败不回退计数——地址与开关确实已经写进系统、必须还原。
+/// 这样「原服务关闭但配了地址、set_endpoint 成功、set_state 失败」会返回
+/// `written == 1`，调用方据此保留备份，而不是当成一条没写。
+///
+/// 写命令与回读都通过参数注入，测试可以不碰真实 networksetup。
+fn write_steps(
+    write: &mut dyn FnMut(&[&str]) -> WireResult<()>,
+    verify: &mut dyn FnMut(&str, Kind, &str, u16, bool) -> WireResult<()>,
+    service: &str,
+    kind: Kind,
+    server: &str,
+    port: u16,
+) -> (usize, WireResult<()>) {
+    let mut written = 0;
+    let port_text = port.to_string();
+    if let Err(error) = write(&[kind.set_arg(), service, server, &port_text]) {
+        return (written, Err(error));
+    }
+    written += 1;
+    if let Err(error) = write(&[kind.state_arg(), service, "on"]) {
+        return (written, Err(error));
+    }
+    written += 1;
+    match verify(service, kind, server, port, true) {
+        Ok(()) => (written, Ok(())),
+        Err(error) => (written, Err(error)),
+    }
+}
+
+/// 写完后用普通读接口核对，不一致就报错。
+fn verify(service: &str, kind: Kind, server: &str, port: u16, enabled: bool) -> WireResult<()> {
+    let setting = read(service, kind)?;
+    if setting.enabled != enabled || setting.server != server || setting.port != port {
+        return Err(format!(
+            "{service} 的{} 设置后回读不一致（期望 {server}:{port}，开关{}；实际 {}:{}，开关{}）",
+            kind.label(),
+            if enabled { "开" } else { "关" },
+            setting.server,
+            setting.port,
+            if setting.enabled { "开" } else { "关" }
+        ));
+    }
+    Ok(())
 }
 
 /// 还原时要做的事：照备份逐项复现，不再按 `enabled` 分两类。
@@ -308,6 +503,51 @@ pub fn plan_restore(setting: &Setting) -> RestorePlan {
         clear: !has_endpoint && !setting.enabled,
         incomplete: !has_endpoint && setting.enabled,
     }
+}
+
+fn restore_one(service: &str, kind: Kind, setting: &Setting, prompt: Prompt) -> WireResult<()> {
+    let plan = plan_restore(setting);
+
+    if let Some((server, port)) = &plan.endpoint {
+        set_endpoint(service, kind, server, *port, prompt)?;
+    } else {
+        // 备份里没有地址：清空，不要把我们写进去的端口留在用户机器上
+        //（否则断开后代理还指着一个已关闭的端口，整机会断网）。
+        set_endpoint(service, kind, "", 0, prompt)?;
+        if plan.incomplete {
+            log::warn!(
+                "{service} 的 {} 备份状态不完整（Enabled: Yes 但无地址），已按原状态保持开启；该服务的代理仍处于「开启但无地址」状态，如不需要请在系统设置中关闭",
+                kind.label()
+            );
+        }
+    }
+
+    // 必须在写地址之后：`-setwebproxy` 会顺带把开关打开。
+    set_state(service, kind, plan.enable, prompt)?;
+
+    match &plan.endpoint {
+        Some((server, port)) => verify(service, kind, server, *port, plan.enable),
+        // 清空与「Enabled: Yes 无地址」两种还原只要求端口归零、开关一致。
+        // 系统对「无地址」的 server 写法各版本不一（空串、旧值残留），
+        // 这里严格比字符串会把成功当失败。
+        None => verify_cleared(service, kind, plan.enable),
+    }
+}
+
+/// 还原为「无地址」状态后的回读：端口归零、开关与备份一致；不校验 server 字符串。
+fn verify_cleared(service: &str, kind: Kind, enabled: bool) -> WireResult<()> {
+    let setting = read(service, kind)?;
+    if setting.enabled != enabled || setting.port != 0 {
+        return Err(format!(
+            "{service} 的{} 还原后回读不一致（期望无地址、开关{}；实际 {}:{}，开关{}）",
+            kind.label(),
+            if enabled { "开" } else { "关" },
+            setting.server,
+            setting.port,
+            if setting.enabled { "开" } else { "关" }
+        ));
+    }
+    Ok(())
 }
 
 /// 自动代理的还原动作。`None` 的字段意思是「这一项不动」。
@@ -341,71 +581,258 @@ pub fn plan_restore_auto_proxy(captured: Option<&AutoProxy>) -> AutoProxyPlan {
     }
 }
 
-fn restore_auto_proxy(service: &str, captured: Option<&AutoProxy>) -> WireResult<()> {
+fn restore_auto_proxy(
+    service: &str,
+    captured: Option<&AutoProxy>,
+    prompt: Prompt,
+) -> WireResult<()> {
     let plan = plan_restore_auto_proxy(captured);
     if let Some(url) = &plan.url {
-        return set_auto_proxy_url(service, url);
-    }
-    match plan.enable {
-        Some(on) => {
-            if plan.incomplete {
-                log::warn!(
-                    "{service} 的自动代理备份不完整（Enabled: Yes 但没有 URL），只按原状态打开开关"
-                );
-            }
-            set_auto_proxy_state(service, on)
-        }
-        None => Ok(()),
-    }
-}
-
-fn restore_one(service: &str, kind: Kind, setting: &Setting) -> WireResult<()> {
-    let plan = plan_restore(setting);
-
-    if let Some((server, port)) = &plan.endpoint {
-        set_endpoint(service, kind, server, *port)?;
-    } else {
-        // 备份里没有地址：清空，不要把我们写进去的端口留在用户机器上
-        //（否则断开后代理还指着一个已关闭的端口，整机会断网）。
-        set_endpoint(service, kind, "", 0)?;
+        set_auto_proxy_url(service, url, prompt)?;
+        // man 说写 URL 会顺带启用；不同版本行为不一致，再显式打开一次，
+        // 后面的回读才有确定的期望值。
+        set_auto_proxy_state(service, true, prompt)?;
+    } else if let Some(on) = plan.enable {
         if plan.incomplete {
             log::warn!(
-                "{service} 的 {} 备份状态不完整（Enabled: Yes 但无地址），已按原状态保持开启；该服务的代理仍处于「开启但无地址」状态，如不需要请在系统设置中关闭",
-                kind.label()
+                "{service} 的自动代理备份不完整（Enabled: Yes 但没有 URL），只按原状态打开开关"
             );
         }
+        set_auto_proxy_state(service, on, prompt)?;
     }
-
-    // 必须在写地址之后：`-setwebproxy` 会顺带把开关打开。
-    set_state(service, kind, plan.enable)
+    verify_auto_proxy(service, &plan)
 }
 
-fn run(args: &[&str]) -> WireResult<String> {
+/// 自动代理回读校验：开关必须与期望一致；给了 URL 时 URL 也必须一致。
+fn check_auto_proxy(
+    service: &str,
+    expected_enabled: bool,
+    expected_url: Option<&str>,
+    actual: &AutoProxy,
+) -> WireResult<()> {
+    if actual.enabled != expected_enabled {
+        return Err(format!(
+            "{service} 的自动代理回读不一致（期望开关{}，实际{}）",
+            if expected_enabled { "开" } else { "关" },
+            if actual.enabled { "开" } else { "关" }
+        ));
+    }
+    if let Some(url) = expected_url {
+        if actual.url != url {
+            return Err(format!(
+                "{service} 的自动代理回读不一致（期望 URL {url}，实际 {}）",
+                actual.url
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 自动代理还原后的回读：开关与计划一致；写回 URL 时再核对 URL。
+fn verify_auto_proxy(service: &str, plan: &AutoProxyPlan) -> WireResult<()> {
+    let Some(expected) = plan.enable else {
+        return Ok(());
+    };
+    let actual = read_auto_proxy(service)?;
+    check_auto_proxy(service, expected, plan.url.as_deref(), &actual)
+}
+
+/// 写命令：先按当前身份跑；只有系统明确说「需要管理员」才提权。
+/// 其它失败（服务名无效、参数错误）原样报错，绝不弹授权框。
+fn run_write(args: &[&str], prompt: Prompt) -> WireResult<()> {
+    match invoke(args) {
+        Ok(_) => Ok(()),
+        Err(failure) if failure.needs_admin => match prompt {
+            Prompt::Never => Err(format!(
+                "networksetup {} {ADMIN_DENIED_MARK}，后台进程不会弹授权窗口：{}",
+                args.first().copied().unwrap_or("networksetup"),
+                failure.detail
+            )),
+            Prompt::Ask => elevate(args),
+        },
+        Err(failure) => Err(explain(
+            args.first().copied().unwrap_or("networksetup"),
+            &failure.detail,
+        )),
+    }
+}
+
+struct Failure {
+    detail: String,
+    needs_admin: bool,
+}
+
+fn invoke(args: &[&str]) -> Result<String, Failure> {
     let output = Command::new("/usr/sbin/networksetup")
         .args(args)
         .output()
         .or_else(|_| Command::new("networksetup").args(args).output())
-        .map_err(|e| format!("failed to run networksetup: {e}"))?;
+        .map_err(|e| Failure {
+            detail: format!("failed to run networksetup: {e}"),
+            needs_admin: false,
+        })?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let detail = if stderr.is_empty() { &stdout } else { &stderr };
 
     if !output.status.success() || stdout.starts_with("** Error") {
-        return Err(explain(args.first().copied().unwrap_or("networksetup"), detail));
+        return Err(Failure {
+            detail: detail.to_string(),
+            needs_admin: needs_admin(detail),
+        });
     }
     Ok(stdout)
 }
 
-fn explain(command: &str, detail: &str) -> String {
+/// 只有这些说法才值得弹授权框；服务名无效等普通失败不弹。
+fn needs_admin(detail: &str) -> bool {
     let lowered = detail.to_ascii_lowercase();
-    if lowered.contains("not authorized")
+    lowered.contains("admin privileges")
+        || lowered.contains("administrator privileges")
+        || lowered.contains("not authorized")
         || lowered.contains("must be root")
         || lowered.contains("operation not permitted")
-    {
+}
+
+/// 连接失败归因用：授权框被取消或等待超时，返回稳定的 admin 取值。
+/// 只认完整错误串（由本文件生成），不做子串匹配，避免把用户自己的说法算进来。
+pub fn admin_outcome(detail: &str) -> Option<&'static str> {
+    if detail == CANCELLED_MESSAGE {
+        Some("cancelled")
+    } else if detail == TIMEOUT_MESSAGE {
+        Some("timeout")
+    } else {
+        None
+    }
+}
+
+fn run(args: &[&str]) -> WireResult<String> {
+    invoke(args).map_err(|failure| {
+        explain(args.first().copied().unwrap_or("networksetup"), &failure.detail)
+    })
+}
+
+fn explain(command: &str, detail: &str) -> String {
+    if needs_admin(detail) {
         return format!("networksetup {command} needs administrator rights: {detail}");
     }
     format!("networksetup {command} failed: {detail}")
+}
+
+/// 用 osascript 弹管理员授权框，把**同一条** networksetup 命令以管理员身份重跑。
+///
+/// 每条失败命令单独提权：macOS 会在短时间内缓存这次授权，正常情况下用户只看到
+/// 一次密码框；不把多条命令拼成一个巨型 shell 串。
+fn elevate(args: &[&str]) -> WireResult<()> {
+    let script = admin_script(args)?;
+    let mut child = Command::new("/usr/bin/osascript")
+        .args(["-e", script.as_str()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("打开管理员授权窗口失败：{e}"))?;
+
+    // 单独线程读 stderr：不能等进程退出后再读，否则管道写满会把 osascript 卡住。
+    let stderr = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.read_to_string(&mut text);
+            text
+        })
+    });
+
+    let deadline = Instant::now() + ELEVATION_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待管理员授权失败：{error}"));
+            }
+        }
+        if Instant::now() >= deadline {
+            // 超时按取消处理：用户可能走开了，退出流程不能被无限挂住。
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(TIMEOUT_MESSAGE.to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+
+    let detail = stderr
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    Err(elevation_failure(&detail))
+}
+
+/// osascript 的 stderr 里 `-128` / `User canceled` 是用户点了取消。
+fn elevation_failure(detail: &str) -> String {
+    let lowered = detail.to_ascii_lowercase();
+    if lowered.contains("user canceled")
+        || lowered.contains("user cancelled")
+        || lowered.contains("(-128)")
+    {
+        return CANCELLED_MESSAGE.to_string();
+    }
+    let detail = detail.trim();
+    if detail.is_empty() {
+        return "管理员授权后执行 networksetup 失败".to_string();
+    }
+    format!("管理员授权后执行 networksetup 失败：{detail}")
+}
+
+/// 构造 AppleScript：`do shell script "<networksetup ...>" with administrator privileges`。
+///
+/// 服务名同时过 shell 单引号与 AppleScript 字符串转义；含控制字符的调用直接拒绝
+/// （`apply` / `restore` 已在前面跳过这类服务名，这里是第二道闸）。
+fn admin_script(args: &[&str]) -> WireResult<String> {
+    let mut command = String::from("/usr/sbin/networksetup");
+    for arg in args {
+        if arg.chars().any(char::is_control) {
+            return Err("网络服务名含控制字符，无法提权执行".to_string());
+        }
+        command.push(' ');
+        command.push_str(&shell_quote(arg));
+    }
+    Ok(format!(
+        "do shell script \"{}\" with administrator privileges with prompt \"{}\"",
+        apple_script_escape(&command),
+        apple_script_escape(ADMIN_PROMPT)
+    ))
+}
+
+/// shell 单引号转义：`'` 变成 `'\''`，其余原样。
+fn shell_quote(arg: &str) -> String {
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('\'');
+    for ch in arg.chars() {
+        if ch == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+/// AppleScript 字符串转义：反斜杠与双引号前加反斜杠。
+fn apple_script_escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch == '\\' || ch == '"' {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 #[cfg(test)]
@@ -533,6 +960,251 @@ mod tests {
         assert_eq!(original_endpoint(&serde_json::json!({ "bogus": 1 })), None);
     }
 
+    // ---- 管理员授权 ----
+
+    #[test]
+    fn only_permission_failures_are_treated_as_admin_required() {
+        for detail in [
+            "** Error: Command requires admin privileges.",
+            "** Error: This command requires administrator privileges.",
+            "Error: You are not authorized to perform this operation",
+            "You must be root to run this command",
+            "Operation not permitted",
+        ] {
+            assert!(needs_admin(detail), "{detail}");
+        }
+        for detail in ["** Error: Invalid service name", "Unable to find service", ""] {
+            assert!(!needs_admin(detail), "{detail}");
+        }
+    }
+
+    #[test]
+    fn only_our_own_cancel_and_timeout_messages_report_an_admin_outcome() {
+        assert_eq!(admin_outcome(CANCELLED_MESSAGE), Some("cancelled"));
+        assert_eq!(admin_outcome(TIMEOUT_MESSAGE), Some("timeout"));
+        assert_eq!(admin_outcome("networksetup 执行失败"), None);
+        assert_eq!(admin_outcome("没有获得管理员授权的其他说法"), None);
+    }
+
+    #[test]
+    fn shell_quoting_wraps_every_argument() {
+        assert_eq!(shell_quote("Wi-Fi Home"), "'Wi-Fi Home'");
+        assert_eq!(shell_quote("Bob's Wi-Fi"), r"'Bob'\''s Wi-Fi'");
+        assert_eq!(shell_quote("Wi-Fi \"Guest\""), r#"'Wi-Fi "Guest"'"#);
+    }
+
+    #[test]
+    fn apple_script_strings_escape_backslashes_and_quotes() {
+        assert_eq!(apple_script_escape(r#"a "b" c"#), r#"a \"b\" c"#);
+        assert_eq!(apple_script_escape(r"C:\Users\a"), r"C:\\Users\\a");
+    }
+
+    #[test]
+    fn elevated_commands_are_built_as_a_single_shell_command() {
+        let script = admin_script(&["-setwebproxy", "Wi-Fi (5G)", "127.0.0.1", "17890"]).unwrap();
+        assert!(
+            script.starts_with(
+                "do shell script \"/usr/sbin/networksetup '-setwebproxy' 'Wi-Fi (5G)' '127.0.0.1' '17890'\" with administrator privileges with prompt \""
+            ),
+            "{script}"
+        );
+        assert!(script.contains(ADMIN_PROMPT));
+
+        // 控制字符无法安全转义：直接拒绝。
+        assert!(admin_script(&["-setwebproxy", "Wi\u{7}Fi", "127.0.0.1", "1"]).is_err());
+    }
+
+    #[test]
+    fn control_characters_in_service_names_are_skipped() {
+        assert!(writable_service_name("Wi-Fi"));
+        assert!(!writable_service_name("Wi\nFi"));
+        assert!(!writable_service_name("Wi\u{7}Fi"));
+    }
+
+    #[test]
+    fn an_endpoint_written_before_the_state_failure_is_counted_as_written() {
+        // 「原服务关闭但配了地址」：地址写成功、开关失败。
+        // 这一组失败，但已经改过系统，必须报 written ≥ 1，调用方才会保留备份。
+        let mut calls = 0;
+        let mut write = |args: &[&str]| {
+            calls += 1;
+            if args.first() == Some(&"-setwebproxy") {
+                Ok(())
+            } else {
+                Err("state denied".to_string())
+            }
+        };
+        let mut verify = |_: &str, _: Kind, _: &str, _: u16, _: bool| Ok(());
+
+        let (written, result) =
+            write_steps(&mut write, &mut verify, "Wi-Fi", Kind::Http, "127.0.0.1", 2080);
+
+        assert_eq!(written, 1, "地址写成功、开关失败必须计 1 条");
+        assert!(result.is_err());
+        assert_eq!(calls, 2, "应当先试地址、再试开关");
+    }
+
+    #[test]
+    fn a_failed_readback_does_not_undo_the_written_count() {
+        let mut write = |_: &[&str]| Ok(());
+        let mut verify = |_: &str, _: Kind, _: &str, _: u16, _: bool| {
+            Err("回读不一致".to_string())
+        };
+
+        let (written, result) =
+            write_steps(&mut write, &mut verify, "Wi-Fi", Kind::Https, "127.0.0.1", 2080);
+
+        assert_eq!(written, 2, "地址与开关都写成功了，回读失败不回退计数");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn user_cancel_has_its_own_message_and_is_not_retried() {
+        assert_eq!(
+            elevation_failure("execution error: User canceled. (-128)"),
+            CANCELLED_MESSAGE
+        );
+        assert_eq!(elevation_failure("User Cancelled"), CANCELLED_MESSAGE);
+        assert!(CANCELLED_MESSAGE.contains("没有获得管理员授权"));
+        assert!(TIMEOUT_MESSAGE.contains("超时"));
+        assert!(elevation_failure("shell exit 1").contains("管理员授权后执行 networksetup 失败"));
+    }
+
+    // ---- 写后回读：自动代理（PAC） ----
+
+    /// `-setautoproxystate` 不在 man 里：rc=0 不代表真的关掉了。关完必须回读，
+    /// 否则界面显示已连接、流量却被 PAC 抢走。
+    #[test]
+    fn a_pac_that_stays_enabled_after_closing_fails_apply() {
+        let services = vec!["Wi-Fi".to_string()];
+        let mut write = |_: &[&str]| -> WireResult<()> { Ok(()) };
+        let mut verify_manual =
+            |_: &str, _: Kind, _: &str, _: u16, _: bool| -> WireResult<()> { Ok(()) };
+        let mut set_pac = |_: &str, _: bool| -> WireResult<()> { Ok(()) };
+        let mut read_pac = |_: &str| -> WireResult<AutoProxy> {
+            Ok(AutoProxy {
+                enabled: true,
+                url: String::new(),
+            })
+        };
+
+        let outcome = apply_steps(
+            &services,
+            17890,
+            &mut write,
+            &mut verify_manual,
+            &mut set_pac,
+            &mut read_pac,
+        );
+
+        assert_eq!(outcome.written, 6, "三个代理类型各两条写命令");
+        assert!(outcome.result.is_err(), "PAC 没关掉不能当成功");
+        assert!(outcome.result.unwrap_err().contains("自动代理回读不一致"));
+    }
+
+    #[test]
+    fn a_pac_that_reports_off_lets_apply_succeed() {
+        let services = vec!["Wi-Fi".to_string()];
+        let mut write = |_: &[&str]| -> WireResult<()> { Ok(()) };
+        let mut verify_manual =
+            |_: &str, _: Kind, _: &str, _: u16, _: bool| -> WireResult<()> { Ok(()) };
+        let mut set_pac = |_: &str, _: bool| -> WireResult<()> { Ok(()) };
+        let mut read_pac = |_: &str| -> WireResult<AutoProxy> {
+            Ok(AutoProxy {
+                enabled: false,
+                url: String::new(),
+            })
+        };
+
+        let outcome = apply_steps(
+            &services,
+            17890,
+            &mut write,
+            &mut verify_manual,
+            &mut set_pac,
+            &mut read_pac,
+        );
+
+        assert_eq!(outcome.written, 6);
+        assert!(outcome.result.is_ok());
+    }
+
+    #[test]
+    fn a_pac_that_was_not_closed_on_a_later_service_keeps_the_partial_count() {
+        let services = vec!["Wi-Fi".to_string(), "Ethernet".to_string()];
+        let mut write = |_: &[&str]| -> WireResult<()> { Ok(()) };
+        let mut verify_manual =
+            |_: &str, _: Kind, _: &str, _: u16, _: bool| -> WireResult<()> { Ok(()) };
+        let mut set_pac = |_: &str, _: bool| -> WireResult<()> { Ok(()) };
+        let mut read_pac = |service: &str| -> WireResult<AutoProxy> {
+            Ok(AutoProxy {
+                enabled: service == "Ethernet",
+                url: String::new(),
+            })
+        };
+
+        let outcome = apply_steps(
+            &services,
+            17890,
+            &mut write,
+            &mut verify_manual,
+            &mut set_pac,
+            &mut read_pac,
+        );
+
+        // 第一台 6 条写命令 + 第二台 6 条写命令，PAC 在第二台失败。
+        assert_eq!(outcome.written, 12, "必须带回已写条数，交给还原");
+        assert!(outcome.result.is_err());
+    }
+
+    #[test]
+    fn a_pac_readback_error_is_a_failure_not_a_success() {
+        let services = vec!["Wi-Fi".to_string()];
+        let mut write = |_: &[&str]| -> WireResult<()> { Ok(()) };
+        let mut verify_manual =
+            |_: &str, _: Kind, _: &str, _: u16, _: bool| -> WireResult<()> { Ok(()) };
+        let mut set_pac = |_: &str, _: bool| -> WireResult<()> { Ok(()) };
+        let mut read_pac = |_: &str| -> WireResult<AutoProxy> {
+            Err("读自动代理失败".to_string())
+        };
+
+        let outcome = apply_steps(
+            &services,
+            17890,
+            &mut write,
+            &mut verify_manual,
+            &mut set_pac,
+            &mut read_pac,
+        );
+
+        assert_eq!(outcome.written, 6);
+        assert_eq!(outcome.result.unwrap_err(), "读自动代理失败");
+    }
+
+    /// 还原侧同样走回读：开关必须一致；写回 URL 时 URL 也要一致。
+    #[test]
+    fn auto_proxy_readback_checks_enabled_and_url() {
+        let on = AutoProxy {
+            enabled: true,
+            url: "http://corp.example/proxy.pac".into(),
+        };
+        assert!(check_auto_proxy("Wi-Fi", true, Some("http://corp.example/proxy.pac"), &on).is_ok());
+        assert!(check_auto_proxy("Wi-Fi", false, None, &on).is_err());
+        assert!(check_auto_proxy("Wi-Fi", true, Some("http://other"), &on).is_err());
+
+        let off = AutoProxy {
+            enabled: false,
+            url: String::new(),
+        };
+        assert!(check_auto_proxy("Wi-Fi", false, None, &off).is_ok());
+        // 关着时我们没动 URL，不比较它。
+        let off_with_url = AutoProxy {
+            enabled: false,
+            url: "http://corp.example/proxy.pac".into(),
+        };
+        assert!(check_auto_proxy("Wi-Fi", false, None, &off_with_url).is_ok());
+    }
+
     // ---- 自动代理（PAC） ----
 
     #[test]
@@ -633,5 +1305,106 @@ mod tests {
         });
         let payload: MacPayload = serde_json::from_value(old).unwrap();
         assert_eq!(payload.services[0].auto_proxy, None);
+    }
+
+    fn stale_range() -> std::ops::RangeInclusive<u16> {
+        17890..=17899
+    }
+
+    #[test]
+    fn clearing_stale_endpoints_writes_both_steps_and_verifies() {
+        let mut writes: Vec<Vec<String>> = Vec::new();
+        let mut verified = 0;
+        let cleared = clear_stale_steps(
+            &["Wi-Fi".to_string()],
+            stale_range(),
+            &mut |args| {
+                writes.push(args.iter().map(|arg| arg.to_string()).collect());
+                Ok(())
+            },
+            // 三个 kind 是三份独立的系统设置：只有 HTTP 指向我们的残留。
+            &mut |_service, kind| match kind {
+                Kind::Http => Ok(setting(true, "127.0.0.1", 17890)),
+                Kind::Https | Kind::Socks => Ok(setting(false, "", 0)),
+            },
+            &mut |_service, kind| {
+                assert!(matches!(kind, Kind::Http), "只清命中的那一条");
+                verified += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(cleared, 1);
+        assert_eq!(verified, 1, "清完必须回读确认，不能只看退出码");
+        assert_eq!(writes[0], ["-setwebproxy", "Wi-Fi", "", "0"]);
+        assert_eq!(writes[1], ["-setwebproxystate", "Wi-Fi", "off"]);
+    }
+
+    #[test]
+    fn every_stale_kind_of_a_service_is_cleared() {
+        let mut verified = 0;
+        let cleared = clear_stale_steps(
+            &["Wi-Fi".to_string()],
+            stale_range(),
+            &mut |_args| Ok(()),
+            &mut |_service, kind| {
+                let port = match kind {
+                    Kind::Http => 17890,
+                    Kind::Https => 17891,
+                    Kind::Socks => 17892,
+                };
+                Ok(setting(true, "127.0.0.1", port))
+            },
+            &mut |_service, _kind| {
+                verified += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(cleared, 3, "每个 kind 都是独立设置，命中几条清几条");
+        assert_eq!(verified, 3);
+    }
+
+    #[test]
+    fn a_clear_that_does_not_take_effect_is_an_error() {
+        let error = clear_stale_steps(
+            &["Wi-Fi".to_string()],
+            stale_range(),
+            &mut |_args| Ok(()),
+            &mut |_service, _kind| Ok(setting(true, "127.0.0.1", 17891)),
+            &mut |_service, _kind| Err("回读仍指向本机端口".into()),
+        )
+        .unwrap_err();
+        assert!(error.contains("回读"));
+    }
+
+    #[test]
+    fn clearing_leaves_other_endpoints_alone() {
+        let mut writes = 0;
+        let untouched = [
+            setting(true, "127.0.0.1", 7890),
+            setting(true, "10.0.0.2", 17890),
+            setting(false, "127.0.0.1", 17890),
+        ];
+        let cleared = clear_stale_steps(
+            &["Wi-Fi".to_string()],
+            stale_range(),
+            &mut |_args| {
+                writes += 1;
+                Ok(())
+            },
+            &mut |_service, kind| {
+                let index = match kind {
+                    Kind::Http => 0,
+                    Kind::Https => 1,
+                    Kind::Socks => 2,
+                };
+                Ok(untouched[index].clone())
+            },
+            &mut |_service, _kind| unreachable!("没有我们的端点就不该回读"),
+        )
+        .unwrap();
+        assert_eq!(cleared, 0);
+        assert_eq!(writes, 0, "主客户端端口段、用户自己的代理、已关闭的都不要动");
     }
 }

@@ -33,16 +33,61 @@ use lease::{FileLock, LeasePaths, ProxyLease, RecoveryStatus};
 use macos::MacProxy;
 use recovery::{decide, Decision};
 
+/// 写系统代理被「需要管理员」拒绝时的授权策略，按调用路径显式传入。
+/// macOS 据此决定弹不弹管理员授权框；Windows 没有提权概念，实现里忽略。
+pub use macos_wire::Prompt;
+
+/// 一次 `apply` 的结果：即使最终失败，也带回已经成功写进去的写命令条数。
+/// `enable` 靠它区分「首写即失败」（一条都没写，可以当场作废备份）与
+/// 「写了一半」（必须保留备份交给还原）。
+pub struct ApplyAttempt {
+    pub written: usize,
+    pub result: Result<(), String>,
+}
+
+/// Windows 的两步注册表写入无法区分「完全没写」与「写了一半」：
+/// 一律按已写一条保守处理，让调用方保留备份交给回滚还原。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn conservative_attempt(result: Result<(), String>) -> ApplyAttempt {
+    ApplyAttempt {
+        written: 1,
+        result,
+    }
+}
+
+/// 连接失败归因用：授权框被取消或等待超时，返回稳定的取值。
+#[cfg(target_os = "macos")]
+pub fn admin_outcome(detail: &str) -> Option<&'static str> {
+    macos_wire::admin_outcome(detail)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn admin_outcome(_detail: &str) -> Option<&'static str> {
+    None
+}
+
+/// 启动阶段先用 `Never` 快速恢复；失败原因若是「需要管理员」，说明值得等
+/// 窗口可见后再用 `Ask` 试一次，而不是对所有恢复失败都弹一次授权框。
+#[cfg(target_os = "macos")]
+pub fn recovery_needs_admin_retry(error: &str) -> bool {
+    error.contains(macos_wire::ADMIN_DENIED_MARK)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn recovery_needs_admin_retry(_error: &str) -> bool {
+    false
+}
+
 /// 系统代理的读写接口。测试用假实现，生产用 [`MacProxy`]。
 pub trait ProxyBackend: Send + Sync {
     fn capture(&self) -> Result<Value, String>;
-    fn apply(&self, port: u16) -> Result<(), String>;
-    fn restore(&self, payload: &Value) -> Result<(), String>;
+    fn apply(&self, port: u16, prompt: Prompt) -> ApplyAttempt;
+    fn restore(&self, payload: &Value, prompt: Prompt) -> Result<(), String>;
     fn current(&self) -> Result<Option<String>, String>;
     fn active_endpoints(&self) -> Result<Vec<String>, String>;
     fn original_endpoint(&self, payload: &Value) -> Option<String>;
     /// 清掉指向本机代理端口段的残留设置，返回清掉的条数（只在没有租约时用）。
-    fn clear_stale_endpoints(&self) -> Result<usize, String>;
+    fn clear_stale_endpoints(&self, prompt: Prompt) -> Result<usize, String>;
 }
 
 impl ProxyBackend for MacProxy {
@@ -50,12 +95,12 @@ impl ProxyBackend for MacProxy {
         MacProxy::capture(self)
     }
 
-    fn apply(&self, port: u16) -> Result<(), String> {
-        MacProxy::apply(self, port)
+    fn apply(&self, port: u16, prompt: Prompt) -> ApplyAttempt {
+        MacProxy::apply(self, port, prompt)
     }
 
-    fn restore(&self, payload: &Value) -> Result<(), String> {
-        MacProxy::restore(self, payload)
+    fn restore(&self, payload: &Value, prompt: Prompt) -> Result<(), String> {
+        MacProxy::restore(self, payload, prompt)
     }
 
     fn current(&self) -> Result<Option<String>, String> {
@@ -70,8 +115,8 @@ impl ProxyBackend for MacProxy {
         MacProxy::original_endpoint(self, payload)
     }
 
-    fn clear_stale_endpoints(&self) -> Result<usize, String> {
-        macos_wire::clear_stale_endpoints(crate::proxy_ports::MIXED_PORT_RANGE)
+    fn clear_stale_endpoints(&self, prompt: Prompt) -> Result<usize, String> {
+        MacProxy::clear_stale_endpoints(self, prompt)
     }
 }
 
@@ -81,12 +126,12 @@ impl ProxyBackend for windows::WindowsProxy {
         windows::WindowsProxy::capture(self)
     }
 
-    fn apply(&self, port: u16) -> Result<(), String> {
-        windows::WindowsProxy::apply(self, port)
+    fn apply(&self, port: u16, prompt: Prompt) -> ApplyAttempt {
+        windows::WindowsProxy::apply(self, port, prompt)
     }
 
-    fn restore(&self, payload: &Value) -> Result<(), String> {
-        windows::WindowsProxy::restore(self, payload)
+    fn restore(&self, payload: &Value, prompt: Prompt) -> Result<(), String> {
+        windows::WindowsProxy::restore(self, payload, prompt)
     }
 
     fn current(&self) -> Result<Option<String>, String> {
@@ -101,8 +146,8 @@ impl ProxyBackend for windows::WindowsProxy {
         windows::WindowsProxy::original_endpoint(self, payload)
     }
 
-    fn clear_stale_endpoints(&self) -> Result<usize, String> {
-        windows::WindowsProxy::clear_stale_endpoints(self)
+    fn clear_stale_endpoints(&self, prompt: Prompt) -> Result<usize, String> {
+        windows::WindowsProxy::clear_stale_endpoints(self, prompt)
     }
 }
 
@@ -151,13 +196,16 @@ impl ProxyController {
     }
 
     /// 打开系统代理。调用方必须先确认没有别的 Veyl 客户端在占用。
-    pub fn enable(&self, port: u16) -> Result<(), String> {
+    ///
+    /// `prompt` 传给平台写入：用户主动连接用 `Ask`，启动首次恢复与看门狗用
+    /// `Never`（没有可见窗口，不能弹授权框）。
+    pub fn enable(&self, port: u16, prompt: Prompt) -> Result<(), String> {
         let mut held = self.held.lock().unwrap();
         if held.is_some() {
             return Err("系统代理已经在这次连接里打开过".into());
         }
         // 上次没还原干净（崩溃后看门狗也没来得及跑）：先收尾再叠新的。
-        self.recover_stale()?;
+        self.recover_stale(prompt)?;
 
         let payload = self.backend.capture()?;
         let endpoint = format!("127.0.0.1:{port}");
@@ -187,12 +235,32 @@ impl ProxyController {
             }
         }
 
-        if let Err(error) = self.backend.apply(port) {
-            let _ = self.backend.restore(&lease_entry.payload);
-            let _ = lease::remove_if_exists(&self.paths.lease());
-            // 注册表没改成功，登录兜底也撤掉，别留一条白跑的条目。
-            #[cfg(windows)]
-            guard_launch_win::clear_logon_recovery();
+        let attempt = self.backend.apply(port, prompt);
+        if let Err(error) = attempt.result {
+            if attempt.written == 0 {
+                // 一条写命令都没成功：系统里没有本次改动，作废租约并直接返回。
+                // 不能调用 restore——那会在用户刚取消授权后再弹一次授权框。
+                log::info!("首次写入即失败，作废本次代理租约");
+                let _ = lease::remove_if_exists(&self.paths.lease());
+                #[cfg(windows)]
+                guard_launch_win::clear_logon_recovery();
+                return Err(error);
+            }
+            // 已经写过一部分：必须还原。还原失败时保留租约，交给下次启动 /
+            // 看门狗重试；删掉租约等于把用户原来的代理永久丢掉。
+            // 已经写过一部分：必须还原。这次还原可能再弹一次授权框（用户刚在
+            // 写入时取消过授权），这是有意的取舍——不还原就会把用户原来的代理
+            // 永久丢掉。还原失败时保留租约，交给看门狗与下次启动。
+            match self.backend.restore(&lease_entry.payload, prompt) {
+                Ok(()) => {
+                    let _ = lease::remove_if_exists(&self.paths.lease());
+                    #[cfg(windows)]
+                    guard_launch_win::clear_logon_recovery();
+                }
+                Err(restore_error) => {
+                    log::warn!("代理写了一半后还原失败，保留租约等待下次恢复：{restore_error}");
+                }
+            }
             return Err(error);
         }
         *held = Some(lock);
@@ -200,10 +268,10 @@ impl ProxyController {
     }
 
     /// 关闭系统代理并还原。失败时租约保留，看门狗 / 下次启动会再试。
-    pub fn disable(&self) -> Result<(), String> {
+    pub fn disable(&self, prompt: Prompt) -> Result<(), String> {
         let mut held = self.held.lock().unwrap();
         // 租约锁就在自己手里：同一进程换个 fd 再 flock 会冲突，不能再拿一次。
-        let result = self.recover_inner(held.is_some());
+        let result = self.recover_inner(held.is_some(), prompt);
         if result.is_ok() {
             // 干净收尾了：把登录兜底撤掉，免得下次登录白跑一个看门狗。
             #[cfg(windows)]
@@ -213,11 +281,12 @@ impl ProxyController {
         result
     }
 
-    /// 启动时收尾上一次留下的系统代理。不弹错误，只记日志。
-    pub fn recover_on_startup(&self) {
-        match self.recover_stale() {
-            Ok(()) => {}
-            Err(error) => log::warn!("清理上次的系统代理失败：{error}"),
+    /// 启动时收尾上一次留下的系统代理。返回失败原因，供调用方决定是否在
+    /// 窗口可见后用 `Ask` 重试一次；启动阶段没有错误面，失败同时记一条 warn。
+    pub fn recover_on_startup(&self, prompt: Prompt) -> Result<(), String> {
+        let result = self.recover_stale(prompt);
+        if let Err(error) = &result {
+            log::warn!("清理上次的系统代理失败：{error}");
         }
         // 启动兜底：上次留下的登录条目该撤了——要么已经还原干净，要么这次启动
         // 会接着处理。留着它只会在下次登录白跑一个看门狗。
@@ -225,6 +294,7 @@ impl ProxyController {
         if !self.paths.lease().exists() {
             guard_launch_win::clear_logon_recovery();
         }
+        result
     }
 
     /// 我们写进去的端点（`server:port`）；没有租约时为 None。
@@ -256,11 +326,11 @@ impl ProxyController {
     }
 
     /// 有租约且锁能拿到 = 上一次没拆干净。按与看门狗相同的判定还原。
-    fn recover_stale(&self) -> Result<(), String> {
+    fn recover_stale(&self, prompt: Prompt) -> Result<(), String> {
         if !self.paths.lease().exists() {
-            return self.clear_own_stale_endpoint();
+            return self.clear_own_stale_endpoint(prompt);
         }
-        self.recover_inner(false)
+        self.recover_inner(false, prompt)
     }
 
     /// 没有租约，但系统代理还指着我们自己的端口段：上次没收尾干净的残留。
@@ -268,8 +338,8 @@ impl ProxyController {
     /// 不清掉的话，`conflicting_owner()` 会把它当成「另一个 Veyl 客户端」，
     /// 用户会卡在一个永远连不上、也解释不通的状态里。
     /// 只动指向我们端口段的那几项，别的服务（公司代理等）原样保留。
-    fn clear_own_stale_endpoint(&self) -> Result<(), String> {
-        let cleared = self.backend.clear_stale_endpoints()?;
+    fn clear_own_stale_endpoint(&self, prompt: Prompt) -> Result<(), String> {
+        let cleared = self.backend.clear_stale_endpoints(prompt)?;
         if cleared > 0 {
             log::warn!("清掉 {cleared} 项指向本机代理端口的残留设置（没有对应的租约）");
         }
@@ -277,7 +347,7 @@ impl ProxyController {
     }
 
     /// `lock_held` 表示调用方（disable）正持有租约锁。
-    fn recover_inner(&self, lock_held: bool) -> Result<(), String> {
+    fn recover_inner(&self, lock_held: bool, prompt: Prompt) -> Result<(), String> {
         if !self.paths.lease().exists() {
             return Ok(());
         }
@@ -301,7 +371,7 @@ impl ProxyController {
         let original = self.backend.original_endpoint(&entry.payload);
         let status = match decide(current.as_deref(), original.as_deref(), &entry.endpoint) {
             Decision::Restored => {
-                self.backend.restore(&entry.payload)?;
+                self.backend.restore(&entry.payload, prompt)?;
                 let still = self
                     .backend
                     .active_endpoints()?
@@ -344,6 +414,10 @@ mod tests {
         current: StdMutex<Option<String>>,
         original: Option<String>,
         applied: StdMutex<Option<u16>>,
+        /// `Some(written)` = 本次 apply 失败并报这个已写条数。
+        fail_apply: StdMutex<Option<usize>>,
+        fail_restore: StdMutex<bool>,
+        restores: StdMutex<usize>,
     }
 
     impl FakeProxy {
@@ -352,6 +426,9 @@ mod tests {
                 current: StdMutex::new(original.map(str::to_string)),
                 original: original.map(str::to_string),
                 applied: StdMutex::new(None),
+                fail_apply: StdMutex::new(None),
+                fail_restore: StdMutex::new(false),
+                restores: StdMutex::new(0),
             }
         }
 
@@ -365,13 +442,26 @@ mod tests {
             Ok(serde_json::json!({ "original": self.original }))
         }
 
-        fn apply(&self, port: u16) -> Result<(), String> {
+        fn apply(&self, port: u16, _prompt: Prompt) -> ApplyAttempt {
+            if let Some(written) = *self.fail_apply.lock().unwrap() {
+                return ApplyAttempt {
+                    written,
+                    result: Err("apply denied".into()),
+                };
+            }
             *self.applied.lock().unwrap() = Some(port);
             self.set_current(Some(&format!("127.0.0.1:{port}")));
-            Ok(())
+            ApplyAttempt {
+                written: 1,
+                result: Ok(()),
+            }
         }
 
-        fn restore(&self, payload: &Value) -> Result<(), String> {
+        fn restore(&self, payload: &Value, _prompt: Prompt) -> Result<(), String> {
+            *self.restores.lock().unwrap() += 1;
+            if *self.fail_restore.lock().unwrap() {
+                return Err("restore denied".into());
+            }
             let value = payload.get("original").and_then(Value::as_str);
             self.set_current(value);
             Ok(())
@@ -395,7 +485,7 @@ mod tests {
             payload.get("original").and_then(Value::as_str).map(str::to_string)
         }
 
-        fn clear_stale_endpoints(&self) -> Result<usize, String> {
+        fn clear_stale_endpoints(&self, _prompt: Prompt) -> Result<usize, String> {
             let mut current = self.current.lock().unwrap();
             let ours = current
                 .as_deref()
@@ -418,11 +508,11 @@ mod tests {
         fn capture(&self) -> Result<Value, String> {
             self.0.capture()
         }
-        fn apply(&self, port: u16) -> Result<(), String> {
-            self.0.apply(port)
+        fn apply(&self, port: u16, prompt: Prompt) -> ApplyAttempt {
+            self.0.apply(port, prompt)
         }
-        fn restore(&self, payload: &Value) -> Result<(), String> {
-            self.0.restore(payload)
+        fn restore(&self, payload: &Value, prompt: Prompt) -> Result<(), String> {
+            self.0.restore(payload, prompt)
         }
         fn current(&self) -> Result<Option<String>, String> {
             self.0.current()
@@ -433,8 +523,8 @@ mod tests {
         fn original_endpoint(&self, payload: &Value) -> Option<String> {
             self.0.original_endpoint(payload)
         }
-        fn clear_stale_endpoints(&self) -> Result<usize, String> {
-            self.0.clear_stale_endpoints()
+        fn clear_stale_endpoints(&self, prompt: Prompt) -> Result<usize, String> {
+            self.0.clear_stale_endpoints(prompt)
         }
     }
 
@@ -455,7 +545,7 @@ mod tests {
         let (_dir, controller, fake) = controller(None);
         fake.set_current(Some("127.0.0.1:17890"));
 
-        controller.recover_on_startup();
+        controller.recover_on_startup(Prompt::Never).unwrap();
 
         assert_eq!(ProxyBackend::current(&*fake).unwrap(), None);
     }
@@ -466,7 +556,7 @@ mod tests {
         let (_dir, controller, fake) = controller(Some("corp-proxy:8080"));
         fake.set_current(Some("corp-proxy:8080"));
 
-        controller.recover_on_startup();
+        controller.recover_on_startup(Prompt::Never).unwrap();
 
         assert_eq!(
             ProxyBackend::current(&*fake).unwrap(),
@@ -477,12 +567,12 @@ mod tests {
     #[test]
     fn enable_writes_a_lease_and_disable_restores() {
         let (_dir, controller, fake) = controller(Some("corp-proxy:8080"));
-        controller.enable(17890).unwrap();
+        controller.enable(17890, Prompt::Ask).unwrap();
         assert_eq!(*fake.applied.lock().unwrap(), Some(17890));
         assert_eq!(controller.applied_endpoint().as_deref(), Some("127.0.0.1:17890"));
         assert!(controller.current_lease().is_some());
 
-        controller.disable().unwrap();
+        controller.disable(Prompt::Ask).unwrap();
         assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
         assert!(controller.current_lease().is_none(), "断开后租约必须清掉");
     }
@@ -490,8 +580,8 @@ mod tests {
     #[test]
     fn an_original_empty_proxy_is_cleared() {
         let (_dir, controller, fake) = controller(None);
-        controller.enable(17891).unwrap();
-        controller.disable().unwrap();
+        controller.enable(17891, Prompt::Ask).unwrap();
+        controller.disable(Prompt::Ask).unwrap();
         assert_eq!(fake.current().unwrap(), None);
     }
 
@@ -508,7 +598,7 @@ mod tests {
         .unwrap();
 
         let controller = ProxyController::with_backend(dir.path(), Box::new(Shared(fake.clone())));
-        controller.recover_on_startup();
+        controller.recover_on_startup(Prompt::Never).unwrap();
         assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
         assert!(controller.current_lease().is_none());
     }
@@ -526,7 +616,7 @@ mod tests {
         .unwrap();
 
         let controller = ProxyController::with_backend(dir.path(), Box::new(Shared(fake.clone())));
-        controller.recover_on_startup();
+        controller.recover_on_startup(Prompt::Never).unwrap();
         assert_eq!(fake.current().unwrap().as_deref(), Some("user-proxy:3128"));
         assert!(controller.current_lease().is_none());
     }
@@ -542,5 +632,53 @@ mod tests {
         // 普通公司代理不拦：捕获后原样还原即可。
         fake.set_current(Some("10.0.0.2:8080"));
         assert_eq!(controller.conflicting_owner(), None);
+    }
+
+    /// 首写即失败（典型：用户在授权框里点了取消）：系统里没有本次改动，
+    /// 作废租约、不再调用 restore——否则取消后立刻弹第二次授权框。
+    #[test]
+    fn a_first_write_failure_discards_the_lease_without_restoring() {
+        let (_dir, controller, fake) = controller(Some("corp-proxy:8080"));
+        *fake.fail_apply.lock().unwrap() = Some(0);
+
+        assert!(controller.enable(17890, Prompt::Ask).is_err());
+
+        assert!(controller.current_lease().is_none(), "首写失败必须作废租约");
+        assert_eq!(*fake.restores.lock().unwrap(), 0, "首写失败不能调用 restore");
+        assert_eq!(
+            fake.current().unwrap().as_deref(),
+            Some("corp-proxy:8080"),
+            "系统代理必须保持原样"
+        );
+    }
+
+    /// 写了一半（地址已写、开关失败）：必须还原；还原成功才清租约。
+    #[test]
+    fn a_half_written_failure_restores_the_original_and_clears_the_lease() {
+        let (_dir, controller, fake) = controller(Some("corp-proxy:8080"));
+        *fake.fail_apply.lock().unwrap() = Some(1);
+
+        assert!(controller.enable(17890, Prompt::Ask).is_err());
+
+        assert_eq!(*fake.restores.lock().unwrap(), 1, "半写必须还原一次");
+        assert_eq!(fake.current().unwrap().as_deref(), Some("corp-proxy:8080"));
+        assert!(controller.current_lease().is_none());
+    }
+
+    /// 半写后还原也失败（用户又取消了授权）：保留租约，交给下次启动 / 看门狗，
+    /// 绝不能把用户原来的代理丢掉。
+    #[test]
+    fn a_half_written_failure_keeps_the_lease_when_the_restore_fails() {
+        let (_dir, controller, fake) = controller(Some("corp-proxy:8080"));
+        *fake.fail_apply.lock().unwrap() = Some(1);
+        *fake.fail_restore.lock().unwrap() = true;
+
+        assert!(controller.enable(17890, Prompt::Ask).is_err());
+
+        assert_eq!(*fake.restores.lock().unwrap(), 1);
+        assert!(
+            controller.current_lease().is_some(),
+            "还原失败必须保留租约"
+        );
     }
 }
