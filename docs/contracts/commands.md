@@ -178,7 +178,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 节点重置 | `PRECONDITION_FAILED` | `reset_in_flight` | — |
 | 节点诊断 | `INVALID_ARGUMENT` | `invalid_ip` / `invalid_port` | — |
 | 节点诊断 | `TIMEOUT` | `timeout` | — |
-| 连接 / 接管 | `PRECONDITION_FAILED` | `no_config` / `no_nodes` / `tun_denied` / `helper_missing` / `helper_requires_approval` / `helper_requires_reinstall` / `helper_registration_failed` / `helper_admin_cancelled` / `helper_start_failed` / `dev_unbundled` / `helper_busy` / `helper_lease_unavailable` / `helper_file_invalid` / `proxy_restore_failed` / `proxy_apply_failed` / `rules_not_ready` / `node_credentials_missing` / `runtime_dir_locked` / `cancelled` / `config_launching` / `config_not_running` / `config_unknown` / `connected` | —（语义见 §7.1） |
+| 连接 / 接管 | `PRECONDITION_FAILED` | `no_config` / `no_nodes` / `tun_denied` / `helper_missing` / `helper_requires_approval` / `helper_requires_reinstall` / `helper_registration_failed` / `helper_admin_cancelled` / `helper_start_failed` / `dev_unbundled` / `helper_busy` / `helper_lease_unavailable` / `helper_file_invalid` / `proxy_restore_failed` / `proxy_apply_failed` / `rules_not_ready` / `node_credentials_missing` / `runtime_dir_locked` / `cancelled` / `config_launching` / `config_not_running` / `config_unknown` / `connected` | —（语义见 §7.1；`proxy_*` 的 `admin` 细分见下方补充） |
 | 连接 / 接管 | `CONFLICT` | `switch_in_progress` | — |
 | 连接 / 接管 | `TIMEOUT` | `runtime_busy` | — |
 | 连接 / 接管 | `tun_start_failed` | `tun_start_failed`（接管校验失败，已回滚）/ `node_server_unresolved`（当前节点域名解析失败，连接没有开始） | `detail.reason` |
@@ -197,6 +197,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 - `deepseek_save_key` 的 `INVALID_KEY` 并入 `INVALID_ARGUMENT / provider_key_invalid`；UI 保留对旧码的兼容分支一版。
 - `runtime-state-changed.last_error` 不在此约束内：它的 `message` 仍是诊断文本（`runtime.md` §2.6），**UI 同样不渲染**，只按 `code` 查 `runtime.md` §6.2 的词表；字段保留供日志与排障对照。
 - `tun_start_failed` 的文案按 `details.detail` 分叉（与 `connect_changed` 的 `restored` 判据同源）：`detail.reason = takeover_incomplete` 且 `stopped && !residual_routes && dns_flushed` → 说「已自动停止并回滚」；回滚未确认（停不掉 / 残留路由 / DNS 未刷新）→ 先引导「强制重置网络」，不说已回滚；没有 takeover 细节（helper 起不来等）→ 只说「没有起来」，不承诺回滚；`reason = node_server_unresolved` → 提示检查网络或换节点。
+- `details.admin`（macOS 管理员授权补记）：**仅** `proxy_apply_failed` / `proxy_restore_failed` 可能出现，取值 `cancelled`（用户在授权框点「取消」）/ `timeout`（120 秒内没有处理）。它表示用户没有完成授权、**网络设置没有被改**，不是账户权限不足：界面这时说「这次没有完成授权 / 等待授权超时，网络设置没有改，可以再试一次」，**不要引导换管理员账户**。旧 Host 没有该字段时按各自原文案；`helper_admin_cancelled` 是换后台组件时的授权，与代理重建不是同一条链路。
 
 ---
 
@@ -1225,7 +1226,7 @@ type IssueIgnoreData = { issue_id: string; state: IssueState };
 | 已有连接在跑（已连接**或正在启动**）、目标是另一套配置 | **先停旧连接**（`runtime_stop(force = false)`，启动中也要真的作废在途启动并等停干净），再用目标配置启动；**不报错、不要求调用方先断开**。停不掉 → 如实返回停止阶段的错误，**不启动第二套** |
 | 已有连接在跑（含应用重启后接手的 TUN） | 同样先停再启动；停不掉则报错，不静默并行 |
 | 成功后 | 系统代理已按连接方式设置、运行时 `state = running`；返回的 `RuntimeSnapshot` 必须满足 §7.3 |
-| 代理模式设置系统代理失败（2.119.0） | `PRECONDITION_FAILED`，`details.reason = "proxy_apply_failed"`；已按回滚流程撤代理、停运行时，`connect_changed = "restored"`。界面按 reason 给可操作提示（可能需要管理员账户 / 电脑禁止修改网络设置），不再落成无原因的「启动失败」 |
+| 代理模式设置系统代理失败（2.119.0） | `PRECONDITION_FAILED`，`details.reason = "proxy_apply_failed"`；已按回滚流程撤代理、停运行时，`connect_changed = "restored"`。界面按 reason 给可操作提示（可能需要管理员账户 / 电脑禁止修改网络设置），不再落成无原因的「启动失败」。macOS 管理员授权被取消或超时时再带 `details.admin = "cancelled" \| "timeout"`，此时用户动作是「重试」，不是换管理员账户（§1.6） |
 | 规则数据未就绪 / 节点凭据缺失（2.119.0） | `PRECONDITION_FAILED`，`details.reason = "rules_not_ready"` / `"node_credentials_missing"`；两者都在**停旧连接之后**才检查：没有旧连接时 `details.connect_changed = "none"`，停过旧连接时为 `restored`（带 `old_connection_stopped = true`）。界面按 reason 给「重启 Veyl」或「在设置里刷新节点数据 / 手动添加的节点重新添加」，不再落成无原因的「启动失败」 |
 | 运行时目录无法替换 / 删除（2.120.0） | `PRECONDITION_FAILED`，`details.reason = "runtime_dir_locked"`；所有平台可达，Windows 上典型是遗留 sing-box 进程占用目录，或权限 / 安全软件拦截。发生在运行时安装 / 激活阶段，与 `rules_not_ready` 同口径，**在停旧连接之后**才检查：没有旧连接时 `details.connect_changed = "none"`，停过旧连接时为 `restored`（带 `old_connection_stopped = true`）。界面提示重启电脑，或删除 `<data_dir>/runtime` 后重试 |
 | `last_used_at` | 成功后刷新为该配置的当前毫秒时间 |
@@ -1305,7 +1306,7 @@ type IssueIgnoreData = { issue_id: string; state: IssueState };
 | 项 | 规则 |
 |---|---|
 | 顺序 | **先撤系统代理，再停运行时**。顺序不可交换 |
-| 代理撤销失败 | **中止断开**，运行时保持运行，返回 `PRECONDITION_FAILED`，`details.reason = "proxy_restore_failed"`。不可以在代理没撤掉的情况下停掉 sing-box——那等于把用户直接断网 |
+| 代理撤销失败 | **中止断开**，运行时保持运行，返回 `PRECONDITION_FAILED`，`details.reason = "proxy_restore_failed"`。不可以在代理没撤掉的情况下停掉 sing-box——那等于把用户直接断网。macOS 管理员授权被取消或超时时同样带 `details.admin = "cancelled" \| "timeout"`（含义见 §1.6） |
 | 已经断开 | 幂等：返回当前快照（`state = "idle"`），不报错 |
 | TUN 正在启动（还没起来） | **同样算断开目标**：`runtime_stop` 先取运行期操作锁（**等锁**最多 20 秒，超时 `TIMEOUT / runtime_busy`、可重试），启动不持这把锁、无需等它结束，随后停 TUN；此刻 TUN 若仍在途，`tun.stop()` 会作废在途启动。**「无需等」只指运行期操作锁**：`tun.stop()` 自身有 10 秒 deadline（实现常量），helper 侧的 stop 可能排在在途 start 之后，**等 helper** 超时同样返回 `TIMEOUT`（`runtime_busy` 或 TUN 侧错误），界面**必须保持「正在断开」**并继续观察，**不得显示已断开**——否则界面说断了、流量还在走。成功返回后不得有迟到的 TUN 进程接管流量。不取消的话，界面会显示已断开、流量却仍被接管 |
 | 成功后 | `state = "idle"`，`mixed_port` / `config_id` / `node_id` / `connected_since` / `exit_ip` / `latency_ms` / `node_latency_ms` 全为 `null`，渲染配置已删除 |
@@ -3715,6 +3716,12 @@ type RulesStatus = {
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
 | 1 | 本文件版本升到 `2.120.0`；`RuntimeError::Io(PermissionDenied)`（本机运行时目录无法替换 / 删除）由 `INTERNAL` 改为 `PRECONDITION_FAILED / runtime_dir_locked`，进 §1.6 词表与 §7.1 语义。所有平台可达，Windows 上典型是遗留 sing-box 进程占用目录，或权限 / 安全软件拦截；发生在运行时安装 / 激活阶段，与 `rules_not_ready` 同口径，**在停旧连接之后**才检查：没有旧连接时 `connect_changed = "none"`，停过旧连接时为 `restored`（带 `old_connection_stopped = true`）。界面提示重启电脑或删除 `<data_dir>/runtime` 后重试 | 新增错误原因 | 2026-12-10 Windows 真机：目录被占用时只显示无原因的「启动失败」 |
+
+### 2.120.0 配套补记（不升版本，2026-12-10：macOS 代理管理员授权取消 / 超时）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §1.6 记录 `details.admin`：仅 macOS、仅 `proxy_apply_failed` / `proxy_restore_failed` 出现，取值 `cancelled`（用户在授权框取消）/ `timeout`（120 秒未处理）；表示用户没完成授权、网络设置没有改，界面改说「可以再试一次」，不再引导换管理员账户。旧 Host 无该字段时保持原文案；§7.1 / §7.2 各补一句指向。只补可选 `details` 字段，命令形状与错误码不变，本文件版本不升（与 2026-11-13 只补 reason 取值不升版的先例一致） | 字段补记 | macOS 标准账户：用户自己取消授权后仍看到「换管理员账户再试」，指向错误动作 |
 
 ### 2.119.0（未发布，2026-12-10：代理模式设置系统代理失败给独立 reason）
 
