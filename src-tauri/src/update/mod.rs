@@ -32,8 +32,8 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use crate::claurst_session::events::{now, CONTRACT_VERSION};
 use crate::lifecycle::Parts;
 
-pub const PROD_ENDPOINT: &str = "https://veyl.dessage.xyz/v1/update/latest";
-pub const DEV_ENDPOINT: &str = "https://dev.veyl.dessage.xyz/v1/update/latest";
+pub const PROD_ENDPOINT: &str = "https://veyl-api.dessage.org/v1/update/latest";
+pub const DEV_ENDPOINT: &str = "https://veyl-dev-api.dessage.org/v1/update/latest";
 
 const EV_PROGRESS: &str = "app-update-progress";
 const EV_READY: &str = "app-update-ready";
@@ -843,8 +843,8 @@ mod tests {
         );
         // 自有域名，不允许出现 workers.dev。
         assert!(!PROD_ENDPOINT.contains("workers.dev"));
-        assert!(PROD_ENDPOINT.starts_with("https://veyl.dessage.xyz/"));
-        assert!(DEV_ENDPOINT.starts_with("https://dev.veyl.dessage.xyz/"));
+        assert!(PROD_ENDPOINT.starts_with("https://veyl-api.dessage.org/"));
+        assert!(DEV_ENDPOINT.starts_with("https://veyl-dev-api.dessage.org/"));
     }
 
     #[test]

@@ -5,10 +5,10 @@
 //! feature `dev-channel`——它由发布脚本产出（见 `scripts/release/release.sh --env dev`），
 //! 只用来在 dev 环境跑完整升级验证，默认就连 dev；否则测试包用 dev 账号登不进生产后端。
 
-pub const DEV_URL: &str = "https://dev.veyl.dessage.xyz";
-pub const PROD_URL: &str = "https://veyl.dessage.xyz";
+pub const DEV_URL: &str = "https://veyl-dev-api.dessage.org";
+pub const PROD_URL: &str = "https://veyl-api.dessage.org";
 /// 自有域名：控制面与种子源都在它下面。
-pub const BASE_DOMAIN: &str = "veyl.dessage.xyz";
+pub const BASE_DOMAIN: &str = "dessage.org";
 
 pub const ENV_VAR: &str = "VEYL_CONTROL_PLANE_ENV";
 pub const URL_VAR: &str = "VEYL_CONTROL_PLANE_URL";
@@ -132,7 +132,7 @@ fn control_domain_suffixes_for(base_url: &str) -> Vec<String> {
         .ok()
         .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
     {
-        // `dev.veyl.dessage.xyz` 这类子域由下面那条后缀覆盖。
+        // `veyl-dev-api.dessage.org` 这类子域由下面那条后缀覆盖。
         let under_base = host == BASE_DOMAIN || host.ends_with(&format!(".{BASE_DOMAIN}"));
         if !under_base {
             out.push(host);

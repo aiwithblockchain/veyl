@@ -20,7 +20,7 @@ use crate::nodes;
 use crate::public_http;
 use crate::store::{self, configs, seed_cache, Store};
 
-pub const DEFAULT_SEED_URL: &str = "https://veyl.dessage.xyz/v1/seed";
+pub const DEFAULT_SEED_URL: &str = "https://veyl-api.dessage.org/v1/seed";
 pub const SEED_ID: &str = "veyl_seed";
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_SEED_BYTES: usize = 1024 * 1024;
