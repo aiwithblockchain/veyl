@@ -35,7 +35,7 @@
 #   release-notes-veyl-cli-v<v>.md        Release 说明（未签名提示 / 安装步骤）
 #
 # 更新清单：cloudflare\edge\public\updates\veyl-cli\latest.json（Cloudflare Pages 静态文件，
-# 对外地址 https://veyl.dessage.xyz/updates/veyl-cli/latest.json）。只在 release 已公开后
+# 对外地址 https://veyl.dessage.org/updates/veyl-cli/latest.json）。只在 release 已公开后
 # 生成——草稿资产匿名不可下载，清单指向草稿会让客户端拿到 404。signature 取自 release 上
 # 真实上传的 .sig，并与 veyl-cli 自己的 src-tauri\tauri.conf.json 的 updater 公钥核对 key id。
 # macOS 的 .app.tar.gz 存在时一并写入 darwin-aarch64 / darwin-x86_64（签名同样取自 release
@@ -98,7 +98,7 @@ if ($version -ne $cargoVersion) { Fail "版本号不一致：package.json $versi
 $tag = "veyl-cli-v$version"
 # 更新包统一走官网同域下载端点（Pages Function 代理 GitHub），客户端无需访问 github.com。
 # 换域时同步改 tauri.conf.json 的 updater endpoint 与本行。
-$downloadsBase = "https://veyl.dessage.xyz/dl/veyl"
+$downloadsBase = "https://veyl.dessage.org/dl/veyl"
 
 $packages = Join-Path $repo "build\packages"
 $exeName = "veyl-cli_${version}_x64-setup.exe"
@@ -189,7 +189,7 @@ function Assert-ReleasePublished {
 }
 
 # 生成 Tauri updater 清单（cloudflare\edge\public\updates\veyl-cli\latest.json，部署后
-# 对应 https://veyl.dessage.xyz/updates/veyl-cli/latest.json）。
+# 对应 https://veyl.dessage.org/updates/veyl-cli/latest.json）。
 # fail-closed：本地 zip / exe / sig / release notes 任一缺失、release 上取不到 .sig、
 # 或 key id 与配置公钥不匹配，都直接失败且不写清单。macOS 的 tar.gz 存在但对应 .sig
 # 缺失/格式坏/key id 不符同样失败。草稿资产匿名不可下载，所以只在已公开的流程里调用

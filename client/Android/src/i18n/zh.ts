@@ -89,7 +89,7 @@ export const zh = {
     license: "sing-box · GPL-3.0",
     privacyTitle: "隐私政策",
     privacyOpen: "查看",
-    openPrivacyFailed: "没能打开浏览器，请手动访问 veyl.dessage.xyz/legal/privacy.html。",
+    openPrivacyFailed: "没能打开浏览器，请手动访问 veyl.dessage.org/legal/privacy.html。",
     syncToday: (time: string) => `今天 ${time}`,
     syncFailed: "同步失败",
     neverSynced: "从未同步",

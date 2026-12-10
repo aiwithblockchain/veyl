@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use redact::{counts_json, redact_text, Redactor, REDACTION_MARKER};
 
-pub const FEEDBACK_EMAIL: &str = "ribencong@gmail.com";
+pub const FEEDBACK_EMAIL: &str = "omniwin@dessage.org";
 pub const REPORT_ROOT_NAME: &str = "Veyl 问题报告";
 pub const SCHEMA_VERSION: i64 = 1;
 pub const LOG_LINES_MIN: usize = 40;

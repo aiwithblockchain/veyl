@@ -169,4 +169,4 @@ pub fn open_privacy_policy(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-const PRIVACY_POLICY_URL: &str = "https://veyl.dessage.xyz/legal/privacy.html";
+const PRIVACY_POLICY_URL: &str = "https://veyl.dessage.org/legal/privacy.html";
