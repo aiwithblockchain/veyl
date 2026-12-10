@@ -6,6 +6,7 @@ import { handleTopups } from "../src/topups";
 import { route } from "../src/index";
 import type { Env } from "../src/index";
 import { handleStripeWebhook } from "../src/webhooks/stripe";
+import { createCheckoutSession } from "../src/payments/stripe";
 import { signAccessToken } from "../src/lib/crypto";
 import { FakeD1 } from "./helpers/fakeD1";
 
@@ -584,7 +585,30 @@ describe("充值", () => {
     expect(form.get("consent_collection[terms_of_service]")).toBe("required");
     expect(form.get("payment_method_types")).toBeNull();
     expect(form.get("payment_method_options[wechat_pay][client]")).toBe("web");
+    expect(form.get("payment_intent_data[statement_descriptor_suffix]")).toBe("VEYL");
     expect(upstream.checkoutHeaders?.get("idempotency-key")).toBe(db.rows("topups")[0].id);
+  });
+
+  it("非法 statement descriptor 后缀不建会话", async () => {
+    for (const suffix of ["BAD*SUFFIX", "   "]) {
+      const db = new FakeD1();
+      const env = await makeEnv(db);
+      const upstream = stubUpstream();
+
+      const result = await createCheckoutSession(env as never, {
+        cents: 2400,
+        email: "buyer@example.com",
+        returnUrl: "https://control.example.com/payment/return",
+        metadata: { topup_id: "top_invalid_suffix" },
+        statementDescriptorSuffix: suffix,
+      });
+      expect(result, JSON.stringify(suffix)).toEqual({
+        ok: false,
+        reason: "upstream",
+        detail: "invalid_statement_descriptor_suffix",
+      });
+      expect(upstream.checkoutForm, JSON.stringify(suffix)).toBeNull();
+    }
   });
 
   it("生产环境 logo 跟随生产站 origin", async () => {

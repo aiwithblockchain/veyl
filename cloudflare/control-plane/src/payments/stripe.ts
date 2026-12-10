@@ -112,6 +112,20 @@ async function stripeErrorCode(response: Response): Promise<string> {
   }
 }
 
+/**
+ * Stripe statement descriptor suffix：仅卡支付生效，拼在账户前缀后，
+ * 完整描述符形如 `OMNIWIN* VEYL`（前缀 + `*` + 空格 + 后缀）。
+ * 规则（https://docs.stripe.com/get-started/account/statement-descriptors）：
+ * 后缀 1–22 字符、仅 Latin、至少一个字母、不得包含 `< > \ ' " *`。
+ * 合计超过 22 字符时 Stripe 会截断而不是报错；OMNIWIN(7) + 2 + VEYL(4) = 13。
+ */
+function isValidStatementDescriptorSuffix(value: string): boolean {
+  if (value.length < 1 || value.length > 22) return false;
+  if (!/[A-Za-z]/.test(value)) return false;
+  if (/[<>\\'"*]/.test(value)) return false;
+  return /^[\x20-\x7e]+$/.test(value);
+}
+
 export async function createCheckoutSession(
   env: StripeEnv,
   input: {
@@ -119,6 +133,7 @@ export async function createCheckoutSession(
     email: string;
     returnUrl: string;
     metadata?: Record<string, string>;
+    statementDescriptorSuffix?: string;
   },
 ): Promise<CheckoutResult> {
   if (!Number.isInteger(input.cents) || input.cents <= 0) {
@@ -131,6 +146,15 @@ export async function createCheckoutSession(
   }
   const topupId = input.metadata?.topup_id ?? "";
   if (!topupId) return { ok: false, reason: "upstream", detail: "missing_topup_id" };
+
+  const statementDescriptorSuffix = input.statementDescriptorSuffix?.trim() ?? "";
+  if (
+    input.statementDescriptorSuffix !== undefined &&
+    !isValidStatementDescriptorSuffix(statementDescriptorSuffix)
+  ) {
+    // 调用处传的是常量（VEYL），理论不可达；保留防御，非法时不建会话。
+    return { ok: false, reason: "upstream", detail: "invalid_statement_descriptor_suffix" };
+  }
 
   const form = new URLSearchParams();
   form.set("mode", "payment");
@@ -150,6 +174,9 @@ export async function createCheckoutSession(
   form.set("client_reference_id", topupId);
   form.set("metadata[topup_id]", topupId);
   if (input.metadata?.account_id) form.set("metadata[account_id]", input.metadata.account_id);
+  if (statementDescriptorSuffix) {
+    form.set("payment_intent_data[statement_descriptor_suffix]", statementDescriptorSuffix);
+  }
   form.set("line_items[0][quantity]", "1");
   form.set("line_items[0][price_data][currency]", "usd");
   form.set("line_items[0][price_data][unit_amount]", String(input.cents));
