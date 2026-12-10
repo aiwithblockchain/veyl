@@ -189,10 +189,26 @@ fn connect_failure_outcome(error: anyhow::Error) -> ToolOutcome {
         .as_ref()
         .and_then(|details| details.get("reason"))
         .and_then(Value::as_str);
+    let admin = service
+        .details
+        .as_ref()
+        .and_then(|details| details.get("admin"))
+        .and_then(Value::as_str);
     let hint = match reason {
-        Some("proxy_apply_failed") => {
-            "系统代理没设上：确认当前账户能修改网络设置（公司管理的电脑常被限制），再试一次"
-        }
+        Some("proxy_apply_failed") => match admin {
+            Some("cancelled") => "这次没有完成管理员授权，网络设置没有改，直接再试一次",
+            Some("timeout") => "等待授权超时，网络设置没有改，直接再试一次",
+            _ => "系统代理没设上：确认当前账户能修改网络设置（公司管理的电脑常被限制），再试一次",
+        },
+        Some("proxy_restore_failed") => match admin {
+            // `details.admin` 由后端 A2 批次产出；旧 Host 没有该字段时保持通用句（与 disconnect 侧同源）。
+            Some("cancelled") => {
+                "这次没有完成管理员授权，网络设置没有恢复，连接没有完成，直接再试一次"
+            }
+            Some("timeout") => "等待授权超时，网络设置没有恢复，连接没有完成，直接再试一次",
+            // 旧的 Host 不带 `admin`：保持原通用句，不改变既有行为。
+            _ => "换一个同地区节点，或运行 DiagRun 诊断",
+        },
         Some("node_credentials_missing") => {
             "这个节点在本机没有凭据：到设置里的节点刷新点「立即同步」，手动添加的节点重新添加一次"
         }
@@ -601,6 +617,67 @@ mod tests {
         let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
         assert_eq!(details["reason"], "proxy_apply_failed");
         assert!(details["hint"].as_str().unwrap().contains("网络设置"));
+        assert_eq!(
+            details["hint"].as_str().unwrap(),
+            "系统代理没设上：确认当前账户能修改网络设置（公司管理的电脑常被限制），再试一次"
+        );
+    }
+
+    /// 用户自己取消 / 等超时：不能复述成「权限不足 / 换管理员账户」。
+    #[test]
+    fn a_cancelled_admin_prompt_is_not_a_permission_problem() {
+        for (admin, expected) in [
+            ("cancelled", "没有完成管理员授权"),
+            ("timeout", "等待授权超时"),
+        ] {
+            let error = anyhow::Error::new(ServiceError {
+                code: "PRECONDITION_FAILED".to_string(),
+                message: String::new(),
+                retryable: false,
+                details: Some(json!({ "reason": "proxy_apply_failed", "admin": admin })),
+            });
+            let outcome = connect_failure_outcome(error);
+            let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
+            assert_eq!(details["admin"], admin);
+            let hint = details["hint"].as_str().unwrap();
+            assert!(hint.contains(expected), "{admin}: {hint}");
+            assert!(hint.contains("网络设置没有改"), "{admin}: {hint}");
+            assert!(!hint.contains("管理员账户"), "{admin}: {hint}");
+            assert!(!hint.contains("公司管理"), "{admin}: {hint}");
+        }
+    }
+
+    /// 连接前撤残留失败也按 admin 分叉；无 admin 时保留原通用句。
+    #[test]
+    fn a_restore_failure_before_connect_uses_the_admin_hint_only_when_present() {
+        let cancelled = anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".to_string(),
+            message: String::new(),
+            retryable: false,
+            details: Some(json!({ "reason": "proxy_restore_failed", "admin": "cancelled" })),
+        });
+        let outcome = connect_failure_outcome(cancelled);
+        let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
+        let hint = details["hint"].as_str().unwrap();
+        assert!(hint.contains("没有完成管理员授权"), "{hint}");
+        assert!(hint.contains("连接没有完成"), "{hint}");
+        assert!(!hint.contains("当前连接可能仍在运行"), "{hint}");
+        assert!(!hint.contains("管理员账户"), "{hint}");
+        assert!(!hint.contains("公司管理"), "{hint}");
+        assert!(!hint.contains("换一个同地区节点"), "{hint}");
+
+        let legacy = anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".to_string(),
+            message: String::new(),
+            retryable: false,
+            details: Some(json!({ "reason": "proxy_restore_failed" })),
+        });
+        let outcome = connect_failure_outcome(legacy);
+        let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
+        assert_eq!(
+            details["hint"].as_str().unwrap(),
+            "换一个同地区节点，或运行 DiagRun 诊断"
+        );
     }
 
     /// 凭据缺失不能让人「换节点」或「诊断」：下一步是去设置里刷新节点数据。
@@ -685,6 +762,42 @@ mod tests {
         assert_eq!(outcome.next_actions[0].args["action"], "restore_direct");
     }
 
+    /// 撤销代理时用户取消 / 超时：仍要说网络没恢复，但不能引导换管理员账户。
+    #[test]
+    fn a_cancelled_restore_keeps_the_running_warning_without_permission_advice() {
+        for (admin, expected) in [
+            ("cancelled", "没有完成管理员授权"),
+            ("timeout", "等待授权超时"),
+        ] {
+            let error = anyhow::Error::new(ServiceError {
+                code: "PRECONDITION_FAILED".to_string(),
+                message: String::new(),
+                retryable: false,
+                details: Some(json!({ "reason": "proxy_restore_failed", "admin": admin })),
+            });
+            let outcome = disconnect_failure(error);
+            assert!(
+                outcome.summary.contains("系统代理没有恢复"),
+                "{}",
+                outcome.summary
+            );
+            assert!(
+                outcome.summary.contains("当前连接可能仍在运行"),
+                "{}",
+                outcome.summary
+            );
+            let details = outcome.error.as_ref().unwrap().details.as_ref().unwrap();
+            assert_eq!(details["admin"], admin);
+            let hint = details["hint"].as_str().unwrap();
+            assert!(hint.contains(expected), "{admin}: {hint}");
+            assert!(hint.contains("网络设置没有恢复"), "{admin}: {hint}");
+            assert!(hint.contains("直接再试一次"), "{admin}: {hint}");
+            assert!(!hint.contains("管理员账户"), "{admin}: {hint}");
+            assert_eq!(outcome.next_actions[0].tool, "NetRepair");
+            assert_eq!(outcome.next_actions[0].args["action"], "restore_direct");
+        }
+    }
+
     #[test]
     fn other_disconnect_errors_keep_the_service_code() {
         let error = anyhow::Error::new(ServiceError {
@@ -762,12 +875,34 @@ fn disconnect_failure(error: anyhow::Error) -> ToolOutcome {
         .and_then(Value::as_str)
         == Some("proxy_restore_failed");
     if proxy_restore_failed {
+        // `details.admin` 由后端 A2 批次产出；旧 Host 没有该字段时保持原文案，
+        // 不要当死代码删掉（与 errorText.ts 的 proxyAdminFailure 注释同源）。
+        let admin = service
+            .details
+            .as_ref()
+            .and_then(|details| details.get("admin"))
+            .and_then(Value::as_str);
         let mut mapped = AivpnError::new(
             &service.code,
             "没能断开：系统代理没有恢复，当前连接可能仍在运行",
         );
         mapped.retryable = service.retryable;
-        mapped.details = service.details.clone();
+        let mut details = service.details.clone();
+        let hint = match admin {
+            Some("cancelled") => {
+                Some("这次没有完成管理员授权，网络设置没有恢复，当前连接可能仍在运行，直接再试一次")
+            }
+            Some("timeout") => {
+                Some("等待授权超时，网络设置没有恢复，当前连接可能仍在运行，直接再试一次")
+            }
+            _ => None,
+        };
+        if let (Some(hint), Some(Value::Object(map))) = (hint, details.as_mut()) {
+            if !map.contains_key("hint") {
+                map.insert("hint".to_string(), json!(hint));
+            }
+        }
+        mapped.details = details;
         return ToolOutcome::fail(mapped)
             .with_display(Vec::new(), Changed::Unknown)
             .with_next(NextAction {
