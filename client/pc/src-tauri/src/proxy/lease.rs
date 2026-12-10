@@ -460,6 +460,21 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1200));
     }
 
+    /// 子进程要跑的测试名。
+    ///
+    /// 不能写死 `proxy::lease::tests`：看门狗二进制用 `#[path]` 引入同一份
+    /// 文件，那边的测试名是 `lease::tests::hold_lock_for_parent`，少了
+    /// `proxy::` 前缀，过滤到 0 个测试、子进程直接退出。
+    /// `module_path!()` 带 crate 名前缀，而 libtest 的测试名不带，先剥掉第一段。
+    fn hold_lock_test_name() -> String {
+        let module = module_path!();
+        let module = module
+            .split_once("::")
+            .map(|(_, rest)| rest)
+            .unwrap_or(module);
+        format!("{module}::hold_lock_for_parent")
+    }
+
     #[test]
     fn the_lock_is_released_when_its_holder_dies() {
         // 同一进程内 macOS 的 flock 会“转换/复用”已有锁，测不出争用；
@@ -473,7 +488,7 @@ mod tests {
 
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
-            .arg("proxy::lease::tests::hold_lock_for_parent")
+            .arg(hold_lock_test_name())
             .env("VEYL_TEST_HOLD_LOCK", &lock_path)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
