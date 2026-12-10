@@ -1558,6 +1558,12 @@ fn clear_plaintext_body(
     data_dir: PathBuf,
     config_dir: PathBuf,
 ) -> Result<(usize, bool, bool), String> {
+    // 先判活再删任何明文：删掉 active.json 后它的路径无法 canonicalize，
+    // 存活判据里的路径包含检查会失真（`/var` 与 `/private/var` 对不上）。
+    // 进程还活着就别删记录：那是下次启动安全回收的唯一线索。
+    // 用命令行核对，不只看 pid——pid 会被复用。
+    let still_alive = manager.recorded_sing_box_is_alive();
+
     let removed = vpn_config::remove_all_profile_configs_checked(&config_dir)?;
 
     // `remove_all_profile_configs_checked` 只清 `profile-*`，连接时 rename
@@ -1569,9 +1575,7 @@ fn clear_plaintext_body(
         Err(error) => return Err(format!("删除 active.json 失败：{error}")),
     };
 
-    // 进程还活着就别删记录：那是下次启动安全回收的唯一线索。
-    // 用命令行核对，不只看 pid——pid 会被复用。
-    if manager.recorded_sing_box_is_alive() {
+    if still_alive {
         return Err("明文配置已清理；代理 sing-box 仍在运行，保留运行记录以便下次回收".into());
     }
     let pid_path = data_dir.join("runtime.pid");
