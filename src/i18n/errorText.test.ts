@@ -172,6 +172,39 @@ describe("errorText", () => {
     );
   });
 
+  it("macOS 代理授权取消 / 超时：说清设置没改，不指向换管理员账户", () => {
+    const proxyAdmin = (
+      reason: "proxy_apply_failed" | "proxy_restore_failed",
+      extra: Record<string, unknown> = {},
+    ) =>
+      errorText(
+        { code: "PRECONDITION_FAILED", details: { reason, ...extra } },
+        FALLBACK,
+      );
+
+    // 写代理失败：取消 / 超时走授权文案，没有 admin 字段回落到原文案。
+    expect(proxyAdmin("proxy_apply_failed", { admin: "cancelled" })).toBe(
+      "这次没有完成授权，网络设置没有改，可以再试一次。",
+    );
+    expect(proxyAdmin("proxy_apply_failed", { admin: "timeout" })).toBe(
+      "等待授权超时，网络设置没有改，可以再试一次。",
+    );
+    expect(proxyAdmin("proxy_apply_failed")).toBe(
+      "没能修改系统代理。当前账户可能没有修改网络设置的权限，公司管理的电脑也会被限制。换管理员账户再试。",
+    );
+
+    // 撤代理失败覆盖断开 / 重建前停连 / TUN 前撤残留，授权分支用中性的「没有恢复」。
+    expect(proxyAdmin("proxy_restore_failed", { admin: "cancelled" })).toBe(
+      "这次没有完成授权，网络设置没有恢复，可以再试一次。",
+    );
+    expect(proxyAdmin("proxy_restore_failed", { admin: "timeout" })).toBe(
+      "等待授权超时，网络设置没有恢复，可以再试一次。",
+    );
+    expect(proxyAdmin("proxy_restore_failed")).toBe(
+      "系统代理没能恢复，所以这次没有断开。可以再试一次。",
+    );
+  });
+
   it("配置文件没有可用的 Shadowsocks 节点时说清格式，不让用户去查地址", () => {
     expect(
       errorText(

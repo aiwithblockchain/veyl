@@ -1985,6 +1985,14 @@ export const en: Record<MessageKey, string> = {
   "error.reason.tunDenied": "The background helper isn't allowed yet. Allow it, then connect again.",
   "error.reason.helperAdminCancelled": "Authorization wasn't completed. Try again.",
   "error.reason.helperStartFailed": "The background helper didn't start. Try again.",
+  "error.reason.proxyAdminCancelled":
+    "Authorization wasn't completed. Network settings weren't changed; try again.",
+  "error.reason.proxyAdminTimeout":
+    "Timed out waiting for authorization. Network settings weren't changed; try again.",
+  "error.reason.proxyRestoreAdminCancelled":
+    "Authorization wasn't completed. Network settings weren't restored; try again.",
+  "error.reason.proxyRestoreAdminTimeout":
+    "Timed out waiting for authorization. Network settings weren't restored; try again.",
   "error.reason.proxyRestoreFailed":
     "The system proxy couldn't be restored, so the connection was left on. Try again.",
   "error.reason.proxyApplyFailed":

@@ -27,6 +27,27 @@ function readNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/**
+ * macOS 管理员授权框：取消 / 超时是用户没完成授权，不是账户权限不足。
+ * 后端只在 `proxy_apply_failed` / `proxy_restore_failed` 上带这个字段；
+ * 没有 `admin`（旧 Host、Windows）时仍用各自的原文案。
+ * 两侧文案分开：restore 分支覆盖断开、重建前停连、TUN 连接前撤残留三种场景，
+ * 有的场景没有连接可断，授权文案只说「网络设置没有恢复」；无 admin 时仍用原文案。
+ */
+function proxyAdminFailure(
+  details: Details,
+  texts: {
+    cancelled: MessageKey;
+    timeout: MessageKey;
+    fallback: MessageKey;
+  },
+): Hit {
+  const admin = details?.admin;
+  if (admin === "cancelled") return { key: texts.cancelled };
+  if (admin === "timeout") return { key: texts.timeout };
+  return { key: texts.fallback };
+}
+
 /** 码级通用句。只登记「调用点的兜底会误导」的码，其余交给调用点。 */
 export const ERROR_CODE_TEXT: Record<string, MessageKey> = {
   UNAUTHENTICATED: "error.code.unauthenticated",
@@ -173,8 +194,18 @@ export const ERROR_REASON_TEXT: Record<string, ReasonEntry> = {  // 登录 / 账
   helper_requires_reinstall: "error.reason.helperRequiresReinstall",
   helper_registration_failed: "error.reason.helperRegistrationFailed",
   helper_start_failed: "error.reason.helperStartFailed",
-  proxy_restore_failed: "error.reason.proxyRestoreFailed",
-  proxy_apply_failed: "error.reason.proxyApplyFailed",
+  proxy_restore_failed: (details) =>
+    proxyAdminFailure(details, {
+      cancelled: "error.reason.proxyRestoreAdminCancelled",
+      timeout: "error.reason.proxyRestoreAdminTimeout",
+      fallback: "error.reason.proxyRestoreFailed",
+    }),
+  proxy_apply_failed: (details) =>
+    proxyAdminFailure(details, {
+      cancelled: "error.reason.proxyAdminCancelled",
+      timeout: "error.reason.proxyAdminTimeout",
+      fallback: "error.reason.proxyApplyFailed",
+    }),
   rules_not_ready: "error.reason.rulesNotReady",
   node_credentials_missing: "error.reason.nodeCredentialsMissing",
   cancelled: "error.reason.superseded",
