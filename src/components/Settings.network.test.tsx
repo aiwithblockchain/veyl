@@ -337,12 +337,26 @@ describe("遇到问题 tab", () => {
     expect(screen.queryByText("清除残留代理")).toBeNull();
   });
 
-  it("维护区默认收起", async () => {
+  it("维护区默认收起：summary 可聚焦，点击切换展开，结构不变", async () => {
     renderSettings(makeBridge(), { section: "advanced" });
     const fold = document.querySelector("details.settings-fold") as HTMLDetailsElement;
     expect(fold).not.toBeNull();
     expect(fold.open).toBe(false);
     expect(screen.getByText("更新与诊断")).toBeTruthy();
+
+    const summary = fold.querySelector(
+      ":scope > summary.settings-fold__summary",
+    ) as HTMLElement | null;
+    expect(summary).not.toBeNull();
+    expect(fold.querySelector(":scope > .settings-fold__body")).not.toBeNull();
+
+    summary!.focus();
+    expect(document.activeElement).toBe(summary);
+
+    fireEvent.click(summary!);
+    expect(fold.open).toBe(true);
+    fireEvent.click(summary!);
+    expect(fold.open).toBe(false);
   });
 });
 
