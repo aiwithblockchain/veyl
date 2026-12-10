@@ -688,7 +688,7 @@ impl ProbeSchedule {
 /// 没有节点 id / 没有 Clash 凭据 / 节点不在本次运行配置里（`ProxyNotFound`）
 /// 都算未知，不把「没测到」冒充「节点挂了」。
 async fn probe_current_node(tun: &TunSession) -> Option<(String, Option<bool>)> {
-    let node_id = tun.launch_meta()?.node_id?;
+    let node_id = tun.current_node_id()?;
     let clash = tun.clash_api()?;
     let tag = format!("node-{node_id}");
     let result = crate::tools::services::clash_delay(&clash.addr, &clash.secret, &tag).await;

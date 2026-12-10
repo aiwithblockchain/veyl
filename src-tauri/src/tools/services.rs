@@ -4371,6 +4371,11 @@ impl WiredServices {
             .current_node_id
             .as_deref()
             .and_then(|id| configs::get_node(&conn, id).ok().flatten());
+        // 归因探测只看会话里的节点归属；接手路径不补，node_reachable 就永远是
+        // 未知，界面只剩动作句、没有「当前节点连不上」的原因句。
+        if let Some(node) = node.as_ref() {
+            self.tun.seed_current_node(&node.id);
+        }
         Some(crate::tun::session::TunLaunchMeta {
             config_id: global.id,
             config_name: Some(global.name),
@@ -15261,20 +15266,42 @@ mod config_service_tests {
     /// TUN 接手后 `launch_meta` 为空：用库里唯一的全局配置补上下文。
     #[tokio::test]
     async fn an_adopted_tun_connection_takes_its_config_from_the_global_row() {
+        crate::test_support::install_test_secrets();
         let dir = temp_dir();
         let services = services(&dir);
         let created = services.config_create(create_input("接手")).await.unwrap();
         let config_id = created["config_id"].as_str().unwrap().to_string();
+        let node = services
+            .node_create(NodeCreateInput {
+                config_id: Some(config_id.clone()),
+                name: "东京".into(),
+                server: "203.0.113.10".into(),
+                port: 8388,
+                password: "pw".into(),
+                method: "aes-256-gcm".into(),
+            })
+            .await
+            .unwrap();
+        let node_id = node["node_id"].as_str().unwrap().to_string();
+        services.node_switch(Some(&config_id), &node_id).await.unwrap();
 
         services.tun.force_running_for_test(4345, None);
+        assert_eq!(services.tun.current_node_id(), None, "接手时还没有节点归属");
 
         let state = services.connection_state().await;
         assert!(state.connected);
         assert_eq!(state.config_id.as_deref(), Some(config_id.as_str()));
+        // 归因探测只读会话里的节点；接手不补种，node_reachable 永远是未知。
+        assert_eq!(
+            services.tun.current_node_id().as_deref(),
+            Some(node_id.as_str()),
+            "接手补种必须写进会话"
+        );
 
         let status = services.runtime_status().await.unwrap();
         assert_eq!(status["config_id"], config_id);
         assert_eq!(status["config_name"], "接手");
+        assert_eq!(status["node_id"], node_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

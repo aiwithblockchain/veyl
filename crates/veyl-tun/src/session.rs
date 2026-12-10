@@ -157,6 +157,9 @@ pub struct TunSession {
     pid: Mutex<Option<u32>>,
     /// 这次连的是哪套配置、哪条线路。manager 不知道 TUN 的存在，删配置的守卫只能靠它。
     meta: Mutex<Option<TunLaunchMeta>>,
+    /// 这条连接实际在用的节点。热切与接手补种都写这里；接手的老连接没有
+    /// `meta`，归因探测只能靠它——不补就永远是「未知」。
+    current_node: Mutex<Option<String>>,
     /// 启动时刻（ISO 8601）：给快照，也用来算 uptime。接手老连接时以 helper
     /// 报的值为准——那是真正的进程启动时刻，不是「App 发现它的时刻」。
     connected: Mutex<Option<String>>,
@@ -278,6 +281,7 @@ impl TunSession {
             kind,
             pid: Mutex::new(None),
             meta: Mutex::new(None),
+            current_node: Mutex::new(None),
             connected: Mutex::new(None),
             clash: Mutex::new(None),
             dns: Mutex::new(None),
@@ -639,6 +643,7 @@ impl TunSession {
     fn write_running(&self, meta: &TunLaunchMeta, reply: &StartReply) {
         *self.pid.lock().unwrap() = Some(reply.pid);
         *self.meta.lock().unwrap() = Some(meta.clone());
+        *self.current_node.lock().unwrap() = meta.node_id.clone();
         *self.connected.lock().unwrap() = Some(reply.since.clone());
         *self.clash.lock().unwrap() = Some(reply.clash_api.clone());
         *self.dns.lock().unwrap() = Some(reply.dns_hijack.clone());
@@ -684,8 +689,33 @@ impl TunSession {
                 meta.node_name = Some(node_name.to_string());
             }
         }
+        // 接手的老连接没有 meta，热切同样要更新节点归属——归因探测只认这里。
+        *self.current_node.lock().unwrap() = Some(node_id.to_string());
         // 结论属于「上一个节点」，切节点后必须回到未知，等下一轮数据面失败再测。
         self.record_node_reachability(None);
+    }
+
+    /// 接手的老连接没有启动上下文；Host 能从库里补出一个节点归属，补进来
+    /// 之后热切与归因才有节点可依。只在还没有归属时写入，不覆盖真实热切。
+    pub fn seed_current_node(&self, node_id: &str) {
+        if !matches!(self.status_cached(), TunState::Running { .. }) {
+            return;
+        }
+        let mut guard = self.current_node.lock().unwrap();
+        if guard.is_none() {
+            *guard = Some(node_id.to_string());
+        }
+    }
+
+    /// 当前连接实际在用的节点：热切与接手补种优先，其次才是启动上下文。
+    pub fn current_node_id(&self) -> Option<String> {
+        self.current_node.lock().unwrap().clone().or_else(|| {
+            self.meta
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|meta| meta.node_id.clone())
+        })
     }
 
     /// 连接已持续多少秒。按 helper 报的启动时刻算，接手老连接也一样。
@@ -764,12 +794,9 @@ impl TunSession {
 
     /// 只写入仍属于当前节点的结论，返回是否变化。
     /// 节点探测可能拖 6 秒，期间热切会改 meta；迟到的结果必须丢弃，不能贴到新节点上。
+    /// 「当前节点」以 `current_node_id()` 为准：接手的连接没有 meta，只看 meta 会全丢。
     pub fn record_node_reachability_for(&self, node_id: &str, reachable: Option<bool>) -> bool {
-        let current = {
-            let meta = self.meta.lock().unwrap();
-            meta.as_ref().and_then(|meta| meta.node_id.clone())
-        };
-        if current.as_deref() != Some(node_id) {
+        if self.current_node_id().as_deref() != Some(node_id) {
             return false;
         }
         self.record_node_reachability(reachable)
@@ -810,6 +837,7 @@ impl TunSession {
             applied_route_revision: None,
             route_region: None,
         });
+        *self.current_node.lock().unwrap() = None;
         *self.connected.lock().unwrap() = Some("2026-11-04T00:00:00Z".into());
         // 复核时刻放到未来：测试里没有真 helper，不能让 20ms（测试用的复核间隔）
         // 一到就去问后端，把「正在跑」清成 Stopped。`elapsed()` 对未来时刻返回 0。
@@ -882,6 +910,7 @@ impl TunSession {
     fn clear_state(&self) {
         *self.pid.lock().unwrap() = None;
         *self.meta.lock().unwrap() = None;
+        *self.current_node.lock().unwrap() = None;
         *self.connected.lock().unwrap() = None;
         *self.clash.lock().unwrap() = None;
         *self.dns.lock().unwrap() = None;
@@ -1892,6 +1921,42 @@ mod tests {
 
         session.begin_data_plane();
         assert_eq!(session.node_reachability(), None);
+    }
+
+    /// 接手的老连接（App 重启、helper 里的 sing-box 还在跑）没有 launch meta；
+    /// Host 从库里补出的节点归属必须能被归因探测用上，否则 `node_reachable`
+    /// 永远是未知，界面只剩动作句、没有原因句。
+    #[test]
+    fn a_takeover_connection_attributes_through_the_seeded_node() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(7, None);
+        session.begin_data_plane();
+        session.record_data_plane(false);
+        session.record_data_plane(false);
+
+        assert_eq!(session.current_node_id(), None, "补种前没有节点归属");
+        session.seed_current_node("node-a");
+        assert_eq!(session.current_node_id().as_deref(), Some("node-a"));
+        assert!(session.record_node_reachability_for("node-a", Some(false)));
+        assert_eq!(session.node_reachability(), Some(false));
+
+        // 接手后热切同样要更新归属；迟到的旧节点结论必须丢弃。
+        session.set_current_node("node-b", "B");
+        assert_eq!(session.current_node_id().as_deref(), Some("node-b"));
+        assert!(!session.record_node_reachability_for("node-a", Some(false)));
+        assert!(session.record_node_reachability_for("node-b", Some(false)));
+        assert_eq!(session.node_reachability(), Some(false));
+    }
+
+    /// 补种只填空白：真实热切换过的节点不能被库里的旧选择覆盖。
+    #[test]
+    fn seeding_does_not_override_a_switched_node() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(7, None);
+
+        session.set_current_node("node-b", "B");
+        session.seed_current_node("node-a");
+        assert_eq!(session.current_node_id().as_deref(), Some("node-b"));
     }
 
     /// 数据面恢复清回未知；节点热切同理（结论属于上一个节点）。
