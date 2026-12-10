@@ -208,6 +208,10 @@ pub struct TunSession {
 struct DataPlaneSnapshot {
     gate: DataPlaneGate,
     checked_at: String,
+    /// 数据面判定失败后对当前节点的归因：`None` 未知/本次没测，
+    /// `Some(true)` 节点可达，`Some(false)` 节点不可达。
+    /// 数据面恢复、重连、切节点都清回未知；只在数据面为 false 时写入。
+    node_reachable: Option<bool>,
 }
 
 impl DataPlaneSnapshot {
@@ -215,6 +219,7 @@ impl DataPlaneSnapshot {
         Self {
             gate: DataPlaneGate::default(),
             checked_at,
+            node_reachable: None,
         }
     }
 }
@@ -672,11 +677,15 @@ impl TunSession {
 
     /// 节点热切后同步本次连接的节点信息；否则界面刷新会读到旧节点。
     pub fn set_current_node(&self, node_id: &str, node_name: &str) {
-        let mut guard = self.meta.lock().unwrap();
-        if let Some(meta) = guard.as_mut() {
-            meta.node_id = Some(node_id.to_string());
-            meta.node_name = Some(node_name.to_string());
+        {
+            let mut guard = self.meta.lock().unwrap();
+            if let Some(meta) = guard.as_mut() {
+                meta.node_id = Some(node_id.to_string());
+                meta.node_name = Some(node_name.to_string());
+            }
         }
+        // 结论属于「上一个节点」，切节点后必须回到未知，等下一轮数据面失败再测。
+        self.record_node_reachability(None);
     }
 
     /// 连接已持续多少秒。按 helper 报的启动时刻算，接手老连接也一样。
@@ -718,6 +727,10 @@ impl TunSession {
         let mut snapshot = self.data_plane.lock().unwrap();
         let changed = snapshot.gate.record(ok);
         snapshot.checked_at = now_iso();
+        // 数据面恢复（或本来就正常）时旧归因作废，不能把上一次的节点结论带出来。
+        if snapshot.gate.up() {
+            snapshot.node_reachable = None;
+        }
         changed
     }
 
@@ -725,6 +738,37 @@ impl TunSession {
     pub fn data_plane_health(&self) -> (bool, String) {
         let snapshot = self.data_plane.lock().unwrap();
         (snapshot.gate.up(), snapshot.checked_at.clone())
+    }
+
+    /// 数据面已判定失败（连续两次失败、去抖后）才值得额外测一次当前节点。
+    /// 健康循环据此决定要不要在同一个 10 秒节拍里发节点探测。
+    pub fn should_probe_node(&self) -> bool {
+        !self.data_plane.lock().unwrap().gate.up()
+    }
+
+    /// 记一次节点可达性归因。数据面为 `true` 时一律回未知——恢复后旧结论作废。
+    /// `None` 表示这次测不了（无节点 id / 无 Clash 凭据 / 节点不在本次运行配置里）。
+    pub fn record_node_reachability(&self, reachable: Option<bool>) {
+        let mut snapshot = self.data_plane.lock().unwrap();
+        snapshot.node_reachable = if snapshot.gate.up() { None } else { reachable };
+    }
+
+    /// 当前连接对节点的归因：`None` 未知/未测，`Some(true/false)` 可达/不可达。
+    pub fn node_reachability(&self) -> Option<bool> {
+        self.data_plane.lock().unwrap().node_reachable
+    }
+
+    /// 只写入仍属于当前节点的结论。节点探测可能拖 6 秒，期间热切会改 meta；
+    /// 迟到的结果必须丢弃，不能贴到新节点上。
+    pub fn record_node_reachability_for(&self, node_id: &str, reachable: Option<bool>) {
+        let current = {
+            let meta = self.meta.lock().unwrap();
+            meta.as_ref().and_then(|meta| meta.node_id.clone())
+        };
+        if current.as_deref() != Some(node_id) {
+            return;
+        }
+        self.record_node_reachability(reachable);
     }
 
     /// 测试用：摆出「正在跑 + 记得是哪套配置」，并可带一个 Clash 端点。
@@ -1772,6 +1816,140 @@ mod tests {
 
         session.record_data_plane(false);
         assert!(session.data_plane_health().0, "恢复后单次失败不再翻回去");
+    }
+
+    /// 节点归因不能抢跑去抖：第一次失败（数据面还乐观）时不测，
+    /// 连续第二次失败把数据面置 false 之后才测。
+    #[test]
+    fn node_attribution_waits_for_the_debounced_data_plane_failure() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(9, Some("cfg"));
+        session.begin_data_plane();
+
+        session.record_data_plane(false);
+        assert!(!session.should_probe_node(), "单次失败不算数据面失败");
+
+        session.record_data_plane(false);
+        assert!(session.should_probe_node(), "连续两次失败后才做节点归因");
+
+        session.record_data_plane(true);
+        assert!(!session.should_probe_node(), "数据面恢复后不再探测节点");
+    }
+
+    /// 节点探测失败 → 不可达；成功 → 可达。两种结论都只存会话状态。
+    #[test]
+    fn node_attribution_records_both_outcomes() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(9, Some("cfg"));
+        session.begin_data_plane();
+        session.record_data_plane(false);
+        session.record_data_plane(false);
+
+        assert_eq!(session.node_reachability(), None, "还没测时是未知");
+        session.record_node_reachability(Some(false));
+        assert_eq!(session.node_reachability(), Some(false));
+        session.record_node_reachability(Some(true));
+        assert_eq!(session.node_reachability(), Some(true));
+    }
+
+    /// 数据面为 true 时不接受节点结论：恢复后不能把旧结论带出来。
+    #[test]
+    fn node_attribution_is_ignored_while_data_plane_is_up() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(9, Some("cfg"));
+        session.begin_data_plane();
+
+        session.record_node_reachability(Some(false));
+        assert_eq!(session.node_reachability(), None);
+    }
+
+    /// 重连（身份变化）清回未知：上一条连接的节点结论不能算到新连接头上。
+    #[test]
+    fn a_reconnect_resets_node_attribution() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(9, Some("cfg"));
+        session.begin_data_plane();
+        session.record_data_plane(false);
+        session.record_data_plane(false);
+        session.record_node_reachability(Some(false));
+
+        session.begin_data_plane();
+        assert_eq!(session.node_reachability(), None);
+    }
+
+    /// 数据面恢复清回未知；节点热切同理（结论属于上一个节点）。
+    #[test]
+    fn recovery_and_node_switch_reset_node_attribution() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(9, Some("cfg"));
+        session.begin_data_plane();
+        session.record_data_plane(false);
+        session.record_data_plane(false);
+        session.record_node_reachability(Some(false));
+
+        session.record_data_plane(true);
+        assert_eq!(session.node_reachability(), None);
+
+        session.record_data_plane(false);
+        session.record_data_plane(false);
+        session.record_node_reachability(Some(true));
+        assert_eq!(session.node_reachability(), Some(true));
+
+        session.set_current_node("other", "其它节点");
+        assert_eq!(session.node_reachability(), None);
+    }
+
+    /// 只有恢复/重连/切节点才清结论：数据面维持失败期间的单次探测不清。
+    #[test]
+    fn a_single_failed_probe_keeps_the_existing_node_attribution() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(9, Some("cfg"));
+        session.begin_data_plane();
+        session.record_data_plane(false);
+        session.record_data_plane(false);
+        session.record_node_reachability(Some(false));
+
+        session.record_data_plane(false);
+        assert_eq!(session.node_reachability(), Some(false));
+    }
+
+    /// 迟到的节点结论不能贴到新节点上：写入前按 node id 比对。
+    #[test]
+    fn a_late_node_result_is_dropped_after_a_hot_switch() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.force_running_for_test(9, Some("cfg"));
+        session.set_current_node("node-a", "A");
+        session.begin_data_plane();
+        session.record_data_plane(false);
+        session.record_data_plane(false);
+
+        session.record_node_reachability_for("node-a", Some(false));
+        assert_eq!(session.node_reachability(), Some(false));
+
+        session.set_current_node("node-b", "B");
+        assert_eq!(session.node_reachability(), None);
+
+        session.record_node_reachability_for("node-a", Some(true));
+        assert_eq!(
+            session.node_reachability(),
+            None,
+            "迟到的旧节点结论必须丢弃"
+        );
+        session.record_node_reachability_for("node-b", Some(true));
+        assert_eq!(session.node_reachability(), Some(true));
+    }
+
+    /// App 重启后接手的老连接没有 meta（不知道节点 id）：归因必须是未知，
+    /// 不能拿上一次的结论或猜一个节点。
+    #[test]
+    fn an_adopted_connection_without_meta_keeps_node_attribution_unknown() {
+        let session = TunSession::new(Arc::new(FakeRegistration { ready: true }));
+        session.begin_data_plane();
+        session.record_data_plane(false);
+        session.record_data_plane(false);
+
+        session.record_node_reachability_for("node-a", Some(false));
+        assert_eq!(session.node_reachability(), None);
     }
 
     /// 没有用户流量不是失败：判据只有探测请求的结果，

@@ -114,7 +114,9 @@ impl ClashApi {
             .timeout(Duration::from_secs(6))
             .send()
             .await
-            .map_err(|e| DelayError::Other(format!("GET /proxies/{tag}/delay: {e}")))?;
+            // 连不上控制口 / 控制口 6 秒不响应：这是 Clash API 不可用，
+            // 不是节点不可达。两者必须区分，否则 sing-box 卡死时会误报节点挂了。
+            .map_err(|e| DelayError::ApiUnavailable(format!("GET /proxies/{tag}/delay: {e}")))?;
 
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
@@ -140,11 +142,14 @@ impl ClashApi {
 
 /// Clash 延迟探测的失败。
 ///
-/// `ProxyNotFound` 表示节点不在运行中的 selector 里，属于「还没生效」，
-/// 不能算成「连不通」；其它失败才是真的探测失败。
+/// `ProxyNotFound` 表示节点不在运行中的 selector 里，属于「还没生效」；
+/// `ApiUnavailable` 表示连不上控制口或控制口超时（sing-box 卡死/重启中），
+/// 两者都不能算成「连不通」；`Other` 才是节点侧探测失败（HTTP 错误、
+/// 节点超时等）。
 #[derive(Debug)]
 pub enum DelayError {
     ProxyNotFound,
+    ApiUnavailable(String),
     Other(String),
 }
 
@@ -152,6 +157,7 @@ impl std::fmt::Display for DelayError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ProxyNotFound => write!(f, "proxy not found in the running config"),
+            Self::ApiUnavailable(message) => write!(f, "{message}"),
             Self::Other(message) => write!(f, "{message}"),
         }
     }

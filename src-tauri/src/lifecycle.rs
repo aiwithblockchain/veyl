@@ -584,7 +584,7 @@ pub fn spawn_tun_data_plane_loop(tun: Arc<TunSession>) {
 
     tauri::async_runtime::spawn(async move {
         let mut identity: Option<String> = None;
-        let mut next_probe = Instant::now();
+        let mut schedule = ProbeSchedule::new(Instant::now());
         loop {
             // 与托盘轮询同频；`tun.status()` 自带 5s 缓存，这一跳很便宜。
             tokio::time::sleep(TRAY_RECHECK_INTERVAL).await;
@@ -595,23 +595,84 @@ pub fn spawn_tun_data_plane_loop(tun: Arc<TunSession>) {
                 // 头 10 秒按契约保持乐观。
                 identity = current;
                 tun.begin_data_plane();
-                next_probe = Instant::now() + TUN_DATA_PLANE_INTERVAL;
+                schedule.reset(Instant::now());
                 if identity.is_none() {
                     continue;
                 }
             }
 
-            if identity.is_none() || Instant::now() < next_probe {
+            if identity.is_none() || !schedule.due(Instant::now()) {
                 continue;
             }
-            next_probe = Instant::now() + TUN_DATA_PLANE_INTERVAL;
 
             let ok = probe.ok().await;
             // 去抖在 session 里：单次失败不改值，连续两次才置 false。
             tun.record_data_plane(ok);
+            // 先按原节拍发健康事件，节点归因不拖慢界面。
             emit_tun_health(&tun);
+            // 数据面已判定失败时，在同一个 10 秒节拍里额外测一次当前节点。
+            // 结论只存会话状态（三态），本批不推导、不切节点、不上界面。
+            if tun.should_probe_node() {
+                if let Some((node_id, reachable)) = probe_current_node(&tun).await {
+                    // 探测最长 6 秒，期间可能热切节点；迟到的结论不能贴到新节点上。
+                    tun.record_node_reachability_for(&node_id, reachable);
+                }
+            }
         }
     });
+}
+
+/// 数据面探测节拍：10 秒一次，连接身份变化时重置。抽成纯结构是为了单测
+/// 「不越过 10 秒节拍」，不必启动 tauri 运行时。
+struct ProbeSchedule {
+    next: Instant,
+}
+
+impl ProbeSchedule {
+    fn new(now: Instant) -> Self {
+        Self {
+            next: now + TUN_DATA_PLANE_INTERVAL,
+        }
+    }
+
+    fn reset(&mut self, now: Instant) {
+        self.next = now + TUN_DATA_PLANE_INTERVAL;
+    }
+
+    /// 到点返回 true，并把下一次排到 `now + 10s`；不到点返回 false。
+    fn due(&mut self, now: Instant) -> bool {
+        if now < self.next {
+            return false;
+        }
+        self.next = now + TUN_DATA_PLANE_INTERVAL;
+        true
+    }
+}
+
+/// 数据面失败时测一次**当前节点**。口径与批量测速一致：
+/// Clash `/proxies/node-<id>/delay`，禁止裸 TCP（仓库唯一认可口径）。
+///
+/// 返回三态：`Some(true)` 可达、`Some(false)` 不可达、`None` 未知——
+/// 没有节点 id / 没有 Clash 凭据 / 节点不在本次运行配置里（`ProxyNotFound`）
+/// 都算未知，不把「没测到」冒充「节点挂了」。
+async fn probe_current_node(tun: &TunSession) -> Option<(String, Option<bool>)> {
+    let node_id = tun.launch_meta()?.node_id?;
+    let clash = tun.clash_api()?;
+    let tag = format!("node-{node_id}");
+    let result = crate::tools::services::clash_delay(&clash.addr, &clash.secret, &tag).await;
+    Some((node_id, classify_node_probe(result)))
+}
+
+/// Clash delay 的三态映射：成功=可达；节点侧探测失败（HTTP 错误、节点超时）
+/// =不可达；Clash API 本身不可用或节点不在运行配置里=未知——后者都不能
+/// 冒充「节点挂了」。
+fn classify_node_probe(result: Result<u64, crate::runtime::health::DelayError>) -> Option<bool> {
+    match result {
+        Ok(_) => Some(true),
+        Err(crate::runtime::health::DelayError::ProxyNotFound)
+        | Err(crate::runtime::health::DelayError::ApiUnavailable(_)) => None,
+        Err(_) => Some(false),
+    }
 }
 
 /// 每次探测后发一条 `runtime-health-changed`，与代理模式同频同形状。
@@ -1130,6 +1191,54 @@ fn force_cleanup(parts: &Parts) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 数据面探测不得越过 10 秒节拍：9.999s 不触发，10s 整触发。
+    #[test]
+    fn the_data_plane_probe_schedule_never_fires_inside_ten_seconds() {
+        let start = Instant::now();
+        let mut schedule = ProbeSchedule::new(start);
+
+        assert!(
+            !schedule.due(start + Duration::from_millis(9_999)),
+            "9.999s 还不能触发"
+        );
+        assert!(schedule.due(start + TUN_DATA_PLANE_INTERVAL), "10s 整触发");
+        assert!(
+            !schedule.due(start + Duration::from_secs(19)),
+            "触发后重新计 10 秒"
+        );
+        assert!(schedule.due(start + Duration::from_secs(20)));
+    }
+
+    /// 新连接 / 重连重置节拍：从重置时刻起重新等 10 秒。
+    #[test]
+    fn a_new_identity_restarts_the_probe_schedule() {
+        let start = Instant::now();
+        let mut schedule = ProbeSchedule::new(start);
+        let switched = start + Duration::from_secs(3);
+        schedule.reset(switched);
+
+        assert!(!schedule.due(switched + Duration::from_secs(9)));
+        assert!(schedule.due(switched + Duration::from_secs(10)));
+    }
+
+    /// 节点探测映射三态：成功=可达；节点侧超时=不可达；Clash API 不可用 /
+    /// 节点不在运行配置=未知，都不能冒充「节点挂了」。
+    #[test]
+    fn api_unavailable_is_unknown_but_a_node_timeout_is_unreachable() {
+        use crate::runtime::health::DelayError;
+
+        assert_eq!(classify_node_probe(Ok(42)), Some(true));
+        assert_eq!(
+            classify_node_probe(Err(DelayError::Other("node timeout".into()))),
+            Some(false)
+        );
+        assert_eq!(
+            classify_node_probe(Err(DelayError::ApiUnavailable("connection refused".into()))),
+            None
+        );
+        assert_eq!(classify_node_probe(Err(DelayError::ProxyNotFound)), None);
+    }
 
     /// 菜单「退出 Veyl」/ Cmd+Q 是用户主动离开窗口，任何时候都弹窗
     /// （2026-11-17 产品决定，`docs/design/config-connection/design.md`「恢复、重置与退出」）。
