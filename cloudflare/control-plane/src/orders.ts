@@ -6,6 +6,7 @@ import { randomId, sha256B64u } from "./lib/crypto";
 import { apiError, json } from "./lib/http";
 import { monthlyUsdFromDaily, planDailyPriceCents } from "./lib/config";
 import { idempotencyKey, withIdempotency, type StoredResponse } from "./lib/idempotency";
+import type { EmailBinding } from "./lib/email";
 import { fetchCatalogData, type CatalogData } from "./index";
 import { NODE_PORT_END, NODE_PORT_START } from "./providers/digitalocean";
 import { provisionServer } from "./provision";
@@ -40,6 +41,10 @@ export interface OrdersEnv extends MaybeAuthEnv {
   SING_BOX_VERSION?: string;
   SING_BOX_SHA256?: string;
   SING_BOX_DOWNLOAD_URL?: string;
+  /** 验证码发信：Cloudflare Email Sending binding 与发件地址。 */
+  EMAIL?: EmailBinding;
+  EMAIL_FROM?: string;
+  EMAIL_PROVIDER?: string;
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
   PLAN_DAILY_PRICE_CENTS?: string;

@@ -50,6 +50,19 @@ npx wrangler secret put DO_API_TOKEN
 
 token 的最小 scopes：`droplet:read`、`droplet:create`、`droplet:delete`、`firewall:read`、`firewall:create`、`region:read`、`size:read`、`image:read`。**没有设置该 secret 时 `/v1/catalog` 返回 503。**
 
+## 验证码发信
+
+验证码通过 Cloudflare Email Sending 的 `send_email` binding 发送：binding 与发件地址 `EMAIL_FROM` 都在 `wrangler.jsonc` 里，发件地址必须落在已开通 Email Sending 的域上。binding 不需要 API key。
+
+Resend 只作为兜底或回滚通道，默认不启用：
+
+```bash
+npx wrangler secret put RESEND_API_KEY --env dev
+npx wrangler secret put RESEND_FROM_EMAIL --env dev
+```
+
+默认提供方是 `cloudflare`；把变量 `EMAIL_PROVIDER` 设为 `resend` 可整体切回 Resend。控制面只在确定性失败（每日额度耗尽、发信域不可用等）且 Resend 已配置时兜底；收件人被抑制等错误不重发，避免重复邮件。稳定后可删除这两个 secret。
+
 ## 本地开发与测试
 
 ```bash

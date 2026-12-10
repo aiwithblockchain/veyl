@@ -10,7 +10,7 @@ import {
 } from "./auth";
 import { apiError, json } from "./lib/http";
 import { randomId, sha256B64u } from "./lib/crypto";
-import { sendVerificationCodeEmail, type EmailEnv } from "./lib/email";
+import { EmailSendError, sendVerificationCodeEmail, type EmailEnv } from "./lib/email";
 
 const CODE_TTL_MS = 300_000;
 const COOLDOWN_MS = 60_000;
@@ -129,8 +129,12 @@ async function start(request: Request, env: EmailAuthEnv): Promise<Response> {
   try {
     await sendVerificationCodeEmail(env, email, code);
   } catch (error) {
-    // 发信失败不向调用方暴露「这个邮箱能不能收到」，只记原因码。
-    console.warn(`[auth-email] send_failed reason=${(error as Error).message}`);
+    // 发信失败不向调用方暴露「这个邮箱能不能收到」，只记提供方与原因码。
+    if (error instanceof EmailSendError) {
+      console.warn(`[auth-email] send_failed provider=${error.provider} code=${error.code}`);
+    } else {
+      console.warn("[auth-email] send_failed provider=unknown code=unknown");
+    }
   }
 
   console.log("[auth-email] start result=sent");

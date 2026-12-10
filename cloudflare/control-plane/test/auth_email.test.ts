@@ -16,12 +16,29 @@ async function signingJwk(): Promise<string> {
   return JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey));
 }
 
+interface SentEmail {
+  from: { email: string; name: string };
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}
+
+let lastEmail: SentEmail | null = null;
+
 async function makeEnv(db: FakeD1, ip = "203.0.113.1") {
   return {
     DB: db as unknown as D1Database,
     TOKEN_SIGNING_JWK: await signingJwk(),
-    RESEND_API_KEY: "re_test",
-    RESEND_FROM_EMAIL: "Veyl <no-reply@dessage.xyz>",
+    EMAIL: {
+      send: vi.fn(async (message: SentEmail) => {
+        lastEmail = message;
+        return { messageId: "email_1" };
+      }),
+    },
+    EMAIL_FROM: "no-reply@example.com",
+    RESEND_API_KEY: undefined as string | undefined,
+    RESEND_FROM_EMAIL: undefined as string | undefined,
     ENVIRONMENT: "dev",
     // 打开推荐开关：验证登录路径确实不再读它（关着会让相关断言空转）。
     REFERRAL_ENABLED: "true",
@@ -31,21 +48,10 @@ async function makeEnv(db: FakeD1, ip = "203.0.113.1") {
 
 type TestEnv = Awaited<ReturnType<typeof makeEnv>>;
 
-/** 拦住 Resend，把验证码从邮件正文里取出来（真实环境里这当然不该被读到）。 */
+/** 清空上一条记录；验证码从 HTML 正文里取出来（真实环境里这当然不该被读到）。 */
 function stubEmail(): { code: () => string } {
-  let latest = "";
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      if (String(input).includes("api.resend.com")) {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { html?: string };
-        latest = /(\d{6})/.exec(body.html ?? "")?.[1] ?? "";
-        return new Response(JSON.stringify({ id: "email_1" }), { status: 200 });
-      }
-      return new Response(JSON.stringify({}), { status: 200 });
-    }),
-  );
-  return { code: () => latest };
+  lastEmail = null;
+  return { code: () => /(\d{6})/.exec(lastEmail?.html ?? "")?.[1] ?? "" };
 }
 
 function startRequest(env: TestEnv, email = EMAIL) {
@@ -368,5 +374,55 @@ describe("校验验证码", () => {
     expect(
       db.rows("accounts").find((row) => row.id === "acct_old")!.referred_by ?? null,
     ).toBeNull();
+  });
+});
+
+describe("发信失败与兜底", () => {
+  function failingEmail(code: string) {
+    return vi.fn(async (_message: SentEmail): Promise<{ messageId: string }> => {
+      throw Object.assign(new Error(`send failed: ${code}`), { code });
+    });
+  }
+
+  it("额度耗尽且配置了 Resend：兜底发送，仍对调用方返回 sent", async () => {
+    const db = new FakeD1();
+    const env = await makeEnv(db);
+    env.EMAIL.send = failingEmail("E_DAILY_LIMIT_EXCEEDED") as unknown as typeof env.EMAIL.send;
+    env.RESEND_API_KEY = "re_test";
+    env.RESEND_FROM_EMAIL = "Veyl <no-reply@example.com>";
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ id: "email_1" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await handleEmailAuth(startRequest(env), env as never);
+    expect(res?.status).toBe(200);
+    expect(((await res!.json()) as { sent: boolean }).sent).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("收件人被抑制：不换 Resend 重发，仍静默返回 sent", async () => {
+    const db = new FakeD1();
+    const env = await makeEnv(db);
+    env.EMAIL.send = failingEmail("E_RECIPIENT_SUPPRESSED") as unknown as typeof env.EMAIL.send;
+    env.RESEND_API_KEY = "re_test";
+    env.RESEND_FROM_EMAIL = "Veyl <no-reply@example.com>";
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ id: "email_1" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await handleEmailAuth(startRequest(env), env as never);
+    expect(res?.status).toBe(200);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("未配置 binding：不向调用方抛错，仍返回 sent", async () => {
+    const db = new FakeD1();
+    const env = await makeEnv(db);
+    const bare = { ...env, EMAIL: undefined, EMAIL_FROM: undefined } as unknown as TestEnv;
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await handleEmailAuth(startRequest(bare), bare as never);
+    expect(res?.status).toBe(200);
+    expect(((await res!.json()) as { sent: boolean }).sent).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
