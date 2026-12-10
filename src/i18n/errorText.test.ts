@@ -154,7 +154,7 @@ describe("errorText", () => {
 
   it("TUN 启动失败但没有接管细节：只说没起来，不承诺已回滚", () => {
     expect(errorText({ code: "tun_start_failed" }, FALLBACK)).toBe(
-      "接管全部流量没有起来。可以重试；仍失败就到设置里强制重置网络。",
+      "接管全部流量没有起来。可以重试；仍失败就退出 Veyl 重开，或者重启电脑后再试。",
     );
   });
 

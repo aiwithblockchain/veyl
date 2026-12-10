@@ -1818,7 +1818,7 @@ type ProxyRecoveryReportData = {
 
 - **只读**：返回 Host 本次启动读到的恢复结果；`null` = 这次启动没有任何恢复动作。同一进程内重复调用返回同一个值，不清除、不需要 ack。
 - `restored` / `already_restored` / `left_alone` / `failed` 的语义与界面文案见设计稿 §6：
-  - `restored` → 一次性 toast；`failed` → 错误 toast + 指向「强制重置网络」；
+  - `restored` → 一次性 toast；`failed` → 错误 toast + 提示重开 Veyl 会自动再试一次（仍不行就复制诊断信息发给助手）。强制重置网络仅 macOS 提供，Windows 不显示该入口，界面文案不得指向它；
   - `already_restored` / `left_alone` → 界面静默，不提示。
 - `failed` 时 `current` 是**失败那刻重读**的系统代理；连读取本身都失败时（例如 `networksetup` 报错）为 `null`。
 - `left_alone` 表示「当前系统代理是用户自己设的」，Host **已经作废了旧备份**，不会再在下一次断开时覆盖它。

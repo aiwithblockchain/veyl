@@ -568,7 +568,7 @@ export const zh = {
   // 全局提示与错误
   "app.loginExpired": "登录已过期，请重新登录。",
   "app.proxyRestored": "上次没退出干净，网络设置已恢复。",
-  "app.proxyRestoreFailed": "网络设置没能自动恢复。打开「设置 → 遇到问题 → 强制重置网络」。",
+  "app.proxyRestoreFailed": "网络设置没能自动恢复。重开 Veyl 会自动再试一次；仍不行就复制诊断信息发给助手。",
   "app.sync.updatedOne": "「{name}」配置已更新",
   "app.sync.updatedMany": "{count} 个节点配置已更新",
   "app.sync.intervalFailed": "刷新间隔保存失败",
@@ -1924,7 +1924,7 @@ export const zh = {
   "error.code.runtimeExited": "后台组件已退出。",
   "error.code.runtimeHealthFailed": "连接健康检查没通过。",
   "error.code.tunStartFailed":
-    "接管全部流量没有起来。可以重试；仍失败就到设置里强制重置网络。",
+    "接管全部流量没有起来。可以重试；仍失败就退出 Veyl 重开，或者重启电脑后再试。",
   "error.reason.tunTakeoverRolledBack":
     "接管全部流量没有准备就绪，已自动停止并回滚。可以重试；仍失败就到设置里强制重置网络。",
   "error.reason.tunTakeoverUncertain":

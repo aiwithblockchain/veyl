@@ -592,7 +592,7 @@ export const en: Record<MessageKey, string> = {
   "app.loginExpired": "Your session expired. Sign in again.",
   "app.proxyRestored": "Veyl didn't exit cleanly last time; network settings were restored.",
   "app.proxyRestoreFailed":
-    "Network settings couldn't be restored automatically. Open Settings → Troubleshooting → Force reset network.",
+    "Network settings couldn't be restored automatically. Reopening Veyl will try again; if it still fails, copy the diagnostics and send them to the assistant.",
   "app.sync.updatedOne": "“{name}” was updated",
   "app.sync.updatedMany": "{count} nodes were updated",
   "app.sync.intervalFailed": "Couldn't save the refresh interval",
@@ -2023,7 +2023,7 @@ export const en: Record<MessageKey, string> = {
   "error.code.runtimeExited": "The background component exited.",
   "error.code.runtimeHealthFailed": "The connection failed its health check.",
   "error.code.tunStartFailed":
-    "Full takeover didn't start. Try again; if it keeps failing, force-reset the network in Settings.",
+    "Full takeover didn't start. Try again; if it keeps failing, quit and reopen Veyl, or restart your computer.",
   "error.reason.tunTakeoverRolledBack":
     "Full takeover wasn't ready, so it stopped and rolled back. Try again; if it keeps failing, force-reset the network in Settings.",
   "error.reason.tunTakeoverUncertain":
