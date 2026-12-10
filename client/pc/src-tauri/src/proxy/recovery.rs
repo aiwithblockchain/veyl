@@ -1,6 +1,6 @@
 //! 系统代理的恢复判定。
 //!
-//! 看门狗（`bin/veyl-proxy-guard`）与启动恢复（`ProxyController::recover_on_startup`）
+//! 看门狗（`bin/veyl-cli-proxy-guard`）与启动恢复（`ProxyController::recover_on_startup`）
 //! 必须用**同一份**判定，否则「崩溃后 2 秒」和「下次启动」会对同一份数据给出
 //! 不同结论。这里只做纯判定：读当前值、比对、给结论，不碰 `networksetup`。
 

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::assemble;
 use crate::error::{AppError, AppResult};
 use crate::models::{ConnectMode, Profile};
-use crate::proxy::ProxyController;
+use crate::proxy::{Prompt, ProxyController};
 use crate::proxy_runtime::RuntimeProcess;
 use crate::speed::{self, Traffic};
 use veyl_tun::backend::TunErrorCode;
@@ -323,8 +323,9 @@ impl ConnectionManager {
             inner.active_mode == Some(ConnectMode::SystemProxy)
         };
         if proxy_mode || self.runtime.is_alive() {
-            // 先还原系统代理，再停内核对退出同样成立。
-            let _ = self.proxy.disable();
+            // 先还原系统代理，再停内核对退出同样成立。正常退出要等授权完成，
+            // 失败时由上层中止退出（除非进程已经走到不可拦截的 Exit）。
+            let _ = self.proxy.disable(Prompt::Ask);
             let _ = self.runtime.stop();
         } else {
             let _ = self.session.stop_with_deadline(STOP_DEADLINE);
@@ -344,9 +345,38 @@ impl ConnectionManager {
     }
 
     /// 启动时收尾：上次崩溃留下的系统代理与孤儿内核进程。
-    pub fn recover_proxy_on_startup(&self) {
-        self.proxy.recover_on_startup();
+    ///
+    /// 首次恢复用 `Never`：窗口还没确认可见，不能弹授权框。失败原因由调用方
+    /// 判断，值得时再在窗口可见后用 `Ask` 重试一次。
+    pub fn recover_proxy_on_startup(&self, prompt: Prompt) -> Result<(), String> {
+        let result = self.proxy.recover_on_startup(prompt);
         self.runtime.cleanup_stale();
+        result
+    }
+
+    /// 启动恢复重试前确认：没有连接在飞，也没有已经建立的连接。
+    pub fn startup_recovery_is_safe(&self) -> bool {
+        if self.inflight_connections() > 0 {
+            return false;
+        }
+        matches!(
+            self.inner.lock().unwrap().state,
+            ConnectionState::Idle | ConnectionState::Failed { .. }
+        )
+    }
+
+    /// 退出是否需要先撤系统代理（Proxy 模式，或 Proxy 内核还在跑）。
+    pub fn exit_needs_proxy_disable(&self) -> bool {
+        let proxy_mode = self.inner.lock().unwrap().active_mode == Some(ConnectMode::SystemProxy);
+        proxy_mode || self.runtime.is_alive()
+    }
+
+    /// 中止退出：清掉 `begin_shutdown()` 设下的拒连/取消标志，让应用继续可用。
+    pub fn abort_shutdown(&self) {
+        self.closing
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.cancel
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// 正在进行的连接数。退出流程用它判断「有没有还没落地的 connect」。
@@ -1168,11 +1198,52 @@ impl ConnectionManager {
         raw: &str,
         started_at: Instant,
     ) -> AppResult<ConnectionSnapshot> {
+        // 配置坏了根本用不到授权框：先 parse，再碰系统代理，否则坏配置会先
+        // 弹一次管理员授权、再报配置错。
+        let config = match assemble::parse(raw) {
+            Ok(config) => config,
+            Err(error) => {
+                self.fail_with(
+                    "连接",
+                    error.code,
+                    error.message.clone(),
+                    error.reason.clone(),
+                    error.hint.clone(),
+                );
+                return Err(error);
+            }
+        };
+        // 先收尾上一次的残留：没有租约、但系统代理还指着我们端口的情况也
+        // 在这里清，否则下面的冲突检查会把它误判成「另一个客户端」。
+        // 清不掉就不要再往下走——`enable` 里还会再尝试一次恢复，那会在
+        // 刚取消授权后立刻弹第二次授权框。提权等待最长 120 秒，放到阻塞
+        // 线程，别占 tokio worker。
+        let proxy = self.proxy.clone();
+        let recovered = tauri::async_runtime::spawn_blocking(move || {
+            proxy.recover_on_startup(Prompt::Ask)
+        })
+        .await
+        .unwrap_or_else(|error| Err(format!("清理系统代理线程异常：{error}")));
+        if let Err(error) = recovered {
+            let (message, hint) = match crate::proxy::admin_outcome(&error) {
+                Some("cancelled") => (
+                    "这次没有完成管理员授权，网络设置没有恢复。".to_string(),
+                    "重新连接会再次请求授权。",
+                ),
+                Some("timeout") => (
+                    "等待管理员授权超时，网络设置没有恢复。".to_string(),
+                    "重新连接会再次请求授权。",
+                ),
+                _ => (
+                    format!("没能清理上一次的系统代理：{error}"),
+                    "如果另一个实例或进程正占用系统代理，先关掉它再试。",
+                ),
+            };
+            // 走 `fail_with`，与其它连接失败一样把状态折叠成 Failed 快照；
+            // 直接返回 Err 会让界面停在 Idle，错误条也没了宿主。
+            return Err(self.fail_with("连接", "PROXY_RESTORE_FAILED", message, "", hint));
+        }
         let prepared = (|| -> AppResult<PreparedProxy> {
-            let config = assemble::parse(raw)?;
-            // 先收尾上一次的残留：没有租约、但系统代理还指着我们端口的情况也
-            // 在这里清，否则下面的冲突检查会把它误判成「另一个客户端」。
-            self.proxy.recover_on_startup();
             if let Some(owner) = self.proxy.conflicting_owner() {
                 return Err(AppError::new(
                     "PROXY_CONFLICT",
@@ -1291,7 +1362,7 @@ impl ConnectionManager {
 
         // 内核就绪之后再改系统代理：改早了会把流量指到还没起来的端口。
         let proxy = self.proxy.clone();
-        let enable = tauri::async_runtime::spawn_blocking(move || proxy.enable(started.mixed_port))
+        let enable = tauri::async_runtime::spawn_blocking(move || proxy.enable(started.mixed_port, Prompt::Ask))
             .await
             .map_err(|error| AppError::internal(format!("设置系统代理线程异常：{error}")))?;
         if let Err(error) = enable {
@@ -1505,17 +1576,25 @@ impl ConnectionManager {
 
     async fn disconnect_proxy_locked(&self) -> AppResult<()> {
         let proxy = self.proxy.clone();
-        let restored = tauri::async_runtime::spawn_blocking(move || proxy.disable())
+        let restored = tauri::async_runtime::spawn_blocking(move || proxy.disable(Prompt::Ask))
             .await
             .map_err(|error| AppError::internal(format!("还原系统代理线程异常：{error}")))?;
         if let Err(error) = restored {
-            return Err(self.fail_with(
-                "断开",
-                "PROXY_RESTORE_FAILED",
-                format!("没能还原系统代理：{error}"),
-                "",
-                "重试断开；代理仍指向本机端口，流量还能走。",
-            ));
+            let (message, hint) = match crate::proxy::admin_outcome(&error) {
+                Some("cancelled") => (
+                    "这次没有完成管理员授权，网络设置没有恢复。".to_string(),
+                    "再断开一次会重新请求授权；当前连接仍在运行。",
+                ),
+                Some("timeout") => (
+                    "等待管理员授权超时，网络设置没有恢复。".to_string(),
+                    "再断开一次会重新请求授权；当前连接仍在运行。",
+                ),
+                _ => (
+                    format!("没能还原系统代理：{error}"),
+                    "重试断开；代理仍指向本机端口，流量还能走。",
+                ),
+            };
+            return Err(self.fail_with("断开", "PROXY_RESTORE_FAILED", message, "", hint));
         }
 
         let runtime = self.runtime.clone();
@@ -2281,11 +2360,14 @@ impl crate::proxy::ProxyBackend for NoopProxyBackend {
         Err("测试不碰系统代理".into())
     }
 
-    fn apply(&self, _port: u16) -> Result<(), String> {
-        Err("测试不碰系统代理".into())
+    fn apply(&self, _port: u16, _prompt: Prompt) -> crate::proxy::ApplyAttempt {
+        crate::proxy::ApplyAttempt {
+            written: 0,
+            result: Err("测试不碰系统代理".into()),
+        }
     }
 
-    fn restore(&self, _payload: &Value) -> Result<(), String> {
+    fn restore(&self, _payload: &Value, _prompt: Prompt) -> Result<(), String> {
         Err("测试不碰系统代理".into())
     }
 
@@ -2301,9 +2383,40 @@ impl crate::proxy::ProxyBackend for NoopProxyBackend {
         None
     }
 
-    fn clear_stale_endpoints(&self) -> Result<usize, String> {
+    fn clear_stale_endpoints(&self, _prompt: Prompt) -> Result<usize, String> {
         Err("测试不碰系统代理".into())
     }
+}
+
+/// 启动时 `Never` 恢复失败后，是否值得在窗口可见时用 `Ask` 再试一次。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartupRecoveryRetry {
+    Retry,
+    SkipNotAdmin,
+    SkipWindowHidden,
+    SkipBusy,
+}
+
+/// 纯判定：只有「后台被管理员拒绝」才值得再问一次，且必须窗口可见、
+/// 用户还没开始连接。窗口等待超时等价于 `window_visible = false`。
+pub(crate) fn startup_recovery_retry(
+    first_error: Option<&str>,
+    window_visible: bool,
+    connection_idle: bool,
+) -> StartupRecoveryRetry {
+    let Some(error) = first_error else {
+        return StartupRecoveryRetry::SkipNotAdmin;
+    };
+    if !crate::proxy::recovery_needs_admin_retry(error) {
+        return StartupRecoveryRetry::SkipNotAdmin;
+    }
+    if !window_visible {
+        return StartupRecoveryRetry::SkipWindowHidden;
+    }
+    if !connection_idle {
+        return StartupRecoveryRetry::SkipBusy;
+    }
+    StartupRecoveryRetry::Retry
 }
 
 #[cfg(test)]
@@ -3913,6 +4026,7 @@ mod tests {
         current: std::sync::Mutex<Option<String>>,
         fail_apply: AtomicBool,
         fail_restore: AtomicBool,
+        fail_clear: AtomicBool,
     }
 
     impl RecordingProxy {
@@ -3922,6 +4036,7 @@ mod tests {
                 current: std::sync::Mutex::new(None),
                 fail_apply: AtomicBool::new(false),
                 fail_restore: AtomicBool::new(false),
+                fail_clear: AtomicBool::new(false),
             }
         }
     }
@@ -3931,16 +4046,23 @@ mod tests {
             Ok(serde_json::json!({ "original": Value::Null }))
         }
 
-        fn apply(&self, port: u16) -> Result<(), String> {
+        fn apply(&self, port: u16, _prompt: Prompt) -> crate::proxy::ApplyAttempt {
             self.events.lock().unwrap().push("enable");
             if self.fail_apply.load(Ordering::SeqCst) {
-                return Err("denied".into());
+                // 无法判断写没写：按已写 1 条保守处理，让控制器走还原分支。
+                return crate::proxy::ApplyAttempt {
+                    written: 1,
+                    result: Err("denied".into()),
+                };
             }
             *self.current.lock().unwrap() = Some(format!("127.0.0.1:{port}"));
-            Ok(())
+            crate::proxy::ApplyAttempt {
+                written: 1,
+                result: Ok(()),
+            }
         }
 
-        fn restore(&self, _payload: &Value) -> Result<(), String> {
+        fn restore(&self, _payload: &Value, _prompt: Prompt) -> Result<(), String> {
             self.events.lock().unwrap().push("restore");
             if self.fail_restore.load(Ordering::SeqCst) {
                 return Err("restore denied".into());
@@ -3961,8 +4083,11 @@ mod tests {
             None
         }
 
-        fn clear_stale_endpoints(&self) -> Result<usize, String> {
+        fn clear_stale_endpoints(&self, _prompt: Prompt) -> Result<usize, String> {
             self.events.lock().unwrap().push("clear_stale");
+            if self.fail_clear.load(Ordering::SeqCst) {
+                return Err("clear denied".into());
+            }
             let mut current = self.current.lock().unwrap();
             if current.is_some() {
                 *current = None;
@@ -4082,5 +4207,98 @@ mod tests {
         let error = manager.disconnect().await.unwrap_err();
         assert_eq!(error.code, "PROXY_RESTORE_FAILED");
         assert!(runtime.is_alive(), "还原失败时内核必须继续跑，否则流量会断");
+    }
+
+    #[tokio::test]
+    async fn a_broken_config_is_rejected_before_touching_the_system_proxy() {
+        let clash = fake_clash(true);
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _runtime) = proxy_manager(&clash, events.clone(), dir.path(), false, false);
+
+        let error = manager
+            .connect(&proxy_profile(), "不是 JSON")
+            .await
+            .unwrap_err();
+        assert_ne!(error.code, "PROXY_RESTORE_FAILED");
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "坏配置不能先弹授权：系统代理一次都不该被碰"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_pre_recovery_folds_into_a_failed_snapshot() {
+        let clash = fake_clash(true);
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ProxyFakeRuntime::new(&clash.addr.to_string(), events.clone());
+        let recorder = RecordingProxy::new(events.clone());
+        recorder.fail_clear.store(true, Ordering::SeqCst);
+        *recorder.current.lock().unwrap() = Some("127.0.0.1:17890".to_string());
+        let proxy = Arc::new(crate::proxy::ProxyController::with_backend(
+            dir.path(),
+            Box::new(recorder),
+        ));
+        let session = Arc::new(TunSession::new(veyl_tun::privilege::select()));
+        let manager =
+            ConnectionManager::for_tests_with(session, reqwest::Client::new(), runtime, proxy);
+
+        let error = manager
+            .connect(&proxy_profile(), &raw_config())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PROXY_RESTORE_FAILED");
+        assert!(!error.hint.is_empty(), "要告诉用户下一步怎么办");
+        match manager.snapshot().state {
+            ConnectionState::Failed { code, .. } => {
+                assert_eq!(code, "PROXY_RESTORE_FAILED", "状态要折叠成 Failed 快照");
+            }
+            _ => panic!("pre-recovery 失败后状态应停在 Failed"),
+        }
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| **event == "clear_stale")
+                .count(),
+            1,
+            "只尝试恢复一次，不重复弹授权"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn startup_recovery_retries_admin_denials_only_when_visible_and_idle() {
+        let denied = "networksetup -setwebproxy Wi-Fi 127.0.0.1 17890 失败：需要管理员权限，\
+                      后台进程不会弹授权窗口";
+        assert_eq!(
+            startup_recovery_retry(Some(denied), true, true),
+            StartupRecoveryRetry::Retry
+        );
+        assert_eq!(
+            startup_recovery_retry(Some(denied), false, true),
+            StartupRecoveryRetry::SkipWindowHidden,
+            "窗口迟迟不可见（等待超时）就放弃，不在后台偷弹授权框"
+        );
+        assert_eq!(
+            startup_recovery_retry(Some(denied), true, false),
+            StartupRecoveryRetry::SkipBusy,
+            "用户已经开始连接：不要用旧租约覆盖新连接"
+        );
+    }
+
+    #[test]
+    fn startup_recovery_leaves_other_failures_alone() {
+        assert_eq!(
+            startup_recovery_retry(Some("networksetup 执行失败：exit status 4"), true, true),
+            StartupRecoveryRetry::SkipNotAdmin
+        );
+        assert_eq!(
+            startup_recovery_retry(None, true, true),
+            StartupRecoveryRetry::SkipNotAdmin,
+            "上一次恢复成功时不需要重试"
+        );
     }
 }

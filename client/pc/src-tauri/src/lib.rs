@@ -164,12 +164,23 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<state::AppState>();
                 // 先收尾上次崩溃留下的系统代理与孤儿内核，再接手隧道。
-                {
+                let first = {
                     let connection = state.connection.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        connection.recover_proxy_on_startup();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        connection.recover_proxy_on_startup(crate::proxy::Prompt::Never)
                     })
-                    .await;
+                    .await
+                    .unwrap_or_else(|error| Err(format!("启动恢复线程异常：{error}")))
+                };
+                // 首次用 Never：窗口还没确认可见，不能弹授权框。只有「后台被
+                // 管理员拒绝」值得等窗口出来后用 Ask 再问一次；等待与重试的
+                // 编排在 lifecycle 里只有一份（单独任务，不挡下面的接手与自动连接）。
+                if let Some(error) = first
+                    .as_ref()
+                    .err()
+                    .filter(|error| crate::proxy::recovery_needs_admin_retry(error.as_str()))
+                {
+                    lifecycle::retry_startup_proxy_recovery(handle.clone(), error.clone());
                 }
                 // presence 租约由上面的 HelperUpdater 后台线程持有（与主 App
                 // 同一套），这里不再单独建一条。

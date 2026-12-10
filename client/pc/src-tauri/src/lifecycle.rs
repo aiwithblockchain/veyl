@@ -16,6 +16,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::connection::ConnectionState;
+use crate::proxy::Prompt;
 use crate::state::AppState;
 
 pub const TRAY_ID: &str = "veyl-cli-tray";
@@ -232,6 +233,79 @@ pub fn hide_main_window(app: &AppHandle) {
     }
 }
 
+/// 轮询直到条件成立或到达上限，返回条件是否成立。
+async fn wait_until(
+    cap: Duration,
+    interval: Duration,
+    mut ready: impl FnMut() -> bool,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + cap;
+    loop {
+        if ready() {
+            return true;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        tokio::time::sleep(interval.min(deadline - now)).await;
+    }
+}
+
+/// 等主窗口真正可见。
+///
+/// 启动恢复第一次用 `Never`（窗口没出来不能弹授权框）；被管理员拒绝时，
+/// 要等窗口可见后再用 `Ask` 重试一次，用户才看得到授权框属于谁。
+pub async fn wait_for_main_window_visible(app: &AppHandle, cap: Duration) -> bool {
+    wait_until(cap, Duration::from_millis(250), || {
+        app.get_webview_window(MAIN_WINDOW)
+            .and_then(|window| window.is_visible().ok())
+            .unwrap_or(false)
+    })
+    .await
+}
+
+/// 启动收尾系统代理补授权前，等主窗口真正可见的上限。
+///
+/// 登录项拉起时窗口本来就不显示，等满这个上限就放弃，不在后台偷弹授权框。
+const STARTUP_RECOVERY_WINDOW_WAIT: Duration = Duration::from_secs(30);
+
+/// 启动时 `Never` 恢复系统代理被管理员拒绝后，在窗口可见时补一次 `Ask`。
+///
+/// 整个重试只在这里实现一份：lib.rs 初次恢复失败后交给它，它负责等窗口、
+/// 判断值不值得再问一次、以及只重试一次。必须单独起任务——等窗口（最长
+/// 30 秒）与授权框（最长 120 秒）都不能挡住启动流程里的隧道接手与自动连接。
+pub fn retry_startup_proxy_recovery(app: AppHandle, first_error: String) {
+    tauri::async_runtime::spawn(async move {
+        let visible = wait_for_main_window_visible(&app, STARTUP_RECOVERY_WINDOW_WAIT).await;
+        let connection = app.state::<AppState>().connection.clone();
+        // 判定与恢复放在同一个阻塞闭包、紧挨着执行：中间不再隔一次调度，
+        // 尽量不给新连接留出交错窗口。
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            match crate::connection::startup_recovery_retry(
+                Some(first_error.as_str()),
+                visible,
+                connection.startup_recovery_is_safe(),
+            ) {
+                crate::connection::StartupRecoveryRetry::Retry => {
+                    Some(connection.recover_proxy_on_startup(Prompt::Ask))
+                }
+                other => {
+                    log::info!("跳过启动恢复重试：{other:?}");
+                    None
+                }
+            }
+        })
+        .await;
+        match outcome {
+            Ok(Some(Ok(()))) => log::info!("窗口可见后重试系统代理恢复成功"),
+            Ok(Some(Err(error))) => log::warn!("窗口可见后重试系统代理恢复仍失败：{error}"),
+            Ok(None) => {}
+            Err(error) => log::warn!("启动恢复重试线程异常：{error}"),
+        }
+    });
+}
+
 /// 菜单「退出」：与 Cmd-Q 走同一条清理路径。
 pub fn request_quit(app: &AppHandle) {
     if app
@@ -249,6 +323,8 @@ pub fn request_quit(app: &AppHandle) {
 ///
 /// Cmd-Q 走 macOS 的应用终止路径，Tauri 不会先送 `ExitRequested`（真机实测：
 /// 应用 stderr 里一条回调日志都没有），所以这里不能 spawn，必须同步做完。
+/// 因此这条路径上的 Ask 授权无法中止退出：失败只能保留租约，交给看门狗与
+/// 下次启动恢复。
 pub fn shutdown_blocking(app: &AppHandle) {
     app.state::<AppState>().connection.disconnect_blocking();
 }
@@ -257,10 +333,19 @@ pub fn shutdown_blocking(app: &AppHandle) {
 ///
 /// 只由 `request_quit` 或 `ExitRequested`（首次）触发；`shutdown_started`
 /// 保证重入时直接放行退出。
+///
+/// 系统代理模式下不能给这次清理套 15 秒超时：
+/// - 提权调用自身有 120 秒上限（`macos_wire::ELEVATION_TIMEOUT`），截断只会让
+///   进程先退出、授权框还挂着，代理留在系统里没人还原；
+/// - `enable` 与 `disable` 共用控制器的同一把锁，且可能在授权框打开期间持锁；
+///   若退出时正好在连接，这里会先等那次授权结束，再走自己的还原提权。两次
+///   等待各自有 120 秒上限，所以退出有界，不会无限阻塞。
+/// 正常退出必须等授权完成；只有系统代理确实没还原时才中止退出，其余失败
+/// 照常退出，别把人卡在退不出去的状态。
 pub fn begin_shutdown(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        {
+        let proxy_exit = {
             let state = app.state::<AppState>();
             state.connection.begin_shutdown();
 
@@ -271,13 +356,38 @@ pub fn begin_shutdown(app: &AppHandle) {
             {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
+            state.connection.exit_needs_proxy_disable()
+        };
 
-            // 清理最多等 15 秒；helper 的停止预算本身是 10 秒。
-            let _ = tokio::time::timeout(
-                Duration::from_secs(15),
-                state.connection.disconnect(),
-            )
-            .await;
+        if proxy_exit {
+            let connection = app.state::<AppState>().connection.clone();
+            match connection.disconnect().await {
+                // 退出只关心「断开这件事成没成」，快照本身不用。
+                Ok(_) => {}
+                // 只有「系统代理没还原」值得中止退出：进程走了，系统代理还指着
+                // 本机端口，用户的网络就留在半截。租约保留，看门狗与下次启动
+                // 仍会尝试恢复。
+                Err(error) if error.code == "PROXY_RESTORE_FAILED" => {
+                    log::warn!("退出时系统代理没有还原，已中止退出：{}", error.message);
+                    let state = app.state::<AppState>();
+                    state.shutdown_started.store(false, Ordering::SeqCst);
+                    state.connection.abort_shutdown();
+                    // 失败态由 disconnect 里的 fail_with 推给界面；窗口叫出来
+                    // 就看得见，不再额外发一条 action-error，免得同一段话显示两次。
+                    show_main_window(&app);
+                    return;
+                }
+                // 代理已还原、只是内核没停下（或线程异常）：照常退出，别把人卡在
+                // 退不出去的状态；残留内核交给 presence 租约与下次启动的 cleanup_stale。
+                Err(error) => {
+                    log::warn!("退出前断开失败，继续退出 code={}", error.code);
+                }
+            }
+        } else {
+            // TUN：helper 的停止预算本身是 10 秒，15 秒足够；失败也不拦退出，
+            // 由 presence 租约与下次启动的接手兜底。
+            let connection = app.state::<AppState>().connection.clone();
+            let _ = tokio::time::timeout(Duration::from_secs(15), connection.disconnect()).await;
         }
         app.exit(0);
     });
@@ -393,5 +503,14 @@ mod tests {
         assert_eq!(action_for("tray-disconnect"), Some(TrayAction::Disconnect));
         assert_eq!(action_for("tray-quit"), Some(TrayAction::Quit));
         assert_eq!(action_for("tray-unknown"), None);
+    }
+
+    #[tokio::test]
+    async fn the_window_wait_gives_up_at_the_cap() {
+        assert!(
+            !wait_until(Duration::from_millis(40), Duration::from_millis(5), || false).await,
+            "窗口一直不可见时必须按时放弃，不能在后台弹授权框"
+        );
+        assert!(wait_until(Duration::from_secs(1), Duration::from_millis(5), || true).await);
     }
 }
