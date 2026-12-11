@@ -619,7 +619,7 @@ describe("我的服务器 destination", () => {
     ).toBeNull();
   });
 
-  it("已登录零台：左栏只留标题行，建机入口只在中间空态", async () => {
+  it("已登录零台：左栏不渲染建机入口，唯一主按钮在中间空态", async () => {
     const bridge = makeBridge([]);
     renderHarness(bridge);
 
@@ -629,9 +629,13 @@ describe("我的服务器 destination", () => {
     expect(within(rail).getByText("我的服务器")).toBeTruthy();
     expect(within(rail).getByText("0")).toBeTruthy();
     expect(within(rail).queryByText("还没有服务器")).toBeNull();
-    // 0 台时底部入口不出现；rail 里带「新建节点」名字的只剩顶部 ＋。
+    // 0 台时整屏只有中间空态这一枚主按钮；左栏列表区与标题行 ＋ 都不出现。
     expect(rail.querySelector(".rail-build")).toBeNull();
-    expect(within(rail).getByRole("button", { name: "新建节点" })).toBeTruthy();
+    expect(rail.querySelector(".rail__add")).toBeNull();
+    const empty = document.querySelector(".myservers__empty") as HTMLElement;
+    expect(
+      within(empty).getByRole("button", { name: "新建节点" }),
+    ).toBeTruthy();
   });
 
   it("下单后列表还没回来：显示「正在创建」而不是空态，列表出现后恢复详情", async () => {
@@ -903,7 +907,9 @@ describe("空态里的免费节点说明", () => {
     const rail = screen.getByRole("complementary", { name: "服务器列表" });
     expect(within(rail).getByText("0")).toBeTruthy();
     const empty = document.querySelector(".myservers__empty") as HTMLElement;
+    // 0 台时主按钮在中间空态，左栏不再重复。
     expect(within(empty).getByRole("button", { name: "新建节点" })).toBeTruthy();
+    expect(within(rail).queryByRole("button", { name: "新建节点" })).toBeNull();
   });
 
   it("进行中：向下取整写到期（6 天 23 小时算 6 天），且不写试用 7 天", async () => {
@@ -1139,7 +1145,7 @@ describe("左栏的试用提示常驻", () => {
   });
 });
 
-describe("左栏滚动容器与常驻新建行", () => {
+describe("左栏滚动容器与新建行", () => {
   function many(count: number): MyServer[] {
     return Array.from({ length: count }, (_, index) =>
       server({
@@ -1149,7 +1155,7 @@ describe("左栏滚动容器与常驻新建行", () => {
     );
   }
 
-  it("超过一屏时列表在自己滚动，新建行在滚动容器外始终可见", () => {
+  it("超过一屏时列表在自己滚动，新建行在滚动区顶部", () => {
     render(
       <MyServersRail
         servers={many(13)}
@@ -1164,13 +1170,11 @@ describe("左栏滚动容器与常驻新建行", () => {
     const body = document.querySelector(".rail__body");
     expect(body).not.toBeNull();
     expect(body?.querySelectorAll(".rail-server").length).toBe(13);
-    // 新建行不在滚动容器里，列表滚到底也遮不住它。
-    expect(body?.querySelector(".rail-build")).toBeNull();
-    const row = document.querySelector(".rail-build");
-    expect(row?.textContent).toContain("新建节点");
+    // 新建行在滚动容器最上面，随列表一起滚；不再固定在底部。
+    expect(body?.firstElementChild?.classList.contains("rail-build")).toBe(true);
   });
 
-  it("空列表不出现左栏建机入口（0 台时主按钮在中间空态）", () => {
+  it("空列表：左栏列表区不渲染建机入口", () => {
     render(
       <MyServersRail
         servers={[]}
@@ -1182,7 +1186,13 @@ describe("左栏滚动容器与常驻新建行", () => {
       />,
     );
 
-    expect(document.querySelector(".rail-build")).toBeNull();
+    const body = document.querySelector(".rail__body");
+    expect(body).not.toBeNull();
+    // 0 台时唯一主按钮在中间空态，左栏列表区与标题行都不出现入口。
+    expect(body?.querySelector(".rail-build")).toBeNull();
+    expect(body?.querySelector(".rail-servers")).toBeNull();
+    expect(body?.textContent).not.toContain("新建节点");
+    expect(document.querySelector(".rail__add")).toBeNull();
   });
 
   it("点常驻新建行调用 onNew；禁用时不可点", () => {
@@ -1217,14 +1227,14 @@ describe("左栏滚动容器与常驻新建行", () => {
   });
 });
 
-describe("左栏常驻区与抽屉滚动", () => {
+describe("左栏旁注与抽屉滚动", () => {
   function many(count: number): MyServer[] {
     return Array.from({ length: count }, (_, index) =>
       server({ server_id: `srv_${index}`, name: `服务器 ${index}` }),
     );
   }
 
-  it("长列表下免费节点提示不随列表滚走，紧挨在新建行上方", () => {
+  it("长列表下免费节点提示不随列表滚走，位于滚动区下方", () => {
     render(
       <MyServersRail
         servers={many(13)}
@@ -1242,7 +1252,10 @@ describe("左栏常驻区与抽屉滚动", () => {
     expect(hint).not.toBeNull();
     // 不在滚动容器里：列表滚到底也还看得见。
     expect(document.querySelector(".rail__body .myservers__trial-hint--rail")).toBeNull();
-    expect(hint?.nextElementSibling?.classList.contains("rail-build")).toBe(true);
+    const body = document.querySelector(".rail__body");
+    expect(body?.nextElementSibling?.classList.contains(
+      "myservers__trial-hint--rail",
+    )).toBe(true);
   });
 
   it("抽屉里的长列表也有滚动容器", () => {

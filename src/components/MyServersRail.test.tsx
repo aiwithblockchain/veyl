@@ -124,21 +124,30 @@ describe("左栏底部的「新建节点」入口", () => {
     expect(onNew).toHaveBeenCalledTimes(1);
   });
 
-  it("有服务器：试用行在上、入口在下", () => {
+  it("有服务器：新建节点在服务器行上方，试用旁注在列表区下方", () => {
     const { container } = renderCta({
       trialHint: "还有 2 个免费节点可用，剩 6 天。",
     });
-    const hint = container.querySelector(".myservers__trial-hint--rail");
-    const cta = container.querySelector(".rail-build");
-    expect(hint).not.toBeNull();
-    expect(cta).not.toBeNull();
-    expect(hint?.nextElementSibling).toBe(cta);
+    const body = container.querySelector(".rail__body");
+    const cta = body?.firstElementChild;
+    expect(cta?.classList.contains("rail-build")).toBe(true);
+    expect(cta?.nextElementSibling?.classList.contains("rail-servers")).toBe(
+      true,
+    );
+    // 试用旁注常驻在滚动区下方，不跟着列表滚。
+    expect(body?.nextElementSibling?.classList.contains(
+      "myservers__trial-hint--rail",
+    )).toBe(true);
   });
 
-  it("已登录零台：不渲染入口（中间空态已有主按钮）", () => {
+  it("已登录零台：左栏不渲染新建入口与标题＋", () => {
     const { container } = renderCta({ servers: [] });
-    expect(container.querySelector(".myservers__trial-hint--rail")).toBeNull();
+    // 0 台时唯一主按钮在中间空态；左栏列表区与标题行都不再出现建机入口。
     expect(container.querySelector(".rail-build")).toBeNull();
+    expect(container.querySelector(".rail__add")).toBeNull();
+    expect(container.querySelector(".rail__body")?.textContent).not.toContain(
+      "新建节点",
+    );
   });
 
   it("未登录：不渲染服务器行与入口，只留一行提示", () => {
@@ -387,48 +396,53 @@ describe("左栏底部的在其它设备上使用", () => {
     expect(row?.className).toContain("is-active");
   });
 
-  it("导出页开着：底部实心「新建节点」不渲染，顶部＋仍在", () => {
+  it("导出页开着：新建节点仍在列表顶部，入口行选中", () => {
     const { container } = renderWithMobile({ mobileSelected: true });
-    expect(container.querySelector(".rail-build")).toBeNull();
+    const body = container.querySelector(".rail__body");
+    expect(body?.querySelector(".rail-build")).not.toBeNull();
     expect(container.querySelector(".rail__add")).not.toBeNull();
-    // 没有主按钮就没有那条分隔线。
-    expect(container.querySelector(".rail__action-divider")).toBeNull();
   });
 
-  it("导出页没开：入口行在主按钮上方，两者之间一条分隔线", () => {
+  it("入口行在列表下方", () => {
     const { container } = renderWithMobile({
       mobileSelected: false,
       onMobile: () => {},
     });
+    const body = container.querySelector(".rail__body");
     const row = container.querySelector(".rail__action-row");
-    const divider = container.querySelector(".rail__action-divider");
-    const cta = container.querySelector(".rail-build");
     expect(row).not.toBeNull();
-    expect(divider).not.toBeNull();
-    expect(cta).not.toBeNull();
-    expect(row?.nextElementSibling).toBe(divider);
-    expect(divider?.nextElementSibling).toBe(cta);
-  });
-
-  it("导出页没开：底部实心「新建节点」照常渲染", () => {
-    const { container } = renderWithMobile({ mobileSelected: false });
-    expect(container.querySelector(".rail-build")).not.toBeNull();
-  });
-
-  it("分隔线与主按钮的间距收紧到 4，无分隔线时主按钮仍是 8", () => {
-    expect(cssRule(".rail__action-divider")).toContain("margin: 4px 8px 0");
-    expect(cssRule(".rail__action-divider + .rail-build")).toContain(
-      "margin-top: 4px",
+    // 入口行在滚动区之后；新建按钮在滚动区最上面。
+    expect(body?.nextElementSibling).toBe(row);
+    expect(body?.firstElementChild?.classList.contains("rail-build")).toBe(
+      true,
     );
-    // 只在线后收紧，不改 .rail-build 的默认值。
-    expect(cssRule(".rail-build")).toContain("margin-top: 8px");
   });
 
-  it("列表加载中：入口行、分隔线、主按钮都不渲染", () => {
+  it("列表加载中：入口行与主按钮都不渲染", () => {
     const { container } = renderWithMobile({ loading: true });
     expect(container.querySelector(".rail__action-row")).toBeNull();
-    expect(container.querySelector(".rail__action-divider")).toBeNull();
     expect(container.querySelector(".rail-build")).toBeNull();
+  });
+
+  it("入口是隔离块：卡片底、描边、大圆角、ink 文字，右侧 chevron", () => {
+    const { container } = renderWithMobile({ onMobile: () => {} });
+    const row = container.querySelector<HTMLButtonElement>(".rail__action-row");
+    expect(
+      row?.querySelector(".rail__action-row__chevron"),
+    ).not.toBeNull();
+    const body = cssRule(".rail__action-row");
+    expect(body).toContain("background: var(--card)");
+    expect(body).toContain("border: 1px solid var(--line-strong)");
+    expect(body).toContain("border-radius: var(--r-md)");
+    expect(body).toContain("color: var(--ink)");
+    expect(body).toContain("font-size: 13px");
+    expect(body).toContain("font-weight: 500");
+    // 英文文案更长：标签单行省略，不撑破 40px 的整宽按钮。
+    const label = cssRule(".rail__action-row__label");
+    expect(label).toContain("white-space: nowrap");
+    expect(label).toContain("text-overflow: ellipsis");
+    expect(label).toContain("overflow: hidden");
+    expect(label).toContain("min-width: 0");
   });
 
   it("选中态有样式：与 .rail-server.is-active 同一套", () => {
@@ -452,7 +466,6 @@ describe("左栏底部的在其它设备上使用", () => {
     expect(row?.textContent).toBe("在其它设备上使用");
     // 抽屉顺序保持既有：新建 ghost 在顶部，入口行不带分隔线。
     expect(container.querySelector(".rail-drawer__new")).not.toBeNull();
-    expect(container.querySelector(".rail__action-divider")).toBeNull();
     // fireEvent 才会把随后的重渲染刷进 act：原生 .click() 读不到关闭结果。
     fireEvent.click(row as HTMLElement);
     expect(onMobile).toHaveBeenCalledTimes(1);

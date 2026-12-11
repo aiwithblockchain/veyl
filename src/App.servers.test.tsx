@@ -270,7 +270,7 @@ describe("destination 与我的服务器", () => {
     await screen.findByRole("button", { name: /我的服务器/ });
     fireEvent.click(screen.getByRole("button", { name: /我的服务器/ }));
     const rail = await screen.findByRole("complementary", { name: "服务器列表" });
-    // 左上角 + 与列表底部常驻行同名，按类名定位这一处的按钮。
+    // 标题行 ＋ 只在有服务器时出现；它和列表区顶部的主按钮同名，按类名定位 ＋。
     fireEvent.click(rail.querySelector(".rail__add") as HTMLButtonElement);
 
     await waitFor(() =>
@@ -456,8 +456,15 @@ describe("下单成功后回到详情", () => {
     render(<App />);
     await screen.findByRole("button", { name: "连接节点" });
     fireEvent.click(screen.getByRole("button", { name: /我的服务器/ }));
-    const rail = await screen.findByRole("complementary", { name: "服务器列表" });
-    fireEvent.click(rail.querySelector(".rail__add") as HTMLButtonElement);
+    const rail = await screen.findByRole("complementary", {
+      name: "服务器列表",
+    });
+    // 0 台时左栏不渲染建机入口，唯一主按钮在中间空态；有服务器时入口在
+    // 左栏列表区顶部。优先点左栏那一枚，避免与标题行 ＋ 重名。
+    const cta =
+      rail.querySelector<HTMLButtonElement>(".rail-build") ??
+      (await screen.findByRole("button", { name: "新建节点" }));
+    fireEvent.click(cta);
     await screen.findByRole("heading", { name: "新建节点" });
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
   }
@@ -615,10 +622,12 @@ describe("设备 / 账户被停用的出路", () => {
     expect(screen.queryByRole("button", { name: "退出登录" })).toBeNull();
     expect(screen.queryByText(/稍后再试/)).toBeNull();
     expect(screen.queryByText(/换一台设备/)).toBeNull();
-    // 停用态整页只读：rail 的新建入口不可点，避免点下去才 403。
+    // 停用态整页只读：零台时唯一主按钮在中间空态，不可点，避免点下去才 403。
     const rail = screen.getByRole("complementary", { name: "服务器列表" });
+    expect(rail.querySelector(".rail-build")).toBeNull();
     expect(
-      (rail.querySelector(".rail__add") as HTMLButtonElement).disabled,
+      (screen.getByRole("button", { name: "新建节点" }) as HTMLButtonElement)
+        .disabled,
     ).toBe(true);
     for (const button of screen.getAllByRole("button", { name: "新建节点" })) {
       expect((button as HTMLButtonElement).disabled).toBe(true);
@@ -1252,6 +1261,59 @@ describe("在其它设备上使用：中间页", () => {
     // 返回不强制选中任何一台：仍停在列表根。
     expect(screen.queryByRole("heading", { name: "新加坡 1 · DigitalOcean" })).toBeNull();
     expect(screen.getByText("还没有服务器")).toBeTruthy();
+  }, 15_000);
+
+  it("导出页里点新建节点：导出页让位，下单成功后落到新机进度", async () => {
+    const { rail } = await openExport();
+    const created: MyServer = {
+      ...SERVER,
+      server_id: "srv_new",
+      name: "新加坡 1 · 新建",
+      state: "creating",
+      created_at: new Date().toISOString(),
+      node_id: null,
+      failure: null,
+    };
+    const order = {
+      order_id: "ord_new",
+      state: "provisioning" as const,
+      region: "sgp1",
+      plan: "s-1vcpu-1gb",
+      amount_usd: 5,
+      created_at: new Date(0).toISOString(),
+      expires_at: null,
+      server_id: null as string | null,
+      failure: null,
+    };
+    vi.spyOn(bridge, "myServerIdentity").mockResolvedValue({
+      has_identity: true,
+      account_id: "acct_1",
+    });
+    vi.spyOn(bridge, "myServerCreate").mockResolvedValue({ ...order } as never);
+    vi.spyOn(bridge, "myServerCheckout").mockResolvedValue({ ...order } as never);
+    vi.spyOn(bridge, "myServerOrderGet").mockResolvedValue({
+      ...order,
+      server_id: created.server_id,
+    } as never);
+    vi.spyOn(bridge, "myServerGet").mockImplementation(async (id: string) =>
+      id === created.server_id ? created : SERVER,
+    );
+    vi.spyOn(bridge, "myServerList").mockResolvedValue({
+      servers: [created, SERVER],
+    });
+
+    fireEvent.click(rail.querySelector(".rail-build") as HTMLButtonElement);
+    // 导出页先收起，向导接管中间区。
+    await screen.findByRole("main", { name: "新建节点" });
+    expect(
+      screen.queryByRole("main", { name: "在其它设备上使用" }),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    await screen.findByRole("heading", { name: "新加坡 1 · 新建" });
+    expect(
+      screen.queryByRole("main", { name: "在其它设备上使用" }),
+    ).toBeNull();
   }, 15_000);
 
   it("点服务器行回到服务器详情", async () => {

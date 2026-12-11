@@ -280,6 +280,7 @@ export function MyServersPage({
           {t("serversPage.emptyText")}
         </p>
         {trialNote}
+        {/* 0 台时整屏只有这一枚主按钮；左栏列表区不渲染新建入口。 */}
         <button
           type="button"
           className="btn btn--primary myservers__empty-cta"

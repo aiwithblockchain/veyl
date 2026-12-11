@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { MyServer, MyServerCatalog } from "../agent/bridge";
 import { formatDailyPrice, isProvisioning, serverRailState, serverTone } from "../myservers/labels";
 import { isTombstone } from "../myservers/tombstones";
-import { IconClose, IconPhone, IconPlus } from "./icons";
+import { IconChevronRight, IconClose, IconPhone, IconPlus } from "./icons";
 import { useT } from "../i18n";
 interface Props {
   servers: MyServer[];
@@ -165,14 +165,12 @@ export function MyServersRail({
     catalog?.regions.find((region) => region.id === regionId)?.name ?? regionId;
 
   /**
-   * 建机入口：只在「已登录且至少一台服务器」时出现，并且是实心主按钮。
-   * 0 台时中间空态已有同款主按钮、未登录时中间已有登录主按钮，左栏再放一份
-   * 就是同屏两个主按钮或两个同名动作。列表加载中 / 读取失败时也不出现；
-   * 「在其它设备上使用」导出页打开时同样不出现——中间已经是导出内容，
-   * 顶部「＋」图标仍在，不需要再叠一个主按钮。
+   * 建机入口：列表区顶部的主按钮，只在有服务器时出现；0 台时唯一主按钮是
+   * 中间空态的那一枚，左栏不再重复。列表加载中 / 读取失败时也不出现；
+   * 抽屉里沿用顶部的 ghost 新建按钮，不重复渲染。
    */
   const buildCta = () =>
-    !loading && !error ? (
+    servers.length > 0 && !loading && !error ? (
       <button
         type="button"
         className="btn btn--primary rail-build"
@@ -185,7 +183,7 @@ export function MyServersRail({
     ) : null;
 
   // 未登录：不渲染服务器行、同步与「在其它设备上使用」；错误态只留标题与「连不上」，
-  // 非错误态保留底部建机入口（点击由 App 门禁到登录弹窗）。
+  // 非错误态左栏只留守提示（建机入口在中间区）。
   if (!signedIn) {
     const unreachable = Boolean(error) || accountError || catalogError;
     return (
@@ -207,12 +205,13 @@ export function MyServersRail({
     );
   }
 
-  /** 滚动区内容：错误 / 骨架 / 服务器行。 */
+  /** 滚动区内容：建机入口（抽屉除外）/ 错误 / 骨架 / 服务器行。 */
   // 已登录时只认列表自己的读取失败；控制面不可达的整页错误留给中间区，
   // 左栏有缓存行就保留，别和中间的错误页各说各话。
   const listUnreachable = Boolean(error);
   const content = (
     <>
+      {compact ? null : buildCta()}
       {listUnreachable ? (
         <>
           <div className="rail__placeholders" aria-hidden>
@@ -292,13 +291,10 @@ export function MyServersRail({
         <span className="rail__new-row__icon">
           <IconPhone size={14} />
         </span>
-        <span>{t("rail.useOnPhone")}</span>
+        <span className="rail__action-row__label">{t("rail.useOnPhone")}</span>
+        <IconChevronRight size={14} className="rail__action-row__chevron" />
       </button>
     ) : null;
-
-  // 入口行与主按钮同时出现时，两者之间才有那条分隔线。
-  const exportRowVisible = Boolean(showMobile && onMobile && !loading && !error);
-  const ctaVisible = servers.length > 0 && !mobileSelected && !loading && !error;
 
   return (
     <aside
@@ -347,36 +343,32 @@ export function MyServersRail({
                   </svg>
                 </button>
               ) : null}
-              <button
-                type="button"
-                className="icon-btn rail__add"
-                aria-label={t("rail.newNode")}
-                title={t("rail.newNode")}
-                disabled={disabled}
-                onClick={onNew}
-              >
-                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
-                  <path
-                    d="M8 3.5v9M3.5 8h9"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </button>
+              {servers.length > 0 ? (
+                <button
+                  type="button"
+                  className="icon-btn rail__add"
+                  aria-label={t("rail.newNode")}
+                  title={t("rail.newNode")}
+                  disabled={disabled}
+                  onClick={onNew}
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+                    <path
+                      d="M8 3.5v9M3.5 8h9"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </button>
+              ) : null}
             </div>
           </div>
           {/* 列表自己滚：.rail 是 overflow:hidden，不套这层超出的行会被裁掉。 */}
           <div className="rail__body">{content}</div>
           {trialNote}
-          {exportRowVisible
-            ? mobileRow((trigger) => onMobile?.(trigger))
-            : null}
-          {exportRowVisible && ctaVisible ? (
-            <div className="rail__action-divider" aria-hidden="true" />
-          ) : null}
-          {servers.length > 0 && !mobileSelected ? buildCta() : null}
+          {mobileRow((trigger) => onMobile?.(trigger))}
         </>
       )}
 

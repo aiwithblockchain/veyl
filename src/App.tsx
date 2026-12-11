@@ -530,6 +530,8 @@ export default function App() {
   };
   /** 新建节点沿用入口所在的宿主：servers 留在服务器页，其余留在连接侧。 */
   const openNewNode = (origin: "client" | "servers" | "trial_expired") => {
+    // 导出页是「我的服务器」里的一层：新建从任何入口进来都先收起它。
+    setMobileExportOpen(false);
     // 建机属于服务器账号：账号读到且未登录时直接弹登录，不打开向导。
     if (
       myServers.accountLoaded &&
