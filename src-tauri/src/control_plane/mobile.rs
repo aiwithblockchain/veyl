@@ -129,6 +129,9 @@ pub enum MobileExportData {
         formats: Vec<MobileExportFormat>,
         node_count: u32,
         created_at: i64,
+        /// 站点 origin（不带尾斜杠），来自控制面环境的 `PUBLIC_SITE_URL`；
+        /// 与 profile URL 所在的 API 主机无关。
+        site_url: String,
     },
     LoginRequired,
     NoReadyServer,
@@ -141,11 +144,13 @@ impl fmt::Debug for MobileExportData {
                 formats,
                 node_count,
                 created_at,
+                site_url,
             } => f
                 .debug_struct("Ok")
                 .field("formats", formats)
                 .field("node_count", node_count)
                 .field("created_at", created_at)
+                .field("site_url", site_url)
                 .finish(),
             Self::LoginRequired => f.write_str("LoginRequired"),
             Self::NoReadyServer => f.write_str("NoReadyServer"),
@@ -297,6 +302,7 @@ async fn export(rotate: bool) -> Result<MobileExportData, CpError> {
         formats,
         node_count,
         created_at: token.created_at,
+        site_url: env::site_url_for(env::current().env).to_string(),
     })
 }
 
@@ -898,6 +904,7 @@ mod tests {
             formats: built_formats(),
             node_count: 2,
             created_at: 1_763_596_800_000,
+            site_url: env::current().site_url,
         }
     }
 
@@ -1004,12 +1011,53 @@ mod tests {
         assert!(format!("{:?}", ok_data()).contains("<redacted>"));
     }
 
+    /// 站点地址来自控制面环境，与 profile URL 所在的 API 主机无关。
+    ///
+    /// 这条测试钉住三件事：`site_url_for` 的 Prod/Dev 返回值分别对应生产 / dev 站点；
+    /// `Resolved.site_url` 与它同源；序列化出的 `site_url` 不随 profile origin 变化。
+    /// 它**不调用 `export()`**，因此不覆盖 export 里的取值调用行本身——要覆盖那一行
+    /// 需要把 `Ok` 的组装抽成纯函数，本批不做。
+    #[test]
+    fn ok_site_url_is_independent_of_the_profile_host() {
+        assert_eq!(
+            env::site_url_for(env::ControlPlaneEnv::Prod),
+            env::PROD_SITE_URL
+        );
+        assert_eq!(
+            env::site_url_for(env::ControlPlaneEnv::Dev),
+            env::DEV_SITE_URL
+        );
+        let site_url = env::site_url_for(env::current().env).to_string();
+        let origin = ProfileOrigin::parse("https://api.example.test").unwrap();
+        let data = MobileExportData::Ok {
+            formats: build_formats(&origin, TOKEN).unwrap(),
+            node_count: 1,
+            created_at: 0,
+            site_url: site_url.clone(),
+        };
+        let value = serde_json::to_value(&data).unwrap();
+        assert_eq!(value["site_url"], site_url);
+        assert_eq!(
+            env::current().site_url,
+            site_url,
+            "Resolved 与 export 走同一个 site_url_for"
+        );
+        assert!(
+            !value["site_url"]
+                .as_str()
+                .unwrap()
+                .contains("example.test"),
+            "站点地址不能跟着 profile 的 API 主机走"
+        );
+    }
+
     #[test]
     fn data_serializes_the_contract_shape() {
         let ok = serde_json::to_value(ok_data()).unwrap();
         assert_eq!(ok["state"], "ok");
         assert_eq!(ok["node_count"], 2);
         assert_eq!(ok["created_at"], 1_763_596_800_000_i64);
+        assert_eq!(ok["site_url"], env::current().site_url);
         let formats = ok["formats"].as_array().unwrap();
         assert_eq!(formats.len(), 4);
         assert_eq!(formats[0]["format"], "singbox");

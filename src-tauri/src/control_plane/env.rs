@@ -7,6 +7,12 @@
 
 pub const DEV_URL: &str = "https://veyl-dev-api.dessage.org";
 pub const PROD_URL: &str = "https://veyl-api.dessage.org";
+/// 站点地址（下载页等）与 API 主机不同。值抄自
+/// `cloudflare/control-plane/wrangler.jsonc` 的 `PUBLIC_SITE_URL`
+/// （生产 :45、dev :107），不要手写，也不要从 `base_url` 反推：
+/// URL 覆盖只改控制面地址，不改变站点环境。
+pub const PROD_SITE_URL: &str = "https://veyl.dessage.org";
+pub const DEV_SITE_URL: &str = "https://veyl-dev.dessage.org";
 /// 自有域名：控制面与种子源都在它下面。
 pub const BASE_DOMAIN: &str = "dessage.org";
 
@@ -31,13 +37,27 @@ pub enum Sources {
 pub struct Resolved {
     pub env: ControlPlaneEnv,
     pub base_url: String,
+    /// 站点地址（不带尾斜杠）。**由 [`Self::env`] 决定**，不随 `base_url`
+    /// 的 URL 覆盖变化——覆盖的是 API 地址，不是站点环境。
+    pub site_url: String,
     pub source: Sources,
+}
+
+/// 站点地址只看环境。URL 覆盖（`VEYL_CONTROL_PLANE_URL`）只改 `base_url`。
+///
+/// `pub(crate)`：导出路径与测试都要消费同一个纯函数，不能各取一份来源。
+pub(crate) fn site_url_for(env: ControlPlaneEnv) -> &'static str {
+    match env {
+        ControlPlaneEnv::Dev => DEV_SITE_URL,
+        ControlPlaneEnv::Prod => PROD_SITE_URL,
+    }
 }
 
 impl Resolved {
     fn new(env: ControlPlaneEnv, base_url: impl Into<String>, source: Sources) -> Self {
         Self {
             env,
+            site_url: site_url_for(env).to_string(),
             base_url: base_url.into(),
             source,
         }
@@ -305,5 +325,41 @@ mod tests {
             control_domain_suffixes_for("not a url"),
             vec![BASE_DOMAIN.to_string()]
         );
+    }
+
+    /// 站点地址由环境决定，不从 `base_url` 反推：URL 覆盖只改 API 地址。
+    #[test]
+    fn site_url_follows_the_environment_not_the_base_url() {
+        let resolved = resolve(
+            true,
+            false,
+            Some("production"),
+            Some("https://example.test/api"),
+        );
+        assert_eq!(resolved.base_url, "https://example.test/api", "base_url 被覆盖");
+        assert_eq!(resolved.site_url, PROD_SITE_URL, "站点仍随生产环境");
+        assert_ne!(resolved.site_url, PROD_URL, "站点与 API 是不同主机");
+
+        // release 下 URL 覆盖本来就被忽略：两者都留在生产。
+        let resolved = resolve(false, false, None, Some("https://example.test"));
+        assert_eq!(resolved.base_url, PROD_URL);
+        assert_eq!(resolved.site_url, PROD_SITE_URL);
+    }
+
+    /// 常量本身写错也要红：字面量逐字抄自 `cloudflare/control-plane/wrangler.jsonc`
+    /// 的 `PUBLIC_SITE_URL`（生产 :45、dev :107）。
+    #[test]
+    fn site_url_constants_match_the_control_plane_config() {
+        assert_eq!(PROD_SITE_URL, "https://veyl.dessage.org");
+        assert_eq!(DEV_SITE_URL, "https://veyl-dev.dessage.org");
+    }
+
+    /// dev-channel 包：站点与 API 都走 dev，且 origin 不带尾斜杠。
+    #[test]
+    fn dev_channel_uses_the_dev_site_and_api() {
+        let resolved = resolve(false, true, None, None);
+        assert_eq!(resolved.base_url, DEV_URL);
+        assert_eq!(resolved.site_url, DEV_SITE_URL);
+        assert!(!resolved.site_url.ends_with('/'));
     }
 }
