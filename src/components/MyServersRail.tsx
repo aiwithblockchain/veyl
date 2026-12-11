@@ -296,6 +296,10 @@ export function MyServersRail({
       </button>
     ) : null;
 
+  // 入口行与主按钮同时出现时，两者之间才有那条分隔线。
+  const exportRowVisible = Boolean(showMobile && onMobile && !loading && !error);
+  const ctaVisible = servers.length > 0 && !mobileSelected && !loading && !error;
+
   return (
     <aside
       id="config-rail"
@@ -366,8 +370,13 @@ export function MyServersRail({
           {/* 列表自己滚：.rail 是 overflow:hidden，不套这层超出的行会被裁掉。 */}
           <div className="rail__body">{content}</div>
           {trialNote}
+          {exportRowVisible
+            ? mobileRow((trigger) => onMobile?.(trigger))
+            : null}
+          {exportRowVisible && ctaVisible ? (
+            <div className="rail__action-divider" aria-hidden="true" />
+          ) : null}
           {servers.length > 0 && !mobileSelected ? buildCta() : null}
-          {mobileRow((trigger) => onMobile?.(trigger))}
         </>
       )}
 

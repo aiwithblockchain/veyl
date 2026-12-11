@@ -8858,8 +8858,9 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   padding: 0 4px;
 }
 
-/* 列表底部的「在其它设备上使用」：整行可点，次级（不加实心底）。
-   与上面的行对齐（左右 8px），顶部一条细线把它和滚动内容分开。 */
+/* 列表底部的「在其它设备上使用」：停靠左栏时在「新建节点」上方，整行可点、次级。
+   上方靠留白与滚动内容分开，唯一一条线由 .rail__action-divider 画在它与主按钮之间。
+   抽屉里保持既有顺序（ghost 新建在顶部），这一行不带线。 */
 .rail__action-row {
   flex: none;
   display: flex;
@@ -8869,14 +8870,25 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   margin: 8px 8px 0;
   padding: 0 10px;
   border: 0;
-  border-top: 1px solid var(--hair);
-  border-radius: 0 0 8px 8px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink-2);
   font-size: 13px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
+}
+
+/* 入口行与「新建节点」主按钮之间的唯一一条分隔线。 */
+.rail__action-divider {
+  flex: none;
+  margin: 4px 8px 0;
+  border-top: 1px solid var(--hair);
+}
+
+/* 有线的时间距收紧到 4；没有线时主按钮保持原 8，不改 .rail-build 本身。 */
+.rail__action-divider + .rail-build {
+  margin-top: 4px;
 }
 
 .rail__action-row:hover:not(:disabled) {

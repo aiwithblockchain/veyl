@@ -391,11 +391,44 @@ describe("左栏底部的在其它设备上使用", () => {
     const { container } = renderWithMobile({ mobileSelected: true });
     expect(container.querySelector(".rail-build")).toBeNull();
     expect(container.querySelector(".rail__add")).not.toBeNull();
+    // 没有主按钮就没有那条分隔线。
+    expect(container.querySelector(".rail__action-divider")).toBeNull();
+  });
+
+  it("导出页没开：入口行在主按钮上方，两者之间一条分隔线", () => {
+    const { container } = renderWithMobile({
+      mobileSelected: false,
+      onMobile: () => {},
+    });
+    const row = container.querySelector(".rail__action-row");
+    const divider = container.querySelector(".rail__action-divider");
+    const cta = container.querySelector(".rail-build");
+    expect(row).not.toBeNull();
+    expect(divider).not.toBeNull();
+    expect(cta).not.toBeNull();
+    expect(row?.nextElementSibling).toBe(divider);
+    expect(divider?.nextElementSibling).toBe(cta);
   });
 
   it("导出页没开：底部实心「新建节点」照常渲染", () => {
     const { container } = renderWithMobile({ mobileSelected: false });
     expect(container.querySelector(".rail-build")).not.toBeNull();
+  });
+
+  it("分隔线与主按钮的间距收紧到 4，无分隔线时主按钮仍是 8", () => {
+    expect(cssRule(".rail__action-divider")).toContain("margin: 4px 8px 0");
+    expect(cssRule(".rail__action-divider + .rail-build")).toContain(
+      "margin-top: 4px",
+    );
+    // 只在线后收紧，不改 .rail-build 的默认值。
+    expect(cssRule(".rail-build")).toContain("margin-top: 8px");
+  });
+
+  it("列表加载中：入口行、分隔线、主按钮都不渲染", () => {
+    const { container } = renderWithMobile({ loading: true });
+    expect(container.querySelector(".rail__action-row")).toBeNull();
+    expect(container.querySelector(".rail__action-divider")).toBeNull();
+    expect(container.querySelector(".rail-build")).toBeNull();
   });
 
   it("选中态有样式：与 .rail-server.is-active 同一套", () => {
@@ -417,6 +450,9 @@ describe("左栏底部的在其它设备上使用", () => {
     const row = container.querySelector<HTMLButtonElement>(".rail__action-row");
     expect(row).toBeTruthy();
     expect(row?.textContent).toBe("在其它设备上使用");
+    // 抽屉顺序保持既有：新建 ghost 在顶部，入口行不带分隔线。
+    expect(container.querySelector(".rail-drawer__new")).not.toBeNull();
+    expect(container.querySelector(".rail__action-divider")).toBeNull();
     // fireEvent 才会把随后的重渲染刷进 act：原生 .click() 读不到关闭结果。
     fireEvent.click(row as HTMLElement);
     expect(onMobile).toHaveBeenCalledTimes(1);
