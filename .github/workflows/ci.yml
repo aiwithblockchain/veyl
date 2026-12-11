@@ -48,8 +48,14 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
+      # CI 不打包：Windows 的 tauri.windows.conf.json 声明了 externalBin
+      # （binaries/veyl-service），tauri-build 在每次编译时都会校验并复制它。
+      # sidecar 是构建产物、不在仓库里，测试也不需要它，所以这里用 TAURI_CONFIG
+      # 把 externalBin 覆盖为空，让 build script 不再要求该文件存在。
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+        env:
+          TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
 
       # TUN 层是独立 crate：`--lib` 只测当前包，crate 里的用例必须单独跑，
       # 否则抽取之后它们会在 CI 里静默消失。共用 src-tauri/target 复用产物。
@@ -63,11 +69,15 @@ jobs:
       - name: Helper bin tests
         if: runner.os == 'macOS'
         run: cargo test --manifest-path src-tauri/Cargo.toml --bin veyl-helper
+        env:
+          TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
 
       # --lib 只编库，抓不到 bin 和集成测试。TUN 的 helper 是个 bin，它一度变成
       # 只能在 macOS 编译而没人发现——这条用 --all-targets 把 bin 也纳入编译。
       - name: Rust check all targets
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+        env:
+          TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
 
       - name: Contract checks
         shell: bash
