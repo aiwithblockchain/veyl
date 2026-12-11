@@ -53,8 +53,8 @@ pub struct MacPayload {
     pub services: Vec<ServiceState>,
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
     Http,
     Https,
     Socks,
@@ -408,6 +408,295 @@ fn verify_cleared(service: &str, kind: Kind, enabled: bool) -> WireResult<()> {
         ));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 批量执行（2b：命令构造 + 注入执行器；helper 执行器在 macos.rs 只定义接口）
+//
+// 直连与 helper 走同一份命令批：每条命令带一项回读断言，执行后只验
+// `commands[0..written]`——部分执行时后面的服务根本没动过，不能拿它们判失败。
+// 这里**没有任何自动回退**：helper 回复超时代表命令可能仍在执行，改走直连
+// 会与那批 networksetup 交错，只能报错并保留备份。
+// ---------------------------------------------------------------------------
+
+/// 一条命令写完后的回读断言。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expect {
+    /// 地址命令：写完 server/port 必须与期望一致。
+    Endpoint { server: String, port: u16 },
+    /// 清空地址命令：端口必须归零（server 写法各系统版本不一，不比字符串）。
+    Cleared,
+    /// 开关命令：enabled 必须与期望一致。
+    Enabled { on: bool },
+}
+
+/// 一条待执行的 networksetup 命令与它对应的回读断言（一一对应）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchCommand {
+    /// 完整参数（含 verb），直连与 helper 都按原样传。
+    pub argv: Vec<String>,
+    pub service: String,
+    pub kind: Kind,
+    pub expect: Expect,
+}
+
+/// 一批按顺序执行的代理写命令。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProxyBatch {
+    pub commands: Vec<BatchCommand>,
+}
+
+impl ProxyBatch {
+    pub fn argvs(&self) -> Vec<Vec<String>> {
+        self.commands
+            .iter()
+            .map(|command| command.argv.clone())
+            .collect()
+    }
+}
+
+/// 批量执行结果：整批是否成功、成功条数、失败原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchReply {
+    pub ok: bool,
+    pub written: usize,
+    pub error: Option<String>,
+}
+
+/// 连接模式写系统代理的命令批：每个可写服务 × 三种代理，先地址后开关。
+pub fn apply_commands(services: &[String], port: u16) -> ProxyBatch {
+    let port_text = port.to_string();
+    let mut commands = Vec::new();
+    for service in services {
+        if !writable_service_name(service) {
+            continue;
+        }
+        for kind in KINDS {
+            commands.push(BatchCommand {
+                argv: vec![
+                    kind.set_arg().to_string(),
+                    service.clone(),
+                    "127.0.0.1".to_string(),
+                    port_text.clone(),
+                ],
+                service: service.clone(),
+                kind,
+                expect: Expect::Endpoint {
+                    server: "127.0.0.1".to_string(),
+                    port,
+                },
+            });
+            commands.push(BatchCommand {
+                argv: vec![kind.state_arg().to_string(), service.clone(), "on".to_string()],
+                service: service.clone(),
+                kind,
+                expect: Expect::Enabled { on: true },
+            });
+        }
+    }
+    ProxyBatch { commands }
+}
+
+/// 还原为备份状态的命令批：按 `plan_restore` 逐服务逐项复现。
+pub fn restore_commands(payload: &serde_json::Value) -> WireResult<ProxyBatch> {
+    let payload: MacPayload = serde_json::from_value(payload.clone())
+        .map_err(|e| format!("parse macOS proxy backup: {e}"))?;
+    let mut commands = Vec::new();
+    for state in payload.services {
+        if !writable_service_name(&state.service) {
+            continue;
+        }
+        for (kind, setting) in [
+            (Kind::Http, &state.http),
+            (Kind::Https, &state.https),
+            (Kind::Socks, &state.socks),
+        ] {
+            let plan = plan_restore(setting);
+            let (server, port) = match &plan.endpoint {
+                Some((server, port)) => (server.clone(), *port),
+                None => (String::new(), 0),
+            };
+            let expect = match &plan.endpoint {
+                Some((server, port)) => Expect::Endpoint {
+                    server: server.clone(),
+                    port: *port,
+                },
+                None => Expect::Cleared,
+            };
+            commands.push(BatchCommand {
+                argv: vec![
+                    kind.set_arg().to_string(),
+                    state.service.clone(),
+                    server,
+                    port.to_string(),
+                ],
+                service: state.service.clone(),
+                kind,
+                expect,
+            });
+            if plan.incomplete {
+                log::warn!(
+                    "{} 的 {} 备份状态不完整（Enabled: Yes 但无地址），已按原状态保持开启；该服务的代理仍处于「开启但无地址」状态，如不需要请在系统设置中关闭",
+                    state.service,
+                    kind.label()
+                );
+            }
+            commands.push(BatchCommand {
+                argv: vec![
+                    kind.state_arg().to_string(),
+                    state.service.clone(),
+                    if plan.enable { "on" } else { "off" }.to_string(),
+                ],
+                service: state.service.clone(),
+                kind,
+                expect: Expect::Enabled { on: plan.enable },
+            });
+        }
+    }
+    Ok(ProxyBatch { commands })
+}
+
+/// 默认回读：按命令携带的断言读一次系统代理（普通用户，不提权）。
+pub fn verify_batch_command(command: &BatchCommand) -> WireResult<()> {
+    let setting = read(&command.service, command.kind)?;
+    match &command.expect {
+        Expect::Endpoint { server, port } => {
+            if setting.server != *server || setting.port != *port {
+                return Err(format!(
+                    "{} 的{} 设置后回读不一致（期望 {server}:{port}；实际 {}:{}）",
+                    command.service,
+                    command.kind.label(),
+                    setting.server,
+                    setting.port
+                ));
+            }
+        }
+        Expect::Cleared => {
+            if setting.port != 0 {
+                return Err(format!(
+                    "{} 的{} 清空地址后回读不一致（期望端口 0；实际 {}:{}）",
+                    command.service,
+                    command.kind.label(),
+                    setting.server,
+                    setting.port
+                ));
+            }
+        }
+        Expect::Enabled { on } => {
+            if setting.enabled != *on {
+                return Err(format!(
+                    "{} 的{} 开关回读不一致（期望{}；实际{}）",
+                    command.service,
+                    command.kind.label(),
+                    if *on { "开" } else { "关" },
+                    if setting.enabled { "开" } else { "关" }
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 执行命令批并回读已执行部分，返回（已写条数，最终结果）。
+///
+/// 执行失败时仍只回读 `0..written` 覆盖到的命令：它们的断言独立成立，
+/// 后面的服务根本没动过。执行错误优先于回读错误返回（更接近根因），
+/// 回读不一致在这种情况下只记日志。
+fn run_batch(
+    batch: ProxyBatch,
+    exec: &mut dyn FnMut(&[Vec<String>]) -> BatchReply,
+    verify: &mut dyn FnMut(&BatchCommand) -> WireResult<()>,
+) -> (usize, WireResult<()>) {
+    let total = batch.commands.len();
+    let reply = exec(&batch.argvs());
+    let written = reply.written.min(total);
+    let mut failure = if reply.ok {
+        if written < total {
+            Some(format!(
+                "批量写入提前结束（{written}/{total} 条），系统代理可能只改了一半"
+            ))
+        } else {
+            None
+        }
+    } else {
+        Some(
+            reply
+                .error
+                .unwrap_or_else(|| "批量写入系统代理失败".to_string()),
+        )
+    };
+    for command in &batch.commands[..written] {
+        if let Err(error) = verify(command) {
+            match &mut failure {
+                Some(_) => {
+                    log::warn!("批量写代理回读不一致（入口已失败，保留原错误）：{error}")
+                }
+                None => failure = Some(error),
+            }
+        }
+    }
+    (
+        written,
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        },
+    )
+}
+
+/// 连接模式：构造命令批、整批执行、按断言回读。
+pub fn apply_batch_with(
+    services: &[String],
+    port: u16,
+    exec: &mut dyn FnMut(&[Vec<String>]) -> BatchReply,
+    verify: &mut dyn FnMut(&BatchCommand) -> WireResult<()>,
+) -> (usize, WireResult<()>) {
+    run_batch(apply_commands(services, port), exec, verify)
+}
+
+/// 还原模式：从备份构造命令批、整批执行、按断言回读。
+pub fn restore_batch_with(
+    payload: &serde_json::Value,
+    exec: &mut dyn FnMut(&[Vec<String>]) -> BatchReply,
+    verify: &mut dyn FnMut(&BatchCommand) -> WireResult<()>,
+) -> (usize, WireResult<()>) {
+    match restore_commands(payload) {
+        Ok(batch) => run_batch(batch, exec, verify),
+        Err(error) => (0, Err(error)),
+    }
+}
+
+/// 直连执行器：逐条 `run_write`（`Ask` 按 osascript 提权），首败即停。
+/// guard（`Prompt::Never`）与 dev 回退用这条路径，语义与改动前的
+/// `apply` / `restore` 逐条执行一致。
+pub fn direct_batch_executor(prompt: Prompt) -> impl FnMut(&[Vec<String>]) -> BatchReply {
+    move |commands| direct_batch_reply(commands, &mut |argv| run_write(argv, prompt))
+}
+
+/// 直连路径的纯逻辑：写函数注入，单测不碰 networksetup。
+fn direct_batch_reply(
+    commands: &[Vec<String>],
+    write: &mut dyn FnMut(&[&str]) -> WireResult<()>,
+) -> BatchReply {
+    let mut written = 0;
+    for argv in commands {
+        let borrowed: Vec<&str> = argv.iter().map(String::as_str).collect();
+        match write(&borrowed) {
+            Ok(()) => written += 1,
+            Err(error) => {
+                return BatchReply {
+                    ok: false,
+                    written,
+                    error: Some(error),
+                }
+            }
+        }
+    }
+    BatchReply {
+        ok: true,
+        written,
+        error: None,
+    }
 }
 
 /// 写命令：先按当前身份跑；只有系统明确说「需要管理员」才提权。
@@ -837,5 +1126,182 @@ mod tests {
         assert!(CANCELLED_MESSAGE.contains("没有获得管理员授权"));
         assert!(TIMEOUT_MESSAGE.contains("超时"));
         assert!(elevation_failure("shell exit 1").contains("管理员授权后执行 networksetup 失败"));
+    }
+
+    #[test]
+    fn apply_batch_writes_endpoint_then_state_per_service_and_kind() {
+        let batch = apply_commands(&["Wi-Fi".to_string()], 2080);
+        assert_eq!(batch.commands.len(), 6);
+        let argvs = batch.argvs();
+        assert_eq!(
+            argvs[0],
+            vec!["-setwebproxy", "Wi-Fi", "127.0.0.1", "2080"]
+        );
+        assert_eq!(argvs[1], vec!["-setwebproxystate", "Wi-Fi", "on"]);
+        assert_eq!(
+            argvs[2],
+            vec!["-setsecurewebproxy", "Wi-Fi", "127.0.0.1", "2080"]
+        );
+        assert_eq!(argvs[3], vec!["-setsecurewebproxystate", "Wi-Fi", "on"]);
+        assert_eq!(
+            argvs[4],
+            vec!["-setsocksfirewallproxy", "Wi-Fi", "127.0.0.1", "2080"]
+        );
+        assert_eq!(argvs[5], vec!["-setsocksfirewallproxystate", "Wi-Fi", "on"]);
+        assert_eq!(batch.commands[0].service, "Wi-Fi");
+        assert_eq!(batch.commands[0].kind, Kind::Http);
+        assert_eq!(
+            batch.commands[0].expect,
+            Expect::Endpoint {
+                server: "127.0.0.1".into(),
+                port: 2080
+            }
+        );
+        assert_eq!(batch.commands[1].expect, Expect::Enabled { on: true });
+    }
+
+    #[test]
+    fn restore_batch_follows_the_backup_plan() {
+        let payload = serde_json::to_value(MacPayload {
+            services: vec![ServiceState {
+                service: "Wi-Fi".into(),
+                http: setting(true, "127.0.0.1", 2080),
+                https: setting(false, "", 0),
+                socks: setting(true, "", 0),
+            }],
+        })
+        .unwrap();
+        let batch = restore_commands(&payload).unwrap();
+        assert_eq!(batch.commands.len(), 6);
+        let argvs = batch.argvs();
+        assert_eq!(
+            argvs[0],
+            vec!["-setwebproxy", "Wi-Fi", "127.0.0.1", "2080"]
+        );
+        assert_eq!(
+            batch.commands[0].expect,
+            Expect::Endpoint {
+                server: "127.0.0.1".into(),
+                port: 2080
+            }
+        );
+        assert_eq!(argvs[1], vec!["-setwebproxystate", "Wi-Fi", "on"]);
+        // 从未配置过：清空地址、保持关闭。
+        assert_eq!(argvs[2], vec!["-setsecurewebproxy", "Wi-Fi", "", "0"]);
+        assert_eq!(batch.commands[2].expect, Expect::Cleared);
+        assert_eq!(argvs[3], vec!["-setsecurewebproxystate", "Wi-Fi", "off"]);
+        // 开启但无地址：不清地址、保持开启。
+        assert_eq!(argvs[4], vec!["-setsocksfirewallproxy", "Wi-Fi", "", "0"]);
+        assert_eq!(argvs[5], vec!["-setsocksfirewallproxystate", "Wi-Fi", "on"]);
+        assert_eq!(batch.commands[5].expect, Expect::Enabled { on: true });
+    }
+
+    #[test]
+    fn a_failed_batch_keeps_the_written_count() {
+        let mut exec = |_: &[Vec<String>]| BatchReply {
+            ok: false,
+            written: 2,
+            error: Some("boom".into()),
+        };
+        let mut seen = Vec::new();
+        let mut verify = |command: &BatchCommand| {
+            seen.push(command.argv[0].clone());
+            Ok(())
+        };
+        let (written, result) =
+            apply_batch_with(&["Wi-Fi".to_string()], 2080, &mut exec, &mut verify);
+        assert_eq!(written, 2);
+        assert_eq!(result, Err("boom".to_string()));
+        assert_eq!(seen.len(), 2, "只回读已执行的两条");
+    }
+
+    #[test]
+    fn a_successful_batch_verifies_every_command() {
+        let mut exec = |_: &[Vec<String>]| BatchReply {
+            ok: true,
+            written: 6,
+            error: None,
+        };
+        let mut order = Vec::new();
+        let mut verify = |command: &BatchCommand| {
+            order.push((command.service.clone(), command.kind));
+            Ok(())
+        };
+        let (written, result) =
+            apply_batch_with(&["Wi-Fi".to_string()], 2080, &mut exec, &mut verify);
+        assert_eq!(written, 6);
+        assert!(result.is_ok());
+        assert_eq!(order.len(), 6);
+        assert_eq!(order[0], ("Wi-Fi".to_string(), Kind::Http));
+        assert_eq!(order[5], ("Wi-Fi".to_string(), Kind::Socks));
+    }
+
+    #[test]
+    fn a_partial_batch_only_verifies_what_was_written() {
+        let mut exec = |_: &[Vec<String>]| BatchReply {
+            ok: true,
+            written: 3,
+            error: None,
+        };
+        let mut verified = 0;
+        let mut verify = |_: &BatchCommand| {
+            verified += 1;
+            Ok(())
+        };
+        let (written, result) =
+            apply_batch_with(&["Wi-Fi".to_string()], 2080, &mut exec, &mut verify);
+        assert_eq!(written, 3);
+        assert_eq!(verified, 3);
+        assert!(result.unwrap_err().contains("只改了一半"));
+    }
+
+    #[test]
+    fn a_readback_mismatch_fails_the_batch() {
+        let mut exec = |_: &[Vec<String>]| BatchReply {
+            ok: true,
+            written: 6,
+            error: None,
+        };
+        let mut calls = 0;
+        let mut verify = |_: &BatchCommand| {
+            calls += 1;
+            if calls == 2 {
+                Err("回读不一致".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let (written, result) =
+            apply_batch_with(&["Wi-Fi".to_string()], 2080, &mut exec, &mut verify);
+        assert_eq!(written, 6);
+        assert_eq!(result, Err("回读不一致".to_string()));
+    }
+
+    #[test]
+    fn the_direct_executor_counts_until_the_first_failure() {
+        let commands = apply_commands(&["Wi-Fi".to_string()], 2080).argvs();
+        let mut calls = 0;
+        let mut write = |_: &[&str]| {
+            calls += 1;
+            if calls == 3 {
+                Err("denied".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let reply = direct_batch_reply(&commands, &mut write);
+        assert!(!reply.ok);
+        assert_eq!(reply.written, 2);
+        assert_eq!(reply.error.as_deref(), Some("denied"));
+        assert_eq!(calls, 3, "首败后不得继续执行");
+    }
+
+    #[test]
+    fn the_direct_executor_succeeds_with_the_full_count() {
+        let commands = apply_commands(&["Wi-Fi".to_string()], 2080).argvs();
+        let mut write = |_: &[&str]| Ok(());
+        let reply = direct_batch_reply(&commands, &mut write);
+        assert!(reply.ok);
+        assert_eq!(reply.written, 6);
     }
 }
