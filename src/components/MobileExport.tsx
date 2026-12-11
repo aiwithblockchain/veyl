@@ -39,7 +39,11 @@ type Phase =
   | { kind: "error" }
   | { kind: "login_required" }
   | { kind: "no_ready_server" }
-  | { kind: "ok"; formats: Partial<Record<FormatId, FormatEntry>> };
+  | {
+      kind: "ok";
+      site_url: string;
+      formats: Partial<Record<FormatId, FormatEntry>>;
+    };
 
 /** 页头「问 AI」带上的当前页状态；只有异常态会附一行事实。 */
 export type ExportAskState = Phase["kind"];
@@ -54,7 +58,7 @@ function phaseFrom(result: MobileExportData): Phase {
       qr_data_url: item.qr_data_url,
     };
   }
-  return { kind: "ok", formats };
+  return { kind: "ok", site_url: result.site_url, formats };
 }
 
 /** 左栏快捷行的出现条件之一：至少一台服务器节点已就绪。 */
@@ -736,19 +740,12 @@ export function MobileExport({
   const canExportProfile = Boolean(
     bridge.pickProfileSavePath && bridge.mobileExportSaveFile,
   );
-  // 官方下载只在官网站点上维护：从节点链接取站点源，按界面语言指向下载区，不分平台与版本。
-  // 前提是控制面 origin 与站点 origin 相同（ProfileOrigin 用同一个 base_url）；控制面迁子域时这里要跟着改。
-  const siteOrigin = (() => {
-    if (phase.kind !== "ok") return null;
-    const first = phase.formats.singbox?.url ?? Object.values(phase.formats)[0]?.url;
-    if (!first) return null;
-    try {
-      const origin = new URL(first).origin;
-      return origin.startsWith("https://") ? origin : null;
-    } catch {
-      return null;
-    }
-  })();
+  // 官方下载只在官网站点上维护：站点 origin 由 Host 按控制面环境给出，与 profile 的 API 主机无关。
+  // 空串（旧二进制 + 前端热更新）或非 https 时不渲染下载链接。
+  const siteOrigin =
+    phase.kind === "ok" && phase.site_url.startsWith("https://")
+      ? phase.site_url
+      : null;
   const veylCliDownloadUrl = siteOrigin
     ? `${siteOrigin}/${language === "en" ? "en/" : ""}#download`
     : null;

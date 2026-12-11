@@ -1087,6 +1087,8 @@ export type MobileExportData =
       state: "ok";
       node_count: number;
       created_at: number;
+      /** 控制面环境的站点 origin（不带尾斜杠）；与 profile URL 的 API 主机无关。 */
+      site_url: string;
       formats: MobileExportFormat[];
     }
   | { state: "login_required" }

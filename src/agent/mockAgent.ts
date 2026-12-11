@@ -215,6 +215,8 @@ function mockMobileExport(nodeCount: number): MobileExportData {
     state: "ok",
     node_count: nodeCount,
     created_at: Date.now(),
+    // 与 profile 的 API 主机分开，避免同源把站点链接的 bug 掩盖掉。
+    site_url: "https://site.veyl.example",
     formats: [
       {
         format: "singbox",

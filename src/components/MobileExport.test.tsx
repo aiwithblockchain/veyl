@@ -13,7 +13,7 @@ import { MobileExport, hasReadyServer } from "./MobileExport";
 import { setLanguage } from "../i18n";
 
 const SINGBOX_URL =
-  "https://veyl:secret-token@veyl.dessage.xyz/v1/mobile/profile";
+  "https://veyl:secret-token@veyl-api.dessage.org/v1/mobile/profile";
 const CLASH_URL = `${SINGBOX_URL}/clash`;
 const SS_URL = `${SINGBOX_URL}/ss`;
 const SINGBOX_QR = "data:image/svg+xml;base64,PHN2Zy1zaW5nYm94Lz4=";
@@ -76,6 +76,7 @@ const OK: MobileExportData = {
   state: "ok",
   node_count: 2,
   created_at: 1,
+  site_url: "https://veyl.dessage.org",
   formats: [
     { format: "singbox", url: SINGBOX_URL, qr_data_url: SINGBOX_QR },
     { format: "clash", url: CLASH_URL, qr_data_url: CLASH_QR },
@@ -239,7 +240,7 @@ describe("MobileExport：英文界面", () => {
       name: /Download it/,
     });
     expect(download.getAttribute("href")).toBe(
-      "https://veyl.dessage.xyz/en/#download",
+      "https://veyl.dessage.org/en/#download",
     );
   });
 });
@@ -407,11 +408,11 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       name: /去官网下载/,
     });
     expect(download.getAttribute("href")).toBe(
-      "https://veyl.dessage.xyz/#download",
+      "https://veyl.dessage.org/#download",
     );
     fireEvent.click(download);
     expect(bridge.openExternal).toHaveBeenCalledWith(
-      "https://veyl.dessage.xyz/#download",
+      "https://veyl.dessage.org/#download",
     );
 
     const copy = await within(page).findByRole("button", {
@@ -422,6 +423,17 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(
       within(page).getByText("文件含节点密码，导入后请删除。"),
     ).toBeTruthy();
+  });
+
+  it("site_url 为空（旧二进制 + 前端热更新）时不渲染官网下载入口", async () => {
+    const bridge = makeBridge(async () => ({ ...OK, site_url: "" }));
+    const { page } = setup(bridge);
+
+    fireEvent.click(row(page, "veyl-cli"));
+    await within(page).findByRole("button", { name: "复制链接" });
+    expect(
+      within(page).queryByRole("link", { name: /去官网下载/ }),
+    ).toBeNull();
   });
 
   it("veyl-cli 导出配置文件：选路径、写入并提示成功", async () => {
@@ -998,6 +1010,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       state: "ok",
       node_count: 1,
       created_at: 1,
+      site_url: "https://veyl.dessage.org",
       formats: [
         { format: "singbox", url: SINGBOX_URL, qr_data_url: SINGBOX_QR },
       ],

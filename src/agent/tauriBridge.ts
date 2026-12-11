@@ -1562,6 +1562,8 @@ function normalizeMobileExport(raw: unknown): MobileExportData {
       state: "ok",
       node_count: typeof value.node_count === "number" ? value.node_count : 0,
       created_at: typeof value.created_at === "number" ? value.created_at : 0,
+      // 空串只可能出现在「前端热更新 + 旧二进制」，组件按空串隐藏站点入口。
+      site_url: typeof value.site_url === "string" ? value.site_url : "",
       formats: value.formats
         .map(normalizeMobileExportFormat)
         .filter((format): format is MobileExportFormat => format !== null),
