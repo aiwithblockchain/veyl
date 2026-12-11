@@ -178,7 +178,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 节点重置 | `PRECONDITION_FAILED` | `reset_in_flight` | — |
 | 节点诊断 | `INVALID_ARGUMENT` | `invalid_ip` / `invalid_port` | — |
 | 节点诊断 | `TIMEOUT` | `timeout` | — |
-| 连接 / 接管 | `PRECONDITION_FAILED` | `no_config` / `no_nodes` / `tun_denied` / `helper_missing` / `helper_requires_approval` / `helper_requires_reinstall` / `helper_registration_failed` / `helper_admin_cancelled` / `helper_start_failed` / `dev_unbundled` / `helper_busy` / `helper_lease_unavailable` / `helper_file_invalid` / `proxy_restore_failed` / `proxy_apply_failed` / `rules_not_ready` / `node_credentials_missing` / `runtime_dir_locked` / `cancelled` / `config_launching` / `config_not_running` / `config_unknown` / `connected` | —（语义见 §7.1；`proxy_*` 的 `admin` 细分见下方补充） |
+| 连接 / 接管 | `PRECONDITION_FAILED` | `no_config` / `no_nodes` / `tun_denied` / `helper_missing` / `helper_requires_approval` / `helper_requires_reinstall` / `helper_registration_failed` / `helper_admin_cancelled` / `helper_start_failed` / `dev_unbundled` / `helper_busy` / `helper_lease_unavailable` / `helper_file_invalid` / `proxy_restore_failed` / `proxy_apply_failed` / `proxy_admin_required` / `proxy_helper_update_required` / `proxy_helper_probe_failed` / `rules_not_ready` / `node_credentials_missing` / `runtime_dir_locked` / `cancelled` / `config_launching` / `config_not_running` / `config_unknown` / `connected` | —（语义见 §7.1；`proxy_*` 的 `admin` 细分见下方补充） |
 | 连接 / 接管 | `CONFLICT` | `switch_in_progress` | — |
 | 连接 / 接管 | `TIMEOUT` | `runtime_busy` | — |
 | 连接 / 接管 | `tun_start_failed` | `tun_start_failed`（接管校验失败，已回滚）/ `node_server_unresolved`（当前节点域名解析失败，连接没有开始） | `detail.reason` |
@@ -198,6 +198,10 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 - `runtime-state-changed.last_error` 不在此约束内：它的 `message` 仍是诊断文本（`runtime.md` §2.6），**UI 同样不渲染**，只按 `code` 查 `runtime.md` §6.2 的词表；字段保留供日志与排障对照。
 - `tun_start_failed` 的文案按 `details.detail` 分叉（与 `connect_changed` 的 `restored` 判据同源）：`detail.reason = takeover_incomplete` 且 `stopped && !residual_routes && dns_flushed` → 说「已自动停止并回滚」；回滚未确认（停不掉 / 残留路由 / DNS 未刷新）→ 先引导「强制重置网络」，不说已回滚；没有 takeover 细节（helper 起不来等）→ 只说「没有起来」，不承诺回滚；`reason = node_server_unresolved` → 提示检查网络或换节点。
 - `details.admin`（macOS 管理员授权补记）：**仅** `proxy_apply_failed` / `proxy_restore_failed` 可能出现，取值 `cancelled`（用户在授权框点「取消」）/ `timeout`（120 秒内没有处理）。它表示用户没有完成授权、**网络设置没有被改**，不是账户权限不足：界面这时说「这次没有完成授权 / 等待授权超时，网络设置没有改，可以再试一次」，**不要引导换管理员账户**。旧 Host 没有该字段时按各自原文案；`helper_admin_cancelled` 是换后台组件时的授权，与代理重建不是同一条链路。
+- `proxy_helper_update_required` 可带 `details.subreason = "tun_running"`（确有一个活着的旧组件要换，且 TUN 在跑，须先断开全部流量）；`proxy_helper_probe_failed` 可带 `details.subreason = "reprobe_timeout"`（升级后复测超时，稍后重试）或 `"tun_state_unknown"`（换新前查不到 TUN 状态，不赌它没在跑）。
+- `proxy_admin_required` 表示当前账户不是管理员或无法提权（安装 / 升级后台组件的前置判定），界面引导换管理员账户，**不是**系统设置里的开关问题。
+- `proxy_helper_probe_failed` 表示代理能力探测本身没拿到结论（超时 / 通道异常），可重试；`details.wire_code` 带底层码。探测结论为「不支持」而不是「失败」时，release 构建报 `proxy_helper_update_required`。
+- **换后台组件失败只报一条**：底层归因（如 `helper_admin_cancelled`）原样带回 `details.reason`，**不再套** `proxy_apply_failed` / `proxy_restore_failed`，也**不加** `details.admin`。
 
 ---
 
@@ -1229,7 +1233,12 @@ type IssueIgnoreData = { issue_id: string; state: IssueState };
 | 代理模式设置系统代理失败（2.119.0） | `PRECONDITION_FAILED`，`details.reason = "proxy_apply_failed"`；已按回滚流程撤代理、停运行时，`connect_changed = "restored"`。界面按 reason 给可操作提示（可能需要管理员账户 / 电脑禁止修改网络设置），不再落成无原因的「启动失败」。macOS 管理员授权被取消或超时时再带 `details.admin = "cancelled" \| "timeout"`，此时用户动作是「重试」，不是换管理员账户（§1.6） |
 | 规则数据未就绪 / 节点凭据缺失（2.119.0） | `PRECONDITION_FAILED`，`details.reason = "rules_not_ready"` / `"node_credentials_missing"`；两者都在**停旧连接之后**才检查：没有旧连接时 `details.connect_changed = "none"`，停过旧连接时为 `restored`（带 `old_connection_stopped = true`）。界面按 reason 给「重启 Veyl」或「在设置里刷新节点数据 / 手动添加的节点重新添加」，不再落成无原因的「启动失败」 |
 | 运行时目录无法替换 / 删除（2.120.0） | `PRECONDITION_FAILED`，`details.reason = "runtime_dir_locked"`；所有平台可达，Windows 上典型是遗留 sing-box 进程占用目录，或权限 / 安全软件拦截。发生在运行时安装 / 激活阶段，与 `rules_not_ready` 同口径，**在停旧连接之后**才检查：没有旧连接时 `details.connect_changed = "none"`，停过旧连接时为 `restored`（带 `old_connection_stopped = true`）。界面提示重启电脑，或删除 `<data_dir>/runtime` 后重试 |
+| 代理能力探测失败（2.120.0 配套） | `PRECONDITION_FAILED`，`details.reason = "proxy_helper_probe_failed"`，`retryable = true`：探测没拿到结论（通道超时 / 异常），`details.wire_code` 带底层码。升级后复测超时带 `details.subreason = "reprobe_timeout"`（「刚换新，稍后再试」，不能报成「需要更新」）；换新前查不到 TUN 状态带 `details.subreason = "tun_state_unknown"`（不赌它没在跑） |
+| 后台组件版本过旧（2.120.0 配套） | `PRECONDITION_FAILED`，`details.reason = "proxy_helper_update_required"`：旧组件不支持 `proxy_exec`，安装 / 升级在运行期操作锁内一次完成，之后的连接与断开不再逐条弹授权。确有一个活着的旧组件要换、且 TUN 正在跑时带 `details.subreason = "tun_running"`，界面要求先断开全部流量；首次安装不带该字段 |
+| 当前账户不能授权（2.120.0 配套） | `PRECONDITION_FAILED`，`details.reason = "proxy_admin_required"`：安装 / 升级组件前判定当前账户不是管理员或无法提权（查不出来时放行，由授权流程给结论）。界面引导换管理员账户后重试，**不是**系统设置里的开关问题，也不带 `details.admin`；开发构建的直连回退不覆盖这一类 |
 | `last_used_at` | 成功后刷新为该配置的当前毫秒时间 |
+
+**代理执行路径失败（2.120.0 配套）**：`proxy_helper_update_required` / `proxy_helper_probe_failed` / `proxy_admin_required` 都发生在**连接路径**：停旧连接、拉起新运行时之后才准备系统代理执行路径，失败时刚拉起的运行时已按回滚流程收掉。停过旧连接时 `details.connect_changed = "restored"`（带 `old_connection_stopped = true`），没有旧连接时为 `"none"`，与 `rules_not_ready` 同口径。**例外**：`net_repair` 的 `set_proxy` 也走同一条执行路径准备，可返回同样三条；它没有 `connect_changed`、也不回滚既有运行时（§7.4）。
 
 **2.0 删掉了「没有 active 就用默认配置包」的第二级回退。**
 
@@ -1273,6 +1282,11 @@ type IssueIgnoreData = { issue_id: string; state: IssueState };
 
 **两个等待上限（20 秒 / 20 秒）是实现常量，不是契约承诺。** 运行期锁的方案仍可能调整（例如把长启动移出锁、取消等待），调整只改数值、不改「超时即 `runtime_busy`、可重试」的语义。界面不要按秒数自己做超时判断或倒计时。
 
+**系统代理写入的两道串行闸门（2.120.0 配套）**
+
+- **启动 / 信号恢复**由 `startup_recovery` 闸门串行，**不经过** `write_gate`。恢复结果落地前，连接入口（`runtime_start`、重建的 `connect_body`）、`runtime_stop`、`net_repair` 的 `restore_direct` / `set_proxy` / `clear_proxy`、`force_reset` 都先等它结束再动手（等待上限 180 秒，实现常量），两边不会并发改系统代理。`flush_dns` 不写代理，不等这道闸门。
+- **`write_gate`** 只包住一次 `enable` / `disable` 内部的同步系统写入（连接、断开、退出清理）。持闸门期间不等待运行期操作锁、不回调任何写入口；helper 批次与直连 `osascript` 因此在进程内不可能交错——两批 `networksetup` 同时跑会写出混合状态。锁序固定为 `runtime_ops → write_gate`，反向不允许。
+
 **`tun` 连接在换新后台组件这一步失败时的 `details.reason`**（错误码均为 `PRECONDITION_FAILED`；2.55.0 起 `message` 为空串，界面按 `reason` 查表，见 §1.6）：
 
 | `details.reason` | 含义 | 界面 |
@@ -1312,6 +1326,8 @@ type IssueIgnoreData = { issue_id: string; state: IssueState };
 | 成功后 | `state = "idle"`，`mixed_port` / `config_id` / `node_id` / `connected_since` / `exit_ip` / `latency_ms` / `node_latency_ms` 全为 `null`，渲染配置已删除 |
 
 错误：`PRECONDITION_FAILED`（`proxy_restore_failed`）、`TIMEOUT`（`details.reason = "runtime_busy"`：运行期操作锁等待超时，不是断开失败，可重试；见 §7.1）。等待上限是实现常量，后续只改数值、不改本语义。
+
+> 2.120.0 配套：`proxy_helper_update_required` / `proxy_helper_probe_failed` / `proxy_admin_required` 只属于**连接（写系统代理）**路径。断开只撤代理，不探测、不升级后台组件，失败仍然只有 `proxy_restore_failed`（含 `details.admin`）。
 
 > 这条规则与退出流程一致：**宁可断开失败，也不能留下指向死端口的系统代理**。
 
@@ -1386,6 +1402,8 @@ type NetRepairResult = {
 | `flush_dns` | macOS：`dscacheutil -flushcache` + `killall -HUP mDNSResponder`，**经特权助手以 root 执行**（普通用户 HUP 不动 mDNSResponder，退出码 0 不代表已刷新）；Windows：`ipconfig /flushdns` | ❌ 正式界面未使用；当前只有 AI 工具能调用（E2） |
 | `set_proxy` | 把系统代理指向 Veyl 自己的 mixed 端口，`port` 必填且必须等于当前运行时的端口 | ❌ 留给模型 |
 | `clear_proxy` | 撤代理并恢复备份，不停运行时 | ❌ 留给模型 |
+
+**`set_proxy` 的端口与失败口径（2.120.0 配套）**：`port` 缺失 → `INVALID_ARGUMENT`（`message` 含 `reason=port_required`）；端口不属于当前运行时（与 `mixed_port` 不符，或运行时不在 `running` / `degraded`）→ `INVALID_ARGUMENT`（`reason=port_not_owned`，`message` 里给，不是 `details.reason`）。准备执行路径失败原样返回 `proxy_helper_update_required` / `proxy_helper_probe_failed` / `proxy_admin_required`——与 §7.1 连接路径是同一组 reason，但这里没有 `connect_changed`、也不回滚；写失败返回 `PRECONDITION_FAILED / proxy_apply_failed`（可带 `details.admin`）。**`set_proxy` 不回滚、不停止既有运行时**——回滚只在连接路径对刚拉起的那份实例做；它也不负责把未连接的运行时连起来。
 
 **UI 实际调用**：只有 `restore_direct`（`App.tsx:941`）。`flush_dns` 没有正式界面入口，只能由 AI 工具 `NetRepair` 调用；本轮不补设置页入口，`settings-ia.md` §3.3 P17 已记录理由（与「重置网络」重叠，用户无法判断何时该用）。
 
@@ -3698,7 +3716,7 @@ type RulesStatus = {
 | `contracts/tools.md` | **3.64.0** | 批 0 + 批 3 工具 + 批 3 修订 + 测试节点口径 + `VpnConnectData` 对齐快照 + 移除 `CoreInstall` + `CoreUpgrade`（AI 代劳升级）+ 面向用户的表达 + `NodeProbe` 单测边界 + `ConfigCreate`/`ConfigUpdate` 移除 `listen_port` + `NodeCreate` 错误原因与实际对齐、`NodeImportText`（两者已于 3.28.0 并入 `NodeImport`） + `IssueReport` 问题报告 + `SetUserRegion` 地区写入 + **`RuntimeStart` 连接前自动停旧连接（3.11.0）** + **`MyServers` 只读工具（3.12.0）** + **`ConfigSetMode` 在线切换接管方式（3.13.0）** + **裁掉 11 个从未实现的工具，总数 51 → 40（3.15.0）** + **`StageSelect` 舞台选择、`CatalogOptions`（3.29.0 改名 `ServerOptions`）建机目录，总数 42（3.16.0–3.17.1）** + **接管方式用词统一为 `Tun 模式` / `Proxy 模式`（3.17.5）** + **`ConfigList` / `ConfigCreate` / `ConfigDelete` 退出 AI 工具集（`ConfigActivate` 本就无工具入口），总数 42 → 39（3.18.0）** + **地区 × 档位按目录真实数据：`CatalogOptionsData.plans[].regions`（3.29.0 改名 `ServerOptionsData`）、`StageSelect` 组合校验（3.19.0）** + **`NodeProbe` 唯一 Clash 口径、`untested` 仍是 `ok`：超时 15 秒、`status` 透传（3.20.0）** + **`RuntimeStart` 被取代启动的收尾（3.20.1）** + **`NodeProbe` 改 `Write`、超时 20s（3.21.1）** + **节点问题以 ConfigDetail 为准（3.21.2）** + **`MyServers` 给已销毁的人话原因（3.21.3）** + **`ConfigDetail` 的 `config_id` 改为可选，缺省当前配置（3.21.4）** + **`OpenSettings` 行登记表新增 `account.mobile`（3.22.0）** + **`MyServers` 可以给地址（3.22.1）** + **`NodeRotateCredentials` 智能修复（3.23.0）** + **工具描述按会话语言（3.24.0）** + **问题墙上报与读取（3.25.0）** + **接手 TUN 的身份口径：接手即视为已连接本配置（3.25.1）** + **`MyServers` 在设备身份 / 会话过期时返回 `PRECONDITION_FAILED / auth_required`（3.26.0）** + **删除 `RouteTargetsSet` / `CategoryList` / `RulesStatus`，`ConfigUpdate.targets` 删除，总数 43 → 40（3.27.0）** + **节点写入三工具合并为 `NodeImport`，总数 40 → 38（3.28.0）** + **`CatalogOptions` 改名 `ServerOptions`，总数仍 38（3.29.0）** + **删除 `RuntimeStart` / `RuntimeStop`，`ConfigUpdate` 去掉 `routing_mode`，总数 38 → 36（3.30.0）** + **新增只读工具 `MyServerWallet`（只读余额快照，不返回充值档位），总数 36 → 37（3.31.0）** + **新增只读工具 `LlmProviders`（列出服务商 + 可选单测，永不返回 Key），总数 37 → 38（3.32.0）** + **`OpenSettings` 行登记表移除 `account.mobile`（该行随账号浮层删除），登记表 12 → 11 项（3.33.0）** + **`MyServers` 补 `paid_until` / `billing_state` 两个计费字段（3.34.0）** + **`LlmProviders` 的 `content` 每行带 service provider id（3.35.0）** + **3.36.0 收口 `OpenSettings`（账户移出设置，`section` 枚举与行登记收缩）** + **`MyServers` 透出流量四字段与账号池（3.37.0）** + **`MyServers` 的 `content` 修正计费与流量措辞（3.38.0）** + **`MyServers` 透出 `provider_gone`（3.39.0）** + **`MyServers` 用语与界面统一为「已累计」（3.40.0）** + **五个工具的 `content` 补上模型必需的事实：`ConfigDetail` / `HttpCheck` / `NetConfigGet` / `DeepseekSetupKey` / `IssueReport`（3.41.0）** + **P2 收口：`JobGet` 进度、`CatalogRefresh` 更新状态、`MyServers` / `RouteGet` / `NodeProbe` 描述与只读名单（3.42.0）** + **删除 `DeepseekSetupKey` / `DeepseekSaveKey`：AI 不配置 AI 服务，总数 38 → 36（3.43.0）** + **逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail / ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称（3.44.0）** + **`config_id` 从 8 个 AI 工具入参中移除，工具一律操作当前配置（3.45.0）** + **`NodeImport` 的 `url` / `text` 接受 sing-box 配置（3.46.0）** + **剩余工具梳理：VpnDisconnect 成功/失败口径、MyServerFailure 入参改 `server_id`、DiagRun 与残留词汇统一「后台组件」（3.47.0）** + **`NodeImport` 的 `url` / `text` 标 `sensitive`（3.48.0）** + **免费节点刷新的 AI 入口：`CatalogRefresh.source`、`DefaultProfileStatus` 只读状态汇总（3.49.0）** + **节点来源与订阅引导：`ConfigDetail` 来源映射补 `community` → 公开免费、`NodeImport` 明确一次性导入（不建订阅、不自动更新）、`OpenSettings` 放行 `connection.sync`（3.50.0）** + **问题报告与问题墙：`IssueReport` 行号只引用收集阶段 `content` 的行区间、`submit_issue_to_public_wall` 的 `diagnosis` 必填项与 `session_id` 幂等语义、`read_public_issue_wall` 列表时间标签与首尾边界句（3.51.0）** + **运行时与连接类：`CoreListVersions` 类型与首行、`RuntimeLogs` 叫法、`NodeSwitch` 子原因、`TunConnectData` 三个字段、`RuntimeStatus` 去掉 `next_actions`（3.52.0）** + **删除 AI 工具 `RuntimeRestart`（工具面 36 → 35；`runtime_restart` 从未注册为命令）（3.53.0）** + **我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（只排除主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度改 GiB、`RouteGet` 描述去掉 selected-service categories（3.54.0）** + **删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34（3.54.0）** + **轮换预算 90 → 180 秒（3.54.1）** + **AI 工具最后一批收口：`ConfigUpdate` 校验与生效口径（`use_config_set_mode`）、`ConfigDetail` 未选定当前节点、`JobGet` 仅后台组件升级、`RouteGet` / `RouteSetMode` 未连接与幂等口径、`NodeImport` 手动重建与 userinfo 拒绝、`NodeProbe` 固定文案、`CoreUpgrade` 指向 `JobGet`、`RouteGetData` 增 `connected`、`JobProgressPayload.kind` 收窄为 `core_upgrade`（3.55.0，工具面仍 34）* + **补审口径：`HttpCheck` CF/失败分类/参数原因、`ConfigSetMode` 失败固定句与 `changed`、`CoreUpgrade` sha256/BUSY/artifact_changed/12s、`AskUserQuestion` 8 项上限、`OpenSettings` row 归属、`NetConfigGet` 地址缺失与 UNSUPPORTED（3.56.0，工具面仍 34）** + **`ConfigSetMode` 的后台助手拒止 `helper_requires_approval` 与 `display.actions` 增 `open_helper_guide`（3.57.0）** + **权限失败改为发引导并等待批准、批准后自动重试一次，`open_helper_guide` 停止生成（3.58.0）** + **重装 / 注册失败拆成独立 reason（`helper_requires_reinstall` / `helper_registration_failed`），权限失败可带 `readiness`，均为 3.59.0** + **会话内置文件工具收敛为只读 `Read` / `Glob` / `Grep`，移除 `Edit` / `Write` / `Bash`（3.62.0，Veyl 工具面仍 34）** + **`NodeProbe` 描述纠偏：探测对象是调用方点名的节点，当前连接只提供探测引擎（3.63.0，工具面仍 34）** + **`VpnConnect` 代理设置失败返回 `proxy_apply_failed`（3.64.0，工具面仍 34）** |
 | `data-model.md` | **12** | 批 0 + 批 3 表 + 种子排除表 + `settings.proxy_port` + `current_node_id` 允许为 `NULL`（seed 预选不写库）+ `nodes.source` 增 `community`（`SCHEMA_VERSION` 6）+ 订阅两表 `subscriptions` / `subscription_nodes`、`SCHEMA_VERSION` 6 → 7、`source = "url"` 的 `source_key` 改为不含名称（10）+ 订阅 `content_hash` 改为全序排序、定时刷新描述收口（11）+ 节点刷新设置键登记：三个类开关与托管检查时间戳（12） |
 | `contracts/routing.md` | **1.7.1** | 批 3 设计依据 + `dns.strategy` 两个平台统一 `ipv4_only` + 地区判定统一与未知地区不回落 + 控制通道直连（route 与 DNS 各一条，1.5.0）+ 国内可直连的境外服务（§3.8，CN 默认家族 `route-local`，route 与 DNS 同源，1.6.0）；直连例外清单改由随包数据文件承载（1.6.1）；直连例外清单扩到 10 台并新增「经机房出口被判异常」一类（1.7.0）；控制面手机 profile 同样固定 `ipv4_only`（1.7.1） |
-| `contracts/tun-backend.md` | **1.13.0** | TUN 特权后端（`TunBackend` / 错误码分层 / 超时 / 残余风险）+ helper 构建字段与 `restart` 协商 + TUN 显式 `stack` / `mtu` / `dns_mode` + 连接期系统 DNS（fail-open、`dns_hijack` / `system_dns`、指向公网 `223.5.5.5`、双向复核、还原写回可用值、整组恰好才清扫、命令时限）+ `start` 冷启动 90 s 与超时后核对 + 还原后用系统解析验证并在不可用时退公网兜底 + Windows 同机两产品 TUN 后连者生效 + **`status` 快照为连接状态的唯一事实源（IPC 失败/未答复不是断开，并发首次探测须等先行结论）** + **macOS 同机两产品 TUN 后连者生效（1.13.0）** |
+| `contracts/tun-backend.md` | **1.14.0** | TUN 特权后端（`TunBackend` / 错误码分层 / 超时 / 残余风险）+ helper 构建字段与 `restart` 协商 + TUN 显式 `stack` / `mtu` / `dns_mode` + 连接期系统 DNS（fail-open、`dns_hijack` / `system_dns`、指向公网 `223.5.5.5`、双向复核、还原写回可用值、整组恰好才清扫、命令时限）+ `start` 冷启动 90 s 与超时后核对 + 还原后用系统解析验证并在不可用时退公网兜底 + Windows 同机两产品 TUN 后连者生效 + **`status` 快照为连接状态的唯一事实源（IPC 失败/未答复不是断开，并发首次探测须等先行结论）** + **macOS 同机两产品 TUN 后连者生效（1.13.0）** + **系统代理批量执行 `proxy_exec`：helper 免逐条授权代跑 `networksetup`（1.14.0）** |
 | `contracts/catalog.md` | 1.x（与服务端协商） | 不动 |
 
 ### 15.6 2.1.0 新增（非破坏性）
@@ -3716,6 +3734,15 @@ type RulesStatus = {
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
 | 1 | 本文件版本升到 `2.120.0`；`RuntimeError::Io(PermissionDenied)`（本机运行时目录无法替换 / 删除）由 `INTERNAL` 改为 `PRECONDITION_FAILED / runtime_dir_locked`，进 §1.6 词表与 §7.1 语义。所有平台可达，Windows 上典型是遗留 sing-box 进程占用目录，或权限 / 安全软件拦截；发生在运行时安装 / 激活阶段，与 `rules_not_ready` 同口径，**在停旧连接之后**才检查：没有旧连接时 `connect_changed = "none"`，停过旧连接时为 `restored`（带 `old_connection_stopped = true`）。界面提示重启电脑或删除 `<data_dir>/runtime` 后重试 | 新增错误原因 | 2026-12-10 Windows 真机：目录被占用时只显示无原因的「启动失败」 |
+
+### 2.120.0 配套补记（不升版本，2026-12-11：系统代理改由 helper 批量执行）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §1.6 增 `proxy_admin_required` / `proxy_helper_update_required`（可带 `details.subreason = "tun_running"`）/ `proxy_helper_probe_failed`（`details.wire_code`，或 `details.subreason = "reprobe_timeout"` / `"tun_state_unknown"`）；§7.1 补三条语义。三者都在准备系统代理执行路径时产生：连接路径上停过旧连接则 `connect_changed = "restored"`，否则 `"none"`，刚拉起的运行时按回滚流程收掉；`net_repair` 的 `set_proxy` 也可返回这三条，但没有 `connect_changed`、不回滚（§7.4） | 新增错误原因 | 批次 2c `52a236a2`：常驻 helper 代跑 `networksetup`，安装 / 升级时授权一次，之后连接与断开不再逐条弹授权 |
+| 2 | §1.6 明确换后台组件失败**只报一条**：底层归因（如 `helper_admin_cancelled`）原样带回 `details.reason`，不再套 `proxy_*_failed`，也不加 `details.admin`；`details.admin` 仍只在授权取消 / 超时出现 | 语义补充 | 同上 |
+| 3 | §7.1 / §7.2 / §7.4 补串行与回滚口径：启动 / 信号恢复由 `startup_recovery` 闸门串行（连接、断开、`net_repair` 的三个写动作、`force_reset` 先等它结束），**不经过** `write_gate`；`write_gate` 只包一次 `enable` / `disable` 的同步写入，锁序 `runtime_ops → write_gate`；`repair_set_proxy` 失败（含准备执行路径失败）只报本动作错误，**不回滚既有运行时** | 语义补充 | 同上；两批 `networksetup` 同时跑会写出混合状态 |
+| 4 | §15.5 矩阵同步 `tun-backend.md 1.14.0`（`proxy_exec`）。只补 `details` 与语义，命令形状、错误码不变，本文件版本不升（先例同 2026-11-13 / 2026-12-10 两次配套补记） | 元数据 | `tun-backend.md` 1.14.0 |
 
 ### 2.120.0 配套补记（不升版本，2026-12-10：macOS 代理管理员授权取消 / 超时）
 

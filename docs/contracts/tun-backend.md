@@ -1,6 +1,6 @@
 # 契约：TUN 特权后端
 
-> 契约版本：`1.13.0`
+> 契约版本：`1.14.0`
 > 状态：**已定稿，实现已落地**（2026-11-05 定稿；macOS 已上线，Windows 后端已接入，真机待验收）
 > 定位：`TunBackend` 抽象、请求/回复信封、错误码、快照形状、四条不变式。**只定契约，不含实现。**
 > 上游：[`../tun-privilege-implementation-plan.md`](../tun-privilege-implementation-plan.md)（双平台计划）、[`../tun-privilege.md`](../tun-privilege.md)（macOS 信任模型）、[`../windows-tun.md`](../windows-tun.md)（Windows 设计）、[`../tun-mode.md`](../tun-mode.md)（连接语义与失败处理）
@@ -31,8 +31,9 @@
 
 ```ts
 type TunRequest = {
-  method: "start" | "stop" | "status" | "restart" | "restore_dns";
-  config: string | null;   // UTF-8 的 sing-box 配置文本；仅 method = "start" 时非 null
+  method: "start" | "stop" | "status" | "restart" | "restore_dns" | "proxy_exec";
+  config: string | null;     // UTF-8 的 sing-box 配置文本；仅 method = "start" 时非 null
+  commands: string | null;   // UTF-8 JSON `{"commands": [[verb, service, ...], ...]}`；仅 method = "proxy_exec" 时非 null
 };
 ```
 
@@ -43,12 +44,18 @@ type TunReply =
   | { ok: true;  result: StartReply }        // start 成功
   | { ok: true;  result: null }              // stop / restart 成功
   | { ok: true;  result: TunSnapshot }       // status 成功
+  | { ok: true;  result: ProxyExecReply }    // proxy_exec 成功（含空命令批）
   | { ok: false; code: TunErrorCode; message: string; detail?: unknown };
+
+type ProxyExecReply = { written: number };   // 实际执行成功的条数；中途失败时是失败前已成功的条数
 ```
 
 约束：
 
-- **信封里除了 `method` 与 `config` 不允许有任何键**，出现即 `bad_request`。多余键就是拒绝，不是忽略。
+- **信封里除了 `method` 与「当前方法对应的那一个键」不允许有任何键**：`start` 用 `config`，`proxy_exec` 用 `commands`；出现其它键即 `bad_request`。多余键就是拒绝，不是忽略。**这条拒绝只在 Windows 实现**：Windows 助手对未知键回 `bad_request`；macOS helper 不校验未知键，按实际用到的键读取。
+- `proxy_exec` 的 `commands` 是 `{"commands": [...]}` 的 UTF-8 JSON，原始字节上限 512 KiB（`MAX_PROXY_EXEC_BYTES`），条数上限 256；超限整批拒绝、零执行。
+- `proxy_exec` **整批先校验、再逐条执行**：任何一条不在白名单（只放行六个 `-set*proxy` / `-set*proxystate`）就整批 `bad_request`、零执行；通过后**第一条失败即停**，`written` 是失败前已成功的条数。
+- **空命令批是合法请求**（能力探测）：新 helper 回 `ok` + `written = 0`；旧 helper 对未知 `method` 回 `bad_request`，调用方据此判定新旧，与 §1.1.1 同一套协商方式。
 - `config` 超过 512 KiB → `config_too_large`。上限是契约值（`MAX_CONFIG_BYTES`），两端同一个数。
 - `config` 里**不得出现路径**。字段名以 `_path` / `_file` 结尾、或包含 `certificate` 的，一律 `config_forbidden`（§5.1 不变式 1）。
 - `message` 是**给用户看的中文**，不含路径、不含凭据、不含内部错误栈。
@@ -72,8 +79,8 @@ type TunReply =
 | | macOS | Windows |
 |---|---|---|
 | 承载 | XPC Mach service `com.veyl.helper` | 命名管道 `\\.\pipe\veyl-helper` |
-| 请求编码 | XPC dictionary：`method`（string）、`config`（data，UTF-8 字节） | 长度前缀帧（u32 小端，不含自身 4 字节）+ 与 §1.1 同构的 JSON 对象 |
-| 回复编码 | XPC dictionary：`ok`（bool）、`code` / `message`（string）、`result` 展开为 `pid` / `clash_addr` / `clash_secret` / `since` / `running` / `last_error` / `helper_build` / `helper_version` | 长度前缀帧 + 与 macOS **同名同值**的 JSON 对象 |
+| 请求编码 | XPC dictionary：`method`（string）、`config`（data，UTF-8 字节）、`commands`（data，UTF-8 字节；仅 `proxy_exec`） | 长度前缀帧（u32 小端，不含自身 4 字节）+ 与 §1.1 同构的 JSON 对象 |
+| 回复编码 | XPC dictionary：`ok`（bool）、`code` / `message`（string）、`result` 展开为 `pid` / `clash_addr` / `clash_secret` / `since` / `running` / `last_error` / `helper_build` / `helper_version` / `written`（`proxy_exec`） | 长度前缀帧 + 与 macOS **同名同值**的 JSON 对象 |
 | 服务端验客户端 | 连接建立时由 libxpc 完成：`xpc_connection_set_peer_code_signing_requirement`（anchor + bundle id + Team ID） | 连接后、首次 `ReadFile` 之前：`GetNamedPipeClientProcessId` → 持有进程句柄 → 与服务端记录的钉住 SHA-256 比对（`%ProgramData%\Veyl\state\client.sha256`，安装时由 `--install` 写入） |
 | 客户端验服务端 | 由 launchd 的 Mach 服务命名空间保证：未注册进程无法在系统命名空间占用该名字，连上的必是已注册 helper（可选 `SecCodeCheckValidity` 作纵深防御） | **连接后、发送任何字节之前**：`OpenSCManager` / `OpenService` → `QueryServiceStatusEx` 取 `dwProcessId` → 与 `GetNamedPipeServerProcessId` 比对；服务未运行或 PID 不一致 → 关闭，**不发送配置** |
 | 管道/连接属性 | `MACH_SERVICE` 名字由 App 与 helper 各自常量引用 | `FILE_FLAG_FIRST_PIPE_INSTANCE` + 严格 ACL + `PIPE_REJECT_REMOTE_CLIENTS` |
@@ -81,6 +88,8 @@ type TunReply =
 **注（2026-12-02）**：Windows 的 Authenticode 验签代码保留给 W6，当前不参与准入。
 
 **两端可以做到内容同形**：同一组 `method`、同一段配置文本、同一组回复键、同一套错误码。差异只在承载与对端校验方式，见 §6。
+
+**`proxy_exec` 只有 macOS 实现**（XPC 上的 `commands` 数据）；Windows 后端不提供该方法，调用方按 `Unsupported` 处理，不新增管道 handler。
 
 ### 1.3 超时（两端都有，不可省；**最终值，2026-11-05 定稿；Windows start 预算 2026-12-05 调整为 90 s**）
 
@@ -93,6 +102,9 @@ type TunReply =
 | `TUN_REPLY_DEADLINE_CONTROL` | 10 s | **客户端**等 `status` / `stop` / `restart` 的完整回复 | 关闭，报本地错误 `timeout` |
 | `TUN_REPLY_DEADLINE_START` | macOS `90 s`；Windows `90 s`（2026-12-05 起） | **客户端**等 `start` 的完整回复 | 关闭，报本地错误 `timeout`；**但必须先核对 `status`**（见下；Windows 例外：服务端 late 必回滚，无 reconcile） |
 | `HELPER_PROBE_DEADLINE` | 3 s（仅 macOS） | macOS 连接前预检：客户端等助手对存活探测 `status` 的回复 | 视为通道不可达；launchd job state 仍为 `running` 时按「助手在忙」处理，不修复注册 |
+| `TUN_REPLY_DEADLINE_PROXY_EXEC` | 60 s（仅 macOS） | **客户端**等 `proxy_exec` 的完整回复 | 关闭，报本地错误 `timeout`；**命令可能仍在执行**，不得改用直连路径重写 |
+
+`proxy_exec` 的 helper 侧预算是**单批执行内**的：**单条命令 12 s**（`COMMAND_TIMEOUT`）、**整批 45 s**（`BATCH_BUDGET`），低于客户端 60 s，单批一般由 helper 先失败并回包。但整批要在 helper 的全局锁上排队——客户端超时后可能重发一批，新批次必须等上一批真正结束，否则两批 `networksetup` 会写同一组服务、顺序不再可靠；最坏排到约 90 s（两批各 45 s），客户端仍可能先超时。超时一律按「可能仍在执行」处理，不得换路重写（§1.3）。
 
 `start` 单独给足时间，不是保守：Windows 首次 `start` 要把 `sing-box.exe`（约 78 MB）与 `wintun.dll` 复制到服务目录，在慢盘、Defender 实时扫描、企业终端的加密盘上都会显著变慢；macOS 首次 `start` 要验整个 `.app` 的签名、读取并哈希随包 `sing-box`（约 173 MB）、必要时写盘再过一次签名校验。2026-11-11 真机实测 macOS 冷启动 `runtime=33018ms`（验签 + 读取 + 哈希 + 写盘）+ `check=3626ms`，30 秒期限必然误报失败。
 
@@ -107,7 +119,8 @@ Windows 的 90 s（2026-12-05 起）对齐 macOS，不再按旧的「纯 spawn�
 - **`status` 超时 = 不知道，不是断开**：`status` 没拿到回复时，调用方不得把它当成 `running: false`。保留上次已知的连接状态（TUN 会话在复核窗口内继续报已连接），下一轮再确认；只有后端明确返回 `running: false`（或 `precondition_failed`）才是断开。反向同理：后端确认在跑时，本地缓存说「未连接」必须被纠正（启动接手撞上 IPC 抖动的场景）。
 - **服务端超时要回滚**：`start` 若在 `TUN_REPLY_DEADLINE_START` 内没能把回复写完（客户端此时已断开），必须停掉已经 spawn 的进程并记 `last_error`。**不得**留下一个客户端不知道存在的 TUN。Windows 还要求：回滚时按有界等待收尸（≤5 s），并再清一次本产品的 Wintun 适配器（≤10 s），避免「适配器已建、控制口没起来」的内核被强杀后留下带路由的存活孤儿网卡。
 - **超时不重试**：超时后不自动重发。重试由用户点「重试」触发，避免在服务卡死时反复 spawn。**唯一豁免**：§4.4 的注册自愈——当 `start` 没拿到回复、紧随的 `status` 探测也确认通道不可达，且完成**一次**注册修复后，允许重发一次原请求（最多一次、不循环）。这不是业务重试，而是修复基础设施后的首次请求，与 §4.4 的 `helper_unavailable` 判定一致。
-- 这些值都是契约常量，**除 `HELPER_PROBE_DEADLINE`（仅 macOS）外两端同一个数**。改值只改常量，不改变上面几条规则。
+- **`proxy_exec` 超时不换路重写**：超时只说明没拿到回复，helper 可能仍在执行；这时改走本机直连 `networksetup` 会让两批写交错、系统代理停在混合状态。按「可能已写入一部分」处理，等前一批结束后再决定是否重试。
+- 这些值都是契约常量，**除仅 macOS 的 `HELPER_PROBE_DEADLINE`、`TUN_REPLY_DEADLINE_PROXY_EXEC`（客户端 60 s）、`COMMAND_TIMEOUT`（12 s）、`BATCH_BUDGET`（45 s）外两端同一个数**。改值只改常量，不改变上面几条规则。
 
 ---
 
@@ -148,6 +161,7 @@ pub trait TunBackend: Send + Sync {
 | `status` | 不依赖调用方缓存。App 崩溃重启后第一次 `status` 必须能拿回 `pid` 与 `clash_api`（§3.2）。**`status` 返回的快照是连接状态的唯一事实源**：调用方对「UI 认为的状态」与「后端实际状态」的分歧，一律以最近一次成功的 `status` 为准；IPC 失败或没有拿到答复**不是** `running: false`，不得据此判成断开，保留上次已知状态并在下一轮复核。并发首次探测（App 启动接手、托盘与界面同时查）必须串行化：后到的调用方**必须等先行探测给出结论**，只有先行探测失败 / 未决时才自行探测，不得抢在它前面报「未运行」 |
 | `restart` | 无参。回 `{ ok: true }` 后 helper 自行 `exit(75)`，launchd 拉起新映像。**旧 helper 返回 `bad_request`**，调用方据此判定版本并转 `needs_admin_restart`，不重试、不比较版本号。重启会中断当前 TUN——调用前必须先 `stop`。 |
 | `restore_dns` | 无参。还原连接期被改写的系统 DNS（§5.2.2）。幂等；没有原始快照时只清理**整组恰好等于旧隧道对端**（`172.19.0.2`）的残留；**不碰 `223.5.5.5`**，也不动用户自己的 DNS。**旧 helper 返回 `bad_request`**，调用方只记日志、不因此让重置失败。 |
+| `proxy_exec` | **可选能力，不是跨平台必需**（trait 默认实现返回 wire 码 `unsupported_platform`，即 `TunErrorCode::UnsupportedPlatform`；只有 macOS 覆盖）：以 root 执行一批 `networksetup` 代理命令，免去逐条 `osascript` 授权。校验失败零执行；执行中途失败返回已成功条数（`written`）。Windows 不提供。
 
 ### 2.1 给将来接入留的口子（I2）
 
@@ -300,7 +314,7 @@ type TunError = {
 
 | 码 | 何时 | 现有实现 |
 |---|---|---|
-| `bad_request` | 缺 `method` / 未知 `method` / 信封有多余键 / `config` 不是 UTF-8 | ✅ 已有 |
+| `bad_request` | 缺 `method` / 未知 `method` / 信封有多余键（macOS 不校验，见 §1.1） / `config` 不是 UTF-8 / `proxy_exec` 命令校验失败（整批零执行） | ✅ 已有 |
 | `config_too_large` | 配置 > 512 KiB | ✅ 已有 |
 | `config_invalid` | 不是合法 JSON、顶层不是对象、某段结构类型不对 | ✅ 已有 |
 | `config_forbidden` | allowlist 外的键、不支持的 outbound/dns 类型、非 `tun` 入站、远程 rule_set | ✅ 已有 |
@@ -316,6 +330,8 @@ type TunError = {
 - `stop` 是**幂等**的（`veyl-helper/macos.rs:455-473`：取不到 child 就什么都不做）。返回 `not_running` 只会让调用方多写一个无意义的分支。
 
 > **`restart` 在旧 helper 上返回 `bad_request` 不是故障。** 那是版本协商的正常结果（§1.1.1）：调用方把它翻译成「需要管理员重启」，而不是 `INTERNAL`。新增 `restart` 不新增 wire 错误码。
+
+> **`proxy_exec` 的错误语义**：校验拒绝 → `bad_request`，整批零执行、回复不带 `written`；执行中途失败 → `internal`，**wire 回复仍带 `written`**（失败前已成功条数），但 `ok = false` 时调用方只拿到 `code` / `message`，不把 `written` 当失败返回值透出——失败一律按「可能已写入一部分」处理。客户端超时（60 s）不产生错误码，按「可能仍在执行」处理，不得换路重写（§1.3）。
 
 ### 4.3 UI 理由（界面进程翻译后）
 
@@ -562,6 +578,15 @@ allowlist 以 `src-tauri/src/tun/protocol.rs` 的常量为唯一来源，两端�
 macOS 侧没有 R1 / R2：XPC 的对端校验由 libxpc 基于连接上的审计令牌完成，不读路径、不依赖磁盘状态；签名有效性由系统在加载时判定。这也是 §6 第 3 项「机制不同」的实际含义——Windows 自己实现的那一侧，把 macOS 由系统兜住的保证接管过来，也就接管了它的边界。
 
 ## 10. 变更记录
+
+### 1.14.0（2026-12-11，`proxy_exec`：helper 代跑系统代理批量写）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §1.1 方法联合加 `proxy_exec`，信封键加 `commands`（`{"commands": [...]}`，UTF-8 JSON，上限 512 KiB / 256 条）；只有 macOS 实现，Windows 按 `Unsupported` 处理 | 新增方法 | 批次 2c `52a236a2`：常驻 helper 代跑 `networksetup`，安装 / 升级时授权一次，之后连接与断开不再逐条弹授权框 |
+| 2 | 整批先白名单校验（只放行六个 `-set*proxy` / `-set*proxystate`）、再逐条执行，任何一条不合规整批零执行；执行第一条失败即停，回复 `written` 为失败前已成功条数；空批合法，用于能力探测（旧 helper 回 `bad_request`） | 语义补充 | 同上 |
+| 3 | §1.3 补 `TUN_REPLY_DEADLINE_PROXY_EXEC = 60 s`；helper 侧单条 12 s、整批 45 s；整批在 helper 内全局锁串行，客户端超时后不得换路重写（两批 `networksetup` 会交错） | 超时与串行化 | 同上 |
+| 4 | §4.2 错误语义：校验拒绝 `bad_request`（零执行）、执行中途失败 `internal`（带 `written`）；本文件版本升到 `1.14.0` | 元数据 | — |
 
 ### 1.13.0（2026-12-08，macOS 同机两产品 TUN 裁决：后连者生效）
 
