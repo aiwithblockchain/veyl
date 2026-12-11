@@ -77,10 +77,11 @@ async fn main() -> ExitCode {
         "proxy-recover" => run_proxy_recover(&args),
         "proxy-enable" => run_proxy_enable(&args),
         "proxy-disable" => run_proxy_disable(&args),
+        "check-updates" => run_check_updates(&args).await,
         other => {
             eprintln!("unknown command: {other}");
             eprintln!(
-                "commands: e2e | install | status | fault | catalog | proxy-status | proxy-enable | proxy-disable | proxy-recover"
+                "commands: e2e | install | status | fault | catalog | check-updates | proxy-status | proxy-enable | proxy-disable | proxy-recover"
             );
             return ExitCode::from(2);
         }
@@ -526,6 +527,43 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 time.sleep(2)
 sys.exit(1)
 "#;
+
+/// 端到端验收：用编译期公钥拉取并验证线上运行时清单。
+///
+/// 与设置页走同一条 `UpdateManager::check()`：真实网络、真实签名、真实缓存策略。
+/// 联网结果必须为 `ok` 且非缓存，否则按失败退出（缓存不能冒充验收通过）。
+async fn run_check_updates(args: &Args) -> StepResult {
+    use veyl_lib::runtime::updates::UpdateManager;
+
+    step(1, "拉取并验证线上清单（编译期公钥）");
+    let manager = UpdateManager::new(args.data_dir.clone());
+    let check = manager
+        .check()
+        .await
+        .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    if check.cached {
+        return Err(format!(
+            "清单只来自缓存（network={}）：{}",
+            check.network,
+            check.message.unwrap_or_default()
+        ));
+    }
+    if check.network != "ok" {
+        return Err(format!("清单来源不可用：{}", check.network));
+    }
+    step(2, &format!("known_versions={:?}", check.known_versions));
+    if check.candidates.is_empty() {
+        step(3, "无更高版本可升级（清单最高版本与随包一致）");
+    } else {
+        for candidate in &check.candidates {
+            println!(
+                "candidate version={} size={} sha256={}",
+                candidate.version, candidate.size, candidate.sha256
+            );
+        }
+    }
+    Ok(())
+}
 
 fn demo_node() -> NodeDescriptor {
     NodeDescriptor {
