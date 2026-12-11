@@ -29,6 +29,14 @@ pub const TUN_REPLY_DEADLINE_CONTROL: Duration = Duration::from_secs(10);
 /// 取 90 秒。**旧值 30 秒会让冷启动必然误报失败**，而隧道其实几秒后就起来了。
 pub const TUN_REPLY_DEADLINE_START: Duration = Duration::from_secs(90);
 
+/// 客户端等 `proxy_exec` 回复的上限。
+///
+/// helper 侧单条命令上限 12 秒、整批预算 45 秒（批次 1.5 的常量），
+/// 60 秒覆盖整批预算 + IPC 余量，保证 helper 先于客户端失败并回包。
+/// **超时后命令可能仍在执行**：调用方不得改用直连路径重写，
+/// 否则两批 networksetup 会交错（见契约 §1.3）。
+pub const TUN_REPLY_DEADLINE_PROXY_EXEC: Duration = Duration::from_secs(60);
+
 /// 会话租约句柄：TUN 运行期间 App 保持的一条空闲连接。
 ///
 /// macOS 上是真实 XPC 连接；其它平台暂时没有租约机制，留空类型占位。
@@ -92,6 +100,34 @@ pub trait TunBackend: Send + Sync {
     fn acquire_lease(&self) -> Result<Option<TunLease>, TunError> {
         Ok(None)
     }
+
+    /// 把一批 `networksetup` 代理命令交给常驻 helper 执行（macOS）。
+    ///
+    /// **不是跨平台必需能力**：默认实现明确不支持，Windows 与其它平台
+    /// 不需要实现、也不新增任何 handler；只有 `MacXpcBackend` 覆盖。
+    /// 成功返回 helper 实际执行的条数（首败即停时是失败前条数）。
+    fn proxy_exec(&self, _commands: &[u8]) -> Result<u32, TunError> {
+        Err(unsupported_platform_error())
+    }
+
+    /// 探测 helper 是否支持 `proxy_exec`（空命令批：新 helper 回 ok，
+    /// 旧 helper 回 `bad_request`）。默认不支持，只有 macOS 覆盖。
+    fn probe_proxy_exec(&self) -> Result<ProxyExecCapability, TunError> {
+        Ok(ProxyExecCapability::Unsupported)
+    }
+}
+
+/// `proxy_exec` 能力探测结论（跨平台语义；非 macOS 恒为 `Unsupported`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProxyExecCapability {
+    /// 新 helper：认识 `proxy_exec`，空批回 ok + written=0。
+    Ready,
+    /// 旧 helper：不认识该方法（对未知 method 固定回 `bad_request`）。
+    HelperTooOld,
+    /// helper 认识方法但拒绝了探测：原样带回 code/message。
+    Rejected { code: String, message: String },
+    /// 当前平台没有这条路径。
+    Unsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,6 +611,22 @@ mod macos {
                 .map(Some)
                 .map_err(map_xpc_error)
         }
+
+        fn proxy_exec(&self, commands: &[u8]) -> Result<u32, TunError> {
+            xpc::call_proxy_exec(mach_service(), commands, TUN_REPLY_DEADLINE_PROXY_EXEC)
+                .map_err(map_xpc_error)
+        }
+
+        fn probe_proxy_exec(&self) -> Result<ProxyExecCapability, TunError> {
+            match xpc::probe_proxy_exec(mach_service(), TUN_REPLY_DEADLINE_CONTROL) {
+                Ok(xpc::ProxyExecProbe::Ready) => Ok(ProxyExecCapability::Ready),
+                Ok(xpc::ProxyExecProbe::HelperTooOld) => Ok(ProxyExecCapability::HelperTooOld),
+                Ok(xpc::ProxyExecProbe::Rejected { code, message }) => {
+                    Ok(ProxyExecCapability::Rejected { code, message })
+                }
+                Err(error) => Err(map_xpc_error(error)),
+            }
+        }
     }
 
     impl MacXpcBackend {
@@ -995,6 +1047,27 @@ mod macos {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// proxy_exec 的期限必须晚于 helper 的整批预算（45 秒），
+        /// 否则客户端先超时，而命令可能还在 helper 里跑。
+        #[test]
+        fn the_proxy_exec_deadline_covers_the_helper_batch_budget() {
+            assert_eq!(TUN_REPLY_DEADLINE_PROXY_EXEC, Duration::from_secs(60));
+            assert!(TUN_REPLY_DEADLINE_PROXY_EXEC > Duration::from_secs(45));
+        }
+
+        /// 不是跨平台必需能力：默认实现明确不支持，Windows 无需实现、
+        /// 也不会因此新增 handler。
+        #[test]
+        fn proxy_exec_is_not_a_required_backend_method() {
+            let backend = UnsupportedBackend;
+            assert_eq!(
+                backend.probe_proxy_exec().unwrap(),
+                ProxyExecCapability::Unsupported
+            );
+            let error = backend.proxy_exec(br#"{"commands":[]}"#).unwrap_err();
+            assert_eq!(error.code, TunErrorCode::UnsupportedPlatform);
+        }
 
         #[test]
         fn unavailable_helper_is_reported_as_a_permission_problem() {

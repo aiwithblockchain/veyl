@@ -194,6 +194,8 @@ pub enum Reply {
     Leased,
     /// `flush_dns` 的应答。没有负载，只表示特权侧已经执行完。
     Flushed,
+    /// `proxy_exec` 的应答：本次成功执行的命令条数（首败即停时是失败前条数）。
+    ProxyExec { written: u32 },
     Status {
         running: bool,
         pid: Option<u32>,
@@ -264,6 +266,18 @@ pub fn call_with_timeout_peer(
     config: Option<&[u8]>,
     timeout: std::time::Duration,
 ) -> Result<(Reply, u32), XpcError> {
+    let payload = config.map(|bytes| ("config", bytes));
+    call_with_payload(service, method, payload, timeout)
+}
+
+/// 发送一条带一个 data 负载的请求并等回复。`payload` 的键由方法决定：
+/// `start` 用 `config`，`proxy_exec` 用 `commands`（信封键白名单见契约）。
+fn call_with_payload(
+    service: &str,
+    method: &str,
+    payload: Option<(&str, &[u8])>,
+    timeout: std::time::Duration,
+) -> Result<(Reply, u32), XpcError> {
     use block2::RcBlock;
     use std::sync::mpsc::{channel, RecvTimeoutError};
 
@@ -299,10 +313,10 @@ pub fn call_with_timeout_peer(
         let message = xpc_dictionary_create(std::ptr::null(), std::ptr::null(), 0);
         let method_key = cstring("method");
         xpc_dictionary_set_string(message, method_key.as_ptr(), cstring(method).as_ptr());
-        if let Some(bytes) = config {
+        if let Some((key, bytes)) = payload {
             xpc_dictionary_set_data(
                 message,
-                cstring("config").as_ptr(),
+                cstring(key).as_ptr(),
                 bytes.as_ptr() as *const c_void,
                 bytes.len(),
             );
@@ -356,6 +370,75 @@ pub fn call_with_timeout_peer(
         let result = parse_reply(&service, method, reply);
         xpc_release(reply);
         result.map(|reply| (reply, peer_pid))
+    }
+}
+
+/// 空命令批：`proxy_exec` 的能力探测负载。空批是合法请求——新 helper
+/// 会回 `ok` + `written = 0`，旧 helper 对未知 method 固定回 `bad_request`。
+const EMPTY_COMMANDS: &[u8] = br#"{"commands":[]}"#;
+
+/// 把一批 `networksetup` 命令交给 helper 执行，返回成功条数。
+///
+/// `commands` 是 App 拼好的 `{"commands":[...]}` UTF-8 JSON。helper 整批
+/// 白名单校验后顺序执行、首败即停；拒绝时返回 `XpcError::Server`，
+/// `code` / `message` 原样保留给上层翻译（`ok = false` 不会被吞掉）。
+pub fn call_proxy_exec(
+    service: &str,
+    commands: &[u8],
+    timeout: std::time::Duration,
+) -> Result<u32, XpcError> {
+    match call_with_payload(service, "proxy_exec", Some(("commands", commands)), timeout)? {
+        (Reply::ProxyExec { written }, _) => Ok(written),
+        (other, _) => Err(XpcError::Protocol(format!(
+            "proxy_exec 收到了不匹配的回复：{other:?}"
+        ))),
+    }
+}
+
+/// 「空批」能力探测的结论。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProxyExecProbe {
+    /// 新 helper：认识 `proxy_exec`，空批回 ok + written=0。
+    Ready,
+    /// 旧 helper：不认识这个方法（对未知 method 固定回 `bad_request`）。
+    HelperTooOld,
+    /// helper 认识方法但拒绝了探测：原样带回 code/message，交给上层翻译。
+    Rejected { code: String, message: String },
+}
+
+/// 用空命令批探测 helper 是否支持 `proxy_exec`。
+///
+/// 旧/新 helper 的区分只看协议结论（`bad_request` vs `ok`），不匹配
+/// message 文案。传输层失败（连不上/超时/中断）原样返回 `Err`。
+pub fn probe_proxy_exec(
+    service: &str,
+    timeout: std::time::Duration,
+) -> Result<ProxyExecProbe, XpcError> {
+    classify_probe(call_with_payload(
+        service,
+        "proxy_exec",
+        Some(("commands", EMPTY_COMMANDS)),
+        timeout,
+    ))
+}
+
+/// 把一次探测结果归类；单独抽出来便于用伪造回复单测，不连 helper。
+fn classify_probe(
+    result: Result<(Reply, u32), XpcError>,
+) -> Result<ProxyExecProbe, XpcError> {
+    match result {
+        Ok((Reply::ProxyExec { written: 0 }, _)) => Ok(ProxyExecProbe::Ready),
+        Ok((Reply::ProxyExec { written }, _)) => Err(XpcError::Protocol(format!(
+            "空命令批探测的 written 应为 0，实际 {written}"
+        ))),
+        Ok((other, _)) => Err(XpcError::Protocol(format!(
+            "proxy_exec 探测收到了不匹配的回复：{other:?}"
+        ))),
+        Err(XpcError::Server { code, .. }) if code == crate::protocol::ERR_BAD_REQUEST => {
+            Ok(ProxyExecProbe::HelperTooOld)
+        }
+        Err(XpcError::Server { code, message }) => Ok(ProxyExecProbe::Rejected { code, message }),
+        Err(error) => Err(error),
     }
 }
 
@@ -508,6 +591,11 @@ fn parse_reply(service: &CString, method: &str, reply: xpc_object_t) -> Result<R
         "lease" => Ok(Reply::Leased),
         "flush_dns" => Ok(Reply::Flushed),
         "restore_dns" => Ok(Reply::Flushed),
+        "proxy_exec" => Ok(Reply::ProxyExec {
+            written: get_i64(reply, "written")
+                .unwrap_or(0)
+                .clamp(0, u32::MAX as i64) as u32,
+        }),
         "status" => {
             let running = unsafe { xpc_dictionary_get_bool(reply, cstring("running").as_ptr()) };
             // 未运行时 helper 不写这三项；按契约给 None，不留空串冒充有效值。
@@ -902,5 +990,90 @@ mod tests {
                 other => panic!("期望 Started：{other:?}"),
             }
         }
+    }
+
+    fn proxy_exec_reply_dict(ok: bool, written: i64) -> xpc_object_t {
+        unsafe {
+            let dict = xpc_dictionary_create(std::ptr::null(), std::ptr::null(), 0);
+            dict_set_bool(dict, "ok", ok);
+            if ok {
+                dict_set_int64(dict, "written", written);
+            }
+            dict
+        }
+    }
+
+    /// 成功回复带回 helper 实际执行的条数。
+    #[test]
+    fn a_proxy_exec_reply_carries_the_written_count() {
+        unsafe {
+            let dict = proxy_exec_reply_dict(true, 7);
+            let parsed = parse_reply(&cstring("svc"), "proxy_exec", dict).unwrap();
+            release(dict);
+            assert_eq!(parsed, Reply::ProxyExec { written: 7 });
+        }
+    }
+
+    /// `ok=false` 不能被吞掉：code / message 原样交给上层翻译。
+    #[test]
+    fn a_rejected_proxy_exec_keeps_the_wire_code_and_message() {
+        unsafe {
+            let dict = xpc_dictionary_create(std::ptr::null(), std::ptr::null(), 0);
+            dict_set_bool(dict, "ok", false);
+            dict_set_string(dict, "code", "internal");
+            dict_set_string(dict, "message", "第 2 条 -setwebproxystate 失败");
+            let parsed = parse_reply(&cstring("svc"), "proxy_exec", dict);
+            release(dict);
+            assert_eq!(
+                parsed,
+                Err(XpcError::Server {
+                    code: "internal".into(),
+                    message: "第 2 条 -setwebproxystate 失败".into(),
+                })
+            );
+        }
+    }
+
+    /// 空批探测：新 helper 的 ok + written=0 算 Ready；旧 helper 的
+    /// `bad_request` 才算「太旧」；其它拒绝原样带回。只认协议码，不匹配文案。
+    #[test]
+    fn the_empty_batch_probe_tells_an_old_helper_from_a_rejection() {
+        assert_eq!(
+            classify_probe(Ok((Reply::ProxyExec { written: 0 }, 0))),
+            Ok(ProxyExecProbe::Ready)
+        );
+        assert_eq!(
+            classify_probe(Err(XpcError::Server {
+                code: crate::protocol::ERR_BAD_REQUEST.into(),
+                message: "未知方法：proxy_exec".into(),
+            })),
+            Ok(ProxyExecProbe::HelperTooOld)
+        );
+        assert_eq!(
+            classify_probe(Err(XpcError::Server {
+                code: "internal".into(),
+                message: "临时失败".into(),
+            })),
+            Ok(ProxyExecProbe::Rejected {
+                code: "internal".into(),
+                message: "临时失败".into(),
+            })
+        );
+        assert!(matches!(
+            classify_probe(Err(XpcError::Timeout)),
+            Err(XpcError::Timeout)
+        ));
+        assert!(matches!(
+            classify_probe(Ok((Reply::ProxyExec { written: 3 }, 0))),
+            Err(XpcError::Protocol(_))
+        ));
+    }
+
+    /// 探测负载必须是合法的空命令批：新 helper 走 prepare 会接受它，
+    /// 旧 helper 因为不认识方法而回 bad_request。
+    #[test]
+    fn the_empty_batch_payload_is_a_valid_empty_command_list() {
+        let value: serde_json::Value = serde_json::from_slice(EMPTY_COMMANDS).unwrap();
+        assert_eq!(value["commands"], serde_json::json!([]));
     }
 }
