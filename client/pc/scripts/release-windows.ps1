@@ -72,6 +72,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# 默认 4 个 cargo 并行任务（约等于性能核数），显式设置时保留。
+if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = "4" }
+
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 function Fail([string]$message) {

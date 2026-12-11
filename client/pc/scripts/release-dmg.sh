@@ -35,6 +35,9 @@
 
 set -euo pipefail
 
+# 默认 4 个 cargo 并行任务（约等于性能核数），可用同名环境变量覆盖。
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 BUILD_DIR="$ROOT/build"
