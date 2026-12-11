@@ -1997,6 +1997,16 @@ export const en: Record<MessageKey, string> = {
     "The system proxy couldn't be restored, so the connection was left on. Try again.",
   "error.reason.proxyApplyFailed":
     "Couldn't change the system proxy. This account may not be allowed to change network settings, and company-managed computers can block it. Try an administrator account.",
+  "error.reason.proxyAdminRequired":
+    "Changing network settings requires administrator permission. This account doesn't have it; sign in with an administrator account and try again.",
+  "error.reason.proxyHelperUpdateRequired":
+    "The background helper needs to be installed or updated, and that didn't finish. Reopen Veyl and try again; if it still fails, update the app.",
+  "error.reason.proxyHelperUpdateTunRunning":
+    "The background helper needs an update, but full takeover (TUN) is running. Disconnect full takeover first, then reconnect.",
+  "error.reason.proxyHelperProbeFailed":
+    "The background helper isn't available right now, so network settings weren't changed. Try again later.",
+  "error.reason.proxyHelperTunStateUnknown":
+    "Couldn't confirm whether full takeover (TUN) is running. To avoid interrupting an active tunnel, network settings weren't changed. Try again later.",
   "error.reason.rulesNotReady":
     "Rule data isn't ready, so the connection didn't start. Restart Veyl and try again; if it still fails, copy the diagnostics and send them to the assistant.",
   "error.reason.nodeCredentialsMissing":

@@ -205,6 +205,33 @@ describe("errorText", () => {
     );
   });
 
+  it("代理模式的权限 / 后台组件原因：说清下一步，subreason 分开", () => {
+    const proxyReason = (reason: string, subreason?: string) =>
+      errorText(
+        {
+          code: "PRECONDITION_FAILED",
+          details: { reason, ...(subreason ? { subreason } : {}) },
+        },
+        FALLBACK,
+      );
+
+    expect(proxyReason("proxy_admin_required")).toBe(
+      "需要管理员权限才能修改网络设置。当前账户权限不够，用管理员账户登录后再试。",
+    );
+    expect(proxyReason("proxy_helper_update_required")).toBe(
+      "后台组件需要安装或更新，这次没有完成。重开 Veyl 再试；仍不行就更新应用。",
+    );
+    expect(proxyReason("proxy_helper_update_required", "tun_running")).toBe(
+      "后台组件需要更新，但全部流量（TUN）正在运行。先断开全部流量，再重试连接。",
+    );
+    expect(proxyReason("proxy_helper_probe_failed")).toBe(
+      "后台组件暂时不可用，网络设置没有改。稍后重试。",
+    );
+    expect(proxyReason("proxy_helper_probe_failed", "tun_state_unknown")).toBe(
+      "暂时无法确认全部流量是否在运行，为避免中断正在使用的隧道，网络设置没有改。稍后重试。",
+    );
+  });
+
   it("配置文件没有可用的 Shadowsocks 节点时说清格式，不让用户去查地址", () => {
     expect(
       errorText(
@@ -409,6 +436,9 @@ describe("字典覆盖", () => {
       "helper_start_failed",
       "proxy_restore_failed",
       "proxy_apply_failed",
+      "proxy_admin_required",
+      "proxy_helper_update_required",
+      "proxy_helper_probe_failed",
       "rules_not_ready",
       "node_credentials_missing",
       "cancelled",

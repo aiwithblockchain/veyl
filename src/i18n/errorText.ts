@@ -206,6 +206,15 @@ export const ERROR_REASON_TEXT: Record<string, ReasonEntry> = {  // 登录 / 账
       timeout: "error.reason.proxyAdminTimeout",
       fallback: "error.reason.proxyApplyFailed",
     }),
+  proxy_admin_required: "error.reason.proxyAdminRequired",
+  proxy_helper_update_required: (details) =>
+    details?.subreason === "tun_running"
+      ? { key: "error.reason.proxyHelperUpdateTunRunning" }
+      : { key: "error.reason.proxyHelperUpdateRequired" },
+  proxy_helper_probe_failed: (details) =>
+    details?.subreason === "tun_state_unknown"
+      ? { key: "error.reason.proxyHelperTunStateUnknown" }
+      : { key: "error.reason.proxyHelperProbeFailed" },
   rules_not_ready: "error.reason.rulesNotReady",
   node_credentials_missing: "error.reason.nodeCredentialsMissing",
   cancelled: "error.reason.superseded",
