@@ -498,14 +498,16 @@ export function MobileExport({
     app: ImportTarget,
     opts: {
       withQr?: boolean;
-      title?: ReactNode;
+      /** 传 null 表示这一步不要标题（说明句仍由 note 承担）。 */
+      title?: ReactNode | null;
       note?: string;
+      securityNote?: string;
       extraActions?: ReactNode;
       afterActions?: ReactNode;
     } = {},
   ) => {
     const withQr = opts.withQr !== false;
-    const title = opts.title ?? stepTitle(app);
+    const title = opts.title === undefined ? stepTitle(app) : opts.title;
     // 没有可用付费服务器：这一步不出现码位，说明与动作代替导入块。
     if (phase.kind === "no_ready_server") {
       return (
@@ -524,7 +526,6 @@ export function MobileExport({
     const entry = phase.kind === "ok" ? phase.formats[app.format] : undefined;
     let qr: ReactNode = null;
     let side: ReactNode = null;
-    let secure = false;
 
     if (phase.kind === "loading") {
       qr = <div className="mobile-export__qr-skeleton" />;
@@ -561,7 +562,6 @@ export function MobileExport({
         </>
       );
     } else {
-      secure = true;
       qr = (
         <img
           className="mobile-export__qr-img"
@@ -645,6 +645,11 @@ export function MobileExport({
             </p>
           ) : null}
           {opts.afterActions}
+          {/* 风险提示紧贴动作行：链接本身是密码，veyl-cli 还有落盘文件。 */}
+          <div className="mobile-export__security">
+            <p>{tr("mobile.linkIsSecret")}</p>
+            {opts.securityNote ? <p>{opts.securityNote}</p> : null}
+          </div>
         </>
       );
     }
@@ -669,9 +674,6 @@ export function MobileExport({
             <div className="mobile-export__side-body">{side}</div>
           </div>
         </div>
-        {secure ? (
-          <p className="mobile-export__security">{tr("mobile.linkIsSecret")}</p>
-        ) : null}
       </section>
     );
   };
@@ -753,12 +755,9 @@ export function MobileExport({
     { name: "veyl-cli", format: "singbox" },
     {
       withQr: false,
-      title: (
-        <h3 className="mobile-export__step-title">
-          {tr("mobile.veylcli.step")}
-        </h3>
-      ),
+      title: null,
       note: tr("mobile.veylcli.hint"),
+      securityNote: canExportProfile ? tr("mobile.veylcli.fileNote") : undefined,
       extraActions: canExportProfile ? (
         <button
           type="button"
@@ -771,32 +770,20 @@ export function MobileExport({
             : tr("mobile.veylcli.exportFile")}
         </button>
       ) : null,
-      afterActions: (
+      afterActions: canExportProfile ? (
         <>
-          {canExportProfile ? (
-            <>
-              {exportState === "saved" ? (
-                <p className="mobile-export__status" role="status">
-                  {tr("mobile.veylcli.exported")}
-                </p>
-              ) : null}
-              {exportState === "failed" ? (
-                <p className="mobile-export__error" role="alert">
-                  {tr("mobile.veylcli.exportFailed")}
-                </p>
-              ) : null}
-              <p className="mobile-export__step-note">
-                {tr("mobile.veylcli.fileNote")}
-              </p>
-            </>
+          {exportState === "saved" ? (
+            <p className="mobile-export__status" role="status">
+              {tr("mobile.veylcli.exported")}
+            </p>
           ) : null}
-          {veylCliDownloadUrl ? (
-            <p className="mobile-export__step-note">
-              {externalLink(veylCliDownloadUrl, tr("mobile.veylcli.download"))}
+          {exportState === "failed" ? (
+            <p className="mobile-export__error" role="alert">
+              {tr("mobile.veylcli.exportFailed")}
             </p>
           ) : null}
         </>
-      ),
+      ) : null,
     },
   );
 
@@ -867,7 +854,12 @@ export function MobileExport({
   } else if (openId === VEYLCLI_ID) {
     panel = (
       <>
-        {appHead("veyl-cli")}
+        {appHead(
+          "veyl-cli",
+          veylCliDownloadUrl
+            ? externalLink(veylCliDownloadUrl, tr("mobile.veylcli.download"))
+            : null,
+        )}
         {veylCliPanel}
       </>
     );

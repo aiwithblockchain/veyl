@@ -167,7 +167,9 @@ export function MyServersRail({
   /**
    * 建机入口：只在「已登录且至少一台服务器」时出现，并且是实心主按钮。
    * 0 台时中间空态已有同款主按钮、未登录时中间已有登录主按钮，左栏再放一份
-   * 就是同屏两个主按钮或两个同名动作。列表加载中 / 读取失败时也不出现。
+   * 就是同屏两个主按钮或两个同名动作。列表加载中 / 读取失败时也不出现；
+   * 「在其它设备上使用」导出页打开时同样不出现——中间已经是导出内容，
+   * 顶部「＋」图标仍在，不需要再叠一个主按钮。
    */
   const buildCta = () =>
     !loading && !error ? (
@@ -362,7 +364,7 @@ export function MyServersRail({
           {/* 列表自己滚：.rail 是 overflow:hidden，不套这层超出的行会被裁掉。 */}
           <div className="rail__body">{content}</div>
           {trialNote}
-          {servers.length > 0 ? buildCta() : null}
+          {servers.length > 0 && !mobileSelected ? buildCta() : null}
           {mobileRow((trigger) => onMobile?.(trigger))}
         </>
       )}

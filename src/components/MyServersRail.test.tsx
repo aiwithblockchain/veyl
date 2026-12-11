@@ -387,6 +387,17 @@ describe("左栏底部的在其它设备上使用", () => {
     expect(row?.className).toContain("is-active");
   });
 
+  it("导出页开着：底部实心「新建节点」不渲染，顶部＋仍在", () => {
+    const { container } = renderWithMobile({ mobileSelected: true });
+    expect(container.querySelector(".rail-build")).toBeNull();
+    expect(container.querySelector(".rail__add")).not.toBeNull();
+  });
+
+  it("导出页没开：底部实心「新建节点」照常渲染", () => {
+    const { container } = renderWithMobile({ mobileSelected: false });
+    expect(container.querySelector(".rail-build")).not.toBeNull();
+  });
+
   it("选中态有样式：与 .rail-server.is-active 同一套", () => {
     const body = cssRule(".rail__action-row.is-active");
     expect(body).toContain("background: var(--card)");

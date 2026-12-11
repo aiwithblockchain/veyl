@@ -9585,14 +9585,16 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 .mobile-export__status { color: var(--ink-3); }
 .mobile-export__error { color: var(--err-text); }
 
-/* 安全说明在导入码正下方，与码同宽，读作「码 + 图注」。 */
+/* 安全说明紧贴动作行下方，是一组小字；父级 gap 已给 8px，外边距不再叠加。 */
 .mobile-export__security {
-  width: 200px;
-  margin: 10px 0 0;
+  margin: 0;
   font-size: 13px;
   line-height: 1.6;
   color: var(--ink-3);
 }
+
+.mobile-export__security p { margin: 0; }
+.mobile-export__security p + p { margin-top: 2px; }
 
 /* 页头里的「问 AI」：页头右侧的链接式按钮。 */
 .mobile-export .btn.mobile-export__ask-ai {
@@ -9633,7 +9635,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
     min-height: 36px;
     padding: 0 12px;
     border: 1px solid var(--hair);
-    border-radius: 999px;
+    border-radius: var(--r-sm);
     white-space: nowrap;
   }
 
@@ -9664,8 +9666,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 
   /* 码已经水平居中（下面的 align-self），说明与按钮跟着走同一条中心线，整块才对齐。
      veyl-cli 与兜底行没有码，没有这条中心线可对，保持左对齐。 */
-  .mobile-export__import:not(.mobile-export__import--link) .mobile-export__side,
-  .mobile-export__import:not(.mobile-export__import--link) + .mobile-export__security {
+  .mobile-export__import:not(.mobile-export__import--link) .mobile-export__side {
     text-align: center;
   }
 
@@ -9708,10 +9709,6 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
     width: min(200px, 100%);
     height: auto;
     aspect-ratio: 1;
-  }
-
-  .mobile-export__security {
-    width: auto;
   }
 }
 

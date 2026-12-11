@@ -151,19 +151,18 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(hasRule(".mobile-export__qr.is-empty")).toBe(false);
   });
 
-  it("① 每个平台一张卡并排；安全句在码下 10、宽 200", () => {
+  it("① 每个平台一张卡并排；安全句在右列动作行下方，不再单独对齐码宽", () => {
     expectDecls(".mobile-export__platforms", "gap: 24px");
     expectDecls(
       ".mobile-export__platform",
       "flex-direction: column",
       "align-items: center",
     );
-    expectDecls(
-      ".mobile-export__security",
-      "width: 200px",
-      "margin: 10px 0 0",
-      "font-size: 13px",
-    );
+    // 父级 .mobile-export__side 已有 8px gap：外边距留在 0，不能叠加。
+    expectDecls(".mobile-export__security", "margin: 0", "font-size: 13px");
+    // 两条文案（链接 / 文件）是一组小字，行距收紧。
+    expectDecls(".mobile-export__security p", "margin: 0");
+    expectDecls(".mobile-export__security p + p", "margin-top: 2px");
     // 导入块不靠 flex-wrap 折行：窄时由右列容器查询改成竖排。
     expect(rule(".mobile-export__import")).not.toContain("flex-wrap");
     // 码 200 定高、说明更矮：说明相对码垂直居中，不顶在上边。
@@ -220,6 +219,9 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(list).toContain(".mobile-export__app-meta {");
     expect(list).toContain("display: none");
     expect(list).toContain("margin-top: 20px");
+    // chip 圆角走 --r-sm（6px），不是胶囊。
+    expect(list).toContain("border-radius: var(--r-sm)");
+    expect(rule(":root")).toContain("--r-sm: 6px");
 
     expect(panel).toContain(".mobile-export__import {");
     expect(panel).toContain("flex-direction: column");
@@ -229,11 +231,12 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(panel).toContain("width: min(200px, 100%)");
     // 竖排下码居中，说明与按钮跟着走同一条中心线；没有码的行（--link）保持左对齐。
     expect(panel).toContain(
-      ".mobile-export__import:not(.mobile-export__import--link) .mobile-export__side,",
+      ".mobile-export__import:not(.mobile-export__import--link) .mobile-export__side {",
     );
     expect(panel).toContain("text-align: center");
     expect(panel).toContain("justify-content: center");
-    expect(panel).toContain("+ .mobile-export__security {");
+    // 安全段已在右列内，不再需要跟导入块并列的相邻选择器。
+    expect(panel).not.toContain(".mobile-export__security");
     // 复制链接与码共一条中轴：两侧等宽 1fr 把它挤到正中，右边那组排第三列不参与居中。
     expect(panel).toContain("grid-template-columns: 1fr auto 1fr");
     expect(panel).toContain(".mobile-export__action-beside {");

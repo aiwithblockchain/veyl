@@ -263,7 +263,6 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(
       within(page).getByRole("heading", { name: "veyl-cli" }),
     ).toBeTruthy();
-    expect(within(page).getByText("在 veyl-cli 里粘贴链接")).toBeTruthy();
     expect(
       within(page).getByText(
         "列表里的第三方 App 不是我们开发的，Veyl 只提供节点。",
@@ -397,7 +396,10 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const { page } = setup(bridge);
 
     fireEvent.click(row(page, "veyl-cli"));
-    expect(within(page).getByText("在 veyl-cli 里粘贴链接")).toBeTruthy();
+    // 这一步不再有标题，说明句自己交代怎么用；说明句只在 ok 状态渲染，等加载完成。
+    expect(
+      await within(page).findByText("把链接粘贴到 veyl-cli 即可导入。"),
+    ).toBeTruthy();
     expect(
       within(page).queryByRole("img", { name: "导入二维码" }),
     ).toBeNull();
@@ -410,6 +412,8 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(download.getAttribute("href")).toBe(
       "https://veyl.dessage.org/#download",
     );
+    // 下载入口是标题行右侧的从属项，不占动作行。
+    expect(download.closest(".mobile-export__app-head")).not.toBeNull();
     fireEvent.click(download);
     expect(bridge.openExternal).toHaveBeenCalledWith(
       "https://veyl.dessage.org/#download",
@@ -420,9 +424,22 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     });
     fireEvent.click(copy);
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(SINGBOX_URL);
+    // 两条安全文案合并成一组小字，先链接后文件，排在右列动作行之后。
+    const security = page.querySelector(
+      ".mobile-export__security",
+    ) as HTMLElement;
     expect(
-      within(page).getByText("文件含节点密码，导入后请删除。"),
-    ).toBeTruthy();
+      Array.from(security.querySelectorAll("p")).map((p) => p.textContent),
+    ).toEqual([
+      "链接相当于密码，别转发。",
+      "文件含节点密码，导入后请删除。",
+    ]);
+    expect(security.closest(".mobile-export__side")).not.toBeNull();
+    expect(security.previousElementSibling).toBe(
+      security.closest(".mobile-export__side")?.querySelector(
+        ".mobile-export__actions",
+      ),
+    );
   });
 
   it("site_url 为空（旧二进制 + 前端热更新）时不渲染官网下载入口", async () => {
@@ -601,7 +618,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(
       within(page).getByRole("button", { name: "重新生成" }),
     ).toBeTruthy();
-    // 复制链接是这一页唯一的主按钮：底色与左栏「新建节点」同一套 btn--primary。
+    // 复制链接是这一页唯一的主按钮：底色沿用 btn--primary（导出页开着时左栏 CTA 已隐藏）。
     expect(
       within(page).getByRole("button", { name: "复制链接" }).className,
     ).toContain("btn--primary");
@@ -609,15 +626,12 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const step = img.closest(".mobile-export__step") as HTMLElement;
     const security = step.querySelector(".mobile-export__security");
     expect(security?.textContent).toBe("链接相当于密码，别转发。");
-    // 图注紧跟导入块，且不在右列里。
-    expect(
-      security?.previousElementSibling?.classList.contains(
-        "mobile-export__import",
-      ),
-    ).toBe(true);
-    expect(
-      step.querySelector(".mobile-export__side")?.contains(security as Node),
-    ).toBe(false);
+    // 安全段在右列里面，紧排在动作行之后。
+    const side = step.querySelector(".mobile-export__side");
+    expect(side?.contains(security as Node)).toBe(true);
+    expect(security?.previousElementSibling).toBe(
+      side?.querySelector(".mobile-export__actions"),
+    );
   });
 
   it("下载卡每个平台一个码：iPhone 与 Android 各一张，各自带链接", async () => {
