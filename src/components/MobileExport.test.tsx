@@ -132,7 +132,6 @@ function setup(bridge: AgentBridge) {
     <MobileExport
       bridge={bridge}
       onBack={onBack}
-      backToName="东京 1 号"
       onLogin={onLogin}
       onGoServers={onGoServers}
       onAskAi={onAskAi}
@@ -251,7 +250,9 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const { page } = setup(bridge);
 
     expect(
-      within(page).getByText("选你要用的设备或 App，还没有就先装一个。"),
+      within(page).getByText(
+        "把你买来的节点装到手机或另一台电脑。按提示扫码、复制链接或导出文件。",
+      ),
     ).toBeTruthy();
     const names = Array.from(
       page.querySelectorAll(".mobile-export__app-name"),
@@ -746,7 +747,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(topbar).toBeTruthy();
     expect(
       within(topbar as HTMLElement).getByRole("button", {
-        name: "返回「东京 1 号」",
+        name: "返回我的服务器",
       }),
     ).toBeTruthy();
     expect(
@@ -1071,7 +1072,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     const focusables = Array.from(
       page.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'),
     );
-    expect(focusables[0]?.textContent).toBe("‹返回「东京 1 号」");
+    expect(focusables[0]?.textContent).toBe("‹返回我的服务器");
     expect(focusables[1]?.textContent).toBe("不会操作？问 AI");
     // 列表只有一个可 Tab 进去的位置：选中行。
     expect(row(page, "sing-box").getAttribute("tabindex")).toBe("0");

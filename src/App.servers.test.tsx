@@ -1217,6 +1217,43 @@ describe("在其它设备上使用：中间页", () => {
     expect(entry.className).toContain("is-active");
   }, 15_000);
 
+  it("打开导出页时服务器行不高亮，只有入口行选中", async () => {
+    const { rail } = await openExport();
+    expect(rail.querySelector(".rail-server.is-active")).toBeNull();
+    expect(rail.querySelector(".rail-server[aria-current]")).toBeNull();
+    expect(
+      rail.querySelector(".rail__action-row")?.getAttribute("aria-current"),
+    ).toBe("page");
+  }, 15_000);
+
+  it("从列表根打开导出页：返回后仍在列表根", async () => {
+    const { rail } = await openExport();
+    // 第二次列表刷新若发生，挂起不返回：快照不变，不会自动回选第一台。
+    // （不能只依赖 1 秒去重；这里把刷新本身也钉住。）
+    vi.spyOn(bridge, "myServerList").mockImplementationOnce(
+      () => new Promise<never>(() => {}),
+    );
+    // 再点一次 activity 图标回到列表根：清掉选中服务器，中间回到空态。
+    fireEvent.click(screen.getByRole("button", { name: "我的服务器" }));
+    expect(await screen.findByText("还没有服务器")).toBeTruthy();
+
+    const entry = rail.querySelector<HTMLButtonElement>(".rail__action-row");
+    fireEvent.click(entry as HTMLButtonElement);
+    await screen.findByRole("main", { name: "在其它设备上使用" });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "返回我的服务器" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("main", { name: "在其它设备上使用" }),
+      ).toBeNull(),
+    );
+    // 返回不强制选中任何一台：仍停在列表根。
+    expect(screen.queryByRole("heading", { name: "新加坡 1 · DigitalOcean" })).toBeNull();
+    expect(screen.getByText("还没有服务器")).toBeTruthy();
+  }, 15_000);
+
   it("点服务器行回到服务器详情", async () => {
     const { rail } = await openExport();
     fireEvent.click(
@@ -1231,7 +1268,7 @@ describe("在其它设备上使用：中间页", () => {
   it("页头返回回到服务器详情", async () => {
     await openExport();
     fireEvent.click(
-      screen.getByRole("button", { name: "返回「新加坡 1 · DigitalOcean」" }),
+      screen.getByRole("button", { name: "返回我的服务器" }),
     );
     await detailHeading();
   }, 15_000);
@@ -1245,7 +1282,7 @@ describe("在其它设备上使用：中间页", () => {
   it("返回后焦点回到左栏入口", async () => {
     const { entry } = await openExport();
     fireEvent.click(
-      screen.getByRole("button", { name: "返回「新加坡 1 · DigitalOcean」" }),
+      screen.getByRole("button", { name: "返回我的服务器" }),
     );
     await detailHeading();
     expect(document.activeElement).toBe(entry);

@@ -153,10 +153,8 @@ const FALLBACK_PLATFORMS: Record<
 
 interface Props {
   bridge: AgentBridge;
-  /** 页头返回：回到上一台服务器详情。 */
+  /** 页头返回：回到打开导出页之前的中间视图。 */
   onBack: () => void;
-  /** 返回按钮里的服务器名；没给时写「我的服务器」。 */
-  backToName?: string | null;
   /** 未登录态的就地登录。 */
   onLogin: () => void;
   /** 无可用服务器时切回服务器列表。 */
@@ -174,7 +172,6 @@ type CopyState = "idle" | "ok" | "fail";
 export function MobileExport({
   bridge,
   onBack,
-  backToName,
   onLogin,
   onGoServers,
   onAskAi,
@@ -881,9 +878,7 @@ export function MobileExport({
         <div className="mobile-export__topbar">
           <button type="button" className="mobile-export__back" onClick={onBack}>
             <span aria-hidden>‹</span>
-            {tr("mobile.backTo", {
-              name: backToName ?? tr("activity.servers"),
-            })}
+            {tr("mobile.backRoot")}
           </button>
           <button
             type="button"

@@ -1373,9 +1373,9 @@ export const en: Record<MessageKey, string> = {
 
   // Use on other devices
   "mobile.title": "Use on other devices",
-  "mobile.intro": "Choose the device or app you use; install one first if you don't have it.",
+  "mobile.intro": "Set up the nodes you bought on your phone or another computer. Scan the code, copy a link, or export a file.",
   "mobile.appsAria": "Client apps",
-  "mobile.backTo": "Back to {name}",
+  "mobile.backRoot": "Back to My Servers",
   "mobile.recommended": "Recommended",
   "mobile.otherName": "My app isn't listed",
   "mobile.otherStep": "Paste the link into your app",

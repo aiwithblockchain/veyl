@@ -3530,7 +3530,7 @@ export default function App() {
       {destination === "servers" ? (
         <MyServersRail
           servers={myServers.servers}
-          selectedId={myServers.selectedId}
+          selectedId={mobileExportOpen ? null : myServers.selectedId}
           loading={myServers.loading}
           catalog={myServers.catalog}
           error={myServers.error}
@@ -3618,7 +3618,6 @@ export default function App() {
           <MobileExport
             bridge={bridge}
             onBack={() => closeMobileExport(true)}
-            backToName={myServers.selected?.name ?? null}
             onLogin={() => {
               // 登录弹层接管焦点：不用再把焦点还给已经离开的入口行。
               closeMobileExport(false);

@@ -1289,9 +1289,9 @@ export const zh = {
 
   // 在其它设备上使用
   "mobile.title": "在其它设备上使用",
-  "mobile.intro": "选你要用的设备或 App，还没有就先装一个。",
+  "mobile.intro": "把你买来的节点装到手机或另一台电脑。按提示扫码、复制链接或导出文件。",
   "mobile.appsAria": "客户端列表",
-  "mobile.backTo": "返回「{name}」",
+  "mobile.backRoot": "返回我的服务器",
   "mobile.recommended": "推荐",
   "mobile.otherName": "我的 App 不在列表里",
   "mobile.otherStep": "在你的 App 里粘贴链接",
