@@ -734,6 +734,11 @@ fn svc_error(code: impl std::fmt::Display, message: impl std::fmt::Display) -> a
     })
 }
 
+/// 只用于**新建**错误：默认 `retryable = false`。
+///
+/// 已有 `ServiceError` 需要补 details 时不要拆开再经这里重建——原 `retryable`
+/// 会被吞掉；请直接构造 `ServiceError` 并带上原标志（见 `with_connect_changed`、
+/// `mark_old_connection_stopped`、`attach_runtime_log_tail`）。
 fn svc_error_with_details(
     code: impl std::fmt::Display,
     message: impl std::fmt::Display,
@@ -1202,7 +1207,14 @@ fn mark_old_connection_stopped(error: anyhow::Error, stopped: bool) -> anyhow::E
     };
     let mut details = service.details.clone().unwrap_or_else(|| json!({}));
     details["old_connection_stopped"] = json!(stopped);
-    svc_error_with_details(service.code.clone(), service.message.clone(), details)
+    // 直接重建并保留原 retryable：`svc_error_with_details` 会把它硬置 false，
+    // 而重连路径（finish_connection_start）正是经这里再交给 with_connect_changed。
+    anyhow::Error::new(ServiceError {
+        code: service.code.clone(),
+        message: service.message.clone(),
+        retryable: service.retryable,
+        details: Some(details),
+    })
 }
 
 /// 启动决策段的结果：幂等分支直接带回快照，其余带回记好的代数。
@@ -9978,20 +9990,26 @@ impl WiredServices {
         let Some(tail) = read_log_tail(&path, RUNTIME_LOG_TAIL_LINES) else {
             return error;
         };
+        // 附日志尾巴不能改变原有的可重试性：`svc_error_with_details` 会把它硬置 false。
+        let mut retryable = false;
         let (code, message, mut details) = match error.downcast_ref::<ServiceError>() {
-            Some(service) => (
-                service.code.clone(),
-                service.message.clone(),
-                service.details.clone().unwrap_or_else(|| json!({})),
-            ),
+            Some(service) => {
+                retryable = service.retryable;
+                (
+                    service.code.clone(),
+                    service.message.clone(),
+                    service.details.clone().unwrap_or_else(|| json!({})),
+                )
+            }
             None => ("INTERNAL".to_string(), error.to_string(), json!({})),
         };
         details["runtime_log_tail"] = json!(tail);
-        svc_error_with_details(
+        anyhow::Error::new(ServiceError {
             code,
-            format!("{message}\n运行时日志最后 {RUNTIME_LOG_TAIL_LINES} 行：\n{tail}"),
-            details,
-        )
+            message: format!("{message}\n运行时日志最后 {RUNTIME_LOG_TAIL_LINES} 行：\n{tail}"),
+            retryable,
+            details: Some(details),
+        })
     }
 
     /// 记住本次连接选定的路径；断开/恢复沿用它，不再重新探测。
@@ -21498,6 +21516,67 @@ mod proxy_helper_route_tests {
             !wrapped.downcast_ref::<ServiceError>().unwrap().retryable,
             "非 ServiceError 保持 false"
         );
+    }
+
+    /// 标记「旧连接已停」不能吞掉可重试标志：重连路径后续还会经
+    /// with_connect_changed 继承它，丢了就只剩首次连接可重试。
+    #[test]
+    fn marking_the_old_connection_stopped_keeps_the_retryable_flag() {
+        let retryable: anyhow::Error = anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".into(),
+            message: "稍后重试".into(),
+            retryable: true,
+            details: Some(json!({
+                "reason": "proxy_helper_probe_failed",
+                "subreason": "reprobe_timeout",
+            })),
+        });
+        let marked = mark_old_connection_stopped(retryable, true);
+        let service = marked.downcast_ref::<ServiceError>().unwrap();
+        assert!(service.retryable, "标记旧连接已停后必须仍可重试");
+        let details = service.details.as_ref().unwrap();
+        assert_eq!(details["old_connection_stopped"], true);
+        assert_eq!(details["reason"], "proxy_helper_probe_failed");
+        assert_eq!(details["subreason"], "reprobe_timeout");
+    }
+
+    #[test]
+    fn marking_the_old_connection_stopped_keeps_a_hard_failure_hard() {
+        let hard: anyhow::Error = anyhow::Error::new(ServiceError {
+            code: "INVALID_ARGUMENT".into(),
+            message: "参数不对".into(),
+            retryable: false,
+            details: None,
+        });
+        let marked = mark_old_connection_stopped(hard, true);
+        let service = marked.downcast_ref::<ServiceError>().unwrap();
+        assert!(!service.retryable, "不可重试的错误不能被标记成可重试");
+        assert_eq!(service.details.as_ref().unwrap()["old_connection_stopped"], true);
+    }
+
+    /// 把运行时日志尾巴附进错误也不能吞掉可重试标志（同类陷阱，见 mark_old…）。
+    #[test]
+    fn attaching_the_runtime_log_tail_keeps_the_retryable_flag() {
+        let dir = std::env::temp_dir().join(format!("veyl-logtail-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = wired(&dir);
+        let path = StartPlan::log_path(&services.manager.cfg, "9.9.9");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "FATAL boom\n").unwrap();
+
+        let retryable: anyhow::Error = anyhow::Error::new(ServiceError {
+            code: "RUNTIME_EXITED".into(),
+            message: "运行时退出".into(),
+            retryable: true,
+            details: Some(json!({ "reason": "runtime_exited" })),
+        });
+        let with_tail = services.attach_runtime_log_tail(retryable, "9.9.9");
+        let service = with_tail.downcast_ref::<ServiceError>().unwrap();
+        assert!(service.retryable, "附日志尾巴后必须仍可重试");
+        let details = service.details.as_ref().unwrap();
+        assert_eq!(details["runtime_log_tail"], "FATAL boom");
+        assert_eq!(details["reason"], "runtime_exited");
+        assert!(service.message.contains("FATAL boom"));
     }
 
     /// 只有不在 `.app` 里的真 dev 进程才允许直连回退；
