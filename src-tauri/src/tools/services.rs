@@ -704,7 +704,7 @@ use std::sync::Arc;
 
 use crate::catalog::CatalogClient;
 use crate::config::{self as vpn_config};
-use crate::proxy::{ProxyController, RecoveryOutcome};
+use crate::proxy::{ProxyController, ProxyRoute, RecoveryOutcome};
 use crate::runtime::{Installer, RuntimeManager, StartPlan};
 use crate::store::{self, configs, Store};
 
@@ -1874,15 +1874,121 @@ struct ProxyResetFacts {
     current: Option<CurrentProxy>,
 }
 
+/// 能力探测后的动作。抽成纯函数：四种结论与 dev/release 的分支可直接单测，
+/// 不必连真实 helper。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProxyProbeAction {
+    /// 新 helper：走批量 `proxy_exec`。
+    UseHelper,
+    /// 旧 helper（活着但太旧）：先升级一次再重新探测；升级前必须确认 TUN 没在跑。
+    UpgradeHelper,
+    /// 助手不在/等不到：安装一次再探测。此时没有可被中断的隧道 —
+    /// TUN 的 sing-box 是 helper 的子进程，helper 都不可用就没有「正在跑的 TUN」。
+    InstallHelper,
+    /// 平台没有这条路径，但这是开发/未打包构建：允许退回本机直连。
+    DirectForDevelopment,
+    /// 平台没有这条路径（release）：明确报错，绝不静默退回直连。
+    Unsupported,
+    /// helper 认识方法但拒绝了探测，或传输错误：可重试的中文错误。
+    ProbeFailed { code: String, message: String },
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn proxy_probe_action(
+    capability: Result<crate::tun::backend::ProxyExecCapability, crate::tun::backend::TunError>,
+    development: bool,
+) -> ProxyProbeAction {
+    use crate::tun::backend::{ProxyExecCapability, TunErrorCode};
+    match capability {
+        Ok(ProxyExecCapability::Ready) => ProxyProbeAction::UseHelper,
+        Ok(ProxyExecCapability::HelperTooOld) => ProxyProbeAction::UpgradeHelper,
+        Ok(ProxyExecCapability::Rejected { code, message }) => {
+            ProxyProbeAction::ProbeFailed { code, message }
+        }
+        Ok(ProxyExecCapability::Unsupported) => {
+            if development {
+                ProxyProbeAction::DirectForDevelopment
+            } else {
+                ProxyProbeAction::Unsupported
+            }
+        }
+        Err(error) => match error.code {
+            // 助手没装/没批准/起不来：走安装路径；这些状态不存在运行中的隧道。
+            TunErrorCode::HelperMissing
+            | TunErrorCode::HelperUnavailable
+            | TunErrorCode::TunDenied => ProxyProbeAction::InstallHelper,
+            // 超时可能意味着 helper 正在忙（包括正在起 TUN）：安装/升级前仍要确认。
+            TunErrorCode::Timeout => ProxyProbeAction::UpgradeHelper,
+            TunErrorCode::UnsupportedPlatform => {
+                if development {
+                    ProxyProbeAction::DirectForDevelopment
+                } else {
+                    ProxyProbeAction::Unsupported
+                }
+            }
+            _ => ProxyProbeAction::ProbeFailed {
+                code: error.code.as_str().to_string(),
+                message: error.message,
+            },
+        },
+    }
+}
+
+/// 是否允许现在换新 helper。`None`（状态拿不到）**不能**当成「没在跑」：
+/// 在隧道运行期间重启 helper 会把用户正在用的连接拆掉。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelperUpgradeGate {
+    Allowed,
+    TunRunning,
+    Unknown,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn helper_upgrade_gate(tun_running: Option<bool>) -> HelperUpgradeGate {
+    match tun_running {
+        Some(false) => HelperUpgradeGate::Allowed,
+        Some(true) => HelperUpgradeGate::TunRunning,
+        None => HelperUpgradeGate::Unknown,
+    }
+}
+
+/// `dseditgroup -o checkmember` 的结论：只有明确的首词 `no` 才拦截。
+///
+/// `None` 表示没拿到输出（超时 / spawn 失败），与组不存在、输出异常一样放行。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn admin_check_blocks(output: Option<&str>) -> bool {
+    let Some(output) = output else {
+        return false;
+    };
+    output
+        .split_whitespace()
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("no"))
+}
+
+/// 取服务层错误里的 `details.reason`；非 `ServiceError` 或没带 details 时 `None`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn error_reason(error: &anyhow::Error) -> Option<&str> {
+    error
+        .downcast_ref::<ServiceError>()?
+        .details
+        .as_ref()?
+        .get("reason")?
+        .as_str()
+}
+
 /// `restore_proxy` 的判定，与系统调用隔开以便直接构造事实做测试。
 /// 撤销系统代理并复核。抽成自由函数：重置要把整步挪进 `spawn_blocking`，
 /// 那里拿不到 `&self`，只能持有 `Arc<ProxyController>`。
 fn restore_system_proxy_with(
     proxy: &crate::proxy::ProxyController,
     prompt: Prompt,
+    route: ProxyRoute,
 ) -> anyhow::Result<()> {
     let applied = proxy.applied_endpoint().ok().flatten();
-    if let Err(error) = proxy.disable(prompt) {
+    if let Err(error) = proxy.disable_via(prompt, route) {
         // 授权框被取消 / 等待超时：保留原有 reason 与文案，只把归因带给前端。
         let mut details = json!({ "reason": "proxy_restore_failed" });
         if let Some(admin) = crate::proxy::admin_outcome(&error) {
@@ -1913,6 +2019,85 @@ fn restore_system_proxy_with(
     Ok(())
 }
 
+/// 跑一次 `dseditgroup -o checkmember -m <user> admin`，2 秒内没结束就 kill。
+/// 返回 stdout；超时 / spawn 失败返回 `None`（调用方放行）。
+#[cfg(target_os = "macos")]
+fn checkmember_output(user: &str) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/usr/bin/dseditgroup")
+        .args(["-o", "checkmember", "-m", user, "admin"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + ADMIN_CHECK_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut stdout = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_string(&mut stdout).ok()?;
+    }
+    Some(stdout)
+}
+
+/// 非管理员在安装/升级 helper 前就拦下：系统授权框他们完不成，白弹一次更糟。
+/// 查不出来一律放行，由真正的授权流程给出结论。
+#[cfg(target_os = "macos")]
+async fn helper_admin_allowed() -> bool {
+    let user = std::env::var("USER").unwrap_or_default();
+    if user.trim().is_empty() {
+        return true;
+    }
+    match tokio::time::timeout(
+        ADMIN_CHECK_TIMEOUT + std::time::Duration::from_millis(500),
+        tokio::task::spawn_blocking(move || checkmember_output(&user)),
+    )
+    .await
+    {
+        Ok(Ok(output)) => !admin_check_blocks(output.as_deref()),
+        _ => true,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn proxy_helper_update_error() -> anyhow::Error {
+    svc_error_with_details(
+        "PRECONDITION_FAILED",
+        "后台组件版本过旧，无法在不弹授权的情况下设置系统代理；请更新 Veyl 或重启后台组件后重试",
+        json!({ "reason": "proxy_helper_update_required" }),
+    )
+}
+
+/// 可重试错误：同样的请求稍后（或用户处理后）可以再试。
+#[cfg(target_os = "macos")]
+fn retryable_error(code: &str, message: impl Into<String>, details: Value) -> anyhow::Error {
+    anyhow::Error::new(ServiceError {
+        code: code.to_string(),
+        message: message.into(),
+        retryable: true,
+        details: Some(details),
+    })
+}
+
 /// `restore_proxy` 这一步的本体（同步实现，内部起系统命令）。
 fn reset_restore_proxy_body(
     proxy: Arc<crate::proxy::ProxyController>,
@@ -1920,7 +2105,7 @@ fn reset_restore_proxy_body(
     plan_port: Option<u16>,
 ) -> Value {
     // 与 cleanup_network 共用同一段「还原 + 复核」。
-    let disable_error = restore_system_proxy_with(&proxy, Prompt::Ask)
+    let disable_error = restore_system_proxy_with(&proxy, Prompt::Ask, ProxyRoute::Direct)
         .err()
         .map(|error| user_message(&error));
 
@@ -2372,6 +2557,13 @@ const RUNTIME_OP_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 
 /// 重建自己取锁的上限：拿不到就降级成「下次连接可用」，不让 attach 等太久。
 const RUNTIME_REBUILD_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// 管理员成员检查（`dseditgroup -o checkmember`）的等待上限；超时直接 kill 子进程。
+///
+/// 这项检查只用来避免给非管理员白弹一次系统授权框：查不出来（组不存在、
+/// 输出异常、超时、spawn 失败）一律放行，由真正的授权流程决定成败。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const ADMIN_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 读日志文件末尾：最多 32 KiB，再取最后 `lines` 个非空行。
 ///
@@ -3915,6 +4107,9 @@ pub struct WiredServices {
     tun_runtime_version: std::sync::Mutex<Option<String>>,
     /// 运行期操作锁：重建运行配置与启动/断开互斥；后到的断开排队，重建结束后执行。
     runtime_ops: tokio::sync::Mutex<()>,
+    /// 最近一次连接解析出的代理写入路径。断开/恢复沿用它，避免每次断开都
+    /// 重新探测 helper（一次 XPC，最长 10 秒）。
+    proxy_route: std::sync::Mutex<Option<ProxyRoute>>,
     /// 运行期代数：每次真正改变运行时（停掉在跑的东西、重启）都 +1。
     /// 排队中的启动靠它判断「我等的这段时间里运行时是否已被别人取代」。
     ///
@@ -4035,6 +4230,7 @@ impl WiredServices {
             tun_event_state: std::sync::Mutex::new(crate::runtime::RuntimeState::Idle),
             tun_runtime_version: std::sync::Mutex::new(None),
             runtime_ops: tokio::sync::Mutex::new(()),
+            proxy_route: std::sync::Mutex::new(None),
             runtime_epoch: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             rebuild_failures: std::sync::atomic::AtomicUsize::new(0),
@@ -9760,28 +9956,208 @@ impl WiredServices {
         )
     }
 
+    /// 记住本次连接选定的路径；断开/恢复沿用它，不再重新探测。
+    fn remember_proxy_route(&self, route: &ProxyRoute) {
+        *self
+            .proxy_route
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(route.clone());
+    }
+
+    fn current_proxy_route(&self) -> ProxyRoute {
+        self.proxy_route
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .unwrap_or(ProxyRoute::Direct)
+    }
+
+    /// 连接前的执行路径判定。Windows/其它平台没有 helper 路径，恒为直连。
+    #[cfg(not(target_os = "macos"))]
+    async fn resolve_proxy_route(&self) -> anyhow::Result<ProxyRoute> {
+        Ok(ProxyRoute::Direct)
+    }
+
+    /// 连接前的执行路径判定：探测 → （必要时）安装/升级一次 → 再探测。
+    ///
+    /// 只在用户主动连接时调用；启动恢复与退出清理不探测、不升级。
+    #[cfg(target_os = "macos")]
+    async fn resolve_proxy_route(&self) -> anyhow::Result<ProxyRoute> {
+        let backend = self.tun.backend();
+        let capability = {
+            let probe = Arc::clone(&backend);
+            tokio::task::spawn_blocking(move || probe.probe_proxy_exec())
+                .await
+                .map_err(|error| {
+                    svc_error("INTERNAL", format!("探测后台组件代理能力失败：{error}"))
+                })?
+        };
+        match proxy_probe_action(capability, cfg!(debug_assertions)) {
+            ProxyProbeAction::UseHelper => Ok(ProxyRoute::Helper(backend)),
+            ProxyProbeAction::DirectForDevelopment => {
+                log::info!("后台组件不支持 proxy_exec（开发构建），系统代理写入走本机直连");
+                Ok(ProxyRoute::Direct)
+            }
+            action @ (ProxyProbeAction::UpgradeHelper | ProxyProbeAction::InstallHelper) => {
+                // 只有「确实有一个活着的旧 helper 要换」才需要先确认 TUN 没在跑；
+                // 首次安装时 helper 都不可用，不存在可被中断的隧道。
+                let require_tun_stopped = matches!(action, ProxyProbeAction::UpgradeHelper);
+                match self
+                    .install_or_upgrade_helper_for_proxy(require_tun_stopped)
+                    .await
+                {
+                    Ok(()) => {}
+                    // 开发构建（`tauri dev` 的裸进程）装不了后台组件：Proxy 模式
+                    // 仍要可用，退回本机直连。release 构建绝不静默回退。
+                    Err(error)
+                        if cfg!(debug_assertions)
+                            && error_reason(&error) != Some("proxy_admin_required") =>
+                    {
+                        log::warn!(
+                            "开发构建未能安装/升级后台组件，系统代理写入退回本机直连：{error}"
+                        );
+                        return Ok(ProxyRoute::Direct);
+                    }
+                    Err(error) => return Err(error),
+                }
+                let reprobe = Arc::clone(&backend);
+                let capability =
+                    tokio::task::spawn_blocking(move || reprobe.probe_proxy_exec())
+                        .await
+                        .map_err(|error| {
+                            svc_error(
+                                "INTERNAL",
+                                format!("重新探测后台组件代理能力失败：{error}"),
+                            )
+                        })?;
+                match proxy_probe_action(capability, cfg!(debug_assertions)) {
+                    ProxyProbeAction::UseHelper => Ok(ProxyRoute::Helper(backend)),
+                    // 升级后仍不可用：开发构建退回直连，release 明确报错。
+                    _ if cfg!(debug_assertions) => {
+                        log::warn!("升级后后台组件仍不支持 proxy_exec，开发构建退回本机直连");
+                        Ok(ProxyRoute::Direct)
+                    }
+                    _ => Err(proxy_helper_update_error()),
+                }
+            }
+            ProxyProbeAction::Unsupported => Err(proxy_helper_update_error()),
+            ProxyProbeAction::ProbeFailed { code, message } => Err(retryable_error(
+                "PRECONDITION_FAILED",
+                format!("后台组件的代理能力暂时不可用：{message}"),
+                json!({ "reason": "proxy_helper_probe_failed", "wire_code": code }),
+            )),
+        }
+    }
+
+    /// 安装或升级 helper；只在能力探测判定需要时调用。
+    ///
+    /// 串行化：升级会重启后台组件，必须在 `runtime_ops` 内完成，不能与连接、
+    /// 断开或其它探测交错。`require_tun_stopped` 为真（确有旧 helper 要换）时，
+    /// TUN 必须在跑的一律拒绝并明确要求先断开；状态拿不到（`None`）同样拒绝，
+    /// 不能赌它没在跑。
+    ///
+    /// **锁序**：本函数持 `runtime_ops` 时不调用任何会取 `write_gate` 的代理
+    /// 写入入口（只注册/换新 helper），与 [`WiredServices::enable_proxy_blocking`]
+    /// 形成单向顺序 `runtime_ops → write_gate`，不存在反向等待。
+    #[cfg(target_os = "macos")]
+    async fn install_or_upgrade_helper_for_proxy(
+        &self,
+        require_tun_stopped: bool,
+    ) -> anyhow::Result<()> {
+        let _ops = self.lock_runtime_ops().await?;
+        if require_tun_stopped {
+            let tun = Arc::clone(&self.tun);
+            let running = tokio::task::spawn_blocking(move || {
+                tun.backend().status().ok().map(|snapshot| snapshot.running)
+            })
+            .await
+            .map_err(|error| svc_error("INTERNAL", format!("查询 TUN 状态失败：{error}")))?;
+            match helper_upgrade_gate(running) {
+                HelperUpgradeGate::Allowed => {}
+                HelperUpgradeGate::TunRunning => {
+                    return Err(retryable_error(
+                        "PRECONDITION_FAILED",
+                        "后台组件需要升级，请先断开全部流量（TUN）再连接代理",
+                        json!({
+                            "reason": "proxy_helper_update_required",
+                            "subreason": "tun_running",
+                        }),
+                    ))
+                }
+                HelperUpgradeGate::Unknown => {
+                    return Err(retryable_error(
+                        "PRECONDITION_FAILED",
+                        "暂时无法确认全部流量是否在运行；为避免中断正在使用的隧道，请稍后重试",
+                        json!({
+                            "reason": "proxy_helper_probe_failed",
+                            "subreason": "tun_state_unknown",
+                        }),
+                    ))
+                }
+            }
+        }
+        if !helper_admin_allowed().await {
+            return Err(svc_error_with_details(
+                "PRECONDITION_FAILED",
+                "安装或更新后台组件需要管理员权限：请用管理员账户登录后重试",
+                json!({ "reason": "proxy_admin_required" }),
+            ));
+        }
+        // 与 TUN 连接同一套安装路径：先注册，再让用户主动换新（可弹一次授权）。
+        if let Err(error) = self.tun_helper_prepare().await {
+            log::warn!("代理路径准备后台组件失败，继续尝试升级：{error}");
+        }
+        match self.tun_helper_restart().await {
+            Ok(value) if value.get("ok").and_then(Value::as_bool) == Some(true) => Ok(()),
+            Ok(_) => {
+                // 失败原因（含 helper_admin_cancelled 等具体归因）原样带回，
+                // 并且只报这一条：不再套 proxy_*_failed，也不额外加 details.admin。
+                let (message, reason) = self.helper.take_failure().unwrap_or_else(|| {
+                    (
+                        "后台组件没能完成安装或更新，暂时不能在不授权的情况下设置系统代理"
+                            .to_string(),
+                        "proxy_helper_update_required",
+                    )
+                });
+                log::warn!("代理路径升级后台组件未成功 reason={reason}");
+                Err(svc_error_with_details(
+                    "PRECONDITION_FAILED",
+                    message,
+                    json!({ "reason": reason }),
+                ))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// 同步测试入口；生产异步路径用 [`restore_system_proxy_blocking`](Self::restore_system_proxy_blocking)。
     #[cfg(test)]
     fn restore_system_proxy(&self) -> anyhow::Result<()> {
-        restore_system_proxy_with(&self.proxy, Prompt::Ask)
+        restore_system_proxy_with(&self.proxy, Prompt::Ask, ProxyRoute::Direct)
     }
 
     /// 异步调用方专用：撤代理可能弹管理员授权框（最长 120 秒），
     /// 必须放到阻塞线程，不能占住 tokio worker 或启动线程。
     async fn restore_system_proxy_blocking(&self, prompt: Prompt) -> anyhow::Result<()> {
+        let route = self.current_proxy_route();
         let proxy = Arc::clone(&self.proxy);
-        tauri::async_runtime::spawn_blocking(move || restore_system_proxy_with(&proxy, prompt))
-            .await
-            .map_err(|error| svc_error("INTERNAL", format!("撤销系统代理任务失败：{error}")))?
+        tauri::async_runtime::spawn_blocking(move || {
+            restore_system_proxy_with(&proxy, prompt, route)
+        })
+        .await
+        .map_err(|error| svc_error("INTERNAL", format!("撤销系统代理任务失败：{error}")))?
     }
 
     async fn enable_proxy_blocking(
         &self,
         port: u16,
         prompt: Prompt,
+        route: ProxyRoute,
     ) -> crate::runtime::RuntimeResult<()> {
         let proxy = Arc::clone(&self.proxy);
-        match tauri::async_runtime::spawn_blocking(move || proxy.enable(port, prompt)).await {
+        match tauri::async_runtime::spawn_blocking(move || proxy.enable_via(port, prompt, route))
+            .await
+        {
             Ok(result) => result,
             Err(error) => Err(crate::runtime::RuntimeError::Proxy(format!(
                 "设置系统代理任务失败：{error}"
@@ -9793,8 +10169,9 @@ impl WiredServices {
         &self,
         prompt: Prompt,
     ) -> crate::runtime::RuntimeResult<()> {
+        let route = self.current_proxy_route();
         let proxy = Arc::clone(&self.proxy);
-        match tauri::async_runtime::spawn_blocking(move || proxy.disable(prompt)).await {
+        match tauri::async_runtime::spawn_blocking(move || proxy.disable_via(prompt, route)).await {
             Ok(result) => result,
             Err(error) => Err(crate::runtime::RuntimeError::Proxy(format!(
                 "撤销系统代理任务失败：{error}"
@@ -11285,7 +11662,24 @@ impl WiredServices {
             return Err(self.attach_runtime_log_tail(error, &installed.version));
         }
 
-        if let Err(error) = self.enable_proxy_blocking(mixed_port, Prompt::Ask).await {
+        // 先决定走 helper 还是直连：需要安装/升级时在这里一次性完成，
+        // 之后的连接与断开都不再逐条弹授权框。
+        let route = match self.resolve_proxy_route().await {
+            Ok(route) => {
+                self.remember_proxy_route(&route);
+                route
+            }
+            Err(error) => {
+                log::error!("连接 准备系统代理执行路径失败 port={mixed_port}：{error}");
+                self.rollback_proxy_after_enable_failure(started.pid, context)
+                    .await;
+                return Err(error);
+            }
+        };
+        if let Err(error) = self
+            .enable_proxy_blocking(mixed_port, Prompt::Ask, route)
+            .await
+        {
             log::error!("连接 设置系统代理失败 port={mixed_port}：{error}");
             self.rollback_proxy_after_enable_failure(started.pid, context)
                 .await;
@@ -12142,7 +12536,9 @@ impl WiredServices {
                 "端口不属于当前运行时（reason=port_not_owned）",
             ));
         }
-        if let Err(error) = self.enable_proxy_blocking(port, Prompt::Ask).await {
+        let route = self.resolve_proxy_route().await?;
+        self.remember_proxy_route(&route);
+        if let Err(error) = self.enable_proxy_blocking(port, Prompt::Ask, route).await {
             let mut details = json!({ "reason": "proxy_apply_failed" });
             if let Some(admin) = crate::proxy::admin_outcome(&error) {
                 details["admin"] = json!(admin);
@@ -17051,7 +17447,7 @@ mod main_flow_tests {
         );
         // 有备份才会走 restore。
         proxy.enable(2080, Prompt::Ask).unwrap();
-        let error = restore_system_proxy_with(&proxy, Prompt::Ask).unwrap_err();
+        let error = restore_system_proxy_with(&proxy, Prompt::Ask, ProxyRoute::Direct).unwrap_err();
         error
             .downcast_ref::<ServiceError>()
             .expect("还原失败应当是 ServiceError")
@@ -20941,5 +21337,95 @@ mod helper_readiness_tests {
         assert!(reinstall.contains("只能重新安装"));
         let unregistered = helper_blocking_reason("unregistered").unwrap().1;
         assert!(unregistered.contains("没能注册"));
+    }
+}
+
+/// 代理 helper 路径的纯判定：管理员门禁、能力探测四态、TUN 升级闸门。
+/// 都不碰真实系统命令，便于直接覆盖决策矩阵。
+#[cfg(test)]
+mod proxy_helper_route_tests {
+    use super::*;
+    use crate::tun::backend::{ProxyExecCapability, TunError, TunErrorCode};
+
+    /// 只有明确的首词 `no` 才拦截；组不存在、输出异常、超时（None）一律放行。
+    #[test]
+    fn the_admin_gate_only_blocks_on_an_explicit_no() {
+        assert!(admin_check_blocks(Some(
+            "no alice is NOT a member of admin"
+        )));
+        assert!(admin_check_blocks(Some("NO")));
+        assert!(!admin_check_blocks(Some("yes alice is a member of admin")));
+        assert!(!admin_check_blocks(Some("Group not found.")));
+        assert!(!admin_check_blocks(Some("")));
+        assert!(!admin_check_blocks(Some("nope")));
+        assert!(!admin_check_blocks(None), "超时/spawn 失败必须放行");
+    }
+
+    #[test]
+    fn probe_decisions_cover_the_four_capabilities() {
+        assert_eq!(
+            proxy_probe_action(Ok(ProxyExecCapability::Ready), false),
+            ProxyProbeAction::UseHelper
+        );
+        assert_eq!(
+            proxy_probe_action(Ok(ProxyExecCapability::HelperTooOld), false),
+            ProxyProbeAction::UpgradeHelper
+        );
+        assert_eq!(
+            proxy_probe_action(Ok(ProxyExecCapability::Unsupported), true),
+            ProxyProbeAction::DirectForDevelopment
+        );
+        assert_eq!(
+            proxy_probe_action(Ok(ProxyExecCapability::Unsupported), false),
+            ProxyProbeAction::Unsupported,
+            "release 构建不得静默退回直连"
+        );
+        assert!(matches!(
+            proxy_probe_action(
+                Ok(ProxyExecCapability::Rejected {
+                    code: "internal".into(),
+                    message: "拒绝".into(),
+                }),
+                false
+            ),
+            ProxyProbeAction::ProbeFailed { .. }
+        ));
+    }
+
+    /// 助手不在 / 没批准：走安装路径（不存在运行中的隧道）；
+    /// 超时可能意味着 helper 正在忙，按「先确认 TUN 状态」的升级路径处理。
+    #[test]
+    fn an_absent_helper_is_an_install_case_not_a_failure() {
+        for code in [TunErrorCode::HelperMissing, TunErrorCode::HelperUnavailable] {
+            assert_eq!(
+                proxy_probe_action(Err(TunError::new(code, "暂时不可用")), false),
+                ProxyProbeAction::InstallHelper,
+                "{code:?}"
+            );
+        }
+        assert_eq!(
+            proxy_probe_action(Err(TunError::new(TunErrorCode::Timeout, "超时")), false),
+            ProxyProbeAction::UpgradeHelper,
+            "超时时 helper 可能在忙，升级前仍要确认 TUN 状态"
+        );
+        assert!(matches!(
+            proxy_probe_action(
+                Err(TunError::new(TunErrorCode::TransportError, "连接中断")),
+                false
+            ),
+            ProxyProbeAction::ProbeFailed { .. }
+        ));
+    }
+
+    /// 只有确认 TUN 没在跑才允许换新 helper；`None` 不能当「没在跑」。
+    #[test]
+    fn helper_upgrade_requires_a_confirmed_stopped_tun() {
+        assert_eq!(helper_upgrade_gate(Some(false)), HelperUpgradeGate::Allowed);
+        assert_eq!(helper_upgrade_gate(Some(true)), HelperUpgradeGate::TunRunning);
+        assert_eq!(
+            helper_upgrade_gate(None),
+            HelperUpgradeGate::Unknown,
+            "状态未知时不能重启 helper"
+        );
     }
 }

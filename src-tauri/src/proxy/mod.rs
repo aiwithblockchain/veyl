@@ -16,6 +16,8 @@ mod windows;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -42,6 +44,20 @@ pub use macos_wire::Prompt;
 pub enum Prompt {
     Ask,
     Never,
+}
+
+/// 一次系统代理写入走哪条执行路径。
+///
+/// 连接前由 Host 用能力探测选定：新 helper 走 `ProxyRoute::Helper`，
+/// 只有开发/未打包构建才对 `Unsupported` 退回直连；其余调用方
+/// （启动恢复、退出清理、看门狗之外的旧入口）仍用 `Direct`。
+#[derive(Clone)]
+pub enum ProxyRoute {
+    /// 本机直连 `networksetup`（旧路径；非 macOS 与 dev 构建走这里）。
+    Direct,
+    /// 常驻 helper 的 `proxy_exec` 代跑：安装/升级时授权一次，之后不再弹框。
+    #[cfg(target_os = "macos")]
+    Helper(Arc<dyn crate::tun::backend::TunBackend>),
 }
 
 /// 连接失败时把「用户取消授权 / 等待授权超时」带给前端（`details.admin`）。
@@ -256,6 +272,17 @@ pub struct ProxyController {
     startup_recovery: watch::Sender<bool>,
     /// 退出流程已经开始的标记：启动恢复线程据此尽快收尾，不再等窗口、不再弹框。
     shutdown_requested: AtomicBool,
+    /// 系统代理写操作的进程内串行闸门：helper 批次与直连 osascript 绝不能交错，
+    /// 否则两批 `networksetup` 会写出混合状态。连接、断开、退出清理经过
+    /// `enable` / `disable`（即本闸门）；启动与信号恢复走 `attempt_recovery`，
+    /// 由 `begin_startup_recovery` / `wait_startup_recovery_settled` 闸门串行
+    /// （连接、repair 入口都会先等它 settle），**不经过** `write_gate`。
+    ///
+    /// **锁序**：Host 层的 `runtime_ops` 可以先于本闸门持有（典型：退出/断开
+    /// 在 `runtime_ops` 内调用 `disable`）；反向绝不允许——持有本闸门期间不会
+    /// 等待 `runtime_ops` 或任何异步锁，也不会回调 Host 的写入口。本闸门只包住
+    /// 一次 enable/disable 内部的同步系统写入。
+    write_gate: Mutex<()>,
     /// 每次 `enable()` 安装/唤醒 LaunchAgent。测试为 false。
     #[cfg(target_os = "macos")]
     install_guard: bool,
@@ -270,6 +297,7 @@ impl ProxyController {
             lease_lock: Mutex::new(None),
             startup_recovery: watch::Sender::new(true),
             shutdown_requested: AtomicBool::new(false),
+            write_gate: Mutex::new(()),
             #[cfg(target_os = "macos")]
             install_guard: false,
         }
@@ -287,6 +315,7 @@ impl ProxyController {
             lease_lock: Mutex::new(None),
             startup_recovery: watch::Sender::new(true),
             shutdown_requested: AtomicBool::new(false),
+            write_gate: Mutex::new(()),
             #[cfg(target_os = "macos")]
             install_guard: false,
         }
@@ -371,6 +400,20 @@ impl ProxyController {
     /// `prompt` 传给平台写入：用户主动连接/断开用 `Ask`，信号清理、强制退出、
     /// 看门狗这类没有 UI 的路径用 `Never`。
     pub fn enable(&self, port: u16, prompt: Prompt) -> RuntimeResult<()> {
+        self.enable_via(port, prompt, ProxyRoute::Direct)
+    }
+
+    /// 连接路径选定的执行方式；`route` 由 Host 在能力探测/升级后给出。
+    pub fn enable_via(&self, port: u16, prompt: Prompt, route: ProxyRoute) -> RuntimeResult<()> {
+        self.enable_inner(port, prompt, route)
+    }
+
+    fn enable_inner(&self, port: u16, prompt: Prompt, route: ProxyRoute) -> RuntimeResult<()> {
+        // helper 批次与直连 osascript 互斥：两批 networksetup 同时跑会写出混合状态。
+        let _write = self
+            .write_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let endpoint = Endpoint::loopback(port);
         // 进入时表里已有备份 = 旧代理可能还挂在系统里（上次 restore 失败、
         // 启动恢复失败、repair_set_proxy 重设）。这种情况下首写失败也不能
@@ -424,7 +467,11 @@ impl ProxyController {
             }
         }
 
-        let attempt = self.backend.apply(port, prompt);
+        let attempt = match route {
+            ProxyRoute::Direct => self.backend.apply(port, prompt),
+            #[cfg(target_os = "macos")]
+            ProxyRoute::Helper(backend) => self.apply_via_helper(&backup.payload, port, &backend),
+        };
         // 一条都没写进去（典型：用户在管理员授权框里点了取消）且本次 enable 之前
         // 没有现存备份时，系统里没有任何我们的改动，备份留着只会让之后的 disable
         // 去还原一个没被破坏的状态，还可能再弹一次授权框；当场作废备份与租约。
@@ -441,6 +488,20 @@ impl ProxyController {
     }
 
     pub fn disable(&self, prompt: Prompt) -> RuntimeResult<()> {
+        self.disable_via(prompt, ProxyRoute::Direct)
+    }
+
+    /// 连接路径选定的执行方式；与 [`enable_via`](Self::enable_via) 成对使用，
+    /// 保证还原与写入走同一条路径（helper 写的就由 helper 撤）。
+    pub fn disable_via(&self, prompt: Prompt, route: ProxyRoute) -> RuntimeResult<()> {
+        self.disable_inner(prompt, route)
+    }
+
+    fn disable_inner(&self, prompt: Prompt, route: ProxyRoute) -> RuntimeResult<()> {
+        let _write = self
+            .write_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // 仅 debug 构建：验收「退出时撤代理失败必须中止退出」用的故障注入。
         // release 构建里整段被编掉，运行时完全不认这个变量。
         #[cfg(debug_assertions)]
@@ -459,7 +520,11 @@ impl ProxyController {
         };
 
         // restore → 校验 → 清表 → 删租约。中途失败时租约还在，看门狗会重放一次。
-        self.backend.restore(&backup.payload, prompt)?;
+        match route {
+            ProxyRoute::Direct => self.backend.restore(&backup.payload, prompt)?,
+            #[cfg(target_os = "macos")]
+            ProxyRoute::Helper(backend) => self.restore_via_helper(&backup.payload, &backend)?,
+        }
         let endpoint = backup.applied.to_string();
         if self
             .backend
@@ -474,6 +539,59 @@ impl ProxyController {
         self.store.clear()?;
         self.remove_lease();
         Ok(())
+    }
+
+    /// helper 批量写：服务列表**现取**（与直连路径的 `list_services` 等价），
+    /// 避免用旧备份里的服务列表漏掉两次连接之间新增的网络服务。
+    ///
+    /// 失败按「未知已写条数」保守上报（见 [`helper_exec_error`]），备份必须保留：
+    /// helper 在写了一半后失败时，客户端拿不到真实条数，把它当成首写失败作废备份
+    /// 会让系统停在一个没有还原依据的半改状态。
+    #[cfg(target_os = "macos")]
+    fn apply_via_helper(
+        &self,
+        payload: &serde_json::Value,
+        port: u16,
+        backend: &Arc<dyn crate::tun::backend::TunBackend>,
+    ) -> ApplyAttempt {
+        // 现取失败（个别服务读不出设置）时退回备份里的服务列表：宁可覆盖旧清单，
+        // 也不要因为一次读取失败让连接完全写不了代理。
+        let services = match macos_wire::capture() {
+            Ok(current) => services_from_payload(&current),
+            Err(error) => {
+                log::warn!("现取网络服务列表失败，改用备份载荷：{error}");
+                services_from_payload(payload)
+            }
+        };
+        let services = match services {
+            Ok(services) => services,
+            Err(error) => {
+                return ApplyAttempt {
+                    written: 0,
+                    result: Err(error),
+                }
+            }
+        };
+        let backend = Arc::clone(backend);
+        apply_batch_via_helper(&services, port, move |commands| {
+            backend.proxy_exec(commands).map_err(helper_exec_error)
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn restore_via_helper(
+        &self,
+        payload: &serde_json::Value,
+        backend: &Arc<dyn crate::tun::backend::TunBackend>,
+    ) -> RuntimeResult<()> {
+        let backend = Arc::clone(backend);
+        let mut exec = macos::helper_batch_executor(move |commands: &[u8]| {
+            backend.proxy_exec(commands).map_err(helper_exec_error)
+        });
+        let mut verify =
+            |command: &macos_wire::BatchCommand| macos_wire::verify_batch_command(command);
+        let (_written, result) = macos_wire::restore_batch_with(payload, &mut exec, &mut verify);
+        result.map_err(RuntimeError::Proxy)
     }
 
     /// 我们最近一次写进系统的代理端点；没有备份时为 `None`。
@@ -928,9 +1046,55 @@ enum RecoveryInput {
     Backup(ProxyBackup),
 }
 
+#[cfg(target_os = "macos")]
+fn services_from_payload(payload: &serde_json::Value) -> RuntimeResult<Vec<String>> {
+    let services = payload
+        .get("services")
+        .and_then(|value| value.as_array())
+        .ok_or_else(|| RuntimeError::Proxy("macOS 代理备份缺少服务列表".into()))?;
+    Ok(services
+        .iter()
+        .filter_map(|item| item.get("service").and_then(|value| value.as_str()))
+        .map(str::to_string)
+        .collect())
+}
+
+#[cfg(target_os = "macos")]
+fn apply_batch_via_helper<F>(services: &[String], port: u16, call: F) -> ApplyAttempt
+where
+    F: FnMut(&[u8]) -> Result<u32, macos::HelperExecError>,
+{
+    let mut exec = macos::helper_batch_executor(call);
+    let mut verify =
+        |command: &macos_wire::BatchCommand| macos_wire::verify_batch_command(command);
+    let (written, result) = macos_wire::apply_batch_with(services, port, &mut exec, &mut verify);
+    ApplyAttempt {
+        written,
+        result: result.map_err(RuntimeError::Proxy),
+    }
+}
+
+/// helper 回包 → 批量执行器失败分类。
+///
+/// 非超时失败**不暴露已写条数**（`TunError` 只有 code/message），按整批保守上报：
+/// 备份因此一定保留，交给之后的 disable 还原。这不是「重发」——同一次调用里
+/// 绝不重试，也绝不改走直连（超时后命令可能仍在 helper 里执行，两批会交错）。
+#[cfg(target_os = "macos")]
+fn helper_exec_error(error: crate::tun::backend::TunError) -> macos::HelperExecError {
+    match error.code {
+        crate::tun::backend::TunErrorCode::Timeout => macos::HelperExecError::Timeout,
+        _ => macos::HelperExecError::Failed {
+            written: usize::MAX,
+            message: error.message,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
+    #[cfg(target_os = "macos")]
+    use std::sync::Arc;
     use std::sync::Mutex;
 
     use super::*;
@@ -1703,5 +1867,65 @@ mod tests {
         ctrl.clear_shutdown();
         assert!(!ctrl.shutdown_requested());
         assert_eq!(startup_recovery_gate(true, false), RecoveryGate::Retry);
+    }
+
+    /// 超时后命令可能仍在 helper 里执行：同一次调用绝不重发，也绝不改走直连。
+    /// 已写条数未知，按整批保守上报，让调用方保留备份。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_helper_timeout_is_neither_resent_nor_rewritten_directly() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let attempt = apply_batch_via_helper(&["Wi-Fi".to_string()], 2080, move |_: &[u8]| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Err(macos::HelperExecError::Timeout)
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "超时后不得重发");
+        assert!(attempt.result.is_err());
+        // 一条服务 3 类 × 2 条命令（地址 + 开关）。
+        assert_eq!(attempt.written, 6, "超时按整批已写保守上报，备份必须保留");
+    }
+
+    /// 非超时失败同样拿不到真实条数：保守上报整批，绝不按「首写失败」作废备份。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_helper_error_is_reported_conservatively() {
+        let attempt = apply_batch_via_helper(&["Wi-Fi".to_string()], 2080, |_: &[u8]| {
+            Err(macos::HelperExecError::Failed {
+                written: usize::MAX,
+                message: "写了一半".into(),
+            })
+        });
+        assert!(attempt.result.is_err());
+        assert_eq!(attempt.written, 6);
+
+        use crate::tun::backend::{TunError, TunErrorCode};
+        assert_eq!(
+            helper_exec_error(TunError::new(TunErrorCode::Timeout, "超时")),
+            macos::HelperExecError::Timeout
+        );
+        match helper_exec_error(TunError::new(TunErrorCode::Internal, "写了一半")) {
+            macos::HelperExecError::Failed { written, message } => {
+                assert_eq!(written, usize::MAX);
+                assert_eq!(message, "写了一半");
+            }
+            other => panic!("非超时失败必须按未知条数上报：{other:?}"),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn services_come_from_the_backup_payload_in_order() {
+        let payload = serde_json::json!({
+            "services": [
+                { "service": "Wi-Fi" },
+                { "service": "USB 10/100/1000 LAN" },
+            ]
+        });
+        assert_eq!(
+            services_from_payload(&payload).unwrap(),
+            vec!["Wi-Fi".to_string(), "USB 10/100/1000 LAN".to_string()]
+        );
+        assert!(services_from_payload(&serde_json::json!({})).is_err());
     }
 }

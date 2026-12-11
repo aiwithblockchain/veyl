@@ -475,8 +475,13 @@ impl HelperUpdater {
         self.flags.lock().unwrap().last_failure = Some((message.into(), reason));
     }
 
+    /// 取走最近一次换新的失败原因，供连接路径原样带回给界面。
+    ///
+    /// 返回 `(给用户看的中文, details.reason)`；取走即清空，同一次失败不会被
+    /// 多个调用方各报一遍。`helper_admin_cancelled` 等具体归因靠它保留，
+    /// 调用方不得再套一层 `proxy_*_failed` 或 `details.admin`。
     #[cfg(target_os = "macos")]
-    fn take_failure(&self) -> Option<(String, &'static str)> {
+    pub fn take_failure(&self) -> Option<(String, &'static str)> {
         self.flags.lock().unwrap().last_failure.take()
     }
 
