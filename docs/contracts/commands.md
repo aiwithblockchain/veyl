@@ -1613,8 +1613,8 @@ type NetworkForceResetData = {
 
 四条行为约束（契约级，不是实现建议）：
 
-1. **随包运行时用验签判定。** 启动时校验随包二进制的签名清单（macOS 为代码签名，Windows 为 Authenticode）；校验失败视为不可用，**报错而不是运行**。
-2. **已安装版本校验失败自动回落随包。** 启动校验已安装版本失败时，隔离该版本并回落到随包版本，`core_info.active_source` 变为 `"bundled"`；不回落到「无运行时」。
+1. **随包运行时用平台校验判定。** 启动时校验随包二进制：macOS 用代码签名；Windows 用构建期钉入的 `VEYL_RUNTIME_SHA256` 全量哈希（Authenticode 未接入，随包运行时 `sing-box.exe` 不做 Authenticode 签名/准入是产品决定）。校验失败视为不可用，**报错而不是运行**。
+2. **已安装版本校验失败自动回落随包。** 已安装版本与安装记录里的完整 `sha256` 比对（macOS 走代码签名）；校验失败时弃用该版本（不再激活、目录保留）并回落到随包版本，`core_info.active_source` 变为 `"bundled"`；不回落到「无运行时」。
 3. **绝不静默下载。** 只有 `core_upgrade` 被用户显式触发（设置页）或经 `CoreUpgrade` 工具且用户在确认卡上同意后才允许下载。连接、诊断、启动、`core_list_versions`、`core_check_updates` 都不得触发下载。
 4. **启动过程不联网。** App 启动不检查更新、不拉清单、不下载；`core_check_updates` 只能由设置页上的「检查更新」按钮调用。
 
@@ -1661,8 +1661,8 @@ type CoreCheckUpdatesData = {
 - 以上任一失败：不建任务、不写临时文件、不发下载请求。
 - 成功返回 `job_id` 以及 `current_version` / `target_version`，供调用方原样转述；进度经 `core-upgrade-progress` 推送，结果经 `core-upgrade-finished` 推送。
 - 同一时刻只允许一个升级任务：已有任务在跑 → `BUSY`，`details.job_id` 指向进行中的任务。
-- 升级在**后台完成下载、验签、解包与安装**；不改当前正在运行的进程，`restart_required` 置 `true`，由用户重启生效。
-- 错误码：`NETWORK_UNREACHABLE` / `SOURCE_UNAVAILABLE` / `HASH_MISMATCH` / `DISK_FULL` / `BUSY` / `NOT_FOUND` / `PRECONDITION_FAILED` / `INTERNAL`。（任务被取消时 `core-upgrade-finished.code = "CANCELLED"`，它是事件级的结束标记，不属于命令错误码。）
+- 升级在**后台完成下载、校验、解包与安装**：先比对清单里的 `sha256`；macOS 再验更新包代码签名，其它平台尚未接入更新包签名校验（`runtime/signature.rs` 明确返回「当前平台尚未接入更新包签名校验，已停止升级」），因此 **Windows 的运行时升级当前会被拒绝**。不改当前正在运行的进程，`restart_required` 置 `true`，由用户重启生效。
+- 错误码：`NETWORK_UNREACHABLE` / `SOURCE_UNAVAILABLE` / `HASH_MISMATCH` / `SIGNATURE_INVALID` / `DISK_FULL` / `BUSY` / `NOT_FOUND` / `PRECONDITION_FAILED` / `INTERNAL`。（任务被取消时 `core-upgrade-finished.code = "CANCELLED"`，它是事件级的结束标记，不属于命令错误码。）
 
 **AI 代劳路径（`CoreUpgrade` 工具）**
 
@@ -1852,7 +1852,7 @@ type MyServerCatalogData = {
 };
 ```
 
-- **只读**；`base_url` 由 Host 启动时的控制面环境决定（release 只认生产 Worker），命令不接受 URL 参数。
+- **只读**；`base_url` 由 Host 启动时的控制面环境决定，命令不接受 URL 参数：默认 debug 或 `dev-channel` 构建连 dev，其余 release 连 prod；`VEYL_CONTROL_PLANE_ENV=production` 在 debug 与 dev-channel 构建生效，`VEYL_CONTROL_PLANE_ENV=dev` 只在 debug 生效；`VEYL_CONTROL_PLANE_URL` 只在 debug 生效；非 dev-channel 的 release 不能被环境变量改到 dev。
 - 超时 8 秒。错误码只用 `runtime.md` §6.1 的通用码、**不新造**；细分放在 `details.reason`：
   - 网络失败 → `UPSTREAM_ERROR`（`reason = "network"`，`retryable = true`）；
   - 超时 → `TIMEOUT`（`reason = "timeout"`，`retryable = true`）；
@@ -2705,7 +2705,7 @@ type AppUpdateSnapshot = {
 - 用户点「稍后」：提示收起、状态保持 `ready`，待安装标记留在磁盘；**下次启动直接安装并重启**，不再询问（设计 §4.3.1）。启动安装前先读 `pending.json`，命中就不走下载。
 - 防无限重启：调用安装之前先把 `attempts` 加一并落盘；重启后版本号等于标记版本 → 删标记与包；否则 `attempts ≥ 1` → 不再自动安装、删标记回正常流程；安装报错或签名校验失败 → 立刻删标记与包，并记下这个失败版本——**自动检查不再重复下载同一版本**，手动检查可以重试。
 - 安装完成后的重启走正常退出流程（撤系统代理、停运行时）→ **在主线程** `restart()`。实现者注意：不要从后台线程调 `AppHandle::restart()`——Tauri 2.x 在非主线程会请求退出并被本应用的 `ExitRequested` 拦截，重启不会发生且调用线程永久挂起（`lifecycle::restart_for_update` 里有完整说明）。退出清理被用户取消或调度失败时，状态必须退回 `ready`，不能停在 `installing`。
-- 端点**编译期定死**：正式构建只连 `https://veyl-api.dessage.org/v1/update/latest`；`dev-channel` feature 的构建连 dev 清单。运行时不接受任何环境变量覆盖，release 里也骗不动。
+- 端点**编译期定死**：默认 debug 或 `dev-channel` 构建连 dev 清单，其余 release 连 prod；该端点不读取任何环境变量。
 - 失败码（`app-update-failed.code`）：`CHECK_FAILED` / `DOWNLOAD_FAILED` / `SIGNATURE_INVALID` / `INSTALL_FAILED` / `UPDATE_NOT_READY`。日志不写签名内容、不写私钥。
 - 不注册 AI 工具：升级只由用户看见并显式点击，AI 不在工具集里，也不在对话里承诺代劳。
 

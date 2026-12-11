@@ -110,7 +110,6 @@
 
 **文档重组已于 2026-12-04 结项**（八个模块文档、引用迁移、校验与评审全部完成；任务文档已删除）。以下为结项时移交的未完成项，继续在本页跟踪。
 
-- **契约与实现不一致**：`commands.md` §7.10 说 Windows 随包运行时用 Authenticode 验签，实现是 `VEYL_RUNTIME_SHA256` 构建期哈希（`runtime/signature.rs` 注明尚未接入 Authenticode）；端点说明写 dev-channel 构建连 dev、运行时不接受环境变量，实际 debug 构建也连 dev，且 debug 下 `VEYL_CONTROL_PLANE_ENV=production` 可覆盖。待架构师同步。
 - **冻结契约的上游链接**：`tun-backend.md` 头部 4 个链接指向已删除的 legacy 文档；契约不改，是否只修引用待架构师决定。
 - **tun-backend 头部**「Windows 真机待验收」：仓库内没有 Windows 真机验收记录，暂不改。
 - **外部条件**：`updates.veyl.app` 实测已失效（CNAME 到 Hostinger，证书 CN=localhost 且 2025-09 过期、HTTPS 空响应）。运行时清单已改到控制面 API 主机 `/runtime/manifest-v1.json`（Worker 读取 `RUNTIME_MANIFEST` secret；存储受 Worker secret 单条 5 KB 上限约束，客户端 64 KiB 只是传输上限）；2026-12-11 已发布正确形状的信封（1715 字节，key_id=prod）并写入生产 secret，验签公钥随仓库 `src-tauri/runtime-update-pubkeys.txt` 编进二进制（dev Worker 尚未写入）；端到端验签链路已用 `veyl-runtime-selftest check-updates` 验收（在线、非缓存、无更高版本），下载/安装路径待造更高版本再验。Windows 没有系统 DNS 接管是否为待补缺口，待平台负责人确认。
