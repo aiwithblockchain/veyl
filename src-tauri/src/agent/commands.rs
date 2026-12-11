@@ -3143,10 +3143,13 @@ pub async fn list_pending_questions(session_id: String) -> Result<Value, Value> 
 /// 子路径以及 `?` / `#`；带尾斜杠的条目（如 `https://sing-box.sagernet.org/`）放行该路径
 /// 下的一切。相邻名字不算命中：`…/shadowrocket-other`、`…/hiddify-app-evil` 都拒绝。
 ///
+/// 还包含 Veyl 官网（生产 + dev 站点），供「去官网下载」这类入口打开
+/// `…/#download` 与 `/en/#download`；站点常量取自控制面环境，不在这里手写域名。
+///
 /// 不写「域名后缀」判断：`https://apps.apple.com.evil.test/` 会命中后缀规则。
 /// GitHub 只放开 ClashMetaForAndroid 与 hiddify-app 两个仓库，不放开整个 `github.com`；
 /// App Store 只放开列表里出现的两个 App，不放开整站。
-const OPEN_EXTERNAL_PREFIXES: [&str; 8] = [
+const OPEN_EXTERNAL_PREFIXES: [&str; 10] = [
     "https://platform.deepseek.com/",
     "https://apps.apple.com/app/sing-box-mt",
     "https://apps.apple.com/us/app/shadowrocket",
@@ -3155,6 +3158,8 @@ const OPEN_EXTERNAL_PREFIXES: [&str; 8] = [
     "https://github.com/SagerNet/sing-box",
     "https://github.com/hiddify/hiddify-app",
     "https://github.com/MetaCubeX/ClashMetaForAndroid/",
+    crate::control_plane::env::PROD_SITE_URL,
+    crate::control_plane::env::DEV_SITE_URL,
 ];
 
 /// 白名单匹配：先按 URL 规范归一化，再比前缀。
@@ -3290,8 +3295,10 @@ fn ui_log_message(raw: &str) -> String {
         .collect()
 }
 
-/// 用系统浏览器打开白名单内的链接（DeepSeek 开放平台、App Store、sing-box 官网）。
-/// 域名写死在这里，避免变成任意 URL 打开器。
+/// 用系统浏览器打开白名单内的链接（DeepSeek 开放平台、App Store、sing-box 官网、
+/// Veyl 官网）。域名固定在 `OPEN_EXTERNAL_PREFIXES`，避免变成任意 URL 打开器；
+/// 其中官网站点来自控制面环境常量（`PROD_SITE_URL` / `DEV_SITE_URL`），release
+/// 构建同样放行 dev 站点——两者都属于自有域名。
 #[tauri::command]
 pub async fn open_external(app: tauri::AppHandle, url: String) -> Result<Value, Value> {
     use tauri_plugin_opener::OpenerExt;
@@ -5078,11 +5085,28 @@ mod open_external_tests {
     }
 
     #[test]
+    fn the_official_site_download_links_are_openable() {
+        for origin in [
+            crate::control_plane::env::PROD_SITE_URL,
+            crate::control_plane::env::DEV_SITE_URL,
+        ] {
+            for path in ["/#download", "/en/#download", "/"] {
+                let url = format!("{origin}{path}");
+                assert!(external_url_allowed(&url), "{url}");
+            }
+            assert!(external_url_allowed(origin), "裸站点地址也必须能打开");
+        }
+    }
+
+    #[test]
     fn lookalike_hosts_and_other_schemes_are_rejected() {
         for url in [
             "https://apps.apple.com.evil.test/app",
             "https://platform.deepseek.com.evil.test/",
             "https://hiddify.com.evil.test/",
+            // 官网同款仿冒：站点域名只是更长主机名的一部分。
+            "https://veyl.dessage.org.evil.test/",
+            "https://veyl-dev.dessage.org.evil.test/#download",
             "https://evil.test/https://apps.apple.com/",
             "http://apps.apple.com/app",
             // 旧域名与仿冒路径都不再放行。
