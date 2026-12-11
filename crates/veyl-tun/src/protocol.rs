@@ -30,6 +30,10 @@ pub const ERR_TUN_START_FAILED: &str = "tun_start_failed";
 /// `restart` 在 start 进行中会被拒绝；调用方稍后重试。
 pub const ERR_PRECONDITION_FAILED: &str = "precondition_failed";
 
+/// 以 root 执行一批 `networksetup` 代理命令：App 按 `commands` 数组传来，
+/// helper 侧整批白名单校验后逐条执行（免去逐条 osascript 授权）。
+pub const METHOD_PROXY_EXEC: &str = "proxy_exec";
+
 /// 签名身份：bundle identifier 与 Team ID 都来自 APP 注入的 [`crate::identity`]。
 /// 不要在别处再写字面量——写错一次就是所有 XPC 连接被拒。
 pub use crate::identity::{bundle_identifier, team_id};

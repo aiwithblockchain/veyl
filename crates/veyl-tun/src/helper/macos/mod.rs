@@ -26,6 +26,7 @@ use xpc::xpc_object_t;
 mod conflict;
 mod dns;
 mod dns_forwarder;
+mod proxy_exec;
 
 /// 进程退出时还原系统 DNS。`restart` 走 `exit(75)`，不放回收拾会把 DNS 留指向隧道。
 extern "C" fn restore_dns_at_exit() {
@@ -512,6 +513,41 @@ fn handle_message(
             }
             Err(message) => Err(ProtocolError::new(protocol::ERR_INTERNAL, message)),
         },
+        // 常驻 helper 代跑 networksetup：安装/升级时授权一次，之后连接与断开
+        // 都不再逐条弹 osascript 授权框。整批校验通过才执行，任何一条不合规
+        // 都零执行；写进系统代理的仍是 App 指定的那几组地址/开关。
+        method_name if method_name == protocol::METHOD_PROXY_EXEC => {
+            let raw = unsafe { xpc::dict_get_data(message, "commands") }.unwrap_or_default();
+            let mut run = proxy_exec::run_networksetup;
+            match proxy_exec::run(&raw, &mut run) {
+                Ok(outcome) => {
+                    unsafe { xpc::dict_set_int64(reply, "written", outcome.written as i64) };
+                    match outcome.error {
+                        Some(error) => {
+                            // 只记成功条数与失败命令，不回显服务名或地址。
+                            let verb = error.split(" 失败：").next().unwrap_or("");
+                            supervisor.note(&format!(
+                                "[proxy] proxy_exec 失败：已写入 {} 条，命令 {verb}",
+                                outcome.written
+                            ));
+                            Err(ProtocolError::new(protocol::ERR_INTERNAL, error))
+                        }
+                        None => {
+                            supervisor.note(&format!(
+                                "[proxy] proxy_exec 完成：{} 条",
+                                outcome.written
+                            ));
+                            unsafe { xpc::dict_set_bool(reply, "ok", true) };
+                            Ok(())
+                        }
+                    }
+                }
+                Err(message) => {
+                    supervisor.note(&format!("[proxy] proxy_exec 校验拒绝：{message}"));
+                    Err(ProtocolError::new(protocol::ERR_BAD_REQUEST, message))
+                }
+            }
+        }
         "status" => {
             let status = supervisor.status();
             // 最后一条 presence 租约已断开、宽限期正在走：明确拒绝，告诉 App
