@@ -20,6 +20,9 @@
 
 set -euo pipefail
 
+# 限制并行 rustc：默认 4（约本机性能核数），可用同名环境变量显式覆盖。
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIB_DIR="$ROOT/scripts/packaging/lib"
 
