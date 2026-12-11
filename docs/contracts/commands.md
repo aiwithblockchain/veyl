@@ -2705,7 +2705,7 @@ type AppUpdateSnapshot = {
 - 用户点「稍后」：提示收起、状态保持 `ready`，待安装标记留在磁盘；**下次启动直接安装并重启**，不再询问（设计 §4.3.1）。启动安装前先读 `pending.json`，命中就不走下载。
 - 防无限重启：调用安装之前先把 `attempts` 加一并落盘；重启后版本号等于标记版本 → 删标记与包；否则 `attempts ≥ 1` → 不再自动安装、删标记回正常流程；安装报错或签名校验失败 → 立刻删标记与包，并记下这个失败版本——**自动检查不再重复下载同一版本**，手动检查可以重试。
 - 安装完成后的重启走正常退出流程（撤系统代理、停运行时）→ **在主线程** `restart()`。实现者注意：不要从后台线程调 `AppHandle::restart()`——Tauri 2.x 在非主线程会请求退出并被本应用的 `ExitRequested` 拦截，重启不会发生且调用线程永久挂起（`lifecycle::restart_for_update` 里有完整说明）。退出清理被用户取消或调度失败时，状态必须退回 `ready`，不能停在 `installing`。
-- 端点**编译期定死**：正式构建只连 `https://veyl.dessage.xyz/v1/update/latest`；`dev-channel` feature 的构建连 dev 清单。运行时不接受任何环境变量覆盖，release 里也骗不动。
+- 端点**编译期定死**：正式构建只连 `https://veyl-api.dessage.org/v1/update/latest`；`dev-channel` feature 的构建连 dev 清单。运行时不接受任何环境变量覆盖，release 里也骗不动。
 - 失败码（`app-update-failed.code`）：`CHECK_FAILED` / `DOWNLOAD_FAILED` / `SIGNATURE_INVALID` / `INSTALL_FAILED` / `UPDATE_NOT_READY`。日志不写签名内容、不写私钥。
 - 不注册 AI 工具：升级只由用户看见并显式点击，AI 不在工具集里，也不在对话里承诺代劳。
 
@@ -3019,7 +3019,7 @@ type DefaultProfileResult = {
 
 - **试用到期后停止更新（2.91.0）**：`trial_status.state = "expired"` 时直接返回 `PRECONDITION_FAILED`，`details.reason = "trial_expired"`、`retryable = false`。不联网、不读写种子缓存（不推进 `checked_at`）、不合并节点、不发 `default-profile-updated` / `node-list-changed`；`force = true` 不能绕过。到期清理会删掉种子节点、缓存与密文，所以过期后本命令没有可沿用的缓存；在清理事务提交前的短暂窗口里，旧缓存仍在但不会被刷新。
 
-- 拉取 `https://veyl.dessage.xyz/v1/seed`（**唯一来源**，2026-11-27 起没有 Pages 兜底），**直接拉全文自己算哈希**；先带 `If-None-Match`，304 直接结束。失败时保留缓存或返回 `Offline`。
+- 拉取 `https://veyl-api.dessage.org/v1/seed`（**唯一来源**，2026-11-27 起没有 Pages 兜底），**直接拉全文自己算哈希**；先带 `If-None-Match`，304 直接结束。失败时保留缓存或返回 `Offline`。
 - **同一时刻只允许一个请求在飞**，避免并发写坏缓存（`docs/config-execution.md` §10）。2.101.0 起单类命令并发时**阻塞排队等待**（不返回 `refresh_in_progress`，不丢缓存、不跳过一次请求）；`Busy` 只可能出现在聚合入口，记成 `skipped / in_flight`。
 - 成功且哈希变化 → 原子替换种子节点层：按 `source_key` upsert，删掉新文件里不存在的 seed 节点。
 - **同步失败整体回滚，不推进 hash**：任何一步失败都不写新的 `content_sha256`、不部分应用节点变更；下次刷新仍会重新拉取、重试。哈希只在同步成功后才推进——否则失败一次就会把「内容已是最新」写死。

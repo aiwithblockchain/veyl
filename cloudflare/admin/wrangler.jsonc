@@ -48,10 +48,8 @@
   //   未设置时页面照常显示，只是点「签只读票」回 503。
   // - DO_API_TOKEN（DigitalOcean 只读 token，权限 droplet:read）。DO 账号专供
   //   Veyl，一个 token；用于页面上的「核对云上」。未设置时对账按钮提示未配置。
-  // 自定义域名要求 dessage.xyz 是本账号下的 zone。它目前托管在 GoDaddy 的 DNS 上，
-  // 而 Worker 无法通过外部 CNAME 接入自定义主机名（Cloudflare 按 Host 头在自己的
-  // zone 里路由）。所以先走 workers.dev，由 Access 在该地址上做门禁。
-  // 若将来 dessage.xyz 迁入本账号，改用：
-  //   "routes": [{ "pattern": "admin.dessage.xyz", "zone_name": "dessage.xyz", "custom_domain": true }]
+  // 自定义域名要求该域是本账号下的 zone；主域已在 Cloudflare，可直接挂自定义主机名。
+  // 上线运维页时启用：
+  //   "routes": [{ "pattern": "admin.dessage.org", "zone_name": "dessage.org", "custom_domain": true }]
   "routes": []
 }

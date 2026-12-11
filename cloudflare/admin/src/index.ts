@@ -1,4 +1,4 @@
-// admin.dessage.xyz 的访问门禁：身份完全交给 Cloudflare Access，Worker 只验 Access 下发的 JWT。
+// admin.dessage.org 的访问门禁：身份完全交给 Cloudflare Access，Worker 只验 Access 下发的 JWT。
 // 不认 Cf-Access-Authenticated-User-Email 这类可被客户端伪造的头。
 //
 // 第一屏是体检表，不是仪表盘：同时读 prod 与 dev 的 servers，服务端直出 HTML。

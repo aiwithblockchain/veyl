@@ -104,7 +104,7 @@
 
 ## 12. 运维查看
 
-1. 打开 `admin.dessage.xyz`：Cloudflare Access 登录后看到生产与 dev 的服务器体检表。
+1. 打开 `admin.dessage.org`：Cloudflare Access 登录后看到生产与 dev 的服务器体检表。
 2. 待处理按严重程度排序：云服务商已删 → 失败 → 证书将过期 → 失联 → 无 agent 版本。
 3. 对某台签「只读票」：一小时有效，浏览器用它连 `https://IP:32100/mcp` 调 `get_status`；只能读，不能写。
 4. 浏览器未安装统一根证书时无法直连节点；装根后不再逐台确认。

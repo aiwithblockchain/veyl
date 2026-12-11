@@ -191,8 +191,8 @@
 
 ## 6. App 自动升级
 
-- 端点编译期定死：`PROD_ENDPOINT = https://veyl.dessage.xyz/v1/update/latest`；
-  `DEV_ENDPOINT = https://dev.veyl.dessage.xyz/v1/update/latest`。
+- 端点编译期定死：`PROD_ENDPOINT = https://veyl-api.dessage.org/v1/update/latest`；
+  `DEV_ENDPOINT = https://veyl-dev-api.dessage.org/v1/update/latest`。
   `debug_assertions || feature = "dev-channel"` → dev，否则 prod；不读任何运行时环境变量。
 - 状态：`idle` / `checking` / `downloading` / `ready` / `installing` / `error`。
 - 启动 10 秒后静默检查一次；`checking` / `downloading` / `ready` / `installing` 时不重复发起。
@@ -225,6 +225,7 @@
 - 发布信封由 `scripts/release/sign-runtime-manifest.mjs` 生成：从随包安装清单
   `src-tauri/assets/runtime-manifest.json` 转成升级清单形状再签名（两者字段不同，禁止手工拼
   payload）；签名公钥必须与仓库公钥文件一致，信封超过 5 KB 直接失败。
+- 清单地址是编译期常量，固定指向生产 API 主机，dev 构建也读同一份清单；dev Worker 上的同名路由不参与客户端，只在未来做环境隔离时才会用到。
 - 校验 schema、`generated_at`（30 天内）、`min_app_version`；下载后先比清单 sha256，
   再验平台签名（更新源产物必须由我们重签）。
 - 检查结果可缓存到 `<data>/runtime/manifest-v1.json` + `.sig`（`0600`）；缓存只允许展示，

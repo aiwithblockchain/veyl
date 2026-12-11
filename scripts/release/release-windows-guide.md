@@ -103,7 +103,7 @@ node scripts/release/assemble-update-manifest.mjs --env prod --deploy
 
 - Release 全部资产 `curl -L` 200；
 - 官网中英两页：Windows / macOS 行版本、哈希、链接正确；页面 SHA-256 与 `SHA256SUMS.txt` 中 zip 的值一致；
-- 更新清单端点 `https://veyl.dessage.xyz/v1/update/latest` 返回新版本（用带随机参数的 URL 绕过缓存）；
+- 更新清单端点 `https://veyl-api.dessage.org/v1/update/latest` 返回新版本（用带随机参数的 URL 绕过缓存）；
 - 安装 / 卸载 / 自动升级验证按 docs 下对应的 Windows 验证手册执行（文档已按模块重组）。
 
 ## 注意

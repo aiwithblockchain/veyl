@@ -112,7 +112,7 @@
 
 ## 9. 运维与签名
 
-- `admin.dessage.xyz` 由 Cloudflare Access 保护；Worker 直接读生产与 dev 的 D1，并做 DO 实例对账。
+- `admin.dessage.org` 由 Cloudflare Access 保护；Worker 直接读生产与 dev 的 D1，并做 DO 实例对账。
 - 看板五类待处理：`gone` / `failed` / `cert` / `stale` / `no_version`；证书 7 天内到期告警，30 天内未续只提示，24 小时未联系算失联。
 - 唯一写动作是签发「只读票」：独立 Ed25519 私钥、1 小时有效、只能调 `get_status`，写一条审计。
 - 运维票用独立的 Ed25519 私钥，只在运维 Worker；业务签名密钥与根私钥不在运维 Worker。

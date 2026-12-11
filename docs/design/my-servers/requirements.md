@@ -88,7 +88,7 @@
 
 ## 9. 运维
 
-- 运维页 `admin.dessage.xyz` 由 Cloudflare Access 保护；第一屏同时读生产与 dev 的服务器，服务端直出 HTML。
+- 运维页 `admin.dessage.org` 由 Cloudflare Access 保护；第一屏同时读生产与 dev 的服务器，服务端直出 HTML。
 - 看板列五类待处理：云服务商已删、失败、证书将过期、失联、无 agent 版本；另做 DO 实例对账。
 - 唯一会改状态的动作是「签只读票」：一小时有效，只能调 `get_status`，不能写。
 - 浏览器要直连节点 `https://IP:32100/mcp` 需要先安装统一根证书；运维票与业务签名密钥分开持有。

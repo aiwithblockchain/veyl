@@ -156,7 +156,7 @@ app_data/rules/<version>/
   ],
   "rules": [
     { "ip_is_private": true, "action": "route", "outbound": "direct" },
-    { "domain_suffix": ["veyl.dessage.xyz"], "action": "route", "outbound": "direct" },
+    { "domain_suffix": ["dessage.org"], "action": "route", "outbound": "direct" },
     { "domain": [
         "account.apple.com", "appleid.apple.com", "idmsa.apple.com", "gsa.apple.com", "iforgot.apple.com",
         "amp-account.apps.apple.com", "auth.apps.apple.com", "buy.apps.apple.com",
@@ -168,7 +168,7 @@ app_data/rules/<version>/
 }
 ```
 
-第二条是 App 自己的控制通道（当前控制面 host + `veyl.dessage.xyz` 后缀，覆盖种子源），**永远直连**，见 §3.6。
+第二条是 App 自己的控制通道（控制面与种子源都在主域 `dessage.org` 下，按该后缀直连），**永远直连**，见 §3.6。
 
 第三条是「国内可直连的境外服务」（§3.8）。它**在 `direct` 与 `proxy_all` 下都生成**，出站写 `route-local` 而不是 `direct`：智能模式下 selector 默认 `direct`，全局模式下默认 `proxy`，于是 A↔B 热切（只拨 selector、不重建配置）两个方向都成立。route 与 DNS 用同一份清单生成，DNS 侧同样两条模式都生成。
 
@@ -200,7 +200,7 @@ route-local = proxy
   ],
   "rules": [
     { "ip_is_private": true, "action": "route", "outbound": "direct" },
-    { "domain_suffix": ["veyl.dessage.xyz"], "action": "route", "outbound": "direct" },
+    { "domain_suffix": ["dessage.org"], "action": "route", "outbound": "direct" },
     { "rule_set": ["geosite-openai", "geosite-google"], "action": "route", "outbound": "proxy" }
   ],
   "final": "direct"
@@ -235,7 +235,7 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 - **QUIC 拒绝**（`{"protocol": "quic", "action": "reject"}`）：TUN 模式下所有平台固定插一条，位置在本地层/目标层之后、`final` 之前。只拒「要出海」的 QUIC——命中直连规则的 QUIC 不受影响。原因：YouTube 等客户端只发起 QUIC，而 UDP 经节点没有回包时它们会一直等 QUIC、不回落 TCP（Windows 2026-11-20、Android 2026-12-05 真机均复现「连上了但视频打不开」）。系统代理模式不经过 TUN，没有这条规则。
 
 - **Windows TUN 的 IPv6 拒绝**：`sniff` / `hijack-dns` 之后、plan 规则（`ip_is_private` 起）之前，Windows TUN 固定插一条 `{"ip_version": 6, "action": "reject"}`（`config/builder.rs` 的 `build_routed_multi`）。它不依赖任何分流命中：**进入隧道的** IPv6 目的地一律拒绝；排除表内的 v6 段（`fc00::/7`、`fe80::/10`、`ff00::/8`、`::1/128`、`64:ff9b::/96`、`2002::/16`、节点旁路 `/128` 及用户 `/64` 以内排除）直连物理网卡，属预期直连。macOS 与系统代理模式没有这条规则。
-- **控制通道直连**（`domain_suffix` → `direct`）紧跟内网直连，排在所有分流之前，用户规则也不能覆盖。控制面与种子源由 App 自己管理，**不能交给 App 管理的隧道**：2026-11-22 真机实测，轮换正在使用的节点时节点重启，经隧道发出的 `/credentials` 与 `/v1/servers` 连续 `tls handshake eof`，本机凭据只能等用户断开后才补上，智能诊断也拿不到数据。域名列表由 `control_plane::env::control_domain_suffixes()` 给出（当前控制面 host + `veyl.dessage.xyz`）；探测用的临时运行时传空列表，不生成这条规则。
+- **控制通道直连**（`domain_suffix` → `direct`）紧跟内网直连，排在所有分流之前，用户规则也不能覆盖。控制面与种子源由 App 自己管理，**不能交给 App 管理的隧道**：2026-11-22 真机实测，轮换正在使用的节点时节点重启，经隧道发出的 `/credentials` 与 `/v1/servers` 连续 `tls handshake eof`，本机凭据只能等用户断开后才补上，智能诊断也拿不到数据。域名列表由 `control_plane::env::control_domain_suffixes()` 给出（控制面 host 不在主域下时单独加入，否则由 `dessage.org` 后缀覆盖）；探测用的临时运行时传空列表，不生成这条规则。
 - **国内可直连的境外服务**（仅 `region = cn` 且 `mode` 为 `direct` / `proxy_all`）：一条 `domain` → `route-local`；两种模式共用同一份配置，热切只拨 selector，所以规则必须两边都生成。同一份清单也生成 `dns.rules` 的 `dns-local-1`；不看规则集是否降级。见 §3.8。
 - 自定义规则在预置规则**之前**，用户覆盖优先。
 - 顺序错是**静默失效**，B3-03 会用脚本断言索引严格递增。

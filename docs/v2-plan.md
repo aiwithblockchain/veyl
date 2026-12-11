@@ -48,7 +48,7 @@ V1 的目标是「能用、能卖」：自建服务器、按天计费、AI 能�
 
 ### 我们需要做的
 
-1. **接入 `tauri-plugin-updater`**：`tauri.conf.json` 增加 `plugins.updater`，`endpoints` 指向控制面的新路由（建议 `https://veyl.dessage.xyz/v1/update/latest`），`pubkey` 写入公钥。
+1. **接入 `tauri-plugin-updater`**：`tauri.conf.json` 增加 `plugins.updater`，`endpoints` 指向控制面的新路由（建议 `https://veyl-api.dessage.org/v1/update/latest`），`pubkey` 写入公钥。
 2. **控制面新增 `/v1/update/latest`**：按 Tauri updater 约定的 JSON 返回当前版本、发布日期、各平台的下载地址与 `.sig`；数据来源可以是 GitHub Releases API 的缓存，也可以是部署时写入的常量。
 3. **签名密钥**：私钥只放本机 keychain 与 CI secret（见 `docs/design/platform-runtime/design.md`「构建与发布」），**永不入库**；公钥写进配置。
 4. **客户端行为**：启动后静默检查一次；设置页提供「检查更新」；下载完成不强制重启，正在连接或正在建机时只提示、不打断。
