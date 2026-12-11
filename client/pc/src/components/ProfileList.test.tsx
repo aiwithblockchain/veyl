@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Profile } from "../api";
 import { ProfileList, syncLabel } from "./ProfileList";
@@ -242,5 +242,99 @@ describe("配置列表", () => {
     renderList({ onOpenSettings });
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     expect(onOpenSettings).toHaveBeenCalled();
+  });
+
+  // jsdom 没有排版：行的位置和浮层高度都得喂进去，才量得出浮层贴在哪。
+  describe("浮层贴在行上，不占行位置", () => {
+    const ROW_WIDTH = 208;
+    const LAYER_HEIGHT = 110;
+    let row: { top: number; bottom: number };
+
+    beforeEach(() => {
+      row = { top: 100, bottom: 140 };
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+        function (this: Element) {
+          return {
+            top: row.top,
+            bottom: row.bottom,
+            left: 16,
+            right: 16 + ROW_WIDTH,
+            width: ROW_WIDTH,
+            height: row.bottom - row.top,
+            x: 16,
+            y: row.top,
+            toJSON: () => ({}),
+          } as DOMRect;
+        },
+      );
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(
+        LAYER_HEIGHT,
+      );
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function renderTwo() {
+      renderList({
+        profiles: [
+          profile({ id: "p1", name: "配置一" }),
+          profile({ id: "p2", name: "配置二" }),
+        ],
+        activeId: "p1",
+      });
+    }
+
+    function openMenu() {
+      renderTwo();
+      fireEvent.click(screen.getByRole("button", { name: "更多操作 配置一" }));
+      return screen.getByRole("menu");
+    }
+
+    function openConfirm() {
+      openMenu();
+      fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
+      return screen.getByRole("group", { name: "确认删除 配置一" });
+    }
+
+    it("更多菜单贴着行的下方，宽度与行对齐", () => {
+      const menu = openMenu();
+      expect(menu.style.top).toBe("144px");
+      expect(menu.style.left).toBe("16px");
+      expect(menu.style.width).toBe("208px");
+    });
+
+    it("下方放不下就翻到行的上方", () => {
+      row = { top: 700, bottom: 740 };
+      const menu = openMenu();
+      expect(menu.style.top).toBe("586px");
+    });
+
+    it("列表一滚就收起，不留一个停在别行上的浮层", () => {
+      openMenu();
+      fireEvent.scroll(window);
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("删除确认同样浮在行下方，不把后面的行推下去", () => {
+      const confirm = openConfirm();
+      expect(confirm.style.top).toBe("144px");
+      expect(confirm.style.left).toBe("16px");
+      expect(confirm.style.width).toBe("208px");
+    });
+
+    it("两个浮层共用一个位置：开别行的菜单就收起确认", () => {
+      openConfirm();
+      fireEvent.click(screen.getByRole("button", { name: "更多操作 配置二" }));
+      expect(screen.queryByRole("group", { name: "确认删除 配置一" })).toBeNull();
+      expect(screen.getByRole("menu")).toBeTruthy();
+    });
+
+    it("点浮层外收起删除确认", () => {
+      openConfirm();
+      fireEvent.mouseDown(document.body);
+      expect(screen.queryByRole("group", { name: "确认删除 配置一" })).toBeNull();
+    });
   });
 });

@@ -1,6 +1,14 @@
 /** @vitest-environment jsdom */
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentBridge, MyServer, MyServerState } from "../agent/bridge";
 import { setLanguage } from "../i18n";
@@ -833,6 +841,115 @@ describe("服务器详情", () => {
   });
 });
 
+describe("销毁确认弹窗", () => {
+  /** 只想换掉销毁命令的用例：其余 props 与 renderDetail 一致。 */
+  function renderWithDestroy(destroyImpl: () => Promise<MyServer>) {
+    const destroy = vi.fn(destroyImpl);
+    render(
+      <MyServerDetail
+        bridge={{ myServerDestroy: destroy } as unknown as AgentBridge}
+        server={server()}
+        regionLabel="新加坡 1"
+        onCreateAnother={() => {}}
+        onChanged={() => {}}
+        onCredentialsRefreshed={() => {}}
+        onRebuilt={() => {}}
+        onGone={() => {}}
+        onForget={async () => {}}
+      />,
+    );
+    return { destroy };
+  }
+
+  it("点「销毁」开弹窗：面板上不再就地铺确认，默认焦点在「取消」", () => {
+    const { destroy } = renderDetail();
+
+    fireEvent.click(screen.getByRole("button", { name: "销毁" }));
+
+    const dialog = screen.getByRole("alertdialog");
+    // 确认是弹层，不是详情页里就地铺开的一块。
+    expect(dialog.classList.contains("modal--confirm")).toBe(true);
+    expect(
+      within(dialog).getByRole("heading", { name: "销毁这台服务器？" }),
+    ).toBeTruthy();
+    expect(dialog.textContent).toContain("销毁后不再产生新费用");
+    // 不可逆：默认停在安全的那一侧。
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "取消" }),
+    );
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("遮罩与 Esc 都能取消，关闭后焦点回到入口", () => {
+    const { destroy } = renderDetail();
+    const trigger = screen.getByRole("button", { name: "销毁" });
+    trigger.focus();
+
+    fireEvent.click(trigger);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    fireEvent.mouseDown(document.querySelector(".modal-backdrop") as Element);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("请求在途：三个关法都失效，取消与关闭一并禁用", async () => {
+    let finish: (value: MyServer) => void = () => {};
+    const pending = new Promise<MyServer>((resolve) => {
+      finish = resolve;
+    });
+    renderWithDestroy(() => pending);
+
+    fireEvent.click(screen.getByRole("button", { name: "销毁" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认销毁" }));
+
+    const dialog = screen.getByRole("alertdialog");
+    const busy = within(dialog).getByRole("button", { name: "正在销毁…" });
+    expect((busy as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      (within(dialog).getByRole("button", { name: "取消" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (within(dialog).getByRole("button", { name: "关闭" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.mouseDown(document.querySelector(".modal-backdrop") as Element);
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+
+    await act(async () => {
+      finish(server({ state: "destroyed" }));
+    });
+  });
+
+  it("销毁失败：原因留在弹窗里，面板上不再重复一遍", async () => {
+    renderWithDestroy(async () => {
+      throw { code: "NETWORK", message: "连不上。", retryable: true };
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "销毁" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "确认销毁" }));
+    });
+
+    const dialog = screen.getByRole("alertdialog");
+    const alert = within(dialog).getByRole("alert");
+    expect(alert.textContent).toContain("没连上服务器");
+    expect(alert.textContent).toContain("没有改动这台服务器");
+    expect(document.querySelectorAll(".myservers__error")).toHaveLength(0);
+
+    // 取消之后原因回到面板上，不至于丢。
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByText(/没连上服务器/)).toBeTruthy();
+  });
+});
+
 describe("服务器重命名", () => {
   function harness(
     opts: {
@@ -1043,6 +1160,27 @@ describe("停机删除的墓碑", () => {
     expect(screen.queryByRole("group", { name: "建机进度" })).toBeNull();
   });
 
+  it("删除确认是它自己的弹窗，不和销毁那份串台", () => {
+    renderTombstone();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "删除这台服务器？" }),
+    ).toBeTruthy();
+    expect(dialog.textContent).toContain("删除后这台机器和它的节点都不再显示");
+    // 两条确认各说各的，墓碑这边不能冒出销毁的话。
+    expect(dialog.textContent).not.toContain("销毁后不再产生新费用");
+    // 不可逆：默认停在安全的那一侧。
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "取消" }),
+    );
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
   it("二次确认后带上 server_id 与 local_node_id 去删节点", async () => {
     const { onForget } = renderTombstone();
 
@@ -1073,11 +1211,20 @@ describe("停机删除的墓碑", () => {
 
     const alert = await screen.findByText(/没连上服务器/);
     expect(alert.textContent).toContain("没有改动这台服务器");
+    // 原因落在弹窗里，面板上不再重复一遍。
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.contains(alert)).toBe(true);
+    expect(document.querySelectorAll(".myservers__error")).toHaveLength(0);
     // 墓碑没被乐观移除：说明句还在，确认入口还能再点。
     expect(
       screen.getByText("这台机器因余额不足已停机销毁，节点不能再连接。删除后不再显示。"),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "确认删除" })).toBeTruthy();
+
+    // 取消之后原因回到面板上，不至于丢。
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByText(/没连上服务器/)).toBeTruthy();
   });
 });
 
@@ -1264,6 +1411,9 @@ describe("更换连接密码", () => {
     };
   }
 
+  /** 三处确认（销毁 / 更换密码 / 墓碑删除）现在都是弹窗，`role="alertdialog"` 是唯一标识。 */
+  const confirmDialog = () => screen.queryByRole("alertdialog");
+
   it("只在 healthy / active 且节点就绪时出现", () => {
     for (const state of ["healthy", "active"] as MyServerState[]) {
       renderRotate({ state });
@@ -1302,29 +1452,27 @@ describe("更换连接密码", () => {
     expect(screen.queryByRole("button", { name: "更换连接密码" })).toBeNull();
   });
 
-  it("点一次进就地确认，取消不调用", () => {
+  it("点一次开确认弹窗，取消不调用", () => {
     const { rotate } = renderRotate();
 
     fireEvent.click(screen.getByRole("button", { name: "更换连接密码" }));
-    expect(document.querySelector(".myservers__confirm")?.textContent).toContain(
-      "更换后旧的端口和密码立刻失效",
-    );
+    expect(confirmDialog()?.textContent).toContain("更换后旧的端口和密码立刻失效");
     // 确认按钮用独立文案，不和入口同名。
     expect(screen.getByRole("button", { name: "确认更换" })).toBeTruthy();
     expect(rotate).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
-    expect(document.querySelector(".myservers__confirm")).toBeNull();
+    expect(confirmDialog()).toBeNull();
     expect(rotate).not.toHaveBeenCalled();
   });
 
   it("入口消失（状态变了）时收回确认态", () => {
     const { rerender } = renderRotate();
     fireEvent.click(screen.getByRole("button", { name: "更换连接密码" }));
-    expect(document.querySelector(".myservers__confirm")).not.toBeNull();
+    expect(confirmDialog()).not.toBeNull();
 
     rerender({ state: "error" });
-    expect(document.querySelector(".myservers__confirm")).toBeNull();
+    expect(confirmDialog()).toBeNull();
     expect(screen.queryByRole("button", { name: "更换连接密码" })).toBeNull();
   });
 
@@ -1333,7 +1481,7 @@ describe("更换连接密码", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "更换连接密码" }));
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(document.querySelector(".myservers__confirm")).toBeNull();
+    expect(confirmDialog()).toBeNull();
     expect(rotate).not.toHaveBeenCalled();
   });
 
@@ -1342,37 +1490,37 @@ describe("更换连接密码", () => {
     renderRotate();
 
     fireEvent.click(screen.getByRole("button", { name: "更换连接密码" }));
+    expect(confirmDialog()).not.toBeNull();
     act(() => {
       vi.advanceTimersByTime(8_000);
     });
-    expect(document.querySelector(".myservers__confirm")).toBeNull();
+    expect(confirmDialog()).toBeNull();
   });
 
-  it("确认内交互重新计时，块外交互不算", () => {
+  it("弹窗内交互重新计时，弹窗外不算", () => {
     vi.useFakeTimers();
     renderRotate();
     fireEvent.click(screen.getByRole("button", { name: "更换连接密码" }));
-    const block = () => document.querySelector(".myservers__confirm");
-    expect(block()).not.toBeNull();
+    expect(confirmDialog()).not.toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(7_000);
     });
-    // 块内敲一下键：重新计时。
-    fireEvent.keyDown(block() as Element, { key: "a" });
+    // 弹窗内敲一下键：重新计时。
+    fireEvent.keyDown(confirmDialog() as Element, { key: "a" });
     act(() => {
       vi.advanceTimersByTime(7_000);
     });
-    expect(block()).not.toBeNull();
+    expect(confirmDialog()).not.toBeNull();
 
     // 距最后一次交互已 9 秒：收回。
     act(() => {
       vi.advanceTimersByTime(2_000);
     });
-    expect(block()).toBeNull();
+    expect(confirmDialog()).toBeNull();
   });
 
-  it("块外的点击与按键不续时", () => {
+  it("弹窗外的点击与按键不续时", () => {
     vi.useFakeTimers();
     renderRotate();
     fireEvent.click(screen.getByRole("button", { name: "更换连接密码" }));
@@ -1385,7 +1533,7 @@ describe("更换连接密码", () => {
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
-    expect(document.querySelector(".myservers__confirm")).toBeNull();
+    expect(confirmDialog()).toBeNull();
   });
 
   it("确认后调用一次，显示成功文案并刷新详情", async () => {
@@ -1401,7 +1549,7 @@ describe("更换连接密码", () => {
     expect(document.body.textContent).toContain(
       "已更换。手机上的配置要重新导入一次。",
     );
-    expect(document.querySelector(".myservers__confirm")).toBeNull();
+    expect(confirmDialog()).toBeNull();
   });
 
   it("成功但本机没刷新：显示另一句，不说「已更换」", async () => {
@@ -1439,7 +1587,7 @@ describe("更换连接密码", () => {
     const facts = document.querySelector(".myservers__facts")?.textContent ?? "";
     expect(facts).toContain("新加坡 1");
     expect(facts).toContain("每天 $0.20");
-    expect(document.querySelector(".myservers__confirm")).toBeNull();
+    expect(confirmDialog()).toBeNull();
   });
 
   it("超时失败：30 秒后刷新一次凭据，走凭据刷新回调而不是只刷列表", async () => {
@@ -1523,9 +1671,9 @@ describe("更换连接密码", () => {
       (screen.getByRole("button", { name: "取消" }) as HTMLButtonElement).disabled,
     ).toBe(true);
 
-    // 在途时 Esc 不能撤掉确认块（取消按钮已禁用）。
+    // 在途时 Esc 不能撤掉弹窗（取消按钮已禁用）。
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(document.querySelector(".myservers__confirm")).not.toBeNull();
+    expect(confirmDialog()).not.toBeNull();
 
     await act(async () => {
       finish();
@@ -1533,7 +1681,7 @@ describe("更换连接密码", () => {
     expect(document.body.textContent).toContain(
       "已更换。手机上的配置要重新导入一次。",
     );
-    // 确认块卸载后焦点回到入口。
+    // 弹窗卸载后焦点回到入口。
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "更换连接密码" }),
     );

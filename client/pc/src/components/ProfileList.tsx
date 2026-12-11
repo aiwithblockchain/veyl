@@ -1,5 +1,7 @@
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -90,6 +92,12 @@ export function duplicatedNames(profiles: Profile[]): Set<string> {
   );
 }
 
+/** 浮层：贴行的间距，以及离窗口边缘至少留出的距离。 */
+const LAYER_GAP = 4;
+const LAYER_EDGE = 8;
+
+type LayerSpot = { top: number; left: number; width: number };
+
 type Props = {
   profiles: Profile[];
   activeId: string | null;
@@ -123,9 +131,40 @@ export function ProfileList({
   const skipSave = useRef(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [layerAt, setLayerAt] = useState<LayerSpot | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
   const duplicated = duplicatedNames(profiles);
+  // 「更多」菜单与删除确认都是浮层，且不会同时开，共用一套坐标。
+  const layerOpen = menuFor !== null || confirmingId !== null;
+
+  // 浮层不占行的位置，也不被列表的滚动裁掉。按窗口坐标贴到行下方，
+  // 下面放不下就翻到行的上方。
+  const placeLayer = useCallback(() => {
+    const row = menuWrapRef.current?.querySelector<HTMLElement>(".profile-row");
+    const layer = layerRef.current;
+    if (!row || !layer) return;
+    const rect = row.getBoundingClientRect();
+    const height = layer.offsetHeight;
+    const below = rect.bottom + LAYER_GAP;
+    setLayerAt({
+      top:
+        below + height > window.innerHeight - LAYER_EDGE
+          ? Math.max(LAYER_EDGE, rect.top - LAYER_GAP - height)
+          : below,
+      left: rect.left,
+      width: rect.width,
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!layerOpen) {
+      setLayerAt(null);
+      return;
+    }
+    placeLayer();
+  }, [layerOpen, menuFor, confirmingId, placeLayer]);
 
   const refreshProfile = async (profile: Profile) => {
     if (refreshingId) return;
@@ -137,16 +176,20 @@ export function ProfileList({
     }
   };
 
-  // 点菜单外或按 Esc 收起「更多」菜单。
+  // 点浮层外或按 Esc 收起「更多」菜单与删除确认。
   useEffect(() => {
-    if (!menuFor) return;
+    if (!menuFor && !confirmingId) return;
     const onPointerDown = (event: MouseEvent) => {
       if (!menuWrapRef.current?.contains(event.target as Node)) {
         setMenuFor(null);
+        setConfirmingId(null);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenuFor(null);
+      if (event.key === "Escape") {
+        setMenuFor(null);
+        setConfirmingId(null);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -154,7 +197,22 @@ export function ProfileList({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [menuFor]);
+  }, [menuFor, confirmingId]);
+
+  // 浮层按窗口坐标定位，列表一滚或窗口一变大小就会脱离那一行，索性都收起。
+  useEffect(() => {
+    if (!layerOpen) return;
+    const onViewportChange = () => {
+      setMenuFor(null);
+      setConfirmingId(null);
+    };
+    window.addEventListener("scroll", onViewportChange, true);
+    window.addEventListener("resize", onViewportChange);
+    return () => {
+      window.removeEventListener("scroll", onViewportChange, true);
+      window.removeEventListener("resize", onViewportChange);
+    };
+  }, [layerOpen]);
 
   const startEditing = (profile: Profile) => {
     skipSave.current = false;
@@ -179,6 +237,10 @@ export function ProfileList({
     onRename(profile.id, name);
   };
 
+  const layerStyle = layerAt
+    ? { top: layerAt.top, left: layerAt.left, width: layerAt.width }
+    : undefined;
+
   return (
     <aside className="rail">
       <div className="rail__head">
@@ -201,7 +263,11 @@ export function ProfileList({
           {profiles.map((profile) => (
             <div
               key={profile.id}
-              ref={menuFor === profile.id ? menuWrapRef : undefined}
+              ref={
+                menuFor === profile.id || confirmingId === profile.id
+                  ? menuWrapRef
+                  : undefined
+              }
             >
               <div
                 className="profile-row"
@@ -277,11 +343,13 @@ export function ProfileList({
                         title="更多操作"
                         aria-haspopup="menu"
                         aria-expanded={menuFor === profile.id}
-                        onClick={() =>
+                        onClick={() => {
+                          // 两个浮层共用一个位置，不会同时开。
+                          setConfirmingId(null);
                           setMenuFor(
                             menuFor === profile.id ? null : profile.id,
-                          )
-                        }
+                          );
+                        }}
                       >
                         <IconMore />
                       </button>
@@ -303,9 +371,11 @@ export function ProfileList({
 
               {menuFor === profile.id ? (
                 <div
+                  ref={layerRef}
                   className="profile-row__menu"
                   role="menu"
                   aria-label={`${profile.name} 的操作`}
+                  style={layerStyle}
                   onClick={(event) => event.stopPropagation()}
                 >
                   <button
@@ -349,9 +419,11 @@ export function ProfileList({
 
               {confirmingId === profile.id ? (
                 <div
+                  ref={layerRef}
                   className="profile-row__confirm"
                   role="group"
                   aria-label={`确认删除 ${profile.name}`}
+                  style={layerStyle}
                 >
                   <span className="profile-row__confirm-text">
                     删除后本机副本与已保存的链接都会消失。

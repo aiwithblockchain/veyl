@@ -1185,6 +1185,7 @@ export const zh = {
   "detail.name.spaces": "名字不能只有空格。",
   "detail.name.tooLong": "名字最多 24 个字符。",
   "detail.delete.body": "删除后这台机器和它的节点都不再显示，也不能恢复。",
+  "detail.deleteTitle": "删除这台服务器？",
   "detail.deleting": "正在删除…",
   "detail.confirmDelete": "确认删除",
   "detail.delete": "删除",
@@ -1214,6 +1215,7 @@ export const zh = {
   "detail.settleFailed": "服务器没开通，本次没有扣费。",
   "detail.topUp": "去充值",
   "detail.destroying": "正在销毁…",
+  "detail.destroyTitle": "销毁这台服务器？",
   "detail.destroyConfirm":
     "销毁后不再产生新费用。未用完的整天退回余额，当天已扣不退。配置里会少一个节点。",
   "detail.confirmDestroy": "确认销毁",
