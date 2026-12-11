@@ -592,7 +592,6 @@ pub fn spawn_tun_data_plane_loop(tun: Arc<TunSession>) {
     tauri::async_runtime::spawn(async move {
         let mut identity: Option<String> = None;
         let mut schedule = ProbeSchedule::new(Instant::now());
-        let mut last_emit: Option<Instant> = None;
         loop {
             // 与托盘轮询同频；`tun.status()` 自带 5s 缓存，这一跳很便宜。
             tokio::time::sleep(TRAY_RECHECK_INTERVAL).await;
@@ -604,7 +603,6 @@ pub fn spawn_tun_data_plane_loop(tun: Arc<TunSession>) {
                 identity = current;
                 tun.begin_data_plane();
                 schedule.reset(Instant::now());
-                last_emit = None;
                 if identity.is_none() {
                     continue;
                 }
@@ -618,8 +616,8 @@ pub fn spawn_tun_data_plane_loop(tun: Arc<TunSession>) {
             // 去抖在 session 里：单次失败不改值，连续两次才置 false。
             tun.record_data_plane(ok);
             // 先按原节拍发健康事件，节点归因不拖慢界面。
+            let emitted_at = Instant::now();
             emit_tun_health(&tun);
-            last_emit = Some(Instant::now());
             // 数据面已判定失败时，在同一个 10 秒节拍里额外测一次当前节点。
             // 结论只存会话状态（三态），本批不推导、不切节点、不上界面。
             if tun.should_probe_node() {
@@ -627,10 +625,12 @@ pub fn spawn_tun_data_plane_loop(tun: Arc<TunSession>) {
                 // 探测最长 6 秒，期间可能热切节点；`record_node_reachability_for`
                 // 按 node id 丢弃迟到结论，快照保持热切时清好的 null，
                 // 最迟下一拍（≤10s）由新节点探测覆盖。
+                // 探测最长 6 秒，因此这里比较的是本次 10 秒节拍的发事件时刻。
                 let changed = record_probe_outcome(&tun, outcome);
-                if should_reemit_health(changed, last_emit, Instant::now()) {
+                // 补发后不再刷新时刻：下一次读取只发生在下一个节拍，
+                // 提前写入不会被读到。
+                if should_reemit_health(changed, Some(emitted_at), Instant::now()) {
                     emit_tun_health(&tun);
-                    last_emit = Some(Instant::now());
                 }
             }
         }
