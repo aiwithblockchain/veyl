@@ -225,6 +225,7 @@ impl ProbeBatchState {
 
     /// 测试用：直接放一条缓存结果，模拟「这个节点之前测过」。
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn seed_cache_for_test(&self, node_id: &str, result: Value) {
         self.cache.lock().insert(node_id.to_string(), result);
     }

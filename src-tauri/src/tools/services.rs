@@ -4349,6 +4349,7 @@ impl WiredServices {
 
     /// 测试夹具专用：假运行时是 shell 脚本，不可能带上代码签名。
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn allow_unsigned_runtime(&mut self) {
         self.installer.allow_unsigned_runtime();
     }
@@ -10195,6 +10196,7 @@ impl WiredServices {
 
     /// 同步测试入口；生产异步路径用 [`restore_system_proxy_blocking`](Self::restore_system_proxy_blocking)。
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn restore_system_proxy(&self) -> anyhow::Result<()> {
         restore_system_proxy_with(&self.proxy, Prompt::Ask, ProxyRoute::Direct)
     }

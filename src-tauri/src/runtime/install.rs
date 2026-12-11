@@ -141,6 +141,7 @@ impl Installer {
 
     /// 测试夹具专用：允许未签名的假运行时通过校验。
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn allow_unsigned_runtime(&mut self) {
         self.skip_signature_check = true;
     }

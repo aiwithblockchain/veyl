@@ -26,7 +26,7 @@ pub enum HelperExecError {
 ///
 /// 超时按「整批可能都写了」保守上报，让调用方保留备份并走还原，而不是
 /// 当成首次写入失败把备份作废。
-pub fn helper_batch_executor<F>(mut call: F) -> impl FnMut(&[Vec<String>]) -> macos_wire::BatchReply
+pub(crate) fn helper_batch_executor<F>(mut call: F) -> impl FnMut(&[Vec<String>]) -> macos_wire::BatchReply
 where
     F: FnMut(&[u8]) -> Result<u32, HelperExecError>,
 {

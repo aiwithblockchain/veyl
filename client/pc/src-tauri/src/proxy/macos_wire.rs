@@ -66,7 +66,7 @@ pub struct MacPayload {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Http,
     Https,
     Socks,

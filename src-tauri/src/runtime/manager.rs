@@ -3189,6 +3189,7 @@ mod tests {
     }
 
     /// 等到一条 `node_latency_ms == want` 的 health 事件。
+    #[cfg_attr(not(unix), allow(dead_code))]
     async fn wait_for_latency(events: &mut broadcast::Receiver<RuntimeEvent>, want: u64) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {

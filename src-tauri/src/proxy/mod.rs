@@ -1222,6 +1222,7 @@ mod tests {
         ProxyController::with_backend(Box::new(backup::MemoryBackupStore::new()), fake)
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn temp_dir(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("veyl-proxy-{tag}-{:016x}", rand::random::<u64>()))
     }

@@ -583,6 +583,7 @@ pub fn server_failure(server_id: &str) -> Option<MyServerFailure> {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn remember_failure_for_test(server_id: &str, failure: MyServerFailure) {
     let mut failures = server_failures();
     failures
@@ -592,6 +593,7 @@ pub(crate) fn remember_failure_for_test(server_id: &str, failure: MyServerFailur
 
 /// 测试用：走和真实响应相同的记录路径（含事件）。
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn remember_order_for_test(order: MyServerOrder) {
     let previous = remembered_order(&order.order_id).map(|order| order.state);
     remember_order(&order);

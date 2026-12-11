@@ -16,7 +16,9 @@ pub mod guard_launch;
 #[cfg(windows)]
 pub mod guard_launch_win;
 pub mod lease;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub mod macos;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub mod macos_wire;
 pub mod recovery;
 #[cfg(windows)]
@@ -143,6 +145,7 @@ pub struct ProxyFailure {
 }
 
 impl ProxyFailure {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn new(reason: &'static str, message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
