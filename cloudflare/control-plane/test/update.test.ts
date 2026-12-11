@@ -240,7 +240,7 @@ describe("/v1/update/download/:asset", () => {
   it("清单 URL 里百分号转义的资产名按解码后匹配", async () => {
     const custom = structuredClone(prodManifest) as UpdateManifest;
     custom.platforms["darwin-aarch64"].url =
-      `https://veyl.dessage.xyz/v1/update/download/Veyl%5F${prodManifest.version}_aarch64.app.tar.gz`;
+      `https://veyl-api.dessage.org/v1/update/download/Veyl%5F${prodManifest.version}_aarch64.app.tar.gz`;
 
     const res = await serveDownload(
       custom,

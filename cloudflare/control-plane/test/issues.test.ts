@@ -236,7 +236,7 @@ async function setup(
       ENVIRONMENT: "test",
       DB: db as unknown as D1Database,
       TOKEN_SIGNING_JWK: jwk,
-      PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
+      PUBLIC_SITE_URL: "https://veyl.dessage.org",
     },
     token,
   };

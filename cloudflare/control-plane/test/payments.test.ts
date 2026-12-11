@@ -74,7 +74,7 @@ async function makeEnv(db: FakeD1, environment = "dev") {
     APP_PAYMENT_RETURN_URL: "https://control.example.com/payment/return",
     PUBLIC_SITE_URL:
       environment === "production"
-        ? "https://veyl.dessage.xyz"
+        ? "https://veyl.dessage.org"
         : "https://veyl-edge-dev.pages.dev",
     token,
   };
@@ -624,7 +624,7 @@ describe("充值", () => {
     const res = await handleTopups(topupRequest(env, 1200), env as never);
     expect(res?.status).toBe(200);
     expect(upstream.checkoutForm?.get("branding_settings[logo][url]")).toBe(
-      "https://veyl.dessage.xyz/logo.png",
+      "https://veyl.dessage.org/logo.png",
     );
   });
 
@@ -1424,7 +1424,7 @@ describe("买机扣余额", () => {
 describe("支付回跳页 /payment/return", () => {
   const env = {
     ENVIRONMENT: "dev",
-    PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
+    PUBLIC_SITE_URL: "https://veyl.dessage.org",
     STRIPE_SECRET_KEY: "sk_test_return",
   } as unknown as Env;
 
@@ -1462,7 +1462,7 @@ describe("支付回跳页 /payment/return", () => {
     expect(html).toContain(
       "Return to the Veyl app to view your service credits. You can close this page.",
     );
-    expect(html).toContain('href="https://veyl.dessage.xyz"');
+    expect(html).toContain('href="https://veyl.dessage.org"');
     expect(html).toContain("Learn about Veyl");
     expect(html).toContain('name="robots" content="noindex"');
     expect(html).toContain('stroke="#1B7A4E"');
@@ -1581,7 +1581,7 @@ describe("支付回跳页 /payment/return", () => {
     expect(html).not.toContain("Payment complete");
     expect(html).not.toContain('stroke="#1B7A4E"');
     expect(html).not.toContain("cs_test_123");
-    expect(html).toContain('href="https://veyl.dessage.xyz"');
+    expect(html).toContain('href="https://veyl.dessage.org"');
     expect(html).not.toContain("支付");
   });
 
@@ -1598,7 +1598,7 @@ describe("支付回跳页 /payment/return", () => {
     );
     expect(html).not.toContain("Payment complete");
     expect(html).not.toContain('stroke="#1B7A4E"');
-    expect(html).toContain('href="https://veyl.dessage.xyz"');
+    expect(html).toContain('href="https://veyl.dessage.org"');
     expect(html).not.toContain("支付");
   });
 });
@@ -1860,7 +1860,7 @@ describe("Stripe 单账户配置（stripe-migration.md §3）", () => {
   it("回跳页用唯一 key 查询会话状态", async () => {
     const env = {
       ENVIRONMENT: "dev",
-      PUBLIC_SITE_URL: "https://veyl.dessage.xyz",
+      PUBLIC_SITE_URL: "https://veyl.dessage.org",
       STRIPE_SECRET_KEY: "sk_test_wallet",
     } as unknown as Env;
     const calls: Array<string | null> = [];

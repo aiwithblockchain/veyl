@@ -45,7 +45,7 @@ describe("download", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await download(
-      new Request("https://veyl.dessage.xyz/dl/veyl/v1.1.2/Veyl-1.1.2.dmg"),
+      new Request("https://veyl-api.dessage.org/dl/veyl/v1.1.2/Veyl-1.1.2.dmg"),
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -65,7 +65,7 @@ describe("download", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await download(
-      new Request("https://veyl.dessage.xyz/dl/veyl/v1.1.2/Veyl-1.1.2.dmg", {
+      new Request("https://veyl-api.dessage.org/dl/veyl/v1.1.2/Veyl-1.1.2.dmg", {
         headers: { range: "bytes=0-2" },
       }),
     );
@@ -82,10 +82,10 @@ describe("download", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const post = await download(
-      new Request("https://veyl.dessage.xyz/dl/veyl/v1.1.2/Veyl-1.1.2.dmg", { method: "POST" }),
+      new Request("https://veyl-api.dessage.org/dl/veyl/v1.1.2/Veyl-1.1.2.dmg", { method: "POST" }),
     );
     const invalid = await download(
-      new Request("https://veyl.dessage.xyz/dl/other/v1.1.2/Veyl-1.1.2.dmg"),
+      new Request("https://veyl-api.dessage.org/dl/other/v1.1.2/Veyl-1.1.2.dmg"),
     );
 
     expect(post.status).toBe(405);
@@ -108,7 +108,7 @@ describe("download", () => {
     );
 
     const res = await download(
-      new Request("https://veyl.dessage.xyz/dl/veyl/v1.1.2/Veyl-1.1.2.dmg", {
+      new Request("https://veyl-api.dessage.org/dl/veyl/v1.1.2/Veyl-1.1.2.dmg", {
         headers: { range: "bytes=999-1000" },
       }),
     );
@@ -128,7 +128,7 @@ describe("download", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await download(
-      new Request("https://veyl.dessage.xyz/dl/veyl/v1.1.2/Veyl-1.1.2.dmg", {
+      new Request("https://veyl-api.dessage.org/dl/veyl/v1.1.2/Veyl-1.1.2.dmg", {
         headers: { "if-none-match": '"etag-1"' },
       }),
     );
@@ -142,7 +142,7 @@ describe("download", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("boom"))));
 
     const res = await download(
-      new Request("https://veyl.dessage.xyz/dl/veyl/v1.1.2/Veyl-1.1.2.dmg"),
+      new Request("https://veyl-api.dessage.org/dl/veyl/v1.1.2/Veyl-1.1.2.dmg"),
     );
 
     expect(res.status).toBe(502);
@@ -153,7 +153,7 @@ describe("download", () => {
     vi.stubGlobal("fetch", vi.fn(async () => asset("missing", 404)));
 
     const res = await download(
-      new Request("https://veyl.dessage.xyz/dl/veyl/v1.1.2/Veyl-1.1.2.dmg"),
+      new Request("https://veyl-api.dessage.org/dl/veyl/v1.1.2/Veyl-1.1.2.dmg"),
     );
 
     expect(res.status).toBe(404);
