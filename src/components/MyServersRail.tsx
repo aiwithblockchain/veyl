@@ -276,24 +276,26 @@ export function MyServersRail({
     ) : null;
 
   /**
-   * 底部「在其它设备上使用」：停靠左栏与抽屉共用同一条，只是点击后的收尾不同。
-   * 抽成函数是为了不让两处各写一遍按钮与同一套门禁条件。
+   * 底部「在其它设备上使用」：footer 贴左栏左右与底边，停靠左栏与抽屉共用同一条，
+   * 只是点击后的收尾不同。抽成函数是为了不让两处各写一遍按钮与同一套门禁条件。
    */
   const mobileRow = (activate: (trigger: HTMLElement) => void) =>
     showMobile && onMobile && !loading && !error ? (
-      <button
-        type="button"
-        className={`rail__action-row ${mobileSelected ? "is-active" : ""}`.trim()}
-        aria-current={mobileSelected ? "page" : undefined}
-        disabled={disabled}
-        onClick={(event) => activate(event.currentTarget)}
-      >
-        <span className="rail__new-row__icon">
-          <IconPhone size={14} />
-        </span>
-        <span className="rail__action-row__label">{t("rail.useOnPhone")}</span>
-        <IconChevronRight size={14} className="rail__action-row__chevron" />
-      </button>
+      <div className="rail__footer">
+        <button
+          type="button"
+          className={`rail__action-row ${mobileSelected ? "is-active" : ""}`.trim()}
+          aria-current={mobileSelected ? "page" : undefined}
+          disabled={disabled}
+          onClick={(event) => activate(event.currentTarget)}
+        >
+          <span className="rail__new-row__icon">
+            <IconPhone size={14} />
+          </span>
+          <span className="rail__action-row__label">{t("rail.useOnPhone")}</span>
+          <IconChevronRight size={14} className="rail__action-row__chevron" />
+        </button>
+      </div>
     ) : null;
 
   return (
@@ -339,26 +341,6 @@ export function MyServersRail({
                       strokeWidth="1.4"
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                    />
-                  </svg>
-                </button>
-              ) : null}
-              {servers.length > 0 ? (
-                <button
-                  type="button"
-                  className="icon-btn rail__add"
-                  aria-label={t("rail.newNode")}
-                  title={t("rail.newNode")}
-                  disabled={disabled}
-                  onClick={onNew}
-                >
-                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
-                    <path
-                      d="M8 3.5v9M3.5 8h9"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.4"
-                      strokeLinecap="round"
                     />
                   </svg>
                 </button>
@@ -422,19 +404,20 @@ export function MyServersRail({
                 </button>
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn--ghost rail-drawer__new"
-              disabled={disabled}
-              onClick={() => {
-                setDrawerOpen(false);
-                onNew();
-              }}
-            >
-              {t("rail.newNode")}
-            </button>
-            {/* 抽屉的「新建节点」沿用顶部动作位；试用旁注固定在底部。
-                两者相对位置与左栏不同，是有意保留抽屉既有结构。 */}
+            {servers.length > 0 && !loading && !error ? (
+              <button
+                type="button"
+                className="btn btn--ghost rail-drawer__new"
+                disabled={disabled}
+                onClick={() => {
+                  setDrawerOpen(false);
+                  onNew();
+                }}
+              >
+                {t("rail.newNode")}
+              </button>
+            ) : null}
+            {/* 抽屉的「新建节点」同样只在有服务器时出现：0 台时唯一入口在中间空态。 */}
             {/* 抽屉同样受限高滚动，长列表不会溢出视口。 */}
             <div className="rail__body">{content}</div>
             {trialNote}

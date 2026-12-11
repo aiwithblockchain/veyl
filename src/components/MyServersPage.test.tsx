@@ -629,9 +629,8 @@ describe("我的服务器 destination", () => {
     expect(within(rail).getByText("我的服务器")).toBeTruthy();
     expect(within(rail).getByText("0")).toBeTruthy();
     expect(within(rail).queryByText("还没有服务器")).toBeNull();
-    // 0 台时整屏只有中间空态这一枚主按钮；左栏列表区与标题行 ＋ 都不出现。
+    // 0 台时整屏只有中间空态这一枚主按钮；左栏列表区不出现建机入口。
     expect(rail.querySelector(".rail-build")).toBeNull();
-    expect(rail.querySelector(".rail__add")).toBeNull();
     const empty = document.querySelector(".myservers__empty") as HTMLElement;
     expect(
       within(empty).getByRole("button", { name: "新建节点" }),
@@ -701,7 +700,7 @@ describe("我的服务器 destination", () => {
         "多次重试仍连不上，可能是 IP 出了问题；新建一个节点就能接着用。",
       ),
     ).toBeTruthy();
-    // 重试旁边是「新建节点」；左栏标题的 ＋ 是同一个动作的图标入口，不算重复主按钮。
+    // 重试旁边是「新建节点」；建机入口只在左栏列表区顶部出现，不与它重名。
     expect(
       within(screen.getByRole("alert")).getByRole("button", {
         name: "新建节点",
@@ -1188,11 +1187,10 @@ describe("左栏滚动容器与新建行", () => {
 
     const body = document.querySelector(".rail__body");
     expect(body).not.toBeNull();
-    // 0 台时唯一主按钮在中间空态，左栏列表区与标题行都不出现入口。
+    // 0 台时唯一主按钮在中间空态，左栏列表区不出现建机入口。
     expect(body?.querySelector(".rail-build")).toBeNull();
     expect(body?.querySelector(".rail-servers")).toBeNull();
     expect(body?.textContent).not.toContain("新建节点");
-    expect(document.querySelector(".rail__add")).toBeNull();
   });
 
   it("点常驻新建行调用 onNew；禁用时不可点", () => {

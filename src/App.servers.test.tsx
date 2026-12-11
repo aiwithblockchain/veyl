@@ -270,8 +270,7 @@ describe("destination 与我的服务器", () => {
     await screen.findByRole("button", { name: /我的服务器/ });
     fireEvent.click(screen.getByRole("button", { name: /我的服务器/ }));
     const rail = await screen.findByRole("complementary", { name: "服务器列表" });
-    // 标题行 ＋ 只在有服务器时出现；它和列表区顶部的主按钮同名，按类名定位 ＋。
-    fireEvent.click(rail.querySelector(".rail__add") as HTMLButtonElement);
+    fireEvent.click(rail.querySelector(".rail-build") as HTMLButtonElement);
 
     await waitFor(() =>
       expect(document.querySelector('main[aria-label="新建节点"]')).not.toBeNull(),
@@ -282,9 +281,6 @@ describe("destination 与我的服务器", () => {
     ).toBe("true");
     const lockedRail = screen.getByRole("complementary", { name: "服务器列表" });
     expect(lockedRail.className).toContain("rail--locked");
-    expect(
-      (lockedRail.querySelector(".rail__add") as HTMLButtonElement).disabled,
-    ).toBe(true);
     expect(
       (lockedRail.querySelector(".rail-build") as HTMLButtonElement).disabled,
     ).toBe(true);
@@ -308,7 +304,7 @@ describe("destination 与我的服务器", () => {
     await screen.findByRole("button", { name: /我的服务器/ });
     fireEvent.click(screen.getByRole("button", { name: /我的服务器/ }));
     const rail = await screen.findByRole("complementary", { name: "服务器列表" });
-    fireEvent.click(rail.querySelector(".rail__add") as HTMLButtonElement);
+    fireEvent.click(rail.querySelector(".rail-build") as HTMLButtonElement);
 
     const stage = await screen.findByRole("main", { name: "新建节点" });
     fireEvent.click(within(stage).getByRole("radio", { name: /1 核 · 512 MB/ }));
@@ -329,7 +325,7 @@ describe("destination 与我的服务器", () => {
     const railAgain = await screen.findByRole("complementary", {
       name: "服务器列表",
     });
-    fireEvent.click(railAgain.querySelector(".rail__add") as HTMLButtonElement);
+    fireEvent.click(railAgain.querySelector(".rail-build") as HTMLButtonElement);
     const reopened = await screen.findByRole("main", { name: "新建节点" });
     expect(
       within(reopened)
@@ -344,7 +340,7 @@ describe("destination 与我的服务器", () => {
     await screen.findByRole("button", { name: /我的服务器/ });
     fireEvent.click(screen.getByRole("button", { name: /我的服务器/ }));
     const rail = await screen.findByRole("complementary", { name: "服务器列表" });
-    fireEvent.click(rail.querySelector(".rail__add") as HTMLButtonElement);
+    fireEvent.click(rail.querySelector(".rail-build") as HTMLButtonElement);
     const stage = await screen.findByRole("main", { name: "新建节点" });
 
     act(() => {
@@ -460,7 +456,7 @@ describe("下单成功后回到详情", () => {
       name: "服务器列表",
     });
     // 0 台时左栏不渲染建机入口，唯一主按钮在中间空态；有服务器时入口在
-    // 左栏列表区顶部。优先点左栏那一枚，避免与标题行 ＋ 重名。
+    // 左栏列表区顶部。
     const cta =
       rail.querySelector<HTMLButtonElement>(".rail-build") ??
       (await screen.findByRole("button", { name: "新建节点" }));
@@ -1035,7 +1031,7 @@ describe("新建节点：导航与 Esc", () => {
   function openServersWizard() {
     fireEvent.click(screen.getByRole("button", { name: /我的服务器/ }));
     const rail = screen.getByRole("complementary", { name: "服务器列表" });
-    fireEvent.click(rail.querySelector(".rail__add") as HTMLButtonElement);
+    fireEvent.click(rail.querySelector(".rail-build") as HTMLButtonElement);
   }
 
   it("登录弹窗开着时 Esc 只关弹窗，不关向导", async () => {
@@ -1414,7 +1410,7 @@ describe("新建节点：不再有 AI 入口", () => {
     await screen.findByRole("button", { name: /我的服务器/ });
     fireEvent.click(screen.getByRole("button", { name: /我的服务器/ }));
     const rail = await screen.findByRole("complementary", { name: "服务器列表" });
-    fireEvent.click(rail.querySelector(".rail__add") as HTMLButtonElement);
+    fireEvent.click(rail.querySelector(".rail-build") as HTMLButtonElement);
     await screen.findByRole("main", { name: "新建节点" });
 
     expect(screen.queryByRole("button", { name: "让 AI 帮我选" })).toBeNull();

@@ -4,6 +4,9 @@
   --paper: #FAFAF8;
   --panel: #FAFAF8;
   --card: #FFFFFF;
+  /* 导航层（activity bar + 我的服务器左栏）：比内容底再压一档（对 canvas 约 1.17:1，
+     肉眼可辨的最低区间）；三级层次 = 左栏 --rail < 内容 --canvas < 卡片 --card。 */
+  --rail: #E9E8E3;
 
   --ink: #14161C;
   --ink-2: #5B5850;
@@ -107,6 +110,8 @@
     --paper: #1c1f23;
     --panel: #191b1e;
     --card: #22262b;
+    /* 深色导航层比内容底略亮一档（约 1.10:1），但比卡片 --card 暗，卡片仍是最高一级。 */
+    --rail: #1E2126;
 
     --ink: #e9e9e7;
     --ink-2: #a5a5a0;
@@ -5365,7 +5370,6 @@ body[data-resizing] {
 
 /* 向导期间 / 身份不可用：左栏可见但禁用，45% 透明。 */
 .rail--locked .rail-server,
-.rail--locked .rail__add,
 .rail--locked .rail__sync,
 .rail--locked .rail__action-row,
 .rail--locked .myservers__trial-link,
@@ -5827,8 +5831,8 @@ body[data-resizing] {
   align-items: center;
   gap: 8px;
   padding: 14px 0 16px;
-  background: var(--canvas);
-  /* 与 .rail 的右边界同款：两列都铺 --canvas，缺这条线就糊成一整块。
+  background: var(--rail);
+  /* 与 .rail 同属导航层、同铺 --rail；两列之间留一条发丝线。
      用 inset 阴影而非 border-right：border-box 下 border 把内容盒压到 55px，
      56px 宽的图标项会溢出被 .app 的 overflow:hidden 裁掉，选中态 2px 竖条只剩 1.5px。 */
   box-shadow: inset -1px 0 0 var(--hair);
@@ -6162,7 +6166,7 @@ body[data-resizing] {
   flex-direction: column;
   min-height: 0;
   padding: 20px 16px 16px;
-  background: var(--canvas);
+  background: var(--rail);
   border-right: 1px solid var(--hair);
   overflow: hidden;
 }
@@ -6210,9 +6214,8 @@ body[data-resizing] {
   margin-left: auto;
 }
 
-/* 标题行与抽屉头的两个动作图标：命中框 28×28（`.icon-btn` 的默认尺寸），
+/* 标题行与抽屉头的同步图标：命中框 28×28（`.icon-btn` 的默认尺寸），
    靠负外边距压住行高，别让这一行被撑高。 */
-.rail__add,
 .rail__sync {
   margin: -8px 0;
 }
@@ -6596,7 +6599,8 @@ body[data-resizing] {
   gap: 10px;
   padding: 16px 14px;
   border-right: 1px solid var(--hair-strong);
-  background: var(--canvas);
+  /* 抽屉是导航层在窄窗下的形态：与停靠左栏同铺 --rail，footer 才不会在底下露出一块异色。 */
+  background: var(--rail);
   box-shadow: var(--shadow-float);
 }
 
@@ -6614,9 +6618,15 @@ body[data-resizing] {
   gap: 4px;
 }
 
-/* 抽屉自带 14px 内边距：这一行不再加左右外边距（间距由抽屉的 gap 给），与抽屉内容左对齐。 */
+/* 抽屉自带 16px 内边距：footer 同样贴左右与底边；入口行左右 24px
+   与抽屉里的服务器行文字对齐，悬停背景横贯抽屉宽度。 */
+.rail-drawer .rail__footer {
+  margin: 0 -14px -16px;
+  padding: 8px 0;
+}
+
 .rail-drawer .rail__action-row {
-  margin: 0;
+  padding: 0 24px;
 }
 
 /* 加载骨架（配置栏与控制台共用） */
@@ -8859,19 +8869,32 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   padding: 0 4px;
 }
 
-/* 左栏底部的「在其它设备上使用」隔离块：卡片底 + 描边 + 大圆角，整块可点。
+/* 左栏底部的「在其它设备上使用」footer：贴左栏左右与底边的全宽区，
+   顶部 1px --hair-strong 发丝线把列表与入口分开（--hair 在浅底上太弱）；
+   与左栏同底（--rail），不是浮起来的白卡。
    与滚动区同级、固定在左栏底部，不随服务器列表滚动；抽屉里同样固定。 */
+.rail__footer {
+  flex: none;
+  margin: 0 -16px -16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--hair-strong);
+  background: var(--rail);
+}
+
+/* footer 里的入口行：整宽 40px，透明底；左右内边距放在行上，
+   悬停背景才能横贯整个左栏宽度；左边 34px 与服务器行文字对齐，
+   右边 24px 贴近服务器卡片的右缘。 */
 .rail__action-row {
   flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   height: 40px;
-  margin: 8px 8px 0;
-  padding: 0 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-md);
-  background: var(--card);
+  margin: 0;
+  padding: 0 24px 0 34px;
+  border: 0;
+  background: transparent;
   color: var(--ink);
   font-size: 13px;
   font-weight: 500;
@@ -8902,25 +8925,27 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   color: var(--ink);
 }
 
-/* 导出页开着：入口行与选中服务器同一套选中态。 */
+/* 导出页开着：入口行与选中服务器同一套选中态（只有左竖条，不铺卡片底）。 */
 .rail__action-row.is-active {
-  background: var(--card);
+  background: transparent;
   box-shadow: inset 2px 0 var(--focus);
   color: var(--ink);
   font-weight: 600;
 }
 
-.rail__new-row__icon { display: inline-flex; color: var(--ink-3); }
+.rail__new-row__icon { display: inline-flex; color: inherit; }
 
 /* 我的服务器左栏 · 新建节点
    列表区顶部的实心主按钮，占满左栏内容宽；只在有服务器时渲染。
-   0 台时左栏不渲染这一枚（标题行 ＋ 也隐藏），整屏唯一主按钮是中间空态的
-   「新建节点」。实心块自带边界，不再压细线，也不再显示价格。 */
+   0 台时左栏不渲染这一枚，整屏唯一主按钮是中间空态的「新建节点」。
+   实心块自带边界，不再压细线，也不再显示价格。 */
 .rail-build {
   flex: none;
   width: 100%;
   height: 40px;
-  margin-top: 8px;
+  /* 上 8 下 12：与标题行隔 8px；与第一张服务器卡片拉开到 12px，
+     主按钮和卡片不贴在一起（卡片本身还有 2px gap 与内边距）。 */
+  margin: 8px 0 12px;
   border-radius: 8px;
   font-size: 15px;
   font-weight: 500;

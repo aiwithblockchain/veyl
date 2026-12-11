@@ -1656,14 +1656,11 @@ export default function App() {
     if (!returnFocus) return;
     mobileExportReturnFocus()?.focus();
   };
-  /** 关闭后焦点：触发行还在就回它；左栏行已消失时回左栏标题行的 ＋。 */
+  /** 关闭后焦点：触发行还在就回它；左栏行已消失时回抽屉按钮。 */
   const mobileExportReturnFocus = () => {
     const trigger = mobileExportTriggerRef.current;
     if (trigger?.isConnected) return trigger;
-    return (
-      document.querySelector<HTMLElement>("#config-rail .rail__add") ??
-      document.querySelector<HTMLElement>("#config-rail .rail__drawer-btn")
-    );
+    return document.querySelector<HTMLElement>("#config-rail .rail__drawer-btn");
   };
 
   // 退出确认：命令没回执前保持弹窗（后端会一直等这次决定），失败就留在原地重试。
