@@ -2249,6 +2249,8 @@ type MobileExportData =
 - 错误：`PRECONDITION_FAILED`（`insecure_profile_origin`；控制面返回 `login_required` 时归一为本命令的 `login_required`）、`RATE_LIMITED`（`retryable = true`）、`UPSTREAM_ERROR`、`TIMEOUT`、`INTERNAL`（`qr_encode_failed` / `mobile_token_corrupt`）。
 - 设置目录行 id 由 `tools.md` §4.50 的行登记表登记；本文件不另维护行 id。
 
+**`ok.site_url`（2.120.0 配套，批次 `b1241063` / `aad26851`）**：站点 origin，**不带尾斜杠**，由控制面环境的 `PUBLIC_SITE_URL` 派生；**与 `formats[].url` 所在的主机无关**——官网 / 下载页地址必须用站点 origin 拼，不能从 profile URL 取主机（profile URL 在 API 主机上）。旧后端返回里没有该字段时，前端按空串处理并隐藏官网下载入口，不渲染空链接。这是客户端 IPC 的加字段，控制面接口不变。
+
 ### 7.22 `mobile_export_rotate { confirm: true }` → `MobileExportData`（仅 UI，2.46.0；**2.47.0 随 §7.21 返回 `formats[]`**）
 
 重新生成：覆盖账户级令牌，旧 URL 在手机下一次拉取时失效。
@@ -3734,6 +3736,12 @@ type RulesStatus = {
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
 | 1 | 本文件版本升到 `2.120.0`；`RuntimeError::Io(PermissionDenied)`（本机运行时目录无法替换 / 删除）由 `INTERNAL` 改为 `PRECONDITION_FAILED / runtime_dir_locked`，进 §1.6 词表与 §7.1 语义。所有平台可达，Windows 上典型是遗留 sing-box 进程占用目录，或权限 / 安全软件拦截；发生在运行时安装 / 激活阶段，与 `rules_not_ready` 同口径，**在停旧连接之后**才检查：没有旧连接时 `connect_changed = "none"`，停过旧连接时为 `restored`（带 `old_connection_stopped = true`）。界面提示重启电脑或删除 `<data_dir>/runtime` 后重试 | 新增错误原因 | 2026-12-10 Windows 真机：目录被占用时只显示无原因的「启动失败」 |
+
+### 2.120.0 配套补记（不升版本，2026-12-11：手机导出附带站点地址）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §7.21 的 `ok` 增 `site_url`（站点 origin，不带尾斜杠，由控制面 `PUBLIC_SITE_URL` 派生，与 `formats[].url` 的 API 主机无关）；旧后端缺字段时前端落空串、隐藏官网下载入口。返回只加一个只读字段，命令形状与控制面接口不变，本文件版本不升 | 新增字段 | 批次 `b1241063`（后端加字段，下载链接不再指向 API 主机）/ `aad26851`（前端接线，组件改用站点地址） |
 
 ### 2.120.0 配套补记（不升版本，2026-12-11：系统代理改由 helper 批量执行）
 
