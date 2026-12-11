@@ -1152,16 +1152,27 @@ fn connect_changed_base(error: &anyhow::Error) -> &'static str {
 }
 
 fn with_connect_changed(error: anyhow::Error, changed: &'static str) -> anyhow::Error {
+    let mut retryable = false;
     let (code, message, mut details) = match error.downcast_ref::<ServiceError>() {
-        Some(service) => (
-            service.code.clone(),
-            service.message.clone(),
-            service.details.clone().unwrap_or_else(|| json!({})),
-        ),
+        Some(service) => {
+            // 追加归因不能改变可重试性：原本可重试的主机/网络类错误
+            // 经过「连接已被取代」包装后仍应允许用户直接重试。
+            retryable = service.retryable;
+            (
+                service.code.clone(),
+                service.message.clone(),
+                service.details.clone().unwrap_or_else(|| json!({})),
+            )
+        }
         None => ("INTERNAL".to_string(), error.to_string(), json!({})),
     };
     details["connect_changed"] = json!(changed);
-    svc_error_with_details(code, message, details)
+    anyhow::Error::new(ServiceError {
+        code,
+        message,
+        retryable,
+        details: Some(details),
+    })
 }
 
 /// 这次连接已被切配置 / 断开取代：不是失败，由新连接的事件接续。
@@ -1979,6 +1990,13 @@ fn error_reason(error: &anyhow::Error) -> Option<&str> {
         .as_str()
 }
 
+/// 只有不在 `.app` 包里的真 dev 进程（`tauri dev` 裸二进制）才允许退回直连；
+/// 签名/打包的 debug 包（`tun-dev.sh`）与 release 一样必须走 helper，不能静默回退。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn proxy_direct_fallback_allowed(in_app_bundle: bool) -> bool {
+    !in_app_bundle
+}
+
 /// `restore_proxy` 的判定，与系统调用隔开以便直接构造事实做测试。
 /// 撤销系统代理并复核。抽成自由函数：重置要把整步挪进 `spawn_blocking`，
 /// 那里拿不到 `&self`，只能持有 `Arc<ProxyController>`。
@@ -2084,6 +2102,26 @@ fn proxy_helper_update_error() -> anyhow::Error {
         "PRECONDITION_FAILED",
         "后台组件版本过旧，无法在不弹授权的情况下设置系统代理；请更新 Veyl 或重启后台组件后重试",
         json!({ "reason": "proxy_helper_update_required" }),
+    )
+}
+
+/// 安装/升级成功后复测超时：这是「刚换新，稍后再试」，不是「需要更新」。
+#[cfg(target_os = "macos")]
+fn reprobe_timed_out(
+    result: &Result<crate::tun::backend::ProxyExecCapability, crate::tun::backend::TunError>,
+) -> bool {
+    matches!(
+        result,
+        Err(error) if error.code == crate::tun::backend::TunErrorCode::Timeout
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn reprobe_timeout_error() -> anyhow::Error {
+    retryable_error(
+        "PRECONDITION_FAILED",
+        "后台组件刚完成更新，代理能力复测超时；请稍后重试",
+        json!({ "reason": "proxy_helper_probe_failed", "subreason": "reprobe_timeout" }),
     )
 }
 
@@ -9983,6 +10021,10 @@ impl WiredServices {
     /// 只在用户主动连接时调用；启动恢复与退出清理不探测、不升级。
     #[cfg(target_os = "macos")]
     async fn resolve_proxy_route(&self) -> anyhow::Result<ProxyRoute> {
+        // 只有 `.app` 之外的真 dev 进程才允许直连回退；判定做成参数便于单测。
+        let development = proxy_direct_fallback_allowed(
+            veyl_tun::privilege::smappservice::runs_in_app_bundle(),
+        );
         let backend = self.tun.backend();
         let capability = {
             let probe = Arc::clone(&backend);
@@ -9992,7 +10034,7 @@ impl WiredServices {
                     svc_error("INTERNAL", format!("探测后台组件代理能力失败：{error}"))
                 })?
         };
-        match proxy_probe_action(capability, cfg!(debug_assertions)) {
+        match proxy_probe_action(capability, development) {
             ProxyProbeAction::UseHelper => Ok(ProxyRoute::Helper(backend)),
             ProxyProbeAction::DirectForDevelopment => {
                 log::info!("后台组件不支持 proxy_exec（开发构建），系统代理写入走本机直连");
@@ -10007,11 +10049,10 @@ impl WiredServices {
                     .await
                 {
                     Ok(()) => {}
-                    // 开发构建（`tauri dev` 的裸进程）装不了后台组件：Proxy 模式
-                    // 仍要可用，退回本机直连。release 构建绝不静默回退。
+                    // 真 dev 裸进程装不了后台组件：Proxy 模式仍要可用，退回本机直连。
+                    // 签名/打包的 debug 包与 release 一样不回退。
                     Err(error)
-                        if cfg!(debug_assertions)
-                            && error_reason(&error) != Some("proxy_admin_required") =>
+                        if development && error_reason(&error) != Some("proxy_admin_required") =>
                     {
                         log::warn!(
                             "开发构建未能安装/升级后台组件，系统代理写入退回本机直连：{error}"
@@ -10030,10 +10071,14 @@ impl WiredServices {
                                 format!("重新探测后台组件代理能力失败：{error}"),
                             )
                         })?;
-                match proxy_probe_action(capability, cfg!(debug_assertions)) {
+                // 升级已成功但复测超时：可重试，不能报成「需要更新」。
+                if reprobe_timed_out(&capability) {
+                    return Err(reprobe_timeout_error());
+                }
+                match proxy_probe_action(capability, development) {
                     ProxyProbeAction::UseHelper => Ok(ProxyRoute::Helper(backend)),
-                    // 升级后仍不可用：开发构建退回直连，release 明确报错。
-                    _ if cfg!(debug_assertions) => {
+                    // 升级后仍不可用：真 dev 退回直连，其余明确报错。
+                    _ if development => {
                         log::warn!("升级后后台组件仍不支持 proxy_exec，开发构建退回本机直连");
                         Ok(ProxyRoute::Direct)
                     }
@@ -21345,6 +21390,7 @@ mod helper_readiness_tests {
 #[cfg(test)]
 mod proxy_helper_route_tests {
     use super::*;
+    use crate::proxy::backup::MemoryBackupStore;
     use crate::tun::backend::{ProxyExecCapability, TunError, TunErrorCode};
 
     /// 只有明确的首词 `no` 才拦截；组不存在、输出异常、超时（None）一律放行。
@@ -21427,5 +21473,87 @@ mod proxy_helper_route_tests {
             HelperUpgradeGate::Unknown,
             "状态未知时不能重启 helper"
         );
+    }
+
+    /// 加「连接已被取代」的归因不能把可重试错误变成不可重试。
+    #[test]
+    fn with_connect_changed_keeps_the_retryable_flag() {
+        let retryable: anyhow::Error = anyhow::Error::new(ServiceError {
+            code: "PRECONDITION_FAILED".into(),
+            message: "稍后重试".into(),
+            retryable: true,
+            details: Some(json!({ "reason": "proxy_helper_probe_failed" })),
+        });
+        let wrapped = with_connect_changed(retryable, "user_disconnected");
+        let service = wrapped.downcast_ref::<ServiceError>().unwrap();
+        assert!(service.retryable, "可重试错误包装后必须仍可重试");
+        assert_eq!(
+            service.details.as_ref().unwrap()["connect_changed"],
+            "user_disconnected"
+        );
+
+        let plain: anyhow::Error = anyhow::anyhow!("boom");
+        let wrapped = with_connect_changed(plain, "user_disconnected");
+        assert!(
+            !wrapped.downcast_ref::<ServiceError>().unwrap().retryable,
+            "非 ServiceError 保持 false"
+        );
+    }
+
+    /// 只有不在 `.app` 里的真 dev 进程才允许直连回退；
+    /// 签名/打包的 debug 包（tun-dev.sh）与 release 一样不回退。
+    #[test]
+    fn only_an_unbundled_dev_process_falls_back_to_direct() {
+        assert!(!proxy_direct_fallback_allowed(true));
+        assert!(proxy_direct_fallback_allowed(false));
+    }
+
+    /// 复测超时是「稍后再试」，不是「需要更新」。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_reprobe_timeout_is_retryable_and_not_an_update_error() {
+        assert!(reprobe_timed_out(&Err(TunError::new(
+            TunErrorCode::Timeout,
+            "超时"
+        ))));
+        assert!(!reprobe_timed_out(&Ok(ProxyExecCapability::Ready)));
+        let error = reprobe_timeout_error();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert!(service.retryable, "复测超时应当可重试");
+        let details = service.details.as_ref().unwrap();
+        assert_eq!(details["reason"], "proxy_helper_probe_failed");
+        assert_eq!(details["subreason"], "reprobe_timeout");
+    }
+
+    fn wired(root: &std::path::Path) -> WiredServices {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let manager = crate::runtime::RuntimeManager::new(crate::runtime::RuntimeConfig::new(root));
+        let proxy = Arc::new(ProxyController::new(Box::new(MemoryBackupStore::new())));
+        let catalog = Arc::new(CatalogClient::new("http://127.0.0.1:9/v1"));
+        WiredServices::new(store, manager, proxy, catalog, root)
+    }
+
+    /// 断开/恢复沿用的执行路径记忆：默认直连，记住 Helper 后取回同一个 backend。
+    #[test]
+    fn proxy_route_memory_defaults_to_direct_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("veyl-route-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = wired(&dir);
+        assert!(matches!(
+            services.current_proxy_route(),
+            crate::proxy::ProxyRoute::Direct
+        ));
+
+        #[cfg(target_os = "macos")]
+        {
+            let helper = services.tun.backend();
+            services.remember_proxy_route(&crate::proxy::ProxyRoute::Helper(Arc::clone(&helper)));
+            match services.current_proxy_route() {
+                crate::proxy::ProxyRoute::Helper(stored) => {
+                    assert!(Arc::ptr_eq(&stored, &helper), "记住的必须是同一个 backend");
+                }
+                crate::proxy::ProxyRoute::Direct => panic!("应当记住 helper 路径"),
+            }
+        }
     }
 }

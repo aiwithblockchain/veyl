@@ -1093,7 +1093,6 @@ fn helper_exec_error(error: crate::tun::backend::TunError) -> macos::HelperExecE
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    #[cfg(target_os = "macos")]
     use std::sync::Arc;
     use std::sync::Mutex;
 
@@ -1927,5 +1926,91 @@ mod tests {
             vec!["Wi-Fi".to_string(), "USB 10/100/1000 LAN".to_string()]
         );
         assert!(services_from_payload(&serde_json::json!({})).is_err());
+    }
+
+    /// 写入时阻塞的直连假后端：用来证明两批 enable 不会同时进入 apply。
+    struct BlockingProxy {
+        entered: Mutex<std::sync::mpsc::Sender<()>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PlatformProxy for BlockingProxy {
+        fn platform(&self) -> &'static str {
+            "blocking"
+        }
+
+        fn capture(&self) -> RuntimeResult<serde_json::Value> {
+            Ok(serde_json::json!({ "original": null }))
+        }
+
+        fn apply(&self, _port: u16, _prompt: Prompt) -> ApplyAttempt {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let _ = self
+                .entered
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .send(());
+            let _ = self
+                .release
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .recv();
+            ApplyAttempt {
+                written: 2,
+                result: Ok(()),
+            }
+        }
+
+        fn restore(&self, _payload: &serde_json::Value, _prompt: Prompt) -> RuntimeResult<()> {
+            Ok(())
+        }
+
+        fn current(&self) -> RuntimeResult<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    /// `write_gate` 是进程内唯一的代理写串行点：第二批必须等第一批离开 apply。
+    #[test]
+    fn the_write_gate_serializes_proxy_writes() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let backend: &'static BlockingProxy = Box::leak(Box::new(BlockingProxy {
+            entered: Mutex::new(entered_tx),
+            release: Mutex::new(release_rx),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }));
+        let controller = Arc::new(ProxyController::with_backend(
+            Box::new(backup::MemoryBackupStore::new()),
+            backend,
+        ));
+
+        let first = {
+            let controller = Arc::clone(&controller);
+            std::thread::spawn(move || controller.enable(2080, Prompt::Never))
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("第一次 enable 应进入 apply");
+
+        let second = {
+            let controller = Arc::clone(&controller);
+            std::thread::spawn(move || controller.enable(2081, Prompt::Never))
+        };
+        assert!(
+            entered_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "第二次写入不得与第一次并行"
+        );
+
+        release_tx.send(()).unwrap();
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("第一次释放后第二次才能进入 apply");
+        release_tx.send(()).unwrap();
+
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
     }
 }
