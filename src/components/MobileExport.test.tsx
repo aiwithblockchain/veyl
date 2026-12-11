@@ -334,34 +334,22 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     );
   });
 
-  it("横向布局下 ArrowRight / ArrowLeft 与上下键同义", async () => {
+  it("左右方向键不换行：列表始终竖排，选中与焦点都不动", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
     const list = within(page).getByRole("tablist", { name: "客户端列表" });
+    expect(within(page).getAllByRole("tab")).toHaveLength(6);
 
-    fireEvent.keyDown(list, { key: "ArrowRight" });
-    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe(
-      "true",
-    );
-    expect(document.activeElement).toBe(row(page, "sing-box"));
+    const selected = row(page, "veyl-cli");
+    selected.focus();
+    // 返回 true：没被 preventDefault，按键不被吞掉。
+    expect(fireEvent.keyDown(list, { key: "ArrowRight" })).toBe(true);
+    expect(row(page, "veyl-cli").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(selected);
 
-    fireEvent.keyDown(list, { key: "ArrowRight" });
-    expect(
-      row(page, "Shadowrocket").getAttribute("aria-selected"),
-    ).toBe("true");
-
-    fireEvent.keyDown(list, { key: "ArrowLeft" });
-    expect(row(page, "sing-box").getAttribute("aria-selected")).toBe(
-      "true",
-    );
-    expect(document.activeElement).toBe(row(page, "sing-box"));
-
-    // 左到头再往左：循环到最后一行。
-    fireEvent.keyDown(list, { key: "ArrowLeft" });
-    fireEvent.keyDown(list, { key: "ArrowLeft" });
-    expect(row(page, "我的 App 不在列表里").getAttribute("aria-selected")).toBe(
-      "true",
-    );
+    expect(fireEvent.keyDown(list, { key: "ArrowLeft" })).toBe(true);
+    expect(row(page, "veyl-cli").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(selected);
   });
 
   it("Shadowrocket 用带规则的专用配置：二维码与复制目标都是它", async () => {
@@ -812,6 +800,10 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
       ".mobile-export__panel",
     ) as HTMLElement;
     expect(panel.textContent).toContain("在你的 App 里粘贴链接");
+    // 兜底项没有 trailing：标题行只有 h2，标题不会被推到右端。
+    const head = panel.querySelector(".mobile-export__app-head");
+    expect(head?.children).toHaveLength(1);
+    expect(head?.firstElementChild?.tagName).toBe("H2");
 
     // 说明与按钮都在节点读出来之后：和其余几行同一个加载节奏。
     const copy = await within(panel).findByRole("button", { name: "复制链接" });

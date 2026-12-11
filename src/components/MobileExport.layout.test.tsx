@@ -199,32 +199,60 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(seg).toContain("gap: 16px");
   });
 
-  it("内容 ≤519 回退：可换行 chip 行 + 整宽详情；右列 <520 导入竖排", () => {
-    const blocks = [
-      ...css.matchAll(/@container \(max-width: 519px\) \{([\s\S]*?)\n\}/g),
+  it("内容 ≤459 回退：整宽竖列表 + 详情上下排；右列 <520 导入竖排", () => {
+    const fallback = [
+      ...css.matchAll(/@container \(max-width: 459px\) \{([\s\S]*?)\n\}/g),
     ].map((match) => match[1]);
-    expect(blocks).toHaveLength(2);
-    const [list, panel] = blocks;
+    expect(fallback).toHaveLength(1);
+    const list = fallback[0];
 
     expect(list).toContain(".mobile-export__layout {");
     expect(list).toContain("display: block");
-    expect(list).toContain("flex-direction: row");
-    expect(list).toContain("flex-wrap: wrap");
-    expect(list).toContain("gap: 8px");
-    // chip 行下面一条线，把它和下面的详情分开。
-    expect(list).toContain("border-bottom: 1px solid var(--hair)");
-    expect(list).toContain("padding-bottom: 16px");
-    // 可换行，不做横向滚动（滚动条会让人看不出还有更多）。
-    expect(list).not.toContain("overflow-x");
-    expect(list).toContain(".mobile-export__app-meta {");
-    expect(list).toContain("display: none");
+    // 回退不再把选项压成 chip：列表沿用基础竖排样式。
+    expect(list).not.toContain(".mobile-export__apps");
+    expect(list).not.toContain(".mobile-export__app-row");
+    expect(list).not.toContain("flex-wrap");
+    expect(list).toContain(".mobile-export__panel {");
     expect(list).toContain("margin-top: 20px");
-    // chip 圆角走 --r-sm（6px），不是胶囊。
-    expect(list).toContain("border-radius: var(--r-sm)");
-    expect(rule(":root")).toContain("--r-sm: 6px");
+    // 竖列表外观：48px 行高 + 行间分隔线，选中左竖条也在基础规则里。
+    expectDecls(
+      ".mobile-export__apps",
+      "display: flex",
+      "flex-direction: column",
+      "border: 1px solid var(--hair)",
+      "border-radius: var(--r-md)",
+    );
+    expectDecls(".mobile-export__app-row", "min-height: 48px");
+    expectDecls(
+      ".mobile-export__app-row + .mobile-export__app-row",
+      "border-top: 1px solid var(--hair)",
+    );
+
+    const narrow = [
+      ...css.matchAll(/@container \(max-width: 519px\) \{([\s\S]*?)\n\}/g),
+    ].map((match) => match[1]);
+    expect(narrow).toHaveLength(1);
+    const panel = narrow[0];
 
     expect(panel).toContain(".mobile-export__import {");
     expect(panel).toContain("flex-direction: column");
+    // 460–519 时右栏只有约 232–291px：标题行可折行，右侧入口让位不撑宽。
+    expect(panel).toContain(".mobile-export__app-head {");
+    expect(panel).toContain("flex-wrap: wrap");
+    expect(panel).toContain("row-gap: 4px");
+    expect(panel).toContain(
+      ".mobile-export__app-head > :not(.mobile-export__app-title) {",
+    );
+    // 没有 trailing 的标题行（兜底项）不能被推开。
+    expect(panel).not.toContain(":last-child");
+    expect(panel).toContain("margin-left: auto");
+    expect(panel).toContain(".mobile-export__link,");
+    expect(panel).toContain(".mobile-export__download {");
+    expect(panel).toContain("flex-shrink: 1");
+    expect(panel).toContain("min-width: 0");
+    // 右栏宽度块不碰列表：选择器布局只在 459 回退块里处理。
+    expect(panel).not.toContain(".mobile-export__apps");
+    expect(panel).not.toContain(".mobile-export__app-row");
     // 竖排后栏距变成码与说明之间的竖向间距：24 太散，收到 12。
     expect(panel).toContain("gap: 12px");
     expect(panel).toContain("min-width: 0");

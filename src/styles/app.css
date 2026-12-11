@@ -9208,7 +9208,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   color: var(--ink-2);
 }
 
-/* 两栏：左列定宽、右详情吃满剩余；≥520 不换行，≤519 才在下面回退。 */
+/* 两栏：左列定宽、右详情吃满剩余；≥460 不换行，≤459 才在下面回退。 */
 .mobile-export__layout {
   display: grid;
   grid-template-columns: minmax(168px, 200px) minmax(0, 1fr);
@@ -9610,43 +9610,11 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   color: var(--link-hover);
 }
 
-/* 内容 ≤519 才回退：列表变可换行的 chip 行，详情整宽落到下方。 */
-@container (max-width: 519px) {
+/* 内容 ≤459 才回退：列表与详情上下排。列表仍是整宽竖排（沿用基础样式），
+   不再压成 chip；460 时右栏约 232px，由右栏自己的 ≤320 容器查询把导入块竖排。 */
+@container (max-width: 459px) {
   .mobile-export__layout {
     display: block;
-  }
-
-  .mobile-export__apps {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 8px;
-    min-width: 0;
-    overflow: visible;
-    border: 0;
-    border-radius: 0;
-    /* chip 行下面加一条线，把它和下面的客户端详情分开。 */
-    padding-bottom: 16px;
-    border-bottom: 1px solid var(--hair);
-  }
-
-  .mobile-export__app-row {
-    flex: none;
-    width: auto;
-    min-height: 36px;
-    padding: 0 12px;
-    border: 1px solid var(--hair);
-    border-radius: var(--r-sm);
-    white-space: nowrap;
-  }
-
-  /* 横向 chip 没有左竖条的位置：选中改成描边强调。 */
-  .mobile-export__app-row.is-active {
-    box-shadow: none;
-    border-color: var(--focus);
-  }
-
-  .mobile-export__app-meta {
-    display: none;
   }
 
   .mobile-export__panel {
@@ -9656,6 +9624,22 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 
 /* 右列自身窄于 520：导入块竖排，码在上、操作在下，避免横向溢出。 */
 @container (max-width: 519px) {
+  /* 460–519 时右栏只有 232–291px：标题行允许折行，右侧入口让位而不是撑出去。 */
+  .mobile-export__app-head {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .mobile-export__app-head > :not(.mobile-export__app-title) {
+    margin-left: auto;
+  }
+
+  .mobile-export__link,
+  .mobile-export__download {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
   .mobile-export__import {
     flex-direction: column;
     /* 竖排后这 24px 从「两栏之间的横向栏距」变成了「码与说明之间的竖向间距」，

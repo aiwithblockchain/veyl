@@ -365,10 +365,8 @@ export function MobileExport({
   const onListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const current = ROW_IDS.indexOf(openId);
     let next = current;
-    // 窄容器下 tablist 是横排：左右键与上下键同义，四个方向都循环。
-    if (event.key === "ArrowDown" || event.key === "ArrowRight")
-      next = (current + 1) % ROW_IDS.length;
-    else if (event.key === "ArrowUp" || event.key === "ArrowLeft")
+    if (event.key === "ArrowDown") next = (current + 1) % ROW_IDS.length;
+    else if (event.key === "ArrowUp")
       next = (current - 1 + ROW_IDS.length) % ROW_IDS.length;
     else if (event.key === "Home") next = 0;
     else if (event.key === "End") next = ROW_IDS.length - 1;
