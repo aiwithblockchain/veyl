@@ -6202,11 +6202,18 @@ body[data-resizing] {
   padding: 0 8px 10px;
 }
 
-/* 新建入口命中区 44×44，视觉仍是小图标。 */
+/* 标题行的动作组：整组靠右，两个图标紧挨。 */
+.rail__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+/* 标题行与抽屉头的两个动作图标：命中框 28×28（`.icon-btn` 的默认尺寸），
+   靠负外边距压住行高，别让这一行被撑高。 */
 .rail__add,
 .rail__sync {
-  width: 44px;
-  height: 44px;
   margin: -8px 0;
 }
 
