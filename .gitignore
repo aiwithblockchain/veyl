@@ -3,6 +3,9 @@
 debug
 target
 
+# macOS 元数据文件（Finder 在任何目录都会生成，不入库）
+.DS_Store
+
 # Node / Vite
 node_modules/
 dist/
