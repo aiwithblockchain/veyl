@@ -65,9 +65,9 @@ crates/
 
 | 来源 | 去向 | 说明 |
 |---|---|---|
-| `src/assets/logo.png` | `client/pc/src/assets/`、`client/Android/src/assets/`、`client/iOS/src/assets/` | 三个 APP 共用同一 logo |
+| `src/assets/logo.png` | `client/pc/src/assets/logo.png` | 只有 PC 端直接复用；iOS 的品牌栏用真 App 图标 `client/iOS/src/assets/app-icon.png` |
 | `build/logo-variants/*` | 同目录 `assets/brand/` | 深色 / 浅色 / 透明底变体 |
-| `src-tauri/icons/*` | 各端 `src-tauri/icons/` | 用 `npm run tauri icon <logo>` 重新出各平台尺寸，避免手抄 |
+| 各端启动图标 | `client/{iOS,Android}/src-tauri/icons/` 及 `gen/` 下的图标目录 | 由 `client/scripts/generate-mobile-icons.py` 从 `client/pc/src-tauri/icons/source/app-icon.png` 重出。**不要**喂 `veyl.png`——那是深藏青底素材，抠白底会在标志外沿留一圈黑边 |
 | `src/styles/app.css` 的 token 段 | 各端 `src/styles.css` | 只取颜色、间距、字号、圆角；骨架当前是复制后的硬编码值，不引用主客户端样式 |
 | `src/i18n/` 的基建与公共词 | 各端 `src/i18n/` | 只复制轻量客户端用到的 key |
 | `src/brand.ts` | `client/pc/src/brand.ts` | 产品名改为 `veyl-cli`，其余引用方式不变 |

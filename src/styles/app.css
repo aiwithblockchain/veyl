@@ -9124,7 +9124,9 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
    （--line-strong）。容器查询挂在卡片上，量到的才是两栏真正可用的宽度。 */
 .mobile-export__surface {
   margin-top: 20px;
-  padding: 28px;
+  /* 归属句是卡片的页脚：它下方收到 16，与上方分割线下的 padding-top 同值，
+     整条脚注带上下等距；四边同 28 会在页脚下方拖出一条比内容更松的空白。 */
+  padding: 28px 28px 16px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
   background: var(--card);

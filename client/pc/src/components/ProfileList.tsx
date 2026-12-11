@@ -54,7 +54,7 @@ const SYNC_LABEL: Record<SyncState, string> = {
   ok: "已同步",
   failed: "上次同步失败",
   unauthorized: "链接已失效",
-  never: "不参与同步",
+  never: "配置文件不参与同步",
 };
 
 export function syncLabel(state: SyncState): string {

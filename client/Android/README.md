@@ -211,4 +211,10 @@ client/Android/
    `<application>` 下的 `android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY`——
    App 只做竖屏；后者保留 targetSdk 36+ 在大屏（≥600dp）上的竖屏限制。
 
+与上面六处相反的一处删除：`app/src/main/res/drawable/ic_launcher_background.xml`（#3DDC84 绿底 +
+白色网格线）与 `drawable-v24/ic_launcher_foreground.xml`（白色安卓机器人）是模板自带的自适应图标
+素材，全工程没有任何引用——生效的是 `mipmap-anydpi-v26/ic_launcher.xml` 引用的 mipmap PNG，加上
+`values/ic_launcher_background.xml` 的 `#FFFFFF`。两份已删；重跑 `tauri android init` 会再带回来，
+删掉即可（图标 PNG 由 `client/scripts/generate-mobile-icons.py` 重出，不碰 `res/drawable`）。
+
 A0 遗留问题与去向见 `client/docs/android-technical.md` §14.2。

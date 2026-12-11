@@ -78,8 +78,8 @@ describe("配置列表", () => {
     const rows = screen.getAllByRole("button", { name: "同名" });
     expect(rows).toHaveLength(2);
     // 两行同名：创建时间顶在最前面，两行因此不一样。
-    expect(rows[0].textContent).toMatch(/同名建于 \d{2}-\d{2} \d{2}:\d{2} · 不参与同步/);
-    expect(rows[1].textContent).toMatch(/同名建于 \d{2}-\d{2} \d{2}:\d{2} · 不参与同步/);
+    expect(rows[0].textContent).toMatch(/同名建于 \d{2}-\d{2} \d{2}:\d{2} · 配置文件不参与同步/);
+    expect(rows[1].textContent).toMatch(/同名建于 \d{2}-\d{2} \d{2}:\d{2} · 配置文件不参与同步/);
     expect(rows[0].textContent).not.toBe(rows[1].textContent);
     // 名字不重复的那条不带创建时间，行保持原来那么短。
     expect(screen.getByRole("button", { name: "独一份" }).textContent).toMatch(
@@ -234,7 +234,7 @@ describe("配置列表", () => {
     expect(syncLabel("ok")).toBe("已同步");
     expect(syncLabel("failed")).toBe("上次同步失败");
     expect(syncLabel("unauthorized")).toBe("链接已失效");
-    expect(syncLabel("never")).toBe("不参与同步");
+    expect(syncLabel("never")).toBe("配置文件不参与同步");
   });
 
   it("左栏底部有设置入口", () => {
