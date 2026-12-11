@@ -34,6 +34,10 @@ pub const ERR_PRECONDITION_FAILED: &str = "precondition_failed";
 /// helper 侧整批白名单校验后逐条执行（免去逐条 osascript 授权）。
 pub const METHOD_PROXY_EXEC: &str = "proxy_exec";
 
+/// `proxy_exec` 请求里 `commands` 的原始字节上限。helper 在反序列化前先判，
+/// 超限整批拒绝、零执行；App 侧拼批时也应以此为准。
+pub const MAX_PROXY_EXEC_BYTES: usize = 512 * 1024;
+
 /// 签名身份：bundle identifier 与 Team ID 都来自 APP 注入的 [`crate::identity`]。
 /// 不要在别处再写字面量——写错一次就是所有 XPC 连接被拒。
 pub use crate::identity::{bundle_identifier, team_id};

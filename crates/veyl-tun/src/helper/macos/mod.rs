@@ -516,7 +516,9 @@ fn handle_message(
         // 常驻 helper 代跑 networksetup：安装/升级时授权一次，之后连接与断开
         // 都不再逐条弹 osascript 授权框。整批校验通过才执行，任何一条不合规
         // 都零执行；写进系统代理的仍是 App 指定的那几组地址/开关。
-        method_name if method_name == protocol::METHOD_PROXY_EXEC => {
+        // 全局锁覆盖校验 + 执行全过程：客户端超时后可能立刻重发一批，
+        // 新批次必须等上一批真正结束，不能与仍在跑的 networksetup 交错。
+        method_name if method_name == protocol::METHOD_PROXY_EXEC => proxy_exec::with_lock(|| {
             let raw = unsafe { xpc::dict_get_data(message, "commands") }.unwrap_or_default();
             let mut run = proxy_exec::run_networksetup;
             match proxy_exec::run(&raw, &mut run) {
@@ -525,7 +527,7 @@ fn handle_message(
                     match outcome.error {
                         Some(error) => {
                             // 只记成功条数与失败命令，不回显服务名或地址。
-                            let verb = error.split(" 失败：").next().unwrap_or("");
+                            let verb = outcome.failed_verb.as_deref().unwrap_or("");
                             supervisor.note(&format!(
                                 "[proxy] proxy_exec 失败：已写入 {} 条，命令 {verb}",
                                 outcome.written
@@ -542,12 +544,17 @@ fn handle_message(
                         }
                     }
                 }
-                Err(message) => {
-                    supervisor.note(&format!("[proxy] proxy_exec 校验拒绝：{message}"));
-                    Err(ProtocolError::new(protocol::ERR_BAD_REQUEST, message))
+                Err(rejected) => {
+                    // 校验拒绝只记「第 N 条 + 类别」：原始端口/服务名/开关值
+                    // 不进诊断日志；给 App 的 message 仍可带细节。
+                    supervisor.note(&format!(
+                        "[proxy] proxy_exec 校验拒绝：{}",
+                        rejected.diagnostic()
+                    ));
+                    Err(ProtocolError::new(protocol::ERR_BAD_REQUEST, rejected.message))
                 }
             }
-        }
+        }),
         "status" => {
             let status = supervisor.status();
             // 最后一条 presence 租约已断开、宽限期正在走：明确拒绝，告诉 App
