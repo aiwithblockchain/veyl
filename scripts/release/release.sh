@@ -31,6 +31,8 @@ set -euo pipefail
 
 # 限制并行 rustc：默认 4（约本机性能核数），可用同名环境变量显式覆盖。
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+# 默认工具链 1.97.1 编坏 proc-macro，正式包固定 1.100.1；显式设置时保留。
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.100.1}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
