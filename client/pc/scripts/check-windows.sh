@@ -14,6 +14,9 @@
 # 编进 exe，缺了会在 `tauri_build::build()` 阶段失败。
 set -euo pipefail
 
+# 默认 4 个 cargo 并行任务（约等于性能核数），可用同名环境变量覆盖。
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+
 TARGET="${TARGET:-x86_64-pc-windows-gnu}"
 
 if ! command -v zig >/dev/null 2>&1; then
