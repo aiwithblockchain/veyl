@@ -605,9 +605,9 @@ mod tests {
     #[test]
     fn origin_accepts_https_without_workers_dev() {
         for base in [
-            "https://veyl.dessage.xyz",
-            "https://veyl.dessage.xyz/",
-            "https://dev.veyl.dessage.xyz",
+            "https://veyl.dessage.org",
+            "https://veyl.dessage.org/",
+            "https://veyl-dev.dessage.org",
             "https://example.test/api",
         ] {
             assert!(ProfileOrigin::parse(base).is_ok(), "{base}");
@@ -617,7 +617,7 @@ mod tests {
     #[test]
     fn origin_rejects_http_and_workers_dev() {
         for base in [
-            "http://veyl.dessage.xyz",
+            "http://veyl.dessage.org",
             "https://veyl.workers.dev",
             "https://veyl.workers.dev.",
             "https://veyl.workers.dev..",
@@ -638,11 +638,11 @@ mod tests {
 
     #[test]
     fn profile_url_puts_the_token_in_userinfo() {
-        let origin = ProfileOrigin::parse("https://veyl.dessage.xyz/").unwrap();
+        let origin = ProfileOrigin::parse("https://veyl.dessage.org/").unwrap();
         let url = origin.profile_url(PROFILE_PATH, TOKEN).unwrap();
         assert_eq!(
             url,
-            format!("https://veyl:{TOKEN}@veyl.dessage.xyz/v1/mobile/profile")
+            format!("https://veyl:{TOKEN}@veyl.dessage.org/v1/mobile/profile")
         );
 
         let parsed = Url::parse(&url).unwrap();
@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn qr_is_an_svg_data_url() {
-        let origin = ProfileOrigin::parse("https://veyl.dessage.xyz").unwrap();
+        let origin = ProfileOrigin::parse("https://veyl.dessage.org").unwrap();
         let url = origin.profile_url(PROFILE_PATH, TOKEN).unwrap();
         let data_url = qr_data_url(&scheme_url(&url)).unwrap();
         let encoded = data_url
@@ -889,7 +889,7 @@ mod tests {
     }
 
     fn built_formats() -> Vec<MobileExportFormat> {
-        let origin = ProfileOrigin::parse("https://veyl.dessage.xyz").unwrap();
+        let origin = ProfileOrigin::parse("https://veyl.dessage.org").unwrap();
         build_formats(&origin, TOKEN).unwrap()
     }
 
@@ -920,7 +920,7 @@ mod tests {
             };
             assert_eq!(actual, format);
             let parsed = Url::parse(url).unwrap();
-            assert_eq!(parsed.host_str(), Some("veyl.dessage.xyz"), "{format}");
+            assert_eq!(parsed.host_str(), Some("veyl.dessage.org"), "{format}");
             assert_eq!(parsed.username(), "veyl", "{format}");
             assert_eq!(parsed.password(), Some(TOKEN), "{format}");
             assert_eq!(parsed.path(), path, "{format}");

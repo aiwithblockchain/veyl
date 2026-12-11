@@ -29,7 +29,7 @@ describe("mock 手机端导出", () => {
     expect(ss?.qr_data_url?.startsWith("data:image/svg+xml;base64,")).toBe(
       true,
     );
-    expect(singbox?.url).not.toContain("dessage.xyz");
+    expect(singbox?.url).not.toContain("dessage.org");
   });
 
   it("重新生成同样返回四种格式", async () => {

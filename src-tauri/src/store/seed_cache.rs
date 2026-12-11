@@ -103,7 +103,7 @@ mod tests {
         SeedCacheRow {
             content_sha256: "abc".into(),
             etag: Some("\"v1\"".into()),
-            etag_source: Some("https://veyl.dessage.xyz/v1/seed".into()),
+            etag_source: Some("https://veyl.dessage.org/v1/seed".into()),
             source_version: Some("1".into()),
             source_updated_at: Some("2026-11-03T13:53:52Z".into()),
             node_count: 2,
