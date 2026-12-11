@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { AgentBridge, MyServer, MyServerState } from "../agent/bridge";
 import { toBridgeError } from "../agent/errors";
 import { ServerProgress } from "./ServerProgress";
-import { IconCheck, IconCopy, IconPencil } from "./icons";
+import { IconCheck, IconClose, IconCopy, IconPencil } from "./icons";
 import {
   billingNoticeText,
   formatUsdCents,
@@ -25,6 +33,7 @@ import {
   scheduleCredentialRefresh,
 } from "../myservers/rotateCredentials";
 import { copyText } from "../ui/clipboard";
+import { useFocusTrap } from "../ui/focus";
 import { t, useLanguage, useT } from "../i18n";
 import type { Language, MessageKey } from "../i18n";
 import { errorText as describeError, failureText } from "../i18n/errorText";
@@ -58,7 +67,7 @@ interface Props {
 /** 服务端允许对 destroying 再发一次销毁；界面等这么久才放开重试入口。 */
 export const DESTROY_RETRY_MS = 60_000;
 
-/** 更换连接密码的确认态：这么久没有块内交互就收回。 */
+/** 更换连接密码的确认弹窗：这么久没有交互就收回。 */
 export const ROTATE_CONFIRM_MS = 8_000;
 
 function errorText(error: unknown): string {
@@ -123,6 +132,106 @@ function upgradeFailureKey(error: unknown): MessageKey {
   }
 }
 
+/** 危险操作的确认弹窗骨架：标题、正文、取消 / 确认。焦点与 Esc 交给调用方。 */
+interface DangerConfirmDialogProps {
+  /** 标题与正文的 id：弹窗靠它们做 aria-labelledby / aria-describedby。 */
+  titleId: string;
+  describedById: string;
+  title: string;
+  busy: boolean;
+  confirmLabel: string;
+  /** 在途时确认按钮上的字。 */
+  busyLabel: string;
+  /** 不可逆的操作（销毁、删除）按危险按钮上色。 */
+  danger?: boolean;
+  /** 指针与键盘活动续命：更换密码的收回倒计时用。 */
+  onActivity?: () => void;
+  onActivityMove?: () => void;
+  dialogRef: RefObject<HTMLDivElement | null>;
+  cancelRef: RefObject<HTMLButtonElement | null>;
+  onCancel: () => void;
+  onConfirm: () => void;
+  children: ReactNode;
+}
+
+function DangerConfirmDialog({
+  titleId,
+  describedById,
+  title,
+  busy,
+  confirmLabel,
+  busyLabel,
+  danger = false,
+  onActivity,
+  onActivityMove,
+  dialogRef,
+  cancelRef,
+  onCancel,
+  onConfirm,
+  children,
+}: DangerConfirmDialogProps) {
+  const tr = useT();
+  return (
+    <div
+      className="modal-backdrop"
+      onMouseDown={() => {
+        // 命令在途时遮罩也关不掉。
+        if (!busy) onCancel();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className="modal modal--confirm"
+        role="alertdialog"
+        aria-modal="true"
+        aria-busy={busy || undefined}
+        aria-labelledby={titleId}
+        aria-describedby={describedById}
+        onMouseDown={(event) => event.stopPropagation()}
+        onPointerDown={onActivity}
+        onPointerMove={onActivityMove}
+        onKeyDown={onActivity}
+      >
+        <header className="modal__head">
+          <h2 id={titleId} className="modal__title">
+            {title}
+          </h2>
+          <button
+            type="button"
+            className="modal__close"
+            disabled={busy}
+            onClick={onCancel}
+            aria-label={tr("common.close")}
+          >
+            <IconClose size={14} />
+          </button>
+        </header>
+        {children}
+        <div className="confirm__actions">
+          <button
+            ref={cancelRef}
+            type="button"
+            className="btn btn--ghost"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            {tr("common.cancel")}
+          </button>
+          <button
+            type="button"
+            className={`btn ${danger ? "btn--danger-ghost" : "btn--ghost"}`}
+            disabled={busy}
+            aria-busy={busy || undefined}
+            onClick={onConfirm}
+          >
+            {busy ? busyLabel : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** 服务器详情：事实 + 底部操作行（销毁在左，主按钮在右）。 */
 export function MyServerDetail({
   bridge,
@@ -142,7 +251,13 @@ export function MyServerDetail({
   const tr = useT();
   const language = useLanguage();
   const createdAt = formatCreatedAt(server.created_at, language);
-  const [confirming, setConfirming] = useState(false);
+  /** 销毁确认（非墓碑分支）与墓碑「删除」各一份确认态：两条分支互斥，各自的弹窗自己管。 */
+  const [destroyConfirming, setDestroyConfirming] = useState(false);
+  const destroyDialogRef = useRef<HTMLDivElement>(null);
+  const destroyCancelRef = useRef<HTMLButtonElement>(null);
+  const [deleteConfirming, setDeleteConfirming] = useState(false);
+  const deleteDialogRef = useRef<HTMLDivElement>(null);
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [destroyRetryAllowed, setDestroyRetryAllowed] = useState(false);
@@ -160,6 +275,7 @@ export function MyServerDetail({
     "idle" | "confirming" | "ok" | "stale" | "failed" | "timeout"
   >("idle");
   const rotateCancelRef = useRef<HTMLButtonElement>(null);
+  const rotateDialogRef = useRef<HTMLDivElement>(null);
   const rotateButtonRef = useRef<HTMLButtonElement>(null);
   const restoreRotateFocus = useRef(false);
   const busyRef = useRef(busy);
@@ -403,7 +519,13 @@ export function MyServerDetail({
     armRotateTimer();
   }, [armRotateTimer]);
 
-  // 确认态：默认聚焦「取消」，Esc 取消，8 秒无交互自动收回（块内交互续时）。
+  /** 更换密码的确认弹窗：入口消失（例如状态变了）就跟着收。 */
+  const rotateConfirmOpen = rotatePhase === "confirming" && canRotate;
+
+  // 确认态是弹窗：Tab 只在弹窗里循环；焦点归还仍由下面这段自己管（超时收回不动焦点）。
+  useFocusTrap(rotateConfirmOpen, rotateDialogRef, false);
+
+  // 确认态：默认聚焦「取消」，Esc 取消，8 秒无交互自动收回（弹窗内交互续时）。
   useLayoutEffect(() => {
     if (rotatePhase !== "confirming") return;
     rotateCancelRef.current?.focus();
@@ -446,7 +568,8 @@ export function MyServerDetail({
 
   useEffect(() => {
     setBusy(false);
-    setConfirming(false);
+    setDestroyConfirming(false);
+    setDeleteConfirming(false);
     setError(null);
     setRenaming(false);
     setRenameError(null);
@@ -469,6 +592,57 @@ export function MyServerDetail({
   }, [destroying, server.server_id]);
 
   const locked = readOnly || busy || (destroying && !destroyRetryAllowed);
+
+  /**
+   * 三处确认都是弹窗，可见性各按自己那颗入口按钮的条件算。
+   * 墓碑行的「删除」与「销毁」的确认态分开存，两条分支互斥、不会互相点亮。
+   */
+  const destroyEntryVisible =
+    !isTombstone(server) &&
+    server.state !== "gone" &&
+    !isProvisioning(server.state) &&
+    (!destroying || destroyRetryAllowed);
+  const destroyConfirmOpen = destroyConfirming && destroyEntryVisible;
+  const deleteConfirmOpen = deleteConfirming && isTombstone(server);
+
+  useFocusTrap(destroyConfirmOpen, destroyDialogRef);
+  useFocusTrap(deleteConfirmOpen, deleteDialogRef);
+
+  // 焦点陷阱先把焦点移入，这里再落到「取消」：不可逆的操作默认停在安全的那一侧。
+  useLayoutEffect(() => {
+    if (!destroyConfirmOpen) return;
+    destroyCancelRef.current?.focus();
+  }, [destroyConfirmOpen]);
+  useLayoutEffect(() => {
+    if (!deleteConfirmOpen) return;
+    deleteCancelRef.current?.focus();
+  }, [deleteConfirmOpen]);
+
+  // Esc 取消；请求在途时不撤（此时取消按钮也已禁用）。
+  useEffect(() => {
+    if (!destroyConfirmOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key !== "Escape") return;
+      if (busyRef.current) return;
+      event.preventDefault();
+      setDestroyConfirming(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [destroyConfirmOpen]);
+  useEffect(() => {
+    if (!deleteConfirmOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key !== "Escape") return;
+      if (busyRef.current) return;
+      event.preventDefault();
+      setDeleteConfirming(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [deleteConfirmOpen]);
 
   // 停机删除的墓碑：只有一句说明和一个删除入口，不提供续费 / 重建 / 恢复。
   if (isTombstone(server)) {
@@ -493,7 +667,8 @@ export function MyServerDetail({
               : serverTombstoneText()}
           </p>
 
-          {error ? (
+          {/* 删除弹窗开着时，失败原因落在弹窗里，面板上不再重复一次。 */}
+          {error && !deleteConfirmOpen ? (
             <p className="myservers__error" role="alert">
               {error}
             </p>
@@ -502,43 +677,45 @@ export function MyServerDetail({
 
         <div className="myservers__footer">
           <div className="myservers__danger">
-            {confirming ? (
-              <div className="myservers__confirm" role="alert">
-                <p>{tr("detail.delete.body")}</p>
-                <div className="myservers__actions">
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    disabled={busy}
-                    onClick={() => setConfirming(false)}
-                  >
-                    {tr("common.cancel")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--danger-ghost"
-                    disabled={busy}
-                    onClick={() => void forget()}
-                  >
-                    {busy ? tr("detail.deleting") : tr("detail.confirmDelete")}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="btn btn--danger-ghost"
-                disabled={locked || !server.local_node_id}
-                title={
-                  server.local_node_id ? undefined : tr("detail.noLocalNode")
-                }
-                onClick={() => setConfirming(true)}
-              >
-                {tr("detail.delete")}
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn--danger-ghost"
+              disabled={locked || !server.local_node_id}
+              title={
+                server.local_node_id ? undefined : tr("detail.noLocalNode")
+              }
+              onClick={() => setDeleteConfirming(true)}
+            >
+              {tr("detail.delete")}
+            </button>
           </div>
         </div>
+
+        {/* 销毁不可逆：删除这台也要走弹窗，和详情页的销毁同一套。 */}
+        {deleteConfirmOpen ? (
+          <DangerConfirmDialog
+            titleId="delete-server-title"
+            describedById="delete-server-desc"
+            title={tr("detail.deleteTitle")}
+            busy={busy}
+            danger
+            confirmLabel={tr("detail.confirmDelete")}
+            busyLabel={tr("detail.deleting")}
+            dialogRef={deleteDialogRef}
+            cancelRef={deleteCancelRef}
+            onCancel={() => setDeleteConfirming(false)}
+            onConfirm={() => void forget()}
+          >
+            <p id="delete-server-desc" className="confirm__text">
+              {tr("detail.delete.body")}
+            </p>
+            {error ? (
+              <p className="confirm__error" role="alert">
+                {error}
+              </p>
+            ) : null}
+          </DangerConfirmDialog>
+        ) : null}
       </div>
     );
   }
@@ -706,7 +883,8 @@ export function MyServerDetail({
           </div>
         ) : null}
 
-        {error ? (
+        {/* 销毁弹窗开着时，失败原因落在弹窗里，面板上不再重复一次。 */}
+        {error && !destroyConfirmOpen ? (
           <p className="myservers__error" role="alert">
             {error}
           </p>
@@ -842,75 +1020,13 @@ export function MyServerDetail({
 
       <div className="myservers__footer">
         <div className="myservers__danger">
-          {/* 更换连接密码：就地确认；危险块同时只开一个确认。 */}
-          {rotatePhase === "confirming" && canRotate ? (
-            <div
-              className="myservers__confirm"
-              role="alert"
-              onPointerDown={armRotateTimer}
-              onPointerMove={armRotateTimerThrottled}
-              onKeyDown={armRotateTimer}
-            >
-              <p>{tr("detail.rotateConfirm")}</p>
-              <div className="myservers__actions">
-                <button
-                  ref={rotateCancelRef}
-                  type="button"
-                  className="btn btn--ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    restoreRotateFocus.current = true;
-                    setRotatePhase("idle");
-                  }}
-                >
-                  {tr("common.cancel")}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--ghost"
-                  disabled={busy}
-                  aria-busy={busy || undefined}
-                  onClick={() => void submitRotate()}
-                >
-                  {busy ? tr("detail.rotating") : tr("detail.confirmRotate")}
-                </button>
-              </div>
-            </div>
-          ) : /* 已销毁：对象已不存在，不给「销毁」；右侧仍可「重新购买」。 */
-          server.state === "gone" ? null : /* 创建中：只留进度块，不给销毁入口。 */
+          {/* 危险操作都要确认，三处确认都走弹窗：这里只留入口。 */}
+          {/* 已销毁：对象已不存在，不给「销毁」；右侧仍可「重新购买」。 */}
+          {server.state === "gone" ? null : /* 创建中：只留进度块，不给销毁入口。 */
           isProvisioning(server.state) ? null : destroying && !destroyRetryAllowed ? (
             <p className="myservers__hint" role="status">
               {tr("detail.destroying")}
             </p>
-          ) : confirming ? (
-            <div className="myservers__confirm" role="alert">
-              <p>{tr("detail.destroyConfirm")}</p>
-              {tomorrowBytes > 0 ? (
-                <p className="myservers__confirm-note">
-                  {tr("detail.destroyTraffic", {
-                    amount: formatTrafficGib(tomorrowBytes),
-                  })}
-                </p>
-              ) : null}
-              <div className="myservers__actions">
-                <button
-                  type="button"
-                  className="btn btn--ghost"
-                  disabled={busy}
-                  onClick={() => setConfirming(false)}
-                >
-                  {tr("common.cancel")}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--danger-ghost"
-                  disabled={busy}
-                  onClick={() => void destroy()}
-                >
-                  {busy ? tr("detail.destroying") : tr("detail.confirmDestroy")}
-                </button>
-              </div>
-            </div>
           ) : (
             <div className="myservers__actions">
               {canRotate ? (
@@ -929,7 +1045,7 @@ export function MyServerDetail({
                 className="btn btn--danger-ghost"
                 disabled={locked}
                 onClick={() => {
-                  setConfirming(true);
+                  setDestroyConfirming(true);
                 }}
               >
                 {destroying ? tr("detail.retryDestroy") : tr("detail.destroy")}
@@ -1011,6 +1127,64 @@ export function MyServerDetail({
           )}
         </div>
       </div>
+
+      {/* 销毁不可逆：弹窗里确认，遮罩与 Esc 同样取消，请求在途时都关不掉。 */}
+      {destroyConfirmOpen ? (
+        <DangerConfirmDialog
+          titleId="destroy-server-title"
+          describedById="destroy-server-desc"
+          title={tr("detail.destroyTitle")}
+          busy={busy}
+          danger
+          confirmLabel={tr("detail.confirmDestroy")}
+          busyLabel={tr("detail.destroying")}
+          dialogRef={destroyDialogRef}
+          cancelRef={destroyCancelRef}
+          onCancel={() => setDestroyConfirming(false)}
+          onConfirm={() => void destroy()}
+        >
+          <p id="destroy-server-desc" className="confirm__text">
+            {tr("detail.destroyConfirm")}
+          </p>
+          {tomorrowBytes > 0 ? (
+            <p className="confirm__text">
+              {tr("detail.destroyTraffic", {
+                amount: formatTrafficGib(tomorrowBytes),
+              })}
+            </p>
+          ) : null}
+          {error ? (
+            <p className="confirm__error" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </DangerConfirmDialog>
+      ) : null}
+
+      {/* 更换密码不销毁机器，但还是不可逆：同样弹窗确认；入口本身是次按钮。 */}
+      {rotateConfirmOpen ? (
+        <DangerConfirmDialog
+          titleId="rotate-node-title"
+          describedById="rotate-node-desc"
+          title={tr("detail.rotate")}
+          busy={busy}
+          confirmLabel={tr("detail.confirmRotate")}
+          busyLabel={tr("detail.rotating")}
+          onActivity={armRotateTimer}
+          onActivityMove={armRotateTimerThrottled}
+          dialogRef={rotateDialogRef}
+          cancelRef={rotateCancelRef}
+          onCancel={() => {
+            restoreRotateFocus.current = true;
+            setRotatePhase("idle");
+          }}
+          onConfirm={() => void submitRotate()}
+        >
+          <p id="rotate-node-desc" className="confirm__text">
+            {tr("detail.rotateConfirm")}
+          </p>
+        </DangerConfirmDialog>
+      ) : null}
     </div>
   );
 }

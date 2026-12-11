@@ -320,46 +320,48 @@ export function MyServersRail({
           <div className="rail__section">
             <span className="rail__label">{t("rail.myServers")}</span>
             <span className="rail__count">{servers.length}</span>
-            {onSync ? (
+            <div className="rail__actions">
+              {onSync ? (
+                <button
+                  type="button"
+                  className="icon-btn rail__sync"
+                  aria-label={t("rail.sync")}
+                  title={t("rail.sync")}
+                  aria-busy={syncBusy || undefined}
+                  disabled={disabled || syncBusy}
+                  onClick={onSync}
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+                    <path
+                      d="M13 8a5 5 0 1 1-1.46-3.54M13 3v3.2H9.8"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              ) : null}
               <button
                 type="button"
-                className="icon-btn rail__sync"
-                aria-label={t("rail.sync")}
-                title={t("rail.sync")}
-                aria-busy={syncBusy || undefined}
-                disabled={disabled || syncBusy}
-                onClick={onSync}
+                className="icon-btn rail__add"
+                aria-label={t("rail.newNode")}
+                title={t("rail.newNode")}
+                disabled={disabled}
+                onClick={onNew}
               >
                 <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
                   <path
-                    d="M13 8a5 5 0 1 1-1.46-3.54M13 3v3.2H9.8"
+                    d="M8 3.5v9M3.5 8h9"
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="1.4"
                     strokeLinecap="round"
-                    strokeLinejoin="round"
                   />
                 </svg>
               </button>
-            ) : null}
-            <button
-              type="button"
-              className="icon-btn rail__add"
-              aria-label={t("rail.newNode")}
-              title={t("rail.newNode")}
-              disabled={disabled}
-              onClick={onNew}
-            >
-              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
-                <path
-                  d="M8 3.5v9M3.5 8h9"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
+            </div>
           </div>
           {/* 列表自己滚：.rail 是 overflow:hidden，不套这层超出的行会被裁掉。 */}
           <div className="rail__body">{content}</div>

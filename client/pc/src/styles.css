@@ -380,12 +380,13 @@ input {
   }
 }
 
-/* 「更多」菜单：就地展开，不做浮层，最后一行也不会被列表裁掉。 */
+/* 「更多」菜单：浮在列表之上，不占行的位置。坐标由组件按行算好；
+   用 fixed 才不会被列表自身的滚动裁掉。 */
 .profile-row__menu {
+  position: fixed;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin: 2px 0 8px;
   padding: 4px;
   border: 1px solid var(--hair-strong);
   border-radius: var(--r-md);
@@ -820,15 +821,17 @@ input {
   outline-offset: 1px;
 }
 
+/* 删除确认：与「更多」菜单同为浮层，坐标同样由组件算好。 */
 .profile-row__confirm {
+  position: fixed;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin: 2px 0 8px;
   padding: 10px 12px;
   border: 1px solid var(--hair-strong);
   border-radius: var(--r-md);
   background: var(--card);
+  box-shadow: 0 8px 24px rgba(20, 22, 28, 0.1);
 }
 
 .profile-row__confirm-text {
@@ -1327,7 +1330,8 @@ input {
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   }
 
-  .profile-row__menu {
+  .profile-row__menu,
+  .profile-row__confirm {
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   }
 }

@@ -5441,28 +5441,6 @@ body[data-resizing] {
   width: 60%;
 }
 
-.myservers__confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--hair-strong);
-  border-radius: var(--r-sm);
-  background: var(--panel);
-  font-size: 13px;
-  color: var(--ink-2);
-}
-
-.myservers__confirm p {
-  margin: 0;
-}
-
-.myservers__confirm-note {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink-3);
-}
-
 /* ---------- 流量范围开关（hero 第二行） ---------- */
 
 .scope {
@@ -6224,11 +6202,18 @@ body[data-resizing] {
   padding: 0 8px 10px;
 }
 
-/* 新建入口命中区 44×44，视觉仍是小图标。 */
+/* 标题行的动作组：整组靠右，两个图标紧挨。 */
+.rail__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+/* 标题行与抽屉头的两个动作图标：命中框 28×28（`.icon-btn` 的默认尺寸），
+   靠负外边距压住行高，别让这一行被撑高。 */
 .rail__add,
 .rail__sync {
-  width: 44px;
-  height: 44px;
   margin: -8px 0;
 }
 

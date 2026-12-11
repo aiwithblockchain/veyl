@@ -1256,6 +1256,7 @@ export const en: Record<MessageKey, string> = {
   "detail.name.tooLong": "The name can be at most 24 characters.",
   "detail.delete.body":
     "After deletion this server and its node disappear and can't be restored.",
+  "detail.deleteTitle": "Delete this server?",
   "detail.deleting": "Deleting…",
   "detail.confirmDelete": "Confirm delete",
   "detail.delete": "Delete",
@@ -1285,6 +1286,7 @@ export const en: Record<MessageKey, string> = {
   "detail.settleFailed": "The server wasn't activated, so nothing was charged.",
   "detail.topUp": "Top up",
   "detail.destroying": "Destroying…",
+  "detail.destroyTitle": "Destroy this server?",
   "detail.destroyConfirm":
     "Destroying stops new charges. Unused full days return to your balance; the current day's charge isn't refunded. The configuration loses one node.",
   "detail.confirmDestroy": "Confirm destroy",
