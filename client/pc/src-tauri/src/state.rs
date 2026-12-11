@@ -45,6 +45,14 @@ impl AppState {
             sing_box.clone(),
             data_dir.clone(),
         ));
+        // macOS 连接/断开的系统代理改走常驻 helper 的批量 `proxy_exec`：
+        // 探测、一次性授权安装与 TUN 冲突判定都在控制器内部完成。
+        #[cfg(target_os = "macos")]
+        let proxy = Arc::new(
+            crate::proxy::ProxyController::new(&proxy_data_dir(&data_dir))
+                .with_helper_support(session.backend(), Arc::clone(&helper)),
+        );
+        #[cfg(not(target_os = "macos"))]
         let proxy = Arc::new(crate::proxy::ProxyController::new(&proxy_data_dir(&data_dir)));
         let connection = Arc::new(ConnectionManager::new(
             session,

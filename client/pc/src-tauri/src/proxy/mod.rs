@@ -26,7 +26,15 @@ pub mod windows_wire;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::Arc;
 use std::sync::Mutex;
+
+#[cfg(target_os = "macos")]
+use veyl_tun::backend::TunBackend;
+// 探测结论与错误码在非 macOS 也参与纯逻辑判定（测试与 Windows 分支），
+// 只有真正调用 helper 的路径才是 macOS 专属。
+use veyl_tun::backend::{ProxyExecCapability, TunErrorCode};
 
 use serde_json::Value;
 
@@ -96,6 +104,321 @@ pub fn startup_recovery_gate(window_shown: bool, shutdown_requested: bool) -> Re
     } else {
         RecoveryGate::KeepWaiting
     }
+}
+
+/// 一次连接写系统代理走哪条路径。
+///
+/// 连接前选定后要一直沿用到断开：中途换路径会让两批 networksetup 交错，
+/// 或者把 helper 已经写好的代理交给 osascript 去还原（又弹一次密码框）。
+#[derive(Clone)]
+enum ProxyRoute {
+    /// 本机直连 `networksetup`（旧路径；dev 回退与启动/退出恢复走这里）。
+    Direct,
+    /// 常驻 helper 的 `proxy_exec` 代跑：安装/升级时授权一次，之后不再弹框。
+    #[cfg(target_os = "macos")]
+    Helper(Arc<dyn TunBackend>),
+}
+
+/// macOS 的 helper 批量通道与升级入口。
+#[cfg(target_os = "macos")]
+struct ProxyHelper {
+    backend: Arc<dyn TunBackend>,
+    updater: Arc<veyl_tun::helper_update::HelperUpdater>,
+    /// 本次连接选定的路径；断开必须沿用它。
+    route: Mutex<ProxyRoute>,
+}
+
+/// 打开系统代理失败：人话 + 稳定原因码。
+///
+/// 原因码不落盘、不跨线，只用于本次连接把「非管理员 / 授权取消 / 组件过旧」
+/// 这类失败映射成正确的界面码与下一步——它们不能被一律包成
+/// `PROXY_SET_FAILED`（那会提示「重试」或「检查系统设置」，而实际动作是
+/// 换管理员账户或重启应用）。helper 换新失败沿用 `HelperUpdater` 自己的
+/// reason（`helper_admin_cancelled` / `tun_denied` / `dev_unbundled` …），
+/// connection 侧与 TUN 路径共用同一套映射。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyFailure {
+    pub message: String,
+    pub reason: &'static str,
+}
+
+impl ProxyFailure {
+    fn new(reason: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            reason,
+        }
+    }
+}
+
+/// 非管理员：系统授权框他们完不成，必须在安装/升级前拦下。
+pub const PROXY_ADMIN_REQUIRED: &str = "proxy_admin_required";
+/// 换旧 helper 前发现 TUN 正在运行 / 状态未知。
+pub const PROXY_TUN_RUNNING: &str = "proxy_tun_running";
+pub const PROXY_TUN_UNKNOWN: &str = "proxy_tun_unknown";
+/// 这个构建没有 helper 代理通道 / 探测被拒 / 换新后复测超时。
+pub const PROXY_HELPER_UNSUPPORTED: &str = "proxy_helper_unsupported";
+pub const PROXY_HELPER_PROBE_FAILED: &str = "proxy_helper_probe_failed";
+pub const PROXY_HELPER_REPROBE_TIMEOUT: &str = "proxy_helper_reprobe_timeout";
+/// 直连（osascript）或 PAC 提权被取消 / 超时：下一次主动连接可以再试。
+pub const PROXY_ADMIN_CANCELLED: &str = "proxy_admin_cancelled";
+pub const PROXY_ADMIN_TIMEOUT: &str = "proxy_admin_timeout";
+/// 其它写入失败：保持 1.0.8 的 `PROXY_SET_FAILED` 口径。
+pub const PROXY_FAILED: &str = "proxy_failed";
+
+impl From<String> for ProxyFailure {
+    fn from(message: String) -> Self {
+        let reason = match admin_outcome(&message) {
+            Some("cancelled") => PROXY_ADMIN_CANCELLED,
+            Some("timeout") => PROXY_ADMIN_TIMEOUT,
+            _ => PROXY_FAILED,
+        };
+        Self { message, reason }
+    }
+}
+
+/// 能力探测后的动作。抽成纯函数：四类结论与 dev/release 分支可直接单测。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProxyProbeAction {
+    /// 新 helper：走批量 `proxy_exec`。
+    UseHelper,
+    /// 旧 helper 或没装好：先安装/升级一次再重新探测。
+    /// `require_tun_stopped` 表示确实有一个活着的旧 helper 要换，升级前必须
+    /// 确认 TUN 没在跑；首次安装时 helper 都不可用，不存在可被中断的隧道。
+    PrepareHelper { require_tun_stopped: bool },
+    /// 平台没有这条路径，但这是开发/未打包构建：允许退回本机直连。
+    DirectForDevelopment,
+    /// 平台没有这条路径（release）：明确报错，绝不静默退回直连。
+    Unsupported,
+    /// helper 认识方法但拒绝了探测，或其它传输失败：可重试的中文错误。
+    ProbeFailed { message: String },
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn proxy_probe_action(
+    capability: Result<ProxyExecCapability, veyl_tun::backend::TunError>,
+    development: bool,
+) -> ProxyProbeAction {
+    match capability {
+        Ok(ProxyExecCapability::Ready) => ProxyProbeAction::UseHelper,
+        Ok(ProxyExecCapability::HelperTooOld) => ProxyProbeAction::PrepareHelper {
+            require_tun_stopped: true,
+        },
+        Ok(ProxyExecCapability::Rejected { message, .. }) => {
+            ProxyProbeAction::ProbeFailed { message }
+        }
+        Ok(ProxyExecCapability::Unsupported) => {
+            if development {
+                ProxyProbeAction::DirectForDevelopment
+            } else {
+                ProxyProbeAction::Unsupported
+            }
+        }
+        Err(error) => match error.code {
+            // 助手没装/没批准/起不来：走安装路径；这些状态不存在运行中的隧道。
+            TunErrorCode::HelperMissing
+            | TunErrorCode::HelperUnavailable
+            | TunErrorCode::TunDenied => ProxyProbeAction::PrepareHelper {
+                require_tun_stopped: false,
+            },
+            // 超时可能意味着 helper 正在忙（包括正在起 TUN）：准备前仍要确认。
+            TunErrorCode::Timeout => ProxyProbeAction::PrepareHelper {
+                require_tun_stopped: true,
+            },
+            TunErrorCode::UnsupportedPlatform => {
+                if development {
+                    ProxyProbeAction::DirectForDevelopment
+                } else {
+                    ProxyProbeAction::Unsupported
+                }
+            }
+            _ => ProxyProbeAction::ProbeFailed {
+                message: error.message,
+            },
+        },
+    }
+}
+
+/// 是否允许现在换新 helper。`None`（状态拿不到）**不能**当成「没在跑」：
+/// 在隧道运行期间重启 helper 会把用户正在用的连接拆掉。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelperUpgradeGate {
+    Allowed,
+    TunRunning,
+    Unknown,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn helper_upgrade_gate(tun_running: Option<bool>) -> HelperUpgradeGate {
+    match tun_running {
+        Some(false) => HelperUpgradeGate::Allowed,
+        Some(true) => HelperUpgradeGate::TunRunning,
+        None => HelperUpgradeGate::Unknown,
+    }
+}
+
+/// `dseditgroup -o checkmember` 的首个词是 `no` = 不在 admin 组。
+///
+/// 非管理员在安装/升级 helper 前就拦下：系统授权框他们完不成，白弹一次更糟。
+/// 查不出来（`None`）一律放行，由真正的授权流程给出结论。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn admin_check_blocks(output: Option<&str>) -> bool {
+    output
+        .and_then(|output| output.split_whitespace().next())
+        .is_some_and(|word| word.eq_ignore_ascii_case("no"))
+}
+
+/// 开发回退：裸 dev 进程装不了后台组件，Proxy 模式仍要可用。
+///
+/// 唯独非管理员不退回——那是真实用户限制，必须把明确文案交给界面，
+/// 退回 osascript 只会再弹一次他们完不成的授权框。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn development_fallback_allowed(development: bool, reason: &str) -> bool {
+    development && reason != PROXY_ADMIN_REQUIRED
+}
+
+#[cfg(target_os = "macos")]
+const NON_ADMIN_MESSAGE: &str =
+    "需要管理员权限才能修改网络设置。当前账户权限不够，用管理员账户登录后再试。";
+
+/// 升级成功但复测仍不可用：明确是版本问题，不静默退回直连。
+#[cfg(target_os = "macos")]
+fn helper_update_required() -> String {
+    "后台组件版本过旧，无法在不弹授权的情况下设置系统代理；请更新 Veyl CLI 或重启后台组件后重试。"
+        .to_string()
+}
+
+/// helper 回包 → 批量执行器失败分类。
+///
+/// 与主客户端一致：只有超时特判。helper 回包作为错误时不带已写条数，
+/// 其它失败一律按整批保守上报——备份因此一定保留，交给之后的还原。
+/// 同一次调用里绝不重试，也绝不改走直连（超时后命令可能仍在 helper 里
+/// 执行，两批会交错）。
+#[cfg(target_os = "macos")]
+fn helper_exec_error(error: veyl_tun::backend::TunError) -> macos::HelperExecError {
+    match error.code {
+        TunErrorCode::Timeout => macos::HelperExecError::Timeout,
+        _ => macos::HelperExecError::Failed {
+            written: usize::MAX,
+            message: error.message,
+        },
+    }
+}
+
+/// helper 批量写手动代理；PAC 不在 helper 白名单里，按直连路径同样处理
+/// （只对开着的服务关一条），保证「PAC 压过手动代理」的老问题不回归。
+#[cfg(target_os = "macos")]
+fn apply_via_helper(
+    backend: &Arc<dyn TunBackend>,
+    services: &[String],
+    port: u16,
+    prompt: Prompt,
+) -> ApplyAttempt {
+    let backend = Arc::clone(backend);
+    let mut exec = macos::helper_batch_executor(move |commands: &[u8]| {
+        backend.proxy_exec(commands).map_err(helper_exec_error)
+    });
+    let mut verify = |command: &macos_wire::BatchCommand| macos_wire::verify_batch_command(command);
+    let (written, result) = macos_wire::apply_batch_with(services, port, &mut exec, &mut verify);
+    if let Err(error) = result {
+        return ApplyAttempt {
+            written,
+            result: Err(error),
+        };
+    }
+    let mut write = macos_wire::direct_auto_proxy_writer(prompt);
+    let mut read = |service: &str| macos_wire::read_auto_proxy(service);
+    ApplyAttempt {
+        written,
+        result: macos_wire::disarm_auto_proxy_with(services, &mut read, &mut write),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn restore_via_helper(
+    backend: &Arc<dyn TunBackend>,
+    payload: &Value,
+    prompt: Prompt,
+) -> Result<(), String> {
+    let backend = Arc::clone(backend);
+    let mut exec = macos::helper_batch_executor(move |commands: &[u8]| {
+        backend.proxy_exec(commands).map_err(helper_exec_error)
+    });
+    let mut verify = |command: &macos_wire::BatchCommand| macos_wire::verify_batch_command(command);
+    let (_written, result) = macos_wire::restore_batch_with(payload, &mut exec, &mut verify);
+    // PAC 是连接时我们关的，即使手动代理还原失败也要还回；两类错误都报，
+    // 手动代理优先（更接近根因），租约会保留等待下次重试。被前一个错误
+    // 遮住的 PAC 失败必须留下日志，否则下次重试会找不到线索。
+    let mut write = macos_wire::direct_auto_proxy_writer(prompt);
+    let mut read = |service: &str| macos_wire::read_auto_proxy(service);
+    let pac = macos_wire::restore_auto_proxy_all(payload, &mut read, &mut write);
+    if result.is_err() {
+        if let Err(pac_error) = &pac {
+            log::warn!("手动代理还原失败后 PAC 还原也失败（租约保留，下次重试）：{pac_error}");
+        }
+    }
+    result.and(pac)
+}
+
+#[cfg(target_os = "macos")]
+fn clear_stale_via_helper(backend: &Arc<dyn TunBackend>) -> Result<usize, String> {
+    let backend = Arc::clone(backend);
+    let mut exec = macos::helper_batch_executor(move |commands: &[u8]| {
+        backend.proxy_exec(commands).map_err(helper_exec_error)
+    });
+    let mut verify = |command: &macos_wire::BatchCommand| macos_wire::verify_batch_command(command);
+    let (cleared, result) = macos_wire::clear_stale_batch_with(
+        crate::proxy_ports::MIXED_PORT_RANGE,
+        &mut exec,
+        &mut verify,
+    );
+    // 每一项残留是「地址 + 开关」两条命令。
+    result.map(|()| cleared / 2)
+}
+
+/// 非管理员在安装/升级 helper 前就拦下：系统授权框他们完不成，白弹一次更糟。
+/// 查不出来一律放行，由真正的授权流程给出结论。
+#[cfg(target_os = "macos")]
+fn admin_allowed() -> bool {
+    let user = std::env::var("USER").unwrap_or_default();
+    if user.trim().is_empty() {
+        return true;
+    }
+    !admin_check_blocks(checkmember_output(&user).as_deref())
+}
+
+#[cfg(target_os = "macos")]
+fn checkmember_output(user: &str) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1000);
+    let mut child = Command::new("/usr/bin/dseditgroup")
+        .args(["-o", "checkmember", "-m", user, "admin"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut stdout = String::new();
+    child.stdout.take()?.read_to_string(&mut stdout).ok()?;
+    Some(stdout)
 }
 
 /// 系统代理的读写接口。测试用假实现，生产用 [`MacProxy`]。
@@ -201,6 +524,10 @@ pub struct ProxyController {
     held: Mutex<Option<FileLock>>,
     /// 退出流程已经开始：启动恢复线程据此尽快收尾，不再等窗口、不再弹授权框。
     shutdown_requested: AtomicBool,
+    /// macOS 批量代理：常驻 helper 的 `proxy_exec` 通道与升级入口。
+    /// 测试与其它平台为 `None`，全部走本机直连。
+    #[cfg(target_os = "macos")]
+    helper: Option<ProxyHelper>,
 }
 
 impl ProxyController {
@@ -215,7 +542,24 @@ impl ProxyController {
             backend,
             held: Mutex::new(None),
             shutdown_requested: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            helper: None,
         }
+    }
+
+    /// 接入常驻 helper：连接/断开改走批量 `proxy_exec`，安装/升级至多一次授权。
+    #[cfg(target_os = "macos")]
+    pub fn with_helper_support(
+        mut self,
+        backend: Arc<dyn TunBackend>,
+        updater: Arc<veyl_tun::helper_update::HelperUpdater>,
+    ) -> Self {
+        self.helper = Some(ProxyHelper {
+            backend,
+            updater,
+            route: Mutex::new(ProxyRoute::Direct),
+        });
+        self
     }
 
     /// 退出流程开始：启动恢复线程据此尽快收尾，不再等窗口、不再弹授权框。
@@ -234,15 +578,27 @@ impl ProxyController {
 
     /// 打开系统代理。调用方必须先确认没有别的 Veyl 客户端在占用。
     ///
-    /// `prompt` 传给平台写入：用户主动连接用 `Ask`，启动首次恢复与看门狗用
-    /// `Never`（没有可见窗口，不能弹授权框）。
-    pub fn enable(&self, port: u16, prompt: Prompt) -> Result<(), String> {
+    /// 失败带回稳定原因码：非管理员、授权取消、组件过旧这类问题不能一律
+    /// 报成「设置系统代理失败，请重试」。
+    /// `prompt` 只用于直连回退路径：macOS 正常走常驻 helper 的批量写入，
+    /// 不再逐条弹授权框。
+    pub fn enable(&self, port: u16, prompt: Prompt) -> Result<(), ProxyFailure> {
+        let route = self.resolve_proxy_route()?;
+        self.enable_with_route(port, prompt, route)
+    }
+
+    fn enable_with_route(
+        &self,
+        port: u16,
+        prompt: Prompt,
+        route: ProxyRoute,
+    ) -> Result<(), ProxyFailure> {
         let mut held = self.held.lock().unwrap();
         if held.is_some() {
-            return Err("系统代理已经在这次连接里打开过".into());
+            return Err("系统代理已经在这次连接里打开过".to_string().into());
         }
         // 上次没还原干净（崩溃后看门狗也没来得及跑）：先收尾再叠新的。
-        self.recover_stale(prompt)?;
+        self.recover_stale_with(prompt, &route)?;
 
         let payload = self.backend.capture()?;
         let endpoint = format!("127.0.0.1:{port}");
@@ -272,23 +628,28 @@ impl ProxyController {
             }
         }
 
-        let attempt = self.backend.apply(port, prompt);
+        // 从这一刻起系统里可能有 helper 写进去的改动：先记住路径，后续
+        // 还原（本进程的 disable / 启动恢复）必须沿用同一条，不能中途换道。
+        self.store_route(&route);
+        let attempt = self.apply_with_route(port, prompt, &route, &lease_entry.payload);
         if let Err(error) = attempt.result {
             if attempt.written == 0 {
                 // 一条写命令都没成功：系统里没有本次改动，作废租约并直接返回。
                 // 不能调用 restore——那会在用户刚取消授权后再弹一次授权框。
                 log::info!("首次写入即失败，作废本次代理租约");
                 let _ = lease::remove_if_exists(&self.paths.lease());
+                self.clear_route();
                 #[cfg(windows)]
                 guard_launch_win::clear_logon_recovery();
-                return Err(error);
+                return Err(error.into());
             }
             // 已经写过一部分：必须还原。这次还原可能再弹一次授权框（用户刚在
             // 写入时取消过授权），这是有意的取舍——不还原就会把用户原来的代理
-            // 永久丢掉。还原失败时保留租约，交给看门狗与下次启动。
-            match self.backend.restore(&lease_entry.payload, prompt) {
+            // 永久丢掉。还原失败时保留租约与路径，交给看门狗与下次启动。
+            match self.restore_with_route(&lease_entry.payload, prompt, &route) {
                 Ok(()) => {
                     let _ = lease::remove_if_exists(&self.paths.lease());
+                    self.clear_route();
                     #[cfg(windows)]
                     guard_launch_win::clear_logon_recovery();
                 }
@@ -296,28 +657,242 @@ impl ProxyController {
                     log::warn!("代理写了一半后还原失败，保留租约等待下次恢复：{restore_error}");
                 }
             }
-            return Err(error);
+            return Err(error.into());
         }
         *held = Some(lock);
         Ok(())
     }
 
+    /// 本机直连或 helper 批量写入。
+    ///
+    /// `payload` 只有 helper 路径要用来取服务列表；Windows 上没有 helper。
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn apply_with_route(
+        &self,
+        port: u16,
+        prompt: Prompt,
+        route: &ProxyRoute,
+        payload: &Value,
+    ) -> ApplyAttempt {
+        match route {
+            ProxyRoute::Direct => self.backend.apply(port, prompt),
+            #[cfg(target_os = "macos")]
+            ProxyRoute::Helper(backend) => {
+                let services = match macos_wire::services_from_payload(payload) {
+                    Ok(services) => services,
+                    Err(error) => {
+                        return ApplyAttempt {
+                            written: 0,
+                            result: Err(error),
+                        }
+                    }
+                };
+                apply_via_helper(backend, &services, port, prompt)
+            }
+        }
+    }
+
+    fn restore_with_route(
+        &self,
+        payload: &Value,
+        prompt: Prompt,
+        route: &ProxyRoute,
+    ) -> Result<(), String> {
+        match route {
+            ProxyRoute::Direct => self.backend.restore(payload, prompt),
+            #[cfg(target_os = "macos")]
+            ProxyRoute::Helper(backend) => restore_via_helper(backend, payload, prompt),
+        }
+    }
+
+    /// 当前连接选定的路径；没有连接过时直连。
+    #[cfg(target_os = "macos")]
+    fn current_route(&self) -> ProxyRoute {
+        self.helper
+            .as_ref()
+            .map(|helper| {
+                helper
+                    .route
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+            })
+            .unwrap_or(ProxyRoute::Direct)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn current_route(&self) -> ProxyRoute {
+        ProxyRoute::Direct
+    }
+
+    /// 连接前的执行路径判定：探测 → （必要时）安装/升级一次 → 再探测。
+    ///
+    /// 只在用户主动连接时调用；启动恢复与退出清理不探测、不升级。
+    #[cfg(not(target_os = "macos"))]
+    fn resolve_proxy_route(&self) -> Result<ProxyRoute, ProxyFailure> {
+        Ok(ProxyRoute::Direct)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn resolve_proxy_route(&self) -> Result<ProxyRoute, ProxyFailure> {
+        let Some(helper) = &self.helper else {
+            return Ok(ProxyRoute::Direct);
+        };
+        // 只有 `.app` 之外的真 dev 进程才允许直连回退；签名/打包的 debug 包
+        // 与 release 一样必须走 helper，不能静默回退。
+        let development = !veyl_tun::privilege::smappservice::runs_in_app_bundle();
+        match proxy_probe_action(helper.backend.probe_proxy_exec(), development) {
+            ProxyProbeAction::UseHelper => Ok(ProxyRoute::Helper(Arc::clone(&helper.backend))),
+            ProxyProbeAction::DirectForDevelopment => {
+                log::info!("后台组件不支持 proxy_exec（开发构建），系统代理写入走本机直连");
+                Ok(ProxyRoute::Direct)
+            }
+            ProxyProbeAction::PrepareHelper {
+                require_tun_stopped,
+            } => self.prepare_helper_for_proxy(helper, require_tun_stopped, development),
+            ProxyProbeAction::Unsupported => Err(ProxyFailure::new(
+                PROXY_HELPER_UNSUPPORTED,
+                helper_update_required(),
+            )),
+            ProxyProbeAction::ProbeFailed { message } => Err(ProxyFailure::new(
+                PROXY_HELPER_PROBE_FAILED,
+                format!("后台组件的代理能力暂时不可用：{message}。请稍后重试。"),
+            )),
+        }
+    }
+
+    /// 安装/升级 helper；只在能力探测判定需要时调用。
+    ///
+    /// `require_tun_stopped` 为真（确有旧 helper 要换）时，TUN 必须在跑的一律
+    /// 拒绝并明确要求先断开；状态拿不到同样拒绝，不能赌它没在跑。
+    ///
+    /// `development`（裸 dev 进程）下装不了也换不了后台组件：除了非管理员
+    /// 这条真实用户限制，其余失败都退回本机直连，Proxy 模式在 `tauri dev`
+    /// 里仍然可用。签名/打包的 debug 包与 release 一样不回退。
+    #[cfg(target_os = "macos")]
+    fn prepare_helper_for_proxy(
+        &self,
+        helper: &ProxyHelper,
+        require_tun_stopped: bool,
+        development: bool,
+    ) -> Result<ProxyRoute, ProxyFailure> {
+        let prepared = (|| -> Result<ProxyRoute, ProxyFailure> {
+            if require_tun_stopped {
+                let tun_running = helper
+                    .backend
+                    .status()
+                    .ok()
+                    .map(|snapshot| snapshot.running);
+                match helper_upgrade_gate(tun_running) {
+                    HelperUpgradeGate::Allowed => {}
+                    HelperUpgradeGate::TunRunning => {
+                        return Err(ProxyFailure::new(
+                            PROXY_TUN_RUNNING,
+                            "后台组件需要升级，请先断开全部流量（TUN）再连接代理。",
+                        ))
+                    }
+                    HelperUpgradeGate::Unknown => {
+                        return Err(ProxyFailure::new(
+                            PROXY_TUN_UNKNOWN,
+                            "暂时无法确认全部流量是否在运行；为避免中断正在使用的隧道，请稍后重试。",
+                        ));
+                    }
+                }
+            }
+            if !admin_allowed() {
+                return Err(ProxyFailure::new(PROXY_ADMIN_REQUIRED, NON_ADMIN_MESSAGE));
+            }
+            helper
+                .updater
+                .ensure_current_for_connect()
+                .map_err(|(message, reason)| ProxyFailure { message, reason })?;
+            // 升级已成功但复测超时：可重试，不能报成「需要更新」。
+            let capability = helper.backend.probe_proxy_exec();
+            if matches!(
+                &capability,
+                Err(error) if error.code == TunErrorCode::Timeout
+            ) {
+                return Err(ProxyFailure::new(
+                    PROXY_HELPER_REPROBE_TIMEOUT,
+                    "后台组件刚刚更新，暂时没有响应；请稍后重试。",
+                ));
+            }
+            match proxy_probe_action(capability, development) {
+                ProxyProbeAction::UseHelper => Ok(ProxyRoute::Helper(Arc::clone(&helper.backend))),
+                ProxyProbeAction::DirectForDevelopment => Ok(ProxyRoute::Direct),
+                _ if development => Ok(ProxyRoute::Direct),
+                _ => Err(ProxyFailure::new(
+                    PROXY_HELPER_UNSUPPORTED,
+                    helper_update_required(),
+                )),
+            }
+        })();
+        match prepared {
+            // 非管理员必须看到明确文案，不能借「开发回退」把它吞掉。
+            Err(failure) if development_fallback_allowed(development, failure.reason) => {
+                log::warn!(
+                    "开发构建未能安装/升级后台组件，系统代理写入退回本机直连：{}",
+                    failure.message
+                );
+                Ok(ProxyRoute::Direct)
+            }
+            other => other,
+        }
+    }
+
     /// 关闭系统代理并还原。失败时租约保留，看门狗 / 下次启动会再试。
+    ///
+    /// 走本次连接选定的路径：helper 写进去的代理必须由 helper 还原，
+    /// 不能退到 osascript（又弹一次密码框），也不能两批交错。
     pub fn disable(&self, prompt: Prompt) -> Result<(), String> {
         let mut held = self.held.lock().unwrap();
+        let route = self.current_route();
         // 租约锁就在自己手里：同一进程换个 fd 再 flock 会冲突，不能再拿一次。
-        let result = self.recover_inner(held.is_some(), prompt);
+        let result = self.recover_inner_with(held.is_some(), prompt, &route);
         if result.is_ok() {
             // 干净收尾了：把登录兜底撤掉，免得下次登录白跑一个看门狗。
             #[cfg(windows)]
             guard_launch_win::clear_logon_recovery();
             *held = None;
+            self.clear_route();
         }
         result
     }
 
+    #[cfg(target_os = "macos")]
+    fn store_route(&self, route: &ProxyRoute) {
+        if let Some(helper) = &self.helper {
+            *helper
+                .route
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = route.clone();
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn store_route(&self, _route: &ProxyRoute) {}
+
+    #[cfg(target_os = "macos")]
+    fn clear_route(&self) {
+        if let Some(helper) = &self.helper {
+            *helper
+                .route
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = ProxyRoute::Direct;
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn clear_route(&self) {}
+
     /// 启动时收尾上一次留下的系统代理。返回失败原因，供调用方决定是否在
     /// 窗口可见后用 `Ask` 重试一次；启动阶段没有错误面，失败同时记一条 warn。
+    ///
+    /// 这里始终走本机直连：启动时进程里没有「上次连接选定的 helper 路线」
+    /// 可沿用，也不在启动阶段探测/升级 helper。因此进程外的恢复路径
+    /// （这里与代理看门狗）在需要管理员时仍可能走 osascript；看门狗是
+    /// `Never`（只留日志），启动恢复由调用方在窗口可见后用 `Ask` 补一次。
+    /// 这是本版接受的行为，不在启动阶段触发授权或换新后台组件。
     ///
     /// 同一进程可能还握着租约锁（`enable` 成功后、或 `disable` 失败保留了
     /// `held`）：此时再 flock 同一个文件会 EWOULDBLOCK，被误判成「另一个实例
@@ -329,10 +904,11 @@ impl ProxyController {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let lock_held = held.is_some();
+        let route = self.current_route();
         let result = if lock_held {
-            self.recover_inner(true, prompt)
+            self.recover_inner_with(true, prompt, &route)
         } else {
-            self.recover_stale(prompt)
+            self.recover_stale_with(prompt, &ProxyRoute::Direct)
         };
         if result.is_ok() && lock_held {
             // 自己把上次没拆干净的代理还原掉了：这份 held 对应的租约已经没了，
@@ -380,11 +956,11 @@ impl ProxyController {
     }
 
     /// 有租约且锁能拿到 = 上一次没拆干净。按与看门狗相同的判定还原。
-    fn recover_stale(&self, prompt: Prompt) -> Result<(), String> {
+    fn recover_stale_with(&self, prompt: Prompt, route: &ProxyRoute) -> Result<(), String> {
         if !self.paths.lease().exists() {
-            return self.clear_own_stale_endpoint(prompt);
+            return self.clear_own_stale_endpoint_with(prompt, route);
         }
-        self.recover_inner(false, prompt)
+        self.recover_inner_with(false, prompt, route)
     }
 
     /// 没有租约，但系统代理还指着我们自己的端口段：上次没收尾干净的残留。
@@ -392,8 +968,16 @@ impl ProxyController {
     /// 不清掉的话，`conflicting_owner()` 会把它当成「另一个 Veyl 客户端」，
     /// 用户会卡在一个永远连不上、也解释不通的状态里。
     /// 只动指向我们端口段的那几项，别的服务（公司代理等）原样保留。
-    fn clear_own_stale_endpoint(&self, prompt: Prompt) -> Result<(), String> {
-        let cleared = self.backend.clear_stale_endpoints(prompt)?;
+    fn clear_own_stale_endpoint_with(
+        &self,
+        prompt: Prompt,
+        route: &ProxyRoute,
+    ) -> Result<(), String> {
+        let cleared = match route {
+            ProxyRoute::Direct => self.backend.clear_stale_endpoints(prompt)?,
+            #[cfg(target_os = "macos")]
+            ProxyRoute::Helper(backend) => clear_stale_via_helper(backend)?,
+        };
         if cleared > 0 {
             log::warn!("清掉 {cleared} 项指向本机代理端口的残留设置（没有对应的租约）");
         }
@@ -401,7 +985,12 @@ impl ProxyController {
     }
 
     /// `lock_held` 表示调用方（disable）正持有租约锁。
-    fn recover_inner(&self, lock_held: bool, prompt: Prompt) -> Result<(), String> {
+    fn recover_inner_with(
+        &self,
+        lock_held: bool,
+        prompt: Prompt,
+        route: &ProxyRoute,
+    ) -> Result<(), String> {
         if !self.paths.lease().exists() {
             return Ok(());
         }
@@ -425,7 +1014,7 @@ impl ProxyController {
         let original = self.backend.original_endpoint(&entry.payload);
         let status = match decide(current.as_deref(), original.as_deref(), &entry.endpoint) {
             Decision::Restored => {
-                self.backend.restore(&entry.payload, prompt)?;
+                self.restore_with_route(&entry.payload, prompt, route)?;
                 let still = self
                     .backend
                     .active_endpoints()?
@@ -783,5 +1372,165 @@ mod tests {
         assert!(controller.current_lease().is_none(), "还原成功要清掉租约");
         // held 已归还：再次 enable 不能报「已经打开过」。
         controller.enable(17891, Prompt::Ask).unwrap();
+    }
+
+    // ---- 连接前的 helper 探测与安装门禁（纯逻辑） ----
+
+    #[test]
+    fn a_ready_helper_is_used_directly() {
+        assert_eq!(
+            proxy_probe_action(Ok(ProxyExecCapability::Ready), false),
+            ProxyProbeAction::UseHelper
+        );
+    }
+
+    #[test]
+    fn an_old_helper_is_upgraded_only_after_confirming_tun_is_stopped() {
+        assert_eq!(
+            proxy_probe_action(Ok(ProxyExecCapability::HelperTooOld), false),
+            ProxyProbeAction::PrepareHelper {
+                require_tun_stopped: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_rejected_probe_surfaces_the_helper_message_and_stays_retryable() {
+        let action = proxy_probe_action(
+            Ok(ProxyExecCapability::Rejected {
+                code: "internal".into(),
+                message: "helper 正忙".into(),
+            }),
+            false,
+        );
+        assert_eq!(
+            action,
+            ProxyProbeAction::ProbeFailed {
+                message: "helper 正忙".into()
+            }
+        );
+    }
+
+    #[test]
+    fn missing_helpers_are_prepared_without_a_tun_gate() {
+        for code in [
+            TunErrorCode::HelperMissing,
+            TunErrorCode::HelperUnavailable,
+            TunErrorCode::TunDenied,
+        ] {
+            assert_eq!(
+                proxy_probe_action(Err(veyl_tun::backend::TunError::new(code, "x")), false),
+                ProxyProbeAction::PrepareHelper {
+                    require_tun_stopped: false
+                },
+                "{code:?} 不存在运行中的隧道"
+            );
+        }
+    }
+
+    #[test]
+    fn a_timed_out_probe_still_requires_tun_to_be_stopped() {
+        assert_eq!(
+            proxy_probe_action(
+                Err(veyl_tun::backend::TunError::new(
+                    TunErrorCode::Timeout,
+                    "等回复超时"
+                )),
+                false
+            ),
+            ProxyProbeAction::PrepareHelper {
+                require_tun_stopped: true
+            }
+        );
+    }
+
+    #[test]
+    fn an_absent_proxy_path_falls_back_to_direct_only_in_development() {
+        assert_eq!(
+            proxy_probe_action(Ok(ProxyExecCapability::Unsupported), true),
+            ProxyProbeAction::DirectForDevelopment
+        );
+        assert_eq!(
+            proxy_probe_action(Ok(ProxyExecCapability::Unsupported), false),
+            ProxyProbeAction::Unsupported
+        );
+        assert_eq!(
+            proxy_probe_action(
+                Err(veyl_tun::backend::TunError::new(
+                    TunErrorCode::UnsupportedPlatform,
+                    "平台不支持"
+                )),
+                true
+            ),
+            ProxyProbeAction::DirectForDevelopment
+        );
+    }
+
+    #[test]
+    fn other_transport_errors_are_reported_for_retry() {
+        let action = proxy_probe_action(
+            Err(veyl_tun::backend::TunError::new(
+                TunErrorCode::TransportError,
+                "XPC 断开",
+            )),
+            false,
+        );
+        assert_eq!(
+            action,
+            ProxyProbeAction::ProbeFailed {
+                message: "XPC 断开".into()
+            }
+        );
+    }
+
+    #[test]
+    fn the_upgrade_gate_refuses_when_tun_state_cannot_be_read() {
+        assert_eq!(helper_upgrade_gate(Some(false)), HelperUpgradeGate::Allowed);
+        assert_eq!(
+            helper_upgrade_gate(Some(true)),
+            HelperUpgradeGate::TunRunning
+        );
+        assert_eq!(helper_upgrade_gate(None), HelperUpgradeGate::Unknown);
+    }
+
+    #[test]
+    fn only_a_first_word_of_no_marks_the_account_as_non_admin() {
+        assert!(admin_check_blocks(Some("no")));
+        assert!(admin_check_blocks(Some("NO\n")));
+        assert!(!admin_check_blocks(Some("yes user is a member of admin")));
+        assert!(!admin_check_blocks(None), "查不出来就交给授权流程");
+        assert!(!admin_check_blocks(Some("")));
+    }
+
+    #[test]
+    fn development_fallback_never_swallows_the_non_admin_message() {
+        assert!(
+            !development_fallback_allowed(true, PROXY_ADMIN_REQUIRED),
+            "非管理员必须看到明确文案，开发构建也不能退回 osascript"
+        );
+        assert!(development_fallback_allowed(true, "dev_unbundled"));
+        assert!(development_fallback_allowed(true, "helper_admin_cancelled"));
+        assert!(!development_fallback_allowed(false, "dev_unbundled"));
+    }
+
+    /// 与主客户端一致：只有超时单列，其余错误都按整批已写保守上报。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn helper_failures_map_timeout_separately_from_everything_else() {
+        use veyl_tun::backend::TunError;
+        assert_eq!(
+            helper_exec_error(TunError::new(TunErrorCode::Timeout, "等回复超时")),
+            macos::HelperExecError::Timeout
+        );
+        for code in [TunErrorCode::BadRequest, TunErrorCode::Internal] {
+            assert_eq!(
+                helper_exec_error(TunError::new(code, "失败")),
+                macos::HelperExecError::Failed {
+                    written: usize::MAX,
+                    message: "失败".into(),
+                },
+                "{code:?} 不带已写条数，必须按整批保守上报"
+            );
+        }
     }
 }

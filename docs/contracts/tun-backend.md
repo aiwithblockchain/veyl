@@ -55,6 +55,7 @@ type ProxyExecReply = { written: number };   // 实际执行成功的条数；�
 - **信封里除了 `method` 与「当前方法对应的那一个键」不允许有任何键**：`start` 用 `config`，`proxy_exec` 用 `commands`；出现其它键即 `bad_request`。多余键就是拒绝，不是忽略。**这条拒绝只在 Windows 实现**：Windows 助手对未知键回 `bad_request`；macOS helper 不校验未知键，按实际用到的键读取。
 - `proxy_exec` 的 `commands` 是 `{"commands": [...]}` 的 UTF-8 JSON，原始字节上限 512 KiB（`MAX_PROXY_EXEC_BYTES`），条数上限 256；超限整批拒绝、零执行。
 - `proxy_exec` **整批先校验、再逐条执行**：任何一条不在白名单（只放行六个 `-set*proxy` / `-set*proxystate`）就整批 `bad_request`、零执行；通过后**第一条失败即停**，`written` 是失败前已成功的条数。
+- **PAC（自动代理）两个动词不在白名单**：`-setautoproxyurl` / `-setautoproxystate` 不属于上面六个手动代理动词，不能进 `proxy_exec`（整批会被拒）。veyl-cli 连接时关闭、断开时还原 PAC 仍走调用方本机 `networksetup`（`run_write` 先按普通用户执行，系统明确要求管理员才 `osascript` 提权）——这是 **handler/helper 路径下正常连接、断开流程中唯一**仍走直连提权的代理写入；进程外启动恢复与看门狗仍走直连（veyl-cli 崩溃后下次启动的还原也可能弹 `osascript`）。触发条件：连接时某个网络服务的自动代理正开着，或断开时备份里 PAC 开着而当前需要还回；PAC 本来关着则不写、不回读、不弹框。主客户端不处理 PAC；要彻底免提权需扩展 `proxy_exec` 白名单，本版不做。
 - **空命令批是合法请求**（能力探测）：新 helper 回 `ok` + `written = 0`；旧 helper 对未知 `method` 回 `bad_request`，调用方据此判定新旧，与 §1.1.1 同一套协商方式。
 - `config` 超过 512 KiB → `config_too_large`。上限是契约值（`MAX_CONFIG_BYTES`），两端同一个数。
 - `config` 里**不得出现路径**。字段名以 `_path` / `_file` 结尾、或包含 `certificate` 的，一律 `config_forbidden`（§5.1 不变式 1）。
@@ -587,6 +588,7 @@ macOS 侧没有 R1 / R2：XPC 的对端校验由 libxpc 基于连接上的审计
 | 2 | 整批先白名单校验（只放行六个 `-set*proxy` / `-set*proxystate`）、再逐条执行，任何一条不合规整批零执行；执行第一条失败即停，回复 `written` 为失败前已成功条数；空批合法，用于能力探测（旧 helper 回 `bad_request`） | 语义补充 | 同上 |
 | 3 | §1.3 补 `TUN_REPLY_DEADLINE_PROXY_EXEC = 60 s`；helper 侧单条 12 s、整批 45 s；整批在 helper 内全局锁串行，客户端超时后不得换路重写（两批 `networksetup` 会交错） | 超时与串行化 | 同上 |
 | 4 | §4.2 错误语义：校验拒绝 `bad_request`（零执行）、执行中途失败 `internal`（带 `written`）；本文件版本升到 `1.14.0` | 元数据 | — |
+| 5 | PAC 两个动词（`-setautoproxyurl` / `-setautoproxystate`）不在 `proxy_exec` 白名单：veyl-cli 关闭/还原 PAC 仍走本机 `networksetup`（必要时 `osascript`），是 handler/helper 路径正常连接、断开流程中唯一仍走直连提权的代理写入；进程外启动恢复与看门狗仍走直连；主客户端不处理 PAC | 语义补充 | 评审后决定：本版按例外处理；扩展白名单需改共享 crate，本版不做 |
 
 ### 1.13.0（2026-12-08，macOS 同机两产品 TUN 裁决：后连者生效）
 

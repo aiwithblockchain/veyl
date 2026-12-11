@@ -65,7 +65,7 @@ pub struct MacPayload {
     pub services: Vec<ServiceState>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Http,
     Https,
@@ -264,6 +264,317 @@ fn clear_stale_steps(
     Ok(cleared)
 }
 
+/// 一条批量命令执行后对系统状态的断言。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Expect {
+    Endpoint { server: String, port: u16 },
+    Cleared,
+    Enabled { on: bool },
+}
+
+/// 一条待执行的 networksetup 命令与它对应的回读断言（一一对应）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BatchCommand {
+    pub argv: Vec<String>,
+    pub service: String,
+    pub kind: Kind,
+    pub expect: Expect,
+}
+
+/// 一批按顺序执行的代理写命令。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ProxyBatch {
+    pub commands: Vec<BatchCommand>,
+}
+
+impl ProxyBatch {
+    pub fn argvs(&self) -> Vec<Vec<String>> {
+        self.commands
+            .iter()
+            .map(|command| command.argv.clone())
+            .collect()
+    }
+}
+
+/// 批量执行结果：整批是否成功、成功条数、失败原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BatchReply {
+    pub ok: bool,
+    pub written: usize,
+    pub error: Option<String>,
+}
+
+/// 连接模式写系统代理的命令批：每个可写服务 × 三种代理，先地址后开关。
+pub(crate) fn apply_commands(services: &[String], port: u16) -> ProxyBatch {
+    let port_text = port.to_string();
+    let mut commands = Vec::new();
+    for service in services {
+        if !writable_service_name(service) {
+            continue;
+        }
+        for kind in KINDS {
+            commands.push(BatchCommand {
+                argv: vec![
+                    kind.set_arg().to_string(),
+                    service.clone(),
+                    "127.0.0.1".to_string(),
+                    port_text.clone(),
+                ],
+                service: service.clone(),
+                kind,
+                expect: Expect::Endpoint {
+                    server: "127.0.0.1".to_string(),
+                    port,
+                },
+            });
+            commands.push(BatchCommand {
+                argv: vec![
+                    kind.state_arg().to_string(),
+                    service.clone(),
+                    "on".to_string(),
+                ],
+                service: service.clone(),
+                kind,
+                expect: Expect::Enabled { on: true },
+            });
+        }
+    }
+    ProxyBatch { commands }
+}
+
+/// 还原为备份状态的命令批：按 `plan_restore` 逐服务逐项复现。
+pub(crate) fn restore_commands(payload: &serde_json::Value) -> WireResult<ProxyBatch> {
+    let payload: MacPayload = serde_json::from_value(payload.clone())
+        .map_err(|e| format!("parse macOS proxy backup: {e}"))?;
+    let mut commands = Vec::new();
+    for state in payload.services {
+        if !writable_service_name(&state.service) {
+            continue;
+        }
+        for (kind, setting) in [
+            (Kind::Http, &state.http),
+            (Kind::Https, &state.https),
+            (Kind::Socks, &state.socks),
+        ] {
+            let plan = plan_restore(setting);
+            let (server, port) = match &plan.endpoint {
+                Some((server, port)) => (server.clone(), *port),
+                None => (String::new(), 0),
+            };
+            let expect = match &plan.endpoint {
+                Some((server, port)) => Expect::Endpoint {
+                    server: server.clone(),
+                    port: *port,
+                },
+                None => Expect::Cleared,
+            };
+            commands.push(BatchCommand {
+                argv: vec![
+                    kind.set_arg().to_string(),
+                    state.service.clone(),
+                    server,
+                    port.to_string(),
+                ],
+                service: state.service.clone(),
+                kind,
+                expect,
+            });
+            if plan.incomplete {
+                log::warn!(
+                    "{} 的 {} 备份状态不完整（Enabled: Yes 但无地址），已按原状态保持开启；该服务的代理仍处于「开启但无地址」状态，如不需要请在系统设置中关闭",
+                    state.service,
+                    kind.label()
+                );
+            }
+            commands.push(BatchCommand {
+                argv: vec![
+                    kind.state_arg().to_string(),
+                    state.service.clone(),
+                    if plan.enable { "on" } else { "off" }.to_string(),
+                ],
+                service: state.service.clone(),
+                kind,
+                expect: Expect::Enabled { on: plan.enable },
+            });
+        }
+    }
+    Ok(ProxyBatch { commands })
+}
+
+/// 默认回读：按命令携带的断言读一次系统代理（普通用户，不提权）。
+pub(crate) fn verify_batch_command(command: &BatchCommand) -> WireResult<()> {
+    let setting = read(&command.service, command.kind)?;
+    match &command.expect {
+        Expect::Endpoint { server, port } => {
+            if setting.server != *server || setting.port != *port {
+                return Err(format!(
+                    "{} 的{} 设置后回读不一致（期望 {server}:{port}；实际 {}:{}）",
+                    command.service,
+                    command.kind.label(),
+                    setting.server,
+                    setting.port
+                ));
+            }
+        }
+        Expect::Cleared => {
+            if setting.port != 0 {
+                return Err(format!(
+                    "{} 的{} 清空地址后回读不一致（期望端口 0；实际 {}:{}）",
+                    command.service,
+                    command.kind.label(),
+                    setting.server,
+                    setting.port
+                ));
+            }
+        }
+        Expect::Enabled { on } => {
+            if setting.enabled != *on {
+                return Err(format!(
+                    "{} 的{} 开关回读不一致（期望{}；实际{}）",
+                    command.service,
+                    command.kind.label(),
+                    if *on { "开" } else { "关" },
+                    if setting.enabled { "开" } else { "关" }
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 执行命令批并回读已执行部分，返回（已写条数，最终结果）。
+///
+/// 执行失败时仍只回读 `0..written` 覆盖到的命令：它们的断言独立成立，
+/// 后面的服务根本没动过。执行错误优先于回读错误返回（更接近根因）。
+fn run_batch(
+    batch: ProxyBatch,
+    exec: &mut dyn FnMut(&[Vec<String>]) -> BatchReply,
+    verify: &mut dyn FnMut(&BatchCommand) -> WireResult<()>,
+) -> (usize, WireResult<()>) {
+    let total = batch.commands.len();
+    let reply = exec(&batch.argvs());
+    let written = reply.written.min(total);
+    let mut failure = if reply.ok {
+        if written < total {
+            Some(format!(
+                "批量写入提前结束（{written}/{total} 条），系统代理可能只改了一半"
+            ))
+        } else {
+            None
+        }
+    } else {
+        Some(
+            reply
+                .error
+                .unwrap_or_else(|| "批量写入系统代理失败".to_string()),
+        )
+    };
+    for command in &batch.commands[..written] {
+        if let Err(error) = verify(command) {
+            match &mut failure {
+                Some(_) => {
+                    log::warn!("批量写代理回读不一致（入口已失败，保留原错误）：{error}")
+                }
+                None => failure = Some(error),
+            }
+        }
+    }
+    (
+        written,
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        },
+    )
+}
+
+/// 连接模式：构造命令批、整批执行、按断言回读。
+pub(crate) fn apply_batch_with(
+    services: &[String],
+    port: u16,
+    exec: &mut dyn FnMut(&[Vec<String>]) -> BatchReply,
+    verify: &mut dyn FnMut(&BatchCommand) -> WireResult<()>,
+) -> (usize, WireResult<()>) {
+    run_batch(apply_commands(services, port), exec, verify)
+}
+
+/// 还原模式：从备份构造命令批、整批执行、按断言回读。
+pub(crate) fn restore_batch_with(
+    payload: &serde_json::Value,
+    exec: &mut dyn FnMut(&[Vec<String>]) -> BatchReply,
+    verify: &mut dyn FnMut(&BatchCommand) -> WireResult<()>,
+) -> (usize, WireResult<()>) {
+    match restore_commands(payload) {
+        Ok(batch) => run_batch(batch, exec, verify),
+        Err(error) => (0, Err(error)),
+    }
+}
+
+/// 没有租约时的残留清理命令批：只清指向本机代理端口段的项。
+///
+/// 读操作不需要提权；写命令交给 helper 批次执行，连接前不再弹授权框。
+pub(crate) fn clear_stale_batch_with(
+    range: std::ops::RangeInclusive<u16>,
+    exec: &mut dyn FnMut(&[Vec<String>]) -> BatchReply,
+    verify: &mut dyn FnMut(&BatchCommand) -> WireResult<()>,
+) -> (usize, WireResult<()>) {
+    let services = match list_services() {
+        Ok(services) => services,
+        Err(error) => return (0, Err(error)),
+    };
+    let mut commands = Vec::new();
+    for service in &services {
+        if !writable_service_name(service) {
+            continue;
+        }
+        for kind in KINDS {
+            let setting = match read(service, kind) {
+                Ok(setting) => setting,
+                Err(error) => return (0, Err(error)),
+            };
+            let ours = setting.enabled
+                && (setting.server == "127.0.0.1" || setting.server == "localhost")
+                && range.contains(&setting.port);
+            if !ours {
+                continue;
+            }
+            commands.push(BatchCommand {
+                argv: vec![
+                    kind.set_arg().to_string(),
+                    service.clone(),
+                    String::new(),
+                    "0".to_string(),
+                ],
+                service: service.clone(),
+                kind,
+                expect: Expect::Cleared,
+            });
+            commands.push(BatchCommand {
+                argv: vec![
+                    kind.state_arg().to_string(),
+                    service.clone(),
+                    "off".to_string(),
+                ],
+                service: service.clone(),
+                kind,
+                expect: Expect::Enabled { on: false },
+            });
+        }
+    }
+    run_batch(ProxyBatch { commands }, exec, verify)
+}
+
+/// 备份载荷里的网络服务列表（现取失败时的回退）。
+pub(crate) fn services_from_payload(payload: &serde_json::Value) -> WireResult<Vec<String>> {
+    let payload: MacPayload = serde_json::from_value(payload.clone())
+        .map_err(|e| format!("parse macOS proxy backup: {e}"))?;
+    Ok(payload
+        .services
+        .into_iter()
+        .map(|state| state.service)
+        .collect())
+}
+
 pub fn restore(payload: &serde_json::Value, prompt: Prompt) -> WireResult<()> {
     let payload: MacPayload = serde_json::from_value(payload.clone())
         .map_err(|e| format!("parse macOS proxy backup: {e}"))?;
@@ -358,7 +669,7 @@ fn read(service: &str, kind: Kind) -> WireResult<Setting> {
     Ok(setting)
 }
 
-fn read_auto_proxy(service: &str) -> WireResult<AutoProxy> {
+pub(crate) fn read_auto_proxy(service: &str) -> WireResult<AutoProxy> {
     let output = run(&["-getautoproxyurl", service])?;
     Ok(parse_auto_proxy(&output))
 }
@@ -412,11 +723,6 @@ fn set_state(service: &str, kind: Kind, on: bool, prompt: Prompt) -> WireResult<
         &[kind.state_arg(), service, if on { "on" } else { "off" }],
         prompt,
     )
-}
-
-/// 写自动代理的 URL。man 里写明这一步会顺带把它打开。
-fn set_auto_proxy_url(service: &str, url: &str, prompt: Prompt) -> WireResult<()> {
-    run_write(&["-setautoproxyurl", service, url], prompt)
 }
 
 /// 自动代理的开关。`-setautoproxystate` 没写进本机 man，但 `networksetup` 认它：
@@ -586,21 +892,92 @@ fn restore_auto_proxy(
     captured: Option<&AutoProxy>,
     prompt: Prompt,
 ) -> WireResult<()> {
+    restore_auto_proxy_with_prompt(service, captured, &mut |args| run_write(args, prompt))
+}
+
+/// 自动代理的还原与回读；写命令注入，helper 路径复用同一份逻辑。
+fn restore_auto_proxy_with_prompt(
+    service: &str,
+    captured: Option<&AutoProxy>,
+    write: &mut dyn FnMut(&[&str]) -> WireResult<()>,
+) -> WireResult<()> {
     let plan = plan_restore_auto_proxy(captured);
     if let Some(url) = &plan.url {
-        set_auto_proxy_url(service, url, prompt)?;
+        write(&["-setautoproxyurl", service, url])?;
         // man 说写 URL 会顺带启用；不同版本行为不一致，再显式打开一次，
         // 后面的回读才有确定的期望值。
-        set_auto_proxy_state(service, true, prompt)?;
+        write(&["-setautoproxystate", service, "on"])?;
     } else if let Some(on) = plan.enable {
         if plan.incomplete {
             log::warn!(
                 "{service} 的自动代理备份不完整（Enabled: Yes 但没有 URL），只按原状态打开开关"
             );
         }
-        set_auto_proxy_state(service, on, prompt)?;
+        write(&["-setautoproxystate", service, if on { "on" } else { "off" }])?;
     }
     verify_auto_proxy(service, &plan)
+}
+
+/// 连接时关掉 PAC。常驻 helper 的白名单只有六个手动代理动词，PAC 这两条
+/// 不在其中，所以不进批量层：这里只对**当前确实开着**的服务写一条
+/// `-setautoproxystate off` 并回读，PAC 本来关着的用户一条写命令都不发。
+///
+/// **PAC 是 helper 路径下唯一仍走直连提权的写入**（`run_write` 先按普通
+/// 用户跑，系统明确要求管理员才 osascript 提权）。触发条件：连接时某个
+/// 网络服务的自动代理正开着；断开时备份里 PAC 是开着但当前没开回。它是
+/// 1.0.8 修过「界面显示已连接、流量没走我们」的防线（PAC 压过手动代理），
+/// 不能因为走 helper 就省掉；要彻底免提权需要 helper 白名单扩动词，那是
+/// 共享 crate 的改动，本版按明确例外处理。
+///
+/// 顺序上放在手动代理写完之后（与直连路径一致）：此刻 PAC 还在，崩溃窗口里
+/// 用户至少还有一条走 PAC 的路。
+pub(crate) fn disarm_auto_proxy_with(
+    services: &[String],
+    read: &mut dyn FnMut(&str) -> WireResult<AutoProxy>,
+    write: &mut dyn FnMut(&[&str]) -> WireResult<()>,
+) -> WireResult<()> {
+    for service in services {
+        if !writable_service_name(service) {
+            continue;
+        }
+        if !read(service)?.enabled {
+            continue;
+        }
+        write(&["-setautoproxystate", service, "off"])?;
+        check_auto_proxy(service, false, None, &read(service)?)?;
+    }
+    Ok(())
+}
+
+/// 按备份还回全部服务的 PAC；helper 路径在手动代理还原后调用。
+///
+/// 已经处于目标状态（最常见：备份里 PAC 本来就没开）就不写、不回读：
+/// 断开不该为「本来就没开」再碰一次系统，更不该为此弹授权框。
+pub(crate) fn restore_auto_proxy_all(
+    payload: &serde_json::Value,
+    read: &mut dyn FnMut(&str) -> WireResult<AutoProxy>,
+    write: &mut dyn FnMut(&[&str]) -> WireResult<()>,
+) -> WireResult<()> {
+    let payload: MacPayload = serde_json::from_value(payload.clone())
+        .map_err(|e| format!("parse macOS proxy backup: {e}"))?;
+    for state in payload.services {
+        if !writable_service_name(&state.service) {
+            continue;
+        }
+        let plan = plan_restore_auto_proxy(state.auto_proxy.as_ref());
+        if let Some(on) = plan.enable {
+            if plan.url.is_none() && read(&state.service)?.enabled == on {
+                continue;
+            }
+        }
+        restore_auto_proxy_with_prompt(&state.service, state.auto_proxy.as_ref(), write)?;
+    }
+    Ok(())
+}
+
+/// 直连路径的 PAC 写函数：与手动代理同一套提权规则（明确要求管理员才弹框）。
+pub(crate) fn direct_auto_proxy_writer(prompt: Prompt) -> impl FnMut(&[&str]) -> WireResult<()> {
+    move |args| run_write(args, prompt)
 }
 
 /// 自动代理回读校验：开关必须与期望一致；给了 URL 时 URL 也必须一致。
@@ -1406,5 +1783,209 @@ mod tests {
         .unwrap();
         assert_eq!(cleared, 0);
         assert_eq!(writes, 0, "主客户端端口段、用户自己的代理、已关闭的都不要动");
+    }
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    fn payload_with_one_service() -> serde_json::Value {
+        serde_json::json!({
+            "services": [{
+                "service": "Wi-Fi",
+                "http": {"enabled": true, "server": "10.0.0.2", "port": 8080},
+                "https": {"enabled": false, "server": "", "port": 0},
+                "socks": {"enabled": false, "server": "127.0.0.1", "port": 2080},
+                "auto_proxy": {"enabled": true, "url": "http://pac.local/proxy.pac"}
+            }]
+        })
+    }
+
+    #[test]
+    fn a_batch_covers_every_service_and_protocol_address_before_state() {
+        let batch = apply_commands(&["Wi-Fi".to_string(), "USB LAN".to_string()], 17890);
+        assert_eq!(batch.commands.len(), 12, "两个服务 × 三种代理 × 地址+开关");
+        assert_eq!(
+            batch.commands[0].argv,
+            argv(&["-setwebproxy", "Wi-Fi", "127.0.0.1", "17890"])
+        );
+        assert_eq!(
+            batch.commands[1].argv,
+            argv(&["-setwebproxystate", "Wi-Fi", "on"])
+        );
+        assert_eq!(batch.commands[5].kind, Kind::Socks);
+        assert_eq!(
+            batch.commands[6].argv,
+            argv(&["-setwebproxy", "USB LAN", "127.0.0.1", "17890"])
+        );
+    }
+
+    #[test]
+    fn restore_replays_the_backup_and_leaves_pac_to_its_own_step() {
+        let batch = restore_commands(&payload_with_one_service()).unwrap();
+        assert_eq!(batch.commands.len(), 6);
+        assert_eq!(
+            batch.commands[0].argv,
+            argv(&["-setwebproxy", "Wi-Fi", "10.0.0.2", "8080"])
+        );
+        assert_eq!(
+            batch.commands[1].argv,
+            argv(&["-setwebproxystate", "Wi-Fi", "on"])
+        );
+        // 备份里没地址也没开：清空地址，开关保持关。
+        assert_eq!(
+            batch.commands[2].argv,
+            argv(&["-setsecurewebproxy", "Wi-Fi", "", "0"])
+        );
+        assert_eq!(
+            batch.commands[3].argv,
+            argv(&["-setsecurewebproxystate", "Wi-Fi", "off"])
+        );
+        // 备份关了但配了地址：写回地址、开关仍旧关。
+        assert_eq!(
+            batch.commands[4].argv,
+            argv(&["-setsocksfirewallproxy", "Wi-Fi", "127.0.0.1", "2080"])
+        );
+        assert_eq!(
+            batch.commands[5].argv,
+            argv(&["-setsocksfirewallproxystate", "Wi-Fi", "off"])
+        );
+        // PAC 两条动词不在 helper 白名单里，不能混进这批（整批会被拒绝）。
+        assert!(
+            batch
+                .commands
+                .iter()
+                .all(|command| !command.argv[0].contains("autoproxy")),
+            "PAC 不能进 helper 批量层"
+        );
+    }
+
+    #[test]
+    fn a_batch_stops_at_the_first_failure_and_reads_back_only_what_was_written() {
+        let batch = apply_commands(&["Wi-Fi".to_string(), "Ethernet".to_string()], 17890);
+        let mut verified = Vec::new();
+        let (written, result) = run_batch(
+            batch,
+            &mut |_commands| BatchReply {
+                ok: false,
+                written: 3,
+                error: Some("第 4 条被拒绝".into()),
+            },
+            &mut |command| {
+                verified.push(command.argv[0].clone());
+                Ok(())
+            },
+        );
+        assert_eq!(written, 3);
+        assert_eq!(result.unwrap_err(), "第 4 条被拒绝");
+        assert_eq!(verified.len(), 3, "只回读 helper 实际执行过的部分");
+    }
+
+    #[test]
+    fn a_reply_that_stops_early_is_a_failure_even_when_it_reports_ok() {
+        let batch = apply_commands(&["Wi-Fi".to_string()], 17890);
+        let (written, result) = run_batch(
+            batch,
+            &mut |_commands| BatchReply {
+                ok: true,
+                written: 2,
+                error: None,
+            },
+            &mut |_command| Ok(()),
+        );
+        assert_eq!(written, 2);
+        assert!(result.unwrap_err().contains("提前结束"));
+    }
+
+    #[test]
+    fn a_readback_mismatch_fails_a_command_that_reported_success() {
+        let batch = apply_commands(&["Wi-Fi".to_string()], 17890);
+        let mut readbacks = 0;
+        let (_written, result) = run_batch(
+            batch,
+            &mut |commands| BatchReply {
+                ok: true,
+                written: commands.len(),
+                error: None,
+            },
+            &mut |_command| {
+                readbacks += 1;
+                Err("回读不一致".to_string())
+            },
+        );
+        assert_eq!(readbacks, 6);
+        assert_eq!(result.unwrap_err(), "回读不一致");
+    }
+
+    #[test]
+    fn pac_is_disarmed_only_where_it_is_currently_on() {
+        let pac = std::cell::RefCell::new([
+            AutoProxy {
+                enabled: true,
+                url: "http://pac.local/proxy.pac".into(),
+            },
+            AutoProxy {
+                enabled: false,
+                url: String::new(),
+            },
+        ]);
+        let mut writes = Vec::new();
+        let mut read = |service: &str| {
+            let index = usize::from(service != "Wi-Fi");
+            Ok(pac.borrow()[index].clone())
+        };
+        let mut write = |args: &[&str]| {
+            writes.push(argv(args));
+            if args.len() == 3 && args[1] == "Wi-Fi" {
+                pac.borrow_mut()[0].enabled = false;
+            }
+            Ok(())
+        };
+        disarm_auto_proxy_with(
+            &["Wi-Fi".to_string(), "Ethernet".to_string()],
+            &mut read,
+            &mut write,
+        )
+        .unwrap();
+        assert_eq!(writes, vec![argv(&["-setautoproxystate", "Wi-Fi", "off"])]);
+    }
+
+    #[test]
+    fn a_pac_read_failure_stops_before_writing() {
+        let mut read = |_service: &str| Err("读自动代理失败".to_string());
+        let mut write = |_args: &[&str]| unreachable!("读不出来就不能写");
+        assert_eq!(
+            disarm_auto_proxy_with(&["Wi-Fi".to_string()], &mut read, &mut write).unwrap_err(),
+            "读自动代理失败"
+        );
+    }
+
+    #[test]
+    fn restoring_pac_skips_services_already_in_the_target_state() {
+        let payload = serde_json::json!({
+            "services": [{
+                "service": "Wi-Fi",
+                "http": {"enabled": true, "server": "127.0.0.1", "port": 17890},
+                "https": {"enabled": true, "server": "127.0.0.1", "port": 17890},
+                "socks": {"enabled": true, "server": "127.0.0.1", "port": 17890},
+                "auto_proxy": {"enabled": false, "url": ""}
+            }]
+        });
+        let mut writes = Vec::new();
+        let mut read = |_service: &str| {
+            Ok(AutoProxy {
+                enabled: false,
+                url: String::new(),
+            })
+        };
+        let mut write = |args: &[&str]| {
+            writes.push(argv(args));
+            Ok(())
+        };
+        restore_auto_proxy_all(&payload, &mut read, &mut write).unwrap();
+        assert!(
+            writes.is_empty(),
+            "备份里 PAC 本来就没开：断开不该为它再写一次系统，更不能为此弹授权框"
+        );
     }
 }

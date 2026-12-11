@@ -801,6 +801,16 @@ impl ConnectionManager {
         self.fail_with("连接", code, message, why, hint)
     }
 
+    /// 打开系统代理失败：按原因码给界面码与下一步。
+    ///
+    /// helper 换新失败沿用 TUN 路径同一套映射（`refresh_failure_parts`）；
+    /// 非管理员、TUN 运行中、组件过旧各有自己的码与下一步，不能一律说成
+    /// 「设置系统代理失败」再让人重试——重试解决不了它们。
+    fn proxy_set_failure(&self, failure: crate::proxy::ProxyFailure) -> AppError {
+        let (code, message, why, hint) = proxy_enable_failure_parts(failure);
+        self.fail_with("连接", code, message, why, hint)
+    }
+
     fn emit(&self) {
         let snapshot = self.snapshot();
         let observer = self.observer.lock().unwrap().clone();
@@ -1389,16 +1399,10 @@ impl ConnectionManager {
         let enable = tauri::async_runtime::spawn_blocking(move || proxy.enable(started.mixed_port, Prompt::Ask))
             .await
             .map_err(|error| AppError::internal(format!("设置系统代理线程异常：{error}")))?;
-        if let Err(error) = enable {
+        if let Err(failure) = enable {
             let runtime = self.runtime.clone();
             let _ = tauri::async_runtime::spawn_blocking(move || runtime.stop()).await;
-            return Err(self.fail_with(
-                "连接",
-                "PROXY_SET_FAILED",
-                format!("没能设置系统代理：{error}"),
-                "",
-                "确认系统设置允许修改网络代理后重试。",
-            ));
+            return Err(self.proxy_set_failure(failure));
         }
 
         let chosen = self.selected_node();
@@ -2223,6 +2227,10 @@ fn code_static(code: &str) -> &'static str {
         "PROXY_RESTORE_FAILED" => "PROXY_RESTORE_FAILED",
         "PROXY_STOP_FAILED" => "PROXY_STOP_FAILED",
         "PROXY_CONFLICT" => "PROXY_CONFLICT",
+        "PROXY_ADMIN_REQUIRED" => "PROXY_ADMIN_REQUIRED",
+        "PROXY_ADMIN_DENIED" => "PROXY_ADMIN_DENIED",
+        "PROXY_TUN_RUNNING" => "PROXY_TUN_RUNNING",
+        "PROXY_RETRY" => "PROXY_RETRY",
         "PORT_UNAVAILABLE" => "PORT_UNAVAILABLE",
         "UNSUPPORTED" => "UNSUPPORTED",
         "RULE_SET_UNSUPPORTED" => "RULE_SET_UNSUPPORTED",
@@ -2303,6 +2311,89 @@ fn refresh_failure_parts(reason: &str) -> (&'static str, &'static str, &'static 
             "后台组件需要先换新。",
             "重新连接一次；仍然不行就重新安装应用。",
         ),
+    }
+}
+
+/// 打开系统代理失败的原因码 → 界面码 / 人话 / 下一步。
+///
+/// helper 换新类原因（`helper_admin_cancelled` / `tun_denied` / `dev_unbundled` …）
+/// 沿用 TUN 路径的同一套映射；专用码处理代理特有的边界。非管理员与
+/// TUN 运行中都不能落到 `PROXY_SET_FAILED`：重试解决不了它们。
+fn proxy_enable_failure_parts(
+    failure: crate::proxy::ProxyFailure,
+) -> (&'static str, String, &'static str, &'static str) {
+    use crate::proxy::{
+        PROXY_ADMIN_CANCELLED, PROXY_ADMIN_REQUIRED, PROXY_ADMIN_TIMEOUT, PROXY_FAILED,
+        PROXY_HELPER_PROBE_FAILED, PROXY_HELPER_REPROBE_TIMEOUT, PROXY_HELPER_UNSUPPORTED,
+        PROXY_TUN_RUNNING, PROXY_TUN_UNKNOWN,
+    };
+    match failure.reason {
+        PROXY_ADMIN_REQUIRED => (
+            "PROXY_ADMIN_REQUIRED",
+            failure.message,
+            "当前账户没有修改网络设置的管理员权限。",
+            // 正文已经写了「用管理员账户登录后再试」，下一步不重复同一句。
+            "",
+        ),
+        PROXY_TUN_RUNNING => (
+            "PROXY_TUN_RUNNING",
+            failure.message,
+            "后台组件需要升级，而全部流量（TUN）正在运行。",
+            "先断开全部流量，再连接代理。",
+        ),
+        PROXY_TUN_UNKNOWN => (
+            "PROXY_RETRY",
+            failure.message,
+            "暂时无法确认全部流量是否在运行。",
+            "过几秒再连接一次。",
+        ),
+        PROXY_HELPER_REPROBE_TIMEOUT => (
+            "PROXY_RETRY",
+            failure.message,
+            "后台组件刚刚换新，暂时没有响应。",
+            "过几秒再连接一次。",
+        ),
+        PROXY_HELPER_UNSUPPORTED => (
+            "HELPER_UNAVAILABLE",
+            failure.message,
+            "这个后台组件不支持免授权的代理写入。",
+            "重启应用；仍然不行就重新安装完整安装包。",
+        ),
+        PROXY_HELPER_PROBE_FAILED => (
+            "PROXY_RETRY",
+            failure.message,
+            "后台组件的代理能力暂时不可用。",
+            "过几秒再连接一次。",
+        ),
+        PROXY_ADMIN_CANCELLED => (
+            "PROXY_ADMIN_DENIED",
+            "这次没有完成管理员授权，系统代理没有修改。".to_string(),
+            "系统授权框被取消。",
+            "重新连接会再次请求授权。",
+        ),
+        PROXY_ADMIN_TIMEOUT => (
+            "PROXY_ADMIN_DENIED",
+            "等待管理员授权超时，系统代理没有修改。".to_string(),
+            "系统授权框等待超时。",
+            "重新连接会再次请求授权。",
+        ),
+        PROXY_FAILED => (
+            "PROXY_SET_FAILED",
+            format!("没能设置系统代理：{}", failure.message),
+            "",
+            "确认系统设置允许修改网络代理后重试。",
+        ),
+        // helper 换新失败：与 TUN 路径共用同一套界面码与下一步。
+        reason => {
+            let (code, why, hint) = refresh_failure_parts(reason);
+            let message = if reason == "helper_admin_cancelled" {
+                // 进程内只请求一次授权；不能沿用「可以再试一次」的说法。
+                "这次没有授权换新后台组件。".to_string()
+            } else {
+                failure.message
+            };
+            (code, message, why, hint)
+        }
     }
 }
 
@@ -3925,6 +4016,66 @@ mod tests {
             refresh_failure_parts("helper_start_failed").0,
             "HELPER_INSTALL_FAILED"
         );
+    }
+
+    /// 打开系统代理的失败不能一律说成「设置失败，请重试」：每个原因码都要
+    /// 落到正确的界面码与下一步动作。
+    #[test]
+    fn proxy_set_failures_point_at_the_real_next_step() {
+        use crate::proxy::{
+            PROXY_ADMIN_CANCELLED, PROXY_ADMIN_REQUIRED, PROXY_ADMIN_TIMEOUT, PROXY_FAILED,
+            PROXY_HELPER_PROBE_FAILED, PROXY_HELPER_REPROBE_TIMEOUT, PROXY_HELPER_UNSUPPORTED,
+            PROXY_TUN_RUNNING, PROXY_TUN_UNKNOWN,
+        };
+        let cases: &[(&'static str, &'static str, &'static str)] = &[
+            (PROXY_ADMIN_REQUIRED, "PROXY_ADMIN_REQUIRED", ""),
+            (PROXY_TUN_RUNNING, "PROXY_TUN_RUNNING", "先断开全部流量"),
+            (PROXY_TUN_UNKNOWN, "PROXY_RETRY", "过几秒"),
+            (PROXY_HELPER_REPROBE_TIMEOUT, "PROXY_RETRY", "过几秒"),
+            (PROXY_HELPER_UNSUPPORTED, "HELPER_UNAVAILABLE", "重新安装"),
+            (PROXY_HELPER_PROBE_FAILED, "PROXY_RETRY", "过几秒"),
+            (PROXY_ADMIN_CANCELLED, "PROXY_ADMIN_DENIED", "再次请求授权"),
+            (PROXY_ADMIN_TIMEOUT, "PROXY_ADMIN_DENIED", "再次请求授权"),
+            (PROXY_FAILED, "PROXY_SET_FAILED", "确认系统设置"),
+            ("helper_admin_cancelled", "HELPER_MISSING", "重启应用"),
+            ("tun_denied", "TUN_DENIED", "系统设置"),
+            ("dev_unbundled", "HELPER_MISSING", "打包"),
+        ];
+        for (reason, expected_code, hint_part) in cases.iter().copied() {
+            let failure = crate::proxy::ProxyFailure {
+                message: format!("{reason} 的原文"),
+                reason,
+            };
+            let (code, message, why, hint) = proxy_enable_failure_parts(failure);
+            assert_eq!(code, expected_code, "{reason}");
+            assert!(!message.is_empty(), "{reason}");
+            // 兜底码的内容在 message（「没能设置系统代理：…」），why 有意为空。
+            if reason != PROXY_FAILED {
+                assert!(!why.is_empty(), "{reason}");
+            }
+            assert!(hint.contains(hint_part), "{reason} → {hint}");
+        }
+
+        // 非管理员：正文已给动作，hint 不再重复同一句。
+        let admin = crate::proxy::ProxyFailure {
+            message: "需要管理员权限才能修改网络设置。当前账户权限不够，用管理员账户登录后再试。"
+                .into(),
+            reason: PROXY_ADMIN_REQUIRED,
+        };
+        let (_, message, _, hint) = proxy_enable_failure_parts(admin);
+        assert!(message.contains("管理员账户"), "{message}");
+        assert!(!hint.contains("管理员账户"), "hint 不要重复正文：{hint}");
+
+        // 换新授权取消：进程内只请求一次，不能沿用「可以再试一次」。
+        let cancelled = crate::proxy::ProxyFailure {
+            message: "这次没有授权，可以再试一次".into(),
+            reason: "helper_admin_cancelled",
+        };
+        let (code, message, _, hint) = proxy_enable_failure_parts(cancelled);
+        assert_eq!(code, "HELPER_MISSING");
+        assert_eq!(message, "这次没有授权换新后台组件。");
+        assert!(hint.contains("重启应用"), "{hint}");
+        assert!(!message.contains("再试一次"), "{message}");
     }
 
     /// 提示要落在用户真能做的动作上：装的东西不对就别让人去换节点，配置本身被拒就
