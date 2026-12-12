@@ -14,8 +14,10 @@ private enum TunnelWireCode {
   static let permissionDenied = "VPN_PERMISSION_DENIED"
 }
 
-/// 用户拒绝授权、配置不可用等失败都落在 NEVPNErrorDomain；这类应引导去授权，
-/// 而不是「隧道启动失败、重启 App」。具体码随系统版本变化，按域判定更稳。
+/// 用户拒绝授权等失败都落在 NEVPNErrorDomain；这类应引导去授权，而不是「隧道启动
+/// 失败、重启 App」。具体码随系统版本变化，按域判定更稳。
+/// 注意：configurationDisabled 也在这个域里，但它不是权限问题，由
+/// `isConfigurationDisabledError` 单独处理（重新启用后重试）。
 private func isTunnelAuthorizationError(_ error: Error) -> Bool {
   (error as NSError).domain == NEVPNErrorDomain
 }
@@ -228,9 +230,7 @@ class VeylTunnelPlugin: Plugin {
       }
       switch result {
       case .failure(let error):
-        invoke.reject(isTunnelAuthorizationError(error)
-          ? TunnelWireCode.permissionDenied
-          : TunnelWireCode.startFailed)
+        invoke.reject(self.wireCode(for: error))
       case .success(let manager):
         do {
           try self.writeConfigEnvelope(profileId: args.profileId, config: configObject)
@@ -238,23 +238,43 @@ class VeylTunnelPlugin: Plugin {
           invoke.reject(TunnelWireCode.startFailed)
           return
         }
+        let startAndWait = {
+          self.waitForReady(profileId: args.profileId, timeout: startTimeout) { ok, code in
+            if ok {
+              self.startSpeedWatcher()
+              invoke.resolve()
+            } else {
+              invoke.reject(code ?? TunnelWireCode.startFailed)
+            }
+          }
+        }
         do {
           try manager.connection.startVPNTunnel()
         } catch {
-          NSLog("[veyl] tunnelStart startVPNTunnel failed: %@", String(describing: error))
-          invoke.reject(isTunnelAuthorizationError(error)
-            ? TunnelWireCode.permissionDenied
-            : TunnelWireCode.startFailed)
+          guard self.isConfigurationDisabledError(error) else {
+            NSLog("[veyl] tunnelStart startVPNTunnel failed: %@", String(describing: error))
+            invoke.reject(self.wireCode(for: error))
+            return
+          }
+          // 配置被系统禁用：重新启用并重试一次，仍失败才按启动失败上报。
+          NSLog("[veyl] tunnelStart configuration disabled, re-enabling and retrying")
+          self.enableAndReload(manager) { enableError in
+            if enableError != nil {
+              invoke.reject(TunnelWireCode.startFailed)
+              return
+            }
+            do {
+              try manager.connection.startVPNTunnel()
+            } catch {
+              NSLog("[veyl] tunnelStart retry startVPNTunnel failed: %@", String(describing: error))
+              invoke.reject(self.wireCode(for: error))
+              return
+            }
+            startAndWait()
+          }
           return
         }
-        self.waitForReady(profileId: args.profileId, timeout: startTimeout) { ok, code in
-          if ok {
-            self.startSpeedWatcher()
-            invoke.resolve()
-          } else {
-            invoke.reject(code ?? TunnelWireCode.startFailed)
-          }
-        }
+        startAndWait()
       }
     }
   }
@@ -566,52 +586,125 @@ class VeylTunnelPlugin: Plugin {
         )))
         return
       }
-      let manager = existing ?? NETunnelProviderManager()
-      let proto = (manager.protocolConfiguration as? NETunnelProviderProtocol)
-        ?? NETunnelProviderProtocol()
-      var configuration = proto.providerConfiguration ?? [:]
-      let profileChanged = (configuration["profileId"] as? String) != profileId
-      let schemaChanged = (configuration["schemaVersion"] as? Int) != configSchemaVersion
-      configuration["profileId"] = profileId
-      configuration["schemaVersion"] = configSchemaVersion
-      proto.providerBundleIdentifier = tunnelBundleIdentifier
-      proto.serverAddress = "veyl"
-      proto.providerConfiguration = configuration
-      manager.protocolConfiguration = proto
-      manager.localizedDescription = "veyl"
-      manager.isEnabled = true
+      guard let existing else {
+        self.applyAndPersist(
+          manager: NETunnelProviderManager(),
+          profileId: profileId,
+          isNew: true,
+          completion: completion
+        )
+        return
+      }
+      // 缓存的 manager 可能已过期：别的 VPN 配置拿到启用权时系统会把本配置置为
+      // enabled = 0，内存里的 isEnabled 仍是 true。先按落盘状态刷新再决定是否保存。
+      existing.loadFromPreferences { loadError in
+        if let loadError {
+          NSLog("[veyl] tunnelStart refresh loadFromPreferences failed: %@", String(describing: loadError))
+        }
+        self.applyAndPersist(
+          manager: existing,
+          profileId: profileId,
+          isNew: false,
+          forceSave: loadError != nil,
+          completion: completion
+        )
+      }
+    }
+  }
 
-      let needsSave = existing == nil || profileChanged || schemaChanged
-        || manager.connection.status == .invalid
-      if !needsSave {
+  private func applyAndPersist(
+    manager: NETunnelProviderManager,
+    profileId: String,
+    isNew: Bool,
+    forceSave: Bool = false,
+    completion: @escaping (Result<NETunnelProviderManager, Error>) -> Void
+  ) {
+    // 先记下落盘时的启用状态：下面会把 manager.isEnabled 改为 true，改完就看不出来了。
+    let wasEnabled = manager.isEnabled
+    let proto = (manager.protocolConfiguration as? NETunnelProviderProtocol)
+      ?? NETunnelProviderProtocol()
+    var configuration = proto.providerConfiguration ?? [:]
+    let profileChanged = (configuration["profileId"] as? String) != profileId
+    let schemaChanged = (configuration["schemaVersion"] as? Int) != configSchemaVersion
+    configuration["profileId"] = profileId
+    configuration["schemaVersion"] = configSchemaVersion
+    proto.providerBundleIdentifier = tunnelBundleIdentifier
+    proto.serverAddress = "veyl"
+    proto.providerConfiguration = configuration
+    manager.protocolConfiguration = proto
+    manager.localizedDescription = "veyl"
+    manager.isEnabled = true
+
+    let status = manager.connection.status
+    let active = status == .connecting || status == .connected
+      || status == .reasserting || status == .disconnecting
+    let needsSave = !active
+      && (forceSave || isNew || profileChanged || schemaChanged || !wasEnabled || status == .invalid)
+    if !needsSave {
+      self.stateQueue.sync {
+        self.tunnelManager = manager
+        self.cachedStatus = status
+        self.cachedProfileId = profileId
+      }
+      completion(.success(manager))
+      return
+    }
+
+    manager.saveToPreferences { saveError in
+      if let saveError {
+        NSLog("[veyl] tunnelStart saveToPreferences failed: %@", String(describing: saveError))
+        completion(.failure(saveError))
+        return
+      }
+      manager.loadFromPreferences { loadError in
+        if let loadError {
+          NSLog("[veyl] tunnelStart loadFromPreferences failed: %@", String(describing: loadError))
+          completion(.failure(loadError))
+          return
+        }
         self.stateQueue.sync {
           self.tunnelManager = manager
           self.cachedStatus = manager.connection.status
           self.cachedProfileId = profileId
         }
         completion(.success(manager))
+      }
+    }
+  }
+
+  // 系统同一时间只允许一个设备 VPN 配置处于启用状态；别的 VPN 应用占用启用权时，
+  // 本配置会被置为 enabled = 0，startVPNTunnel 直接抛这个错误。
+  private func isConfigurationDisabledError(_ error: Error) -> Bool {
+    let nsError = error as NSError
+    return nsError.domain == NEVPNErrorDomain
+      && nsError.code == NEVPNError.configurationDisabled.rawValue
+  }
+
+  private func wireCode(for error: Error) -> String {
+    if isConfigurationDisabledError(error) {
+      return TunnelWireCode.startFailed
+    }
+    return isTunnelAuthorizationError(error)
+      ? TunnelWireCode.permissionDenied
+      : TunnelWireCode.startFailed
+  }
+
+  private func enableAndReload(
+    _ manager: NETunnelProviderManager,
+    completion: @escaping (Error?) -> Void
+  ) {
+    manager.isEnabled = true
+    manager.saveToPreferences { saveError in
+      if let saveError {
+        NSLog("[veyl] tunnelStart re-enable saveToPreferences failed: %@", String(describing: saveError))
+        completion(saveError)
         return
       }
-
-      manager.saveToPreferences { saveError in
-        if let saveError {
-          NSLog("[veyl] tunnelStart saveToPreferences failed: %@", String(describing: saveError))
-          completion(.failure(saveError))
-          return
+      manager.loadFromPreferences { loadError in
+        if let loadError {
+          NSLog("[veyl] tunnelStart re-enable loadFromPreferences failed: %@", String(describing: loadError))
         }
-        manager.loadFromPreferences { loadError in
-          if let loadError {
-            NSLog("[veyl] tunnelStart loadFromPreferences failed: %@", String(describing: loadError))
-            completion(.failure(loadError))
-            return
-          }
-          self.stateQueue.sync {
-            self.tunnelManager = manager
-            self.cachedStatus = manager.connection.status
-            self.cachedProfileId = profileId
-          }
-          completion(.success(manager))
-        }
+        completion(nil)
       }
     }
   }
@@ -779,25 +872,48 @@ class VeylTunnelPlugin: Plugin {
     completion: @escaping (Bool, String?) -> Void
   ) {
     let deadline = Date().addingTimeInterval(timeout)
+    let waitStartedAt = Date()
     DispatchQueue.global().async { [weak self] in
+      guard let self else {
+        completion(false, TunnelWireCode.startFailed)
+        return
+      }
+      var sawFreshStatus = false
       while Date() < deadline {
-        if let file = self?.readStatusFile() {
+        if let file = self.readStatusFile() {
           let phase = file["phase"] as? String
           let fileProfile = file["profileId"] as? String
           // 状态文件可能是上一次连接留下的；mtime 早于本次启动就不算数。
-          let startedAt = self?.stateQueue.sync { self?.speedSessionStartedAt }
-          let fileDate = self?.statusFileDate()
+          let startedAt = self.stateQueue.sync { self.speedSessionStartedAt }
+          let fileDate = self.statusFileDate()
           let fresh = fileDate == nil || startedAt == nil || fileDate! >= startedAt!
-          if phase == "ready", fileProfile == profileId, fresh {
-            self?.refreshAndEmit()
-            completion(true, nil)
-            return
+          if fresh, fileProfile == profileId {
+            sawFreshStatus = true
+            if phase == "ready" {
+              self.refreshAndEmit()
+              completion(true, nil)
+              return
+            }
+            if phase == "failed" {
+              self.refreshAndEmit()
+              completion(false, TunnelWireCode.startFailed)
+              return
+            }
           }
-          if phase == "failed", fileProfile == profileId, fresh {
-            self?.refreshAndEmit()
-            completion(false, TunnelWireCode.startFailed)
-            return
-          }
+        }
+        // 配置被禁用时系统直接拒绝启动命令，startVPNTunnel 不一定抛错，扩展也不会
+        // 启动。8 秒内既没写本次状态文件、连接也没进入连接中/已连接，就不必干等
+        // startTimeout（55 秒）。
+        let connectionStatus = self.stateQueue.sync {
+          self.tunnelManager?.connection.status ?? .invalid
+        }
+        if !sawFreshStatus,
+           Date().timeIntervalSince(waitStartedAt) >= 8,
+           connectionStatus == .invalid || connectionStatus == .disconnected
+        {
+          self.refreshAndEmit()
+          completion(false, TunnelWireCode.startFailed)
+          return
         }
         Thread.sleep(forTimeInterval: 0.3)
       }
