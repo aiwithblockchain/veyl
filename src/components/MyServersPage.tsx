@@ -48,7 +48,7 @@ interface Props {
   onRetryDetail: () => void;
   /** 失败时交给 AI 定位（结构化失败在右侧会话里解释）。 */
   onAiLocate?: (serverId: string) => void;
-  /** 试用状态：空态里的免费节点说明；不给或 expired 时不显示。 */
+  /** 试用状态：空态里的试用节点说明；不给或 expired 时不显示。 */
   trial?: {
     state: TrialState;
     seedNodeCount: number;

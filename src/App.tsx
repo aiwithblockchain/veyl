@@ -142,163 +142,6 @@ interface TrialFlow {
   summary: { configId: string; count: number; fastestMs: number | null } | null;
 }
 
-const TRIAL_STEPS: Array<{ key: "fetch" | "join" | "probe"; title: MessageKey }> = [
-  { key: "fetch", title: "trial.step.fetch" },
-  { key: "join", title: "trial.step.join" },
-  { key: "probe", title: "trial.step.probe" },
-];
-
-function TrialDots() {
-  return (
-    <span className="stage-step__dots" aria-hidden="true">
-      <span />
-      <span />
-      <span />
-    </span>
-  );
-}
-
-function TrialFlowPanel({
-  flow,
-  onRetry,
-  onSkipProbe,
-}: {
-  flow: TrialFlow;
-  onRetry: () => void;
-  onSkipProbe: () => void;
-}) {
-  const t = useT();
-  return (
-    <div className="stage-steps" aria-label={t("trial.flow.aria")}>
-      <ol className="stage-steps__list">
-        {TRIAL_STEPS.map(({ key, title }) => {
-          const step = flow[key];
-          return (
-            <li key={key} className={`stage-step is-${step.status}`}>
-              <span className="stage-step__title">{t(title)}</span>
-              <span className="stage-step__state">
-                {step.status === "running" ? <TrialDots /> : null}
-                {step.status === "done" && step.ms !== null
-                  ? t("trial.flow.seconds", { value: (step.ms / 1000).toFixed(1) })
-                  : null}
-                {step.status === "failed" ? t("trial.flow.notDone") : null}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-      {flow.error ? (
-        <p className="stage-steps__error" role="alert">
-          {flow.error}
-        </p>
-      ) : null}
-      {flow.phase === "failed" ? (
-        <div className="stage-steps__actions">
-          <button type="button" className="stage-primary" onClick={onRetry}>
-            {t("trial.flow.retry")}
-          </button>
-          {flow.failedStep === "probe" ? (
-            <button type="button" className="stage-secondary" onClick={onSkipProbe}>
-              {t("trial.flow.skipProbe")}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** 还没有任何节点时的两选一：新建节点为主，免费节点试用为次。 */
-function StartChoice({
-  busy,
-  onUseFree,
-  onNewNode,
-  onAddNode,
-  trial,
-  onRetryTrial,
-  onSkipProbe,
-  accountLoaded,
-  loggedIn,
-  accountError,
-  emptyConfig,
-}: {
-  busy: boolean;
-  onUseFree: () => void;
-  onNewNode: () => void;
-  /** 手里已有自建节点：打开手动添加弹层。 */
-  onAddNode: () => void;
-  trial: TrialFlow | null;
-  onRetryTrial: () => void;
-  onSkipProbe: () => void;
-  /** 配置还在、只是节点被删光了：底部说明这一条配置已经没有节点。 */
-  emptyConfig: boolean;
-  /** 账户还没读到时按已登录的短句显示：不给已登录用户闪一下「要先登录」。 */
-  accountLoaded: boolean;
-  loggedIn: boolean;
-  /** 账户读失败时也同样用短句：离线用户可能本来是登录的。 */
-  accountError: boolean;
-}) {
-  const t = useT();
-  if (trial && trial.phase !== "done") {
-    return (
-      <main className="start-choice">
-        <section className="start-choice__col" aria-label={t("trial.starting.aria")}>
-          <h1 className="start-choice__title">
-            {trial.phase === "failed"
-              ? t("trial.failed.title")
-              : t("trial.starting.title")}
-          </h1>
-          <TrialFlowPanel
-            flow={trial}
-            onRetry={onRetryTrial}
-            onSkipProbe={onSkipProbe}
-          />
-        </section>
-      </main>
-    );
-  }
-  return (
-    <main className="start-choice">
-      <section className="start-choice__col" aria-label={t("trial.start.aria")}>
-        <h1 className="start-choice__title">{t("trial.start.title")}</h1>
-        <p className="start-choice__note">
-          {accountLoaded && !loggedIn && !accountError
-            ? t("trial.start.noteGuest")
-            : t("trial.start.note")}
-        </p>
-
-        <div className="start-choice__picks">
-          <button
-            type="button"
-            className="start-choice__pick start-choice__pick--primary"
-            onClick={onNewNode}
-          >
-            <span className="start-choice__pick-title">{t("trial.start.newNode")}</span>
-            <span className="start-choice__pick-sub">{t("trial.start.newNodeSub")}</span>
-          </button>
-          <button
-            type="button"
-            className="start-choice__pick start-choice__pick--secondary"
-            onClick={onUseFree}
-            disabled={busy}
-          >
-            <span className="start-choice__pick-title">
-              {busy ? t("trial.start.busy") : t("trial.start.free")}
-            </span>
-            <span className="start-choice__pick-sub">{t("trial.start.freeSub")}</span>
-          </button>
-        </div>
-        {emptyConfig ? (
-          <p className="start-choice__empty">{t("trial.start.emptyConfig")}</p>
-        ) : null}
-        <button type="button" className="start-choice__add" onClick={onAddNode}>
-          {t("trial.addOwnNode")}
-        </button>
-      </section>
-    </main>
-  );
-}
-
 const EVER_CONNECTED_KEY = "veyl.hasEverConnected";
 const PANEL_CLOSED_BY_USER_KEY = "veyl.ui.panelClosedByUser";
 const PANEL_AUTO_OPENED_KEY = "veyl.ui.panelAutoOpened";
@@ -884,9 +727,7 @@ export default function App() {
           ? "servers"
           : trial?.state === "expired" && !showsStage
             ? "trial_expired"
-            : !showsStage
-              ? "no_nodes"
-              : "client";
+            : "client";
 
   const actionCards = useMemo(
     () => readActionCards(vpn.activeConfig?.layout ?? null),
@@ -2049,7 +1890,7 @@ export default function App() {
     }
     setSettingsOpen(false);
     if (questionOrigin === "new_node") {
-      openNewNode("client");
+      openNewNode("servers");
       return;
     }
     setNewNodeOpen(false);
@@ -3104,9 +2945,8 @@ export default function App() {
 
   // 先试用免费节点：拉取预置配置 → 建唯一配置（seed 节点、Tun、智能分流）→ 逐个测速。
   const handleUseFreeNodes = async () => {
-    // 已有自有节点也可以开始试用：入口只在免费标签里，测速只做预选，不自动连接。
+    // 手动开始试用：入口在「我的服务器」的 Veyl 试用组里，测速只做预选，不自动连接。
     if (trialBusyRef.current) return;
-    lastActionRef.current = { id: "no_nodes.trial" };
     trialBusyRef.current = true;
     setTrialBusy(true);
     setAppNotice(null);
@@ -3273,6 +3113,7 @@ export default function App() {
   }, [trialFlow, vpn.loading, vpn.activeConfig, bridge, nodeProbes, vpn.error]);
 
   const handleRetryTrial = () => {
+    if (trialBusyRef.current) return;
     const current = trialFlowRef.current;
     if (!current) return;
     // 节点已经加进来了：只重跑测速，不重建配置。
@@ -3651,8 +3492,7 @@ export default function App() {
           onRenamed={myServers.renamed}
         />
         )
-      ) : (showsStage || trial?.state === "expired") &&
-        !(trialFlow && trialFlow.phase !== "done") ? (
+      ) : (
         <ConnectionStage
           config={vpn.activeConfig}
           connection={vpn.connection}
@@ -3704,6 +3544,10 @@ export default function App() {
           onProbeCancel={handleProbeCancel}
           onAddNode={openAddNode}
           onTrialStart={() => void handleUseFreeNodes()}
+          trialBusy={trialBusy}
+          trialFlow={trialFlow}
+          onRetryTrial={handleRetryTrial}
+          onSkipTrialProbe={handleSkipTrialProbe}
           onNewNode={() => {
             lastActionRef.current = { id: "trial_expired.new_node" };
             openNewNode("trial_expired");
@@ -3744,23 +3588,6 @@ export default function App() {
           }
           onOpenAccount={() => openAccount()}
           update={appUpdate}
-        />
-      ) : (
-        <StartChoice
-          busy={trialBusy}
-          onUseFree={() => void handleUseFreeNodes()}
-          onNewNode={() => {
-            lastActionRef.current = { id: "no_nodes.new_node" };
-            openNewNode("client");
-          }}
-          onAddNode={openAddNode}
-          trial={trialFlow}
-          onRetryTrial={handleRetryTrial}
-          onSkipProbe={handleSkipTrialProbe}
-          accountLoaded={myServers.accountLoaded}
-          loggedIn={myServers.loggedIn}
-          accountError={myServers.accountError}
-          emptyConfig={Boolean(vpn.activeConfig)}
         />
       )}
       {settingsOpen && settingsConsulting ? null : panelOpen && shell.docked ? (

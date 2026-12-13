@@ -71,7 +71,7 @@ interface Props {
   onAnalyzeNode?: (target: { serverId: string; nodeName: string }) => void;
   /** 服务器已停机删除、只剩本地节点行：灰显、不可点，等用户去「我的服务器」删。 */
   danglingNodeIds?: ReadonlySet<string>;
-  /** 免费节点步骤流完成后的收敛句：已加入 N 个免费节点，最快 Xms。 */
+  /** 试用步骤流完成后的收敛句：已加入 N 个试用节点，最快 Xms。 */
   trialSummary?: { configId: string; count: number; fastestMs: number | null } | null;
   /** 试用截止时间（ISO）：免费组标题右侧按剩余天数写到期文案。 */
   trialExpiresAt?: string | null;
@@ -99,6 +99,12 @@ interface Props {
   onTrialStart?: () => void;
   /** 试用相关入口：到期卡的「新建节点」与试用组底部引导行。 */
   onNewNode?: () => void;
+  /** 试用准备流程的只读视图：在 Veyl 试用组内联显示准备 / 失败。 */
+  trialFlow?: TrialFlowView | null;
+  /** 开始试用在跑：入口置灰，避免重复触发。 */
+  trialBusy?: boolean;
+  onRetryTrial?: () => void;
+  onSkipTrialProbe?: () => void;
   /** 本会话已手动测过速：收尾句去掉数字。 */
   manualProbed?: boolean;
   /** 测速入口是否可点；Host 据此决定 context 里是否列 client.probe。 */
@@ -161,6 +167,13 @@ export interface CommunityNodesPanelState {
   pending: "consent" | "refresh" | "revoke" | null;
   /** 最近一次刷新失败；有旧集合时只做提示。 */
   lastError: "offline" | "invalid_content" | "local_write" | null;
+}
+
+/** 试用准备流程的只读视图：App 持有状态机，舞台只负责展示。 */
+export interface TrialFlowView {
+  phase: "fetch" | "join" | "probe" | "done" | "failed";
+  failedStep: "fetch" | "join" | "probe" | null;
+  error: string | null;
 }
 
 /** 待接入节点类型对外导出：调用方与测试都从这里取。 */
@@ -245,6 +258,10 @@ export function ConnectionStage({
   onAddNode,
   onTrialStart,
   onNewNode,
+  trialFlow = null,
+  trialBusy = false,
+  onRetryTrial,
+  onSkipTrialProbe,
   manualProbed = false,
   onProbeAvailabilityChange,
   routingMode = null,
@@ -912,6 +929,107 @@ export function ConnectionStage({
     (seedEntries.length > 0 ||
       trialState === "available" ||
       trialState === "active");
+
+  /** 试用准备行：步骤流内联在试用组里，不再占整屏。 */
+  const trialStepKey:
+    | "trial.step.fetch"
+    | "trial.step.join"
+    | "trial.step.probe"
+    | null =
+    trialFlow?.phase === "fetch"
+      ? "trial.step.fetch"
+      : trialFlow?.phase === "join"
+        ? "trial.step.join"
+        : trialFlow?.phase === "probe"
+          ? "trial.step.probe"
+          : null;
+  /** 准备中：只在还没有试用行时占位；有行时让行自己说话。 */
+  const trialPreparingRow =
+    trialFlow !== null &&
+    trialFlow.phase !== "done" &&
+    trialFlow.phase !== "failed" ? (
+      <div className="stage-trial-progress">
+        <span className="stage-step__dots" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </span>
+        <span className="stage-trial-progress__text">
+          <span className="stage-trial-progress__title">
+            {t("trial.preparing.title")}
+          </span>
+          <span className="stage-trial-progress__steps">
+            {(
+              [
+                "trial.step.fetch",
+                "trial.step.join",
+                "trial.step.probe",
+              ] as const
+            ).map((key, index) => (
+              <span
+                key={key}
+                className={
+                  key === trialStepKey
+                    ? "stage-trial-progress__step is-current"
+                    : "stage-trial-progress__step"
+                }
+                aria-current={key === trialStepKey ? "step" : undefined}
+              >
+                {index > 0 ? (
+                  <span
+                    className="stage-trial-progress__sep"
+                    aria-hidden="true"
+                  >
+                    →
+                  </span>
+                ) : null}
+                {t(key)}
+              </span>
+            ))}
+          </span>
+        </span>
+        {/* live region 只播报「当前步骤」，整条文字随相位变化，读屏才逐步播报。 */}
+        <p className="sr-only" role="status" aria-live="polite">
+          {trialStepKey !== null
+            ? t("console.trial.currentStep", { step: t(trialStepKey) })
+            : null}
+        </p>
+      </div>
+    ) : null;
+  /** 失败：有行时也保留重试 / 跳过入口，行本身照常可点。 */
+  const trialFailedRow = trialFlow?.phase === "failed" ? (
+    <div
+      className="stage-trial-progress stage-trial-progress--failed"
+      role="status"
+    >
+      <p className="stage-trial-progress__title">{t("trial.failed.title")}</p>
+      {trialFlow.error ? (
+        <p className="stage-trial-progress__step">{trialFlow.error}</p>
+      ) : null}
+      <div className="stage-trial-progress__actions">
+        {onRetryTrial ? (
+          <button
+            type="button"
+            className="stage-note__link"
+            onClick={onRetryTrial}
+          >
+            {t("trial.flow.retry")}
+          </button>
+        ) : null}
+        {trialFlow.failedStep === "probe" &&
+        seedEntries.length > 0 &&
+        onSkipTrialProbe ? (
+          <button
+            type="button"
+            className="stage-note__link"
+            onClick={onSkipTrialProbe}
+          >
+            {t("trial.flow.skipProbe")}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
 
   /** 试用到期但 Host 还没清池（最多约 5 分钟）：免费行就地拒绝，避免先连上再被断开。 */
   const isExpiredSeed = (node: { source: string }) =>
@@ -2404,23 +2522,33 @@ export function ConnectionStage({
                           </span>
                         ) : null}
                       </header>
+                      {trialFailedRow}
                       {trialState === "available" && seedEntries.length === 0 ? (
-                        <p className="stage-group-empty">
-                          <span>{t("console.trial.startNote")}</span>
-                          {onTrialStart ? (
-                            <button
-                              type="button"
-                              className="stage-note__link"
-                              onClick={onTrialStart}
-                            >
-                              {t("console.trial.start")}
-                            </button>
-                          ) : null}
-                        </p>
+                        trialFlow?.phase === "failed" ? null : (
+                          trialPreparingRow ?? (
+                            <p className="stage-group-empty">
+                              <span>{t("console.trial.startNote")}</span>
+                              {onTrialStart ? (
+                                <button
+                                  type="button"
+                                  className="stage-note__link"
+                                  disabled={trialBusy}
+                                  onClick={onTrialStart}
+                                >
+                                  {t("console.trial.start")}
+                                </button>
+                              ) : null}
+                            </p>
+                          )
+                        )
                       ) : trialState === "active" && seedEntries.length === 0 ? (
-                        <p className="stage-group-empty">
-                          {t("console.trial.preparing")}
-                        </p>
+                        trialFlow?.phase === "failed" ? null : (
+                          trialPreparingRow ?? (
+                            <p className="stage-group-empty">
+                              {t("console.trial.preparing")}
+                            </p>
+                          )
+                        )
                       ) : (
                         <>
                           {visibleSeed.map((entry) => renderNode(entry))}

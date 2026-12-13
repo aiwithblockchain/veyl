@@ -888,13 +888,13 @@ describe("我的服务器 destination", () => {
   });
 });
 
-describe("空态里的免费节点说明", () => {
+describe("空态里的试用节点说明", () => {
   const daysFromNow = (days: number) =>
     new Date(Date.now() + days * 86_400_000).toISOString();
   const hint = () =>
     document.querySelector(".myservers__trial-hint") as HTMLElement | null;
 
-  it("已领试用未首次连接：写试用 7 天，不写倒计时，左栏计数不含免费节点", async () => {
+  it("已领试用未首次连接：写试用 7 天，不写倒计时，左栏计数不含试用节点", async () => {
     renderHarness(makeBridge([]), {
       trial: { state: "available", seedNodeCount: 2, expiresAt: null },
     });

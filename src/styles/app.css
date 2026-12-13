@@ -5372,13 +5372,12 @@ body[data-resizing] {
 .rail--locked .rail-server,
 .rail--locked .rail__sync,
 .rail--locked .rail__action-row,
-.rail--locked .myservers__trial-link,
 .rail--locked .rail-drawer__new {
   opacity: 0.45;
   pointer-events: none;
 }
 
-/* 空态旁注：池里还有免费节点时的一行只读说明；只有「去连接」可点。 */
+/* 空态旁注：池里还有试用节点时的一行只读说明；「去控制台」可点。 */
 .myservers__trial-hint {
   margin: 12px 0 0;
   font-size: 13px;
@@ -7893,6 +7892,81 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   margin-left: auto;
   flex: none;
   color: var(--ink-3);
+}
+
+/* 试用准备 / 失败：内联在试用组里，与组内说明同一层级。 */
+.stage-trial-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px 16px;
+}
+
+.stage-trial-progress__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stage-trial-progress__title {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.stage-trial-progress__step {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* 完整三步链：当前步骤加重，其余只做上下文。 */
+.stage-trial-progress__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  margin-top: 2px;
+}
+
+.stage-trial-progress__step.is-current {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.stage-trial-progress__sep {
+  margin: 0 6px;
+  color: var(--ink-3);
+}
+
+.stage-trial-progress__actions {
+  display: flex;
+  gap: 12px;
+}
+
+/* 失败态：标题与原因纵向排列，按钮另起一行。 */
+.stage-trial-progress--failed {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.stage-trial-progress--failed .stage-trial-progress__title { margin: 0; }
+
+.stage-trial-progress--failed .stage-trial-progress__step {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.stage-trial-progress--failed .stage-trial-progress__actions { margin-top: 10px; }
+
+.stage-trial-progress__actions .stage-note__link { margin-left: 0; }
+
+.stage-note__link:disabled {
+  color: var(--ink-3);
+  cursor: default;
+  text-decoration: none;
 }
 
 .stage-card__empty { margin: 0; padding: 0 16px 16px; }

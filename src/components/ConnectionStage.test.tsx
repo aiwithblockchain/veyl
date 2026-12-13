@@ -154,7 +154,7 @@ function probeFinished(
 }
 
 interface StageOverrides {
-  config?: ConfigDetail;
+  config?: ConfigDetail | null;
   runtime?: RuntimeView;
   connection?: "idle" | "starting" | "connected" | "stopping";
   nodeProbes?: NodeProbesController;
@@ -184,6 +184,10 @@ interface StageOverrides {
   onAddNode?: () => void;
   onTrialStart?: () => void;
   onNewNode?: () => void;
+  trialFlow?: import("./ConnectionStage").TrialFlowView | null;
+  trialBusy?: boolean;
+  onRetryTrial?: () => void;
+  onSkipTrialProbe?: () => void;
   manualProbed?: boolean;
   onProbeAvailabilityChange?: (available: boolean) => void;
   routingMode?: ConfigRouteMode | null;
@@ -224,7 +228,7 @@ interface StageOverrides {
 function stageElement(over: StageOverrides = {}) {
   return (
     <ConnectionStage
-      config={over.config ?? CONFIG}
+      config={over.config === undefined ? CONFIG : over.config}
       connection={over.connection ?? "idle"}
       runtime={over.runtime ?? emptyRuntimeView()}
       onStart={over.onStart ?? vi.fn()}
@@ -246,6 +250,10 @@ function stageElement(over: StageOverrides = {}) {
       onAddNode={over.onAddNode}
       onTrialStart={over.onTrialStart}
       onNewNode={over.onNewNode}
+      trialFlow={over.trialFlow ?? null}
+      trialBusy={over.trialBusy ?? false}
+      onRetryTrial={over.onRetryTrial}
+      onSkipTrialProbe={over.onSkipTrialProbe}
       bridge={over.bridge ?? null}
       manualProbed={over.manualProbed ?? false}
       onProbeAvailabilityChange={over.onProbeAvailabilityChange}
@@ -2701,6 +2709,150 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(
       within(official).getByText("节点还没准备好"),
     ).toBeTruthy();
+  });
+
+  it("试用准备中：三步链标当前步骤，live region 逐步播报", () => {
+    const { rerender } = renderStage({
+      config: configWith([]),
+      trialState: "active",
+      trialFlow: { phase: "fetch", failedStep: null, error: null },
+    });
+    const row = screen
+      .getByText("正在准备试用节点")
+      .closest(".stage-trial-progress") as HTMLElement;
+    expect(row).not.toBeNull();
+    const live = within(row).getByRole("status");
+    expect(live.textContent).toBe("当前：拉取预置配置");
+    // 完整三步链都在，当前步骤加重并标 aria-current。
+    expect(screen.getByText("拉取预置配置").className).toContain("is-current");
+    expect(screen.getByText("拉取预置配置").getAttribute("aria-current")).toBe(
+      "step",
+    );
+    expect(screen.getByText("加入节点池").className).not.toContain("is-current");
+    expect(
+      screen.getByText("加入节点池").getAttribute("aria-current"),
+    ).toBeNull();
+    expect(screen.getByText("逐个测速").getAttribute("aria-current")).toBeNull();
+
+    rerender(
+      stageElement({
+        config: configWith([]),
+        trialState: "active",
+        trialFlow: { phase: "join", failedStep: null, error: null },
+      }),
+    );
+    expect(screen.getByText("加入节点池").className).toContain("is-current");
+    expect(screen.getByText("加入节点池").getAttribute("aria-current")).toBe(
+      "step",
+    );
+    expect(live.textContent).toBe("当前：加入节点池");
+
+    rerender(
+      stageElement({
+        config: configWith([]),
+        trialState: "active",
+        trialFlow: { phase: "probe", failedStep: null, error: null },
+      }),
+    );
+    expect(screen.getByText("逐个测速").className).toContain("is-current");
+    expect(screen.getByText("逐个测速").getAttribute("aria-current")).toBe(
+      "step",
+    );
+    expect(live.textContent).toBe("当前：逐个测速");
+  });
+
+  it("available 准备失败：只留失败行，不再叠「开始试用」或准备文案", () => {
+    renderStage({
+      config: configWith([]),
+      trialState: "available",
+      onTrialStart: vi.fn(),
+      onRetryTrial: vi.fn(),
+      trialFlow: {
+        phase: "failed",
+        failedStep: "fetch",
+        error: "没拉到预置配置，再试一次。",
+      },
+    });
+
+    expect(screen.getByText("试用节点没准备好。")).toBeTruthy();
+    expect(screen.queryByText("7 天试用，每人只有一次")).toBeNull();
+    expect(screen.queryByRole("button", { name: "开始试用" })).toBeNull();
+    expect(screen.queryByText("节点还没准备好")).toBeNull();
+  });
+
+  it("试用准备失败：说明原因并可重试；重试后回到准备行", () => {
+    const onRetryTrial = vi.fn();
+    const { rerender } = renderStage({
+      config: configWith([]),
+      trialState: "active",
+      trialFlow: {
+        phase: "failed",
+        failedStep: "fetch",
+        error: "没拉到预置配置，再试一次。",
+      },
+      onRetryTrial,
+    });
+
+    expect(screen.getByText("试用节点没准备好。")).toBeTruthy();
+    expect(screen.getByText("没拉到预置配置，再试一次。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(onRetryTrial).toHaveBeenCalledTimes(1);
+
+    rerender(
+      stageElement({
+        config: configWith([]),
+        trialState: "active",
+        trialFlow: { phase: "fetch", failedStep: null, error: null },
+        onRetryTrial,
+      }),
+    );
+    expect(screen.getByText("正在准备试用节点")).toBeTruthy();
+  });
+
+  it("测速失败且有试用行：行保留并给「跳过测速」；其它步骤失败不给", () => {
+    const onSkipTrialProbe = vi.fn();
+    const { rerender } = renderStage({
+      config: configWith([FREE]),
+      trialState: "active",
+      trialFlow: {
+        phase: "failed",
+        failedStep: "probe",
+        error: "两个节点都没测成。",
+      },
+      onSkipTrialProbe,
+    });
+
+    const official = screen.getByRole("group", { name: "Veyl 试用" });
+    expect(within(official).getByText("洛杉矶 02")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "跳过测速" }));
+    expect(onSkipTrialProbe).toHaveBeenCalledTimes(1);
+
+    rerender(
+      stageElement({
+        config: configWith([FREE]),
+        trialState: "active",
+        trialFlow: { phase: "failed", failedStep: "fetch", error: null },
+        onSkipTrialProbe,
+      }),
+    );
+    expect(screen.queryByRole("button", { name: "跳过测速" })).toBeNull();
+  });
+
+  it("空池（config 为 null）：舞台正常渲染，hero 禁用，试用组仍在", () => {
+    renderStage({
+      config: null,
+      trialState: "available",
+      onTrialStart: vi.fn(),
+    });
+
+    const connect = screen.getByRole("button", {
+      name: "连接节点",
+    }) as HTMLButtonElement;
+    expect(connect.disabled).toBe(true);
+    expect(screen.getByRole("group", { name: "Veyl 试用" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "开始试用" })).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "我的服务器" })).toBeNull();
+    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   });
 
   it("试用状态未知且没有行：不渲染空的 Veyl 试用组", () => {

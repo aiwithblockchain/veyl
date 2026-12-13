@@ -66,8 +66,8 @@ function prepare(servers: MyServer[] = []) {
   });
   vi.spyOn(bridge, "trialStatus").mockResolvedValue({
     state: "active",
-    started_at: new Date(0).toISOString(),
-    expires_at: new Date(7 * 86_400_000).toISOString(),
+    started_at: new Date(Date.now() - 86_400_000).toISOString(),
+    expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
     remaining_ms: 7 * 86_400_000,
     seed_node_count: 1,
   });
@@ -361,7 +361,7 @@ describe("destination 与我的服务器", () => {
     );
   });
 
-  it("非激活配置有节点也不点亮连接屏：hasNodes 只看全局配置", async () => {
+  it("非激活配置有节点也不进舞台：空池照样渲染空舞台", async () => {
     prepare([]);
     vi.mocked(bridge.configList).mockResolvedValue({
       configs: [
@@ -397,8 +397,12 @@ describe("destination 与我的服务器", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("从哪里开始？")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "连接节点" })).toBeNull();
+    // 舞台常驻：非激活配置的节点不参与，这一屏没有节点行。
+    expect(
+      await screen.findByRole("button", { name: "连接节点" }),
+    ).toBeTruthy();
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByText("这条配置没有节点了")).toBeTruthy();
   });
 });
 
@@ -973,7 +977,7 @@ describe("停机删除的墓碑与空态", () => {
     expect(await screen.findByText("这条配置没有节点了")).toBeTruthy();
   }, 15_000);
 
-  it("根本没有配置：不写「这条配置没有节点了」，两种空态不互相顶替", async () => {
+  it("根本没有配置：舞台照常渲染，不写「这条配置没有节点了」", async () => {
     prepare([]);
     vi.mocked(bridge.configList).mockResolvedValue({
       configs: [],
@@ -982,7 +986,11 @@ describe("停机删除的墓碑与空态", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("从哪里开始？")).toBeTruthy();
+    const connect = (await screen.findByRole("button", {
+      name: "连接节点",
+    })) as HTMLButtonElement;
+    expect(connect.disabled).toBe(true);
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   });
 

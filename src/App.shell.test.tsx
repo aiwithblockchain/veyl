@@ -27,7 +27,9 @@ afterEach(async () => {
 async function renderApp(): Promise<HTMLElement> {
   const { container } = render(<App />);
   await waitFor(() => expect(container.querySelector(".app")).not.toBeNull());
-  await waitFor(() => expect(screen.queryByText("从哪里开始？")).toBeTruthy());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "连接节点" })).toBeTruthy(),
+  );
   return container;
 }
 
@@ -109,26 +111,31 @@ function seedCardConfig() {
 }
 
 describe("三区外壳与连接舞台", () => {
-  it("没有节点时停在两选一：没有列表列，也没有节点组入口", async () => {
+  it("没有节点时直接显示舞台：试用组给手动入口，不再有两选一屏", async () => {
     const container = await renderApp();
 
-    expect(screen.getByRole("button", { name: /新建节点/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /先试用免费节点/ })).toBeTruthy();
+    // 舞台常驻：hero 主按钮与节点卡都在。
+    expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy();
+    expect(container.querySelector(".connection-stage")).not.toBeNull();
     expect(container.querySelector(".rail")).toBeNull();
-
-    expect(screen.getByRole("button", { name: "连接" })).toBeTruthy();
+    // 试用组：手动入口 + 组底引导行。
+    expect(screen.getByText("Veyl 试用")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "开始试用" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /新建节点\s*服务器归你所有/ }),
+    ).toBeTruthy();
+    expect(screen.queryByText("从哪里开始？")).toBeNull();
     expect(screen.getByRole("button", { name: "我的服务器" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "节点组" })).toBeNull();
     expect(screen.getByRole("button", { name: "设置" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /账户/ })).toBeTruthy();
   });
 
-  it("零节点时从启动页手动添加节点", async () => {
+  it("零节点时从自定义节点页手动添加节点", async () => {
     await renderApp();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "已有自己的节点？手动添加" }),
-    );
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "添加节点" }));
 
     const dialog = await screen.findByRole("dialog", { name: "添加节点" });
     // link 模式已删除：弹层直接就是手动填写表单。
@@ -138,20 +145,20 @@ describe("三区外壳与连接舞台", () => {
     ).toBeTruthy();
   });
 
-  it("先试用免费节点：三步按顺序落地，结束停在未连接，行内延迟与摘要一致", async () => {
+  it("开始试用：准备行内联在试用组里，结束停在未连接，行内延迟与摘要一致", async () => {
     await renderApp();
     const probe = vi.spyOn(bridge, "nodeProbe");
     const batchProbe = vi.spyOn(bridge, "nodeProbeAll");
     const start = vi.spyOn(bridge, "runtimeStart");
 
-    fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
-    // 步骤流：拉取、加入、测速都在舞台上，进行中不消失。
+    // 准备行：舞台仍在，进度只占试用组里的一行。
     await waitFor(() =>
-      expect(screen.getByText("拉取预置配置")).toBeTruthy(),
+      expect(screen.getByText("正在准备试用节点")).toBeTruthy(),
     );
-    expect(screen.getByText("加入免费节点")).toBeTruthy();
-    expect(screen.getByText("逐个测速")).toBeTruthy();
+    expect(screen.getByText("拉取预置配置")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy();
 
     // 先落配置：唯一一条、Proxy + 智能、两个免费节点。
     await waitFor(() => {
@@ -245,7 +252,7 @@ describe("三区外壳与连接舞台", () => {
       };
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     await waitFor(
       () => expect(screen.getByText("已加入 2 个试用节点 · 最快 88ms")).toBeTruthy(),
@@ -276,7 +283,7 @@ describe("三区外壳与连接舞台", () => {
       error: null,
     }));
 
-    fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     expect(
       await screen.findByText(/两个节点都没测成/, undefined, { timeout: 5000 }),
@@ -296,7 +303,7 @@ describe("三区外壳与连接舞台", () => {
       error: { code: "PROBE_TIMEOUT", message: "" },
     }));
 
-    fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     expect(
       await screen.findByText(/两个节点都没测通/, undefined, { timeout: 5000 }),
@@ -329,7 +336,7 @@ describe("三区外壳与连接舞台", () => {
       };
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     expect(
       await screen.findByText(/两个节点都没测出可用结果/, undefined, {
@@ -355,7 +362,7 @@ describe("三区外壳与连接舞台", () => {
       };
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     expect(
       await screen.findByText(/两个节点都没测出可用结果/, undefined, {
@@ -378,7 +385,7 @@ describe("三区外壳与连接舞台", () => {
       error: null,
     }));
 
-    fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
     await waitFor(
       () => expect(screen.getByText("已加入 2 个试用节点 · 最快 42ms")).toBeTruthy(),
       { timeout: 5000 },
@@ -545,14 +552,17 @@ describe("三区外壳与连接舞台", () => {
       retryable: true,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     await waitFor(
-      () => expect(screen.getByText("免费节点没加完")).toBeTruthy(),
+      () => expect(screen.getByText("试用节点没准备好。")).toBeTruthy(),
       { timeout: 5000 },
     );
-    const probeRow = screen.getByText("逐个测速").closest(".stage-step");
-    expect(probeRow?.className).toContain("is-failed");
+    // 失败行内联在试用组里：重试与跳过测速都还在，行本身不消失。
+    const failedRow = screen
+      .getByText("试用节点没准备好。")
+      .closest(".stage-trial-progress");
+    expect(failedRow).not.toBeNull();
     expect(
       screen.getByText("两个节点都没测出可用结果，可以重试，或跳过测速后自己点连接。"),
     ).toBeTruthy();
@@ -595,16 +605,16 @@ describe("三区外壳与连接舞台", () => {
       });
 
       render(<App />);
-      await waitFor(() => expect(screen.getByText("从哪里开始？")).toBeTruthy());
-      fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy(),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
-      await waitFor(() => expect(screen.getByText("免费节点没加完")).toBeTruthy(), {
+      await waitFor(() => expect(screen.getByText("试用节点没准备好。")).toBeTruthy(), {
         timeout: 5000,
       });
       // 后端 message 只进日志：界面按错误码取句。
       expect(screen.getByText(/没连上服务器，检查网络后再试/)).toBeTruthy();
-      const fetchRow = screen.getByText("拉取预置配置").closest(".stage-step");
-      expect(fetchRow?.className).toContain("is-failed");
       expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
       expect(localStorage.getItem("veyl.configs.mock.v1")).toBeNull();
       expect(configDelete).not.toHaveBeenCalled();
@@ -620,7 +630,7 @@ describe("三区外壳与连接舞台", () => {
     expect(await screen.findByText("试用已到期")).toBeTruthy();
     expect(screen.getByText(/试用节点已从节点池移除/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "新建节点" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /先试用免费节点/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "开始试用" })).toBeNull();
     // 舞台照常：没有节点可选，hero 主按钮禁用。
     expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(
@@ -683,7 +693,7 @@ describe("三区外壳与连接舞台", () => {
 
   it("收到 trial-expired 后，舞台切到到期卡", async () => {
     render(<App />);
-    await waitFor(() => expect(screen.getByText("从哪里开始？")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy());
 
     act(() => {
       (bridge as unknown as { expireTrialDemo: () => void }).expireTrialDemo();
@@ -697,7 +707,7 @@ describe("三区外壳与连接舞台", () => {
   it("重复点试用不会多建配置", async () => {
     await renderApp();
 
-    const button = screen.getByRole("button", { name: /先试用免费节点/ });
+    const button = screen.getByRole("button", { name: "开始试用" });
     fireEvent.click(button);
     fireEvent.click(button);
     fireEvent.click(button);
@@ -739,7 +749,7 @@ describe("三区外壳与连接舞台", () => {
 
   it("切换 destination 不重置连接", async () => {
     const container = await renderApp();
-    fireEvent.click(screen.getByRole("button", { name: /先试用免费节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
     await waitFor(
       () => expect(screen.getByText("已加入 2 个试用节点 · 最快 42ms")).toBeTruthy(),
       { timeout: 5000 },
@@ -870,41 +880,23 @@ describe("三区外壳与连接舞台", () => {
     noLogin();
   }, 15_000);
 
-  it("新建节点入口：无节点屏进入舞台，且不叠加我的服务器外壳", async () => {
+  it("试用组引导行新建节点：进我的服务器 destination 的向导", async () => {
     signInForWizard();
     await renderApp();
-    fireEvent.click(screen.getByRole("button", { name: /新建节点/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /新建节点\s*服务器归你所有/ }),
+    );
 
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: "新建节点" })).toBeTruthy(),
     );
-    // 复用向导，但不渲染服务器页外壳与列表列。
-    expect(document.querySelector(".rail")).toBeNull();
-    expect(document.querySelector(".myservers")).toBeNull();
-    // 地区按大洲分组，类型三档，主按钮在；次级 AI 入口已移除。
+    // 落到「我的服务器」：左栏在；地区按大洲分组，类型三档，主按钮在。
+    expect(document.querySelector(".rail")).not.toBeNull();
     expect(screen.getByText("亚洲")).toBeTruthy();
     expect(screen.getByText("北美洲")).toBeTruthy();
     expect(screen.getAllByRole("radio", { name: /1 核/ }).length).toBe(3);
     expect(screen.getByRole("button", { name: "创建" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "让 AI 帮我选" })).toBeNull();
-  }, 15_000);
-
-  it("client 宿主：导航高亮仍在连接，Esc 与返回相同", async () => {
-    signInForWizard();
-    await renderApp();
-    fireEvent.click(screen.getByRole("button", { name: /新建节点/ }));
-    await screen.findByRole("heading", { name: "新建节点" });
-
-    expect(
-      screen.getByRole("button", { name: "连接" }).getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(document.querySelector(".rail")).toBeNull();
-
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    });
-    await waitFor(() => expect(screen.getByText("从哪里开始？")).toBeTruthy());
-    expect(screen.queryByRole("heading", { name: "新建节点" })).toBeNull();
   }, 15_000);
 
   it("到期卡也能进入新建节点舞台", async () => {
@@ -918,10 +910,12 @@ describe("三区外壳与连接舞台", () => {
     );
   }, 15_000);
 
-  it("新建节点返回原处，再进来保留已选", async () => {
+  it("新建节点返回我的服务器，再进来保留已选", async () => {
     signInForWizard();
     await renderApp();
-    fireEvent.click(screen.getByRole("button", { name: /新建节点/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /新建节点\s*服务器归你所有/ }),
+    );
     await screen.findByRole("heading", { name: "新建节点" });
 
     fireEvent.click(screen.getByRole("radio", { name: "班加罗尔 1" }));
@@ -935,9 +929,9 @@ describe("三区外壳与连接舞台", () => {
     expect(plan.getAttribute("aria-checked")).toBe("true");
 
     fireEvent.click(screen.getByRole("button", { name: "返回" }));
-    await waitFor(() => expect(screen.getByText("从哪里开始？")).toBeTruthy());
+    await screen.findByText("还没有服务器");
 
-    fireEvent.click(screen.getByRole("button", { name: /新建节点/ }));
+    fireEvent.click(screen.getByRole("button", { name: "新建节点" }));
     await screen.findByRole("heading", { name: "新建节点" });
     expect(
       screen
@@ -1191,7 +1185,7 @@ describe("三区外壳与连接舞台", () => {
     expect(call[1]).toBe("连上了，但网页打不开");
     expect(
       (call[2] as { context: { screen: string } }).context.screen,
-    ).toBe("no_nodes");
+    ).toBe("client");
     await waitFor(() =>
       expect(
         screen.queryByRole("group", { name: "可以这样问" }),
@@ -1228,7 +1222,7 @@ describe("三区外壳与连接舞台", () => {
     expect(
       screen.queryByRole("complementary", { name: "服务器列表" }),
     ).toBeNull();
-    expect(screen.getByText("从哪里开始？")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy();
   }, 15_000);
 
   it("主动退出只提示已退出登录，不误报登录过期", async () => {
@@ -1311,57 +1305,6 @@ describe("三区外壳与连接舞台", () => {
     fireEvent.click(screen.getByRole("radio", { name: "法兰克福 1" }));
     emitSelect("sgp1", null);
     await waitFor(() => expect(checked("新加坡 1")).toBe("true"));
-  }, 15_000);
-});
-
-describe("无节点时连接屏的登录提示", () => {
-  it("未登录：说明行补一句建自己的服务器要先登录", async () => {
-    await renderApp();
-
-    expect(
-      await screen.findByText(
-        "免费节点不保证稳定，试用 7 天，每人只有一次；建自己的服务器要先登录。",
-      ),
-    ).toBeTruthy();
-  }, 15_000);
-
-  it("已登录：说明行只留免费节点那句", async () => {
-    localStorage.setItem(
-      "veyl.mock.account",
-      JSON.stringify({ logged_in: true, email: "buyer@example.com" }),
-    );
-    vi.spyOn(bridge, "myServerAccount").mockResolvedValue({
-      logged_in: true,
-      email: "buyer@example.com",
-      account_id: "acct_1",
-      device_id: "dev_1",
-      account_kind: "email",
-      session_expires_at: null,
-    });
-
-    await renderApp();
-
-    expect(
-      await screen.findByText("免费节点不保证稳定，试用 7 天，每人只有一次。"),
-    ).toBeTruthy();
-    expect(screen.queryByText(/建自己的服务器要先登录/)).toBeNull();
-  }, 15_000);
-
-  it("账户读取失败：不回落到「要先登录」那句", async () => {
-    vi.spyOn(bridge, "myServerAccount").mockRejectedValue({
-      code: "NETWORK",
-      message: "连不上。",
-      retryable: true,
-    });
-
-    const container = await renderApp();
-    // 账户错误已经落到界面（账户入口的红点），说明读取结束了。
-    await waitFor(() =>
-      expect(container.querySelector(".activity__dot")).not.toBeNull(),
-    );
-
-    expect(screen.getByText("免费节点不保证稳定，试用 7 天，每人只有一次。")).toBeTruthy();
-    expect(screen.queryByText(/建自己的服务器要先登录/)).toBeNull();
   }, 15_000);
 });
 

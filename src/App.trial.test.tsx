@@ -139,8 +139,8 @@ describe("未开始试用：节点卡的「开始试用」接线", () => {
       expect(bridge.defaultProfileRefresh).toHaveBeenCalledTimes(1),
     );
     expect(bridge.nodeAttach).toHaveBeenCalledWith({ source: "seed" });
-    // 进入试用步骤流：出现步骤标题。
-    expect(await screen.findByText("加入免费节点")).toBeTruthy();
+    // 准备行内联在试用组里：舞台不消失，只多一行进度。
+    expect(await screen.findByText("正在准备试用节点")).toBeTruthy();
   }, 15_000);
 
   it("测速只测试用节点：自有节点不参与，摘要与预选都按 seed 算", async () => {

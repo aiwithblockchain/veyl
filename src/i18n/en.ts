@@ -533,8 +533,10 @@ export const en: Record<MessageKey, string> = {
     "Trial nodes have been removed from the pool — one trial per person. Create your own server; its nodes can be exported to your phone and another computer.",
   "trial.expired.newNode": "New node",
   "trial.step.fetch": "Fetch the built-in configuration",
-  "trial.step.join": "Add free nodes",
+  "trial.step.join": "Add to node pool",
   "trial.step.probe": "Test each node",
+  "trial.preparing.title": "Preparing trial nodes",
+  "console.trial.currentStep": "Current: {step}",
   "trial.flow.aria": "Add free nodes",
   "trial.flow.seconds": "{value} s",
   "trial.flow.notDone": "Not finished",
@@ -542,7 +544,7 @@ export const en: Record<MessageKey, string> = {
   "trial.flow.skipProbe": "Skip testing",
   "trial.starting.aria": "Adding free nodes",
   "trial.starting.title": "Adding free nodes",
-  "trial.failed.title": "Couldn't add the free nodes",
+  "trial.failed.title": "The trial nodes weren't ready.",
   "trial.start.aria": "No nodes yet",
   "trial.start.title": "Where do you want to start?",
   "trial.start.noteGuest":
@@ -558,8 +560,8 @@ export const en: Record<MessageKey, string> = {
   "trial.addOwnNode": "Have your own node? Add it manually",
   "trial.error.fetch": "Couldn't fetch the built-in configuration. Try again.",
   "trial.error.fetchWith": "Couldn't fetch the built-in configuration. {message}",
-  "trial.error.join": "Couldn't add the free nodes. Try again.",
-  "trial.error.empty": "The free nodes weren't added. Try again.",
+  "trial.error.join": "Couldn't add the trial nodes. Try again.",
+  "trial.error.empty": "The trial nodes weren't added. Try again.",
   "trial.error.allUntested":
     "Neither node could be tested. Retry, or skip testing and connect manually.",
   "trial.error.allUnreachable":
