@@ -97,6 +97,10 @@ interface Props {
   onAddNode?: () => void;
   /** 试用相关入口：到期卡的「新建节点」与试用组底部引导行。 */
   onNewNode?: () => void;
+  /** 用户已有自有服务器（含建机中/待接入）：试用引导与到期卡都不再引导新建。 */
+  hasOwnServers: boolean;
+  /** 建机中的服务器数：节点区空态据此说「正在准备」而不是「去查看」。 */
+  installingServerCount?: number;
   /** 试用准备流程的只读视图：在 Veyl 试用组内联显示准备 / 失败。 */
   trialFlow?: TrialFlowView | null;
   onRetryTrial?: () => void;
@@ -253,6 +257,8 @@ export function ConnectionStage({
   onProbeCancel,
   onAddNode,
   onNewNode,
+  hasOwnServers,
+  installingServerCount = 0,
   trialFlow = null,
   onRetryTrial,
   onSkipTrialProbe,
@@ -1299,22 +1305,42 @@ export function ConnectionStage({
           communityMinutes >= 1
         ? t("console.community.metaStale", { ago: communityUpdated })
         : communityUpdated;
+  /** 自有栏搜索判空：只有试用组在场时种子行才算命中；卡片被 hasOwnServers 隐藏时也要让搜索空态接住空白。 */
+  const ownedVisibleRowCount =
+    visibleNodes.filter(
+      ({ node }) => node.source !== "seed" || trialGroupVisible,
+    ).length + visiblePending.length;
   const noMatches =
-    !showExpiryCard &&
-    normalizedQuery !== "" &&
-    // 免费标签只剩公开组：命中的行被「只显示可用」藏起来时，别留一片空白。
-    (activeSource === "free"
-      ? visibleCommunity.length === 0
-      : visibleNodes.length === 0 &&
-        visiblePending.length === 0 &&
-        subscriptionVisibleIds.length === 0);
+    activeSource === "owned"
+      ? (!showExpiryCard || hasOwnServers) &&
+        normalizedQuery !== "" &&
+        ownedVisibleRowCount === 0 &&
+        subscriptionVisibleIds.length === 0
+      : !showExpiryCard &&
+        normalizedQuery !== "" &&
+        // 免费标签只剩公开组：命中的行被「只显示可用」藏起来时，别留一片空白。
+        (activeSource === "free"
+          ? visibleCommunity.length === 0
+          : visibleNodes.length === 0 &&
+            visiblePending.length === 0 &&
+            subscriptionVisibleIds.length === 0);
   const hasAnyNode = nodes.length > 0 || pendingEntries.length > 0;
+  /** 有服务器但节点区没行（待接入只收已就绪的服务器）：给查看/等待说明，不再引导新建。 */
+  const ownedEmptyNote =
+    activeSource === "owned" &&
+    hasOwnServers &&
+    ownedEntries.length === 0 &&
+    pendingEntries.length === 0 &&
+    !trialGroupVisible &&
+    normalizedQuery === "" &&
+    !trialPreparingVisible;
   /** 空组：标签仍显示（让来源边界稳定），列表里给一句空态；免费栏自己处理空态。 */
   const emptyGroup =
     hasAnyNode &&
     activeSource !== "free" &&
     activeRowCount === 0 &&
     normalizedQuery === "" &&
+    !ownedEmptyNote &&
     !(activeSource === "custom" && bridge !== null);
   const emptyGroupText = (key: "owned" | "custom"): string =>
     key === "owned"
@@ -2495,8 +2521,9 @@ export function ConnectionStage({
                   ) : null}
 
                   {/* Veyl 试用：与自有服务器同栏、单独成组，组头吸顶；不计入 tab 计数。
-                      空池兜底与到期（含 Host 还没清池）统一换成到期卡，不列已失效的行。 */}
-                  {showExpiryCard ? (
+                      空池兜底与到期（含 Host 还没清池）统一换成到期卡，不列已失效的行；
+                      已有自有服务器时整张卡不渲染（showExpiryCard 本身保留，用来抑制试用组复活）。 */}
+                  {showExpiryCard && !hasOwnServers ? (
                     <div
                       className="stage-trial-card"
                       role="group"
@@ -2552,7 +2579,7 @@ export function ConnectionStage({
                           {visibleSeed.map((entry) => renderNode(entry))}
                         </>
                       )}
-                      {onNewNode ? (
+                      {onNewNode && !hasOwnServers ? (
                         <button
                           type="button"
                           className="stage-trial-guide"
@@ -2773,6 +2800,16 @@ export function ConnectionStage({
               <p className="stage-group-empty">
                 <span>
                   {emptyGroupText(activeSource === "owned" ? "owned" : "custom")}
+                </span>
+              </p>
+            ) : null}
+
+            {ownedEmptyNote ? (
+              <p className="stage-group-empty">
+                <span>
+                  {installingServerCount > 0
+                    ? t("console.owned.preparing")
+                    : t("console.owned.empty")}
                 </span>
               </p>
             ) : null}

@@ -777,6 +777,9 @@ export const en: Record<MessageKey, string> = {
   "console.community.revokeFailed": "Couldn't turn off public nodes. They're still on; try again.",
   "console.group.empty.owned": "No server nodes yet",
   "console.group.empty.custom": "No custom nodes added yet",
+  "console.owned.empty": "No nodes available yet. Check My servers.",
+  "console.owned.preparing":
+    "Your server is being prepared; nodes will appear here when ready.",
   "console.sources.aria": "Node sources",
   "console.inUse": "In use",
   "console.current.label": "Current",

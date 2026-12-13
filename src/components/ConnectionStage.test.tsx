@@ -183,6 +183,8 @@ interface StageOverrides {
   onProbeCancel?: () => void;
   onAddNode?: () => void;
   onNewNode?: () => void;
+  hasOwnServers?: boolean;
+  installingServerCount?: number;
   trialFlow?: import("./ConnectionStage").TrialFlowView | null;
   onRetryTrial?: () => void;
   onSkipTrialProbe?: () => void;
@@ -247,6 +249,8 @@ function stageElement(over: StageOverrides = {}) {
       onProbeCancel={over.onProbeCancel}
       onAddNode={over.onAddNode}
       onNewNode={over.onNewNode}
+      hasOwnServers={over.hasOwnServers ?? false}
+      installingServerCount={over.installingServerCount ?? 0}
       trialFlow={over.trialFlow ?? null}
       onRetryTrial={over.onRetryTrial}
       onSkipTrialProbe={over.onSkipTrialProbe}
@@ -443,6 +447,7 @@ describe("连接舞台", () => {
         helperPreparing={false}
         onDiagnose={onDiagnose}
         onOpenAccount={() => {}}
+        hasOwnServers={false}
       />,
     );
 
@@ -468,6 +473,7 @@ describe("连接舞台", () => {
         helperPreparing={false}
         onDiagnose={onDiagnose}
         onOpenAccount={() => {}}
+        hasOwnServers={false}
       />,
     );
 
@@ -507,6 +513,7 @@ describe("连接舞台", () => {
         helperPreparing={false}
         onReportProblem={onReport}
         onOpenAccount={() => {}}
+        hasOwnServers={false}
       />,
     );
 
@@ -3253,6 +3260,28 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(screen.queryByText("没有匹配的节点")).toBeNull();
   });
 
+  it("到期且 Host 没清池、有自有服务器：搜索命中种子名给搜索空态，不留空白", () => {
+    const seeds = Array.from({ length: 13 }, (_, index) => ({
+      ...FREE,
+      node_id: `s${index + 1}`,
+      name: `试用 ${String(index + 1).padStart(2, "0")}`,
+    }));
+    renderStage({
+      config: configWith(seeds),
+      trialState: "expired",
+      hasOwnServers: true,
+    });
+
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "试用 01" },
+    });
+
+    expect(screen.getByText("没有匹配的节点")).toBeTruthy();
+    expect(
+      screen.queryByText("暂无可用节点，去「我的服务器」查看。"),
+    ).toBeNull();
+  });
+
   it("主按钮固定在 Hero 内，排在节点卡之前", () => {
     renderStage();
 
@@ -3372,6 +3401,154 @@ describe("免费节点到期后就地拒绝", () => {
     // 引导行不是实心按钮：用透明背景的整行命中区。
     expect(guide.className).toContain("stage-trial-guide");
     expect(guide.className).not.toContain("btn--primary");
+  });
+
+  it("已有自有服务器：试用有效期内不渲染组底引导行", () => {
+    renderStage({
+      config: configWith([FREE, OWNED]),
+      trialState: "active",
+      onNewNode: vi.fn(),
+      hasOwnServers: true,
+    });
+
+    expect(
+      screen.queryByRole("button", { name: /新建节点\s*服务器归你所有/ }),
+    ).toBeNull();
+  });
+
+  it("已有自有服务器：试用到期整张到期卡不渲染", () => {
+    const onNewNode = vi.fn();
+    renderStage({
+      config: configWith([OWNED]),
+      trialState: "expired",
+      onNewNode,
+      hasOwnServers: true,
+    });
+
+    expect(screen.queryByText("试用已到期")).toBeNull();
+    expect(screen.queryByRole("group", { name: "试用已到期" })).toBeNull();
+    expect(screen.queryByText(/试用节点已从节点池移除/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "新建节点" })).toBeNull();
+    expect(onNewNode).not.toHaveBeenCalled();
+    // 自有行照常显示。
+    expect(
+      within(
+        document.querySelector("#stage-node-list") as HTMLElement,
+      ).getByText("东京 1 号"),
+    ).toBeTruthy();
+  });
+
+  it("已有自有服务器：到期且 Host 没清池也不渲染卡片或试用组", () => {
+    renderStage({
+      config: configWith([OWNED, FREE], FREE.node_id),
+      trialExpiresAt: inHours(-1),
+      onNewNode: vi.fn(),
+      hasOwnServers: true,
+    });
+
+    expect(screen.queryByText("试用已到期")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
+    expect(
+      document.querySelector("#stage-node-list")?.textContent,
+    ).not.toContain("洛杉矶 02");
+    expect(screen.getByText("东京 1 号")).toBeTruthy();
+  });
+
+  it("已有自有服务器、到期且 Host 没清池：节点区给查看空态，不给新建", () => {
+    renderStage({
+      config: configWith([FREE]),
+      trialState: "expired",
+      onNewNode: vi.fn(),
+      hasOwnServers: true,
+    });
+
+    expect(
+      screen.getByText("暂无可用节点，去「我的服务器」查看。"),
+    ).toBeTruthy();
+    expect(screen.queryByText("试用已到期")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /新建节点\s*服务器归你所有/ }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "新建节点" })).toBeNull();
+    expect(
+      document.querySelector("#stage-node-list")?.textContent,
+    ).not.toContain("洛杉矶 02");
+  });
+
+  it("已有自有服务器、空池：节点区给查看空态", () => {
+    renderStage({
+      config: configWith([]),
+      trialState: "expired",
+      hasOwnServers: true,
+    });
+
+    expect(
+      screen.getByText("暂无可用节点，去「我的服务器」查看。"),
+    ).toBeTruthy();
+    expect(screen.queryByText("试用已到期")).toBeNull();
+  });
+
+  it("已有自有服务器、试用 available 且流程已完成：节点区给查看空态", () => {
+    renderStage({
+      config: configWith([]),
+      trialState: "available",
+      trialFlow: { phase: "done", failedStep: null, error: null },
+      hasOwnServers: true,
+    });
+
+    expect(
+      screen.getByText("暂无可用节点，去「我的服务器」查看。"),
+    ).toBeTruthy();
+    expect(screen.queryByText("试用已到期")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
+  });
+
+  it("已有自有服务器、建机中：节点区空态说明正在准备", () => {
+    renderStage({
+      config: configWith([]),
+      trialState: "expired",
+      hasOwnServers: true,
+      installingServerCount: 1,
+    });
+
+    expect(
+      screen.getByText("服务器正在准备，装好后节点会出现在这里。"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("暂无可用节点，去「我的服务器」查看。"),
+    ).toBeNull();
+  });
+
+  it("已有自有服务器且有自有行：不显示节点区空态", () => {
+    renderStage({
+      config: configWith([OWNED]),
+      trialState: "expired",
+      hasOwnServers: true,
+    });
+
+    expect(
+      screen.queryByText("暂无可用节点，去「我的服务器」查看。"),
+    ).toBeNull();
+    expect(
+      screen.queryByText("服务器正在准备，装好后节点会出现在这里。"),
+    ).toBeNull();
+  });
+
+  it("没有自有服务器、到期：到期卡与「新建节点」按原样出现", () => {
+    const onNewNode = vi.fn();
+    renderStage({
+      config: configWith([FREE]),
+      trialState: "expired",
+      onNewNode,
+      hasOwnServers: false,
+    });
+
+    const card = screen.getByRole("group", { name: "试用已到期" });
+    fireEvent.click(within(card).getByRole("button", { name: "新建节点" }));
+    expect(onNewNode).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByText("暂无可用节点，去「我的服务器」查看。"),
+    ).toBeNull();
   });
 
   it("旧「知道了」本地键被忽略", () => {

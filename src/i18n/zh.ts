@@ -744,6 +744,8 @@ export const zh = {
   "console.community.revokeFailed": "关闭失败，公开节点仍在。可以再试一次。",
   "console.group.empty.owned": "还没有服务器节点",
   "console.group.empty.custom": "还没有添加自己的节点",
+  "console.owned.empty": "暂无可用节点，去「我的服务器」查看。",
+  "console.owned.preparing": "服务器正在准备，装好后节点会出现在这里。",
   "console.sources.aria": "节点来源",
   "console.inUse": "使用中",
   "console.current.label": "当前",

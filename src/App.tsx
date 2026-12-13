@@ -3579,6 +3579,8 @@ export default function App() {
             lastActionRef.current = { id: "trial_expired.new_node" };
             openNewNode("trial_expired");
           }}
+          hasOwnServers={myServers.servers.length > 0}
+          installingServerCount={installingServerCount}
           manualProbed={
             vpn.activeConfig
               ? manualProbedConfigs.has(vpn.activeConfig.config_id)
