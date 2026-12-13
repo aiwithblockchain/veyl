@@ -2576,7 +2576,6 @@ describe("混池节点卡：试用 + 自建", () => {
     renderStage({ config: configWith([]), trialState: "expired" });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
 
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
     expect(screen.queryByText("试用已到期：免费节点已不可用")).toBeNull();
     expect(screen.queryByRole("button", { name: "知道了" })).toBeNull();
     // 只剩公开组与同意门。
@@ -2584,7 +2583,7 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
   });
 
-  it("免费标签已同意且离线：由重试说明承担空态，不叠卡级空态", () => {
+  it("免费标签已同意且离线：由重试说明承担空态，不叠到期卡", () => {
     renderStage({
       config: configWith([]),
       trialState: "active",
@@ -2598,13 +2597,13 @@ describe("混池节点卡：试用 + 自建", () => {
     });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
 
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
+    expect(screen.queryByText("试用已到期")).toBeNull();
     expect(
       screen.getByText("暂时获取不到公开节点，稍后会自动重试"),
     ).toBeTruthy();
   });
 
-  it("免费标签零节点：永不再显示卡级空态", () => {
+  it("免费标签零节点：只留公开组空态，不叠到期卡", () => {
     renderStage({
       config: configWith([]),
       trialState: "active",
@@ -2618,7 +2617,8 @@ describe("混池节点卡：试用 + 自建", () => {
     });
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
 
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
+    expect(screen.queryByText("试用已到期")).toBeNull();
+    expect(screen.getByRole("group", { name: "公开免费节点" })).toBeTruthy();
   });
 
   it("免费标签已同意但没有公开节点：给空态与「刷新」，刷新中禁用", () => {
@@ -2669,7 +2669,6 @@ describe("混池节点卡：试用 + 自建", () => {
     fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
 
     expect(screen.getByText("试用已到期")).toBeTruthy();
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   });
 
   it("试用未开始且没有节点：流程进行时组内渲染准备行，不再给「开始试用」入口", () => {
@@ -2690,11 +2689,7 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(
       within(official).queryByRole("button", { name: "开始试用" }),
     ).toBeNull();
-    expect(
-      within(official).queryByText("7 天试用，每人只有一次"),
-    ).toBeNull();
     expect(screen.queryByText("试用已到期")).toBeNull();
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   });
 
   it("只有自有节点、试用未开始且没有流程：不渲染试用组，也不给假准备行", () => {
@@ -2966,9 +2961,14 @@ describe("混池节点卡：试用 + 自建", () => {
     const official = screen.getByRole("group", { name: "Veyl 试用" });
     expect(within(official).getByText("正在准备试用节点")).toBeTruthy();
     expect(within(official).getByText("逐个测速")).toBeTruthy();
+    // 流程还没建立：没有当前步骤，也不播报空的「当前：」。
+    const row = within(official)
+      .getByText("正在准备试用节点")
+      .closest(".stage-trial-progress") as HTMLElement;
+    expect(row.querySelector('[aria-current="step"]')).toBeNull();
+    expect(within(row).getByRole("status").textContent).toBe("");
     expect(screen.queryByText("试用已到期")).toBeNull();
     expect(screen.queryByRole("group", { name: "我的服务器" })).toBeNull();
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   });
 
   it("试用状态未知且没有行：不渲染空的 Veyl 试用组", () => {
@@ -3753,14 +3753,14 @@ describe("隧道在跑但没有可用节点", () => {
     ).toBe(false);
   });
 
-  it("0 个节点但有待接入行：不写「这条配置没有节点了」", () => {
+  it("0 个节点但有待接入行：照常列待接入行，不落到期卡", () => {
     renderStage({
       config: EMPTY,
       pendingServerNodes: [{ nodeId: "local_pending", name: "你的服务器4gUQ" }],
     });
 
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
     expect(screen.getByText("重新连接后可用")).toBeTruthy();
+    expect(screen.queryByText("试用已到期")).toBeNull();
   });
 
   it("失败态：没有目标行时次级「重新连接」也禁用", () => {

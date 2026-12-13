@@ -123,7 +123,6 @@ describe("三区外壳与连接舞台", () => {
     expect(
       await screen.findByRole("button", { name: /新建节点\s*服务器归你所有/ }),
     ).toBeTruthy();
-    expect(screen.queryByText("从哪里开始？")).toBeNull();
     expect(screen.getByRole("button", { name: "我的服务器" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "节点组" })).toBeNull();
     expect(screen.getByRole("button", { name: "设置" })).toBeTruthy();
@@ -690,7 +689,6 @@ describe("三区外壳与连接舞台", () => {
     });
 
     expect(await screen.findByText("试用已到期")).toBeTruthy();
-    expect(screen.queryByText("从哪里开始？")).toBeNull();
     expect(screen.getByRole("button", { name: "新建节点" })).toBeTruthy();
   });
 

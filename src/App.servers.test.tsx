@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { emptyRuntimeView, getAgentBridge } from "./agent";
-import type { MyServer } from "./agent/bridge";
+import type { MyServer, DefaultProfileStatus } from "./agent/bridge";
 import { AGENT_EVENTS } from "./agent/protocol";
 import type { ConfigDetail, ConfigSummary, RuntimeSnapshot } from "./agent/protocol";
 
@@ -972,13 +972,76 @@ describe("停机删除的墓碑与空态", () => {
     // 服务器页：回到页面级空态。
     expect(await screen.findByText("还没有服务器")).toBeTruthy();
 
-    // 连接页：空池统一落到期卡，不再写「这条配置没有节点了」。
+    // 连接页：空池统一落到期卡。
     navConnect();
     expect(await screen.findByText("试用已到期")).toBeTruthy();
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   }, 15_000);
 
-  it("根本没有配置：舞台照常渲染，不写「这条配置没有节点了」", async () => {
+  it("空池 + 试用 available：自动准备完成后，我的服务器空态旁注立即出现", async () => {
+    prepare([]);
+    let seeds = 0;
+    const profileStatus: DefaultProfileStatus = {
+      packageId: "veyl_seed",
+      version: "3",
+      appliedAt: null,
+      newVersionAvailable: false,
+      nodeCount: 0,
+      checkedAt: null,
+      source: "network",
+      changed: false,
+      reason: null,
+      added: 0,
+      removed: 0,
+    };
+    vi.spyOn(bridge, "defaultProfileStatus").mockResolvedValue(profileStatus);
+    vi.spyOn(bridge, "defaultProfileRefresh").mockResolvedValue(profileStatus);
+    vi.mocked(bridge.trialStatus).mockImplementation(async () => ({
+      state: "available",
+      started_at: null,
+      expires_at: null,
+      remaining_ms: null,
+      seed_node_count: seeds,
+    }));
+    vi.mocked(bridge.configList).mockImplementation(async () => ({
+      configs: [
+        { ...SUMMARY, node_count: seeds, current_node_id: seeds > 0 ? "s1" : null },
+      ],
+      active_config_id: CONFIG_ID,
+    }));
+    vi.mocked(bridge.configDetail).mockImplementation(async () =>
+      detailConfig(seeds > 0 ? [configNode("s1"), configNode("s2")] : []),
+    );
+    vi.mocked(bridge.nodeAttach).mockImplementation(async () => {
+      seeds = 2;
+      return {
+        config_id: CONFIG_ID,
+        created_config: false,
+        attached_node_ids: ["s1", "s2"],
+        skipped_node_ids: [],
+        node_count: 2,
+        current_node_id: null,
+      };
+    });
+    vi.spyOn(bridge, "nodeProbe").mockImplementation(async (nodeId: string) => ({
+      node_id: nodeId,
+      status: "ok" as const,
+      reachable: true as const,
+      latency_ms: 50,
+      probe_method: "clash_delay" as const,
+      checked_at: Date.now(),
+      error: null,
+    }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "我的服务器" }));
+
+    // 4b-1 链路的真验收：挂入后重读 trialStatus，空态旁注不等首连/重启。
+    expect(
+      await screen.findByText("还有 2 个试用节点，试用 7 天。", {}, { timeout: 5000 }),
+    ).toBeTruthy();
+  }, 15_000);
+
+  it("根本没有配置：舞台照常渲染并显示到期卡", async () => {
     prepare([]);
     vi.mocked(bridge.configList).mockResolvedValue({
       configs: [],
@@ -992,7 +1055,7 @@ describe("停机删除的墓碑与空态", () => {
     })) as HTMLButtonElement;
     expect(connect.disabled).toBe(true);
     expect(screen.queryAllByRole("option")).toHaveLength(0);
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
+    expect(screen.getByText("试用已到期")).toBeTruthy();
   });
 
   it("节点删光且试用到期、隧道还在跑：舞台显示到期卡，能点「断开」", async () => {
@@ -1031,7 +1094,6 @@ describe("停机删除的墓碑与空态", () => {
     // 试用到期：卡级空态让位给到期卡，试用行不再列出。
     expect(await screen.findByText("试用已到期")).toBeTruthy();
     expect(screen.getByText(/试用节点已从节点池移除/)).toBeTruthy();
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
     expect(screen.queryByText("试用已到期：免费节点已不可用")).toBeNull();
     const disconnect = (await screen.findByRole("button", {
       name: "断开连接",

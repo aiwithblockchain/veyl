@@ -217,10 +217,8 @@ describe("未开始试用：空池首启自动准备", () => {
     await waitFor(() => expect(probe).toHaveBeenCalledTimes(2), {
       timeout: 5000,
     });
-    // 启动读一次 + 挂入后重读一次。
+    // 启动读一次 + 挂入后重读一次；测速完成后不应再重读。
     await waitFor(() => expect(trialReads).toBe(2));
-    // 再等一拍：trialNonce 只递增一次，不应循环重读。
-    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(trialReads).toBe(2);
   }, 15_000);
 
@@ -283,7 +281,7 @@ describe("未开始试用：空池首启自动准备", () => {
 });
 
 describe("试用到期：舞台常驻", () => {
-  it("到期且空池：渲染舞台与到期卡，不出现「从哪里开始？」", async () => {
+  it("到期且空池：渲染舞台与到期卡", async () => {
     vi.spyOn(bridge, "trialStatus").mockResolvedValue({
       state: "expired",
       started_at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
@@ -321,7 +319,6 @@ describe("试用到期：舞台常驻", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "新建节点" })).toBeTruthy();
-    expect(screen.queryByText("从哪里开始？")).toBeNull();
     // 到期卡是舞台里的一块，不是整屏：hero 的主按钮仍在。
     expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy();
 
@@ -426,8 +423,8 @@ describe("首启自动准备试用节点", () => {
     vi.spyOn(bridge, "trialStatus").mockResolvedValue(status as never);
 
     render(<App />);
-    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 正向信号：试用状态已读回并落到到期卡。
+    expect(await screen.findByText("试用已到期")).toBeTruthy();
 
     expect(bridge.nodeAttach).not.toHaveBeenCalled();
   }, 15_000);
@@ -437,19 +434,24 @@ describe("首启自动准备试用节点", () => {
     vi.spyOn(bridge, "trialStatus").mockRejectedValue(new Error("no command"));
 
     render(<App />);
-    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 正向信号：状态读不到同样落到到期卡。
+    expect(await screen.findByText("试用已到期")).toBeTruthy();
 
     expect(bridge.nodeAttach).not.toHaveBeenCalled();
   }, 15_000);
 
   it("池里已有节点：不自动准备", async () => {
     // beforeEach 的池里就有一个自有节点。
+    const probeAll = vi.spyOn(bridge, "nodeProbeAll").mockResolvedValue({
+      runId: "run-1",
+      configId: CONFIG_ID,
+      total: 1,
+      concurrency: 1,
+      ignoredNodeIds: [],
+    });
     render(<App />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy(),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 舞台自动测速批次与自动准备同一副作用 flush：先等它跑过。
+    await waitFor(() => expect(probeAll).toHaveBeenCalled());
 
     expect(bridge.nodeAttach).not.toHaveBeenCalled();
   }, 15_000);
