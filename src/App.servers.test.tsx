@@ -986,8 +986,15 @@ describe("停机删除的墓碑与空态", () => {
     expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   });
 
-  it("节点删光但隧道还在跑：连接页照常渲染，能点「断开」", async () => {
+  it("节点删光且试用到期、隧道还在跑：舞台显示到期卡，能点「断开」", async () => {
     const { stop } = prepare([]);
+    vi.mocked(bridge.trialStatus).mockResolvedValue({
+      state: "expired",
+      started_at: new Date(0).toISOString(),
+      expires_at: new Date(1).toISOString(),
+      remaining_ms: 0,
+      seed_node_count: 0,
+    });
     vi.mocked(bridge.runtimeStop).mockResolvedValue(undefined);
     vi.mocked(bridge.configList).mockResolvedValue({
       configs: [{ ...SUMMARY, node_count: 0, current_node_id: null }],
@@ -1012,8 +1019,10 @@ describe("停机删除的墓碑与空态", () => {
     render(<App />);
 
     // 节点删光、隧道在跑时，连接页仍是唯一的断开入口。
-    // 空池落在卡级空态；批 2 才接到期卡。
-    expect(await screen.findByText("这条配置没有节点了")).toBeTruthy();
+    // 试用到期：卡级空态让位给到期卡，试用行不再列出。
+    expect(await screen.findByText("试用已到期")).toBeTruthy();
+    expect(screen.getByText(/试用节点已从节点池移除/)).toBeTruthy();
+    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
     expect(screen.queryByText("试用已到期：免费节点已不可用")).toBeNull();
     const disconnect = (await screen.findByRole("button", {
       name: "断开连接",

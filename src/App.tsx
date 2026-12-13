@@ -123,31 +123,6 @@ type SettingsSection = "ai" | "network" | "advanced";
 /** 外壳只有两个 destination：连接（舞台）与我的服务器（列表 + 详情）。 */
 type Destination = "client" | "servers";
 
-/** 免费节点试用到期：节点已被清走，只留「新建节点」。 */
-function TrialExpired({
-  onNewNode,
-  onAddNode,
-}: {
-  onNewNode: () => void;
-  onAddNode: () => void;
-}) {
-  const t = useT();
-  return (
-    <main className="start-choice" aria-label={t("trial.expired.aria")}>
-      <section className="start-choice__col">
-        <h1 className="start-choice__title">{t("trial.expired.title")}</h1>
-        <p className="start-choice__note">{t("trial.expired.note")}</p>
-        <button type="button" className="trial-expired__action" onClick={onNewNode}>
-          {t("trial.expired.newNode")}
-        </button>
-        <button type="button" className="start-choice__add" onClick={onAddNode}>
-          {t("trial.addOwnNode")}
-        </button>
-      </section>
-    </main>
-  );
-}
-
 type TrialStepStatus = "pending" | "running" | "done" | "failed";
 
 interface TrialStep {
@@ -528,7 +503,7 @@ export default function App() {
     }
     setDestination(next);
   };
-  /** 新建节点沿用入口所在的宿主：servers 留在服务器页，其余留在连接侧。 */
+  /** 新建节点沿用入口所在的宿主：servers 留在服务器页；试用到期卡也落到服务器页。 */
   const openNewNode = (origin: "client" | "servers" | "trial_expired") => {
     // 导出页是「我的服务器」里的一层：新建从任何入口进来都先收起它。
     setMobileExportOpen(false);
@@ -542,7 +517,9 @@ export default function App() {
       return;
     }
     setNewNodeOpen(true);
-    setDestination(origin === "servers" ? "servers" : "client");
+    setDestination(
+      origin === "servers" || origin === "trial_expired" ? "servers" : "client",
+    );
   };
   /** 关闭向导（返回 / Esc）：两个宿主都从未离开；清掉 AI 待选结果。 */
   const closeNewNode = () => {
@@ -903,12 +880,12 @@ export default function App() {
         ? "new_node"
         : !stageReady
         ? "client"
-        : trial?.state === "expired" && !showsStage
-          ? "trial_expired"
-          : !showsStage
-            ? "no_nodes"
-            : destination === "servers"
-              ? "servers"
+        : destination === "servers"
+          ? "servers"
+          : trial?.state === "expired" && !showsStage
+            ? "trial_expired"
+            : !showsStage
+              ? "no_nodes"
               : "client";
 
   const actionCards = useMemo(
@@ -3680,15 +3657,8 @@ export default function App() {
           onRenamed={myServers.renamed}
         />
         )
-      ) : trial?.state === "expired" && !showsStage ? (
-        <TrialExpired
-          onNewNode={() => {
-            lastActionRef.current = { id: "trial_expired.new_node" };
-            openNewNode("trial_expired");
-          }}
-          onAddNode={openAddNode}
-        />
-      ) : showsStage && !(trialFlow && trialFlow.phase !== "done") ? (
+      ) : (showsStage || trial?.state === "expired") &&
+        !(trialFlow && trialFlow.phase !== "done") ? (
         <ConnectionStage
           config={vpn.activeConfig}
           connection={vpn.connection}
@@ -3740,6 +3710,10 @@ export default function App() {
           onProbeCancel={handleProbeCancel}
           onAddNode={openAddNode}
           onTrialStart={() => void handleUseFreeNodes()}
+          onNewNode={() => {
+            lastActionRef.current = { id: "trial_expired.new_node" };
+            openNewNode("trial_expired");
+          }}
           manualProbed={
             vpn.activeConfig
               ? manualProbedConfigs.has(vpn.activeConfig.config_id)

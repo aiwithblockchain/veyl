@@ -6138,27 +6138,6 @@ body[data-resizing] {
   }
 }
 
-/* 试用到期：只有「新建节点」一个动作。 */
-.trial-expired__action {
-  width: 100%;
-  height: 48px;
-  margin-top: 24px;
-  border: 1px solid var(--ink);
-  border-radius: var(--r-md);
-  background: var(--ink);
-  color: var(--bg);
-  font-size: 15px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.trial-expired__action:hover { background: var(--btn-primary-hover); }
-
-.trial-expired__action:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
 /* ---------- 左栏 ---------- */
 
 .rail {
@@ -7843,6 +7822,76 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   gap: 8px;
   font-size: 13px;
   line-height: 1.5;
+  color: var(--ink-3);
+}
+
+/* 试用到期卡：替换 Veyl 试用组；文案层级与组内说明一致，不是实心按钮。 */
+.stage-trial-card {
+  margin: 4px 16px 16px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-sm);
+}
+
+.stage-trial-card__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.stage-trial-card__note {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.stage-trial-card__action {
+  display: inline-block;
+  margin: 10px 0 0;
+  padding: 0;
+  font-size: 13px;
+}
+
+/* 试用有效期内：组底常驻一行非实心转化入口。 */
+.stage-trial-guide {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 16px 12px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.stage-trial-guide:hover { background: var(--bg-hover); }
+
+.stage-trial-guide:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.stage-trial-guide__icon { flex: none; color: var(--ink-3); }
+
+.stage-trial-guide__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.stage-trial-guide__label { font-size: 13px; font-weight: 500; }
+
+.stage-trial-guide__sub { font-size: 11px; color: var(--ink-3); }
+
+.stage-trial-guide__chevron {
+  margin-left: auto;
+  flex: none;
   color: var(--ink-3);
 }
 

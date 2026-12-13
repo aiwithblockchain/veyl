@@ -528,9 +528,9 @@ export const en: Record<MessageKey, string> = {
   "format.effect.nextConnect": "Takes effect on the next connection",
 
   // Trial and start choice
-  "trial.expired.aria": "Trial expired",
   "trial.expired.title": "Trial expired",
-  "trial.expired.note": "The free nodes have been removed from the pool. The 7-day trial is one per person and won't be reissued.",
+  "trial.expired.note":
+    "Trial nodes have been removed from the pool — one trial per person. Create your own server; its nodes can be exported to your phone and another computer.",
   "trial.expired.newNode": "New node",
   "trial.step.fetch": "Fetch the built-in configuration",
   "trial.step.join": "Add free nodes",
@@ -760,6 +760,8 @@ export const en: Record<MessageKey, string> = {
   "console.trial.start": "Start trial",
   "console.trial.startNote": "7-day trial, one per person",
   "console.trial.preparing": "Nodes aren't ready yet",
+  "console.trial.guide": "New node",
+  "console.trial.guideSub": "The server is yours",
   "console.community.warning":
     "Public free lists, not from Veyl. Operators can see the sites you visit — don't sign in or pay while using them.",
   "console.community.ack": "Confirm and use",

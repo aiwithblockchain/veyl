@@ -613,24 +613,23 @@ describe("三区外壳与连接舞台", () => {
     }
   }, 15_000);
 
-  it("试用到期只留「新建节点」，不再出现免费节点入口", async () => {
+  it("试用到期：舞台里显示到期卡，不再出现免费节点入口", async () => {
     localStorage.setItem("veyl.mock.trial", "expired");
     render(<App />);
 
-    await screen.findByRole("main", { name: "试用已到期" });
-    expect(
-      screen.getByText(
-        "免费节点已从节点池移除。7 天试用每人只有一次，不会再发放。",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText("试用已到期")).toBeTruthy();
+    expect(screen.getByText(/试用节点已从节点池移除/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "新建节点" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /先试用免费节点/ })).toBeNull();
-    // 到期屏没有节点可选、也没有连接动作。
+    // 舞台照常：没有节点可选，hero 主按钮禁用。
     expect(screen.queryAllByRole("option")).toHaveLength(0);
-    expect(screen.queryByRole("button", { name: "连接节点" })).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "连接节点" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 
-  it("试用到期但已有自建节点：照常进连接舞台，不看到期屏", async () => {
+  it("试用到期但已有自建节点：默认 tab 不看到期卡，切到我的服务器才看到", async () => {
     localStorage.setItem("veyl.mock.trial", "expired");
     localStorage.setItem(
       "veyl.configs.mock.v1",
@@ -676,10 +675,13 @@ describe("三区外壳与连接舞台", () => {
       await screen.findByRole("button", { name: "连接节点" }),
     ).toBeTruthy();
     // 免费试用卡就地变成到期提醒，但整屏到期页不该出现。
-    expect(screen.queryByRole("main", { name: "试用已到期" })).toBeNull();
+    expect(screen.queryByText("试用已到期")).toBeNull();
+    // 默认跟随当前节点停在自定义组；到期卡只属于「我的服务器」tab。
+    fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
+    expect(await screen.findByText("试用已到期")).toBeTruthy();
   });
 
-  it("收到 trial-expired 后切到到期屏", async () => {
+  it("收到 trial-expired 后，舞台切到到期卡", async () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("从哪里开始？")).toBeTruthy());
 
@@ -687,14 +689,9 @@ describe("三区外壳与连接舞台", () => {
       (bridge as unknown as { expireTrialDemo: () => void }).expireTrialDemo();
     });
 
-    await screen.findByRole("main", { name: "试用已到期" });
+    expect(await screen.findByText("试用已到期")).toBeTruthy();
     expect(screen.queryByText("从哪里开始？")).toBeNull();
     expect(screen.getByRole("button", { name: "新建节点" })).toBeTruthy();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "已有自己的节点？手动添加" }),
-    );
-    expect(await screen.findByRole("dialog", { name: "添加节点" })).toBeTruthy();
   });
 
   it("重复点试用不会多建配置", async () => {
@@ -910,16 +907,15 @@ describe("三区外壳与连接舞台", () => {
     expect(screen.queryByRole("heading", { name: "新建节点" })).toBeNull();
   }, 15_000);
 
-  it("试用到期屏也能进入新建节点舞台", async () => {
+  it("到期卡也能进入新建节点舞台", async () => {
     signInForWizard();
     localStorage.setItem("veyl.mock.trial", "expired");
     render(<App />);
-    await screen.findByRole("main", { name: "试用已到期" });
+    await screen.findByText("试用已到期");
     fireEvent.click(screen.getByRole("button", { name: "新建节点" }));
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: "新建节点" })).toBeTruthy(),
     );
-    expect(screen.queryByRole("main", { name: "试用已到期" })).toBeNull();
   }, 15_000);
 
   it("新建节点返回原处，再进来保留已选", async () => {
@@ -955,15 +951,16 @@ describe("三区外壳与连接舞台", () => {
     ).toBe("true");
   }, 15_000);
 
-  it("新建节点返回后，从到期屏进入也回到到期屏", async () => {
+  it("到期卡的新建节点返回后落在我的服务器", async () => {
     signInForWizard();
     localStorage.setItem("veyl.mock.trial", "expired");
     render(<App />);
-    await screen.findByRole("main", { name: "试用已到期" });
+    await screen.findByText("试用已到期");
     fireEvent.click(screen.getByRole("button", { name: "新建节点" }));
     await screen.findByRole("heading", { name: "新建节点" });
     fireEvent.click(screen.getByRole("button", { name: "返回" }));
-    await screen.findByRole("main", { name: "试用已到期" });
+    // 到期卡的入口落到「我的服务器」destination（设计 §3.1）。
+    await screen.findByText("还没有服务器");
     expect(screen.queryByRole("heading", { name: "新建节点" })).toBeNull();
   }, 15_000);
 

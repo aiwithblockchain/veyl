@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { getAgentBridge } from "./agent";
@@ -199,5 +199,63 @@ describe("未开始试用：节点卡的「开始试用」接线", () => {
       (row) => row.getAttribute("aria-selected") === "true",
     );
     expect(selected?.textContent).toContain(SEED_B.name);
+  }, 15_000);
+});
+
+describe("试用到期：舞台常驻", () => {
+  it("到期且空池：渲染舞台与到期卡，不出现「从哪里开始？」", async () => {
+    vi.spyOn(bridge, "trialStatus").mockResolvedValue({
+      state: "expired",
+      started_at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+      expires_at: new Date(Date.now() - 86_400_000).toISOString(),
+      remaining_ms: 0,
+      seed_node_count: 0,
+    });
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [],
+      active_config_id: null,
+    });
+    vi.spyOn(bridge, "llmProviderList").mockResolvedValue({
+      providers: [
+        {
+          providerId: "deepseek",
+          name: "DeepSeek",
+          protocol: "openai",
+          baseUrl: "https://api.deepseek.com",
+          model: "deepseek-chat",
+          hasKey: true,
+          isActive: true,
+          isBuiltin: true,
+        },
+      ],
+      activeProviderId: "deepseek",
+    });
+
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
+
+    expect(await screen.findByText("试用已到期")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "试用节点已从节点池移除，每人只有一次。建一台自己的服务器，节点可以导出到手机和另一台电脑。",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "新建节点" })).toBeTruthy();
+    expect(screen.queryByText("从哪里开始？")).toBeNull();
+    // 到期卡是舞台里的一块，不是整屏：hero 的主按钮仍在。
+    expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy();
+
+    // 跨层：这一屏报给模型的 screen 是到期，不是「选择节点」。
+    const send = vi.spyOn(bridge, "sendMessage").mockResolvedValue({
+      requestId: "req_expired",
+    });
+    const toggle = screen.queryByRole("button", { name: "展开助手" });
+    if (toggle) fireEvent.click(toggle);
+    const presets = await screen.findByRole("group", { name: "可以这样问" });
+    fireEvent.click(within(presets).getAllByRole("button")[0]);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(
+      (send.mock.calls[0][2] as { context: { screen: string } }).context.screen,
+    ).toBe("trial_expired");
   }, 15_000);
 });

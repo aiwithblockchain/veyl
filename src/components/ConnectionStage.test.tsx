@@ -183,6 +183,7 @@ interface StageOverrides {
   onProbeCancel?: () => void;
   onAddNode?: () => void;
   onTrialStart?: () => void;
+  onNewNode?: () => void;
   manualProbed?: boolean;
   onProbeAvailabilityChange?: (available: boolean) => void;
   routingMode?: ConfigRouteMode | null;
@@ -244,6 +245,7 @@ function stageElement(over: StageOverrides = {}) {
       onProbeCancel={over.onProbeCancel}
       onAddNode={over.onAddNode}
       onTrialStart={over.onTrialStart}
+      onNewNode={over.onNewNode}
       bridge={over.bridge ?? null}
       manualProbed={over.manualProbed ?? false}
       onProbeAvailabilityChange={over.onProbeAvailabilityChange}
@@ -3032,7 +3034,7 @@ describe("免费节点到期后就地拒绝", () => {
   const inHours = (hours: number) =>
     new Date(Date.now() + hours * 3_600_000).toISOString();
 
-  it("试用到期：试用组整组隐藏，不列可点行", () => {
+  it("试用到期：试用组整组换成到期卡，不列可点行", () => {
     const onSwitchNode = vi.fn(async () => ({ ok: true as const }));
     const onStart = vi.fn();
     renderStage({
@@ -3042,6 +3044,13 @@ describe("免费节点到期后就地拒绝", () => {
       onStart,
     });
 
+    // 到期卡：标题、正文与「新建节点」；host 还没清池也不列试用行。
+    const card = screen.getByRole("group", { name: "试用已到期" });
+    expect(
+      within(card).getByText(
+        "试用节点已从节点池移除，每人只有一次。建一台自己的服务器，节点可以导出到手机和另一台电脑。",
+      ),
+    ).toBeTruthy();
     // 试用组与元信息消失；旧的到期提醒与「知道了」也已删除。
     expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
     expect(screen.queryByText("试用已到期：免费节点已不可用")).toBeNull();
@@ -3052,6 +3061,49 @@ describe("免费节点到期后就地拒绝", () => {
     ).not.toContain("洛杉矶 02");
     expect(onSwitchNode).not.toHaveBeenCalled();
     expect(onStart).not.toHaveBeenCalled();
+  });
+
+  it("到期卡「新建节点」点击回调；不传回调时只显示文案", () => {
+    const onNewNode = vi.fn();
+    const { rerender } = renderStage({
+      config: configWith([OWNED]),
+      trialState: "expired",
+      onNewNode,
+    });
+
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "试用已到期" })).getByRole(
+        "button",
+        { name: "新建节点" },
+      ),
+    );
+    expect(onNewNode).toHaveBeenCalledTimes(1);
+
+    rerender(stageElement({ config: configWith([OWNED]), trialState: "expired" }));
+    expect(
+      within(screen.getByRole("group", { name: "试用已到期" })).queryByRole(
+        "button",
+        { name: "新建节点" },
+      ),
+    ).toBeNull();
+  });
+
+  it("试用有效期内：组底引导行「新建节点 · 服务器归你所有」点击回调", () => {
+    const onNewNode = vi.fn();
+    renderStage({
+      config: configWith([FREE]),
+      trialState: "active",
+      onNewNode,
+    });
+
+    const guide = screen.getByRole("button", {
+      name: /新建节点\s*服务器归你所有/,
+    });
+    fireEvent.click(guide);
+    expect(onNewNode).toHaveBeenCalledTimes(1);
+    // 引导行不是实心按钮：用透明背景的整行命中区。
+    expect(guide.className).toContain("stage-trial-guide");
+    expect(guide.className).not.toContain("btn--primary");
   });
 
   it("旧「知道了」本地键被忽略", () => {

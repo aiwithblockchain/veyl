@@ -510,9 +510,9 @@ export const zh = {
   "format.effect.nextConnect": "下次连接时生效",
 
   // 试用与两选一
-  "trial.expired.aria": "试用已到期",
   "trial.expired.title": "试用已到期",
-  "trial.expired.note": "免费节点已从节点池移除。7 天试用每人只有一次，不会再发放。",
+  "trial.expired.note":
+    "试用节点已从节点池移除，每人只有一次。建一台自己的服务器，节点可以导出到手机和另一台电脑。",
   "trial.expired.newNode": "新建节点",
   "trial.step.fetch": "拉取预置配置",
   "trial.step.join": "加入免费节点",
@@ -727,6 +727,8 @@ export const zh = {
   "console.trial.start": "开始试用",
   "console.trial.startNote": "7 天试用，每人只有一次",
   "console.trial.preparing": "节点还没准备好",
+  "console.trial.guide": "新建节点",
+  "console.trial.guideSub": "服务器归你所有",
   "console.community.warning":
     "网上公开的免费列表，与 Veyl 无关。运营方能看到你访问的网站——用它们时不要登录账号或付款。",
   "console.community.ack": "确认使用",

@@ -16,6 +16,7 @@ import type {
 } from "../agent/protocol";
 import type { AgentBridge } from "../agent/bridge";
 import { BridgeError } from "../agent/errors";
+import { IconChevronRight, IconPlus } from "./icons";
 import { useSubscriptions } from "../config/useSubscriptions";
 import type { VpnConnectionState } from "../config/useVpnSession";
 import type { NodeProbesController } from "../config/useNodeProbes";
@@ -96,6 +97,8 @@ interface Props {
   onAddNode?: () => void;
   /** 试用还没开始时的入口；不传就不渲染「开始试用」按钮。 */
   onTrialStart?: () => void;
+  /** 试用相关入口：到期卡的「新建节点」与试用组底部引导行。 */
+  onNewNode?: () => void;
   /** 本会话已手动测过速：收尾句去掉数字。 */
   manualProbed?: boolean;
   /** 测速入口是否可点；Host 据此决定 context 里是否列 client.probe。 */
@@ -241,6 +244,7 @@ export function ConnectionStage({
   onProbeCancel,
   onAddNode,
   onTrialStart,
+  onNewNode,
   manualProbed = false,
   onProbeAvailabilityChange,
   routingMode = null,
@@ -888,7 +892,7 @@ export function ConnectionStage({
   }, [config?.nodes, pendingServerNodes]);
   const trialEnded = trialPhase(trialState, trialExpiresAt, now).kind === "ended";
 
-  /** 免费组标题右侧：与「我的服务器」空态共用同一条取整规则；已过期与无时间分开说。 */
+  /** 试用组标题右侧：与「我的服务器」空态共用同一条取整规则；已过期与无时间分开说。 */
   const trialHint = trialGroupHint(trialState, trialExpiresAt, now);
   /** 试用组标题右侧：`2 个节点 · 7 天试用` / `2 个节点 · 剩 X 天`；到期由批 2 的到期卡承担。 */
   const trialMeta =
@@ -2361,46 +2365,92 @@ export function ConnectionStage({
                   ) : null}
 
                   {/* Veyl 试用：与自有服务器同栏、单独成组，组头吸顶；不计入 tab 计数。
-                      到期后由批 2 的到期卡接管，这里先整组隐藏，不列出已失效的行。 */}
-                  {trialGroupVisible ? (
-                  <div
-                    className="stage-node-group stage-node-group--trial"
-                    role="group"
-                    aria-label={t("console.group.official")}
-                  >
-                    <header className="stage-group-head stage-group-head--sticky">
-                      <h3 className="stage-group-head__title">
-                        {t("console.group.official")}
+                      到期（含 Host 还没清池）整组换成到期卡，不列已失效的行。 */}
+                  {trialEnded ? (
+                    <div
+                      className="stage-trial-card"
+                      role="group"
+                      aria-label={t("trial.expired.title")}
+                    >
+                      <h3 className="stage-trial-card__title">
+                        {t("trial.expired.title")}
                       </h3>
-                      {trialMeta !== null ? (
-                        <span className="stage-group-head__meta">
-                          {trialMeta}
-                        </span>
+                      <p className="stage-trial-card__note">
+                        {t("trial.expired.note")}
+                      </p>
+                      {onNewNode ? (
+                        <button
+                          type="button"
+                          className="stage-note__link stage-trial-card__action"
+                          onClick={onNewNode}
+                        >
+                          {t("trial.expired.newNode")}
+                        </button>
                       ) : null}
-                    </header>
-                    {trialState === "available" && seedEntries.length === 0 ? (
-                      <p className="stage-group-empty">
-                        <span>{t("console.trial.startNote")}</span>
-                        {onTrialStart ? (
-                          <button
-                            type="button"
-                            className="stage-note__link"
-                            onClick={onTrialStart}
-                          >
-                            {t("console.trial.start")}
-                          </button>
+                    </div>
+                  ) : trialGroupVisible ? (
+                    <div
+                      className="stage-node-group stage-node-group--trial"
+                      role="group"
+                      aria-label={t("console.group.official")}
+                    >
+                      <header className="stage-group-head stage-group-head--sticky">
+                        <h3 className="stage-group-head__title">
+                          {t("console.group.official")}
+                        </h3>
+                        {trialMeta !== null ? (
+                          <span className="stage-group-head__meta">
+                            {trialMeta}
+                          </span>
                         ) : null}
-                      </p>
-                    ) : trialState === "active" && seedEntries.length === 0 ? (
-                      <p className="stage-group-empty">
-                        {t("console.trial.preparing")}
-                      </p>
-                    ) : (
-                      <div>
-                        {visibleSeed.map((entry) => renderNode(entry))}
-                      </div>
-                    )}
-                  </div>
+                      </header>
+                      {trialState === "available" && seedEntries.length === 0 ? (
+                        <p className="stage-group-empty">
+                          <span>{t("console.trial.startNote")}</span>
+                          {onTrialStart ? (
+                            <button
+                              type="button"
+                              className="stage-note__link"
+                              onClick={onTrialStart}
+                            >
+                              {t("console.trial.start")}
+                            </button>
+                          ) : null}
+                        </p>
+                      ) : trialState === "active" && seedEntries.length === 0 ? (
+                        <p className="stage-group-empty">
+                          {t("console.trial.preparing")}
+                        </p>
+                      ) : (
+                        <>
+                          {visibleSeed.map((entry) => renderNode(entry))}
+                        </>
+                      )}
+                      {onNewNode ? (
+                        <button
+                          type="button"
+                          className="stage-trial-guide"
+                          onClick={onNewNode}
+                        >
+                          <IconPlus
+                            size={14}
+                            className="stage-trial-guide__icon"
+                          />
+                          <span className="stage-trial-guide__text">
+                            <span className="stage-trial-guide__label">
+                              {t("console.trial.guide")}
+                            </span>
+                            <span className="stage-trial-guide__sub">
+                              {t("console.trial.guideSub")}
+                            </span>
+                          </span>
+                          <IconChevronRight
+                            size={14}
+                            className="stage-trial-guide__chevron"
+                          />
+                        </button>
+                      ) : null}
+                    </div>
                   ) : null}
                 </>
               ) : null}
@@ -2617,7 +2667,8 @@ export function ConnectionStage({
             {config !== null &&
             nodes.length === 0 &&
             pendingEntries.length === 0 &&
-            activeSource !== "free" ? (
+            activeSource !== "free" &&
+            !trialEnded ? (
               <p className="stage-note stage-card__empty">{t("console.empty")}</p>
             ) : null}
 
