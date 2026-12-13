@@ -476,6 +476,8 @@ export default function App() {
   /** 免费节点步骤流进行中：挡住重复点击。 */
   const [trialBusy, setTrialBusy] = useState(false);
   const trialBusyRef = useRef(false);
+  /** 首启自动准备只跑一次：失败后等用户点「重试」，不自动重试。 */
+  const trialAutoStartedRef = useRef(false);
   /** 免费节点步骤流：拉取 → 加入 → 测速，全部挂在真实调用上。 */
   const [trialFlow, setTrialFlow] = useState<TrialFlow | null>(null);
   const trialFlowRef = useRef<TrialFlow | null>(null);
@@ -2944,12 +2946,13 @@ export default function App() {
   };
 
   // 先试用免费节点：拉取预置配置 → 建唯一配置（seed 节点、Tun、智能分流）→ 逐个测速。
-  const handleUseFreeNodes = async () => {
+  // clearNotice=false：首启自动准备不改写已有提示（如网络恢复播报）。
+  const handleUseFreeNodes = async (clearNotice = true) => {
     // 手动开始试用：入口在「我的服务器」的 Veyl 试用组里，测速只做预选，不自动连接。
     if (trialBusyRef.current) return;
     trialBusyRef.current = true;
     setTrialBusy(true);
-    setAppNotice(null);
+    if (clearNotice) setAppNotice(null);
     trialProbeStartedRef.current = false;
     setTrialPreselect(null);
 
@@ -3148,6 +3151,30 @@ export default function App() {
     trialBusyRef.current = false;
     setTrialBusy(false);
   };
+
+  // 首启自动准备：空池 + 试用未开始时后台跑一次，不跳转、不自动连接、失败不自动重试。
+  useEffect(() => {
+    if (trialAutoStartedRef.current) return;
+    if (!stageReady || showOnboarding) return;
+    if (trial?.state !== "available") return;
+    // 全新安装还没有配置也算空池（node_attach 会懒建默认配置）；reload 期间先等。
+    if (vpn.loading) return;
+    if (vpn.activeConfig && vpn.activeConfig.node_count > 0) return;
+    if (runtimeLive || trialBusy || trialFlow !== null) return;
+    trialAutoStartedRef.current = true;
+    void handleUseFreeNodes(false);
+    // 只按这些输入判断一次；handleUseFreeNodes 每次渲染都是新函数，不进依赖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    stageReady,
+    showOnboarding,
+    trial?.state,
+    vpn.activeConfig,
+    vpn.loading,
+    runtimeLive,
+    trialBusy,
+    trialFlow,
+  ]);
 
   const shell = shellLayout(viewportWidth);
   dockedRef.current = shell.docked;

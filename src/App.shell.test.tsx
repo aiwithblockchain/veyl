@@ -118,9 +118,8 @@ describe("三区外壳与连接舞台", () => {
     expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy();
     expect(container.querySelector(".connection-stage")).not.toBeNull();
     expect(container.querySelector(".rail")).toBeNull();
-    // 试用组：手动入口 + 组底引导行。
+    // 试用组：自动准备 + 组底引导行。
     expect(screen.getByText("Veyl 试用")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "开始试用" })).toBeTruthy();
     expect(
       screen.getByRole("button", { name: /新建节点\s*服务器归你所有/ }),
     ).toBeTruthy();
@@ -151,7 +150,6 @@ describe("三区外壳与连接舞台", () => {
     const batchProbe = vi.spyOn(bridge, "nodeProbeAll");
     const start = vi.spyOn(bridge, "runtimeStart");
 
-    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     // 准备行：舞台仍在，进度只占试用组里的一行。
     await waitFor(() =>
@@ -252,7 +250,6 @@ describe("三区外壳与连接舞台", () => {
       };
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     await waitFor(
       () => expect(screen.getByText("已加入 2 个试用节点 · 最快 88ms")).toBeTruthy(),
@@ -283,7 +280,6 @@ describe("三区外壳与连接舞台", () => {
       error: null,
     }));
 
-    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     expect(
       await screen.findByText(/两个节点都没测成/, undefined, { timeout: 5000 }),
@@ -303,7 +299,6 @@ describe("三区外壳与连接舞台", () => {
       error: { code: "PROBE_TIMEOUT", message: "" },
     }));
 
-    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     expect(
       await screen.findByText(/两个节点都没测通/, undefined, { timeout: 5000 }),
@@ -336,7 +331,6 @@ describe("三区外壳与连接舞台", () => {
       };
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     expect(
       await screen.findByText(/两个节点都没测出可用结果/, undefined, {
@@ -362,7 +356,6 @@ describe("三区外壳与连接舞台", () => {
       };
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     expect(
       await screen.findByText(/两个节点都没测出可用结果/, undefined, {
@@ -385,7 +378,6 @@ describe("三区外壳与连接舞台", () => {
       error: null,
     }));
 
-    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
     await waitFor(
       () => expect(screen.getByText("已加入 2 个试用节点 · 最快 42ms")).toBeTruthy(),
       { timeout: 5000 },
@@ -552,7 +544,6 @@ describe("三区外壳与连接舞台", () => {
       retryable: true,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
     await waitFor(
       () => expect(screen.getByText("试用节点没准备好。")).toBeTruthy(),
@@ -608,7 +599,6 @@ describe("三区外壳与连接舞台", () => {
       await waitFor(() =>
         expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy(),
       );
-      fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
 
       await waitFor(() => expect(screen.getByText("试用节点没准备好。")).toBeTruthy(), {
         timeout: 5000,
@@ -704,13 +694,8 @@ describe("三区外壳与连接舞台", () => {
     expect(screen.getByRole("button", { name: "新建节点" })).toBeTruthy();
   });
 
-  it("重复点试用不会多建配置", async () => {
+  it("首启自动准备只建一条配置", async () => {
     await renderApp();
-
-    const button = screen.getByRole("button", { name: "开始试用" });
-    fireEvent.click(button);
-    fireEvent.click(button);
-    fireEvent.click(button);
 
     await waitFor(
       () => expect(screen.getByText("已加入 2 个试用节点 · 最快 42ms")).toBeTruthy(),
@@ -749,7 +734,6 @@ describe("三区外壳与连接舞台", () => {
 
   it("切换 destination 不重置连接", async () => {
     const container = await renderApp();
-    fireEvent.click(screen.getByRole("button", { name: "开始试用" }));
     await waitFor(
       () => expect(screen.getByText("已加入 2 个试用节点 · 最快 42ms")).toBeTruthy(),
       { timeout: 5000 },

@@ -259,3 +259,138 @@ describe("试用到期：舞台常驻", () => {
     ).toBe("trial_expired");
   }, 15_000);
 });
+
+describe("首启自动准备试用节点", () => {
+  const EMPTY_SUMMARY = {
+    config_id: CONFIG_ID,
+    name: DETAIL.name,
+    connect_mode: DETAIL.connect_mode,
+    routing_mode: DETAIL.routing_mode,
+    node_count: 0,
+    listen_port: null,
+    is_active: true,
+    current_node_id: null,
+    created_at: 0,
+    updated_at: 0,
+    last_used_at: null,
+  };
+
+  function emptyPool() {
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [EMPTY_SUMMARY],
+      active_config_id: CONFIG_ID,
+    });
+    vi.spyOn(bridge, "configDetail").mockResolvedValue({
+      ...DETAIL,
+      node_count: 0,
+      current_node_id: null,
+      nodes: [],
+    });
+  }
+
+  it("空池 + 试用未开始：启动后自动准备一次，不自动连接", async () => {
+    emptyPool();
+    const start = vi.spyOn(bridge, "runtimeStart");
+
+    render(<App />);
+
+    await waitFor(
+      () => expect(bridge.nodeAttach).toHaveBeenCalledWith({ source: "seed" }),
+      { timeout: 5000 },
+    );
+    expect(bridge.defaultProfileRefresh).toHaveBeenCalled();
+    // 准备行内联在舞台里，界面没被整屏挡住。
+    expect(screen.getByText("正在准备试用节点")).toBeTruthy();
+    expect(start).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("全新安装零配置：activeConfig 为 null 也自动准备", async () => {
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [],
+      active_config_id: null,
+    });
+    const start = vi.spyOn(bridge, "runtimeStart");
+
+    render(<App />);
+
+    await waitFor(
+      () => expect(bridge.nodeAttach).toHaveBeenCalledWith({ source: "seed" }),
+      { timeout: 5000 },
+    );
+    expect(start).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it.each([
+    [
+      "active",
+      {
+        state: "active",
+        started_at: new Date(Date.now() - 86_400_000).toISOString(),
+        expires_at: new Date(Date.now() + 6 * 86_400_000).toISOString(),
+        remaining_ms: 6 * 86_400_000,
+        seed_node_count: 0,
+      },
+    ],
+    [
+      "expired",
+      {
+        state: "expired",
+        started_at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+        expires_at: new Date(Date.now() - 86_400_000).toISOString(),
+        remaining_ms: 0,
+        seed_node_count: 0,
+      },
+    ],
+  ])("试用 %s：空池也不自动准备", async (_name, status) => {
+    emptyPool();
+    vi.spyOn(bridge, "trialStatus").mockResolvedValue(status as never);
+
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(bridge.nodeAttach).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("试用状态读不到：不自动准备", async () => {
+    emptyPool();
+    vi.spyOn(bridge, "trialStatus").mockRejectedValue(new Error("no command"));
+
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(bridge.nodeAttach).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("池里已有节点：不自动准备", async () => {
+    // beforeEach 的池里就有一个自有节点。
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(bridge.nodeAttach).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("自动准备失败：只尝试一次，不自动重试", async () => {
+    emptyPool();
+    const status = vi.spyOn(bridge, "defaultProfileStatus");
+    // 第一次是启动读默认配置；第二次（自动流程）失败。
+    status.mockResolvedValueOnce(profile());
+    status.mockRejectedValueOnce({
+      code: "NETWORK",
+      message: "",
+      retryable: true,
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText("试用节点没准备好。")).toBeTruthy();
+    const callsAfterFail = status.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(status.mock.calls.length).toBe(callsAfterFail);
+    expect(bridge.nodeAttach).not.toHaveBeenCalled();
+  }, 15_000);
+});
