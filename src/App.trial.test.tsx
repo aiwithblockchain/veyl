@@ -131,8 +131,8 @@ describe("未开始试用：节点卡的「开始试用」接线", () => {
     render(<App />);
     await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
 
-    const freeTab = await screen.findByRole("tab", { name: /免费节点/ });
-    fireEvent.click(freeTab);
+    // 试用归「我的服务器」tab：开始试用入口在 Veyl 试用组里。
+    fireEvent.click(await screen.findByRole("tab", { name: /我的服务器/ }));
     fireEvent.click(await screen.findByRole("button", { name: "开始试用" }));
 
     await waitFor(() =>
@@ -176,7 +176,7 @@ describe("未开始试用：节点卡的「开始试用」接线", () => {
     render(<App />);
     await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
 
-    fireEvent.click(await screen.findByRole("tab", { name: /免费节点/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: /我的服务器/ }));
     fireEvent.click(await screen.findByRole("button", { name: "开始试用" }));
 
     await waitFor(() => expect(probe).toHaveBeenCalledTimes(2), {
@@ -188,11 +188,11 @@ describe("未开始试用：节点卡的「开始试用」接线", () => {
 
     // 摘要只算试用节点。
     expect(
-      await screen.findByText(/已加入 2 个免费节点/),
+      await screen.findByText(/已加入 2 个试用节点/),
     ).toBeTruthy();
 
     // 预选落在更快的 seed 上，而不是自有节点。
-    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
     const official = await screen.findByRole("group", { name: "Veyl 试用" });
     const rows = official.querySelectorAll('[role="option"]');
     const selected = [...rows].find(

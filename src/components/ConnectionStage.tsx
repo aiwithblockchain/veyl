@@ -38,9 +38,6 @@ import type { AppUpdateController } from "../update/types";
 import { UpdateBanner } from "../update/UpdateBanner";
 import { StageQuickToggles, type ModeSwitchResult } from "./StageQuickToggles";
 
-/** 试用到期提醒的确认状态：只记在本机，版本号对不上就重新提醒。 */
-const TRIAL_EXPIRED_DISMISSED_KEY = "veyl.ui.trialExpiredDismissed.v1";
-
 interface Props {
   config: ConfigDetail | null;
   connection: VpnConnectionState;
@@ -286,10 +283,6 @@ export function ConnectionStage({
   const [nodeQuery, setNodeQuery] = useState("");
   /** 公开免费节点「只显示可用」：只看最近一次测速 ok 的行；测速仍覆盖整组，别漏测被藏起来的人。 */
   const [onlyReachable, setOnlyReachable] = useState(false);
-  /** 到期提醒点过「知道了」后整组消失，重新打开面板也不再出现。 */
-  const [trialExpiredDismissed, setTrialExpiredDismissed] = useState(
-    () => localStorage.getItem(TRIAL_EXPIRED_DISMISSED_KEY) === "1",
-  );
   /** 最近一次手动测速来自哪个栏目：反馈只落在发起的那一栏。 */
   const [probeScope, setProbeScope] = useState<TabSource | null>(null);
   /** 关闭公开节点组的二次确认。 */
@@ -845,11 +838,11 @@ export function ConnectionStage({
           : "";
 
   const nodeEntries = nodes.map((node, index) => ({ node, index }));
+  /** Veyl 试用归「我的服务器」tab：seed 与自有服务器同栏、单独成组。 */
   const seedEntries = nodeEntries.filter(({ node }) => node.source === "seed");
   const communityEntries = nodeEntries.filter(
     ({ node }) => node.source === "community",
   );
-  const freeEntries = [...seedEntries, ...communityEntries];
   const customEntries = nodeEntries.filter(
     ({ node }) => node.source === "url" || node.source === "manual",
   );
@@ -897,9 +890,24 @@ export function ConnectionStage({
 
   /** 免费组标题右侧：与「我的服务器」空态共用同一条取整规则；已过期与无时间分开说。 */
   const trialHint = trialGroupHint(trialState, trialExpiresAt, now);
-  /** Veyl 试用组标题右侧：只剩到期时间；数量跟标题显示，过期由组内说明承担。 */
+  /** 试用组标题右侧：`2 个节点 · 7 天试用` / `2 个节点 · 剩 X 天`；到期由批 2 的到期卡承担。 */
   const trialMeta =
-    trialEnded || trialState === "available" ? null : trialHint;
+    trialEnded || seedEntries.length === 0
+      ? null
+      : t("console.group.trialMeta", {
+          count: seedEntries.length,
+          hint:
+            trialState === "available"
+              ? t("console.group.trialDays")
+              : trialHint,
+        });
+
+  /** 试用组：有行或状态明确时才出现；状态未知且没有行时不渲染空组头。 */
+  const trialGroupVisible =
+    !trialEnded &&
+    (seedEntries.length > 0 ||
+      trialState === "available" ||
+      trialState === "active");
 
   /** 试用到期但 Host 还没清池（最多约 5 分钟）：免费行就地拒绝，避免先连上再被断开。 */
   const isExpiredSeed = (node: { source: string }) =>
@@ -936,9 +944,9 @@ export function ConnectionStage({
         ? t("console.group.custom")
         : t("console.group.free");
   const sourceOfNode = (node: { source: string }): NodeSourceGroup =>
-    node.source === "owned"
+    node.source === "owned" || node.source === "seed"
       ? "owned"
-      : node.source === "seed" || node.source === "community"
+      : node.source === "community"
         ? "free"
         : "custom";
 
@@ -983,20 +991,24 @@ export function ConnectionStage({
     {
       key: "owned" as const,
       label: groupLabel("owned"),
-      nodes: ownedEntries,
+      // 试用与自有同栏、单独成组；tab 计数只算自有服务器 + 待接入行。
+      nodes: [...ownedEntries, ...seedEntries],
       pending: pendingEntries,
+      count: ownedEntries.length + pendingEntries.length,
     },
     {
       key: "custom" as const,
       label: groupLabel("custom"),
       nodes: manualEntries,
       pending: [] as PendingServerNode[],
+      count: manualEntries.length,
     },
     {
       key: "free" as const,
       label: groupLabel("free"),
-      nodes: freeEntries,
+      nodes: communityEntries,
       pending: [] as PendingServerNode[],
+      count: communityEntries.length,
     },
   ];
 
@@ -1005,17 +1017,16 @@ export function ConnectionStage({
   const selectedTabSource: TabSource | null = selectedSource;
   /**
    * 默认标签：当前节点在自有 / 自定义组就停在那组；否则落在第一个非空标签。
-   * 免费标签只有「没有别的来源」时才成为默认。
    */
   const followedTabSource: TabSource | null =
     selectedSource === "owned" || selectedSource === "custom"
       ? selectedSource
       : null;
-  /** 没有任何行时：池里没有其它来源就落到免费（Veyl 试用 / 公开入口都在那里）。 */
+  /** 没有任何行时：默认仍落在「我的服务器」（试用组与「开始试用」在那里）。 */
   const firstNonEmpty =
     sourceGroups.find(
       (group) => group.nodes.length + group.pending.length > 0,
-    )?.key ?? "free";
+    )?.key ?? "owned";
   /** 用户选过的标签可能因撤销 / 到期而消失：失效时回落到跟随。 */
   const pickedValid =
     pickedSource !== null &&
@@ -1165,9 +1176,9 @@ export function ConnectionStage({
         : communityUpdated;
   const noMatches =
     normalizedQuery !== "" &&
-    // 免费标签按两组各自过滤后的行算：搜索命中的行被「只显示可用」藏起来时，别留一片空白。
+    // 免费标签只剩公开组：命中的行被「只显示可用」藏起来时，别留一片空白。
     (activeSource === "free"
-      ? visibleSeed.length + visibleCommunity.length === 0
+      ? visibleCommunity.length === 0
       : visibleNodes.length === 0 &&
         visiblePending.length === 0 &&
         subscriptionVisibleIds.length === 0);
@@ -1422,6 +1433,9 @@ export function ConnectionStage({
           </span>
           {!managed && (node.source === "url" || node.source === "manual") ? (
             <span className="stage-node__custom">{t("console.node.custom")}</span>
+          ) : null}
+          {node.source === "seed" ? (
+            <span className="stage-node__trial">{t("console.node.trial")}</span>
           ) : null}
           {fastestMarkId === node.node_id ? (
             <span className="stage-node__fastest">{t("console.node.fastest")}</span>
@@ -2276,9 +2290,10 @@ export function ConnectionStage({
                     />
                   ) : null}
                   <span className="stage-tabs__label">{group.label}</span>
-                  <span className="stage-tabs__count num">
-                    {group.nodes.length + group.pending.length}
-                  </span>
+                  {/* 计数为 0 不显示，避免「0 + 组内 2 行」被读成矛盾。 */}
+                  {group.count > 0 ? (
+                    <span className="stage-tabs__count num">{group.count}</span>
+                  ) : null}
                 </button>
               ))}
             </div>
@@ -2329,8 +2344,69 @@ export function ConnectionStage({
                 ? renderCustomGroups()
                 : null}
 
-              {activeSource !== "free" &&
-              !(activeSource === "custom" && bridge !== null) &&
+              {activeSource === "owned" && activeGroup ? (
+                <>
+                  {visibleNodes.some(({ node }) => node.source !== "seed") ||
+                  visiblePending.length > 0 ? (
+                    <div
+                      className="stage-node-group"
+                      role="group"
+                      aria-label={activeGroup.label}
+                    >
+                      {visibleNodes
+                        .filter(({ node }) => node.source !== "seed")
+                        .map((entry) => renderNode(entry))}
+                      {visiblePending.map(renderPendingNode)}
+                    </div>
+                  ) : null}
+
+                  {/* Veyl 试用：与自有服务器同栏、单独成组，组头吸顶；不计入 tab 计数。
+                      到期后由批 2 的到期卡接管，这里先整组隐藏，不列出已失效的行。 */}
+                  {trialGroupVisible ? (
+                  <div
+                    className="stage-node-group stage-node-group--trial"
+                    role="group"
+                    aria-label={t("console.group.official")}
+                  >
+                    <header className="stage-group-head stage-group-head--sticky">
+                      <h3 className="stage-group-head__title">
+                        {t("console.group.official")}
+                      </h3>
+                      {trialMeta !== null ? (
+                        <span className="stage-group-head__meta">
+                          {trialMeta}
+                        </span>
+                      ) : null}
+                    </header>
+                    {trialState === "available" && seedEntries.length === 0 ? (
+                      <p className="stage-group-empty">
+                        <span>{t("console.trial.startNote")}</span>
+                        {onTrialStart ? (
+                          <button
+                            type="button"
+                            className="stage-note__link"
+                            onClick={onTrialStart}
+                          >
+                            {t("console.trial.start")}
+                          </button>
+                        ) : null}
+                      </p>
+                    ) : trialState === "active" && seedEntries.length === 0 ? (
+                      <p className="stage-group-empty">
+                        {t("console.trial.preparing")}
+                      </p>
+                    ) : (
+                      <div>
+                        {visibleSeed.map((entry) => renderNode(entry))}
+                      </div>
+                    )}
+                  </div>
+                  ) : null}
+                </>
+              ) : null}
+
+              {activeSource === "custom" &&
+              bridge === null &&
               activeGroup &&
               activeRowCount > 0 ? (
                 <div
@@ -2344,85 +2420,11 @@ export function ConnectionStage({
               ) : null}
 
               {activeSource === "free" ? (
-                <>
-                  {/* 顺序有意义：到期按时间判（trialEnded），不能只看 state 字符串。 */}
-                  {trialEnded ? (
-                    trialExpiredDismissed ? null : (
-                      <div className="stage-node-group stage-node-group--free">
-                        <p className="stage-group-empty">
-                          <span>{t("console.trial.expiredNotice")}</span>
-                          <button
-                            type="button"
-                            className="stage-note__link"
-                            onClick={() => {
-                              setTrialExpiredDismissed(true);
-                              localStorage.setItem(
-                                TRIAL_EXPIRED_DISMISSED_KEY,
-                                "1",
-                              );
-                            }}
-                          >
-                            {t("console.trial.expiredAck")}
-                          </button>
-                        </p>
-                      </div>
-                    )
-                  ) : (
-                    <div
-                      className="stage-node-group stage-node-group--free"
-                      role="group"
-                      aria-label={t("console.group.official")}
-                    >
-                      <header className="stage-group-head">
-                        <h3 className="stage-group-head__title">
-                          {t("console.group.official")}
-                          {seedEntries.length > 0 ? (
-                            <span className="stage-group-head__count">
-                              {t("console.group.count", {
-                                count: seedEntries.length,
-                              })}
-                            </span>
-                          ) : null}
-                        </h3>
-                        {trialMeta !== null ? (
-                          <span className="stage-group-head__meta">
-                            {trialMeta}
-                          </span>
-                        ) : null}
-                      </header>
-                      {trialState === "available" && seedEntries.length === 0 ? (
-                        <p className="stage-group-empty">
-                          <span>{t("console.trial.startNote")}</span>
-                          {onTrialStart ? (
-                            <button
-                              type="button"
-                              className="stage-note__link"
-                              onClick={onTrialStart}
-                            >
-                              {t("console.trial.start")}
-                            </button>
-                          ) : null}
-                        </p>
-                      ) : trialState === "active" && seedEntries.length === 0 ? (
-                        <p className="stage-group-empty">
-                          {t("console.trial.preparing")}
-                        </p>
-                      ) : (
-                        <div
-                          role="listbox"
-                          aria-label={t("console.group.official")}
-                        >
-                          {visibleSeed.map((entry) => renderNode(entry))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <div
-                    className="stage-node-group stage-node-group--free"
-                    role="group"
-                    aria-label={t("console.group.community")}
-                  >
+                <div
+                  className="stage-node-group stage-node-group--free"
+                  role="group"
+                  aria-label={t("console.group.community")}
+                >
                     <header className="stage-group-head">
                       <h3 className="stage-group-head__title">
                         {t("console.group.community")}
@@ -2564,6 +2566,21 @@ export function ConnectionStage({
                           </button>
                         ) : null}
                       </p>
+                    ) : communityEntries.length === 0 &&
+                      normalizedQuery === "" ? (
+                      <p className="stage-group-empty">
+                        <span>{t("console.community.empty")}</span>
+                        {onCommunityRefresh ? (
+                          <button
+                            type="button"
+                            className="stage-note__link"
+                            disabled={community?.pending != null}
+                            onClick={onCommunityRefresh}
+                          >
+                            {t("console.community.refresh")}
+                          </button>
+                        ) : null}
+                      </p>
                     ) : (
                       <div
                         role="listbox"
@@ -2573,7 +2590,6 @@ export function ConnectionStage({
                       </div>
                     )}
                   </div>
-                </>
               ) : null}
             </div>
 

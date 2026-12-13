@@ -1011,12 +1011,10 @@ describe("停机删除的墓碑与空态", () => {
 
     render(<App />);
 
-    // 没有节点也不再退回 StartChoice：这一页是唯一的断开入口。
-    // 空态的说明由免费组承担（试用到期提醒），不再叠一条卡级空态。
-    expect(
-      await screen.findByText("试用已到期：免费节点已不可用"),
-    ).toBeTruthy();
-    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
+    // 节点删光、隧道在跑时，连接页仍是唯一的断开入口。
+    // 空池落在卡级空态；批 2 才接到期卡。
+    expect(await screen.findByText("这条配置没有节点了")).toBeTruthy();
+    expect(screen.queryByText("试用已到期：免费节点已不可用")).toBeNull();
     const disconnect = (await screen.findByRole("button", {
       name: "断开连接",
     })) as HTMLButtonElement;
