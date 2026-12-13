@@ -160,7 +160,6 @@ const RUNTIME_RECONCILE_RECOVERY_MS = 60_000;
 const QUESTION_SCREEN_LABEL: Record<UiScreen, MessageKey> = {
   onboarding: "app.screen.onboarding",
   client: "app.screen.client",
-  no_nodes: "app.screen.client",
   trial_expired: "app.screen.client",
   new_node: "app.screen.new_node",
   servers: "app.screen.servers",

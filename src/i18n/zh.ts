@@ -972,7 +972,6 @@ export const zh = {
   "controls.nodePick": "选择节点",
   "controls.probe": "测速",
   "controls.assistant": "助手",
-  "controls.trial": "先试用免费节点",
   "controls.newNode": "新建节点",
   "controls.region": "地区",
   "controls.plan": "服务器类型",

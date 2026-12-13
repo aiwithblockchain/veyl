@@ -33,9 +33,6 @@ const STATIC_CONTROLS: StaticControl[] = [
   { id: "client.probe", screen: "client", kind: "button", label: "controls.probe" },
   { id: "client.ask_ai", screen: "client", kind: "button", label: "controls.assistant" },
 
-  { id: "no_nodes.trial", screen: "no_nodes", kind: "button", label: "controls.trial" },
-  { id: "no_nodes.new_node", screen: "no_nodes", kind: "button", label: "controls.newNode" },
-
   { id: "new_node.region", screen: "new_node", kind: "choice", label: "controls.region" },
   { id: "new_node.plan", screen: "new_node", kind: "choice", label: "controls.plan" },
   { id: "new_node.create", screen: "new_node", kind: "button", label: "controls.create" },

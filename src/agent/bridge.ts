@@ -1192,7 +1192,6 @@ export interface ConfigSetModeData {
 export type UiScreen =
   | "onboarding"
   | "client"
-  | "no_nodes"
   | "new_node"
   | "servers"
   | "settings"

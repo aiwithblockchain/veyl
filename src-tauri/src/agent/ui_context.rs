@@ -11,10 +11,9 @@ pub const MAX_CONTEXT_BYTES: usize = 4 * 1024;
 pub const MAX_CONTROLS: usize = 20;
 pub const MAX_LABEL_CHARS: usize = 24;
 
-pub const SCREENS: [&str; 7] = [
+pub const SCREENS: [&str; 6] = [
     "onboarding",
     "client",
-    "no_nodes",
     "new_node",
     "servers",
     "settings",
@@ -22,15 +21,13 @@ pub const SCREENS: [&str; 7] = [
 ];
 
 /// 静态登记表（与 `commands.md` §9.1.1 同源）：`(screen, control id)`。
-pub const STATIC_CONTROLS: [(&str, &str); 20] = [
+pub const STATIC_CONTROLS: [(&str, &str); 18] = [
     ("onboarding", "onboarding.connect"),
     ("onboarding", "onboarding.other_provider"),
     ("onboarding", "onboarding.get_key"),
     ("client", "client.primary"),
     ("client", "client.node_pick"),
     ("client", "client.ask_ai"),
-    ("no_nodes", "no_nodes.trial"),
-    ("no_nodes", "no_nodes.new_node"),
     ("new_node", "new_node.region"),
     ("new_node", "new_node.plan"),
     ("new_node", "new_node.create"),
@@ -122,7 +119,6 @@ fn screen_label(screen: &str) -> &'static str {
     match screen {
         "onboarding" => "引导",
         "client" => "客户端",
-        "no_nodes" => "选择节点",
         "new_node" => "新建节点",
         "servers" => "我的服务器",
         "settings" => "设置",

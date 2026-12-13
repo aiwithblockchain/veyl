@@ -1023,7 +1023,6 @@ export const en: Record<MessageKey, string> = {
   "controls.nodePick": "Choose node",
   "controls.probe": "Test",
   "controls.assistant": "Assistant",
-  "controls.trial": "Try free nodes first",
   "controls.newNode": "New node",
   "controls.region": "Region",
   "controls.plan": "Server type",
