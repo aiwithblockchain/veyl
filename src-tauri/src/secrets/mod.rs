@@ -8,6 +8,10 @@
 //! - `__verify` 能解开、但某条解不开 → 该条被篡改/损坏，删掉它，保留其余
 //! - `__verify` 解不开 → 不是本机的文件（换机/重装），**保留原文件**，仅报错
 //!
+//! 兼容：旧版 macOS 解析 `IOPlatformUUID` 有误，派生的密钥恒为常量 `" = "`。
+//! 读到这类旧文件时先用旧键确认归属，再一次性迁移到真实机器标识；迁移失败只记日志，
+//! 原文件不动，后续按换机/损坏处理。
+//!
 //! 明文 Key 不落盘、不落日志、不进 SQLite。
 
 use std::collections::BTreeMap;
@@ -27,6 +31,8 @@ const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
 const PBKDF2_ITERATIONS: u32 = 100_000;
 const KEY_SALT: &[u8] = b"veyl:secret-store:v1";
+/// 旧版 macOS 解析 bug 下实际用作密钥的常量；只用于迁移旧文件，不参与正常读写。
+const LEGACY_MACHINE_ID: &str = " = ";
 const VERIFY_FIELD: &str = "__verify";
 const VERIFY_PLAINTEXT: &str = "veyl-secret-store-v1";
 
@@ -87,6 +93,26 @@ pub struct SecretsStore {
     lock: Mutex<()>,
 }
 
+fn cipher_for(machine_id: &str) -> SecretResult<Aes256Gcm> {
+    let mut key = [0u8; KEY_LEN];
+    pbkdf2_hmac::<Sha256>(
+        machine_id.as_bytes(),
+        KEY_SALT,
+        PBKDF2_ITERATIONS,
+        &mut key,
+    );
+    Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| SecretError::Backend("初始化加密器失败".to_string()))
+}
+
+/// 旧常量键的加密器：进程内只派生一次，且只在迁移旧文件时取用。
+fn legacy_cipher() -> Option<&'static Aes256Gcm> {
+    static LEGACY: OnceLock<Option<Aes256Gcm>> = OnceLock::new();
+    LEGACY
+        .get_or_init(|| cipher_for(LEGACY_MACHINE_ID).ok())
+        .as_ref()
+}
+
 impl SecretsStore {
     pub fn new(data_dir: &Path) -> SecretResult<Self> {
         let machine_id = machine_id()
@@ -96,18 +122,9 @@ impl SecretsStore {
 
     /// 测试与「错机器」用例走这里。
     pub fn with_machine_id(path: PathBuf, machine_id: &str) -> SecretResult<Self> {
-        let mut key = [0u8; KEY_LEN];
-        pbkdf2_hmac::<Sha256>(
-            machine_id.as_bytes(),
-            KEY_SALT,
-            PBKDF2_ITERATIONS,
-            &mut key,
-        );
-        let cipher = Aes256Gcm::new_from_slice(&key)
-            .map_err(|_| SecretError::Backend("初始化加密器失败".to_string()))?;
         Ok(Self {
             path,
-            cipher,
+            cipher: cipher_for(machine_id)?,
             lock: Mutex::new(()),
         })
     }
@@ -184,11 +201,60 @@ impl SecretsStore {
 
     fn read_file(&self) -> SecretResult<SecretsFile> {
         match std::fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|_| SecretError::Corrupt),
+            Ok(text) => {
+                let mut file: SecretsFile =
+                    serde_json::from_str(&text).map_err(|_| SecretError::Corrupt)?;
+                self.migrate_legacy_key(&mut file);
+                Ok(file)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(SecretsFile::default())
             }
             Err(error) => Err(SecretError::Backend(error.to_string())),
+        }
+    }
+
+    /// 旧版 macOS 的 `machine_id` 解析 bug 让密钥恒为常量键。读到这类文件时用旧键确认
+    /// 归属，成功后把全部条目（含 `__verify`）改用当前机器键重写。
+    ///
+    /// 迁移失败只记日志：原文件不动，之后按换机/损坏处理，与迁移前的行为一致。
+    fn migrate_legacy_key(&self, file: &mut SecretsFile) {
+        let Some(verify) = file.entries.get(VERIFY_FIELD) else {
+            return;
+        };
+        if self.decrypt(verify).is_ok() {
+            return;
+        }
+        // 只有当前机器键解不开时才碰旧键，正常文件不付这次派生成本。
+        let Some(legacy_cipher) = legacy_cipher() else {
+            return;
+        };
+        let belongs_to_legacy = decrypt_with(legacy_cipher, verify)
+            .map(|value| value == VERIFY_PLAINTEXT)
+            .unwrap_or(false);
+        if !belongs_to_legacy {
+            return;
+        }
+
+        let mut migrated = file.clone();
+        for ciphertext in migrated.entries.values_mut() {
+            if let Ok(plaintext) = decrypt_with(legacy_cipher, ciphertext) {
+                match encrypt_with(&self.cipher, &plaintext) {
+                    Ok(rewritten) => *ciphertext = rewritten,
+                    Err(error) => {
+                        log::warn!("凭据库密钥迁移中止，保留原文件：{error}");
+                        return;
+                    }
+                }
+            }
+        }
+
+        match self.persist(&migrated) {
+            Ok(()) => {
+                log::info!("凭据库已从旧版常量密钥迁移到本机机器标识");
+                *file = migrated;
+            }
+            Err(error) => log::warn!("凭据库密钥迁移写回失败，保留原文件：{error}"),
         }
     }
 
@@ -219,35 +285,41 @@ impl SecretsStore {
     }
 
     fn encrypt(&self, plaintext: &str) -> SecretResult<String> {
-        let mut nonce_bytes = [0u8; NONCE_LEN];
-        rand::thread_rng().fill_bytes(&mut nonce_bytes);
-        let nonce = Nonce::from_slice(&nonce_bytes);
-
-        let ciphertext = self
-            .cipher
-            .encrypt(nonce, plaintext.as_bytes())
-            .map_err(|_| SecretError::Backend("加密失败".to_string()))?;
-
-        let mut output = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-        output.extend_from_slice(&nonce_bytes);
-        output.extend_from_slice(&ciphertext);
-        Ok(BASE64.encode(output))
+        encrypt_with(&self.cipher, plaintext)
     }
 
     fn decrypt(&self, encoded: &str) -> SecretResult<String> {
-        let payload = BASE64.decode(encoded).map_err(|_| SecretError::Corrupt)?;
-        if payload.len() <= NONCE_LEN {
-            return Err(SecretError::Corrupt);
-        }
-
-        let (nonce_bytes, encrypted) = payload.split_at(NONCE_LEN);
-        let plaintext = self
-            .cipher
-            .decrypt(Nonce::from_slice(nonce_bytes), encrypted)
-            .map_err(|_| SecretError::Corrupt)?;
-
-        String::from_utf8(plaintext).map_err(|_| SecretError::Corrupt)
+        decrypt_with(&self.cipher, encoded)
     }
+}
+
+fn encrypt_with(cipher: &Aes256Gcm, plaintext: &str) -> SecretResult<String> {
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext.as_bytes())
+        .map_err(|_| SecretError::Backend("加密失败".to_string()))?;
+
+    let mut output = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+    output.extend_from_slice(&nonce_bytes);
+    output.extend_from_slice(&ciphertext);
+    Ok(BASE64.encode(output))
+}
+
+fn decrypt_with(cipher: &Aes256Gcm, encoded: &str) -> SecretResult<String> {
+    let payload = BASE64.decode(encoded).map_err(|_| SecretError::Corrupt)?;
+    if payload.len() <= NONCE_LEN {
+        return Err(SecretError::Corrupt);
+    }
+
+    let (nonce_bytes, encrypted) = payload.split_at(NONCE_LEN);
+    let plaintext = cipher
+        .decrypt(Nonce::from_slice(nonce_bytes), encrypted)
+        .map_err(|_| SecretError::Corrupt)?;
+
+    String::from_utf8(plaintext).map_err(|_| SecretError::Corrupt)
 }
 
 static STORE: OnceLock<SecretsStore> = OnceLock::new();
@@ -304,6 +376,21 @@ pub fn delete_device_token() -> SecretResult<()> {
     delete_secret(DEVICE_TOKEN)
 }
 
+/// 从 `ioreg -rd1 -c IOPlatformExpertDevice` 的文本里取 `IOPlatformUUID`。
+/// 行形如 `      "IOPlatformUUID" = "DA3181FD-..."`：取等号后第一个引号字段，
+/// 不能直接取 `rest.split('"').nth(1)`——那是右引号与 UUID 之间的 ` = `。
+#[allow(dead_code)]
+fn parse_platform_uuid(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (_, rest) = line.split_once("IOPlatformUUID")?;
+        let (_, value) = rest.split_once('=')?;
+        let quoted = value.trim_start().strip_prefix('"')?;
+        let end = quoted.find('"')?;
+        let uuid = &quoted[..end];
+        (!uuid.is_empty()).then(|| uuid.to_string())
+    })
+}
+
 /// 机器稳定标识：macOS `IOPlatformUUID`、Windows `MachineGuid`、Linux `/etc/machine-id`。
 pub fn machine_id() -> Option<String> {
     #[cfg(target_os = "macos")]
@@ -313,10 +400,7 @@ pub fn machine_id() -> Option<String> {
             .output()
             .ok()?;
         let text = String::from_utf8_lossy(&output.stdout);
-        return text.lines().find_map(|line| {
-            let (_, rest) = line.split_once("IOPlatformUUID")?;
-            rest.split('"').nth(1).map(str::to_string)
-        });
+        return parse_platform_uuid(&text);
     }
 
     #[cfg(windows)]
@@ -584,6 +668,115 @@ mod tests {
         let error = store.get(PROVIDER_DEEPSEEK).unwrap_err();
         assert_eq!(error.code(), "NOT_FOUND");
         assert!(store.path().exists(), "整体损坏时不做破坏性处理");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_platform_uuid_is_read_from_the_ioreg_line() {
+        let line = "      \"IOPlatformUUID\" = \"DA3181FD-6E1C-5B3B-9E5B-1F0A2B3C4D5E\"";
+        assert_eq!(
+            parse_platform_uuid(line).as_deref(),
+            Some("DA3181FD-6E1C-5B3B-9E5B-1F0A2B3C4D5E")
+        );
+        assert_ne!(
+            parse_platform_uuid(line).as_deref(),
+            Some(LEGACY_MACHINE_ID),
+            "旧实现取到的是右引号后的常量"
+        );
+    }
+
+    #[test]
+    fn lines_without_a_quoted_uuid_are_skipped() {
+        assert_eq!(parse_platform_uuid("      \"IOPlatformUUID\" = <data>\n"), None);
+        assert_eq!(parse_platform_uuid("no uuid here\n"), None);
+    }
+
+    #[test]
+    fn a_legacy_constant_key_file_is_migrated_to_the_machine_key() {
+        let dir = temp_dir();
+        let path = dir.join(SECRETS_FILE);
+        SecretsStore::with_machine_id(path.clone(), LEGACY_MACHINE_ID)
+            .unwrap()
+            .set(PROVIDER_DEEPSEEK, "sk-abcdefgh1234")
+            .unwrap();
+
+        let store = SecretsStore::with_machine_id(path.clone(), "machine-A").unwrap();
+        assert_eq!(
+            store.get(PROVIDER_DEEPSEEK).unwrap().as_deref(),
+            Some("sk-abcdefgh1234"),
+            "旧文件迁移后条目必须可读"
+        );
+
+        let reopened = SecretsStore::with_machine_id(path.clone(), "machine-A").unwrap();
+        assert!(
+            reopened.verifier_matches(&read_file(&reopened)),
+            "迁移后 __verify 必须能用机器键解开"
+        );
+        assert_eq!(
+            reopened.get(PROVIDER_DEEPSEEK).unwrap().as_deref(),
+            Some("sk-abcdefgh1234")
+        );
+
+        let legacy = SecretsStore::with_machine_id(path, LEGACY_MACHINE_ID).unwrap();
+        assert!(
+            matches!(legacy.get(PROVIDER_DEEPSEEK), Err(SecretError::Corrupt)),
+            "迁移后旧常量键不能再解密"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_files_use_the_machine_key_not_the_legacy_constant() {
+        let dir = temp_dir();
+        let path = dir.join(SECRETS_FILE);
+        SecretsStore::with_machine_id(path.clone(), "machine-A")
+            .unwrap()
+            .set(PROVIDER_DEEPSEEK, "sk-abcdefgh1234")
+            .unwrap();
+
+        let legacy = SecretsStore::with_machine_id(path, LEGACY_MACHINE_ID).unwrap();
+        assert!(matches!(
+            legacy.get(PROVIDER_DEEPSEEK),
+            Err(SecretError::Corrupt)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_migration_keeps_the_original_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir();
+        let path = dir.join(SECRETS_FILE);
+        SecretsStore::with_machine_id(path.clone(), LEGACY_MACHINE_ID)
+            .unwrap()
+            .set(PROVIDER_DEEPSEEK, "sk-abcdefgh1234")
+            .unwrap();
+        let original = std::fs::read_to_string(&path).unwrap();
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let writable = std::fs::File::create(dir.join(".probe")).is_ok();
+        if writable {
+            // 以 root 跑时目录权限拦不住写入，模拟不了迁移失败。
+            let _ = std::fs::remove_file(dir.join(".probe"));
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let store = SecretsStore::with_machine_id(path.clone(), "machine-A").unwrap();
+        let result = store.get(PROVIDER_DEEPSEEK);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(
+            matches!(result, Err(SecretError::Corrupt)),
+            "迁移写回失败时按原有错误码上报"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            original,
+            "迁移失败不能动原文件"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
