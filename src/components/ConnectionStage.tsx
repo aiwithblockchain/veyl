@@ -2790,15 +2790,6 @@ export function ConnectionStage({
               </p>
             ) : null}
 
-            {config !== null &&
-            nodes.length === 0 &&
-            pendingEntries.length === 0 &&
-            activeSource !== "free" &&
-            !showExpiryCard &&
-            !trialFlowInPool ? (
-              <p className="stage-note stage-card__empty">{t("console.empty")}</p>
-            ) : null}
-
             {confirmFor ? (
               <div
                 className="stage-node-confirm"
