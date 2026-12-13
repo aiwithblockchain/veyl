@@ -170,6 +170,60 @@ describe("未开始试用：空池首启自动准备", () => {
     expect(await screen.findByText("正在准备试用节点")).toBeTruthy();
   }, 15_000);
 
+  it("挂入试用节点后重读试用状态：seed_node_count 立即更新，不循环", async () => {
+    let seeds = 0;
+    let trialReads = 0;
+    vi.spyOn(bridge, "configList").mockResolvedValue(poolWith(0));
+    vi.spyOn(bridge, "configDetail").mockImplementation(async () => ({
+      ...DETAIL,
+      node_count: seeds,
+      current_node_id: seeds > 0 ? SEED_A.node_id : null,
+      nodes: seeds > 0 ? [SEED_A, SEED_B] : [],
+    }));
+    vi.spyOn(bridge, "trialStatus").mockImplementation(async () => {
+      trialReads += 1;
+      return {
+        state: "available",
+        started_at: null,
+        expires_at: null,
+        remaining_ms: null,
+        seed_node_count: seeds,
+      };
+    });
+    vi.spyOn(bridge, "nodeAttach").mockImplementation(async () => {
+      seeds = 2;
+      return {
+        config_id: CONFIG_ID,
+        created_config: false,
+        attached_node_ids: [SEED_A.node_id, SEED_B.node_id],
+        skipped_node_ids: [],
+        node_count: 2,
+        current_node_id: SEED_A.node_id,
+      };
+    });
+    const probe = vi
+      .spyOn(bridge, "nodeProbe")
+      .mockImplementation(async (nodeId: string) => ({
+        node_id: nodeId,
+        status: "ok" as const,
+        reachable: true as const,
+        latency_ms: 50,
+        probe_method: "clash_delay" as const,
+        checked_at: Date.now(),
+        error: null,
+      }));
+
+    render(<App />);
+    await waitFor(() => expect(probe).toHaveBeenCalledTimes(2), {
+      timeout: 5000,
+    });
+    // 启动读一次 + 挂入后重读一次。
+    await waitFor(() => expect(trialReads).toBe(2));
+    // 再等一拍：trialNonce 只递增一次，不应循环重读。
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(trialReads).toBe(2);
+  }, 15_000);
+
   it("测速只测试用节点：自有节点不参与，摘要与预选都按 seed 算", async () => {
     let nodes: ConfigDetail["nodes"] = [];
     vi.spyOn(bridge, "configList").mockResolvedValue(poolWith(0));

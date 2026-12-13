@@ -3001,6 +3001,9 @@ export default function App() {
       );
       return;
     }
+    // 试用节点已进池：重读 trialStatus，让 seed_node_count 和空态旁注立即跟上，
+    // 不必等首次连接成功或重启。
+    setTrialNonce((value) => value + 1);
 
     const afterJoin: TrialFlow = {
       ...(trialFlowRef.current ?? afterFetch),
