@@ -111,17 +111,17 @@ function seedCardConfig() {
 }
 
 describe("三区外壳与连接舞台", () => {
-  it("没有节点时直接显示舞台：试用组给手动入口，不再有两选一屏", async () => {
+  it("没有节点时直接显示舞台：试用组随自动准备出现，不再有两选一屏", async () => {
     const container = await renderApp();
 
     // 舞台常驻：hero 主按钮与节点卡都在。
     expect(screen.getByRole("button", { name: "连接节点" })).toBeTruthy();
     expect(container.querySelector(".connection-stage")).not.toBeNull();
     expect(container.querySelector(".rail")).toBeNull();
-    // 试用组：自动准备 + 组底引导行。
-    expect(screen.getByText("Veyl 试用")).toBeTruthy();
+    // 试用组：自动准备启动后出现，组底带引导行。
+    expect(await screen.findByText("Veyl 试用")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: /新建节点\s*服务器归你所有/ }),
+      await screen.findByRole("button", { name: /新建节点\s*服务器归你所有/ }),
     ).toBeTruthy();
     expect(screen.queryByText("从哪里开始？")).toBeNull();
     expect(screen.getByRole("button", { name: "我的服务器" })).toBeTruthy();

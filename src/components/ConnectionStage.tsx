@@ -95,14 +95,10 @@ interface Props {
   onProbeCancel?: () => void;
   /** 自定义节点 › 手动节点分组头的「添加节点」：打开手动填写弹层。 */
   onAddNode?: () => void;
-  /** 试用还没开始时的入口；不传就不渲染「开始试用」按钮。 */
-  onTrialStart?: () => void;
   /** 试用相关入口：到期卡的「新建节点」与试用组底部引导行。 */
   onNewNode?: () => void;
   /** 试用准备流程的只读视图：在 Veyl 试用组内联显示准备 / 失败。 */
   trialFlow?: TrialFlowView | null;
-  /** 开始试用在跑：入口置灰，避免重复触发。 */
-  trialBusy?: boolean;
   onRetryTrial?: () => void;
   onSkipTrialProbe?: () => void;
   /** 本会话已手动测过速：收尾句去掉数字。 */
@@ -256,10 +252,8 @@ export function ConnectionStage({
   onProbe,
   onProbeCancel,
   onAddNode,
-  onTrialStart,
   onNewNode,
   trialFlow = null,
-  trialBusy = false,
   onRetryTrial,
   onSkipTrialProbe,
   manualProbed = false,
@@ -923,11 +917,11 @@ export function ConnectionStage({
               : trialHint,
         });
 
-  /** 试用组：有行或状态明确时才出现；状态未知且没有行时不渲染空组头。 */
+  /** 试用组：有行、流程未完成或试用已启动时才出现；available 未开始又没有行时不渲染空组头。 */
   const trialGroupVisible =
     !trialEnded &&
     (seedEntries.length > 0 ||
-      trialState === "available" ||
+      (trialFlow !== null && trialFlow.phase !== "done") ||
       trialState === "active");
 
   /** 试用准备行：步骤流内联在试用组里，不再占整屏。 */
@@ -943,12 +937,13 @@ export function ConnectionStage({
         : trialFlow?.phase === "probe"
           ? "trial.step.probe"
           : null;
-  /** 准备中：只在还没有试用行时占位；有行时让行自己说话。 */
-  const trialPreparingRow =
+  /** 准备中：只在流程进行时占位；available 没流程（首启自动准备前的一拍）不渲染假进度。 */
+  const trialPreparingVisible =
     trialFlow !== null &&
     trialFlow.phase !== "done" &&
-    trialFlow.phase !== "failed" ? (
-      <div className="stage-trial-progress">
+    trialFlow.phase !== "failed";
+  const trialPreparingRow = trialPreparingVisible ? (
+    <div className="stage-trial-progress">
         <span className="stage-step__dots" aria-hidden="true">
           <span />
           <span />
@@ -1144,7 +1139,7 @@ export function ConnectionStage({
     selectedSource === "owned" || selectedSource === "custom"
       ? selectedSource
       : null;
-  /** 没有任何行时：默认仍落在「我的服务器」（试用组与「开始试用」在那里）。 */
+  /** 没有任何行时：默认仍落在「我的服务器」（试用组在那里）。 */
   const firstNonEmpty =
     sourceGroups.find(
       (group) => group.nodes.length + group.pending.length > 0,
@@ -2237,6 +2232,14 @@ export function ConnectionStage({
             {heroLabel}
           </button>
 
+          {/* 只有连接试用节点才会起算试用（note_trial_connection 只认 seed）；按真正会连的目标判断。 */}
+          {!connected &&
+          trialState === "available" &&
+          (connectTarget?.source === "seed" ||
+            (connectTarget === null && trialPreparingVisible)) ? (
+            <p className="stage-note">{t("console.trial.firstConnect")}</p>
+          ) : null}
+
           {connectBlocked ? (
             <p className="stage-note">
               {connectTargetDangling
@@ -2524,23 +2527,9 @@ export function ConnectionStage({
                       </header>
                       {trialFailedRow}
                       {trialState === "available" && seedEntries.length === 0 ? (
-                        trialFlow?.phase === "failed" ? null : (
-                          trialPreparingRow ?? (
-                            <p className="stage-group-empty">
-                              <span>{t("console.trial.startNote")}</span>
-                              {onTrialStart ? (
-                                <button
-                                  type="button"
-                                  className="stage-note__link"
-                                  disabled={trialBusy}
-                                  onClick={onTrialStart}
-                                >
-                                  {t("console.trial.start")}
-                                </button>
-                              ) : null}
-                            </p>
-                          )
-                        )
+                        trialFlow?.phase === "failed"
+                          ? null
+                          : trialPreparingRow
                       ) : trialState === "active" && seedEntries.length === 0 ? (
                         trialFlow?.phase === "failed" ? null : (
                           trialPreparingRow ?? (

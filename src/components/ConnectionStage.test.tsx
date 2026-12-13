@@ -182,10 +182,8 @@ interface StageOverrides {
   onProbe?: () => void;
   onProbeCancel?: () => void;
   onAddNode?: () => void;
-  onTrialStart?: () => void;
   onNewNode?: () => void;
   trialFlow?: import("./ConnectionStage").TrialFlowView | null;
-  trialBusy?: boolean;
   onRetryTrial?: () => void;
   onSkipTrialProbe?: () => void;
   manualProbed?: boolean;
@@ -248,10 +246,8 @@ function stageElement(over: StageOverrides = {}) {
       onProbe={over.onProbe}
       onProbeCancel={over.onProbeCancel}
       onAddNode={over.onAddNode}
-      onTrialStart={over.onTrialStart}
       onNewNode={over.onNewNode}
       trialFlow={over.trialFlow ?? null}
-      trialBusy={over.trialBusy ?? false}
       onRetryTrial={over.onRetryTrial}
       onSkipTrialProbe={over.onSkipTrialProbe}
       bridge={over.bridge ?? null}
@@ -2675,30 +2671,126 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(screen.getByText("这条配置没有节点了")).toBeTruthy();
   });
 
-  it("试用未开始：组内给说明与「开始试用」，点击回调", () => {
-    const onTrialStart = vi.fn();
+  it("试用未开始且没有节点：流程进行时组内渲染准备行，不再给「开始试用」入口", () => {
     renderStage({
       config: configWith([]),
       trialState: "available",
-      onTrialStart,
+      trialFlow: { phase: "join", failedStep: null, error: null },
     });
     fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
 
     const official = screen.getByRole("group", { name: "Veyl 试用" });
-    expect(within(official).getByText("7 天试用，每人只有一次")).toBeTruthy();
-    fireEvent.click(within(official).getByRole("button", { name: "开始试用" }));
-    expect(onTrialStart).toHaveBeenCalledTimes(1);
-  });
-
-  it("试用未开始且没传回调：只给说明，不渲染按钮", () => {
-    renderStage({ config: configWith([]), trialState: "available" });
-    fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
-
-    const official = screen.getByRole("group", { name: "Veyl 试用" });
-    expect(within(official).getByText("7 天试用，每人只有一次")).toBeTruthy();
+    expect(
+      within(official).getByText("正在准备试用节点"),
+    ).toBeTruthy();
+    expect(within(official).getByText("拉取预置配置")).toBeTruthy();
+    expect(within(official).getByText("加入节点池")).toBeTruthy();
+    expect(within(official).getByText("逐个测速")).toBeTruthy();
     expect(
       within(official).queryByRole("button", { name: "开始试用" }),
     ).toBeNull();
+    expect(
+      within(official).queryByText("7 天试用，每人只有一次"),
+    ).toBeNull();
+  });
+
+  it("只有自有节点、试用未开始且没有流程：不渲染试用组，也不给假准备行", () => {
+    renderStage({
+      config: configWith([OWNED]),
+      trialState: "available",
+    });
+
+    expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
+    expect(screen.queryByText("正在准备试用节点")).toBeNull();
+    expect(screen.queryByText("节点还没准备好")).toBeNull();
+  });
+
+  it("试用未开始、流程已完成且试用行被删光：不渲染空组头", () => {
+    renderStage({
+      config: configWith([OWNED]),
+      trialState: "available",
+      trialFlow: { phase: "done", failedStep: null, error: null },
+    });
+
+    expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
+    expect(screen.queryByText("正在准备试用节点")).toBeNull();
+  });
+
+  it("首连提示：试用未开始且选中试用节点时显示", () => {
+    renderStage({
+      config: configWith([FREE, OWNED]),
+      trialState: "available",
+    });
+
+    expect(screen.getByText("连接后开始 7 天试用。")).toBeTruthy();
+  });
+
+  it("首连提示：没有本地选中时按连接目标判断，nodes[0] 是试用节点就显示", () => {
+    renderStage({
+      config: { ...configWith([FREE, OWNED]), current_node_id: null },
+      trialState: "available",
+    });
+
+    expect(screen.getByText("连接后开始 7 天试用。")).toBeTruthy();
+  });
+
+  it("首连提示：流程已完成但选中自有节点时不显示", () => {
+    renderStage({
+      config: configWith([OWNED]),
+      trialState: "available",
+      trialFlow: { phase: "done", failedStep: null, error: null },
+    });
+
+    expect(screen.queryByText("连接后开始 7 天试用。")).toBeNull();
+  });
+
+  it("首连提示：准备流程进行中且没有连接目标时显示", () => {
+    renderStage({
+      config: null,
+      trialState: "available",
+      trialFlow: { phase: "join", failedStep: null, error: null },
+    });
+
+    expect(screen.getByText("连接后开始 7 天试用。")).toBeTruthy();
+  });
+
+  it("首连提示：准备流程失败且没有连接目标时不显示", () => {
+    renderStage({
+      config: null,
+      trialState: "available",
+      trialFlow: { phase: "failed", failedStep: "fetch", error: null },
+    });
+
+    expect(screen.queryByText("连接后开始 7 天试用。")).toBeNull();
+  });
+
+  it("首连提示：试用进行中、已到期、状态未知时都不显示", () => {
+    const { rerender } = renderStage({
+      config: configWith([FREE, OWNED]),
+      trialState: "active",
+    });
+    expect(screen.queryByText("连接后开始 7 天试用。")).toBeNull();
+
+    rerender(
+      stageElement({ config: configWith([FREE, OWNED]), trialState: "expired" }),
+    );
+    expect(screen.queryByText("连接后开始 7 天试用。")).toBeNull();
+
+    rerender(
+      stageElement({ config: configWith([FREE, OWNED]), trialState: null }),
+    );
+    expect(screen.queryByText("连接后开始 7 天试用。")).toBeNull();
+  });
+
+  it("首连提示：已连接时不显示", () => {
+    renderStage({
+      config: configWith([FREE, OWNED]),
+      trialState: "available",
+      connection: "connected",
+      runtime: runtime({ state: "running" }),
+    });
+
+    expect(screen.queryByText("连接后开始 7 天试用。")).toBeNull();
   });
 
   it("试用进行中但还没有试用行：Veyl 试用组说明节点还没准备好", () => {
@@ -2761,11 +2853,10 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(live.textContent).toBe("当前：逐个测速");
   });
 
-  it("available 准备失败：只留失败行，不再叠「开始试用」或准备文案", () => {
+  it("available 准备失败：只留失败行，不再叠准备行或兜底文案", () => {
     renderStage({
       config: configWith([]),
       trialState: "available",
-      onTrialStart: vi.fn(),
       onRetryTrial: vi.fn(),
       trialFlow: {
         phase: "failed",
@@ -2775,8 +2866,8 @@ describe("混池节点卡：试用 + 自建", () => {
     });
 
     expect(screen.getByText("试用节点没准备好。")).toBeTruthy();
-    expect(screen.queryByText("7 天试用，每人只有一次")).toBeNull();
-    expect(screen.queryByRole("button", { name: "开始试用" })).toBeNull();
+    expect(screen.queryByText("正在准备试用节点")).toBeNull();
+    expect(screen.queryByText("拉取预置配置")).toBeNull();
     expect(screen.queryByText("节点还没准备好")).toBeNull();
   });
 
@@ -2838,19 +2929,18 @@ describe("混池节点卡：试用 + 自建", () => {
     expect(screen.queryByRole("button", { name: "跳过测速" })).toBeNull();
   });
 
-  it("空池（config 为 null）：舞台正常渲染，hero 禁用，试用组仍在", () => {
+  it("空池（config 为 null）且没有流程：舞台正常渲染，hero 禁用，不渲染试用组", () => {
     renderStage({
       config: null,
       trialState: "available",
-      onTrialStart: vi.fn(),
     });
 
     const connect = screen.getByRole("button", {
       name: "连接节点",
     }) as HTMLButtonElement;
     expect(connect.disabled).toBe(true);
-    expect(screen.getByRole("group", { name: "Veyl 试用" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "开始试用" })).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
+    expect(screen.queryByText("正在准备试用节点")).toBeNull();
     expect(screen.queryByRole("group", { name: "我的服务器" })).toBeNull();
     expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   });

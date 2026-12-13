@@ -77,6 +77,28 @@ function profile(over: Partial<DefaultProfileStatus> = {}): DefaultProfileStatus
   };
 }
 
+/** 空池：首启自动准备试用的前置条件。 */
+function poolWith(nodeCount: number) {
+  return {
+    configs: [
+      {
+        config_id: CONFIG_ID,
+        name: DETAIL.name,
+        connect_mode: DETAIL.connect_mode,
+        routing_mode: DETAIL.routing_mode,
+        node_count: nodeCount,
+        listen_port: null,
+        is_active: true,
+        current_node_id: nodeCount > 0 ? OWNED_NODE.node_id : null,
+        created_at: 0,
+        updated_at: 0,
+        last_used_at: null,
+      },
+    ],
+    active_config_id: CONFIG_ID,
+  };
+}
+
 beforeEach(() => {
   Object.defineProperty(bridge, "mode", { value: "tauri", configurable: true });
   Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
@@ -126,28 +148,35 @@ afterEach(() => {
   if (modeDescriptor) Object.defineProperty(bridge, "mode", modeDescriptor);
 });
 
-describe("未开始试用：节点卡的「开始试用」接线", () => {
-  it("点「开始试用」：刷新种子、attach seed 节点并进入试用流程", async () => {
+describe("未开始试用：空池首启自动准备", () => {
+  it("空池首启：自动刷新种子、attach seed 节点并进入试用流程", async () => {
+    vi.spyOn(bridge, "configList").mockResolvedValue(poolWith(0));
+    vi.spyOn(bridge, "configDetail").mockResolvedValue({
+      ...DETAIL,
+      node_count: 0,
+      current_node_id: null,
+      nodes: [],
+    });
+
     render(<App />);
     await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
-
-    // 试用归「我的服务器」tab：开始试用入口在 Veyl 试用组里。
-    fireEvent.click(await screen.findByRole("tab", { name: /我的服务器/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "开始试用" }));
 
     await waitFor(() =>
       expect(bridge.defaultProfileRefresh).toHaveBeenCalledTimes(1),
     );
     expect(bridge.nodeAttach).toHaveBeenCalledWith({ source: "seed" });
     // 准备行内联在试用组里：舞台不消失，只多一行进度。
+    fireEvent.click(await screen.findByRole("tab", { name: /我的服务器/ }));
     expect(await screen.findByText("正在准备试用节点")).toBeTruthy();
   }, 15_000);
 
   it("测速只测试用节点：自有节点不参与，摘要与预选都按 seed 算", async () => {
-    let nodes: ConfigDetail["nodes"] = [OWNED_NODE];
+    let nodes: ConfigDetail["nodes"] = [];
+    vi.spyOn(bridge, "configList").mockResolvedValue(poolWith(0));
     vi.spyOn(bridge, "configDetail").mockImplementation(async () => ({
       ...DETAIL,
       node_count: nodes.length,
+      current_node_id: nodes[0]?.node_id ?? null,
       nodes,
     }));
     vi.spyOn(bridge, "nodeAttach").mockImplementation(async () => {
@@ -175,9 +204,6 @@ describe("未开始试用：节点卡的「开始试用」接线", () => {
 
     render(<App />);
     await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
-
-    fireEvent.click(await screen.findByRole("tab", { name: /我的服务器/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "开始试用" }));
 
     await waitFor(() => expect(probe).toHaveBeenCalledTimes(2), {
       timeout: 5000,
