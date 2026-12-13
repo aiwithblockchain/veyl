@@ -2108,6 +2108,36 @@ async fn helper_admin_allowed() -> bool {
     }
 }
 
+/// 代理连接前的 helper 可用性自愈：与 TUN 连接同一套注册自愈。
+///
+/// 覆盖安装或手动 `launchctl bootout` 之后，BTM 记录仍在（`sfltool dumpbtm`
+/// 显示 Enabled/allowed），但 launchd 里已经没有 job——只 `prepare` 不探测会
+/// 一直连不上。`ensure_available` 内部先 `ensure_registered`，XPC 探测不可达
+/// 时再 `repair_registration` 修一次。
+#[cfg(target_os = "macos")]
+async fn ensure_helper_available_for_proxy(
+    backend: Arc<dyn crate::tun::backend::TunBackend>,
+) -> anyhow::Result<()> {
+    match tokio::task::spawn_blocking(move || backend.ensure_available()).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => {
+            // 保留 tun_denied / helper_missing / 安装失败各自的 reason，不压成
+            // proxy_helper_update_required；界面已有 isHelperPermissionReason
+            // （"tun_denied"）的打开引导处理。
+            let details = tun_error_details(&error);
+            Err(svc_error_with_details(
+                "PRECONDITION_FAILED",
+                error.message,
+                details,
+            ))
+        }
+        Err(error) => Err(svc_error(
+            "INTERNAL",
+            format!("检查后台组件可用性失败：{error}"),
+        )),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn proxy_helper_update_error() -> anyhow::Error {
     svc_error_with_details(
@@ -10167,10 +10197,9 @@ impl WiredServices {
                 json!({ "reason": "proxy_admin_required" }),
             ));
         }
-        // 与 TUN 连接同一套安装路径：先注册，再让用户主动换新（可弹一次授权）。
-        if let Err(error) = self.tun_helper_prepare().await {
-            log::warn!("代理路径准备后台组件失败，继续尝试升级：{error}");
-        }
+        // 与 TUN 连接同一套注册自愈：覆盖安装/手动 bootout 后 BTM 仍显示
+        // Enabled，但 job 已丢，先探测再修一次。
+        ensure_helper_available_for_proxy(self.tun.backend()).await?;
         match self.tun_helper_restart().await {
             Ok(value) if value.get("ok").and_then(Value::as_bool) == Some(true) => Ok(()),
             Ok(_) => {
@@ -21636,5 +21665,86 @@ mod proxy_helper_route_tests {
                 crate::proxy::ProxyRoute::Direct => panic!("应当记住 helper 路径"),
             }
         }
+    }
+
+    /// 只回答 `ensure_available` 的假后端：代理连接前的注册自愈接线。
+    #[cfg(target_os = "macos")]
+    struct EnsureBackend {
+        outcome: std::sync::Mutex<Option<Result<crate::tun::privilege::HelperStatus, TunError>>>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl crate::tun::backend::TunBackend for EnsureBackend {
+        fn availability(&self) -> Result<crate::tun::privilege::HelperStatus, TunError> {
+            Ok(crate::tun::privilege::HelperStatus::Enabled)
+        }
+
+        fn ensure_available(&self) -> Result<crate::tun::privilege::HelperStatus, TunError> {
+            self.outcome
+                .lock()
+                .unwrap()
+                .take()
+                .expect("ensure_available 只调一次")
+        }
+
+        fn start(&self, _config: &str) -> Result<crate::tun::backend::StartReply, TunError> {
+            unreachable!("这个用例不起进程")
+        }
+
+        fn stop(&self) -> Result<(), TunError> {
+            Ok(())
+        }
+
+        fn status(&self) -> Result<crate::tun::backend::TunSnapshot, TunError> {
+            Ok(crate::tun::backend::TunSnapshot {
+                running: false,
+                pid: None,
+                clash_api: None,
+                since: None,
+                last_error: None,
+                dns_hijack: Default::default(),
+                helper_build: None,
+                helper_version: None,
+                helper_pid: None,
+            })
+        }
+
+        fn restart(&self) -> Result<(), TunError> {
+            Ok(())
+        }
+    }
+
+    /// 代理连接前的自愈必须保留后端的原始 reason：未批准要报 `tun_denied`
+    /// （界面有现成的打开引导），不能压成 `proxy_helper_update_required`。
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn proxy_backend_self_heal_keeps_the_backend_reason() {
+        let backend = Arc::new(EnsureBackend {
+            outcome: std::sync::Mutex::new(Some(Err(TunError::new(
+                TunErrorCode::TunDenied,
+                "用户拒绝了后台组件授权",
+            )))),
+        });
+        let error = ensure_helper_available_for_proxy(backend)
+            .await
+            .expect_err("拒绝必须报错");
+        let service = error
+            .downcast_ref::<ServiceError>()
+            .expect("必须是服务层错误");
+        assert_eq!(service.code, "PRECONDITION_FAILED");
+        assert_eq!(service.message, "用户拒绝了后台组件授权");
+        assert_eq!(error_reason(&error), Some("tun_denied"));
+    }
+
+    /// 后端可用时直接放行，继续走 restart。
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn proxy_backend_self_heal_passes_when_available() {
+        let backend = Arc::new(EnsureBackend {
+            outcome: std::sync::Mutex::new(Some(Ok(crate::tun::privilege::HelperStatus::Enabled))),
+        });
+        ensure_helper_available_for_proxy(backend)
+            .await
+            .expect("可用时不应报错");
     }
 }

@@ -1125,7 +1125,7 @@ type NetRepairData = {
 
 权限：`Execute`。无确认点（见 §2.1.1）。
 
-错误：`PRECONDITION_FAILED`（`details.reason = "no_rollback_snapshot"` / `"proxy_apply_failed"`）、`INVALID_ARGUMENT`（`port_not_owned` / `port_required`）、`UNSUPPORTED`、`INTERNAL`。
+错误：`PRECONDITION_FAILED`（`details.reason = "no_rollback_snapshot"` / `"proxy_apply_failed"`；准备系统代理执行路径失败时另可为 `proxy_helper_update_required` / `proxy_helper_probe_failed` / `proxy_admin_required`，或注册自愈后仍不可用的 `tun_denied` / `helper_missing`）、`INVALID_ARGUMENT`（`port_not_owned` / `port_required`）、`UNSUPPORTED`、`INTERNAL`。
 
 ---
 
@@ -2470,6 +2470,7 @@ type LlmProvidersData = {
 |---|---|---|---|
 | 1 | 版本升到 `3.64.0`；§4.11 `VpnConnect` 在 `system_proxy` 模式设置系统代理失败时返回 `PRECONDITION_FAILED / proxy_apply_failed`（原为无 `reason` 的 `INTERNAL`），回滚行为不变（撤代理、停运行时，`connect_changed = "restored"`）。工具面仍为 34 个；界面文案见 `commands.md` §1.6 / §7.1 | 错误原因新增 | 2026-12-10 客户机定位：macOS 界面只显示「启动失败」，无法远程判断是哪一步 |
 | 2 | 同一批补齐两条同类失败：`rules_not_ready`（规则数据未就绪，2.119.0 起界面有映射）与 `node_credentials_missing`（节点在本机没有凭据，原 `PRECONDITION_FAILED` 无 `reason`）。两者都在停旧连接**之后**才检查：没有旧连接时 `connect_changed = "none"`，停过旧连接时为 `restored` | 错误原因新增 | 同上 |
+| 3 | 文档更正（不升版本，2026-12-13）：§4.19 `NetRepair` 的错误枚举补上准备系统代理执行路径失败时的 `proxy_helper_update_required` / `proxy_helper_probe_failed` / `proxy_admin_required`，以及注册自愈后仍不可用的 `tun_denied` / `helper_missing`；命令形状与错误码不变 | 文档更正 | 代理路径接入后台助手注册自愈，见 `commands.md` §7.1 / §7.4 |
 
 ### 3.63.0（未发布，2026-12-05：`NodeProbe` 描述纠偏）
 

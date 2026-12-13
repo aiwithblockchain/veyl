@@ -1238,7 +1238,7 @@ type IssueIgnoreData = { issue_id: string; state: IssueState };
 | 当前账户不能授权（2.120.0 配套） | `PRECONDITION_FAILED`，`details.reason = "proxy_admin_required"`：安装 / 升级组件前判定当前账户不是管理员或无法提权（查不出来时放行，由授权流程给结论）。界面引导换管理员账户后重试，**不是**系统设置里的开关问题，也不带 `details.admin`；开发构建的直连回退不覆盖这一类 |
 | `last_used_at` | 成功后刷新为该配置的当前毫秒时间 |
 
-**代理执行路径失败（2.120.0 配套）**：`proxy_helper_update_required` / `proxy_helper_probe_failed` / `proxy_admin_required` 都发生在**连接路径**：停旧连接、拉起新运行时之后才准备系统代理执行路径，失败时刚拉起的运行时已按回滚流程收掉。停过旧连接时 `details.connect_changed = "restored"`（带 `old_connection_stopped = true`），没有旧连接时为 `"none"`，与 `rules_not_ready` 同口径。**例外**：`net_repair` 的 `set_proxy` 也走同一条执行路径准备，可返回同样三条；它没有 `connect_changed`、也不回滚既有运行时（§7.4）。
+**代理执行路径失败（2.120.0 配套）**：`proxy_helper_update_required` / `proxy_helper_probe_failed` / `proxy_admin_required` 都发生在**连接路径**：停旧连接、拉起新运行时之后才准备系统代理执行路径，失败时刚拉起的运行时已按回滚流程收掉。停过旧连接时 `details.connect_changed = "restored"`（带 `old_connection_stopped = true`），没有旧连接时为 `"none"`，与 `rules_not_ready` 同口径。**例外**：`net_repair` 的 `set_proxy` 也走同一条执行路径准备，可返回同样三条；它没有 `connect_changed`、也不回滚既有运行时（§7.4）。准备执行路径前先做与 TUN 连接相同的后台助手可用性检查：未批准（RequiresApproval）直接返回 `PRECONDITION_FAILED`，`details.reason = tun_denied`；注册表仍显示 Enabled 但 launchd job 已丢（覆盖安装或手动 `launchctl bootout`）时探测 XPC（上限约 3 秒，仍在运行期操作锁内、不取 `write_gate`），必要时注销并重新注册；检查或自愈后仍不可用：仍待批准（含自动注销重注册后系统要求重新批准）返回 `details.reason = tun_denied`；未装 / 安装失败 / 不可用返回 `helper_missing`。两者均在 §1.6 表内，不归入上面三条 `proxy_*`。
 
 **2.0 删掉了「没有 active 就用默认配置包」的第二级回退。**
 
@@ -1403,7 +1403,7 @@ type NetRepairResult = {
 | `set_proxy` | 把系统代理指向 Veyl 自己的 mixed 端口，`port` 必填且必须等于当前运行时的端口 | ❌ 留给模型 |
 | `clear_proxy` | 撤代理并恢复备份，不停运行时 | ❌ 留给模型 |
 
-**`set_proxy` 的端口与失败口径（2.120.0 配套）**：`port` 缺失 → `INVALID_ARGUMENT`（`message` 含 `reason=port_required`）；端口不属于当前运行时（与 `mixed_port` 不符，或运行时不在 `running` / `degraded`）→ `INVALID_ARGUMENT`（`reason=port_not_owned`，`message` 里给，不是 `details.reason`）。准备执行路径失败原样返回 `proxy_helper_update_required` / `proxy_helper_probe_failed` / `proxy_admin_required`——与 §7.1 连接路径是同一组 reason，但这里没有 `connect_changed`、也不回滚；写失败返回 `PRECONDITION_FAILED / proxy_apply_failed`（可带 `details.admin`）。**`set_proxy` 不回滚、不停止既有运行时**——回滚只在连接路径对刚拉起的那份实例做；它也不负责把未连接的运行时连起来。
+**`set_proxy` 的端口与失败口径（2.120.0 配套）**：`port` 缺失 → `INVALID_ARGUMENT`（`message` 含 `reason=port_required`）；端口不属于当前运行时（与 `mixed_port` 不符，或运行时不在 `running` / `degraded`）→ `INVALID_ARGUMENT`（`reason=port_not_owned`，`message` 里给，不是 `details.reason`）。准备执行路径失败原样返回 `proxy_helper_update_required` / `proxy_helper_probe_failed` / `proxy_admin_required`——与 §7.1 连接路径是同一组 reason，但这里没有 `connect_changed`、也不回滚。准备执行路径前同样先做 §7.1 的后台助手可用性检查：未批准返回 `PRECONDITION_FAILED` + `details.reason = tun_denied`；注册损坏则探测 XPC、必要时注销重注册；仍待批准（含重新注册后需重新批准）返回 `tun_denied`，其余不可用返回 `helper_missing`。这些 reason 不只限于上面三条 `proxy_*`。写失败返回 `PRECONDITION_FAILED / proxy_apply_failed`（可带 `details.admin`）。**`set_proxy` 不回滚、不停止既有运行时**——回滚只在连接路径对刚拉起的那份实例做；它也不负责把未连接的运行时连起来。
 
 **UI 实际调用**：只有 `restore_direct`（`App.tsx:941`）。`flush_dns` 没有正式界面入口，只能由 AI 工具 `NetRepair` 调用；本轮不补设置页入口，`settings-ia.md` §3.3 P17 已记录理由（与「重置网络」重叠，用户无法判断何时该用）。
 
@@ -3741,6 +3741,12 @@ type RulesStatus = {
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
 | 1 | Rust 的 `STATIC_CONTROLS` 补 `("client", "client.probe")`、删死项 `("servers", "servers.connect")` / `("servers", "servers.rebuild")`；文档 / 前端 / Rust 三处登记表均为 17 项。原因：前端真实上报 `client.probe` 时 Rust 会静默剔除该控件，并连带 `last_action` 在该屏变 `null`。命令形状与 §9.1.1 规则不变，本文件版本不升 | 实现拉齐 | Mira 4c 评审：三处登记表不得各写一份（§9.1.1），Rust 表既有偏差 |
+
+### 2.121.0 配套补记（不升版本，2026-12-13：代理路径接入后台助手注册自愈）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 连接与 `net_repair.set_proxy` 在准备系统代理执行路径前，先走与 TUN 连接相同的注册自愈：BTM 仍显示 Enabled 但 launchd job 已丢（覆盖安装、手动 `launchctl bootout`）时探测 XPC，必要时注销并重新注册；可用性检查或自愈后仍不可用返回 `PRECONDITION_FAILED` + `details.reason = tun_denied` / `helper_missing`（均在 §1.6 表内，不是新 reason）。XPC 探测上限约 3 秒，仍在运行期操作锁内、不取 `write_gate`；§7.1 / §7.4 与 tools.md §4.19 同步 | 语义补充 | 2026-12-13 真机：重置数据时 bootout 后纯 Proxy 连接卡在 `helper_missing`，只有切一次 Tun 才能恢复 |
 
 ### 2.120.0（未发布，2026-12-10：运行时目录被占用给独立 reason）
 
