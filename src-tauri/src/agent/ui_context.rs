@@ -21,19 +21,18 @@ pub const SCREENS: [&str; 6] = [
 ];
 
 /// 静态登记表（与 `commands.md` §9.1.1 同源）：`(screen, control id)`。
-pub const STATIC_CONTROLS: [(&str, &str); 18] = [
+pub const STATIC_CONTROLS: [(&str, &str); 17] = [
     ("onboarding", "onboarding.connect"),
     ("onboarding", "onboarding.other_provider"),
     ("onboarding", "onboarding.get_key"),
     ("client", "client.primary"),
     ("client", "client.node_pick"),
     ("client", "client.ask_ai"),
+    ("client", "client.probe"),
     ("new_node", "new_node.region"),
     ("new_node", "new_node.plan"),
     ("new_node", "new_node.create"),
     ("servers", "servers.item"),
-    ("servers", "servers.connect"),
-    ("servers", "servers.rebuild"),
     ("servers", "servers.destroy"),
     ("servers", "servers.ai_locate"),
     ("trial_expired", "trial_expired.new_node"),
@@ -392,6 +391,40 @@ mod tests {
                 value: None
             })
         );
+    }
+
+    #[test]
+    fn client_probe_is_kept_on_the_client_screen() {
+        let parsed = context(json!({
+            "screen": "client",
+            "controls": [
+                { "id": "client.probe", "label": "测速", "kind": "button" }
+            ],
+            "last_action": { "id": "client.probe" }
+        }));
+        assert_eq!(parsed.controls.len(), 1);
+        assert_eq!(parsed.controls[0].id, "client.probe");
+        assert_eq!(
+            parsed.last_action,
+            Some(UiAction {
+                id: "client.probe".into(),
+                value: None
+            })
+        );
+    }
+
+    #[test]
+    fn removed_servers_controls_are_dropped_on_the_servers_screen() {
+        let parsed = context(json!({
+            "screen": "servers",
+            "controls": [
+                { "id": "servers.item", "label": "服务器", "kind": "row" },
+                { "id": "servers.connect", "label": "连接", "kind": "button" },
+                { "id": "servers.rebuild", "label": "重建", "kind": "button" }
+            ]
+        }));
+        assert_eq!(parsed.controls.len(), 1);
+        assert_eq!(parsed.controls[0].id, "servers.item");
     }
 
     #[test]

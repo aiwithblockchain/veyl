@@ -3734,7 +3734,13 @@ type RulesStatus = {
 
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
-| 1 | 本文件版本升到 `2.121.0`；§9.1.1 的 `UiContext.screen` 与静态登记表删除 `no_nodes`。空池改为连接舞台内的准备行 / 到期卡，`no_nodes` 屏不再由 UI 上报；同时删除 `no_nodes.trial` / `no_nodes.new_node` 两个静态控件，控件数量 19 → 17（文档 / 前端登记表口径；Rust 表既有偏差另批拉齐），屏幕数 7 → 6。**未知 screen 仍整条拒绝**（`INVALID_ARGUMENT / invalid_context`）。错误原因 `PRECONDITION_FAILED / no_nodes` 是另一回事，不受影响 | 删除不可达界面 | 试用改版后连接舞台常驻，`uiScreen` 已不会产生 `no_nodes`；`controls.trial` 是已删手动入口的最后一份文案 |
+| 1 | 本文件版本升到 `2.121.0`；§9.1.1 的 `UiContext.screen` 与静态登记表删除 `no_nodes`。空池改为连接舞台内的准备行 / 到期卡，`no_nodes` 屏不再由 UI 上报；同时删除 `no_nodes.trial` / `no_nodes.new_node` 两个静态控件，控件数量 19 → 17（文档 / 前端 / Rust 三处登记表已一致），屏幕数 7 → 6。**未知 screen 仍整条拒绝**（`INVALID_ARGUMENT / invalid_context`）。错误原因 `PRECONDITION_FAILED / no_nodes` 是另一回事，不受影响 | 删除不可达界面 | 试用改版后连接舞台常驻，`uiScreen` 已不会产生 `no_nodes`；`controls.trial` 是已删手动入口的最后一份文案 |
+
+### 2.121.0 配套补记（不升版本，2026-12-13：登记表三处拉齐）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | Rust 的 `STATIC_CONTROLS` 补 `("client", "client.probe")`、删死项 `("servers", "servers.connect")` / `("servers", "servers.rebuild")`；文档 / 前端 / Rust 三处登记表均为 17 项。原因：前端真实上报 `client.probe` 时 Rust 会静默剔除该控件，并连带 `last_action` 在该屏变 `null`。命令形状与 §9.1.1 规则不变，本文件版本不升 | 实现拉齐 | Mira 4c 评审：三处登记表不得各写一份（§9.1.1），Rust 表既有偏差 |
 
 ### 2.120.0（未发布，2026-12-10：运行时目录被占用给独立 reason）
 
