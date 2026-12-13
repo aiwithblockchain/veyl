@@ -361,7 +361,7 @@ describe("destination 与我的服务器", () => {
     );
   });
 
-  it("非激活配置有节点也不进舞台：空池照样渲染空舞台", async () => {
+  it("非激活配置有节点也不进舞台：空池照样渲染舞台与到期卡", async () => {
     prepare([]);
     vi.mocked(bridge.configList).mockResolvedValue({
       configs: [
@@ -397,12 +397,12 @@ describe("destination 与我的服务器", () => {
 
     render(<App />);
 
-    // 舞台常驻：非激活配置的节点不参与，这一屏没有节点行。
+    // 舞台常驻：非激活配置的节点不参与，这一屏没有节点行，空池统一落到期卡。
     expect(
       await screen.findByRole("button", { name: "连接节点" }),
     ).toBeTruthy();
     expect(screen.queryAllByRole("option")).toHaveLength(0);
-    expect(screen.getByText("这条配置没有节点了")).toBeTruthy();
+    expect(screen.getByText("试用已到期")).toBeTruthy();
   });
 });
 
@@ -922,7 +922,7 @@ describe("停机删除的墓碑与空态", () => {
     created_at: 0,
   });
 
-  it("删掉最后一台墓碑：服务器页回「还没有服务器」，连接页写「这条配置没有节点了」", async () => {
+  it("删掉最后一台墓碑：服务器页回「还没有服务器」，连接页落到期卡", async () => {
     const tombstone: MyServer = {
       ...SERVER,
       state: "destroyed",
@@ -972,9 +972,10 @@ describe("停机删除的墓碑与空态", () => {
     // 服务器页：回到页面级空态。
     expect(await screen.findByText("还没有服务器")).toBeTruthy();
 
-    // 连接页：这一条配置没有节点了。
+    // 连接页：空池统一落到期卡，不再写「这条配置没有节点了」。
     navConnect();
-    expect(await screen.findByText("这条配置没有节点了")).toBeTruthy();
+    expect(await screen.findByText("试用已到期")).toBeTruthy();
+    expect(screen.queryByText("这条配置没有节点了")).toBeNull();
   }, 15_000);
 
   it("根本没有配置：舞台照常渲染，不写「这条配置没有节点了」", async () => {

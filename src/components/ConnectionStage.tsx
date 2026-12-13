@@ -902,6 +902,14 @@ export function ConnectionStage({
     return result;
   }, [config?.nodes, pendingServerNodes]);
   const trialEnded = trialPhase(trialState, trialExpiresAt, now).kind === "ended";
+  /** 空池：没有节点行、没有待接入行；config 为 null 也算。 */
+  const poolEmpty = nodes.length === 0 && pendingEntries.length === 0;
+  /** 空池也可能是自动准备进行中（含失败待重试、flow 尚未建立的一拍）：这种时候给准备行，其它空池一律落到期卡。 */
+  const trialFlowInPool =
+    trialState === "available" &&
+    poolEmpty &&
+    (trialFlow === null || trialFlow.phase !== "done");
+  const showExpiryCard = trialEnded || (poolEmpty && !trialFlowInPool);
 
   /** 试用组标题右侧：与「我的服务器」空态共用同一条取整规则；已过期与无时间分开说。 */
   const trialHint = trialGroupHint(trialState, trialExpiresAt, now);
@@ -917,12 +925,12 @@ export function ConnectionStage({
               : trialHint,
         });
 
-  /** 试用组：有行、流程未完成或试用已启动时才出现；available 未开始又没有行时不渲染空组头。 */
+  /** 试用组：有行、流程未完成，或 available 空池等待自动准备的一拍才出现；空池兜底统一由到期卡承担。 */
   const trialGroupVisible =
-    !trialEnded &&
+    !showExpiryCard &&
     (seedEntries.length > 0 ||
       (trialFlow !== null && trialFlow.phase !== "done") ||
-      trialState === "active");
+      (trialFlow === null && trialState === "available" && poolEmpty));
 
   /** 试用准备行：步骤流内联在试用组里，不再占整屏。 */
   const trialStepKey:
@@ -937,11 +945,11 @@ export function ConnectionStage({
         : trialFlow?.phase === "probe"
           ? "trial.step.probe"
           : null;
-  /** 准备中：只在流程进行时占位；available 没流程（首启自动准备前的一拍）不渲染假进度。 */
+  /** 准备中：流程进行时占位；available + 空池但 flow 尚未建立的一拍也占位，避免闪到期卡。 */
   const trialPreparingVisible =
-    trialFlow !== null &&
-    trialFlow.phase !== "done" &&
-    trialFlow.phase !== "failed";
+    trialFlow !== null
+      ? trialFlow.phase !== "done" && trialFlow.phase !== "failed"
+      : trialState === "available" && poolEmpty;
   const trialPreparingRow = trialPreparingVisible ? (
     <div className="stage-trial-progress">
         <span className="stage-step__dots" aria-hidden="true">
@@ -1292,6 +1300,7 @@ export function ConnectionStage({
         ? t("console.community.metaStale", { ago: communityUpdated })
         : communityUpdated;
   const noMatches =
+    !showExpiryCard &&
     normalizedQuery !== "" &&
     // 免费标签只剩公开组：命中的行被「只显示可用」藏起来时，别留一片空白。
     (activeSource === "free"
@@ -2486,8 +2495,8 @@ export function ConnectionStage({
                   ) : null}
 
                   {/* Veyl 试用：与自有服务器同栏、单独成组，组头吸顶；不计入 tab 计数。
-                      到期（含 Host 还没清池）整组换成到期卡，不列已失效的行。 */}
-                  {trialEnded ? (
+                      空池兜底与到期（含 Host 还没清池）统一换成到期卡，不列已失效的行。 */}
+                  {showExpiryCard ? (
                     <div
                       className="stage-trial-card"
                       role="group"
@@ -2785,7 +2794,8 @@ export function ConnectionStage({
             nodes.length === 0 &&
             pendingEntries.length === 0 &&
             activeSource !== "free" &&
-            !trialEnded ? (
+            !showExpiryCard &&
+            !trialFlowInPool ? (
               <p className="stage-note stage-card__empty">{t("console.empty")}</p>
             ) : null}
 
