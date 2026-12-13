@@ -25,6 +25,10 @@ const RUNNING_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const RUNNING_RECHECK_INTERVAL: Duration = Duration::from_millis(20);
 
+/// 探测失败的日志节流：没有特权助手时，多个调用方按秒级轮询，失败会刷屏。
+/// 首次失败立即打一条，之后每 30 秒最多一条；`probe_once` 的两个错误分支共用。
+const PROBE_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Started {
     pub pid: u32,
@@ -175,6 +179,8 @@ pub struct TunSession {
     /// 首次探测的串行化锁：并发的 `status()` 不能一个在问后端、另一个在
     /// 它回来之前就报「没在跑」（见 `probe_once`）。
     probe_lock: Mutex<()>,
+    /// 上一次「探测失败」日志的时刻。只影响日志节流，不影响探测语义。
+    probe_failure_logged: Mutex<Option<Instant>>,
     /// 是否发起过 start。**只在 stop 成功后清除**。
     ///
     /// 与 pid 分开记：start 超时后本地没有 pid，但 helper 里可能已经有
@@ -245,6 +251,14 @@ fn cancelled_connection_error() -> TunError {
     TunError::new(TunErrorCode::Cancelled, "这次连接已被新的操作取消")
 }
 
+/// 这次探测失败要不要打日志：首次或距上次日志已满 `PROBE_FAILURE_LOG_INTERVAL`。
+fn should_log_probe_failure(last: Option<Instant>, now: Instant) -> bool {
+    match last {
+        None => true,
+        Some(last) => now.saturating_duration_since(last) >= PROBE_FAILURE_LOG_INTERVAL,
+    }
+}
+
 impl TunSession {
     /// 沿用既有构造入口：配置里只给注册器，后端在这里按平台装配。
     ///
@@ -288,6 +302,7 @@ impl TunSession {
             last_check: Mutex::new(None),
             probed: AtomicBool::new(false),
             probe_lock: Mutex::new(()),
+            probe_failure_logged: Mutex::new(None),
             start_attempted: AtomicBool::new(false),
             launching: Mutex::new(None),
             stop_in_flight: Mutex::new(false),
@@ -1039,10 +1054,19 @@ impl TunSession {
                 // precondition_failed（隧道即将被拆）：这里**绝不能**拿上一份
                 // 快照 adopt，否则界面会把一条正在被拆的隧道当成已连接，
                 // 几秒后再跳回未连接（2026-11-25 真机现象）。
-                if helper_is_shutting_down(&error) {
-                    log::debug!("helper 报告租约已断开、隧道即将停止，暂不接手：{error}");
-                } else {
-                    log::debug!("探测 TUN 状态失败，暂不接手（下次再试）：{error}");
+                // 没有特权助手、多个调用方按秒级轮询时这里会刷屏：只在首次
+                // 失败或距上次日志满 30 秒时打一条，两个分支共用同一节流。
+                let now = Instant::now();
+                {
+                    let mut last = self.probe_failure_logged.lock().unwrap();
+                    if should_log_probe_failure(*last, now) {
+                        *last = Some(now);
+                        if helper_is_shutting_down(&error) {
+                            log::debug!("helper 报告租约已断开、隧道即将停止，暂不接手：{error}");
+                        } else {
+                            log::debug!("探测 TUN 状态失败，暂不接手（下次再试）：{error}");
+                        }
+                    }
                 }
                 self.probed.store(false, Ordering::SeqCst);
                 TunState::Stopped
@@ -1327,6 +1351,20 @@ mod tests {
         session.stop().unwrap();
         assert_eq!(backend.stops.load(Ordering::SeqCst), 2);
         assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn probe_failure_logging_is_throttled() {
+        let now = Instant::now();
+        assert!(should_log_probe_failure(None, now));
+        assert!(!should_log_probe_failure(
+            Some(now),
+            now + PROBE_FAILURE_LOG_INTERVAL - Duration::from_millis(1)
+        ));
+        assert!(should_log_probe_failure(
+            Some(now),
+            now + PROBE_FAILURE_LOG_INTERVAL
+        ));
     }
 
     /// 首次 status() 的并发探测：慢 IPC 期间输的那个不能报 Stopped。
