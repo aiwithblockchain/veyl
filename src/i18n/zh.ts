@@ -522,7 +522,6 @@ export const zh = {
   "trial.flow.retry": "重试",
   "trial.flow.skipProbe": "跳过测速",
   "trial.failed.title": "试用节点没准备好。",
-  "trial.addOwnNode": "已有自己的节点？手动添加",
   "trial.error.fetch": "没拉到预置配置，再试一次。",
   "trial.error.fetchWith": "没拉到预置配置。{message}",
   "trial.error.join": "没能加入试用节点，再试一次。",

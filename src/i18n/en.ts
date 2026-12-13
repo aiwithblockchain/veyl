@@ -540,7 +540,6 @@ export const en: Record<MessageKey, string> = {
   "trial.flow.retry": "Retry",
   "trial.flow.skipProbe": "Skip testing",
   "trial.failed.title": "The trial nodes weren't ready.",
-  "trial.addOwnNode": "Have your own node? Add it manually",
   "trial.error.fetch": "Couldn't fetch the built-in configuration. Try again.",
   "trial.error.fetchWith": "Couldn't fetch the built-in configuration. {message}",
   "trial.error.join": "Couldn't add the trial nodes. Try again.",

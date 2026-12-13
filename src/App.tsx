@@ -2945,7 +2945,7 @@ export default function App() {
     setTrialBusy(false);
   };
 
-  // 先试用免费节点：拉取预置配置 → 建唯一配置（seed 节点、Tun、智能分流）→ 逐个测速。
+  // 自动准备试用节点：拉取预置配置 → 建唯一配置（seed 节点、Tun、智能分流）→ 逐个测速。
   // clearNotice=false：首启自动准备不改写已有提示（如网络恢复播报）。
   const handleUseFreeNodes = async (clearNotice = true) => {
     // 后台准备试用：首启空池自动触发，失败后由重试按钮再进来；测速只做预选，不自动连接。
@@ -3259,7 +3259,7 @@ export default function App() {
     );
   }
 
-  // 配置与试用状态都读回来后再渲染，避免首屏闪一下「从哪里开始？」。
+  // 配置与试用状态都读回来后再渲染，避免首屏闪一下准备行或空舞台。
   if (!stageReady) {
     return <div className="app-boot" aria-hidden />;
   }
