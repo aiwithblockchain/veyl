@@ -881,6 +881,42 @@ describe("三区外壳与连接舞台", () => {
     expect(screen.queryByRole("button", { name: "让 AI 帮我选" })).toBeNull();
   }, 15_000);
 
+  it("试用组引导行点新建节点：回到 client 屏后上报 client.trial_new_node", async () => {
+    signInForWizard();
+    await renderApp();
+    const send = vi.spyOn(bridge, "sendMessage").mockResolvedValue({
+      requestId: "req_new_node",
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: /新建节点\s*服务器归你所有/ }),
+    );
+    await screen.findByRole("heading", { name: "新建节点" });
+
+    // 回到连接屏再发消息：last_action 只在 client 屏保留。
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    const nav = await screen.findByRole("navigation", { name: "切换主区" });
+    fireEvent.click(within(nav).getByRole("button", { name: "连接" }));
+    await screen.findByRole("button", { name: "连接节点" });
+
+    fireEvent.click(screen.getByRole("button", { name: "展开助手" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "连上了，但网页打不开" }),
+    );
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const context = (
+      send.mock.calls[0][2] as {
+        context: {
+          controls: Array<{ id: string }>;
+          last_action: { id: string } | null;
+        };
+      }
+    ).context;
+    expect(
+      context.controls.some((item) => item.id === "client.trial_new_node"),
+    ).toBe(true);
+    expect(context.last_action).toEqual({ id: "client.trial_new_node" });
+  }, 15_000);
+
   it("到期卡也能进入新建节点舞台", async () => {
     signInForWizard();
     localStorage.setItem("veyl.mock.trial", "expired");

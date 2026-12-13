@@ -496,6 +496,8 @@ export default function App() {
   );
   /** 舞台的测速入口当前是否可点：不可点时从 context 里剔除。 */
   const probeControlHiddenRef = useRef(false);
+  /** 试用「新建节点」入口当前是否在场：有自有服务器时入口隐藏，从 context 里剔除。 */
+  const trialNewNodeHiddenRef = useRef(false);
   /** 免费节点试用状态；过期后只留「新建节点」。 */
   const [trial, setTrial] = useState<TrialStatusData | null>(null);
   const [trialLoaded, setTrialLoaded] = useState(false);
@@ -1699,12 +1701,16 @@ export default function App() {
     );
 
     try {
+      const omittedControls = [
+        ...(probeControlHiddenRef.current ? ["client.probe"] : []),
+        ...(trialNewNodeHiddenRef.current ? ["client.trial_new_node"] : []),
+      ];
       const context = buildUiContext({
         screen: uiScreen,
         labels: uiLabels,
         actionControls,
         lastAction: options.lastAction ?? lastActionRef.current,
-        omitControls: probeControlHiddenRef.current ? ["client.probe"] : undefined,
+        omitControls: omittedControls.length > 0 ? omittedControls : undefined,
       });
       // 上报一次就消费掉：下一条消息不重复说「用户刚刚点了」。
       lastActionRef.current = null;
@@ -3576,7 +3582,12 @@ export default function App() {
           onRetryTrial={handleRetryTrial}
           onSkipTrialProbe={handleSkipTrialProbe}
           onNewNode={() => {
-            lastActionRef.current = { id: "trial_expired.new_node" };
+            lastActionRef.current = {
+              id:
+                uiScreen === "trial_expired"
+                  ? "trial_expired.new_node"
+                  : "client.trial_new_node",
+            };
             openNewNode("trial_expired");
           }}
           hasOwnServers={myServers.servers.length > 0}
@@ -3588,6 +3599,9 @@ export default function App() {
           }
           onProbeAvailabilityChange={(available) => {
             probeControlHiddenRef.current = !available;
+          }}
+          onTrialNewNodeAvailabilityChange={(available) => {
+            trialNewNodeHiddenRef.current = !available;
           }}
           routingMode={activeRoutingMode}
           onSetConnectMode={handleSetConnectMode}

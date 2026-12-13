@@ -190,6 +190,7 @@ interface StageOverrides {
   onSkipTrialProbe?: () => void;
   manualProbed?: boolean;
   onProbeAvailabilityChange?: (available: boolean) => void;
+  onTrialNewNodeAvailabilityChange?: (available: boolean) => void;
   routingMode?: ConfigRouteMode | null;
   onSetConnectMode?: (
     mode: ConfigConnectMode,
@@ -257,6 +258,9 @@ function stageElement(over: StageOverrides = {}) {
       bridge={over.bridge ?? null}
       manualProbed={over.manualProbed ?? false}
       onProbeAvailabilityChange={over.onProbeAvailabilityChange}
+      onTrialNewNodeAvailabilityChange={
+        over.onTrialNewNodeAvailabilityChange
+      }
       routingMode={over.routingMode ?? null}
       onSetConnectMode={over.onSetConnectMode}
       onSetRoutingMode={over.onSetRoutingMode}
@@ -3549,6 +3553,57 @@ describe("免费节点到期后就地拒绝", () => {
     expect(
       screen.queryByText("暂无可用节点，去「我的服务器」查看。"),
     ).toBeNull();
+  });
+
+  it("「新建节点」入口可见性上报：引导行与到期卡为真，有自有服务器为假", () => {
+    const guideVisible = vi.fn();
+    const { rerender } = renderStage({
+      config: configWith([FREE]),
+      trialState: "active",
+      onNewNode: vi.fn(),
+      onTrialNewNodeAvailabilityChange: guideVisible,
+    });
+    expect(guideVisible).toHaveBeenLastCalledWith(true);
+
+    const cardVisible = vi.fn();
+    rerender(
+      stageElement({
+        config: configWith([]),
+        trialState: "expired",
+        onNewNode: vi.fn(),
+        onTrialNewNodeAvailabilityChange: cardVisible,
+      }),
+    );
+    expect(cardVisible).toHaveBeenLastCalledWith(true);
+
+    const hidden = vi.fn();
+    rerender(
+      stageElement({
+        config: configWith([FREE]),
+        trialState: "active",
+        onNewNode: vi.fn(),
+        hasOwnServers: true,
+        onTrialNewNodeAvailabilityChange: hidden,
+      }),
+    );
+    expect(hidden).toHaveBeenLastCalledWith(false);
+  });
+
+  it("「新建节点」可见性随标签切换：切到免费为假，切回我的服务器恢复为真", () => {
+    const availability = vi.fn();
+    renderStage({
+      config: configWith([FREE]),
+      trialState: "active",
+      onNewNode: vi.fn(),
+      onTrialNewNodeAvailabilityChange: availability,
+    });
+    expect(availability).toHaveBeenLastCalledWith(true);
+
+    fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
+    expect(availability).toHaveBeenLastCalledWith(false);
+
+    fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
+    expect(availability).toHaveBeenLastCalledWith(true);
   });
 
   it("旧「知道了」本地键被忽略", () => {

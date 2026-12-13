@@ -12,6 +12,7 @@ describe("静态控件登记表", () => {
       "client.primary",
       "client.node_pick",
       "client.probe",
+      "client.trial_new_node",
       "client.ask_ai",
     ]);
     expect(staticControlsFor("settings").map((item) => item.id)).toEqual([

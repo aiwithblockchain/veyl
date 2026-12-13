@@ -21,7 +21,7 @@ pub const SCREENS: [&str; 6] = [
 ];
 
 /// 静态登记表（与 `commands.md` §9.1.1 同源）：`(screen, control id)`。
-pub const STATIC_CONTROLS: [(&str, &str); 17] = [
+pub const STATIC_CONTROLS: [(&str, &str); 18] = [
     ("onboarding", "onboarding.connect"),
     ("onboarding", "onboarding.other_provider"),
     ("onboarding", "onboarding.get_key"),
@@ -29,6 +29,7 @@ pub const STATIC_CONTROLS: [(&str, &str); 17] = [
     ("client", "client.node_pick"),
     ("client", "client.ask_ai"),
     ("client", "client.probe"),
+    ("client", "client.trial_new_node"),
     ("new_node", "new_node.region"),
     ("new_node", "new_node.plan"),
     ("new_node", "new_node.create"),
@@ -408,6 +409,28 @@ mod tests {
             parsed.last_action,
             Some(UiAction {
                 id: "client.probe".into(),
+                value: None
+            })
+        );
+    }
+
+    #[test]
+    fn the_trial_new_node_action_is_kept_on_the_client_screen() {
+        let parsed = context(json!({
+            "screen": "client",
+            "controls": [
+                { "id": "client.trial_new_node", "label": "新建节点", "kind": "button" },
+                { "id": "trial_expired.new_node", "label": "新建节点", "kind": "button" }
+            ],
+            "last_action": { "id": "client.trial_new_node" }
+        }));
+        // client 屏只认 client 名下的 id：trial_expired.new_node 仍被丢弃。
+        assert_eq!(parsed.controls.len(), 1);
+        assert_eq!(parsed.controls[0].id, "client.trial_new_node");
+        assert_eq!(
+            parsed.last_action,
+            Some(UiAction {
+                id: "client.trial_new_node".into(),
                 value: None
             })
         );

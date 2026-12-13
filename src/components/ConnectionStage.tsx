@@ -109,6 +109,8 @@ interface Props {
   manualProbed?: boolean;
   /** 测速入口是否可点；Host 据此决定 context 里是否列 client.probe。 */
   onProbeAvailabilityChange?: (available: boolean) => void;
+  /** 试用「新建节点」入口是否在场；Host 据此决定 context 里是否列 client.trial_new_node。 */
+  onTrialNewNodeAvailabilityChange?: (available: boolean) => void;
   /** 舞台快捷切换：与设置页共用同一份状态与同一条命令。 */
   routingMode?: ConfigRouteMode | null;
   onSetConnectMode?: (
@@ -264,6 +266,7 @@ export function ConnectionStage({
   onSkipTrialProbe,
   manualProbed = false,
   onProbeAvailabilityChange,
+  onTrialNewNodeAvailabilityChange,
   routingMode = null,
   onSetConnectMode,
   onSetRoutingMode,
@@ -1168,6 +1171,16 @@ export function ConnectionStage({
     pickedValid ?? followedTabSource ?? firstNonEmpty;
   const activeGroup =
     sourceGroups.find((group) => group.key === activeSource) ?? sourceGroups[0];
+
+  /** 「新建节点」入口嵌在自有标签里：标签不在、入口不在，context 也不该列。 */
+  const trialNewNodeAvailable =
+    activeSource === "owned" &&
+    Boolean(onNewNode) &&
+    !hasOwnServers &&
+    (trialGroupVisible || showExpiryCard);
+  useEffect(() => {
+    onTrialNewNodeAvailabilityChange?.(trialNewNodeAvailable);
+  }, [trialNewNodeAvailable, onTrialNewNodeAvailabilityChange]);
   /** 测速只覆盖当前标签里的节点：看到什么就测什么。
       自定义标签的节点来自手动组 + 订阅详情（按当前搜索过滤）。 */
   const subscriptionQuery = nodeQuery.trim().toLocaleLowerCase();

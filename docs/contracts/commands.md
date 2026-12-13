@@ -3122,7 +3122,7 @@ type UiContext = {
 | `screen` | `controls[].id` | `kind` |
 |---|---|---|
 | `onboarding` | `onboarding.connect` / `onboarding.other_provider` / `onboarding.get_key` | button |
-| `client` | `client.primary`（启动 / 断开 / 重新连接同一个 id） / `client.node_pick` / `client.ask_ai` / `client.probe`（节点卡副行的「测速」文字入口） | button / choice / button / button |
+| `client` | `client.primary`（启动 / 断开 / 重新连接同一个 id） / `client.node_pick` / `client.ask_ai` / `client.probe`（节点卡副行的「测速」文字入口） / `client.trial_new_node`（按钮，节点卡试用组底部的「新建节点」引导行；到期卡停在 client 屏时同报） | button / choice / button / button / button |
 | `new_node` | `new_node.region` / `new_node.plan` / `new_node.create` | choice / choice / button |
 | `servers` | `servers.item` / `servers.destroy` / `servers.ai_locate` | row / button / button |
 | `trial_expired` | `trial_expired.new_node` | button |
@@ -3747,6 +3747,12 @@ type RulesStatus = {
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
 | 1 | 连接与 `net_repair.set_proxy` 在准备系统代理执行路径前，先走与 TUN 连接相同的注册自愈：BTM 仍显示 Enabled 但 launchd job 已丢（覆盖安装、手动 `launchctl bootout`）时探测 XPC，必要时注销并重新注册；可用性检查或自愈后仍不可用返回 `PRECONDITION_FAILED` + `details.reason = tun_denied` / `helper_missing`（均在 §1.6 表内，不是新 reason）。XPC 探测上限约 3 秒，仍在运行期操作锁内、不取 `write_gate`；§7.1 / §7.4 与 tools.md §4.19 同步 | 语义补充 | 2026-12-13 真机：重置数据时 bootout 后纯 Proxy 连接卡在 `helper_missing`，只有切一次 Tun 才能恢复 |
+
+### 2.121.0 配套补记（不升版本，2026-12-13：试用「新建节点」的 last_action 归属）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 三处登记表 17 → 18：client 屏新增 `client.trial_new_node`（节点卡试用组底部「新建节点」引导行；到期卡停在 client 屏时同报）。试用期内点击引导行、或到期卡停在 client 屏时，`last_action` 不再被静默丢弃；App 按当前屏幕在 `client.trial_new_node` 与 `trial_expired.new_node` 之间选择。命令形状与 §9.1.1 规则不变，本文件版本不升 | 实现拉齐 | 与 `client.probe` 同类：Rust 登记表缺项会连带 `last_action` 变 `null` |
 
 ### 2.120.0（未发布，2026-12-10：运行时目录被占用给独立 reason）
 
