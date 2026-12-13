@@ -900,7 +900,7 @@ describe("空态里的免费节点说明", () => {
     });
 
     expect(
-      await screen.findByText("还有 2 个免费节点，试用 7 天。"),
+      await screen.findByText("还有 2 个试用节点，试用 7 天。"),
     ).toBeTruthy();
     expect(hint()?.textContent).not.toContain("剩");
     const rail = screen.getByRole("complementary", { name: "服务器列表" });
@@ -921,7 +921,7 @@ describe("空态里的免费节点说明", () => {
     });
 
     expect(
-      await screen.findByText("还有 2 个免费节点，剩 6 天。"),
+      await screen.findByText("还有 2 个试用节点，剩 6 天。"),
     ).toBeTruthy();
     expect(hint()?.textContent).not.toContain("试用 7 天");
     expect(document.querySelectorAll(".myservers__trial-hint")).toHaveLength(1);
@@ -933,12 +933,12 @@ describe("空态里的免费节点说明", () => {
     });
 
     expect(
-      await screen.findByText("还有 1 个免费节点，剩不到 1 天。"),
+      await screen.findByText("还有 1 个试用节点，剩不到 1 天。"),
     ).toBeTruthy();
     expect(hint()?.textContent).not.toContain("今天");
   });
 
-  it("时间已过：即使还有 2 个免费节点也整行不显示", async () => {
+  it("时间已过：即使还有 2 个试用节点也整行不显示", async () => {
     renderHarness(makeBridge([]), {
       trial: { state: "active", seedNodeCount: 2, expiresAt: daysFromNow(-1) },
     });
@@ -996,7 +996,7 @@ describe("空态里的免费节点说明", () => {
     });
 
     await screen.findByRole("heading", { name: "登录后管理你的服务器" });
-    expect(screen.getByText("还有 2 个免费节点，剩 6 天。")).toBeTruthy();
+    expect(screen.getByText("还有 2 个试用节点，剩 6 天。")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "登录 / 注册" }),
     ).toBeTruthy();
@@ -1104,28 +1104,25 @@ describe("待开通机器失败后的列表行", () => {
 });
 
 describe("左栏的试用提示常驻", () => {
-  it("有服务器时在列表底部显示一行只读提示与去控制台", () => {
-    const onGoConnect = vi.fn();
+  it("有服务器时在列表底部只写倒计时，不带去控制台", () => {
     render(
       <MyServersRail
         servers={[server()]}
         selectedId={null}
         loading={false}
         catalog={CATALOG}
-        trialHint="还有 2 个免费节点可用，剩 6 天。"
-        onGoConnect={onGoConnect}
+        trialHint="试用剩 6 天"
         onSelect={() => {}}
         onNew={() => {}}
       />,
     );
 
     const hint = document.querySelector(".myservers__trial-hint--rail");
-    expect(hint?.textContent).toContain("还有 2 个免费节点可用，剩 6 天。");
-    fireEvent.click(screen.getByRole("button", { name: "去控制台" }));
-    expect(onGoConnect).toHaveBeenCalledTimes(1);
+    expect(hint?.textContent).toBe("试用剩 6 天");
+    expect(screen.queryByRole("button", { name: "去控制台" })).toBeNull();
   });
 
-  it("没有剩余免费节点时不显示", () => {
+  it("没有倒计时时不显示", () => {
     render(
       <MyServersRail
         servers={[server()]}
@@ -1133,7 +1130,6 @@ describe("左栏的试用提示常驻", () => {
         loading={false}
         catalog={CATALOG}
         trialHint={null}
-        onGoConnect={vi.fn()}
         onSelect={() => {}}
         onNew={() => {}}
       />,
@@ -1232,15 +1228,14 @@ describe("左栏旁注与抽屉滚动", () => {
     );
   }
 
-  it("长列表下免费节点提示不随列表滚走，位于滚动区下方", () => {
+  it("长列表下试用倒计时不随列表滚走，位于滚动区下方", () => {
     render(
       <MyServersRail
         servers={many(13)}
         selectedId={null}
         loading={false}
         catalog={CATALOG}
-        trialHint="还有 2 个免费节点可用，剩 6 天。"
-        onGoConnect={() => {}}
+        trialHint="试用剩 6 天"
         onSelect={() => {}}
         onNew={() => {}}
       />,
@@ -1287,8 +1282,7 @@ describe("左栏试用旁注的边界", () => {
         loading={false}
         error="连不上服务器，稍后再试"
         catalog={CATALOG}
-        trialHint="还有 2 个免费节点可用，剩 6 天。"
-        onGoConnect={() => {}}
+        trialHint="试用剩 6 天"
         onSelect={() => {}}
         onNew={() => {}}
       />,
@@ -1296,26 +1290,5 @@ describe("左栏试用旁注的边界", () => {
 
     expect(document.querySelector(".myservers__trial-hint--rail")).toBeNull();
     expect(document.querySelector(".rail-build")).toBeNull();
-  });
-
-  it("锁定期间「去控制台」也禁用", () => {
-    render(
-      <MyServersRail
-        servers={[server()]}
-        selectedId={null}
-        loading={false}
-        disabled
-        catalog={CATALOG}
-        trialHint="还有 2 个免费节点可用，剩 6 天。"
-        onGoConnect={() => {}}
-        onSelect={() => {}}
-        onNew={() => {}}
-      />,
-    );
-
-    const link = document.querySelector(
-      ".myservers__trial-link",
-    ) as HTMLButtonElement;
-    expect(link.disabled).toBe(true);
   });
 });

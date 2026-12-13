@@ -6,10 +6,10 @@ import {
   serverRailState,
   serverTone,
   stateTone,
-  trialAvailableHint,
   trialEmptyHint,
   trialGroupHint,
   trialPhase,
+  trialRailHint,
 } from "./labels";
 
 const NOW = Date.parse("2026-11-18T12:00:00.000Z");
@@ -25,7 +25,7 @@ describe("试用口径：五种输入", () => {
   it("available：还没起算，空态写试用 7 天，组标题写试用中", () => {
     expect(trialPhase("available", null, NOW)).toEqual({ kind: "available" });
     expect(trialEmptyHint("available", 2, null, NOW)).toBe(
-      "还有 2 个免费节点，试用 7 天。",
+      "还有 2 个试用节点，试用 7 天。",
     );
     expect(trialGroupHint(null, null, NOW)).toBe("试用中");
   });
@@ -37,7 +37,7 @@ describe("试用口径：五种输入", () => {
       days: 6,
     });
     expect(trialEmptyHint("active", 2, expires, NOW)).toBe(
-      "还有 2 个免费节点，剩 6 天。",
+      "还有 2 个试用节点，剩 6 天。",
     );
     expect(trialGroupHint(null, expires, NOW)).toBe("剩 6 天");
   });
@@ -65,7 +65,7 @@ describe("试用口径：五种输入", () => {
   it("三种展示互斥：同一时刻只有一种能写出来", () => {
     const empty = trialEmptyHint("active", 2, at(6 * DAY), NOW);
     const group = trialGroupHint(null, at(6 * DAY), NOW);
-    expect(empty).toBe("还有 2 个免费节点，剩 6 天。");
+    expect(empty).toBe("还有 2 个试用节点，剩 6 天。");
     expect(empty).not.toContain("试用 7 天");
     expect(group).toBe("剩 6 天");
     expect(group).not.toBe("试用中");
@@ -81,7 +81,7 @@ describe("试用口径：边界", () => {
   it("整 24 小时算 1 天，少 1 毫秒只写不到 1 天", () => {
     expect(trialGroupHint(null, at(DAY), NOW)).toBe("剩 1 天");
     expect(trialEmptyHint("active", 2, at(DAY), NOW)).toBe(
-      "还有 2 个免费节点，剩 1 天。",
+      "还有 2 个试用节点，剩 1 天。",
     );
     expect(trialGroupHint(null, at(DAY - 1), NOW)).toBe("剩不到 1 天");
   });
@@ -97,7 +97,7 @@ describe("试用口径：边界", () => {
       "剩不到 1 天",
     );
     expect(trialEmptyHint("active", 1, at(HOUR), NOW)).toBe(
-      "还有 1 个免费节点，剩不到 1 天。",
+      "还有 1 个试用节点，剩不到 1 天。",
     );
   });
 
@@ -141,24 +141,19 @@ describe("stateTone", () => {
   });
 });
 
-describe("左栏常驻试用提示", () => {
-  it("active：写还剩几个免费节点可用与几天到期", () => {
-    expect(trialAvailableHint("active", 2, at(6 * DAY), NOW)).toBe(
-      "还有 2 个免费节点可用，剩 6 天。",
-    );
+describe("左栏倒计时旁注", () => {
+  it("active + 到期时间：只写试用剩几天", () => {
+    expect(trialRailHint("active", at(6 * DAY), NOW)).toBe("试用剩 6 天");
+    // 不足 24 小时与组头同口径，不写「剩 0 天」。
+    expect(trialRailHint("active", at(HOUR), NOW)).toBe("试用剩不到 1 天");
   });
 
-  it("available：还没起算时写试用 7 天", () => {
-    expect(trialAvailableHint("available", 2, null, NOW)).toBe(
-      "还有 2 个免费节点可用，试用 7 天。",
-    );
-  });
-
-  it("已过期、没有节点或拿不到时间：不显示", () => {
-    expect(trialAvailableHint("expired", 2, at(6 * DAY), NOW)).toBeNull();
-    expect(trialAvailableHint("active", 0, at(6 * DAY), NOW)).toBeNull();
-    expect(trialAvailableHint("active", 2, at(-1), NOW)).toBeNull();
-    expect(trialAvailableHint("active", 2, null, NOW)).toBeNull();
+  it("available / 已过期 / 拿不到时间：不占位", () => {
+    expect(trialRailHint("available", null, NOW)).toBeNull();
+    expect(trialRailHint("expired", at(6 * DAY), NOW)).toBeNull();
+    expect(trialRailHint("active", at(-1), NOW)).toBeNull();
+    expect(trialRailHint("active", null, NOW)).toBeNull();
+    expect(trialRailHint(null, null, NOW)).toBeNull();
   });
 });
 

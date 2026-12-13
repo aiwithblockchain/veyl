@@ -45,7 +45,7 @@ import { NodeImportDialog } from "./components/NodeImportDialog";
 import { MobileExport, hasReadyServer } from "./components/MobileExport";
 import { useMyServers } from "./myservers/useMyServers";
 import { useServerNodePooling } from "./myservers/useServerNodePooling";
-import { isProvisioning, trialAvailableHint } from "./myservers/labels";
+import { isProvisioning, trialRailHint } from "./myservers/labels";
 import { collectPendingServerNodes } from "./myservers/pendingServerNodes";
 import { collectDanglingNodeIds } from "./myservers/tombstones";
 import { useNodeRefresh } from "./config/useNodeRefresh";
@@ -3517,15 +3517,9 @@ export default function App() {
           compact={shell.mode === "drawer"}
           trialHint={
             trial
-              ? trialAvailableHint(
-                  trial.state,
-                  trial.seed_node_count,
-                  trial.expires_at,
-                  Date.now(),
-                )
+              ? trialRailHint(trial.state, trial.expires_at, Date.now())
               : null
           }
-          onGoConnect={() => changeDestination("client")}
           signedIn={
             !myServers.accountLoaded || myServers.loggedIn
           }

@@ -202,25 +202,20 @@ export function trialGroupHint(
 }
 
 /**
- * 「我的服务器」左栏常驻提示：有自建服务器时也提醒还有免费节点可用。
- * 空态里的那句另有措辞（trialEmptyHint），两处只为各自位置服务。
+ * 「我的服务器」左栏旁注：只写倒计时。
+ * available / ended / unknown 一律不占位（到期与转化文案不复制到左栏）。
  */
-export function trialAvailableHint(
-  state: "available" | "active" | "expired",
-  seedNodeCount: number,
+export function trialRailHint(
+  state: "available" | "active" | "expired" | null,
   expiresAt: string | null,
   now: number,
 ): string | null {
-  if (seedNodeCount <= 0) return null;
   const phase = trialPhase(state, expiresAt, now);
-  if (phase.kind === "available") {
-    return t("myservers.trial.availableHint", { count: seedNodeCount });
-  }
-  if (phase.kind !== "counting") return null;
-  return t("myservers.trial.availableHintCounting", {
-    count: seedNodeCount,
-    countdown: formatTrialCountdown(phase.days),
-  });
+  return phase.kind === "counting"
+    ? t("myservers.trial.railCounting", {
+        countdown: formatTrialCountdown(phase.days),
+      })
+    : null;
 }
 
 /** 时长文案：满 1 小时报「2 小时 0 分」，满 1 分钟报「1 分 20 秒」，否则只报秒。 */

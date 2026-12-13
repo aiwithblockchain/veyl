@@ -1001,14 +1001,12 @@ export const en: Record<MessageKey, string> = {
   "myservers.trial.endsInOne": "{days} day left",
   "myservers.trial.endsLessThanOne": "Less than a day left",
   "myservers.trial.emptyAvailable":
-    "{count} free nodes are still available, with a 7-day trial.",
-  "myservers.trial.emptyCounting": "{count} free nodes are still available; {countdown}.",
+    "There are still {count} trial nodes left, with a 7-day trial.",
+  "myservers.trial.emptyCounting":
+    "There are still {count} trial nodes left; {countdown}.",
   "myservers.trial.ended": "Trial ended · one per person",
   "myservers.trial.onTrial": "On trial",
-  "myservers.trial.availableHint":
-    "{count} free nodes are still available, with a 7-day trial.",
-  "myservers.trial.availableHintCounting":
-    "{count} free nodes are still available; {countdown}.",
+  "myservers.trial.railCounting": "Trial: {countdown}",
   "myservers.duration.hours": "{hours} hr {minutes} min",
   "myservers.duration.minutes": "{minutes} min {seconds} s",
   "myservers.duration.seconds": "{seconds} s",

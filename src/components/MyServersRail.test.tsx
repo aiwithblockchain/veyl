@@ -130,20 +130,19 @@ describe("左栏底部的「新建节点」入口", () => {
     expect(onNew).toHaveBeenCalledTimes(1);
   });
 
-  it("有服务器：新建节点在服务器行上方，试用旁注在列表区下方", () => {
-    const { container } = renderCta({
-      trialHint: "还有 2 个免费节点可用，剩 6 天。",
-    });
+  it("有服务器：新建节点在服务器行上方，试用旁注只写倒计时", () => {
+    const { container } = renderCta({ trialHint: "试用剩 6 天" });
     const body = container.querySelector(".rail__body");
     const cta = body?.firstElementChild;
     expect(cta?.classList.contains("rail-build")).toBe(true);
     expect(cta?.nextElementSibling?.classList.contains("rail-servers")).toBe(
       true,
     );
-    // 试用旁注常驻在滚动区下方，不跟着列表滚。
-    expect(body?.nextElementSibling?.classList.contains(
-      "myservers__trial-hint--rail",
-    )).toBe(true);
+    // 试用旁注常驻在滚动区下方，不跟着列表滚；左栏只留倒计时，不带链接。
+    const hint = body?.nextElementSibling;
+    expect(hint?.classList.contains("myservers__trial-hint--rail")).toBe(true);
+    expect(hint?.textContent).toBe("试用剩 6 天");
+    expect(hint?.querySelector("button, a")).toBeNull();
     // 主按钮上下各 8px，与第一张服务器卡片留出正常区块间距（4px 网格）。
     const build = cssRule(".rail-build");
     expect(build).toContain("margin: 8px 0 12px");

@@ -17,10 +17,8 @@ interface Props {
   /** 身份不可用：行与「新建」都不可点。 */
   disabled?: boolean;
   compact?: boolean;
-  /** 试用还有免费节点可用时的一行旁注；null/不给则不显示。 */
+  /** 试用计时中的倒计时旁注；null/不给则不显示。 */
   trialHint?: string | null;
-  /** 旁注里的「去控制台」：切到连接页。 */
-  onGoConnect?: () => void;
   /** 登录态：未登录只留标题与一行提示，不渲染服务器行与「在其它设备上使用」。 */
   signedIn?: boolean;
   /** 账户读失败（DNS / 网络 / 5xx）：左栏给「连不上」，不要写成登录提示。 */
@@ -135,7 +133,6 @@ export function MyServersRail({
   disabled = false,
   compact = false,
   trialHint = null,
-  onGoConnect,
   signedIn = true,
   accountError = false,
   catalogError = false,
@@ -262,16 +259,6 @@ export function MyServersRail({
     servers.length > 0 && !loading && !error && trialHint ? (
       <p className="myservers__trial-hint myservers__trial-hint--rail">
         {trialHint}
-        {onGoConnect ? (
-          <button
-            type="button"
-            className="myservers__trial-link"
-            disabled={disabled}
-            onClick={onGoConnect}
-          >
-            {t("serversPage.goConsole")}
-          </button>
-        ) : null}
       </p>
     ) : null;
 
