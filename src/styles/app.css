@@ -8866,16 +8866,19 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 .rail__new-row__icon { display: inline-flex; color: inherit; }
 
 /* 我的服务器左栏 · 新建节点
-   列表区顶部的实心主按钮，占满左栏内容宽；只在有服务器时渲染。
+   列表区顶部的实心主按钮，与服务器卡片同宽；只在有服务器时渲染。
    0 台时左栏不渲染这一枚，整屏唯一主按钮是中间空态的「新建节点」。
    实心块自带边界，不再压细线，也不再显示价格。 */
 .rail-build {
   flex: none;
-  width: 100%;
+  /* 宽度要把左右两档外边距从 100% 里扣掉：inline-flex 的 100% 不含外边距，
+     直接写 100% 会向右溢出 16px。 */
+  width: calc(100% - 16px);
   height: 40px;
   /* 上 8 下 12：与标题行隔 8px；与第一张服务器卡片拉开到 12px，
-     主按钮和卡片不贴在一起（卡片本身还有 2px gap 与内边距）。 */
-  margin: 8px 0 12px;
+     主按钮和卡片不贴在一起（卡片本身还有 2px gap 与内边距）。
+     左右 8px 与 .rail-servers 的内边距同一档：按钮左右缘与服务器卡片齐平。 */
+  margin: 8px 8px 12px;
   border-radius: 8px;
   font-size: 15px;
   font-weight: 500;

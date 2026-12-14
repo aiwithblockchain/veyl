@@ -143,10 +143,13 @@ describe("左栏底部的「新建节点」入口", () => {
     expect(hint?.classList.contains("myservers__trial-hint--rail")).toBe(true);
     expect(hint?.textContent).toBe("试用剩 6 天");
     expect(hint?.querySelector("button, a")).toBeNull();
-    // 主按钮上下各 8px，与第一张服务器卡片留出正常区块间距（4px 网格）。
+    // 主按钮上 8 下 12，与第一张服务器卡片留出正常区块间距（4px 网格）；
+    // 左右 8px 与列表内边距同一档，按钮左右缘与服务器卡片齐平。
+    // 宽度必须把这两档外边距扣掉：inline-flex 的 100% 不含外边距，会向右溢出。
     const build = cssRule(".rail-build");
-    expect(build).toContain("margin: 8px 0 12px");
-    expect(cssRule(".rail-servers")).toContain("margin: 0");
+    expect(build).toContain("margin: 8px 8px 12px");
+    expect(build).toContain("width: calc(100% - 16px)");
+    expect(cssRule(".rail-servers")).toContain("padding: 0 8px");
   });
 
   it("已登录零台：左栏不渲染新建入口", () => {

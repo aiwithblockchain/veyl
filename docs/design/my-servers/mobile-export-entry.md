@@ -85,7 +85,7 @@
 
 - 停靠左栏顺序：滚动区顶部是**新建节点主按钮** → 服务器行 → 试用旁注；滚动区外面、左栏最底部是**导出入口 footer**（贴左右与底边、不随列表滚动）。抽屉保持既有顺序：ghost 新建在顶部（门禁与主按钮同一条，0 台时不渲染），入口行固定在抽屉底部 footer。
 - footer：`margin: 0 -16px -16px`、`padding: 8px 0`、上方 1px `--hair-strong` 发丝线、背景 `--rail`（与左栏同底）；抽屉里 `margin: 0 -14px -16px`、`padding: 8px 0`，抽屉整层同铺 `--rail`。
-- 新建节点主按钮：`margin: 8px 0 12px`，与第一张服务器卡片拉开 12px；高度 40px、整宽、`--ink` 实心，仅停靠左栏渲染。
+- 新建节点主按钮：`margin: 8px 8px 12px`，上 8 与标题行、下 12 与第一张服务器卡片拉开；左右 8px 与列表内边距（`.rail-servers` 的 `padding: 0 8px`）同一档，按钮左右缘与服务器卡片齐平；高度 40px、占满列表列宽、`--ink` 实心，仅停靠左栏渲染。
 - 入口行：40px、整宽、`padding: 0 24px 0 34px`（左 34 与服务器行文字对齐、右 24 贴近卡片右缘；抽屉里 `0 24px`）、背景透明、电话图标 14px 与 13px / 500 文字同为 `--ink`、右侧 chevron（`--ink-3`，`margin-left: auto`）；悬停整行 `--bg-hover`（背景横贯左栏/抽屉全宽）；focus-visible `--focus` 2px 内描边；无白色底、无描边、无圆角。
 - 打开导出页时：入口行选中态是 `inset 2px 0 --focus` 左竖条 + 文字 600，不铺白色底；新建节点仍在列表顶部；服务器行全部取消选中。
 - 门禁不变：只对邮箱账户开放；未登录、列表加载中/读取失败、没有就绪节点时不渲染入口。
@@ -102,9 +102,9 @@
 - `src/App.tsx`：`selectedId` 改为条件传值 `mobileExportOpen ? null : myServers.selectedId`（**保留 `myServers.selectedId` 本身**，返回后还要落回之前那台详情）；`backToName` 改为通用层级（或移除该 prop）；焦点回退逻辑保持。
 - `src/components/MobileExport.tsx`：返回文案改用新 key；删除 `backToName`；导语 key 换新文案。
 - `src/components/MyServersRail.tsx`：停靠左栏把新建节点按钮移到列表区顶部（有服务器时才渲染；0 台时不渲染，唯一主按钮在中间空态）；标题行不放 ＋ 图标；入口做成列表外、左栏底部的整宽行（发丝线分隔、无卡片底/描边/圆角、chevron）；抽屉保持既有顺序（ghost 新建在顶部、门禁与主按钮一致，入口行在底部）；选中态与 `mobileSelected` 的联动保持。
-- `src/styles/app.css`：footer 区（贴边负外边距、`--hair-strong` 发丝线、`--rail` 底、8px 0 内边距）与入口行样式（40px、透明底、左 34 / 右 24 内边距、chevron 间距、hover、选中左竖条）；新建按钮外边距改为 `8px 0 12px`；导航层 token `--rail`（浅 `#E9E8E3` / 深 `#1E2126`）铺 activity bar、左栏与抽屉。
+- `src/styles/app.css`：footer 区（贴边负外边距、`--hair-strong` 发丝线、`--rail` 底、8px 0 内边距）与入口行样式（40px、透明底、左 34 / 右 24 内边距、chevron 间距、hover、选中左竖条）；新建按钮外边距改为 `8px 8px 12px`（左右与列表内边距对齐）；导航层 token `--rail`（浅 `#E9E8E3` / 深 `#1E2126`）铺 activity bar、左栏与抽屉。
 - `src/i18n/zh.ts` / `src/i18n/en.ts`：`mobile.backTo` 替换为 `mobile.backRoot`（「返回我的服务器」），`mobile.intro` 更新；`rail.useOnPhone` 不变。
-- `src/styles/app.css`：footer 区（贴边负外边距、`--hair-strong` 发丝线、`--rail` 底、8px 0 内边距）与入口行样式（40px、透明底、左 34 / 右 24 内边距、chevron 间距、hover、选中左竖条）；`--rail` token（浅 `#E9E8E3` / 深 `#1E2126`）铺 activity bar、左栏与抽屉；新建按钮外边距 `8px 0 12px`。
+- `src/styles/app.css`：footer 区（贴边负外边距、`--hair-strong` 发丝线、`--rail` 底、8px 0 内边距）与入口行样式（40px、透明底、左 34 / 右 24 内边距、chevron 间距、hover、选中左竖条）；`--rail` token（浅 `#E9E8E3` / 深 `#1E2126`）铺 activity bar、左栏与抽屉；新建按钮外边距 `8px 8px 12px`（左右与列表内边距对齐）。
 - 测试：`src/components/MobileExport.test.tsx`（返回文案）、`src/components/MyServersRail.test.tsx`（入口顺序、导出页打开时服务器行无选中态）、`src/App.servers.test.tsx`（约 1228-1250 行断言旧返回文案「返回『新加坡 1 · DigitalOcean』」、返回焦点与 Esc 路径，必须改）；`src/App.aiOptional.test.tsx` 用入口名打开导出页，文案不变则无需改，落地时一起跑。
 - 文档：本文件落地后，同步 `docs/design/my-servers/requirements.md` §7、`design.md` §7、`flows.md` §10；`veyl-ui` §3「移动端导出是『我的服务器』里的一层」补一句「页面级、不依赖选中服务器」（§8 当前基线没有这句，不引用）。
 
