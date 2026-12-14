@@ -1,4 +1,5 @@
-import { zh } from "../i18n/zh";
+import { zh, syncLabel } from "../i18n/zh";
+import { formatAgo } from "../utils/time";
 import type { Profile } from "../types";
 
 type Props = {
@@ -26,7 +27,16 @@ export function ConfigBar({
         aria-label={zh.home.configAria(profile.name)}
         onClick={onOpenPicker}
       >
-        {profile.name}
+        <span className="config-bar__text">
+          <span className="config-bar__name">{profile.name}</span>
+          <span className="config-bar__meta">
+            {profile.sync_state === "ok" &&
+            profile.last_synced_at !== null
+              ? zh.home.lastSync(formatAgo(profile.last_synced_at))
+              : syncLabel(profile.sync_state)}
+          </span>
+        </span>
+        <ChevronDown />
       </button>
 
       <button
@@ -39,5 +49,21 @@ export function ConfigBar({
         {refreshing ? zh.profiles.refreshing : zh.profiles.refresh}
       </button>
     </section>
+  );
+}
+
+function ChevronDown() {
+  return (
+    <svg
+      className="config-bar__chevron"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        fill="currentColor"
+        d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"
+      />
+    </svg>
   );
 }

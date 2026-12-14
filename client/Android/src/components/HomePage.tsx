@@ -123,6 +123,8 @@ export function HomePage({
   // 已连接时节点集是连接时冻结的，不能被零节点卡替换。
   const zeroNodes =
     connection.state !== "connected" && profile.node_count === 0;
+  // 列表 / 配置读取失败的 reload 不动声色，就地补一条；刷新错误优先。
+  const bannerError = actionError ?? loadError;
 
   return (
     <main className="screen">
@@ -137,6 +139,32 @@ export function HomePage({
         onRefresh={onRefreshProfile}
         onOpenPicker={onOpenConfig}
       />
+
+      {bannerError ? (
+        <ErrorNote
+          error={bannerError}
+          actions={
+            <>
+              <button
+                type="button"
+                className="btn btn--ghost error-note__action"
+                onClick={onReload}
+              >
+                {zh.actions.reload}
+              </button>
+              {actionError ? (
+                <button
+                  type="button"
+                  className="btn btn--ghost error-note__action"
+                  onClick={onClearActionError}
+                >
+                  {zh.actions.close}
+                </button>
+              ) : null}
+            </>
+          }
+        />
+      ) : null}
 
       <HeroCard
         connection={connection}
@@ -196,29 +224,6 @@ export function HomePage({
               </button>
             </div>
           </section>
-          {actionError ? (
-            <ErrorNote
-              error={actionError}
-              actions={
-                <>
-                  <button
-                    type="button"
-                    className="btn btn--ghost error-note__action"
-                    onClick={onReload}
-                  >
-                    {zh.actions.reload}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--ghost error-note__action"
-                    onClick={onClearActionError}
-                  >
-                    {zh.actions.close}
-                  </button>
-                </>
-              }
-            />
-          ) : null}
         </>
       ) : (
         <NodeCard

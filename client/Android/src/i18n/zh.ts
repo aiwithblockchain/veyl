@@ -48,6 +48,7 @@ export const zh = {
     configAria: (name: string) => `当前配置：${name}`,
     configEmptyAria: "选择配置",
     configLabel: "配置",
+    lastSync: (text: string) => `上次同步 ${text}`,
     unauthorizedReason:
       "这套配置暂时无法同步；已有节点与当前连接不受影响。",
     unauthorizedHint:
