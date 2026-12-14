@@ -138,6 +138,30 @@ export function HomePage({
         onOpenPicker={onOpenConfig}
       />
 
+      {actionError ? (
+        <ErrorNote
+          error={actionError}
+          actions={
+            <>
+              <button
+                type="button"
+                className="btn btn--ghost error-note__action"
+                onClick={onReload}
+              >
+                {zh.actions.reload}
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost error-note__action"
+                onClick={onClearActionError}
+              >
+                {zh.actions.close}
+              </button>
+            </>
+          }
+        />
+      ) : null}
+
       <HeroCard
         connection={connection}
         statusLoading={statusLoading}
@@ -196,29 +220,6 @@ export function HomePage({
               </button>
             </div>
           </section>
-          {actionError ? (
-            <ErrorNote
-              error={actionError}
-              actions={
-                <>
-                  <button
-                    type="button"
-                    className="btn btn--ghost error-note__action"
-                    onClick={onReload}
-                  >
-                    {zh.actions.reload}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--ghost error-note__action"
-                    onClick={onClearActionError}
-                  >
-                    {zh.actions.close}
-                  </button>
-                </>
-              }
-            />
-          ) : null}
         </>
       ) : (
         <NodeCard
