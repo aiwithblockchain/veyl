@@ -505,7 +505,16 @@ export function ProfileDetail({
       ) : null}
 
       {profile.sync_error ? (
-        <p className="notice notice--error">{profile.sync_error}</p>
+        <div className="notice notice--error">
+          <p>订阅没能更新</p>
+          {/* 链接失效时刷新没有用，那句原因里已经带了该做的动作。 */}
+          <p>
+            {profile.sync_error}
+            {profile.sync_state === "unauthorized"
+              ? null
+              : "，点左栏那行的刷新再试一次。"}
+          </p>
+        </div>
       ) : null}
 
       {profile.kernel_check === "unavailable" && profile.node_count > 0 ? (

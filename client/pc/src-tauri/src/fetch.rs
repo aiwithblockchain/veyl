@@ -143,11 +143,12 @@ fn first_line(body: &str) -> Option<String> {
 }
 
 /// 网络错误的人话版本。**不带 URL**——err 的 Display 里可能含完整地址。
+/// 这一层只管拉订阅，说「订阅服务器」是为了跟界面上的出口节点区分开。
 fn network_message(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         "同步超时".to_string()
     } else if error.is_connect() {
-        "连不上服务器".to_string()
+        "连不上订阅服务器".to_string()
     } else {
         "网络请求失败".to_string()
     }

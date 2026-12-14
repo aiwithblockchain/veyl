@@ -56,6 +56,27 @@ describe("配置列表", () => {
     expect(row.getAttribute("aria-current")).toBe("true");
   });
 
+  /// 失败时行里的时刻是上一次成功的时刻，标签点明它，免得读成失败时间。
+  it("同步失败的配置：时间前标出是上次成功", () => {
+    renderList({
+      profiles: [profile({ sync_state: "failed", sync_error: "连不上订阅服务器" })],
+      activeId: "p1",
+    });
+    const row = screen.getByRole("button", { name: "配置一" });
+    expect(row.textContent).toMatch(
+      /上次同步失败 · 上次成功 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/,
+    );
+  });
+
+  it("链接失效的配置：时间同样标出是上次成功", () => {
+    renderList({
+      profiles: [profile({ sync_state: "unauthorized" })],
+      activeId: "p1",
+    });
+    const row = screen.getByRole("button", { name: "配置一" });
+    expect(row.textContent).toMatch(/链接已失效 · 上次成功 /);
+  });
+
   it("同名配置多带一个创建时间来区分", () => {
     const fileProfile = (id: string, name: string, created: number) =>
       profile({

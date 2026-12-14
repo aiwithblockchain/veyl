@@ -6,6 +6,7 @@ import type {
   ConnectionSnapshot,
   NodeDelay,
   ProfileDetail as ProfileDetailData,
+  SyncState,
   TrafficScope,
 } from "../api";
 import { ProfileDetail } from "./ProfileDetail";
@@ -14,6 +15,7 @@ function detail(
   nodeCount = 2,
   scopeSupported = true,
   connectMode: ConnectMode = "tun",
+  sync: { state: SyncState; error: string } | null = null,
 ): ProfileDetailData {
   return {
     profile: {
@@ -22,8 +24,8 @@ function detail(
       source: { kind: "subscription", host: "vpn.example.com" },
       node_count: nodeCount,
       last_synced_at: 1_763_000_000_000,
-      sync_state: "ok",
-      sync_error: null,
+      sync_state: sync?.state ?? "ok",
+      sync_error: sync?.error ?? null,
       created_at: 1_763_000_000_000,
       kernel_check: "passed",
       connect_mode: connectMode,
@@ -63,6 +65,7 @@ function renderDetail(overrides: {
   onSetMode?: (mode: ConnectMode) => void;
   onTestNodes?: (silent?: boolean) => Promise<NodeDelay[]>;
   autoTested?: { current: Set<string> };
+  sync?: { state: SyncState; error: string };
 } = {}) {
   // 默认当成「已经自动测过」，免得多数的用例被自动测速干扰。
   const autoTested = overrides.autoTested ?? { current: new Set(["p1"]) };
@@ -72,6 +75,7 @@ function renderDetail(overrides: {
         overrides.nodeCount,
         overrides.scopeSupported ?? true,
         overrides.connectMode,
+        overrides.sync ?? null,
       )}
       busy={false}
       connection={overrides.connection ?? idle}
@@ -409,5 +413,30 @@ describe("配置详情的连接入口", () => {
       />,
     );
     expect(screen.getAllByText("未测")).toHaveLength(2);
+  });
+});
+
+describe("订阅同步提示", () => {
+  it("同步失败：说清是订阅没能更新，原因与下一步并成一行", () => {
+    renderDetail({ sync: { state: "failed", error: "连不上订阅服务器" } });
+    expect(screen.getByText("订阅没能更新")).toBeTruthy();
+    expect(
+      screen.getByText("连不上订阅服务器，点左栏那行的刷新再试一次。"),
+    ).toBeTruthy();
+  });
+
+  /// 链接失效时刷新没有用，原因里自带「回主客户端重新复制」。
+  it("链接失效：不给刷新建议", () => {
+    renderDetail({
+      sync: { state: "unauthorized", error: "链接已失效，回主客户端重新复制" },
+    });
+    expect(screen.getByText("订阅没能更新")).toBeTruthy();
+    expect(screen.getByText("链接已失效，回主客户端重新复制")).toBeTruthy();
+    expect(screen.queryByText(/点左栏那行的刷新再试一次/)).toBeNull();
+  });
+
+  it("同步正常：没有这条提示", () => {
+    renderDetail();
+    expect(screen.queryByText("订阅没能更新")).toBeNull();
   });
 });

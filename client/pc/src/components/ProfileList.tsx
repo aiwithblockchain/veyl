@@ -72,6 +72,19 @@ function formatSyncTime(millis: number): string {
   )}:${pad(date.getMinutes())}`;
 }
 
+/**
+ * 行内的时间读数。
+ *
+ * 失败时 `last_synced_at` 停在上一次成功的那一刻没动过，只写一个时间会被读成失败时刻。
+ */
+function syncTime(profile: Profile): string {
+  if (!profile.last_synced_at) return "";
+  const stamp = formatSyncTime(profile.last_synced_at);
+  const stale =
+    profile.sync_state === "failed" || profile.sync_state === "unauthorized";
+  return ` · ${stale ? "上次成功 " : ""}${stamp}`;
+}
+
 /** 创建时间：`MM-DD HH:MM`（不带年，留给同名配置区分）。 */
 function formatCreatedAt(millis: number): string {
   const date = new Date(millis);
@@ -363,9 +376,7 @@ export function ProfileList({
                     ? `建于 ${formatCreatedAt(profile.created_at)} · `
                     : ""}
                   {syncLabel(profile.sync_state)}
-                  {profile.last_synced_at
-                    ? ` · ${formatSyncTime(profile.last_synced_at)}`
-                    : ""}
+                  {syncTime(profile)}
                 </span>
               </div>
 
