@@ -255,7 +255,7 @@ export function ProfileList({
     : undefined;
 
   return (
-    <aside className="rail">
+    <aside className="rail" id="config-rail">
       <div className="rail__head">
         <span className="rail__title">配置</span>
         <button

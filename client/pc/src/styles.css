@@ -14,6 +14,7 @@
   --link: #c2185b;
   --link-hover: #9c1249;
   --focus: #e03a66;
+  --focus-soft: rgba(224, 58, 102, 0.12);
   --green: #1b7a4e;
   --amber: #946200;
   --red: #a8382d;
@@ -46,6 +47,7 @@
     --link: #f48fb1;
     --link-hover: #f7a8c2;
     --focus: #f06b92;
+    --focus-soft: rgba(240, 107, 146, 0.16);
     --green: #5fbf8a;
     --amber: #d9a44e;
     --red: #e0705f;
@@ -86,9 +88,11 @@ input {
 /* ---- 骨架 ---- */
 
 .shell {
+  position: relative;
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: var(--rail-w, 240px) 1fr;
   height: 100%;
+  overflow: hidden;
 }
 
 .rail {
@@ -98,6 +102,7 @@ input {
   flex-direction: column;
   gap: 12px;
   min-height: 0;
+  overflow: hidden;
 }
 
 .rail__head {
@@ -156,6 +161,51 @@ input {
 .rail__settings:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
+}
+
+/* ---- 左栏分隔手柄 ---- */
+
+.pane-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--rail-w, 240px) - 4px);
+  width: 8px;
+  z-index: 30;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.pane-handle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.pane-handle:hover::before,
+.pane-handle:focus-visible::before,
+.pane-handle.is-dragging::before {
+  background: var(--focus);
+}
+
+.pane-handle:focus {
+  outline: none;
+}
+
+.pane-handle:focus-visible::before {
+  box-shadow: 3px 0 0 var(--focus-soft);
+}
+
+/* 拖动时不选中文字，也不让指针离开手柄就变回箭头。 */
+body[data-resizing] {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .main {

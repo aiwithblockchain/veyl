@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -26,9 +27,12 @@ import { ErrorNote } from "./components/ErrorNote";
 import { EditProfileDialog } from "./components/EditProfileDialog";
 import { HelperPermissionDialog } from "./components/HelperPermissionDialog";
 import { ImportDialog } from "./components/ImportDialog";
+import { PaneHandle } from "./components/PaneHandle";
 import { ProfileDetail as DetailView } from "./components/ProfileDetail";
 import { ProfileList } from "./components/ProfileList";
 import { Settings } from "./components/Settings";
+import { RAIL_MIN } from "./paneLayout";
+import { useRailWidth, useViewportWidth } from "./useRailWidth";
 
 /**
  * 列表按创建时间倒序：新加入的排最上面。
@@ -500,8 +504,11 @@ export default function App() {
    */
   const editing = profiles.find((item) => item.id === editingId) ?? null;
 
+  const rail = useRailWidth(useViewportWidth());
+  const shellStyle = { "--rail-w": `${rail.rail}px` } as CSSProperties;
+
   return (
-    <div className="shell">
+    <div className="shell" style={shellStyle}>
       <ProfileList
         profiles={profiles}
         activeId={activeId}
@@ -514,6 +521,16 @@ export default function App() {
         busy={busy}
         settingsActive={view === "settings"}
         onOpenSettings={() => setView("settings")}
+      />
+
+      <PaneHandle
+        label="调整列表宽度"
+        controls="config-rail"
+        value={rail.rail}
+        min={RAIL_MIN}
+        max={rail.railMax}
+        dragging={rail.dragging}
+        {...rail.handleProps}
       />
 
       <main className="main">
