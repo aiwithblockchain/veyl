@@ -150,6 +150,12 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
   /** 目录请求失败：首屏也拿不到，用它区分「控制面不可达」与「未登录」。 */
   const [catalogError, setCatalogError] = useState(false);
   const [loading, setLoading] = useState(true);
+  /**
+   * 当前账号的服务器列表还没读回来：这时「有没有自有服务器」是未知，不是「没有」。
+   * 与 `loading` 的差别只在重置时机：`loading` 标志的是首屏解析，登录（含换账号）后
+   * 重拉列表时它已经是 false，界面就会把未知当成空；这个标记每换一次账号重新置位。
+   */
+  const [serverListPending, setServerListPending] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [identityLostState, setIdentityLostState] = useState(false);
   /** 设备 / 账户被停用：永久状态，重试同一个请求不会变好，界面要给明确出路。 */
@@ -267,6 +273,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     setAccountError(false);
     setCatalogError(false);
     setLoading(false);
+    setServerListPending(false);
     forgetOwnedOnce();
   }, [resetWallet, forgetOwnedOnce]);
 
@@ -431,6 +438,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     // 登录后的首次加载由账户 effect 自己调 refresh，不依赖这里放行。
     if (!accountLoadedRef.current || !loggedInRef.current) {
       setLoading(false);
+      setServerListPending(false);
       return false;
     }
     try {
@@ -462,6 +470,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
       return false;
     } finally {
       setLoading(false);
+      setServerListPending(false);
     }
   }, [bridge, markLoggedOut, applyServers]);
 
@@ -518,6 +527,8 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
       if (signedIn) {
         setIdentityMissing(false);
         setIdentityPresent(true);
+        // 这个账号的列表还没读回过：先按「未知」挡住引导，下面这次 refresh 读到就放开。
+        setServerListPending(true);
         void refresh();
         void refreshWallet({ trigger: "login" });
       } else {
@@ -530,6 +541,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
         setDetail(null);
         setError(null);
         setLoading(false);
+        setServerListPending(false);
       }
     } catch {
       accountLoadedRef.current = true;
@@ -562,6 +574,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
         setIdentityMissing(false);
         setIdentityPresent(true);
         if (switched) {
+          setServerListPending(true);
           void refresh();
           void refreshWallet({ trigger: "login" });
         }
@@ -574,6 +587,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
         setDetail(null);
         setError(null);
         setLoading(false);
+        setServerListPending(false);
       }
     } catch {
       accountLoadedRef.current = true;
@@ -618,6 +632,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
             setIdentityMissing(true);
             setIdentityPresent(false);
             setLoading(false);
+            setServerListPending(false);
           }
         })
         .catch(() => {
@@ -625,6 +640,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
           setIdentityMissing(true);
           setIdentityPresent(false);
           setLoading(false);
+          setServerListPending(false);
         });
     };
 
@@ -648,12 +664,15 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
         if (signedIn) {
           setIdentityMissing(false);
           setIdentityPresent(true);
+          // 启动前可能有别的 refresh 抢在账号读回之前早退，把这个标记清掉了：这里重新置位。
+          setServerListPending(true);
           void refresh();
           void refreshWallet({ trigger: "login" });
         } else {
           setIdentityMissing(true);
           setIdentityPresent(false);
           setLoading(false);
+          setServerListPending(false);
         }
       })
       .catch(() => {
@@ -973,6 +992,8 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     setIdentityPresent(signedIn);
     setLoginOpen(false);
     if (signedIn) {
+      // 刚登录：这个账号的列表还没读回过，先按「未知」挡住引导。
+      setServerListPending(true);
       void refresh();
       void refreshWallet({ trigger: "login" });
     }
@@ -1204,6 +1225,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     catalog,
     catalogError,
     loading,
+    serverListPending,
     error,
     refresh,
     applyServers,

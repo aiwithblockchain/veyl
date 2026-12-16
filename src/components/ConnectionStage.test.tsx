@@ -3555,6 +3555,62 @@ describe("免费节点到期后就地拒绝", () => {
     ).toBeNull();
   });
 
+  /** 「我的服务器」列表要等控制面返回（实测 ~1.2 秒）：这期间不能把「还不知道」
+      当成「一台也没有」，否则启动瞬间会闪一张与事实相反的引导卡。 */
+  it("服务器列表还在读取：到期不闪引导卡，读回后才按真实数量判定", () => {
+    const guideVisible = vi.fn();
+    const onNewNode = vi.fn();
+    const props = {
+      config: configWith([FREE]),
+      trialState: "expired" as const,
+      onNewNode,
+      serverLookupPending: true,
+      onTrialNewNodeAvailabilityChange: guideVisible,
+    };
+    const { rerender } = renderStage(props);
+
+    expect(screen.queryByRole("group", { name: "试用已到期" })).toBeNull();
+    expect(guideVisible).toHaveBeenLastCalledWith(false);
+
+    rerender(stageElement({ ...props, serverLookupPending: false }));
+
+    expect(screen.getByRole("group", { name: "试用已到期" })).toBeTruthy();
+    expect(guideVisible).toHaveBeenLastCalledWith(true);
+  });
+
+  it("服务器列表还在读取：试用组里不闪「新建节点」引导", () => {
+    const props = {
+      config: CONFIG,
+      trialState: "active" as const,
+      onNewNode: vi.fn(),
+    };
+    const { rerender } = renderStage({ ...props, serverLookupPending: true });
+
+    // 组本身在场：否则「没有引导行」是空转断言。
+    expect(screen.getByRole("group", { name: "Veyl 试用" })).toBeTruthy();
+    expect(document.querySelector(".stage-trial-guide")).toBeNull();
+
+    rerender(stageElement({ ...props, serverLookupPending: false }));
+
+    expect(document.querySelector(".stage-trial-guide")).not.toBeNull();
+  });
+
+  it("服务器列表还在读取：自有栏给「正在读取服务器列表」而不是空白", () => {
+    const props = {
+      config: configWith([FREE]),
+      trialState: "expired" as const,
+    };
+    const { rerender } = renderStage({ ...props, serverLookupPending: true });
+
+    expect(screen.queryByRole("group", { name: "试用已到期" })).toBeNull();
+    expect(screen.getByText("正在读取服务器列表…")).toBeTruthy();
+
+    rerender(stageElement({ ...props, serverLookupPending: false }));
+
+    expect(screen.getByRole("group", { name: "试用已到期" })).toBeTruthy();
+    expect(screen.queryByText("正在读取服务器列表…")).toBeNull();
+  });
+
   it("「新建节点」入口可见性上报：引导行与到期卡为真，有自有服务器为假", () => {
     const guideVisible = vi.fn();
     const { rerender } = renderStage({

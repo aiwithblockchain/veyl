@@ -1361,6 +1361,30 @@ describe("换账户与登出", () => {
     return { bridge, wallet, view };
   }
 
+  it("登录换账号：列表还没读回时 serverListPending 为真，读回后转假", async () => {
+    const { bridge, view } = await mounted();
+    await waitFor(() => expect(view.result.current.serverListPending).toBe(false));
+
+    // 新账号的列表要重新读：读回之前「有没有自有服务器」是未知，不是「一台也没有」。
+    let release: () => void = () => {};
+    vi.mocked(bridge.myServerList).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ servers: [SERVER_A] });
+        }) as never,
+    );
+    await act(async () => {
+      await view.result.current.loginVerify("b@example.com", "123456");
+    });
+    expect(view.result.current.serverListPending).toBe(true);
+
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(view.result.current.serverListPending).toBe(false));
+  });
+
   it("登出清余额与陈旧态；30 秒内重新登录照样能取到新值", async () => {
     const { wallet, view } = await mounted();
     expect(view.result.current.wallet?.balance_cents).toBe(WALLET_A.balance_cents);
