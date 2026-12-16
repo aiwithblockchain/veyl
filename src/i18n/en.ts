@@ -780,6 +780,7 @@ export const en: Record<MessageKey, string> = {
   "console.owned.empty": "No nodes available yet. Check My servers.",
   "console.owned.preparing":
     "Your server is being prepared; nodes will appear here when ready.",
+  "console.owned.loading": "Reading your server list…",
   "console.sources.aria": "Node sources",
   "console.inUse": "In use",
   "console.current.label": "Current",

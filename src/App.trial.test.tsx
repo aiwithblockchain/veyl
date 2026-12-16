@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { getAgentBridge } from "./agent";
@@ -334,6 +334,57 @@ describe("试用到期：舞台常驻", () => {
     expect(
       (send.mock.calls[0][2] as { context: { screen: string } }).context.screen,
     ).toBe("trial_expired");
+  }, 15_000);
+
+  it("服务器列表还没读回：不闪到期卡，读回后才出现", async () => {
+    vi.spyOn(bridge, "trialStatus").mockResolvedValue({
+      state: "expired",
+      started_at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+      expires_at: new Date(Date.now() - 86_400_000).toISOString(),
+      remaining_ms: 0,
+      seed_node_count: 0,
+    });
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [],
+      active_config_id: null,
+    });
+    vi.spyOn(bridge, "myServerAccount").mockResolvedValue({
+      logged_in: true,
+      email: "me@example.com",
+      account_id: "acct_1",
+      device_id: "dev_1",
+      account_kind: "email",
+      session_expires_at: null,
+    });
+    // 余额读不到会按 auth_required 判成登录过期，把账号清掉：这里让它成功，才能停在「已登录、列表未读回」。
+    vi.spyOn(bridge, "myServerWallet").mockResolvedValue({
+      balance_cents: 1000,
+      currency: "USD",
+      denominations_cents: [1000],
+      updated_at: new Date(0).toISOString(),
+    });
+    let releaseList: () => void = () => {};
+    vi.spyOn(bridge, "myServerList").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseList = () => resolve({ servers: [] });
+        }),
+    );
+
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
+
+    // 列表还在读：这一栏说清在读，而不是先闪一张与事实相反的到期卡。
+    expect(await screen.findByText("正在读取服务器列表…")).toBeTruthy();
+    expect(screen.queryByText("试用已到期")).toBeNull();
+
+    await act(async () => {
+      releaseList();
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText("试用已到期")).toBeTruthy();
+    expect(screen.queryByText("正在读取服务器列表…")).toBeNull();
   }, 15_000);
 });
 

@@ -127,8 +127,9 @@ interface Props {
   /** 节点 id → 服务器 id（自有节点才查得到）；查不到不给诊断入口。 */
   serverIdForNode?: (nodeId: string) => string | null;
   /**
-   * 服务器列表还在首次加载：节点与服务器的对应关系未知。
-   * 这时不弹「问 AI」兜底——它本来是给「服务器已过期/停机」的，列表到齐后入口会自己出现。
+   * 服务器列表还没读回来：节点与服务器的对应关系未知，也不能当成「一台服务器都没有」。
+   * 这时不弹「问 AI」兜底（它本来是给「服务器已过期 / 停机」的），也不给「去建一台」的引导；
+   * 列表到齐后入口与引导会自己出现。
    */
   serverLookupPending?: boolean;
   /** 周期同步发现当前连接节点的配置变了：hero 点重连时 stop → start 后重测。 */
@@ -918,7 +919,17 @@ export function ConnectionStage({
     trialState === "available" &&
     poolEmpty &&
     (trialFlow === null || trialFlow.phase !== "done");
+  /**
+   * 「我的服务器」列表还没读回来（首屏，或刚登录 / 换账号）：这时「有没有自有服务器」是未知，
+   * 不是「没有」。列表要等控制面（实测约 1.2 秒），压在它上面的引导（到期卡、新建节点入口）
+   * 必须等它读回来再判定，否则会先闪一张与事实相反的卡；这段窗口由 ownedPendingNote 说明。
+   */
+  const ownedServersUnknown = serverLookupPending && !hasOwnServers;
+  /** 确实没有自有服务器，才给「去建一台」的引导。 */
+  const ownedGuidance = !hasOwnServers && !ownedServersUnknown;
   const showExpiryCard = trialEnded || (poolEmpty && !trialFlowInPool);
+  /** 到期卡真的渲染出来：渲染处与自有栏搜索空态都引用它，别在两处各判一遍。 */
+  const expiryCardVisible = showExpiryCard && ownedGuidance;
 
   /** 试用组标题右侧：与「我的服务器」空态共用同一条取整规则；已过期与无时间分开说。 */
   const trialHint = trialGroupHint(trialState, trialExpiresAt, now);
@@ -1176,7 +1187,7 @@ export function ConnectionStage({
   const trialNewNodeAvailable =
     activeSource === "owned" &&
     Boolean(onNewNode) &&
-    !hasOwnServers &&
+    ownedGuidance &&
     (trialGroupVisible || showExpiryCard);
   useEffect(() => {
     onTrialNewNodeAvailabilityChange?.(trialNewNodeAvailable);
@@ -1318,14 +1329,14 @@ export function ConnectionStage({
           communityMinutes >= 1
         ? t("console.community.metaStale", { ago: communityUpdated })
         : communityUpdated;
-  /** 自有栏搜索判空：只有试用组在场时种子行才算命中；卡片被 hasOwnServers 隐藏时也要让搜索空态接住空白。 */
+  /** 自有栏搜索判空：只有试用组在场时种子行才算命中；到期卡在场时空白归卡，没卡才由搜索空态接住。 */
   const ownedVisibleRowCount =
     visibleNodes.filter(
       ({ node }) => node.source !== "seed" || trialGroupVisible,
     ).length + visiblePending.length;
   const noMatches =
     activeSource === "owned"
-      ? (!showExpiryCard || hasOwnServers) &&
+      ? !expiryCardVisible &&
         normalizedQuery !== "" &&
         ownedVisibleRowCount === 0 &&
         subscriptionVisibleIds.length === 0
@@ -1338,6 +1349,17 @@ export function ConnectionStage({
             visiblePending.length === 0 &&
             subscriptionVisibleIds.length === 0);
   const hasAnyNode = nodes.length > 0 || pendingEntries.length > 0;
+  /** 自有栏里真正画出来的行：种子行由试用组或到期卡承载，不算自有行。 */
+  const ownedRowsVisible =
+    visibleNodes.some(({ node }) => node.source !== "seed") ||
+    visiblePending.length > 0;
+  /** 列表还没读回、自有栏一行都没有：给一句读取中，别让这一栏空白说不出原因。 */
+  const ownedPendingNote =
+    activeSource === "owned" &&
+    ownedServersUnknown &&
+    !ownedRowsVisible &&
+    !trialGroupVisible &&
+    normalizedQuery === "";
   /** 有服务器但节点区没行（待接入只收已就绪的服务器）：给查看/等待说明，不再引导新建。 */
   const ownedEmptyNote =
     activeSource === "owned" &&
@@ -2519,8 +2541,7 @@ export function ConnectionStage({
 
               {activeSource === "owned" && activeGroup ? (
                 <>
-                  {visibleNodes.some(({ node }) => node.source !== "seed") ||
-                  visiblePending.length > 0 ? (
+                  {ownedRowsVisible ? (
                     <div
                       className="stage-node-group"
                       role="group"
@@ -2535,8 +2556,9 @@ export function ConnectionStage({
 
                   {/* Veyl 试用：与自有服务器同栏、单独成组，组头吸顶；不计入 tab 计数。
                       空池兜底与到期（含 Host 还没清池）统一换成到期卡，不列已失效的行；
-                      已有自有服务器时整张卡不渲染（showExpiryCard 本身保留，用来抑制试用组复活）。 */}
-                  {showExpiryCard && !hasOwnServers ? (
+                      已有自有服务器、或列表还没读回来时不渲染这张卡（showExpiryCard 本身保留，
+                      用来抑制试用组复活；后一种情况这一栏由 ownedPendingNote 说明）。 */}
+                  {expiryCardVisible ? (
                     <div
                       className="stage-trial-card"
                       role="group"
@@ -2592,7 +2614,7 @@ export function ConnectionStage({
                           {visibleSeed.map((entry) => renderNode(entry))}
                         </>
                       )}
-                      {onNewNode && !hasOwnServers ? (
+                      {onNewNode && ownedGuidance ? (
                         <button
                           type="button"
                           className="stage-trial-guide"
@@ -2824,6 +2846,12 @@ export function ConnectionStage({
                     ? t("console.owned.preparing")
                     : t("console.owned.empty")}
                 </span>
+              </p>
+            ) : null}
+
+            {ownedPendingNote ? (
+              <p className="stage-group-empty" role="status">
+                <span>{t("console.owned.loading")}</span>
               </p>
             ) : null}
 
