@@ -7959,6 +7959,15 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   background: var(--card);
 }
 
+/* 行铺满卡片宽度后，末行的 hover 底色会盖住卡片的下圆角（卡片有圆角但没有裁剪）：
+   把节点区裁到内圆角（外圆角 10px 减掉 1px 边框）。只裁节点区，挂在上面的
+   `.stage-sub__menu` 弹层留在标题行里，不受影响。 */
+.stage-sub__nodes {
+  overflow: hidden;
+  border-bottom-left-radius: calc(var(--r-md) - 1px);
+  border-bottom-right-radius: calc(var(--r-md) - 1px);
+}
+
 .stage-sub__head {
   display: flex;
   align-items: center;

@@ -210,6 +210,7 @@ interface StageOverrides {
   onAskAiAboutNode?: (nodeId: string, prompt: string) => void;
   serverIdForNode?: (nodeId: string) => string | null;
   serverLookupPending?: boolean;
+  serverLookupFailed?: boolean;
   onAnalyzeNode?: (target: { serverId: string; nodeName: string }) => void;
   onReconnectAndTest?: () => Promise<boolean>;
   staleConfigNode?: boolean;
@@ -270,6 +271,7 @@ function stageElement(over: StageOverrides = {}) {
       onAskAiAboutNode={over.onAskAiAboutNode}
       serverIdForNode={over.serverIdForNode}
       serverLookupPending={over.serverLookupPending}
+      serverLookupFailed={over.serverLookupFailed}
       onAnalyzeNode={over.onAnalyzeNode}
       onReconnectAndTest={over.onReconnectAndTest}
       staleConfigNode={over.staleConfigNode}
@@ -3609,6 +3611,41 @@ describe("免费节点到期后就地拒绝", () => {
 
     expect(screen.getByRole("group", { name: "试用已到期" })).toBeTruthy();
     expect(screen.queryByText("正在读取服务器列表…")).toBeNull();
+  });
+
+  it("服务器列表读失败：同样不出到期卡，改说「读不到」", () => {
+    const props = {
+      config: configWith([FREE]),
+      trialState: "expired" as const,
+    };
+    const { rerender } = renderStage({ ...props, serverLookupFailed: true });
+
+    // 读失败时我们并不知道他有没有服务器：不能反过来引导他「去建一台」。
+    expect(screen.queryByRole("group", { name: "试用已到期" })).toBeNull();
+    expect(screen.getByText("服务器列表暂时读不到，稍后再试。")).toBeTruthy();
+
+    // 失败标记清掉（读回了一次）后照原样出卡。
+    rerender(stageElement({ ...props, serverLookupFailed: false }));
+
+    expect(screen.getByRole("group", { name: "试用已到期" })).toBeTruthy();
+    expect(screen.queryByText("服务器列表暂时读不到，稍后再试。")).toBeNull();
+  });
+
+  it("到期卡不在这一栏：自定义栏搜索没命中也给搜索空态，不留空白", () => {
+    const manuals = Array.from({ length: 13 }, (_, index) => ({
+      ...OWNED,
+      node_id: `m${index + 1}`,
+      name: `自建 ${String(index + 1).padStart(2, "0")}`,
+      source: "manual" as const,
+    }));
+    renderStage({ config: configWith(manuals), trialState: "expired" });
+
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "没有这个" },
+    });
+
+    expect(screen.getByText("没有匹配的节点")).toBeTruthy();
   });
 
   it("「新建节点」入口可见性上报：引导行与到期卡为真，有自有服务器为假", () => {

@@ -781,6 +781,8 @@ export const en: Record<MessageKey, string> = {
   "console.owned.preparing":
     "Your server is being prepared; nodes will appear here when ready.",
   "console.owned.loading": "Reading your server list…",
+  "console.owned.unread":
+    "Can't read your server list right now. Try again later.",
   "console.sources.aria": "Node sources",
   "console.inUse": "In use",
   "console.current.label": "Current",

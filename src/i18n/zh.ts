@@ -747,6 +747,7 @@ export const zh = {
   "console.owned.empty": "暂无可用节点，去「我的服务器」查看。",
   "console.owned.preparing": "服务器正在准备，装好后节点会出现在这里。",
   "console.owned.loading": "正在读取服务器列表…",
+  "console.owned.unread": "服务器列表暂时读不到，稍后再试。",
   "console.sources.aria": "节点来源",
   "console.inUse": "使用中",
   "console.current.label": "当前",

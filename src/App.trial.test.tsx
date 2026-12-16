@@ -386,6 +386,48 @@ describe("试用到期：舞台常驻", () => {
     expect(await screen.findByText("试用已到期")).toBeTruthy();
     expect(screen.queryByText("正在读取服务器列表…")).toBeNull();
   }, 15_000);
+
+  it("服务器列表读失败：不出到期卡，改说「读不到」", async () => {
+    vi.spyOn(bridge, "trialStatus").mockResolvedValue({
+      state: "expired",
+      started_at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+      expires_at: new Date(Date.now() - 86_400_000).toISOString(),
+      remaining_ms: 0,
+      seed_node_count: 0,
+    });
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [],
+      active_config_id: null,
+    });
+    vi.spyOn(bridge, "myServerAccount").mockResolvedValue({
+      logged_in: true,
+      email: "me@example.com",
+      account_id: "acct_1",
+      device_id: "dev_1",
+      account_kind: "email",
+      session_expires_at: null,
+    });
+    vi.spyOn(bridge, "myServerWallet").mockResolvedValue({
+      balance_cents: 1000,
+      currency: "USD",
+      denominations_cents: [1000],
+      updated_at: new Date(0).toISOString(),
+    });
+    vi.spyOn(bridge, "myServerList").mockRejectedValue({
+      code: "UPSTREAM_ERROR",
+      message: "boom",
+      retryable: true,
+    });
+
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
+
+    // 读失败时我们并不知道他有没有服务器：不能反过来引导他「去建一台」。
+    expect(
+      await screen.findByText("服务器列表暂时读不到，稍后再试。"),
+    ).toBeTruthy();
+    expect(screen.queryByText("试用已到期")).toBeNull();
+  }, 15_000);
 });
 
 describe("首启自动准备试用节点", () => {
