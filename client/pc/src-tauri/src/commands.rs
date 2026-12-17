@@ -193,7 +193,7 @@ fn commit(
         traffic_scope: crate::models::TrafficScope::Smart,
         current_node: None,
     };
-    store.upsert(&profile)?;
+    store.insert(&profile)?;
     Ok(profile)
 }
 
@@ -436,25 +436,29 @@ pub async fn refresh(state: &AppState, id: &str) -> AppResult<Profile> {
     match fetch::fetch_profile(&state.http, &url).await {
         FetchOutcome::Ok(body) => match prepare(state, &body).await {
             Ok(prepared) => {
-                // 拉取最长 20 秒，这期间用户可能改了名、甚至删了这份配置。
-                // 写之前以磁盘为准：只剩同步字段可以覆盖，别把旧快照整份盖回去。
-                let Some(mut updated) = state.store.get(id)? else {
+                let raw_text = serde_json::to_string(&prepared.raw)
+                    .map_err(|error| AppError::internal(error.to_string()))?;
+                let node_count = prepared.nodes.len();
+                let kernel = prepared.kernel;
+                // 拉取最长 20 秒，这期间用户可能改了名、换了接管方式 / 流量范围，甚至删了
+                // 这份配置：raw / runtime 与同步字段一起在清单锁内落盘，只覆盖同步字段，
+                // 别的以磁盘为准；已删的连目录都不重建。
+                let Some(updated) = state.store.commit_sync(
+                    id,
+                    &raw_text,
+                    prepared.runtime.as_ref(),
+                    |profile| {
+                        profile.node_count = node_count;
+                        profile.last_synced_at = Some(now_millis());
+                        profile.sync_state = SyncState::Ok;
+                        profile.sync_error = None;
+                        profile.kernel_check = kernel;
+                        true
+                    },
+                )? else {
                     return Err(AppError::not_found("这套配置已经不存在了")
                         .with_hint("刷新列表。"));
                 };
-                let raw_text = serde_json::to_string(&prepared.raw)
-                    .map_err(|error| AppError::internal(error.to_string()))?;
-                state.store.write_raw(id, &raw_text)?;
-                match &prepared.runtime {
-                    Some(runtime) => state.store.write_runtime(id, runtime)?,
-                    None => state.store.remove_runtime(id)?,
-                }
-                updated.node_count = prepared.nodes.len();
-                updated.last_synced_at = Some(now_millis());
-                updated.sync_state = SyncState::Ok;
-                updated.sync_error = None;
-                updated.kernel_check = prepared.kernel;
-                state.store.upsert(&updated)?;
                 Ok(updated)
             }
             // 新配置不可用：保留旧配置，只标记这次同步失败。
@@ -522,11 +526,13 @@ pub async fn edit_url(state: &AppState, id: &str, raw_url: &str) -> AppResult<Pr
     };
     let prepared = prepare(state, &body).await?;
 
-    // 拉取最长 20 秒，这期间用户可能改了名、换了接管方式，甚至删了这份配置。
-    // 写之前以磁盘为准：只覆盖与来源和节点有关的字段，别把旧快照整份盖回去。
-    let Some(mut updated) = state.store.get(id)? else {
+    // 拉取最长 20 秒，这期间用户可能改了名、换了接管方式、流量范围，甚至删了这份配置。
+    // 先看一眼还在不在：这一个判断只为「不给已删的配置写密钥」——密钥写不进去是最常见的
+    // 失败，必须先于任何落盘。后面的收尾一律走 `commit_sync`：它以磁盘为准，只覆盖这次
+    // 编辑自己拥有的字段，也不会把已删的配置（连目录一起）写回来。
+    if state.store.get(id)?.is_none() {
         return Err(AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"));
-    };
+    }
 
     // 密钥先写：系统钥匙串被拒是最常见的失败，这时还什么都没动过。反过来（先把节点
     // 落盘、最后写链接）会留下「节点已换新、链接还是旧的、状态却写着已同步」的静默
@@ -537,28 +543,38 @@ pub async fn edit_url(state: &AppState, id: &str, raw_url: &str) -> AppResult<Pr
 
     let raw_text = serde_json::to_string(&prepared.raw)
         .map_err(|error| AppError::internal(error.to_string()))?;
-    state.store.write_raw(id, &raw_text)?;
-    match &prepared.runtime {
-        Some(runtime) => state.store.write_runtime(id, runtime)?,
-        None => state.store.remove_runtime(id)?,
-    }
-
+    let host = url.host();
+    let node_count = prepared.nodes.len();
+    let kernel = prepared.kernel;
     // 换了订阅之后记住的节点可能已经不在新节点里：清掉，界面才不会高亮一个不存在的 tag。
     let tags: Vec<&str> = prepared.nodes.iter().map(|node| node.tag.as_str()).collect();
-    if updated
-        .current_node
-        .as_deref()
-        .is_some_and(|tag| !tags.contains(&tag))
-    {
-        updated.current_node = None;
-    }
-    updated.source = ProfileSource::Subscription { host: url.host() };
-    updated.node_count = prepared.nodes.len();
-    updated.last_synced_at = Some(now_millis());
-    updated.sync_state = SyncState::Ok;
-    updated.sync_error = None;
-    updated.kernel_check = prepared.kernel;
-    state.store.upsert(&updated)?;
+    let Some(updated) = state.store.commit_sync(
+        id,
+        &raw_text,
+        prepared.runtime.as_ref(),
+        |profile| {
+            if profile
+                .current_node
+                .as_deref()
+                .is_some_and(|tag| !tags.contains(&tag))
+            {
+                profile.current_node = None;
+            }
+            profile.source = ProfileSource::Subscription { host };
+            profile.node_count = node_count;
+            profile.last_synced_at = Some(now_millis());
+            profile.sync_state = SyncState::Ok;
+            profile.sync_error = None;
+            profile.kernel_check = kernel;
+            true
+        },
+    )? else {
+        // 这条是在等密钥的时候被删的：`remove` 删的是它删那一刻盘上的旧密钥，挡不住
+        // 我们刚才写进去的这条，所以自己收回来——否则「配置删了、钥匙串里还留着一条
+        // 孤儿密钥」会一直留在系统里。尽力而为，删不掉也只留噪音，不改返回的错。
+        secret_delete(state.secrets.clone(), id).await;
+        return Err(AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"));
+    };
 
     // 指纹只用来提示重复，写不进去不该把已经换好的链接判失败。
     if let Err(error) = state
@@ -576,31 +592,42 @@ fn mark_sync(
     sync_state: SyncState,
     sync_error: Option<String>,
 ) -> AppResult<Profile> {
-    // 与成功分支同一个理由：拉取期间用户可能改过名字或删掉了这份配置，
-    // 只覆盖同步字段，别的以磁盘为准。
-    let Some(mut current) = state.store.get(&profile.id)? else {
+    // 与成功分支同一个理由：拉取期间用户可能改过名字、换过接管方式或流量范围，甚至删掉了
+    // 这份配置。收尾只覆盖同步字段，别的以磁盘为准；已删的不要再写回来。
+    let Some(_) = state.store.modify(&profile.id, |current| {
+        current.sync_state = sync_state;
+        current.sync_error = sync_error.map(|text| {
+            if text.chars().count() > MAX_SYNC_ERROR_CHARS {
+                text.chars().take(MAX_SYNC_ERROR_CHARS).collect::<String>() + "…"
+            } else {
+                text
+            }
+        });
+        true
+    })? else {
         return Err(AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"));
     };
-    current.sync_state = sync_state;
-    current.sync_error = sync_error.map(|text| {
-        if text.chars().count() > MAX_SYNC_ERROR_CHARS {
-            text.chars().take(MAX_SYNC_ERROR_CHARS).collect::<String>() + "…"
-        } else {
-            text
-        }
-    });
-    state.store.upsert(&current)?;
-    Ok(current)
+    // 交给界面的那份以磁盘为准：这期间并发改过的字段要跟着一起回去。
+    state
+        .store
+        .get(&profile.id)?
+        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))
 }
 
 pub fn rename(state: &AppState, id: &str, name: &str) -> AppResult<Profile> {
-    let mut profile = state
+    let name = validate_name(name)?;
+    // 只写名字：整条写回会把刷新刚落盘的同步字段、接管方式、流量范围盖回旧快照，
+    // 已删的那条还会被 push 回清单。
+    let Some(_) = state.store.modify(id, |profile| {
+        profile.name = name;
+        true
+    })? else {
+        return Err(AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"));
+    };
+    state
         .store
         .get(id)?
-        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
-    profile.name = validate_name(name)?;
-    state.store.upsert(&profile)?;
-    Ok(profile)
+        .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))
 }
 
 pub async fn remove(state: &AppState, id: &str) -> AppResult<()> {
@@ -742,7 +769,7 @@ pub async fn recheck_unchecked_profiles(state: &AppState) -> bool {
         {
             continue;
         }
-        // 只改 kernel_check：整条 upsert 会把校验期间发生的改名 / 刷新写回旧值，
+        // 只改 kernel_check：整条覆盖会把校验期间发生的改名 / 刷新写回旧值，
         // 配置已被删除时 modify 返回 None，也不会把它写回来。
         match state.store.modify(&current.id, |stored| {
             if stored.kernel_check == KernelCheck::Unavailable {
@@ -928,7 +955,7 @@ pub async fn profile_set_traffic_scope(
     id: String,
     scope: crate::models::TrafficScope,
 ) -> AppResult<ConnectionSnapshot> {
-    let mut profile = state
+    let profile = state
         .store
         .get(&id)?
         .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
@@ -954,10 +981,16 @@ pub async fn profile_set_traffic_scope(
         state.connection.switch_scope(scope).await?;
     }
 
-    profile.traffic_scope = scope;
-    state.store.upsert(&profile)?;
+    // 只写流量范围：整条写回会把刷新刚落盘的同步字段（node_count / last_synced_at /
+    // sync_state）盖回切换前读到的快照，已删的那条还会被 push 回清单。
+    let Some(_) = state.store.modify(&id, |profile| {
+        profile.traffic_scope = scope;
+        true
+    })? else {
+        return Err(AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"));
+    };
     emit_profiles(&app, state.inner());
-    log::info!("流量范围 profile={} -> {scope:?}", profile.id);
+    log::info!("流量范围 profile={id} -> {scope:?}");
     Ok(state.connection.snapshot())
 }
 
@@ -969,7 +1002,7 @@ pub async fn profile_set_connect_mode(
     id: String,
     mode: crate::models::ConnectMode,
 ) -> AppResult<ConnectionSnapshot> {
-    let mut profile = state
+    let profile = state
         .store
         .get(&id)?
         .ok_or_else(|| AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"))?;
@@ -994,10 +1027,16 @@ pub async fn profile_set_connect_mode(
     );
 
     let previous = profile.connect_mode;
-    profile.connect_mode = mode;
-    state.store.upsert(&profile)?;
+    // 只写接管方式：整条写回会把刷新刚落盘的同步字段（以及这期间改的名字、流量范围）
+    // 盖回切换前读到的快照，已删的那条还会被 push 回清单。
+    let Some(_) = state.store.modify(&id, |profile| {
+        profile.connect_mode = mode;
+        true
+    })? else {
+        return Err(AppError::not_found("这套配置已经不存在了").with_hint("刷新列表。"));
+    };
     emit_profiles(&app, state.inner());
-    log::info!("接管方式 profile={} -> {mode:?}", profile.id);
+    log::info!("接管方式 profile={id} -> {mode:?}");
 
     if !was_connected_here {
         // 没有连接可断：模式切换取代上一次失败的结论，别把旧 `Failed`
@@ -1006,13 +1045,18 @@ pub async fn profile_set_connect_mode(
         return Ok(state.connection.snapshot());
     }
 
-    let rollback = |state: &AppState, profile: &mut Profile| {
-        profile.connect_mode = previous;
-        let _ = state.store.upsert(profile);
+    // 回滚也只写接管方式：`disconnect` 加 `connect_profile` 是秒级的窗口，这期间刷新
+    // 落盘的同步字段、用户改的名字 / 流量范围都会被整条写回盖回切换前的快照。
+    // 回滚失败只忽略——下一次重读以磁盘为准。
+    let rollback = |state: &AppState, id: &str| {
+        let _ = state.store.modify(id, |profile| {
+            profile.connect_mode = previous;
+            true
+        });
     };
 
     if let Err(error) = state.connection.disconnect().await {
-        rollback(state.inner(), &mut profile);
+        rollback(state.inner(), &id);
         emit_profiles(&app, state.inner());
         return Err(error);
     }
@@ -1025,13 +1069,13 @@ pub async fn profile_set_connect_mode(
                 snapshot.state,
                 crate::connection::ConnectionState::Failed { .. }
             ) {
-                rollback(state.inner(), &mut profile);
+                rollback(state.inner(), &id);
                 emit_profiles(&app, state.inner());
             }
             Ok(snapshot)
         }
         Err(error) => {
-            rollback(state.inner(), &mut profile);
+            rollback(state.inner(), &id);
             emit_profiles(&app, state.inner());
             Err(error)
         }
@@ -1498,6 +1542,112 @@ mod tests {
         assert!(
             state.store.list().unwrap().is_empty(),
             "删掉的配置不能被刷新写回来"
+        );
+    }
+
+    /// 拉取卡住时用户改了流量范围（切接管方式、改名走的是同一条「读快照 → 落盘」）：
+    /// 刷新收尾不能拿拉取前的旧快照把范围盖回去。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refresh_that_outlives_a_scope_change_keeps_the_new_scope() {
+        use std::sync::mpsc;
+
+        let first = sample_config().to_string();
+        let second = config_with_node("node-b").to_string();
+        let stall = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (arrived_tx, arrived_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let arrived_tx = std::sync::Mutex::new(arrived_tx);
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let stall_for_server = stall.clone();
+        // 第一次请求（导入）直接回；第二次（刷新）先挂住，等测试把范围改完再放行。
+        let addr = serve(move |_| {
+            let body = if stall_for_server.load(Ordering::SeqCst) {
+                let _ = arrived_tx.lock().unwrap().send(());
+                let _ = release_rx.lock().unwrap().recv();
+                &second
+            } else {
+                &first
+            };
+            ok_json(body)
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::for_tests(data.path().to_path_buf()));
+        let profile = import_url(&state, &url_for(addr)).await.unwrap();
+
+        // 用户那条路径整段持清单锁：改了范围再落盘。刷新的收尾要写清单就得排在它后面，
+        // 于是「改动落在快照与写回之间」不靠时序去撞，能稳定复现。
+        let (locked_tx, locked_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let go_rx = std::sync::Mutex::new(go_rx);
+        let changer = {
+            let state = state.clone();
+            let id = profile.id.clone();
+            std::thread::spawn(move || {
+                state
+                    .store
+                    .modify(&id, |current| {
+                        locked_tx.send(()).unwrap();
+                        let _ = go_rx
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(std::time::Duration::from_secs(5));
+                        current.traffic_scope = crate::models::TrafficScope::Global;
+                        true
+                    })
+                    .expect("改动应当落盘");
+            })
+        };
+        locked_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("用户改动应当先拿到清单锁");
+
+        stall.store(true, Ordering::SeqCst);
+        let task = {
+            let state = state.clone();
+            let id = profile.id.clone();
+            tokio::spawn(async move { refresh(&state, &id).await })
+        };
+        arrived_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("刷新应当发出请求");
+        release_tx.send(()).unwrap();
+
+        // 等刷新走到「就要写回清单」那一步：老实现先把 raw 落盘再去等清单锁，新实现直接
+        // 等清单锁。两种实现都卡在锁上，改动于是稳稳落在快照与写回之间。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            let refreshed = state
+                .store
+                .read_raw(&profile.id)
+                .unwrap()
+                .is_some_and(|raw| raw.contains("node-b"));
+            if refreshed {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        go_tx.send(()).unwrap();
+
+        let updated = task.await.unwrap().unwrap();
+        changer.join().unwrap();
+
+        // 刷新本身照常落地。
+        assert!(
+            state
+                .store
+                .read_raw(&profile.id)
+                .unwrap()
+                .unwrap()
+                .contains("node-b"),
+            "刷新应当把新节点落盘"
+        );
+        assert_eq!(updated.sync_state, SyncState::Ok);
+        // 拉取期间用户改的范围还在：收尾只该覆盖同步字段。
+        assert_eq!(
+            state.store.get(&profile.id).unwrap().unwrap().traffic_scope,
+            crate::models::TrafficScope::Global,
+            "拉取期间改的流量范围被刷新收尾盖回了旧值"
         );
     }
 
@@ -2004,6 +2154,140 @@ mod tests {
             state.secrets.get(&profile.id).unwrap().as_deref(),
             Some(old_link.as_str()),
             "这条配置已经删了，新链接不该被写进密钥存储"
+        );
+    }
+
+    /// 写密钥时卡住：真机上就是钥匙串弹授权框，这段窗口可以好几秒。
+    /// 把「编辑已经读过快照、还没落盘」这一刻做成可控，好复现收尾用旧快照覆盖并发写入。
+    struct KeychainGate {
+        inner: crate::secrets::MemoryStore,
+        parked: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+        released: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl crate::secrets::SecretStore for KeychainGate {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            self.inner.get(account)
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            let _ = self.parked.lock().unwrap().send(());
+            let _ = self
+                .released
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(5));
+            self.inner.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.inner.delete(account)
+        }
+    }
+
+    /// 写密钥卡住时用户改了名：换链接的收尾不能拿旧快照把名字盖回去。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_link_edit_parked_on_the_keychain_keeps_a_rename_that_landed_meanwhile() {
+        use std::sync::mpsc;
+
+        let first = sample_config().to_string();
+        let second = config_with_node("node-b").to_string();
+        let addr_a = serve(move |_| ok_json(&first));
+        let addr_b = serve(move |_| ok_json(&second));
+
+        let (parked_tx, parked_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let gate = Arc::new(KeychainGate {
+            inner: crate::secrets::MemoryStore::new(),
+            parked: std::sync::Mutex::new(parked_tx),
+            released: std::sync::Mutex::new(go_rx),
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let mut state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_url(&state, &url_for(addr_a)).await.unwrap();
+        // 从这次编辑起密钥写入才卡住：导入那次要正常写。
+        state.secrets = gate.clone();
+        let state = Arc::new(state);
+
+        let task = {
+            let state = state.clone();
+            let id = profile.id.clone();
+            let url = url_for(addr_b);
+            tokio::spawn(async move { edit_url(&state, &id, &url).await })
+        };
+        parked_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("编辑应当走到写密钥");
+        rename(&state, &profile.id, "改过的名字").unwrap();
+        go_tx.send(()).unwrap();
+
+        let edited = task.await.unwrap().unwrap();
+        assert_eq!(edited.name, "改过的名字");
+        assert_eq!(
+            state.store.get(&profile.id).unwrap().unwrap().name,
+            "改过的名字",
+            "写密钥期间改的名字被这次编辑的收尾盖回了旧值"
+        );
+        // 这次编辑自己拥有的字段照常落地。
+        assert_eq!(edited.node_count, 1);
+        assert_eq!(edited.sync_state, SyncState::Ok);
+        assert!(state
+            .store
+            .read_raw(&profile.id)
+            .unwrap()
+            .unwrap()
+            .contains("node-b"));
+    }
+
+    /// 写密钥卡住时这条配置被删掉：收尾不能把它写回清单，也不该把目录建回来，
+    /// 更不能把自己刚写进钥匙串的那条密钥留下（`remove` 删的是它删那一刻的旧密钥）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_delete_while_the_link_edit_waits_on_the_keychain_leaves_nothing() {
+        use std::sync::mpsc;
+
+        let first = sample_config().to_string();
+        let second = config_with_node("node-b").to_string();
+        let addr_a = serve(move |_| ok_json(&first));
+        let addr_b = serve(move |_| ok_json(&second));
+
+        let (parked_tx, parked_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let gate = Arc::new(KeychainGate {
+            inner: crate::secrets::MemoryStore::new(),
+            parked: std::sync::Mutex::new(parked_tx),
+            released: std::sync::Mutex::new(go_rx),
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let mut state = AppState::for_tests(data.path().to_path_buf());
+        let profile = import_url(&state, &url_for(addr_a)).await.unwrap();
+        state.secrets = gate.clone();
+        let state = Arc::new(state);
+
+        let task = {
+            let state = state.clone();
+            let id = profile.id.clone();
+            let url = url_for(addr_b);
+            tokio::spawn(async move { edit_url(&state, &id, &url).await })
+        };
+        parked_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("编辑应当走到写密钥");
+        remove(&state, &profile.id).await.unwrap();
+        go_tx.send(()).unwrap();
+
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+        assert!(
+            state.store.list().unwrap().is_empty(),
+            "删掉的配置不能被这次编辑写回来"
+        );
+        assert!(
+            !state.store.raw_path(&profile.id).unwrap().exists(),
+            "删掉的配置不该被这次编辑重建出目录"
+        );
+        assert!(
+            state.secrets.get(&profile.id).unwrap().is_none(),
+            "这次编辑写进钥匙串的密钥要收回，不能留一条没人认领的"
         );
     }
 
