@@ -363,7 +363,7 @@ export default function App() {
       origin === "servers" || origin === "trial_expired" ? "servers" : "client",
     );
   };
-  /** 关闭向导（返回 / Esc）：两个宿主都从未离开；清掉 AI 待选结果。 */
+  /** 关闭向导（返回 / 放弃创建 / Esc）：两个宿主都从未离开；清掉 AI 待选结果。 */
   const closeNewNode = () => {
     setNewNodeOpen(false);
     setStageSelect(null);
@@ -539,7 +539,7 @@ export default function App() {
   }, [newNodeOpen]);
   useEffect(() => {
     if (!newNodeOpen) return;
-    // Esc 与「返回」相同；登录弹窗在最上层时只关弹窗，一次按键只解一层。
+    // Esc 与「返回」/「放弃创建」相同；登录弹窗在最上层时只关弹窗，一次按键只解一层。
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       // 上层弹层（登录 / 账户）在时一次按键只解一层。

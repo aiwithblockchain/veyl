@@ -1318,6 +1318,7 @@ export const en: Record<MessageKey, string> = {
 
   // New node wizard
   "wizard.back": "Back",
+  "wizard.abandon": "Discard",
   "wizard.title": "New node",
   "wizard.loadingRegions": "Loading available regions…",
   "wizard.regionsUnreadable":

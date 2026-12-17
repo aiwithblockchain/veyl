@@ -4588,18 +4588,16 @@ body[data-resizing] {
   min-width: 0;
 }
 
-/* 返回是流程出口，不是层级回退：命中高 32，标题回到内容列左边缘。 */
+/* 返回是流程出口，不是层级回退：顶栏导航链接（与 .mobile-export__back 同一套）。 */
 .myservers__wizard-back {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-height: 32px;
-  margin: -4px 0 -4px -8px;
-  padding: 4px 8px;
+  padding: 0;
   border: 0;
-  background: none;
+  background: transparent;
   font-size: 13px;
-  line-height: 1.4;
   font-weight: 500;
   color: var(--ink-2);
   cursor: pointer;
@@ -4608,17 +4606,16 @@ body[data-resizing] {
 .myservers__wizard-back:hover:not(:disabled),
 .myservers__wizard-back:focus-visible:not(:disabled) {
   color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 .myservers__wizard-back:focus-visible {
-  outline: 1px solid var(--focus);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
+  border-radius: var(--r-sm);
 }
 
 .myservers__wizard-back:disabled {
-  opacity: 0.3;
+  opacity: 0.38;
   cursor: default;
 }
 
@@ -4885,15 +4882,28 @@ body[data-resizing] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 12px 16px;
 }
 
+.wizard-actions__buttons {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.wizard-abandon,
 .wizard-create {
-  min-width: 96px;
   height: 44px;
   padding: 0 20px;
   font-size: 15px;
   font-weight: 500;
+}
+
+.wizard-create {
+  min-width: 104px;
 }
 
 /* 价格行：吸底栏是「每天 $0.30 · 约 $12/月」一行；摘要卡里分两行。 */
@@ -4976,6 +4986,15 @@ body[data-resizing] {
   .wizard-actions {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .wizard-actions__buttons {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .wizard-abandon {
+    width: 100%;
   }
 
   .wizard-price--bar {

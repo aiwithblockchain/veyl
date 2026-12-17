@@ -1240,6 +1240,7 @@ export const zh = {
 
   // 新建节点向导
   "wizard.back": "返回",
+  "wizard.abandon": "放弃创建",
   "wizard.title": "新建节点",
   "wizard.loadingRegions": "正在读取可选的地区…",
   "wizard.regionsUnreadable": "暂时读不到可用地区和档位。关掉这个向导再打开，重试一次。",

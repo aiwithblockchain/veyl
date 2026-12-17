@@ -542,7 +542,7 @@ export function MyServerWizard({
             {tr("wizard.back")}
           </button>
         ) : null}
-        <h4 className="myservers__wizard-title">{tr("wizard.title")}</h4>
+        <h1 className="myservers__wizard-title">{tr("wizard.title")}</h1>
       </div>
     </header>
   );
@@ -780,20 +780,32 @@ export function MyServerWizard({
             ) : null}
             <div className="wizard-actions">
               {priceNode("wizard-price--bar")}
-              <button
-                ref={createRef}
-                type="button"
-                className="btn btn--primary wizard-create"
-                disabled={createDisabled}
-                aria-busy={busy || undefined}
-                onClick={() => void placeOrder()}
-              >
-                {phase === "identity"
-                  ? tr("wizard.signingIn")
-                  : phase === "creating"
-                    ? tr("wizard.creating")
-                    : tr("wizard.create")}
-              </button>
+              <div className="wizard-actions__buttons">
+                {onBack ? (
+                  <button
+                    type="button"
+                    className="btn btn--ghost wizard-abandon"
+                    onClick={onBack}
+                    disabled={busy || !onBack}
+                  >
+                    {tr("wizard.abandon")}
+                  </button>
+                ) : null}
+                <button
+                  ref={createRef}
+                  type="button"
+                  className="btn btn--primary wizard-create"
+                  disabled={createDisabled}
+                  aria-busy={busy || undefined}
+                  onClick={() => void placeOrder()}
+                >
+                  {phase === "identity"
+                    ? tr("wizard.signingIn")
+                    : phase === "creating"
+                      ? tr("wizard.creating")
+                      : tr("wizard.create")}
+                </button>
+              </div>
             </div>
           </div>
         </aside>

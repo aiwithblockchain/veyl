@@ -420,11 +420,13 @@ describe("返回控件", () => {
 
     const head = document.querySelector(".myservers__wizard-head");
     const back = screen.getByRole("button", { name: "返回" });
-    // 标题区左边是「返回 + 标题」两行。
+    // 标题区左边是「返回 + 标题」两行：返回是顶栏导航链接。
     const heading = head?.querySelector(".myservers__wizard-heading");
     expect(heading?.firstElementChild).toBe(back);
-    expect(back.nextElementSibling?.tagName).toBe("H4");
+    expect(back.nextElementSibling?.tagName).toBe("H1");
     expect(back.querySelector("svg")).not.toBeNull();
+    expect(back.className).toContain("myservers__wizard-back");
+    expect(back.className).not.toContain("btn--ghost");
     expect(screen.getByRole("heading", { name: "新建节点" })).toBeTruthy();
     expect((back as HTMLButtonElement).disabled).toBe(false);
 
@@ -439,6 +441,75 @@ describe("返回控件", () => {
     await waitFor(() =>
       expect((back as HTMLButtonElement).disabled).toBe(false),
     );
+  });
+
+  it("底部「放弃创建」在「创建」之前同组，点击回退一次；创建在途时禁用", async () => {
+    let release: (value: { server_id: string; order_id: string }) => void =
+      () => {};
+    const created = new Promise<{ server_id: string; order_id: string }>(
+      (resolve) => {
+        release = resolve;
+      },
+    );
+    const bridge = {
+      myServerWallet: vi.fn(async () => ({ balance_cents: 1000 })),
+      myServerCreate: vi.fn(() => created),
+      myServerCheckout: vi.fn(async () => order()),
+      myServerCatalog: vi.fn(async () => CATALOG),
+    } as unknown as AgentBridge;
+    const onBack = vi.fn();
+    render(
+      <MyServerWizard
+        bridge={bridge}
+        catalog={CATALOG}
+        onOrdered={() => {}}
+        onEnsureIdentity={async () => true}
+        onTopUp={() => {}}
+        onBack={onBack}
+      />,
+    );
+
+    const abandon = screen.getByRole("button", { name: "放弃创建" });
+    const create = screen.getByRole("button", { name: "创建" });
+    expect(abandon.className).toContain("btn--ghost");
+    expect(abandon.parentElement).toBe(create.parentElement);
+    expect(
+      abandon.compareDocumentPosition(create) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect((abandon as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(abandon);
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(create);
+    await waitFor(() => expect(bridge.myServerCreate).toHaveBeenCalled());
+    expect((abandon as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(abandon);
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      release({ server_id: "srv_1", order_id: "ord_1" });
+      await created;
+    });
+    await waitFor(() =>
+      expect((abandon as HTMLButtonElement).disabled).toBe(false),
+    );
+  });
+
+  it("未传 onBack：不渲染「放弃创建」", () => {
+    render(
+      <MyServerWizard
+        bridge={makeBridge()}
+        catalog={CATALOG}
+        onOrdered={() => {}}
+        onEnsureIdentity={async () => true}
+        onTopUp={() => {}}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "放弃创建" })).toBeNull();
+    expect(screen.getByRole("button", { name: "创建" })).toBeTruthy();
   });
 });
 
