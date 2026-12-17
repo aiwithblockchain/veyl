@@ -158,6 +158,24 @@ describe("errorText", () => {
     );
   });
 
+  it("TUN 启动失败 runtime_missing：提示运行时组件不可用与安装方式", () => {
+    expect(
+      errorText(
+        {
+          code: "tun_start_failed",
+          details: {
+            reason: "tun_start_failed",
+            wire_code: "runtime_missing",
+            detail: { wire_code: "runtime_missing" },
+          },
+        },
+        FALLBACK,
+      ),
+    ).toBe(
+      "接管全部流量缺少可用的运行时组件。请确认 Veyl 已正确安装（macOS 需把 Veyl 拖进「应用程序」文件夹再从那里打开）；仍失败请重新下载安装 Veyl。",
+    );
+  });
+
   it("当前节点域名解析失败：说清连接没开始，不教人重置网络", () => {
     expect(
       errorText(

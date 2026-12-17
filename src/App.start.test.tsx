@@ -541,6 +541,33 @@ describe("切到 Tun 的后台助手拒止（后端判定）", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it("runtime_missing 切模式失败：具体原因算进 cause 并接在「已回到」后", async () => {
+    prepare();
+    rememberPlatform(bridge, "macos");
+    vi.spyOn(bridge, "configSetMode").mockRejectedValue({
+      code: "tun_start_failed",
+      message: "",
+      retryable: false,
+      details: {
+        reason: "tun_start_failed",
+        wire_code: "runtime_missing",
+        detail: { wire_code: "runtime_missing" },
+        restored: true,
+        connected: true,
+      },
+    } as never);
+    const start = vi.spyOn(bridge, "runtimeStart").mockResolvedValue(startResult());
+    render(<App />);
+    await switchFromStage();
+
+    expect(
+      await screen.findByText(
+        "没能切换到 Tun 模式，已回到 Proxy 模式。接管全部流量缺少可用的运行时组件。请确认 Veyl 已正确安装（macOS 需把 Veyl 拖进「应用程序」文件夹再从那里打开）；仍失败请重新下载安装 Veyl。",
+      ),
+    ).toBeTruthy();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it("configSetMode 被系统拒绝且连接已断开时：引导照弹，失败提示也在", async () => {
     prepare();
     rememberPlatform(bridge, "macos");

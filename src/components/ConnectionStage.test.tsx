@@ -1670,6 +1670,30 @@ describe("舞台快捷切换", () => {
     ).toBeTruthy();
   });
 
+  it("失败回退带具体原因：在「已回到」后面接上原因", async () => {
+    renderStage({
+      config: proxyConfig,
+      routingMode: "direct",
+      onSetConnectMode: async () => ({
+        ok: false,
+        restored: true,
+        cause:
+          "Veyl 需要从「应用程序」文件夹运行。请先把 Veyl 拖进「应用程序」，再重新打开。",
+      }),
+      onSetRoutingMode: async () => ({ ok: true }),
+    });
+
+    openModeLayer();
+    fireEvent.click(screen.getByRole("option", { name: "Tun 模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    expect(
+      await screen.findByText(
+        "没能切换到 Tun 模式，已回到 Proxy 模式。Veyl 需要从「应用程序」文件夹运行。请先把 Veyl 拖进「应用程序」，再重新打开。",
+      ),
+    ).toBeTruthy();
+  });
+
   it("回滚失败：说明连接已断开，不写「已回到」", async () => {
     renderStage({
       config: proxyConfig,

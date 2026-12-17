@@ -124,6 +124,7 @@ export const en: Record<MessageKey, string> = {
   "stage.modeFail.disconnected": "Couldn't switch to {target}. The connection was dropped.",
   "stage.modeFail.restored": "Couldn't switch to {target}. Back to {back}.",
   "stage.modeFail.unknown": "Couldn't switch to {target}. Connection state is unknown.",
+  "stage.modeFail.withCause": "{base} {cause}",
   "stage.scopeSwitched": "Switched to {target}",
   "stage.scopeFail": "Couldn't switch. The traffic scope is unchanged.",
   "stage.busy.restoring": "Restoring…",
@@ -2014,6 +2015,8 @@ export const en: Record<MessageKey, string> = {
     "The runtime files are in use or can't be accessed, so the connection didn't start. Restart your computer and open Veyl again; if it still fails, delete the runtime folder in the app data folder and reopen Veyl.",
   "error.reason.nodeServerUnresolved":
     "Couldn't resolve the current node's server address, so the connection didn't start. Check your network or pick another node.",
+  "error.reason.tunRuntimeMissing":
+    "Tun mode is missing a usable runtime component. Make sure Veyl is installed properly (on macOS, drag Veyl into the Applications folder and open it from there); if it still fails, download and reinstall Veyl.",
 
   /* Batch 4 addendum: configs / nodes. */
   "error.reason.duplicateName": "That name is already taken. Pick another.",

@@ -116,6 +116,7 @@ export const zh = {
   "stage.modeFail.disconnected": "没能切换到 {target}，连接已断开。",
   "stage.modeFail.restored": "没能切换到 {target}，已回到 {back}。",
   "stage.modeFail.unknown": "没能切换到 {target}，连接状态未知。",
+  "stage.modeFail.withCause": "{base}{cause}",
   "stage.scopeSwitched": "已切到{target}",
   "stage.scopeFail": "没切成功，还是原来的范围。",
   "stage.busy.restoring": "正在恢复…",
@@ -1906,6 +1907,8 @@ export const zh = {
     "运行时文件被占用或没有访问权限，连接没有开始。重启电脑后再打开 Veyl；仍不行就删除应用数据目录里的 runtime 文件夹，再重开 Veyl。",
   "error.reason.nodeServerUnresolved":
     "当前节点的服务器地址解析不出来，连接没有开始。检查网络或换一个节点后再试。",
+  "error.reason.tunRuntimeMissing":
+    "接管全部流量缺少可用的运行时组件。请确认 Veyl 已正确安装（macOS 需把 Veyl 拖进「应用程序」文件夹再从那里打开）；仍失败请重新下载安装 Veyl。",
 
   /* 批次 4 补词：配置 / 节点。 */
   "error.reason.duplicateName": "名字重复了，换一个。",

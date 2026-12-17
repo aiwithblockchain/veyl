@@ -1,5 +1,6 @@
 /**
- * 界面错误文案：只按 `code` + `details.reason` 查表（commands.md §1.6）。
+ * 界面错误文案：按 `code` + `details.reason` 查表（commands.md §1.6）；
+ * 个别条目可读 `details.wire_code` / `details.detail` 这类结构化字段区分文案。
  *
  * 2.55.0 起界面可见错误的 `message` 恒为空串，诊断文本只进 Host 日志。
  * 这里刻意不读 `message` / `hasMessage`：真读了，英文界面就会漏出中文诊断。
@@ -232,21 +233,31 @@ export const ERROR_REASON_TEXT: Record<string, ReasonEntry> = {  // 登录 / 账
    * TUN 接管校验失败：`details.detail` 里带着回滚是否确认的证据（`stopped` /
    * `residual_routes` / `dns_flushed`，与 connect_changed 的 restored 判据同源）。
    * 没确认清理干净时不能再说「已回滚」，要先让用户强制重置网络。
-   * 没有 takeover 细节（helper 起不来等）用 code 级的中性句，不承诺回滚。
+   * `wire_code=runtime_missing` 覆盖「不在应用程序文件夹 / 安装包验签失败 / 运行时缺失或不可用」，
+   * 与 takeover_incomplete 互斥，先判它；没有 takeover 细节（helper 起不来等）用 code 级的中性句，不承诺回滚。
    */
   tun_start_failed: (details) => {
     const detail = details?.detail;
-    if (typeof detail !== "object" || detail === null) {
+    const nested =
+      typeof detail === "object" && detail !== null
+        ? (detail as Record<string, unknown>)
+        : null;
+    if (
+      details?.wire_code === "runtime_missing" ||
+      nested?.wire_code === "runtime_missing"
+    ) {
+      return { key: "error.reason.tunRuntimeMissing" };
+    }
+    if (nested === null) {
       return { key: "error.code.tunStartFailed" };
     }
-    const takeover = detail as Record<string, unknown>;
-    if (takeover.reason !== "takeover_incomplete") {
+    if (nested.reason !== "takeover_incomplete") {
       return { key: "error.code.tunStartFailed" };
     }
     const cleaned =
-      takeover.stopped === true &&
-      takeover.residual_routes !== true &&
-      takeover.dns_flushed === true;
+      nested.stopped === true &&
+      nested.residual_routes !== true &&
+      nested.dns_flushed === true;
     return {
       key: cleaned
         ? "error.reason.tunTakeoverRolledBack"

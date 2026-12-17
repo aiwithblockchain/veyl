@@ -320,7 +320,7 @@ type TunError = {
 | `config_invalid` | 不是合法 JSON、顶层不是对象、某段结构类型不对 | ✅ 已有 |
 | `config_forbidden` | allowlist 外的键、不支持的 outbound/dns 类型、非 `tun` 入站、远程 rule_set | ✅ 已有 |
 | `rule_set_missing` | 配置引用了本地没有的 rule_set tag | ✅ 已有 |
-| `runtime_missing` | 本构建没有随包运行时（哈希为空），或运行时校验不过 | ✅ 已有 |
+| `runtime_missing` | App 不在 /Applications、bundle 验签失败、包内运行时缺失 / 读取 / 校验 / 执行失败（含本构建没有随包运行时、哈希为空） | ✅ 已有 |
 | `tun_start_failed` | 进程起不来、立即退出、端口不可用、写盘失败 | ✅ 已有 |
 | `precondition_failed` | `status`：presence 租约已断开、宽限期计时中，隧道即将被拆；`restart`：正在进行的 `start` 拒绝重启（按 busy 处理，不是故障） | ✅ 已有 |
 | `internal` | 其余未分类错误。**不得**用来掩盖上面任何一类 | ⬜ 新增 |
@@ -343,7 +343,7 @@ type TunError = {
 | `tun_start_failed` | `bad_request` / `config_*` / `rule_set_missing` / `runtime_missing` / `tun_start_failed` / `internal` | 显示具体原因 + 重试 |
 | `unsupported_platform` | `availability` = `unsupported` | 明确说这个平台还不行，不说网络故障 |
 
-**`details.wire_code` 必须原样带上 wire 码**，用于日志与问题上报；UI 不展示它。
+**`details.wire_code` 必须原样带上 wire 码**，用于日志与问题上报；UI 不直接展示原码，可按码选文案。
 
 ### 4.4 本地错误（不跨线）
 

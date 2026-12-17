@@ -11,6 +11,8 @@ export interface ModeSwitchResult {
   /** 失败时按库读到的真实接管方式。 */
   actualMode?: ConfigConnectMode | null;
   message?: string;
+  /** errorText 解析出的具体原因，没有时为 undefined。 */
+  cause?: string;
   /** 已弹出授权引导、模式没有变：不算成功也不算失败，不播任何结果。 */
   pending?: boolean;
 }
@@ -142,23 +144,29 @@ export function StageQuickToggles({
     if (result.restored === null && result.message) {
       // 停连前就被拒止（没有 restored，库也没改）：直接说原因，不套「已回到」。
       text = result.message;
-    } else if (result.restored === false) {
-      text = t("stage.modeFail.disconnected", { target: modeLabel(target) });
-    } else if (result.restored === true) {
-      text = t("stage.modeFail.restored", {
-        target: modeLabel(target),
-        back: backLabel,
-      });
-    } else if (result.actualMode === target) {
-      text = t("stage.modeFail.disconnected", { target: modeLabel(target) });
-    } else if (result.actualMode === connectMode) {
-      text = t("stage.modeFail.restored", {
-        target: modeLabel(target),
-        back: backLabel,
-      });
     } else {
-      // 回滚结果与库值都读不到：不猜「已回到」，也不断言断线。
-      text = t("stage.modeFail.unknown", { target: modeLabel(target) });
+      let base: string;
+      if (result.restored === false) {
+        base = t("stage.modeFail.disconnected", { target: modeLabel(target) });
+      } else if (result.restored === true) {
+        base = t("stage.modeFail.restored", {
+          target: modeLabel(target),
+          back: backLabel,
+        });
+      } else if (result.actualMode === target) {
+        base = t("stage.modeFail.disconnected", { target: modeLabel(target) });
+      } else if (result.actualMode === connectMode) {
+        base = t("stage.modeFail.restored", {
+          target: modeLabel(target),
+          back: backLabel,
+        });
+      } else {
+        // 回滚结果与库值都读不到：不猜「已回到」，也不断言断线。
+        base = t("stage.modeFail.unknown", { target: modeLabel(target) });
+      }
+      text = result.cause
+        ? t("stage.modeFail.withCause", { base, cause: result.cause })
+        : base;
     }
     setNotice({ kind: "error", text });
   };

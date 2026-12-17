@@ -2022,6 +2022,7 @@ export default function App() {
     restored: boolean | null;
     actualMode: ConfigConnectMode | null;
     message?: string;
+    cause?: string;
     pending?: boolean;
   }> => {
     const config = vpn.activeConfig;
@@ -2039,6 +2040,9 @@ export default function App() {
       return { ok: true, restored: true, actualMode: mode };
     } catch (error) {
       const bridgeError = toBridgeError(error);
+      const fallback = translate("app.modeSwitchFailed");
+      const message = errorText(bridgeError, fallback);
+      const cause = message === fallback ? undefined : message;
       const reason =
         typeof bridgeError.details?.reason === "string"
           ? bridgeError.details.reason
@@ -2072,7 +2076,7 @@ export default function App() {
             ok: false,
             restored,
             actualMode,
-            message: errorText(bridgeError, translate("app.modeSwitchFailed")),
+            message,
           };
         }
         return { ok: true, pending: true, restored, actualMode };
@@ -2081,7 +2085,8 @@ export default function App() {
         ok: false,
         restored,
         actualMode,
-        message: errorText(bridgeError, translate("app.modeSwitchFailed")),
+        message,
+        cause,
       };
     }
   };

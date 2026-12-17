@@ -196,7 +196,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 
 - `deepseek_save_key` 的 `INVALID_KEY` 并入 `INVALID_ARGUMENT / provider_key_invalid`；UI 保留对旧码的兼容分支一版。
 - `runtime-state-changed.last_error` 不在此约束内：它的 `message` 仍是诊断文本（`runtime.md` §2.6），**UI 同样不渲染**，只按 `code` 查 `runtime.md` §6.2 的词表；字段保留供日志与排障对照。
-- `tun_start_failed` 的文案按 `details.detail` 分叉（与 `connect_changed` 的 `restored` 判据同源）：`detail.reason = takeover_incomplete` 且 `stopped && !residual_routes && dns_flushed` → 说「已自动停止并回滚」；回滚未确认（停不掉 / 残留路由 / DNS 未刷新）→ 先引导「强制重置网络」，不说已回滚；没有 takeover 细节（helper 起不来等）→ 只说「没有起来」，不承诺回滚；`reason = node_server_unresolved` → 提示检查网络或换节点。
+- `tun_start_failed` 的文案按 `details.detail` 分叉（与 `connect_changed` 的 `restored` 判据同源）：`detail.reason = takeover_incomplete` 且 `stopped && !residual_routes && dns_flushed` → 说「已自动停止并回滚」；回滚未确认（停不掉 / 残留路由 / DNS 未刷新）→ 先引导「强制重置网络」，不说已回滚；`details.wire_code = runtime_missing`（顶层或 `details.detail.wire_code`）→ 文案覆盖「安装位置 / 安装包完整性 / 运行时组件」，并给「macOS 把 Veyl 拖进应用程序文件夹再从那里打开、仍失败重新下载安装」的说法；没有 takeover 细节（helper 起不来等）→ 只说「没有起来」，不承诺回滚；`reason = node_server_unresolved` → 提示检查网络或换节点。
 - `details.admin`（macOS 管理员授权补记）：**仅** `proxy_apply_failed` / `proxy_restore_failed` 可能出现，取值 `cancelled`（用户在授权框点「取消」）/ `timeout`（120 秒内没有处理）。它表示用户没有完成授权、**网络设置没有被改**，不是账户权限不足：界面这时说「这次没有完成授权 / 等待授权超时，网络设置没有改，可以再试一次」，**不要引导换管理员账户**。旧 Host 没有该字段时按各自原文案；`helper_admin_cancelled` 是换后台组件时的授权，与代理重建不是同一条链路。
 - `proxy_helper_update_required` 可带 `details.subreason = "tun_running"`（确有一个活着的旧组件要换，且 TUN 在跑，须先断开全部流量）；`proxy_helper_probe_failed` 可带 `details.subreason = "reprobe_timeout"`（升级后复测超时，稍后重试）或 `"tun_state_unknown"`（换新前查不到 TUN 状态，不赌它没在跑）。
 - `proxy_admin_required` 表示当前账户不是管理员或无法提权（安装 / 升级后台组件的前置判定），界面引导换管理员账户，**不是**系统设置里的开关问题。
@@ -3729,6 +3729,12 @@ type RulesStatus = {
 ---
 
 ## 16. 变更记录
+
+### 2.121.0 配套补记（不升版本，2026-12-17：tun_start_failed 按 wire_code 区分 runtime_missing 文案）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §1.6 补充 `tun_start_failed` 的 `details.wire_code = runtime_missing`（顶层或 `details.detail.wire_code`）文案口径：覆盖「安装位置 / 安装包完整性 / 运行时组件」，提示 macOS 先拖进「应用程序」文件夹打开，仍失败重新下载安装；错误码与 wire 码不变，本文件版本不升。`tun-backend.md` §4.2 / §4.3 同步 | 语义补充 | 2026-12-17 用户 Mac 从非「应用程序」位置启动，切 Tun 报 `runtime_missing`，界面却只显示通用重启提示 |
 
 ### 2.121.0（未发布，2026-12-13：移除 no_nodes 界面屏）
 
