@@ -316,13 +316,135 @@ fi
 printf '\n[7/9] 制作 DMG\n'
 STAGE="$BUILD_DIR/dmg-stage"
 DMG="$PACKAGES_DIR/$PRODUCT-$VERSION.dmg"
+RW_DMG="$BUILD_DIR/veyl-rw.dmg"
+VOL_NAME="$PRODUCT $VERSION"
+BG_SRC="$ROOT/scripts/packaging/assets/dmg-background.png"
+BG_SRC_2X="$ROOT/scripts/packaging/assets/dmg-background@2x.png"
+FINDER_SCRIPT="$BUILD_DIR/dmg-finder.applescript"
+MOUNT_POINT=""
+ATTACHED=0
+
+cleanup_dmg_build() {
+  local status=$?
+  if [ "$ATTACHED" -eq 1 ] && [ -n "$MOUNT_POINT" ]; then
+    sync || true
+    local i
+    for i in 1 2 3 4 5; do
+      hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 && break
+      sleep 1
+    done
+    if mount | grep -qF "on $MOUNT_POINT "; then
+      printf '警告：临时 DMG 仍挂载在 %s，请手动执行 hdiutil detach\n' "$MOUNT_POINT" >&2
+    fi
+    ATTACHED=0
+  fi
+  rm -f "$RW_DMG" "$FINDER_SCRIPT"
+  rm -rf "$STAGE"
+  return "$status"
+}
+trap cleanup_dmg_build EXIT
+trap 'exit 130' INT TERM
+
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 ditto "$APP_PATH" "$STAGE/$PRODUCT.app"
 ln -s /Applications "$STAGE/Applications"
-rm -f "$DMG"
-hdiutil create -volname "$PRODUCT $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+HAS_BG=0
+if [ -f "$BG_SRC" ]; then
+  mkdir -p "$STAGE/.background"
+  cp "$BG_SRC" "$STAGE/.background/background.png"
+  if [ -f "$BG_SRC_2X" ]; then
+    cp "$BG_SRC_2X" "$STAGE/.background/background@2x.png"
+  fi
+  HAS_BG=1
+else
+  printf '警告：找不到 DMG 背景图 %s，将产出无背景引导的 DMG\n' "$BG_SRC" >&2
+fi
+
+rm -f "$DMG" "$RW_DMG"
+hdiutil create -volname "$VOL_NAME" -srcfolder "$STAGE" -ov -format UDRW "$RW_DMG" >/dev/null
 rm -rf "$STAGE"
+
+ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG")"
+MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUT" | awk -F'\t' '$NF ~ /^\/Volumes\// {print $NF}' | tail -n 1)"
+if [ -z "$MOUNT_POINT" ] || [ ! -d "$MOUNT_POINT" ]; then
+  die "无法挂载临时 DMG：$RW_DMG"
+fi
+ATTACHED=1
+VOL_MOUNTED="$(basename "$MOUNT_POINT")"
+
+# Finder 窗口：bounds 含约 28pt 标题栏，660×448 → 内容区 660×420；背景图 1x 就是 660×420
+# （@2x 只给 Retina 清晰度），Finder 不缩放、按 1px=1pt 渲染。
+# 图标坐标是内容区坐标（实测 position 即图标中心）：Veyl (170,178) → Applications (490,178)，
+# 与背景图箭头（x 258–398pt，y 178pt）配合；图标上移给标签与主标题留约 24pt 呼吸。背景图在隐藏目录 .background 下。
+if [ "$HAS_BG" -eq 1 ]; then
+  BG_MOUNT_PATH="$MOUNT_POINT/.background/background.png"
+else
+  BG_MOUNT_PATH="-"
+fi
+# 首次控制 Finder 会弹 TCC 授权框并卡住；macOS 没有 timeout 命令，后台跑 + 轮询 + kill。
+FINDER_TIMEOUT=18
+cat > "$FINDER_SCRIPT" <<'APPLESCRIPT'
+on run argv
+  set volName to item 1 of argv
+  set appName to item 2 of argv
+  set bgPath to item 3 of argv
+  tell application "Finder"
+    tell disk volName
+      open
+      tell container window
+        set current view to icon view
+        set toolbar visible to false
+        set statusbar visible to false
+        set bounds to {200, 120, 860, 568}
+      end tell
+      set vo to icon view options of container window
+      set arrangement of vo to not arranged
+      set icon size of vo to 128
+      if bgPath is not "-" then
+        set background picture of vo to (POSIX file bgPath as alias)
+      end if
+      set position of item appName of container window to {170, 178}
+      set position of item "Applications" of container window to {490, 178}
+      update without registering applications
+      delay 1
+      close
+    end tell
+  end tell
+end run
+APPLESCRIPT
+osascript "$FINDER_SCRIPT" "$VOL_MOUNTED" "$PRODUCT.app" "$BG_MOUNT_PATH" &
+FINDER_PID=$!
+FINDER_WAITED=0
+FINDER_RC=0
+while kill -0 "$FINDER_PID" 2>/dev/null; do
+  if [ "$FINDER_WAITED" -ge "$FINDER_TIMEOUT" ]; then
+    kill "$FINDER_PID" 2>/dev/null || true
+    sleep 1
+    kill -9 "$FINDER_PID" 2>/dev/null || true
+    wait "$FINDER_PID" 2>/dev/null || true
+    FINDER_RC=124
+    printf '警告：Finder 布局脚本超时（%ss，可能卡在「控制 Finder」授权框），DMG 将不带窗口布局与背景图\n' "$FINDER_TIMEOUT" >&2
+    break
+  fi
+  sleep 1
+  FINDER_WAITED=$((FINDER_WAITED + 1))
+done
+if [ "$FINDER_RC" -eq 0 ] && ! wait "$FINDER_PID" 2>/dev/null; then
+  FINDER_RC=1
+  printf '警告：Finder 布局脚本失败（可能没有自动化权限），DMG 将不带窗口布局与背景图\n' >&2
+fi
+rm -f "$FINDER_SCRIPT"
+
+sync
+for i in 1 2 3 4 5; do
+  hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 && { ATTACHED=0; break; }
+  sleep 1
+done
+[ "$ATTACHED" -eq 0 ] || die "无法卸载临时 DMG：$MOUNT_POINT"
+
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
+rm -f "$RW_DMG"
 printf '  %s\n' "$DMG"
 
 printf '\n[8/9] 签名并公证 DMG\n'

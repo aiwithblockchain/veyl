@@ -3,6 +3,7 @@
 //! 模块由 PM 统一接线；此文件只声明模块与 Tauri 启动入口。
 
 pub mod agent;
+mod app_location;
 pub mod catalog;
 pub mod claurst_session;
 pub mod community_nodes;
@@ -191,6 +192,7 @@ pub fn run() {
 
     // ---- 启动序列：一行一条，故障时能直接看出「应用此刻认为自己处于什么状态」 ----
     log::info!("启动 data_dir={}", short_path(&data_dir));
+    log_app_location();
     // 只打一行：环境与最终 base_url，便于排查连到了哪个 Worker；没有 secret。
     let resolved_control_plane = crate::control_plane::env::current();
     log::info!(
@@ -544,6 +546,9 @@ pub fn run() {
             // TUN 的数据面探测：代理模式由 manager 的 supervise 循环负责，
             // TUN 的 sing-box 不归 manager 管，需要独立的一条。
             lifecycle::spawn_tun_data_plane_loop(tray_parts.tun.clone());
+            // macOS：不在「应用程序」里运行时，等主窗口可见后引导移到 /Applications
+            // 并重开。setup 只在第一实例执行，第二实例不会弹这个框。
+            crate::app_location::spawn_startup_check(app.handle().clone());
             Ok(())
         })
         // 红灯 / Cmd+W：只隐藏，不退出、不提示。只对主窗口生效。
@@ -854,6 +859,37 @@ pub fn run() {
             lifecycle::on_exit_requested(handle, exit_parts.clone());
         }
     });
+}
+
+/// 启动日志用：当前 App 路径、版本、是否位于「应用程序」。
+///
+/// 排查时一眼看出用户是不是从 `/Applications` 运行；裸二进制（`tauri dev`）
+/// 如实写可执行文件路径并标「不适用」。
+fn log_app_location() {
+    let exe = std::env::current_exe().ok();
+    let bundle = exe
+        .as_deref()
+        .and_then(crate::app_location::find_app_bundle);
+    let path = bundle.as_deref().or(exe.as_deref());
+    let in_applications = match (path, bundle.is_some()) {
+        (None, _) => "未知",
+        (Some(path), true) => {
+            if crate::app_location::needs_relocation_in(path, std::path::Path::new("/Applications"))
+            {
+                "否"
+            } else {
+                "是"
+            }
+        }
+        (Some(_), false) => "不适用",
+    };
+    log::info!(
+        "启动 App 路径={} 版本={} 在应用程序={}",
+        path.map(|path| path.display().to_string())
+            .unwrap_or_else(|| "未知".into()),
+        env!("CARGO_PKG_VERSION"),
+        in_applications
+    );
 }
 
 /// 日志里只留路径最后两段：本地日志没必要写全路径。
