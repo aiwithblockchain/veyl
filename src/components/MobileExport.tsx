@@ -6,9 +6,7 @@ import type {
   MobileClientsQrData,
   MobileExportData,
   MobilePlatform,
-  MyServer,
 } from "../agent/bridge";
-import { isServerNodeReady } from "../myservers/labels";
 import { copyText } from "../ui/clipboard";
 import { IconRefresh } from "./icons";
 import { useT, useLanguage } from "../i18n";
@@ -59,11 +57,6 @@ function phaseFrom(result: MobileExportData): Phase {
     };
   }
   return { kind: "ok", site_url: result.site_url, formats };
-}
-
-/** 左栏快捷行的出现条件之一：至少一台服务器节点已就绪。 */
-export function hasReadyServer(servers: MyServer[]): boolean {
-  return servers.some(isServerNodeReady);
 }
 
 interface ImportTarget {
@@ -151,6 +144,8 @@ const FALLBACK_PLATFORMS: Record<
   ],
 };
 
+export type MobileNoReadyReason = "none" | "provisioning" | "unavailable";
+
 interface Props {
   bridge: AgentBridge;
   /** 页头返回：回到打开导出页之前的中间视图。 */
@@ -159,6 +154,10 @@ interface Props {
   onLogin: () => void;
   /** 无可用服务器时切回服务器列表。 */
   onGoServers: () => void;
+  /** 没有就绪服务器时的原因，缺省按 unavailable。 */
+  noReadyReason?: MobileNoReadyReason;
+  /** 空态里的「新建节点」：不传时退到 onGoServers。 */
+  onNewNode?: () => void;
   /** 页头「不会操作？问 AI」：在右栏发送固定提示词。 */
   onAskAi: (state: ExportAskState) => void;
 }
@@ -174,6 +173,8 @@ export function MobileExport({
   onBack,
   onLogin,
   onGoServers,
+  noReadyReason = "unavailable",
+  onNewNode,
   onAskAi,
 }: Props) {
   const tr = useT();
@@ -503,16 +504,49 @@ export function MobileExport({
   ) => {
     const withQr = opts.withQr !== false;
     const title = opts.title === undefined ? stepTitle(app) : opts.title;
-    // 没有可用付费服务器：这一步不出现码位，说明与动作代替导入块。
+    // 没有可用付费服务器：所有 App 行走同一套空态，不出现码位也不显示 app 专属标题。
     if (phase.kind === "no_ready_server") {
+      const newTitle =
+        noReadyReason === "provisioning"
+          ? tr("mobile.noReady.provisioningTitle")
+          : tr("mobile.noReady.title");
+      const body =
+        noReadyReason === "none"
+          ? tr("mobile.noReady.noneBody")
+          : noReadyReason === "provisioning"
+            ? tr("mobile.noReady.provisioningBody")
+            : tr("mobile.noReady.unavailableBody");
+      const newNode = onNewNode ?? onGoServers;
       return (
-        <section className="mobile-export__step">
-          {title}
-          <p className="mobile-export__step-note">{tr("mobile.paidOnly")}</p>
-          <div className="mobile-export__actions">
-            <button type="button" className="btn btn--ghost" onClick={onGoServers}>
-              {tr("mobile.goCreate")}
-            </button>
+        <section className="mobile-export__empty">
+          <h3 className="mobile-export__empty-title">{newTitle}</h3>
+          <p className="mobile-export__empty-text">{body}</p>
+          <div className="mobile-export__empty-actions">
+            {noReadyReason === "none" ? (
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={newNode}
+              >
+                {tr("mobile.noReady.newNode")}
+              </button>
+            ) : noReadyReason === "provisioning" ? (
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={onGoServers}
+              >
+                {tr("mobile.noReady.viewServers")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={newNode}
+              >
+                {tr("mobile.noReady.newNode")}
+              </button>
+            )}
           </div>
         </section>
       );

@@ -25,7 +25,7 @@ interface Props {
   accountError?: boolean;
   /** 目录探针失败：未登录时同样按「控制面不可达」显示。 */
   catalogError?: boolean;
-  /** 已登录 + 至少一台节点就绪时，底部多一行「在其它设备上使用」。 */
+  /** 已登录且服务器列表可读时，底部多一行「在其它设备上使用」；无就绪服务器也显示（页内给出空态）。 */
   showMobile?: boolean;
   /** 导出页正开着：这一行显示选中态。 */
   mobileSelected?: boolean;

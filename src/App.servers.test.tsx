@@ -1257,19 +1257,22 @@ describe("左栏门禁", () => {
     expect(bridge.myServerList).not.toHaveBeenCalled();
   }, 15_000);
 
-  it("已登录但没有就绪服务器：不出现手机入口", async () => {
+  it("已登录但没有就绪服务器：仍出现手机入口", async () => {
     prepare([
       { ...SERVER, state: "creating", node_id: null, local_node_id: null },
     ]);
 
     const rail = await openServers();
-    expect(rail.querySelector(".rail__action-row")).toBeNull();
+    expect(rail.querySelector(".rail__action-row")).toBeTruthy();
+    expect(
+      await within(rail).findByRole("button", { name: "在其它设备上使用" }),
+    ).toBeTruthy();
   }, 15_000);
 });
 
 describe("在其它设备上使用：中间页", () => {
-  async function openExport() {
-    prepare([SERVER]);
+  async function openExport(servers: MyServer[] = [SERVER]) {
+    prepare(servers);
     vi.spyOn(bridge, "mobileExportGet").mockResolvedValue({
       state: "no_ready_server",
     });
@@ -1280,12 +1283,14 @@ describe("在其它设备上使用：中间页", () => {
     const rail = await screen.findByRole("complementary", {
       name: "服务器列表",
     });
-    const entry = rail.querySelector<HTMLButtonElement>(".rail__action-row");
-    fireEvent.click(entry as HTMLButtonElement);
+    const entry = (await within(rail).findByRole("button", {
+      name: "在其它设备上使用",
+    })) as HTMLButtonElement;
+    fireEvent.click(entry);
     const page = await screen.findByRole("main", {
       name: "在其它设备上使用",
     });
-    return { rail, entry: entry as HTMLButtonElement, page };
+    return { rail, entry, page };
   }
 
   const detailHeading = () =>
@@ -1461,6 +1466,83 @@ describe("在其它设备上使用：中间页", () => {
     ).toBeNull();
     const entry = document.querySelector(".rail__action-row");
     expect(entry?.getAttribute("aria-current")).toBeNull();
+  }, 15_000);
+
+  it("已登录且 0 台服务器：none 空态主按钮打开新建节点向导", async () => {
+    const { page } = await openExport([]);
+
+    expect(
+      await within(page).findByText("还没有可用的服务器节点"),
+    ).toBeTruthy();
+    expect(
+      within(page).getByText(
+        "新建一台服务器后，就能用二维码或链接把它装到手机或另一台电脑。",
+      ),
+    ).toBeTruthy();
+    const btn = within(page).getByRole("button", { name: "新建节点" });
+    expect(btn.className).toContain("btn--primary");
+
+    fireEvent.click(btn);
+    expect(
+      await screen.findByRole("main", { name: "新建节点" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("main", { name: "在其它设备上使用" }),
+    ).toBeNull();
+  }, 15_000);
+
+  it("服务器建机中：provisioning 空态，ghost「查看服务器」收起导出页", async () => {
+    const { page, rail } = await openExport([
+      { ...SERVER, state: "creating", node_id: null, local_node_id: null },
+    ]);
+
+    expect(await within(page).findByText("服务器正在建机")).toBeTruthy();
+    expect(
+      within(page).getByText(
+        "建好后这里会生成二维码。可以先去服务器列表看进度。",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(page).queryByRole("button", { name: "新建节点" }),
+    ).toBeNull();
+    const btn = within(page).getByRole("button", { name: "查看服务器" });
+    expect(btn.className).toContain("btn--ghost");
+
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("main", { name: "在其它设备上使用" }),
+      ).toBeNull(),
+    );
+    expect(
+      rail.querySelector(".rail__action-row")?.getAttribute("aria-current"),
+    ).toBeNull();
+  }, 15_000);
+
+  it("服务器不可用：unavailable 空态 ghost「新建节点」打开向导", async () => {
+    const { page } = await openExport([
+      { ...SERVER, state: "error", node_id: null, local_node_id: null },
+    ]);
+
+    expect(
+      await within(page).findByText("还没有可用的服务器节点"),
+    ).toBeTruthy();
+    expect(
+      within(page).getByText(
+        "免费和试用节点不能导出到其它设备。新建一台服务器后，就能用二维码或链接把它装到手机或另一台电脑。",
+      ),
+    ).toBeTruthy();
+    const btn = within(page).getByRole("button", { name: "新建节点" });
+    expect(btn.className).toContain("btn--ghost");
+    expect(btn.className).not.toContain("btn--primary");
+
+    fireEvent.click(btn);
+    expect(
+      await screen.findByRole("main", { name: "新建节点" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("main", { name: "在其它设备上使用" }),
+    ).toBeNull();
   }, 15_000);
 });
 

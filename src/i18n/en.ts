@@ -1387,9 +1387,16 @@ export const en: Record<MessageKey, string> = {
   "mobile.veylcli.exportFailed": "Couldn't save the file. Try again.",
   "mobile.veylcli.fileNote": "The file contains node credentials; delete it after importing.",
   "mobile.scanWith": "Scan the code with {app} to import",
-  "mobile.paidOnly":
-    "Only paid nodes you created yourself can be exported. Free and trial nodes aren't included.",
-  "mobile.goCreate": "Create a server",
+  "mobile.noReady.title": "No server ready yet",
+  "mobile.noReady.provisioningTitle": "Your server is being set up",
+  "mobile.noReady.noneBody":
+    "Create a server, then use the QR code or link to put it on your phone or another computer.",
+  "mobile.noReady.provisioningBody":
+    "Once it's ready, a QR code will appear here. You can check progress in the server list in the meantime.",
+  "mobile.noReady.unavailableBody":
+    "Free and trial nodes can't be exported to other devices. Create a server, then use the QR code or link to put it on your phone or another computer.",
+  "mobile.noReady.newNode": "New node",
+  "mobile.noReady.viewServers": "View servers",
   "mobile.loadingNode": "Loading node…",
   "mobile.loginFirst": "Sign in first.",
   "mobile.loginNote": "After signing in you can import your own node to other devices.",

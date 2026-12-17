@@ -1305,8 +1305,16 @@ export const zh = {
   "mobile.veylcli.exportFailed": "没能保存文件，再试一次。",
   "mobile.veylcli.fileNote": "文件含节点密码，导入后请删除。",
   "mobile.scanWith": "用 {app} 扫码导入",
-  "mobile.paidOnly": "客户端只导出你自己创建的付费节点。免费和试用节点不包含。",
-  "mobile.goCreate": "去创建服务器",
+  "mobile.noReady.title": "还没有可用的服务器节点",
+  "mobile.noReady.provisioningTitle": "服务器正在建机",
+  "mobile.noReady.noneBody":
+    "新建一台服务器后，就能用二维码或链接把它装到手机或另一台电脑。",
+  "mobile.noReady.provisioningBody":
+    "建好后这里会生成二维码。可以先去服务器列表看进度。",
+  "mobile.noReady.unavailableBody":
+    "免费和试用节点不能导出到其它设备。新建一台服务器后，就能用二维码或链接把它装到手机或另一台电脑。",
+  "mobile.noReady.newNode": "新建节点",
+  "mobile.noReady.viewServers": "查看服务器",
   "mobile.loadingNode": "正在读取节点…",
   "mobile.loginFirst": "先登录。",
   "mobile.loginNote": "登录后可以把自己的节点导入其它设备。",

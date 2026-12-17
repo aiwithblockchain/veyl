@@ -6,10 +6,10 @@ import type {
   MobileClientId,
   MobileClientsQrData,
   MobileExportData,
-  MyServer,
 } from "../agent/bridge";
 import { MockAgentBridge } from "../agent/mockAgent";
-import { MobileExport, hasReadyServer } from "./MobileExport";
+import { MobileExport } from "./MobileExport";
+import type { MobileNoReadyReason } from "./MobileExport";
 import { setLanguage } from "../i18n";
 
 const SINGBOX_URL =
@@ -123,7 +123,10 @@ function makeBridge(
   };
 }
 
-function setup(bridge: AgentBridge) {
+function setup(
+  bridge: AgentBridge,
+  props: { noReadyReason?: MobileNoReadyReason; onNewNode?: () => void } = {},
+) {
   const onBack = vi.fn();
   const onLogin = vi.fn();
   const onGoServers = vi.fn();
@@ -134,6 +137,8 @@ function setup(bridge: AgentBridge) {
       onBack={onBack}
       onLogin={onLogin}
       onGoServers={onGoServers}
+      noReadyReason={props.noReadyReason}
+      onNewNode={props.onNewNode}
       onAskAi={onAskAi}
     />,
   );
@@ -166,34 +171,6 @@ function readableText(root: HTMLElement): string {
   });
   // App 自己的产品名允许出现；去掉它再查「Clash」这一格式词。
   return parts.join("\n").replaceAll("Clash Meta for Android", "");
-}
-
-function server(over: Partial<MyServer> = {}): MyServer {
-  return {
-    server_id: "srv_1",
-    name: "东京 1 号",
-    region: "nrt1",
-    plan: "s-1vcpu-1gb",
-    state: "healthy",
-    created_at: new Date(0).toISOString(),
-    ip: "45.76.20.11", // secret-scan:allow 测试夹具
-    port: 8388,
-    node_id: "nd_1",
-    local_node_id: "local_1",
-    hourly_usd: 0.00893,
-    monthly_usd: 9,
-    daily_price_cents: 30,
-    paid_until: null,
-    billing_state: "active",
-    grace_ends_at: null,
-    transfer_gib: 1000,
-    traffic_used_bytes: 0,
-    traffic_limit_bytes: 0,
-    traffic_reset_at: "",
-    traffic_state: "ok",
-    failure: null,
-    ...over,
-  };
 }
 
 afterEach(() => {
@@ -519,9 +496,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     );
 
     expect(
-      await within(page).findByText(
-        "客户端只导出你自己创建的付费节点。免费和试用节点不包含。",
-      ),
+      await within(page).findByText("还没有可用的服务器节点"),
     ).toBeTruthy();
   });
 
@@ -955,16 +930,25 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(onLogin).toHaveBeenCalled();
   });
 
-  it("没有可用付费服务器：导入块只给说明与「去创建服务器」，下载入口照常", async () => {
+  it("没有可用付费服务器：导入块给通用空态与 ghost「新建节点」，下载入口照常", async () => {
     const bridge = makeBridge(async () => ({ state: "no_ready_server" }));
     const { page, onGoServers } = setup(bridge);
 
     fireEvent.click(row(page, "Hiddify"));
     expect(
-      await within(page).findByText(
-        "客户端只导出你自己创建的付费节点。免费和试用节点不包含。",
+      await within(page).findByText("还没有可用的服务器节点"),
+    ).toBeTruthy();
+    expect(
+      within(page).getByText(
+        "免费和试用节点不能导出到其它设备。新建一台服务器后，就能用二维码或链接把它装到手机或另一台电脑。",
       ),
     ).toBeTruthy();
+    expect(within(page).queryByText(/用 Hiddify 扫码导入/)).toBeNull();
+    expect(page.querySelector(".mobile-export__empty")).toBeTruthy();
+    expect(page.querySelector(".mobile-export__empty-title")?.textContent).toBe(
+      "还没有可用的服务器节点",
+    );
+    expect(page.querySelector(".mobile-export__step")).toBeNull();
     // 下载与服务器状态无关：入口在标题行里，点开就有链接。
     expect(
       within(page).getByRole("button", { name: "还没有 App？先下载" }),
@@ -985,9 +969,105 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     ).toBeNull();
 
     fireEvent.click(
-      within(page).getByRole("button", { name: "去创建服务器" }),
+      within(page).getByRole("button", { name: "新建节点" }),
     );
     expect(onGoServers).toHaveBeenCalled();
+  });
+
+  it("空态 none：主按钮「新建节点」走 onNewNode，不走 onGoServers", async () => {
+    const bridge = makeBridge(async () => ({ state: "no_ready_server" }));
+    const onNewNode = vi.fn();
+    const { page, onGoServers } = setup(bridge, {
+      noReadyReason: "none",
+      onNewNode,
+    });
+
+    fireEvent.click(row(page, "Hiddify"));
+    expect(
+      await within(page).findByText("还没有可用的服务器节点"),
+    ).toBeTruthy();
+    expect(
+      within(page).getByText(
+        "新建一台服务器后，就能用二维码或链接把它装到手机或另一台电脑。",
+      ),
+    ).toBeTruthy();
+    const btn = within(page).getByRole("button", { name: "新建节点" });
+    expect(btn.className).toContain("btn--primary");
+    fireEvent.click(btn);
+    expect(onNewNode).toHaveBeenCalledTimes(1);
+    expect(onGoServers).not.toHaveBeenCalled();
+  });
+
+  it("空态 provisioning：说明正在建机，ghost「查看服务器」回列表，不出现新建节点", async () => {
+    const bridge = makeBridge(async () => ({ state: "no_ready_server" }));
+    const onNewNode = vi.fn();
+    const { page, onGoServers } = setup(bridge, {
+      noReadyReason: "provisioning",
+      onNewNode,
+    });
+
+    fireEvent.click(row(page, "Hiddify"));
+    expect(
+      await within(page).findByText("服务器正在建机"),
+    ).toBeTruthy();
+    expect(
+      within(page).getByText(
+        "建好后这里会生成二维码。可以先去服务器列表看进度。",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(page).queryByRole("button", { name: "新建节点" }),
+    ).toBeNull();
+    const btn = within(page).getByRole("button", { name: "查看服务器" });
+    expect(btn.className).toContain("btn--ghost");
+    fireEvent.click(btn);
+    expect(onGoServers).toHaveBeenCalledTimes(1);
+    expect(onNewNode).not.toHaveBeenCalled();
+  });
+
+  it("空态缺省按 unavailable：ghost「新建节点」走 onNewNode", async () => {
+    const bridge = makeBridge(async () => ({ state: "no_ready_server" }));
+    const onNewNode = vi.fn();
+    const { page } = setup(bridge, { onNewNode });
+
+    fireEvent.click(row(page, "Hiddify"));
+    expect(
+      await within(page).findByText("还没有可用的服务器节点"),
+    ).toBeTruthy();
+    const btn = within(page).getByRole("button", { name: "新建节点" });
+    expect(btn.className).toContain("btn--ghost");
+    expect(btn.className).not.toContain("btn--primary");
+    fireEvent.click(btn);
+    expect(onNewNode).toHaveBeenCalledTimes(1);
+  });
+
+  it("空态切 tab 仍显示通用空态，不出现 app 专属扫码标题，归属句仍在", async () => {
+    const bridge = makeBridge(async () => ({ state: "no_ready_server" }));
+    const { page } = setup(bridge);
+
+    fireEvent.click(row(page, "Hiddify"));
+    expect(
+      await within(page).findByText("还没有可用的服务器节点"),
+    ).toBeTruthy();
+
+    fireEvent.click(row(page, "veyl-cli"));
+    expect(
+      within(page).getByText("还没有可用的服务器节点"),
+    ).toBeTruthy();
+    expect(within(page).queryByText(/扫码导入/)).toBeNull();
+    expect(
+      within(page).getByText(
+        "列表里的第三方 App 不是我们开发的，Veyl 只提供节点。",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(row(page, "我的 App 不在列表里"));
+    expect(
+      within(page).getByText("还没有可用的服务器节点"),
+    ).toBeTruthy();
+    expect(within(page).queryByText(/扫码导入/)).toBeNull();
+    expect(within(page).queryByRole("img", { name: "导入二维码" })).toBeNull();
+    expect(page.querySelector(".mobile-export__qr")).toBeNull();
   });
 
   it("该行读取中：160 骨架 + 播报", async () => {
@@ -1127,10 +1207,8 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     fireEvent.click(row(page, "Hiddify"));
     await waitFor(() =>
       expect(
-        within(page).getAllByText(
-          "客户端只导出你自己创建的付费节点。免费和试用节点不包含。",
-        ).length,
-      ).toBeGreaterThan(0),
+        within(page).getByText("还没有可用的服务器节点"),
+      ).toBeTruthy(),
     );
 
     fireEvent.click(
@@ -1291,24 +1369,5 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
         expect(link.getAttribute("href")).toBe(entry.url);
       }
     }
-  });
-});
-
-describe("左栏快捷行的出现条件", () => {
-  it("只有 healthy / active 且已关联节点算就绪", () => {
-    expect(hasReadyServer([server({ state: "healthy" })])).toBe(true);
-    expect(hasReadyServer([server({ state: "active" })])).toBe(true);
-    expect(hasReadyServer([server({ state: "healthy", node_id: null })])).toBe(
-      false,
-    );
-    expect(hasReadyServer([server({ state: "installing" })])).toBe(false);
-    expect(hasReadyServer([server({ state: "error" })])).toBe(false);
-    expect(hasReadyServer([server({ state: "destroyed" })])).toBe(false);
-    expect(hasReadyServer([])).toBe(false);
-  });
-
-  it("健康检查失败但 node_id 还在：不算就绪，左栏入口不出现", () => {
-    const failed = server({ state: "error", node_id: "nd_1" });
-    expect(hasReadyServer([failed])).toBe(false);
   });
 });

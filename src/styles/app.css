@@ -9420,6 +9420,45 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   color: var(--ink-3);
 }
 
+/* 无就绪服务器的空态：独立块，不复用导入步骤的轻量标题。 */
+.mobile-export__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 400px;
+}
+
+.mobile-export__empty-title {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.mobile-export__empty-text {
+  margin: 8px 0 0;
+  max-width: 400px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.mobile-export__empty-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.mobile-export__empty-actions .btn {
+  height: 44px;
+  padding: 0 20px;
+  font-size: 15px;
+  font-weight: 500;
+}
+
 /* 下载卡里：每个平台一列，码在上、平台名在下。 */
 .mobile-export__platforms {
   display: flex;

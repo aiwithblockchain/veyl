@@ -42,7 +42,7 @@ import { MyServersRail } from "./components/MyServersRail";
 import { MyServerLogin } from "./components/MyServerLogin";
 import { AccountSurface, type AccountPoint } from "./components/AccountSurface";
 import { NodeImportDialog } from "./components/NodeImportDialog";
-import { MobileExport, hasReadyServer } from "./components/MobileExport";
+import { MobileExport, type MobileNoReadyReason } from "./components/MobileExport";
 import { useMyServers } from "./myservers/useMyServers";
 import { useServerNodePooling } from "./myservers/useServerNodePooling";
 import { isProvisioning, trialRailHint } from "./myservers/labels";
@@ -375,14 +375,21 @@ export default function App() {
     rootSignal: serversRootSignal,
   });
   /**
-   * 左栏快捷行：已登录（邮箱账户且会话未过期）、列表可读、且至少一台服务器节点已就绪。
+   * 左栏快捷行：已登录（邮箱账户且会话未过期）、列表可读且已加载完成、身份无问题；没有就绪服务器也保留入口，页内给空态。
    * 设备身份按未登录处理，不给「在其它设备上使用」（login-and-payment.md §11.3）。
    */
   const showRailMobileExport =
     myServers.loggedIn &&
     !myServers.loading &&
     !myServers.error &&
-    hasReadyServer(myServers.servers);
+    !myServers.serverListPending &&
+    myServers.identityProblem === null;
+  const mobileNoReadyReason: MobileNoReadyReason =
+    myServers.servers.length === 0
+      ? "none"
+      : myServers.servers.some((server) => isProvisioning(server.state))
+        ? "provisioning"
+        : "unavailable";
   /**
    * 进入「我的服务器」时主动拉一次列表：后台轮询没了，空闲时左栏不会自己长出墓碑。
    * 同一 destination 连点只算一次（1 秒内去重），也不做定时轮询。
@@ -3478,6 +3485,8 @@ export default function App() {
               setMobileExportOpen(false);
               refreshServersOnce();
             }}
+            noReadyReason={mobileNoReadyReason}
+            onNewNode={() => openNewNode("servers")}
             onAskAi={(state) => {
               if (!requireAi()) return;
               askAiInPanel(mobileExportPrompt(state));
