@@ -75,6 +75,14 @@ export default function App() {
   const [detail, setDetail] = useState<ProfileDetail | null>(null);
   const [connection, setConnection] = useState<ConnectionSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
+  /**
+   * 详情页那套连接控件的共用锁：连接 / 断开 / 切接管方式 / 切流量范围在飞时置起，
+   * 期间连接按钮、接管方式与流量范围、节点行一起按住——这些动作都会动隧道。
+   *
+   * 订阅数据动作（刷新 / 重命名 / 删除）不进来：主客户端里两者是两条互不相干
+   * 的锁（刷新按行独立、连接只看连接状态），一次最长 20 秒的拉取不该把人从
+   * 「连接 / 断开」上按住；刷新的进度由 ProfileList 行内的转圈表示。
+   */
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<CommandError | null>(null);
   const [loadError, setLoadError] = useState<CommandError | null>(null);
@@ -292,24 +300,40 @@ export default function App() {
   const afterImport = async (profile: Profile) => {
     setImporting(false);
     setError(null);
-    await reload(profile.id);
+    // 导入就把选中切到这一条，后端 active 也得跟上：托盘「连接」、睡眠唤醒、
+    // 启动自动连接读的都是它。只改界面高亮的话，下一次 profiles-changed 会把
+    // 高亮弹回后端那条（见 docs/review-2026-12-02.md P1-2）。
+    //
+    // 这一步失败不能让收尾整段中断（调用方是 `void afterImport(profile)`，
+    // 抛出去只会变成没人接的 rejection）：说一句错误，随后照旧重读列表。
+    try {
+      await api.select(profile.id);
+    } catch (failure) {
+      setError(await toCommandError(failure));
+    }
+    // 无参 reload：写成功时后端 active 就是新那条，失败时还是原来那条，
+    // 两种情况都落在与后端同源的那一条上。
+    await reload();
   };
 
+  // 订阅数据动作（刷新 / 重命名 / 删除）不置 busy：它们改的是列表本身，
+  // 不碰隧道，没理由把详情页的连接 / 断开按住（见 busy 的说明）。
+  //
+  // 刷新也只换数据、不动选中，收尾用无参 reload：界面选中必须跟后端 active
+  // 同源（见 docs/review-2026-12-02.md P1-2）。传 id 会把高亮挪到被刷新的那一条；
+  // 传 activeId 则更糟——取的是「点刷新那一刻」的旧选中，一次拉取最长 20 秒，
+  // 用户中途换行，回来就用旧值把选中压回去。
   const refresh = async (id: string) => {
-    setBusy(true);
     setError(null);
     try {
       await api.refresh(id);
-      await reload(id);
+      await reload();
     } catch (failure) {
       setError(await toCommandError(failure));
-    } finally {
-      setBusy(false);
     }
   };
 
   const rename = async (id: string, name: string) => {
-    setBusy(true);
     try {
       await api.rename(id, name);
       if (id === activeId) {
@@ -319,21 +343,16 @@ export default function App() {
       }
     } catch (failure) {
       setError(await toCommandError(failure));
-    } finally {
-      setBusy(false);
     }
   };
 
   const remove = async (id: string) => {
-    setBusy(true);
     try {
       await api.remove(id);
       if (id === activeId) setDetail(null);
       await reload(id === activeId ? null : activeId);
     } catch (failure) {
       setError(await toCommandError(failure));
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -425,7 +444,9 @@ export default function App() {
     setError(null);
     try {
       setConnection(await api.setTrafficScope(activeId, scope));
-      await reload(activeId);
+      // 无参 reload：切范围要断开重连，几秒里用户可能已经换行，
+      // 别拿点击那一刻的旧选中压过后端真值。
+      await reload();
     } catch (failure) {
       setError(await toCommandError(failure));
     } finally {
@@ -448,7 +469,9 @@ export default function App() {
     try {
       const snapshot = await api.setConnectMode(activeId, mode);
       setConnection(snapshot);
-      await reload(activeId);
+      // 同 setScope：切接管方式会断开重连，收尾用无参 reload，
+      // 免得拿旧的选中把用户新切的那条压回去。
+      await reload();
       if (snapshot.state === "failed") {
         // 与连接一致：权限类失败弹引导并在放行后重试一次。
         if (wasConnected && (await helperNeedsPermission(snapshot))) {
@@ -518,7 +541,6 @@ export default function App() {
         onRename={(id, name) => void rename(id, name)}
         onEdit={setEditingId}
         onDelete={(id) => void remove(id)}
-        busy={busy}
         settingsActive={view === "settings"}
         onOpenSettings={() => setView("settings")}
       />
@@ -603,9 +625,12 @@ export default function App() {
           profile={editing}
           save={api.editUrl}
           findDuplicateUrl={api.findDuplicateUrl}
-          onSaved={(profile) => {
+          onSaved={() => {
             setEditingId(null);
-            void reload(profile.id);
+            // 无参 reload：改的是某一条的信息，不是「切到那一条」。传 id 会把选中
+            // 从当前那条挪到被编辑的那条，而后端 active 没动——下一次
+            // profiles-changed 再按后端把它弹回去（同刷新，见 P1-2）。
+            void reload();
           }}
           onClose={() => setEditingId(null)}
         />

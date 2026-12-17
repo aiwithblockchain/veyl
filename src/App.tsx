@@ -3631,6 +3631,7 @@ export default function App() {
               : null;
           }}
           serverLookupPending={myServers.serverListPending}
+          serverLookupFailed={myServers.error !== null}
           onReconnectAndTest={handleReconnectAndTest}
           staleConfigNode={staleConfigNode !== null}
           onStaleConfigRetry={() => setStaleConfigNode(null)}

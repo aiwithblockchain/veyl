@@ -34,7 +34,6 @@ function renderList(
       onRename={() => {}}
       onEdit={() => {}}
       onDelete={() => {}}
-      busy={false}
       settingsActive={false}
       onOpenSettings={() => {}}
       {...props}

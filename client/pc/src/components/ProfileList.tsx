@@ -120,7 +120,6 @@ type Props = {
   onRename: (id: string, name: string) => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
-  busy: boolean;
   settingsActive: boolean;
   onOpenSettings: () => void;
 };
@@ -134,7 +133,6 @@ export function ProfileList({
   onRename,
   onEdit,
   onDelete,
-  busy,
   settingsActive,
   onOpenSettings,
 }: Props) {
@@ -343,7 +341,9 @@ export function ProfileList({
                           aria-label={`刷新 ${profile.name}`}
                           aria-busy={refreshingId === profile.id}
                           title="刷新"
-                          disabled={busy || refreshingId !== null}
+                          // 只看本栏这次刷新：连接 / 断开是详情页的动作，
+                          // 不该把它按住（两份配置本来也可以各刷各的）。
+                          disabled={refreshingId !== null}
                           onClick={() => void refreshProfile(profile)}
                         >
                           <IconRefresh />

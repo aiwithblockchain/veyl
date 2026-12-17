@@ -132,6 +132,8 @@ interface Props {
    * 列表到齐后入口与引导会自己出现。
    */
   serverLookupPending?: boolean;
+  /** 控制面这次没把服务器列表读回来：和上面一样，不能当成「一台服务器都没有」。 */
+  serverLookupFailed?: boolean;
   /** 周期同步发现当前连接节点的配置变了：hero 点重连时 stop → start 后重测。 */
   onReconnectAndTest?: () => Promise<boolean>;
   /** 周期同步发现当前连接节点的配置变了：hero 区提示重新连接。 */
@@ -275,6 +277,7 @@ export function ConnectionStage({
   onAskAiAboutNode,
   serverIdForNode,
   serverLookupPending = false,
+  serverLookupFailed = false,
   onReconnectAndTest,
   staleConfigNode = false,
   onStaleConfigRetry,
@@ -920,11 +923,12 @@ export function ConnectionStage({
     poolEmpty &&
     (trialFlow === null || trialFlow.phase !== "done");
   /**
-   * 「我的服务器」列表还没读回来（首屏，或刚登录 / 换账号）：这时「有没有自有服务器」是未知，
-   * 不是「没有」。列表要等控制面（实测约 1.2 秒），压在它上面的引导（到期卡、新建节点入口）
-   * 必须等它读回来再判定，否则会先闪一张与事实相反的卡；这段窗口由 ownedPendingNote 说明。
+   * 「我的服务器」列表还没读回来（首屏、刚登录 / 换账号，或这次读失败）：这时「有没有自有服务器」
+   * 是未知，不是「没有」。列表要等控制面（实测约 1.2 秒），压在它上面的引导（到期卡、新建节点入口）
+   * 必须等它读回来再判定，否则会先闪一张与事实相反的卡；这段窗口由 ownedLookupNote 说明。
    */
-  const ownedServersUnknown = serverLookupPending && !hasOwnServers;
+  const ownedServersUnknown =
+    (serverLookupPending || serverLookupFailed) && !hasOwnServers;
   /** 确实没有自有服务器，才给「去建一台」的引导。 */
   const ownedGuidance = !hasOwnServers && !ownedServersUnknown;
   const showExpiryCard = trialEnded || (poolEmpty && !trialFlowInPool);
@@ -1329,7 +1333,8 @@ export function ConnectionStage({
           communityMinutes >= 1
         ? t("console.community.metaStale", { ago: communityUpdated })
         : communityUpdated;
-  /** 自有栏搜索判空：只有试用组在场时种子行才算命中；到期卡在场时空白归卡，没卡才由搜索空态接住。 */
+  /** 自有栏搜索判空：只有试用组在场时种子行才算命中；到期卡在场时空白归卡，没卡才由搜索空态接住。
+      到期卡只渲染在自有栏，别的栏一律按自己可见的行判空。 */
   const ownedVisibleRowCount =
     visibleNodes.filter(
       ({ node }) => node.source !== "seed" || trialGroupVisible,
@@ -1340,8 +1345,7 @@ export function ConnectionStage({
         normalizedQuery !== "" &&
         ownedVisibleRowCount === 0 &&
         subscriptionVisibleIds.length === 0
-      : !showExpiryCard &&
-        normalizedQuery !== "" &&
+      : normalizedQuery !== "" &&
         // 免费标签只剩公开组：命中的行被「只显示可用」藏起来时，别留一片空白。
         (activeSource === "free"
           ? visibleCommunity.length === 0
@@ -1353,8 +1357,8 @@ export function ConnectionStage({
   const ownedRowsVisible =
     visibleNodes.some(({ node }) => node.source !== "seed") ||
     visiblePending.length > 0;
-  /** 列表还没读回、自有栏一行都没有：给一句读取中，别让这一栏空白说不出原因。 */
-  const ownedPendingNote =
+  /** 列表还没读回、自有栏一行都没有：给一句读取中（读失败就说读不到），别让这一栏空白说不出原因。 */
+  const ownedLookupNote =
     activeSource === "owned" &&
     ownedServersUnknown &&
     !ownedRowsVisible &&
@@ -2557,7 +2561,7 @@ export function ConnectionStage({
                   {/* Veyl 试用：与自有服务器同栏、单独成组，组头吸顶；不计入 tab 计数。
                       空池兜底与到期（含 Host 还没清池）统一换成到期卡，不列已失效的行；
                       已有自有服务器、或列表还没读回来时不渲染这张卡（showExpiryCard 本身保留，
-                      用来抑制试用组复活；后一种情况这一栏由 ownedPendingNote 说明）。 */}
+                      用来抑制试用组复活；后一种情况这一栏由 ownedLookupNote 说明）。 */}
                   {expiryCardVisible ? (
                     <div
                       className="stage-trial-card"
@@ -2849,9 +2853,15 @@ export function ConnectionStage({
               </p>
             ) : null}
 
-            {ownedPendingNote ? (
+            {ownedLookupNote ? (
               <p className="stage-group-empty" role="status">
-                <span>{t("console.owned.loading")}</span>
+                <span>
+                  {t(
+                    serverLookupFailed
+                      ? "console.owned.unread"
+                      : "console.owned.loading",
+                  )}
+                </span>
               </p>
             ) : null}
 
