@@ -155,6 +155,8 @@ const PANEL_AUTO_OPENED_KEY = "veyl.ui.panelAutoOpened";
 const RUNTIME_RECONCILE_MS = 5_000;
 /** 读取失败后的恢复窗口：IPC 恢复后必须强制对账，不能让界面停在错的状态。 */
 const RUNTIME_RECONCILE_RECOVERY_MS = 60_000;
+/** 启动/首屏读取超过这个时间仍未就绪才显示文字，避免本地快速启动时闪一下。 */
+const BOOT_STATUS_DELAY_MS = 250;
 
 /** 折叠行里的页面名：与发起提问的屏幕一一对应。 */
 const QUESTION_SCREEN_LABEL: Record<UiScreen, MessageKey> = {
@@ -239,7 +241,6 @@ export default function App() {
   const [nodeImportOpen, setNodeImportOpen] = useState(false);
   /** 编辑态的节点；为空时弹层是「添加节点」。 */
   const [editingNode, setEditingNode] = useState<NodeSummary | null>(null);
-  const mobileExportTriggerRef = useRef<HTMLElement | null>(null);
   /** 设置在咨询 AI：右栏助手搬进弹层并排显示，原来的右栏不再渲染。 */
   const [settingsConsulting, setSettingsConsulting] = useState(false);
   /** AI 指路：打开对应段，并把 row 滚到可见、高亮 2 秒。 */
@@ -559,6 +560,8 @@ export default function App() {
   const [trialNonce, setTrialNonce] = useState(0);
   /** 首屏等配置与试用状态都读回来再决定渲染，避免闪一下两选一。 */
   const [stageReady, setStageReady] = useState(false);
+  /** 启动未就绪超过 250ms 后才显示文字，避免快速本地启动闪一下。 */
+  const [bootStatusVisible, setBootStatusVisible] = useState(false);
   const [quitOpen, setQuitOpen] = useState(false);
   const [quitBusy, setQuitBusy] = useState(false);
   const [quitError, setQuitError] = useState<string | null>(null);
@@ -1328,6 +1331,25 @@ export default function App() {
     if (!vpn.loading && trialLoaded) setStageReady(true);
   }, [stageReady, vpn.loading, trialLoaded]);
 
+  // 三处启动早返回共用：未就绪超过 250ms 才显示可见/可读状态；安装更新已有自己的整屏文案。
+  const updateInstalling =
+    appUpdate.loaded && appUpdate.snapshot.status === "installing";
+  const bootWaiting =
+    !appUpdate.loaded ||
+    (!updateInstalling &&
+      (!onboardingLoaded || (!showOnboarding && !stageReady)));
+  useEffect(() => {
+    if (!bootWaiting) {
+      setBootStatusVisible(false);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setBootStatusVisible(true),
+      BOOT_STATUS_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [bootWaiting]);
+
   // 切换 / 恢复会话时，把该会话未回答的问题拉回来。
   useEffect(() => {
     const sessionId = session?.id;
@@ -1475,20 +1497,11 @@ export default function App() {
       });
   };
 
-  const openMobileExport = (trigger: HTMLElement) => {
-    mobileExportTriggerRef.current = trigger;
+  const openMobileExport = () => {
     setMobileExportOpen(true);
   };
-  const closeMobileExport = (returnFocus = true) => {
+  const closeMobileExport = () => {
     setMobileExportOpen(false);
-    if (!returnFocus) return;
-    mobileExportReturnFocus()?.focus();
-  };
-  /** 关闭后焦点：触发行还在就回它；左栏行已消失时回抽屉按钮。 */
-  const mobileExportReturnFocus = () => {
-    const trigger = mobileExportTriggerRef.current;
-    if (trigger?.isConnected) return trigger;
-    return document.querySelector<HTMLElement>("#config-rail .rail__drawer-btn");
   };
 
   // 退出确认：命令没回执前保持弹窗（后端会一直等这次决定），失败就留在原地重试。
@@ -3252,9 +3265,19 @@ export default function App() {
     />
   );
 
+  const bootPlaceholder = bootStatusVisible ? (
+    <div className="app-boot">
+      <span className="app-boot__status" role="status" aria-busy="true">
+        {t("app.bootLoading")}
+      </span>
+    </div>
+  ) : (
+    <div className="app-boot" aria-hidden />
+  );
+
   // 升级状态没读回来之前不渲染主界面：启动自动安装时窗口会闪一下重启，别让人以为崩溃。
   if (!appUpdate.loaded) {
-    return <div className="app-boot" aria-hidden />;
+    return bootPlaceholder;
   }
 
   // 启动时后端正在安装上次留下的更新包：先给一句话，避免窗口闪一下被当成崩溃。
@@ -3267,7 +3290,7 @@ export default function App() {
   }
 
   if (!onboardingLoaded) {
-    return <div className="app-boot" aria-hidden />;
+    return bootPlaceholder;
   }
 
   if (showOnboarding) {
@@ -3278,7 +3301,7 @@ export default function App() {
 
   // 配置与试用状态都读回来后再渲染，避免首屏闪一下准备行或空舞台。
   if (!stageReady) {
-    return <div className="app-boot" aria-hidden />;
+    return bootPlaceholder;
   }
 
   // 最近刷新取三者最大：最近一轮统一刷新、种子检查、公开节点检查。
@@ -3475,10 +3498,9 @@ export default function App() {
         mobileExportOpen ? (
           <MobileExport
             bridge={bridge}
-            onBack={() => closeMobileExport(true)}
             onLogin={() => {
-              // 登录弹层接管焦点：不用再把焦点还给已经离开的入口行。
-              closeMobileExport(false);
+              // 登录弹层接管焦点：先收起导出页再打开登录。
+              closeMobileExport();
               myServers.openLogin();
             }}
             onGoServers={() => {
@@ -3717,7 +3739,10 @@ export default function App() {
       ) : null}
 
       {appNotice ? (
-        <div className={`app-toast app-toast--${appNotice.level}`} role="status">
+        <div
+          className={`app-toast app-toast--${appNotice.level}`}
+          role={appNotice.level === "error" ? "alert" : "status"}
+        >
           <span className="app-toast__text">{appNotice.text}</span>
           <button
             type="button"

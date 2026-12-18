@@ -33,6 +33,18 @@ async function renderApp(): Promise<HTMLElement> {
   return container;
 }
 
+/** 节点行：行容器 .stage-node 内选中按钮 .stage-node__select 带 aria-current="true"。 */
+function nodeRows(scope: ParentNode = document): HTMLElement[] {
+  return Array.from(scope.querySelectorAll<HTMLElement>(".stage-node"));
+}
+
+function isNodeSelected(row: Element): boolean {
+  return (
+    row.querySelector(".stage-node__select")?.getAttribute("aria-current") ===
+    "true"
+  );
+}
+
 /** 建机入口要求登录：在 render 之前把账户读成邮箱登录，并给钱包成功桩。 */
 function signInForWizard() {
   vi.spyOn(bridge, "myServerAccount").mockResolvedValue({
@@ -205,11 +217,11 @@ describe("三区外壳与连接舞台", () => {
 
     // 步骤流完成时一次性预选最快；并列取列表靠前的东京。
     await waitFor(() => {
-      const rows = screen.getAllByRole("option");
-      expect(rows[0].getAttribute("aria-selected")).toBe("true");
+      const rows = nodeRows();
+      expect(isNodeSelected(rows[0])).toBe(true);
       expect(rows[0].querySelector(".stage-node__fastest")).not.toBeNull();
     });
-    const stageRows = screen.getAllByRole("option");
+    const stageRows = nodeRows();
     expect(stageRows[1].querySelector(".stage-node__fastest")).toBeNull();
   }, 15_000);
 
@@ -256,8 +268,8 @@ describe("三区外壳与连接舞台", () => {
     );
     // 只有 status=ok 的东京被选中并标「最快」；未测的新加坡不参与。
     await waitFor(() => {
-      const rows = screen.getAllByRole("option");
-      expect(rows[0].getAttribute("aria-selected")).toBe("true");
+      const rows = nodeRows();
+      expect(isNodeSelected(rows[0])).toBe(true);
       expect(rows[0].querySelector(".stage-node__fastest")).not.toBeNull();
       expect(rows[1].querySelector(".stage-node__fastest")).toBeNull();
     });
@@ -383,8 +395,8 @@ describe("三区外壳与连接舞台", () => {
     );
     // 完成时预选最快的新加坡。
     await waitFor(() => {
-      const rows = screen.getAllByRole("option");
-      expect(rows[1].getAttribute("aria-selected")).toBe("true");
+      const rows = nodeRows();
+      expect(isNodeSelected(rows[1])).toBe(true);
       expect(rows[1].querySelector(".stage-node__fastest")).not.toBeNull();
     });
 
@@ -394,14 +406,10 @@ describe("三区外壳与连接舞台", () => {
       await screen.findByRole("complementary", { name: "服务器列表" }),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "连接" }));
-    await waitFor(() =>
-      expect(screen.getAllByRole("option").length).toBe(2),
-    );
-    const rowsAfter = screen.getAllByRole("option");
+    await waitFor(() => expect(nodeRows().length).toBe(2));
+    const rowsAfter = nodeRows();
     // 生产契约：seed 新建 current_node_id 留空，返回后没有选中。
-    expect(rowsAfter.every((row) => row.getAttribute("aria-selected") === "false")).toBe(
-      true,
-    );
+    expect(rowsAfter.every((row) => !isNodeSelected(row))).toBe(true);
     expect(document.querySelectorAll(".stage-node__fastest").length).toBe(0);
 
     // 点连接先切到目标节点（第一个）再连接。
@@ -522,12 +530,12 @@ describe("三区外壳与连接舞台", () => {
 
     act(() => progress("n1", 1, 42));
     await waitFor(() =>
-      expect(msOf(screen.getAllByRole("option")[0])).toBe("42 毫秒"),
+      expect(msOf(nodeRows()[0])).toBe("42 毫秒"),
     );
     act(() => progress("n2", 2, 78));
     await waitFor(() => {
-      const rows = screen.getAllByRole("option");
-      expect(rows[0].getAttribute("aria-selected")).toBe("true");
+      const rows = nodeRows();
+      expect(isNodeSelected(rows[0])).toBe(true);
       expect(msOf(rows[0])).toBe("42 毫秒");
       expect(msOf(rows[1])).toBe("78 毫秒");
     });
@@ -621,7 +629,7 @@ describe("三区外壳与连接舞台", () => {
     expect(screen.getByRole("button", { name: "新建节点" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "开始试用" })).toBeNull();
     // 舞台照常：没有节点可选，hero 主按钮禁用。
-    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(nodeRows()).toHaveLength(0);
     expect(
       (screen.getByRole("button", { name: "连接节点" }) as HTMLButtonElement)
         .disabled,
@@ -852,7 +860,14 @@ describe("三区外壳与连接舞台", () => {
     );
     noLogin();
 
-    fireEvent.click(screen.getByRole("option", { name: /新加坡 01/ }));
+    const singaporeRow = nodeRows().find((row) =>
+      row.textContent?.includes("新加坡 01"),
+    );
+    const singaporeSelect = singaporeRow?.querySelector<HTMLElement>(
+      ".stage-node__select",
+    );
+    expect(singaporeSelect).toBeTruthy();
+    fireEvent.click(singaporeSelect as HTMLElement);
     noLogin();
 
     fireEvent.click(screen.getByRole("button", { name: "设置" }));

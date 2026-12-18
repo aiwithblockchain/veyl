@@ -162,6 +162,90 @@ describe("HelperPermissionDialog", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+  it("Tab 在弹窗内循环：末尾回到关闭，首个 Shift+Tab 回到主按钮", async () => {
+    render(
+      <HelperPermissionDialog
+        open
+        bridge={makeBridge()}
+        onClose={vi.fn()}
+        onOpenSettings={async () => {}}
+      />,
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "需要允许后台助手",
+    });
+    const close = screen.getByRole("button", { name: "关闭" });
+    const primary = screen.getByRole("button", { name: "打开系统设置" });
+    expect(document.activeElement).toBe(primary);
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(close);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(primary);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it("Esc 关闭并归还焦点；组合态 Esc 不关闭", async () => {
+    const opener = document.createElement("button");
+    opener.textContent = "打开引导";
+    document.body.appendChild(opener);
+    opener.focus();
+    const onClose = vi.fn();
+    const { unmount } = render(
+      <HelperPermissionDialog
+        open
+        bridge={makeBridge()}
+        onClose={onClose}
+        onOpenSettings={async () => {}}
+      />,
+    );
+    try {
+      await screen.findByRole("dialog", { name: "需要允许后台助手" });
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "打开系统设置" }),
+      );
+
+      fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+      expect(onClose).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      unmount();
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it("busy 时 Esc 不关闭", async () => {
+    let release!: () => void;
+    const onClose = vi.fn();
+    const onOpenSettings = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    render(
+      <HelperPermissionDialog
+        open
+        bridge={makeBridge()}
+        onClose={onClose}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "打开系统设置" }),
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      release();
+    });
+  });
 
   it("Windows：说明后台服务并给安装按钮，不给系统设置入口", async () => {
     render(

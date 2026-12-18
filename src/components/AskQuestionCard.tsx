@@ -11,6 +11,8 @@ interface Props {
   onExpire: () => void;
   /** 已过期：卡片留在原位显示「这个问题已过期。」，选项禁用。 */
   expired?: boolean;
+  /** 外层（如 ChatView）已统一公告提问时传 false，避免同一问题播报两次。 */
+  announce?: boolean;
 }
 
 const CANCEL_LABEL =
@@ -116,13 +118,20 @@ export function IssueSubmitDetails({ details }: { details: IssueSubmitConfirmDat
 }
 
 /** 普通提问的内联卡片：挂在消息流末尾，不挡输入框，也不加焦点陷阱。 */
-export function AskQuestionCard({ question, onAnswer, onExpire, expired = false }: Props) {
+export function AskQuestionCard({
+  question,
+  onAnswer,
+  onExpire,
+  expired = false,
+  announce = true,
+}: Props) {
   const t = useT();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [remaining, setRemaining] = useState(() =>
     Math.max(0, question.expiresAt - Date.now()),
   );
+  const [announcement, setAnnouncement] = useState("");
   const submittingRef = useRef(false);
   const firedRef = useRef(false);
   const expireRef = useRef(onExpire);
@@ -181,8 +190,29 @@ export function AskQuestionCard({ question, onAnswer, onExpire, expired = false 
   const issueSubmit =
     question.kind === "issue_submit_confirm" ? question.issueSubmitConfirm ?? null : null;
 
+  // 先挂空 status 再在 effect 填字，独立使用时首次出现也能被读屏播报。
+  useEffect(() => {
+    if (!announce) return;
+    const text = isExpired
+      ? ""
+      : `${t("ask.cardAria")} ${question.question}`.trim();
+    setAnnouncement((current) => (current === text ? current : text));
+  }, [announce, isExpired, question.question, question.questionId, t]);
+
   return (
-    <section className="ask-card" aria-label={t("ask.cardAria")}>
+    // 倒计时每秒变化，关闭本卡片的 live 传播，避免被消息流 log 反复播报；
+    // 只有下面显式声明 aria-live 的 status（或外层 ChatView 统一公告）与 error alert 会播报。
+    <section
+      className="ask-card"
+      role="region"
+      aria-label={t("ask.cardAria")}
+      aria-live="off"
+    >
+      {announce ? (
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {announcement}
+        </p>
+      ) : null}
       <div className="ask-card__head">
         <p className="ask-card__question">{question.question}</p>
         {isExpired ? null : (
@@ -239,7 +269,16 @@ export function AskQuestionCard({ question, onAnswer, onExpire, expired = false 
         </button>
       )}
 
-      {error ? <p className="ask-card__error">{error}</p> : null}
+      {error ? (
+        <p
+          className="ask-card__error"
+          role="alert"
+          aria-live="assertive"
+          aria-atomic="true"
+        >
+          {error}
+        </p>
+      ) : null}
     </section>
   );
 }

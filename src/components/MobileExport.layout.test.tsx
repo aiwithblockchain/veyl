@@ -24,8 +24,22 @@ function hasRule(selector: string): boolean {
   return new RegExp(`(?:^|\\n)${escaped}\\s*\\{`).test(css);
 }
 
+function ruleIn(block: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(
+    `(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`,
+  ).exec(block);
+  expect(match, `缺少规则 ${selector}`).not.toBeNull();
+  return match![1];
+}
+
 function expectDecls(selector: string, ...decls: string[]) {
   const body = rule(selector);
+  for (const decl of decls) expect(body).toContain(decl);
+}
+
+function expectBlockDecls(block: string, selector: string, ...decls: string[]) {
+  const body = ruleIn(block, selector);
   for (const decl of decls) expect(body).toContain(decl);
 }
 
@@ -50,7 +64,7 @@ describe("在其它设备上使用：中间页版式", () => {
     // 容器查询必须量卡片的内容盒：挂在外层会被卡片内边距骗宽，两栏换排点就偏了。
     expect(surface).toContain("container-type: inline-size");
     expect(rule(".mobile-export__inner")).not.toContain("container-type");
-    // 返回 / 问 AI 在卡片外，靠同值横向内边距与卡片内容对齐成一条左边界。
+    // 问 AI 顶栏在卡片外，靠同值横向内边距与卡片内容对齐成一条左边界。
     expectDecls(".mobile-export__topbar", "padding: 0 28px");
   });
 
@@ -66,12 +80,15 @@ describe("在其它设备上使用：中间页版式", () => {
     expectDecls(".mobile-export__actions", "margin-top: 4px");
   });
 
-  it("页头：标题 22/600，返回与问 AI 分居两端", () => {
+  it("页头：标题 22/600，顶栏只留问 AI 并右对齐，不再有返回按钮规则", () => {
     expectDecls(
       ".mobile-export__topbar",
       "display: flex",
-      "justify-content: space-between",
+      "justify-content: flex-end",
     );
+    expect(hasRule(".mobile-export__back")).toBe(false);
+    expect(hasRule(".mobile-export__back:hover")).toBe(false);
+    expect(hasRule(".mobile-export__back:focus-visible")).toBe(false);
     expectDecls(".mobile-export__title", "font-size: 22px", "font-weight: 600");
   });
 
@@ -182,8 +199,84 @@ describe("在其它设备上使用：中间页版式", () => {
       ".mobile-export__download-card",
       "position: absolute",
       "right: 0",
+      "max-width: min(300px, calc(100vw - 48px))",
       "border: 1px solid var(--line-strong)",
       "background: var(--card)",
+    );
+    expectDecls(
+      ".mobile-export__download-trigger",
+      "position: relative",
+      "font-size: 13px",
+      "color: var(--link)",
+    );
+    // 视觉仍是 13px 一行，用 ::after 把命中区扩到约 32 高；窄版另扩到 ≥44。
+    expectDecls(".mobile-export__download-trigger::after", "inset: -8px -6px");
+  });
+
+  it("下载卡三形态：桌面链接 140/卡片 174、混合卡 298、手机卡保持原样", () => {
+    expectDecls(".mobile-export__download-card--desktop", "width: 174px");
+    expectDecls(".mobile-export__download-card--mixed", "width: 298px");
+    expectDecls(
+      ".mobile-export__desktop-links",
+      "display: flex",
+      "flex-direction: column",
+      "width: 140px",
+    );
+    expectDecls(
+      ".mobile-export__desktop-link",
+      "min-height: 32px",
+      "font-size: 13px",
+      "line-height: 1.4",
+      "color: var(--link)",
+    );
+    // 整行本身作为命中区，不再叠加 .mobile-export__link::after 的外扩。
+    expectDecls(".mobile-export__desktop-link::after", "inset: 0");
+    expectDecls(
+      ".mobile-export__desktop-link:focus-visible",
+      "outline: 2px solid var(--focus)",
+    );
+    expectDecls(
+      ".mobile-export__download-group",
+      "display: flex",
+      "flex-direction: column",
+    );
+    expectDecls(
+      ".mobile-export__download-group-title",
+      "font-size: 12px",
+      "color: var(--ink-3)",
+    );
+    expectDecls(
+      ".mobile-export__download-divider",
+      "height: 1px",
+      "background: var(--hair)",
+    );
+    expectDecls(
+      ".mobile-export__desktop-note",
+      "font-size: 13px",
+      "color: var(--ink-2)",
+    );
+    // 内联说明里的链接按 line-height 撑盒高，命中区约 44.8 高；上方多留 4px 间隔。
+    expectDecls(
+      ".mobile-export__desktop-note .mobile-export__link",
+      "display: inline-block",
+    );
+    expectDecls(
+      ".mobile-export__desktop-note .mobile-export__link::after",
+      "inset: -12px -8px",
+    );
+    expectDecls(
+      ".mobile-export__side-body > .mobile-export__desktop-note",
+      "margin-top: 4px",
+    );
+  });
+
+  it("兜底行动作区：两个复制按钮竖排，不并排挤压", () => {
+    expectDecls(
+      ".mobile-export__action-main.mobile-export__action-main--stack",
+      "display: flex",
+      "flex-direction: column",
+      "align-items: stretch",
+      "gap: 12px",
     );
   });
 
@@ -208,8 +301,14 @@ describe("在其它设备上使用：中间页版式", () => {
 
     expect(list).toContain(".mobile-export__layout {");
     expect(list).toContain("display: block");
-    // 回退不再把选项压成 chip：列表沿用基础竖排样式。
-    expect(list).not.toContain(".mobile-export__apps");
+    // 回退不再把选项压成 chip：列表沿用基础竖排样式，并限高内部滚动。
+    expect(list).toContain(".mobile-export__apps {");
+    expectBlockDecls(
+      list,
+      ".mobile-export__apps",
+      "max-height: 240px",
+      "overflow-y: auto",
+    );
     expect(list).not.toContain(".mobile-export__app-row");
     expect(list).not.toContain("flex-wrap");
     expect(list).toContain(".mobile-export__panel {");
@@ -268,6 +367,44 @@ describe("在其它设备上使用：中间页版式", () => {
     // 复制链接与码共一条中轴：两侧等宽 1fr 把它挤到正中，右边那组排第三列不参与居中。
     expect(panel).toContain("grid-template-columns: 1fr auto 1fr");
     expect(panel).toContain(".mobile-export__action-beside {");
+
+    // 窄版下载卡继续相对触发容器右对齐（基础 right: 0），不再用 left 锚定；
+    // 只收紧 max-width 防溢出，手机码列可换行。
+    expect(panel).toContain(".mobile-export__download-card {");
+    const narrowCard = ruleIn(panel, ".mobile-export__download-card");
+    expect(narrowCard).toContain("max-width: calc(100vw - 48px)");
+    expect(narrowCard).not.toContain("left:");
+    expect(narrowCard).not.toContain("right: auto");
+    expect(panel).not.toContain("right: auto");
+    expect(panel).not.toContain("left: 0");
+    expect(panel).not.toContain(".mobile-export__app-head > .mobile-export__download");
+    expectBlockDecls(panel, ".mobile-export__platforms", "flex-wrap: wrap");
+    // 窄版桌面链接与触发项满足 ≥44 触控高度。
+    expectBlockDecls(panel, ".mobile-export__desktop-link", "min-height: 44px");
+    expectBlockDecls(
+      panel,
+      ".mobile-export__download-trigger::after",
+      "inset: -14px -8px",
+    );
+    expectBlockDecls(
+      panel,
+      ".mobile-export__link:not(.mobile-export__desktop-link)::after",
+      "inset: -12px -8px",
+    );
+    // 兜底行两个复制按钮窄版整宽、允许换行，不缩字号不截断。
+    expectBlockDecls(
+      panel,
+      ".mobile-export__action-main.mobile-export__action-main--stack",
+      "width: 100%",
+    );
+    expectBlockDecls(
+      panel,
+      ".mobile-export__action-main--stack .btn",
+      "width: 100%",
+      "height: auto",
+      "min-height: 36px",
+      "white-space: normal",
+    );
 
     // 旧的 725 / 699 两列网格、419 单列回退与视口版导入竖排都不存在。
     // 只看导出页段落：其它区块允许有自己的容器查询（如设置页 419）。

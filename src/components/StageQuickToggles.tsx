@@ -39,7 +39,9 @@ interface Props {
 
 type Layer = "mode" | "scope";
 
-const ANNOUNCE_MS = 1500;
+const ANNOUNCE_MS = 4000;
+const MODE_MENU_ID = "stage-quick-mode-menu";
+const SCOPE_MENU_ID = "stage-quick-scope-menu";
 
 function modeLabel(mode: ConfigConnectMode): string {
   return translate(mode === "tun" ? "stage.mode.tun" : "stage.mode.proxy");
@@ -97,19 +99,81 @@ export function StageQuickToggles({
   const scopeChipRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  const noticeFocusRef = useRef<Element | null>(null);
   const noticeTimer = useRef<number | null>(null);
+  const aliveRef = useRef(true);
 
-  useEffect(
-    () => () => {
-      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
-    },
-    [],
-  );
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      if (noticeTimer.current !== null) {
+        window.clearTimeout(noticeTimer.current);
+        noticeTimer.current = null;
+      }
+    };
+  }, []);
+
+  const clearNoticeTimer = () => {
+    if (noticeTimer.current !== null) {
+      window.clearTimeout(noticeTimer.current);
+      noticeTimer.current = null;
+    }
+  };
+
+  const captureNoticeFocus = () => {
+    const active = document.activeElement;
+    noticeFocusRef.current =
+      active && noticeRef.current?.contains(active) ? active : null;
+  };
+
+  // 提示节点或其内按钮被卸载/替换时，若焦点原本在里面，归还给稳定 chip；复用原节点则不抢焦点。
+  useLayoutEffect(() => {
+    const focused = noticeFocusRef.current;
+    noticeFocusRef.current = null;
+    if (!focused) return;
+    if (focused.isConnected && noticeRef.current?.contains(focused)) return;
+    const scopeChip = scopeChipRef.current;
+    const modeChip = modeChipRef.current;
+    const target =
+      scopeChip && !scopeChip.disabled
+        ? scopeChip
+        : modeChip && !modeChip.disabled
+          ? modeChip
+          : null;
+    target?.focus();
+  }, [notice]);
 
   const announce = (text: string) => {
-    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    if (!aliveRef.current) return;
+    clearNoticeTimer();
+    captureNoticeFocus();
     setNotice({ kind: "ok", text });
-    noticeTimer.current = window.setTimeout(() => setNotice(null), ANNOUNCE_MS);
+    noticeTimer.current = window.setTimeout(() => {
+      noticeTimer.current = null;
+      captureNoticeFocus();
+      setNotice(null);
+    }, ANNOUNCE_MS);
+  };
+
+  const showError = (text: string) => {
+    if (!aliveRef.current) return;
+    clearNoticeTimer();
+    captureNoticeFocus();
+    setNotice({ kind: "error", text });
+  };
+
+  const clearOkNotice = () => {
+    clearNoticeTimer();
+    if (notice?.kind === "ok") captureNoticeFocus();
+    setNotice((current) => (current?.kind === "ok" ? null : current));
+  };
+
+  const dismissNotice = () => {
+    clearNoticeTimer();
+    captureNoticeFocus();
+    setNotice(null);
   };
 
   const closeLayer = (focusChip: boolean) => {
@@ -123,12 +187,15 @@ export function StageQuickToggles({
   const commitMode = async (target: ConfigConnectMode) => {
     setPending(null);
     setOpenLayer(null);
-    setNotice(null);
+    clearOkNotice();
     setSwitching(target);
     setRestoring(false);
     const result = await onSetConnectMode(target, {
-      onRestoring: () => setRestoring(true),
+      onRestoring: () => {
+        if (aliveRef.current) setRestoring(true);
+      },
     });
+    if (!aliveRef.current) return;
     setRestoring(false);
     setSwitching(null);
     if (result.pending) {
@@ -168,7 +235,7 @@ export function StageQuickToggles({
         ? t("stage.modeFail.withCause", { base, cause: result.cause })
         : base;
     }
-    setNotice({ kind: "error", text });
+    showError(text);
   };
 
   /** 选定接管方式：当前值只关层；其余先确认（未连接切回 Proxy 不动当前连接，直接切）。 */
@@ -190,17 +257,15 @@ export function StageQuickToggles({
     setOpenLayer(null);
     // 关层后焦点所在的选项被卸载：把焦点还给 chip，不落到 body。
     scopeChipRef.current?.focus();
-    setNotice(null);
+    clearOkNotice();
     setScopeBusy(true);
     const result = await onSetRoutingMode(next);
+    if (!aliveRef.current) return;
     setScopeBusy(false);
     if (result.ok) {
       announce(t("stage.scopeSwitched", { target: scopeLabel(next) }));
     } else {
-      setNotice({
-        kind: "error",
-        text: result.message ?? t("stage.scopeFail"),
-      });
+      showError(result.message ?? t("stage.scopeFail"));
     }
   };
 
@@ -283,7 +348,7 @@ export function StageQuickToggles({
   };
 
   const toggleLayer = (layer: Layer) => {
-    setNotice(null);
+    clearOkNotice();
     setOpenLayer((current) => (current === layer ? null : layer));
   };
 
@@ -328,6 +393,7 @@ export function StageQuickToggles({
             className={`stage-quick__chip${openLayer === "mode" ? " is-open" : ""}`}
             aria-haspopup="listbox"
             aria-expanded={openLayer === "mode"}
+            aria-controls={openLayer === "mode" ? MODE_MENU_ID : undefined}
             aria-label={t("stage.modeChipAria", { mode: modeLabel(connectMode) })}
             disabled={modeLocked || confirming}
             onClick={() => toggleLayer("mode")}
@@ -342,6 +408,7 @@ export function StageQuickToggles({
               className={`stage-quick__chip${openLayer === "scope" ? " is-open" : ""}`}
               aria-haspopup="listbox"
               aria-expanded={openLayer === "scope"}
+              aria-controls={openLayer === "scope" ? SCOPE_MENU_ID : undefined}
               aria-label={t("stage.scopeChipAria", { scope: scopeLabel(routingMode) })}
               disabled={scopeBusy || confirming}
               onClick={() => toggleLayer("scope")}
@@ -365,6 +432,7 @@ export function StageQuickToggles({
       {openLayer === "mode" ? (
         <div
           className="stage-quick__menu"
+          id={MODE_MENU_ID}
           role="listbox"
           aria-label={t("stage.modeAria")}
           ref={menuRef}
@@ -394,6 +462,7 @@ export function StageQuickToggles({
       {openLayer === "scope" ? (
         <div
           className="stage-quick__menu"
+          id={SCOPE_MENU_ID}
           role="listbox"
           aria-label={t("stage.scopeAria")}
           ref={menuRef}
@@ -455,6 +524,7 @@ export function StageQuickToggles({
             notice.kind === "error" ? " is-error" : ""
           }`}
           role={notice.kind === "error" ? "alert" : "status"}
+          ref={noticeRef}
         >
           {notice.text}
           {notice.kind === "error" && onReportProblem ? (
@@ -467,6 +537,13 @@ export function StageQuickToggles({
               {t("stage.reportProblem")}
             </button>
           ) : null}
+          <button
+            type="button"
+            className="stage-note__link"
+            onClick={dismissNotice}
+          >
+            {t("common.close")}
+          </button>
         </p>
       ) : null}
     </div>

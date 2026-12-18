@@ -8,6 +8,10 @@ export const en: Record<MessageKey, string> = {
   "common.cancel": "Cancel",
   "common.close": "Close",
 
+  "onboarding.title": "Veyl keeps your line open.",
+  "onboarding.baseUrlLabel": "Base URL",
+  "onboarding.apiKeyLabel": "API Key",
+  "onboarding.deepseekKeyLabel": "DeepSeek API Key",
   "onboarding.verifying": "Checking",
   "onboarding.error.keyPrefix": "The key should start with sk-. Check that you copied all of it.",
   "onboarding.error.openBrowser":
@@ -490,6 +494,8 @@ export const en: Record<MessageKey, string> = {
   "chat.copy.action": "Copy answer",
   "chat.copy.copied": "Copied",
   "chat.copy.failed": "Copy failed",
+  "chat.logAria": "Conversation messages",
+  "chat.jumpToLatest": "New content ↓",
   "thinking.complete": "Finished thinking",
   "thinking.working": "Thinking…",
   "thinking.collapse": "Hide",
@@ -564,6 +570,7 @@ export const en: Record<MessageKey, string> = {
   "activity.accountError": "Account is unavailable. Click to retry",
   "app.newNodeAria": "New node",
   "app.toastClose": "Close notification",
+  "app.bootLoading": "Starting…",
   "pane.railWidth": "Resize the list",
   "pane.assistantWidth": "Resize the AI chat",
   "app.screen.onboarding": "start screen",
@@ -1367,18 +1374,18 @@ export const en: Record<MessageKey, string> = {
   "mobile.title": "Use on other devices",
   "mobile.intro": "Set up the nodes you bought on your phone or another computer. Scan the code, copy a link, or export a file.",
   "mobile.appsAria": "Client apps",
-  "mobile.backRoot": "Back to My Servers",
   "mobile.recommended": "Recommended",
   "mobile.otherName": "My app isn't listed",
   "mobile.otherStep": "Paste the link into your app",
   "mobile.otherNote":
-    "It's the same node across apps and devices, so switching loses nothing. Open your app, find Import, and paste the link; if it can't read this one, pick an app from the list above.",
+    "It's the same node set, so switching apps or devices loses nothing. Use the first link for sing-box apps and the second for Clash / Mihomo apps. If neither works, pick an app above.",
   "mobile.attribution": "Third-party apps in the list aren't ours; Veyl only provides the node.",
   "mobile.askAi": "Need help? Ask AI",
   "mobile.meta.singbox": "iPhone (needs an Apple account outside mainland China) / Android",
   "mobile.meta.ios": "iOS",
   "mobile.meta.androidOnly": "Android only",
-  "mobile.meta.both": "iPhone / Android",
+  "mobile.meta.desktop": "Windows / macOS / Linux",
+  "mobile.meta.desktopMobile": "Desktop + mobile",
   "mobile.veylcli.meta": "Windows / macOS",
   "mobile.veylcli.step": "Paste the link into veyl-cli",
   "mobile.veylcli.hint": "Paste the link into veyl-cli to import.",
@@ -1389,12 +1396,23 @@ export const en: Record<MessageKey, string> = {
   "mobile.veylcli.exportFailed": "Couldn't save the file. Try again.",
   "mobile.veylcli.fileNote": "The file contains node credentials; delete it after importing.",
   "mobile.scanWith": "Scan the code with {app} to import",
+  "mobile.pasteWith": "Paste the link into {app}",
+  "mobile.desktopHint":
+    "On another computer, open {app} and paste this link under Profiles or Subscriptions.",
+  "mobile.importWith": "Import with {app}",
+  "mobile.bothHint":
+    "Scan with {app} on your phone, or paste this link into {app} on another computer.",
+  "mobile.singbox.desktopNote":
+    "The official sing-box desktop app is still experimental.",
+  "mobile.singbox.desktopLink": "See desktop builds",
+  "mobile.other.singboxCopy": "Copy sing-box link",
+  "mobile.other.clashCopy": "Copy Clash / Mihomo link",
   "mobile.noReady.title": "No server ready yet",
   "mobile.noReady.provisioningTitle": "Your server is being set up",
   "mobile.noReady.noneBody":
     "Create a server, then use the QR code or link to put it on your phone or another computer.",
   "mobile.noReady.provisioningBody":
-    "Once it's ready, a QR code will appear here. You can check progress in the server list in the meantime.",
+    "Once it's ready, you'll get a link and QR code here. You can check progress in the server list in the meantime.",
   "mobile.noReady.unavailableBody":
     "Free and trial nodes can't be exported to other devices. Create a server, then use the QR code or link to put it on your phone or another computer.",
   "mobile.noReady.newNode": "New node",
@@ -1413,6 +1431,8 @@ export const en: Record<MessageKey, string> = {
     "Regenerated. Old configs on every device stop working at the next refresh.",
   "mobile.regenerateFailed": "Couldn't regenerate. The old link still works; try again later.",
   "mobile.downloadFirst": "No app yet? Download it first",
+  "mobile.download.computer": "Computer",
+  "mobile.download.phone": "Phone",
   "mobile.linkIsSecret": "The link works like a password; don't forward it.",
   // My servers: state and error copy
   "myservers.error.list":
@@ -1538,7 +1558,9 @@ export const en: Record<MessageKey, string> = {
   "settings.protocol.anthropic": "anthropic-compatible",
   "settings.protocol.openai": "openai-compatible",
   "settings.provider.anthropicPathHint": "Must be compatible with /v1/messages; leave blank to use the official address.",
+  "settings.provider.apiKeyLabel": "API Key",
   "settings.provider.apiKeyRequired": "Enter an API key. Local endpoints can skip it.",
+  "settings.provider.baseUrlLabel": "Base URL",
   "settings.provider.baseUrlScheme": "Base URL must start with http:// or https://.",
   "settings.provider.builtinNoDelete": "Built-in services can't be deleted",
   "settings.provider.deleted": "Deleted, and its key was cleared.",

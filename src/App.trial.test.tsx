@@ -272,9 +272,12 @@ describe("未开始试用：空池首启自动准备", () => {
     // 预选落在更快的 seed 上，而不是自有节点。
     fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
     const official = await screen.findByRole("group", { name: "Veyl 试用" });
-    const rows = official.querySelectorAll('[role="option"]');
+    const rows = official.querySelectorAll(".stage-node");
     const selected = [...rows].find(
-      (row) => row.getAttribute("aria-selected") === "true",
+      (row) =>
+        row
+          .querySelector(".stage-node__select")
+          ?.getAttribute("aria-current") === "true",
     );
     expect(selected?.textContent).toContain(SEED_B.name);
   }, 15_000);

@@ -118,6 +118,49 @@ describe("设置三页的布局规则", () => {
     expectDecls(".settings-pane", "container-type: inline-size");
   });
 
+  it("咨询 AI 并排：设置按视口缩窄，900–1200 宽两块完整落在视口内", () => {
+    const backdrop = rule(".settings-backdrop.is-consulting");
+    expect(backdrop).toContain("justify-content: flex-start");
+    expect(backdrop).toContain("padding-left: 48px");
+    expect(backdrop).toContain("gap: 24px");
+
+    expectDecls(
+      ".settings-backdrop.is-consulting .modal--settings",
+      "flex: none",
+      "width: min(560px, calc(100vw - 476px))",
+    );
+    // 助手固定 380 不被 flex 挤压；高度与各自滚动行为沿用基础规则。
+    expectDecls(".settings-assistant", "flex: none", "width: 380px");
+    // 900 宽时内容列约 200：语言三档允许折行，避免设置列内部横向滚动。
+    expectDecls(
+      ".settings-backdrop.is-consulting .settings-seg--language",
+      "max-width: 100%",
+      "flex-wrap: wrap",
+    );
+    expectDecls(
+      ".modal--settings",
+      "height: 560px",
+      "max-height: calc(100vh - 48px)",
+      "overflow: hidden",
+    );
+    expectDecls(
+      ".settings-assistant",
+      "height: 560px",
+      "max-height: calc(100vh - 48px)",
+      "overflow: hidden",
+    );
+
+    // 总宽 = 左 48 + 设置宽 + gap 24 + 助手 380 + 右 24 ≤ 视口。
+    const settingsWidth = (viewport: number) => Math.min(560, viewport - 476);
+    for (const viewport of [900, 1024, 1035, 1036, 1059, 1060, 1200]) {
+      const total = 48 + settingsWidth(viewport) + 24 + 380 + 24;
+      expect(total, `视口 ${viewport}`).toBeLessThanOrEqual(viewport);
+    }
+    expect(settingsWidth(900)).toBe(424);
+    expect(settingsWidth(1035)).toBe(559);
+    expect(settingsWidth(1036)).toBe(560);
+  });
+
   it("语言三档复用 settings-seg，按钮最小宽 72", () => {
     expectDecls(".settings-seg", "display: inline-flex", "flex: 0 0 auto");
     expectDecls(".settings-seg button", "height: 32px", "white-space: nowrap");

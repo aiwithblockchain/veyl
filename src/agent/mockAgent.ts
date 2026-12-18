@@ -247,11 +247,87 @@ function mockMobileExport(nodeCount: number): MobileExportData {
 const MOCK_KICKOFF_TEXT =
   "用户刚进入 Veyl，还没有可用的节点。请先打个招呼（一句话），然后问用户想怎么开始：是创建一台属于自己的服务器，还是先用 Veyl 免费节点试试。只问这一个问题，给两个选项，不要推荐、不要替用户选。";
 
-/** 与契约 §7.23 的 Host 固定映射一致；这里只用于 mock。每个平台一条。 */
+/** 与契约 §7.23 的 Host 固定映射一致；这里只用于 mock。每个平台一条，顺序即界面顺序。 */
 const MOCK_CLIENT_URLS: Record<
   MobileClientId,
   Array<{ platform: MobilePlatform; url: string }>
 > = {
+  clashmi: [
+    {
+      platform: "windows",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+    {
+      platform: "ios",
+      url: "https://apps.apple.com/us/app/clash-mi/id6744321968",
+    },
+    {
+      platform: "android",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+  ],
+  clashverge: [
+    {
+      platform: "windows",
+      url: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    },
+  ],
+  flclash: [
+    {
+      platform: "windows",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+    {
+      platform: "android",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+  ],
+  hiddify: [
+    {
+      platform: "windows",
+      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Windows-Setup-x64.exe",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-MacOS.dmg",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Linux-x64.AppImage",
+    },
+    {
+      platform: "ios",
+      url: "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
+    },
+    {
+      platform: "android",
+      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk",
+    },
+  ],
   singbox: [
     {
       platform: "ios",
@@ -262,26 +338,16 @@ const MOCK_CLIENT_URLS: Record<
       url: "https://github.com/SagerNet/sing-box/releases/latest",
     },
   ],
-  hiddify: [
+  shadowrocket: [
     {
       platform: "ios",
-      url: "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
-    },
-    {
-      platform: "android",
-      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk",
+      url: "https://apps.apple.com/us/app/shadowrocket/id932747118",
     },
   ],
   cmfa: [
     {
       platform: "android",
       url: "https://github.com/MetaCubeX/ClashMetaForAndroid/releases/latest",
-    },
-  ],
-  shadowrocket: [
-    {
-      platform: "ios",
-      url: "https://apps.apple.com/us/app/shadowrocket/id932747118",
     },
   ],
 };
@@ -1347,7 +1413,10 @@ export class MockAgentBridge implements AgentBridge {
       platforms: MOCK_CLIENT_URLS[client].map((entry) => ({
         platform: entry.platform,
         url: entry.url,
-        qr_data_url: MOCK_MOBILE_QR,
+        qr_data_url:
+          entry.platform === "ios" || entry.platform === "android"
+            ? MOCK_MOBILE_QR
+            : null,
       })),
     };
   }

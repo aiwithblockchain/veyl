@@ -1104,15 +1104,24 @@ export type MobileClientId =
   | "singbox"
   | "hiddify"
   | "cmfa"
-  | "shadowrocket";
+  | "shadowrocket"
+  | "clashmi"
+  | "clashverge"
+  | "flclash";
 
-export type MobilePlatform = "ios" | "android";
+export type MobilePlatform =
+  | "ios"
+  | "android"
+  | "windows"
+  | "macos"
+  | "linux";
 
-/** 单个平台的下载入口：iPhone 与 Android 的地址本来就不同（commands.md §7.23）。 */
+/** 单个平台的下载入口：各平台地址不同（commands.md §7.23）；桌面平台没有二维码。 */
 export interface MobileClientQrEntry {
   platform: MobilePlatform;
   url: string;
-  qr_data_url: string;
+  /** 手机平台是 `data:image/svg+xml;base64,…`；桌面平台（windows/macos/linux）恒为 `null`。 */
+  qr_data_url: string | null;
 }
 
 /** 下载页二维码（commands.md §7.23 / 2.50.0）：URL 由 Host 固定映射，一个平台一条。 */

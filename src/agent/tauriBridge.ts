@@ -34,6 +34,7 @@ import type {
   MobileClientId,
   MobileClientQrEntry,
   MobileClientsQrData,
+  MobilePlatform,
   MobileExportData,
   MobileExportFormat,
   MobileSaveFileData,
@@ -1572,20 +1573,30 @@ function normalizeMobileExport(raw: unknown): MobileExportData {
   serverDataError();
 }
 
+const MOBILE_PLATFORMS: readonly MobilePlatform[] = [
+  "ios",
+  "android",
+  "windows",
+  "macos",
+  "linux",
+];
+
 function normalizeMobileClientsQr(raw: unknown): MobileClientsQrData {
   if (raw && typeof raw === "object" && Array.isArray((raw as Record<string, unknown>).platforms)) {
     const platforms = ((raw as Record<string, unknown>).platforms as unknown[])
       .map((entry) => {
         if (!entry || typeof entry !== "object") return null;
         const value = entry as Record<string, unknown>;
-        if (value.platform !== "ios" && value.platform !== "android") return null;
-        if (typeof value.url !== "string" || typeof value.qr_data_url !== "string") {
+        if (!MOBILE_PLATFORMS.includes(value.platform as MobilePlatform)) return null;
+        const qr = value.qr_data_url;
+        // 手机平台给 SVG data URL，桌面平台给 null；缺失或其它类型都算坏数据。
+        if (typeof value.url !== "string" || (qr !== null && typeof qr !== "string")) {
           return null;
         }
         return {
-          platform: value.platform,
+          platform: value.platform as MobilePlatform,
           url: value.url,
-          qr_data_url: value.qr_data_url,
+          qr_data_url: qr,
         };
       })
       .filter((entry): entry is MobileClientQrEntry => entry !== null);

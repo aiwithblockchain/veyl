@@ -34,10 +34,15 @@ describe("登录弹窗", () => {
 
     fireEvent.click(within(dialog).getByRole("button", { name: "发送验证码" }));
 
-    expect(await within(dialog).findByLabelText("验证码")).toBeTruthy();
+    const code = await within(dialog).findByLabelText("验证码");
+    expect(code).toBeTruthy();
     expect(
       within(dialog).getByText(/验证码已发送，请查收邮箱/),
     ).toBeTruthy();
+    expect(code.getAttribute("aria-invalid")).toBeNull();
+    expect(
+      document.getElementById(code.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toContain("验证码已发送，请查收邮箱。");
     expect(within(dialog).queryByText("刚发过验证码。")).toBeNull();
     expect(within(dialog).queryByRole("alert")).toBeNull();
     const resend = within(dialog).getByRole("button", { name: "42 秒后可重发" });
@@ -52,6 +57,92 @@ describe("登录弹窗", () => {
     expect(within(dialog).queryByLabelText("邀请码")).toBeNull();
     expect(dialog.querySelector("[aria-controls='myservers-login-referral']")).toBeNull();
     expect(dialog.querySelector("#myservers-login-referral")).toBeNull();
+  });
+
+  it("初始焦点在邮箱输入框，Tab/Shift+Tab 在弹窗内循环", () => {
+    render(
+      <MyServerLogin
+        onStart={vi.fn<StartFn>()}
+        onVerify={vi.fn<VerifyFn>()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "登录我的服务器" });
+    const email = within(dialog).getByLabelText("邮箱");
+    const close = within(dialog).getByRole("button", { name: "关闭" });
+    const send = within(dialog).getByRole("button", { name: "发送验证码" });
+    expect(document.activeElement).toBe(email);
+
+    send.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(close);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(send);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it("发码进入验证码步骤后焦点在验证码输入框，退回后焦点回邮箱", async () => {
+    const onStart = vi.fn<StartFn>().mockResolvedValue({
+      sent: true,
+      cooldown_seconds: 60,
+    });
+    const { dialog } = setup(onStart);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "发送验证码" }));
+    const code = await within(dialog).findByLabelText("验证码");
+    expect(document.activeElement).toBe(code);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "换一个邮箱" }));
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("邮箱"));
+  });
+
+  it("Esc 关闭并归还焦点；组合态 Esc 不调用 onCancel", () => {
+    const opener = document.createElement("button");
+    opener.textContent = "打开登录";
+    document.body.appendChild(opener);
+    opener.focus();
+    const onCancel = vi.fn();
+    const { unmount } = render(
+      <MyServerLogin
+        onStart={vi.fn<StartFn>()}
+        onVerify={vi.fn<VerifyFn>()}
+        onCancel={onCancel}
+      />,
+    );
+    try {
+      const dialog = screen.getByRole("dialog", { name: "登录我的服务器" });
+      expect(document.activeElement).toBe(
+        within(dialog).getByLabelText("邮箱"),
+      );
+
+      fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+      expect(onCancel).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(onCancel).toHaveBeenCalledTimes(1);
+
+      unmount();
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it("busy 时 Esc 不关闭", async () => {
+    let release!: (ticket: MyServerLoginTicket) => void;
+    const onStart: StartFn = () =>
+      new Promise<MyServerLoginTicket>((resolve) => {
+        release = resolve;
+      });
+    const { dialog, onCancel } = setup(onStart);
+    fireEvent.click(within(dialog).getByRole("button", { name: "发送验证码" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCancel).not.toHaveBeenCalled();
+    await act(async () => {
+      release({ sent: true, cooldown_seconds: 60 });
+    });
   });
 
   it("验证码提交只带邮箱和码", async () => {
@@ -244,5 +335,102 @@ describe("设备被停用", () => {
     expect(screen.getByRole("button", { name: "重新注册设备" })).toBeTruthy();
     expect(screen.queryByText(/稍后再试/)).toBeNull();
     expect(screen.queryByText(/换一台设备/)).toBeNull();
+  });
+});
+
+describe("登录字段错误关联", () => {
+  it("无错误时输入框不标 aria-invalid，aria-describedby 指向当前提示", async () => {
+    const onStart = vi.fn<StartFn>().mockResolvedValue({ sent: true, cooldown_seconds: 60 });
+    const { dialog } = setup(onStart);
+
+    const email = within(dialog).getByLabelText("邮箱");
+    expect(email.getAttribute("aria-invalid")).toBeNull();
+    const emailHint = document.getElementById(email.getAttribute("aria-describedby") ?? "");
+    expect(emailHint?.textContent).toBe("发一个 6 位验证码到这个邮箱。");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "发送验证码" }));
+    const code = await within(dialog).findByLabelText("验证码");
+    expect(code.getAttribute("aria-invalid")).toBeNull();
+    const codeHint = document.getElementById(code.getAttribute("aria-describedby") ?? "");
+    expect(codeHint?.textContent).toBe("验证码已发到 me@example.com。");
+  });
+
+  it("邮箱提交失败时关联邮箱错误，进入验证码步骤后不沿用", async () => {
+    const onStart = vi.fn<StartFn>().mockResolvedValue({ sent: true, cooldown_seconds: 60 });
+    const { dialog } = setup(onStart);
+    const email = within(dialog).getByLabelText("邮箱");
+
+    fireEvent.change(email, { target: { value: "not-an-email" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "发送验证码" }));
+
+    expect(email.getAttribute("aria-invalid")).toBe("true");
+    const error = within(dialog).getByRole("alert");
+    expect(error.textContent).toBe("邮箱格式不对。");
+    expect(error.id).toBeTruthy();
+    const describedIds = (email.getAttribute("aria-describedby") ?? "").split(/\s+/);
+    expect(describedIds).toContain(error.id);
+    expect(
+      describedIds.map((id) => document.getElementById(id)?.textContent),
+    ).toContain("检查一下地址，再点「发送验证码」。");
+    expect(onStart).not.toHaveBeenCalled();
+
+    fireEvent.change(email, { target: { value: "me@example.com" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "发送验证码" }));
+    const code = await within(dialog).findByLabelText("验证码");
+    expect(code.getAttribute("aria-invalid")).toBeNull();
+    expect(code.getAttribute("aria-describedby")).not.toContain(error.id);
+    expect(
+      document.getElementById(code.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe("验证码已发到 me@example.com。");
+  });
+
+  it("验证码提交失败时关联验证码错误，重试和换邮箱后状态复位", async () => {
+    const onStart = vi.fn<StartFn>().mockResolvedValue({ sent: true, cooldown_seconds: 60 });
+    const onVerify = vi
+      .fn<VerifyFn>()
+      .mockRejectedValueOnce({
+        code: "PRECONDITION_FAILED",
+        message: "验证码不对。",
+        details: { reason: "code_invalid", attempts_remaining: 4 },
+        retryable: false,
+      })
+      .mockResolvedValueOnce(undefined);
+    const { dialog } = setup(onStart, onVerify);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "发送验证码" }));
+    const code = await within(dialog).findByLabelText("验证码");
+    fireEvent.change(code, { target: { value: "123456" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "登录" }));
+
+    const error = await within(dialog).findByRole("alert");
+    expect(error.textContent).toBe("验证码不对。");
+    expect(error.id).toBeTruthy();
+    expect(code.getAttribute("aria-invalid")).toBe("true");
+    const describedIds = (code.getAttribute("aria-describedby") ?? "").split(/\s+/);
+    expect(describedIds).toContain(error.id);
+    expect(
+      describedIds.map((id) => document.getElementById(id)?.textContent),
+    ).toContain("还可以试 4 次。");
+
+    fireEvent.change(code, { target: { value: "654321" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "登录" }));
+    await waitFor(() => expect(onVerify).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(dialog).queryByRole("alert")).toBeNull());
+    expect(code.getAttribute("aria-invalid")).toBeNull();
+    expect(code.getAttribute("aria-describedby")).not.toContain(error.id);
+    expect(
+      document.getElementById(code.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe("验证码已发到 me@example.com。");
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "登录" })).toBeTruthy(),
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "换一个邮箱" }));
+    const email = within(dialog).getByLabelText("邮箱");
+    expect(email.getAttribute("aria-invalid")).toBeNull();
+    expect(email.getAttribute("aria-describedby")).not.toContain(error.id);
+    expect(
+      document.getElementById(email.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe("发一个 6 位验证码到这个邮箱。");
   });
 });

@@ -82,6 +82,25 @@ describe("AskQuestionDialog：升级确认卡", () => {
     await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("现在升级"));
   });
 
+  it("回答失败时用 role=alert 播报错误，按钮恢复可点", async () => {
+    const onAnswer = vi.fn(async () => {
+      throw { code: "INTERNAL", message: "回答没送到" };
+    });
+    renderQuestion(confirmQuestion(), onAnswer);
+    await screen.findByText("更新后台运行库");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "升级" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.className).toBe("ask-question__error");
+    expect(alert.textContent).toBe("回答失败，请重试");
+    expect(screen.queryByText("回答没送到")).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "升级" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
   it("大小缺失显示大小未知，restart_required 为 true 时提示重启 Veyl", async () => {
     renderQuestion(
       confirmQuestion({
@@ -316,5 +335,91 @@ describe("AskQuestionDialog：问题墙上报确认卡", () => {
     fireEvent.click(await screen.findByRole("button", { name: "上报" }));
 
     await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("上报"));
+  });
+});
+
+describe("AskQuestionDialog：英文/未知选项的安全回退", () => {
+  it("英文 options：defaultIndex 指向取消时默认焦点在取消，点取消回传原选项", async () => {
+    const { onAnswer } = renderQuestion(
+      confirmQuestion({
+        options: ["Upgrade and restart", "Cancel"],
+        defaultIndex: 1,
+      }),
+    );
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(document.activeElement).toBe(cancel);
+
+    fireEvent.click(cancel);
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("Cancel"));
+  });
+
+  it("英文 options：点确认回传非取消项原文，而不是界面文案", async () => {
+    const { onAnswer } = renderQuestion(
+      setModeQuestion({
+        options: ["Enable Tun mode", "Cancel"],
+        defaultIndex: 1,
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "切换" }));
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("Enable Tun mode"));
+  });
+
+  it("英文 options：Esc 与关闭按钮都回传取消项原文", async () => {
+    const first = renderQuestion(
+      confirmQuestion({ options: ["Upgrade", "Not now"], defaultIndex: 1 }),
+    );
+    await screen.findByText("更新后台运行库");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "取消" }),
+    );
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(first.onAnswer).toHaveBeenCalledWith("Not now"));
+    cleanup();
+
+    const second = renderQuestion(
+      confirmQuestion({ options: ["Upgrade", "Later"], defaultIndex: 1 }),
+    );
+    await screen.findByText("更新后台运行库");
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(second.onAnswer).toHaveBeenCalledWith("Later"));
+  });
+
+  it("无可识别取消项：defaultIndex 指向确认也默认聚焦取消，点取消回传空串", async () => {
+    const { onAnswer } = renderQuestion(
+      confirmQuestion({ options: ["Foo", "Bar"], defaultIndex: 0 }),
+    );
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(document.activeElement).toBe(cancel);
+
+    fireEvent.click(cancel);
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith(""));
+  });
+
+  it("无可识别取消项：Esc、关闭按钮与点遮罩都回传空串", async () => {
+    const first = renderQuestion(
+      confirmQuestion({ options: ["Foo", "Bar"], defaultIndex: 0 }),
+    );
+    await screen.findByText("更新后台运行库");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(first.onAnswer).toHaveBeenCalledWith(""));
+    cleanup();
+
+    const second = renderQuestion(
+      confirmQuestion({ options: ["Foo", "Bar"], defaultIndex: 0 }),
+    );
+    await screen.findByText("更新后台运行库");
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(second.onAnswer).toHaveBeenCalledWith(""));
+    cleanup();
+
+    const third = renderQuestion(
+      confirmQuestion({ options: ["Foo", "Bar"], defaultIndex: 0 }),
+    );
+    await screen.findByText("更新后台运行库");
+    fireEvent.mouseDown(
+      document.querySelector(".ask-question-backdrop") as Element,
+    );
+    await waitFor(() => expect(third.onAnswer).toHaveBeenCalledWith(""));
   });
 });

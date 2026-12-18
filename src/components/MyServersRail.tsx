@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MyServer, MyServerCatalog } from "../agent/bridge";
 import { formatDailyPrice, isProvisioning, serverRailState, serverTone } from "../myservers/labels";
 import { isTombstone } from "../myservers/tombstones";
+import { useFocusTrap } from "../ui/focus";
+import { isComposingEvent } from "../ui/ime";
 import { IconChevronRight, IconClose, IconPhone, IconPlus } from "./icons";
 import { useT } from "../i18n";
 interface Props {
@@ -146,6 +148,28 @@ export function MyServersRail({
 }: Props) {
   const t = useT();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerTriggerRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  // 未登录时组件提前返回、抽屉 DOM 已卸载：trap 必须同步关闭，别留着失效节点的 Tab 监听。
+  const drawerActive = signedIn && compact && drawerOpen;
+  useFocusTrap(drawerActive, drawerRef);
+  // 切回停靠左栏或登出后重置开关：恢复后再进窄屏也不自动弹回旧抽屉。
+  useEffect(() => {
+    if ((!compact || !signedIn) && drawerOpen) setDrawerOpen(false);
+  }, [compact, signedIn, drawerOpen]);
+  useEffect(() => {
+    if (!drawerActive) return;
+    // 捕获阶段吃掉 Esc：App 还有「关闭新建节点」等 window 监听，
+    // 抽屉在最上层时一次 Esc 只关抽屉。
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isComposingEvent(event)) return;
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [drawerActive]);
   // 整张列表只跑一个每秒时钟：进行中的行共用同一个 now，不为每行各开一个 timer。
   const counting = servers.some(
     (server) =>
@@ -293,6 +317,7 @@ export function MyServersRail({
     >
       {compact ? (
         <button
+          ref={drawerTriggerRef}
           type="button"
           className="rail__drawer-btn"
           aria-label={t(
@@ -300,7 +325,13 @@ export function MyServersRail({
             { count: servers.length },
           )}
           aria-expanded={drawerOpen}
-          onClick={() => setDrawerOpen(true)}
+          aria-controls="rail-drawer"
+          onClick={() => {
+            // Safari/WebKit 鼠标点按钮不一定会聚焦：先把焦点放到触发钮，
+            // useFocusTrap 关闭时才能稳定归还到这里。
+            drawerTriggerRef.current?.focus();
+            setDrawerOpen(true);
+          }}
         >
           <span className="rail__drawer-count">{servers.length}</span>
         </button>
@@ -350,6 +381,8 @@ export function MyServersRail({
       {compact && drawerOpen ? (
         <div className="rail-drawer-backdrop" onMouseDown={() => setDrawerOpen(false)}>
           <div
+            ref={drawerRef}
+            id="rail-drawer"
             className="rail-drawer"
             role="dialog"
             aria-modal="true"

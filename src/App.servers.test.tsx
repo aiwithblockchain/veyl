@@ -1314,11 +1314,11 @@ describe("在其它设备上使用：中间页", () => {
     ).toBe("page");
   }, 15_000);
 
-  it("从列表根打开导出页：返回后仍在列表根", async () => {
+  it("从列表根打开导出页：再点「我的服务器」图标离开仍在列表根", async () => {
     const { rail } = await openExport();
-    // 第二次列表刷新若发生，挂起不返回：快照不变，不会自动回选第一台。
+    // 后续列表刷新挂起不返回：快照不变，不会自动回选第一台。
     // （不能只依赖 1 秒去重；这里把刷新本身也钉住。）
-    vi.spyOn(bridge, "myServerList").mockImplementationOnce(
+    vi.spyOn(bridge, "myServerList").mockImplementation(
       () => new Promise<never>(() => {}),
     );
     // 再点一次 activity 图标回到列表根：清掉选中服务器，中间回到空态。
@@ -1329,15 +1329,14 @@ describe("在其它设备上使用：中间页", () => {
     fireEvent.click(entry as HTMLButtonElement);
     await screen.findByRole("main", { name: "在其它设备上使用" });
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "返回我的服务器" }),
-    );
+    // 导出页没有返回按钮：再点一次「我的服务器」activity 图标离开导出页。
+    fireEvent.click(screen.getByRole("button", { name: "我的服务器" }));
     await waitFor(() =>
       expect(
         screen.queryByRole("main", { name: "在其它设备上使用" }),
       ).toBeNull(),
     );
-    // 返回不强制选中任何一台：仍停在列表根。
+    // 离开不强制选中任何一台：仍停在列表根。
     expect(screen.queryByRole("heading", { name: "新加坡 1 · DigitalOcean" })).toBeNull();
     expect(screen.getByText("还没有服务器")).toBeTruthy();
   }, 15_000);
@@ -1406,55 +1405,6 @@ describe("在其它设备上使用：中间页", () => {
     ).toBeNull();
   }, 15_000);
 
-  it("页头返回回到服务器详情", async () => {
-    await openExport();
-    fireEvent.click(
-      screen.getByRole("button", { name: "返回我的服务器" }),
-    );
-    await detailHeading();
-  }, 15_000);
-
-  it("Esc 回到服务器详情", async () => {
-    await openExport();
-    fireEvent.keyDown(window, { key: "Escape" });
-    await detailHeading();
-  }, 15_000);
-
-  it("返回后焦点回到左栏入口", async () => {
-    const { entry } = await openExport();
-    fireEvent.click(
-      screen.getByRole("button", { name: "返回我的服务器" }),
-    );
-    await detailHeading();
-    expect(document.activeElement).toBe(entry);
-  }, 15_000);
-
-  it("入口已消失时，返回焦点回到左栏抽屉按钮", async () => {
-    await openExport();
-    const originalWidth = window.innerWidth;
-    try {
-      Object.defineProperty(window, "innerWidth", {
-        configurable: true,
-        value: 900,
-      });
-      await act(async () => {
-        window.dispatchEvent(new Event("resize"));
-      });
-      expect(document.querySelector(".rail__action-row")).toBeNull();
-
-      fireEvent.keyDown(window, { key: "Escape" });
-      await detailHeading();
-      expect(document.activeElement).toBe(
-        document.querySelector("#config-rail .rail__drawer-btn"),
-      );
-    } finally {
-      Object.defineProperty(window, "innerWidth", {
-        configurable: true,
-        value: originalWidth,
-      });
-    }
-  }, 15_000);
-
   it("切走 destination 再回来：不残留导出页，入口取消选中", async () => {
     await openExport();
     navConnect();
@@ -1499,7 +1449,7 @@ describe("在其它设备上使用：中间页", () => {
     expect(await within(page).findByText("服务器正在建机")).toBeTruthy();
     expect(
       within(page).getByText(
-        "建好后这里会生成二维码。可以先去服务器列表看进度。",
+        "建好后这里会给出链接和二维码。可以先去服务器列表看进度。",
       ),
     ).toBeTruthy();
     expect(

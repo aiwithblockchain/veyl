@@ -2,9 +2,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentBridge, DeepSeekKeyState } from "../agent/bridge";
+import { setLanguage } from "../i18n";
 import { Onboarding } from "./Onboarding";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setLanguage("zh");
+});
 
 function stubMatchMedia(matches: boolean): () => void {
   const original = window.matchMedia;
@@ -244,7 +248,10 @@ describe("Onboarding 原生表单与输入法", () => {
     fireEvent.change(input, { target: { value: "not-a-key" } });
     fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
 
-    expect(screen.getByRole("alert").textContent).toContain("sk- 开头");
+    const error = screen.getByRole("alert");
+    expect(error.textContent).toContain("sk- 开头");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe(error.id);
     expect((input as HTMLInputElement).value).toBe("not-a-key");
   });
 
@@ -284,9 +291,19 @@ describe("Onboarding 原生表单与输入法", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
 
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "已保存，但没能设为当前 AI。请重试。",
-    );
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toBe("已保存，但没能设为当前 AI。请重试。");
+    expect(error.id).toBe("first-run-custom-error");
+    expect(document.activeElement).toBe(error);
+    const baseUrl = screen.getByLabelText("Base URL") as HTMLInputElement;
+    const model = screen.getByLabelText("模型") as HTMLInputElement;
+    const apiKey = screen.getByLabelText("API Key") as HTMLInputElement;
+    expect(baseUrl.getAttribute("aria-invalid")).toBeNull();
+    expect(baseUrl.getAttribute("aria-describedby")).toBe("first-run-base-url-hint");
+    expect(model.getAttribute("aria-invalid")).toBeNull();
+    expect(model.getAttribute("aria-describedby")).toBe("first-run-model-hint");
+    expect(apiKey.getAttribute("aria-invalid")).toBeNull();
+    expect(apiKey.getAttribute("aria-describedby")).toBe("first-run-provider-key-hint");
     expect(onDone).not.toHaveBeenCalled();
     expect((screen.getByLabelText("模型") as HTMLInputElement).value).toBe(
       "my-model",
@@ -294,6 +311,37 @@ describe("Onboarding 原生表单与输入法", () => {
     expect((screen.getByLabelText("API Key") as HTMLInputElement).value).toBe(
       "sk-1234567890",
     );
+  });
+
+  it("服务商测试失败：通用错误不误标任何字段", async () => {
+    const bridge = makeBridge();
+    bridge.llmProviderTest = vi.fn(async () => ({
+      ok: false,
+      latencyMs: null,
+      error: "Key 无效或模型不存在。",
+    }));
+    const onDone = vi.fn();
+    render(<Onboarding bridge={bridge} onDone={onDone} onSkip={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /使用其他 AI 服务/ }));
+    const baseUrl = screen.getByLabelText("Base URL") as HTMLInputElement;
+    const model = screen.getByLabelText("模型") as HTMLInputElement;
+    const apiKey = screen.getByLabelText("API Key") as HTMLInputElement;
+    fireEvent.change(baseUrl, { target: { value: "https://api.example.com" } });
+    fireEvent.change(model, { target: { value: "my-model" } });
+    fireEvent.change(apiKey, { target: { value: "sk-123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
+
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toBe("Key 无效或模型不存在。");
+    expect(error.id).toBe("first-run-custom-error");
+    expect(document.activeElement).toBe(error);
+    expect(baseUrl.getAttribute("aria-invalid")).toBeNull();
+    expect(baseUrl.getAttribute("aria-describedby")).toBe("first-run-base-url-hint");
+    expect(model.getAttribute("aria-invalid")).toBeNull();
+    expect(model.getAttribute("aria-describedby")).toBe("first-run-model-hint");
+    expect(apiKey.getAttribute("aria-invalid")).toBeNull();
+    expect(apiKey.getAttribute("aria-describedby")).toBe("first-run-provider-key-hint");
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   it("本机端点无 Key：保存后复核通过并交回 App", async () => {
@@ -329,5 +377,119 @@ describe("Onboarding 原生表单与输入法", () => {
 
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("Onboarding 文案、地标与字段错误关联", () => {
+  it("根节点是 main，标题和字段标签随语言切换", () => {
+    render(<Onboarding bridge={makeBridge()} onDone={() => {}} onSkip={() => {}} />);
+    const main = screen.getByRole("main");
+    expect(main.tagName).toBe("MAIN");
+    expect(main.classList.contains("first-run")).toBe(true);
+    expect(document.querySelectorAll("main")).toHaveLength(1);
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Veyl，让线路一直通。" }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("DeepSeek API Key")).toBeTruthy();
+
+    act(() => setLanguage("en"));
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Veyl keeps your line open." }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("DeepSeek API Key")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Use another AI service/ }));
+    expect(screen.getByLabelText("Base URL")).toBeTruthy();
+    expect(screen.getByLabelText("Model")).toBeTruthy();
+    expect(screen.getByLabelText("API Key")).toBeTruthy();
+
+    act(() => setLanguage("zh"));
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Veyl，让线路一直通。" }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Base URL")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "接口类型" })).toBeTruthy();
+    expect(screen.getByLabelText("模型")).toBeTruthy();
+    expect(screen.getByLabelText("API Key")).toBeTruthy();
+  });
+
+  it("Base URL 校验失败：关联 Base URL 字段，焦点落到错误摘要", () => {
+    render(<Onboarding bridge={makeBridge()} onDone={() => {}} onSkip={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /使用其他 AI 服务/ }));
+    const baseUrl = screen.getByLabelText("Base URL") as HTMLInputElement;
+    const model = screen.getByLabelText("模型") as HTMLInputElement;
+    const apiKey = screen.getByLabelText("API Key") as HTMLInputElement;
+
+    expect(baseUrl.getAttribute("aria-invalid")).toBeNull();
+    expect(
+      document.getElementById(baseUrl.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe("http 只允许本机地址。");
+    expect(model.getAttribute("aria-invalid")).toBeNull();
+    expect(apiKey.getAttribute("aria-invalid")).toBeNull();
+
+    fireEvent.change(baseUrl, { target: { value: "ftp://example.com" } });
+    fireEvent.change(model, { target: { value: "my-model" } });
+    fireEvent.change(apiKey, { target: { value: "sk-123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
+
+    const error = screen.getByRole("alert");
+    expect(error.textContent).toBe("Base URL 必须以 http:// 或 https:// 开头");
+    expect(error.id).toBe("first-run-custom-error");
+    expect(document.activeElement).toBe(error);
+    expect(baseUrl.getAttribute("aria-invalid")).toBe("true");
+    const ids = (baseUrl.getAttribute("aria-describedby") ?? "").split(/\s+/);
+    expect(ids).toContain(error.id);
+    expect(ids).toContain("first-run-base-url-hint");
+    expect(model.getAttribute("aria-invalid")).toBeNull();
+    expect(model.getAttribute("aria-describedby")).toBe("first-run-model-hint");
+    expect(apiKey.getAttribute("aria-invalid")).toBeNull();
+    expect(apiKey.getAttribute("aria-describedby")).toBe("first-run-provider-key-hint");
+  });
+
+  it("模型校验失败：错误摘要关联到模型字段", () => {
+    render(<Onboarding bridge={makeBridge()} onDone={() => {}} onSkip={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /使用其他 AI 服务/ }));
+    const baseUrl = screen.getByLabelText("Base URL") as HTMLInputElement;
+    const model = screen.getByLabelText("模型") as HTMLInputElement;
+    const apiKey = screen.getByLabelText("API Key") as HTMLInputElement;
+    fireEvent.change(baseUrl, { target: { value: "https://api.example.com" } });
+    fireEvent.change(apiKey, { target: { value: "sk-123456" } });
+    const submit = screen.getByRole("button", { name: "保存并验证" });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.submit(submit.closest("form") as HTMLFormElement);
+
+    const error = screen.getByRole("alert");
+    expect(error.textContent).toBe("模型不能为空");
+    expect(document.activeElement).toBe(error);
+    expect(model.getAttribute("aria-invalid")).toBe("true");
+    const ids = (model.getAttribute("aria-describedby") ?? "").split(/\s+/);
+    expect(ids).toContain(error.id);
+    expect(ids).toContain("first-run-model-hint");
+    expect(baseUrl.getAttribute("aria-invalid")).toBeNull();
+    expect(apiKey.getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("API Key 校验失败：错误摘要关联到 API Key 字段", () => {
+    render(<Onboarding bridge={makeBridge()} onDone={() => {}} onSkip={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /使用其他 AI 服务/ }));
+    const baseUrl = screen.getByLabelText("Base URL") as HTMLInputElement;
+    const model = screen.getByLabelText("模型") as HTMLInputElement;
+    const apiKey = screen.getByLabelText("API Key") as HTMLInputElement;
+    fireEvent.change(baseUrl, { target: { value: "https://api.example.com" } });
+    fireEvent.change(model, { target: { value: "my-model" } });
+    const submit = screen.getByRole("button", { name: "保存并验证" });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.submit(submit.closest("form") as HTMLFormElement);
+
+    const error = screen.getByRole("alert");
+    expect(error.textContent).toBe("请填写 API Key；只有本机端点可以免 Key");
+    expect(document.activeElement).toBe(error);
+    expect(apiKey.getAttribute("aria-invalid")).toBe("true");
+    const ids = (apiKey.getAttribute("aria-describedby") ?? "").split(/\s+/);
+    expect(ids).toContain(error.id);
+    expect(ids).toContain("first-run-provider-key-hint");
+    expect(baseUrl.getAttribute("aria-invalid")).toBeNull();
+    expect(model.getAttribute("aria-invalid")).toBeNull();
   });
 });

@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { toBridgeError } from "../agent/errors";
 import { errorText } from "../i18n/errorText";
 import type { MyServerLoginTicket } from "../agent/bridge";
 import { IconClose } from "./icons";
 import { t, useT } from "../i18n";
+import { useFocusTrap } from "../ui/focus";
+import { isComposingEvent } from "../ui/ime";
 
 interface Props {
   onStart: (email: string) => Promise<MyServerLoginTicket>;
@@ -33,6 +35,11 @@ interface LoginError {
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_ERROR_ID = "myservers-login-email-error";
+const EMAIL_HINT_ID = "myservers-login-email-hint";
+const CODE_ERROR_ID = "myservers-login-code-error";
+const CODE_ERROR_HINT_ID = "myservers-login-code-error-hint";
+const CODE_HINT_ID = "myservers-login-code-hint";
 
 function readNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
@@ -157,10 +164,27 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
   const [reRegistering, setReRegistering] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const busyRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const codeInputRef = useRef<HTMLInputElement>(null);
+
+  useFocusTrap(true, dialogRef);
+
+  // 声明在 trap 之后：trap 先把焦点放到首个关闭按钮，这里再按步骤聚焦输入框。
+  useLayoutEffect(() => {
+    if (step === "email") emailInputRef.current?.focus();
+    else codeInputRef.current?.focus();
+  }, [step]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busyRef.current) onCancel();
+      if (
+        event.key === "Escape" &&
+        !busyRef.current &&
+        !isComposingEvent(event)
+      ) {
+        onCancel();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -262,9 +286,15 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
     }
   };
 
+  const emailError = step === "email" ? error : null;
+  const codeFeedback = step === "code" ? error : null;
+  const codeError =
+    codeFeedback !== null && codeFeedback.tone !== "notice" ? codeFeedback : null;
+
   return (
     <div className="modal-backdrop" onMouseDown={() => !busyRef.current && onCancel()}>
       <div
+        ref={dialogRef}
         className="modal myservers-login"
         role="dialog"
         aria-modal="true"
@@ -287,28 +317,46 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
         </header>
 
         {step === "email" ? (
-          <form className="myservers__login-form myservers-login__body" onSubmit={sendCode}>
+          <form
+            className="myservers__login-form myservers-login__body"
+            onSubmit={sendCode}
+            noValidate
+          >
             <div className="myservers-login__email">
               <label className="myservers__field">
                 <span>{tr("login.email")}</span>
                 <input
+                  ref={emailInputRef}
                   type="email"
                   value={email}
-                  autoFocus
                   placeholder="you@example.com"
                   disabled={busy}
+                  aria-invalid={emailError ? true : undefined}
+                  aria-describedby={
+                    emailError
+                      ? emailError.hint
+                        ? `${EMAIL_ERROR_ID} ${EMAIL_HINT_ID}`
+                        : EMAIL_ERROR_ID
+                      : EMAIL_HINT_ID
+                  }
                   onChange={(event) => setEmail(event.target.value)}
                 />
               </label>
-              {error ? (
+              {emailError ? (
                 <>
-                  <p className="myservers__error" role="alert">
-                    {error.message}
+                  <p id={EMAIL_ERROR_ID} className="myservers__error" role="alert">
+                    {emailError.message}
                   </p>
-                  {error.hint ? <p className="myservers__hint">{error.hint}</p> : null}
+                  {emailError.hint ? (
+                    <p id={EMAIL_HINT_ID} className="myservers__hint">
+                      {emailError.hint}
+                    </p>
+                  ) : null}
                 </>
               ) : (
-                <p className="myservers__hint">{tr("login.sendHint")}</p>
+                <p id={EMAIL_HINT_ID} className="myservers__hint">
+                  {tr("login.sendHint")}
+                </p>
               )}
             </div>
             <div className="myservers__login-actions">
@@ -327,35 +375,53 @@ export function MyServerLogin({ onStart, onVerify, onReRegister, onCancel }: Pro
             </div>
           </form>
         ) : (
-          <form className="myservers__login-form myservers-login__body" onSubmit={signIn}>
-            {error?.tone === "notice" ? (
-              <p className="myservers__notice" role="status">
-                {error.message}
-                {error.hint ? ` ${error.hint}` : ""}
+          <form
+            className="myservers__login-form myservers-login__body"
+            onSubmit={signIn}
+            noValidate
+          >
+            {codeFeedback?.tone === "notice" ? (
+              <p id={CODE_HINT_ID} className="myservers__notice" role="status">
+                {codeFeedback.message}
+                {codeFeedback.hint ? ` ${codeFeedback.hint}` : ""}
               </p>
             ) : (
-              <p className="myservers__hint">{tr("login.sentTo", { email: email.trim() })}</p>
+              <p id={CODE_HINT_ID} className="myservers__hint">
+                {tr("login.sentTo", { email: email.trim() })}
+              </p>
             )}
             <label className="myservers__field">
               <span>{tr("login.code")}</span>
               <input
+                ref={codeInputRef}
                 inputMode="numeric"
                 value={code}
-                autoFocus
                 maxLength={6}
                 disabled={busy}
+                aria-invalid={codeError ? true : undefined}
+                aria-describedby={
+                  codeError
+                    ? codeError.hint
+                      ? `${CODE_ERROR_ID} ${CODE_ERROR_HINT_ID}`
+                      : CODE_ERROR_ID
+                    : CODE_HINT_ID
+                }
                 onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
               />
             </label>
-            {error && error.tone !== "notice" ? (
+            {codeError ? (
               <>
-                <p className="myservers__error" role="alert">
-                  {error.message}
+                <p id={CODE_ERROR_ID} className="myservers__error" role="alert">
+                  {codeError.message}
                 </p>
-                {error.hint ? <p className="myservers__hint">{error.hint}</p> : null}
+                {codeError.hint ? (
+                  <p id={CODE_ERROR_HINT_ID} className="myservers__hint">
+                    {codeError.hint}
+                  </p>
+                ) : null}
               </>
             ) : null}
-            {error?.reRegister ? (
+            {codeError?.reRegister ? (
               <div className="myservers__login-actions">
                 <button
                   type="button"

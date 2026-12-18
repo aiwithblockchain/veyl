@@ -37,6 +37,76 @@ describe("AskQuestionCard", () => {
     expect(screen.getByRole("button", { name: "桌面软件" })).toBeTruthy();
     expect(screen.getByText("剩 5:00")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("出现时是可命名 region，并用 polite status 播报问题且不抢焦点", () => {
+    const { rerender } = render(
+      <AskQuestionCard question={question()} onAnswer={vi.fn(async () => {})} onExpire={() => {}} />,
+    );
+
+    const region = screen.getByRole("region", { name: "需要你的回答" });
+    expect(region.classList.contains("ask-card")).toBe(true);
+    // 卡片内部倒计时不继承到消息流 live 公告。
+    expect(region.getAttribute("aria-live")).toBe("off");
+    const live = screen.getByRole("status");
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.getAttribute("aria-atomic")).toBe("true");
+    expect(live.textContent).toBe("需要你的回答 你主要用它做什么？");
+    expect(document.activeElement).toBe(document.body);
+
+    rerender(
+      <AskQuestionCard
+        question={question({ questionId: "q_2", question: "换一个问题？" })}
+        onAnswer={vi.fn(async () => {})}
+        onExpire={() => {}}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toBe("需要你的回答 换一个问题？");
+  });
+
+  it("外层已统一播报时不再嵌入 status，过期卡不播报待回答", () => {
+    const { rerender } = render(
+      <AskQuestionCard
+        question={question()}
+        announce={false}
+        onAnswer={vi.fn(async () => {})}
+        onExpire={() => {}}
+      />,
+    );
+    expect(screen.getByRole("region", { name: "需要你的回答" })).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+
+    rerender(
+      <AskQuestionCard
+        question={question({ expiresAt: Date.now() - 1 })}
+        expired
+        announce={false}
+        onAnswer={vi.fn(async () => {})}
+        onExpire={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("独立使用时先挂空 status 再填字，过期后清空", () => {
+    const expiredView = render(
+      <AskQuestionCard
+        question={question({ expiresAt: Date.now() - 1 })}
+        expired
+        onAnswer={vi.fn(async () => {})}
+        onExpire={() => {}}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toBe("");
+    expiredView.unmount();
+
+    render(
+      <AskQuestionCard question={question()} onAnswer={vi.fn(async () => {})} onExpire={() => {}} />,
+    );
+    expect(screen.getByRole("status").textContent).toBe(
+      "需要你的回答 你主要用它做什么？",
+    );
   });
 
   it("英文界面点「解释」回传英文固定串", async () => {
@@ -100,10 +170,15 @@ describe("AskQuestionCard", () => {
     });
     render(<AskQuestionCard question={question()} onAnswer={onAnswer} onExpire={() => {}} />);
 
+    expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "浏览网页" }));
 
     // 文案按错误码查表，不再显示后端 message。
-    await waitFor(() => expect(screen.getByText("回答失败，请重试")).toBeTruthy());
+    const alert = await screen.findByRole("alert");
+    expect(alert.className).toBe("ask-card__error");
+    expect(alert.textContent).toBe("回答失败，请重试");
+    expect(alert.getAttribute("aria-live")).toBe("assertive");
+    expect(alert.getAttribute("aria-atomic")).toBe("true");
     expect(screen.queryByText("回答没送到")).toBeNull();
     expect(
       (screen.getByRole("button", { name: "浏览网页" }) as HTMLButtonElement).disabled,

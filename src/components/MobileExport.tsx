@@ -16,9 +16,28 @@ import type { MessageKey } from "../i18n";
 type FormatId = "singbox" | "clash" | "ss" | "shadowrocket";
 
 const PLATFORM_LABELS: Record<MobilePlatform, string> = {
+  windows: "Windows",
+  macos: "macOS",
+  linux: "Linux",
   ios: "iPhone",
   android: "Android",
 };
+
+const DESKTOP_PLATFORMS: readonly MobilePlatform[] = [
+  "windows",
+  "macos",
+  "linux",
+];
+
+function isDesktopPlatform(platform: MobilePlatform): boolean {
+  return DESKTOP_PLATFORMS.includes(platform);
+}
+
+const SINGBOX_DESKTOP_URL =
+  "https://github.com/SagerNet/sing-box/releases/latest";
+
+/** 触发按钮与浮层卡片之间有 8px 空隙：移出后留一点时间给鼠标移进卡片。 */
+const DOWNLOAD_HOVER_CLOSE_MS = 150;
 
 const VEYLCLI_ID = "veylcli" as const;
 const OTHER_ID = "other" as const;
@@ -65,36 +84,65 @@ interface ImportTarget {
   format: FormatId;
 }
 
+/** 面板形态：手机扫码、纯桌面粘贴、电脑 + 手机混合。 */
+type PanelForm = "phone" | "desktop" | "mixed";
+
 interface AppDef extends ImportTarget {
   id: MobileClientId;
   meta: MessageKey;
+  form: PanelForm;
 }
 
-/** 顺序即界面顺序：自家客户端在前并标推荐，其余按「最可能被用」排，不按平台分组。 */
+/** 顺序即界面顺序：自家客户端在前并标推荐，新桌面行紧跟其后，兜底行固定在最后。 */
 const APPS: AppDef[] = [
+  {
+    id: "clashmi",
+    name: "Clash Mi",
+    meta: "mobile.meta.desktopMobile",
+    format: "clash",
+    form: "mixed",
+  },
+  {
+    id: "clashverge",
+    name: "Clash Verge Rev",
+    meta: "mobile.meta.desktop",
+    format: "clash",
+    form: "desktop",
+  },
+  {
+    id: "flclash",
+    name: "FlClash",
+    meta: "mobile.meta.desktopMobile",
+    format: "clash",
+    form: "mixed",
+  },
+  {
+    id: "hiddify",
+    name: "Hiddify",
+    meta: "mobile.meta.desktopMobile",
+    format: "singbox",
+    form: "mixed",
+  },
   {
     id: "singbox",
     name: "sing-box",
     meta: "mobile.meta.singbox",
     format: "singbox",
+    form: "phone",
   },
   {
     id: "shadowrocket",
     name: "Shadowrocket",
     meta: "mobile.meta.ios",
     format: "shadowrocket",
+    form: "phone",
   },
   {
     id: "cmfa",
     name: "Clash Meta for Android",
     meta: "mobile.meta.androidOnly",
     format: "clash",
-  },
-  {
-    id: "hiddify",
-    name: "Hiddify",
-    meta: "mobile.meta.both",
-    format: "singbox",
+    form: "phone",
   },
 ];
 
@@ -106,10 +154,89 @@ const OTHER_NAME: MessageKey = "mobile.otherName";
  * 下载码取不到时的兜底链接：与 Host 的固定映射逐条一致。
  * 二维码要命令生成，链接不需要——命令失败也至少能点开下载页。
  */
+const HIDDIFY_DESKTOP_BASE =
+  "https://github.com/hiddify/hiddify-app/releases/latest/download";
+
 const FALLBACK_PLATFORMS: Record<
   MobileClientId,
   Array<{ platform: MobilePlatform; url: string }>
 > = {
+  clashmi: [
+    {
+      platform: "windows",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+    {
+      platform: "ios",
+      url: "https://apps.apple.com/us/app/clash-mi/id6744321968",
+    },
+    {
+      platform: "android",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+  ],
+  clashverge: [
+    {
+      platform: "windows",
+      url: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    },
+  ],
+  flclash: [
+    {
+      platform: "windows",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+    {
+      platform: "android",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+  ],
+  hiddify: [
+    {
+      platform: "windows",
+      url: `${HIDDIFY_DESKTOP_BASE}/Hiddify-Windows-Setup-x64.exe`,
+    },
+    {
+      platform: "macos",
+      url: `${HIDDIFY_DESKTOP_BASE}/Hiddify-MacOS.dmg`,
+    },
+    {
+      platform: "linux",
+      url: `${HIDDIFY_DESKTOP_BASE}/Hiddify-Linux-x64.AppImage`,
+    },
+    {
+      platform: "ios",
+      url: "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
+    },
+    {
+      platform: "android",
+      url: `${HIDDIFY_DESKTOP_BASE}/Hiddify-Android-universal.apk`,
+    },
+  ],
   singbox: [
     {
       platform: "ios",
@@ -132,24 +259,48 @@ const FALLBACK_PLATFORMS: Record<
       url: "https://github.com/MetaCubeX/ClashMetaForAndroid/releases/latest",
     },
   ],
-  hiddify: [
-    {
-      platform: "ios",
-      url: "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
-    },
-    {
-      platform: "android",
-      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk",
-    },
-  ],
 };
+
+type CopyTargetKey = "singbox" | "clash";
+
+interface CopyTargetDef {
+  key: CopyTargetKey;
+  format: FormatId;
+  idle: MessageKey;
+  variant: "primary" | "ghost";
+}
+
+interface MergedPlatform {
+  platform: MobilePlatform;
+  url: string;
+  qr_data_url: string | null;
+}
+
+/** 按该行的固定平台顺序做骨架：Host 返回的同一平台覆盖链接/码，缺失平台用兜底补齐。 */
+function mergePlatforms(
+  client: MobileClientId,
+  data: MobileClientsQrData | undefined,
+): MergedPlatform[] {
+  const byPlatform = new Map(
+    (data?.platforms ?? []).map((entry) => [entry.platform, entry]),
+  );
+  return FALLBACK_PLATFORMS[client].map((fallback) => {
+    const host = byPlatform.get(fallback.platform);
+    return {
+      platform: fallback.platform,
+      url: host?.url || fallback.url,
+      // 桌面平台不生成二维码：即使上游误回码也不渲染。
+      qr_data_url: isDesktopPlatform(fallback.platform)
+        ? null
+        : (host?.qr_data_url ?? null),
+    };
+  });
+}
 
 export type MobileNoReadyReason = "none" | "provisioning" | "unavailable";
 
 interface Props {
   bridge: AgentBridge;
-  /** 页头返回：回到打开导出页之前的中间视图。 */
-  onBack: () => void;
   /** 未登录态的就地登录。 */
   onLogin: () => void;
   /** 无可用服务器时切回服务器列表。 */
@@ -166,11 +317,10 @@ type CopyState = "idle" | "ok" | "fail";
 
 /**
  * 「我的服务器」中间区的导出页：左列选客户端，右列以导入为主、下载为辅。
- * 容器是页面，不再有弹层、遮罩与焦点陷阱；返回由 onBack 交给宿主。
+ * 容器是页面，不再有弹层、遮罩与焦点陷阱；Esc 只收就地确认与下载卡。
  */
 export function MobileExport({
   bridge,
-  onBack,
   onLogin,
   onGoServers,
   noReadyReason = "unavailable",
@@ -182,6 +332,9 @@ export function MobileExport({
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [openId, setOpenId] = useState<RowId>(DEFAULT_ID);
   const [copyState, setCopyState] = useState<CopyState>("idle");
+  const [keyedCopy, setKeyedCopy] = useState<
+    Partial<Record<CopyTargetKey, CopyState>>
+  >({});
   const [exportState, setExportState] = useState<
     "idle" | "saving" | "saved" | "failed"
   >("idle");
@@ -199,12 +352,22 @@ export function MobileExport({
   const clientQrRef = useRef(clientQr);
   const loadingClientsRef = useRef<Set<MobileClientId>>(new Set());
   const downloadRef = useRef<HTMLDivElement>(null);
+  const downloadTriggerRef = useRef<HTMLButtonElement>(null);
+  const downloadHoverTimerRef = useRef<number | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const pageRef = useRef<HTMLElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const rotateLinkRef = useRef<HTMLButtonElement>(null);
   const wasConfirmingRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
+  /** 切行 / 重新生成 / 重新加载会作废在途的单复制结果。 */
+  const copyRunRef = useRef(0);
+  const keyedTimersRef = useRef<
+    Partial<Record<CopyTargetKey, number | null>>
+  >({});
+  /** 切行 / 重新生成 / 重新加载会作废在途的兜底复制结果。 */
+  const keyedRunRef = useRef(0);
   const aliveRef = useRef(true);
   /** 导出是一次会打开系统对话框的异步动作：切行 / 重新生成 / 重新加载都要让它作废。 */
   const saveRunRef = useRef(0);
@@ -225,13 +388,56 @@ export function MobileExport({
     titleRef.current?.focus();
   }, []);
 
+  const clearKeyedCopies = useCallback(() => {
+    keyedRunRef.current += 1;
+    for (const key of ["singbox", "clash"] as const) {
+      const timer = keyedTimersRef.current[key];
+      if (timer !== null && timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+      keyedTimersRef.current[key] = null;
+    }
+    setKeyedCopy({});
+  }, []);
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  const clearDownloadHoverTimer = useCallback(() => {
+    if (downloadHoverTimerRef.current !== null) {
+      window.clearTimeout(downloadHoverTimerRef.current);
+      downloadHoverTimerRef.current = null;
+    }
+  }, []);
+
+  const openDownloadHover = () => {
+    clearDownloadHoverTimer();
+    setDownloadHover(true);
+  };
+
+  const scheduleDownloadHoverClose = () => {
+    clearDownloadHoverTimer();
+    downloadHoverTimerRef.current = window.setTimeout(() => {
+      downloadHoverTimerRef.current = null;
+      if (!aliveRef.current) return;
+      setDownloadHover(false);
+    }, DOWNLOAD_HOVER_CLOSE_MS);
+  };
+
   const load = useCallback(async () => {
     saveRunRef.current += 1;
+    copyRunRef.current += 1;
+    clearCopyTimer();
     setPhase({ kind: "loading" });
     setConfirming(false);
     setRotated(false);
     setRotateError(null);
     setCopyState("idle");
+    clearKeyedCopies();
     setExportState("idle");
     const get = bridge.mobileExportGet;
     if (!get) {
@@ -244,7 +450,7 @@ export function MobileExport({
     } catch {
       if (aliveRef.current) setPhase({ kind: "error" });
     }
-  }, [bridge]);
+  }, [bridge, clearKeyedCopies, clearCopyTimer]);
 
   useEffect(() => {
     void load();
@@ -268,27 +474,42 @@ export function MobileExport({
     if (!downloadPinned) return;
     const onPointerDown = (event: PointerEvent) => {
       if (downloadRef.current?.contains(event.target as Node)) return;
+      const active = document.activeElement;
+      const returnFocus = Boolean(
+        active && downloadRef.current?.contains(active),
+      );
+      clearDownloadHoverTimer();
+      setDownloadHover(false);
       setDownloadPinned(false);
+      if (returnFocus) downloadTriggerRef.current?.focus();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     return () =>
       document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [downloadPinned]);
+  }, [clearDownloadHoverTimer, downloadPinned]);
 
   useEffect(() => {
     return () => {
+      clearDownloadHoverTimer();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      for (const key of ["singbox", "clash"] as const) {
+        const timer = keyedTimersRef.current[key];
+        if (timer !== null && timer !== undefined) {
+          window.clearTimeout(timer);
+        }
+        keyedTimersRef.current[key] = null;
+      }
     };
-  }, []);
+  }, [clearDownloadHoverTimer]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      // 焦点不在页面上（右栏输入框，或设置 / 账户 / 诊断 / 授权等弹层）时不处理，
-      // 否则一次 Esc 会同时关掉那一层和本页。焦点落在 body（点过页面空白处）且
-      // 没有弹层时才照常退回上一页。
+      // 焦点在页面外（右栏输入框，或设置 / 账户 / 诊断 / 授权等弹层）时不处理，
+      // 避免一次 Esc 同时关掉那一层和页面里的就地确认 / 下载卡；
+      // 焦点落在 body（点过页面空白处）且没有弹层时仍按页面处理。
       const active = document.activeElement;
       const inPage = Boolean(active && pageRef.current?.contains(active));
       const onBody =
@@ -303,17 +524,19 @@ export function MobileExport({
         setConfirming(false);
         return;
       }
-      // 下载卡同理：Esc 只收卡片。
+      // 下载卡同理：Esc 只收卡片，焦点还给触发按钮。
       if (downloadOpen) {
+        clearDownloadHoverTimer();
         setDownloadHover(false);
         setDownloadPinned(false);
+        downloadTriggerRef.current?.focus();
         return;
       }
-      onBack();
+      // 无浮层时 Esc 不退出：导出页没有返回语义，离开走左栏入口 / 服务器行。
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirming, downloadOpen, onBack]);
+  }, [clearDownloadHoverTimer, confirming, downloadOpen]);
 
   const loadClientQr = useCallback(
     (id: MobileClientId) => {
@@ -347,18 +570,32 @@ export function MobileExport({
 
   const selectRow = (id: RowId) => {
     if (openId === id) return;
+    copyRunRef.current += 1;
+    clearCopyTimer();
     setCopyState("idle");
+    clearKeyedCopies();
     setExportState("idle");
     setRotated(false);
     setRotateError(null);
     setConfirming(false);
     // 换了一行，上一行的下载卡不该留着。
+    clearDownloadHoverTimer();
     setDownloadHover(false);
     setDownloadPinned(false);
     // 在途的导出结果不再属于当前界面。
     saveRunRef.current += 1;
     setOpenId(id);
   };
+
+  // 窄版列表限高内部滚动：切行时把选中行滚进视野，宽版不触发页面滚动。
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const selected = document.getElementById(`mobile-app-${openId}`);
+    if (!list || !selected) return;
+    if (list.scrollHeight > list.clientHeight + 1) {
+      selected.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [openId]);
 
   const onListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const current = ROW_IDS.indexOf(openId);
@@ -376,13 +613,45 @@ export function MobileExport({
   };
 
   const copy = async (url: string) => {
+    const run = copyRunRef.current;
     const ok = await copyText(url);
+    if (!aliveRef.current || run !== copyRunRef.current) return;
     setCopyState(ok ? "ok" : "fail");
-    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    clearCopyTimer();
     copyTimerRef.current = window.setTimeout(
-      () => setCopyState("idle"),
+      () => {
+        copyTimerRef.current = null;
+        if (!aliveRef.current) return;
+        setCopyState("idle");
+      },
       ok ? 1500 : 2000,
     );
+  };
+
+  /** 兜底行两个复制按钮各记各的状态与定时器，只清自己那一项。 */
+  const copyKeyed = async (key: CopyTargetKey, url: string) => {
+    const run = keyedRunRef.current;
+    const ok = await copyText(url);
+    if (!aliveRef.current || run !== keyedRunRef.current) return;
+    setKeyedCopy((current) => ({ ...current, [key]: ok ? "ok" : "fail" }));
+    const existing = keyedTimersRef.current[key];
+    if (existing !== null && existing !== undefined) {
+      window.clearTimeout(existing);
+    }
+    const timer = window.setTimeout(
+      () => {
+        keyedTimersRef.current[key] = null;
+        if (!aliveRef.current) return;
+        setKeyedCopy((current) => {
+          if (!(key in current)) return current;
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
+      },
+      ok ? 1500 : 2000,
+    );
+    keyedTimersRef.current[key] = timer;
   };
 
   const saveProfileFile = async () => {
@@ -432,11 +701,15 @@ export function MobileExport({
     const source = bridge.mobileExportRotate;
     if (!source || rotating) return;
     saveRunRef.current += 1;
+    copyRunRef.current += 1;
+    clearCopyTimer();
+    setCopyState("idle");
     const previous = phase.kind === "ok" ? phase : null;
     setRotating(true);
     setRotateError(null);
     setRotated(false);
     setExportState("idle");
+    clearKeyedCopies();
     setPhase({ kind: "loading" });
     try {
       const result = await source.call(bridge);
@@ -461,17 +734,27 @@ export function MobileExport({
 
   const startRotate = () => {
     saveRunRef.current += 1;
+    copyRunRef.current += 1;
+    clearCopyTimer();
     setCopyState("idle");
+    clearKeyedCopies();
     setExportState("idle");
     setRotated(false);
     setRotateError(null);
     setConfirming(true);
   };
 
-  const externalLink = (url: string, label: string) => (
+  const externalLink = (
+    url: string,
+    label: string,
+    extraClass?: string,
+    key?: string,
+  ) => (
     <a
-      className="mobile-export__link"
+      key={key}
+      className={`mobile-export__link${extraClass ? ` ${extraClass}` : ""}`}
       href={url}
+      rel="noreferrer"
       onClick={(event) => {
         event.preventDefault();
         void bridge.openExternal(url);
@@ -500,6 +783,12 @@ export function MobileExport({
       securityNote?: string;
       extraActions?: ReactNode;
       afterActions?: ReactNode;
+      /** 说明区下方、安全说明之前的补充说明（sing-box 桌面实验性入口）。 */
+      extraNote?: ReactNode;
+      /** 兜底行：多个复制目标各自反馈；给了它就不再用单复制按钮。 */
+      copyTargets?: CopyTargetDef[];
+      /** 纯桌面形态：读取中 / 未登录 / 失败时只留状态文案，不显示操作标题。 */
+      titleWhenReadyOnly?: boolean;
     } = {},
   ) => {
     const withQr = opts.withQr !== false;
@@ -552,12 +841,23 @@ export function MobileExport({
       );
     }
 
-    const entry = phase.kind === "ok" ? phase.formats[app.format] : undefined;
+    const okFormats = phase.kind === "ok" ? phase.formats : null;
+    const entry = okFormats ? okFormats[app.format] : undefined;
+    const targetEntries =
+      okFormats && opts.copyTargets
+        ? opts.copyTargets.flatMap((target) => {
+            const formatEntry = okFormats[target.format];
+            return formatEntry ? [{ ...target, entry: formatEntry }] : [];
+          })
+        : null;
+    const targetsReady =
+      !opts.copyTargets ||
+      (targetEntries?.length ?? 0) === opts.copyTargets.length;
     let qr: ReactNode = null;
     let side: ReactNode = null;
 
     if (phase.kind === "loading") {
-      qr = <div className="mobile-export__qr-skeleton" />;
+      if (withQr) qr = <div className="mobile-export__qr-skeleton" />;
       side = (
         <p className="mobile-export__side-title" role="status">
           {tr("mobile.loadingNode")}
@@ -575,7 +875,7 @@ export function MobileExport({
           </div>
         </>
       );
-    } else if (phase.kind === "error" || !entry) {
+    } else if (phase.kind === "error" || !entry || !targetsReady) {
       side = (
         <>
           <p className="mobile-export__side-title">{tr("mobile.genFailed")}</p>
@@ -591,7 +891,7 @@ export function MobileExport({
         </>
       );
     } else {
-      qr = (
+      qr = withQr ? (
         <img
           className="mobile-export__qr-img"
           src={entry.qr_data_url}
@@ -599,27 +899,57 @@ export function MobileExport({
           height={200}
           alt={tr("mobile.qrAlt")}
         />
-      );
+      ) : null;
       side = (
         <>
           {opts.note ? (
             <p className="mobile-export__step-note">{opts.note}</p>
           ) : null}
           <div className="mobile-export__actions">
-            <div className="mobile-export__action-main">
-              <button
-                type="button"
-                className="btn btn--primary"
-                onClick={() => void copy(entry.url)}
-              >
-                <span role="status">
-                  {copyState === "ok"
-                    ? tr("chat.copy.copied")
-                    : copyState === "fail"
-                      ? tr("chat.copy.failed")
-                      : tr("topup.copyLink")}
-                </span>
-              </button>
+            <div
+              className={`mobile-export__action-main${
+                targetEntries && targetEntries.length > 1
+                  ? " mobile-export__action-main--stack"
+                  : ""
+              }`}
+            >
+              {targetEntries ? (
+                targetEntries.map((target) => {
+                  const state = keyedCopy[target.key];
+                  return (
+                    <button
+                      key={target.key}
+                      type="button"
+                      className={`btn btn--${target.variant}`}
+                      onClick={() =>
+                        void copyKeyed(target.key, target.entry.url)
+                      }
+                    >
+                      <span role="status">
+                        {state === "ok"
+                          ? tr("chat.copy.copied")
+                          : state === "fail"
+                            ? tr("chat.copy.failed")
+                            : tr(target.idle)}
+                      </span>
+                    </button>
+                  );
+                })
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  onClick={() => void copy(entry.url)}
+                >
+                  <span role="status">
+                    {copyState === "ok"
+                      ? tr("chat.copy.copied")
+                      : copyState === "fail"
+                        ? tr("chat.copy.failed")
+                        : tr("topup.copyLink")}
+                  </span>
+                </button>
+              )}
             </div>
             <div className="mobile-export__action-beside">
               {opts.extraActions}
@@ -674,6 +1004,7 @@ export function MobileExport({
             </p>
           ) : null}
           {opts.afterActions}
+          {opts.extraNote}
           {/* 风险提示紧贴动作行：链接本身是密码，veyl-cli 还有落盘文件。 */}
           <div className="mobile-export__security">
             <p>{tr("mobile.linkIsSecret")}</p>
@@ -685,6 +1016,9 @@ export function MobileExport({
 
     // 没有码（未登录 / 失败）就不留码位：说明整行铺开，不白占 200px。
     const hasQr = withQr && qr !== null;
+    const showTitle =
+      !opts.titleWhenReadyOnly ||
+      (phase.kind === "ok" && Boolean(entry) && targetsReady);
     return (
       <section className="mobile-export__step">
         <div
@@ -699,7 +1033,7 @@ export function MobileExport({
             </div>
           ) : null}
           <div className="mobile-export__side">
-            {title}
+            {showTitle ? title : null}
             <div className="mobile-export__side-body">{side}</div>
           </div>
         </div>
@@ -714,25 +1048,70 @@ export function MobileExport({
    * 卡片必须是触发项的兄弟：鼠标移进卡片时不能算离开，否则点不到里面的下载链接。
    */
   const downloadEntry = (app: AppDef) => {
-    // 码没有就跟兜底链接：链接在、码不在，也照样能装上。
-    const platforms =
-      clientQr[app.id]?.platforms ??
-      FALLBACK_PLATFORMS[app.id].map((entry) => ({
-        ...entry,
-        qr_data_url: null,
-      }));
+    // 按 platform 逐项合并兜底：Host 缺桌面或手机平台时仍能补齐，桌面平台绝不出码。
+    const platforms = mergePlatforms(app.id, clientQr[app.id]);
+    const desktop = platforms.filter((entry) =>
+      isDesktopPlatform(entry.platform),
+    );
+    const phone = platforms.filter(
+      (entry) => !isDesktopPlatform(entry.platform),
+    );
+    const hasDesktop = desktop.length > 0;
+    const hasPhone = phone.length > 0;
+    const cardModifier =
+      hasDesktop && hasPhone
+        ? " mobile-export__download-card--mixed"
+        : hasDesktop
+          ? " mobile-export__download-card--desktop"
+          : " mobile-export__download-card--phone";
+    const desktopLinks = (
+      <div className="mobile-export__desktop-links">
+        {desktop.map((entry) =>
+          externalLink(
+            entry.url,
+            PLATFORM_LABELS[entry.platform],
+            "mobile-export__desktop-link",
+            entry.platform,
+          ),
+        )}
+      </div>
+    );
+    const phoneGrid = (
+      <div className="mobile-export__platforms">
+        {phone.map((entry) => (
+          <div className="mobile-export__platform" key={entry.platform}>
+            {!isDesktopPlatform(entry.platform) && entry.qr_data_url ? (
+              <div className="mobile-export__download-qr">
+                <img
+                  className="mobile-export__download-qr-img"
+                  src={entry.qr_data_url}
+                  width={120}
+                  height={120}
+                  alt=""
+                  aria-hidden="true"
+                />
+              </div>
+            ) : null}
+            {externalLink(entry.url, PLATFORM_LABELS[entry.platform])}
+          </div>
+        ))}
+      </div>
+    );
     return (
       <div
         ref={downloadRef}
         className="mobile-export__download"
-        onMouseEnter={() => setDownloadHover(true)}
-        onMouseLeave={() => setDownloadHover(false)}
+        onMouseEnter={openDownloadHover}
+        onMouseLeave={scheduleDownloadHoverClose}
       >
         <button
+          ref={downloadTriggerRef}
           type="button"
           className={`mobile-export__download-trigger${downloadOpen ? " is-open" : ""}`}
           aria-expanded={downloadOpen}
-          aria-controls="mobile-export-download-card"
+          aria-controls={
+            downloadOpen ? "mobile-export-download-card" : undefined
+          }
           onClick={() => setDownloadPinned((pinned) => !pinned)}
         >
           {tr("mobile.downloadFirst")}
@@ -740,27 +1119,32 @@ export function MobileExport({
         {downloadOpen ? (
           <div
             id="mobile-export-download-card"
-            className="mobile-export__download-card"
+            className={`mobile-export__download-card${cardModifier}`}
           >
-            <div className="mobile-export__platforms">
-              {platforms.map((entry) => (
-                <div className="mobile-export__platform" key={entry.platform}>
-                  {entry.qr_data_url ? (
-                    <div className="mobile-export__download-qr">
-                      <img
-                        className="mobile-export__download-qr-img"
-                        src={entry.qr_data_url}
-                        width={120}
-                        height={120}
-                        alt=""
-                        aria-hidden="true"
-                      />
-                    </div>
-                  ) : null}
-                  {externalLink(entry.url, PLATFORM_LABELS[entry.platform])}
+            {hasDesktop && hasPhone ? (
+              <>
+                <div className="mobile-export__download-group mobile-export__download-group--computer">
+                  <p className="mobile-export__download-group-title">
+                    {tr("mobile.download.computer")}
+                  </p>
+                  {desktopLinks}
                 </div>
-              ))}
-            </div>
+                <div
+                  className="mobile-export__download-divider"
+                  aria-hidden="true"
+                />
+                <div className="mobile-export__download-group mobile-export__download-group--phone">
+                  <p className="mobile-export__download-group-title">
+                    {tr("mobile.download.phone")}
+                  </p>
+                  {phoneGrid}
+                </div>
+              </>
+            ) : hasDesktop ? (
+              desktopLinks
+            ) : (
+              phoneGrid
+            )}
           </div>
         ) : null}
       </div>
@@ -817,8 +1201,8 @@ export function MobileExport({
   );
 
   /**
-   * 兜底行：不知道对方装的是哪个 App，就给推荐路径那一份链接（与 sing-box、veyl-cli 同源）。
-   * 认不了这一份的客户端回上面挑一个 —— 客户端要哪种由它自己决定，这里没法猜。
+   * 兜底行：不知道对方装的是哪个 App，就同时给 sing-box 与 Clash / Mihomo 两条链接，
+   * 各自独立的复制反馈；重新生成只有一个，旋转后两条链接一起失效。
    */
   const otherPanel = importStep(
     { name: tr(OTHER_NAME), format: "singbox" },
@@ -828,6 +1212,20 @@ export function MobileExport({
         <h3 className="mobile-export__step-title">{tr("mobile.otherStep")}</h3>
       ),
       note: tr("mobile.otherNote"),
+      copyTargets: [
+        {
+          key: "singbox",
+          format: "singbox",
+          idle: "mobile.other.singboxCopy",
+          variant: "primary",
+        },
+        {
+          key: "clash",
+          format: "clash",
+          idle: "mobile.other.clashCopy",
+          variant: "ghost",
+        },
+      ],
     },
   );
 
@@ -893,10 +1291,50 @@ export function MobileExport({
       </>
     );
   } else if (app) {
+    let formOpts: {
+      withQr?: boolean;
+      title?: ReactNode | null;
+      note?: string;
+      titleWhenReadyOnly?: boolean;
+    } = {};
+    if (app.form === "desktop") {
+      formOpts = {
+        withQr: false,
+        titleWhenReadyOnly: true,
+        title: (
+          <h3 className="mobile-export__step-title">
+            {tr("mobile.pasteWith", { app: app.name })}
+          </h3>
+        ),
+        note: tr("mobile.desktopHint", { app: app.name }),
+      };
+    } else if (app.form === "mixed") {
+      formOpts = {
+        title: (
+          <h3 className="mobile-export__step-title">
+            {tr("mobile.importWith", { app: app.name })}
+          </h3>
+        ),
+        note: tr("mobile.bothHint", { app: app.name }),
+      };
+    }
+    const singboxDesktopNote =
+      app.id === "singbox" && phase.kind === "ok" && phase.formats.singbox ? (
+        <p className="mobile-export__step-note mobile-export__desktop-note">
+          {tr("mobile.singbox.desktopNote")}{" "}
+          {externalLink(
+            SINGBOX_DESKTOP_URL,
+            tr("mobile.singbox.desktopLink"),
+          )}
+        </p>
+      ) : undefined;
     panel = (
       <>
         {appHead(app.name, downloadEntry(app))}
-        {importStep(app)}
+        {importStep(app, {
+          ...formOpts,
+          extraNote: singboxDesktopNote,
+        })}
       </>
     );
   }
@@ -908,12 +1346,8 @@ export function MobileExport({
       aria-labelledby="mobile-export-title"
     >
       <div className="mobile-export__inner">
-        {/* 返回 / 问 AI 是页面导航，留在内容卡片外；内边距与卡片一致才和标题同一条左边界。 */}
+        {/* 顶栏只留问 AI：导出页与「我的服务器」无级联关系，不放返回按钮；内边距与卡片一致才和标题同一条边界。 */}
         <div className="mobile-export__topbar">
-          <button type="button" className="mobile-export__back" onClick={onBack}>
-            <span aria-hidden>‹</span>
-            {tr("mobile.backRoot")}
-          </button>
           <button
             type="button"
             className="btn btn--link mobile-export__ask-ai"
@@ -936,6 +1370,7 @@ export function MobileExport({
 
           <div className="mobile-export__layout">
             <div
+              ref={listRef}
               role="tablist"
               aria-orientation="vertical"
               aria-label={tr("mobile.appsAria")}

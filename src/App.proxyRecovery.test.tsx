@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { getAgentBridge } from "./agent";
@@ -75,7 +75,11 @@ describe("异常退出后的网络设置恢复提示", () => {
 
     const toast = container.querySelector(".app-toast");
     expect(toast?.className).toContain("app-toast--info");
+    expect(toast?.getAttribute("role")).toBe("status");
     expect(toast?.textContent).toContain("上次没退出干净，网络设置已恢复。");
+    expect(toast?.querySelector(".app-toast__close")?.getAttribute("aria-label")).toBe(
+      "关闭提示",
+    );
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4000);
@@ -91,6 +95,7 @@ describe("异常退出后的网络设置恢复提示", () => {
 
     const toast = container.querySelector(".app-toast");
     expect(toast?.className).toContain("app-toast--error");
+    expect(toast?.getAttribute("role")).toBe("alert");
     expect(toast?.textContent).toContain(
       "网络设置没能自动恢复。重开 Veyl 会自动再试一次；仍不行就复制诊断信息发给助手。",
     );
@@ -99,6 +104,11 @@ describe("异常退出后的网络设置恢复提示", () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
     expect(container.querySelector(".app-toast")).not.toBeNull();
+
+    const close = toast?.querySelector(".app-toast__close");
+    expect(close?.getAttribute("aria-label")).toBe("关闭提示");
+    fireEvent.click(close as HTMLElement);
+    expect(container.querySelector(".app-toast")).toBeNull();
   });
 
   it.each(["already_restored", "left_alone"] as const)(
