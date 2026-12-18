@@ -119,7 +119,7 @@ bash client/pc/scripts/release-dmg.sh
 # 构建 → 打包资产 → 创建草稿 GitHub Release（标签 veyl-cli-v<版本>）
 pwsh client\pc\scripts\release-publish.ps1
 
-# 到 GitHub 点 Publish 之后，改写官网中英两页的 veyl-cli 下载卡片
+# 到 GitHub 点 Publish 之后，改写官网中英两页的 veyl-cli 下载卡片（macOS + Windows）
 pwsh client\pc\scripts\release-publish.ps1 -SiteOnly
 
 # 或者直接公开 release 并立即改写页面（完整一键）
@@ -127,8 +127,13 @@ pwsh client\pc\scripts\release-publish.ps1 -Publish
 ```
 
 资产落在 `build\packages\`（exe / zip / SHA256SUMS / release notes），页面改写由
-`scripts\release\update-site-veyl-cli.mjs` 完成（标记块
-`<!-- veyl-cli-release:start --> … end`，幂等、版本号与产物不符时失败关闭）。
+`scripts\release\update-site-veyl-cli.mjs` 完成（同时维护标记块
+`<!-- veyl-cli-release:start --> … end` 内的 macOS 与 Windows 两张下载卡片，幂等、
+版本号与产物不符时失败关闭）。脚本写盘前会通过 `gh release view` 校验 GitHub Release
+已公开且资产里已有 `veyl-cli-<version>.dmg`（本机只需有 Windows zip，macOS DMG 直链
+按版本号生成，不要求本机存在 DMG）；Windows 先发时等 macOS 侧上传 DMG 并公开 release
+后，再跑 `-SiteOnly` 或重跑脚本，否则 fail-closed 不写页面。
+两页 veyl-cli 的 DMG / ZIP SHA-256 fineprint 在标记块外，脚本不会更新，发版时仍需人工同步。
 页面改完后按脚本打印的命令提交推送，再 `cd cloudflare/edge && npm run deploy`。
 
 只打安装包、不发布：
