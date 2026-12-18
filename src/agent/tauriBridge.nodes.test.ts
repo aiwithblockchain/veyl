@@ -233,4 +233,34 @@ describe("编辑节点", () => {
       name: "我的订阅",
     });
   });
+
+  it("node_password_get 按契约传 nodeId 并返回 password", async () => {
+    const savedPassword = "saved-password"; // secret-scan:allow 测试夹具
+    invoke.mockResolvedValueOnce({ password: savedPassword });
+    const bridge = new TauriAgentBridge();
+
+    const result = await bridge.nodePasswordGet({ nodeId: "nod_1" });
+
+    expect(invoke).toHaveBeenCalledWith("node_password_get", { nodeId: "nod_1" });
+    expect(result).toEqual({ password: savedPassword });
+  });
+
+  it("node_password_get 响应缺少 password 或不是 string 时报错，不返回空串", async () => {
+    for (const broken of [{}, { password: null }, { password: 123 }, null, "not-an-object"]) {
+      invoke.mockResolvedValueOnce(broken);
+      await expect(
+        new TauriAgentBridge().nodePasswordGet({ nodeId: "nod_1" }),
+      ).rejects.toMatchObject({
+        code: "INTERNAL",
+        message: expect.any(String),
+      });
+    }
+  });
+
+  it("node_password_get 对 password 为空串按 string 原样透传（此处不补业务校验）", async () => {
+    invoke.mockResolvedValueOnce({ password: "" });
+    await expect(
+      new TauriAgentBridge().nodePasswordGet({ nodeId: "nod_1" }),
+    ).resolves.toEqual({ password: "" });
+  });
 });

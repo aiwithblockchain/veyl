@@ -16,6 +16,8 @@ import type {
   NodeForgetResult,
   NodeRemoveInput,
   NodeRemoveResult,
+  NodePasswordGetInput,
+  NodePasswordGetResult,
   NodeUpdateInput,
   NodeUpdateResult,
   NodeImportResult,
@@ -38,7 +40,7 @@ import type {
   TrialStatusData,
 } from "./protocol";
 
-export type { NodeAttachInput, NodeAttachResult, NodeForgetInput, NodeForgetResult, NodeRemoveInput, NodeRemoveResult, NodeUpdateInput, NodeUpdateResult, TrialStatusData } from "./protocol";
+export type { NodeAttachInput, NodeAttachResult, NodeForgetInput, NodeForgetResult, NodePasswordGetInput, NodePasswordGetResult, NodeRemoveInput, NodeRemoveResult, NodeUpdateInput, NodeUpdateResult, TrialStatusData } from "./protocol";
 export type {
   CommunityNodesRefreshData,
   CommunityNodesRevokeData,
@@ -1296,6 +1298,8 @@ export interface AgentBridge {
   nodeRemove(input: NodeRemoveInput): Promise<NodeRemoveResult>;
   /** 编辑自定义节点：订阅节点只改名，手动节点可改连接参数（密码留空表示不改）。 */
   nodeUpdate(input: NodeUpdateInput): Promise<NodeUpdateResult>;
+  /** 读取手动节点已保存的明文密码；仅 UI 使用，仅 manual 节点。 */
+  nodePasswordGet(input: NodePasswordGetInput): Promise<NodePasswordGetResult>;
   /** 从订阅地址导入节点；只接受 https，拉取失败整体失败。 */
   nodeImportUrl(url: string, configId?: string): Promise<NodeImportResult>;
   /** 导入用户粘贴的 ss:// 文本；不发网络请求。 */

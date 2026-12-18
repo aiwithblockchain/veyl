@@ -122,6 +122,8 @@ import type {
   NodeForgetResult,
   NodeRemoveInput,
   NodeRemoveResult,
+  NodePasswordGetInput,
+  NodePasswordGetResult,
   NodeUpdateInput,
   NodeUpdateResult,
   NodeImportResult,
@@ -502,6 +504,12 @@ function normalizeNodeUpdate(raw: unknown): NodeUpdateResult {
       typeof record.rebuild_status === "string" ? record.rebuild_status : null,
     message: typeof record.message === "string" ? record.message : null,
   };
+}
+
+function normalizeNodePasswordGet(raw: unknown): NodePasswordGetResult | null {
+  if (!raw || typeof raw !== "object") return null;
+  const password = (raw as Record<string, unknown>).password;
+  return typeof password === "string" ? { password } : null;
 }
 
 function normalizeNodeImport(raw: {
@@ -1909,6 +1917,23 @@ export class TauriAgentBridge implements AgentBridge {
     if (input.method !== undefined) args.method = input.method;
     if (input.password !== undefined) args.password = input.password;
     return normalizeNodeUpdate(await call<unknown>("node_update", args));
+  }
+
+  async nodePasswordGet(
+    input: NodePasswordGetInput,
+  ): Promise<NodePasswordGetResult> {
+    const raw = await call<unknown>("node_password_get", {
+      nodeId: input.nodeId,
+    });
+    const result = normalizeNodePasswordGet(raw);
+    if (!result) {
+      throw {
+        code: "INTERNAL",
+        message: t("bridge.badServerData"),
+        details: null,
+      };
+    }
+    return result;
   }
 
   async nodeImportUrl(url: string, configId?: string): Promise<NodeImportResult> {

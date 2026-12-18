@@ -3674,6 +3674,50 @@ body[data-resizing] {
   color: var(--ink-3);
 }
 
+.node-import__field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.node-import__password-toggle {
+  position: relative;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.node-import__password-toggle:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.node-import__password-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.node-import__password-toggle:disabled {
+  color: var(--ink-3);
+  cursor: default;
+  text-decoration: none;
+}
+
+/* 视觉 13px 一行；只向上扩到表单 12px 行间距内，不压密码输入框或上一项控件。 */
+.node-import__password-toggle::after {
+  content: "";
+  position: absolute;
+  inset: -12px -8px 0;
+}
+
 .node-import__field input,
 .node-import__field select {
   height: 34px;
@@ -3704,6 +3748,41 @@ body[data-resizing] {
   font-size: 12px;
   line-height: 1.45;
   color: var(--err-text);
+}
+
+.node-import__saved-password {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg-raise);
+  color: var(--ink);
+}
+
+.node-import__saved-password-label {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.node-import__saved-password dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.node-import__saved-password code {
+  display: block;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .node-import__actions {

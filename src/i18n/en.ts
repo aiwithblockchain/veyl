@@ -1507,6 +1507,11 @@ export const en: Record<MessageKey, string> = {
   "settings.import.manual.password": "Password", // secret-scan:allow 测试夹具
   "settings.import.manual.passwordPlaceholder": "Connection password",
   "settings.import.manual.editPasswordPlaceholder": "Leave blank to keep it",
+  "settings.import.manual.showPassword": "Show password",
+  "settings.import.manual.hidePassword": "Hide password",
+  "settings.import.manual.savedPassword": "Saved password",
+  "settings.import.manual.passwordRevealFailed":
+    "Couldn't read the password. Try again.",
   "settings.import.manual.save": "Save",
   "settings.import.manual.saving": "Saving…",
   "settings.import.manual.saved": "Saved",

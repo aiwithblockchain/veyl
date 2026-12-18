@@ -4,7 +4,7 @@
 > `src/agent/bridge.ts`（节点与订阅命令）、`src/config/useNodeProbes.ts`、`src/config/useSubscriptions.ts`、
 > `src/components/ConnectionStage.tsx`、`src/components/NodeImportDialog.tsx`、`src/myservers/pendingServerNodes.ts`、`src/myservers/tombstones.ts`；
 > Rust：`nodes.rs`（解析）、`subscriptions.rs`、`community_nodes.rs`、`seed.rs`、`node_refresh.rs`、`tools/probe_batch.rs`；
-> 契约：`commands.md 2.118.0`（§4.0–§4.8、§7.19、§7.38–§7.41）、`events.md 2.32.0`（§4.10、§4.11、§4.19、§4.20、§4.24、§4.32、§4.33）、`runtime.md 2.8.0`。
+> 契约：`commands.md 2.123.0`（§4.0–§4.8、§7.19、§7.38–§7.41、§7.44）、`events.md 2.32.0`（§4.10、§4.11、§4.19、§4.20、§4.24、§4.32、§4.33）、`runtime.md 2.8.0`。
 
 ## 1. 数据模型
 
@@ -53,7 +53,14 @@
 ## 5. 编辑、移除与墓碑
 
 - `node_update`（`commands.md` §7.33）：`manual` 可改全项，`url` 只改名，`owned` / `seed` 拒绝
-  （`node_not_editable`）。密码留空表示不改。
+  （`node_not_editable`）。密码留空表示不改（只写不读）。
+- `node_password_get`（`commands.md` §7.44，仅 UI）：编辑手动节点弹窗（`NodeImportDialog` 编辑态，
+  `source = manual`）密码字段旁「查看密码 / 隐藏密码」；只读返回已保存的明文密码（原样不 trim），
+  仅在只读区域展示——不回填到可编辑输入框、不参与保存，点「隐藏密码」或关闭弹窗即清除显示，前端不缓存。
+  仅 `manual` 显示按钮（`url` / `owned` / `seed` / `community` → `PRECONDITION_FAILED / node_password_unavailable`）；
+  节点不存在 `NOT_FOUND / node_not_found`，凭据缺失 `PRECONDITION_FAILED / node_credentials_missing`，
+  secrets 读取失败 `INTERNAL / keychain_failed`。只读无副作用：不写库 / 凭据、不发事件、不动运行时 / 连接、
+  不写日志（本命令服务层不打日志；Host 通用错误告警沿用现有 `error_value`，不含密码），不把密码加入 `NodeSummary` 或节点列表；不注册 AI 工具。
 - 参数变化时若该节点正在运行：先停运行时再重建；只改名不停。结果区分 `disconnected` / `paramsChanged` / 重建结局。
 - `node_remove`（§7.32）：只接受 `url` / `manual`；订阅关联节点 → `node_in_subscription`，
   托管 / 免费节点 → `node_not_removable`；删除当前节点前先停运行时。

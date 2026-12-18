@@ -2,7 +2,7 @@
 
 > 依据：`src/components/ConnectionStage.tsx`、`src/components/NodeImportDialog.tsx`、`src/config/useNodeProbes.ts`、
 > `src/config/useSubscriptions.ts`、`src/App.tsx`、`src/myservers/pendingServerNodes.ts`、`src/myservers/tombstones.ts`；
-> 契约：`commands.md 2.118.0`、`events.md 2.32.0`。
+> 契约：`commands.md 2.123.0`、`events.md 2.32.0`。
 
 ## 1. 空态
 
@@ -50,13 +50,13 @@
 
 ### 手动节点
 
-1. 节点行「⋯ → 编辑」→ 改名称或连接参数；密码留空表示不改。
+1. 节点行「⋯ → 编辑」→ 改名称或连接参数；密码留空表示不改。密码字段旁「查看密码 / 隐藏密码」在只读区域展示已保存的明文密码（不回填到输入框、不参与保存；点隐藏或关闭弹窗即清除）。
 2. 保存：提示已保存；如果改的是正在连接的节点，会先断开再按新参数重连，提示「已用新设置重新连接」。
 3. 重连失败：提示已保存但没连上，节点保持新参数。
 
 ### 订阅节点
 
-1. 只能改名；连接参数锁定，界面给出说明。
+1. 只能改名；连接参数锁定，界面给出说明；不显示查看密码按钮。
 2. 保存只改显示名，不影响连接。
 
 ### 我的服务器 / 免费节点
