@@ -817,6 +817,54 @@ body[data-resizing] {
   margin-top: 4px;
 }
 
+/* ---- 更新条 ---- */
+/* 新版本下载中 / 就绪 / 待重启 / 失败时贴在内容区顶部，连接页与设置页共用；
+   宽度与连接页版心一致，不和舞台的主按钮抢视线。 */
+.update-bar {
+  width: clamp(400px, 42%, 520px);
+  max-width: 100%;
+  margin: 0 auto 16px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-md);
+  background: var(--card);
+  padding: 12px 16px;
+}
+
+.update-bar__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.update-bar__title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.update-bar__detail {
+  font-size: 12px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.update-bar--error .update-bar__title {
+  color: var(--red);
+}
+
+.update-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 .dialog__actions {
   display: flex;
   align-items: center;

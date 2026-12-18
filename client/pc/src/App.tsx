@@ -31,6 +31,7 @@ import { PaneHandle } from "./components/PaneHandle";
 import { ProfileDetail as DetailView } from "./components/ProfileDetail";
 import { ProfileList } from "./components/ProfileList";
 import { Settings } from "./components/Settings";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { RAIL_MIN } from "./paneLayout";
 import { useRailWidth, useViewportWidth } from "./useRailWidth";
 
@@ -556,6 +557,8 @@ export default function App() {
       />
 
       <main className="main">
+        {/* 更新条不属于任何 destination：连接首页与设置页都要看得见。 */}
+        <UpdateBanner />
         {view === "settings" ? (
           <div className="settings-page">
             {/* 托盘触发的失败在设置页也要看得见，不能只挂在配置视图上。 */}
