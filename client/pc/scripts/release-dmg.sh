@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 #
 # 用法：
-#   bash client/pc/scripts/release-dmg.sh                  完整流程（DMG + 两个架构的自动更新包，签名 + 公证）
+#   bash client/pc/scripts/release-dmg.sh                  完整流程（DMG + 两个架构的自动更新包，签名 + 公证 + Gatekeeper 校验）
 #   bash client/pc/scripts/release-dmg.sh --skip-notarize  只签名，不公证（DMG 与更新包都不公证）
 #   bash client/pc/scripts/release-dmg.sh --skip-updater   只出 DMG（本地快速验证，不读更新包私钥）
 #   bash client/pc/scripts/release-dmg.sh --current-arch   只出本机架构（DMG 与更新包都只出本机架构）
 #   bash client/pc/scripts/release-dmg.sh --help
+#
+# 只有不带任何跳过参数的默认完整流程，在公证且 Gatekeeper 校验全部通过后，
+# 才会在末尾打印「上传到 GitHub release」命令（供人工执行）。
+# 传了 --skip-notarize / --skip-updater / --current-arch 任意一个即为本地验证模式：
+# 不打印任何上传命令，产物禁止上传或分发。
 #
 # 产物：
 #   client/pc/build/packages/veyl-cli-<version>.dmg
@@ -26,8 +31,8 @@
 # 更新包签名顺序是硬规则：.app 签名 + 公证 + staple 之后才 tar -czf，再对最终
 # tar.gz 跑 signer sign——.sig 必须对应发布的字节。
 #
-# 本机没有 Developer ID 证书时自动退回 ad-hoc 并跳过公证：
-# DMG 只能本机运行；更新包（tar.gz + .sig）也只能本机验证，不能分发。
+# 本机没有 Developer ID 证书时必须显式传 --skip-notarize，不会静默降级：
+# 这类产物未公证，只能本机验证，禁止上传或分发。
 #
 # 前置：macOS、node/npm、cargo、Xcode Command Line Tools；
 #       universal 需要 `rustup target add x86_64-apple-darwin`；
@@ -37,6 +42,8 @@ set -euo pipefail
 
 # 默认 4 个 cargo 并行任务（约等于性能核数），可用同名环境变量覆盖。
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+# 默认工具链 1.97.1 编坏 proc-macro，正式包固定 1.100.1；显式设置时保留。
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.100.1}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
@@ -324,6 +331,20 @@ staple_with_retry() {
   done
 }
 
+# 公证 + staple 之后的 Gatekeeper 校验：任何一项失败都立刻 die，不输出上传提示。
+verify_app_gatekeeper() {
+  local app="$1"
+  xcrun stapler validate "$app" || die "App staple 校验失败：$app"
+  spctl -a -vv --type exec "$app" || die "Gatekeeper 校验未通过（App）：$app"
+}
+
+verify_dmg_gatekeeper() {
+  local dmg="$1"
+  xcrun stapler validate "$dmg" || die "DMG staple 校验失败：$dmg"
+  spctl -a -t open --context context:primary-signature -v "$dmg" \
+    || die "Gatekeeper 校验未通过（DMG）：$dmg"
+}
+
 # 公证 .app 并 staple。notarytool 只接受 zip / dmg / pkg，不接受 .app 目录；
 # 只在未被 --skip-notarize 跳过时调用。
 notarize_app_bundle() {
@@ -334,6 +355,7 @@ notarize_app_bundle() {
   xcrun notarytool submit "$app_zip" --keychain-profile "$VEYL_CLI_NOTARY_PROFILE" --wait
   rm -f "$app_zip"
   staple_with_retry "$app"
+  verify_app_gatekeeper "$app"
 }
 
 printf '\n[1/6] 构建前端与 .app\n'
@@ -579,7 +601,7 @@ if [ "$SKIP_NOTARIZE" -eq 0 ]; then
   printf '\n[6/6] 公证 DMG 并 staple\n'
   xcrun notarytool submit "$DMG" --keychain-profile "$VEYL_CLI_NOTARY_PROFILE" --wait
   staple_with_retry "$DMG"
-  spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG" || true
+  verify_dmg_gatekeeper "$DMG"
 else
   printf '\n[6/6] 跳过 DMG 公证\n'
 fi
@@ -606,16 +628,24 @@ else
   printf '  --skip-updater：未生成自动更新包\n'
 fi
 
-printf '\n发布资产（%d 个）：\n' "${#ASSETS[@]}"
-for asset in "${ASSETS[@]}"; do
-  printf '  %s\n' "$asset"
-done
-printf '\n上传到 GitHub release（tag veyl-cli-v%s）：\n' "$VERSION"
-printf '  gh release upload veyl-cli-v%s' "$VERSION"
-for asset in "${ASSETS[@]}"; do
-  printf ' "%s"' "$asset"
-done
-printf '\n'
-if [ "$SKIP_UPDATER" -eq 0 ]; then
+# 只有默认完整流程（未传任何跳过参数）且公证 + Gatekeeper 校验全部通过才给上传指令。
+FORMAL_RELEASE=0
+if [ "$SKIP_NOTARIZE" -eq 0 ] && [ "$SKIP_UPDATER" -eq 0 ] && [ "$CURRENT_ARCH" -eq 0 ]; then
+  FORMAL_RELEASE=1
+fi
+
+if [ "$FORMAL_RELEASE" -eq 1 ]; then
+  printf '\n发布资产（%d 个）：\n' "${#ASSETS[@]}"
+  for asset in "${ASSETS[@]}"; do
+    printf '  %s\n' "$asset"
+  done
+  printf '\n上传到 GitHub release（tag veyl-cli-v%s）：\n' "$VERSION"
+  printf '  gh release upload veyl-cli-v%s' "$VERSION"
+  for asset in "${ASSETS[@]}"; do
+    printf ' "%s"' "$asset"
+  done
+  printf '\n'
   printf '\n上传后在发布机重跑 release-publish.ps1 -ManifestOnly，把 darwin 条目折入更新清单。\n'
+else
+  printf '\n本地验证产物（未公证 / 非完整架构），禁止上传或分发。\n'
 fi
