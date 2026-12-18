@@ -3147,9 +3147,10 @@ pub async fn list_pending_questions(session_id: String) -> Result<Value, Value> 
 /// `…/#download` 与 `/en/#download`；站点常量取自控制面环境，不在这里手写域名。
 ///
 /// 不写「域名后缀」判断：`https://apps.apple.com.evil.test/` 会命中后缀规则。
-/// GitHub 只放开 ClashMetaForAndroid 与 hiddify-app 两个仓库，不放开整个 `github.com`；
-/// App Store 只放开列表里出现的两个 App，不放开整站。
-const OPEN_EXTERNAL_PREFIXES: [&str; 10] = [
+/// GitHub 只放开 ClashMetaForAndroid、hiddify-app、sing-box、clashmi、clash-verge-rev、
+/// FlClash 这几个仓库，不放开整个 `github.com`；App Store 只放开列表里出现的
+/// sing-box、Shadowrocket、Hiddify、Clash Mi，不放开整站。
+const OPEN_EXTERNAL_PREFIXES: [&str; 14] = [
     "https://platform.deepseek.com/",
     "https://apps.apple.com/app/sing-box-mt",
     "https://apps.apple.com/us/app/shadowrocket",
@@ -3158,6 +3159,10 @@ const OPEN_EXTERNAL_PREFIXES: [&str; 10] = [
     "https://github.com/SagerNet/sing-box",
     "https://github.com/hiddify/hiddify-app",
     "https://github.com/MetaCubeX/ClashMetaForAndroid/",
+    "https://github.com/KaringX/clashmi",
+    "https://github.com/clash-verge-rev/clash-verge-rev",
+    "https://github.com/concord-net/FlClash",
+    "https://apps.apple.com/us/app/clash-mi",
     crate::control_plane::env::PROD_SITE_URL,
     crate::control_plane::env::DEV_SITE_URL,
 ];
@@ -5078,7 +5083,15 @@ mod open_external_tests {
             "https://github.com/hiddify/hiddify-app",
             "https://github.com/hiddify/hiddify-app/",
             "https://github.com/hiddify/hiddify-app/releases",
+            "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Windows-Setup-x64.exe",
+            "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-MacOS.dmg",
+            "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Linux-x64.AppImage",
             "https://github.com/MetaCubeX/ClashMetaForAndroid/releases",
+            "https://github.com/KaringX/clashmi",
+            "https://github.com/KaringX/clashmi/releases/latest",
+            "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+            "https://github.com/concord-net/FlClash/releases/latest",
+            "https://apps.apple.com/us/app/clash-mi/id6744321968",
         ] {
             assert!(external_url_allowed(url), "{url}");
         }
@@ -5121,11 +5134,26 @@ mod open_external_tests {
             "https://github.com/hiddify/hiddify-app.evil.test/",
             "https://github.com/other/repo",
             "https://github.com/MetaCubeX/sing-box/releases",
-            // App Store 只放行两个 App，其它页面与相邻名字都不行。
+            "https://github.com/KaringX/clashmi-other/releases/latest",
+            "https://github.com/KaringX/clashmi.evil.test/",
+            "https://github.com/KaringX/clashmi@evil.test/",
+            "https://github.com/clash-verge-rev/clash-verge-rev-other/releases",
+            "https://github.com/concord-net/FlClash-other/releases/latest",
+            "https://github.com/concord-net/other/releases/latest",
+            "https://github.com/KaringX/clashmi/../../evil",
+            "https://github.com/concord-net/FlClash/%2e%2e/%2e%2e/evil",
+            // App Store 只放行列表里的 App，其它页面与相邻名字都不行。
             "https://apps.apple.com/",
             "https://apps.apple.com/cn/iphone/today",
             "https://apps.apple.com/us/app/stash-rule-based-proxy/id1596063349",
             "https://apps.apple.com/us/app/shadowrocket-extra/id1",
+            "https://apps.apple.com/us/app/clash-mi-other/id1",
+            "https://apps.apple.com.evil.test/us/app/clash-mi/id6744321968",
+            // 官网与带参数的第三方分发跳转不进白名单。
+            "https://clashmi.app/download",
+            "https://www.clashverge.dev/",
+            "https://concord-net.github.io/FlClash/",
+            "https://dot.clashmi.app/client.html?tag=x",
             // 点段 / 百分号编码的 `..` / 多重斜杠都不能靠前缀匹配绕过。
             "https://github.com/MetaCubeX/ClashMetaForAndroid/../../evil",
             "https://github.com/MetaCubeX/ClashMetaForAndroid/%2e%2e/%2e%2e/evil",

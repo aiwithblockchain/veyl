@@ -35,8 +35,95 @@ const PROFILE_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// 下载页 URL 的固定映射：每个客户端按平台各给一条，命令只接受客户端 id。
 ///
-/// iPhone 与 Android 的安装入口本来就不同，一个地址服务两边必然有一边是死路。
-pub const CLIENT_PLATFORM_URLS: [(&str, MobilePlatform, &str); 6] = [
+/// iPhone 与 Android 的安装入口本来就不同，一个地址服务两边必然有一边是死路；
+/// 电脑平台直接给官网下载页或稳定资产链接，不生成二维码。
+/// 顺序就是界面顺序：每个 client 的平台顺序固定，桌面平台在前、手机平台在后。
+pub const CLIENT_PLATFORM_URLS: [(&str, MobilePlatform, &str); 21] = [
+    (
+        "clashmi",
+        MobilePlatform::Windows,
+        "https://github.com/KaringX/clashmi/releases/latest",
+    ),
+    (
+        "clashmi",
+        MobilePlatform::MacOs,
+        "https://github.com/KaringX/clashmi/releases/latest",
+    ),
+    (
+        "clashmi",
+        MobilePlatform::Linux,
+        "https://github.com/KaringX/clashmi/releases/latest",
+    ),
+    (
+        "clashmi",
+        MobilePlatform::Ios,
+        "https://apps.apple.com/us/app/clash-mi/id6744321968",
+    ),
+    (
+        "clashmi",
+        MobilePlatform::Android,
+        "https://github.com/KaringX/clashmi/releases/latest",
+    ),
+    (
+        "clashverge",
+        MobilePlatform::Windows,
+        "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    ),
+    (
+        "clashverge",
+        MobilePlatform::MacOs,
+        "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    ),
+    (
+        "clashverge",
+        MobilePlatform::Linux,
+        "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    ),
+    (
+        "flclash",
+        MobilePlatform::Windows,
+        "https://github.com/concord-net/FlClash/releases/latest",
+    ),
+    (
+        "flclash",
+        MobilePlatform::MacOs,
+        "https://github.com/concord-net/FlClash/releases/latest",
+    ),
+    (
+        "flclash",
+        MobilePlatform::Linux,
+        "https://github.com/concord-net/FlClash/releases/latest",
+    ),
+    (
+        "flclash",
+        MobilePlatform::Android,
+        "https://github.com/concord-net/FlClash/releases/latest",
+    ),
+    (
+        "hiddify",
+        MobilePlatform::Windows,
+        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Windows-Setup-x64.exe",
+    ),
+    (
+        "hiddify",
+        MobilePlatform::MacOs,
+        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-MacOS.dmg",
+    ),
+    (
+        "hiddify",
+        MobilePlatform::Linux,
+        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Linux-x64.AppImage",
+    ),
+    (
+        "hiddify",
+        MobilePlatform::Ios,
+        "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
+    ),
+    (
+        "hiddify",
+        MobilePlatform::Android,
+        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk",
+    ),
     (
         "singbox",
         MobilePlatform::Ios,
@@ -57,16 +144,6 @@ pub const CLIENT_PLATFORM_URLS: [(&str, MobilePlatform, &str); 6] = [
         MobilePlatform::Android,
         "https://github.com/MetaCubeX/ClashMetaForAndroid/releases/latest",
     ),
-    (
-        "hiddify",
-        MobilePlatform::Ios,
-        "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
-    ),
-    (
-        "hiddify",
-        MobilePlatform::Android,
-        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk",
-    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -74,6 +151,9 @@ pub const CLIENT_PLATFORM_URLS: [(&str, MobilePlatform, &str); 6] = [
 pub enum MobilePlatform {
     Ios,
     Android,
+    Windows,
+    MacOs,
+    Linux,
 }
 
 /// 单种导出格式（设计 §3.7.7）。`url` 含令牌，Debug 不得原样打印。
@@ -162,7 +242,8 @@ impl fmt::Debug for MobileExportData {
 pub struct MobileClientQr {
     pub platform: MobilePlatform,
     pub url: String,
-    pub qr_data_url: String,
+    /// 手机平台是 `data:image/svg+xml;base64,…`；电脑平台不生成二维码，恒为 `null`。
+    pub qr_data_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -264,7 +345,7 @@ pub fn clients_qr(client: &str) -> Result<MobileClientsQr, CpError> {
     if entries.is_empty() {
         return Err(CpError::new(
             "INVALID_ARGUMENT",
-            "client 只能是 singbox、hiddify、cmfa 或 shadowrocket",
+            "client 只能是 clashmi、clashverge、flclash、hiddify、singbox、shadowrocket 或 cmfa",
             false,
             json!({ "reason": "unknown_client" }),
         ));
@@ -272,10 +353,14 @@ pub fn clients_qr(client: &str) -> Result<MobileClientsQr, CpError> {
     let platforms = entries
         .into_iter()
         .map(|(_, platform, url)| {
+            let qr_data_url = match platform {
+                MobilePlatform::Ios | MobilePlatform::Android => Some(qr_data_url(url)?),
+                MobilePlatform::Windows | MobilePlatform::MacOs | MobilePlatform::Linux => None,
+            };
             Ok(MobileClientQr {
                 platform: *platform,
                 url: (*url).to_string(),
-                qr_data_url: qr_data_url(url)?,
+                qr_data_url,
             })
         })
         .collect::<Result<Vec<_>, CpError>>()?;
@@ -799,8 +884,67 @@ mod tests {
 
     #[test]
     fn clients_qr_gives_one_entry_per_platform() {
+        const CLASHMI: &str = "https://github.com/KaringX/clashmi/releases/latest";
+        const CLASH_VERGE: &str =
+            "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest";
+        const FLCLASH: &str = "https://github.com/concord-net/FlClash/releases/latest";
         // 客户端 → 期望的平台顺序与地址。顺序就是界面顺序。
         for (id, expected) in [
+            (
+                "clashmi",
+                vec![
+                    (MobilePlatform::Windows, CLASHMI),
+                    (MobilePlatform::MacOs, CLASHMI),
+                    (MobilePlatform::Linux, CLASHMI),
+                    (
+                        MobilePlatform::Ios,
+                        "https://apps.apple.com/us/app/clash-mi/id6744321968",
+                    ),
+                    (MobilePlatform::Android, CLASHMI),
+                ],
+            ),
+            (
+                "clashverge",
+                vec![
+                    (MobilePlatform::Windows, CLASH_VERGE),
+                    (MobilePlatform::MacOs, CLASH_VERGE),
+                    (MobilePlatform::Linux, CLASH_VERGE),
+                ],
+            ),
+            (
+                "flclash",
+                vec![
+                    (MobilePlatform::Windows, FLCLASH),
+                    (MobilePlatform::MacOs, FLCLASH),
+                    (MobilePlatform::Linux, FLCLASH),
+                    (MobilePlatform::Android, FLCLASH),
+                ],
+            ),
+            (
+                "hiddify",
+                vec![
+                    (
+                        MobilePlatform::Windows,
+                        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Windows-Setup-x64.exe",
+                    ),
+                    (
+                        MobilePlatform::MacOs,
+                        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-MacOS.dmg",
+                    ),
+                    (
+                        MobilePlatform::Linux,
+                        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Linux-x64.AppImage",
+                    ),
+                    (
+                        MobilePlatform::Ios,
+                        "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
+                    ),
+                    (
+                        MobilePlatform::Android,
+                        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk",
+                    ),
+                ],
+            ),
             (
                 "singbox",
                 vec![
@@ -828,19 +972,6 @@ mod tests {
                     "https://github.com/MetaCubeX/ClashMetaForAndroid/releases/latest",
                 )],
             ),
-            (
-                "hiddify",
-                vec![
-                    (
-                        MobilePlatform::Ios,
-                        "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
-                    ),
-                    (
-                        MobilePlatform::Android,
-                        "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk",
-                    ),
-                ],
-            ),
         ] {
             let data = clients_qr(id).unwrap();
             let actual: Vec<(MobilePlatform, &str)> = data
@@ -851,18 +982,30 @@ mod tests {
             assert_eq!(actual, expected, "{id}");
 
             for entry in &data.platforms {
-                assert_eq!(
-                    entry.qr_data_url,
-                    qr_data_url(&entry.url).unwrap(),
-                    "{id} 的二维码内容必须是该地址"
+                let key = format!("{id}/{:?}", entry.platform);
+                let is_desktop = matches!(
+                    entry.platform,
+                    MobilePlatform::Windows | MobilePlatform::MacOs | MobilePlatform::Linux
                 );
-                let encoded = entry
+                if is_desktop {
+                    assert_eq!(entry.qr_data_url, None, "{key} 电脑平台不生成二维码");
+                    continue;
+                }
+                let qr = entry
                     .qr_data_url
+                    .as_deref()
+                    .unwrap_or_else(|| panic!("{key} 手机平台必须带二维码"));
+                assert_eq!(
+                    qr,
+                    qr_data_url(&entry.url).unwrap(),
+                    "{key} 的二维码内容必须是该地址"
+                );
+                let encoded = qr
                     .strip_prefix("data:image/svg+xml;base64,")
                     .expect("prefix");
                 let svg = String::from_utf8(BASE64.decode(encoded).unwrap()).unwrap();
-                assert!(svg.contains("<svg"), "{id} 解码后必须是 SVG");
-                assert!(!entry.qr_data_url.contains("mp_"), "{id} 不得含任何令牌");
+                assert!(svg.contains("<svg"), "{key} 解码后必须是 SVG");
+                assert!(!qr.contains("mp_"), "{key} 不得含任何令牌");
             }
         }
     }
@@ -873,6 +1016,21 @@ mod tests {
             let error = clients_qr(id).unwrap_err();
             assert_eq!(error.code, "INVALID_ARGUMENT", "{id:?}");
             assert_eq!(error.reason(), Some("unknown_client"), "{id:?}");
+            for client in [
+                "clashmi",
+                "clashverge",
+                "flclash",
+                "hiddify",
+                "singbox",
+                "shadowrocket",
+                "cmfa",
+            ] {
+                assert!(
+                    error.message.contains(client),
+                    "错误文案要列出 {client}：{}",
+                    error.message
+                );
+            }
         }
     }
 
@@ -882,11 +1040,20 @@ mod tests {
         let object = value.as_object().unwrap();
         assert_eq!(object.len(), 1, "只有 platforms");
         let platforms = value["platforms"].as_array().unwrap();
-        assert_eq!(platforms.len(), 2);
-        assert_eq!(platforms[0]["platform"], "ios");
-        assert_eq!(platforms[1]["platform"], "android");
-        for entry in platforms {
+        assert_eq!(platforms.len(), 5);
+        let expected_platforms = ["windows", "macos", "linux", "ios", "android"];
+        for (entry, platform) in platforms.iter().zip(expected_platforms) {
+            assert_eq!(entry["platform"], platform);
             assert!(entry["url"].as_str().unwrap().starts_with("https://"));
+            assert!(entry.as_object().unwrap().contains_key("qr_data_url"));
+        }
+        for entry in &platforms[..3] {
+            assert!(
+                entry["qr_data_url"].is_null(),
+                "电脑平台的 qr_data_url 必须是 null：{entry}"
+            );
+        }
+        for entry in &platforms[3..] {
             assert!(entry["qr_data_url"]
                 .as_str()
                 .unwrap()
