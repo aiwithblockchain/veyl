@@ -1,5 +1,6 @@
 use tauri::{Emitter, Manager};
 
+mod app_location;
 pub mod app_settings;
 pub mod assemble;
 pub mod autostart;
@@ -75,6 +76,7 @@ pub fn run() {
                     .map(|path| path.display().to_string())
                     .unwrap_or_else(|| "（未启用）".into())
             );
+            log_app_location();
             // 上次开着自启、APP 又被移动过：把登录项指向当前位置。
             autostart::repair(app.handle());
             let service = app.config().identifier.clone();
@@ -241,6 +243,10 @@ pub fn run() {
             if !cfg!(debug_assertions) {
                 update::spawn_startup_check(&updates);
             }
+            // macOS：不在「应用程序」里运行时，等主窗口可见后引导移到 /Applications
+            // 并重开。setup 只在第一实例执行，第二实例不会弹这个框；登录项后台
+            // 拉起时由 `spawn_startup_check` 自行跳过。
+            app_location::spawn_startup_check(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -330,4 +336,35 @@ pub fn run() {
 
         _ => {}
     });
+}
+
+/// 启动日志用：当前 App 路径、版本、是否位于「应用程序」。
+///
+/// 排查时一眼看出用户是不是从 `/Applications` 运行；裸二进制（`tauri dev`）
+/// 如实写可执行文件路径并标「不适用」。格式与主客户端一致。
+fn log_app_location() {
+    let exe = std::env::current_exe().ok();
+    let bundle = exe
+        .as_deref()
+        .and_then(crate::app_location::find_app_bundle);
+    let path = bundle.as_deref().or(exe.as_deref());
+    let in_applications = match (path, bundle.is_some()) {
+        (None, _) => "未知",
+        (Some(path), true) => {
+            if crate::app_location::needs_relocation_in(path, std::path::Path::new("/Applications"))
+            {
+                "否"
+            } else {
+                "是"
+            }
+        }
+        (Some(_), false) => "不适用",
+    };
+    log::info!(
+        "启动 App 路径={} 版本={} 在应用程序={}",
+        path.map(|path| path.display().to_string())
+            .unwrap_or_else(|| "未知".into()),
+        env!("CARGO_PKG_VERSION"),
+        in_applications
+    );
 }
