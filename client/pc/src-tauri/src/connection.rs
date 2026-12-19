@@ -185,6 +185,8 @@ pub(crate) enum WakeHealth {
     Recovered { tag: String },
     KernelDown,
     AllNodesDown,
+    /// 底层链路没起来：节点探不通证明不了节点有问题，不能据此拆隧道。
+    UnderlayDown,
 }
 
 impl ConnectionManager {
@@ -1847,7 +1849,14 @@ impl ConnectionManager {
     }
 
     /// 睡眠唤醒后的自检：内核活不活、当前节点通不通，不通就换一个能用的。
-    pub(crate) async fn probe_after_wake(&self, fallback: &[String]) -> WakeHealth {
+    ///
+    /// `underlay` 是**被连那套配置**里的直连出口 tag：内核的直连出口走物理
+    /// 链路，用它区分「节点不可用」和「底层链路还没起来」。
+    pub(crate) async fn probe_after_wake(
+        &self,
+        fallback: &[String],
+        underlay: Option<&str>,
+    ) -> WakeHealth {
         if !matches!(self.snapshot().state, ConnectionState::Connected { .. }) {
             return WakeHealth::Healthy;
         }
@@ -1879,6 +1888,15 @@ impl ConnectionManager {
         }
         if !kernel_seen {
             return WakeHealth::KernelDown;
+        }
+
+        // 节点全探不通，也可能是底层链路压根没起来——刚唤醒时网卡常常还没就绪，
+        // 这时「直连出口」也探不通，探活失败的证据说明不了节点有问题。
+        // 内核的直连出口走物理链路（auto_detect_interface），只有它能回答这个问题。
+        if let Some(underlay) = underlay {
+            if self.probe_node_delay(underlay).await.is_err() {
+                return WakeHealth::UnderlayDown;
+            }
         }
 
         let current = self.current_node(&api).await;
@@ -3756,7 +3774,7 @@ mod tests {
         let backend = FakeBackend::new(Ok(start_reply(&clash)));
         let manager = manager(backend, &clash);
 
-        assert_eq!(manager.probe_after_wake(&[]).await, WakeHealth::Healthy);
+        assert_eq!(manager.probe_after_wake(&[], None).await, WakeHealth::Healthy);
         assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
     }
 
@@ -3768,7 +3786,7 @@ mod tests {
         let manager = manager(backend, &clash);
         manager.connect(&profile(), &raw_config()).await.unwrap();
 
-        assert_eq!(manager.probe_after_wake(&[]).await, WakeHealth::Healthy);
+        assert_eq!(manager.probe_after_wake(&[], None).await, WakeHealth::Healthy);
         assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
     }
 
@@ -3784,7 +3802,7 @@ mod tests {
         clash.delays.lock().unwrap().remove("悉尼");
 
         assert_eq!(
-            manager.probe_after_wake(&[]).await,
+            manager.probe_after_wake(&[], None).await,
             WakeHealth::Recovered {
                 tag: "node-b".into()
             }
@@ -3808,7 +3826,7 @@ mod tests {
         clash.delays.lock().unwrap().remove("悉尼");
 
         assert_eq!(
-            manager.probe_after_wake(&["node-b".to_string()]).await,
+            manager.probe_after_wake(&["node-b".to_string()], None).await,
             WakeHealth::Recovered {
                 tag: "node-b".into()
             }
@@ -3828,7 +3846,7 @@ mod tests {
 
         assert_eq!(
             manager
-                .probe_after_wake(&["悉尼".to_string(), "node-b".to_string()])
+                .probe_after_wake(&["悉尼".to_string(), "node-b".to_string()], None)
                 .await,
             WakeHealth::AllNodesDown
         );
@@ -3844,12 +3862,53 @@ mod tests {
         manager.connect(&profile(), &raw_config()).await.unwrap();
         clash.delays.lock().unwrap().remove("悉尼");
 
-        assert_eq!(manager.probe_after_wake(&[]).await, WakeHealth::AllNodesDown);
+        assert_eq!(manager.probe_after_wake(&[], None).await, WakeHealth::AllNodesDown);
         assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
         assert!(matches!(
             manager.snapshot().state,
             ConnectionState::Connected { .. }
         ));
+    }
+
+    /// 2026-12-18 真机：DarkWake 唤醒时底层链路还没起来，节点与直连出口
+    /// 都探不通。这时「所有节点都不可用」是误判——拆掉隧道恢复不了网络，
+    /// 反而把一条本来会自己好起来的连接丢了。单节点配置最容易撞上。
+    #[tokio::test]
+    async fn an_unreachable_underlay_is_not_all_nodes_down() {
+        let clash = fake_clash(true);
+        *clash.members.lock().unwrap() = vec!["悉尼".into()];
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        clash.delays.lock().unwrap().remove("悉尼");
+
+        assert_eq!(
+            manager.probe_after_wake(&[], Some("direct")).await,
+            WakeHealth::UnderlayDown
+        );
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            manager.snapshot().state,
+            ConnectionState::Connected { .. }
+        ));
+    }
+
+    /// 直连出口探得通、节点却探不通：这才是节点真的不可用，照旧拆隧道。
+    #[tokio::test]
+    async fn a_reachable_underlay_still_reports_all_nodes_down() {
+        let clash = fake_clash(true);
+        *clash.members.lock().unwrap() = vec!["悉尼".into()];
+        clash.delays.lock().unwrap().insert("direct".into(), 10);
+        let backend = FakeBackend::new(Ok(start_reply(&clash)));
+        let manager = manager(backend, &clash);
+        manager.connect(&profile(), &raw_config()).await.unwrap();
+        clash.delays.lock().unwrap().remove("悉尼");
+
+        assert_eq!(
+            manager.probe_after_wake(&[], Some("direct")).await,
+            WakeHealth::AllNodesDown
+        );
+        assert_eq!(clash.puts.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -3861,7 +3920,7 @@ mod tests {
         manager.connect(&profile(), &raw_config()).await.unwrap();
         clash.health.store(false, Ordering::SeqCst);
 
-        assert_eq!(manager.probe_after_wake(&[]).await, WakeHealth::KernelDown);
+        assert_eq!(manager.probe_after_wake(&[], None).await, WakeHealth::KernelDown);
     }
 
     /// 用户没点过任何节点时，「现在连的是哪个」只能问控制口；

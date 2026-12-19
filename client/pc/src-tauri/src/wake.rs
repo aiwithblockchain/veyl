@@ -47,6 +47,19 @@ pub fn fallback_candidates(state: &AppState, config_id: &str) -> Vec<String> {
         .collect()
 }
 
+/// 被连那套配置里的直连出口 tag；唤醒探活用它分辨「节点不可用」与
+/// 「底层链路还没起来」。和候选一样按**连着的那套配置**取，读不到就是 `None`。
+pub fn underlay_tag(state: &AppState, config_id: &str) -> Option<String> {
+    let id = if config_id.is_empty() {
+        state.store.active_id().ok().flatten()
+    } else {
+        Some(config_id.to_string())
+    }?;
+    let raw = state.store.read_raw(&id).ok().flatten()?;
+    let config = crate::assemble::parse(&raw).ok()?;
+    crate::assemble::direct_tag(&config)
+}
+
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(TICK);
@@ -84,9 +97,17 @@ async fn on_wake(app: &AppHandle, state: &AppState) {
         return;
     };
     let fallback = fallback_candidates(state, &config_id);
-    match state.connection.probe_after_wake(&fallback).await {
+    let underlay = underlay_tag(state, &config_id);
+    match state
+        .connection
+        .probe_after_wake(&fallback, underlay.as_deref())
+        .await
+    {
         WakeHealth::Healthy => log::info!("唤醒探活：节点正常"),
         WakeHealth::Recovered { .. } => log::info!("唤醒探活：已自动切换节点"),
+        // 底层链路没起来（刚唤醒时网卡还没就绪）：探不通的是整条路，不是节点。
+        // 拆了隧道恢复不了网络，而且链路回来隧道自己就能接着用，所以不动它。
+        WakeHealth::UnderlayDown => log::info!("唤醒探活：底层链路未就绪，暂不处置"),
         WakeHealth::KernelDown => {
             if !same_connection(state, &config_id) {
                 return;
@@ -277,5 +298,89 @@ mod tests {
         let state = crate::state::AppState::for_tests(dir.path().to_path_buf());
 
         assert!(fallback_candidates(&state, "").is_empty());
+    }
+
+    /// 分辨「节点不可用」和「底层链路没起来」要用配置里的直连出口；
+    /// tag 由配置决定，不能写死 `direct`。
+    #[test]
+    fn the_underlay_tag_comes_from_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::for_tests(dir.path().to_path_buf());
+        state
+            .store
+            .upsert(&crate::models::Profile {
+                id: "p1".into(),
+                name: "测试配置".into(),
+                source: crate::models::ProfileSource::File {
+                    path: "p1/raw.json".into(),
+                    name: "test.json".into(),
+                },
+                node_count: 1,
+                last_synced_at: None,
+                sync_state: crate::models::SyncState::Never,
+                sync_error: None,
+                created_at: 0,
+                kernel_check: crate::models::KernelCheck::Unavailable,
+                connect_mode: crate::models::ConnectMode::Tun,
+                traffic_scope: crate::models::TrafficScope::Smart,
+                current_node: None,
+            })
+            .unwrap();
+        state
+            .store
+            .write_raw(
+                "p1",
+                r#"{"outbounds":[{"type":"vless","tag":"node-a","server":"a.example.com","server_port":443},{"type":"selector","tag":"proxy","outbounds":["node-a"],"default":"node-a"},{"type":"direct","tag":"直连"}],"route":{"final":"proxy"}}"#,
+            )
+            .unwrap();
+        state.store.set_active("p1").unwrap();
+
+        assert_eq!(underlay_tag(&state, "").as_deref(), Some("直连"));
+    }
+
+    #[test]
+    fn the_underlay_tag_is_none_when_there_is_no_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::for_tests(dir.path().to_path_buf());
+
+        assert!(underlay_tag(&state, "").is_none());
+    }
+
+    /// 配置里没有直连出口（例如全走节点的导入配置）：不猜一个 tag 出来，
+    /// 探活退回原来的判定。
+    #[test]
+    fn the_underlay_tag_is_none_without_a_direct_outbound() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::for_tests(dir.path().to_path_buf());
+        state
+            .store
+            .upsert(&crate::models::Profile {
+                id: "p1".into(),
+                name: "测试配置".into(),
+                source: crate::models::ProfileSource::File {
+                    path: "p1/raw.json".into(),
+                    name: "test.json".into(),
+                },
+                node_count: 1,
+                last_synced_at: None,
+                sync_state: crate::models::SyncState::Never,
+                sync_error: None,
+                created_at: 0,
+                kernel_check: crate::models::KernelCheck::Unavailable,
+                connect_mode: crate::models::ConnectMode::Tun,
+                traffic_scope: crate::models::TrafficScope::Smart,
+                current_node: None,
+            })
+            .unwrap();
+        state
+            .store
+            .write_raw(
+                "p1",
+                r#"{"outbounds":[{"type":"vless","tag":"node-a","server":"a.example.com","server_port":443},{"type":"selector","tag":"proxy","outbounds":["node-a"],"default":"node-a"}],"route":{"final":"proxy"}}"#,
+            )
+            .unwrap();
+        state.store.set_active("p1").unwrap();
+
+        assert!(underlay_tag(&state, "").is_none());
     }
 }

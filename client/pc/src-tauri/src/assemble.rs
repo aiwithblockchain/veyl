@@ -272,7 +272,8 @@ fn rules_of(config: &Value) -> &[Value] {
         .unwrap_or(&[])
 }
 
-fn direct_tag(config: &Value) -> Option<String> {
+/// 配置里的直连出口 tag：唤醒探活靠它分辨「节点不可用」与「链路没起来」。
+pub fn direct_tag(config: &Value) -> Option<String> {
     config
         .get("outbounds")
         .and_then(Value::as_array)?
