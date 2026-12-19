@@ -309,6 +309,32 @@ impl ConnectionManager {
         }
     }
 
+    /// 测试用：摆出「这条配置正连着、走的是 `mode`」的状态，不碰后端。
+    ///
+    /// 只有模块内够得着 `set_state`，而命令层的「切换接管方式失败要回滚」必须站在
+    /// 已连接的位置上才走得到；测试环境起不来真隧道，只能直接摆。
+    #[cfg(test)]
+    pub(crate) fn force_connected_for_tests(&self, config_id: &str, mode: ConnectMode) {
+        self.set_state(ConnectionState::Connected {
+            config_id: config_id.to_string(),
+            pid: 4242,
+            since: String::new(),
+            node: None,
+        });
+        // 隧道当前用的模式：断开按它选路径（真机上就是连接时那一次的模式）。
+        self.inner.lock().unwrap().active_mode = Some(mode);
+    }
+
+    /// 测试用：装上「这套配置当前的分流计划」，让 `switch_scope` 有得切。
+    ///
+    /// 真机上它由 `connect` 从装配结果里装（`inner.scope = Some(prepared.scope)`）；
+    /// 测试环境起不来真隧道，只能像连接状态一样直接摆。计划里的 `selector` / `direct` /
+    /// `proxy` 就是热切时要 PUT 的目标，用 `assemble::scope_plan(配置, 范围)` 造。
+    #[cfg(test)]
+    pub(crate) fn force_scope_for_tests(&self, scope: crate::assemble::ScopePlan) {
+        self.inner.lock().unwrap().scope = Some(scope);
+    }
+
     /// 同步收尾，给退出路径用：Tauri 在 `RunEvent::Exit` 里不会再给异步清理的机会。
     ///
     /// 只做「停隧道 + 还原 DNS」。正在飞的 start 由 `stop_with_deadline` 里的
@@ -2485,7 +2511,7 @@ impl RuntimeProcess for NoopRuntime {
 }
 
 #[cfg(test)]
-struct NoopProxyBackend;
+pub(crate) struct NoopProxyBackend;
 
 #[cfg(test)]
 impl crate::proxy::ProxyBackend for NoopProxyBackend {

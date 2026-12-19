@@ -800,7 +800,9 @@ struct ProfilesChanged {
     active_id: Option<String>,
 }
 
-fn emit_profiles(app: &AppHandle, state: &AppState) {
+/// 泛型 runtime 只为测试：`tauri::test` 的 mock app 与真 app 是两套 runtime，
+/// 要让命令在两者上都能跑，通知函数跟着命令一起放宽。
+fn emit_profiles<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState) {
     let active_id = state.store.active_id().unwrap_or(None);
     let _ = app.emit(EVENT_PROFILES_CHANGED, ProfilesChanged { active_id });
 }
@@ -948,9 +950,12 @@ pub async fn profile_edit_url(
 }
 
 /// 切换智能/全局。已连接这套配置时先热切选择器，成功才落盘。
+///
+/// 泛型 runtime 只为测试：热切那一段要停在控制口上（见测试里的控制口替身），
+/// 而 mock app 用的是另一套 runtime。
 #[tauri::command]
-pub async fn profile_set_traffic_scope(
-    app: AppHandle,
+pub async fn profile_set_traffic_scope<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     id: String,
     scope: crate::models::TrafficScope,
@@ -995,9 +1000,13 @@ pub async fn profile_set_traffic_scope(
 }
 
 /// 切换接管方式。已连接这套配置时断开再按新模式重连；失败回滚持久化值。
+///
+/// 泛型 runtime 只为测试：回滚那条路要先站在「已连接」上才走得到（测试环境起不来
+/// 真隧道，见 connection.rs 的 `force_connected_for_tests`），而 mock app 用的是
+/// 另一套 runtime。
 #[tauri::command]
-pub async fn profile_set_connect_mode(
-    app: AppHandle,
+pub async fn profile_set_connect_mode<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     id: String,
     mode: crate::models::ConnectMode,
@@ -2288,6 +2297,380 @@ mod tests {
         assert!(
             state.secrets.get(&profile.id).unwrap().is_none(),
             "这次编辑写进钥匙串的密钥要收回，不能留一条没人认领的"
+        );
+    }
+
+    /// 切换接管方式失败要把库里的值放回去：库里写着新模式、隧道却是断的，界面会一直
+    /// 显示错的接管方式，用户再点连接还会按错的方式连。
+    ///
+    /// 测试环境起不来真隧道（没有 helper），只能先把连接状态摆成「正连着」——
+    /// 见 connection.rs 的 `force_connected_for_tests`。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_mode_switch_that_cannot_reconnect_puts_the_old_mode_back() {
+        use crate::models::ConnectMode;
+        use tauri::{Listener, Manager};
+
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+
+        let data = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(AppState::for_tests(data.path().to_path_buf()));
+        let profile = {
+            let state = app.state::<AppState>();
+            import_url(&state, &url_for(addr)).await.unwrap()
+        };
+        {
+            // 旧模式用系统代理：这条断开路径在测试里走得通（代理层是 Noop），
+            // 切到 TUN 之后的重连则必然失败（没有 helper）。
+            let state = app.state::<AppState>();
+            state
+                .store
+                .modify(&profile.id, |item| {
+                    item.connect_mode = ConnectMode::SystemProxy;
+                    true
+                })
+                .unwrap();
+            state
+                .connection
+                .force_connected_for_tests(&profile.id, ConnectMode::SystemProxy);
+        }
+
+        let emitted = Arc::new(AtomicUsize::new(0));
+        {
+            let emitted = emitted.clone();
+            app.listen(EVENT_PROFILES_CHANGED, move |_| {
+                emitted.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+
+        let result = profile_set_connect_mode(
+            app.handle().clone(),
+            app.state::<AppState>(),
+            profile.id.clone(),
+            ConnectMode::Tun,
+        )
+        .await;
+
+        let state = app.state::<AppState>();
+        assert_eq!(
+            state.store.get(&profile.id).unwrap().unwrap().connect_mode,
+            ConnectMode::SystemProxy,
+            "重连失败要把接管方式放回去，不能停在没连上的新模式上"
+        );
+        assert_eq!(
+            emitted.load(Ordering::SeqCst),
+            2,
+            "写完新模式一条、回滚一条：界面两次都得收到，否则列表上一直挂着新模式"
+        );
+        assert!(
+            !matches!(
+                state.connection.snapshot().state,
+                crate::connection::ConnectionState::Connected { .. }
+            ),
+            "重连没成功，状态不该停在已连接"
+        );
+        let snapshot = result.expect("连接失败应当折成失败快照，而不是命令层错误");
+        assert!(
+            matches!(
+                snapshot.state,
+                crate::connection::ConnectionState::Failed { .. }
+            ),
+            "连接失败应当折成失败快照交给界面：{:?}",
+            snapshot.state
+        );
+    }
+
+    // ---- 「读快照 → 等待窗口 → 写回」：把窗口停住的两个替身 ----
+    //
+    // 命令里那两段窗口在真机上是秒级的（控制口热切、断开），测试里得能停在半路，
+    // 否则「并发写入被整条盖回」这个形状只能靠线程抢占去撞。
+
+    /// 带分流规则的配置：有可改写的直连规则时 `assemble::scope_plan` 才会给出
+    /// 「选择器 / 直连 / 代理」三件套，已连接时的热切才有得切。`extra_nodes` 用来
+    /// 让两次拉取的 `node_count` 不同，好看出刷新到底有没有被盖回。
+    fn config_with_scope_rule(extra_nodes: usize) -> serde_json::Value {
+        let mut outbounds = vec![
+            serde_json::json!({"type": "selector", "tag": "proxy", "outbounds": ["node-a"], "default": "node-a"}),
+            serde_json::json!({"type": "vless", "tag": "node-a", "server": "a.example.com", "server_port": 443}),
+            serde_json::json!({"type": "direct", "tag": "direct"}),
+        ];
+        for index in 0..extra_nodes {
+            outbounds.push(serde_json::json!({
+                "type": "vless",
+                "tag": format!("node-extra-{index}"),
+                "server": "x.example.com",
+                "server_port": 443,
+            }));
+        }
+        serde_json::json!({
+            "outbounds": outbounds,
+            "route": {"rules": [{"rule_set": ["geosite-cn"], "outbound": "direct"}], "final": "proxy"}
+        })
+    }
+
+    /// 控制口替身：GET 读回当前选择，PUT 更新它，并**卡在 PUT 上**——放行前不回响应。
+    ///
+    /// `switch_scope` 的顺序是「GET 旧值（读不到也不管）→ PUT 目标 → GET 复核必须等于
+    /// 目标」，所以 PUT 卡住时那次热切正好停在半路。放宽点：这是真机上控制口慢 / 内核
+    /// 正忙的那一段。
+    fn clash_server(
+        target: &'static str,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let arrived_tx = std::sync::Mutex::new(arrived_tx);
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let now = std::sync::Mutex::new("direct".to_string());
+        let addr = serve(move |request| {
+            let line = request.lines().next().unwrap_or_default();
+            if line.starts_with("PUT ") {
+                let _ = arrived_tx.lock().unwrap().send(());
+                let _ = release_rx.lock().unwrap().recv();
+                *now.lock().unwrap() = target.to_string();
+                return status("204 No Content");
+            }
+            ok_json(&format!("{{\"now\":\"{}\"}}", now.lock().unwrap()))
+        });
+        (addr, arrived_rx, release_tx)
+    }
+
+    /// 运行时替身：把控制口地址交给连接层，并让 `stop()` 可以卡住（断开路径的窗口）。
+    struct StallRuntime {
+        clash: Option<(String, String)>,
+        park_on_stop: std::sync::atomic::AtomicBool,
+        parked: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+        released: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl crate::proxy_runtime::RuntimeProcess for StallRuntime {
+        fn start(
+            &self,
+            _profile_id: &str,
+            _config: &serde_json::Value,
+            _clash_port: u16,
+            _clash_secret: &str,
+            _mixed_port: u16,
+        ) -> Result<crate::proxy_runtime::StartedProxy, String> {
+            Err("测试未配置代理运行时".into())
+        }
+
+        fn stop(&self) -> Result<(), String> {
+            if self.park_on_stop.load(Ordering::SeqCst) {
+                let _ = self.parked.lock().unwrap().send(());
+                let _ = self.released.lock().unwrap().recv();
+            }
+            Ok(())
+        }
+
+        fn is_alive(&self) -> bool {
+            false
+        }
+
+        fn clash_api(&self) -> Option<(String, String)> {
+            self.clash.clone()
+        }
+
+        fn cleanup_stale(&self) {}
+    }
+
+    type StallHandle = (
+        Arc<StallRuntime>,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    );
+
+    /// 造一个「连接层协作对象可替换」的 state：控制口指向 `clash`，`stop()` 可卡。
+    fn stalling_state(
+        data: &std::path::Path,
+        clash: Option<std::net::SocketAddr>,
+    ) -> (AppState, StallHandle) {
+        let (parked_tx, parked_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let runtime = Arc::new(StallRuntime {
+            clash: clash.map(|addr| (addr.to_string(), "test-secret".into())),
+            park_on_stop: std::sync::atomic::AtomicBool::new(false),
+            parked: std::sync::Mutex::new(parked_tx),
+            released: std::sync::Mutex::new(release_rx),
+        });
+        let mut state = AppState::for_tests(data.to_path_buf());
+        let session = Arc::new(veyl_tun::session::TunSession::new(veyl_tun::privilege::select()));
+        let http = crate::fetch::client().expect("测试网络客户端可用");
+        state.set_connection_for_tests(Arc::new(
+            crate::connection::ConnectionManager::for_tests_with(
+                session,
+                http,
+                runtime.clone(),
+                Arc::new(crate::proxy::ProxyController::with_backend(
+                    data,
+                    Box::new(crate::connection::NoopProxyBackend),
+                )),
+            ),
+        ));
+        (state, (runtime, parked_rx, release_tx))
+    }
+
+    /// 热切流量范围卡在控制口上、这期间刷新落盘：收尾只准写 `traffic_scope`，
+    /// 刷新的 `node_count` 不能被切换前那份快照盖回去。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_scope_switch_parked_on_the_control_port_keeps_a_refresh_that_landed_meanwhile() {
+        use crate::models::TrafficScope;
+        use tauri::Manager;
+
+        let one_node = config_with_scope_rule(0).to_string();
+        let two_nodes = config_with_scope_rule(1).to_string();
+        let swap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let body_for_server = swap.clone();
+        let feed = serve(move |_| {
+            if body_for_server.load(Ordering::SeqCst) {
+                ok_json(&two_nodes)
+            } else {
+                ok_json(&one_node)
+            }
+        });
+        let (clash_addr, put_arrived, put_release) = clash_server("proxy");
+
+        let data = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let (state, _) = stalling_state(data.path(), Some(clash_addr));
+        let profile = import_url(&state, &url_for(feed)).await.unwrap();
+        let raw: serde_json::Value = serde_json::from_str(
+            &state.store.read_raw(&profile.id).unwrap().unwrap(),
+        )
+        .unwrap();
+        let plan = crate::assemble::scope_plan(&raw, TrafficScope::Smart);
+        assert!(plan.supported(), "夹具要能热切，否则这条钉子钉不到窗口");
+        state
+            .connection
+            .force_connected_for_tests(&profile.id, crate::models::ConnectMode::SystemProxy);
+        state.connection.force_scope_for_tests(plan);
+        app.manage(state);
+
+        let handle = app.handle().clone();
+        let switching = {
+            let handle = handle.clone();
+            let id = profile.id.clone();
+            tokio::spawn(async move {
+                profile_set_traffic_scope(
+                    handle.clone(),
+                    handle.state::<AppState>(),
+                    id,
+                    TrafficScope::Global,
+                )
+                .await
+            })
+        };
+        put_arrived
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("已连接时应当热切到控制口");
+
+        // 窗口里刷新落盘：这份配置有 2 个节点，收尾要是拿旧快照整条写回就会退回 1。
+        swap.store(true, Ordering::SeqCst);
+        let refreshed = refresh(handle.state::<AppState>().inner(), &profile.id)
+            .await
+            .unwrap();
+        assert_eq!(refreshed.node_count, 2, "刷新本身应当落到 2 个节点");
+        put_release.send(()).unwrap();
+
+        switching.await.unwrap().unwrap();
+        let stored = handle
+            .state::<AppState>()
+            .store
+            .get(&profile.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.traffic_scope, TrafficScope::Global, "热切成功要落盘");
+        assert_eq!(
+            stored.node_count, 2,
+            "刷新的 node_count 被切换前那份快照盖回去了"
+        );
+    }
+
+    /// 切接管方式卡在断开上、这期间刷新落盘：失败回滚只准写 `connect_mode`，
+    /// 刷新的 `node_count` 不能被整条写回盖回去。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_mode_switch_parked_on_the_disconnect_keeps_a_refresh_that_landed_meanwhile() {
+        use crate::models::ConnectMode;
+        use tauri::Manager;
+
+        let one_node = config_with_scope_rule(0).to_string();
+        let two_nodes = config_with_scope_rule(1).to_string();
+        let swap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let body_for_server = swap.clone();
+        let feed = serve(move |_| {
+            if body_for_server.load(Ordering::SeqCst) {
+                ok_json(&two_nodes)
+            } else {
+                ok_json(&one_node)
+            }
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let (state, (runtime, stopped, resume)) = stalling_state(data.path(), None);
+        let profile = import_url(&state, &url_for(feed)).await.unwrap();
+        // 旧模式是系统代理：断开走代理那条路（数据目录里没有租约，直接成功），
+        // 然后卡在 `runtime.stop()` 上——那就是「断开还没完成」的那几秒。
+        state
+            .store
+            .modify(&profile.id, |item| {
+                item.connect_mode = ConnectMode::SystemProxy;
+                true
+            })
+            .unwrap();
+        state
+            .connection
+            .force_connected_for_tests(&profile.id, ConnectMode::SystemProxy);
+        runtime.park_on_stop.store(true, Ordering::SeqCst);
+        app.manage(state);
+
+        let handle = app.handle().clone();
+        let switching = {
+            let handle = handle.clone();
+            let id = profile.id.clone();
+            tokio::spawn(async move {
+                profile_set_connect_mode(handle.clone(), handle.state::<AppState>(), id, ConnectMode::Tun)
+                    .await
+            })
+        };
+        stopped
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("断开应当走到 runtime.stop()");
+
+        swap.store(true, Ordering::SeqCst);
+        let refreshed = refresh(handle.state::<AppState>().inner(), &profile.id)
+            .await
+            .unwrap();
+        assert_eq!(refreshed.node_count, 2, "刷新本身应当落到 2 个节点");
+        resume.send(()).unwrap();
+
+        let snapshot = switching.await.unwrap().unwrap();
+        assert!(
+            matches!(
+                snapshot.state,
+                crate::connection::ConnectionState::Failed { .. }
+            ),
+            "重连失败要如实报成失败快照：{:?}",
+            snapshot.state
+        );
+        let stored = handle
+            .state::<AppState>()
+            .store
+            .get(&profile.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.connect_mode,
+            ConnectMode::SystemProxy,
+            "重连失败要把接管方式放回去"
+        );
+        assert_eq!(
+            stored.node_count, 2,
+            "回滚把刷新刚落盘的 node_count 整条盖回去了"
         );
     }
 

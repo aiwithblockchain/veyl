@@ -127,3 +127,6 @@ tempfile = "3"
 ctor = "0.2"
 # 测试要直接摆出 TUN 连接状态、跳过 5 秒复核窗口；这些钩子只在 test-hooks 下存在。
 veyl-tun = { path = "../../../crates/veyl-tun", features = ["test-hooks"] }
+# 测试要直接调带 `AppHandle` 的命令（如 profile_set_connect_mode 的回滚路径）：
+# tauri 的 test 特性给出 mock_app，其余特性由普通依赖并进来；只并入测试构建。
+tauri = { version = "2", features = ["test"] }

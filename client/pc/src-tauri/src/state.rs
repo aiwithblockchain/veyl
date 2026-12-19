@@ -97,6 +97,16 @@ impl AppState {
             shutdown_started: AtomicBool::new(false),
         }
     }
+
+    /// 测试用：换上带可替换协作对象的连接管理器。
+    ///
+    /// 命令里「快照 → 等待窗口 → 写回」那类路径要停下来，只能靠替身（控制口替身、
+    /// `stop()` 卡住的运行时替身）；协作对象由 [`ConnectionManager::for_tests_with`]
+    /// 注入，这里只负责把它接进 state。
+    #[cfg(test)]
+    pub fn set_connection_for_tests(&mut self, connection: Arc<ConnectionManager>) {
+        self.connection = connection;
+    }
 }
 
 /// 代理租约与看门狗的数据目录：`~/.veyl-cli`。
