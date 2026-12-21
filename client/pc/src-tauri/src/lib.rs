@@ -112,7 +112,7 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             // 刚连上时路由 / DNS 还在收尾：等几秒再补刷，
                             // 否则请求立刻失败，反而把一条健康的订阅写成 Failed。
-                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                            tokio::time::sleep(crate::autosync::SETTLE_BEFORE_RETRY).await;
                             crate::autosync::retry_failed(&handle).await;
                         });
                     }

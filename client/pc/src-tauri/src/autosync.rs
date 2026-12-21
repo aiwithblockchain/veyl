@@ -18,10 +18,23 @@ pub const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// 启动后稍等再同步：先把隧道接手、窗口与菜单摆好，再去动网络。
 const STARTUP_DELAY: Duration = Duration::from_secs(3);
 
+/// 补刷前留的收尾时间：刚连上、刚恢复时路由与 DNS 还在收尾，立刻打接口容易把一条
+/// 好订阅写成 Failed（真机 16:30 撞到过）。连接边沿与链路恢复的观察共用这一个值。
+pub const SETTLE_BEFORE_RETRY: Duration = Duration::from_secs(5);
+
 /// 哪些配置参与自动更新：订阅来源，且没有被判为令牌失效。
 pub fn should_auto_sync(profile: &Profile) -> bool {
     matches!(profile.source, ProfileSource::Subscription { .. })
         && profile.sync_state != SyncState::Unauthorized
+}
+
+/// 有没有该在链路恢复后补刷的配置：订阅来源，且上次同步**失败**（不是令牌失效）。
+///
+/// 进观察窗口前用它判：没有就别开窗口、别产生任何探测。
+pub fn has_retryable_failed(profiles: &[Profile]) -> bool {
+    profiles
+        .iter()
+        .any(|profile| should_auto_sync(profile) && should_retry(profile))
 }
 
 pub fn spawn(app: AppHandle) {
@@ -49,7 +62,7 @@ pub async fn sync_once(app: &AppHandle) {
 ///
 /// 不要顺手刷健康的配置——刚连上时路由、DNS 还在收尾，这时候打接口很容易
 /// 失败，反而把一条好好的订阅写成 Failed（真机 16:30 撞到过）。
-pub async fn retry_failed(app: &AppHandle) {
+pub async fn retry_failed<R: tauri::Runtime>(app: &AppHandle<R>) {
     sync_matching(app, should_retry).await;
 }
 
@@ -57,7 +70,7 @@ fn should_retry(profile: &Profile) -> bool {
     profile.sync_state == SyncState::Failed
 }
 
-async fn sync_matching(app: &AppHandle, keep: impl Fn(&Profile) -> bool) {
+async fn sync_matching<R: tauri::Runtime>(app: &AppHandle<R>, keep: impl Fn(&Profile) -> bool) {
     let state = app.state::<AppState>();
     if state
         .shutdown_started
@@ -80,11 +93,19 @@ async fn sync_matching(app: &AppHandle, keep: impl Fn(&Profile) -> bool) {
     {
         match crate::commands::refresh(&state, &profile.id).await {
             Ok(updated) => {
+                // 软失败（拉不到、读不到链接）也走这条：状态之外还要带上原因。
+                // 手动刷新那条经过 `profile_refresh`，这条不经过——不带原因就永远看不到为什么。
+                let reason = updated
+                    .sync_error
+                    .as_deref()
+                    .map(|error| format!(" error={error}"))
+                    .unwrap_or_default();
                 log::info!(
-                    "自动刷新订阅 profile={} nodes={} state={:?}",
+                    "自动刷新订阅 profile={} nodes={} state={:?}{}",
                     updated.id,
                     updated.node_count,
-                    updated.sync_state
+                    updated.sync_state,
+                    reason
                 );
                 let _ = app.emit("sync-changed", updated);
             }
@@ -166,5 +187,66 @@ mod tests {
     #[test]
     fn the_cycle_is_one_hour() {
         assert_eq!(AUTO_SYNC_INTERVAL, Duration::from_secs(3600));
+    }
+
+    /// 链路恢复后只该补刷「订阅来源、且上次是失败」的：令牌失效与文件来源都不碰。
+    #[test]
+    fn an_unauthorized_profile_is_not_retried_by_the_underlay_edge() {
+        let subscription = ProfileSource::Subscription {
+            host: "vpn.example.com".into(),
+        };
+        assert!(has_retryable_failed(&[profile(
+            subscription.clone(),
+            SyncState::Failed
+        )]));
+        assert!(!has_retryable_failed(&[profile(
+            subscription.clone(),
+            SyncState::Unauthorized
+        )]));
+        assert!(!has_retryable_failed(&[profile(
+            subscription.clone(),
+            SyncState::Ok
+        )]));
+        assert!(!has_retryable_failed(&[profile(
+            ProfileSource::File {
+                path: "profiles/p1/raw.json".into(),
+                name: "mine.json".into(),
+            },
+            SyncState::Never,
+        )]));
+        assert!(!has_retryable_failed(&[]));
+    }
+
+    /// 补刷真的会打到一条订阅上：缺本地密钥的路径不联网，读不到链接就把原因写进去。
+    #[tokio::test]
+    async fn a_retry_reaches_a_keyless_failed_subscription() {
+        let data = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(AppState::for_tests(data.path().to_path_buf()));
+        let seeded = {
+            let state = app.state::<AppState>();
+            let seeded = profile(
+                ProfileSource::Subscription {
+                    host: "vpn.example.com".into(),
+                },
+                SyncState::Failed,
+            );
+            state.store.insert(&seeded).unwrap();
+            seeded
+        };
+
+        retry_failed(app.handle()).await;
+
+        let after = app
+            .state::<AppState>()
+            .store
+            .get(&seeded.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.sync_state, SyncState::Failed);
+        assert!(
+            after.sync_error.is_some(),
+            "补刷打到了这条订阅：本地读不到链接的原因应当写进 sync_error"
+        );
     }
 }

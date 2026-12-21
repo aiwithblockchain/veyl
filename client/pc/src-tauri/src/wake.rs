@@ -1,5 +1,7 @@
 //! 睡眠唤醒后的隧道自检：墙钟跳跃判定唤醒，探活与恢复见后续任务。
 
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
 use tauri::{AppHandle, Emitter, Manager};
@@ -90,6 +92,70 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
+/// 底层链路不通之后观望多久、多久探一次，以及探通后补刷前的收尾延迟。
+#[derive(Clone, Copy, Debug)]
+pub struct UnderlayWatch {
+    pub interval: Duration,
+    pub limit: Duration,
+    pub settle: Duration,
+}
+
+/// 生产取值：10 秒探一次、最久 5 分钟；探通后按连接边沿同一个收尾延迟再补刷。
+pub const UNDERLAY_WATCH: UnderlayWatch = UnderlayWatch {
+    interval: Duration::from_secs(10),
+    limit: Duration::from_secs(5 * 60),
+    settle: crate::autosync::SETTLE_BEFORE_RETRY,
+};
+
+/// 观察循环的三样注入件：守卫、探测、补刷。生产那三个在 `on_wake` 里装，测试装脚本。
+pub struct WatchHooks<'a> {
+    pub should_continue: Box<dyn Fn() -> bool + Send + Sync + 'a>,
+    pub probe: Box<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> + Send + Sync + 'a>,
+    pub retry: Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> + Send + Sync + 'a>,
+}
+
+/// 一次观察的结局。
+#[derive(Debug, PartialEq, Eq)]
+pub enum WatchOutcome {
+    /// 探通并已补刷一次。
+    Recovered,
+    /// 窗口到顶仍未通：交给 60 分钟那一轮。
+    TimedOut,
+    /// 进程在退出、或连接已经换了：本次观察作废。
+    Stale,
+}
+
+/// 底层不通之后接着测**同一条判据**（内核直连出口），探通就把失败的订阅补刷一次。
+///
+/// 判据一个字不改，改的只是观察的时间跨度：从「唤醒时测一次」变成「测到不通之后接着测」。
+/// 上限防的是「一直没网时无限重试」；`should_continue` 收「退出中」与「连接已换」两条守卫。
+pub async fn watch_underlay_recovery(hooks: WatchHooks<'_>, watch: UnderlayWatch) -> WatchOutcome {
+    let started = tokio::time::Instant::now();
+    loop {
+        if !(hooks.should_continue)() {
+            return WatchOutcome::Stale;
+        }
+        if started.elapsed() >= watch.limit {
+            log::info!(
+                "底层链路观察：{:?} 窗口已到，交给定时刷新",
+                watch.limit
+            );
+            return WatchOutcome::TimedOut;
+        }
+        tokio::time::sleep(watch.interval).await;
+        if !(hooks.should_continue)() {
+            return WatchOutcome::Stale;
+        }
+        if !(hooks.probe)().await {
+            continue;
+        }
+        tokio::time::sleep(watch.settle).await;
+        log::info!("底层链路恢复：补刷失败的订阅");
+        (hooks.retry)().await;
+        return WatchOutcome::Recovered;
+    }
+}
+
 async fn on_wake(app: &AppHandle, state: &AppState) {
     // 探活要几十秒；期间用户可能断开或换了配置，恢复动作必须只作用于
     // 「探活开始时那条连接」，否则会把用户新连上的那条拆掉。
@@ -107,7 +173,42 @@ async fn on_wake(app: &AppHandle, state: &AppState) {
         WakeHealth::Recovered { .. } => log::info!("唤醒探活：已自动切换节点"),
         // 底层链路没起来（刚唤醒时网卡还没就绪）：探不通的是整条路，不是节点。
         // 拆了隧道恢复不了网络，而且链路回来隧道自己就能接着用，所以不动它。
-        WakeHealth::UnderlayDown => log::info!("唤醒探活：底层链路未就绪，暂不处置"),
+        WakeHealth::UnderlayDown => {
+            log::info!("唤醒探活：底层链路未就绪，暂不处置");
+            // 但链路回来之后要把上次失败的订阅补刷一次，否则要等到 60 分钟那一轮。
+            // `UnderlayDown` 只在直连出口探不通时才会返回，所以这里按构造必有 tag。
+            let Some(tag) = underlay else {
+                return;
+            };
+            let any_failed = state
+                .store
+                .list()
+                .map(|profiles| crate::autosync::has_retryable_failed(&profiles))
+                .unwrap_or(false);
+            let connection = state.connection.clone();
+            let app_handle = app.clone();
+            watch_underlay_recovery(
+                WatchHooks {
+                    // 退出中、或用户已经换了／断开了连接（探活开始时那条不在了）：本次观察作废。
+                    should_continue: Box::new(|| {
+                        !state.shutdown_started.load(std::sync::atomic::Ordering::SeqCst)
+                            && same_connection(state, &config_id)
+                            && any_failed
+                    }),
+                    probe: Box::new(move || {
+                        let connection = connection.clone();
+                        let tag = tag.clone();
+                        Box::pin(async move { connection.probe_node_delay(&tag).await.is_ok() })
+                    }),
+                    retry: Box::new(move || {
+                        let app = app_handle.clone();
+                        Box::pin(async move { crate::autosync::retry_failed(&app).await })
+                    }),
+                },
+                UNDERLAY_WATCH,
+            )
+            .await;
+        }
         WakeHealth::KernelDown => {
             if !same_connection(state, &config_id) {
                 return;
@@ -167,6 +268,7 @@ fn report(app: &AppHandle, error: &AppError) {
 mod tests {
     use super::*;
     use crate::connection::ConnectionState;
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, SystemTime};
 
     fn base() -> SystemTime {
@@ -382,5 +484,119 @@ mod tests {
         state.store.set_active("p1").unwrap();
 
         assert!(underlay_tag(&state, "").is_none());
+    }
+
+    // ---- 底层链路恢复后的观察（specs/2026-12-21-retry-failed-on-underlay-recovery-design.md）----
+
+    /// 脚本化的注入件：探测结果按顺序发，同时数探测与补刷各被调了几次。
+    #[derive(Default)]
+    struct Script {
+        probes: std::sync::Mutex<Vec<bool>>,
+        probe_calls: std::sync::atomic::AtomicUsize,
+        retry_calls: std::sync::atomic::AtomicUsize,
+        guard: std::sync::atomic::AtomicBool,
+        lose_guard_after: Option<usize>,
+    }
+
+    impl Script {
+        fn new(probes: Vec<bool>) -> std::sync::Arc<Self> {
+            Self::with_guard(probes, None)
+        }
+
+        fn with_guard(probes: Vec<bool>, lose_guard_after: Option<usize>) -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                probes: std::sync::Mutex::new(probes),
+                guard: std::sync::atomic::AtomicBool::new(true),
+                lose_guard_after,
+                ..Self::default()
+            })
+        }
+
+        fn hooks(self: &std::sync::Arc<Self>) -> WatchHooks<'static> {
+            let for_probe = self.clone();
+            let for_guard = self.clone();
+            let for_retry = self.clone();
+            WatchHooks {
+                should_continue: Box::new(move || for_guard.guard.load(Ordering::SeqCst)),
+                probe: Box::new(move || {
+                    let call =
+                        for_probe.probe_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if for_probe.lose_guard_after == Some(call) {
+                        for_probe.guard.store(false, Ordering::SeqCst);
+                    }
+                    let next = for_probe.probes.lock().unwrap().remove(0);
+                    Box::pin(async move { next })
+                }),
+                retry: Box::new(move || {
+                    for_retry.retry_calls.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async {})
+                }),
+            }
+        }
+
+        fn probe_calls(&self) -> usize {
+            self.probe_calls.load(Ordering::SeqCst)
+        }
+
+        fn retry_calls(&self) -> usize {
+            self.retry_calls.load(Ordering::SeqCst)
+        }
+
+        fn stop(&self) {
+            self.guard.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn quick(interval_ms: u64, limit_ms: u64) -> UnderlayWatch {
+        UnderlayWatch {
+            interval: Duration::from_millis(interval_ms),
+            limit: Duration::from_millis(limit_ms),
+            settle: Duration::from_millis(1),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_is_retried_once_the_underlay_comes_back() {
+        let script = Script::new(vec![false, false, true]);
+        assert_eq!(
+            watch_underlay_recovery(script.hooks(), quick(5, 500)).await,
+            WatchOutcome::Recovered
+        );
+        assert_eq!(script.probe_calls(), 3);
+        assert_eq!(script.retry_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_underlay_watcher_does_not_start_when_nothing_failed() {
+        // 守卫为假＝不该开窗口（生产的守卫还包含「退出中」与「连接已换」两条）。
+        let script = Script::new(vec![true, true]);
+        script.stop();
+        assert_eq!(
+            watch_underlay_recovery(script.hooks(), quick(5, 500)).await,
+            WatchOutcome::Stale
+        );
+        assert_eq!(script.probe_calls(), 0);
+        assert_eq!(script.retry_calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_watcher_gives_up_after_its_window() {
+        let script = Script::new(vec![false; 200]);
+        assert_eq!(
+            watch_underlay_recovery(script.hooks(), quick(5, 30)).await,
+            WatchOutcome::TimedOut
+        );
+        assert!(script.probe_calls() >= 1);
+        assert_eq!(script.retry_calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_watcher_stops_when_the_connection_changes() {
+        let script = Script::with_guard(vec![false; 200], Some(2));
+        assert_eq!(
+            watch_underlay_recovery(script.hooks(), quick(5, 500)).await,
+            WatchOutcome::Stale
+        );
+        assert_eq!(script.retry_calls(), 0);
     }
 }
