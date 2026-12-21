@@ -3442,7 +3442,7 @@ body[data-resizing] {
   font-weight: 500;
 }
 
-/* 状态只出现一处：选中的卡是左侧竖条，`当前` 是纯文字。 */
+/* 状态只出现一处：选中的卡是左侧竖条，`使用中` 是纯文字。 */
 .provider-item__badge {
   padding: 0;
   border: 0;
@@ -3488,8 +3488,8 @@ body[data-resizing] {
   color: var(--ink-2);
 }
 
-/* 视觉 24px 高；::after 上扩 6px、下扩 5px、左右各 7px 到约 35px 高命中区，
-   相邻按钮 gap 16 仍留 2px，下方避开反馈条顶部，不改变卡片按钮行版式。 */
+/* 弱文字按钮视觉 24px 高、实心「使用这个服务」28px；::after 上扩 6px、下扩 5px、左右各 7px，
+   命中区约 35px / 39px；相邻按钮 gap 16 仍留 2px，下方避开反馈条顶部，不改变按钮行版式。 */
 .provider-item__btn::after {
   content: "";
   position: absolute;
@@ -3519,6 +3519,33 @@ body[data-resizing] {
 .provider-item__btn--danger:hover:not(:disabled) {
   background: transparent;
   color: var(--err-text);
+}
+
+/* 非当前卡片的「使用这个服务」：实心主按钮，与同排弱文字操作区分开。 */
+.provider-item__use {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.provider-item__use:not(:disabled):hover {
+  background: var(--btn-primary-hover);
+  color: var(--bg);
+  text-decoration: none;
+}
+
+.provider-item__use:disabled {
+  border-color: var(--line);
+  background: var(--bg-hover);
+  color: var(--ink-3);
+  opacity: 1;
+  text-decoration: none;
 }
 
 .provider-item__confirm {

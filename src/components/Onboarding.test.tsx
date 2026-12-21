@@ -292,7 +292,7 @@ describe("Onboarding 原生表单与输入法", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存并验证" }));
 
     const error = await screen.findByRole("alert");
-    expect(error.textContent).toBe("已保存，但没能设为当前 AI。请重试。");
+    expect(error.textContent).toBe("已保存，但没能启用这个 AI 服务。请重试。");
     expect(error.id).toBe("first-run-custom-error");
     expect(document.activeElement).toBe(error);
     const baseUrl = screen.getByLabelText("Base URL") as HTMLInputElement;

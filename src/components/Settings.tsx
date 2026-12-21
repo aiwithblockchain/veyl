@@ -1875,7 +1875,7 @@ export function Settings({
                             {!isActive ? (
                               <button
                                 type="button"
-                                className="btn btn--ghost provider-item__btn"
+                                className="btn btn--primary provider-item__btn provider-item__use"
                                 onClick={() => void activateProvider(provider)}
                                 disabled={!canActivate}
                                 title={canActivate ? undefined : t("settings.provider.editFirst")}

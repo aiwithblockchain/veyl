@@ -14,7 +14,7 @@
 
 ## 2. AI 分区
 
-- 复用 `llmProviderList/Save/Delete/Activate/Test`；列表标出当前与内置项。
+- 复用 `llmProviderList/Save/Delete/Activate/Test`；列表标出使用中与内置项。
 - 表单校验：名称可选、协议二选一、模型必填、Base URL http(s)、http 仅本机、非本机必须有 Key。
 - 保存后若无当前项则自动激活；删除非内置同时删 Key。
 - 细节归 `../ai-chat/design.md`「服务商管理」，设置只提供入口与文案。

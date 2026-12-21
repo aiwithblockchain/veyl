@@ -238,7 +238,7 @@ describe("设置 → 咨询 AI", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "设为当前" }));
+    fireEvent.click(await screen.findByRole("button", { name: "使用这个服务" }));
     await waitFor(() =>
       expect(bridge.llmProviderActivate).toHaveBeenCalledWith("openai"),
     );
@@ -264,7 +264,7 @@ describe("设置 → 咨询 AI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     const dialog = await screen.findByRole("dialog", { name: "设置" });
-    const activate = await within(dialog).findByRole("button", { name: "设为当前" });
+    const activate = await within(dialog).findByRole("button", { name: "使用这个服务" });
     expect((activate as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(activate);
@@ -295,7 +295,7 @@ describe("设置 → 咨询 AI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     const dialog = await screen.findByRole("dialog", { name: "设置" });
-    const activate = await within(dialog).findByRole("button", { name: "设为当前" });
+    const activate = await within(dialog).findByRole("button", { name: "使用这个服务" });
     const closeButton = within(dialog).getByRole("button", { name: "关闭设置" });
     closeButton.focus();
     expect(dialog.contains(document.activeElement)).toBe(true);

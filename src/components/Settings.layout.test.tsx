@@ -331,7 +331,7 @@ describe("设置三页的 DOM 结构", () => {
     expect(button?.textContent).toBe("重置网络");
   });
 
-  it("AI 卡：选中的卡只有一个 is-active，当前是纯文字、内置仍是灰 chip", async () => {
+  it("AI 卡：选中的卡只有一个 is-active，使用中是纯文字、内置仍是灰 chip", async () => {
     const { container } = renderSection(makeBridge(PROVIDERS), "ai");
     await screen.findByText("我的服务");
 
@@ -341,7 +341,7 @@ describe("设置三页的 DOM 结构", () => {
 
     const active = cards[0] as HTMLElement;
     const badge = active.querySelector(".provider-item__badge");
-    expect(badge?.textContent).toBe("当前");
+    expect(badge?.textContent).toBe("使用中");
     const tag = active.querySelector(".provider-item__tag");
     expect(tag?.textContent).toBe("内置");
 

@@ -313,7 +313,7 @@ describe("AI 服务 tab", () => {
     renderSettings(makeBridge(), { section: "ai" });
     expect(
       await screen.findByText(
-        "切换当前使用的服务会开始一个新会话，之前对话的上下文不会带过去。",
+        "换用另一个服务会开始一个新会话，之前对话的上下文不会带过去。",
       ),
     ).toBeTruthy();
   });
@@ -492,10 +492,52 @@ describe("AI 服务反馈播报", () => {
         throw { code: "INTERNAL" };
       });
     renderSettings(errBridge, { section: "ai" });
-    fireEvent.click(await screen.findByRole("button", { name: "设为当前" }));
+    fireEvent.click(await screen.findByRole("button", { name: "使用这个服务" }));
 
     const failed = await screen.findByText("操作失败，请重试");
     expect(failed.getAttribute("role")).toBe("alert");
+  });
+
+  it("没有 active 服务时保存第一个服务，提示已保存并开始使用", async () => {
+    const bridge = makeBridge({ providers: [], activeProviderId: null });
+    (bridge as unknown as { llmProviderSave: unknown }).llmProviderSave = vi.fn(
+      async () => provider({ providerId: "openai", name: "OpenAI" }),
+    );
+    renderSettings(bridge, { section: "ai" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "添加 AI 服务" }));
+    fireEvent.click(screen.getByRole("button", { name: "OpenAI" }));
+    fireEvent.change(screen.getByLabelText("API Key"), {
+      target: { value: "sk-test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    const saved = await screen.findByText("已保存，并开始使用。");
+    expect(saved.getAttribute("role")).toBe("status");
+  });
+
+  it("删除正在使用的服务时提示现在没有使用中的服务", async () => {
+    const active = provider({
+      providerId: "custom",
+      name: "我的服务",
+      isActive: true,
+      isBuiltin: false,
+    });
+    const bridge = makeBridge({
+      providers: [active],
+      activeProviderId: "custom",
+    });
+    (bridge as unknown as { llmProviderDelete: unknown }).llmProviderDelete =
+      vi.fn(async () => {});
+    renderSettings(bridge, { section: "ai" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    const notice = await screen.findByText(
+      "已删除，同时清除了它的 Key。现在没有使用中的服务，请选择一个。",
+    );
+    expect(notice.getAttribute("role")).toBe("status");
   });
 });
 
@@ -568,10 +610,15 @@ describe("AI 服务变更通知", () => {
     const onProvidersChanged = vi.fn();
     renderSettings(bridge, { section: "ai", onProvidersChanged });
 
-    fireEvent.click(await screen.findByRole("button", { name: "设为当前" }));
+    const useButton = await screen.findByRole("button", {
+      name: "使用这个服务",
+    });
+    expect(useButton.className).toContain("btn--primary");
+    expect(useButton.className).toContain("provider-item__use");
+    fireEvent.click(useButton);
 
     expect(llmProviderActivate).toHaveBeenCalledWith("custom");
-    const notice = await screen.findByText("已切换到「我的服务」。");
+    const notice = await screen.findByText("已开始使用「我的服务」。");
     expect(notice.getAttribute("role")).toBe("status");
     await waitFor(() => expect(onProvidersChanged).toHaveBeenCalledTimes(1));
   });
@@ -596,7 +643,7 @@ describe("AI 服务变更通知", () => {
     const onProvidersChanged = vi.fn();
     renderSettings(bridge, { section: "ai", onProvidersChanged });
 
-    fireEvent.click(await screen.findByRole("button", { name: "设为当前" }));
+    fireEvent.click(await screen.findByRole("button", { name: "使用这个服务" }));
 
     const failed = await screen.findByText("操作失败，请重试");
     expect(failed.getAttribute("role")).toBe("alert");

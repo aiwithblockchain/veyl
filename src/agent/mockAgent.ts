@@ -3891,7 +3891,7 @@ export class MockAgentBridge implements AgentBridge {
     if (target.isBuiltin) this.keyMasked = null;
 
     if (this.llmActiveId === providerId) {
-      // 不静默切到另一个端点；由用户再点「设为当前」。
+      // 不静默切到另一个端点；由用户再点「使用这个服务」。
       this.llmActiveId = null;
       this.llmProviders = this.llmProviders.map((provider) => ({
         ...provider,
