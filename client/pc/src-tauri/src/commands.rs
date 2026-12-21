@@ -807,7 +807,8 @@ fn emit_profiles<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState) {
     let _ = app.emit(EVENT_PROFILES_CHANGED, ProfilesChanged { active_id });
 }
 
-fn emit_sync(app: &AppHandle, profile: &Profile) {
+/// 与 `emit_profiles` 同一条理由：泛型 runtime 只为测试，让 mock app 上的命令也能广播。
+fn emit_sync<R: tauri::Runtime>(app: &AppHandle<R>, profile: &Profile) {
     let _ = app.emit(EVENT_SYNC_CHANGED, profile.clone());
 }
 
@@ -892,8 +893,8 @@ pub fn profile_find_duplicate_url(
 }
 
 #[tauri::command]
-pub async fn profile_refresh(
-    app: AppHandle,
+pub async fn profile_refresh<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<Profile> {
@@ -904,11 +905,33 @@ pub async fn profile_refresh(
             return Err(error);
         }
     };
-    log::info!(
-        "刷新订阅 profile={} nodes={}",
-        profile.id,
-        profile.node_count
-    );
+    // 拉取 / 装配失败走的是「返回 Ok 但 sync_state 不是 ok」这条软路径：以前只打一行
+    // INFO「刷新订阅 profile=… nodes=…」，原因（sync_error）一个字都不落盘，事后只能看到
+    // 「刷新过」、看不到为什么没换成新节点。所以按状态分叉，失败那两条带上原因。
+    match profile.sync_state {
+        SyncState::Ok => log::info!(
+            "刷新订阅 profile={} state=ok nodes={}",
+            profile.id,
+            profile.node_count
+        ),
+        SyncState::Never => log::info!(
+            "刷新订阅 profile={} state=never nodes={}",
+            profile.id,
+            profile.node_count
+        ),
+        SyncState::Failed => log::warn!(
+            "刷新订阅 profile={} state=failed nodes={} error={}",
+            profile.id,
+            profile.node_count,
+            profile.sync_error.as_deref().unwrap_or("(未记录)")
+        ),
+        SyncState::Unauthorized => log::warn!(
+            "刷新订阅 profile={} state=unauthorized nodes={} error={}",
+            profile.id,
+            profile.node_count,
+            profile.sync_error.as_deref().unwrap_or("(未记录)")
+        ),
+    }
     emit_sync(&app, &profile);
     Ok(profile)
 }
@@ -1795,6 +1818,131 @@ mod tests {
         assert_eq!(after.sync_state, SyncState::Failed);
         assert_eq!(after.node_count, 1);
         assert!(state.store.read_raw(&profile.id).unwrap().is_some());
+    }
+
+    // ---- 日志捕获：只给要断言日志的测试用，全进程只装一次 ----
+
+    fn capture_logs() -> &'static std::sync::Mutex<Vec<String>> {
+        use std::sync::{Mutex, Once, OnceLock};
+
+        struct Capture(&'static Mutex<Vec<String>>);
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {}", record.level(), record.args()));
+            }
+            fn flush(&self) {}
+        }
+
+        static LINES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+        static INSTALL: Once = Once::new();
+        let lines = LINES.get_or_init(|| Mutex::new(Vec::new()));
+        INSTALL.call_once(|| {
+            if log::set_boxed_logger(Box::new(Capture(lines))).is_ok() {
+                log::set_max_level(log::LevelFilter::Trace);
+            }
+        });
+        lines
+    }
+
+    /// 取这次刷新打的那一行：按 profile 标识过滤，免得掺进别的测试或导入那次的日志
+    /// （捕获器装在导入之后，所以只会收到刷新这一行）。
+    fn refresh_log_line(lines: &[String], id: &str) -> String {
+        lines
+            .iter()
+            .find(|line| line.contains(id) && line.contains("刷新订阅"))
+            .cloned()
+            .unwrap_or_else(|| panic!("刷新那行日志没打出来，抓到的是：{lines:?}"))
+    }
+
+    /// 软失败（拉取 / 装配失败、令牌失效）走的是「返回 Ok 但 sync_state 不是 ok」这条路径：
+    /// 日志里只有一行 INFO「刷新订阅 profile=… nodes=…」的话，原因一个字都不落盘 ——
+    /// 2026-12-18 真机上那 20 分钟没刷新成功，事后从日志里查不出为什么。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_soft_failed_refresh_puts_the_reason_in_the_log() {
+        use tauri::Manager;
+
+        let body = sample_config().to_string();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let addr = serve(move |_| {
+            let count = hits_clone.fetch_add(1, Ordering::SeqCst);
+            if count == 0 {
+                ok_json(&body)
+            } else {
+                status("503 Service Unavailable")
+            }
+        });
+
+        let data = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(AppState::for_tests(data.path().to_path_buf()));
+        let profile = {
+            let state = app.state::<AppState>();
+            import_url(&state, &url_for(addr)).await.unwrap()
+        };
+
+        // 装在导入之后：只收这次刷新打的那行，不会被导入的日志掺进来。
+        let captured = capture_logs();
+        let refreshed = profile_refresh(
+            app.handle().clone(),
+            app.state::<AppState>(),
+            profile.id.clone(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(refreshed.sync_state, SyncState::Failed);
+        let lines = captured.lock().unwrap().clone();
+        let line = refresh_log_line(&lines, &profile.id);
+        assert!(line.starts_with("WARN"), "失败那行该是 warn：{line}");
+        assert!(line.contains("state=failed"), "日志没带状态：{line}");
+        assert!(line.contains("HTTP 503"), "日志没带失败原因：{line}");
+    }
+
+    /// 反例：成功那次别被刷成噪声——仍是 INFO，带 ok 状态，不带失败原因。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_successful_refresh_does_not_log_a_warning() {
+        use tauri::Manager;
+
+        let body = sample_config().to_string();
+        let addr = serve(move |_| ok_json(&body));
+
+        let data = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(AppState::for_tests(data.path().to_path_buf()));
+        let profile = {
+            let state = app.state::<AppState>();
+            import_url(&state, &url_for(addr)).await.unwrap()
+        };
+
+        let captured = capture_logs();
+        let refreshed = profile_refresh(
+            app.handle().clone(),
+            app.state::<AppState>(),
+            profile.id.clone(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(refreshed.sync_state, SyncState::Ok);
+        let lines = captured.lock().unwrap().clone();
+        let line = refresh_log_line(&lines, &profile.id);
+        assert!(line.starts_with("INFO"), "成功那次不该走 warn：{line}");
+        assert!(line.contains("state=ok"), "日志没带状态：{line}");
+        let warned: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains(&profile.id) && line.starts_with("WARN"))
+            .collect();
+        assert!(
+            warned.is_empty(),
+            "成功路径给这条配置刷出了 warn：{warned:?}"
+        );
     }
 
     /// 换链接：节点换新，名称 / 接管方式 / 流量范围 / 创建时间都留在原地。
