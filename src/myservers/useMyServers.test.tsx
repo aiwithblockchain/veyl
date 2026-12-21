@@ -1898,6 +1898,47 @@ describe("读账户失败与 account-cleared 事件的清理边界", () => {
     expect(bridge.myServersForgetOwned).not.toHaveBeenCalled();
   });
 
+  it("冷启动读账户就失败：列表没发请求，不把「未知」当成「一台也没有」", async () => {
+    const list = { current: [] as MyServer[] };
+    const bridge = makeBridge(list);
+    // 断网冷启动：控制面不可达，Host 把「登录态读不到」当错误返回，而不是「未登录」。
+    vi.mocked(bridge.myServerAccount).mockRejectedValue({
+      code: "UPSTREAM_ERROR",
+      message: "控制面不可达",
+      retryable: true,
+      details: { reason: "network" },
+    });
+    const view = renderHook(() =>
+      useMyServers(bridge, { active: true, rootSignal: 0 }),
+    );
+    await waitFor(() => expect(view.result.current.accountError).toBe(true));
+    // 账户读不到 ≠ 未登录 ≠ 一台服务器也没有：列表压根没发请求，这一段仍是未知。
+    expect(bridge.myServerList).not.toHaveBeenCalled();
+    expect(view.result.current.serverListPending).toBe(true);
+  });
+
+  it("设备身份也读不到：列表没发请求，同样留在未知", async () => {
+    const list = { current: [] as MyServer[] };
+    const bridge = makeBridge(list);
+    vi.mocked(bridge.myServerAccount).mockRejectedValue({
+      code: "UPSTREAM_ERROR",
+      message: "控制面不可达",
+      retryable: true,
+      details: { reason: "network" },
+    });
+    vi.mocked(bridge.myServerIdentity).mockRejectedValue({
+      code: "INTERNAL",
+      message: "读身份失败",
+      retryable: false,
+    });
+    const view = renderHook(() =>
+      useMyServers(bridge, { active: true, rootSignal: 0 }),
+    );
+    await waitFor(() => expect(view.result.current.identityMissing).toBe(true));
+    expect(bridge.myServerList).not.toHaveBeenCalled();
+    expect(view.result.current.serverListPending).toBe(true);
+  });
+
   it("收到 my-server-account-cleared 事件时清一次", async () => {
     const list = { current: [] as MyServer[] };
     const bridge = makeBridge(list);

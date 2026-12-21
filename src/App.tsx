@@ -3653,7 +3653,10 @@ export default function App() {
               : null;
           }}
           serverLookupPending={myServers.serverListPending}
-          serverLookupFailed={myServers.error !== null}
+          // 账户读不到时列表压根没发请求，也是「读不到」而不是「还在读」。
+          serverLookupFailed={
+            myServers.error !== null || myServers.accountError
+          }
           onReconnectAndTest={handleReconnectAndTest}
           staleConfigNode={staleConfigNode !== null}
           onStaleConfigRetry={() => setStaleConfigNode(null)}

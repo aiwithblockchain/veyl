@@ -222,6 +222,9 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
   /** 账户命令回过一次之后，未登录就不能再发列表请求。 */
   const accountLoadedRef = useRef(accountLoaded);
   accountLoadedRef.current = accountLoaded;
+  /** 回调里判断「账户读不到」不依赖闭包里的 accountError：它决定这次算不算「登录态未知」。 */
+  const accountErrorRef = useRef(accountError);
+  accountErrorRef.current = accountError;
   /** 账户重读后比较用：回调里拿不到最新的 account state。 */
   const accountIdRef = useRef<string | null>(null);
   accountIdRef.current = account?.account_id ?? null;
@@ -231,6 +234,12 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
   const forgetOwnedSentRef = useRef(false);
   /** 目录请求序号：只采信最新一次的结果，迟到的响应不能翻转已到手的目录。 */
   const catalogSeqRef = useRef(0);
+
+  /** 账户读取失败标记：同步进 ref，回调里判断「登录态是否未知」等不到下一次渲染。 */
+  const markAccountError = useCallback((value: boolean) => {
+    accountErrorRef.current = value;
+    setAccountError(value);
+  }, []);
 
   /** 账户变了：余额、门禁时间、在途标记都属于上一个账户，整份清掉。 */
   const resetWallet = useCallback(() => {
@@ -270,12 +279,12 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     setDetail(null);
     setError(null);
     // 登出是新的起点：上一次断网留下的错误标记不能带到登录引导上。
-    setAccountError(false);
+    markAccountError(false);
     setCatalogError(false);
     setLoading(false);
     setServerListPending(false);
     forgetOwnedOnce();
-  }, [resetWallet, forgetOwnedOnce]);
+  }, [resetWallet, forgetOwnedOnce, markAccountError]);
 
   // 初始加载就是未登录、或账户被切走：也清一次上一会话的残留。
   // 重新登录后重置标记，下一次未登录再清。
@@ -438,7 +447,12 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     // 登录后的首次加载由账户 effect 自己调 refresh，不依赖这里放行。
     if (!accountLoadedRef.current || !loggedInRef.current) {
       setLoading(false);
-      setServerListPending(false);
+      // 只有确实读到过「未登录」才算「一台也没有」。账户还没读回、或这次读失败时
+      // 登录态是未知，列表压根没发请求，「有没有自有服务器」同样是未知——清掉这个标记
+      // 就等于把未知当成没有，界面会拿它反着引导（试用到期卡、去建一台）。
+      if (accountLoadedRef.current && !accountErrorRef.current) {
+        setServerListPending(false);
+      }
       return false;
     }
     try {
@@ -510,7 +524,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     const source = (bridge as AccountCapable).myServerAccount;
     if (!source) return;
     setAccountLoaded(false);
-    setAccountError(false);
+    markAccountError(false);
     void readCatalog();
     try {
       const info = await source.call(bridge);
@@ -546,9 +560,9 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     } catch {
       accountLoadedRef.current = true;
       setAccountLoaded(true);
-      setAccountError(true);
+      markAccountError(true);
     }
-  }, [bridge, readCatalog, refresh, refreshWallet, resetWallet]);
+  }, [bridge, readCatalog, refresh, refreshWallet, resetWallet, markAccountError]);
 
   /** 进入服务器页的静默重读：不落骨架，只更新登录态与可达性。 */
   const recheckAccount = useCallback(async () => {
@@ -569,7 +583,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
       accountLoadedRef.current = true;
       setAccountLoaded(true);
       setAccount(info);
-      setAccountError(false);
+      markAccountError(false);
       if (signedIn) {
         setIdentityMissing(false);
         setIdentityPresent(true);
@@ -592,11 +606,11 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     } catch {
       accountLoadedRef.current = true;
       setAccountLoaded(true);
-      setAccountError(true);
+      markAccountError(true);
     } finally {
       recheckInFlightRef.current = false;
     }
-  }, [bridge, readCatalog, refresh, refreshWallet, resetWallet]);
+  }, [bridge, readCatalog, refresh, refreshWallet, resetWallet, markAccountError]);
 
   /** 列表失败后的手动重试；成功就地恢复列表，不跳页。 */
   const retry = useCallback(async () => {
@@ -640,7 +654,8 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
           setIdentityMissing(true);
           setIdentityPresent(false);
           setLoading(false);
-          setServerListPending(false);
+          // 身份读不到同样不确定有没有服务器：这里刻意不清 serverListPending，
+          // 否则界面会拿「没有」去反着引导（试用到期卡、去建一台）。
         });
     };
 
@@ -679,7 +694,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
         if (!alive) return;
         accountLoadedRef.current = true;
         setAccountLoaded(true);
-        setAccountError(true);
+        markAccountError(true);
         fallbackToIdentity();
       });
 
@@ -985,7 +1000,7 @@ export function useMyServers(bridge: AgentBridge, { active, rootSignal }: Option
     accountLoadedRef.current = true;
     setAccountLoaded(true);
     // 登录已经成功：断网时留下的错误标记到此为止。
-    setAccountError(false);
+    markAccountError(false);
     setCatalogError(false);
     setIdentityLostState(false);
     setIdentityMissing(!signedIn);

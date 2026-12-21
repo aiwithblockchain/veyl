@@ -431,6 +431,39 @@ describe("试用到期：舞台常驻", () => {
     ).toBeTruthy();
     expect(screen.queryByText("试用已到期")).toBeNull();
   }, 15_000);
+
+  it("冷启动断网：账户读不到时不说「一台也没有」，不出到期卡", async () => {
+    vi.spyOn(bridge, "trialStatus").mockResolvedValue({
+      state: "expired",
+      started_at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+      expires_at: new Date(Date.now() - 86_400_000).toISOString(),
+      remaining_ms: 0,
+      seed_node_count: 0,
+    });
+    vi.spyOn(bridge, "configList").mockResolvedValue({
+      configs: [],
+      active_config_id: null,
+    });
+    // 断网冷启动：控制面不可达，Host 把「登录态读不到」当错误返回而不是「未登录」，
+    // 于是列表压根没发请求——这一拍「有没有自有服务器」同样是未知。
+    vi.spyOn(bridge, "myServerAccount").mockRejectedValue({
+      code: "UPSTREAM_ERROR",
+      message: "控制面不可达",
+      retryable: true,
+      details: { reason: "network" },
+    });
+    const listSpy = vi.spyOn(bridge, "myServerList");
+
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".app")).not.toBeNull());
+
+    expect(screen.queryByText("试用已到期")).toBeNull();
+    // 账户都读不到，就不是「还在读」：这一栏说清读不到，而不是一直转「正在读取」。
+    expect(
+      await screen.findByText("服务器列表暂时读不到，稍后再试。"),
+    ).toBeTruthy();
+    expect(listSpy).not.toHaveBeenCalled();
+  }, 15_000);
 });
 
 describe("首启自动准备试用节点", () => {

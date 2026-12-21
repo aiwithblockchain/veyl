@@ -950,6 +950,7 @@ export function ConnectionStage({
    * 「我的服务器」列表还没读回来（首屏、刚登录 / 换账号，或这次读失败）：这时「有没有自有服务器」
    * 是未知，不是「没有」。列表要等控制面（实测约 1.2 秒），压在它上面的引导（到期卡、新建节点入口）
    * 必须等它读回来再判定，否则会先闪一张与事实相反的卡；这段窗口由 ownedLookupNote 说明。
+   * 账户读不到（断网冷启动时 Host 会把「登录态读不到」当错误返回）同属这一类：列表压根没发请求。
    */
   const ownedServersUnknown =
     (serverLookupPending || serverLookupFailed) && !hasOwnServers;
