@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 #
 # 用法：
-#   bash client/pc/scripts/release-dmg.sh                  完整流程（DMG + 两个架构的自动更新包，签名 + 公证）
+#   bash client/pc/scripts/release-dmg.sh                  完整流程（DMG + 两个架构的自动更新包，签名 + 公证 + Gatekeeper 校验）
 #   bash client/pc/scripts/release-dmg.sh --skip-notarize  只签名，不公证（DMG 与更新包都不公证）
 #   bash client/pc/scripts/release-dmg.sh --skip-updater   只出 DMG（本地快速验证，不读更新包私钥）
 #   bash client/pc/scripts/release-dmg.sh --current-arch   只出本机架构（DMG 与更新包都只出本机架构）
 #   bash client/pc/scripts/release-dmg.sh --help
+#
+# 只有不带任何跳过参数的默认完整流程，在公证且 Gatekeeper 校验全部通过后，
+# 才会在末尾打印「上传到 GitHub release」命令（供人工执行）。
+# 传了 --skip-notarize / --skip-updater / --current-arch 任意一个即为本地验证模式：
+# 不打印任何上传命令，产物禁止上传或分发。
 #
 # 产物：
 #   client/pc/build/packages/veyl-cli-<version>.dmg
@@ -26,8 +31,8 @@
 # 更新包签名顺序是硬规则：.app 签名 + 公证 + staple 之后才 tar -czf，再对最终
 # tar.gz 跑 signer sign——.sig 必须对应发布的字节。
 #
-# 本机没有 Developer ID 证书时自动退回 ad-hoc 并跳过公证：
-# DMG 只能本机运行；更新包（tar.gz + .sig）也只能本机验证，不能分发。
+# 本机没有 Developer ID 证书时必须显式传 --skip-notarize，不会静默降级：
+# 这类产物未公证，只能本机验证，禁止上传或分发。
 #
 # 前置：macOS、node/npm、cargo、Xcode Command Line Tools；
 #       universal 需要 `rustup target add x86_64-apple-darwin`；
@@ -37,6 +42,8 @@ set -euo pipefail
 
 # 默认 4 个 cargo 并行任务（约等于性能核数），可用同名环境变量覆盖。
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+# 默认工具链 1.97.1 编坏 proc-macro，正式包固定 1.100.1；显式设置时保留。
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.100.1}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
@@ -324,6 +331,20 @@ staple_with_retry() {
   done
 }
 
+# 公证 + staple 之后的 Gatekeeper 校验：任何一项失败都立刻 die，不输出上传提示。
+verify_app_gatekeeper() {
+  local app="$1"
+  xcrun stapler validate "$app" || die "App staple 校验失败：$app"
+  spctl -a -vv --type exec "$app" || die "Gatekeeper 校验未通过（App）：$app"
+}
+
+verify_dmg_gatekeeper() {
+  local dmg="$1"
+  xcrun stapler validate "$dmg" || die "DMG staple 校验失败：$dmg"
+  spctl -a -t open --context context:primary-signature -v "$dmg" \
+    || die "Gatekeeper 校验未通过（DMG）：$dmg"
+}
+
 # 公证 .app 并 staple。notarytool 只接受 zip / dmg / pkg，不接受 .app 目录；
 # 只在未被 --skip-notarize 跳过时调用。
 notarize_app_bundle() {
@@ -334,6 +355,7 @@ notarize_app_bundle() {
   xcrun notarytool submit "$app_zip" --keychain-profile "$VEYL_CLI_NOTARY_PROFILE" --wait
   rm -f "$app_zip"
   staple_with_retry "$app"
+  verify_app_gatekeeper "$app"
 }
 
 printf '\n[1/6] 构建前端与 .app\n'
@@ -354,26 +376,143 @@ fi
 printf '\n[4/6] 制作 DMG\n'
 STAGE="$BUILD_DIR/dmg-stage"
 DMG="$PACKAGES_DIR/$PRODUCT-$VERSION.dmg"
-cleanup_stage() {
-  rm -rf "$STAGE" 2>/dev/null || true
+RW_DMG="$BUILD_DIR/veyl-cli-rw.dmg"
+VOL_NAME="$PRODUCT $VERSION"
+BG_SRC="$ROOT/scripts/assets/dmg-background.png"
+BG_SRC_2X="$ROOT/scripts/assets/dmg-background@2x.png"
+FINDER_SCRIPT="$BUILD_DIR/dmg-finder.applescript"
+MOUNT_POINT=""
+ATTACHED=0
+# 流程与主客户端 scripts/packaging/build-dmg.sh 的 [7/9] 对齐：staging 带 .background/
+# → UDRW 临时镜像 → 挂载后用 Finder 设布局/背景 → 卸载 → 转 UDZO。
+# 清理会顶掉 build-lock.sh 挂的 EXIT 清理，所以要把还锁与清私钥（cleanup_all）接上。
+cleanup_dmg_build() {
+  local status=$?
+  if [ "$ATTACHED" -eq 1 ] && [ -n "$MOUNT_POINT" ]; then
+    sync || true
+    local i
+    for i in 1 2 3 4 5; do
+      hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 && break
+      sleep 1
+    done
+    if mount | grep -qF "on $MOUNT_POINT "; then
+      printf '警告：临时 DMG 仍挂载在 %s，请手动执行 hdiutil detach\n' "$MOUNT_POINT" >&2
+    fi
+    ATTACHED=0
+  fi
+  rm -f "$RW_DMG" "$FINDER_SCRIPT"
+  rm -rf "$STAGE"
+  # 失败/中断时别把 convert 写到一半的半成品留在 packages。
+  rm -f "$DMG"
+  cleanup_all
+  return "$status"
 }
-# 这里会顶掉 build-lock.sh 挂的 EXIT 清理，所以要把还锁与清私钥也接上。
-trap 'cleanup_stage; cleanup_all' EXIT
+trap cleanup_dmg_build EXIT
+trap 'exit 130' INT TERM
+
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 ditto "$APP_PATH" "$STAGE/$PRODUCT.app"
 ln -s /Applications "$STAGE/Applications"
-rm -f "$DMG"
-# macOS 26/27 把 hdiutil create 标成弃用，改用 diskutil image create from；
-# 旧系统没有这个子命令。按能力探测而不是版本号：macOS 13/14 自动回退 hdiutil。
-if diskutil image create from --help >/dev/null 2>&1; then
-  diskutil image create from --format UDZO --volumeName "$PRODUCT $VERSION" "$STAGE" "$DMG" >/dev/null
+HAS_BG=0
+if [ -f "$BG_SRC" ]; then
+  mkdir -p "$STAGE/.background"
+  cp "$BG_SRC" "$STAGE/.background/background.png"
+  if [ -f "$BG_SRC_2X" ]; then
+    cp "$BG_SRC_2X" "$STAGE/.background/background@2x.png"
+  fi
+  HAS_BG=1
 else
-  hdiutil create -volname "$PRODUCT $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+  printf '警告：找不到 DMG 背景图 %s，将产出无背景引导的 DMG\n' "$BG_SRC" >&2
 fi
-cleanup_stage
-# 后面还要签 DMG（会写文件），锁留到收尾再放；这里只把 staging 的清理摘掉。
+
+rm -f "$DMG" "$RW_DMG"
+hdiutil create -volname "$VOL_NAME" -srcfolder "$STAGE" -ov -format UDRW "$RW_DMG" >/dev/null
+rm -rf "$STAGE"
+
+ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG")"
+MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUT" | awk -F'\t' '$NF ~ /^\/Volumes\// {print $NF}' | tail -n 1)"
+if [ -z "$MOUNT_POINT" ] || [ ! -d "$MOUNT_POINT" ]; then
+  die "无法挂载临时 DMG：$RW_DMG"
+fi
+ATTACHED=1
+VOL_MOUNTED="$(basename "$MOUNT_POINT")"
+
+# Finder 窗口：bounds 含约 28pt 标题栏，660×448 → 内容区 660×420；背景图 1x 就是 660×420
+# （@2x 只给 Retina 清晰度），Finder 不缩放、按 1px=1pt 渲染。
+# 图标坐标是内容区坐标（实测 position 即图标中心）：veyl-cli (170,178) → Applications (490,178)，
+# 与背景图箭头（x 258–398pt，y 178pt）配合；图标上移给标签与主标题留约 24pt 呼吸。背景图在隐藏目录 .background 下。
+if [ "$HAS_BG" -eq 1 ]; then
+  BG_MOUNT_PATH="$MOUNT_POINT/.background/background.png"
+else
+  BG_MOUNT_PATH="-"
+fi
+# 首次控制 Finder 会弹 TCC 授权框并卡住；macOS 没有 timeout 命令，后台跑 + 轮询 + kill。
+FINDER_TIMEOUT=18
+cat > "$FINDER_SCRIPT" <<'APPLESCRIPT'
+on run argv
+  set volName to item 1 of argv
+  set appName to item 2 of argv
+  set bgPath to item 3 of argv
+  tell application "Finder"
+    tell disk volName
+      open
+      tell container window
+        set current view to icon view
+        set toolbar visible to false
+        set statusbar visible to false
+        set bounds to {200, 120, 860, 568}
+      end tell
+      set vo to icon view options of container window
+      set arrangement of vo to not arranged
+      set icon size of vo to 128
+      if bgPath is not "-" then
+        set background picture of vo to (POSIX file bgPath as alias)
+      end if
+      set position of item appName of container window to {170, 178}
+      set position of item "Applications" of container window to {490, 178}
+      update without registering applications
+      delay 1
+      close
+    end tell
+  end tell
+end run
+APPLESCRIPT
+osascript "$FINDER_SCRIPT" "$VOL_MOUNTED" "$PRODUCT.app" "$BG_MOUNT_PATH" &
+FINDER_PID=$!
+FINDER_WAITED=0
+FINDER_RC=0
+while kill -0 "$FINDER_PID" 2>/dev/null; do
+  if [ "$FINDER_WAITED" -ge "$FINDER_TIMEOUT" ]; then
+    kill "$FINDER_PID" 2>/dev/null || true
+    sleep 1
+    kill -9 "$FINDER_PID" 2>/dev/null || true
+    wait "$FINDER_PID" 2>/dev/null || true
+    FINDER_RC=124
+    printf '警告：Finder 布局脚本超时（%ss，可能卡在「控制 Finder」授权框），DMG 将不带窗口布局与背景图\n' "$FINDER_TIMEOUT" >&2
+    break
+  fi
+  sleep 1
+  FINDER_WAITED=$((FINDER_WAITED + 1))
+done
+if [ "$FINDER_RC" -eq 0 ] && ! wait "$FINDER_PID" 2>/dev/null; then
+  FINDER_RC=1
+  printf '警告：Finder 布局脚本失败（可能没有自动化权限），DMG 将不带窗口布局与背景图\n' >&2
+fi
+rm -f "$FINDER_SCRIPT"
+
+sync
+for i in 1 2 3 4 5; do
+  hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 && { ATTACHED=0; break; }
+  sleep 1
+done
+[ "$ATTACHED" -eq 0 ] || die "无法卸载临时 DMG：$MOUNT_POINT"
+
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
+rm -f "$RW_DMG"
+# 后面还要签 DMG（会写文件），锁留到收尾再放；这里只把 DMG 临时件的清理摘掉。
 trap cleanup_all EXIT
+trap - INT TERM
 printf '  %s\n' "$DMG"
 
 printf '\n[5/6] 签名 DMG\n'
@@ -462,7 +601,7 @@ if [ "$SKIP_NOTARIZE" -eq 0 ]; then
   printf '\n[6/6] 公证 DMG 并 staple\n'
   xcrun notarytool submit "$DMG" --keychain-profile "$VEYL_CLI_NOTARY_PROFILE" --wait
   staple_with_retry "$DMG"
-  spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG" || true
+  verify_dmg_gatekeeper "$DMG"
 else
   printf '\n[6/6] 跳过 DMG 公证\n'
 fi
@@ -489,16 +628,24 @@ else
   printf '  --skip-updater：未生成自动更新包\n'
 fi
 
-printf '\n发布资产（%d 个）：\n' "${#ASSETS[@]}"
-for asset in "${ASSETS[@]}"; do
-  printf '  %s\n' "$asset"
-done
-printf '\n上传到 GitHub release（tag veyl-cli-v%s）：\n' "$VERSION"
-printf '  gh release upload veyl-cli-v%s' "$VERSION"
-for asset in "${ASSETS[@]}"; do
-  printf ' "%s"' "$asset"
-done
-printf '\n'
-if [ "$SKIP_UPDATER" -eq 0 ]; then
+# 只有默认完整流程（未传任何跳过参数）且公证 + Gatekeeper 校验全部通过才给上传指令。
+FORMAL_RELEASE=0
+if [ "$SKIP_NOTARIZE" -eq 0 ] && [ "$SKIP_UPDATER" -eq 0 ] && [ "$CURRENT_ARCH" -eq 0 ]; then
+  FORMAL_RELEASE=1
+fi
+
+if [ "$FORMAL_RELEASE" -eq 1 ]; then
+  printf '\n发布资产（%d 个）：\n' "${#ASSETS[@]}"
+  for asset in "${ASSETS[@]}"; do
+    printf '  %s\n' "$asset"
+  done
+  printf '\n上传到 GitHub release（tag veyl-cli-v%s）：\n' "$VERSION"
+  printf '  gh release upload veyl-cli-v%s' "$VERSION"
+  for asset in "${ASSETS[@]}"; do
+    printf ' "%s"' "$asset"
+  done
+  printf '\n'
   printf '\n上传后在发布机重跑 release-publish.ps1 -ManifestOnly，把 darwin 条目折入更新清单。\n'
+else
+  printf '\n本地验证产物（未公证 / 非完整架构），禁止上传或分发。\n'
 fi

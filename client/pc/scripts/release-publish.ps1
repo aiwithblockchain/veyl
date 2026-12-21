@@ -301,7 +301,7 @@ if ($SiteOnly) {
     Write-Host ""
     Write-Host "发布后要做："
     Write-Host "  git add cloudflare/edge/public/updates/veyl-cli/latest.json cloudflare/edge/public/index.html cloudflare/edge/public/en/index.html"
-    Write-Host "  git commit -m `"feat(site): veyl-cli Windows $version 更新清单与下载入口`""
+    Write-Host "  git commit -m `"feat(site): veyl-cli $version 更新清单与下载入口`""
     Write-Host "  git push origin main"
     Write-Host "  cd cloudflare/edge && npm run deploy"
     exit 0
@@ -481,7 +481,7 @@ if ($Publish) {
     Write-Host ""
     Write-Host "完成。发布后要做："
     Write-Host "  git add cloudflare/edge/public/updates/veyl-cli/latest.json cloudflare/edge/public/index.html cloudflare/edge/public/en/index.html"
-    Write-Host "  git commit -m `"feat(site): veyl-cli Windows $version 更新清单与下载入口`""
+    Write-Host "  git commit -m `"feat(site): veyl-cli $version 更新清单与下载入口`""
     Write-Host "  git push origin main"
     Write-Host "  cd cloudflare/edge && npm run deploy"
 } else {

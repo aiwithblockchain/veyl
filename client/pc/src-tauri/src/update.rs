@@ -128,15 +128,23 @@ impl UpdateManager {
     }
 
     /// 失败收敛：手动触发时停在 `error` 并把原因带进快照、发事件；
-    /// 自动检查失败一律静默——状态回 `idle`，只写日志，不发事件。
-    fn fail(&self, code: &str, message: impl std::fmt::Display, manual: bool) {
+    /// 自动**下载**失败同样可见（`during_download`）；只有自动检查失败
+    /// 保持静默——状态回 `idle`，只写日志，不发事件。
+    fn fail(
+        &self,
+        code: &str,
+        message: impl std::fmt::Display,
+        manual: bool,
+        during_download: bool,
+    ) {
         let message = message.to_string();
         log::warn!("应用更新：{code}：{message}");
+        let visible = failure_is_visible(manual, during_download);
         {
             let mut inner = self.lock();
             // 新旧两次检查的数据不能混在一起：失败时只保留状态与错误。
             clear_flow_fields(&mut inner);
-            if manual {
+            if visible {
                 inner.status = Status::Error;
                 inner.error = Some(message.clone());
             } else {
@@ -144,7 +152,7 @@ impl UpdateManager {
                 inner.error = None;
             }
         }
-        if manual {
+        if visible {
             self.emit(EV_FAILED, failed_event(code, &message));
         }
     }
@@ -168,14 +176,14 @@ impl UpdateManager {
         let updater = match self.app.updater() {
             Ok(updater) => updater,
             Err(error) => {
-                self.fail(CODE_CHECK_FAILED, error, manual);
+                self.fail(CODE_CHECK_FAILED, error, manual, false);
                 return self.snapshot();
             }
         };
         let found = match updater.check().await {
             Ok(found) => found,
             Err(error) => {
-                self.fail(CODE_CHECK_FAILED, error, manual);
+                self.fail(CODE_CHECK_FAILED, error, manual, false);
                 return self.snapshot();
             }
         };
@@ -246,7 +254,7 @@ impl UpdateManager {
                     ready_event(&update.version, update.body.as_deref(), size),
                 );
             }
-            Err(error) => self.fail(CODE_DOWNLOAD_FAILED, error, manual),
+            Err(error) => self.fail(CODE_DOWNLOAD_FAILED, error, manual, true),
         }
     }
 
@@ -339,6 +347,16 @@ fn check_blocked(status: Status) -> bool {
 /// install 的守卫：只有 `ready` 允许安装。
 fn install_allowed(status: Status) -> bool {
     status == Status::Ready
+}
+
+/// 失败是否要让界面看见（状态进 `error` 并发失败事件）。
+///
+/// - 手动检查 / 手动下载失败：可见——用户主动操作过，必须给出原因；
+/// - 自动下载失败：可见——用户已经看到进度条，静默复位会让按钮直接回到
+///   「检查更新」，看起来像「下载完成却没有安装入口」（2026-12-18 真机反馈）；
+/// - 自动检查失败：静默——离线开机等场景不打扰，1 秒轮询会把界面带回 idle。
+fn failure_is_visible(manual: bool, during_download: bool) -> bool {
+    manual || during_download
 }
 
 /// 进入新一轮检查 / 失败收敛时清掉上一轮流程留下的字段：
@@ -533,6 +551,20 @@ mod tests {
         ] {
             assert!(check_blocked(status), "{status:?} 不应重复发起检查");
         }
+    }
+
+    #[test]
+    fn automatic_download_failures_are_visible_but_automatic_checks_stay_silent() {
+        assert!(failure_is_visible(true, false), "手动检查失败必须可见");
+        assert!(failure_is_visible(true, true), "手动下载失败必须可见");
+        assert!(
+            failure_is_visible(false, true),
+            "自动下载失败必须可见：静默复位会被误认为「下载完成却没有安装入口」"
+        );
+        assert!(
+            !failure_is_visible(false, false),
+            "自动检查失败保持静默：离线开机场景不打扰界面"
+        );
     }
 
     #[test]

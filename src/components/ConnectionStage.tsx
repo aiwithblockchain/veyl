@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,6 +22,8 @@ import { useSubscriptions } from "../config/useSubscriptions";
 import type { VpnConnectionState } from "../config/useVpnSession";
 import type { NodeProbesController } from "../config/useNodeProbes";
 import { dataPlaneDown, nodeReachable, nodeUnreachable } from "../ui/dataPlane";
+import { useFocusTrap } from "../ui/focus";
+import { isComposingEvent } from "../ui/ime";
 import { formatClock } from "../ui/format";
 import { failureHeadline } from "../ui/middleArea";
 import { displayNodeNames, formatLatency } from "../ui/nodeList";
@@ -336,6 +339,23 @@ export function ConnectionStage({
   const menuWrapRef = useRef<HTMLSpanElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const removedTimerRef = useRef<number | null>(null);
+  const subDialogRef = useRef<HTMLDivElement | null>(null);
+  const subUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const subNameInputRef = useRef<HTMLInputElement | null>(null);
+  const subCancelRef = useRef<HTMLButtonElement | null>(null);
+  const subMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const revokeConfirmRef = useRef<HTMLDivElement | null>(null);
+  const removeConfirmRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(subDialog !== null, subDialogRef);
+  useFocusTrap(revokeConfirm, revokeConfirmRef);
+  useFocusTrap(confirmFor !== null, removeConfirmRef);
+  // trap 记录打开前焦点并先落首个可聚焦控件；这里随后按弹层形态改到目标控件。
+  useLayoutEffect(() => {
+    if (subDialog === null) return;
+    if (subDialog.kind === "create") subUrlInputRef.current?.focus();
+    else if (subDialog.kind === "rename") subNameInputRef.current?.focus();
+    else subCancelRef.current?.focus();
+  }, [subDialog]);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
@@ -603,12 +623,16 @@ export function ConnectionStage({
   };
 
   const openRemoveConfirm = (node: NodeSummary, name: string) => {
+    // 菜单项会随菜单卸载：先把焦点放回持久的「更多」按钮，trap 关闭时才归还得到。
+    moreButtonRef.current?.focus();
     setMenuFor(null);
     setRemoveError(null);
     setConfirmFor({ id: node.node_id, name });
   };
 
   const closeRemoveConfirm = () => {
+    // 移除在途时不能关：失败结果要能写回仍打开的确认区，不能被吞掉。
+    if (removeBusy) return;
     setConfirmFor(null);
     setRemoveError(null);
     moreButtonRef.current?.focus();
@@ -1597,27 +1621,30 @@ export function ConnectionStage({
       <div
         key={node.node_id}
         data-node-id={node.node_id}
-        role="option"
-        aria-selected={active}
         aria-disabled={rowLocked || undefined}
-        tabIndex={rowLocked ? -1 : 0}
         className={`stage-node ${active ? "is-selected" : ""} ${
           expired ? "is-expired" : ""
         } ${dangling ? "is-dangling" : ""}`}
         onClick={() => {
           if (!rowLocked) void switchTo(node.node_id);
         }}
-        onKeyDown={(event) => {
-          // 内部真按钮自己处理 Enter/Space，别让它顺带选中这一行。
-          if (event.target !== event.currentTarget) return;
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          if (!rowLocked) void switchTo(node.node_id);
-        }}
       >
-        <span
-          className={`stage-node__name${expired || dangling ? " has-sub" : ""}`}
+        {/* 行主体是真正的按钮：承担选中与 Enter/Space，行内操作按钮作为兄弟节点放在行尾，
+            不再把按钮嵌进 role="option"（P1-06）。按钮 reset 复用现有 stage-sub__toggle。 */}
+        <button
+          type="button"
+          className={`stage-sub__toggle stage-node__name stage-node__select${
+            expired || dangling ? " has-sub" : ""
+          }`}
           title={node.name}
+          aria-current={active ? "true" : undefined}
+          aria-disabled={rowLocked || undefined}
+          tabIndex={rowLocked ? -1 : undefined}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            if (!rowLocked) void switchTo(node.node_id);
+          }}
         >
           <span className="stage-node__name-text">
             {displayNames[index] ?? node.name}
@@ -1637,7 +1664,7 @@ export function ConnectionStage({
           {dangling ? (
             <span className="stage-node__sub">{nodeTombstoneWord()}</span>
           ) : null}
-        </span>
+        </button>
         {canAnalyze ? (
           <span className="stage-node__actions">
             <span
@@ -1715,12 +1742,10 @@ export function ConnectionStage({
     );
   };
 
-  /** 待接入行：不是按钮，选不中；右侧的时延位置写清楚什么时候能用。 */
+  /** 待接入行：不可选、不可点；右侧的时延位置写清楚什么时候能用。 */
   const renderPendingNode = (pending: PendingServerNode) => (
     <div
       key={pending.nodeId}
-      role="option"
-      aria-selected={false}
       aria-disabled="true"
       className="stage-node is-pending"
       title={pending.name}
@@ -1949,24 +1974,27 @@ export function ConnectionStage({
       <div
         key={node.node_id}
         data-node-id={node.node_id}
-        role="option"
-        aria-selected={active}
         aria-disabled={locked || undefined}
-        tabIndex={locked ? -1 : 0}
         className={`stage-node ${active ? "is-selected" : ""}`}
         onClick={() => {
           if (!locked) void switchTo(node.node_id);
         }}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return;
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          if (!locked) void switchTo(node.node_id);
-        }}
       >
-        <span className="stage-node__name" title={node.name}>
+        <button
+          type="button"
+          className="stage-sub__toggle stage-node__name stage-node__select"
+          title={node.name}
+          aria-current={active ? "true" : undefined}
+          aria-disabled={locked || undefined}
+          tabIndex={locked ? -1 : undefined}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            if (!locked) void switchTo(node.node_id);
+          }}
+        >
           <span className="stage-node__name-text">{node.name}</span>
-        </span>
+        </button>
         <span className="stage-node__tail">
           {canRename && configNode !== null ? (
             <button
@@ -2032,7 +2060,10 @@ export function ConnectionStage({
               <button
                 type="button"
                 className="stage-group-head__action stage-group-head__action--add"
-                onClick={openCreateSubscription}
+                onClick={(event) => {
+                  event.currentTarget.focus();
+                  openCreateSubscription();
+                }}
               >
                 {t("console.subscription.add")}
               </button>
@@ -2087,11 +2118,12 @@ export function ConnectionStage({
                           })}
                           aria-haspopup="menu"
                           aria-expanded={subMenuFor === sub.id}
-                          onClick={() =>
+                          onClick={(event) => {
+                            subMenuTriggerRef.current = event.currentTarget;
                             setSubMenuFor((current) =>
                               current === sub.id ? null : sub.id,
-                            )
-                          }
+                            );
+                          }}
                         >
                           ⋯
                         </button>
@@ -2102,6 +2134,7 @@ export function ConnectionStage({
                               role="menuitem"
                               className="stage-node__menu-item"
                               onClick={() => {
+                                subMenuTriggerRef.current?.focus();
                                 setSubMenuFor(null);
                                 setSubName(sub.name);
                                 setSubError(null);
@@ -2144,6 +2177,7 @@ export function ConnectionStage({
                               role="menuitem"
                               className="stage-node__menu-item stage-node__menu-item--danger"
                               onClick={() => {
+                                subMenuTriggerRef.current?.focus();
                                 setSubMenuFor(null);
                                 setSubError(null);
                                 setSubDialog({
@@ -2169,7 +2203,7 @@ export function ConnectionStage({
                     ) : nodes.length > 0 ? (
                       <div
                         className="stage-sub__nodes"
-                        role="listbox"
+                        role="group"
                         aria-label={sub.name}
                       >
                         {nodes.map(renderSubscriptionNode)}
@@ -2210,7 +2244,10 @@ export function ConnectionStage({
                 <button
                   type="button"
                   className="stage-group-head__action stage-group-head__action--add"
-                  onClick={openCreateSubscription}
+                  onClick={(event) => {
+                    event.currentTarget.focus();
+                    openCreateSubscription();
+                  }}
                 >
                   {t("console.subscription.add")}
                 </button>
@@ -2218,7 +2255,7 @@ export function ConnectionStage({
             </span>
           </header>
           {visibleManual.length > 0 ? (
-            <div role="listbox" aria-label={t("console.group.manual")}>
+            <div>
               {visibleManual.map((entry) =>
                 renderNode(
                   entry,
@@ -2460,6 +2497,7 @@ export function ConnectionStage({
             <div
               className="stage-tabs"
               role="tablist"
+              aria-orientation="horizontal"
               aria-label={t("console.sources.aria")}
               onKeyDown={onSourceKeyDown}
             >
@@ -2525,18 +2563,8 @@ export function ConnectionStage({
             <div
               className="stage-card__nodes"
               id="stage-node-list"
-              role={
-                activeSource === "free" ||
-                (activeSource === "custom" && bridge !== null)
-                  ? undefined
-                  : "listbox"
-              }
-              aria-label={
-                activeSource === "free" ||
-                (activeSource === "custom" && bridge !== null)
-                  ? undefined
-                  : t("console.aria.nodes")
-              }
+              role="tabpanel"
+              aria-labelledby={`stage-tab-${activeSource}`}
               ref={nodeListRef}
             >
               {activeSource === "custom" && bridge !== null
@@ -2700,7 +2728,10 @@ export function ConnectionStage({
                           type="button"
                           className="stage-group-head__action stage-community-close"
                           disabled={community?.pending != null}
-                          onClick={() => setRevokeConfirm(true)}
+                          onClick={(event) => {
+                            event.currentTarget.focus();
+                            setRevokeConfirm(true);
+                          }}
                         >
                           {t("console.community.close")}
                         </button>
@@ -2713,12 +2744,14 @@ export function ConnectionStage({
                     ) : null}
                     {revokeConfirm ? (
                       <div
+                        ref={revokeConfirmRef}
                         className="stage-node-confirm"
                         role="alertdialog"
                         aria-labelledby="stage-community-close-title"
                         aria-describedby="stage-community-close-body"
                         onMouseDown={(event) => event.stopPropagation()}
                         onKeyDown={(event) => {
+                          if (isComposingEvent(event)) return;
                           if (event.key !== "Escape") return;
                           event.preventDefault();
                           setRevokeConfirm(false);
@@ -2740,7 +2773,6 @@ export function ConnectionStage({
                           <button
                             type="button"
                             className="btn btn--ghost"
-                            autoFocus
                             disabled={community?.pending === "revoke"}
                             onClick={() => setRevokeConfirm(false)}
                           >
@@ -2824,10 +2856,7 @@ export function ConnectionStage({
                         ) : null}
                       </p>
                     ) : (
-                      <div
-                        role="listbox"
-                        aria-label={t("console.group.community")}
-                      >
+                      <div>
                         {visibleCommunity.map((entry) => renderNode(entry))}
                       </div>
                     )}
@@ -2880,12 +2909,14 @@ export function ConnectionStage({
 
             {confirmFor ? (
               <div
+                ref={removeConfirmRef}
                 className="stage-node-confirm"
                 role="alertdialog"
                 aria-labelledby="stage-node-remove-title"
                 aria-describedby="stage-node-remove-body"
                 onMouseDown={(event) => event.stopPropagation()}
                 onKeyDown={(event) => {
+                  if (isComposingEvent(event)) return;
                   if (event.key !== "Escape") return;
                   event.preventDefault();
                   closeRemoveConfirm();
@@ -2917,7 +2948,6 @@ export function ConnectionStage({
                   <button
                     type="button"
                     className="btn btn--ghost"
-                    autoFocus
                     disabled={removeBusy}
                     onClick={closeRemoveConfirm}
                   >
@@ -2942,12 +2972,14 @@ export function ConnectionStage({
                 onMouseDown={closeSubscriptionDialog}
               >
                 <div
+                  ref={subDialogRef}
                   className="modal modal--confirm"
                   role="dialog"
                   aria-modal="true"
                   aria-labelledby="stage-sub-dialog-title"
                   onMouseDown={(event) => event.stopPropagation()}
                   onKeyDown={(event) => {
+                    if (isComposingEvent(event)) return;
                     if (event.key !== "Escape") return;
                     event.preventDefault();
                     closeSubscriptionDialog();
@@ -2999,6 +3031,7 @@ export function ConnectionStage({
                             {t("console.subscription.urlLabel")}
                           </label>
                           <input
+                            ref={subUrlInputRef}
                             id="stage-sub-url"
                             type="url"
                             value={subUrl}
@@ -3018,6 +3051,7 @@ export function ConnectionStage({
                             : t("console.subscription.renameLabel")}
                         </label>
                         <input
+                          ref={subNameInputRef}
                           id="stage-sub-name"
                           value={subName}
                           disabled={subBusy}
@@ -3043,9 +3077,9 @@ export function ConnectionStage({
 
                   <div className="confirm__actions">
                     <button
+                      ref={subCancelRef}
                       type="button"
                       className="btn btn--ghost"
-                      autoFocus={subDialog.kind !== "create"}
                       disabled={subBusy}
                       onClick={closeSubscriptionDialog}
                     >
@@ -3073,7 +3107,6 @@ export function ConnectionStage({
                           (subDialog.kind === "create" &&
                             subUrl.trim() === "")
                         }
-                        autoFocus={subDialog.kind === "create"}
                         onClick={() =>
                           subDialog.kind === "create"
                             ? void submitCreateSubscription()

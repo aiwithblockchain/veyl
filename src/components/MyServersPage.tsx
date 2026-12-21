@@ -136,7 +136,7 @@ export function MyServersPage({
     (accountError || catalogError) && (!signedIn || account === null);
   if (unreachable) {
     return (
-      <div className="myservers myservers--empty">
+      <main className="myservers myservers--empty" aria-label={t("activity.servers")}>
         <section className="myservers__empty" role="alert">
           <h1 className="myservers__empty-title">{t("serversPage.accountUnavailable")}</h1>
           <p className="myservers__empty-text">{t("serversPage.checkNetwork")}</p>
@@ -144,13 +144,13 @@ export function MyServersPage({
             {t("serversPage.retry")}
           </button>
         </section>
-      </div>
+      </main>
     );
   }
 
   if (signedIn && selected) {
     return (
-      <div className="myservers">
+      <main className="myservers" aria-label={t("activity.servers")}>
         {detailError ? (
           <section className="myservers__detail-card" role="alert">
             <p className="myservers__detail-title">{t("serversPage.detailUnavailable")}</p>
@@ -185,27 +185,27 @@ export function MyServersPage({
             onRenamed={onRenamed}
           />
         )}
-      </div>
+      </main>
     );
   }
 
   // 账户没读出来或列表在加载：统一给加载态，别先闪一下登录引导。
   if ((!accountLoaded && !accountError) || loading) {
     return (
-      <div className="myservers myservers--empty">
+      <main className="myservers myservers--empty" aria-label={t("activity.servers")}>
         <section className="myservers__empty" role="status" aria-busy="true">
           <span className="skeleton skeleton--title" aria-hidden />
           <span className="skeleton skeleton--line" aria-hidden />
           <span className="skeleton skeleton--line is-short" aria-hidden />
         </section>
-      </div>
+      </main>
     );
   }
 
   // 未登录：整页只留登录引导，不渲染列表、详情、余额、向导或导出入口。
   if (!signedIn) {
     return (
-      <div className="myservers myservers--empty">
+      <main className="myservers myservers--empty" aria-label={t("activity.servers")}>
         <section className="myservers__empty">
           <h1 className="myservers__empty-title">{t("serversPage.loginTitle")}</h1>
           <p className="myservers__empty-text">
@@ -222,13 +222,13 @@ export function MyServersPage({
             {t("serversPage.loginAction")}
           </button>
         </section>
-      </div>
+      </main>
     );
   }
 
   if (error) {
     return (
-      <div className="myservers myservers--empty">
+      <main className="myservers myservers--empty" aria-label={t("activity.servers")}>
         <section className="myservers__empty" role="alert">
           <h1 className="myservers__empty-title">{t("serversPage.errorTitle")}</h1>
           <p className="myservers__empty-text">{t("serversPage.errorText")}</p>
@@ -255,25 +255,25 @@ export function MyServersPage({
             </button>
           </div>
         </section>
-      </div>
+      </main>
     );
   }
 
   // 下单成功但还认不出是哪台：先不选中，避免打开别人的机器详情。
   if (pendingServer) {
     return (
-      <div className="myservers myservers--empty">
+      <main className="myservers myservers--empty" aria-label={t("activity.servers")}>
         <section className="myservers__empty" role="status">
           <p className="myservers__empty-text">
             {t("serversPage.pending")}
           </p>
         </section>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="myservers myservers--empty">
+    <main className="myservers myservers--empty" aria-label={t("activity.servers")}>
       <section className="myservers__empty">
         <h1 className="myservers__empty-title">{t("serversPage.emptyTitle")}</h1>
         <p className="myservers__empty-text">
@@ -290,6 +290,6 @@ export function MyServersPage({
           {t("serversPage.newNode")}
         </button>
       </section>
-    </div>
+    </main>
   );
 }

@@ -173,6 +173,226 @@ describe("浏览器演示用的节点命令", () => {
     ).resolves.toMatchObject({ updated: true, paramsChanged: false });
   });
 
+  it("查看手动节点密码：无记录返回默认值，不触发事件也不改连接状态", async () => {
+    const demoPassword = "demo-password"; // secret-scan:allow 测试夹具
+    const node = await bridge!.nodeCreate({
+      name: "手动",
+      server: "203.0.113.9",
+      port: 8388,
+      method: "aes-256-gcm",
+      password: "",
+    });
+    expect(node).not.toHaveProperty("password");
+    const config = createMockConfig("本机", "system_proxy", {
+      nodeIds: [node.node_id],
+    });
+    localStorage.setItem(
+      MOCK_CONFIG_STORAGE_KEY,
+      JSON.stringify({ configs: [config], activeId: config.config_id }),
+    );
+    const events: unknown[] = [];
+    const unsubscribe = bridge!.subscribe((event) => events.push(event));
+    const before = await bridge!.getRuntimeSnapshot();
+
+    await expect(
+      bridge!.nodePasswordGet({ nodeId: node.node_id }),
+    ).resolves.toEqual({ password: demoPassword });
+
+    expect(events).toEqual([]);
+    expect((await bridge!.getRuntimeSnapshot())?.state).toBe(before?.state);
+    unsubscribe();
+  });
+
+  it("查看手动节点密码：create 保存、update 更新，密码不写入 NodeSummary 或配置库", async () => {
+    const createdPassword = "created-password"; // secret-scan:allow 测试夹具
+    const updatedPassword = "updated-password"; // secret-scan:allow 测试夹具
+    const node = await bridge!.nodeCreate({
+      name: "手动",
+      server: "203.0.113.9",
+      port: 8388,
+      method: "aes-256-gcm",
+      password: createdPassword,
+    });
+    expect(node).not.toHaveProperty("password");
+    expect(
+      JSON.parse(localStorage.getItem("veyl.mock.nodePasswords.v1") ?? "{}"),
+    ).toEqual({ [node.node_id]: createdPassword });
+    await expect(
+      bridge!.nodePasswordGet({ nodeId: node.node_id }),
+    ).resolves.toEqual({ password: createdPassword });
+
+    const config = createMockConfig("本机", "system_proxy", {
+      nodeIds: [node.node_id],
+    });
+    localStorage.setItem(
+      MOCK_CONFIG_STORAGE_KEY,
+      JSON.stringify({ configs: [config], activeId: config.config_id }),
+    );
+
+    await bridge!.nodeUpdate({
+      nodeId: node.node_id,
+      name: "改个名",
+      password: updatedPassword,
+    });
+    await expect(
+      bridge!.nodePasswordGet({ nodeId: node.node_id }),
+    ).resolves.toEqual({ password: updatedPassword });
+
+    await bridge!.nodeUpdate({
+      nodeId: node.node_id,
+      name: "再改名",
+      password: "",
+    });
+    await expect(
+      bridge!.nodePasswordGet({ nodeId: node.node_id }),
+    ).resolves.toEqual({ password: updatedPassword });
+
+    const stored = JSON.parse(
+      localStorage.getItem(MOCK_CONFIG_STORAGE_KEY) as string,
+    ) as { configs: { nodes: Record<string, unknown>[] }[] };
+    const savedNode = stored.configs[0].nodes[0];
+    expect(savedNode).not.toHaveProperty("password");
+    const storedJson = JSON.stringify(stored);
+    expect(storedJson).not.toContain(createdPassword);
+    expect(storedJson).not.toContain(updatedPassword);
+  });
+
+  it("查看密码只允许 manual 节点：url / owned 拒绝", async () => {
+    const config = createMockConfig("本机", "system_proxy");
+    config.nodes = [
+      {
+        node_id: "node_url",
+        name: "订阅",
+        server: "203.0.113.9",
+        port: 8388,
+        method: "aes-256-gcm",
+        protocol: "shadowsocks",
+        source: "url",
+        created_at: 1,
+      },
+      {
+        node_id: "node_owned",
+        name: "自建",
+        server: "203.0.113.10",
+        port: 8388,
+        method: "aes-256-gcm",
+        protocol: "shadowsocks",
+        source: "owned",
+        created_at: 1,
+      },
+    ];
+    config.node_count = config.nodes.length;
+    localStorage.setItem(
+      MOCK_CONFIG_STORAGE_KEY,
+      JSON.stringify({ configs: [config], activeId: config.config_id }),
+    );
+
+    for (const nodeId of ["node_url", "node_owned"]) {
+      await expect(
+        bridge!.nodePasswordGet({ nodeId }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        details: { reason: "node_password_unavailable" },
+      });
+    }
+  });
+
+  it("查看密码：节点不存在按 node_not_found 拒绝", async () => {
+    await expect(
+      bridge!.nodePasswordGet({ nodeId: "node_missing" }),
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      details: { reason: "node_not_found" },
+    });
+  });
+
+  it("nodeRemove 清理独立密码记录", async () => {
+    const password = "remove-me-password"; // secret-scan:allow 测试夹具
+    const node = await bridge!.nodeCreate({
+      name: "待移除",
+      server: "203.0.113.9",
+      port: 8388,
+      method: "aes-256-gcm",
+      password,
+    });
+    const config = createMockConfig("本机", "system_proxy", {
+      nodeIds: [node.node_id],
+    });
+    localStorage.setItem(
+      MOCK_CONFIG_STORAGE_KEY,
+      JSON.stringify({ configs: [config], activeId: config.config_id }),
+    );
+    expect(
+      JSON.parse(localStorage.getItem("veyl.mock.nodePasswords.v1") ?? "{}"),
+    ).toEqual({ [node.node_id]: password });
+
+    await bridge!.nodeRemove({ nodeId: node.node_id });
+
+    expect(
+      JSON.parse(localStorage.getItem("veyl.mock.nodePasswords.v1") ?? "{}"),
+    ).not.toHaveProperty(node.node_id);
+    await expect(
+      bridge!.nodePasswordGet({ nodeId: node.node_id }),
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      details: { reason: "node_not_found" },
+    });
+  });
+
+  it("nodeForget 早退（未入配置库）也清理独立密码记录", async () => {
+    const password = "forget-me-password"; // secret-scan:allow 测试夹具
+    const node = await bridge!.nodeCreate({
+      name: "未入库",
+      server: "203.0.113.9",
+      port: 8388,
+      method: "aes-256-gcm",
+      password,
+    });
+    expect(
+      JSON.parse(localStorage.getItem("veyl.mock.nodePasswords.v1") ?? "{}"),
+    ).toEqual({ [node.node_id]: password });
+
+    await expect(
+      bridge!.nodeForget({ nodeId: node.node_id }),
+    ).resolves.toEqual({ forgotten: false });
+
+    expect(
+      JSON.parse(localStorage.getItem("veyl.mock.nodePasswords.v1") ?? "{}"),
+    ).not.toHaveProperty(node.node_id);
+    await expect(
+      bridge!.nodePasswordGet({ nodeId: node.node_id }),
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      details: { reason: "node_not_found" },
+    });
+  });
+
+  it("nodeForget 命中配置库时清理独立密码记录", async () => {
+    const password = "forget-hit-password"; // secret-scan:allow 测试夹具
+    const node = await bridge!.nodeCreate({
+      name: "已入库",
+      server: "203.0.113.9",
+      port: 8388,
+      method: "aes-256-gcm",
+      password,
+    });
+    const config = createMockConfig("本机", "system_proxy", {
+      nodeIds: [node.node_id],
+    });
+    localStorage.setItem(
+      MOCK_CONFIG_STORAGE_KEY,
+      JSON.stringify({ configs: [config], activeId: config.config_id }),
+    );
+
+    await expect(
+      bridge!.nodeForget({ nodeId: node.node_id }),
+    ).resolves.toEqual({ forgotten: true });
+
+    expect(
+      JSON.parse(localStorage.getItem("veyl.mock.nodePasswords.v1") ?? "{}"),
+    ).not.toHaveProperty(node.node_id);
+  });
+
   it("服务目录可搜索", async () => {
     const all = await bridge!.categoryList();
     expect(all.categories.length).toBeGreaterThan(3);

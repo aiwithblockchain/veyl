@@ -12,6 +12,12 @@ import { useT } from "../i18n";
 import logoUrl from "../assets/logo.png";
 
 const PLATFORM_URL = "https://platform.deepseek.com/";
+const BASE_URL_HINT_ID = "first-run-base-url-hint";
+const MODEL_HINT_ID = "first-run-model-hint";
+const API_KEY_HINT_ID = "first-run-provider-key-hint";
+const CUSTOM_ERROR_ID = "first-run-custom-error";
+
+type CustomErrorField = "baseUrl" | "model" | "apiKey";
 
 interface Props {
   bridge: AgentBridge;
@@ -67,8 +73,11 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
   const [customOpen, setCustomOpen] = useState(false);
   const [custom, setCustom] = useState<CustomForm>(EMPTY_CUSTOM);
   const [customError, setCustomError] = useState<string | null>(null);
+  const [customErrorField, setCustomErrorField] = useState<CustomErrorField | null>(null);
+  const [customErrorSeq, setCustomErrorSeq] = useState(0);
   const [fading, setFading] = useState(false);
   const keyInputRef = useRef<HTMLInputElement>(null);
+  const customErrorRef = useRef<HTMLParagraphElement>(null);
   const focusKeyOnReturn = useRef(false);
 
   useEffect(() => {
@@ -82,6 +91,22 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
       keyInputRef.current?.focus();
     }
   }, [customOpen]);
+
+  useLayoutEffect(() => {
+    if (customErrorSeq === 0) return;
+    customErrorRef.current?.focus();
+  }, [customErrorSeq]);
+
+  const showCustomError = (message: string, field: CustomErrorField | null) => {
+    setCustomError(message);
+    setCustomErrorField(field);
+    setCustomErrorSeq((seq) => seq + 1);
+  };
+
+  const clearCustomError = () => {
+    setCustomError(null);
+    setCustomErrorField(null);
+  };
 
   const saveKey = async () => {
     const key = value.trim();
@@ -106,19 +131,19 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
 
   const openPlatform = async () => {
     setError(null);
-    setCustomError(null);
+    clearCustomError();
     try {
       await bridge.openExternal(PLATFORM_URL);
     } catch {
       const message = t("onboarding.error.openBrowser", { url: PLATFORM_URL });
-      if (customOpen) setCustomError(message);
+      if (customOpen) showCustomError(message, null);
       else setError(message);
     }
   };
 
   const switchMode = (next: boolean) => {
     if (next === customOpen || fading) return;
-    setCustomError(null);
+    clearCustomError();
     setError(null);
     if (!next) focusKeyOnReturn.current = true;
     if (prefersReducedMotion()) {
@@ -139,44 +164,54 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
     custom.model.trim() !== "" &&
     (custom.apiKey.trim() !== "" || isLocalEndpoint(custom.baseUrl));
 
-  const buildProviderInput = (): LlmProviderInput | string => {
+  const buildProviderInput = ():
+    | { ok: true; input: LlmProviderInput }
+    | { ok: false; message: string; field: CustomErrorField } => {
     const model = custom.model.trim();
-    if (!model) return t("onboarding.error.modelRequired");
+    if (!model) {
+      return { ok: false, message: t("onboarding.error.modelRequired"), field: "model" };
+    }
 
     const baseUrl = custom.baseUrl.trim();
-    if (!isHttpUrl(baseUrl)) return t("onboarding.error.baseUrlScheme");
+    if (!isHttpUrl(baseUrl)) {
+      return { ok: false, message: t("onboarding.error.baseUrlScheme"), field: "baseUrl" };
+    }
     if (baseUrl.toLowerCase().startsWith("http://") && !isLocalEndpoint(baseUrl)) {
-      return t("onboarding.error.httpLocalOnly");
+      return { ok: false, message: t("onboarding.error.httpLocalOnly"), field: "baseUrl" };
     }
 
     const apiKey = custom.apiKey.trim();
     if (!apiKey && !isLocalEndpoint(baseUrl)) {
-      return t("onboarding.error.apiKeyRequired");
+      return { ok: false, message: t("onboarding.error.apiKeyRequired"), field: "apiKey" };
     }
 
     return {
-      name: model,
-      protocol: custom.protocol,
-      baseUrl,
-      model,
-      apiKey,
+      ok: true,
+      input: {
+        name: model,
+        protocol: custom.protocol,
+        baseUrl,
+        model,
+        apiKey,
+      },
     };
   };
 
   const saveProvider = async () => {
     if (saving) return;
-    const input = buildProviderInput();
-    if (typeof input === "string") {
-      setCustomError(input);
+    const validation = buildProviderInput();
+    if (!validation.ok) {
+      showCustomError(validation.message, validation.field);
       return;
     }
+    const input = validation.input;
 
     setSaving("provider");
-    setCustomError(null);
+    clearCustomError();
     try {
       const result = await bridge.llmProviderTest(input);
       if (!result.ok) {
-        setCustomError(result.error || t("onboarding.error.providerTest"));
+        showCustomError(result.error || t("onboarding.error.providerTest"), null);
         return;
       }
       const saved = await bridge.llmProviderSave(input);
@@ -200,26 +235,28 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
       }
 
       if (activeId !== saved.providerId || !savedUsable) {
-        setCustomError(t("onboarding.error.notActivated"));
+        showCustomError(t("onboarding.error.notActivated"), null);
         return;
       }
       onDone();
     } catch (saveError) {
-      setCustomError(describeProviderError(saveError));
+      showCustomError(describeProviderError(saveError), null);
     } finally {
       setSaving(null);
     }
   };
 
+  const baseUrlInvalid = customError !== null && customErrorField === "baseUrl";
+  const modelInvalid = customError !== null && customErrorField === "model";
+  const apiKeyInvalid = customError !== null && customErrorField === "apiKey";
+
   return (
-    <div className="first-run">
+    <main className="first-run">
       <div className="first-run__shell">
         <div className="first-run__brand">
           <img src={logoUrl} alt="" width={48} height={48} />
         </div>
-        <h1 className="first-run__title">
-          Veyl keeps your line open.
-        </h1>
+        <h1 className="first-run__title">{t("onboarding.title")}</h1>
 
         <div className={`first-run__switcher ${fading ? "is-fading" : ""}`}>
           {customOpen ? (
@@ -283,7 +320,7 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
 
               <div className="first-run__field">
                 <label className="first-run__label" htmlFor="first-run-base-url">
-                  Base URL
+                  {t("onboarding.baseUrlLabel")}
                 </label>
                 <input
                   id="first-run-base-url"
@@ -294,6 +331,12 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                   placeholder="https://api.example.com"
                   autoComplete="off"
                   spellCheck={false}
+                  aria-invalid={baseUrlInvalid ? true : undefined}
+                  aria-describedby={
+                    baseUrlInvalid
+                      ? `${CUSTOM_ERROR_ID} ${BASE_URL_HINT_ID}`
+                      : BASE_URL_HINT_ID
+                  }
                   onChange={(event) =>
                     setCustom((form) => ({
                       ...form,
@@ -301,7 +344,9 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                     }))
                   }
                 />
-                <p className="first-run__hint">{t("onboarding.baseUrlHint")}</p>
+                <p id={BASE_URL_HINT_ID} className="first-run__hint">
+                  {t("onboarding.baseUrlHint")}
+                </p>
               </div>
 
               <div className="first-run__field">
@@ -316,11 +361,17 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                   placeholder={t("onboarding.modelPlaceholder")}
                   autoComplete="off"
                   spellCheck={false}
+                  aria-invalid={modelInvalid ? true : undefined}
+                  aria-describedby={
+                    modelInvalid ? `${CUSTOM_ERROR_ID} ${MODEL_HINT_ID}` : MODEL_HINT_ID
+                  }
                   onChange={(event) =>
                     setCustom((form) => ({ ...form, model: event.target.value }))
                   }
                 />
-                <p className="first-run__hint">{t("onboarding.modelHint")}</p>
+                <p id={MODEL_HINT_ID} className="first-run__hint">
+                  {t("onboarding.modelHint")}
+                </p>
               </div>
 
               <div className="first-run__field">
@@ -328,7 +379,7 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                   className="first-run__label"
                   htmlFor="first-run-provider-key"
                 >
-                  API Key
+                  {t("onboarding.apiKeyLabel")}
                 </label>
                 <input
                   id="first-run-provider-key"
@@ -338,6 +389,12 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                   placeholder="sk-…"
                   autoComplete="off"
                   spellCheck={false}
+                  aria-invalid={apiKeyInvalid ? true : undefined}
+                  aria-describedby={
+                    apiKeyInvalid
+                      ? `${CUSTOM_ERROR_ID} ${API_KEY_HINT_ID}`
+                      : API_KEY_HINT_ID
+                  }
                   onChange={(event) =>
                     setCustom((form) => ({
                       ...form,
@@ -345,13 +402,19 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                     }))
                   }
                 />
-                <p className="first-run__hint">
+                <p id={API_KEY_HINT_ID} className="first-run__hint">
                   {t("onboarding.keyHint")}
                 </p>
               </div>
 
               {customError ? (
-                <p className="first-run__error" role="alert">
+                <p
+                  id={CUSTOM_ERROR_ID}
+                  ref={customErrorRef}
+                  className="first-run__error"
+                  role="alert"
+                  tabIndex={-1}
+                >
                   {customError}
                 </p>
               ) : null}
@@ -389,7 +452,7 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
                     className="first-run__label"
                     htmlFor="first-run-deepseek-key"
                   >
-                    DeepSeek API Key
+                    {t("onboarding.deepseekKeyLabel")}
                   </label>
                   <input
                     id="first-run-deepseek-key"
@@ -461,6 +524,6 @@ export function Onboarding({ bridge, onDone, onSkip }: Props) {
           )}
         </div>
       </div>
-    </div>
+    </main>
   );
 }

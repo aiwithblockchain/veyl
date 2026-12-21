@@ -296,6 +296,20 @@ function renderHarness(
   };
 }
 
+/**
+ * P1-11：中间区根元素是唯一一个带可访问名的 `<main>`（「我的服务器」/「My servers」），
+ * 且内部不再嵌套 main。
+ */
+function expectSingleMain(name = "我的服务器"): HTMLElement {
+  const mains = screen.getAllByRole("main");
+  expect(mains).toHaveLength(1);
+  const main = screen.getByRole("main", { name });
+  expect(main.tagName).toBe("MAIN");
+  expect(main.classList.contains("myservers")).toBe(true);
+  expect(main.querySelector("main")).toBeNull();
+  return main;
+}
+
 beforeEach(() => {
   localStorage.clear();
 });
@@ -315,6 +329,7 @@ describe("英文界面", () => {
     expect(
       await screen.findByText("Sign in to manage your servers"),
     ).toBeTruthy();
+    expect(expectSingleMain("My servers")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Sign in / Sign up" }),
     ).toBeTruthy();
@@ -361,6 +376,8 @@ describe("英文界面", () => {
     expect(
       screen.queryByRole("heading", { name: "登录后管理你的服务器" }),
     ).toBeNull();
+    const loadingMain = expectSingleMain();
+    expect(within(loadingMain).getByRole("status")).toBeTruthy();
 
     await act(async () => {
       resolveAccount({ ...ACCOUNT });
@@ -369,6 +386,7 @@ describe("英文界面", () => {
     expect(
       await screen.findByRole("heading", { name: "新加坡 1 · DigitalOcean" }),
     ).toBeTruthy();
+    expectSingleMain();
   });
 });
 
@@ -384,8 +402,11 @@ describe("我的服务器 destination", () => {
     const rail = screen.getByRole("complementary", { name: "服务器列表" });
     expect(rail.textContent).toContain("可用 · 新加坡 1 · $0.30/天");
     // 中间直接是第一台详情，没有创建向导
+    const main = expectSingleMain();
     expect(
-      await screen.findByRole("heading", { name: "新加坡 1 · DigitalOcean" }),
+      await within(main).findByRole("heading", {
+        name: "新加坡 1 · DigitalOcean",
+      }),
     ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "新建节点" })).toBeNull();
   });
@@ -396,6 +417,7 @@ describe("我的服务器 destination", () => {
     renderHarness(bridge);
 
     expect(await screen.findByRole("heading", { name: "登录后管理你的服务器" })).toBeTruthy();
+    expectSingleMain();
     // 空态在舞台可用高度内垂直居中：容器带 --empty 修饰类。
     expect(document.querySelector(".myservers--empty")).not.toBeNull();
     const rail = await screen.findByRole("complementary", { name: "服务器列表" });
@@ -451,6 +473,7 @@ describe("我的服务器 destination", () => {
     expect(
       await screen.findByRole("heading", { name: "账户暂时读不到" }),
     ).toBeTruthy();
+    expectSingleMain();
     expect(
       screen.queryByRole("heading", { name: "登录后管理你的服务器" }),
     ).toBeNull();
@@ -466,6 +489,7 @@ describe("我的服务器 destination", () => {
     expect(
       await screen.findByRole("heading", { name: "登录后管理你的服务器" }),
     ).toBeTruthy();
+    expectSingleMain();
     expect(
       screen.queryByRole("heading", { name: "账户暂时读不到" }),
     ).toBeNull();
@@ -484,6 +508,7 @@ describe("我的服务器 destination", () => {
     expect(
       await screen.findByRole("heading", { name: "账户暂时读不到" }),
     ).toBeTruthy();
+    expectSingleMain();
     expect(
       screen.queryByRole("heading", { name: "登录后管理你的服务器" }),
     ).toBeNull();
@@ -624,6 +649,8 @@ describe("我的服务器 destination", () => {
     renderHarness(bridge);
 
     expect((await screen.findAllByText("还没有服务器")).length).toBe(1);
+    const main = expectSingleMain();
+    expect(within(main).getByRole("heading", { name: "还没有服务器" })).toBeTruthy();
     expect(document.querySelector(".myservers--empty")).not.toBeNull();
     const rail = screen.getByRole("complementary", { name: "服务器列表" });
     expect(within(rail).getByText("我的服务器")).toBeTruthy();
@@ -659,6 +686,9 @@ describe("我的服务器 destination", () => {
     expect(
       screen.getByText("服务器已下单，正在创建，稍后会自动出现。"),
     ).toBeTruthy();
+    expect(expectSingleMain().textContent).toContain(
+      "服务器已下单，正在创建，稍后会自动出现。",
+    );
     expect(screen.queryByText("还没有服务器")).toBeNull();
 
     // 列表返回这台新机器：自动回到它的详情，不再停在「正在创建」。
@@ -675,6 +705,7 @@ describe("我的服务器 destination", () => {
     });
 
     expect(await screen.findByRole("heading", { name: "新建的一台" })).toBeTruthy();
+    expect(expectSingleMain().textContent).toContain("新建的一台");
     expect(
       screen.queryByText("服务器已下单，正在创建，稍后会自动出现。"),
     ).toBeNull();
@@ -690,6 +721,9 @@ describe("我的服务器 destination", () => {
     renderHarness(bridge);
 
     expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(
+      within(expectSingleMain()).getByRole("alert"),
+    ).toBeTruthy();
     expect(screen.getAllByText("连不上服务器，稍后再试").length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
     // 左栏不再放第二个重试按钮。
@@ -741,6 +775,7 @@ describe("我的服务器 destination", () => {
     );
 
     const card = screen.getByRole("alert");
+    expect(within(expectSingleMain()).getByRole("alert")).toBe(card);
     fireEvent.click(within(card).getByRole("button", { name: "重试" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
     fireEvent.click(within(card).getByRole("button", { name: "新建节点" }));
@@ -780,6 +815,7 @@ describe("我的服务器 destination", () => {
     );
 
     const card = screen.getByRole("alert");
+    expect(within(expectSingleMain()).getByRole("alert")).toBe(card);
     expect(within(card).getByText("这台服务器的详情暂时读不到。")).toBeTruthy();
     expect(
       within(card).getByText("已有服务器和节点不受影响；稍后再试。"),
@@ -801,6 +837,7 @@ describe("我的服务器 destination", () => {
     expect(
       await screen.findByRole("heading", { name: "账户暂时读不到" }),
     ).toBeTruthy();
+    expectSingleMain();
     expect(screen.getByText("检查网络后再试。")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(bridge.myServerAccount.mock.calls.length).toBeGreaterThan(1);

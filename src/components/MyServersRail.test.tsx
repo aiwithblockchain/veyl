@@ -559,6 +559,230 @@ describe("左栏底部的在其它设备上使用", () => {
   });
 });
 
+describe("窄窗抽屉：焦点陷阱、Esc 与焦点归还", () => {
+  function renderCompact(
+    over: {
+      servers?: MyServer[];
+      onSelect?: (serverId: string) => void;
+      onNew?: () => void;
+      onMobile?: (trigger: HTMLElement) => void;
+      onSync?: () => void;
+    } = {},
+  ) {
+    const view = render(
+      <MyServersRail
+        servers={over.servers ?? [server()]}
+        selectedId={null}
+        loading={false}
+        compact
+        catalog={CATALOG}
+        showMobile={over.onMobile !== undefined}
+        onMobile={over.onMobile}
+        onSync={over.onSync}
+        onSelect={over.onSelect ?? (() => {})}
+        onNew={over.onNew ?? (() => {})}
+      />,
+    );
+    const trigger = view.container.querySelector<HTMLButtonElement>(
+      ".rail__drawer-btn",
+    ) as HTMLButtonElement;
+    return { ...view, trigger };
+  }
+
+  it("触发按钮 aria-controls 指向抽屉 id；打开后焦点进入第一个可聚焦控件", () => {
+    const { container, trigger } = renderCompact();
+    expect(trigger.getAttribute("aria-controls")).toBe("rail-drawer");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(trigger);
+
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const drawer = container.querySelector<HTMLElement>(".rail-drawer");
+    expect(drawer?.id).toBe("rail-drawer");
+    expect(drawer?.getAttribute("role")).toBe("dialog");
+    expect(drawer?.getAttribute("aria-modal")).toBe("true");
+    // 没有 onSync 时首个可聚焦控件是抽屉头的关闭按钮。
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "关闭服务器列表",
+    );
+    expect(drawer?.contains(document.activeElement)).toBe(true);
+  });
+
+  it("Tab 从末尾循环到第一个，Shift+Tab 从第一个循环到末尾，焦点不逃出抽屉", () => {
+    const { container, trigger } = renderCompact();
+    fireEvent.click(trigger);
+    const drawer = container.querySelector<HTMLElement>(".rail-drawer")!;
+    const focusables = Array.from(
+      drawer.querySelectorAll<HTMLElement>("button:not([disabled])"),
+    );
+    expect(focusables.length).toBeGreaterThan(1);
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(first);
+    expect(drawer.contains(document.activeElement)).toBe(true);
+
+    first.focus();
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    expect(drawer.contains(document.activeElement)).toBe(true);
+  });
+
+  it("Esc 关闭抽屉并把焦点还给触发按钮，且不传给宿主 Esc 监听", () => {
+    const hostEsc = vi.fn();
+    window.addEventListener("keydown", hostEsc);
+    try {
+      const { container, trigger } = renderCompact();
+      fireEvent.click(trigger);
+      const drawer = container.querySelector<HTMLElement>(".rail-drawer")!;
+
+      fireEvent.keyDown(drawer, { key: "Escape" });
+
+      expect(container.querySelector(".rail-drawer")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(hostEsc).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", hostEsc);
+    }
+  });
+
+  it("IME 组合态的 Esc 不关闭抽屉", () => {
+    const { container, trigger } = renderCompact();
+    fireEvent.click(trigger);
+    const drawer = container.querySelector<HTMLElement>(".rail-drawer")!;
+
+    const composing = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(composing, "isComposing", { value: true });
+    act(() => {
+      drawer.dispatchEvent(composing);
+    });
+    expect(container.querySelector(".rail-drawer")).not.toBeNull();
+
+    fireEvent.keyDown(drawer, { key: "Escape", keyCode: 229 });
+    expect(container.querySelector(".rail-drawer")).not.toBeNull();
+
+    // 组合结束后正常 Esc 仍能关闭。
+    fireEvent.keyDown(drawer, { key: "Escape" });
+    expect(container.querySelector(".rail-drawer")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("关闭按钮与背景点击关闭后焦点都回到触发按钮", () => {
+    const closeView = renderCompact();
+    fireEvent.click(closeView.trigger);
+    const close = closeView.container.querySelector<HTMLButtonElement>(
+      '.rail-drawer button[aria-label="关闭服务器列表"]',
+    );
+    fireEvent.click(close!);
+    expect(closeView.container.querySelector(".rail-drawer")).toBeNull();
+    expect(document.activeElement).toBe(closeView.trigger);
+    cleanup();
+
+    const backdropView = renderCompact();
+    fireEvent.click(backdropView.trigger);
+    fireEvent.mouseDown(
+      backdropView.container.querySelector(".rail-drawer-backdrop")!,
+    );
+    expect(backdropView.container.querySelector(".rail-drawer")).toBeNull();
+    expect(document.activeElement).toBe(backdropView.trigger);
+  });
+
+  it("抽屉内选服务器行 / 新建 / 入口：既有回调照常，关闭后焦点归还", () => {
+    const onSelect = vi.fn();
+    const selectView = renderCompact({ onSelect });
+    fireEvent.click(selectView.trigger);
+    fireEvent.click(
+      selectView.container.querySelector(".rail-drawer .rail-server")!,
+    );
+    expect(onSelect).toHaveBeenCalledWith("srv_1");
+    expect(selectView.container.querySelector(".rail-drawer")).toBeNull();
+    expect(document.activeElement).toBe(selectView.trigger);
+    cleanup();
+
+    const onNew = vi.fn();
+    const newView = renderCompact({ onNew });
+    fireEvent.click(newView.trigger);
+    fireEvent.click(newView.container.querySelector(".rail-drawer__new")!);
+    expect(onNew).toHaveBeenCalledTimes(1);
+    expect(newView.container.querySelector(".rail-drawer")).toBeNull();
+    expect(document.activeElement).toBe(newView.trigger);
+    cleanup();
+
+    const onMobile = vi.fn();
+    const mobileView = renderCompact({ onMobile });
+    fireEvent.click(mobileView.trigger);
+    const row = mobileView.container.querySelector<HTMLButtonElement>(
+      ".rail-drawer .rail__action-row",
+    )!;
+    fireEvent.click(row);
+    expect(onMobile).toHaveBeenCalledWith(row);
+    expect(mobileView.container.querySelector(".rail-drawer")).toBeNull();
+    expect(document.activeElement).toBe(mobileView.trigger);
+  });
+
+  it("compact 切回停靠态会关闭抽屉，再回 compact 不自动重开", () => {
+    const props = {
+      servers: [server()],
+      selectedId: null,
+      loading: false,
+      catalog: CATALOG,
+      onSelect: () => {},
+      onNew: () => {},
+    };
+    const { container, rerender } = render(<MyServersRail {...props} compact />);
+    fireEvent.click(container.querySelector(".rail__drawer-btn")!);
+    expect(container.querySelector(".rail-drawer")).not.toBeNull();
+
+    rerender(<MyServersRail {...props} compact={false} />);
+    expect(container.querySelector(".rail-drawer")).toBeNull();
+
+    rerender(<MyServersRail {...props} compact />);
+    expect(container.querySelector(".rail-drawer")).toBeNull();
+  });
+
+  it("抽屉打开时 signedIn 变 false：卸载抽屉、Tab 不再被拦截，恢复登录不自动重开", () => {
+    const props = {
+      servers: [server()],
+      selectedId: null,
+      loading: false,
+      compact: true,
+      catalog: CATALOG,
+      onSelect: () => {},
+      onNew: () => {},
+    };
+    const { container, rerender } = render(
+      <MyServersRail {...props} signedIn />,
+    );
+    fireEvent.click(container.querySelector(".rail__drawer-btn")!);
+    const drawer = container.querySelector<HTMLElement>(".rail-drawer")!;
+    expect(document.activeElement).toBe(
+      drawer.querySelector<HTMLElement>("button:not([disabled])"),
+    );
+
+    rerender(<MyServersRail {...props} signedIn={false} />);
+    expect(container.querySelector(".rail-drawer")).toBeNull();
+
+    // trap 已随抽屉关闭：外部按钮上的 Tab 不被 preventDefault，焦点不被抓回。
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+    expect(fireEvent.keyDown(outside, { key: "Tab" })).toBe(true);
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+
+    rerender(<MyServersRail {...props} signedIn />);
+    expect(container.querySelector(".rail__drawer-btn")).not.toBeNull();
+    expect(container.querySelector(".rail-drawer")).toBeNull();
+  });
+});
+
 describe("云服务商侧已删除的机器", () => {
   it("左栏副行不报日价：已经不扣费了", () => {
     const { container } = renderCta({

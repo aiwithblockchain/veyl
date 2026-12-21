@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 // @ts-expect-error 测试跑在 Node 里；项目 tsconfig 只带浏览器类型（vite/client），没有 @types/node。
 import { readFileSync } from "node:fs";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ConfigConnectMode,
@@ -293,6 +293,28 @@ function renderStage(over: StageOverrides = {}) {
   return render(stageElement(over));
 }
 
+/**
+ * 节点行不再是 option/listbox（P1-06）：行容器 `.stage-node` 里是选中按钮
+ * `.stage-node__select`（aria-current="true" 标记当前节点）与行尾操作按钮。
+ */
+function nodeRows(scope: ParentNode = document): HTMLElement[] {
+  return Array.from(scope.querySelectorAll<HTMLElement>(".stage-node"));
+}
+
+function nodeSelect(row: Element): HTMLElement {
+  const select = row.querySelector<HTMLElement>(".stage-node__select");
+  if (!select) throw new Error("节点行缺少选中按钮");
+  return select;
+}
+
+function nodeRow(label: string, scope: ParentNode = document): HTMLElement {
+  const match = nodeRows(scope).find((row) =>
+    (row.querySelector(".stage-node__name")?.textContent ?? "").includes(label),
+  );
+  if (!match) throw new Error(`没有匹配的节点行：${label}`);
+  return match;
+}
+
 function runtime(over: Partial<RuntimeView> = {}): RuntimeView {
   const base = emptyRuntimeView();
   return { ...base, ...over, health: { ...base.health, ...(over.health ?? {}) } };
@@ -565,8 +587,8 @@ describe("连接舞台", () => {
       },
     });
 
-    const us1 = screen.getByRole("option", { name: /美国 01/ });
-    const us2 = screen.getByRole("option", { name: /美国 02/ });
+    const us1 = nodeRow("美国 01");
+    const us2 = nodeRow("美国 02");
     expect(us1.querySelector(".stage-node__name")?.getAttribute("title")).toBe(
       "meshflux69 [美国]",
     );
@@ -611,9 +633,9 @@ describe("连接舞台", () => {
       onSwitchNode: onSwitch,
     });
 
-    const rows = screen.getAllByRole("option");
-    expect(rows[0].getAttribute("aria-selected")).toBe("false");
-    expect(rows[1].getAttribute("aria-selected")).toBe("false");
+    const rows = nodeRows();
+    expect(nodeSelect(rows[0]).getAttribute("aria-current")).toBeNull();
+    expect(nodeSelect(rows[1]).getAttribute("aria-current")).toBeNull();
     expect(document.querySelectorAll(".stage-node__fastest").length).toBe(0);
     expect(onSwitch).not.toHaveBeenCalled();
   });
@@ -627,8 +649,8 @@ describe("连接舞台", () => {
       }),
       preselect,
     });
-    let rows = screen.getAllByRole("option");
-    expect(rows[1].getAttribute("aria-selected")).toBe("true");
+    let rows = nodeRows();
+    expect(nodeSelect(rows[1]).getAttribute("aria-current")).toBe("true");
     expect(rows[1].querySelector(".stage-node__fastest")?.textContent).toBe("最快");
 
     // 后续自动测速把 n1 变成最快：预选不重算，标记也不挪。
@@ -641,8 +663,8 @@ describe("连接舞台", () => {
         preselect,
       }),
     );
-    rows = screen.getAllByRole("option");
-    expect(rows[1].getAttribute("aria-selected")).toBe("true");
+    rows = nodeRows();
+    expect(nodeSelect(rows[1]).getAttribute("aria-current")).toBe("true");
     expect(rows[1].querySelector(".stage-node__fastest")).not.toBeNull();
     expect(rows[0].querySelector(".stage-node__fastest")).toBeNull();
   });
@@ -656,8 +678,8 @@ describe("连接舞台", () => {
       preselect: { configId: "cfg_1", nodeId: "n2", nonce: 1 },
     });
 
-    const rows = screen.getAllByRole("option");
-    expect(rows[1].getAttribute("aria-selected")).toBe("true");
+    const rows = nodeRows();
+    expect(nodeSelect(rows[1]).getAttribute("aria-current")).toBe("true");
     expect(document.querySelectorAll(".stage-node__fastest").length).toBe(0);
   });
 
@@ -742,11 +764,11 @@ describe("连接舞台", () => {
       onSwitchNode: onSwitch,
     });
 
-    fireEvent.click(screen.getByRole("option", { name: /新加坡 01/ }));
+    fireEvent.click(nodeSelect(nodeRow("新加坡 01")));
     await waitFor(() => expect(onSwitch).toHaveBeenCalledWith("n2"));
-    const rows = screen.getAllByRole("option");
-    expect(rows[0].getAttribute("aria-selected")).toBe("true");
-    expect(rows[1].getAttribute("aria-selected")).toBe("false");
+    const rows = nodeRows();
+    expect(nodeSelect(rows[0]).getAttribute("aria-current")).toBe("true");
+    expect(nodeSelect(rows[1]).getAttribute("aria-current")).toBeNull();
   });
 
   it("已连接切换失败后仍可再点重试", async () => {
@@ -772,13 +794,13 @@ describe("连接舞台", () => {
       onSwitchNode: onSwitch,
     });
 
-    const row = screen.getByRole("option", { name: /新加坡 01/ });
+    const row = nodeRow("新加坡 01");
     fireEvent.click(row);
     await waitFor(() => expect(onSwitch).toHaveBeenCalledTimes(1));
     expect((await screen.findByRole("alert")).textContent).toContain("节点不存在。");
     // 失败后选中仍是当前节点，点同一行还能再发一次切换。
     expect(
-      screen.getAllByRole("option")[0].getAttribute("aria-selected"),
+      nodeSelect(nodeRows()[0]).getAttribute("aria-current"),
     ).toBe("true");
     fireEvent.click(row);
     await waitFor(() => expect(onSwitch).toHaveBeenCalledTimes(2));
@@ -800,9 +822,9 @@ describe("连接舞台", () => {
     });
 
     // 用户本地选了新加坡（不发命令）。
-    fireEvent.click(screen.getByRole("option", { name: /新加坡 01/ }));
+    fireEvent.click(nodeSelect(nodeRow("新加坡 01")));
     expect(
-      screen.getAllByRole("option")[1].getAttribute("aria-selected"),
+      nodeSelect(nodeRows()[1]).getAttribute("aria-current"),
     ).toBe("true");
     expect(onSwitch).not.toHaveBeenCalled();
 
@@ -817,12 +839,12 @@ describe("连接舞台", () => {
     );
     await waitFor(() =>
       expect(
-        screen.getAllByRole("option")[2].getAttribute("aria-selected"),
+        nodeSelect(nodeRows()[2]).getAttribute("aria-current"),
       ).toBe("true"),
     );
     expect(
-      screen.getAllByRole("option")[1].getAttribute("aria-selected"),
-    ).toBe("false");
+      nodeSelect(nodeRows()[1]).getAttribute("aria-current"),
+    ).toBeNull();
 
     // 点连接连的是新的当前节点，不需要再切换。
     fireEvent.click(screen.getByRole("button", { name: "连接节点" }));
@@ -840,9 +862,9 @@ describe("连接舞台", () => {
       onStart,
     });
 
-    const rows = screen.getAllByRole("option");
-    expect(rows[0].getAttribute("aria-selected")).toBe("false");
-    expect(rows[1].getAttribute("aria-selected")).toBe("false");
+    const rows = nodeRows();
+    expect(nodeSelect(rows[0]).getAttribute("aria-current")).toBeNull();
+    expect(nodeSelect(rows[1]).getAttribute("aria-current")).toBeNull();
     const primary = screen.getByRole("button", { name: "连接节点" });
     expect((primary as HTMLButtonElement).disabled).toBe(false);
 
@@ -890,7 +912,7 @@ describe("连接舞台", () => {
     expect(onSwitch).not.toHaveBeenCalled();
     expect(onStart).not.toHaveBeenCalled();
     expect(
-      screen.getAllByRole("option")[0].getAttribute("aria-selected"),
+      nodeSelect(nodeRows()[0]).getAttribute("aria-current"),
     ).toBe("true");
   });
 
@@ -932,7 +954,7 @@ describe("连接舞台", () => {
     };
     const view = renderStage(base);
     expect(
-      screen.getAllByRole("option")[0].querySelector(".stage-node__fastest"),
+      nodeRows()[0].querySelector(".stage-node__fastest"),
     ).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "测速" }));
@@ -956,7 +978,7 @@ describe("连接舞台", () => {
         }),
       }),
     );
-    const rows = screen.getAllByRole("option");
+    const rows = nodeRows();
     expect(rows[1].querySelector(".stage-node__fastest")).not.toBeNull();
     expect(rows[0].querySelector(".stage-node__fastest")).toBeNull();
   });
@@ -970,7 +992,7 @@ describe("连接舞台", () => {
     };
     const view = renderStage(base);
     expect(
-      screen.getAllByRole("option")[0].querySelector(".stage-node__fastest"),
+      nodeRows()[0].querySelector(".stage-node__fastest"),
     ).not.toBeNull();
 
     view.rerender(
@@ -1190,9 +1212,9 @@ describe("连接舞台", () => {
     });
 
     expect(screen.getByText("有 1 个节点要重新连接后才能测。")).toBeTruthy();
-    const rows = within(
+    const rows = nodeRows(
       screen.getByRole("group", { name: "我的服务器" }),
-    ).getAllByRole("option");
+    );
     // 读数仍是「未测」，不冒称测不通。
     expect(within(rows[0]).getByText("未测")).toBeTruthy();
     expect(within(rows[0]).queryByRole("button", { name: /问 AI/ })).toBeNull();
@@ -1374,8 +1396,7 @@ describe("连接舞台", () => {
       }),
     );
     expect(
-      screen.getAllByRole("option")[0].querySelector(".stage-node__ms")
-        ?.textContent,
+      nodeRows()[0].querySelector(".stage-node__ms")?.textContent,
     ).toBe("测速中");
 
     // 只回了 n1：n2 还没测，写「未测」。
@@ -2132,7 +2153,7 @@ describe("混池节点卡：试用 + 自建", () => {
       screen.getByRole("tab", { name: /我的服务器/ }).getAttribute("aria-selected"),
     ).toBe("true");
     const official = screen.getByRole("group", { name: "Veyl 试用" });
-    expect(within(official).getAllByRole("option")).toHaveLength(2);
+    expect(nodeRows(official)).toHaveLength(2);
     // 只有试用行：不渲染空的自有组。
     expect(screen.queryByRole("group", { name: "我的服务器" })).toBeNull();
 
@@ -2265,10 +2286,10 @@ describe("混池节点卡：试用 + 自建", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
     const owned = screen.getByRole("group", { name: "我的服务器" });
-    const ownedOptions = owned.querySelectorAll('[role="option"]');
-    expect(ownedOptions).toHaveLength(2);
-    expect(ownedOptions[0].textContent).toContain("东京 1 号");
-    expect(ownedOptions[ownedOptions.length - 1].textContent).toContain(
+    const ownedRows = nodeRows(owned);
+    expect(ownedRows).toHaveLength(2);
+    expect(ownedRows[0].textContent).toContain("东京 1 号");
+    expect(ownedRows[ownedRows.length - 1].textContent).toContain(
       "待接入机器",
     );
     // 待接入只属于「我的服务器」，另外两组不重复出现。
@@ -2444,19 +2465,19 @@ describe("混池节点卡：试用 + 自建", () => {
     fireEvent.click(screen.getByRole("tab", { name: /免费节点/ }));
 
     const group = screen.getByRole("group", { name: "公开免费节点" });
-    expect(within(group).getAllByRole("option")).toHaveLength(2);
+    expect(nodeRows(group)).toHaveLength(2);
 
     const filter = within(group).getByRole("checkbox", {
       name: "只显示可用",
     });
     fireEvent.click(filter);
-    expect(within(group).getAllByRole("option")).toHaveLength(1);
+    expect(nodeRows(group)).toHaveLength(1);
     expect(within(group).getByText("美国 69")).toBeTruthy();
     expect(within(group).queryByText("美国 70")).toBeNull();
 
     // 取消过滤：测不通的那条回来，测速仍覆盖整组，不会漏测。
     fireEvent.click(filter);
-    expect(within(group).getAllByRole("option")).toHaveLength(2);
+    expect(nodeRows(group)).toHaveLength(2);
   });
 
   it("公开组「只显示可用」且没有测通：给提示而不是空白列表", () => {
@@ -2479,7 +2500,7 @@ describe("混池节点卡：试用 + 自建", () => {
     fireEvent.click(
       within(group).getByRole("checkbox", { name: "只显示可用" }),
     );
-    expect(within(group).queryAllByRole("option")).toHaveLength(0);
+    expect(nodeRows(group)).toHaveLength(0);
     expect(
       within(group).getByText(
         "还没有测通的节点，先点测速，或者取消「只显示可用」。",
@@ -2518,7 +2539,7 @@ describe("混池节点卡：试用 + 自建", () => {
     fireEvent.click(
       within(group).getByRole("checkbox", { name: "只显示可用" }),
     );
-    expect(within(group).getAllByRole("option")).toHaveLength(1);
+    expect(nodeRows(group)).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "测速" }));
     expect(onProbe).toHaveBeenCalledTimes(1);
@@ -2548,7 +2569,7 @@ describe("混池节点卡：试用 + 自建", () => {
     fireEvent.click(
       within(group).getByRole("checkbox", { name: "只显示可用" }),
     );
-    expect(within(group).queryAllByRole("option")).toHaveLength(0);
+    expect(nodeRows(group)).toHaveLength(0);
 
     fireEvent.click(
       screen.getByRole("button", {
@@ -2563,7 +2584,7 @@ describe("混池节点卡：试用 + 自建", () => {
         }) as HTMLInputElement
       ).checked,
     ).toBe(false);
-    expect(within(group).getAllByRole("option")).toHaveLength(1);
+    expect(nodeRows(group)).toHaveLength(1);
   });
 
   it("关闭失败：组内明确说节点仍在", () => {
@@ -3137,8 +3158,7 @@ describe("混池节点卡：试用 + 自建", () => {
     const trialGroup = screen.getByRole("group", { name: "Veyl 试用" });
     expect(trialGroup.querySelector(".stage-node-group__head .stage-node__fastest")).toBeNull();
     expect(
-      within(trialGroup as HTMLElement)
-        .getAllByRole("option")[0]
+      nodeRows(trialGroup)[0]
         .querySelector(".stage-node__fastest")?.textContent,
     ).toBe("最快");
   });
@@ -3246,17 +3266,17 @@ describe("混池节点卡：试用 + 自建", () => {
 
     const search = screen.getByRole("searchbox");
     expect(search).toBeTruthy();
-    expect(screen.getAllByRole("option")).toHaveLength(13);
+    expect(nodeRows()).toHaveLength(13);
 
     fireEvent.change(search, { target: { value: "13" } });
-    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(nodeRows()).toHaveLength(1);
     expect(screen.getByText("东京 13 号")).toBeTruthy();
 
     fireEvent.change(search, { target: { value: "没有这个" } });
     expect(screen.getByText("没有匹配的节点")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
-    expect(screen.getAllByRole("option")).toHaveLength(13);
+    expect(nodeRows()).toHaveLength(13);
   });
 
   it("12 个及以下不出现搜索框", () => {
@@ -3283,7 +3303,7 @@ describe("混池节点卡：试用 + 自建", () => {
     });
 
     const official = screen.getByRole("group", { name: "Veyl 试用" });
-    expect(within(official).getAllByRole("option")).toHaveLength(1);
+    expect(nodeRows(official)).toHaveLength(1);
     expect(within(official).getByText("洛杉矶 02")).toBeTruthy();
     expect(screen.queryByRole("group", { name: "我的服务器" })).toBeNull();
     expect(screen.queryByText("还没有服务器节点")).toBeNull();
@@ -3751,8 +3771,8 @@ describe("免费节点到期后就地拒绝", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
     fireEvent.click(
-      within(screen.getByRole("group", { name: "我的服务器" })).getByRole(
-        "option",
+      nodeSelect(
+        nodeRow("东京 1 号", screen.getByRole("group", { name: "我的服务器" })),
       ),
     );
     expect(
@@ -3785,9 +3805,9 @@ describe("免费节点到期后就地拒绝", () => {
       onSwitchNode,
     });
 
-    const ownedRow = within(
+    const ownedRow = nodeRows(
       screen.getByRole("group", { name: "我的服务器" }),
-    ).getByRole("option");
+    )[0];
     expect(ownedRow.getAttribute("aria-disabled")).toBeNull();
     // 到期的试用行不再列出；旧的免费 tab 到期提醒也已删除。
     expect(screen.queryByRole("group", { name: "Veyl 试用" })).toBeNull();
@@ -3854,15 +3874,15 @@ describe("免费节点到期后就地拒绝", () => {
     });
 
     fireEvent.click(screen.getByRole("tab", { name: /我的服务器/ }));
-    const trialRow = within(
+    const trialRow = nodeRows(
       screen.getByRole("group", { name: "Veyl 试用" }),
-    ).getByRole("option") as HTMLElement;
+    )[0];
     expect(trialRow.getAttribute("aria-disabled")).toBeNull();
     expect(trialRow.classList.contains("is-expired")).toBe(false);
     expect(trialRow.querySelector(".stage-node__sub")).toBeNull();
 
     fireEvent.click(trialRow);
-    expect(trialRow.getAttribute("aria-selected")).toBe("true");
+    expect(nodeSelect(trialRow).getAttribute("aria-current")).toBe("true");
   });
 });
 
@@ -3924,7 +3944,7 @@ describe("待接入的服务器节点", () => {
     expect(pendingRow.tagName).not.toBe("BUTTON");
     expect(within(pendingRow).getByText("重新连接后可用")).toBeTruthy();
     // 排在可用节点后面。
-    const rows = within(ownedGroup).getAllByRole("option");
+    const rows = nodeRows(ownedGroup);
     expect(rows[rows.length - 1]).toBe(pendingRow);
     // 计数按全部来源：两条节点行（不等于故意写错的 node_count = 3）。
     const nodeCard = document.querySelector(
@@ -3960,7 +3980,7 @@ describe("待接入的服务器节点", () => {
     expect(screen.getAllByText("重新连接后可用")).toHaveLength(1);
     // 本组：1 个可用节点 + 1 个待接入行；试用行单独成组。
     const ownedGroup = screen.getByRole("group", { name: "我的服务器" });
-    expect(within(ownedGroup).getAllByRole("option")).toHaveLength(2);
+    expect(nodeRows(ownedGroup)).toHaveLength(2);
     expect(screen.getByRole("tab", { name: /免费节点/ })).toBeTruthy();
   });
 });
@@ -4171,7 +4191,7 @@ describe("停机删除的悬挂节点", () => {
       onSwitchNode,
     });
 
-    const deadRow = screen.getAllByRole("option")[0] as HTMLElement;
+    const deadRow = nodeRows()[0];
     expect(deadRow.getAttribute("aria-disabled")).toBe("true");
     expect(deadRow.classList.contains("is-dangling")).toBe(true);
     expect(deadRow.querySelector(".stage-node__sub")?.textContent).toBe("停机删除");
@@ -4180,14 +4200,14 @@ describe("停机删除的悬挂节点", () => {
 
     fireEvent.click(deadRow);
     expect(onSwitchNode).not.toHaveBeenCalled();
-    expect(deadRow.getAttribute("aria-selected")).toBe("true");
+    expect(nodeSelect(deadRow).getAttribute("aria-current")).toBe("true");
 
     // 另一台正常节点照旧能选：点一下就顶掉当前那台。
-    const aliveRow = screen.getAllByRole("option")[1] as HTMLElement;
+    const aliveRow = nodeRows()[1];
     expect(aliveRow.getAttribute("aria-disabled")).toBeNull();
     fireEvent.click(aliveRow);
-    expect(aliveRow.getAttribute("aria-selected")).toBe("true");
-    expect(deadRow.getAttribute("aria-selected")).toBe("false");
+    expect(nodeSelect(aliveRow).getAttribute("aria-current")).toBe("true");
+    expect(nodeSelect(deadRow).getAttribute("aria-current")).toBeNull();
   });
 
   it("悬挂的自建行不算替代节点：只剩过期免费行时按「免费节点已不可用」说", () => {
@@ -4284,9 +4304,9 @@ describe("测不通时的智能诊断入口", () => {
       onSwitchNode,
     });
 
-    const rows = within(
+    const rows = nodeRows(
       screen.getByRole("group", { name: "我的服务器" }),
-    ).getAllByRole("option");
+    );
     expect(within(rows[0]).queryByRole("button", { name: /问 AI/ })).toBeNull();
     const analyze = within(rows[0]).getByRole("button", {
       name: "对悉尼0.2u进行智能诊断",
@@ -4299,7 +4319,7 @@ describe("测不通时的智能诊断入口", () => {
     });
     expect(onAskAi).not.toHaveBeenCalled();
     expect(onSwitchNode).not.toHaveBeenCalled();
-    expect(rows[0].getAttribute("aria-selected")).toBe("true");
+    expect(nodeSelect(rows[0]).getAttribute("aria-current")).toBe("true");
 
     // 试用行同在我的服务器：那里也不给智能诊断。
     const trialGroup = screen.getByRole("group", { name: "Veyl 试用" });
@@ -4323,17 +4343,21 @@ describe("测不通时的智能诊断入口", () => {
     };
 
     renderStage({ ...base, serverLookupPending: true });
-    const rows = within(
+    const rows = nodeRows(
       screen.getByRole("group", { name: "我的服务器" }),
-    ).getAllByRole("option");
+    );
     expect(within(rows[0]).getByText("测不通")).toBeTruthy();
-    expect(within(rows[0]).queryByRole("button")).toBeNull();
+    expect(
+      within(rows[0]).queryByRole("button", {
+        name: /智能诊断|咨询 AI|问 AI|更多操作/,
+      }),
+    ).toBeNull();
     cleanup();
 
     renderStage({ ...base, serverLookupPending: false });
-    const after = within(
+    const after = nodeRows(
       screen.getByRole("group", { name: "我的服务器" }),
-    ).getAllByRole("option");
+    );
     fireEvent.click(
       within(after[0]).getByRole("button", {
         name: "就悉尼0.2u测不通咨询 AI",
@@ -4379,9 +4403,15 @@ describe("测不通时的智能诊断入口", () => {
       serverIdForNode: () => null,
     });
 
-    const row = screen.getAllByRole("option")[0];
+    const row = nodeRows()[0];
     expect(within(row).getByText("测不通")).toBeTruthy();
-    expect(within(row).queryByRole("button")).toBeNull();
+    // 只有承担选中的按钮，没有诊断 / 问 AI / 更多入口。
+    expect(nodeSelect(row)).toBeTruthy();
+    expect(
+      within(row).queryByRole("button", {
+        name: /智能诊断|咨询 AI|问 AI|更多操作/,
+      }),
+    ).toBeNull();
     expect(
       screen.queryByRole("button", { name: /智能诊断|咨询 AI|问 AI/ }),
     ).toBeNull();
@@ -4579,7 +4609,7 @@ describe("自定义节点标记", () => {
   }
 
   function customTag(): Element | null {
-    const row = screen.getAllByRole("option")[0] as HTMLElement;
+    const row = nodeRows()[0];
     return row.querySelector(".stage-node__custom");
   }
 
@@ -4659,9 +4689,9 @@ describe("自定义节点移除", () => {
       nodeProbes: probes({ results: { n3: failedProbe("n3") } }),
     });
 
-    const row = within(
+    const row = nodeRows(
       screen.getByRole("group", { name: "自定义节点" }),
-    ).getByRole("option");
+    )[0];
     const tail = row.querySelector(".stage-node__tail") as HTMLElement;
     const kids = [...tail.children];
     expect(kids[0].className).toContain("stage-node__more-wrap");
@@ -5217,6 +5247,448 @@ describe("订阅节点参与测速与搜索", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() =>
       expect(screen.queryByText("订阅列表加载失败")).toBeNull(),
+    );
+  });
+});
+
+describe("P0-02 订阅弹层与内联确认的焦点管理", () => {
+  const MANUAL_NODE: ConfigDetail["nodes"][number] = {
+    node_id: "c3",
+    name: "自建 03",
+    server: "192.0.2.30",
+    port: 8388,
+    method: "aes-256-gcm",
+    protocol: "shadowsocks",
+    source: "manual",
+    created_at: 0,
+  };
+  const MANUAL_CONFIG: ConfigDetail = {
+    ...CONFIG,
+    name: "自定义",
+    node_count: 1,
+    current_node_id: MANUAL_NODE.node_id,
+    nodes: [MANUAL_NODE],
+  };
+  const URL_NODE: ConfigDetail["nodes"][number] = {
+    node_id: "n3",
+    name: "美国 01",
+    server: "203.0.113.4",
+    port: 8388,
+    method: "aes-256-gcm",
+    protocol: "shadowsocks",
+    source: "url",
+    created_at: 0,
+  };
+  const REMOVE_CONFIG: ConfigDetail = {
+    ...CONFIG,
+    node_count: 1,
+    current_node_id: URL_NODE.node_id,
+    nodes: [URL_NODE],
+  };
+  const COMMUNITY_NODE: ConfigDetail["nodes"][number] = {
+    node_id: "m9",
+    name: "美国 69",
+    server: "198.51.100.69",
+    port: 8388,
+    method: "aes-256-gcm",
+    protocol: "shadowsocks",
+    source: "community",
+    created_at: 0,
+  };
+  const COMMUNITY_CONFIG: ConfigDetail = {
+    ...CONFIG,
+    node_count: 1,
+    current_node_id: COMMUNITY_NODE.node_id,
+    nodes: [COMMUNITY_NODE],
+  };
+
+  function openCustomTab() {
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+  }
+
+  it("公开节点关闭确认：焦点在确认区循环，Esc 关闭并回到触发按钮", () => {
+    const onCommunityRevoke = vi.fn();
+    renderStage({
+      config: COMMUNITY_CONFIG,
+      onCommunityRevoke,
+      community: {
+        consented: true,
+        nodeCount: 1,
+        checkedAt: null,
+        pending: null,
+        lastError: null,
+      },
+    });
+    const group = screen.getByRole("group", { name: "公开免费节点" });
+    const trigger = within(group).getByRole("button", { name: "关闭" });
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole("alertdialog");
+    const cancel = within(dialog).getByRole("button", { name: "取消" });
+    const confirm = within(dialog).getByRole("button", { name: "关闭" });
+    expect(document.activeElement).toBe(cancel);
+
+    confirm.focus();
+    fireEvent.keyDown(confirm, { key: "Tab" });
+    expect(document.activeElement).toBe(cancel);
+    cancel.focus();
+    fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(confirm);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // IME 组合态的 Esc 不关闭。
+    fireEvent.keyDown(confirm, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+
+    fireEvent.keyDown(confirm, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(onCommunityRevoke).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("公开节点关闭确认：取消/确认后焦点回到触发按钮", () => {
+    const onCommunityRevoke = vi.fn();
+    renderStage({
+      config: COMMUNITY_CONFIG,
+      onCommunityRevoke,
+      community: {
+        consented: true,
+        nodeCount: 1,
+        checkedAt: null,
+        pending: null,
+        lastError: null,
+      },
+    });
+    const group = screen.getByRole("group", { name: "公开免费节点" });
+    const trigger = within(group).getByRole("button", { name: "关闭" });
+
+    fireEvent.click(trigger);
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "取消",
+      }),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "关闭",
+      }),
+    );
+    expect(onCommunityRevoke).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("节点移除确认：Tab 循环，Esc 关闭回「更多」按钮", () => {
+    const onRemoveNode = vi.fn(async () => ({ ok: true }));
+    renderStage({ config: REMOVE_CONFIG, onRemoveNode });
+    const more = screen.getByRole("button", { name: "更多操作：美国 01" });
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "移除节点" }));
+
+    const dialog = screen.getByRole("alertdialog");
+    const cancel = within(dialog).getByRole("button", { name: "取消" });
+    const confirm = within(dialog).getByRole("button", { name: "移除" });
+    expect(document.activeElement).toBe(cancel);
+
+    confirm.focus();
+    fireEvent.keyDown(confirm, { key: "Tab" });
+    expect(document.activeElement).toBe(cancel);
+    cancel.focus();
+    fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(confirm);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(confirm, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+
+    fireEvent.keyDown(confirm, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(onRemoveNode).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("节点移除 busy 时 Esc 不关闭，失败错误不被吞；结束可正常 Esc 关闭", async () => {
+    let resolveRemove!: (result: { ok: boolean; message?: string }) => void;
+    const onRemoveNode = vi.fn(
+      () =>
+        new Promise<{ ok: boolean; message?: string }>((resolve) => {
+          resolveRemove = resolve;
+        }),
+    );
+    renderStage({ config: REMOVE_CONFIG, onRemoveNode });
+    const more = screen.getByRole("button", { name: "更多操作：美国 01" });
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "移除节点" }));
+    const dialog = screen.getByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "移除" }));
+
+    const busy = within(dialog).getByRole("button", {
+      name: "正在移除…",
+    }) as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+
+    await act(async () => {
+      resolveRemove({ ok: false, message: "没能移除，稍后再试。" });
+    });
+    expect(await screen.findByText("没能移除，稍后再试。")).toBeTruthy();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+
+    fireEvent.keyDown(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "取消",
+      }),
+      { key: "Escape" },
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("节点移除确认：取消、确认移除后焦点归还「更多」按钮", async () => {
+    const onRemoveNode = vi.fn(async () => ({ ok: true }));
+    renderStage({ config: REMOVE_CONFIG, onRemoveNode });
+    const more = screen.getByRole("button", { name: "更多操作：美国 01" });
+
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "移除节点" }));
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "取消",
+      }),
+    );
+    expect(onRemoveNode).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(more);
+
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "移除节点" }));
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "移除",
+      }),
+    );
+    await waitFor(() => expect(onRemoveNode).toHaveBeenCalledWith("n3"));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("新建订阅弹层：初始焦点在订阅地址输入框，Tab 循环，Esc 回触发按钮", async () => {
+    const bridge = new MockAgentBridge();
+    renderStage({ config: MANUAL_CONFIG, bridge });
+    openCustomTab();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "手动节点" })).toBeTruthy(),
+    );
+    const trigger = screen.getByRole("button", { name: "添加订阅" });
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole("dialog");
+    const urlInput = within(dialog).getByLabelText("订阅地址") as HTMLInputElement;
+    expect(document.activeElement).toBe(urlInput);
+
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled])',
+      ),
+    );
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    expect(focusables.length).toBeGreaterThan(2);
+    last.focus();
+    fireEvent.keyDown(last, { key: "Tab" });
+    expect(document.activeElement).toBe(first);
+    first.focus();
+    fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(urlInput, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    fireEvent.keyDown(urlInput, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("重命名 / 删除订阅弹层：初始焦点与 Esc 归还更多按钮", async () => {
+    const bridge = new MockAgentBridge();
+    bridge.seedSubscription({ name: "机场 A" });
+    renderStage({ config: MANUAL_CONFIG, bridge });
+    openCustomTab();
+    await waitFor(() => expect(screen.getByText("机场 A")).toBeTruthy());
+    const more = screen.getByRole("button", { name: "更多（机场 A）" });
+
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
+    let dialog = screen.getByRole("dialog");
+    const nameInput = within(dialog).getByLabelText("名称") as HTMLInputElement;
+    expect(document.activeElement).toBe(nameInput);
+    expect(nameInput.value).toBe("机场 A");
+    fireEvent.keyDown(nameInput, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(more);
+
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除订阅" }));
+    dialog = screen.getByRole("dialog");
+    const cancel = within(dialog).getByRole("button", { name: "取消" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(cancel, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("订阅弹层提交中（busy）Esc 不关闭", async () => {
+    const bridge = new MockAgentBridge();
+    vi.spyOn(bridge, "subscriptionCreate").mockReturnValue(
+      new Promise<never>(() => {}),
+    );
+    renderStage({ config: MANUAL_CONFIG, bridge });
+    openCustomTab();
+    fireEvent.click(screen.getByRole("button", { name: "添加订阅" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("订阅地址"), {
+      target: { value: "https://example.com/sub" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+
+    const busy = within(dialog).getByRole("button", {
+      name: "正在添加",
+    }) as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+});
+
+describe("节点行与来源标签的 ARIA 语义", () => {
+  const OWNED: ConfigDetail["nodes"][number] = {
+    ...CONFIG.nodes[1],
+    node_id: "o1",
+    name: "悉尼0.2u",
+    source: "owned",
+  };
+
+  it("节点行：选中是按钮，行内操作按钮平级，不再出现 option/listbox", () => {
+    renderStage({
+      config: {
+        ...CONFIG,
+        node_count: 2,
+        current_node_id: OWNED.node_id,
+        nodes: [OWNED, CONFIG.nodes[0]],
+      },
+      nodeProbes: probes({ results: { o1: failedProbe("o1") } }),
+      onAnalyzeNode: vi.fn(),
+      serverIdForNode: (nodeId) => (nodeId === "o1" ? "srv_o1" : null),
+    });
+
+    const row = nodeRow("悉尼0.2u");
+    const select = nodeSelect(row);
+    expect(select.tagName).toBe("BUTTON");
+    expect(select.getAttribute("type")).toBe("button");
+    expect(select.getAttribute("aria-current")).toBe("true");
+    expect(select.parentElement).toBe(row);
+    // 行内操作按钮在选中按钮之外，不是嵌套在可交互控件里的按钮。
+    const analyze = within(row).getByRole("button", {
+      name: "对悉尼0.2u进行智能诊断",
+    });
+    expect(select.contains(analyze)).toBe(false);
+    expect(analyze.closest(".stage-node__select")).toBeNull();
+    expect(select.querySelector("button, a, input, select, textarea")).toBeNull();
+
+    const panel = screen.getByRole("tabpanel");
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(within(panel).queryByRole("listbox")).toBeNull();
+  });
+
+  it("键盘 Enter / Space 选中节点；锁定行不可聚焦也不触发切换", async () => {
+    const onSwitch = vi.fn(async () => ({ ok: true }));
+    renderStage({
+      config: { ...CONFIG, current_node_id: "n1" },
+      connection: "connected",
+      runtime: runtime({
+        state: "running",
+        connected_since: new Date(Date.now() - 5000).toISOString(),
+        health: {
+          ...emptyRuntimeView().health,
+          data_plane: true,
+          checked_at: new Date().toISOString(),
+        },
+      }),
+      nodeProbes: probes({
+        results: { n1: probeResult("n1", 90), n2: probeResult("n2", 42) },
+      }),
+      onSwitchNode: onSwitch,
+    });
+
+    const target = nodeSelect(nodeRow("新加坡 01"));
+    expect(fireEvent.keyDown(target, { key: "Enter" })).toBe(false);
+    await waitFor(() => expect(onSwitch).toHaveBeenCalledWith("n2"));
+    expect(fireEvent.keyDown(target, { key: " " })).toBe(false);
+    await waitFor(() => expect(onSwitch).toHaveBeenCalledTimes(2));
+    // 其他键不触发选中。
+    fireEvent.keyDown(target, { key: "ArrowDown" });
+    expect(onSwitch).toHaveBeenCalledTimes(2);
+    cleanup();
+
+    const lockedSwitch = vi.fn(async () => ({ ok: true }));
+    renderStage({
+      config: { ...CONFIG, current_node_id: "n1" },
+      connection: "connected",
+      runtime: runtime({
+        state: "running",
+        connected_since: new Date(Date.now() - 5000).toISOString(),
+        health: {
+          ...emptyRuntimeView().health,
+          data_plane: true,
+          checked_at: new Date().toISOString(),
+        },
+      }),
+      danglingNodeIds: new Set(["n2"]),
+      onSwitchNode: lockedSwitch,
+    });
+    const locked = nodeSelect(nodeRow("新加坡 01"));
+    expect(locked.getAttribute("aria-disabled")).toBe("true");
+    expect(locked.tabIndex).toBe(-1);
+    fireEvent.keyDown(locked, { key: "Enter" });
+    fireEvent.keyDown(locked, { key: " " });
+    expect(lockedSwitch).not.toHaveBeenCalled();
+  });
+
+  it("来源标签与面板关联：tablist 横向，tab 指向 tabpanel，面板由当前 tab 命名", () => {
+    renderStage({
+      config: { ...CONFIG, current_node_id: "n1" },
+      nodeProbes: probes({
+        results: { n1: probeResult("n1", 90), n2: probeResult("n2", 42) },
+      }),
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "节点来源" });
+    expect(tablist.getAttribute("aria-orientation")).toBe("horizontal");
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs.length).toBeGreaterThan(0);
+
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.id).toBe("stage-node-list");
+    expect(panel.getAttribute("aria-label")).toBeNull();
+    for (const tab of tabs) {
+      expect(tab.getAttribute("aria-controls")).toBe(panel.id);
+      expect(document.getElementById(tab.id)).toBe(tab);
+    }
+
+    const ownedTab = screen.getByRole("tab", { name: /我的服务器/ });
+    expect(panel.getAttribute("aria-labelledby")).toBe(ownedTab.id);
+
+    fireEvent.click(screen.getByRole("tab", { name: /自定义节点/ }));
+    const customTab = screen.getByRole("tab", { name: /自定义节点/ });
+    expect(customTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(
+      customTab.id,
     );
   });
 });

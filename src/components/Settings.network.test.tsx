@@ -5,10 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentBridge, LlmProvider, SyncIntervalMinutes } from "../agent/bridge";
 import { emptyRuntimeView } from "../agent/bridge";
 import type { RuntimeView } from "../agent/protocol";
+import { setLanguage } from "../i18n";
+import { en } from "../i18n/en";
+import { zh } from "../i18n/zh";
 import { Settings } from "./Settings";
 
 afterEach(() => {
   cleanup();
+  setLanguage("zh");
   vi.unstubAllEnvs();
 });
 
@@ -126,6 +130,14 @@ function renderSettings(
       initialSection={section}
     />,
   );
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 describe("连接 tab", () => {
@@ -304,6 +316,186 @@ describe("AI 服务 tab", () => {
   });
 });
 
+describe("AI 服务表单可访问性", () => {
+  it("API 类型与模型通过 label 关联，保存错误和测试结果带对应角色", async () => {
+    const bridge = makeBridge();
+    const testGate = deferred<{ ok: boolean; latencyMs: number | null }>();
+    (bridge as unknown as { llmProviderTest: unknown }).llmProviderTest = vi.fn(
+      () => testGate.promise,
+    );
+    renderSettings(bridge, { section: "ai" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+
+    const apiType = screen.getByLabelText("API 类型");
+    expect(apiType.tagName).toBe("SELECT");
+    expect(apiType).toBe(screen.getByRole("combobox", { name: "API 类型" }));
+    const model = screen.getByLabelText("模型 *") as HTMLInputElement;
+    expect(model.tagName).toBe("INPUT");
+    expect(model.value).toBe("deepseek-chat");
+    expect(model).toBe(screen.getByRole("textbox", { name: "模型 *" }));
+
+    fireEvent.change(model, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(screen.getByRole("alert").textContent).toBe("模型不能为空");
+
+    fireEvent.change(model, { target: { value: "deepseek-chat" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    expect(screen.getByRole("status").textContent).toBe("正在发送最小请求…");
+
+    await act(async () => {
+      testGate.resolve({ ok: true, latencyMs: 42 });
+    });
+    expect(screen.getByRole("status").textContent).toBe("连接成功 · 42 ms");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("测试失败结果带 role=alert", async () => {
+    const bridge = makeBridge();
+    (bridge as unknown as { llmProviderTest: unknown }).llmProviderTest = vi.fn(
+      async () => ({
+        ok: false,
+        latencyMs: null,
+        error: "401 Key 无效",
+      }),
+    );
+    renderSettings(bridge, { section: "ai" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+
+    const failed = await screen.findByText("401 Key 无效");
+    expect(failed.getAttribute("role")).toBe("alert");
+  });
+
+  it("读取服务商时显示 role=status 与 aria-busy", async () => {
+    const bridge = makeBridge();
+    const gate = deferred<{ providers: LlmProvider[]; activeProviderId: string | null }>();
+    (bridge as unknown as { llmProviderList: unknown }).llmProviderList = vi.fn(
+      () => gate.promise,
+    );
+    renderSettings(bridge, { section: "ai" });
+
+    const loading = await screen.findByText("读取服务…");
+    expect(loading.getAttribute("role")).toBe("status");
+    expect(loading.getAttribute("aria-busy")).toBe("true");
+
+    await act(async () => {
+      gate.resolve({ providers: [provider()], activeProviderId: "deepseek" });
+    });
+    expect(await screen.findByText("DeepSeek")).toBeTruthy();
+  });
+
+  it("保存服务商时保存按钮带 aria-busy", async () => {
+    const bridge = makeBridge();
+    const gate = deferred<LlmProvider>();
+    (bridge as unknown as { llmProviderSave: unknown }).llmProviderSave = vi.fn(
+      () => gate.promise,
+    );
+    renderSettings(bridge, { section: "ai" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const save = screen.getByRole("button", { name: "保存" });
+    expect(save.getAttribute("aria-busy")).toBeNull();
+
+    fireEvent.click(save);
+    const saving = await screen.findByRole("button", { name: "保存中…" });
+    expect((saving as HTMLButtonElement).disabled).toBe(true);
+    expect(saving.getAttribute("aria-busy")).toBe("true");
+
+    await act(async () => {
+      gate.resolve(provider());
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "保存中…" })).toBeNull());
+  });
+});
+
+describe("AI 服务反馈播报", () => {
+  it("服务商表单 Base URL / API Key 标签来自 i18n", async () => {
+    renderSettings(makeBridge(), { section: "ai" });
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+
+    expect(zh["settings.provider.baseUrlLabel"]).toBe("Base URL");
+    expect(en["settings.provider.baseUrlLabel"]).toBe("Base URL");
+    expect(zh["settings.provider.apiKeyLabel"]).toBe("API Key");
+    expect(en["settings.provider.apiKeyLabel"]).toBe("API Key");
+    expect(screen.getByLabelText(zh["settings.provider.baseUrlLabel"])).toBeTruthy();
+    expect(screen.getByLabelText(zh["settings.provider.apiKeyLabel"])).toBeTruthy();
+
+    act(() => setLanguage("en"));
+    expect(screen.getByLabelText(en["settings.provider.baseUrlLabel"])).toBeTruthy();
+    expect(screen.getByLabelText(en["settings.provider.apiKeyLabel"])).toBeTruthy();
+  });
+
+  it("已有服务测试：进行中与成功为 status", async () => {
+    const bridge = makeBridge();
+    const gate = deferred<{ ok: boolean; latencyMs: number | null }>();
+    (bridge as unknown as { llmProviderTest: unknown }).llmProviderTest = vi.fn(
+      () => gate.promise,
+    );
+    renderSettings(bridge, { section: "ai" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "测试" }));
+    expect(screen.getByRole("status").textContent).toBe("正在发送最小请求…");
+
+    await act(async () => {
+      gate.resolve({ ok: true, latencyMs: 42 });
+    });
+    expect(screen.getByRole("status").textContent).toBe("连接成功 · 42 ms");
+  });
+
+  it("已有服务测试失败为 alert", async () => {
+    const bridge = makeBridge();
+    (bridge as unknown as { llmProviderTest: unknown }).llmProviderTest = vi.fn(
+      async () => ({
+        ok: false,
+        latencyMs: null,
+        error: "401 Key 无效",
+      }),
+    );
+    renderSettings(bridge, { section: "ai" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "测试" }));
+    const failed = await screen.findByText("401 Key 无效");
+    expect(failed.getAttribute("role")).toBe("alert");
+  });
+
+  it("服务商操作结果：成功 status、失败 alert", async () => {
+    const okBridge = makeBridge();
+    (okBridge as unknown as { llmProviderSave: unknown }).llmProviderSave = vi.fn(
+      async () => provider(),
+    );
+    renderSettings(okBridge, { section: "ai" });
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    const saved = await screen.findByText("已保存。");
+    expect(saved.getAttribute("role")).toBe("status");
+    cleanup();
+
+    const errBridge = makeBridge({
+      providers: [
+        provider(),
+        provider({
+          providerId: "custom",
+          name: "我的服务",
+          isActive: false,
+          isBuiltin: false,
+        }),
+      ],
+    });
+    (errBridge as unknown as { llmProviderActivate: unknown }).llmProviderActivate =
+      vi.fn(async () => {
+        throw { code: "INTERNAL" };
+      });
+    renderSettings(errBridge, { section: "ai" });
+    fireEvent.click(await screen.findByRole("button", { name: "设为当前" }));
+
+    const failed = await screen.findByText("操作失败，请重试");
+    expect(failed.getAttribute("role")).toBe("alert");
+  });
+});
+
 describe("遇到问题 tab", () => {
   it("页内标题已删除，首句说明仍在", async () => {
     renderSettings(makeBridge(), { section: "advanced" });
@@ -425,7 +617,9 @@ describe("问题报告偏好", () => {
     await waitFor(() => expect(bridge.issueReportPreference).toHaveBeenCalledWith());
 
     fireEvent.click(box);
-    expect(await screen.findByText("没保存成功，设置没有改。")).toBeTruthy();
+    const error = await screen.findByText("没保存成功，设置没有改。");
+    expect(error.getAttribute("role")).toBe("alert");
+    expect(error).toBe(screen.getByRole("alert"));
     expect(box.checked).toBe(false);
   });
 });

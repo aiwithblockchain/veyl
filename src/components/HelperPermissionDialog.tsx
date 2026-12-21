@@ -4,6 +4,8 @@ import { toBridgeError } from "../agent/errors";
 import { cachedPlatform, rememberPlatform } from "../agent/platform";
 import { useT } from "../i18n";
 import { uiLog } from "../log/uiLog";
+import { useFocusTrap } from "../ui/focus";
+import { isComposingEvent } from "../ui/ime";
 import { IconClose } from "./icons";
 
 interface Props {
@@ -53,6 +55,7 @@ export function HelperPermissionDialog({
   /** 用户动作来源等满 5 分钟仍未就绪：停止轮询，提示可以关闭后重试。 */
   const [timedOut, setTimedOut] = useState(false);
   const busyRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null);
   const onReadyRef = useRef(onReady);
   useEffect(() => {
@@ -90,6 +93,9 @@ export function HelperPermissionDialog({
     };
   }, [open, bridge]);
 
+  // 声明在主按钮聚焦 effect 之前：trap 先落首个关闭按钮，随后的布局 effect 再把初始焦点改到主按钮。
+  useFocusTrap(open && platform !== null, dialogRef);
+
   useLayoutEffect(() => {
     if (open && platform !== null) primaryRef.current?.focus();
   }, [open, platform]);
@@ -97,7 +103,9 @@ export function HelperPermissionDialog({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busyRef.current) onClose();
+      if (event.key === "Escape" && !busyRef.current && !isComposingEvent(event)) {
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -249,6 +257,7 @@ export function HelperPermissionDialog({
       }}
     >
       <div
+        ref={dialogRef}
         className="modal modal--confirm"
         role="dialog"
         aria-modal="true"

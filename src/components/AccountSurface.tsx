@@ -591,7 +591,7 @@ export function AccountSurface({
                         )}
                       </div>
                       {walletError ? (
-                        <p className="account-surface__error">
+                        <p className="account-surface__error" role="alert">
                           {tr("account.walletError")}
                           <button
                             type="button"

@@ -1,6 +1,6 @@
 # 契约：UI → Host 命令（invoke）
 
-> 契约版本：`2.121.0`
+> 契约版本：`2.123.0`
 > 状态：已定稿（批 0 + 批 3，2026-11-04）
 > 上游：`docs/implementation-plan.md` 批 1、`docs/configs-and-nav.md`、`docs/config-execution.md`、`docs/center-panel.md` §2.5.1、`docs/issue-management.md`、`docs/capabilities.md`
 > 相关：`events.md`（Host → UI 的反向通道）、`data-model.md`（SQLite 表与 `secrets.enc` 关系）、`runtime.md`、`tools.md`
@@ -315,7 +315,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 105 | `server_sync_interval_set` | `{ minutes }` | `SyncIntervalData`（`{ minutes }`） | **2.54.0 新增（仅 UI）**；**2.98.0 起只认 0/120/240/360/600/1440**；非法 → `INVALID_ARGUMENT / invalid_interval`；§7.29 |
 | 106 | `mobile_export_get` | `{}` | `MobileExportData` | **2.46.0 新增（仅 UI）**；补录进索引：取导出令牌与多格式 URL/二维码；§7.21 |
 | 107 | `mobile_export_rotate` | `{ confirm }` | `MobileExportData` | **2.46.0 新增（仅 UI）**；补录进索引：确认后轮换令牌；§7.22 |
-| 108 | `mobile_clients_qr` | `{ client }` | `{ url, qr_data_url }` | **2.46.1 新增（仅 UI）**；补录进索引：四个官方客户端各一枚下载码；§7.23 |
+| 108 | `mobile_clients_qr` | `{ client }` | `{ platforms: [{ platform, url, qr_data_url }] }`（`qr_data_url` 可空，电脑平台恒为 `null`） | **2.46.1 新增（仅 UI）**；补录进索引：7 个客户端（`clashmi` / `clashverge` / `flclash` / `hiddify` / `singbox` / `shadowrocket` / `cmfa`）按固定平台顺序返回公开下载链接与二维码，平台 5 值（`windows` / `macos` / `linux` / `ios` / `android`），电脑平台不生成二维码；**2.122.0 扩桌面平台与新客户端**；§7.23 |
 | 109 | `node_probe_reachability` | `{ serverIp, controlPort }` | `NodeReachabilityReport`（`{ icmp: { ok, rtt_ms, loss, error }, tcp }`） | **2.56.0 新增（仅 UI）**；节点诊断第一步，一次返回 ICMP 与 TCP 两项结果；系统 ping、IP 字面量校验、10 秒硬超时（§7.30）；**2.58.0 起 `icmp.error` 区分「探测没跑起来」与「机器不回包」** |
 | 110 | `my_server_events` | `{ serverId }` | `MyServerEvents`（`{ events, has_more }`） | **2.63.0 新增（仅 UI）**；服务器详情页的创建记录时间线；审计为主、阶段时间戳补里程碑，最多 50 条、相邻同类 10 分钟内折叠；不注册 AI 工具、不发事件（§7.31）。**2026-11-26 界面已下线，当前无调用方** |
 | 111 | `node_remove` | `{ nodeId }` | `{ removed: true, was_current: boolean }` | **2.68.0 新增（仅 UI）**；只移除 `source = url / manual` 的节点；一个事务里清 `config_nodes` 与 `nodes`；托管 / 免费节点 `PRECONDITION_FAILED / node_not_removable`；当前节点先停运行时；不发 AI 工具（§7.32）；**2.100.0 起订阅关联节点返回 `PRECONDITION_FAILED / node_in_subscription`，必须先改订阅或删订阅** |
@@ -346,6 +346,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | 136 | `tun_service_status` | `{}` | `{ installed, running, stale }` | **2.118.0 新增（仅 UI）**；Windows 后台服务状态：`installed` 已注册、`running` 正在运行、`stale` 服务二进制与随包 sidecar 不同或客户端哈希钉住过期；macOS / 其它平台恒为 `{ installed: true, running: true, stale: false }`，界面只在 Windows 分支读；服务不存在、SCM 或服务打不开按未安装返回，只有状态查询失败 → `INTERNAL`（§7.43） |
 | 137 | `install_tun_service` | `{}` | `{ ok, installed, running, exitCode }` | **2.118.0 新增（仅 UI）**；UAC 提权安装 / 更新 Windows 后台服务，拉起后最长等 10 分钟；非 Windows → `unsupported`；并发安装 → `install_in_progress`；找不到服务二进制 → `service_binary_not_found`；用户拒绝 UAC → `cancelled`；超时 → `install_timeout`（§7.43） |
 | 138 | `os_platform` | `{}` | `"macos" \| "windows" \| "other"` | **2.118.0 新增（仅 UI）**；编译目标平台，界面据此决定是否走 Windows 服务链路；只认 `macos` / `windows`，其余按 `other`（§7.43） |
+| 139 | `node_password_get` | `{ nodeId }` | `{ password: string }` | **2.123.0 新增（仅 UI）**；读取 `source = manual` 节点已保存的明文密码（原样不 trim），供编辑弹窗「查看密码 / 隐藏密码」只读展示；只读无副作用；不存在 → `NOT_FOUND / node_not_found`，非 manual → `PRECONDITION_FAILED / node_password_unavailable`，凭据缺失 → `PRECONDITION_FAILED / node_credentials_missing`，secrets 读取失败 → `INTERNAL / keychain_failed`（§7.44） |
 
 > 「状态」三列含义：**新增** = 2.0 / 2.1 才有；**改** = 名字不变但语义/形状变了；**保留** = 1.2.0 语义不变。
 > `invoke_handler` 是唯一事实来源，文档与它对不上就是文档错。
@@ -412,7 +413,7 @@ type ConfigDetail = ConfigSummary & {
 };
 ```
 
-**任何返回值都不含节点密码。** `NodeSummary` 里没有密码字段，`config_detail` 也没有。密码只在 `secrets.enc` 里，键为 `node:<node_id>`（`data-model.md` §5）。
+**除 `node_password_get`（§7.44，仅 `manual`、只读、不在列表/事件中返回）外，任何返回值都不含节点密码。** `NodeSummary` 里没有密码字段，`config_detail` 也没有。密码只在 `secrets.enc` 里，键为 `node:<node_id>`（`data-model.md` §5）。
 
 **不变量（必须实现）**
 
@@ -1427,19 +1428,27 @@ type NetRepairResult = {
 
 用系统浏览器打开一个外链。**不是通用 URL 打开器。**
 
-- 只允许 **`https`**，且 URL 必须命中 Host 侧的白名单常量（当前 6 条）：
+- 只允许 **`https`**，且 URL 必须命中 Host 侧的白名单常量（当前 14 条；2.122.0 补列旧清单漏掉的 4 条并新增 4 条）：
   - `https://platform.deepseek.com/`——「怎么拿 Key」的指引
-  - `https://sing-box.sagernet.org/`
-  - `https://github.com/MetaCubeX/ClashMetaForAndroid/`
-  - `https://github.com/hiddify/hiddify-app`
   - `https://apps.apple.com/app/sing-box-mt`
   - `https://apps.apple.com/us/app/shadowrocket`
+  - `https://apps.apple.com/us/app/hiddify-proxy-vpn`
+  - `https://apps.apple.com/us/app/clash-mi`（2.122.0）
+  - `https://sing-box.sagernet.org/`
+  - `https://github.com/SagerNet/sing-box`
+  - `https://github.com/hiddify/hiddify-app`
+  - `https://github.com/MetaCubeX/ClashMetaForAndroid/`
+  - `https://github.com/KaringX/clashmi`（2.122.0）
+  - `https://github.com/clash-verge-rev/clash-verge-rev`（2.122.0）
+  - `https://github.com/concord-net/FlClash`（2.122.0）
+  - `PROD_SITE_URL`、`DEV_SITE_URL`（veyl-cli 官网下载链接 `${siteOrigin}/#download` 与 `${siteOrigin}/en/#download`）
 - 匹配是**前缀 + 路径段边界**，不是 host 相等、也不是域名后缀：`…/shadowrocket-other`、
-  `https://apps.apple.com.evil.test/` 都不命中；会被 URL 归一化改写的输入（`..`、`%2e`）
+  `…/clashmi-other`、`…/clash-mi-other`、`https://apps.apple.com.evil.test/` 都不命中；会被 URL 归一化改写的输入（`..`、`%2e`）
   一律拒绝；带 userinfo 的 URL 匹配不到前缀；路径里与条目名相邻的段
   （`…/hiddify-app@evil.test/`、`…/hiddify-app.evil.test/`）由段边界判据拒绝。
 - 条目本身即合法前缀：不带尾斜杠的条目（如 `https://github.com/hiddify/hiddify-app`）放行
-  自身、子路径（`…/hiddify-app/releases`）与 `?` / `#`；带尾斜杠的条目放行该路径下的一切。
+  自身、子路径（`…/hiddify-app/releases`、`…/hiddify-app/releases/latest/download/<稳定资产>`）与 `?` / `#`；带尾斜杠的条目放行该路径下的一切。
+- 以下官网与第三方分发路径**不在白名单**：`clashmi.app`、`www.clashverge.dev`、`concord-net.github.io`、`dot.clashmi.app`、`hiddify.com`。
 - 不在白名单 → `INVALID_ARGUMENT`，`details.reason = "url_not_allowed"`。
 - 不跟随、不代理、不预取；只把 URL 交给系统 opener。
 - 加域名必须改 Host 常量并同步本节——**不允许由前端或模型传任意域名**。
@@ -2265,47 +2274,64 @@ type MobileExportRotateArgs = { confirm: true };
 - 桌面登出**不吊销**手机链接；吊销的唯一入口是本命令。
 - **失效范围**：轮换让三个 URL 同时 401；但 `/profile/ss` 曾经返回、已被复制或保存的节点链接携带的是节点密码，**不受轮换影响**，只有重建服务器（换密码）才能让它失效。界面不得写「重新生成后旧配置全部失效」。
 
-### 7.23 `mobile_clients_qr { client }` → `{ url: string, qr_data_url: string }`（仅 UI，2.46.1；**2.47.0 改为客户端枚举**）
+### 7.23 `mobile_clients_qr { client }` → `{ platforms: [{ platform, url, qr_data_url }] }`（仅 UI，2.46.1；**2.47.0 改为客户端枚举**；**2.122.0 扩桌面平台与新客户端、`qr_data_url` 可空**）
 
-下载页二维码：按客户端返回固定下载页 URL 与其 SVG 二维码，供手机扫码打开。**不接受调用方传任意 URL**——那会让命令变成通用字符串转二维码工具，白名单失去意义。
+下载页入口：按客户端与平台返回固定下载页 URL 与其二维码（手机平台）或纯链接（电脑平台），供用户打开官方下载入口或手机扫码打开。**不接受调用方传任意 URL**——那会让命令变成通用字符串转二维码工具，白名单失去意义。
 
 ```ts
 type MobileClientsQrArgs = {
-  client: "singbox" | "hiddify" | "cmfa" | "shadowrocket";
+  client: "clashmi" | "clashverge" | "flclash" | "hiddify" | "singbox" | "shadowrocket" | "cmfa";
 };
 
 type MobileClientsQrData = {
   platforms: Array<{
-    platform: "ios" | "android";
-    url: string;          // 固定映射，见下表
-    qr_data_url: string;  // data:image/svg+xml;base64,…；内容就是该条的 url
+    platform: "windows" | "macos" | "linux" | "ios" | "android";
+    url: string;                 // 固定映射，见下表
+    qr_data_url: string | null;  // 手机平台：data:image/svg+xml;base64,…，内容就是该条的 url；电脑平台（windows/macos/linux）：恒为 null，不生成二维码
   }>;
 };
 ```
 
 固定映射（Host 写死，不读配置、不联网、不调控制面）：
 
-每个客户端按平台各一条，**顺序即界面顺序**（ios 在前）：
+每个客户端按平台各一条，**顺序即界面顺序**（同一客户端内电脑平台在前、手机平台在后；单客户端内顺序固定）：
 
-| `client` | `platform` | `url` |
-|---|---|---|
-| `singbox` | `ios` | `https://apps.apple.com/app/sing-box-mt/id6785326793` |
-| `singbox` | `android` | `https://github.com/SagerNet/sing-box/releases/latest` |
-| `shadowrocket` | `ios` | `https://apps.apple.com/us/app/shadowrocket/id932747118` |
-| `cmfa` | `android` | `https://github.com/MetaCubeX/ClashMetaForAndroid/releases/latest` |
-| `hiddify` | `ios` | `https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532` |
-| `hiddify` | `android` | `https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk` |
+| `client` | `platform` | `url` | `qr_data_url` |
+|---|---|---|---|
+| `clashmi` | `windows` | `https://github.com/KaringX/clashmi/releases/latest` | `null` |
+| `clashmi` | `macos` | `https://github.com/KaringX/clashmi/releases/latest` | `null` |
+| `clashmi` | `linux` | `https://github.com/KaringX/clashmi/releases/latest` | `null` |
+| `clashmi` | `ios` | `https://apps.apple.com/us/app/clash-mi/id6744321968` | SVG data URL |
+| `clashmi` | `android` | `https://github.com/KaringX/clashmi/releases/latest` | SVG data URL |
+| `clashverge` | `windows` | `https://github.com/clash-verge-rev/clash-verge-rev/releases/latest` | `null` |
+| `clashverge` | `macos` | `https://github.com/clash-verge-rev/clash-verge-rev/releases/latest` | `null` |
+| `clashverge` | `linux` | `https://github.com/clash-verge-rev/clash-verge-rev/releases/latest` | `null` |
+| `flclash` | `windows` | `https://github.com/concord-net/FlClash/releases/latest` | `null` |
+| `flclash` | `macos` | `https://github.com/concord-net/FlClash/releases/latest` | `null` |
+| `flclash` | `linux` | `https://github.com/concord-net/FlClash/releases/latest` | `null` |
+| `flclash` | `android` | `https://github.com/concord-net/FlClash/releases/latest` | SVG data URL |
+| `hiddify` | `windows` | `https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Windows-Setup-x64.exe` | `null` |
+| `hiddify` | `macos` | `https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-MacOS.dmg` | `null` |
+| `hiddify` | `linux` | `https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Linux-x64.AppImage` | `null` |
+| `hiddify` | `ios` | `https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532` | SVG data URL |
+| `hiddify` | `android` | `https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk` | SVG data URL |
+| `singbox` | `ios` | `https://apps.apple.com/app/sing-box-mt/id6785326793` | SVG data URL |
+| `singbox` | `android` | `https://github.com/SagerNet/sing-box/releases/latest` | SVG data URL |
+| `shadowrocket` | `ios` | `https://apps.apple.com/us/app/shadowrocket/id932747118` | SVG data URL |
+| `cmfa` | `android` | `https://github.com/MetaCubeX/ClashMetaForAndroid/releases/latest` | SVG data URL |
 
 > **为什么按平台拆（2.48.0）**：iPhone 只有 App Store、Android 只有安装包，一个地址服务两边必然有一边是死路；按设备分流（读 UA）则依赖扫码时的 UA 猜设备，界面也说不清“这个码是给谁的”。所以直接一个平台一个码、一个链接。
 >
-> **为什么有的平台落在 release 页而不是安装包**：只有 Hiddify 的资产名是固定的（`Hiddify-Android-universal.apk`），可以用 GitHub 的 `releases/latest/download/<name>` 拿最新包；`SagerNet/sing-box` 与 CMFA 的资产名带版本号，没有跨版本的稳定地址，只能给 `releases/latest` 页面。不要在客户端里拼版本号。
+> **为什么电脑平台没有二维码（2.122.0）**：桌面软件本来就在电脑上直接点链接去官方下载，扫码没有意义；`qr_data_url` 改为可空后，电脑平台（`windows` / `macos` / `linux`）恒为 `null`，Host 不生成任何二维码。混合客户端（Clash Mi / FlClash / Hiddify）一次返回中前三条为电脑链接、后两条为手机二维码。
+>
+> **为什么有的平台落在 release 页而不是安装包**：只有 Hiddify 的资产名是固定的（`Hiddify-Windows-Setup-x64.exe` / `Hiddify-MacOS.dmg` / `Hiddify-Linux-x64.AppImage` / `Hiddify-Android-universal.apk`），可以用 GitHub 的 `releases/latest/download/<name>` 拿最新包；`SagerNet/sing-box`、CMFA、Clash Mi、Clash Verge Rev、FlClash 的资产名带版本号，没有跨版本的稳定地址，只能给 `releases/latest` 页面（同一客户端多个电脑平台指向同一页，但每个平台仍各列一行）。不要在客户端里拼版本号。
 >
 > **`hiddify.com` 不可用**（2026-11-21 实测，境外出口 TLS 握手即失败），不得作为任何入口。
 
 - `client` 缺失、类型不对或不在枚举内 → `INVALID_ARGUMENT`，`details.reason = "unknown_client"`；**不静默回退到默认值**，也不接受 URL / 其它字段。
 - **不登录、不调控制面、不涉及令牌**；命令始终可用，与账户状态、服务器状态无关。
-- 返回的 `qr_data_url` 与 §7.21 的二维码同一套生成逻辑（尺寸、静区一致）；`url` 与码里都不含任何凭据。
-- 四个 id 对应技术设计 §3.7.8 的 M1 四行：sing-box 官方、Hiddify、CMFA、Shadowrocket。Clash Verge 是桌面 GUI，不在此枚举内。
+- 手机平台返回的 `qr_data_url` 与 §7.21 的二维码同一套生成逻辑（尺寸、静区一致）；`url` 与码里都不含任何凭据。
+- 7 个 id 覆盖下载入口的全部客户端：`clashmi`（Clash Mi）、`clashverge`（Clash Verge Rev）、`flclash`（FlClash）、`hiddify`、`singbox`、`shadowrocket`、`cmfa`。新增或调整任何下载 URL 必须同步 §7.6 外链白名单（前缀 + 路径段边界），不得放开整站。
 
 ### 7.24 `ui_log { level, target, message }` → `null`（仅 UI，2.49.0）
 
@@ -2582,7 +2608,7 @@ type NodeUpdateResult = {
 - `source` 不是 `url` / `manual` → `PRECONDITION_FAILED`（`details.reason = "node_not_editable"`，`details.source` 带原值）。
 - `source = "url"` 且带了任一连接参数 → `PRECONDITION_FAILED`（`details.reason = "subscription_params_readonly"`）。只改名可以通过。
 - 校验与 `node_create` 同一套：名称 ≤64 字、地址 ≤253 字节且不含协议 / 空白 / 斜杠 / 反斜杠 / 控制字符、端口 1–65535、`method` 先小写再查 `SUPPORTED_METHODS`、密码 ≤256 字；失败 → `INVALID_ARGUMENT`（`details.reason` 与新建一致）。
-- **密码只写不读**：省略或空串表示保持原密码；返回值不含密码。
+- **密码只写不读**：省略或空串表示保持原密码；返回值不含密码。明文读取只走 §7.44 `node_password_get`（仅 `manual`、只读展示）。
 - **只改名字不会断开**：运行配置的 outbound tag 用节点 id（`builder.rs:285`），改名对运行配置零影响。
 - 参数变了且运行时正在跑这个节点 → 先 `runtime_stop(false)`，返回 `disconnected: true`（`was_current` 同时为 true）；改的是连接中配置里**其它**节点且参数变了 → 按新设置重建运行配置（与 `node_create` 同一条重建链路与串行闸门，闸门冲突 → `CONFLICT`，此时库改动已保存）。重建结果写进 `rebuilt` / `rebuild_status` / `message`：`failed` 时界面必须报错，不能说「已保存」了事。
 - **`id` 与 `source_key` 始终不变**：判重读的是库里存的 `source_key` 列，改过后再导入同一条订阅 / 原链接仍按「已有相同节点」跳过。
@@ -2984,6 +3010,22 @@ Windows 的 TUN 后端是一个常驻 Windows 服务（`veyl-service.exe`），�
 | `install_tun_service` | 异步命令；安装与等待放进阻塞线程（`spawn_blocking`）：`ShellExecuteExW(runas)` 拉起服务二进制 `--install`，等进程退出（上限 10 分钟），结束后重新查一次状态。返回 `{ ok, installed, running, exitCode }`，`ok = 退出码为 0`，状态以查询结果为准 |
 | `install_tun_service` 错误 | `unsupported`（非 Windows）、`install_in_progress`（进程内互斥）、`service_binary_not_found`（随包与已安装目录都找不到 `veyl-service.exe`，错误串不含路径）、`cancelled`（用户拒绝 UAC）、`install_failed`（拉起安装程序失败，带 Win32 码）、`install_timeout`（10 分钟未结束）、`INTERNAL`（等进程 / 读退出码 / 查状态 / 安装任务失败）。错误形状 `{ code, message }`；`tun_helper_info.readiness` 的 Windows 分支与它共用结论 |
 | 不做 | 不代用户确认 UAC；服务名与安装目录只进本地日志，不进界面错误串 |
+
+### 7.44 `node_password_get { nodeId }` → `{ password: string }`（仅 UI，2.123.0）
+
+编辑手动节点弹窗（`NodeImportDialog` 编辑态）读取已保存的明文密码，供密码字段旁的「查看密码 / 隐藏密码」按钮在只读区域展示。只给界面用户查看，不注册 AI 工具（§13）。
+
+```ts
+type NodePasswordData = { password: string };
+```
+
+- 节点不存在 → `NOT_FOUND`（`details.reason = "node_not_found"`）。
+- **仅允许 `source = "manual"`**：订阅导入（`url`）、托管（`owned`）、种子 / 试用（`seed`）、公开免费（`community`）等其余来源一律 → `PRECONDITION_FAILED`（`details.reason = "node_password_unavailable"`）；界面只对 `manual` 行显示「查看密码」按钮。
+- 凭据缺失（`secrets.enc` 没有 `node:<nodeId>` 条目或为空）→ `PRECONDITION_FAILED`（`details.reason = "node_credentials_missing"`）。
+- `secrets.enc` 读取失败 → `INTERNAL`（`details.reason = "keychain_failed"`，沿用界面命令的 secrets 错误口径，不返回 `SECRET_STORE`）。
+- 返回已保存的明文密码，**原样返回、不 trim**；不返回节点行或其它字段。
+- **只读、无副作用**：不写库 / 凭据 / `secrets.enc`，不发事件，不动运行时与连接，不写日志（本命令服务层不打日志；命令层错误沿用现有 `error_value` 的通用 `log::warn!`，`secrets` 损坏条目沿用既有 warn + 写回，均不含密码）；不把密码加进 `NodeSummary` 或节点列表。
+- **界面约束**：读到的密码只在只读区域展示，不回填到可编辑输入框、不参与 `node_update` 保存；点「隐藏密码」或关闭弹窗即清除显示，前端不缓存、不持久化。
 
 ---
 
@@ -3526,6 +3568,7 @@ type RulesStatus = {
 | `issue_report_preference` | —（仅 UI，2.17.0） | 报告入口的「保留完整域名」勾选 | 读 / 写 `issue_report_include_domains`；模型无权改 |
 | `node_create` | **B4** 导入配置文件 | 手动编辑表单 | |
 | `node_update` | —（仅 UI，2.70.0） | 节点行 `⋯ → 编辑节点` | 订阅只改名；手动可改连接参数；`id` / `source_key` 不变；无 AI 工具 |
+| `node_password_get` | —（仅 UI，2.123.0） | 编辑手动节点弹窗密码字段旁「查看密码 / 隐藏密码」 | 只读返回 `manual` 已保存密码，只读展示、不回填；无 AI 工具（§7.44） |
 | `node_switch` | **B2** 切换节点 | 底部「切换到此节点」 | ⚠️ 旧映射写 `runtime_start(profile_id)`，见表后说明 |
 | `node_probe` | **D6** 测试单个节点连通性 | 底部「测试连通」 | D6 由 PM 在批 0 审查时新增 |
 | `proxy_params` | **A5** 代理参数 | `proxy_card` | |
@@ -3638,8 +3681,9 @@ type RulesStatus = {
 | `subscription_list` / `subscription_get` / `subscription_create` / `subscription_update` / `subscription_set_enabled` / `subscription_refresh` / `subscription_delete` | **无**（UI 专用，2.100.0 新增；订阅地址本身是凭据，增删与开关只走界面） | — |
 | `node_refresh_all` | **无**（UI 专用，2.101.0 新增；刷新涉及账户、订阅地址与用户同意状态，AI 不得代触发） | — |
 | `node_refresh_settings_get` / `node_refresh_settings_set` | **无**（UI 专用，2.101.0 新增；用户自己的刷新偏好，AI 不改） | — |
+| `node_password_get` | **无**（UI 专用，见 §7.44；已保存密码只给用户查看，AI 不读取） | — |
 
-> **没有 AI 工具的 UI 专用命令**：`core_info` / `core_check_updates` / `core_cancel_upgrade` / `core_rollback`、`tun_helper_info` / `tun_helper_prepare` / `tun_helper_restart`、`tun_service_status` / `install_tun_service` / `os_platform`、`node_probe_all` / `node_probe_cancel` / `node_probe_snapshot`、`proxy_port_get` / `proxy_port_set`、`app_language_get` / `app_language_set`、`proxy_recovery_report`、`my_server_catalog`、`my_server_create` / `my_server_checkout` / `my_server_cancel_order` / `my_server_destroy` / `my_server_rebuild` / `my_server_credentials` / `my_server_rename`、`my_server_register_device`、`my_server_identity`、`my_server_login_start` / `my_server_login_verify` / `my_server_account` / `my_server_logout` / `my_server_order_get`、`my_server_topup`、`node_forget`、`node_remove`、`node_update`、`mobile_export_save_file`、`node_probe_reachability`、`trial_status`、`quit_decision`、`ui_log`、`my_server_events`、`llm_provider_save` / `llm_provider_delete` / `llm_provider_activate`、`my_server_billing_ledger`、`community_nodes_status` / `community_nodes_consent_set` / `community_nodes_revoke` / `community_nodes_refresh`（其中公开免费已同意后可经 `CatalogRefresh(source=community)` 刷新）、`subscription_list` / `subscription_get` / `subscription_create` / `subscription_update` / `subscription_set_enabled` / `subscription_refresh` / `subscription_delete`、`node_refresh_all`、`node_refresh_settings_get` / `node_refresh_settings_set`。`core_upgrade` 是唯一例外，只能经 `CoreUpgrade` 工具且必须确认。`core_list_versions` 是唯一保留的只读工具（查已安装/可安装版本），它不下载、不安装，也看不到用户没点过「检查更新」的远端清单。
+> **没有 AI 工具的 UI 专用命令**：`core_info` / `core_check_updates` / `core_cancel_upgrade` / `core_rollback`、`tun_helper_info` / `tun_helper_prepare` / `tun_helper_restart`、`tun_service_status` / `install_tun_service` / `os_platform`、`node_probe_all` / `node_probe_cancel` / `node_probe_snapshot`、`proxy_port_get` / `proxy_port_set`、`app_language_get` / `app_language_set`、`proxy_recovery_report`、`my_server_catalog`、`my_server_create` / `my_server_checkout` / `my_server_cancel_order` / `my_server_destroy` / `my_server_rebuild` / `my_server_credentials` / `my_server_rename`、`my_server_register_device`、`my_server_identity`、`my_server_login_start` / `my_server_login_verify` / `my_server_account` / `my_server_logout` / `my_server_order_get`、`my_server_topup`、`node_forget`、`node_remove`、`node_update`、`node_password_get`、`mobile_export_save_file`、`node_probe_reachability`、`trial_status`、`quit_decision`、`ui_log`、`my_server_events`、`llm_provider_save` / `llm_provider_delete` / `llm_provider_activate`、`my_server_billing_ledger`、`community_nodes_status` / `community_nodes_consent_set` / `community_nodes_revoke` / `community_nodes_refresh`（其中公开免费已同意后可经 `CatalogRefresh(source=community)` 刷新）、`subscription_list` / `subscription_get` / `subscription_create` / `subscription_update` / `subscription_set_enabled` / `subscription_refresh` / `subscription_delete`、`node_refresh_all`、`node_refresh_settings_get` / `node_refresh_settings_set`。`core_upgrade` 是唯一例外，只能经 `CoreUpgrade` 工具且必须确认。`core_list_versions` 是唯一保留的只读工具（查已安装/可安装版本），它不下载、不安装，也看不到用户没点过「检查更新」的远端清单。
 
 > **`LlmProviders` 与 DeepSeek 的关系**：`llm_provider_list` / `llm_provider_test` 自 2.74.0 起映射到它；`deepseek_key_status` / `deepseek_save_key` / `deepseek_clear_key` 是 UI 专用命令，3.43.0 起**没有对应 AI 工具**（`DeepseekSetupKey` / `DeepseekSaveKey` 已删除）。`LlmProviders` 只读：不保存、不删除、不切换，也不返回任何 Key。
 
@@ -3711,7 +3755,7 @@ type RulesStatus = {
 
 | 文件 | 版本 | 状态 |
 |---|---|---|
-| `contracts/commands.md` | **2.121.0** | 批 0 + 批 3 + `ai_send_message.hidden` + 测试节点口径 + 流量口径 + 节点延迟字段 + 助手设置/卸载两条命令 + 强制重置网络 + 运行时核心版本管理（`core_*`，仅 UI）+ helper 状态/重启与退出流程 + 面向用户的表达 + 批量测速三命令（含节点子集）+ 测速阶段/方式与种子刷新字段 + `config_detail.layout_revision` + 本地代理端口两条命令与 `port_fallback` + 同会话单请求与按 requestId 取消 + 粘贴文本导入 + 系统地区命令（2.18.0 增 `source` + 地区写入语义）+ 启动窗口切换与断开（2.19.0 增 `already_connected`）+ 切换配置只改 active、连接前自动停旧连接（2.20.0）+ 系统代理异常退出恢复报告命令（2.21.0）+ 我的服务器目录命令（2.22.0）+ 我的服务器 8 条命令（2.23.0）+ 重新注册设备命令（2.24.0）+ 本地身份查询命令（2.25.0）+ **凭据落成本地节点、`my_server_credentials` 只回本地节点（2.26.0）** + **登录与支付 5 条命令、`my_server_checkout` 改返回收银台会话（2.27.0）** + **`MyServerAccount` 增 `account_kind`（2.27.1）** + **预付费余额：钱包 / 充值两条命令、`checkout` 改余额扣费（2.28.0）** + **`MyServerWallet` 增 `denominations_cents`（2.28.1）** + **按天计费：`checkout` 只扣 1 天、`MyServer` 增计费四字段、目录增 `daily_price_cents`（2.29.0）** + **`paid_until` 收紧为非空、`grace_ends_at` 标为派生、目录日价成唯一真源（2.30.0）** + **AI 中转：`ai_relay_status` / `ai_usage_summary` 两条命令、内置 provider `veyl-relay` 语义收紧（2.31.0，已由 2.33.0 撤回）** + **每月流量额度：`MyServer` 与目录 `plans` 增 `transfer_gib`、不新增已用字段（2.32.0）** + **在线切换接管方式：`config_set_mode` 一条命令 + 确认卡 `config_set_mode_confirm`（2.34.0）** + 提问自由文本回答与回答落库 + TUN `stack`/`mtu`/`dns_mode` 与系统 DNS 接管 + `RuntimeSnapshot.system_dns` + 设置 IA 文档同步（`import_seed_file` / `flush_dns` 的 UI 使用标注）+ 节点文件导入命令 + 问题报告两条动作命令 + `tun-backend.md` 1.6.0 / 1.7.0 矩阵同步 + `runtime.md` 2.8.0 矩阵同步 + `tools.md` 3.15.0 / `events.md` 2.15.0 矩阵同步 + 应用内退出确认（`quit_decision`，2.35.0） + **免费节点试用与界面上下文（`trial_status` / `ai_send_message.context`，2.36.0）** + **`my_server_rebuild` 标为未接入（2.36.1）** + **收银台打开失败带链接报错（2.36.2）** + **可达性链路收口、`probe_run` 标为未实现（2.36.3）** + **`StageSelect` 部分字段与 `CatalogOptions`（2.36.4；3.29.0 改名 `ServerOptions`）** + **目录共用一个取数入口、不做本地缓存（2.36.5）** + **`source = "seed"` 新建留空 `current_node_id`，预选不写库（2.36.6）** + **空当前节点的读取口径（2.36.7）** + **不变量 #3 允许 `NULL`（2.36.8）** + **种子失败细分增 `stale_source`（2.36.9）** + **`client.probe` 控件 id（2.36.10）** + **Cmd+Q 任何时候都弹退出确认（2.36.11）** + **接管方式用词统一、失败回退按 `restored`（2.36.12）** + **全局单配置定稿：`node_attach`、`config_create`/`config_activate`/`config_delete` 退休、`NodeSummary.source` 增 `owned`（2.37.0）** + **建机门槛 7 天余额、`insufficient_balance` 带 `required_cents` / `min_days`（2.37.1）** + **服务器详情补 `charged_cents` / `refunded_cents`（2.37.2）** + **目录按真实数据给出地区 × 档位：`plans[].regions`、`plan_unavailable_in_region`（2.38.0）** + **§7.15 错误码补全与界面动作（2.38.1）** + **就绪后扣款：`checkout` 不扣费、返回 `MyServerOrder`、结算在 enroll、`charge_mode`、`billing_state='pending'`（2.39.0）** + **服务器改名 `my_server_rename` 与 `my-server-renamed` 事件（2.40.0）** + **真实阶段上报：`installing_at` / `verifying_at`、`failure.stage` 取 `failure_stage`（2.41.0）** + **连接中新增节点重建运行配置：`node_attach` / `node_create` 返回 `runtime_rebuild`，§4.0.1（2.42.0；2.42.2 补 `node_switch` 闸门；2.42.3 撤回 `cancelled`）** + **探测三态与唯一 Clash 口径：`NodeProbeData.status`、`reachable: boolean \| null`、`probe_method: "clash_delay" \| "none"`，删除裸 TCP（2.43.0）** + **启动移出锁的收尾与重建被断开取代（2.43.1）** + **服务器页无连接入口、节点静默入池与 `local_node_id`（2.43.2）** + **`<ui-context>` 补接管方式 / 流量范围（2.43.3）** + **「本期已过，服务正常」文案定稿（2.43.4）** + **余额不足停机墓碑与 `node_forget`（2.44.0）** + **`node_forget` 改为先控制面后本地：dismiss 失败整体失败、本地不动（2.45.0）** + **销毁当前连接节点时先停运行时（2.45.1）** + **取消后台轮询，改为详情 / 探测失败时顺手检查（2.45.2）** + **销毁先停隧道、超时放宽到 30 秒、结果不确定也停（2.45.3）** + **`my_server_list` 对齐残留 owned 节点（2.45.4）** + **`NodeSummary` 增 `unavailable_reason`（2.45.5）** + **手机端导出三命令：`mobile_export_get` 返回 `formats[]`、`mobile_export_rotate` 同步、`mobile_clients_qr` 改客户端枚举（2.46.0–2.47.0）** + **Shadowrocket 专用配置（2.48.0）** + **UI 排障日志命令 `ui_log`（2.49.0）** + **AI 会话语义：系统提示词拆分、内容文档指路、首启 kickoff 命令（2.50.0）** + **语言设置两条命令与中英文提示词（2.51.0）** + **AI 可选与统一入口：`AI_NOT_CONFIGURED`（2.52.0）** + **智能修复命令 `node_rotate_credentials`（2.53.0）** + **节点配置同步三命令与间隔设置（2.54.0）** + **界面错误只回稳定码：`message` 恒空、文案按 `code` + `details.reason` 由 UI 映射（2.55.0）** + **节点可达性探测命令 `node_probe_reachability`（2.56.0）** + **节点同步间隔改档位 0/30/60/240/480/1440、默认 240（2.57.0）** + **可达性探测区分未执行：`icmp.error`（2.58.0）** + **`untested.reason` 去掉 `other_config`、新增 `node_not_in_config` / `node_not_in_running_config`（2.59.0）** + **`MyServerAccount` 增 `session_expires_at`（2.60.0）** + **充值通道由 Dodo 换成 Stripe：`price_data`、面额 1200/2400/3600/4800、回调 `/v1/webhooks/stripe`（2.61.0）** + **`my_server_account` 区分「控制面不可达」与「未登录」（2.62.0）** + **服务器创建记录 `my_server_events`、审计索引迁移 0013（2.63.0）** + **Shadowrocket 改发内联规则的 Clash YAML（2.64.0）** + **AI 工具第 2 组：三条分流命令保留、3.27.0 起无 AI 工具；§9.8 映射数量 44 → 40（2.65.0）** + **AI 工具第 3 组：节点写入三工具合并为 `NodeImport`，`node_import_url` / `node_import_text` / `node_create` 的 AI 工具列改指 `NodeImport`，命令本身不动（2.66.0）** + **`node_create` 的 `method` 白名单按实现列全 12 项（2.67.0）** + **移除自定义节点 `node_remove`（仅 UI，2.68.0）** + **AI 工具第 4 组：`CatalogOptions` 改名 `ServerOptions`，命令映射与工具侧引用同步（2.69.0）** + **编辑自定义节点 `node_update`（仅 UI，2.70.0）** + **导出配置文件 `mobile_export_save_file`（仅 UI，2.71.0）** + **前置批：工具去重（不占组号）：删除 `RuntimeStart` / `RuntimeStop`，`runtime_start` / `runtime_stop` 的 AI 工具列改「无」，§13 同步（2.72.0）** + **新增只读工具 `MyServerWallet`（只读余额快照，不返回充值档位），总数 36 → 37（3.31.0，映射 2.73.0）** + **新增只读工具 `LlmProviders`，`llm_provider_list` / `llm_provider_test` 的 AI 侧改指它，总数 37 → 38（3.32.0，映射 2.74.0）** + **节点升级改为按需：`MyServer.singbox_version`、`node_upgrade_singbox` 命令与 agent 工具 `upgrade_singbox`（2.75.0）** + **自定义充值范围：`my_server_wallet` 增可选 `min_topup_cents` / `max_topup_cents`（2.75.1）** + **账单流水：`my_server_billing_ledger`（仅 UI，2.76.0）** + **移除 `new_node.ask_ai` 控件（2.77.0）** + **`MyServer` 流量四字段：`traffic_used_bytes` / `traffic_limit_bytes` / `traffic_reset_at` / `traffic_state`（2.78.0）** + **`my_server_list` 增账号级 `traffic_pool`（2.79.0）** + **`settings` 控件集移除 `settings.account`（2.80.0）** + **`node_create` / `node_update` 的 `method` 白名单摘掉 `none`、2022 系列校验 PSK（2.81.0）** + **单台 `traffic_state` 收窄为 `ok` / `unpaid`，near/over 上移账号级（2.82.0）** + **AI 侧 `MyServers` 透出 `MyServer` 流量四字段与账号池 `traffic_pool`（3.37.0，契约 2.83.0）** + **订阅导入支持 Clash 配置的 `proxies:` 子集（2.83.0）** + **my_server_wallet 增 `daily_cents` / `remaining_days`（2.85.0）** + **MyServer 增 provider_gone（2.86.0）** + **创建中禁止用户销毁：`my_server_destroy` 对 `creating` / `booting` / `installing` / `verifying` 返回 `PRECONDITION_FAILED / server_provisioning`，`cancel_after_paid` 不再指向销毁入口（2.87.0）** + **批量测速并发 6 → 16、控制台接入「停止测速」（2.88.0）** + **TUN 提交后的失败不再当作被取代、登记 `tun_start_failed`（2.89.0）** + **探测新增 `running_config_stale`：同步配置只更新库、运行配置仍是旧凭据时按未测处理（2.90.0）** + **试用到期停更：`default_profile_refresh` 与六条 seed 写入路径返回 `PRECONDITION_FAILED / trial_expired`；删除 `import_seed_file` 与窗口拖放；到期清理连种子节点行、缓存与密文一起清空；取消 Pages 兜底源，`reason` 去掉 `stale_source`（2.91.0）** + **应用自动升级三命令 `app_update_status` / `app_update_check` / `app_update_install`（仅 UI，2.92.0）** + **登录态结束清理托管节点 `my_servers_forget_owned`（仅 UI，2.93.0）** + **凭据请求期间换号返回 `account_changed`（2.94.0）** + **AI 工具 3.43.0：删除 `DeepseekSetupKey` / `DeepseekSaveKey`，三条 deepseek 命令标为无 AI 工具（2.95.0）** + **逐个梳理：运行时状态中文、CoreListVersions 路径、CatalogSearch 名称、ConfigDetail/ConfigUpdate/NodeImport/NodeSwitch 的 content 与描述（3.44.0）** + **节点导入三命令支持 sing-box 配置：只解析 ss，组条目忽略（2.97.0）** + **公开免费节点四命令、刷新间隔改档位 0/120/240/360/600/1440、默认 360（2.98.0）** + **工具层 3.47.0 映射同步（2.99.0）** + **订阅 1a：7 条订阅命令、`node_remove` 的 `node_in_subscription` 守卫（2.100.0）** + **订阅契约收口：刷新的三类错误、私网地址拒绝、共享节点密码以最近成功更新为准（2.100.1）** + **节点刷新统一调度：`node_refresh_all`、四类顺序、`0` = 只手动、三个类开关（`node_refresh_settings_get/set`）、托管检查时间戳与账号代次（2.101.0）** + **轮换预算同步 180 秒（2.101.1）+ **推荐奖励：`my_server_login_verify` 增可选 `referralCode?`、`MyServerWallet` 增可选 `referral_code`（2.104.0）+ **账单独立推荐奖励类别与 `bonus_cents`（2.105.0）** + **TUN helper 注册态 `tun_helper_info.registration` 与批准后 `start` 的 `Unavailable` 短重试（2.106.0）** + **代理看门狗改用 SMAppService agent，`tun_helper_info` 增 `proxy_guard_registration`（2.107.0）** + **`tun_helper_prepare`：切到 Tun 模式时提前注册后台助手（2.108.0）** + **推荐码绑定窗口放宽到首充之前：`my_server_referral_bind`、`MyServerWallet.referral_bindable`（2.109.0）** + **推荐奖励改版：邀请码入口移到充值流程、登录不再绑定、固定 $0.30、`referral_bindable` 语义更新（2.110.0）+ 钱包推荐状态 `referral_invite_step`（2.111.0）+ 优惠券模型：删 `my_server_referral_bind`、`my_server_topup` 增 `referralCode?`、钱包改 `referral_used`、账单明细增 `role`（2.112.0）** + **`config_set_mode` 的 `helper_requires_approval` 拒止（2.113.0）** + **`helper_guide_cancel`（2.114.0）** + **`tun_helper_info.readiness` 统一就绪结论（2.115.0）** + **`runtime_start` 停连前的后台助手预检（2.116.0）** + **`route_set_mode` 停连前的同一预检（2.117.0）** + **Windows 后台服务三条命令入契约：`tun_service_status` / `install_tun_service` / `os_platform`，§7.43（2.118.0）** + **代理模式设置系统代理失败返回 `proxy_apply_failed`（2.119.0）** + **运行时目录无法替换 / 删除返回 `PRECONDITION_FAILED / runtime_dir_locked`（2.120.0）** + **移除不可达的 `no_nodes` 屏与两个控件（2.121.0）** |
+| `contracts/commands.md` | **2.123.0** | 批 0 + 批 3 + `ai_send_message.hidden` + 测试节点口径 + 流量口径 + 节点延迟字段 + 助手设置/卸载两条命令 + 强制重置网络 + 运行时核心版本管理（`core_*`，仅 UI）+ helper 状态/重启与退出流程 + 面向用户的表达 + 批量测速三命令（含节点子集）+ 测速阶段/方式与种子刷新字段 + `config_detail.layout_revision` + 本地代理端口两条命令与 `port_fallback` + 同会话单请求与按 requestId 取消 + 粘贴文本导入 + 系统地区命令（2.18.0 增 `source` + 地区写入语义）+ 启动窗口切换与断开（2.19.0 增 `already_connected`）+ 切换配置只改 active、连接前自动停旧连接（2.20.0）+ 系统代理异常退出恢复报告命令（2.21.0）+ 我的服务器目录命令（2.22.0）+ 我的服务器 8 条命令（2.23.0）+ 重新注册设备命令（2.24.0）+ 本地身份查询命令（2.25.0）+ **凭据落成本地节点、`my_server_credentials` 只回本地节点（2.26.0）** + **登录与支付 5 条命令、`my_server_checkout` 改返回收银台会话（2.27.0）** + **`MyServerAccount` 增 `account_kind`（2.27.1）** + **预付费余额：钱包 / 充值两条命令、`checkout` 改余额扣费（2.28.0）** + **`MyServerWallet` 增 `denominations_cents`（2.28.1）** + **按天计费：`checkout` 只扣 1 天、`MyServer` 增计费四字段、目录增 `daily_price_cents`（2.29.0）** + **`paid_until` 收紧为非空、`grace_ends_at` 标为派生、目录日价成唯一真源（2.30.0）** + **AI 中转：`ai_relay_status` / `ai_usage_summary` 两条命令、内置 provider `veyl-relay` 语义收紧（2.31.0，已由 2.33.0 撤回）** + **每月流量额度：`MyServer` 与目录 `plans` 增 `transfer_gib`、不新增已用字段（2.32.0）** + **在线切换接管方式：`config_set_mode` 一条命令 + 确认卡 `config_set_mode_confirm`（2.34.0）** + 提问自由文本回答与回答落库 + TUN `stack`/`mtu`/`dns_mode` 与系统 DNS 接管 + `RuntimeSnapshot.system_dns` + 设置 IA 文档同步（`import_seed_file` / `flush_dns` 的 UI 使用标注）+ 节点文件导入命令 + 问题报告两条动作命令 + `tun-backend.md` 1.6.0 / 1.7.0 矩阵同步 + `runtime.md` 2.8.0 矩阵同步 + `tools.md` 3.15.0 / `events.md` 2.15.0 矩阵同步 + 应用内退出确认（`quit_decision`，2.35.0） + **免费节点试用与界面上下文（`trial_status` / `ai_send_message.context`，2.36.0）** + **`my_server_rebuild` 标为未接入（2.36.1）** + **收银台打开失败带链接报错（2.36.2）** + **可达性链路收口、`probe_run` 标为未实现（2.36.3）** + **`StageSelect` 部分字段与 `CatalogOptions`（2.36.4；3.29.0 改名 `ServerOptions`）** + **目录共用一个取数入口、不做本地缓存（2.36.5）** + **`source = "seed"` 新建留空 `current_node_id`，预选不写库（2.36.6）** + **空当前节点的读取口径（2.36.7）** + **不变量 #3 允许 `NULL`（2.36.8）** + **种子失败细分增 `stale_source`（2.36.9）** + **`client.probe` 控件 id（2.36.10）** + **Cmd+Q 任何时候都弹退出确认（2.36.11）** + **接管方式用词统一、失败回退按 `restored`（2.36.12）** + **全局单配置定稿：`node_attach`、`config_create`/`config_activate`/`config_delete` 退休、`NodeSummary.source` 增 `owned`（2.37.0）** + **建机门槛 7 天余额、`insufficient_balance` 带 `required_cents` / `min_days`（2.37.1）** + **服务器详情补 `charged_cents` / `refunded_cents`（2.37.2）** + **目录按真实数据给出地区 × 档位：`plans[].regions`、`plan_unavailable_in_region`（2.38.0）** + **§7.15 错误码补全与界面动作（2.38.1）** + **就绪后扣款：`checkout` 不扣费、返回 `MyServerOrder`、结算在 enroll、`charge_mode`、`billing_state='pending'`（2.39.0）** + **服务器改名 `my_server_rename` 与 `my-server-renamed` 事件（2.40.0）** + **真实阶段上报：`installing_at` / `verifying_at`、`failure.stage` 取 `failure_stage`（2.41.0）** + **连接中新增节点重建运行配置：`node_attach` / `node_create` 返回 `runtime_rebuild`，§4.0.1（2.42.0；2.42.2 补 `node_switch` 闸门；2.42.3 撤回 `cancelled`）** + **探测三态与唯一 Clash 口径：`NodeProbeData.status`、`reachable: boolean \| null`、`probe_method: "clash_delay" \| "none"`，删除裸 TCP（2.43.0）** + **启动移出锁的收尾与重建被断开取代（2.43.1）** + **服务器页无连接入口、节点静默入池与 `local_node_id`（2.43.2）** + **`<ui-context>` 补接管方式 / 流量范围（2.43.3）** + **「本期已过，服务正常」文案定稿（2.43.4）** + **余额不足停机墓碑与 `node_forget`（2.44.0）** + **`node_forget` 改为先控制面后本地：dismiss 失败整体失败、本地不动（2.45.0）** + **销毁当前连接节点时先停运行时（2.45.1）** + **取消后台轮询，改为详情 / 探测失败时顺手检查（2.45.2）** + **销毁先停隧道、超时放宽到 30 秒、结果不确定也停（2.45.3）** + **`my_server_list` 对齐残留 owned 节点（2.45.4）** + **`NodeSummary` 增 `unavailable_reason`（2.45.5）** + **手机端导出三命令：`mobile_export_get` 返回 `formats[]`、`mobile_export_rotate` 同步、`mobile_clients_qr` 改客户端枚举（2.46.0–2.47.0）** + **Shadowrocket 专用配置（2.48.0）** + **UI 排障日志命令 `ui_log`（2.49.0）** + **AI 会话语义：系统提示词拆分、内容文档指路、首启 kickoff 命令（2.50.0）** + **语言设置两条命令与中英文提示词（2.51.0）** + **AI 可选与统一入口：`AI_NOT_CONFIGURED`（2.52.0）** + **智能修复命令 `node_rotate_credentials`（2.53.0）** + **节点配置同步三命令与间隔设置（2.54.0）** + **界面错误只回稳定码：`message` 恒空、文案按 `code` + `details.reason` 由 UI 映射（2.55.0）** + **节点可达性探测命令 `node_probe_reachability`（2.56.0）** + **节点同步间隔改档位 0/30/60/240/480/1440、默认 240（2.57.0）** + **可达性探测区分未执行：`icmp.error`（2.58.0）** + **`untested.reason` 去掉 `other_config`、新增 `node_not_in_config` / `node_not_in_running_config`（2.59.0）** + **`MyServerAccount` 增 `session_expires_at`（2.60.0）** + **充值通道由 Dodo 换成 Stripe：`price_data`、面额 1200/2400/3600/4800、回调 `/v1/webhooks/stripe`（2.61.0）** + **`my_server_account` 区分「控制面不可达」与「未登录」（2.62.0）** + **服务器创建记录 `my_server_events`、审计索引迁移 0013（2.63.0）** + **Shadowrocket 改发内联规则的 Clash YAML（2.64.0）** + **AI 工具第 2 组：三条分流命令保留、3.27.0 起无 AI 工具；§9.8 映射数量 44 → 40（2.65.0）** + **AI 工具第 3 组：节点写入三工具合并为 `NodeImport`，`node_import_url` / `node_import_text` / `node_create` 的 AI 工具列改指 `NodeImport`，命令本身不动（2.66.0）** + **`node_create` 的 `method` 白名单按实现列全 12 项（2.67.0）** + **移除自定义节点 `node_remove`（仅 UI，2.68.0）** + **AI 工具第 4 组：`CatalogOptions` 改名 `ServerOptions`，命令映射与工具侧引用同步（2.69.0）** + **编辑自定义节点 `node_update`（仅 UI，2.70.0）** + **导出配置文件 `mobile_export_save_file`（仅 UI，2.71.0）** + **前置批：工具去重（不占组号）：删除 `RuntimeStart` / `RuntimeStop`，`runtime_start` / `runtime_stop` 的 AI 工具列改「无」，§13 同步（2.72.0）** + **新增只读工具 `MyServerWallet`（只读余额快照，不返回充值档位），总数 36 → 37（3.31.0，映射 2.73.0）** + **新增只读工具 `LlmProviders`，`llm_provider_list` / `llm_provider_test` 的 AI 侧改指它，总数 37 → 38（3.32.0，映射 2.74.0）** + **节点升级改为按需：`MyServer.singbox_version`、`node_upgrade_singbox` 命令与 agent 工具 `upgrade_singbox`（2.75.0）** + **自定义充值范围：`my_server_wallet` 增可选 `min_topup_cents` / `max_topup_cents`（2.75.1）** + **账单流水：`my_server_billing_ledger`（仅 UI，2.76.0）** + **移除 `new_node.ask_ai` 控件（2.77.0）** + **`MyServer` 流量四字段：`traffic_used_bytes` / `traffic_limit_bytes` / `traffic_reset_at` / `traffic_state`（2.78.0）** + **`my_server_list` 增账号级 `traffic_pool`（2.79.0）** + **`settings` 控件集移除 `settings.account`（2.80.0）** + **`node_create` / `node_update` 的 `method` 白名单摘掉 `none`、2022 系列校验 PSK（2.81.0）** + **单台 `traffic_state` 收窄为 `ok` / `unpaid`，near/over 上移账号级（2.82.0）** + **AI 侧 `MyServers` 透出 `MyServer` 流量四字段与账号池 `traffic_pool`（3.37.0，契约 2.83.0）** + **订阅导入支持 Clash 配置的 `proxies:` 子集（2.83.0）** + **my_server_wallet 增 `daily_cents` / `remaining_days`（2.85.0）** + **MyServer 增 provider_gone（2.86.0）** + **创建中禁止用户销毁：`my_server_destroy` 对 `creating` / `booting` / `installing` / `verifying` 返回 `PRECONDITION_FAILED / server_provisioning`，`cancel_after_paid` 不再指向销毁入口（2.87.0）** + **批量测速并发 6 → 16、控制台接入「停止测速」（2.88.0）** + **TUN 提交后的失败不再当作被取代、登记 `tun_start_failed`（2.89.0）** + **探测新增 `running_config_stale`：同步配置只更新库、运行配置仍是旧凭据时按未测处理（2.90.0）** + **试用到期停更：`default_profile_refresh` 与六条 seed 写入路径返回 `PRECONDITION_FAILED / trial_expired`；删除 `import_seed_file` 与窗口拖放；到期清理连种子节点行、缓存与密文一起清空；取消 Pages 兜底源，`reason` 去掉 `stale_source`（2.91.0）** + **应用自动升级三命令 `app_update_status` / `app_update_check` / `app_update_install`（仅 UI，2.92.0）** + **登录态结束清理托管节点 `my_servers_forget_owned`（仅 UI，2.93.0）** + **凭据请求期间换号返回 `account_changed`（2.94.0）** + **AI 工具 3.43.0：删除 `DeepseekSetupKey` / `DeepseekSaveKey`，三条 deepseek 命令标为无 AI 工具（2.95.0）** + **逐个梳理：运行时状态中文、CoreListVersions 路径、CatalogSearch 名称、ConfigDetail/ConfigUpdate/NodeImport/NodeSwitch 的 content 与描述（3.44.0）** + **节点导入三命令支持 sing-box 配置：只解析 ss，组条目忽略（2.97.0）** + **公开免费节点四命令、刷新间隔改档位 0/120/240/360/600/1440、默认 360（2.98.0）** + **工具层 3.47.0 映射同步（2.99.0）** + **订阅 1a：7 条订阅命令、`node_remove` 的 `node_in_subscription` 守卫（2.100.0）** + **订阅契约收口：刷新的三类错误、私网地址拒绝、共享节点密码以最近成功更新为准（2.100.1）** + **节点刷新统一调度：`node_refresh_all`、四类顺序、`0` = 只手动、三个类开关（`node_refresh_settings_get/set`）、托管检查时间戳与账号代次（2.101.0）** + **轮换预算同步 180 秒（2.101.1）+ **推荐奖励：`my_server_login_verify` 增可选 `referralCode?`、`MyServerWallet` 增可选 `referral_code`（2.104.0）+ **账单独立推荐奖励类别与 `bonus_cents`（2.105.0）** + **TUN helper 注册态 `tun_helper_info.registration` 与批准后 `start` 的 `Unavailable` 短重试（2.106.0）** + **代理看门狗改用 SMAppService agent，`tun_helper_info` 增 `proxy_guard_registration`（2.107.0）** + **`tun_helper_prepare`：切到 Tun 模式时提前注册后台助手（2.108.0）** + **推荐码绑定窗口放宽到首充之前：`my_server_referral_bind`、`MyServerWallet.referral_bindable`（2.109.0）** + **推荐奖励改版：邀请码入口移到充值流程、登录不再绑定、固定 $0.30、`referral_bindable` 语义更新（2.110.0）+ 钱包推荐状态 `referral_invite_step`（2.111.0）+ 优惠券模型：删 `my_server_referral_bind`、`my_server_topup` 增 `referralCode?`、钱包改 `referral_used`、账单明细增 `role`（2.112.0）** + **`config_set_mode` 的 `helper_requires_approval` 拒止（2.113.0）** + **`helper_guide_cancel`（2.114.0）** + **`tun_helper_info.readiness` 统一就绪结论（2.115.0）** + **`runtime_start` 停连前的后台助手预检（2.116.0）** + **`route_set_mode` 停连前的同一预检（2.117.0）** + **Windows 后台服务三条命令入契约：`tun_service_status` / `install_tun_service` / `os_platform`，§7.43（2.118.0）** + **代理模式设置系统代理失败返回 `proxy_apply_failed`（2.119.0）** + **运行时目录无法替换 / 删除返回 `PRECONDITION_FAILED / runtime_dir_locked`（2.120.0）** + **移除不可达的 `no_nodes` 屏与两个控件（2.121.0）** + **下载页二维码扩桌面平台与三个新客户端：client 7 个、platform 5 值、`qr_data_url` 可空，§7.6 外链前缀清单补齐到 14 条（2.122.0）** + **编辑手动节点弹窗查看密码：新增 `node_password_get`（仅 UI，2.123.0）** |
 | `contracts/events.md` | **2.32.0** | 批 0 + 批 3 + 流量 / 连接数 / 延迟进健康事件 + `node_latency_ms` + 核心升级进度/完成事件 + 确认卡 `kind`/`details` + 任务 `origin` + `tool-call-end.display` + 批量测速两事件 + 测速阶段/方式/降级 + 非法布局整份丢弃 + `display.actions`（问题报告两个动作）+ `region-changed`（地区生效值）+ 我的服务器两事件（2.13.0）+ 应用内退出确认 `quit-requested`（2.14.0）+ `trial-expired` / `settings-point` / `stage-select`（2.16.0–2.16.2）+ Cmd+Q 任何时候都弹确认（2.17.0）+ **登出被拒后的本地清理事件 `my-server-account-cleared`（2.18.0）** + **服务器改名事件 `my-server-renamed`（2.19.0）** + **测速三态与 `method: "clash" \| "none"`，`node-probe-finished` 增 `untested` 终态（2.20.0）** + **`node-list-changed` 补 `node_rotated` / `node_synced`（2.22.0）** + **`ai-status` / `ai-compact` 增 `text_key` + `params`，UI 不再渲染 `text`；`display.text` 标记停用（2.23.0）** + **`node-list-changed` 增 `node_updated`（2.25.0）** + **`settings-point` 的 `section` 收窄为 `ai` / `connection` / `advanced`，账户移出设置（2.26.0）** + **`my-server-account-cleared` 扩到邮箱 refresh 失效、`reason` 按实际原因（2.27.0）** + **`node-list-changed` 补 `community_refreshed` / `community_revoked`（2.28.0）** + **订阅事件 `subscription-changed` 与 `node-list-changed` 的三个 `subscription_*` reason（2.29.0）** + **节点刷新进度 `node-refresh-progress`（2.30.0）** + **`display.actions` 增 `open_helper_guide`（2.31.0）** + **后台助手授权等待：`helper-guide-requested` / `helper-guide-settled`（2.32.0）** |
 | `contracts/runtime.md` | **2.9.0** | 批 0 + `applied_route_revision` + 流量口径 + `node_latency_ms` + 本地代理端口候选链与 `RUNTIME_PORT_UNAVAILABLE` 落地 + `route_region` + `system_dns` + `data_plane` 连续两次失败才降级与 TUN 必须探测 + 地区优先级与四个入口同源 + TUN 节点可达性归因 `node_reachable` |
 | `contracts/tools.md` | **3.64.0** | 批 0 + 批 3 工具 + 批 3 修订 + 测试节点口径 + `VpnConnectData` 对齐快照 + 移除 `CoreInstall` + `CoreUpgrade`（AI 代劳升级）+ 面向用户的表达 + `NodeProbe` 单测边界 + `ConfigCreate`/`ConfigUpdate` 移除 `listen_port` + `NodeCreate` 错误原因与实际对齐、`NodeImportText`（两者已于 3.28.0 并入 `NodeImport`） + `IssueReport` 问题报告 + `SetUserRegion` 地区写入 + **`RuntimeStart` 连接前自动停旧连接（3.11.0）** + **`MyServers` 只读工具（3.12.0）** + **`ConfigSetMode` 在线切换接管方式（3.13.0）** + **裁掉 11 个从未实现的工具，总数 51 → 40（3.15.0）** + **`StageSelect` 舞台选择、`CatalogOptions`（3.29.0 改名 `ServerOptions`）建机目录，总数 42（3.16.0–3.17.1）** + **接管方式用词统一为 `Tun 模式` / `Proxy 模式`（3.17.5）** + **`ConfigList` / `ConfigCreate` / `ConfigDelete` 退出 AI 工具集（`ConfigActivate` 本就无工具入口），总数 42 → 39（3.18.0）** + **地区 × 档位按目录真实数据：`CatalogOptionsData.plans[].regions`（3.29.0 改名 `ServerOptionsData`）、`StageSelect` 组合校验（3.19.0）** + **`NodeProbe` 唯一 Clash 口径、`untested` 仍是 `ok`：超时 15 秒、`status` 透传（3.20.0）** + **`RuntimeStart` 被取代启动的收尾（3.20.1）** + **`NodeProbe` 改 `Write`、超时 20s（3.21.1）** + **节点问题以 ConfigDetail 为准（3.21.2）** + **`MyServers` 给已销毁的人话原因（3.21.3）** + **`ConfigDetail` 的 `config_id` 改为可选，缺省当前配置（3.21.4）** + **`OpenSettings` 行登记表新增 `account.mobile`（3.22.0）** + **`MyServers` 可以给地址（3.22.1）** + **`NodeRotateCredentials` 智能修复（3.23.0）** + **工具描述按会话语言（3.24.0）** + **问题墙上报与读取（3.25.0）** + **接手 TUN 的身份口径：接手即视为已连接本配置（3.25.1）** + **`MyServers` 在设备身份 / 会话过期时返回 `PRECONDITION_FAILED / auth_required`（3.26.0）** + **删除 `RouteTargetsSet` / `CategoryList` / `RulesStatus`，`ConfigUpdate.targets` 删除，总数 43 → 40（3.27.0）** + **节点写入三工具合并为 `NodeImport`，总数 40 → 38（3.28.0）** + **`CatalogOptions` 改名 `ServerOptions`，总数仍 38（3.29.0）** + **删除 `RuntimeStart` / `RuntimeStop`，`ConfigUpdate` 去掉 `routing_mode`，总数 38 → 36（3.30.0）** + **新增只读工具 `MyServerWallet`（只读余额快照，不返回充值档位），总数 36 → 37（3.31.0）** + **新增只读工具 `LlmProviders`（列出服务商 + 可选单测，永不返回 Key），总数 37 → 38（3.32.0）** + **`OpenSettings` 行登记表移除 `account.mobile`（该行随账号浮层删除），登记表 12 → 11 项（3.33.0）** + **`MyServers` 补 `paid_until` / `billing_state` 两个计费字段（3.34.0）** + **`LlmProviders` 的 `content` 每行带 service provider id（3.35.0）** + **3.36.0 收口 `OpenSettings`（账户移出设置，`section` 枚举与行登记收缩）** + **`MyServers` 透出流量四字段与账号池（3.37.0）** + **`MyServers` 的 `content` 修正计费与流量措辞（3.38.0）** + **`MyServers` 透出 `provider_gone`（3.39.0）** + **`MyServers` 用语与界面统一为「已累计」（3.40.0）** + **五个工具的 `content` 补上模型必需的事实：`ConfigDetail` / `HttpCheck` / `NetConfigGet` / `DeepseekSetupKey` / `IssueReport`（3.41.0）** + **P2 收口：`JobGet` 进度、`CatalogRefresh` 更新状态、`MyServers` / `RouteGet` / `NodeProbe` 描述与只读名单（3.42.0）** + **删除 `DeepseekSetupKey` / `DeepseekSaveKey`：AI 不配置 AI 服务，总数 38 → 36（3.43.0）** + **逐个梳理 9 处口径：RuntimeStatus 状态中文与死参数、Core 文案「后台组件」、CatalogSearch 名称、ConfigDetail / ConfigUpdate content、NodeImport 跳过原因、NodeSwitch 名称（3.44.0）** + **`config_id` 从 8 个 AI 工具入参中移除，工具一律操作当前配置（3.45.0）** + **`NodeImport` 的 `url` / `text` 接受 sing-box 配置（3.46.0）** + **剩余工具梳理：VpnDisconnect 成功/失败口径、MyServerFailure 入参改 `server_id`、DiagRun 与残留词汇统一「后台组件」（3.47.0）** + **`NodeImport` 的 `url` / `text` 标 `sensitive`（3.48.0）** + **免费节点刷新的 AI 入口：`CatalogRefresh.source`、`DefaultProfileStatus` 只读状态汇总（3.49.0）** + **节点来源与订阅引导：`ConfigDetail` 来源映射补 `community` → 公开免费、`NodeImport` 明确一次性导入（不建订阅、不自动更新）、`OpenSettings` 放行 `connection.sync`（3.50.0）** + **问题报告与问题墙：`IssueReport` 行号只引用收集阶段 `content` 的行区间、`submit_issue_to_public_wall` 的 `diagnosis` 必填项与 `session_id` 幂等语义、`read_public_issue_wall` 列表时间标签与首尾边界句（3.51.0）** + **运行时与连接类：`CoreListVersions` 类型与首行、`RuntimeLogs` 叫法、`NodeSwitch` 子原因、`TunConnectData` 三个字段、`RuntimeStatus` 去掉 `next_actions`（3.52.0）** + **删除 AI 工具 `RuntimeRestart`（工具面 36 → 35；`runtime_restart` 从未注册为命令）（3.53.0）** + **我的服务器与建机组：`MyServerFailure` 的 `content` 逐条列订单事件、`MyServers` 列表口径改准（只排除主动销毁与已 dismiss，墓碑仍出现）、`ServerOptions` 月额度改 GiB、`RouteGet` 描述去掉 selected-service categories（3.54.0）** + **删除 `CatalogSearch`（远端目录服务从未部署），工具面 35 → 34（3.54.0）** + **轮换预算 90 → 180 秒（3.54.1）** + **AI 工具最后一批收口：`ConfigUpdate` 校验与生效口径（`use_config_set_mode`）、`ConfigDetail` 未选定当前节点、`JobGet` 仅后台组件升级、`RouteGet` / `RouteSetMode` 未连接与幂等口径、`NodeImport` 手动重建与 userinfo 拒绝、`NodeProbe` 固定文案、`CoreUpgrade` 指向 `JobGet`、`RouteGetData` 增 `connected`、`JobProgressPayload.kind` 收窄为 `core_upgrade`（3.55.0，工具面仍 34）* + **补审口径：`HttpCheck` CF/失败分类/参数原因、`ConfigSetMode` 失败固定句与 `changed`、`CoreUpgrade` sha256/BUSY/artifact_changed/12s、`AskUserQuestion` 8 项上限、`OpenSettings` row 归属、`NetConfigGet` 地址缺失与 UNSUPPORTED（3.56.0，工具面仍 34）** + **`ConfigSetMode` 的后台助手拒止 `helper_requires_approval` 与 `display.actions` 增 `open_helper_guide`（3.57.0）** + **权限失败改为发引导并等待批准、批准后自动重试一次，`open_helper_guide` 停止生成（3.58.0）** + **重装 / 注册失败拆成独立 reason（`helper_requires_reinstall` / `helper_registration_failed`），权限失败可带 `readiness`，均为 3.59.0** + **会话内置文件工具收敛为只读 `Read` / `Glob` / `Grep`，移除 `Edit` / `Write` / `Bash`（3.62.0，Veyl 工具面仍 34）** + **`NodeProbe` 描述纠偏：探测对象是调用方点名的节点，当前连接只提供探测引擎（3.63.0，工具面仍 34）** + **`VpnConnect` 代理设置失败返回 `proxy_apply_failed`（3.64.0，工具面仍 34）** |
@@ -3729,6 +3773,20 @@ type RulesStatus = {
 ---
 
 ## 16. 变更记录
+
+### 2.123.0（未发布，2026-12-18：编辑手动节点弹窗查看密码）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 本文件版本升到 `2.123.0`；新增 §7.44 `node_password_get { nodeId }` → `{ password: string }`（仅 UI）：只读读取 `source = manual` 节点已保存的明文密码（原样不 trim），供编辑弹窗「查看密码 / 隐藏密码」只读展示；节点不存在 → `NOT_FOUND / node_not_found`，非 manual → `PRECONDITION_FAILED / node_password_unavailable`，凭据缺失 → `PRECONDITION_FAILED / node_credentials_missing`，secrets 读取失败 → `INTERNAL / keychain_failed`。§3 索引 #139、§4 密码口径、§7.33、§12.1、§13（无 AI 工具 / UI 专用清单）、§15.5 矩阵同步 | 新增命令 | 2026-12-18 产品需求：编辑手动节点弹窗增加「查看密码」按钮 |
+| 2 | 只读无副作用：不写库 / 凭据、不发事件、不动运行时 / 连接、不写日志，不把密码加入 `NodeSummary` 或节点列表；界面只在只读区域展示，不回填可编辑输入框、不参与保存，点隐藏或关闭弹窗即清除显示 | 安全边界 | 同上 |
+| 3 | 不注册 AI 工具；`tools.md` / `events.md` / `runtime.md` / 信封常量不变 | AI / 契约边界 | 同上 |
+
+### 2.122.0（未发布，2026-12-18：下载页二维码扩桌面平台与三个新客户端）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | 本文件版本升到 `2.122.0`；§7.23 `mobile_clients_qr` 的 `client` 枚举新增 `clashmi` / `clashverge` / `flclash`（共 7 个，未知 id 仍 `INVALID_ARGUMENT / unknown_client`），`platform` 扩为 `windows` / `macos` / `linux` / `ios` / `android` 五值，各 client 固定平台顺序与完整映射表更新为 21 行；`qr_data_url` 改为可空（电脑平台恒为 `null`、不生成二维码，手机平台仍为 `data:image/svg+xml;base64,…`）；删掉「Clash Verge 不在此枚举内」备注。§7.6 外链白名单清单由旧文案「当前 6 条」补齐为实际 14 条（补上旧清单漏写的 `apps.apple.com/us/app/hiddify-proxy-vpn`、`github.com/SagerNet/sing-box`、`PROD_SITE_URL`、`DEV_SITE_URL`，并追加 `github.com/KaringX/clashmi`、`github.com/clash-verge-rev/clash-verge-rev`、`github.com/concord-net/FlClash`、`apps.apple.com/us/app/clash-mi` 4 条前缀），匹配仍是前缀 + 路径段边界。索引 #108 与 §15 矩阵同步 | 返回结构 / 参数枚举扩展 | 产品设计 `docs/design/my-servers/desktop-export.md` §4.2 / §7.1–§7.4（2026-12-18）：桌面客户端下载入口直接给文字链接、手机平台保持扫码 |
 
 ### 2.121.0 配套补记（不升版本，2026-12-17：tun_start_failed 按 wire_code 区分 runtime_missing 文案）
 

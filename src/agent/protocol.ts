@@ -796,6 +796,16 @@ export interface NodeUpdateResult {
   message?: string | null;
 }
 
+/** 读取手动节点已保存的明文密码（`node_password_get`，仅 UI）。只对 source = manual 的节点可用；不写库、不触发事件。 */
+export interface NodePasswordGetInput {
+  nodeId: string;
+}
+
+/** 返回已保存的明文密码；仅用于编辑节点弹窗「查看密码」。 */
+export interface NodePasswordGetResult {
+  password: string;
+}
+
 /** 服务分类（commands.md §10.7）。`proxy_selected` 的 targets 只能取这里的 id。 */
 export interface Category {
   id: string;

@@ -78,6 +78,8 @@ import type {
   NodeForgetResult,
   NodeRemoveInput,
   NodeRemoveResult,
+  NodePasswordGetInput,
+  NodePasswordGetResult,
   NodeUpdateInput,
   NodeUpdateResult,
   NodeImportResult,
@@ -146,6 +148,8 @@ const MOCK_STATUS_KEYS: Record<AiStatusPhase, AiStatusTextKey> = {
 };
 const MOCK_SYNC_INTERVAL_KEY = "veyl.mock.serverSyncInterval";
 const SYNC_INTERVALS = new Set<number>([0, 120, 240, 360, 600, 1440]);
+const MOCK_NODE_PASSWORD_STORAGE_KEY = "veyl.mock.nodePasswords.v1";
+const MOCK_DEFAULT_NODE_PASSWORD = "demo-password"; // secret-scan:allow 测试夹具
 
 /** 直连出口：与代理出口不同，面板才能看出代理真的生效。 */
 export const MOCK_DIRECT_IP = "198.51.100.9";
@@ -247,11 +251,87 @@ function mockMobileExport(nodeCount: number): MobileExportData {
 const MOCK_KICKOFF_TEXT =
   "用户刚进入 Veyl，还没有可用的节点。请先打个招呼（一句话），然后问用户想怎么开始：是创建一台属于自己的服务器，还是先用 Veyl 免费节点试试。只问这一个问题，给两个选项，不要推荐、不要替用户选。";
 
-/** 与契约 §7.23 的 Host 固定映射一致；这里只用于 mock。每个平台一条。 */
+/** 与契约 §7.23 的 Host 固定映射一致；这里只用于 mock。每个平台一条，顺序即界面顺序。 */
 const MOCK_CLIENT_URLS: Record<
   MobileClientId,
   Array<{ platform: MobilePlatform; url: string }>
 > = {
+  clashmi: [
+    {
+      platform: "windows",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+    {
+      platform: "ios",
+      url: "https://apps.apple.com/us/app/clash-mi/id6744321968",
+    },
+    {
+      platform: "android",
+      url: "https://github.com/KaringX/clashmi/releases/latest",
+    },
+  ],
+  clashverge: [
+    {
+      platform: "windows",
+      url: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    },
+  ],
+  flclash: [
+    {
+      platform: "windows",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+    {
+      platform: "android",
+      url: "https://github.com/concord-net/FlClash/releases/latest",
+    },
+  ],
+  hiddify: [
+    {
+      platform: "windows",
+      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Windows-Setup-x64.exe",
+    },
+    {
+      platform: "macos",
+      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-MacOS.dmg",
+    },
+    {
+      platform: "linux",
+      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Linux-x64.AppImage",
+    },
+    {
+      platform: "ios",
+      url: "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
+    },
+    {
+      platform: "android",
+      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk",
+    },
+  ],
   singbox: [
     {
       platform: "ios",
@@ -262,26 +342,16 @@ const MOCK_CLIENT_URLS: Record<
       url: "https://github.com/SagerNet/sing-box/releases/latest",
     },
   ],
-  hiddify: [
+  shadowrocket: [
     {
       platform: "ios",
-      url: "https://apps.apple.com/us/app/hiddify-proxy-vpn/id6596777532",
-    },
-    {
-      platform: "android",
-      url: "https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk",
+      url: "https://apps.apple.com/us/app/shadowrocket/id932747118",
     },
   ],
   cmfa: [
     {
       platform: "android",
       url: "https://github.com/MetaCubeX/ClashMetaForAndroid/releases/latest",
-    },
-  ],
-  shadowrocket: [
-    {
-      platform: "ios",
-      url: "https://apps.apple.com/us/app/shadowrocket/id932747118",
     },
   ],
 };
@@ -367,6 +437,10 @@ export class MockAgentBridge implements AgentBridge {
   /** mock 的流量范围与修订号：真实链路在配置库里，这里放内存。 */
   private routeModes = new Map<string, ConfigRouteMode>();
   private routeRevisions = new Map<string, number>();
+  /** 本桥创建/导入过的节点来源；nodeCreate 只登记内存节点，不一定已落配置库。 */
+  private mockNodeSources = new Map<string, NodeSummary["source"]>();
+  /** 密码演示值的内存兜底；优先写独立 localStorage key，不写进 NodeSummary。 */
+  private mockNodePasswords = new Map<string, string>();
   private probeRun: {
     runId: string;
     configId: string;
@@ -1347,7 +1421,10 @@ export class MockAgentBridge implements AgentBridge {
       platforms: MOCK_CLIENT_URLS[client].map((entry) => ({
         platform: entry.platform,
         url: entry.url,
-        qr_data_url: MOCK_MOBILE_QR,
+        qr_data_url:
+          entry.platform === "ios" || entry.platform === "android"
+            ? MOCK_MOBILE_QR
+            : null,
       })),
     };
   }
@@ -2760,6 +2837,84 @@ export class MockAgentBridge implements AgentBridge {
     }
   }
 
+  private readMockNodePasswords(): Record<string, string> {
+    try {
+      const raw = localStorage.getItem(MOCK_NODE_PASSWORD_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return {};
+      }
+      const passwords: Record<string, string> = {};
+      for (const [nodeId, value] of Object.entries(
+        parsed as Record<string, unknown>,
+      )) {
+        if (typeof value === "string") passwords[nodeId] = value;
+      }
+      return passwords;
+    } catch {
+      return {};
+    }
+  }
+
+  private rememberMockNodePassword(nodeId: string, password: string): void {
+    // demo 简化：只判空用 trim，保存值原样不 trim；与真机 Rust 的密码处理契约不同，仅用于浏览器演示。
+    if (!password.trim()) return;
+    this.mockNodePasswords.set(nodeId, password);
+    try {
+      const passwords = this.readMockNodePasswords();
+      passwords[nodeId] = password;
+      localStorage.setItem(
+        MOCK_NODE_PASSWORD_STORAGE_KEY,
+        JSON.stringify(passwords),
+      );
+    } catch {
+      // localStorage 不可写时仍保留内存值，不影响本次演示。
+    }
+  }
+
+  private forgetMockNodePassword(nodeId: string): void {
+    this.mockNodePasswords.delete(nodeId);
+    try {
+      const passwords = this.readMockNodePasswords();
+      if (!(nodeId in passwords)) return;
+      delete passwords[nodeId];
+      localStorage.setItem(
+        MOCK_NODE_PASSWORD_STORAGE_KEY,
+        JSON.stringify(passwords),
+      );
+    } catch {
+      // 清不掉也不影响当前演示。
+    }
+  }
+
+  private readMockNodePassword(nodeId: string): string | null {
+    const stored = this.readMockNodePasswords()[nodeId];
+    if (typeof stored === "string") return stored;
+    return this.mockNodePasswords.get(nodeId) ?? null;
+  }
+
+  private findMockNode(
+    nodeId: string,
+  ): Pick<NodeSummary, "node_id" | "source"> | null {
+    try {
+      const raw = localStorage.getItem(MOCK_CONFIG_STORAGE_KEY);
+      if (raw) {
+        const store = JSON.parse(raw) as { configs?: ConfigDetail[] };
+        for (const config of store.configs ?? []) {
+          const found = (config.nodes ?? []).find(
+            (node) => node.node_id === nodeId,
+          );
+          if (found) return found;
+        }
+      }
+    } catch {
+      // 配置库损坏时继续查内存里登记过的节点。
+    }
+    const source = this.mockNodeSources.get(nodeId);
+    return source ? { node_id: nodeId, source } : null;
+  }
+
   async nodeSwitch(_configId: string, _nodeId: string): Promise<NodeSwitchResult> {
     throw this.unsupportedConfigCommand("node_switch");
   }
@@ -2788,6 +2943,10 @@ export class MockAgentBridge implements AgentBridge {
       created_at: Date.now(),
     };
     rememberMockNode(node);
+    this.mockNodeSources.set(node.node_id, node.source);
+    if (input.password.trim()) {
+      this.rememberMockNodePassword(node.node_id, input.password);
+    }
     return node;
   }
 
@@ -2802,7 +2961,12 @@ export class MockAgentBridge implements AgentBridge {
     this.myServers.dismissByNode(input.nodeId);
     try {
       const raw = localStorage.getItem(MOCK_CONFIG_STORAGE_KEY);
-      if (!raw) return { forgotten: false };
+      if (!raw) {
+        // 没有配置库也要清掉 nodeCreate 留下的演示密码/来源记录，避免残留。
+        this.forgetMockNodePassword(input.nodeId);
+        this.mockNodeSources.delete(input.nodeId);
+        return { forgotten: false };
+      }
       const store = JSON.parse(raw) as {
         configs?: ConfigDetail[];
         activeId?: string | null;
@@ -2818,8 +2982,14 @@ export class MockAgentBridge implements AgentBridge {
         if (config.current_node_id === input.nodeId) config.current_node_id = null;
         total += next.length;
       }
-      if (!forgotten) return { forgotten: false };
+      if (!forgotten) {
+        this.forgetMockNodePassword(input.nodeId);
+        this.mockNodeSources.delete(input.nodeId);
+        return { forgotten: false };
+      }
       localStorage.setItem(MOCK_CONFIG_STORAGE_KEY, JSON.stringify(store));
+      this.forgetMockNodePassword(input.nodeId);
+      this.mockNodeSources.delete(input.nodeId);
       this.emit({
         name: AGENT_EVENTS.nodeListChanged,
         payload: {
@@ -2833,6 +3003,8 @@ export class MockAgentBridge implements AgentBridge {
       });
       return { forgotten: true };
     } catch {
+      this.forgetMockNodePassword(input.nodeId);
+      this.mockNodeSources.delete(input.nodeId);
       return { forgotten: false };
     }
   }
@@ -2889,6 +3061,8 @@ export class MockAgentBridge implements AgentBridge {
       total += config.nodes.length;
     }
     localStorage.setItem(MOCK_CONFIG_STORAGE_KEY, JSON.stringify(store));
+    this.forgetMockNodePassword(input.nodeId);
+    this.mockNodeSources.delete(input.nodeId);
     // 真实 Host 删当前节点前会先停运行时；demo 里同样落回未连接，不能停在「已连接」。
     if (wasCurrent) await this.runtimeStop();
     this.emit({
@@ -2991,6 +3165,10 @@ export class MockAgentBridge implements AgentBridge {
       total += config.nodes.length;
     }
     localStorage.setItem(MOCK_CONFIG_STORAGE_KEY, JSON.stringify(store));
+    if (passwordChange) {
+      this.rememberMockNodePassword(input.nodeId, input.password ?? "");
+    }
+    this.mockNodeSources.set(input.nodeId, target.source);
     // 真实 Host 改当前节点的参数会先停运行时；demo 里同样落回未连接。
     if (wasCurrent && paramsChanged) await this.runtimeStop();
     // 与 Host 对齐：只改名字不断开，wasCurrent 表示「已断开」而不是「曾是当前节点」。
@@ -3016,6 +3194,33 @@ export class MockAgentBridge implements AgentBridge {
     };
   }
 
+  async nodePasswordGet(
+    input: NodePasswordGetInput,
+  ): Promise<NodePasswordGetResult> {
+    const node = this.findMockNode(input.nodeId);
+    if (!node) {
+      throw {
+        code: "NOT_FOUND",
+        message: "",
+        details: { reason: "node_not_found" },
+      };
+    }
+    if (node.source !== "manual") {
+      throw {
+        code: "PRECONDITION_FAILED",
+        message: "",
+        details: {
+          reason: "node_password_unavailable",
+          source: node.source,
+        },
+      };
+    }
+    return {
+      // demo 简化：无记录时返回固定演示密码，不模拟真机缺凭据的 node_credentials_missing。
+      password: this.readMockNodePassword(input.nodeId) ?? MOCK_DEFAULT_NODE_PASSWORD,
+    };
+  }
+
   async nodeImportUrl(url: string): Promise<NodeImportResult> {
     await sleep(300);
     if (!/^https:\/\//i.test(url.trim())) {
@@ -3033,14 +3238,20 @@ export class MockAgentBridge implements AgentBridge {
       };
     }
     const nodes = [mockNode("订阅节点 01"), mockNode("订阅节点 02")];
-    nodes.forEach(rememberMockNode);
+    nodes.forEach((node) => {
+      rememberMockNode(node);
+      this.mockNodeSources.set(node.node_id, node.source);
+    });
     return { imported: nodes.length, skipped: [], nodes };
   }
 
   async nodeImportFile(_path: string): Promise<NodeImportResult> {
     await sleep(250);
     const nodes = [mockNode("文件节点 01")];
-    nodes.forEach(rememberMockNode);
+    nodes.forEach((node) => {
+      rememberMockNode(node);
+      this.mockNodeSources.set(node.node_id, node.source);
+    });
     return { imported: nodes.length, skipped: [], nodes };
   }
 
@@ -3080,7 +3291,10 @@ export class MockAgentBridge implements AgentBridge {
         details: { reason: "not_node_text" },
       };
     }
-    nodes.forEach(rememberMockNode);
+    nodes.forEach((node) => {
+      rememberMockNode(node);
+      this.mockNodeSources.set(node.node_id, node.source);
+    });
     return { imported: nodes.length, skipped, nodes };
   }
 

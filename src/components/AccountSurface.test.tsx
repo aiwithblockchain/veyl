@@ -212,11 +212,15 @@ describe("账户弹层", () => {
   it("余额读取中显示「读取中」，失败显示同一句话与重试", () => {
     const first = renderSurface({ wallet: null, walletLoading: true });
     expect(screen.getByText("读取中")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
     first.unmount();
 
     const retry = vi.fn();
     renderSurface({ wallet: null, walletError: "down", onRefreshWallet: retry });
     expect(screen.getByText(/余额暂时读不到。/)).toBeTruthy();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("余额暂时读不到。");
+    expect(alert.textContent).toContain("重试");
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(retry).toHaveBeenLastCalledWith("retry");
   });

@@ -45,6 +45,14 @@ function connectModeLabel(mode: ConfigConnectMode | null): string {
   return translate("dialog.mode.unknown");
 }
 
+/**
+ * 正常 Host 的四种确认卡选项固定为中文「取消」（不随界面语言变化）。
+ * 兼容常见英文取消词做防御性兜底：找不到取消项时不能误把焦点放在确认上，
+ * 也不能回传不在 options 里的伪造值（契约只认 options 原文或空串跳过）。
+ */
+const CANCEL_OPTION_PATTERN =
+  /取消|暂不|稍后|不升|不更新|不用|以后|^\s*(cancel|no|not now|later|skip|keep|close|dismiss|don'?t)\b/i;
+
 interface Props {
   question: PendingQuestion | null;
   onAnswer: (answer: string) => Promise<unknown>;
@@ -86,21 +94,27 @@ export function AskQuestionDialog({ question, onAnswer, onExpire, connected = fa
     ? question?.issueSubmitConfirm ?? UNKNOWN_ISSUE_SUBMIT
     : null;
   const options = question?.options ?? [];
+  const cancelOption = options.find((option) =>
+    CANCEL_OPTION_PATTERN.test(option),
+  );
+  // Host 没给可识别的取消项时，跳过一律回空串（契约：空串 = 跳过）。
+  const cancelAnswer = cancelOption ?? "";
+  /** 通用确认卡（如更换连接密码）：确认回传就是「不是取消」的那个选项原文。 */
+  const confirmAnswer =
+    options.find((option) => option !== cancelOption) ?? "确认";
   // 界面文案固定；回传值仍用 Host 给的选项原文，避免后端按字面量匹配失败。
   const upgradeAnswer =
     options.find(
       (option) => /升级|更新/.test(option) && !/不升|不更新|取消|暂不|稍后|不用/.test(option),
     ) ??
     options.find((option) => /升级|更新/.test(option)) ??
+    options.find((option) => option !== cancelOption) ??
     "升级";
   const switchAnswer =
     options.find((option) => option === "切换") ??
     options.find((option) => /切换/.test(option)) ??
+    options.find((option) => option !== cancelOption) ??
     "切换";
-  const cancelAnswer =
-    options.find((option) => /取消|暂不|稍后|不升|不更新|不用|以后/.test(option)) ?? "取消";
-  /** 通用确认卡（如更换连接密码）：确认回传就是「不是取消」的那个选项原文。 */
-  const confirmAnswer = options.find((option) => option !== cancelAnswer) ?? "确认";
 
   // 后端 15 分钟后静默回空串；倒计时只读后端给的 expires_at。
   // 回答或 request end 会把 question 置空，cleanup 会清掉这个定时器。
@@ -121,10 +135,13 @@ export function AskQuestionDialog({ question, onAnswer, onExpire, connected = fa
     setSubmitting(false);
     setError(null);
     // Host 的 default_index 决定默认焦点；没给或指到取消时就落在「取消」。
+    // 找不到可识别的取消项（cancelIndex = -1）时也固定落在取消，避免默认焦点落到确认项。
     // 问题墙上报会公开内容，无论 Host 怎么给，默认焦点都固定在「取消」。
-    const cancelIndex = options.indexOf(cancelAnswer);
+    const cancelIndex =
+      cancelOption === undefined ? -1 : options.indexOf(cancelOption);
     const focusCancel =
       question.kind === "issue_submit_confirm" ||
+      cancelIndex === -1 ||
       question.defaultIndex === null ||
       question.defaultIndex === undefined ||
       question.defaultIndex === cancelIndex;
@@ -271,7 +288,11 @@ export function AskQuestionDialog({ question, onAnswer, onExpire, connected = fa
           </button>
         </div>
 
-        {error ? <p className="ask-question__error">{error}</p> : null}
+        {error ? (
+          <p className="ask-question__error" role="alert">
+            {error}
+          </p>
+        ) : null}
       </div>
     </div>
   );

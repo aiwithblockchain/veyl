@@ -1825,7 +1825,9 @@ export function Settings({
                 </p>
 
                 {providersLoading ? (
-                  <p className="settings-muted">{t("settings.ai.reading")}</p>
+                  <p className="settings-muted" role="status" aria-busy="true">
+                    {t("settings.ai.reading")}
+                  </p>
                 ) : providers.length === 0 ? (
                   <p className="settings-muted">{t("settings.ai.empty")}</p>
                 ) : (
@@ -1906,6 +1908,7 @@ export function Settings({
                                     ? "error"
                                     : "warn"
                               }`}
+                              role={listTest.state === "error" ? "alert" : "status"}
                             >
                               {listTest.text}
                             </p>
@@ -1949,7 +1952,10 @@ export function Settings({
                 </div>
 
                 {providerNotice ? (
-                  <p className={`settings-feedback settings-feedback--${providerNotice.kind}`}>
+                  <p
+                    className={`settings-feedback settings-feedback--${providerNotice.kind}`}
+                    role={providerNotice.kind === "error" ? "alert" : "status"}
+                  >
                     {providerNotice.text}
                   </p>
                 ) : null}
@@ -1996,7 +2002,7 @@ export function Settings({
                       />
                     </label>
 
-                    <div className="provider-field">
+                    <label className="provider-field">
                       <span className="provider-field__label">{t("settings.provider.apiType")}</span>
                       <select
                         value={providerForm.protocol}
@@ -2010,10 +2016,10 @@ export function Settings({
                         <option value="openai">{t("settings.provider.protocolOpenai")}</option>
                         <option value="anthropic">{t("settings.provider.protocolAnthropic")}</option>
                       </select>
-                    </div>
+                    </label>
 
                     <label className="provider-field">
-                      <span>Base URL</span>
+                      <span>{t("settings.provider.baseUrlLabel")}</span>
                       <input
                         value={providerForm.baseUrl}
                         onChange={(event) =>
@@ -2032,7 +2038,7 @@ export function Settings({
                         : t("settings.provider.openaiPathHint")}
                     </p>
 
-                    <div className="provider-field">
+                    <label className="provider-field">
                       <span className="provider-field__label">{t("settings.provider.modelLabel")}</span>
                       <input
                         value={providerForm.model}
@@ -2041,10 +2047,10 @@ export function Settings({
                         }
                         placeholder="deepseek-flash"
                       />
-                    </div>
+                    </label>
 
                     <label className="provider-field">
-                      <span>API Key</span>
+                      <span>{t("settings.provider.apiKeyLabel")}</span>
                       <input
                         type="password"
                         value={providerForm.apiKey}
@@ -2065,7 +2071,9 @@ export function Settings({
                     </p>
 
                     {providerError ? (
-                      <p className="settings-feedback settings-feedback--error">{providerError}</p>
+                      <p className="settings-feedback settings-feedback--error" role="alert">
+                        {providerError}
+                      </p>
                     ) : null}
                     {providerTest.state !== "idle" ? (
                       <p
@@ -2076,6 +2084,7 @@ export function Settings({
                               ? "error"
                               : "warn"
                         }`}
+                        role={providerTest.state === "error" ? "alert" : "status"}
                       >
                         {providerTest.text}
                       </p>
@@ -2086,6 +2095,7 @@ export function Settings({
                         type="submit"
                         className="btn btn--primary"
                         disabled={providerSaving}
+                        aria-busy={providerSaving || undefined}
                       >
                         {providerSaving ? t("settings.provider.saving") : t("settings.provider.save")}
                       </button>
@@ -2607,7 +2617,10 @@ export function Settings({
                         {t("settings.advanced.reportDomainsHint")}
                       </p>
                       {domainError ? (
-                        <p className="settings-note settings-feedback settings-feedback--error">
+                        <p
+                          className="settings-note settings-feedback settings-feedback--error"
+                          role="alert"
+                        >
                           {domainError}
                         </p>
                       ) : null}

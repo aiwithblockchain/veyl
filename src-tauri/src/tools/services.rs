@@ -257,6 +257,11 @@ pub trait VpnToolServices: Send + Sync {
     async fn node_create(&self, input: NodeCreateInput) -> anyhow::Result<Value>;
     /// 仅 UI：编辑自定义节点的名称与（manual 的）连接参数。
     async fn node_update(&self, input: NodeUpdateInput) -> anyhow::Result<Value>;
+    /// 仅 UI：读取手动节点已保存的明文密码（编辑节点弹窗「查看密码」）。
+    /// 只读：不写库、不写凭据、不发事件、不动运行时。
+    async fn node_password_get(&self, _node_id: &str) -> anyhow::Result<Value> {
+        not_wired("读取节点密码")
+    }
     /// UI 专用：把已存在的节点绑进全局配置（`commands.md` §4.x `node_attach`）。
     /// 不联网、不改 `current_node_id`；`configs` 为空时先懒创建默认配置。
     async fn node_attach(
@@ -7854,6 +7859,41 @@ impl VpnToolServices for WiredServices {
         }))
     }
 
+    /// UI：读取手动节点已保存的明文密码，仅供编辑弹窗「查看密码」。
+    /// 只读：不改库、不写凭据、不发事件、不动运行时；密码绝不进日志或错误文案。
+    async fn node_password_get(&self, node_id: &str) -> anyhow::Result<Value> {
+        let node = {
+            let conn = self.store.conn();
+            configs::get_node(&conn, node_id)
+                .map_err(|error| svc_error(error.code(), error))?
+                .ok_or_else(|| {
+                    svc_error_with_details(
+                        "NOT_FOUND",
+                        "节点不存在",
+                        json!({ "reason": "node_not_found" }),
+                    )
+                })?
+        };
+        if node.source != configs::SOURCE_MANUAL {
+            return Err(svc_error_with_details(
+                "PRECONDITION_FAILED",
+                "只有手动添加的节点可以查看密码",
+                json!({ "reason": "node_password_unavailable", "source": node.source }),
+            ));
+        }
+        let password = crate::secrets::get_secret(&node.password_ref)
+            .map_err(|error| svc_error("SECRET_STORE", error))?
+            .filter(|password| !password.trim().is_empty())
+            .ok_or_else(|| {
+                svc_error_with_details(
+                    "PRECONDITION_FAILED",
+                    "节点凭据缺失，请重新导入该节点",
+                    json!({ "reason": "node_credentials_missing" }),
+                )
+            })?;
+        Ok(json!({ "password": password }))
+    }
+
     /// UI：把节点绑进全局配置（`global-config-merge.md` §3.3）。
     ///
     /// `source` 与 `nodeIds` 二选一；幂等；**永远不改 `current_node_id`**。
@@ -13302,6 +13342,216 @@ mod config_service_tests {
             );
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 手动节点：返回已保存明文密码（命令层不 trim，保留中间空格/特殊字符/中文/tab）；列表/详情不泄露密码。
+    #[tokio::test]
+    async fn node_password_get_returns_the_saved_manual_password() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        let node_id = "nod_manual_pw";
+        // 存储层 set 会 trim 首尾空白，夹具用不含首尾空白的值，中间保留空格/特殊字符/中文/tab。
+        let password = "p@ss /w:rd+= 中文\tpart"; // secret-scan:allow 测试夹具口令
+        {
+            let conn = services.store.conn();
+            configs::upsert_node(
+                &conn,
+                &crate::store::NewNode {
+                    id: node_id,
+                    name: "手动节点",
+                    server: "203.0.113.40",
+                    port: 8388,
+                    method: "aes-256-gcm",
+                    password_ref: "node:nod_manual_pw",
+                    source: configs::SOURCE_MANUAL,
+                    source_key: "manual-pw-key",
+                },
+            )
+            .unwrap();
+        }
+        crate::secrets::set_secret("node:nod_manual_pw", password).unwrap();
+        let stored = crate::secrets::get_secret("node:nod_manual_pw")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored, password);
+
+        let first = services.node_password_get(node_id).await.unwrap();
+        assert_eq!(first, json!({ "password": stored }));
+        assert_eq!(
+            first["password"].as_str().unwrap(),
+            password,
+            "命令层必须原样返回，不再 trim"
+        );
+        assert_eq!(first.as_object().unwrap().len(), 1, "只返回 password");
+        // 只读：重复读取结果一致。
+        assert_eq!(services.node_password_get(node_id).await.unwrap(), first);
+
+        // 列表 / 详情不因本命令带上密码字段。
+        let created = services
+            .config_create(create_input("查看密码"))
+            .await
+            .unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        {
+            let conn = services.store.conn();
+            configs::attach_node(&conn, &config_id, node_id).unwrap();
+        }
+        let detail = services
+            .config_detail(Some(config_id.clone()))
+            .await
+            .unwrap();
+        let listed = detail["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["node_id"] == node_id)
+            .expect("详情应包含该节点");
+        assert!(listed.get("password").is_none(), "详情不得包含密码字段");
+        assert!(
+            listed.get("password_ref").is_none(),
+            "详情不得包含凭据引用"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// url / owned / seed / community：非手动节点拒绝查看密码。
+    #[tokio::test]
+    async fn node_password_get_rejects_non_manual_nodes() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        let saved_password = "pw-hidden-non-manual"; // secret-scan:allow 测试夹具口令
+        for (id, source) in [
+            ("nod_pw_url", configs::SOURCE_URL),
+            ("nod_pw_owned", configs::SOURCE_OWNED),
+            ("nod_pw_seed", configs::SOURCE_SEED),
+            ("nod_pw_community", configs::SOURCE_COMMUNITY),
+        ] {
+            {
+                let conn = services.store.conn();
+                configs::upsert_node(
+                    &conn,
+                    &crate::store::NewNode {
+                        id,
+                        name: "非手动节点",
+                        server: "203.0.113.41",
+                        port: 8388,
+                        method: "aes-256-gcm",
+                        password_ref: &format!("node:{id}"),
+                        source,
+                        source_key: "non-manual-key",
+                    },
+                )
+                .unwrap();
+            }
+            crate::secrets::set_secret(&format!("node:{id}"), saved_password).unwrap();
+            let error = services.node_password_get(id).await.unwrap_err();
+            let service = error.downcast_ref::<ServiceError>().unwrap();
+            assert_eq!(service.code, "PRECONDITION_FAILED", "{id}");
+            let details = service.details.as_ref().unwrap();
+            assert_eq!(details["reason"], "node_password_unavailable", "{id}");
+            assert_eq!(details["source"], source, "{id}");
+            assert!(!service.message.contains(saved_password), "{id}");
+            assert!(!details.to_string().contains(saved_password), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 手动节点但本地凭据缺失：明确报 node_credentials_missing，不 panic。
+    #[tokio::test]
+    async fn node_password_get_reports_missing_credentials() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        {
+            let conn = services.store.conn();
+            configs::upsert_node(
+                &conn,
+                &crate::store::NewNode {
+                    id: "nod_pw_missing",
+                    name: "缺凭据的手动节点",
+                    server: "203.0.113.42",
+                    port: 8388,
+                    method: "aes-256-gcm",
+                    password_ref: "node:nod_pw_missing_absent",
+                    source: configs::SOURCE_MANUAL,
+                    source_key: "manual-missing-key",
+                },
+            )
+            .unwrap();
+        }
+        let error = services
+            .node_password_get("nod_pw_missing")
+            .await
+            .unwrap_err();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert_eq!(service.code, "PRECONDITION_FAILED");
+        assert_eq!(
+            service.details.as_ref().unwrap()["reason"],
+            "node_credentials_missing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 空/空白条目（存储层拒收后实际等价于无条目）：按契约报 node_credentials_missing。
+    #[tokio::test]
+    async fn node_password_get_treats_empty_or_blank_entries_as_missing() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        {
+            let conn = services.store.conn();
+            configs::upsert_node(
+                &conn,
+                &crate::store::NewNode {
+                    id: "nod_pw_blank",
+                    name: "空白凭据的手动节点",
+                    server: "203.0.113.43",
+                    port: 8388,
+                    method: "aes-256-gcm",
+                    password_ref: "node:nod_pw_blank_ref",
+                    source: configs::SOURCE_MANUAL,
+                    source_key: "manual-blank-key",
+                },
+            )
+            .unwrap();
+        }
+        // 存储层 set 对空/空白直接返回 Empty、不落条目；查询按缺失处理。
+        for blank in ["", "   ", "\t\n"] {
+            assert!(crate::secrets::set_secret("node:nod_pw_blank_ref", blank).is_err());
+            assert_eq!(
+                crate::secrets::get_secret("node:nod_pw_blank_ref").unwrap(),
+                None
+            );
+        }
+        let error = services
+            .node_password_get("nod_pw_blank")
+            .await
+            .unwrap_err();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert_eq!(service.code, "PRECONDITION_FAILED");
+        assert_eq!(
+            service.details.as_ref().unwrap()["reason"],
+            "node_credentials_missing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 节点不存在：NOT_FOUND / node_not_found（与 node_update 同口径）。
+    #[tokio::test]
+    async fn node_password_get_reports_unknown_node() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        let error = services.node_password_get("nod_pw_absent").await.unwrap_err();
+        let service = error.downcast_ref::<ServiceError>().unwrap();
+        assert_eq!(service.code, "NOT_FOUND");
+        assert_eq!(
+            service.details.as_ref().unwrap()["reason"],
+            "node_not_found"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

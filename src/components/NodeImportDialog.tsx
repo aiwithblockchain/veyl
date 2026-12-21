@@ -59,6 +59,8 @@ function pskPasswordOk(method: string, password: string): boolean {
 type ManualField = "name" | "server" | "port" | "password";
 type ManualErrors = Partial<Record<ManualField | "method", string>>;
 
+const SAVED_PASSWORD_ID = "node-import-saved-password";
+
 interface Props {
   open: boolean;
   bridge: AgentBridge;
@@ -87,6 +89,10 @@ export function NodeImportDialog({
   const [manualBusy, setManualBusy] = useState(false);
   const [manualErrors, setManualErrors] = useState<ManualErrors>({});
   const [manualError, setManualError] = useState<string | null>(null);
+  const [savedPassword, setSavedPassword] = useState<string | null>(null);
+  const [passwordRevealBusy, setPasswordRevealBusy] = useState(false);
+  const [passwordRevealFailed, setPasswordRevealFailed] = useState(false);
+  const passwordRevealRequestRef = useRef(0);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const fieldRefs = {
@@ -97,11 +103,23 @@ export function NodeImportDialog({
   };
 
   const editingNodeId = editing?.node_id ?? null;
-  const paramsLocked = editing?.source === "url";
+  const editingSource = editing?.source ?? null;
+  const paramsLocked = editingSource === "url";
+  const canRevealPassword = editingSource === "manual";
   const editingRef = useRef(editing);
   editingRef.current = editing;
 
   useFocusTrap(open, dialogRef);
+
+  useEffect(() => {
+    passwordRevealRequestRef.current += 1;
+    setSavedPassword(null);
+    setPasswordRevealBusy(false);
+    setPasswordRevealFailed(false);
+    return () => {
+      passwordRevealRequestRef.current += 1;
+    };
+  }, [open, editingNodeId, editingSource]);
 
   useEffect(() => {
     if (!open) return;
@@ -198,6 +216,42 @@ export function NodeImportDialog({
   const validateField = (field: ManualField) => {
     const errors = validateManual();
     setManualErrors((current) => ({ ...current, [field]: errors[field] }));
+  };
+
+  const revealPassword = async () => {
+    if (
+      !editing ||
+      editing.source !== "manual" ||
+      passwordRevealBusy ||
+      manualBusy
+    ) {
+      return;
+    }
+    const requestId = passwordRevealRequestRef.current + 1;
+    passwordRevealRequestRef.current = requestId;
+    setPasswordRevealBusy(true);
+    setPasswordRevealFailed(false);
+    try {
+      const result = await bridge.nodePasswordGet({ nodeId: editing.node_id });
+      if (passwordRevealRequestRef.current !== requestId) return;
+      setSavedPassword(result.password);
+    } catch {
+      if (passwordRevealRequestRef.current !== requestId) return;
+      setPasswordRevealFailed(true);
+    } finally {
+      if (passwordRevealRequestRef.current === requestId) {
+        setPasswordRevealBusy(false);
+      }
+    }
+  };
+
+  const toggleSavedPassword = () => {
+    if (savedPassword !== null) {
+      setSavedPassword(null);
+      setPasswordRevealFailed(false);
+      return;
+    }
+    void revealPassword();
   };
 
   const submitManual = async () => {
@@ -479,9 +533,28 @@ export function NodeImportDialog({
               </div>
 
               <div className="node-import__field">
-                <label htmlFor="node-import-password">
-                  {t("settings.import.manual.password")}
-                </label>
+                <div className="node-import__field-head">
+                  <label htmlFor="node-import-password">
+                    {t("settings.import.manual.password")}
+                  </label>
+                  {canRevealPassword ? (
+                    <button
+                      type="button"
+                      className="node-import__password-toggle"
+                      onClick={toggleSavedPassword}
+                      disabled={passwordRevealBusy || manualBusy}
+                      aria-busy={passwordRevealBusy ? true : undefined}
+                      aria-expanded={savedPassword !== null}
+                      aria-controls={
+                        savedPassword !== null ? SAVED_PASSWORD_ID : undefined
+                      }
+                    >
+                      {savedPassword !== null
+                        ? t("settings.import.manual.hidePassword")
+                        : t("settings.import.manual.showPassword")}
+                    </button>
+                  ) : null}
+                </div>
                 <input
                   id="node-import-password"
                   ref={fieldRefs.password}
@@ -512,6 +585,24 @@ export function NodeImportDialog({
                   >
                     {manualErrors.password}
                   </p>
+                ) : null}
+                {passwordRevealFailed ? (
+                  <p className="node-import__error" role="alert">
+                    {t("settings.import.manual.passwordRevealFailed")}
+                  </p>
+                ) : null}
+                {savedPassword !== null ? (
+                  <dl
+                    id={SAVED_PASSWORD_ID}
+                    className="node-import__saved-password"
+                  >
+                    <dt className="node-import__saved-password-label">
+                      {t("settings.import.manual.savedPassword")}
+                    </dt>
+                    <dd>
+                      <code>{savedPassword}</code>
+                    </dd>
+                  </dl>
                 ) : null}
               </div>
 

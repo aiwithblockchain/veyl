@@ -1,19 +1,19 @@
 {
-  "version": "1.1.7",
-  "pub_date": "2026-12-14T02:28:06Z",
-  "notes": "**Full Changelog**: https://github.com/aiwithblockchain/veyl/compare/v1.1.6...v1.1.7",
+  "version": "1.1.8",
+  "pub_date": "2026-12-18T09:14:38Z",
+  "notes": "Veyl 1.1.8（macOS 已签名并公证，Windows 未签名构建）\n\n## 本次更新\n\n- 「在其它设备上使用」新增桌面版导出：新增 Clash Mi、Clash Verge Rev、FlClash 桌面入口，Hiddify 补齐电脑平台；9 个客户端统一为单列列表，支持复制订阅链接 / 扫码导入，下载卡按系统平台列出并保留悬停操作，窄窗口不再裁切；veyl-cli 仍为推荐默认。\n- 全 App 界面与体验优化：统一补齐键盘焦点样式与弹窗焦点陷阱、深色模式文字对比度与触控命中区；启动占位不再闪烁；对话新增「有新内容」回底提示；表单校验与错误播报更清晰；提问弹窗与快捷开关的键盘/读屏与焦点归还行为更稳定。\n- 我的服务器：没有就绪服务器时也显示「在其它设备上使用」入口并给出空态；新建节点向导补明显的返回与「放弃创建」。\n- 连接页：刷新节点与连接操作互不牵连，选中节点不再被弹回第一条；服务器列表未读回时不再提前闪烁到期卡与新建入口。\n- TUN 启动失败（运行时缺失）给出可操作的错误说明。\n- 首次启动新增安装位置检查，避免从 DMG 或未安装位置直接运行导致组件注册失败；DMG 安装窗口加入背景与应用程序文件夹引导。\n\n## 下载\n\n- macOS：`Veyl-1.1.8.dmg`（Apple Silicon 与 Intel 通用）\n- Windows：`Veyl-1.1.8-x64-setup.zip`（内含 `Veyl_1.1.8_x64-setup.exe`）、`Veyl_1.1.8_x64-setup.exe`\n- 校验：`SHA256SUMS-1.1.8.txt`（Windows zip 与 exe 的 SHA-256）\n\n## 安装\n\nWindows：\n\n1. 解压 zip（或直接运行 exe）。\n2. 运行安装程序；按当前用户安装，装文件不弹 UAC。\n3. 首次切换到「全部流量（Tun）」时，Windows 会请求一次管理员权限以安装后台服务。\n\nmacOS：打开 DMG，把 Veyl 拖入「应用程序」。\n\n## 注意\n\n- Windows 包未做代码签名，SmartScreen 可能提示「未知发布者」；请先核对 SHA-256，再选择「仍要运行」。\n- macOS 版已签名并公证；已安装 1.1.7 的用户可通过应用内自动更新升级。\n- 更新清单在 Windows 资产上传齐、Release 发布之后再生成并部署。",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ254OVRVeEpTQWNzSHc5NytCNVBaQUk2NFhweXA5b0N6ZmJzcHNIVjMvN1pTR1prb1dWcXpJeGVRblhLTXNCRk5LV2ZZK1BlaVJsMlozdTdkWWtuMFE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjExOTQzCWZpbGU6VmV5bF8xLjEuN19hYXJjaDY0LmFwcC50YXIuZ3oKWUJwUkdaUmdxRTZ3WThtenB2c3J5dkkzRWd3T3lSY3ZaRlliRnE0UmxoT0NIWnJoT0ZER3hGanY5MjN4SUh0WHBtS0swYzBHYVlnNVhkcFlCRW9EQlE9PQo=",
-      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.7_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3VQWkNNdmRrSSt1ZFM5MklEWmE4d09EK3hRUnhURXlET1VSalhUWUNiSTJpeHp3ZGJMVEZGeFFBb3VGOFBoMjFqbzg0QWRKeXVDT3JHNmxQY2t0M2dzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTc3MzI2CWZpbGU6VmV5bF8xLjEuOF9hYXJjaDY0LmFwcC50YXIuZ3oKdEZWMUMwTHI5TGVOSU1xeWVZRUhWUmFGOUhtcE12Y2RrRTRISWJzMWEwTXJnTUJWUzRlM2dhSVJQZDFQQTZtb1ZiR3BpZDV3VkFSSU9KMVlybW83QVE9PQo=",
+      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.8_aarch64.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3NCYXZQTFdtditOcENRVFhTZmUxT2hWOGZDWnlxb003MGFqcVhaMngveVRLWms4a00yOEJQWTdXYitoY2VWOFJYajRSNVIzYUVkcENVS3FoTEY3RmdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjEyNDA3CWZpbGU6VmV5bF8xLjEuN194NjQuYXBwLnRhci5negozWW1hakZtMmJEMldLZXRxTFg4VGpab0grVUpSYjhMUE9ndENIYzRwN0FDTC9xa0xaYnFjYkNPM1lkaWIyWWpjaTJwcGVUZ0F4RFlEMmpWNHVsamRDZz09Cg==",
-      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.7_x64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ2hTS0Qvekthbm9RVk5RdzNqSS9OS3B3d3FKcjBuT1d3RjU1eS92NnZEYlFCN212NkszWXhwZ3ZLTkgyTkJLMUUxV09GVGR5eTlmUXN0dVdKT3grb1EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTc3OTQ4CWZpbGU6VmV5bF8xLjEuOF94NjQuYXBwLnRhci5nego0NHRDaXl6enUzZzVNL1MwM203UVJNNWxSVEsvSXVpUWZ1R3djWm9Yc2Q1aThrYzFTM1hnbDk0ZVNIMG9RMHNVZmYwNzN4QUV1SHRkdmg2b0dvLzBCdz09Cg==",
+      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.8_x64.app.tar.gz"
     },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3JrWldVd1plejhSSURtbzFkaXZTYnBDWG4zTkU5VjYwU2RxZURSS0dQeUNMTGlsV0NrWEVJQitZUDBYOEpNbkpJbFRndlRFZGJIQ1BFcGtQSW5tR1E4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjEzNzA1CWZpbGU6VmV5bF8xLjEuN194NjQtc2V0dXAuZXhlCXZlcnNpb246MS4xLjcKYWdWOE5Ram1sNzJBWkpoUDcyMjJiRjhzUC9jUTRpb3pGR0dIL0hlVE1lT3I3RHJZd296MC83ZEp5cXIxbnozei9hM2RMYU5yWHd6V1BWQ0RUY08xQVE9PQo=",
-      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.7_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ29uZitGMDRDaUVKT1d5SEhleVVWaHJnaThuQjltVUd5Y1Z0dGRCZ2NHZlRoaWFZQzhLWmRzS2s3Tmd0SVpBYjRoeDJpRmZGOFkxTTlwMkVjWFMzbkFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTc2MjMxCWZpbGU6VmV5bF8xLjEuOF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4xLjgKZmtJNHlLSGNYR0F1MnJlRzRya3p2N3hJZVQrYXErYkQ2NmxULzZFMkxwTXpYN3VId09JN3IwOEM0bWZDVU1IeGZwT2I0YTgrMkhwSlIyTys0cFRMQnc9PQo=",
+      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.8_x64-setup.exe"
     }
   }
 }

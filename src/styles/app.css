@@ -11,6 +11,9 @@
   --ink: #14161C;
   --ink-2: #5B5850;
   --ink-3: #6E6A62;
+  /* 左栏铺 --rail（#E9E8E3），全局 --ink-3 对其仅 4.39:1；此专用色 5.34:1，
+     仍弱于 --ink-2（5.79:1），保留三级层次。 */
+  --ink-3-on-rail: #615D55;
   --ink-4: #6E6A62;
 
   /* 左栏模式标记：浅色用 --ink-3；深色细线对比不足，提到 --ink-2（见深色覆盖）。 */
@@ -75,6 +78,8 @@
   --overlay: rgba(0, 0, 0, 0.18);
   --overlay-soft: rgba(0, 0, 0, 0.12);
   --btn-primary-hover: #24262E;
+  --btn-disabled-bg: #E3E0D9;
+  --segmented-bg: #F1EFEA;
   --scroll-thumb: rgba(20, 22, 28, 0.14);
   --scroll-thumb-hover: rgba(20, 22, 28, 0.24);
   /* 纵向滚动条实占宽度：滚动区要靠它给内容补宽，改动这里会牵动舞台版心。 */
@@ -116,6 +121,8 @@
     --ink: #e9e9e7;
     --ink-2: #a5a5a0;
     --ink-3: #90908a;
+    /* 深色 --ink-3 对 --rail 已 5.03:1，与浅色专用色同义。 */
+    --ink-3-on-rail: var(--ink-3);
     --ink-4: #77776f;
 
     --config-mode: var(--ink-2);
@@ -152,6 +159,8 @@
     --overlay: rgba(0, 0, 0, 0.55);
     --overlay-soft: rgba(0, 0, 0, 0.45);
     --btn-primary-hover: #f5f5f3;
+    --btn-disabled-bg: #2b2f34;
+    --segmented-bg: #101216;
     --scroll-thumb: rgba(255, 255, 255, 0.14);
     --scroll-thumb-hover: rgba(255, 255, 255, 0.24);
     --shadow-card: 0 1px 0 rgba(0, 0, 0, 0.2), 0 8px 24px rgba(0, 0, 0, 0.3);
@@ -246,9 +255,54 @@ pre {
   padding: 24px 16px 8px;
 }
 
-/* 只作为「点预制问题后焦点进入消息流」的落点，不是可交互控件。 */
-.chat__scroll:focus {
-  outline: none;
+/* 只作为「点预制问题后焦点进入消息流」的落点：键盘/程序聚焦时画在滚动区内侧。 */
+.chat__scroll:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* 长会话上滚查看旧消息时的回底提示：独立一行，不盖住消息或输入框。 */
+.chat__jump-row {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 6px 16px;
+}
+
+.chat__jump {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-sm);
+  background: var(--card);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chat__jump:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.chat__jump:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* 视觉 32 高；::after 上下各 6px 扩到 44 高命中区，落在行内边距里。 */
+.chat__jump::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
 }
 
 .chat__list {
@@ -341,7 +395,7 @@ pre {
 
 .msg__notice {
   align-self: flex-start;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-faint);
   padding: 4px 10px;
   border-radius: var(--r-sm);
@@ -748,7 +802,7 @@ pre {
   max-width: 720px;
   margin: 7px auto 0;
   padding: 0 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-faint);
 }
 
@@ -839,6 +893,7 @@ pre {
 }
 
 .msg__copy {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -851,6 +906,14 @@ pre {
   line-height: 1;
   user-select: none;
   transition: color 110ms ease, background 110ms ease;
+}
+
+/* 视觉约 17 高：向上贴到正文底边（消息 gap 8 + 按钮 margin 2），向下 17px
+   落入消息间 22px 空隙，命中区约 44 高且不压正文。 */
+.msg__copy::after {
+  content: "";
+  position: absolute;
+  inset: -10px -10px -17px;
 }
 
 .msg__copy:hover {
@@ -1057,6 +1120,23 @@ body[data-resizing] {
   background: var(--canvas);
 }
 
+/* 启动空白期可见状态 / 安装更新：同一套 13px 次级文字，各自负责居中。 */
+.app-boot__status,
+.app-boot--update {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.app-boot__status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 0 24px;
+  text-align: center;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1219,11 +1299,21 @@ body[data-resizing] {
   gap: 24px;
 }
 
+/* 咨询 AI 并排时设置按视口缩窄：476 = 左 48 padding + 24 gap + 380 助手 + 右 24 padding，
+   900 宽时设置 424，≥1036 后封顶 560；两块都不被挤压或超出视口。 */
 .settings-backdrop.is-consulting .modal--settings {
-  width: min(560px, calc(100vw - 48px));
+  flex: none;
+  width: min(560px, calc(100vw - 476px));
+}
+
+/* 900 宽时设置列内容盒只剩约 200：语言三档（3×72）允许折行，避免横向滚动。 */
+.settings-backdrop.is-consulting .settings-seg--language {
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
 .settings-assistant {
+  flex: none;
   width: 380px;
   height: 560px;
   max-height: calc(100vh - 48px);
@@ -1260,6 +1350,7 @@ body[data-resizing] {
 }
 
 .settings-consult {
+  position: relative;
   padding: 0;
   border: 0;
   background: transparent;
@@ -1274,6 +1365,14 @@ body[data-resizing] {
 .settings-consult:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
+}
+
+/* 视觉约 21 高：::after 扩到约 45 高；左右各 4px 与关闭钮的 4px 外扩一起，
+   在 16px 组间距里仍留 8px。 */
+.settings-consult::after {
+  content: "";
+  position: absolute;
+  inset: -12px -4px;
 }
 
 .settings-body {
@@ -1526,6 +1625,7 @@ body[data-resizing] {
 }
 
 .modal__close {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1541,6 +1641,14 @@ body[data-resizing] {
 .modal__close:hover {
   background: var(--bg-hover);
   color: var(--ink);
+}
+
+/* 视觉 28×28：::after 命中区 36×44；左右各 4px，与相邻「咨询 AI」的
+   4px 外扩在 16px 间距里留出 8px。 */
+.modal__close::after {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
 }
 
 .modal__close:disabled,
@@ -1620,8 +1728,9 @@ body[data-resizing] {
 
 .settings-input input:focus,
 .settings-input textarea:focus {
-  outline: 0;
   border-color: var(--link);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 /* 同步间隔下拉：与同一行的 input / 按钮同高同边框；定宽，不随最长选项撑开。 */
@@ -1636,7 +1745,11 @@ body[data-resizing] {
   font: inherit;
   font-size: 13px;
 }
-.settings-sync__select:focus { outline: 0; border-color: var(--link); }
+.settings-sync__select:focus {
+  border-color: var(--link);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
 
 /* 节点刷新：间隔 + 立即同步 + 三个开关 + 逐类状态 */
 .settings-sync__row {
@@ -3464,8 +3577,9 @@ body[data-resizing] {
 
 .provider-field input:focus,
 .provider-field select:focus {
-  outline: 0;
   border-color: var(--link);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .provider-form__hint {
@@ -3560,6 +3674,50 @@ body[data-resizing] {
   color: var(--ink-3);
 }
 
+.node-import__field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.node-import__password-toggle {
+  position: relative;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.node-import__password-toggle:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.node-import__password-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.node-import__password-toggle:disabled {
+  color: var(--ink-3);
+  cursor: default;
+  text-decoration: none;
+}
+
+/* 视觉 13px 一行；只向上扩到表单 12px 行间距内，不压密码输入框或上一项控件。 */
+.node-import__password-toggle::after {
+  content: "";
+  position: absolute;
+  inset: -12px -8px 0;
+}
+
 .node-import__field input,
 .node-import__field select {
   height: 34px;
@@ -3575,8 +3733,9 @@ body[data-resizing] {
 
 .node-import__field input:focus,
 .node-import__field select:focus {
-  outline: 0;
   border-color: var(--link);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .node-import__field input[aria-invalid="true"],
@@ -3591,6 +3750,41 @@ body[data-resizing] {
   color: var(--err-text);
 }
 
+.node-import__saved-password {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg-raise);
+  color: var(--ink);
+}
+
+.node-import__saved-password-label {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.node-import__saved-password dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.node-import__saved-password code {
+  display: block;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .node-import__actions {
   display: flex;
   flex-wrap: wrap;
@@ -3602,15 +3796,15 @@ body[data-resizing] {
 /* ---------- first run ---------- */
 
 .first-run {
-  --first-run-canvas: #FAFAF8;
-  --first-run-ink: #14161C;
-  --first-run-ink-2: #5B5850;
-  --first-run-ink-3: #6E6A62;
-  --first-run-hair: rgba(20, 22, 28, 0.10);
-  --first-run-accent: #F6537B;
-  --first-run-link: #C2185B;
-  --first-run-focus: #E03A66;
-  --first-run-red: #A8382D;
+  --first-run-canvas: var(--canvas);
+  --first-run-ink: var(--ink);
+  --first-run-ink-2: var(--ink-2);
+  --first-run-ink-3: var(--ink-3);
+  --first-run-hair: var(--hair);
+  --first-run-accent: var(--accent);
+  --first-run-link: var(--link);
+  --first-run-focus: var(--focus);
+  --first-run-red: var(--red);
   min-height: 100vh;
   overflow-y: auto;
   display: flex;
@@ -3645,15 +3839,14 @@ body[data-resizing] {
 }
 
 .first-run__title {
-  width: max-content;
-  max-width: 640px;
+  max-width: 100%;
   margin: 28px 0 36px;
   font-size: 24px;
   line-height: 1.45;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--first-run-ink);
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .first-run__form {
@@ -3681,12 +3874,12 @@ body[data-resizing] {
   padding: 0 16px;
   border: 1px solid var(--first-run-hair);
   border-radius: 10px;
-  background: #FFFFFF;
+  background: var(--card);
   color: var(--first-run-ink);
   font-family: var(--mono);
   font-size: 15px;
   outline: 0;
-  transition: border-color 120ms ease-out, box-shadow 120ms ease-out;
+  transition: border-color 120ms ease-out;
 }
 
 .first-run__input::placeholder {
@@ -3695,7 +3888,8 @@ body[data-resizing] {
 
 .first-run__input:focus {
   border-color: var(--first-run-focus);
-  box-shadow: 0 0 0 3px rgba(224, 58, 102, 0.12);
+  outline: 2px solid var(--first-run-focus);
+  outline-offset: 2px;
 }
 
 .first-run__error {
@@ -3721,11 +3915,11 @@ body[data-resizing] {
 }
 
 .first-run__submit:hover:not(:disabled) {
-  background: #24262E;
+  background: var(--btn-primary-hover);
 }
 
 .first-run__submit:disabled {
-  background: #E3E0D9;
+  background: var(--btn-disabled-bg);
   color: var(--first-run-ink-2);
   opacity: 1;
   cursor: not-allowed;
@@ -3743,8 +3937,8 @@ body[data-resizing] {
 .first-run__skip button:focus-visible,
 .first-run__back:focus-visible,
 .first-run__segmented button:focus-visible {
-  outline: 1px solid var(--first-run-focus);
-  outline-offset: 3px;
+  outline: 2px solid var(--first-run-focus);
+  outline-offset: 2px;
 }
 
 /* 默认态的 AI 可选说明：链接与分隔线之下，比 skip 重要，不当作脚注。 */
@@ -3770,6 +3964,7 @@ body[data-resizing] {
 }
 
 .first-run__link {
+  position: relative;
   padding: 0;
   border: 0;
   background: transparent;
@@ -3780,10 +3975,18 @@ body[data-resizing] {
 }
 
 .first-run__link:hover {
-  color: #9C1249;
+  color: var(--link-hover);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
+}
+
+/* 视觉约 21 高：::after 扩到约 45 高；左右各 6px，20px 间距下
+   命中区之间仍留 8px，上方表单间距 20px 也不被压到。 */
+.first-run__link::after {
+  content: "";
+  position: absolute;
+  inset: -12px -6px;
 }
 
 /* 跳过入口：明确可见的次要按钮，但不铺满整行、不抢主按钮。 */
@@ -3796,7 +3999,7 @@ body[data-resizing] {
 .first-run__skip button {
   min-height: 44px;
   padding: 0 20px;
-  border: 1px solid rgba(20, 22, 28, 0.14);
+  border: 1px solid var(--hair-strong);
   border-radius: 10px;
   background: transparent;
   color: var(--first-run-ink-2);
@@ -3808,8 +4011,8 @@ body[data-resizing] {
 
 .first-run__skip button:hover {
   color: var(--first-run-ink);
-  border-color: rgba(20, 22, 28, 0.28);
-  background: rgba(20, 22, 28, 0.03);
+  border-color: var(--line-field);
+  background: var(--bg-hover);
 }
 
 .first-run__dots {
@@ -3882,7 +4085,7 @@ body[data-resizing] {
 }
 
 .first-run__back:hover {
-  color: #9C1249;
+  color: var(--link-hover);
 }
 
 .first-run__custom-head {
@@ -3920,7 +4123,7 @@ body[data-resizing] {
   height: 36px;
   padding: 2px;
   border-radius: 10px;
-  background: #F1EFEA;
+  background: var(--segmented-bg);
 }
 
 .first-run__segmented button {
@@ -3940,21 +4143,13 @@ body[data-resizing] {
 }
 
 .first-run__segmented button.is-selected {
-  background: #FFFFFF;
+  background: var(--card);
   color: var(--first-run-ink);
   font-weight: 600;
 }
 
 .first-run__custom .first-run__submit {
   margin-top: 0;
-}
-
-@media (max-width: 700px) {
-  .first-run__title {
-    width: auto;
-    max-width: 100%;
-    white-space: normal;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -4058,8 +4253,9 @@ body[data-resizing] {
 }
 
 .invite-prompt__input:focus {
-  outline: 0;
   border-color: var(--link);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .invite-prompt__error {
@@ -4439,8 +4635,9 @@ body[data-resizing] {
 }
 
 .myservers-topup__input:focus {
-  outline: 0;
   border-color: var(--link);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .myservers-topup__submit {
@@ -4588,7 +4785,7 @@ body[data-resizing] {
   min-width: 0;
 }
 
-/* 返回是流程出口，不是层级回退：顶栏导航链接（与 .mobile-export__back 同一套）。 */
+/* 返回是流程出口，不是层级回退：顶栏导航链接。 */
 .myservers__wizard-back {
   display: inline-flex;
   align-items: center;
@@ -5067,6 +5264,7 @@ body[data-resizing] {
 
 /* IP 等事实行里的就地复制按钮（MyServerDetail）。 */
 .copy-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -5082,6 +5280,14 @@ body[data-resizing] {
 .copy-btn:hover {
   background: var(--card);
   color: var(--ink);
+}
+
+/* 视觉 26 高：::after 上下各 9px 到 44 高、左右各 9px 让 26px 方钮也够
+   44 宽；两列事实区里相邻行按钮分列不重叠，单列容器由下面 @container 收窄纵向扩区。 */
+.copy-btn::after {
+  content: "";
+  position: absolute;
+  inset: -9px;
 }
 
 /* 复制只用图标（MyServerDetail 的 IP）：做成 26×26 方按钮，图标即状态 ——
@@ -5101,6 +5307,13 @@ body[data-resizing] {
 
 .copy-btn--icon[data-state="failed"] {
   color: var(--red);
+}
+
+@container (max-width: 479px) {
+  /* 事实区单列后相邻行按钮纵向只隔 12px：各扩 2px 后命中区间隔仍为 8px。 */
+  .myservers__facts .copy-btn::after {
+    inset: -2px -9px;
+  }
 }
 
 .myservers__detail-head {
@@ -5415,6 +5628,7 @@ body[data-resizing] {
   padding: 0 12px;
   white-space: normal;
   line-height: 1.5;
+  color: var(--ink-3-on-rail);
 }
 
 .myservers__trial-link {
@@ -5992,7 +6206,7 @@ body[data-resizing] {
   display: block;
   margin-top: 7px;
   font-size: 11px;
-  color: var(--ink-3);
+  color: var(--ink-3-on-rail);
 }
 
 .rail__section {
@@ -6020,17 +6234,18 @@ body[data-resizing] {
 .rail__label {
   font-size: 11px;
   font-weight: 500;
-  color: var(--ink-3);
+  color: var(--ink-3-on-rail);
 }
 
 .rail__count {
   font-family: var(--mono);
   font-size: 11px;
-  color: var(--ink-3);
+  color: var(--ink-3-on-rail);
   font-variant-numeric: tabular-nums;
 }
 
 .icon-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6049,6 +6264,14 @@ body[data-resizing] {
   color: var(--ink);
 }
 
+/* 视觉 28×28：::after 纵向扩到 44 高；标题行通常只有一枚同步钮，
+   可左右各扩 4px 到 36 宽。抽屉头的两枚图标由下方规则收窄横向扩区。 */
+.icon-btn::after {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
+}
+
 .rail__empty {
   padding: 16px 8px;
 }
@@ -6063,7 +6286,7 @@ body[data-resizing] {
   margin: 8px 0 0;
   font-size: 13px;
   line-height: 1.6;
-  color: var(--ink-3);
+  color: var(--ink-3-on-rail);
 }
 
 .rail__loading {
@@ -6374,10 +6597,15 @@ body[data-resizing] {
   color: var(--ink);
 }
 
+/* hover 叠 --bg-hover 会压低深色左栏弱化文字对比（4.23:1）：hover 态提一档到 --ink-2。 */
+.rail__drawer-btn:hover .rail__drawer-count {
+  color: var(--ink-2);
+}
+
 .rail__drawer-count {
   font-family: var(--mono);
   font-size: 11px;
-  color: var(--ink-3);
+  color: var(--ink-3-on-rail);
   font-variant-numeric: tabular-nums;
 }
 
@@ -6413,6 +6641,11 @@ body[data-resizing] {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+/* 两枚图标只隔 4px：横向不再外扩，命中区 28×44 互不覆盖。 */
+.rail-drawer__actions .icon-btn::after {
+  inset: -8px 0;
 }
 
 /* 抽屉自带 16px 内边距：footer 同样贴左右与底边；入口行左右 24px
@@ -6608,6 +6841,7 @@ body[data-resizing] {
 }
 
 .ai-panel__icon {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6623,6 +6857,14 @@ body[data-resizing] {
 .ai-panel__icon:hover {
   background: var(--bg-hover);
   color: var(--ink);
+}
+
+/* 视觉 28×28：::after 纵向扩到 44 高；最多三枚图标共处 2px 间距，
+   横向不扩区，命中区互不覆盖。 */
+.ai-panel__icon::after {
+  content: "";
+  position: absolute;
+  inset: -8px 0;
 }
 
 .ai-panel__setup-action {
@@ -6798,6 +7040,7 @@ body[data-resizing] {
 }
 
 .ai-history__action {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6813,6 +7056,14 @@ body[data-resizing] {
 .ai-history__action:hover {
   background: var(--card);
   color: var(--ink);
+}
+
+/* 视觉 24×24：::after 纵向扩到 36 高，落在约 39px 行高内；
+   两枚图标间距只有 2px，横向不扩区，命中区互不覆盖。 */
+.ai-history__action::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
 }
 
 .ai-history__action--danger:hover {
@@ -7277,9 +7528,6 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 .app-boot--update {
   display: grid;
   place-items: center;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink-3);
 }
 
 /* 卡片与 AI 编排区：Hero 下方的唯一滚动区。 */
@@ -8166,8 +8414,9 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 }
 
 .sub-form__field input:focus {
-  outline: 0;
   border-color: var(--link);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .stage-node {
@@ -8194,7 +8443,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 
 .stage-node[aria-disabled="true"] { cursor: default; opacity: 0.7; }
 
-.stage-node:focus-visible { outline-offset: -2px; }
+.stage-node[aria-disabled="true"] .stage-node__select { cursor: default; }
 
 /* 选中行不再用粉色：粉是链接（测速）和聚焦描边的颜色，同一张卡里两处粉会互相抢。
    选中主要靠左侧绿点 + 500 字重；底色只做很浅的灰（4%），比 hover 的 5% 还淡，
@@ -8231,8 +8480,8 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 
 .stage-node-group--free .stage-node__ms { font-size: 12px; }
 
-/* 组标题下直接接内容：组与组之间已经有一条线，第一行不再压一条线。 */
-.stage-node-group--free [role="listbox"] > .stage-node:first-child {
+/* 组标题下直接接内容：免费节点行包在一层 div 里，第一行不再压一条线。 */
+.stage-node-group--free > div > .stage-node:first-child {
   border-top: 0;
 }
 
@@ -8341,6 +8590,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 }
 
 .stage-node__more {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -8364,6 +8614,22 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 .stage-node__more[aria-expanded="true"] {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* 视觉 24×24：::after 扩到 36×44。左不扩——与修复/问 AI 只隔 12px，
+   它们的外扩已伸入 8px；右侧 12px 落在外侧的延迟读数上。 */
+.stage-node__more::after {
+  content: "";
+  position: absolute;
+  inset: -10px -12px -10px 0;
+}
+
+/* 触屏 / 无悬停设备没有 hover：更多菜单常显可点；桌面仍按悬停 / 选中 / focus 出现。 */
+@media (hover: none), (pointer: coarse) {
+  .stage-node__more {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .stage-node__more:hover,
@@ -8592,12 +8858,13 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 
 .stage-runway:hover { color: var(--ink-2); text-decoration: underline; }
 
-/* 12px 行高命中区太小：只向下与左右扩，不向上——上方 chip 的隐形命中区
-   延伸到行下 12px，向上扩会抢走那一条的点击。 */
+/* 12px 行高视觉约 18 高：只向下与左右扩，不向上——上方 chip 的隐形命中区
+   延伸到行下 12px。向下 26px 到 44 高，正好用完 hero 底内边距 14px 与
+   舞台行距 12px，不压下方节点卡。 */
 .stage-runway::after {
   content: "";
   position: absolute;
-  inset: 0 -4px -10px;
+  inset: 0 -8px -26px;
 }
 
 /* 两个弱底 chip：形状说明「这是控件」，箭头说明「点开有得选」。 */
@@ -8937,6 +9204,14 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 
 .rail-server:hover:not(:disabled) { background: var(--bg-hover); }
 
+/* hover 的 --bg-hover 会让深色左栏弱化文字掉到 4.23:1：只把 hover 态提一档，
+   非 hover 三级层次与 active 行保持原样。 */
+.rail-server:hover:not(:disabled) .rail-server__price,
+.rail-server:hover:not(:disabled) .rail-server__state,
+.rail-server:hover:not(:disabled) .rail-server__meta {
+  color: var(--ink-2);
+}
+
 .rail-server:disabled { opacity: 0.55; cursor: default; }
 
 .rail-server.is-active {
@@ -8968,7 +9243,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 .rail-server__price {
   flex: 0 0 auto;
   font-size: 11px;
-  color: var(--ink-3);
+  color: var(--ink-3-on-rail);
   white-space: nowrap;
 }
 
@@ -8977,7 +9252,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--ink-3);
+  color: var(--ink-3-on-rail);
 }
 
 .rail-server__line1 {
@@ -8991,7 +9266,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   overflow: hidden;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--ink-3);
+  color: var(--ink-3-on-rail);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -9127,37 +9402,13 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   container-type: inline-size;
 }
 
-/* 页面导航：与卡片内容同一条左边界，横向让出卡片的内边距。 */
+/* 页面导航：只留右上角「问 AI」，右对齐；内边距与卡片一致才和标题同一条左边界。 */
 .mobile-export__topbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 16px;
   padding: 0 28px;
-}
-
-.mobile-export__back {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-2);
-  cursor: pointer;
-}
-
-.mobile-export__back:hover {
-  color: var(--ink);
-}
-
-.mobile-export__back:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-  border-radius: var(--r-sm);
 }
 
 /* 本弹层按钮放大一档，不改全局 .btn。 */
@@ -9206,7 +9457,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   display: grid;
   grid-template-columns: minmax(168px, 200px) minmax(0, 1fr);
   column-gap: 28px;
-  /* 左栏列表（6 行）通常比右栏内容高，居中让右栏别吊在顶上、下面空一片。
+  /* 左栏列表（9 行）通常比右栏内容高，居中让右栏别吊在顶上、下面空一片。
      两栏都参与居中，但实际总是左栏定行高，所以列表不会移动。 */
   align-items: center;
   margin-top: 28px;
@@ -9307,7 +9558,8 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   white-space: nowrap;
 }
 
-/* 下载入口是外链：交给系统浏览器，命中区外扩到约 32 高。 */
+/* 下载入口是外链：交给系统浏览器，视觉约 21 高，::after 扩到约 41 高；
+   窄版（≤519 容器）另扩到 ≥44，仅桌面平台链接保持整行命中。 */
 .mobile-export__link {
   position: relative;
   flex: none;
@@ -9367,6 +9619,7 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 }
 
 .mobile-export__download-trigger {
+  position: relative;
   padding: 0;
   border: 0;
   background: transparent;
@@ -9375,6 +9628,13 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   line-height: 1.3;
   color: var(--link);
   cursor: pointer;
+}
+
+/* 文字触发项视觉仍是 13px 一行，命中区向上下共扩到约 32 高（窄版 ≥44）。 */
+.mobile-export__download-trigger::after {
+  content: "";
+  position: absolute;
+  inset: -8px -6px;
 }
 
 .mobile-export__download-trigger:hover,
@@ -9394,11 +9654,78 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   top: calc(100% + 8px);
   right: 0;
   z-index: 20;
+  max-width: min(300px, calc(100vw - 48px));
   padding: 16px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
   background: var(--card);
   box-shadow: var(--shadow-float);
+}
+
+/* 纯桌面卡：只有 ~140 的链接列表，无分组标题、无码位。 */
+.mobile-export__download-card--desktop {
+  width: 174px;
+}
+
+/* 混合卡：120 码 ×2 + 24 列距 + 32 内边距 + 2 边框 = 298。 */
+.mobile-export__download-card--mixed {
+  width: 298px;
+}
+
+.mobile-export__download-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 电脑分组与手机分组同用竖排；手机二维码列保持现有 120 码两列。 */
+.mobile-export__download-group--computer,
+.mobile-export__download-group--phone {
+  min-width: 0;
+}
+
+.mobile-export__download-group-title {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.mobile-export__download-divider {
+  height: 1px;
+  margin: 12px 0;
+  background: var(--hair);
+}
+
+/* 电脑平台不放二维码：竖排文字链接列表约 140px 宽，行高 32（窄版 ≥44）。 */
+.mobile-export__desktop-links {
+  display: flex;
+  flex-direction: column;
+  width: 140px;
+  max-width: 100%;
+}
+
+.mobile-export__desktop-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--link);
+}
+
+/* 整行本身就是命中区，覆盖 .mobile-export__link::after 的外扩，避免与邻行重叠。 */
+.mobile-export__desktop-link::after {
+  inset: 0;
+}
+
+.mobile-export__desktop-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
 }
 
 .mobile-export__step + .mobile-export__step {
@@ -9427,6 +9754,22 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   font-size: 13px;
   line-height: 1.6;
   color: var(--ink-3);
+}
+
+/* sing-box 桌面实验性说明：次要正文色，里面的链接仍是 .mobile-export__link。 */
+.mobile-export__desktop-note {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+/* 内联链接用 inline-block 按 line-height 撑盒高，::after 上下各 12px 后
+   命中区约 44.8 高；上方间隔由 side-body 的 gap 8 + margin-top 4 留足。 */
+.mobile-export__desktop-note .mobile-export__link {
+  display: inline-block;
+}
+
+.mobile-export__desktop-note .mobile-export__link::after {
+  inset: -12px -8px;
 }
 
 /* 无就绪服务器的空态：独立块，不复用导入步骤的轻量标题。 */
@@ -9557,6 +9900,11 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   margin-top: 0;
 }
 
+/* desktop-note 紧邻动作行：补 4px，与 side-body gap 8 共 12px，给链接上扩 12px 的命中区让位。 */
+.mobile-export__side-body > .mobile-export__desktop-note {
+  margin-top: 4px;
+}
+
 .mobile-export__side-title {
   margin: 0;
   font-size: 14px;
@@ -9585,6 +9933,14 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 .mobile-export__action-main,
 .mobile-export__action-beside {
   display: contents;
+}
+
+/* 兜底行两个复制按钮竖排：主按钮在上，不并排挤压、不缩字号或截断文案。 */
+.mobile-export__action-main.mobile-export__action-main--stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
 }
 
 .mobile-export__confirm {
@@ -9647,6 +10003,12 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
 @container (max-width: 459px) {
   .mobile-export__layout {
     display: block;
+  }
+
+  /* 9 行约 432px 会把面板推到首屏外：列表限高约 5 行，内部滚动。 */
+  .mobile-export__apps {
+    max-height: 240px;
+    overflow-y: auto;
   }
 
   .mobile-export__panel {
@@ -9725,6 +10087,47 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
     width: min(200px, 100%);
     height: auto;
     aspect-ratio: 1;
+  }
+
+  /* 窄版下载卡沿用触发容器右对齐（基础 right: 0），只收紧最大宽度防溢出；
+     不要用 left 锚定，否则卡片会从标题行右侧的触发按钮向右溢出内容卡片。 */
+  .mobile-export__download-card {
+    max-width: calc(100vw - 48px);
+  }
+
+  /* 手机二维码列允许换行；电脑链接与触发项保持 ≥44 的触控高度。 */
+  .mobile-export__platforms {
+    flex-wrap: wrap;
+  }
+
+  .mobile-export__desktop-link {
+    min-height: 44px;
+  }
+
+  .mobile-export__download-trigger::after {
+    inset: -14px -8px;
+  }
+
+  /* 手机平台链接与 veyl-cli 官网链接：视觉约 21 高，扩到约 45 高；
+     桌面平台链接保持整行命中（::after inset: 0），不叠加外扩；
+     desktop-note 链接的 ≥44 命中由基础规则提供。 */
+  .mobile-export__link:not(.mobile-export__desktop-link)::after {
+    inset: -12px -8px;
+  }
+
+  /* 兜底行两个复制按钮：窄版整宽、允许换行，不缩字号、不截断。 */
+  .mobile-export__action-main.mobile-export__action-main--stack {
+    width: 100%;
+  }
+
+  .mobile-export__action-main--stack .btn {
+    width: 100%;
+    height: auto;
+    min-height: 36px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    white-space: normal;
+    line-height: 1.3;
   }
 }
 

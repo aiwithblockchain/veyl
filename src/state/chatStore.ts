@@ -108,6 +108,8 @@ export type ChatMessage =
     }
   | { id: string; role: "system"; level: "info" | "error"; text: string; at: number };
 
+export type RequestOutcome = "completed" | "cancelled" | "rejected" | "failed";
+
 export interface Session {
   id: string;
   title: string;
@@ -120,6 +122,8 @@ export interface Session {
   status: { text: string; phase: AiStatusPhase } | null;
   activeRequestId: string | null;
   requesting: boolean;
+  /** 最近一轮请求的收尾结果；仅 completed 表示成功完成。 */
+  requestOutcome?: RequestOutcome | null;
   /** 消息是否已从本地库加载过；DB 里恢复出来的会话首次选中时才加载。 */
   historyLoaded: boolean;
 }
@@ -176,6 +180,7 @@ export function createSession(now = Date.now()): Session {
     status: null,
     activeRequestId: null,
     requesting: false,
+    requestOutcome: null,
     historyLoaded: true,
   };
 }
@@ -458,6 +463,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         title: isFirst ? titleFromText(action.text) : session.title,
         updatedAt: now,
         requesting: true,
+        requestOutcome: null,
         status: { text: t("chat.status.thinking"), phase: "thinking" },
         messages: [
           ...session.messages,
@@ -481,6 +487,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...session,
         updatedAt: now,
         requesting: true,
+        requestOutcome: null,
         status: { text: t("chat.status.thinking"), phase: "thinking" },
         messages: [
           ...session.messages,
@@ -538,6 +545,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return patchSession(state, target.id, (session) => ({
         ...session,
         requesting: true,
+        requestOutcome: null,
         status: { text: t("chat.status.thinking"), phase: "thinking" },
       }));
     }
@@ -550,6 +558,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         activeRequestId: action.requestId,
         // request_started 只表示「后端已经开始」，忙碌态要等 request_end 才解除。
         requesting: true,
+        requestOutcome: null,
         messages: action.localRequestId
           ? session.messages.map((message) =>
               message.role === "assistant" &&
@@ -578,6 +587,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           ...session,
           requesting: false,
           activeRequestId: null,
+          requestOutcome: "cancelled",
           status: null,
           messages: session.messages.map((message) =>
             message.role === "assistant" &&
@@ -601,6 +611,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...session,
         requesting: false,
         activeRequestId: null,
+        requestOutcome: "rejected",
         status: null,
         messages: session.messages.filter(
           (message) =>
@@ -617,6 +628,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...session,
         requesting: false,
         activeRequestId: null,
+        requestOutcome: "failed",
         status: null,
         messages: [
           ...session.messages,
@@ -800,6 +812,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
                 ...patched,
                 activeRequestId: null,
                 requesting: false,
+                requestOutcome: result === "cancelled" ? "cancelled" : "failed",
                 status: null,
                 messages: [
                   ...patched.messages,
@@ -814,7 +827,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               };
             }
 
-            return { ...patched, activeRequestId: null, requesting: false, status: null };
+            return {
+              ...patched,
+              activeRequestId: null,
+              requesting: false,
+              requestOutcome: "completed",
+              status: null,
+            };
           });
         }
 
@@ -902,6 +921,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         status: null,
         activeRequestId: null,
         requesting: false,
+        requestOutcome: null,
         historyLoaded: false,
       }));
 
