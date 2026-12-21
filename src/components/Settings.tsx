@@ -61,6 +61,8 @@ interface Props {
   onReportProblem?: () => void;
   /** 正在开会话发开场：期间禁用入口，防止连点。 */
   reportBusy?: boolean;
+  /** 设置里 AI 服务保存 / 切换 / 删除成功后通知 App 刷新 AI 就绪态。 */
+  onProvidersChanged?: () => void;
   /** 行内「问 AI」已删除；保留签名等 App 侧一并清理。 */
   onAskAi: (text: string, section: SectionId) => void;
   /** 从导入入口进来时直接落到「网络」；默认「账号与 AI」。 */
@@ -450,6 +452,7 @@ export function Settings({
   onRestoreNetwork,
   onReportProblem,
   reportBusy = false,
+  onProvidersChanged,
   initialSection = "ai",
   routingMode = null,
   onSetRoutingMode,
@@ -1064,6 +1067,14 @@ export function Settings({
     };
   };
 
+  const notifyProvidersChanged = () => {
+    try {
+      onProvidersChanged?.();
+    } catch {
+      // 回调异常不影响已成功的保存/切换/删除结果。
+    }
+  };
+
   const saveProvider = async () => {
     if (!providerForm || providerSaving) return;
     const input = buildProviderInput(providerForm);
@@ -1084,6 +1095,7 @@ export function Settings({
         text: hadActive ? t("settings.provider.saved") : t("settings.provider.savedActive"),
       });
       await refreshProviders();
+      notifyProvidersChanged();
     } catch (error) {
       setProviderError(describeProviderError(error));
     } finally {
@@ -1167,6 +1179,7 @@ export function Settings({
         text: t("settings.provider.switchedTo", { name: provider.name }),
       });
       await refreshProviders();
+      notifyProvidersChanged();
     } catch (error) {
       setProviderNotice({ kind: "error", text: describeProviderError(error) });
     }
@@ -1184,6 +1197,7 @@ export function Settings({
           : t("settings.provider.deleted"),
       });
       await refreshProviders();
+      notifyProvidersChanged();
     } catch (error) {
       setPendingDelete(null);
       setProviderNotice({ kind: "error", text: describeProviderError(error) });

@@ -83,6 +83,7 @@ function renderSettings(
     onSetRoutingMode,
     onSetConnectMode,
     onConnectModeChanged,
+    onProvidersChanged,
     assistant,
     onConsultAi,
     syncInterval,
@@ -96,6 +97,7 @@ function renderSettings(
       mode: "tun" | "system_proxy",
     ) => Promise<{ ok: boolean; pending?: boolean; message?: string }>;
     onConnectModeChanged?: (mode: "tun" | "system_proxy") => void;
+    onProvidersChanged?: () => void;
     section?: "ai" | "network" | "advanced";
     runtimeView?: RuntimeView;
     proxyPort?: number;
@@ -124,6 +126,7 @@ function renderSettings(
       onSetRoutingMode={onSetRoutingMode}
       onSetConnectMode={onSetConnectMode}
       onConnectModeChanged={onConnectModeChanged}
+      onProvidersChanged={onProvidersChanged}
       assistant={assistant}
       onConsultAi={onConsultAi}
       syncInterval={syncInterval}
@@ -493,6 +496,163 @@ describe("AI 服务反馈播报", () => {
 
     const failed = await screen.findByText("操作失败，请重试");
     expect(failed.getAttribute("role")).toBe("alert");
+  });
+});
+
+describe("AI 服务变更通知", () => {
+  it("保存服务商成功后通知 App 刷新 AI 就绪态", async () => {
+    const bridge = makeBridge();
+    (bridge as unknown as { llmProviderSave: unknown }).llmProviderSave = vi.fn(
+      async () => provider(),
+    );
+    const onProvidersChanged = vi.fn();
+    renderSettings(bridge, { section: "ai", onProvidersChanged });
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByText("已保存。")).toBeTruthy();
+    await waitFor(() => expect(onProvidersChanged).toHaveBeenCalledTimes(1));
+  });
+
+  it("刷新回调抛错不影响保存成功提示", async () => {
+    const bridge = makeBridge();
+    (bridge as unknown as { llmProviderSave: unknown }).llmProviderSave = vi.fn(
+      async () => provider(),
+    );
+    const onProvidersChanged = vi.fn(() => {
+      throw new Error("refresh failed");
+    });
+    renderSettings(bridge, { section: "ai", onProvidersChanged });
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByText("已保存。")).toBeTruthy();
+    expect(onProvidersChanged).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("保存服务商失败时不通知 App", async () => {
+    const bridge = makeBridge();
+    (bridge as unknown as { llmProviderSave: unknown }).llmProviderSave = vi.fn(
+      async () => {
+        throw { code: "INTERNAL" };
+      },
+    );
+    const onProvidersChanged = vi.fn();
+    renderSettings(bridge, { section: "ai", onProvidersChanged });
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    const failed = await screen.findByText("操作失败，请重试");
+    expect(failed.getAttribute("role")).toBe("alert");
+    expect(onProvidersChanged).not.toHaveBeenCalled();
+  });
+
+  it("切换服务成功后显示 switchedTo 提示并通知 App 刷新", async () => {
+    const providers = [
+      provider(),
+      provider({
+        providerId: "custom",
+        name: "我的服务",
+        isActive: false,
+        isBuiltin: false,
+      }),
+    ];
+    const bridge = makeBridge({ providers, activeProviderId: "deepseek" });
+    const llmProviderActivate = vi.fn(async () => {});
+    (bridge as unknown as { llmProviderActivate: unknown }).llmProviderActivate =
+      llmProviderActivate;
+    const onProvidersChanged = vi.fn();
+    renderSettings(bridge, { section: "ai", onProvidersChanged });
+
+    fireEvent.click(await screen.findByRole("button", { name: "设为当前" }));
+
+    expect(llmProviderActivate).toHaveBeenCalledWith("custom");
+    const notice = await screen.findByText("已切换到「我的服务」。");
+    expect(notice.getAttribute("role")).toBe("status");
+    await waitFor(() => expect(onProvidersChanged).toHaveBeenCalledTimes(1));
+  });
+
+  it("切换服务失败时不通知 App", async () => {
+    const bridge = makeBridge({
+      providers: [
+        provider(),
+        provider({
+          providerId: "custom",
+          name: "我的服务",
+          isActive: false,
+          isBuiltin: false,
+        }),
+      ],
+      activeProviderId: "deepseek",
+    });
+    (bridge as unknown as { llmProviderActivate: unknown }).llmProviderActivate =
+      vi.fn(async () => {
+        throw { code: "INTERNAL" };
+      });
+    const onProvidersChanged = vi.fn();
+    renderSettings(bridge, { section: "ai", onProvidersChanged });
+
+    fireEvent.click(await screen.findByRole("button", { name: "设为当前" }));
+
+    const failed = await screen.findByText("操作失败，请重试");
+    expect(failed.getAttribute("role")).toBe("alert");
+    expect(onProvidersChanged).not.toHaveBeenCalled();
+  });
+
+  it("删除服务成功后通知 App 刷新 AI 就绪态", async () => {
+    const custom = provider({
+      providerId: "custom",
+      name: "我的服务",
+      isActive: false,
+      isBuiltin: false,
+    });
+    const bridge = makeBridge({
+      providers: [custom],
+      activeProviderId: null,
+    });
+    const llmProviderDelete = vi.fn(async () => {});
+    (bridge as unknown as { llmProviderDelete: unknown }).llmProviderDelete =
+      llmProviderDelete;
+    const onProvidersChanged = vi.fn();
+    renderSettings(bridge, { section: "ai", onProvidersChanged });
+
+    fireEvent.click(await screen.findByRole("button", { name: "删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    expect(llmProviderDelete).toHaveBeenCalledWith("custom");
+    const notice = await screen.findByText("已删除，同时清除了它的 Key。");
+    expect(notice.getAttribute("role")).toBe("status");
+    await waitFor(() => expect(onProvidersChanged).toHaveBeenCalledTimes(1));
+  });
+
+  it("删除服务失败时不通知 App", async () => {
+    const custom = provider({
+      providerId: "custom",
+      name: "我的服务",
+      isActive: false,
+      isBuiltin: false,
+    });
+    const bridge = makeBridge({
+      providers: [custom],
+      activeProviderId: null,
+    });
+    (bridge as unknown as { llmProviderDelete: unknown }).llmProviderDelete =
+      vi.fn(async () => {
+        throw { code: "INTERNAL" };
+      });
+    const onProvidersChanged = vi.fn();
+    renderSettings(bridge, { section: "ai", onProvidersChanged });
+
+    fireEvent.click(await screen.findByRole("button", { name: "删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    const failed = await screen.findByText("操作失败，请重试");
+    expect(failed.getAttribute("role")).toBe("alert");
+    expect(onProvidersChanged).not.toHaveBeenCalled();
   });
 });
 

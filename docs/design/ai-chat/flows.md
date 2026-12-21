@@ -2,7 +2,7 @@
 
 > 依据：`src/App.tsx`、`src/components/{Onboarding,AiPanel,Composer,ToolCallCard,AskQuestionCard}.tsx`、`src/state/chatStore.ts`、
 > `src/agent/{bridge,protocol}.ts`；Host `src-tauri/src/{llm.rs,claurst_session/*,tools/*}`；
-> 契约：`tools.md 3.64.0`、`commands.md 2.119.0`、`events.md 2.32.0`。
+> 契约：`tools.md 3.64.0`、`commands.md 2.123.0`、`events.md 2.32.0`。
 
 ## 1. 首次启动：三个入口
 
@@ -18,7 +18,7 @@
 1. 设置 › AI → 「添加 AI 服务」；可从 DeepSeek / OpenAI / Anthropic / Moonshot / Ollama 预设一键填入。
 2. 填名称、协议、Base URL、模型、Key；本机端点可以免 Key。
 3. 点「测试连接」：发一个最小请求；成功显示耗时，失败显示原因。
-4. 点「保存」：成功即成为当前服务商；第一次保存时自动激活。
+4. 点「保存」：保存新服务商不自动切换当前（仅当前没有 active 服务商时，第一个保存的自动激活）；切换走「设为当前」；保存 / 切换 / 删除成功后通知 App 刷新 AI 就绪态，使设置打开期间右栏按新的当前项是否可用即时反映（激活可用项后才从「未连接 AI」变为可用；当前不可用或被删空则转为未连接）。
 5. 已有服务商：可单独测试、切换为当前、编辑或删除；删除同时清掉它的 Key；内置 DeepSeek 不可删除。
 6. 编辑时 Key 留空表示不改；界面只显示打码值。
 

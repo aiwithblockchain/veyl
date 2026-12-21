@@ -2361,7 +2361,7 @@ type LlmProvidersData = {
 - **永不返回 Key**，也不返回令牌与请求头；`base_url` 去掉 userinfo（`https://sk-xxx@…` 的密钥不进模型上下文）。
 - `last_result.error` 已经过 `llm::redact_secrets`（`llm.rs:608`）：`sk-` 开头且长度 ≥8 的片段替换为 `sk-***`；错误文本本身不含 Key 原文。非 `sk-` 开头的凭据不由这层兜底。
 - **不提供保存 / 删除 / 切换**：写配置与输入密钥只走界面；AI 不提供任何配置 AI 服务的工具（3.43.0 起 `DeepseekSetupKey` / `DeepseekSaveKey` 已删除），换服务商请让用户到「设置 → AI → 添加 AI 服务」自己改。
-- **`content` 必须给**：当前服务商与模型、共有几个服务商；**每个服务商一行，行内必须带 service provider 的 id**（形如 `deepseek` 或 `p_xxx`）——模型只能读 `content`，拿不到 id 就没法传 `test_provider_id`。id 仅供调用，不要念给用户。带 `test_provider_id` 时给该项的成功 / 失败原因（失败原因为脱敏后的结果）。
+- **`content` 必须给**：当前服务商与模型、共有几个服务商；**每个服务商一行，行内必须带 service provider 的 id**（内置 `deepseek`，新建 `provider-<8 位小写十六进制>`）——模型只能读 `content`，拿不到 id 就没法传 `test_provider_id`。id 仅供调用，不要念给用户。带 `test_provider_id` 时给该项的成功 / 失败原因（失败原因为脱敏后的结果）。
 - **待回填**：`id` 枚举与内置项的呈现规则以实现的服务商注册表为准。
 
 错误：`NOT_FOUND`、`INTERNAL`。
@@ -2721,7 +2721,7 @@ type LlmProvidersData = {
 
 | # | 变更 | 类型 | 决议来源 |
 |---|---|---|---|
-| 1 | 版本升到 `3.35.0`；§4.60 `LlmProviders` 的 `content` 要求补一条：每个服务商一行，行内必须带 service provider 的 id（形如 `deepseek` 或 `p_xxx`），`id` 仅供调用、不要念给用户；`test_provider_id` **传名称不算命中**，返回 `NOT_FOUND` 且 message 提示先取 id。`data`、权限与行为不变；工具总数不变（38） | 内容口径 | 模型只能读 `content`，拿不到 id 就无法传 `test_provider_id` |
+| 1 | 版本升到 `3.35.0`；§4.60 `LlmProviders` 的 `content` 要求补一条：每个服务商一行，行内必须带 service provider 的 id（内置 `deepseek`，新建 `provider-<8 位小写十六进制>`），`id` 仅供调用、不要念给用户；`test_provider_id` **传名称不算命中**，返回 `NOT_FOUND` 且 message 提示先取 id。`data`、权限与行为不变；工具总数不变（38） | 内容口径 | 模型只能读 `content`，拿不到 id 就无法传 `test_provider_id` |
 
 ### 3.34.0（未发布，2026-11-26：`MyServers` 补 `paid_until` / `billing_state`）
 

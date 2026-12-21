@@ -4,7 +4,7 @@
 > `Composer.tsx`、`ToolCallCard.tsx`、`toolDisplay.ts`、`AskQuestionCard.tsx`、`AssistantOverlay.tsx`；
 > `src/agent/{bridge,protocol}.ts`、`src/state/chatStore.ts`；
 > Host：`src-tauri/src/llm.rs`、`src-tauri/src/claurst_session/{mod,prompts,layout,provider}.rs`、`src-tauri/src/tools/*`；
-> 契约：`tools.md 3.64.0`、`commands.md 2.119.0`（§7.25–7.26、§8）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
+> 契约：`tools.md 3.64.0`、`commands.md 2.123.0`（§7.25–7.26、§8、§9.4）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
 
 本文只写当前真实行为。块词汇表与中间控制台归 `../config-connection/design.md`「中间控制台与布局」；本文只写 AI 侧协议。
 
@@ -26,9 +26,9 @@
 - 预设一键添加：DeepSeek、OpenAI、Anthropic、Moonshot、Ollama（本地）。
 - 添加/编辑表单：名称、协议、Base URL、模型、API Key。
 - 测试连接：用表单值发一个最小请求，返回成功与耗时或失败原因；**测试不落库**。
-- 保存后成为当前服务商；已有服务商可单独测试、切换、删除；删除同时清掉它的 Key。
+- 保存新服务商不会自动成为当前（仅当前没有 active 服务商时，第一个保存的自动激活）；切换当前走「设为当前」（`llm_provider_activate`）；已有服务商可单独测试、切换、删除；删除同时清掉它的 Key。
 - Key 只显示打码值；编辑时留空表示不改；明文永不回显。
-- HTTP 只允许本机端点（localhost / 127.0.0.1 / ::1）；其他端点必须 HTTPS。
+- HTTP 只允许本机端点（`localhost` / `*.localhost` / `127.0.0.1` / `::1`）；其他端点必须 HTTPS。
 
 ## 4. 语言与内容文档
 

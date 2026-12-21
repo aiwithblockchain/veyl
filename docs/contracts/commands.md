@@ -88,7 +88,10 @@ src-tauri/src/agent/commands.rs:14   session_id: String
 **camelCase → snake_case 只对命令的顶层参数生效**，嵌套对象里的键按各自结构体的 serde 规则走。
 
 ```ts
-// ❌ 不要这样
+// ✅ 实际 wire：参数平铺到顶层（见 §9.4）
+invoke("llm_provider_test", { protocol: "openai", baseUrl: "https://api.example.com/v1", model: "gpt-4o-mini", apiKey: "…" })
+
+// ❌ 不要这样：嵌套对象里的键不会做 camelCase → snake_case 转换
 invoke("llm_provider_test", { draft: { baseUrl: "..." } })
 ```
 
@@ -120,7 +123,7 @@ Host 在每个命令入口自动注入 `source = "ui"`，UI **不能**在参数�
 | **落库实体的时间戳** | **Unix 毫秒整数**（`number`）。配置、节点、问题、布局返回与事件里一律是毫秒，不做 ISO 转换 |
 | **事件信封的 `emitted_at`** | 仍是 ISO 8601 UTC，见 `events.md` §2.3 |
 | **运行时快照的时间**（`connected_since` / `last_transition_at` / `health.checked_at`） | 仍是 ISO 8601 UTC，由 `runtime.md` 定义。运行时状态是**实时观测值**，不是落库实体 |
-| **id** | 不透明字符串，前缀区分类型：`cfg_` / `nod_` / `iss_` / `prb_` / `q_` / `p_`，后接 16 位小写十六进制。**UI 不得从 id 推导任何信息**，也不得跨类型混用 |
+| **id** | 不透明字符串，前缀区分类型：`cfg_` / `nod_` / `iss_` / `prb_` / `q_`，后接 16 位小写十六进制（provider id 例外：内置 `deepseek`，新建 `provider-<8 位小写十六进制>`，见 §9.4）。**UI 不得从 id 推导任何信息**，也不得跨类型混用 |
 
 > 为什么实体时间用毫秒：这些值直接来自 SQLite 列，用 ISO 要在 Host 里做两次转换、在前端再做一次解析，且排序与「第几次出现」的算术都在毫秒上更直接。唯一需要人读的地方是 UI，由 UI 格式化。
 
@@ -3221,7 +3224,7 @@ screen: {screen}
 
 ### 9.4 LLM Provider（F 组）
 
-五个命令共用同一份校验，**不允许各写一套**。
+`save` 与 `test` 共用同一份校验（`llm::validate`），**不允许各写一套**。
 
 ```ts
 type LlmProtocol = "openai" | "anthropic";
@@ -3230,7 +3233,7 @@ type LlmProvider = {
   provider_id: string;
   name: string;
   protocol: LlmProtocol;
-  base_url: string | null;      // null = 用该协议的官方地址
+  base_url: string;             // 实际生效地址：未填时回落该协议官方默认，不返回 null
   model: string;
   has_key: boolean;             // 只表示"有/没有"，永不返回值本身
   is_active: boolean;
@@ -3242,28 +3245,29 @@ type LlmProvider = {
 
 | # | 规则 | 失败 |
 |---|---|---|
-| 1 | `protocol ∈ {"openai","anthropic"}` | `INVALID_ARGUMENT`，`details.reason = "unsupported_protocol"` |
-| 2 | `name` trim 后非空，≤ 60 字符 | `INVALID_ARGUMENT`，`details.reason = "invalid_name"` |
-| 3 | `model` trim 后非空，≤ 200 字符 | `INVALID_ARGUMENT`，`details.reason = "invalid_model"` |
-| 4 | `base_url` 为空/null，或能解析为 `http` / `https` | `INVALID_ARGUMENT`，`details.reason = "invalid_base_url"` |
-| 5 | `base_url` **含 userinfo（`user:pass@host`）一律拒绝** | `INVALID_ARGUMENT`，`details.reason = "base_url_has_credentials"` |
-| 6 | `http` 的 host 必须是 `localhost` / `127.0.0.1` / `::1` | `INVALID_ARGUMENT`，`details.reason = "insecure_base_url"` |
-| 7 | 非本机端点必须有 Key（见下「保留原 Key」） | `PRECONDITION_FAILED`，`details.reason = "api_key_required"` |
+| 1 | `name` trim 后非空 | `INVALID_ARGUMENT`，`details.reason = "name_required"` |
+| 2 | `model` trim 后非空 | `INVALID_ARGUMENT`，`details.reason = "model_required"` |
+| 3 | `protocol ∈ {"openai","anthropic"}` | `INVALID_ARGUMENT`，`details.reason = "protocol_unsupported"` |
+| 4 | `base_url` 为空/null 时取该协议官方默认地址；最终必须能解析为 URL | `INVALID_ARGUMENT`，`details.reason = "base_url_invalid"` |
+| 5 | 解析后的 scheme 必须是 `http` / `https` | `INVALID_ARGUMENT`，`details.reason = "base_url_scheme"` |
+| 6 | `base_url` **含 userinfo（`user:pass@host`）一律拒绝** | `INVALID_ARGUMENT`，`details.reason = "base_url_credentials"` |
+| 7 | `http` 的 host 必须是本机端点（`localhost` / `*.localhost` / `127.0.0.1` / `::1`） | `INVALID_ARGUMENT`，`details.reason = "base_url_http_local_only"` |
+| 8 | 非本机端点必须提供 Key 或已有已存 Key（见下「保留原 Key」） | `INVALID_ARGUMENT`，`details.reason = "key_required"` |
 
-第 5 条的理由：`https://sk-xxx@api.example.com` 会把密钥写进日志、错误信息、以及任何打印 URL 的地方。
+第 6 条的理由：`https://sk-xxx@api.example.com` 会把密钥写进日志、错误信息、以及任何打印 URL 的地方。
 
-**「本机端点」的判定**：只看解析后的 host，不看字符串。`http://127.0.0.1:11434`、`http://localhost:11434`、`http://[::1]:11434` 是本机；`http://192.168.1.10:11434` 不是。
+**「本机端点」的判定**：只看解析后的 host，不看字符串。`http://127.0.0.1:11434`、`http://localhost:11434`、`http://[::1]:11434` 与 `*.localhost` 子域是本机；`http://192.168.1.10:11434` 不是。
 
-**`base_url` 的规范化**：存储保留用户输入原样（去掉首尾空白与末尾 `/`），拼接由 Host 负责；填了以 `/v1` 结尾的地址，Host 装配时去掉，避免拼出 `/v1/v1`。
+**`base_url` 的规范化**：保存时只 trim 首尾空白（存储原样保留末尾 `/`）；装配请求时由 Host 规范化——测试连接（`llm.rs::test`）与 OpenAI 兼容客户端会去掉末尾 `/`，并在需要时拼 `/v1`，以 `/v1` 结尾的地址不会拼出 `/v1/v1`。
 
 **`llm_provider_save { providerId?, name, protocol, baseUrl?, model, apiKey? }`**
 
 | 情况 | 行为 |
 |---|---|
-| `providerId` 省略 | **新建**，Host 生成 `p_` id，`is_builtin = false` |
-| `providerId` 指定 | 更新；不存在 → `NOT_FOUND` |
+| `providerId` 省略 | **新建**，Host 生成 `provider-<8 位小写十六进制>` id（如 `provider-1a2b3c4d`），`is_builtin = false` |
+| `providerId` 指定 | 更新；不存在 → `NOT_FOUND`（`details.reason = "not_found"`） |
 | `apiKey` 省略或空串，且已有 Key | **保留原 Key**，不覆盖 |
-| `apiKey` 省略或空串，且没有 Key | 仅当 base_url 是本机端点时允许；否则 `PRECONDITION_FAILED / api_key_required` |
+| `apiKey` 省略或空串，且没有 Key | 仅当 base_url 是本机端点时允许；否则 `INVALID_ARGUMENT / key_required` |
 | `apiKey` 非空 | 写入 `secrets.enc` 的 `provider:<provider_id>`，覆盖旧值 |
 
 - 返回值**永远不含 Key**。
@@ -3277,19 +3281,19 @@ type LlmProvider = {
 - 不存在 → `NOT_FOUND`。**这里有意不做幂等**：provider 是用户点名删除的对象，报「不存在」能暴露 UI 状态不同步。
 - **允许删除当前激活项**：删后 active 置空，**不自动挑下一个**（自动挑选属于静默切换）。
 
-**`llm_provider_activate { providerId }`**：目标必须有可用 Key（本机端点除外）；成功后新会话立即使用；已经是当前 → 幂等；不存在 → `NOT_FOUND`。
+**`llm_provider_activate { providerId }`**：目标必须有可用 Key（本机端点除外），否则 `PRECONDITION_FAILED / no_key`；成功后新会话立即使用；已经是当前 → 幂等；不存在 → `NOT_FOUND / not_found`。
 
 **`llm_provider_test { providerId?, name?, protocol?, baseUrl?, model?, apiKey? }`**（参数平铺，没有嵌套 `draft`）
 
 ```ts
-type LlmTestResult = { ok: boolean; latency_ms: number | null; error?: string };
+type LlmTestResult = { ok: boolean; latency_ms: number | null; error: string | null };
 ```
 
 | 传入 | 行为 |
 |---|---|
-| 只有 `providerId` | 用已保存的配置与已存的 Key 测试 |
-| 给了 `protocol` / `model` / `baseUrl` / `name` 任一 | 视为**草稿**，不落库；`apiKey` 省略且 `providerId` 存在时用已存的 Key |
-| `providerId` 与草稿字段都缺，或草稿缺 `protocol` / `model` | `INVALID_ARGUMENT` |
+| 只有 `providerId` | 用已保存的配置测试，Key 按传入 `providerId` 读取 `provider:<providerId>`（记录不存在时配置按空草稿校验） |
+| 给了 `protocol` / `model` / `baseUrl` / `name` 任一 | 视为**草稿**，不落库；缺省字段回落到已存项；`apiKey` 省略时同样按传入的 `providerId` 直接查 `provider:<providerId>`（不要求该 provider 记录存在） |
+| 拒绝条件 | 沿用上方共用校验；草稿缺 `model` 且没有已存项 → `INVALID_ARGUMENT`（`name` 缺省取 `model`，全空时先命中 `name_required`；有 `name` 无 `model` 时 `model_required`）；`protocol` 缺省时优先沿用已存项，否则按 `openai` |
 
 - **只有入参非法才返回 `Err`**；端点不可达、Key 错误、模型不存在、超时一律 `ok: false` + `error`。
 - `error` 必须**脱敏**：精确替换该 provider 的实际 Key；任何 `sk-[A-Za-z0-9_-]{8,}` 片段替换为 `<redacted>`（替换而非删除）；同样适用于日志与 `detail`。`describe_http_error` 这类把上游响应体转成文案的函数是主要泄漏点。
@@ -3773,6 +3777,14 @@ type RulesStatus = {
 ---
 
 ## 16. 变更记录
+
+### 2.123.0 配套补记（不升版本，2026-12-21：AI 服务商契约按实现校正）
+
+| # | 变更 | 类型 | 决议来源 |
+|---|---|---|---|
+| 1 | §1.1.1 的 `llm_provider_test` 示例改为实际平铺入参并保留嵌套反例；§2.1 id 前缀移除 `p_`、注明 provider id 例外；§9.4 新建 `provider_id` 改为 `provider-<8 位小写十六进制>`（内置 `deepseek`），`LlmProvider.base_url` 改为 `string`（实际生效地址，不返回 null），`llm_provider_test` 的 `error` 改为 `string \| null`；同步 `tools.md` §4.60 与 3.35.0 变更记录的 provider id 示例（`deepseek` / `provider-<8 位小写十六进制>`，`tools.md` 版本不升） | 文档校正 | Mira 定位报告（main `7535c7fc`）：契约与 `llm.rs` 实现不一致 |
+| 2 | §9.4 校验表按 `llm.rs::validate` 与 §1.6 对齐：顺序为 `name_required` / `model_required` / `protocol_unsupported` / `base_url_invalid` / `base_url_scheme` / `base_url_credentials` / `base_url_http_local_only` / `key_required`；缺 Key 为 `INVALID_ARGUMENT / key_required`（非 `PRECONDITION_FAILED / api_key_required`）；删除实现未校验的 name / model 长度上限；`base_url` 保存只 trim、请求装配时规范化；`llm_provider_activate` 补 `PRECONDITION_FAILED / no_key`，`llm_provider_test` 的字段回落与拒绝条件按实现写明。只校正文档措辞，wire 行为未变，本文件版本不升 | 文档校正 | 同上 |
+| 3 | §9.4 `llm_provider_test` 表：`apiKey` 省略时按传入的 `providerId` 直接读取 `secrets.enc` 的 `provider:<providerId>`，不要求该 provider 记录存在（`llm.rs::test`） | 文档校正 | Mira 评审 2026-12-21 |
 
 ### 2.123.0（未发布，2026-12-18：编辑手动节点弹窗查看密码）
 

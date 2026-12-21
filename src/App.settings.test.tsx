@@ -249,6 +249,67 @@ describe("设置 → 咨询 AI", () => {
       expect(document.querySelector(".ai-panel__model")?.textContent).toBe("OpenAI"),
     );
   }, 15_000);
+
+  it("设置保持打开期间，激活服务商后右栏 AI 就绪态立即刷新", async () => {
+    localStorage.setItem("veyl.onboarding.skipped", "1");
+    providers = providerList().map((provider) =>
+      provider.providerId === "deepseek"
+        ? { ...provider, hasKey: false }
+        : { ...provider, hasKey: true, isActive: false },
+    );
+    render(<App />);
+    await waitFor(() =>
+      expect(document.querySelector(".ai-panel__model")?.textContent).toBe("未连接 AI"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
+    const activate = await within(dialog).findByRole("button", { name: "设为当前" });
+    expect((activate as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(activate);
+    await waitFor(() =>
+      expect(bridge.llmProviderActivate).toHaveBeenCalledWith("openai"),
+    );
+
+    await waitFor(() =>
+      expect(document.querySelector(".ai-panel__model")?.textContent).toBe("OpenAI"),
+    );
+    expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
+    expect(screen.queryByText("未连接 AI")).toBeNull();
+  }, 15_000);
+
+  it("窄屏设置打开时自动展开助手，焦点仍留在设置弹层", async () => {
+    Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true });
+    localStorage.setItem("veyl.onboarding.skipped", "1");
+    providers = providerList().map((provider) =>
+      provider.providerId === "deepseek"
+        ? { ...provider, hasKey: false }
+        : { ...provider, hasKey: true, isActive: false },
+    );
+    render(<App />);
+    await waitFor(() =>
+      expect(document.querySelector(".app")).not.toBeNull(),
+    );
+    expect(document.querySelector(".assistant-overlay")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
+    const activate = await within(dialog).findByRole("button", { name: "设为当前" });
+    const closeButton = within(dialog).getByRole("button", { name: "关闭设置" });
+    closeButton.focus();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    fireEvent.click(activate);
+    await waitFor(() =>
+      expect(document.querySelector(".assistant-overlay")).not.toBeNull(),
+    );
+
+    expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  }, 15_000);
 });
 
 describe("节点卡 → 添加节点", () => {

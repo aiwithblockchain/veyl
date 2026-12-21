@@ -3678,7 +3678,7 @@ export default function App() {
       ) : panelOpen ? (
         <AssistantOverlay
           onClose={togglePanel}
-          trapPaused={helperGuideOpen}
+          trapPaused={helperGuideOpen || settingsOpen || aiRequiredOpen}
         >
           {aiPanel}
         </AssistantOverlay>
@@ -3805,6 +3805,7 @@ export default function App() {
         defaultProfile={defaultProfile}
         proxyPort={proxyPort}
         onProxyPortSaved={setProxyPort}
+        onProvidersChanged={() => { void refreshAiStatus(); }}
         connectMode={vpn.activeConfig?.connect_mode ?? null}
         configId={vpn.activeConfig?.config_id ?? null}
         onSetConnectMode={handleSetConnectMode}

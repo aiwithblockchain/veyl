@@ -3,7 +3,7 @@
 > 依据：`src/agent/{bridge,protocol}.ts`、`src/state/chatStore.ts`、`src/components/{AiPanel,Composer,ToolCallCard,toolDisplay,AskQuestionCard,AssistantTab}.tsx`、
 > `src/App.tsx`、`src/components/Onboarding.tsx`、`src/components/Settings.tsx`（AI 服务商）；
 > Host：`src-tauri/src/llm.rs`、`src-tauri/src/claurst_session/{mod,prompts,layout,provider}.rs`、`src-tauri/src/tools/*`；
-> 契约：`tools.md 3.64.0`、`commands.md 2.119.0`（§7.25–7.26、§8）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
+> 契约：`tools.md 3.64.0`、`commands.md 2.123.0`（§7.25–7.26、§8、§9.4）、`events.md 2.32.0`（§3、§4.1–4.8、4.13）。
 
 ## 1. 数据模型
 
@@ -26,9 +26,10 @@
 - 内置 DeepSeek：`provider_id = deepseek`，默认模型 `deepseek-flash`；旧记录里的 `deepseek-chat` 在读取时归一为当前模型，只改官方端点上的过期值。
 - 预设：DeepSeek、OpenAI、Anthropic、Moonshot、Ollama；Ollama 用 `http://localhost:11434`。
 - 新增/编辑：名称、协议、Base URL、模型、API Key；Base URL 空串表示官方地址。
-- 校验：模型必填；Base URL 必须是 http/https；http 只允许本机端点；新增且非本机端点必须有 Key。
+- 校验：模型必填；Base URL 必须是 http/https；http 只允许本机端点（`localhost` / `*.localhost` / `127.0.0.1` / `::1`）；新增或已存项无 Key 时（编辑无 Key 的已存项同样要求）非本机端点必须有 Key。
 - 测试：用表单值发最小请求，不落库；返回 ok、耗时或错误。
-- 保存：写 provider 列表；没有当前项时保存即激活；可单独激活；内置不可删除，删除其他 provider 同时删 Key。
+- 保存：写 provider 列表；保存新 provider 不自动切换当前（唯一例外：当前没有 active 服务商时，第一个保存的自动激活）；切换走「设为当前」/ `llm_provider_activate`；可单独激活；内置不可删除，删除其他 provider 同时删 Key。
+- 就绪态同步（必须）：设置页保存 / 切换 / 删除 AI provider 成功后必须通知 App 刷新 AI 就绪态（`aiReady`、active provider 名称、配置引用），使设置打开期间右栏按新的当前项是否可用即时反映（激活可用项后才从「未连接 AI」变为可用；当前不可用或被删空则转为未连接）；点「设为当前」后立即生效。
 - Key 打码：只留前缀与末四位；编辑时留空表示沿用已保存 Key。
 
 ## 4. 提示词与内容文档

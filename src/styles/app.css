@@ -3478,6 +3478,7 @@ body[data-resizing] {
 }
 
 .provider-item__btn {
+  position: relative;
   height: auto;
   padding: 6px 0;
   border: 0;
@@ -3485,6 +3486,14 @@ body[data-resizing] {
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-2);
+}
+
+/* 视觉 24px 高；::after 上扩 6px、下扩 5px、左右各 7px 到约 35px 高命中区，
+   相邻按钮 gap 16 仍留 2px，下方避开反馈条顶部，不改变卡片按钮行版式。 */
+.provider-item__btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px -7px -5px;
 }
 
 .provider-item__btn:hover:not(:disabled) {
