@@ -29,7 +29,6 @@ class VeylVpnService : VpnService() {
         private const val TAG = "VeylVpnService"
         const val ACTION_START = "xyz.dessage.veyl.tunnel.action.START"
         const val ACTION_STOP = "xyz.dessage.veyl.tunnel.action.STOP"
-        const val EXTRA_CONFIG = "xyz.dessage.veyl.tunnel.extra.CONFIG"
         const val EXTRA_PROFILE_ID = "xyz.dessage.veyl.tunnel.extra.PROFILE_ID"
         private const val START_TIMEOUT_MS = 55_000L
         private const val STOP_TIMEOUT_MS = 8_000L
@@ -37,12 +36,6 @@ class VeylVpnService : VpnService() {
         private const val START_COMMAND_GRACE_MS = 1_800L
         private const val MARKER_DIR = "veyl"
         private const val MARKER_FILE = "tunnel-active"
-
-        fun startIntent(context: Context, config: String? = null, profileId: String? = null): Intent =
-            Intent(context, VeylVpnService::class.java).setAction(ACTION_START).apply {
-                config?.let { putExtra(EXTRA_CONFIG, it) }
-                profileId?.let { putExtra(EXTRA_PROFILE_ID, it) }
-            }
 
         fun stopIntent(context: Context): Intent =
             Intent(context, VeylVpnService::class.java).setAction(ACTION_STOP)
@@ -64,6 +57,24 @@ class VeylVpnService : VpnService() {
             message = "停止超时（8 秒），已强制收尾",
             hint = "重新检查连接状态。",
         )
+
+        private fun corruptConfigError() = TunnelErrorInfo(
+            code = TunnelIpcContract.TUNNEL_CONFIG_CORRUPT,
+            message = "恢复配置损坏或版本不兼容",
+            hint = "打开 App 重新连接以更新恢复配置。",
+        )
+
+        private fun invalidProfileError() = TunnelErrorInfo(
+            code = TunnelIpcContract.INVALID_ARGUMENT,
+            message = "缺少 profileId",
+            hint = "重新连接；反复出现时重启 App。",
+        )
+
+        private fun startForegroundError(t: Throwable) = TunnelErrorInfo(
+            code = "TUNNEL_START_FAILED",
+            message = "无法启动前台服务：${t.javaClass.simpleName}",
+            hint = "重试；反复失败时重启 App。",
+        )
     }
 
     private lateinit var platform: VeylPlatformInterface
@@ -84,6 +95,12 @@ class VeylVpnService : VpnService() {
 
     /** 单调令牌：手动启动 / 停止会作废仍在读盘或待投递的 always-on 恢复。 */
     private var restoreToken = 0L
+
+    /** 本实例最近一次 token 启动的交接令牌；清理只按该令牌匹配，避免误删更新启动的文件。 */
+    private var lastHandoffToken: String? = null
+
+    /** 本实例的 always-on 读盘是否仍在飞；用于 beginRestore 被拒时避免清掉自己的恢复标记。 */
+    private var restoreReadInFlight = false
 
     private lateinit var startWatchdog: Runnable
     private lateinit var stopWatchdog: Runnable
@@ -155,6 +172,8 @@ class VeylVpnService : VpnService() {
     override fun onRevoke() {
         Log.i(TAG, "VPN revoked by system")
         stopInProgress.set(true)
+        restoreToken++
+        cleanupHandoff()
         Thread {
             TunnelRuntime.abortWithError(revokedError())
             mainHandler.post { finishService() }
@@ -162,12 +181,14 @@ class VeylVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        restoreToken++
         mainHandler.removeCallbacks(startWatchdog)
         mainHandler.removeCallbacks(stopWatchdog)
         mainHandler.removeCallbacks(orphanCleanup)
         // 正常停止走 finishService；撤销、进程回收等路径在这里兜底，别留下前台通知。
         cleanupForeground()
         clearActiveMarker()
+        cleanupHandoff()
         // 保留 FAILED 终态（撤销/超时），正常停止时状态已经是 IDLE。
         val cleaned = TunnelRuntime.shutdown()
         if (cleaned) {
@@ -210,49 +231,137 @@ class VeylVpnService : VpnService() {
     // ---------- 启动 ----------
 
     private fun startTunnel(intent: Intent?) {
-        // 手动启动优先：即使用户是从上一条 always-on 失败的服务里重连，也回到正常失败收尾；
-        // 同时作废在飞的 always-on 恢复，避免它用密文旧配置把命令「变成成功」。
-        keepServiceOnFailure = false
-        restoreToken++
-        if (!foregroundStarted) {
-            startForegroundCompat()
+        val token = intent?.getStringExtra(TunnelControlService.EXTRA_TOKEN)
+        if (token.isNullOrBlank()) {
+            handleMissingStartToken()
+            return
         }
+        startTunnelWithToken(intent, token)
+    }
+
+    /**
+     * 无 token 的 ACTION_START 不是合法控制路径：打 warn 且绝不启动隧道。
+     * 仅在确认没有运行中隧道、停机流程或在飞的 always-on 恢复时，才清理孤立前台并收尾。
+     */
+    private fun handleMissingStartToken() {
+        Log.w(TAG, "ignore ACTION_START without token")
+        val state = TunnelRuntime.status.state
+        if (state != ConnectionState.IDLE ||
+            worker?.isAlive == true ||
+            stopInProgress.get() ||
+            restoreReadInFlight ||
+            keepServiceOnFailure ||
+            TunnelRuntime.hasPendingControlStartOrRestore()
+        ) {
+            Log.i(TAG, "ignore tokenless start while state=$state")
+            return
+        }
+        cleanupHandoff()
+        if (lastHandoffToken == null) {
+            // fresh 进程没有本实例令牌，安全收尾时一并清掉上一进程残留的 handoff 与 .tmp。
+            TunnelConfigHandoff.delete(TunnelConfigHandoff.fileUnder(filesDir))
+        }
+        clearActiveMarker()
+        cleanupForeground()
+        stopSelf()
+    }
+
+    /**
+     * 新 token 路径：ControlService 已经消费授权放行并设置 serviceStartPending。
+     * 任何在 prepareStart 之前的失败都用 failControlStartDispatch 收敛，不留 CONNECTING 等 55 s 看门狗。
+     */
+    private fun startTunnelWithToken(intent: Intent, token: String) {
         if (worker?.isAlive == true) {
-            Log.i(TAG, "start already in progress")
+            Log.i(TAG, "ignore token start: worker already running")
+            cleanupHandoffForToken(token)
             return
         }
         if (stopInProgress.get()) {
-            Log.i(TAG, "ignore start while stopping")
-            return
-        }
-        val state = TunnelRuntime.status.state
-        // 授权链路会保持 CONNECTING 直到服务接手：只有插件放行（consumeStartApproved）的那次
-        // start 才能穿过守卫，其余 CONNECTING 是在等授权或已有启动在飞，忽略重复 start。
-        if (state == ConnectionState.CONNECTING) {
-            if (!TunnelRuntime.consumeStartApproved()) {
-                Log.i(TAG, "ignore start while state=$state (not approved)")
-                return
-            }
-        } else if (state == ConnectionState.CONNECTED ||
-            state == ConnectionState.DISCONNECTING
-        ) {
-            Log.i(TAG, "ignore start while state=$state")
+            Log.i(TAG, "ignore token start while stopping")
+            cleanupHandoffForToken(token)
             return
         }
 
-        val configJson = intent?.getStringExtra(EXTRA_CONFIG)
-        if (configJson == null) {
-            failWith(
-                TunnelErrorInfo(
-                    code = "TUNNEL_START_FAILED",
-                    message = "缺少启动配置",
-                    hint = "重新连接；反复出现时重启 App。",
-                ),
-            )
+        val profileId = intent.getStringExtra(EXTRA_PROFILE_ID)
+        if (profileId.isNullOrBlank()) {
+            if (TunnelRuntime.consumeServiceStartPending()) {
+                keepServiceOnFailure = false
+                restoreToken++
+                lastHandoffToken = token
+                failControlStart(token, invalidProfileError())
+            } else {
+                Log.i(TAG, "ignore token start without profile or approved dispatch")
+                cleanupHandoffForToken(token)
+            }
             return
         }
-        val profileId = intent?.getStringExtra(EXTRA_PROFILE_ID)
-        launchWorker(configJson, profileId)
+
+        val startedForegroundHere = !foregroundStarted
+        if (startedForegroundHere) {
+            try {
+                startForegroundCompat()
+            } catch (t: Throwable) {
+                Log.w(TAG, "token start foreground failed: ${t.javaClass.simpleName}")
+                if (TunnelRuntime.consumeServiceStartPending()) {
+                    keepServiceOnFailure = false
+                    restoreToken++
+                    lastHandoffToken = token
+                    failControlStart(token, startForegroundError(t))
+                } else {
+                    cleanupHandoffForToken(token)
+                }
+                return
+            }
+        }
+
+        val file = TunnelConfigHandoff.fileUnder(filesDir)
+        when (val consumed = TunnelConfigHandoff.consume(file, token, profileId)) {
+            is TunnelConfigHandoff.ConsumeResult.Ready -> {
+                // 只有 ControlService.beginControlStart 接受并派发的那次启动才能消费放行标记；
+                // 授权等待（CONNECTING/REQUESTING_PERMISSION）、重复派发与 55 s 超时后的
+                // 晚到 ACTION_START 都不命中，不能把隧道重新拉起来。
+                if (!TunnelRuntime.consumeServiceStartPending()) {
+                    Log.i(TAG, "ignore token start without approved dispatch")
+                    if (startedForegroundHere) cleanupForeground()
+                    return
+                }
+                keepServiceOnFailure = false
+                restoreToken++
+                lastHandoffToken = token
+                launchWorker(consumed.config, consumed.profileId)
+            }
+            is TunnelConfigHandoff.ConsumeResult.Failed -> {
+                if (consumed.code == TunnelIpcContract.INVALID_STATE) {
+                    // 文件已被更新的一次启动覆盖：不删文件，也不动新启动的放行标记。
+                    Log.w(TAG, "token start ignored: handoff token mismatch")
+                    if (startedForegroundHere) cleanupForeground()
+                    return
+                }
+                if (!TunnelRuntime.consumeServiceStartPending()) {
+                    Log.i(TAG, "ignore unapproved token start after handoff failure")
+                    if (startedForegroundHere) cleanupForeground()
+                    cleanupHandoffForToken(token)
+                    return
+                }
+                keepServiceOnFailure = false
+                restoreToken++
+                lastHandoffToken = token
+                failControlStart(
+                    token,
+                    TunnelErrorInfo(
+                        code = consumed.code,
+                        message = consumed.message,
+                        hint = "重新连接；反复失败时重启 App。",
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun failControlStart(token: String, error: TunnelErrorInfo) {
+        Log.w(TAG, "token start failed: ${error.code}")
+        cleanupHandoffForToken(token)
+        failWith(error, controlStart = true)
     }
 
     /**
@@ -262,6 +371,7 @@ class VeylVpnService : VpnService() {
     private fun restoreTunnel(intent: Intent?) {
         if (stopInProgress.get()) {
             Log.i(TAG, "ignore always-on start while stopping")
+            TunnelRuntime.endRestore()
             return
         }
         val state = TunnelRuntime.status.state
@@ -270,48 +380,99 @@ class VeylVpnService : VpnService() {
             state == ConnectionState.DISCONNECTING
         ) {
             Log.i(TAG, "ignore always-on start while state=$state")
+            TunnelRuntime.endRestore()
             return
         }
+        if (!TunnelRuntime.beginRestore()) {
+            Log.i(TAG, "always-on restore ignored: start or restore in progress")
+            // 若是本实例另一条读盘仍在飞，不能清掉它的恢复标记；其余情况 endRestore 是 no-op。
+            if (!restoreReadInFlight) {
+                TunnelRuntime.endRestore()
+            }
+            return
+        }
+        restoreReadInFlight = true
         keepServiceOnFailure = true
         val token = ++restoreToken
         Thread({
-            val restored = TunnelConfigStore.load(this)
+            val result = try {
+                TunnelConfigStore.loadForRestore(this)
+            } catch (t: Throwable) {
+                Log.w(TAG, "always-on restore read failed: ${t.javaClass.simpleName}")
+                TunnelConfigStore.LoadResult.Corrupt("restore read failed")
+            }
             mainHandler.post {
+                restoreReadInFlight = false
                 if (token != restoreToken) {
                     Log.i(TAG, "always-on restore superseded before apply")
+                    TunnelRuntime.endRestore()
                     return@post
                 }
-                if (restored == null) {
-                    Log.i(
-                        TAG,
-                        "always-on start without persisted config; " +
-                            "action=${intent?.action} marker=${activeMarkerFile().isFile}; cleaning up",
-                    )
-                    keepServiceOnFailure = false
-                    clearActiveMarker()
-                    cleanupForeground()
-                    stopSelf()
-                    return@post
+                when (result) {
+                    TunnelConfigStore.LoadResult.Missing -> {
+                        Log.i(
+                            TAG,
+                            "always-on start without persisted config; " +
+                                "action=${intent?.action} marker=${activeMarkerFile().isFile}; cleaning up",
+                        )
+                        keepServiceOnFailure = false
+                        clearActiveMarker()
+                        cleanupForeground()
+                        TunnelRuntime.endRestore()
+                        stopSelf()
+                    }
+                    is TunnelConfigStore.LoadResult.Corrupt,
+                    is TunnelConfigStore.LoadResult.Unsupported -> {
+                        val kind = if (result is TunnelConfigStore.LoadResult.Corrupt) "corrupt" else "unsupported"
+                        Log.w(TAG, "always-on restore config unavailable: $kind")
+                        if (!foregroundStarted) {
+                            val fgError = try {
+                                startForegroundCompat()
+                                null
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "restore foreground failed: ${t.javaClass.simpleName}")
+                                startForegroundError(t)
+                            }
+                            if (fgError != null) {
+                                keepServiceOnFailure = false
+                                failWith(fgError, controlStart = true)
+                                return@post
+                            }
+                        }
+                        markActive()
+                        failWith(corruptConfigError(), controlStart = true)
+                    }
+                    is TunnelConfigStore.LoadResult.Ok -> {
+                        // 读盘期间可能已被手动启动或另一次恢复接管。
+                        val current = TunnelRuntime.status.state
+                        if (worker?.isAlive == true ||
+                            current == ConnectionState.CONNECTING ||
+                            current == ConnectionState.CONNECTED ||
+                            current == ConnectionState.DISCONNECTING
+                        ) {
+                            Log.i(TAG, "always-on restore superseded by running start")
+                            TunnelRuntime.endRestore()
+                            return@post
+                        }
+                        if (token != restoreToken || stopInProgress.get()) {
+                            Log.i(TAG, "always-on restore superseded before launch")
+                            TunnelRuntime.endRestore()
+                            return@post
+                        }
+                        if (!foregroundStarted) {
+                            try {
+                                startForegroundCompat()
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "restore foreground failed: ${t.javaClass.simpleName}")
+                                keepServiceOnFailure = false
+                                failWith(startForegroundError(t), controlStart = true)
+                                return@post
+                            }
+                        }
+                        Log.i(TAG, "always-on restore starting with persisted config")
+                        launchWorker(result.restored.config, result.restored.profileId)
+                    }
                 }
-                // 读盘期间可能已被手动启动或另一次恢复接管。
-                val current = TunnelRuntime.status.state
-                if (worker?.isAlive == true ||
-                    current == ConnectionState.CONNECTING ||
-                    current == ConnectionState.CONNECTED ||
-                    current == ConnectionState.DISCONNECTING
-                ) {
-                    Log.i(TAG, "always-on restore superseded by running start")
-                    return@post
-                }
-                if (token != restoreToken || stopInProgress.get()) {
-                    Log.i(TAG, "always-on restore superseded before launch")
-                    return@post
-                }
-                if (!foregroundStarted) {
-                    startForegroundCompat()
-                }
-                Log.i(TAG, "always-on restore starting with persisted config")
-                launchWorker(restored.config, restored.profileId)
             }
         }, "veyl-tunnel-restore").start()
     }
@@ -350,8 +511,10 @@ class VeylVpnService : VpnService() {
 
     private fun requestStop() {
         if (!stopInProgress.compareAndSet(false, true)) return
+        keepServiceOnFailure = false
         // 停止优先：作废在飞的 always-on 恢复，别让它在停止后把隧道又拉起来。
         restoreToken++
+        cleanupHandoff()
         TunnelRuntime.beginStop()
         mainHandler.removeCallbacks(startWatchdog)
         mainHandler.postDelayed(stopWatchdog, STOP_TIMEOUT_MS)
@@ -363,11 +526,23 @@ class VeylVpnService : VpnService() {
         }, "veyl-tunnel-stop").start()
     }
 
-    private fun failWith(error: TunnelErrorInfo, expected: ConnectionState? = null) {
+    private fun failWith(
+        error: TunnelErrorInfo,
+        expected: ConnectionState? = null,
+        controlStart: Boolean = false,
+    ) {
         Log.e(TAG, "tunnel failed: ${error.code} ${error.message}")
+        cleanupHandoff()
         // closeService 可能阻塞，失败收尾放到工作线程，主线程只负责收通知。
         Thread({
-            TunnelRuntime.abortWithError(error, expected)
+            if (controlStart) {
+                // restore 失败（含 Corrupt/Unsupported）与 token 启动早退都要清掉恢复标记，
+                // 再走控制启动失败收敛；FAILED 保活服务由主线程按 keepServiceOnFailure 决定去留。
+                TunnelRuntime.endRestore()
+                TunnelRuntime.failControlStartDispatch(error)
+            } else {
+                TunnelRuntime.abortWithError(error, expected)
+            }
             mainHandler.post {
                 updateNotification()
                 if (keepServiceOnFailure) {
@@ -384,7 +559,20 @@ class VeylVpnService : VpnService() {
     private fun finishService() {
         cleanupForeground()
         clearActiveMarker()
+        cleanupHandoff()
+        stopInProgress.set(false)
         stopSelf()
+    }
+
+    private fun cleanupHandoff() {
+        val token = lastHandoffToken ?: return
+        val file = TunnelConfigHandoff.fileUnder(filesDir)
+        TunnelConfigHandoff.deleteIfTokenMatches(file, token)
+    }
+
+    private fun cleanupHandoffForToken(token: String) {
+        val file = TunnelConfigHandoff.fileUnder(filesDir)
+        TunnelConfigHandoff.deleteIfTokenMatches(file, token)
     }
 
     private fun cleanupForeground() {

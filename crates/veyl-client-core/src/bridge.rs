@@ -4,9 +4,11 @@
 //! `debug_call`，内部就是 `PluginHandle::run_mobile_plugin`；Android 实现
 //! 同形状的调用）。这里用 [`MobileBridge`] 抽出来，单测不需要真机 / Tauri 运行时。
 //!
-//! 状态推送：`tunnelStart` 时把一个 `tauri::ipc::Channel<TunnelStatusUpdate>`
-//! 放进 payload 的 `statusChannel`；宿主会向它发状态。Channel 存在宿主里，
-//! 与 Tunnel 同寿命，避免 drop 后状态不再更新。
+//! 状态推送：iOS 等默认桥在 `tunnelStart` 时把 `Channel<TunnelStatusUpdate>` /
+//! `Channel<SpeedSnapshot>` 放进 payload 的 `statusChannel` / `speedChannel`；
+//! Android 等支持持久订阅的桥在首次 `status()` / `start()` 前一次性调
+//! `tunnelListen` 注册两个 Channel，之后 `tunnelStart` payload 不再携带 Channel。
+//! Channel 存在宿主里，与 Tunnel 同寿命，避免 drop 后状态不再更新。
 
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +25,12 @@ use crate::tunnel::{
 /// 可替换的桥：生产走 Tauri 插件，测试用 FakeBridge。
 pub trait MobileBridge: Send + Sync {
     fn call(&self, command: &str, payload: Value) -> Result<Value, String>;
+
+    /// 是否支持先注册一次 `tunnelListen` 持久订阅，再由 `tunnelStart` 复用通道。
+    /// 默认 false（iOS 等保持 `tunnelStart` 自带 Channel 的旧协议）。
+    fn supports_persistent_listen(&self) -> bool {
+        false
+    }
 
     /// 原生插件的 `speedTest`；结果接受 `{results:[...]}` 或裸数组。
     fn speed_test(&self, tags: Vec<String>) -> Result<Vec<SpeedTestResult>, SpeedTestError> {
@@ -67,6 +75,8 @@ pub struct MobileTunnelHost {
     /// 每次 start 换一个新的 Channel；必须持有到下一次 start，否则回调被释放。
     channel: Mutex<Option<Channel<TunnelStatusUpdate>>>,
     speed_channel: Mutex<Option<Channel<SpeedSnapshot>>>,
+    /// 持久订阅是否已成功调过 `tunnelListen`；false 时首次 status/start 会注册一次。
+    persistent_subscribed: tokio::sync::Mutex<bool>,
 }
 
 impl MobileTunnelHost {
@@ -81,7 +91,77 @@ impl MobileTunnelHost {
             speed_tx,
             channel: Mutex::new(None),
             speed_channel: Mutex::new(None),
+            persistent_subscribed: tokio::sync::Mutex::new(false),
         }
+    }
+
+    fn new_status_channel(&self) -> Channel<TunnelStatusUpdate> {
+        Channel::<TunnelStatusUpdate>::new({
+            let status_tx = self.status_tx.clone();
+            move |body| {
+                if let Some(status) = parse_status_body(body) {
+                    let _ = status_tx.send(status);
+                }
+                Ok(())
+            }
+        })
+    }
+
+    fn new_speed_channel(&self) -> Channel<SpeedSnapshot> {
+        Channel::<SpeedSnapshot>::new({
+            let speed_tx = self.speed_tx.clone();
+            move |body| {
+                if let Some(snapshot) = parse_speed_body(body) {
+                    let _ = speed_tx.send(snapshot);
+                }
+                Ok(())
+            }
+        })
+    }
+
+    fn store_channels(
+        &self,
+        channel: Channel<TunnelStatusUpdate>,
+        speed_channel: Channel<SpeedSnapshot>,
+    ) {
+        *self
+            .channel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(channel);
+        *self
+            .speed_channel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(speed_channel);
+    }
+
+    /// Android 等持久订阅桥：首次 status/start 前创建并缓存两个 Channel，
+    /// 调一次 `tunnelListen`；后续调用复用同一对 Channel，不重复注册。
+    fn ensure_subscribed(&self) -> HostFuture<'_, Result<(), TunnelError>> {
+        Box::pin(async move {
+            if !self.bridge.supports_persistent_listen() {
+                return Ok(());
+            }
+            let mut subscribed = self.persistent_subscribed.lock().await;
+            if *subscribed {
+                return Ok(());
+            }
+            let channel = self.new_status_channel();
+            let speed_channel = self.new_speed_channel();
+            self.store_channels(channel.clone(), speed_channel.clone());
+            let payload = json!({
+                "statusChannel": channel,
+                "speedChannel": speed_channel,
+            });
+            let bridge = self.bridge.clone();
+            match tokio::task::spawn_blocking(move || bridge.call("tunnelListen", payload)).await {
+                Ok(Ok(_)) => {
+                    *subscribed = true;
+                    Ok(())
+                }
+                Ok(Err(error)) => Err(tunnel_error_for("tunnelListen", &error)),
+                Err(_) => Err(TunnelError::StartFailed),
+            }
+        })
     }
 }
 
@@ -92,40 +172,23 @@ impl TunnelHost for MobileTunnelHost {
         profile_id: String,
     ) -> HostFuture<'a, Result<(), TunnelError>> {
         Box::pin(async move {
-            let channel = Channel::<TunnelStatusUpdate>::new({
-                let status_tx = self.status_tx.clone();
-                move |body| {
-                    if let Some(status) = parse_status_body(body) {
-                        let _ = status_tx.send(status);
-                    }
-                    Ok(())
-                }
-            });
-            *self
-                .channel
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(channel.clone());
-
-            let speed_channel = Channel::<SpeedSnapshot>::new({
-                let speed_tx = self.speed_tx.clone();
-                move |body| {
-                    if let Some(snapshot) = parse_speed_body(body) {
-                        let _ = speed_tx.send(snapshot);
-                    }
-                    Ok(())
-                }
-            });
-            *self
-                .speed_channel
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(speed_channel.clone());
-
-            let payload = json!({
-                "config": config_json,
-                "profileId": profile_id,
-                "statusChannel": channel,
-                "speedChannel": speed_channel,
-            });
+            let payload = if self.bridge.supports_persistent_listen() {
+                self.ensure_subscribed().await?;
+                json!({
+                    "config": config_json,
+                    "profileId": profile_id,
+                })
+            } else {
+                let channel = self.new_status_channel();
+                let speed_channel = self.new_speed_channel();
+                self.store_channels(channel.clone(), speed_channel.clone());
+                json!({
+                    "config": config_json,
+                    "profileId": profile_id,
+                    "statusChannel": channel,
+                    "speedChannel": speed_channel,
+                })
+            };
             let bridge = self.bridge.clone();
             match tokio::task::spawn_blocking(move || bridge.call("tunnelStart", payload)).await {
                 Ok(Ok(_)) => Ok(()),
@@ -167,6 +230,10 @@ impl TunnelHost for MobileTunnelHost {
 
     fn status<'a>(&'a self) -> HostFuture<'a, Result<TunnelStatusUpdate, TunnelError>> {
         Box::pin(async move {
+            if self.bridge.supports_persistent_listen() {
+                // 订阅失败不阻断状态查询：persistent_subscribed 保持 false，下次再重试注册。
+                let _ = self.ensure_subscribed().await;
+            }
             let bridge = self.bridge.clone();
             match tokio::task::spawn_blocking(move || bridge.call("tunnelStatus", json!({}))).await
             {
@@ -378,14 +445,20 @@ fn select_outbound_error(error: &str) -> SelectOutboundError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::SpeedState;
-    use crate::tunnel::ConnectionState;
+    use crate::models::{FetchOutcome, SpeedState, SyncError};
+    use crate::service::{FetchFuture, Fetcher, Service};
+    use crate::store::Store;
+    use crate::subscription_url::SubscriptionUrl;
+    use crate::tunnel::{ConnectionEventSink, ConnectionSnapshot, ConnectionState, SystemClock, Tunnel};
     use std::collections::HashMap;
+    use std::time::Duration;
 
     #[derive(Default)]
     struct FakeBridge {
         calls: Mutex<Vec<(String, Value)>>,
         responses: Mutex<HashMap<String, Result<Value, String>>>,
+        persistent_listen: bool,
+        tunnel_listen_fail_remaining: Mutex<usize>,
     }
 
     impl FakeBridge {
@@ -407,6 +480,13 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((command.to_string(), payload));
+            if command == "tunnelListen" {
+                let mut remaining = self.tunnel_listen_fail_remaining.lock().unwrap();
+                if *remaining > 0 {
+                    *remaining -= 1;
+                    return Err("[start_failed]".into());
+                }
+            }
             self.responses
                 .lock()
                 .unwrap()
@@ -414,6 +494,103 @@ mod tests {
                 .cloned()
                 .unwrap_or(Ok(Value::Null))
         }
+
+        fn supports_persistent_listen(&self) -> bool {
+            self.persistent_listen
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingEvents {
+        snapshots: Mutex<Vec<ConnectionSnapshot>>,
+    }
+
+    impl ConnectionEventSink for RecordingEvents {
+        fn emit(&self, snapshot: ConnectionSnapshot) {
+            self.snapshots.lock().unwrap().push(snapshot);
+        }
+    }
+
+    struct NoopFetcher;
+
+    impl Fetcher for NoopFetcher {
+        fn fetch<'a>(&'a self, _url: &'a SubscriptionUrl) -> FetchFuture<'a> {
+            Box::pin(async { FetchOutcome::Failed(SyncError::Network) })
+        }
+    }
+
+    fn service_for(
+        bridge: Arc<FakeBridge>,
+        host: Arc<MobileTunnelHost>,
+        events: Arc<RecordingEvents>,
+        dir: &tempfile::TempDir,
+    ) -> Service {
+        let store = Store::new(dir.path()).unwrap();
+        let tunnel = Tunnel::new(host, Arc::new(SystemClock), events);
+        Service::with_tunnel(
+            store,
+            Arc::new(MobileSecretStore::new(bridge)),
+            Arc::new(NoopFetcher),
+            tunnel,
+            "test",
+        )
+    }
+
+    async fn assert_channel_callbacks_reach_service(
+        host: &Arc<MobileTunnelHost>,
+        service: &Service,
+        events: &RecordingEvents,
+        status_rx: &mut tokio::sync::mpsc::UnboundedReceiver<TunnelStatusUpdate>,
+        speed_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SpeedSnapshot>,
+    ) {
+        let status_channel = host.channel.lock().unwrap().as_ref().unwrap().clone();
+        status_channel
+            .send(TunnelStatusUpdate {
+                state: ConnectionState::Connected,
+                profile_id: Some("p1".into()),
+                node: Some("node-a".into()),
+                updated_at: Some("2026-12-03T00:00:02.000Z".into()),
+                ..TunnelStatusUpdate::idle()
+            })
+            .unwrap();
+        let pushed_status = tokio::time::timeout(Duration::from_secs(1), status_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        service.apply_tunnel_status(pushed_status).await;
+        let last = events
+            .snapshots
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("tunnel status should emit a connection snapshot");
+        assert_eq!(last.state, ConnectionState::Connected);
+        assert_eq!(last.profile_id.as_deref(), Some("p1"));
+
+        let speed_channel = host.speed_channel.lock().unwrap().as_ref().unwrap().clone();
+        speed_channel
+            .send(SpeedSnapshot {
+                profile_id: Some("p1".into()),
+                updated_at: Some("2026-12-03T00:00:02.500Z".into()),
+                results: vec![SpeedTestResult {
+                    tag: "node-a".into(),
+                    state: SpeedState::Ok,
+                    delay_ms: Some(42),
+                    error: None,
+                    tested_at: Some(1_796_256_000_500),
+                }],
+                from_cache: false,
+            })
+            .unwrap();
+        let pushed_speed = tokio::time::timeout(Duration::from_secs(1), speed_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        service.apply_speed_snapshot(pushed_speed);
+        let cached = service.connection_speeds("p1").await;
+        assert_eq!(cached.results.len(), 1);
+        assert_eq!(cached.results[0].delay_ms, Some(42));
     }
 
     fn host() -> (Arc<FakeBridge>, MobileTunnelHost) {
@@ -440,6 +617,252 @@ mod tests {
         assert_eq!(calls[0].1["profileId"], "p1");
         assert!(calls[0].1["statusChannel"].is_string());
         assert!(calls[0].1["speedChannel"].is_string());
+    }
+
+    #[tokio::test]
+    async fn persistent_listen_android_subscribes_once_and_starts_without_channels() {
+        let bridge = Arc::new(FakeBridge {
+            persistent_listen: true,
+            ..Default::default()
+        });
+        let (status_tx, mut status_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (speed_tx, mut speed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Arc::new(MobileTunnelHost::new(
+            bridge.clone(),
+            status_tx,
+            speed_tx,
+        ));
+        let events = Arc::new(RecordingEvents::default());
+        let dir = tempfile::tempdir().unwrap();
+        let service = service_for(bridge.clone(), host.clone(), events.clone(), &dir);
+
+        bridge.respond(
+            "tunnelStatus",
+            Ok(json!({
+                "state": "connected",
+                "profileId": "p1",
+                "node": "node-a",
+                "updatedAt": "2026-12-03T00:00:01.123Z"
+            })),
+        );
+        let first = host.status().await.unwrap();
+        assert_eq!(first.state, ConnectionState::Connected);
+
+        let calls = bridge.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "tunnelListen");
+        assert!(calls[0].1["statusChannel"].is_string());
+        assert!(calls[0].1["speedChannel"].is_string());
+        assert_eq!(calls[1].0, "tunnelStatus");
+
+        let status_channel_id = host.channel.lock().unwrap().as_ref().unwrap().id();
+        let speed_channel_id = host.speed_channel.lock().unwrap().as_ref().unwrap().id();
+
+        // 重连/再次对账复用已注册的持久订阅，不重复发 tunnelListen。
+        host.status().await.unwrap();
+        let calls = bridge.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelListen")
+                .count(),
+            1
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelStatus")
+                .count(),
+            2
+        );
+
+        host.start("{\"log\":{}}".into(), "p1".into())
+            .await
+            .unwrap();
+        let calls = bridge.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelListen")
+                .count(),
+            1
+        );
+        let start = calls
+            .iter()
+            .find(|(command, _)| command == "tunnelStart")
+            .expect("tunnelStart should be called");
+        assert_eq!(
+            start.1,
+            json!({"config": "{\"log\":{}}", "profileId": "p1"})
+        );
+        assert!(start.1.get("statusChannel").is_none());
+        assert!(start.1.get("speedChannel").is_none());
+        assert_eq!(
+            host.channel.lock().unwrap().as_ref().unwrap().id(),
+            status_channel_id
+        );
+        assert_eq!(
+            host.speed_channel.lock().unwrap().as_ref().unwrap().id(),
+            speed_channel_id
+        );
+
+        host.status().await.unwrap();
+        let calls = bridge.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelListen")
+                .count(),
+            1
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelStatus")
+                .count(),
+            3
+        );
+
+        assert_channel_callbacks_reach_service(
+            &host,
+            &service,
+            &events,
+            &mut status_rx,
+            &mut speed_rx,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn status_falls_back_when_persistent_listen_fails_and_retries() {
+        let bridge = Arc::new(FakeBridge {
+            persistent_listen: true,
+            tunnel_listen_fail_remaining: Mutex::new(1),
+            ..Default::default()
+        });
+        let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (speed_tx, _speed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = MobileTunnelHost::new(bridge.clone(), status_tx, speed_tx);
+
+        bridge.respond(
+            "tunnelStatus",
+            Ok(json!({
+                "state": "connected",
+                "profileId": "p1",
+                "node": "node-a",
+                "updatedAt": "2026-12-03T00:00:01.123Z"
+            })),
+        );
+
+        let first = host.status().await.unwrap();
+        assert_eq!(first.state, ConnectionState::Connected);
+        let subscribed = *host.persistent_subscribed.lock().await;
+        assert!(!subscribed);
+        let calls = bridge.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|(command, _)| command.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tunnelListen", "tunnelStatus"]
+        );
+
+        let second = host.status().await.unwrap();
+        assert_eq!(second.state, ConnectionState::Connected);
+        let subscribed = *host.persistent_subscribed.lock().await;
+        assert!(subscribed);
+        let calls = bridge.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelListen")
+                .count(),
+            2
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelStatus")
+                .count(),
+            2
+        );
+
+        host.status().await.unwrap();
+        let calls = bridge.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelListen")
+                .count(),
+            2
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelStatus")
+                .count(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn default_bridge_keeps_start_channels_and_never_listens() {
+        let bridge = Arc::new(FakeBridge::default());
+        let (status_tx, mut status_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (speed_tx, mut speed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Arc::new(MobileTunnelHost::new(
+            bridge.clone(),
+            status_tx,
+            speed_tx,
+        ));
+        let events = Arc::new(RecordingEvents::default());
+        let dir = tempfile::tempdir().unwrap();
+        let service = service_for(bridge.clone(), host.clone(), events.clone(), &dir);
+
+        bridge.respond(
+            "tunnelStatus",
+            Ok(json!({
+                "state": "connected",
+                "profileId": "p1",
+                "updatedAt": "2026-12-03T00:00:01.123Z"
+            })),
+        );
+        host.status().await.unwrap();
+        let calls = bridge.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "tunnelStatus");
+        assert!(calls.iter().all(|(command, _)| command != "tunnelListen"));
+
+        host.start("{\"log\":{}}".into(), "p1".into())
+            .await
+            .unwrap();
+        host.status().await.unwrap();
+        let calls = bridge.calls();
+        assert!(calls.iter().all(|(command, _)| command != "tunnelListen"));
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(command, _)| command == "tunnelStatus")
+                .count(),
+            2
+        );
+        let start = calls
+            .iter()
+            .find(|(command, _)| command == "tunnelStart")
+            .expect("tunnelStart should be called");
+        assert_eq!(start.1["config"], "{\"log\":{}}");
+        assert_eq!(start.1["profileId"], "p1");
+        assert!(start.1["statusChannel"].is_string());
+        assert!(start.1["speedChannel"].is_string());
+
+        assert_channel_callbacks_reach_service(
+            &host,
+            &service,
+            &events,
+            &mut status_rx,
+            &mut speed_rx,
+        )
+        .await;
     }
 
     #[tokio::test]

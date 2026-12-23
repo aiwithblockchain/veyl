@@ -27,6 +27,7 @@ fn inject_android_manifest() -> Result<(), Box<dyn std::error::Error>> {
         "application",
         r#"<service
     android:name="xyz.dessage.veyl.tunnel.VeylVpnService"
+    android:process=":tunnel"
     android:exported="false"
     android:foregroundServiceType="specialUse"
     android:permission="android.permission.BIND_VPN_SERVICE">
@@ -40,6 +41,16 @@ fn inject_android_manifest() -> Result<(), Box<dyn std::error::Error>> {
         android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
         android:value="vpn" />
 </service>"#
+            .to_string(),
+    )?;
+
+    tauri_plugin::mobile::update_android_manifest(
+        "veyl-tunnel-control-service",
+        "application",
+        r#"<service
+    android:name="xyz.dessage.veyl.tunnel.TunnelControlService"
+    android:process=":tunnel"
+    android:exported="false" />"#
             .to_string(),
     )?;
 

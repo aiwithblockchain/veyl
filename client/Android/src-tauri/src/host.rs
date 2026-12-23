@@ -24,4 +24,8 @@ impl MobileBridge for TauriBridge {
     fn call(&self, command: &str, payload: Value) -> Result<Value, String> {
         tauri_plugin_veyl_tunnel::debug_call(&self.app, command, payload)
     }
+
+    fn supports_persistent_listen(&self) -> bool {
+        true
+    }
 }

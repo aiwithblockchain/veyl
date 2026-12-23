@@ -19,6 +19,7 @@ import io.nekohasekai.libbox.StringIterator
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * 隧道运行期的 libbox CommandClient：热切换与测速。
@@ -59,6 +60,17 @@ object CommandBridge {
     /** tunnelStart 时由插件写入；每批测速完成后向它推同一份快照。 */
     @Volatile
     var speedChannel: Channel? = null
+
+    /** 进程内测速快照监听（TunnelControlService 转发给 AIDL subscribe 客户端）。 */
+    private val speedListeners = CopyOnWriteArraySet<(String) -> Unit>()
+
+    fun addSpeedListener(listener: (String) -> Unit) {
+        speedListeners.add(listener)
+    }
+
+    fun removeSpeedListener(listener: (String) -> Unit) {
+        speedListeners.remove(listener)
+    }
 
     /** 当前连接的配置 id；测速快照按它落盘、匹配。 */
     @Volatile
@@ -325,9 +337,14 @@ object CommandBridge {
         val snapshot = Snapshot(profile, isoNow(), merged)
         writeSnapshot(context, snapshot)
         val wire = snapshot.toWire(fromCache = false)
+        val wireJson = wire.toString()
         mainHandler.post {
+            for (listener in speedListeners) {
+                runCatching { listener(wireJson) }
+                    .onFailure { Log.w(TAG, "speed listener failed: ${it.javaClass.simpleName}") }
+            }
             val channel = speedChannel ?: return@post
-            runCatching { channel.send(JSObject(wire.toString())) }
+            runCatching { channel.send(JSObject(wireJson)) }
                 .onFailure { Log.w(TAG, "speed channel send failed: ${it.message}") }
         }
     }

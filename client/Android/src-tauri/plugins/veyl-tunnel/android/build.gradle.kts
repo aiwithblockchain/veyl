@@ -19,6 +19,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
     }
+
+    buildFeatures {
+        aidl = true
+    }
 }
 
 kotlin {
@@ -40,6 +44,7 @@ dependencies {
     implementation("androidx.activity:activity:1.10.1")
     implementation("com.fasterxml.jackson.core:jackson-databind:2.15.3")
     implementation(project(":tauri-android"))
+    testImplementation("junit:junit:4.13.2")
     // AAR 由 scripts/build-libbox-android.sh 生成，不入库；未构建时跳过，保证工程仍能编译。
     if (libboxAar.exists()) {
         implementation(mapOf("name" to "libbox", "ext" to "aar"))
