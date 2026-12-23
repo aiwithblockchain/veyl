@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "veyl-cli",
-  "version": "1.0.10",
-  "identifier": "io.github.aiwithblockchain.veyl.cli",
+  "version": "1.0.11",
+  "identifier": "org.dessage.veyl-cli",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1440",

@@ -84,7 +84,7 @@ Android Keystore 的 alias `veyl-tunnel-secrets` 属于同一 UID，同包的所
 
 ### 4.2 AIDL 接口
 
-新增 `android/src/main/aidl/xyz/dessage/veyl/tunnel/`：
+新增 `android/src/main/aidl/org/dessage/veyl/tunnel/`：
 
 ```aidl
 // ITunnelCallback.aidl
@@ -347,21 +347,21 @@ UI 进程在授权通过后、调用 `TunnelControlService.tunnelStart` 前，�
 |---|---|
 | `client/Android/src-tauri/plugins/veyl-tunnel/build.rs` | 批 3 先注入 `TunnelControlService`（同进程、`exported=false`，暂无 process 属性）；批 6 再给 `VeylVpnService` 与 `TunnelControlService` 加 `android:process=":tunnel"` 激活隔离 |
 | `client/Android/src-tauri/plugins/veyl-tunnel/android/build.gradle.kts` | 开启 `buildFeatures { aidl = true }`，补 JVM 单测依赖（JUnit，不引 Robolectric） |
-| `.../android/src/main/aidl/xyz/dessage/veyl/tunnel/ITunnelControl.aidl` | 新增命令/授权阶段接口（subscribe、beginPermission、permissionGranted、permissionAborted、tunnelStart/Stop 等） |
-| `.../android/src/main/aidl/xyz/dessage/veyl/tunnel/ITunnelCallback.aidl` | 新增 oneway 状态/测速回调接口 |
-| `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/TunnelConfigHandoff.kt` | 新增版本 1 启动交接信封读写、token/profileId 校验、大小上限、消费删除（单消费者 `VeylVpnService`） |
-| `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/TunnelConfigStore.kt` | `SecretVault` 注入 seam；`always-on.v2` 单信封读写、旧两 account 回退、`Missing/Corrupt/Unsupported` 结果、旧格式单 config 返回 `Restored(config, null)`；旧 `load()` 包装保留到旧调用方切换完成 |
-| `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/KeystoreSecrets.kt` | 增加只读解密路径（不创建/不轮换 alias、不删密文）；UI 写路径保持独占；实现 `SecretVault` |
-| `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/TunnelRuntime.kt` | 保留进程级状态机与 libbox；授权阶段 55 s `consentTimeout`/`startApproved`/`permissionAborted` 在 `:tunnel` 内；`start-in-progress`、FAILED 保活停服务收敛；移除 UI 进程用 Channel 依赖 |
-| `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/CommandBridge.kt` | 运行在 `:tunnel`；测速快照改进程内 listener + 共享 `speeds.json` 写入，去掉 Tauri Channel 字段 |
-| `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/VeylVpnService.kt` | `ACTION_START` worker 是 `config.json` 唯一消费者（token/profileId 规则）；批 3/4 暂时保留旧 `EXTRA_CONFIG` 路径兼容，批 6 移除；保留 always-on、通知、watchdog、`restoreToken`；FAILED 保活服务可被停止；Corrupt 用 `TUNNEL_CONFIG_CORRUPT` |
-| `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/TunnelControlService.kt` | 新增 AIDL Stub 服务：状态守卫与授权阶段转发、启动只发 token/profileId 不读交接文件、转发 `VeylVpnService`/`TunnelRuntime`/`CommandBridge`、FAILED 服务停止、回调管理 |
-| `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/TunnelClient.kt` | 新增 UI 进程单例 binder 客户端：绑定/重绑、binder death、subscribe、命令封装、token 匹配清理 |
-| `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/VeylTunnelPlugin.kt` | 改为 UI 代理；新增 `tunnelListen`（Android 持久订阅，兼容旧 start payload Channel 到批 6）；授权阶段调用 AIDL beginPermission/permissionGranted/permissionAborted；删除直接 `TunnelRuntime`/`CommandBridge`/通知 cancel；所有隧道命令走 worker + `TunnelClient` |
-| `client/Android/src-tauri/gen/android/app/src/main/java/xyz/dessage/veyl/android/MainActivity.kt` | 删除停隧道/`stopService`/`halt`/TunnelRuntime import；`onDestroy()` 仅 `super.onDestroy()` |
+| `.../android/src/main/aidl/org/dessage/veyl/tunnel/ITunnelControl.aidl` | 新增命令/授权阶段接口（subscribe、beginPermission、permissionGranted、permissionAborted、tunnelStart/Stop 等） |
+| `.../android/src/main/aidl/org/dessage/veyl/tunnel/ITunnelCallback.aidl` | 新增 oneway 状态/测速回调接口 |
+| `.../android/src/main/kotlin/org/dessage/veyl/tunnel/TunnelConfigHandoff.kt` | 新增版本 1 启动交接信封读写、token/profileId 校验、大小上限、消费删除（单消费者 `VeylVpnService`） |
+| `.../android/src/main/kotlin/org/dessage/veyl/tunnel/TunnelConfigStore.kt` | `SecretVault` 注入 seam；`always-on.v2` 单信封读写、旧两 account 回退、`Missing/Corrupt/Unsupported` 结果、旧格式单 config 返回 `Restored(config, null)`；旧 `load()` 包装保留到旧调用方切换完成 |
+| `.../android/src/main/kotlin/org/dessage/veyl/tunnel/KeystoreSecrets.kt` | 增加只读解密路径（不创建/不轮换 alias、不删密文）；UI 写路径保持独占；实现 `SecretVault` |
+| `.../android/src/main/kotlin/org/dessage/veyl/tunnel/TunnelRuntime.kt` | 保留进程级状态机与 libbox；授权阶段 55 s `consentTimeout`/`startApproved`/`permissionAborted` 在 `:tunnel` 内；`start-in-progress`、FAILED 保活停服务收敛；移除 UI 进程用 Channel 依赖 |
+| `.../android/src/main/kotlin/org/dessage/veyl/tunnel/CommandBridge.kt` | 运行在 `:tunnel`；测速快照改进程内 listener + 共享 `speeds.json` 写入，去掉 Tauri Channel 字段 |
+| `.../android/src/main/kotlin/org/dessage/veyl/tunnel/VeylVpnService.kt` | `ACTION_START` worker 是 `config.json` 唯一消费者（token/profileId 规则）；批 3/4 暂时保留旧 `EXTRA_CONFIG` 路径兼容，批 6 移除；保留 always-on、通知、watchdog、`restoreToken`；FAILED 保活服务可被停止；Corrupt 用 `TUNNEL_CONFIG_CORRUPT` |
+| `.../android/src/main/kotlin/org/dessage/veyl/tunnel/TunnelControlService.kt` | 新增 AIDL Stub 服务：状态守卫与授权阶段转发、启动只发 token/profileId 不读交接文件、转发 `VeylVpnService`/`TunnelRuntime`/`CommandBridge`、FAILED 服务停止、回调管理 |
+| `.../android/src/main/kotlin/org/dessage/veyl/tunnel/TunnelClient.kt` | 新增 UI 进程单例 binder 客户端：绑定/重绑、binder death、subscribe、命令封装、token 匹配清理 |
+| `.../android/src/main/kotlin/org/dessage/veyl/tunnel/VeylTunnelPlugin.kt` | 改为 UI 代理；新增 `tunnelListen`（Android 持久订阅，兼容旧 start payload Channel 到批 6）；授权阶段调用 AIDL beginPermission/permissionGranted/permissionAborted；删除直接 `TunnelRuntime`/`CommandBridge`/通知 cancel；所有隧道命令走 worker + `TunnelClient` |
+| `client/Android/src-tauri/gen/android/app/src/main/java/org/dessage/veyl/android/MainActivity.kt` | 删除停隧道/`stopService`/`halt`/TunnelRuntime import；`onDestroy()` 仅 `super.onDestroy()` |
 | `client/Android/src-tauri/src/host.rs` | Android `TauriBridge` 覆写 `MobileBridge::supports_persistent_listen() -> true`，使 Android 走 `tunnelListen`；iOS 不实现保持默认 false |
 | `crates/veyl-client-core/src/bridge.rs` | `MobileBridge` 能力查询与 `MobileTunnelHost` 平台隔离：Android 持久订阅通道 + `tunnelListen`，iOS 保持原 payload 不调用 `tunnelListen`；更新两条路径的 Rust 单测（不改业务状态机） |
-| `client/Android/src-tauri/plugins/veyl-tunnel/android/src/test/kotlin/xyz/dessage/veyl/tunnel/TunnelConfigStoreTest.kt` | 新增 JVM 单测（fake `SecretVault` + 临时目录）：交接信封、版本/损坏/超限/token/profileId 匹配、token 不匹配不删、token 匹配删除、always-on v2/旧回退/单 config 无 id/原子读写 |
+| `client/Android/src-tauri/plugins/veyl-tunnel/android/src/test/kotlin/org/dessage/veyl/tunnel/TunnelConfigStoreTest.kt` | 新增 JVM 单测（fake `SecretVault` + 临时目录）：交接信封、版本/损坏/超限/token/profileId 匹配、token 不匹配不删、token 匹配删除、always-on v2/旧回退/单 config 无 id/原子读写 |
 
 > 说明：通知构建在 `TunnelState.kt` 的 `TunnelNotification`，本轮不修改；`TunnelNotifications.kt` 当前实际是 `StatusChannelSender`（Tauri Channel 转发，留在 UI 进程使用），不要误把它移进 `:tunnel`。`TunnelState.kt` / `PlatformInterface.kt` 仅在实现确实需要时做最小改动并另行报告。
 
@@ -397,13 +397,13 @@ UI 进程在授权通过后、调用 `TunnelControlService.tunnelStart` 前，�
 - Rust 单测（`cargo test -p veyl-client-core bridge`，限定 `--test-threads=4`）：
   - Android 路径（FakeBridge `supports_persistent_listen=true`）：`status()` 时只发一次 `tunnelListen`，重连/重启 UI 后通道复用，`tunnelStart` payload 只有 `config`/`profileId`，状态/测速回调仍走 `apply_external_status` / `apply_speed_snapshot`；
   - iOS 路径（FakeBridge 默认 false）：从不调用 `tunnelListen`，`status()` 只调 `tunnelStatus`，`tunnelStart` payload 仍包含 `statusChannel`/`speedChannel`，回调行为与改动前一致。
-- 静态检查：`rg -n 'TunnelRuntime|CommandBridge|VeylVpnService' client/Android/src-tauri/plugins/veyl-tunnel/android/src/main/kotlin/xyz/dessage/veyl/tunnel/VeylTunnelPlugin.kt client/Android/src-tauri/gen/android/app/src/main/java/xyz/dessage/veyl/android/MainActivity.kt` 应无业务引用（只允许包/说明或注释）；批 3/4 `build.rs` 先核对 `TunnelControlService` 声明（无 process），批 6 核对 `android:process=":tunnel"`、`android:exported="false"`；构建后用 `aapt2 dump xmltree` 核对合并 manifest 的进程与 service 属性。
+- 静态检查：`rg -n 'TunnelRuntime|CommandBridge|VeylVpnService' client/Android/src-tauri/plugins/veyl-tunnel/android/src/main/kotlin/org/dessage/veyl/tunnel/VeylTunnelPlugin.kt client/Android/src-tauri/gen/android/app/src/main/java/org/dessage/veyl/android/MainActivity.kt` 应无业务引用（只允许包/说明或注释）；批 3/4 `build.rs` 先核对 `TunnelControlService` 声明（无 process），批 6 核对 `android:process=":tunnel"`、`android:exported="false"`；构建后用 `aapt2 dump xmltree` 核对合并 manifest 的进程与 service 属性。
 
 ### 11.2 真机验收点
 
 | 场景 | 操作与判定 |
 |---|---|
-| 进程确实分离 | `adb shell ps -A | grep xyz.dessage.veyl.android` 看到默认进程与 `:tunnel` 两个 PID；`dumpsys activity services xyz.dessage.veyl.android` 中 VpnService 在 `:tunnel` |
+| 进程确实分离 | `adb shell ps -A | grep org.dessage.veyl.android` 看到默认进程与 `:tunnel` 两个 PID；`dumpsys activity services org.dessage.veyl.android` 中 VpnService 在 `:tunnel` |
 | 划掉最近任务 | 连接后划掉任务：无系统 VPN 断开通知、无隧道关闭系统提示；`ss`/外网 IP 探针仍显示节点出口、持续访问网络；`:tunnel` PID 与 VpnService 仍在；UI PID 消失 |
 | Home / 锁屏 / 后台 | 按 Home、锁屏数分钟后回来：隧道仍在，通知仍在，重新打开 App 显示已连接与节点，计时/状态一致（计时重置问题记为残余待验） |
 | 重开恢复 | 划掉 UI 后重新打开 App：不重连、不弹授权，直接显示 CONNECTED；节点热切换、测速、通知「断开」均可用；断开后状态回到未连接 |

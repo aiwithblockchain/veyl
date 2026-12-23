@@ -8,7 +8,7 @@
 	</array>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.xyz.dessage.veyl</string>
+		<string>group.org.dessage.veyl.ios</string>
 	</array>
 </dict>
 </plist>

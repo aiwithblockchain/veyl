@@ -26,9 +26,9 @@ pub mod store;
 pub mod subscription_url;
 pub mod tunnel;
 
-/// iOS 上 Tauri 的 `app_data_dir()` 是 `Library/Application Support/xyz.dessage.veyl`；
-/// 再拼 `veyl` 得到 `Library/Application Support/xyz.dessage.veyl/veyl/`。
-/// 配置与令牌在主 App 沙盒；扩展只读 App Group `group.xyz.dessage.veyl` 的 `Library/veyl/config.json`
+/// iOS 上 Tauri 的 `app_data_dir()` 是 `Library/Application Support/org.dessage.veyl.ios`；
+/// 再拼 `veyl` 得到 `Library/Application Support/org.dessage.veyl.ios/veyl/`。
+/// 配置与令牌在主 App 沙盒；扩展只读 App Group `group.org.dessage.veyl.ios` 的 `Library/veyl/config.json`
 /// （1.0.4 及更早为组根 `veyl/config.json`，两端读取时自动迁移）。
 /// **I0 需在真机包的产物里核对一次实际路径。**
 const DATA_DIR_NAME: &str = "veyl";
@@ -172,9 +172,9 @@ mod tests {
     fn data_dir_is_the_veyl_subdirectory_of_app_data() {
         assert_eq!(
             data_dir_from(PathBuf::from(
-                "/Library/Application Support/xyz.dessage.veyl"
+                "/Library/Application Support/org.dessage.veyl.ios"
             )),
-            PathBuf::from("/Library/Application Support/xyz.dessage.veyl/veyl")
+            PathBuf::from("/Library/Application Support/org.dessage.veyl.ios/veyl")
         );
     }
 }

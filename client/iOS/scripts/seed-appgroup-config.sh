@@ -45,7 +45,7 @@ for candidate in "$DEVICE_DIR"/data/Containers/Shared/AppGroup/*; do
   meta="$candidate/.com.apple.mobile_container_manager.metadata.plist"
   [ -f "$meta" ] || continue
   identifier="$(plutil -extract MCMMetadataIdentifier raw -o - "$meta" 2>/dev/null || true)"
-  if [ "$identifier" = "group.xyz.dessage.veyl" ]; then
+  if [ "$identifier" = "group.org.dessage.veyl.ios" ]; then
     GROUP_DIR="$candidate"
     break
   fi

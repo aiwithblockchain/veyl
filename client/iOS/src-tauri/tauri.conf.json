@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "veyl",
-  "version": "1.0.4",
-  "identifier": "xyz.dessage.veyl",
+  "version": "1.0.5",
+  "identifier": "org.dessage.veyl.ios",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",

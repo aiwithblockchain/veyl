@@ -211,7 +211,7 @@
 - 新增 `client/Android/vite.config.ts`、`index.html`、`tsconfig.json`
 - 新增 `client/Android/src/main.tsx`、`src/App.tsx`（占位）
 - 新增 `client/Android/src-tauri/Cargo.toml`、`src/lib.rs`、`src/main.rs`、`build.rs`
-- 新增 `client/Android/src-tauri/tauri.conf.json`（identifier `xyz.dessage.veyl.android`）
+- 新增 `client/Android/src-tauri/tauri.conf.json`（identifier `org.dessage.veyl.android`）
 - 新增 `client/Android/src-tauri/capabilities/default.json`
 - `npx tauri android init` 生成 `client/Android/src-tauri/gen/android/`
 - 生成各平台图标（`npx tauri icon`；母版用 `client/iOS/src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png`，粉色 blob，与 iOS 一致）
@@ -235,7 +235,7 @@
 - 新增 `client/Android/src-tauri/plugins/veyl-tunnel/build.rs`（`android_path("android")`）
 - 新增 `client/Android/src-tauri/plugins/veyl-tunnel/src/lib.rs`（`register_android_plugin` + `debug_call`）
 - 新增 `client/Android/src-tauri/plugins/veyl-tunnel/android/build.gradle.kts`
-- 新增 `.../android/src/main/kotlin/xyz/dessage/veyl/tunnel/VeylTunnelPlugin.kt`（`tunnelPing`）
+- 新增 `.../android/src/main/kotlin/org/dessage/veyl/tunnel/VeylTunnelPlugin.kt`（`tunnelPing`）
 - 修改 `client/Android/src-tauri/Cargo.toml`、`src/lib.rs`（注册插件）
 - 新增 `client/Android/src-tauri/src/host.rs`（A0 只需空壳或 `TauriBridge` 雏形）
 

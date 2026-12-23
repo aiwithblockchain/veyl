@@ -21,8 +21,8 @@ src-tauri/ios/          iOS 工程的可重复配置（手写、随仓库维护�
 src-tauri/gen/apple/    Tauri 生成的 Xcode 工程（提交进仓库）
 ```
 
-标识：主 App `xyz.dessage.veyl`，扩展 `xyz.dessage.veyl.tunnel`，App Group
-`group.xyz.dessage.veyl`，最低 iOS 16，Automatic signing。
+标识：主 App `org.dessage.veyl.ios`，扩展 `org.dessage.veyl.ios.tunnel`，App Group
+`group.org.dessage.veyl.ios`，最低 iOS 16，Automatic signing。
 
 **签名团队只有一个来源**：`tauri.conf.json` 的 `bundle.iOS.developmentTeam`
 （环境变量 `APPLE_DEVELOPMENT_TEAM` 可临时覆盖）。`ios/project.yml` 用
@@ -143,7 +143,7 @@ bash scripts/seed-appgroup-config.sh --udid booted \
 ```bash
 xcrun devicectl device copy to --device <udid> \
   --domain-type appGroupDataContainer \
-  --domain-identifier group.xyz.dessage.veyl \
+  --domain-identifier group.org.dessage.veyl.ios \
   --source ./config.json \
   --destination Library/veyl/config.json
 ```
@@ -179,10 +179,10 @@ xcodebuild -project src-tauri/gen/apple/veyl-ios.xcodeproj \
 
 ## Apple 开发者后台还需要配的
 
-1. App ID `xyz.dessage.veyl`：勾选 App Groups **与 Network Extensions（Packet Tunnel Provider）**。
+1. App ID `org.dessage.veyl.ios`：勾选 App Groups **与 Network Extensions（Packet Tunnel Provider）**。
    主 App 也必须有 `packet-tunnel-provider` entitlement，否则 `saveToPreferences` 会在系统弹授权前失败。
-2. App ID `xyz.dessage.veyl.tunnel`：勾选 Network Extensions（Packet Tunnel Provider）+ App Groups。
-3. App Group `group.xyz.dessage.veyl`：两个 App ID 都关联。
+2. App ID `org.dessage.veyl.ios.tunnel`：勾选 Network Extensions（Packet Tunnel Provider）+ App Groups。
+3. App Group `group.org.dessage.veyl.ios`：两个 App ID 都关联。
 4. Network Extension entitlement 需要在开发者账号里申请（packet-tunnel-provider）；
    未获批前真机安装会报 provisioning 错误，模拟器构建不受影响。
 5. Xcode 首次真机运行前确认两个 target 的 Signing & Capabilities 为 Automatic、

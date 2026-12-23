@@ -22,8 +22,8 @@ private func isTunnelAuthorizationError(_ error: Error) -> Bool {
   (error as NSError).domain == NEVPNErrorDomain
 }
 
-private let appGroupIdentifier = "group.xyz.dessage.veyl"
-private let tunnelBundleIdentifier = "xyz.dessage.veyl.tunnel"
+private let appGroupIdentifier = "group.org.dessage.veyl.ios"
+private let tunnelBundleIdentifier = "org.dessage.veyl.ios.tunnel"
 // 与 ios/tunnel/SharedConstants.swift 镜像：插件是独立 SPM 模块，编不到那份文件。
 private let configRelativePath = "Library/veyl/config.json"
 /// 1.0.4 及更早的信封位置；写入前先搬到新路径，避免扩展读到两份。
@@ -120,7 +120,7 @@ private struct SpeedSnapshot: Codable {
 }
 
 class VeylTunnelPlugin: Plugin {
-  private let stateQueue = DispatchQueue(label: "xyz.dessage.veyl.plugin.state")
+  private let stateQueue = DispatchQueue(label: "org.dessage.veyl.ios.plugin.state")
   private var tunnelManager: NETunnelProviderManager?
   private var cachedStatus: NEVPNStatus = .invalid
   private var cachedProfileId: String?
@@ -135,7 +135,7 @@ class VeylTunnelPlugin: Plugin {
     return formatter
   }()
   private var observer: NSObjectProtocol?
-  private let osLogger = Logger(subsystem: "xyz.dessage.veyl", category: "plugin")
+  private let osLogger = Logger(subsystem: "org.dessage.veyl.ios", category: "plugin")
   override init() {
     super.init()
     observer = NotificationCenter.default.addObserver(
@@ -763,7 +763,7 @@ class VeylTunnelPlugin: Plugin {
     stateQueue.sync {
       speedTimer?.cancel()
       let timer = DispatchSource.makeTimerSource(
-        queue: DispatchQueue(label: "xyz.dessage.veyl.speed-watch")
+        queue: DispatchQueue(label: "org.dessage.veyl.ios.speed-watch")
       )
       timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
       timer.setEventHandler { [weak self] in
@@ -1017,7 +1017,7 @@ class VeylTunnelPlugin: Plugin {
   // MARK: - Keychain
 
   private var keychainService: String {
-    Bundle.main.bundleIdentifier ?? "xyz.dessage.veyl"
+    Bundle.main.bundleIdentifier ?? "org.dessage.veyl.ios"
   }
 
   private func keychainQuery(account: String) -> [String: Any] {

@@ -24,7 +24,7 @@ final class TunnelSpeedTester: NSObject, LibboxCommandClientHandlerProtocol {
         var completions: [(Result) -> Void]
     }
 
-    private let stateQueue = DispatchQueue(label: "xyz.dessage.veyl.speed")
+    private let stateQueue = DispatchQueue(label: "org.dessage.veyl.ios.speed")
     private var client: LibboxCommandClient?
     private var active: [String: TagRun] = [:]
     private var historySeen: Set<String> = []

@@ -10,7 +10,7 @@ macOS 的功能已全部就位（逐条验收见 [`docs/macos-verification.md`](
 
 这是一个**可独立构建、可独立启动**的 Tauri 2 应用。已实现：
 
-- 独立工程：自己的 `package.json`、`src-tauri`、bundle id（`io.github.aiwithblockchain.veyl.cli`）、数据目录；
+- 独立工程：自己的 `package.json`、`src-tauri`、bundle id（`org.dessage.veyl-cli`；macOS / Windows 分别为 `org.dessage.veyl-cli.macos` / `org.dessage.veyl-cli.windows`）、数据目录；
 - 独立的应用图标：母版为 `src-tauri/icons/source/app-icon.png`，各平台尺寸由 `npm run tauri icon` 生成；
 - **订阅导入**：粘贴 `https://veyl:<令牌>@主机/v1/mobile/profile` 或选本地 sing-box JSON；拉取按 §6.2（Basic 认证、10s/20s 超时、512 KiB 上限、不跟随重定向），401/403/429/5xx 映射成同步状态；启动时与运行期每 60 分钟自动刷新（FR-5），失败保留旧配置并标记，令牌失效后停止自动刷新。选中的文件与已经导入过的那份**逐字节相同**、或粘贴的链接与已导入的那条**是同一个订阅**时，先问一句再导（文件按内容比，改动过就不算重复；订阅按「主机 + 令牌」比，结尾多一个斜杠之类的写法差别不算另一条。反过来说，导入时逐条读钥匙串去比对太慢、还可能弹系统授权框，所以走的是指纹文件）；
 - **配置装配**：按技术设计 §3.2 只改 `inbounds` / `experimental` / `log`，其余字段原样保留；结构校验 + 有内核时跑 `sing-box check`；

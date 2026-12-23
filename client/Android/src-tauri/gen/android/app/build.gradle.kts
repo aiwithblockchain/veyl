@@ -30,10 +30,10 @@ val hasReleaseSigning =
 
 android {
     compileSdk = 37
-    namespace = "xyz.dessage.veyl.android"
+    namespace = "org.dessage.veyl.android"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "xyz.dessage.veyl.android"
+        applicationId = "org.dessage.veyl.android"
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

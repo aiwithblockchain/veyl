@@ -103,7 +103,13 @@ mod tests {
         assert_eq!(id.install_dir_name, "veyl-cli");
         assert_eq!(id.data_dir_name, ".veyl-cli");
         assert_eq!(id.dns_forwarder_ip, "127.0.0.2");
-        assert_eq!(id.bundle_identifier, "io.github.aiwithblockchain.veyl.cli");
+        #[cfg(target_os = "macos")]
+        let expected_bundle_identifier = "org.dessage.veyl-cli.macos";
+        #[cfg(target_os = "windows")]
+        let expected_bundle_identifier = "org.dessage.veyl-cli.windows";
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let expected_bundle_identifier = "org.dessage.veyl-cli";
+        assert_eq!(id.bundle_identifier, expected_bundle_identifier);
         // 与主客户端的 `veyl-tun` 错开：两边同时连 TUN 时不撞同一个适配器。
         assert_eq!(id.tun_interface_name_windows, "veyl-cli-tun");
     }

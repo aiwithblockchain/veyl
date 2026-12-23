@@ -227,7 +227,7 @@ final class TunnelStatusWriter {
         case failed
     }
 
-    private let queue = DispatchQueue(label: "xyz.dessage.veyl.tunnel.status")
+    private let queue = DispatchQueue(label: "org.dessage.veyl.ios.tunnel.status")
     private let url: URL?
     private var phase: Phase
     private var profileID: String
@@ -329,7 +329,7 @@ final class TunnelStatusWriter {
 final class ExtensionLogger {
     static let shared = ExtensionLogger()
 
-    private let queue = DispatchQueue(label: "xyz.dessage.veyl.tunnel.log")
+    private let queue = DispatchQueue(label: "org.dessage.veyl.ios.tunnel.log")
     private let directory: URL?
     private let fileURL: URL?
     private let rotatedURL: URL?
@@ -341,7 +341,7 @@ final class ExtensionLogger {
         rotatedURL = directory?.appendingPathComponent("extension.log.1")
     }
 
-    private let osLogger = Logger(subsystem: "xyz.dessage.veyl", category: "tunnel")
+    private let osLogger = Logger(subsystem: "org.dessage.veyl.ios", category: "tunnel")
 
     func log(_ message: String) {
         let masked = sanitizeText(message, limit: 512)

@@ -179,8 +179,8 @@ mod tests {
     #[test]
     fn data_dir_is_the_veyl_subdirectory_of_app_data() {
         assert_eq!(
-            data_dir_from(PathBuf::from("/data/user/0/xyz.dessage.veyl")),
-            PathBuf::from("/data/user/0/xyz.dessage.veyl/veyl")
+            data_dir_from(PathBuf::from("/data/user/0/org.dessage.veyl.android")),
+            PathBuf::from("/data/user/0/org.dessage.veyl.android/veyl")
         );
     }
 }

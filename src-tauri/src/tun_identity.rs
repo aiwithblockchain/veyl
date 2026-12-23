@@ -78,7 +78,7 @@ mod tests {
         // 与 veyl-cli 的 `veyl-cli-tun` 错开：两边同时连 TUN 时不撞同一个适配器。
         assert_eq!(id.tun_interface_name_windows, "veyl-tun");
         assert_eq!(id.helper_binary_name, "veyl-helper");
-        assert_eq!(id.bundle_identifier, "io.github.aiwithblockchain.veyl");
+        assert_eq!(id.bundle_identifier, platform_identifier());
     }
 
     /// Windows 跨产品冲突检测把本产品的适配器名 / 服务镜像名硬编码在
@@ -105,22 +105,46 @@ mod tests {
         assert_eq!(conflict::APP_SERVICE_IMAGE, format!("{bin_name}.exe"));
     }
 
+    /// 当前平台 Tauri 配置读取的 identifier（与 build.rs 的平台选择一致）。
+    fn platform_config_file() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "tauri.macos.conf.json"
+        } else if cfg!(target_os = "windows") {
+            "tauri.windows.conf.json"
+        } else {
+            "tauri.conf.json"
+        }
+    }
+
+    fn platform_identifier() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "org.dessage.veyl.macos"
+        } else if cfg!(target_os = "windows") {
+            "org.dessage.veyl.windows"
+        } else {
+            "org.dessage.veyl"
+        }
+    }
+
     /// requirement 字符串写错一次就是所有连接被拒，而且编译期、单测都不会发现。
-    /// 所以不靠人眼：直接从 tauri.conf.json 读出来比对。
+    /// 所以不靠人眼：直接从当前平台的 Tauri 配置读出来比对。
     #[test]
     fn the_requirement_uses_the_real_bundle_identifier() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json");
-        let text = std::fs::read_to_string(&path).expect("读取 tauri.conf.json");
+        let file_name = platform_config_file();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file_name);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|_| panic!("读取 {file_name} 失败"));
         let key = "\"identifier\"";
         let after = &text[text.find(key).expect("配置里没有 identifier") + key.len()..];
         let after = &after[after.find(':').expect("格式不对") + 1..];
         let start = after.find('"').expect("格式不对") + 1;
         let identifier = &after[start..start + after[start..].find('"').unwrap()];
 
+        assert_eq!(identifier, platform_identifier());
         let id = build();
         assert_eq!(
             id.bundle_identifier, identifier,
-            "build.rs 注入的 identifier 与 tauri.conf.json 不一致"
+            "build.rs 注入的 identifier 与 {file_name} 不一致"
         );
 
         let requirement =

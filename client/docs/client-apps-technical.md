@@ -37,9 +37,9 @@ client/
   pc/                           veyl-cli：Windows + macOS
     package.json               独立前端工程
     src/                       React UI（只含轻量客户端需要的页面）
-    src-tauri/                 独立 Tauri 工程（bundle id: …veyl.cli）
-  Android/                     独立 Tauri 2 Android 工程（…veyl.android）
-  iOS/                         独立 Tauri 2 iOS 工程（xyz.dessage.veyl）
+    src-tauri/                 独立 Tauri 工程（bundle id: org.dessage.veyl-cli）
+  Android/                     独立 Tauri 2 Android 工程（org.dessage.veyl.android）
+  iOS/                         独立 Tauri 2 iOS 工程（org.dessage.veyl.ios）
 crates/
   veyl-tun/                    由主客户端 tun/* 抽取，两个桌面应用共用
   veyl-client-core/            移动端 Rust 核心（计划：P0 从 iOS 已测模块抽取；iOS 与 Android 共用）
@@ -149,7 +149,7 @@ client/pc/
     assets/logo.png
   src-tauri/
     Cargo.toml            tauri, veyl-tun (path)
-    tauri.conf.json       productName: "veyl-cli", identifier: "io.github.aiwithblockchain.veyl.cli"
+    tauri.conf.json       productName: "veyl-cli", identifier: "org.dessage.veyl-cli"
     src/
       main.rs / lib.rs
       commands.rs         profile_*, connect, disconnect, status

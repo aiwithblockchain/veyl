@@ -25,15 +25,15 @@ Windows TUN 的**安装侧**刚刚补到位，一条真机证据都没有。这�
 
 | 来源 | 路径 |
 |---|---|
-| 应用日志 | `%APPDATA%\io.github.aiwithblockchain.veyl.cli\logs\app-YYYY-MM-DD.log` |
+| 应用日志 | `%APPDATA%\org.dessage.veyl-cli.windows\logs\app-YYYY-MM-DD.log` |
 | 特权服务 | `%ProgramData%\veyl-cli\logs\service.log` |
 | 随包内核（TUN） | `%ProgramData%\veyl-cli\logs\sing-box.log`（含节点地址与连接目标，勿外发） |
 | 代理看门狗 | `%USERPROFILE%\.veyl-cli\logs\proxy-guard.log` |
-| 随包内核（Proxy 模式） | `%APPDATA%\io.github.aiwithblockchain.veyl.cli\logs\sing-box-proxy.log` |
+| 随包内核（Proxy 模式） | `%APPDATA%\org.dessage.veyl-cli.windows\logs\sing-box-proxy.log` |
 
 > 上表由源码与 Tauri 文档推得，**未在真机上核对过**：应用日志与 Proxy 模式内核挂在
 > `app_data_dir()` 下（Windows 上 = `%APPDATA%\<bundle id>`，见 `tauri-2.12.7/src/path/desktop.rs:251`；
-> 本项目 `identifier` 是 `io.github.aiwithblockchain.veyl.cli`，`logging.rs` 与
+> 本项目 `identifier` 是 `org.dessage.veyl-cli.windows`，`logging.rs` 与
 > `proxy_runtime.rs:86` 都取它）；服务与 TUN 内核取自 `%ProgramData%\<install_dir_name>`；
 > 看门狗取自 `%USERPROFILE%\.veyl-cli`（看门狗不链 Tauri，只认这个路径）。拿到机器第一件事
 > 就是确认这几个文件确实落在这些位置。

@@ -10,7 +10,7 @@ import NetworkExtension
 //   .idleTimeout / .superseded / .appUpdate /
 //   .authenticationCanceled / 其它          → failed / DISCONNECTED
 final class PacketTunnelProvider: NEPacketTunnelProvider {
-    private let stateQueue = DispatchQueue(label: "xyz.dessage.veyl.tunnel.lifecycle")
+    private let stateQueue = DispatchQueue(label: "org.dessage.veyl.ios.tunnel.lifecycle")
     private var statusWriter: TunnelStatusWriter?
     private var heartbeatTimer: DispatchSourceTimer?
     private var platformInterface: ExtensionPlatformInterface?
@@ -158,7 +158,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startTimer(interval: TimeInterval) {
         cancelTimers()
         let timer = DispatchSource.makeTimerSource(
-            queue: DispatchQueue(label: "xyz.dessage.veyl.tunnel.heartbeat")
+            queue: DispatchQueue(label: "org.dessage.veyl.ios.tunnel.heartbeat")
         )
         timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { [weak self] in

@@ -211,7 +211,7 @@ final class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoco
                 self?.update(path: path, listener: listener)
             }
         }
-        monitor.start(queue: DispatchQueue(label: "xyz.dessage.veyl.tunnel.path"))
+        monitor.start(queue: DispatchQueue(label: "org.dessage.veyl.ios.tunnel.path"))
         // 与官方 SFI 一致：等第一次回调完成后再返回，避免与 libbox 初始化并发。
         firstUpdate.wait()
         ExtensionLogger.shared.log("startDefaultInterfaceMonitor ready")

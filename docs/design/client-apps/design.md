@@ -12,9 +12,9 @@
 
 | 端 | 标识 |
 |---|---|
-| pc | `veyl-cli` / `io.github.aiwithblockchain.veyl.cli` |
-| iOS | 主 App `xyz.dessage.veyl`，扩展 `xyz.dessage.veyl.tunnel`，App Group `group.xyz.dessage.veyl` |
-| Android | `xyz.dessage.veyl.android` |
+| pc | `veyl-cli` / `org.dessage.veyl-cli`（macOS `org.dessage.veyl-cli.macos`，Windows `org.dessage.veyl-cli.windows`） |
+| iOS | 主 App `org.dessage.veyl.ios`，扩展 `org.dessage.veyl.ios.tunnel`，App Group `group.org.dessage.veyl.ios` |
+| Android | `org.dessage.veyl.android` |
 
 - 仓库内共享两个 crate：
   - `crates/veyl-tun`：PC 与主客户端共用的 TUN 接管、特权通道与状态机；标识（管道、服务名、安装目录、网段、信任根）由各 App 注入 `Identity`，crate 内不用 `env!`。

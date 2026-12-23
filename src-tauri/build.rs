@@ -2,13 +2,25 @@ use std::path::PathBuf;
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     // 1. bundle identifier：只认**顶层**那个。之前取的是文件里第一个 `"identifier"`，
     //    一旦别处出现同名键就会取错，而取错的后果是所有 XPC 连接被拒。
-    let config = manifest.join("tauri.conf.json");
+    //    与 Tauri CLI 的平台覆盖规则一致：macOS / Windows 各自读平台配置文件，
+    //    其它目标回退主配置；选中的文件变更要让 cargo 重跑。
+    let config_name = if target_os == "macos" {
+        "tauri.macos.conf.json"
+    } else if target_os == "windows" {
+        "tauri.windows.conf.json"
+    } else {
+        "tauri.conf.json"
+    };
+    let config = manifest.join(config_name);
     println!("cargo:rerun-if-changed={}", config.display());
-    let text = std::fs::read_to_string(&config).expect("读取 tauri.conf.json 失败");
-    let identifier = top_level_identifier(&text).expect("tauri.conf.json 顶层缺少 identifier");
+    let text = std::fs::read_to_string(&config)
+        .unwrap_or_else(|_| panic!("读取 {config_name} 失败"));
+    let identifier = top_level_identifier(&text)
+        .unwrap_or_else(|| panic!("{config_name} 顶层缺少 identifier"));
     println!("cargo:rustc-env=VEYL_BUNDLE_IDENTIFIER={identifier}");
 
     // 2. Team ID：来自签名身份，允许环境变量覆盖，但必须是合法格式。
@@ -29,7 +41,6 @@ fn main() {
     //
     //    Windows 的运行时是 `sing-box.exe`（不是 macOS 的 `sing-box`），
     //    TUN 还多一个 `wintun.dll`。三个哈希都编进二进制，特权侧不读用户可写目录。
-    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let runtime_name = if target_os == "windows" {
         "sing-box.exe"
     } else {

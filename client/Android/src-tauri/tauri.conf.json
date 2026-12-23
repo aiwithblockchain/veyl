@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "veyl-cli",
-  "version": "0.1.7",
-  "identifier": "xyz.dessage.veyl.android",
+  "version": "0.1.8",
+  "identifier": "org.dessage.veyl.android",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",

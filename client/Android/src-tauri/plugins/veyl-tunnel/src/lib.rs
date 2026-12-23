@@ -7,7 +7,7 @@ use tauri::{
 use tauri::plugin::PluginHandle;
 
 #[cfg(target_os = "android")]
-const PLUGIN_IDENTIFIER: &str = "xyz.dessage.veyl.tunnel";
+const PLUGIN_IDENTIFIER: &str = "org.dessage.veyl.tunnel";
 
 /// 插件句柄。Android 上持有通往 Kotlin `VeylTunnelPlugin` 的通道。
 pub struct VeylTunnel<R: Runtime> {

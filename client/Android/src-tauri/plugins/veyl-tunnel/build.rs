@@ -26,7 +26,7 @@ fn inject_android_manifest() -> Result<(), Box<dyn std::error::Error>> {
         "veyl-tunnel-service",
         "application",
         r#"<service
-    android:name="xyz.dessage.veyl.tunnel.VeylVpnService"
+    android:name="org.dessage.veyl.tunnel.VeylVpnService"
     android:process=":tunnel"
     android:exported="false"
     android:foregroundServiceType="specialUse"
@@ -48,7 +48,7 @@ fn inject_android_manifest() -> Result<(), Box<dyn std::error::Error>> {
         "veyl-tunnel-control-service",
         "application",
         r#"<service
-    android:name="xyz.dessage.veyl.tunnel.TunnelControlService"
+    android:name="org.dessage.veyl.tunnel.TunnelControlService"
     android:process=":tunnel"
     android:exported="false" />"#
             .to_string(),

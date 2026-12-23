@@ -26,12 +26,18 @@ fn main() {
         "resources/runtime/{}",
         if windows { "sing-box.exe" } else { "sing-box" }
     );
-    println!("cargo:rerun-if-changed=tauri.conf.json");
+    let config_file = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("macos") => "tauri.macos.conf.json",
+        Ok("windows") => "tauri.windows.conf.json",
+        _ => "tauri.conf.json",
+    };
+    println!("cargo:rerun-if-changed={config_file}");
     println!("cargo:rerun-if-changed={runtime_binary}");
     println!("cargo:rerun-if-changed=resources/rules");
     println!("cargo:rerun-if-env-changed=VEYL_TEAM_ID");
 
-    let identifier = read_identifier().expect("tauri.conf.json 里必须有一个顶层 identifier");
+    let identifier = read_identifier(config_file)
+        .unwrap_or_else(|| panic!("{config_file} 里必须有一个顶层 identifier"));
     println!("cargo:rustc-env=VEYL_BUNDLE_IDENTIFIER={identifier}");
 
     let team_id = env::var("VEYL_TEAM_ID").unwrap_or_else(|_| DEFAULT_TEAM_ID.to_string());
@@ -94,14 +100,62 @@ fn main() {
     tauri_build::build();
 }
 
-fn read_identifier() -> Option<String> {
-    let text = fs::read_to_string("tauri.conf.json").ok()?;
-    let key = "\"identifier\"";
-    let after = &text[text.find(key)? + key.len()..];
-    let after = &after[after.find(':')? + 1..];
-    let start = after.find('"')? + 1;
-    let end = start + after[start..].find('"')?;
-    Some(after[start..end].to_string())
+fn read_identifier(path: &str) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let end = quoted_end(bytes, i + 1)?;
+                let is_key = depth == 1
+                    && next_non_ws(bytes, end + 1).map_or(false, |pos| bytes[pos] == b':');
+                if is_key && &text[i + 1..end] == "identifier" {
+                    let colon = next_non_ws(bytes, end + 1)?;
+                    let open = next_non_ws(bytes, colon + 1)?;
+                    if bytes.get(open) != Some(&b'"') {
+                        return None;
+                    }
+                    let value_end = quoted_end(bytes, open + 1)?;
+                    return Some(text[open + 1..value_end].to_string());
+                }
+                i = end + 1;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn quoted_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn next_non_ws(bytes: &[u8], mut i: usize) -> Option<usize> {
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_whitespace() {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 fn newest_rules_archive() -> Option<PathBuf> {

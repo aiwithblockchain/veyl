@@ -1,6 +1,6 @@
 //! 订阅链接的密钥存储抽象。
 //!
-//! 正式实现由各端插件提供：iOS 由 Swift 插件写 Keychain（service = `xyz.dessage.veyl`，
+//! 正式实现由各端插件提供：iOS 由 Swift 插件写 Keychain（service = `org.dessage.veyl.ios`，
 //! account = profile id，§7），Android 由 Kotlin 插件写 Keystore / 加密存储。
 //! 在插件接好之前使用 [`UnsupportedSecretStore`]：所有操作返回
 //! [`SecretError::Unsupported`]，**绝不落明文**。

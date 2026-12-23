@@ -2,11 +2,11 @@ import Foundation
 
 // 与 Rust 侧镜像的共享常量。改动时两边同步，不要各写一份字符串。
 enum SharedConstants {
-    static let appBundleIdentifier = "xyz.dessage.veyl"
-    static let tunnelBundleIdentifier = "xyz.dessage.veyl.tunnel"
-    static let appGroupIdentifier = "group.xyz.dessage.veyl"
+    static let appBundleIdentifier = "org.dessage.veyl.ios"
+    static let tunnelBundleIdentifier = "org.dessage.veyl.ios.tunnel"
+    static let appGroupIdentifier = "group.org.dessage.veyl.ios"
 
-    static let errorDomain = "xyz.dessage.veyl.tunnel"
+    static let errorDomain = "org.dessage.veyl.ios.tunnel"
 
     // 信封放在 Library 下：App Group 根目录不在 devicectl 的容器访问白名单里，
     // 放根目录没法做验收核对。status/speeds/logs 仍留在根目录。

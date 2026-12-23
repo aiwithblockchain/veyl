@@ -5,7 +5,7 @@
 -dontwarn go.**
 
 # 插件与 VpnService 由 manifest / Tauri 反射入口引用；保留整体避免 R8 full mode 误删。
--keep class xyz.dessage.veyl.tunnel.** { *; }
+-keep class org.dessage.veyl.tunnel.** { *; }
 
 # 注解在运行期被读取（@Command / @ActivityCallback 等）。
 -keepattributes *Annotation*

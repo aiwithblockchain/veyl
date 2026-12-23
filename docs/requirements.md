@@ -706,7 +706,7 @@ USPTO 上「VEIL」在第 9 类曾有两个注册，均已失效（1995 年注�
 | `veyl.io` | 已注册，处于 `client hold`（注册商侧暂停） |
 | `veyl.net` / `veyl.xyz` / `veyl.app` / `veyl.dev` / `veyl.network` | 均已注册 |
 
-**结论：不依赖自有品牌域名。** 宣传页由 Cloudflare Pages 承接（`https://veyl.dessage.org/`，2026-11-20 起；此前是 GitHub Pages），下载用 GitHub Releases。项目不持有 `veyl.com`，因此 bundle identifier 定为 `io.github.aiwithblockchain.veyl` 这类反向域名形式，而不是 `com.veyl.*`。
+**结论：不依赖自有品牌域名。** 宣传页由 Cloudflare Pages 承接（`https://veyl.dessage.org/`，2026-11-20 起；此前是 GitHub Pages），下载用 GitHub Releases。项目不持有 `veyl.com`，因此 bundle identifier 定为 `org.dessage.veyl` 这类反向域名形式，而不是 `com.veyl.*`。
 
 **风险缓解**：
 

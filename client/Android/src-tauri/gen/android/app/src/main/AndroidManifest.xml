@@ -41,7 +41,7 @@
         </provider>
         <!-- veyl-tunnel-service. AUTO-GENERATED. DO NOT REMOVE. -->
         <service
-            android:name="xyz.dessage.veyl.tunnel.VeylVpnService"
+            android:name="org.dessage.veyl.tunnel.VeylVpnService"
             android:process=":tunnel"
             android:exported="false"
             android:foregroundServiceType="specialUse"
@@ -59,7 +59,7 @@
         <!-- veyl-tunnel-service. AUTO-GENERATED. DO NOT REMOVE. -->
         <!-- veyl-tunnel-control-service. AUTO-GENERATED. DO NOT REMOVE. -->
         <service
-            android:name="xyz.dessage.veyl.tunnel.TunnelControlService"
+            android:name="org.dessage.veyl.tunnel.TunnelControlService"
             android:process=":tunnel"
             android:exported="false" />
         <!-- veyl-tunnel-control-service. AUTO-GENERATED. DO NOT REMOVE. -->

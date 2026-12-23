@@ -656,7 +656,7 @@ Expected: 无警告、无错误。
 3. 预期：节点可用时无感知；节点不可用时 ~25 秒内在界面看到节点高亮切换，日志出现 `唤醒探活：已自动切换节点`；内核已退出时出现 `唤醒探活：已重连`。
 4. 若全部不可用：界面弹出「唤醒后所有节点都不可用」错误条，连接状态保持原样。
 
-日志位置：`~/Library/Application Support/io.github.aiwithblockchain.veyl.cli/logs/app-<日期>.log`。
+日志位置：`~/Library/Application Support/org.dessage.veyl-cli.macos/logs/app-<日期>.log`。
 
 - [ ] **Step 4: 更新计划勾选并汇报**
 

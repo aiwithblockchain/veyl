@@ -3,7 +3,7 @@ import Foundation
 // 扩展内自动测速结果：每有一条结果就原子落盘 `veyl/speeds.json`，
 // 主 App 读取同一文件后经 speedChannel 转发。扩展不能直接向 Tauri Channel 推送。
 final class TunnelSpeedCache {
-    private let queue = DispatchQueue(label: "xyz.dessage.veyl.speed-cache")
+    private let queue = DispatchQueue(label: "org.dessage.veyl.ios.speed-cache")
     private let url: URL?
     private let profileID: String
     private let order: [String]

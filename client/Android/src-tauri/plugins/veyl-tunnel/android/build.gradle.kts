@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "xyz.dessage.veyl.tunnel"
+    namespace = "org.dessage.veyl.tunnel"
     compileSdk = 36
 
     defaultConfig {

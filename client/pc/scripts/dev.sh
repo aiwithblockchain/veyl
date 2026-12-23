@@ -125,7 +125,7 @@ terminate_app() {
   # 退出清理预算 15 秒，这里等 20 秒；Apple Event 发不出去或超时才退回 TERM。
   if command -v osascript >/dev/null 2>&1; then
     bundle_id="$(plutil -extract CFBundleIdentifier raw "$APP_DEST/Contents/Info.plist" 2>/dev/null || true)"
-    [ -n "$bundle_id" ] || bundle_id="io.github.aiwithblockchain.veyl.cli"
+    [ -n "$bundle_id" ] || bundle_id="org.dessage.veyl-cli.macos"
     printf '  先让 App 正常退出（会断开隧道）…\n'
     if osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1; then
       i=0

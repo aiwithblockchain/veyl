@@ -1,6 +1,6 @@
 name: veyl-ios
 options:
-  bundleIdPrefix: xyz.dessage.veyl
+  bundleIdPrefix: org.dessage.veyl.ios
   deploymentTarget:
     iOS: 16.0
 fileGroups: [../../src]
@@ -11,7 +11,7 @@ settingGroups:
   app:
     base:
       PRODUCT_NAME: veyl
-      PRODUCT_BUNDLE_IDENTIFIER: xyz.dessage.veyl
+      PRODUCT_BUNDLE_IDENTIFIER: org.dessage.veyl.ios
       DEVELOPMENT_TEAM: 2XYK8RBB6M
       CODE_SIGN_STYLE: Automatic
 targetTemplates:
@@ -75,8 +75,8 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         CODE_SIGN_ENTITLEMENTS: ../../ios/veyl.entitlements
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-        MARKETING_VERSION: 1.0.4
-        CURRENT_PROJECT_VERSION: "1.0.4"
+        MARKETING_VERSION: 1.0.5
+        CURRENT_PROJECT_VERSION: "1.0.5"
         ARCHS: [arm64]
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
@@ -117,14 +117,14 @@ targets:
     settings:
       base:
         PRODUCT_NAME: veylTunnel
-        PRODUCT_BUNDLE_IDENTIFIER: xyz.dessage.veyl.tunnel
+        PRODUCT_BUNDLE_IDENTIFIER: org.dessage.veyl.ios.tunnel
         DEVELOPMENT_TEAM: 2XYK8RBB6M
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: ../../ios/tunnel/veylTunnel.entitlements
         SWIFT_VERSION: "5.0"
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-        MARKETING_VERSION: 1.0.4
-        CURRENT_PROJECT_VERSION: "1.0.4"
+        MARKETING_VERSION: 1.0.5
+        CURRENT_PROJECT_VERSION: "1.0.5"
         ARCHS: [arm64]
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         GENERATE_INFOPLIST_FILE: false

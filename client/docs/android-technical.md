@@ -128,7 +128,7 @@ crates/veyl-client-core/
 
 | 项 | 值（A0 最终确认） |
 |---|---|
-| applicationId | `xyz.dessage.veyl.android`（与 iOS 的 `xyz.dessage.veyl` 同域；不再用 `io.github…`） |
+| applicationId | `org.dessage.veyl.android`（与 iOS 的 `org.dessage.veyl.ios` 同属 `org.dessage` 域） |
 | 应用名 | `veyl` |
 | compileSdk / targetSdk | **app：compileSdk 37 / targetSdk 37**（`tauri android init` 实际生成值）；Tauri 2.13 的 Android 库自身为 compileSdk 36 |
 | minSdk | **24**（init 生成的 app 配置；libbox 主 variant 也是 `-androidapi 24`） |
@@ -195,8 +195,8 @@ SpeedSnapshot { profileId?, updatedAt?, results: [...], fromCache? }
 **注册方式（Tauri 2.13 已确认）**：
 
 - 插件 crate `build.rs`：`tauri_plugin::Builder::new(COMMANDS).android_path("android").build()`。
-- Kotlin 包名 / 类名：`xyz.dessage.veyl.tunnel` / `VeylTunnelPlugin`。
-- `src/lib.rs`：`api.register_android_plugin("xyz.dessage.veyl.tunnel", "VeylTunnelPlugin")`。
+- Kotlin 包名 / 类名：`org.dessage.veyl.tunnel` / `VeylTunnelPlugin`。
+- `src/lib.rs`：`api.register_android_plugin("org.dessage.veyl.tunnel", "VeylTunnelPlugin")`。
 - Kotlin 侧 `Plugin` 的 `@Command` 方法接收 `Invoke`；`Channel` 用 `app.tauri.plugin.Channel`（A0 用 AAR 核对签名）。
 
 **libbox Kotlin API（v1.14.4，已从本地源码核对）**：
@@ -477,7 +477,7 @@ Manifest 需要（**由插件 build.rs 用 `tauri_plugin::mobile::update_android
 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
 <service
-    android:name="xyz.dessage.veyl.tunnel.VeylVpnService"
+    android:name="org.dessage.veyl.tunnel.VeylVpnService"
     android:exported="false"
     android:foregroundServiceType="specialUse"
     android:permission="android.permission.BIND_VPN_SERVICE">
@@ -703,7 +703,7 @@ A0 于 2026-12-04 收口：真机 SM-F711U1 上 TUN 建立、出站走 shadowsoc
 | 11 | command server 热切换 / `urlTest` 时延与并发 | 推迟 **A1-8**。 |
 | 12 | 进程死亡 / 划掉任务 / OEM 清理 | 推迟 **A1-2 / A2-1**。 |
 | 13 | GPL-3.0 分发合规 | 发版前（A2-3）。 |
-| 14 | applicationId / 应用名 / 图标 | **已定**：`xyz.dessage.veyl.android`、`veyl`、粉色 blob 图标（源自 iOS AppIcon）。 |
+| 14 | applicationId / 应用名 / 图标 | **已定**：`org.dessage.veyl.android`、`veyl`、粉色 blob 图标（源自 iOS AppIcon）。 |
 | 15 | Always-on VPN / Lockdown | 已完成 **A2-4**（系统设置支持；Android 15 开机恢复已走查，记录见 android-plan A2-4；lockdown 行为未单独走查）。 |
 | 16 | Google Play VPN 政策 / 国内商店 | 推迟 **A3**。 |
 | 17 | 真机型号与版本矩阵 | 已有 SM-F711U1（Android 15）；完整矩阵在 **A2-2**。 |

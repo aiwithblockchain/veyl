@@ -108,16 +108,16 @@ client/iOS/
 
 | 项 | 值（建议，可改） |
 |---|---|
-| 主 App bundle id | `xyz.dessage.veyl` |
-| 扩展 bundle id | `xyz.dessage.veyl.tunnel` |
-| App Group | `group.xyz.dessage.veyl` |
+| 主 App bundle id | `org.dessage.veyl.ios` |
+| 扩展 bundle id | `org.dessage.veyl.ios.tunnel` |
+| App Group | `group.org.dessage.veyl.ios` |
 | Keychain access group | 不单独申请；使用默认 access group（骨架 entitlements 里没有 `keychain-access-groups`） |
-| Keychain service | `xyz.dessage.veyl`（account = profile id） |
+| Keychain service | `org.dessage.veyl.ios`（account = profile id） |
 | 应用名 | `veyl` |
 | 最低系统版本 | iOS 16（待 I0 按 Tauri 与 libbox 要求锁定） |
 | 数据目录 | 沙盒 `Library/Application Support/veyl/`（配置）；App Group 容器 `veyl/`（交接配置与状态） |
 
-> 标识在 2026-12-03 统一为 `xyz.dessage.veyl` 前缀，替换旧的 GitHub 反域名前缀；entitlement、provisioning 与 App Group 随之一致。**Keychain 只用默认 access group，不申请 `keychain-access-groups`，扩展不接触 Keychain**——与骨架的 entitlements 保持一致。
+> 标识自 2026-12-23 起统一为 `org.dessage.veyl.ios` 前缀（此前为 `xyz.dessage.veyl` 前缀，更早是 GitHub 反域名前缀）；entitlement、provisioning 与 App Group 随之一致。**Keychain 只用默认 access group，不申请 `keychain-access-groups`，扩展不接触 Keychain**——与骨架的 entitlements 保持一致。
 
 ### 3.3 Rust 侧模块
 
@@ -346,7 +346,7 @@ IDLE
 | 原始配置 | 沙盒 `Library/Application Support/veyl/profiles/<id>/profile.json` | 含节点凭据，仅 App 可读；同上保护与备份排除 |
 | 偏好（`selected_node` / `traffic_scope`） | 随配置元数据存 `profiles.json` | 未连接时也要能显示用户选过的节点与分流 |
 | 扩展交接配置 | App Group `Library/veyl/config.json`（1.0.4 及更早为组根 `veyl/config.json`，App 写入或扩展读取时自动迁移） | 原子写；`completeUntilFirstUserAuthentication`，供扩展在锁屏后读取；排除备份 |
-| 订阅链接 | Keychain（service = `xyz.dessage.veyl`，account = profile id） | 默认 access group，不申请 `keychain-access-groups`；`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`；不进 App Group |
+| 订阅链接 | Keychain（service = `org.dessage.veyl.ios`，account = profile id） | 默认 access group，不申请 `keychain-access-groups`；`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`；不进 App Group |
 | 日志 | 沙盒 `Library/Logs/veyl/` + App Group `veyl/logs/` | 轮转、打码；扩展日志写 App Group 供主 App 读取 |
 
 - App 不开启 iCloud 备份同步配置与令牌（`isExcludedFromBackup`）。
