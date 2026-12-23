@@ -1,7 +1,7 @@
 {
   "_comment": "加国内可直连的境外主机改这里（regions.cn）；纳入判据与实测要求见 docs/contracts/routing.md §3.8。",
   "schema": 1,
-  "version": "2026-12-23.1",
+  "version": "2026-12-23.2",
   "regions": {
     "cn": [
       "account.apple.com",
@@ -14,7 +14,8 @@
       "buy.apps.apple.com",
       "p56-buy.itunes.apple.com",
       "api.apple-cloudkit.com",
-      "appstoreconnect.apple.com"
+      "appstoreconnect.apple.com",
+      "notary-submissions-prod.s3-accelerate.amazonaws.com"
     ]
   }
 }

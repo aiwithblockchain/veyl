@@ -1134,7 +1134,7 @@ mod tests {
     /// `icloud.com`）时这里会红。**增删主机时，数据文件与本字面量必须同步改。**
     #[test]
     fn bundled_direct_exceptions_match_expected_hosts() {
-        const HOSTS: [&str; 11] = [
+        const HOSTS: [&str; 12] = [
             "account.apple.com",
             "appleid.apple.com",
             "idmsa.apple.com",
@@ -1146,6 +1146,7 @@ mod tests {
             "p56-buy.itunes.apple.com",
             "api.apple-cloudkit.com",
             "appstoreconnect.apple.com",
+            "notary-submissions-prod.s3-accelerate.amazonaws.com",
         ];
         let parsed: DirectExceptions =
             serde_json::from_str(include_str!("../../resources/rules/direct-exceptions.json"))

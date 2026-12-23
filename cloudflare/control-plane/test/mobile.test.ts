@@ -1118,8 +1118,9 @@ describe("GET /v1/mobile/profile", () => {
       "p56-buy.itunes.apple.com",
       "api.apple-cloudkit.com",
       "appstoreconnect.apple.com",
+      "notary-submissions-prod.s3-accelerate.amazonaws.com",
     ].sort());
-    expect(EXCEPTION_HOSTS.length).toBe(11);
+    expect(EXCEPTION_HOSTS.length).toBe(12);
     const { db, env, accessToken } = await setup();
     await seedServer(db, { id: "srv_exceptions", name: "东京 1 号", createdAt: 1 });
     const token = await createToken(env, accessToken);
