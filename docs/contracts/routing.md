@@ -160,7 +160,7 @@ app_data/rules/<version>/
     { "domain": [
         "account.apple.com", "appleid.apple.com", "idmsa.apple.com", "gsa.apple.com", "iforgot.apple.com",
         "amp-account.apps.apple.com", "auth.apps.apple.com", "buy.apps.apple.com",
-        "p56-buy.itunes.apple.com", "api.apple-cloudkit.com"
+        "p56-buy.itunes.apple.com", "api.apple-cloudkit.com", "appstoreconnect.apple.com"
       ], "action": "route", "outbound": "route-local" },
     { "rule_set": ["geosite-cn", "geoip-cn"], "action": "route", "outbound": "route-local" }
   ],
@@ -286,7 +286,7 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 
 当前清单（即 `direct-exceptions.json` 的 `regions.cn`）：
 
-| 主机 | 依据（2026-12-08） |
+| 主机 | 依据（2026-12-08 / 2026-12-23） |
 |---|---|
 | `account.apple.com` | 隧道出口 502（`Server: Apple`），直连正常 |
 | `appleid.apple.com` | 隧道出口 502/302 抖动，直连正常 |
@@ -298,10 +298,11 @@ sniff → hijack-dns →（仅 Windows TUN）ip_version 6 reject → ip_is_priva
 | `buy.apps.apple.com` | 经节点访问 App Store 账号页被判异常（用户实测）；购买接口。辅证：直连 TLS 0.22s vs 经节点 0.55s（+0.33s）。直连时支付请求源 IP 为本地 IP（与不经 VPN 时一致）。 |
 | `p56-buy.itunes.apple.com` | 经节点访问 App Store 账号页被判异常（用户实测）；iTunes Store 购买接口。辅证：直连 TLS 0.22s vs 经节点 0.56s（+0.34s）。直连时支付请求源 IP 为本地 IP（与不经 VPN 时一致）。 |
 | `api.apple-cloudkit.com` | 经节点访问 App Store 账号页被判异常（用户实测）；账号页依赖的 CloudKit 接口。辅证：直连 TLS 0.11s vs 经节点 0.32s（+0.21s）。CloudKit 为第三方 App 共用接口，全局模式下这部分也直连。 |
+| `appstoreconnect.apple.com` | 2026-12-23 本机实测：`notarytool` 走 Veyl TUN 时 `/notary/v2` 经节点、103 MB 上传长时间卡在低速；断开 Veyl 直连后同一命令正常公证（走本机 en0）。Xcode/notarytool 公证 API 端点。 |
 
 DNS 侧同样是辅助证据：直连本地解析 14ms，经节点远程 DoH 110ms。
 
-后 5 行（App Store 账号页）来自同一次账号页访问的整体实测：日志确认这些主机当时都走节点，切直连后页面恢复；未逐主机单独复现。
+第 6–10 行（App Store 账号页）来自同一次账号页访问的整体实测：日志确认这些主机当时都走节点，切直连后页面恢复；未逐主机单独复现。`appstoreconnect.apple.com` 按第 1 类实测例外纳入：经 TUN 上传无法正常完成，直连 en0 后公证正常。
 
 与 geosite/geoip 层的关系：这组主机**不在** `cn.srs` / `apple@cn.srs`，规则集覆盖不到；geosite/geoip 仍是主体直连层，本清单只补「在中国大陆可直连、经机房出口被判异常」这一类例外。将来同类服务（如微软账号）沿用同一机制扩充这份数据文件，而不是新增规则集。
 
@@ -781,6 +782,12 @@ applied_route_revision: number | null;  // 本次连接生成配置时的 config
 ---
 
 ## 14. 变更记录
+
+### 1.7.2（2026-12-23，直连例外清单新增公证接口）
+
+| # | 变更 | 类型 | 来源 |
+|---|---|---|---|
+| 1 | §3.8 `regions.cn` 在 10 台基础上追加 `appstoreconnect.apple.com`（`api.apple-cloudkit.com` 之后，原 10 台及顺序不变）；`direct-exceptions.json` 版本同步为 `2026-12-23.1`，随包测试字面量同步为 11 台 | 数据扩充 | 2026-12-23 本机 `notarytool` 实测：走 Veyl TUN 时上传被节点拖慢，直连 en0 后公证正常；该主机不在 `cn.srs` / `apple@cn.srs` |
 
 ### 1.7.1（2026-12-08，手机 / CLI profile 固定 `ipv4_only`）
 
