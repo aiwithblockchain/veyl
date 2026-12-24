@@ -61,6 +61,63 @@ describe("cloud-init（只装 agent）", () => {
     expect(body).toContain("apt-get install -y -qq nftables iproute2");
   });
 
+  it("生成带可用性门禁的 best-effort BBR 初始化片段，且不改 qdisc", () => {
+    const body = script();
+    const modprobe = body.indexOf("modprobe tcp_bbr");
+    const downloadClear = body.indexOf(
+      ': > "${ERR_FILE}"',
+      body.indexOf("# 1. 下载并校验 agent"),
+    );
+    expect(modprobe).toBeGreaterThan(-1);
+    expect(downloadClear).toBeGreaterThan(modprobe);
+
+    const blockStart = body.lastIndexOf("(\n", modprobe);
+    const blockEndMarker = ') >>"${ERR_FILE}" 2>&1 || true';
+    const blockEnd = body.indexOf(blockEndMarker, modprobe);
+    expect(blockStart).toBeGreaterThan(-1);
+    expect(blockEnd).toBeGreaterThan(modprobe);
+    const block = body.slice(blockStart, blockEnd + blockEndMarker.length);
+
+    const modprobeCommand = "modprobe tcp_bbr || true";
+    const availabilityCheck =
+      "if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control; then";
+    const applyCommand =
+      "sysctl -w net.ipv4.tcp_congestion_control=bbr || true";
+    const modulesWrite =
+      "echo 'tcp_bbr' > /etc/modules-load.d/veyl-bbr.conf || true";
+    const sysctlWrite =
+      "echo 'net.ipv4.tcp_congestion_control=bbr' > /etc/sysctl.d/99-veyl-bbr.conf || true";
+
+    expect(block).toContain(modprobeCommand);
+    expect(block).toContain(availabilityCheck);
+    expect(block).toContain(applyCommand);
+    expect(block).toContain(modulesWrite);
+    expect(block).toContain(sysctlWrite);
+    expect(block).not.toContain("sysctl -p");
+
+    const checkAt = block.indexOf(availabilityCheck);
+    const branchEnd = block.indexOf("\n  fi", checkAt);
+    expect(checkAt).toBeGreaterThan(-1);
+    expect(branchEnd).toBeGreaterThan(checkAt);
+    const branch = block.slice(checkAt + availabilityCheck.length, branchEnd);
+    expect(branch).toContain(applyCommand);
+    expect(branch).toContain(modulesWrite);
+    expect(branch).toContain(sysctlWrite);
+
+    expect(block.indexOf(modprobeCommand)).toBeLessThan(checkAt);
+    expect(checkAt).toBeLessThan(block.indexOf(applyCommand));
+    expect(block.indexOf(applyCommand)).toBeLessThan(
+      block.indexOf(modulesWrite),
+    );
+    expect(block.indexOf(modulesWrite)).toBeLessThan(
+      block.indexOf(sysctlWrite),
+    );
+    expect(block).not.toContain("qdisc");
+    expect(body).not.toContain("STAGE=bbr");
+    expect(body).not.toContain("net.core.default_qdisc");
+    expect(body).not.toContain("tc qdisc");
+  });
+
   it("装 systemd unit：root 运行、开机自启、失败重启", () => {
     const body = script();
     expect(body).toContain("ExecStart=/usr/local/bin/veyl-agent --config /etc/veyl-agent.json");

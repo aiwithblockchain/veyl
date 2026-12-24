@@ -1,6 +1,6 @@
-// cloud-init：只负责把节点 agent 装上并启动（node-agent-mcp.md §4）。
+// cloud-init：负责节点 agent 安装启动与可选 BBR 初始化（node-agent-mcp.md §4）。
 // sing-box 的安装、配置与三阶段上报全部交给 agent；这里不再生成任何凭据。
-// 上限 64 KiB（DigitalOcean user_data 的限制），当前约 1.5 KB。
+// 脚本大小远低于 DigitalOcean user_data 的 64 KiB 上限。
 
 export interface AgentInstallInput {
   /** 一次性 enrollment token；agent 用它换长期 server_token 与期望状态。 */
@@ -71,6 +71,17 @@ on_error() {
   exit 1
 }
 trap 'on_error \${LINENO}' ERR
+
+# 2026-12-24 新加坡 DO 实测 cubic 约 1–2 Mbps、BBR 约 15–24 Mbps；只改拥塞控制，不动 qdisc。
+# 可选优化：失败不阻断建机；临时输出只进 ERR_FILE，并会在 agent 下载前清空。
+(
+  modprobe tcp_bbr || true
+  if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control; then
+    sysctl -w net.ipv4.tcp_congestion_control=bbr || true
+    echo 'tcp_bbr' > /etc/modules-load.d/veyl-bbr.conf || true
+    echo 'net.ipv4.tcp_congestion_control=bbr' > /etc/sysctl.d/99-veyl-bbr.conf || true
+  fi
+) >>"\${ERR_FILE}" 2>&1 || true
 
 # 1. 下载并校验 agent（版本 ${input.agent.version}）
 # 极简镜像可能没有 curl / CA 证书：只补这一层，其它一律交给 agent。
