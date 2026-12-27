@@ -335,10 +335,41 @@
   <section class="sec" id="download" aria-labelledby="download-title">
     <div class="wrap">
       <p class="eyebrow"><span class="n">07</span>下载</p>
-      <h2 class="sec__title" id="download-title">下载</h2>
-      <p class="sec__intro">桌面应用是完整客户端；veyl-cli 是轻量的那一个，只负责连接。</p>
+      <h2 class="sec__title" id="download-title">先选客户端，再下载</h2>
+      <p class="sec__intro">两个客户端都能连接节点。区别在于：Veyl 是完整客户端，登录后可以充值、购买或创建自己的服务器、管理账单，还带 AI 助手和免费试用；veyl-cli 是轻量版，没有账户功能，只导入已有配置并连接。</p>
 
-      <h3 class="dl-group">Veyl 客户端</h3>
+      <div class="dl-compare" role="group" aria-label="选择客户端">
+        <article class="dl-card dl-card--veyl" aria-labelledby="client-veyl-title">
+          <div class="dl-card__head">
+            <h3 class="dl-card__name" id="client-veyl-title"><a href="#download-veyl">Veyl</a></h3>
+            <span class="dl-card__tag dl-card__tag--primary">完整客户端</span>
+          </div>
+          <p class="dl-card__desc">登录账户后可以充值余额、购买或创建自己的服务器节点、管理账单；不登录也能连接和用免费试用。</p>
+          <ul class="dl-card__list">
+            <li>登录后充值余额</li>
+            <li>购买、创建和管理自己的节点</li>
+            <li>查看账单与用量</li>
+            <li>带 AI 助手与免费试用</li>
+          </ul>
+          <p class="dl-card__fit"><b>适合：</b>想直接在应用里买节点、管理服务器和账单的人。</p>
+        </article>
+        <article class="dl-card" aria-labelledby="client-cli-title">
+          <div class="dl-card__head">
+            <h3 class="dl-card__name" id="client-cli-title"><a href="#download-cli">veyl-cli</a></h3>
+            <span class="dl-card__tag">Veyl 轻量版</span>
+          </div>
+          <p class="dl-card__desc">Veyl 的轻量客户端。没有账户功能，只导入已有配置并连接，不需要登录。</p>
+          <ul class="dl-card__list">
+            <li>导入已有配置或订阅</li>
+            <li>Tun / Proxy 两种接管方式</li>
+            <li>只负责导入配置和连接</li>
+          </ul>
+          <p class="dl-card__exclude">不包含：登录、充值、购买节点、账单和 AI 助手。</p>
+          <p class="dl-card__fit"><b>适合：</b>已经有节点配置、只需要一个轻量连接工具的人。</p>
+        </article>
+      </div>
+
+      <h3 class="dl-group" id="download-veyl">下载 Veyl <span class="dl-group__tag">完整客户端 · 含账户功能</span></h3>
       <div class="dl">
         <!-- releases:start -->
         <div class="dl__row">
@@ -370,7 +401,7 @@
         <!-- releases:end -->
       </div>
 
-      <h3 class="dl-group" id="download-cli">veyl-cli</h3>
+      <h3 class="dl-group" id="download-cli">下载 veyl-cli <span class="dl-group__tag">轻量版 · 无账户功能</span></h3>
 
       <div class="cli-dl">
         <div class="platforms" role="list" aria-label="veyl-cli 支持的平台">

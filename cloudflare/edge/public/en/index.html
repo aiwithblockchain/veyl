@@ -335,10 +335,41 @@
   <section class="sec" id="download" aria-labelledby="download-title">
     <div class="wrap">
       <p class="eyebrow"><span class="n">07</span>Download</p>
-      <h2 class="sec__title" id="download-title">Download</h2>
-      <p class="sec__intro">The desktop app is the full client. veyl-cli is the lightweight one for machines that only need to connect.</p>
+      <h2 class="sec__title" id="download-title">Choose a client first</h2>
+      <p class="sec__intro">Both apps can connect to nodes. The difference is scope: Veyl is the full client — sign in to top up, buy or create your own servers, and manage billing; it also includes the AI assistant and free trial. veyl-cli is the lightweight edition — no account features; it only imports an existing configuration and connects.</p>
 
-      <h3 class="dl-group">Veyl desktop app</h3>
+      <div class="dl-compare" role="group" aria-label="Choose a client">
+        <article class="dl-card dl-card--veyl" aria-labelledby="client-veyl-title">
+          <div class="dl-card__head">
+            <h3 class="dl-card__name" id="client-veyl-title"><a href="#download-veyl">Veyl</a></h3>
+            <span class="dl-card__tag dl-card__tag--primary">Full client</span>
+          </div>
+          <p class="dl-card__desc">Signing in lets you top up your balance, buy or create your own servers, and manage billing; connecting and the free trial work without signing in.</p>
+          <ul class="dl-card__list">
+            <li>Top up your balance after signing in</li>
+            <li>Buy, create, and manage your own nodes</li>
+            <li>View billing and usage</li>
+            <li>Includes the AI assistant and free trial</li>
+          </ul>
+          <p class="dl-card__fit"><b>Best for:</b> People who want to buy nodes, manage servers, and track billing inside the app.</p>
+        </article>
+        <article class="dl-card" aria-labelledby="client-cli-title">
+          <div class="dl-card__head">
+            <h3 class="dl-card__name" id="client-cli-title"><a href="#download-cli">veyl-cli</a></h3>
+            <span class="dl-card__tag">Lightweight edition</span>
+          </div>
+          <p class="dl-card__desc">The lightweight edition of Veyl. No account features: it only imports an existing configuration and connects.</p>
+          <ul class="dl-card__list">
+            <li>Import an existing configuration or subscription</li>
+            <li>Tun and Proxy modes</li>
+            <li>Only handles importing a configuration and connecting</li>
+          </ul>
+          <p class="dl-card__exclude">Not included: sign-in, top-ups, node purchases, billing, or the AI assistant.</p>
+          <p class="dl-card__fit"><b>Best for:</b> People who already have a node configuration and just need a small connector.</p>
+        </article>
+      </div>
+
+      <h3 class="dl-group" id="download-veyl">Download Veyl <span class="dl-group__tag">Full client · account features</span></h3>
       <div class="dl">
         <!-- releases:start -->
         <div class="dl__row">
@@ -370,7 +401,7 @@
         <!-- releases:end -->
       </div>
 
-      <h3 class="dl-group" id="download-cli">veyl-cli</h3>
+      <h3 class="dl-group" id="download-cli">Download veyl-cli <span class="dl-group__tag">Lightweight edition · no account features</span></h3>
 
       <div class="cli-dl">
         <div class="platforms" role="list" aria-label="Platforms veyl-cli runs on">
