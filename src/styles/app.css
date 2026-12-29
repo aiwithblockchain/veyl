@@ -9622,7 +9622,6 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   font-size: 13px;
 }
 
-/* 右列详情：① 先下载 → ② 再导入，编号与物理顺序一致。 */
 /* 右列详情：左列的描边盒即两栏边界，这里不再叠第二条竖线。 */
 .mobile-export__panel {
   min-width: 0;
@@ -9647,42 +9646,16 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
   color: var(--ink);
 }
 
-/* 下载入口：平时只是一句链接，悬停或点击才弹出平台码卡片。
-   卡片是这个盒子的子元素，鼠标移进去不算离开，才点得到里面的下载链接。 */
+/* 下载入口：标题行右侧的二级按钮，点击才弹出平台码卡片。
+   卡片是这个盒子的子元素，点在卡片内不算点外部，才点得到里面的下载链接。 */
 .mobile-export__download {
   position: relative;
   flex: none;
 }
 
-.mobile-export__download-trigger {
-  position: relative;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.3;
-  color: var(--link);
-  cursor: pointer;
-}
-
-/* 文字触发项视觉仍是 13px 一行，命中区向上下共扩到约 32 高（窄版 ≥44）。 */
-.mobile-export__download-trigger::after {
-  content: "";
-  position: absolute;
-  inset: -8px -6px;
-}
-
-.mobile-export__download-trigger:hover,
 .mobile-export__download-trigger.is-open {
-  color: var(--link-hover);
-  text-decoration: underline;
-}
-
-.mobile-export__download-trigger:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-  border-radius: var(--r-sm);
+  background: var(--bg-hover);
+  color: var(--ink);
 }
 
 .mobile-export__download-card {
@@ -10140,8 +10113,9 @@ details[open] > .settings-fold__summary .settings-fold__chevron {
     min-height: 44px;
   }
 
-  .mobile-export__download-trigger::after {
-    inset: -14px -8px;
+  /* 窄版：下载入口按钮保持 ≥44 触控高度，不靠伪元素扩热区。 */
+  .mobile-export__download-trigger.btn {
+    height: 44px;
   }
 
   /* 手机平台链接与 veyl-cli 官网链接：视觉约 21 高，扩到约 45 高；

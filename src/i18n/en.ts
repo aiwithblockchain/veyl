@@ -1430,7 +1430,7 @@ export const en: Record<MessageKey, string> = {
   "mobile.regenerated":
     "Regenerated. Old configs on every device stop working at the next refresh.",
   "mobile.regenerateFailed": "Couldn't regenerate. The old link still works; try again later.",
-  "mobile.downloadFirst": "No app yet? Download it first",
+  "mobile.downloadFirst": "Download app",
   "mobile.download.computer": "Computer",
   "mobile.download.phone": "Phone",
   "mobile.linkIsSecret": "The link works like a password; don't forward it.",

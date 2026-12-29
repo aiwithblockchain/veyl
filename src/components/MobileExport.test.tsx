@@ -225,7 +225,7 @@ function row(page: HTMLElement, name: string) {
 /** 下载入口平时收着，点一下才出平台码卡片；要断言码或下载链接先调它。 */
 function openDownload(page: HTMLElement) {
   fireEvent.click(
-    within(page).getByRole("button", { name: "还没有 App？先下载" }),
+    within(page).getByRole("button", { name: "下载客户端" }),
   );
   return page.querySelector(".mobile-export__download-card") as HTMLElement;
 }
@@ -260,10 +260,14 @@ describe("MobileExport：英文界面", () => {
         onAskAi={vi.fn()}
       />,
     );
-    expect(
-      await screen.findByRole("main", { name: "Use on other devices" }),
-    ).toBeTruthy();
+    const page = await screen.findByRole("main", {
+      name: "Use on other devices",
+    });
     expect(screen.getByText("Use on other devices")).toBeTruthy();
+    fireEvent.click(within(page).getByRole("tab", { name: /^sing-box/ }));
+    expect(
+      within(page).getByRole("button", { name: "Download app" }),
+    ).toBeTruthy();
   });
 
   it("veyl-cli 官网下载入口指向 /en/#download", async () => {
@@ -789,44 +793,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(bridge.openExternal).toHaveBeenCalledWith(CMFA_ANDROID);
   });
 
-  it("下载卡：悬停打开，移开 150ms 后才收起", async () => {
-    const bridge = makeBridge(async () => OK);
-    const { page } = setup(bridge);
-    fireEvent.click(row(page, "sing-box"));
-    await within(page).findByRole("img", { name: "导入二维码" });
-
-    const wrap = page.querySelector(".mobile-export__download") as HTMLElement;
-    const trigger = within(page).getByRole("button", {
-      name: "还没有 App？先下载",
-    });
-    expect(page.querySelector(".mobile-export__download-card")).toBeNull();
-    expect(trigger.hasAttribute("aria-controls")).toBe(false);
-    vi.useFakeTimers();
-    try {
-      // React 的 onMouseEnter/Leave 由 mouseover/mouseout 合成，所以这里发的是这两个。
-      fireEvent.mouseOver(wrap);
-      const card = page.querySelector(
-        ".mobile-export__download-card",
-      ) as HTMLElement;
-      expect(card).toBeTruthy();
-      expect(trigger.getAttribute("aria-controls")).toBe(card.id);
-      expect(document.getElementById(card.id)).toBe(card);
-      fireEvent.mouseOut(wrap);
-      await act(async () => {
-        vi.advanceTimersByTime(149);
-      });
-      expect(page.querySelector(".mobile-export__download-card")).toBeTruthy();
-      await act(async () => {
-        vi.advanceTimersByTime(1);
-      });
-      expect(page.querySelector(".mobile-export__download-card")).toBeNull();
-      expect(trigger.hasAttribute("aria-controls")).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("下载卡：悬停移出后移进卡片，超过 150ms 仍保持打开且链接可点", async () => {
+  it("下载卡：悬停不打开，点击才打开；按钮体系与平台链接可用", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
     fireEvent.click(row(page, "Clash Verge Rev"));
@@ -837,51 +804,41 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     });
 
     const wrap = page.querySelector(".mobile-export__download") as HTMLElement;
-    vi.useFakeTimers();
-    try {
-      fireEvent.mouseOver(wrap);
-      // 经过触发项与卡片之间的 8px 空隙：先 mouseOut wrapper，再进入卡片内链接。
-      fireEvent.mouseOut(wrap);
-      const card = page.querySelector(
-        ".mobile-export__download-card",
-      ) as HTMLElement;
-      expect(card).toBeTruthy();
-      const link = within(card).getByRole("link", { name: /Windows/ });
-      fireEvent.mouseOver(link);
-      await act(async () => {
-        vi.advanceTimersByTime(200);
-      });
-      expect(card.isConnected).toBe(true);
-      expect(page.querySelector(".mobile-export__download-card")).toBe(card);
-      fireEvent.click(link);
-      expect(bridge.openExternal).toHaveBeenCalledWith(
-        "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
-      );
-    } finally {
-      vi.useRealTimers();
-    }
+    const trigger = within(page).getByRole("button", {
+      name: "下载客户端",
+    });
+    expect(trigger.className).toContain("btn");
+    expect(trigger.className).toContain("btn--ghost");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.hasAttribute("aria-controls")).toBe(false);
+
+    // 悬停触发项、容器与移出都不会打开卡片。
+    fireEvent.mouseOver(trigger);
+    fireEvent.mouseOver(wrap);
+    fireEvent.mouseOut(wrap);
+    expect(page.querySelector(".mobile-export__download-card")).toBeNull();
+
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const card = page.querySelector(
+      ".mobile-export__download-card",
+    ) as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(trigger.getAttribute("aria-controls")).toBe(card.id);
+    expect(document.getElementById(card.id)).toBe(card);
+
+    // 点击展开后移出容器，卡片保持打开，里面的平台链接可点。
+    fireEvent.mouseOut(wrap);
+    expect(page.querySelector(".mobile-export__download-card")).toBe(card);
+    const link = within(card).getByRole("link", { name: /Windows/ });
+    fireEvent.mouseOver(link);
+    fireEvent.click(link);
+    expect(bridge.openExternal).toHaveBeenCalledWith(
+      "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest",
+    );
   });
 
-  it("下载卡：卸载时清掉悬停关闭定时器", async () => {
-    const bridge = makeBridge(async () => OK);
-    const { page, unmount } = setup(bridge);
-    fireEvent.click(row(page, "sing-box"));
-    await within(page).findByRole("img", { name: "导入二维码" });
-
-    const wrap = page.querySelector(".mobile-export__download") as HTMLElement;
-    vi.useFakeTimers();
-    try {
-      fireEvent.mouseOver(wrap);
-      fireEvent.mouseOut(wrap);
-      const clearSpy = vi.spyOn(window, "clearTimeout");
-      unmount();
-      expect(clearSpy).toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("下载卡：点击钉住后移开不关；点卡片外或 Esc 关闭，页面不离开", async () => {
+  it("下载卡：点击切换展开；点卡片外或 Esc 关闭，页面不离开", async () => {
     const bridge = makeBridge(async () => OK);
     const { page } = setup(bridge);
     fireEvent.click(row(page, "sing-box"));
@@ -889,24 +846,32 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
 
     const wrap = page.querySelector(".mobile-export__download") as HTMLElement;
     const trigger = within(page).getByRole("button", {
-      name: "还没有 App？先下载",
+      name: "下载客户端",
     });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(trigger.hasAttribute("aria-controls")).toBe(false);
 
     fireEvent.click(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    const pinnedCard = page.querySelector(
+    const card = page.querySelector(
       ".mobile-export__download-card",
     ) as HTMLElement;
-    expect(pinnedCard.id).toBe("mobile-export-download-card");
-    expect(trigger.getAttribute("aria-controls")).toBe(pinnedCard.id);
-    expect(document.getElementById(pinnedCard.id)).toBe(pinnedCard);
+    expect(card.id).toBe("mobile-export-download-card");
+    expect(trigger.getAttribute("aria-controls")).toBe(card.id);
+    expect(document.getElementById(card.id)).toBe(card);
     fireEvent.mouseOut(wrap);
-    // 点击是钉住：鼠标移开仍然开着。
+    // 鼠标移开不影响已展开的卡片。
     expect(page.querySelector(".mobile-export__download-card")).toBeTruthy();
 
+    // 再点触发按钮收起。
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(page.querySelector(".mobile-export__download-card")).toBeNull();
+    expect(trigger.hasAttribute("aria-controls")).toBe(false);
+
     // 点卡片与触发项之外收起。
+    fireEvent.click(trigger);
+    expect(page.querySelector(".mobile-export__download-card")).toBeTruthy();
     fireEvent.pointerDown(
       page.querySelector(".mobile-export__attribution") as HTMLElement,
     );
@@ -928,7 +893,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     fireEvent.click(row(page, "sing-box"));
     await within(page).findByRole("img", { name: "导入二维码" });
     const trigger = within(page).getByRole("button", {
-      name: "还没有 App？先下载",
+      name: "下载客户端",
     });
     const title = page.querySelector<HTMLElement>(
       ".mobile-export__title",
@@ -1506,7 +1471,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
     expect(page.querySelector(".mobile-export__step")).toBeNull();
     // 下载与服务器状态无关：入口在标题行里，点开就有链接。
     expect(
-      within(page).getByRole("button", { name: "还没有 App？先下载" }),
+      within(page).getByRole("button", { name: "下载客户端" }),
     ).toBeTruthy();
     const card = openDownload(page);
     expect(within(card).getByRole("link", { name: /iPhone/ })).toBeTruthy();
@@ -1717,7 +1682,7 @@ describe("在其它设备上使用：按设备或 App 分类", () => {
 
     const index = (needle: HTMLElement) => focusables.indexOf(needle);
     const trigger = within(page).getByRole("button", {
-      name: "还没有 App？先下载",
+      name: "下载客户端",
     });
     const copy = within(page).getByRole("button", { name: "复制链接" });
     const rotate = within(page).getByRole("button", { name: "重新生成" });

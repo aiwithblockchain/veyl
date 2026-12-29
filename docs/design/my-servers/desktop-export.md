@@ -122,7 +122,7 @@ sing-box 行保持手机面板不变，只在说明区下方、安全说明之�
 
 ### 4.1 入口与卡片形态
 
-- 触发入口不变：标题行右侧的文字按钮 `还没有 App？先下载`，悬停预览、点击固定，Esc 关闭，点击外部关闭；行为与现有 `downloadEntry` 一致。
+- 触发入口：标题行右侧显眼的二级按钮 `下载客户端`（英文 `Download app`）；点击后才展开下载链接卡片，不再悬停预览；点击外部或 Esc 关闭，Esc 关闭时焦点归还触发按钮。下载卡内容与布局不变。
 - 卡片仍是一个浮层（`.mobile-export__download-card`），但**按平台类型分两种呈现**：
   - **电脑平台**（`windows` / `macos` / `linux`）：**不生成、不显示二维码**，改为竖排文字链接列表。每行一个平台名链接：`Windows`、`macOS`、`Linux`（13px `--link` 文字；宽版行高/可点区域 32px，窄版 ≥44px；悬停/聚焦有下划线或 2px `--focus` 描边）。桌面软件在电脑上直接点链接去官方下载，扫码没有意义，也不该放一张不可用/多余的 120 码。
   - **手机平台**（`ios` / `android`）：保持现有 120px 二维码 + 平台名链接的列布局（`iPhone`、`Android`），用于扫码去装手机版。
@@ -244,7 +244,7 @@ sing-box 行保持手机面板不变，只在说明区下方、安全说明之�
 | `mobile.otherNote` | `节点是同一份，换 App 或设备不会丢。支持 sing-box 的 App 复制第一条链接，Clash / Mihomo 系的 App 复制第二条；读不了就从上面挑一个。` | `It's the same node set, so switching apps or devices loses nothing. Use the first link for sing-box apps and the second for Clash / Mihomo apps. If neither works, pick an app above.` |
 | `mobile.noReady.provisioningBody` | `建好后这里会给出链接和二维码。可以先去服务器列表看进度。` | `Once it's ready, you'll get a link and QR code here. You can check progress in the server list in the meantime.` |
 
-沿用不改：`mobile.intro`（已写「手机或另一台电脑」）、`mobile.scanWith`、`mobile.downloadFirst`、`mobile.linkIsSecret`、`mobile.noReady.noneBody` / `unavailableBody` / 标题与按钮、`topup.copyLink`、`chat.copy.copied`、`chat.copy.failed`、现有 `mobile.meta.singbox` / `ios` / `androidOnly` / `veylcli.meta`。
+沿用不改：`mobile.intro`（已写「手机或另一台电脑」）、`mobile.scanWith`、`mobile.linkIsSecret`、`mobile.noReady.noneBody` / `unavailableBody` / 标题与按钮、`topup.copyLink`、`chat.copy.copied`、`chat.copy.failed`、现有 `mobile.meta.singbox` / `ios` / `androidOnly` / `veylcli.meta`；`mobile.downloadFirst` 文案改为「下载客户端」/ `Download app`。
 
 ## 7. 契约交接
 
@@ -377,11 +377,11 @@ sing-box 行保持手机面板不变，只在说明区下方、安全说明之�
 - Esc 不再退出页面：只处理就地浮层——「重新生成」确认浮层 → 取消；下载卡 → 关闭并把焦点还给触发按钮；无浮层时不操作（焦点在页面外或其它弹层时不处理）。离开导出页走左栏服务器行（点行即回详情）、activity 图标（回列表根并清选中）或空态动作。
 - `MobileExport` 的 `onBack` prop 删除，`App.tsx` 对应传入行删除；`App.tsx` 同时删除 `mobileExportTriggerRef` / `mobileExportReturnFocus` 与 `closeMobileExport(returnFocus)` 参数，`openMobileExport` 不再记录触发元素，离开后焦点由被点目标接管；i18n `mobile.backRoot` 删除（zh / en 各 1917 keys）。
 
-**下载卡 hover 修复**
+**下载入口改为「下载客户端」按钮**
 
-- 触发项与卡片间有 8px 间距（卡片 `top: calc(100% + 8px)`），从触发项移向卡片会经过间隙触发 mouseleave，此前会立刻收起。
-- 实现：移出后延迟 150ms（`DOWNLOAD_HOVER_CLOSE_MS`）收起；进入卡片 / 触发容器（同一个 `.mobile-export__download`）取消定时；切行、Esc、点外部、卸载清理定时器。
-- 测试：`下载卡：悬停移出后移进卡片，超过 150ms 仍保持打开且链接可点` 覆盖 mouseOut wrapper → mouseOver 卡片内链接 → 过 200ms 卡片仍打开且可点；另有 149/150ms 边界与卸载清理断言。
+- 标题行右侧改为显眼的二级按钮「下载客户端」（英文 `Download app`），不再使用文字链接，也不再悬停预览。
+- 点击按钮才展开下载卡；点击外部或按 Esc 关闭，Esc 关闭后焦点归还触发按钮。卡片内容、分组与布局不变（含窄版右对齐与 `max-width`）。
+- 原先为悬停预览加的 150ms 移出收起定时器一并移除；交互测试改为覆盖点击展开、点击外部/Esc 关闭与焦点归还。
 
 **实测截图后的布局确认**
 
@@ -395,7 +395,7 @@ sing-box 行保持手机面板不变，只在说明区下方、安全说明之�
 前置：一台已登录 Veyl 的 Mac（开发机/测试机），账户里至少有一台已就绪的付费服务器；另外准备 Windows 10/11 电脑、macOS 12+ 电脑各一台（Linux 可选）。
 
 1. **入口与列表**：打开「我的服务器」→ 左栏底部「在其它设备上使用」。确认默认选中 veyl-cli 且显示推荐徽标；列表顺序为 veyl-cli、Clash Mi、Clash Verge Rev、FlClash、Hiddify、sing-box、Shadowrocket、Clash Meta for Android、我的 App 不在列表里；无分组标题；meta 无异常截断；键盘 ↑↓/Home/End 能逐行移动并切换右侧面板，且在首尾按 ↑/↓ 会循环到另一端。
-2. **Clash Mi（macOS）**：选 Clash Mi，看到「用 Clash Mi 导入」+ 二维码 + 主按钮「复制链接」。点「还没有 App？先下载」，卡片上半部有 Windows / macOS / Linux 三行链接，下半部有 iPhone / Android 二维码；点 macOS 链接在系统浏览器打开 `github.com/KaringX/clashmi/releases/latest`。下载安装 Clash Mi（或 `brew install --cask clash-mi`），选「从链接导入 / 粘贴配置链接」，粘贴后出现节点；连接后访问外部网站成功。
+2. **Clash Mi（macOS）**：选 Clash Mi，看到「用 Clash Mi 导入」+ 二维码 + 主按钮「复制链接」。点「下载客户端」，卡片上半部有 Windows / macOS / Linux 三行链接，下半部有 iPhone / Android 二维码；点 macOS 链接在系统浏览器打开 `github.com/KaringX/clashmi/releases/latest`。下载安装 Clash Mi（或 `brew install --cask clash-mi`），选「从链接导入 / 粘贴配置链接」，粘贴后出现节点；连接后访问外部网站成功。
 3. **Clash Mi（Windows 10/11）**：在 Windows 电脑上复制 Veyl 里的链接（或通过聊天工具把链接传过去，注意链接相当于密码），安装 Clash Mi Windows 版并粘贴导入；确认节点列表与连接成功。
 4. **Clash Verge Rev**：选 Clash Verge Rev，右侧无二维码、标题「在 Clash Verge Rev 里粘贴链接」，复制链接；下载卡只有 Windows / macOS / Linux 三行链接。在 Windows 或 macOS 上安装 Clash Verge Rev，在「配置 / 订阅」粘贴链接新建配置，确认节点出现、可连接。
 5. **FlClash**：选 FlClash，复制链接；下载卡有 Windows / macOS / Linux + 仅 Android 二维码。在 Windows（或 macOS/Android）安装后用链接导入，确认可用；macOS 首次打开若被 Gatekeeper 拦（上游未公证）按正常提示处理，记录为上游行为而非 Veyl 故障。

@@ -1344,7 +1344,7 @@ export const zh = {
   "mobile.regenerateConfirm": "重新生成后，所有设备上的旧配置下次更新时失效。",
   "mobile.regenerated": "已重新生成；所有设备上的旧配置下次更新时失效。",
   "mobile.regenerateFailed": "没能重新生成。旧链接还在，稍后再试。",
-  "mobile.downloadFirst": "还没有 App？先下载",
+  "mobile.downloadFirst": "下载客户端",
   "mobile.download.computer": "电脑",
   "mobile.download.phone": "手机",
   "mobile.linkIsSecret": "链接相当于密码，别转发。",

@@ -36,9 +36,6 @@ function isDesktopPlatform(platform: MobilePlatform): boolean {
 const SINGBOX_DESKTOP_URL =
   "https://github.com/SagerNet/sing-box/releases/latest";
 
-/** 触发按钮与浮层卡片之间有 8px 空隙：移出后留一点时间给鼠标移进卡片。 */
-const DOWNLOAD_HOVER_CLOSE_MS = 150;
-
 const VEYLCLI_ID = "veylcli" as const;
 const OTHER_ID = "other" as const;
 /** veyl-cli 是我们自己的客户端：既是推荐项，也是进入页面时的默认面板。 */
@@ -342,10 +339,8 @@ export function MobileExport({
   const [rotating, setRotating] = useState(false);
   const [rotated, setRotated] = useState(false);
   const [rotateError, setRotateError] = useState<string | null>(null);
-  /** 下载卡：悬停开着是临时的，点击开着是钉住的（触屏与键盘只有点击这一条路）。 */
-  const [downloadHover, setDownloadHover] = useState(false);
-  const [downloadPinned, setDownloadPinned] = useState(false);
-  const downloadOpen = downloadHover || downloadPinned;
+  /** 下载卡：点击触发按钮展开 / 收起，点外部或 Esc 也收起。 */
+  const [downloadOpen, setDownloadOpen] = useState(false);
   const [clientQr, setClientQr] = useState<
     Partial<Record<MobileClientId, MobileClientsQrData>>
   >({});
@@ -353,7 +348,6 @@ export function MobileExport({
   const loadingClientsRef = useRef<Set<MobileClientId>>(new Set());
   const downloadRef = useRef<HTMLDivElement>(null);
   const downloadTriggerRef = useRef<HTMLButtonElement>(null);
-  const downloadHoverTimerRef = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const pageRef = useRef<HTMLElement>(null);
@@ -407,27 +401,6 @@ export function MobileExport({
     }
   }, []);
 
-  const clearDownloadHoverTimer = useCallback(() => {
-    if (downloadHoverTimerRef.current !== null) {
-      window.clearTimeout(downloadHoverTimerRef.current);
-      downloadHoverTimerRef.current = null;
-    }
-  }, []);
-
-  const openDownloadHover = () => {
-    clearDownloadHoverTimer();
-    setDownloadHover(true);
-  };
-
-  const scheduleDownloadHoverClose = () => {
-    clearDownloadHoverTimer();
-    downloadHoverTimerRef.current = window.setTimeout(() => {
-      downloadHoverTimerRef.current = null;
-      if (!aliveRef.current) return;
-      setDownloadHover(false);
-    }, DOWNLOAD_HOVER_CLOSE_MS);
-  };
-
   const load = useCallback(async () => {
     saveRunRef.current += 1;
     copyRunRef.current += 1;
@@ -469,28 +442,25 @@ export function MobileExport({
     }
   }, [confirming]);
 
-  // 下载卡钉住时，点触发项与卡片之外就收起来；悬停那条路由 onMouseLeave 管。
+  // 下载卡展开时，点触发项与卡片之外就收起来。
   useEffect(() => {
-    if (!downloadPinned) return;
+    if (!downloadOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       if (downloadRef.current?.contains(event.target as Node)) return;
       const active = document.activeElement;
       const returnFocus = Boolean(
         active && downloadRef.current?.contains(active),
       );
-      clearDownloadHoverTimer();
-      setDownloadHover(false);
-      setDownloadPinned(false);
+      setDownloadOpen(false);
       if (returnFocus) downloadTriggerRef.current?.focus();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     return () =>
       document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [clearDownloadHoverTimer, downloadPinned]);
+  }, [downloadOpen]);
 
   useEffect(() => {
     return () => {
-      clearDownloadHoverTimer();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -502,7 +472,7 @@ export function MobileExport({
         keyedTimersRef.current[key] = null;
       }
     };
-  }, [clearDownloadHoverTimer]);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -526,9 +496,7 @@ export function MobileExport({
       }
       // 下载卡同理：Esc 只收卡片，焦点还给触发按钮。
       if (downloadOpen) {
-        clearDownloadHoverTimer();
-        setDownloadHover(false);
-        setDownloadPinned(false);
+        setDownloadOpen(false);
         downloadTriggerRef.current?.focus();
         return;
       }
@@ -536,7 +504,7 @@ export function MobileExport({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [clearDownloadHoverTimer, confirming, downloadOpen]);
+  }, [confirming, downloadOpen]);
 
   const loadClientQr = useCallback(
     (id: MobileClientId) => {
@@ -579,9 +547,7 @@ export function MobileExport({
     setRotateError(null);
     setConfirming(false);
     // 换了一行，上一行的下载卡不该留着。
-    clearDownloadHoverTimer();
-    setDownloadHover(false);
-    setDownloadPinned(false);
+    setDownloadOpen(false);
     // 在途的导出结果不再属于当前界面。
     saveRunRef.current += 1;
     setOpenId(id);
@@ -1042,10 +1008,10 @@ export function MobileExport({
   };
 
   /**
-   * 下载入口：标题行右侧的一个按钮，悬停或点击才弹出平台码卡片。
+   * 下载入口：标题行右侧的二级按钮，点击才弹出平台码卡片。
    * 下载是辅助动作，常驻版面上会跟导入抢位置；码仍每平台一张
    * （iPhone 与 Android 的安装入口本来就不同，一个码写死一边就是死路）。
-   * 卡片必须是触发项的兄弟：鼠标移进卡片时不能算离开，否则点不到里面的下载链接。
+   * 卡片必须是触发项的兄弟：点在卡片内不能算点外部，否则点不到里面的下载链接。
    */
   const downloadEntry = (app: AppDef) => {
     // 按 platform 逐项合并兜底：Host 缺桌面或手机平台时仍能补齐，桌面平台绝不出码。
@@ -1098,21 +1064,16 @@ export function MobileExport({
       </div>
     );
     return (
-      <div
-        ref={downloadRef}
-        className="mobile-export__download"
-        onMouseEnter={openDownloadHover}
-        onMouseLeave={scheduleDownloadHoverClose}
-      >
+      <div ref={downloadRef} className="mobile-export__download">
         <button
           ref={downloadTriggerRef}
           type="button"
-          className={`mobile-export__download-trigger${downloadOpen ? " is-open" : ""}`}
+          className={`btn btn--ghost mobile-export__download-trigger${downloadOpen ? " is-open" : ""}`}
           aria-expanded={downloadOpen}
           aria-controls={
             downloadOpen ? "mobile-export-download-card" : undefined
           }
-          onClick={() => setDownloadPinned((pinned) => !pinned)}
+          onClick={() => setDownloadOpen((open) => !open)}
         >
           {tr("mobile.downloadFirst")}
         </button>

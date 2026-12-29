@@ -11,6 +11,10 @@ import { describe, expect, it } from "vitest";
  * 而下面的断言按 `\n` 拼多行选择器；不归一化的话同一份文件在 Windows 上必挂。
  */
 const css = readFileSync("src/styles/app.css", "utf8").replace(/\r\n/g, "\n");
+const componentSource = readFileSync(
+  "src/components/MobileExport.tsx",
+  "utf8",
+);
 
 function rule(selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -186,14 +190,14 @@ describe("在其它设备上使用：中间页版式", () => {
     expectDecls(".mobile-export__import", "align-items: center");
   });
 
-  it("下载入口：标题行右侧的触发项，卡片悬停 / 点击才出现", () => {
+  it("下载入口：标题行右侧的二级按钮，点击才展开下载卡", () => {
     expectDecls(
       ".mobile-export__app-head",
       "display: flex",
       "justify-content: space-between",
       "margin-bottom: 16px",
     );
-    // 卡片是触发项的兄弟（同一盒子），鼠标移进去不算离开，才点得到下载链接。
+    // 卡片是触发项的兄弟（同一盒子），点在卡片内不算点外部，才点得到下载链接。
     expectDecls(".mobile-export__download", "position: relative");
     expectDecls(
       ".mobile-export__download-card",
@@ -204,13 +208,24 @@ describe("在其它设备上使用：中间页版式", () => {
       "background: var(--card)",
     );
     expectDecls(
-      ".mobile-export__download-trigger",
-      "position: relative",
-      "font-size: 13px",
-      "color: var(--link)",
+      ".mobile-export__download-trigger.is-open",
+      "background: var(--bg-hover)",
+      "color: var(--ink)",
     );
-    // 视觉仍是 13px 一行，用 ::after 把命中区扩到约 32 高；窄版另扩到 ≥44。
-    expectDecls(".mobile-export__download-trigger::after", "inset: -8px -6px");
+    // 触发项复用现有二级按钮体系：基础 .btn 32 高、.btn--ghost 描边，页面内统一 36 高。
+    expect(componentSource).toContain(
+      "btn btn--ghost mobile-export__download-trigger",
+    );
+    expectDecls(".btn", "height: 32px");
+    expectDecls(
+      ".btn--ghost",
+      "border-color: var(--line-strong)",
+      "background: transparent",
+      "color: var(--ink-2)",
+    );
+    expectDecls(".mobile-export .btn", "height: 36px");
+    expect(hasRule(".mobile-export__download-trigger")).toBe(false);
+    expect(hasRule(".mobile-export__download-trigger::after")).toBe(false);
   });
 
   it("下载卡三形态：桌面链接 140/卡片 174、混合卡 298、手机卡保持原样", () => {
@@ -379,13 +394,14 @@ describe("在其它设备上使用：中间页版式", () => {
     expect(panel).not.toContain("left: 0");
     expect(panel).not.toContain(".mobile-export__app-head > .mobile-export__download");
     expectBlockDecls(panel, ".mobile-export__platforms", "flex-wrap: wrap");
-    // 窄版桌面链接与触发项满足 ≥44 触控高度。
+    // 窄版桌面链接与触发按钮满足 ≥44 触控高度。
     expectBlockDecls(panel, ".mobile-export__desktop-link", "min-height: 44px");
     expectBlockDecls(
       panel,
-      ".mobile-export__download-trigger::after",
-      "inset: -14px -8px",
+      ".mobile-export__download-trigger.btn",
+      "height: 44px",
     );
+    expect(panel).not.toContain(".mobile-export__download-trigger::after");
     expectBlockDecls(
       panel,
       ".mobile-export__link:not(.mobile-export__desktop-link)::after",
