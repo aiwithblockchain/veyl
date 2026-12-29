@@ -35,10 +35,11 @@ const CLOCK_SKEW_MS = 30_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** 只取体检表需要的列；少了任何一列渲染就少一格。 */
+/** 只取体检表需要的列；少了任何一列渲染就少一格。账号列来自同库 accounts 的 LEFT JOIN。 */
 const SERVER_COLUMNS =
-  "id, name, state, agent_version, ip, control_port, cert_not_after, last_seen_at, " +
-  "provider_gone_at, failure_code, failure_stage";
+  "s.id, s.name, s.state, s.agent_version, s.ip, s.control_port, s.cert_not_after, s.last_seen_at, " +
+  "s.provider_gone_at, s.failure_code, s.failure_stage, " +
+  "s.account_id AS account_id, a.email AS account_email, a.kind AS account_kind";
 
 interface AccessClaims {
   aud?: unknown;
@@ -227,7 +228,9 @@ async function loadServers(
   }
   try {
     const result = await db
-      .prepare(`SELECT ${SERVER_COLUMNS} FROM servers WHERE destroyed_at IS NULL`)
+      .prepare(
+        `SELECT ${SERVER_COLUMNS} FROM servers s LEFT JOIN accounts a ON a.id = s.account_id WHERE s.destroyed_at IS NULL`,
+      )
       .all<ServerRow>();
     const rows = Array.isArray(result.results) ? result.results : [];
     return rows.map((row) => ({ ...row, env: envName }));

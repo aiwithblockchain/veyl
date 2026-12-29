@@ -20,6 +20,10 @@ export interface ServerRow {
   provider_gone_at: number | null;
   failure_code: string | null;
   failure_stage: string | null;
+  /** 所属账号（同库 accounts 的 LEFT JOIN）；账号行缺失时 email/kind 为 null。 */
+  account_id: string | null;
+  account_email: string | null;
+  account_kind: string | null;
 }
 
 export type EnvName = "prod" | "dev";
@@ -94,6 +98,78 @@ export function sortServers(rows: LabelledServer[], now: number): LabelledServer
     return 0;
   });
   return keyed.map((entry) => entry.row);
+}
+
+export interface AccountGroup {
+  key: string;
+  env: EnvName;
+  accountId: string | null;
+  /** 邮箱优先；无邮箱时按 kind 回退「设备账户」/「未知账户」。 */
+  title: string;
+  servers: LabelledServer[];
+  needsAttention: boolean;
+  /** 组内最高严重度（无问题为 -1）。 */
+  maxRank: number;
+}
+
+function accountTitle(row: LabelledServer): string {
+  const email = row.account_email?.trim();
+  if (email) return email;
+  return row.account_kind === "device" ? "设备账户" : "未知账户";
+}
+
+/**
+ * 按「环境 + 账号」分组：prod 与 dev 各自读自己的库，同名账号也不混组。
+ * 有需要处理节点的组排前面，再按组内最高严重度降序，其余按邮箱/账号 ID 稳定排序。
+ * 组内沿用 sortServers 的顺序。
+ */
+export function groupServersByAccount(
+  rows: LabelledServer[],
+  now: number,
+): AccountGroup[] {
+  const byKey = new Map<string, AccountGroup>();
+  for (const row of rows) {
+    const accountId = row.account_id?.trim() ? row.account_id.trim() : null;
+    const key = `${row.env}:${accountId ?? ""}`;
+    let group = byKey.get(key);
+    if (!group) {
+      group = {
+        key,
+        env: row.env,
+        accountId,
+        title: accountTitle(row),
+        servers: [],
+        needsAttention: false,
+        maxRank: -1,
+      };
+      byKey.set(key, group);
+    }
+    group.servers.push(row);
+  }
+
+  const groups = [...byKey.values()];
+  for (const group of groups) {
+    group.servers = sortServers(group.servers, now);
+    for (const server of group.servers) {
+      const issues = issuesOf(server, now);
+      if (issues.length > 0) group.needsAttention = true;
+      const primary = primaryIssue(issues);
+      if (primary !== null) group.maxRank = Math.max(group.maxRank, RANK[primary]);
+    }
+  }
+
+  groups.sort((a, b) => {
+    if (a.needsAttention !== b.needsAttention) return a.needsAttention ? -1 : 1;
+    if (a.maxRank !== b.maxRank) return b.maxRank - a.maxRank;
+    if (a.title !== b.title) return a.title < b.title ? -1 : 1;
+    const aId = a.accountId ?? "";
+    const bId = b.accountId ?? "";
+    if (aId !== bId) return aId < bId ? -1 : 1;
+    if (a.env !== b.env) return a.env === "prod" ? -1 : 1;
+    if (a.key !== b.key) return a.key < b.key ? -1 : 1;
+    return 0;
+  });
+  return groups;
 }
 
 export interface Counts {
@@ -239,6 +315,11 @@ thead th{height:36px;padding:0 14px;text-align:left;font-size:12px;line-height:1
 tbody td{height:44px;padding:12px 14px;border-bottom:1px solid var(--border);vertical-align:middle;white-space:nowrap}
 tbody tr:last-child td{border-bottom:0}
 tbody tr.is-failed td{background:var(--surface-danger)}
+tbody tr.group-row td{height:36px;padding:8px 14px;background:var(--surface-sunken);border-bottom:1px solid var(--border)}
+.group-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.group-who{display:flex;align-items:baseline;gap:10px;min-width:0}
+.group-title{color:var(--text-1);font-size:13px;line-height:20px;font-weight:500}
+.group-count{color:var(--text-2);font-size:12px;line-height:16px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .name{color:var(--text-1);font-weight:500}
 .mono{font-family:var(--font-mono);font-size:12px;line-height:18px}
 .id{color:var(--text-3)}
@@ -357,6 +438,17 @@ function rowHtml(server: LabelledServer, now: number): string {
 </tr>`;
 }
 
+function groupHtml(group: AccountGroup, now: number): string {
+  const account =
+    group.accountId !== null
+      ? `<span class="mono id">${escapeHtml(group.accountId)}</span>`
+      : `<span class="mono missing">—</span>`;
+  const head = `<tr class="group-row"><td colspan="9"><div class="group-head"><div class="group-who"><span class="group-title">${escapeHtml(
+    group.title,
+  )}</span>${account}</div><span class="group-count num">${group.servers.length} 台</span></div></td></tr>`;
+  return [head, ...group.servers.map((server) => rowHtml(server, now))].join("\n");
+}
+
 export interface PageOptions {
   email: string;
   servers: LabelledServer[];
@@ -370,9 +462,9 @@ export interface PageOptions {
 
 export function renderPage(options: PageOptions): string {
   const counts = countIssues(options.servers, options.now);
-  const rows = sortServers(options.servers, options.now);
-  const body = rows.length
-    ? rows.map((server) => rowHtml(server, options.now)).join("\n")
+  const groups = groupServersByAccount(options.servers, options.now);
+  const body = groups.length
+    ? groups.map((group) => groupHtml(group, options.now)).join("\n")
     : `<tr><td colspan="9" class="note">没有未销毁的节点。</td></tr>`;
   const notes = options.notes.length
     ? `<p class="note">${options.notes.map((note) => escapeHtml(note)).join(" ")}</p>`

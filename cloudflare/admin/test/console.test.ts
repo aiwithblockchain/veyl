@@ -69,7 +69,8 @@ interface AuditRow {
 
 /** 只实现这个 worker 会发的那三条语句；遇到别的语句直接抛，避免测试悄悄走错分支。 */
 class FakeDb {
-  servers: Array<ServerRow & { account_id: string; destroyed_at: number | null }> = [];
+  servers: Array<ServerRow & { account_id: string | null; destroyed_at: number | null }> = [];
+  accounts: Array<{ id: string; email: string | null; kind: string }> = [];
   audit: AuditRow[] = [];
 
   prepare(sql: string) {
@@ -82,8 +83,22 @@ class FakeDb {
         return statement;
       },
       async all() {
-        if (norm.startsWith("select id, name, state")) {
-          return { results: db.servers.filter((row) => row.destroyed_at === null) };
+        if (
+          norm.startsWith("select s.id, s.name, s.state") &&
+          norm.includes("left join accounts a on a.id = s.account_id")
+        ) {
+          return {
+            results: db.servers
+              .filter((row) => row.destroyed_at === null)
+              .map((row) => {
+                const account = db.accounts.find((entry) => entry.id === row.account_id);
+                return {
+                  ...row,
+                  account_email: account ? account.email : null,
+                  account_kind: account ? account.kind : null,
+                };
+              }),
+          };
         }
         throw new Error(`unexpected all(): ${norm}`);
       },
@@ -139,6 +154,9 @@ function server(overrides: Partial<ServerRow> = {}): ServerRow {
     provider_gone_at: null,
     failure_code: null,
     failure_stage: null,
+    account_id: "acct_1",
+    account_email: null,
+    account_kind: null,
     ...overrides,
   };
 }
@@ -410,6 +428,134 @@ describe("第一屏", () => {
     expect(body).toContain("无版本 1");
     // 失败行是唯一整行变色的地方。
     expect(body).toContain('class="is-failed"');
+  });
+});
+
+describe("服务器表按账号分组", () => {
+  it("同一账号多台聚合成一组，组内沿用排序，组头显示邮箱/账号 ID/台数", async () => {
+    const db = new FakeDb();
+    db.accounts.push({ id: "acct_1", email: "buyer@example.com", kind: "email" });
+    db.servers.push(
+      { ...server({ id: "srv_b", name: "B-two" }), destroyed_at: null },
+      { ...server({ id: "srv_a", name: "A-one" }), destroyed_at: null },
+    );
+
+    const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
+    const body = await res.text();
+
+    expect(body.match(/class="group-row"/g)).toHaveLength(1);
+    expect(body).toContain('<span class="group-title">buyer@example.com</span>');
+    expect(body).toContain('<span class="mono id">acct_1</span>');
+    expect(body).toContain('<span class="group-count num">2 台</span>');
+    expect(body.indexOf("A-one")).toBeLessThan(body.indexOf("B-two"));
+  });
+
+  it("不同账号分开成组，正常组按邮箱稳定排序", async () => {
+    const db = new FakeDb();
+    db.accounts.push(
+      { id: "acct_b", email: "b@example.com", kind: "email" },
+      { id: "acct_a", email: "a@example.com", kind: "email" },
+    );
+    db.servers.push(
+      { ...server({ id: "srv_b", name: "B", account_id: "acct_b" }), destroyed_at: null },
+      { ...server({ id: "srv_a", name: "A", account_id: "acct_a" }), destroyed_at: null },
+    );
+
+    const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
+    const body = await res.text();
+
+    expect(body.match(/class="group-row"/g)).toHaveLength(2);
+    expect(body.match(/<span class="group-count num">1 台<\/span>/g)).toHaveLength(2);
+    expect(body.indexOf("a@example.com")).toBeLessThan(body.indexOf("b@example.com"));
+  });
+
+  it("prod 与 dev 不混组：同一账号各自成组", async () => {
+    const prod = new FakeDb();
+    const dev = new FakeDb();
+    prod.accounts.push({ id: "acct_1", email: "same@example.com", kind: "email" });
+    dev.accounts.push({ id: "acct_1", email: "same@example.com", kind: "email" });
+    prod.servers.push({ ...server({ id: "srv_p", name: "P-one" }), destroyed_at: null });
+    dev.servers.push({ ...server({ id: "srv_d", name: "D-one" }), destroyed_at: null });
+
+    const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(prod, dev));
+    const body = await res.text();
+
+    expect(body.match(/class="group-row"/g)).toHaveLength(2);
+    expect(body.match(/same@example\.com/g)).toHaveLength(2);
+    expect(body.match(/<span class="group-count num">1 台<\/span>/g)).toHaveLength(2);
+    expect(body.indexOf("P-one")).toBeLessThan(body.indexOf("D-one"));
+  });
+
+  it("问题组优先：有需要处理节点的组排在健康组前，组间按最高严重度降序", async () => {
+    const db = new FakeDb();
+    db.accounts.push(
+      { id: "acct_ok", email: "aaa@example.com", kind: "email" },
+      { id: "acct_bad", email: "zzz@example.com", kind: "email" },
+      { id: "acct_cert", email: "mmm@example.com", kind: "email" },
+    );
+    const far = Math.floor((Date.now() + 100 * DAY) / 1000);
+    const soon = Math.floor((Date.now() + 3 * DAY) / 1000);
+    db.servers.push(
+      { ...server({ id: "srv_ok", name: "A-ok", account_id: "acct_ok", cert_not_after: far }), destroyed_at: null },
+      { ...server({ id: "srv_cert", name: "B-cert", account_id: "acct_cert", cert_not_after: soon }), destroyed_at: null },
+      { ...server({ id: "srv_bad", name: "C-bad", account_id: "acct_bad", state: "error", cert_not_after: far }), destroyed_at: null },
+    );
+
+    const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
+    const body = await res.text();
+
+    expect(body.indexOf("zzz@example.com")).toBeLessThan(body.indexOf("mmm@example.com"));
+    expect(body.indexOf("mmm@example.com")).toBeLessThan(body.indexOf("aaa@example.com"));
+  });
+
+  it("无邮箱按 kind 回退：device 显示设备账户，账号行缺失显示未知账户并保留账号 ID", async () => {
+    const db = new FakeDb();
+    db.accounts.push({ id: "acct_dev", email: null, kind: "device" });
+    db.servers.push(
+      { ...server({ id: "srv_dev", name: "A-dev", account_id: "acct_dev" }), destroyed_at: null },
+      { ...server({ id: "srv_ghost", name: "B-ghost", account_id: "acct_ghost" }), destroyed_at: null },
+      { ...server({ id: "srv_none", name: "C-none", account_id: null }), destroyed_at: null },
+    );
+
+    const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
+    const body = await res.text();
+
+    expect(body.match(/class="group-row"/g)).toHaveLength(3);
+    expect(body).toContain('<span class="group-title">设备账户</span>');
+    expect(body).toContain('<span class="mono id">acct_dev</span>');
+    expect(body).toContain('<span class="group-title">未知账户</span>');
+    expect(body).toContain('<span class="mono id">acct_ghost</span>');
+    expect(body).toContain('<span class="mono missing">—</span>');
+  });
+
+  it("账号邮箱与账号 ID 都做 HTML 转义", async () => {
+    const db = new FakeDb();
+    db.accounts.push({ id: "acct_<b>", email: "<img src=x onerror=1>@example.com", kind: "email" });
+    db.servers.push({ ...server({ id: "srv_x", name: "X", account_id: "acct_<b>" }), destroyed_at: null });
+
+    const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
+    const body = await res.text();
+
+    expect(body).toContain("&lt;img src=x onerror=1&gt;@example.com");
+    expect(body).not.toContain("<img src=x onerror=1>");
+    expect(body).toContain("acct_&lt;b&gt;");
+    expect(body).not.toContain("acct_<b>");
+  });
+
+  it("分组后表结构与健康按钮 data 属性保持不变", async () => {
+    const db = new FakeDb();
+    db.accounts.push({ id: "acct_1", email: "buyer@example.com", kind: "email" });
+    db.servers.push({ ...server({ id: "srv_health", name: "H" }), destroyed_at: null });
+
+    const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
+    const body = await res.text();
+
+    expect(body).toContain('<table id="servers">');
+    expect(body.match(/<th>/g)).toHaveLength(9);
+    expect(body).toContain(
+      'data-health data-env="prod" data-server="srv_health" data-url="https://203.0.113.7:32100/mcp"',
+    );
+    expect(body).toContain("查看健康");
   });
 });
 
