@@ -60,6 +60,16 @@ function isBase64Url(value: unknown, min = 20, max = 128): value is string {
   return typeof value === "string" && value.length >= min && value.length <= max && /^[A-Za-z0-9_-]+$/.test(value);
 }
 
+function normalisePlatform(value: unknown): "windows" | "macos" | null {
+  return value === "windows" || value === "macos" ? value : null;
+}
+
+function normaliseAppVersion(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const version = value.trim();
+  return version ? version : null;
+}
+
 export async function bumpRateLimit(db: D1Database, key: string, limit: number, windowMs: number): Promise<boolean> {
   const now = Date.now();
   const changed = (result: unknown) =>
@@ -272,7 +282,7 @@ async function revokeFamily(env: AuthEnv, deviceId: string): Promise<Response> {
 }
 
 async function refresh(request: Request, env: AuthEnv): Promise<Response> {
-  let body: { refresh_token?: unknown };
+  let body: { refresh_token?: unknown; platform?: unknown; app_version?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -281,6 +291,8 @@ async function refresh(request: Request, env: AuthEnv): Promise<Response> {
   if (typeof body.refresh_token !== "string" || body.refresh_token.length === 0) {
     return apiError("PRECONDITION_FAILED", "refresh_token 缺失");
   }
+  const requestedPlatform = normalisePlatform(body.platform);
+  const requestedAppVersion = normaliseAppVersion(body.app_version);
 
   const hash = await sha256B64u(body.refresh_token);
   const row = await env.DB.prepare("SELECT * FROM refresh_tokens WHERE hash = ?")
@@ -325,6 +337,28 @@ async function refresh(request: Request, env: AuthEnv): Promise<Response> {
       .first<RefreshRow>();
     const redeemed = current ? await redeemWithinGrace(env, current, device) : null;
     return redeemed ?? revokeFamily(env, row.device_id);
+  }
+
+  const nextAppVersion =
+    requestedAppVersion !== null && requestedAppVersion !== device.app_version
+      ? requestedAppVersion
+      : null;
+  const nextPlatform =
+    requestedPlatform !== null && requestedPlatform !== device.platform ? requestedPlatform : null;
+  if (nextAppVersion !== null || nextPlatform !== null) {
+    const updates = ["last_seen_at = ?"];
+    const values: unknown[] = [usedAt];
+    if (nextAppVersion !== null) {
+      updates.push("app_version = ?");
+      values.push(nextAppVersion);
+    }
+    if (nextPlatform !== null) {
+      updates.push("platform = ?");
+      values.push(nextPlatform);
+    }
+    await env.DB.prepare(`UPDATE devices SET ${updates.join(", ")} WHERE id = ?`)
+      .bind(...values, device.id)
+      .run();
   }
 
   try {

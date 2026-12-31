@@ -252,10 +252,19 @@ export class FakeD1 {
       return this.tables.devices.find((d) => d.id === a[0]) ?? null;
     }
     if (sql.startsWith("update devices set last_seen_at")) {
-      const device = this.tables.devices.find((d) => d.id === a[2]);
+      const device = this.tables.devices.find((d) => d.id === a[a.length - 1]);
       if (device) {
-        device.last_seen_at = a[0];
-        device.app_version = a[1];
+        if (sql.includes("app_version = coalesce(?, app_version)")) {
+          device.last_seen_at = a[0];
+          if (a[1] != null) device.app_version = a[1];
+          if (a[2] != null) device.platform = a[2];
+        } else {
+          const setClause = sql.slice("update devices set ".length, sql.indexOf(" where "));
+          const columns = setClause.split(",").map((part) => part.trim().split("=")[0].trim());
+          columns.forEach((column, index) => {
+            device[column] = a[index];
+          });
+        }
       }
       return null;
     }

@@ -281,6 +281,14 @@ fn email_verify_body(email: &str, code: &str, device: &StoredDevice) -> serde_js
     })
 }
 
+fn refresh_body(refresh_token: &str) -> serde_json::Value {
+    json!({
+        "refresh_token": refresh_token,
+        "platform": std::env::consts::OS,
+        "app_version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
 fn endpoint(base_url: &str, path: &str) -> String {
     format!("{}{}", base_url.trim_end_matches('/'), path)
 }
@@ -356,7 +364,7 @@ async fn refresh(
     refresh_token: &str,
 ) -> Result<TokenSet, CpError> {
     let path = "/v1/auth/refresh";
-    let body = json!({ "refresh_token": refresh_token });
+    let body = refresh_body(refresh_token);
     let (status, text) = send_json(http, &endpoint(base_url, path), path, &body).await?;
     if !(200..=299).contains(&status) {
         let error = error::from_response(status, &text);
@@ -1240,6 +1248,18 @@ mod tests {
         assert_eq!(body["secret_hash"], secret_hash("super-secret"));
         assert_eq!(body["platform"], std::env::consts::OS);
         assert_eq!(body["app_version"], env!("CARGO_PKG_VERSION"));
+        assert!(body.get("device_secret").is_none());
+        assert!(body.get("secret").is_none());
+    }
+
+    #[test]
+    fn the_refresh_body_sends_platform_and_version() {
+        let body = refresh_body("refresh-1");
+        assert_eq!(body["refresh_token"], "refresh-1");
+        assert_eq!(body["platform"], std::env::consts::OS);
+        assert_eq!(body["app_version"], env!("CARGO_PKG_VERSION"));
+        let object = body.as_object().expect("请求体必须是对象");
+        assert_eq!(object.len(), 3, "只发 refresh_token / platform / app_version");
         assert!(body.get("device_secret").is_none());
         assert!(body.get("secret").is_none());
     }

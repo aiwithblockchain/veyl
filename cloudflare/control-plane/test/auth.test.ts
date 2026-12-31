@@ -25,6 +25,13 @@ function registerRequest(body: unknown): Request {
   });
 }
 
+function refreshRequest(token: string, extra: Record<string, unknown> = {}): Request {
+  return new Request("https://example.com/v1/auth/refresh", {
+    method: "POST",
+    body: JSON.stringify({ refresh_token: token, ...extra }),
+  });
+}
+
 async function registerBody() {
   const secret = "device-secret-plain"; // secret-scan:allow 测试夹具
   return {
@@ -115,6 +122,107 @@ describe("device auth", () => {
     expect(db.rows("refresh_tokens").every((row) => row.revoked_at === null)).toBe(true);
     const continued = await refresh(redeemed.refresh_token);
     expect(continued?.status).toBe(200);
+  });
+
+  it("refresh 带新 app_version 与 platform：更新 devices 行", async () => {
+    const db = new FakeD1();
+    const env = envWith(db, await signingJwk());
+    const first = (await (await handleAuth(registerRequest(await registerBody()), env))!.json()) as {
+      refresh_token: string;
+    };
+    const device = db.rows("devices")[0];
+    device.last_seen_at = 1000;
+
+    const before = Date.now();
+    const res = await handleAuth(
+      refreshRequest(first.refresh_token, { platform: "windows", app_version: "1.2.3" }),
+      env,
+    );
+    expect(res?.status).toBe(200);
+    expect(device.platform).toBe("windows");
+    expect(device.app_version).toBe("1.2.3");
+    expect(Number(device.last_seen_at)).toBeGreaterThan(1000);
+    expect(Number(device.last_seen_at)).toBeGreaterThanOrEqual(before);
+  });
+
+  it("refresh 只更新请求中变化且合法的字段，保留其他字段", async () => {
+    const db = new FakeD1();
+    const env = envWith(db, await signingJwk());
+    const first = (await (await handleAuth(registerRequest(await registerBody()), env))!.json()) as {
+      refresh_token: string;
+    };
+    const device = db.rows("devices")[0];
+    device.last_seen_at = 1000;
+
+    const appOnly = await handleAuth(
+      refreshRequest(first.refresh_token, { app_version: " 1.5.0 " }),
+      env,
+    );
+    expect(appOnly?.status).toBe(200);
+    expect(device.app_version).toBe("1.5.0");
+    expect(device.platform).toBe("macos");
+    expect(Number(device.last_seen_at)).toBeGreaterThan(1000);
+    const next = (await appOnly!.json()) as { refresh_token: string };
+
+    device.last_seen_at = 1000;
+    const platformOnly = await handleAuth(
+      refreshRequest(next.refresh_token, { platform: "windows", app_version: "   " }),
+      env,
+    );
+    expect(platformOnly?.status).toBe(200);
+    expect(device.platform).toBe("windows");
+    expect(device.app_version).toBe("1.5.0");
+    expect(Number(device.last_seen_at)).toBeGreaterThan(1000);
+  });
+
+  it("refresh 不带、非法或同值：保留原值且不写库", async () => {
+    const db = new FakeD1();
+    const env = envWith(db, await signingJwk());
+    const first = (await (await handleAuth(registerRequest(await registerBody()), env))!.json()) as {
+      refresh_token: string;
+    };
+    const device = db.rows("devices")[0];
+    device.last_seen_at = 1000;
+    let token = first.refresh_token;
+
+    for (const extra of [
+      {},
+      { platform: "linux", app_version: "   " },
+      { platform: "macos", app_version: 123 },
+      { platform: "macos", app_version: "0.9.0" },
+    ]) {
+      const res = await handleAuth(refreshRequest(token, extra), env);
+      expect(res?.status).toBe(200);
+      token = ((await res!.json()) as { refresh_token: string }).refresh_token;
+      expect(device.platform).toBe("macos");
+      expect(device.app_version).toBe("0.9.0");
+      expect(Number(device.last_seen_at)).toBe(1000);
+    }
+  });
+
+  it("宽限赎回不更新设备版本/平台", async () => {
+    const db = new FakeD1();
+    const env = envWith(db, await signingJwk());
+    const first = (await (await handleAuth(registerRequest(await registerBody()), env))!.json()) as {
+      refresh_token: string;
+    };
+    const device = db.rows("devices")[0];
+
+    const rotated = await handleAuth(
+      refreshRequest(first.refresh_token, { platform: "windows", app_version: "1.2.3" }),
+      env,
+    );
+    expect(rotated?.status).toBe(200);
+    expect(device.platform).toBe("windows");
+    expect(device.app_version).toBe("1.2.3");
+
+    const grace = await handleAuth(
+      refreshRequest(first.refresh_token, { platform: "macos", app_version: "9.9.9" }),
+      env,
+    );
+    expect(grace?.status).toBe(200);
+    expect(device.platform).toBe("windows");
+    expect(device.app_version).toBe("1.2.3");
   });
 
   it("超出宽限再出现旧令牌：整族作废", async () => {
