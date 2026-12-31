@@ -2,7 +2,7 @@
 
 > 日期：2026-12-31
 > 范围：`cloudflare/admin`（`veyl-admin.ribencong.workers.dev`，Cloudflare Access 保护，Worker 服务端直出 HTML + 内嵌 `client.ts` 浏览器脚本）
-> 状态：已实现并同步（批次 A/B 已完成实现；健康手风琴、工具条筛选等第二批改动已实现、待评审/部署；Cora 只读调研已并入；本文档已按当前实现修订偏差）
+> 状态：v1 已实现并同步（批次 A/B/C 已落地；见 §0–§7）。**2026-12-31 追加 v2 信息架构与视觉重设计（§8）：仅设计稿，未改 `cloudflare/admin/src` 与测试。** 用户真实页面反馈「非常混乱、非常不专业」后，v2 在保留 v1 功能与安全约束的前提下重做左侧导航、信息架构与视觉层级；静态原型见 `docs/design/admin-dashboard-v2-prototype.html`（自包含、无外部资源，仅演示）。
 > 相关现有文档/文件：`cloudflare/admin/src/render.ts`、`client.ts`、`index.ts`、`cloud.ts`、`ticket.ts`、`cloudflare/admin/ui-tokens.md`、`wrangler.jsonc`，以及控制面结构 `cloudflare/control-plane/migrations/0001_schema.sql`、`0007_at_ready_settlement.sql`、`cloudflare/control-plane/src/index.ts` 中的目录与地区定义。
 >
 > **Cora 只读调研补充（2026-12-31）**：账号侧 `accounts.id/kind(email|device)/email/status(active|disabled)/merged_into/balance_cents(整数 USD 分)/created_at` 可只读拿到；当前页面只查询有未销毁服务器的账号，零节点账号目前约 6 个，本稿推荐**保留有节点账号为主列表，无节点账号放默认收起的折叠区/开关**，不混入主列表。节点侧可补 `servers.plan`（当前三档 `s-1vcpu-512mb-10gb` / `s-1vcpu-1gb` / `s-1vcpu-2gb`，可读档位为 `1 核 · 512 MB` / `1 核 · 1 GB` / `1 核 · 2 GB`，admin 无共享常量需小映射表）、`region`（`nyc1`/`sgp1` 等 slug 或中文名映射）、`created_at`、`daily_price_cents`（美分/天，真源，不猜价）、`node_port`（用户节点端口）与 `control_port`（agent 健康端口，通常 32100，**勿混用**）、`provider_id`、`ip`/`ipv6`；`name` 是用户可改的展示名，没有 hostname 列（DO droplet 名可由 sid 推导）。控制面无需改动。
@@ -650,7 +650,478 @@ wrangler deploy --dry-run
 
 ---
 
-## 附录 A：关键 DOM 语义草图
+## 8. v2/v3 信息架构与视觉重设计（2026-12-31，仅设计稿，未实现）
+
+> 状态：**设计稿（v3，2026-12-31 用户反馈后修订）**。v3 在 v2 壳层基础上把账号区收敛为「单一面板 + 默认折叠摘要行 + 搜索/排序/分页」，并加入折叠详情；本节只改设计文档与静态原型，不改 `cloudflare/admin/src`、`ui-tokens.md` 或测试；实现按 §8.11 拆批推进，B2 实现仍暂停等待用户确认原型。
+> 静态原型：`docs/design/admin-dashboard-v2-prototype.html`（自包含 HTML + 内联 CSS/JS，无外部字体/CDN/图标/图片，仅用于看布局与交互，不是生产实现）。
+> 历史关系：§0–§7 保留为 v1 的设计与实现记录；与 v2 冲突处以 §8 为准，冲突项在 §8.3.5 列明。
+
+### 8.1 背景、问题诊断与 v2 原则
+
+**用户反馈**：上线后的真实页面「非常混乱、非常不专业」。对照 v1 实现，根因不是颜色，而是缺少控制台骨架与层级：
+
+1. **没有导航层**：顶栏只有标题 + 登录邮箱，下面依次堆叠问题横幅、工具条、账号卡、折叠区、notes，全是同一层级的横向条带；「已充值 / 未充值」「云上对账」没有入口，只能靠工具条筛环境。
+2. **状态不进 URL**：筛选（环境、仅看待处理）只存在内存，刷新即丢，无法把「prod 的待处理账号」发给同事。
+3. **无节点账号被藏起来**：`<details>` 默认收起，只有邮箱/ID/余额，没有「最后一次 App 活动」和「设备信息」，无法判断是流失、卸载还是换机。
+4. **视觉层级扁平**：页面标题 18px、账号标题 15px、正文 14px、表格 13px、元信息 12px，字号差只有 1–3px；余额 20px 是唯一强对比。三条横栏 + 卡片头 + 表头各自用弱底色，缺少「标题—数字—正文—元信息」的清晰台阶。
+5. **密度与间距不统一**：账号头 18/24、单元格 10/12、卡间距 16、按钮 30/44 混用字面量；卡片圆角 10、内层 6、chip 4，缺少统一几何 token。
+6. **云上对账挤在问题横幅里**：把「全局告警」和「运维动作」混在一条横栏，横幅在 1280 下右侧控件很挤，也没有独立 URL 可分享。
+7. **v3 补充：重复卡片与重复表头制造噪声**：每个账号一张卡 + 每卡重复 8 列表头，账号少时看似整齐，账号多或展开无节点账号时页面变成卡片墙；节点/设备信息在默认浏览时并不需要全部展开。v3 改为**单一面板 + 默认折叠摘要行**，只在展开时显示紧凑节点/设备列表。
+8. **v3 补充：账号规模增长后缺少搜索与分页**：1000 个账号时全量输出卡片、无搜索/排序/分页不可用；v3 把 `q`/`sort`/`page` 纳入 URL 契约，SSR 只渲染当前页，默认按待处理优先统一排序。
+
+**v2 原则**
+
+- **控制台骨架**：左侧持久导航（≥1280）+ 右侧单一内容列；窄屏导航收进抽屉。导航、页面头、全局横幅、内容区各司其职。
+- **一个视图一个标题一个 URL**：`view`（已充值账号 / 未充值账号 / 云上对账）+ `env` + `attention` 全进查询参数；SSR 首屏即按 URL 渲染，无 JS 也能用。
+- **账号是一等公民**：有节点账号与无节点账号都按「账号卡」展示；无节点账号补「最后 App 活动 + 设备信息」，不再是隐藏折叠区。
+- **层级靠排版与间距，不靠装饰**：无阴影、无渐变、无图表、无毛玻璃、无外部字体；颜色只表达语义；用 22/16/14/13/12 的字号台阶与 4px 网格建立秩序。
+- **保留全部既有能力与安全边界**：Cloudflare Access、问题横幅、云上对账、签只读票、健康手风琴、环境筛选、仅看待处理、复制账号 ID、金额/档位/地区、prod/dev 隔离、HTML 转义、CSP、`client.toString()` 自包含、票只在内存。
+
+### 8.2 `ui-ux-pro-max` 实际查询结果与采用/不采用原因
+
+本轮实际执行的查询（脚本 `/Users/wesley/.claude/skills/ui-ux-pro-max/scripts/search.py`）：
+
+| # | 命令 | 主要返回 |
+|---|---|---|
+| 1 | `--design-system "ops admin console account management sidebar navigation data dense professional"` | Pattern: **Real-Time / Operations Landing**；Style: **Dark Mode (OLED)**；Colors: 深色 `#0F172A` + 绿/红；Typography: **Inter / Inter**；Effects: minimal glow；Avoid: Slow dashboards + decorative charts + hidden error states |
+| 2 | `--domain ux "sidebar navigation active state deep linking"` | **Active State**、**Deep Linking**、**Sticky Navigation** |
+| 3 | `--domain ux "heading hierarchy sticky navigation touch spacing text reflow hover states"` | **Text Reflow and Spacing**（Critical）、**Heading Hierarchy**、**Touch Spacing** |
+| 4 | `--domain ux "hover states active state focus keyboard navigation aria sidebar menu"`（10 条） | **Active State(s)**、**Focus States**、**Keyboard Navigation**、**Hover States**、**Compact Control Semantics**（Critical）、**Focus Not Obscured (Minimum/Enhanced)**、**Deep Linking**、**Skip Links** |
+| 5 | `--domain ux "empty state loading error skeleton responsive table overflow mobile"`（10 条） | **Table Handling**、**Mobile First**、**Viewport Meta**、**Touch Friendly**、**Error Messages**（role=alert）、**Overflow Hidden**、**Empty States**、**Error Placement**、**Loading Indicators**（aria-busy）、**Lazy Loading** |
+| 6 | `--domain ux "accordion disclosure aria-expanded collapse expand focus"` | **ARIA Labels**、**Focus Appearance**（2px/3:1）、**Focus States**、**Focus Not Obscured**、**Keyboard Navigation** |
+| 7 | `--domain ux "responsive sidebar drawer navigation mobile breakpoint"` | **Breakpoint Testing**（320/375/414/768/1024/1440）、**Mobile First**、**Viewport Meta**、**Table Handling**、**Back Button**（history.pushState）、**Touch Friendly** |
+| 8 | `--domain ux "color contrast reduced motion status message live region"` | **Reduced Motion**、**Color Contrast**（≥4.5:1）、**Contextual Live Badge Updates**（role=status + aria-atomic）、**Color Only**、**Contrast Readability**、**Excessive Motion** |
+| 9 | `--domain style "data dense dashboard admin table sidebar layout hierarchy"` | **data-dense-dashboard**：`--sidebar-width:240px`、`--card-padding:12px`、`--table-row-height:36px`、gap 8px、font 12–14px、sticky headers、filter sidebar |
+| 10 | `--domain product "admin operations dashboard monitoring console"` | **Status Page / Incident Management**：Data-Dense Dashboard + Real-Time Monitoring；状态绿 + 事件红 + 维护琥珀；**Analytics Dashboard** 等返回 KPI/热力图/渐变，不采用 |
+| 11 | `--domain typography "dashboard data table admin console interface"` | **Dashboard Data**（Fira Code + Fira Sans）、**Minimal Swiss**（Inter 单字族）、**Enterprise SaaS**（Plus Jakarta Sans） |
+| 12 | `--domain ux "search input debounce clear button"` / `"search"` / `"no results suggestions"` | **Input Labels**（可见 label，不能只靠 placeholder）、**No Results**（空态给建议/下一步动作，不只显示 0）、**Autocomplete**（输入即反馈，不要必须按 Enter）、**Back Button**（history.pushState） |
+| 13 | `--domain ux "pagination page size result count"` / `"pagination accessibility current page"` / `"contextual live badge updates"` | **Contextual Live Badge Updates**（单一 `role=status` + `aria-atomic` 完整短句）、**Active State**（当前页/当前视图明确）、**Deep Linking**（URL 反映状态） |
+| 14 | `--domain ux "sort dropdown table"` / `"table handling responsive card"` / `"keyboard navigation focus order"` / `"focus states keyboard disclosure"` | **Table Handling**（宽表改卡片/行，不横向滚动）、**Keyboard Navigation**、**Focus States**、**Focus Not Obscured** |
+| 15 | `--domain ux "accordion disclosure aria-expanded single open"` / `"progressive disclosure"` / `"empty states"` / `"aria-expanded collapse expand"` | **ARIA Labels**、**Keyboard Navigation**、**Empty States**（有动作）、**Compact Label Semantics**（静态/交互标签语义分清，不把状态做成可点 pill）、**Loading Indicators**（保留布局与 busy 状态） |
+| 16 | `--domain style "data dense dashboard admin list sidebar"` | **data-dense-dashboard**：`--sidebar-width:240px`、`--card-padding:12px`、`--table-row-height:36px`、gap 8px、font 12–14px、filter sidebar、dense but readable；不采用 KPI 卡、多色图表、sticky 表头 |
+
+**逐项取舍（结合现有约束：暖白 token、无外部字体/CDN、CSP 仅 `self` + 32100、无构建链）**
+
+| 技能建议 | 采用/不采用 | 原因与落点 |
+|---|---|---|
+| Real-Time / Operations Landing：数据密集但可扫描、状态色语义、live 数据需说明时间与 stale、reduced-motion 静态快照 | **部分采用** | 采用「数据密集但可扫描」「状态色只表达语义」「不做自动轮询/实时假象；健康/云上状态标注请求中/失败」「reduced-motion 无动画」。不采用 Hero、营销区块、CTA、实时 ticker——这是内部体检页，不是 landing page。落点 §8.4、§8.6、§8.7。 |
+| Dark Mode (OLED)：深色底、高对比、发光效果 | **不采用** | ① 现有 `ui-tokens.md` 是暖白浅色体系，Veyl 客户端默认浅色；② 换暗色要重验每个状态色/焦点色对比度，回归面大且与本次痛点无关；③ 技能里的 `text-shadow` 发光违反无阴影/无装饰约束；④ CSP `default-src 'none'` 下也无须为暗色引入资源。保留浅色暖白，只把侧栏激活项做成墨色实底（`--action-bg`）形成强对比。 |
+| Inter / Inter（Google Fonts CDN） | **采用字族，不采用 CDN** | 沿用现有 `--font-sans: Inter, -apple-system, …` 系统栈；不请求 `fonts.googleapis.com`（CSP 会拦，且管理页不该多外部依赖）。数据/ID/版本/地址继续用系统 `--font-mono`。 |
+| data-dense-dashboard：filter sidebar、紧凑行高、小间距、12–14px 数据字号 | **采用并收敛** | 采用左侧导航 232px（技能给 240px，收窄 8px 以让 1280 宽度下内容列仍有 984px）、表格行 40px（技能 36px，中文 13px 行高 20 + 上下 10px 留可读性）、间距 4/8/12/16/24/32、表格字号 13、元信息 12。**不采用** KPI 卡、多色数据色、图表、sticky 表头（避免遮挡焦点，见 Focus Not Obscured）。 |
+| Status Page / Incident Management：状态绿 + 事件红 + 维护琥珀 | **采用语义** | 沿用现有 `--state-ok/warn/danger` 三组色；问题横幅仍只此一处整条变色；不采用状态页的大面积绿底/时间线图。 |
+| Dashboard Data（Fira Code / Fira Sans）、Plus Jakarta Sans | **不采用字体** | 均为外部字体；Fira 只说明「mono 给数据、sans 给标签」的分工，与现有 sans/mono 双栈一致，不需要换字族。 |
+| UX **Active State** | **采用** | 侧栏当前视图：`aria-current="page"` + `--action-bg` 底白字 + 600 字重；hover 用 `--surface-sunken`；不靠颜色单独区分（同时有填充 + 字重 + aria-current）。 |
+| UX **Deep Linking** + **Back Button** | **采用** | `?view=all|paid|unpaid|cloud&env=all|prod|dev&attention=1`；视图/环境切换 `history.pushState`，仅看待处理用 `replaceState`，监听 `popstate` 还原；SSR 按查询参数直出。健康面板展开**不进 URL**（每次展开签票写审计，不应由深链自动触发）。 |
+| UX **Sticky Navigation** + **Focus Not Obscured** | **采用** | 桌面侧栏 `position: sticky; top: 0; height: 100vh`，内容区不设固定头遮挡；<1280 顶部 app bar sticky 52px，`html { scroll-padding-top: 60px }`；焦点环不被粘性条遮住。 |
+| UX **Heading Hierarchy** | **采用** | h1 页面视图标题 → h2 分区（在管节点账号 / 无在管节点账号 / 云上对账）→ h3 账号标题 → h4 健康面板标题、设备信息标题。不跳级，不拿标题做样式。 |
+| UX **Touch Spacing** + **Touch Friendly** | **采用** | <768 所有可点控件最小 44px 高，相邻触控目标间距 ≥8px（导航项、工具条、按钮、details summary、复制按钮）。 |
+| UX **Text Reflow and Spacing** | **采用** | 长邮箱、账号 ID、节点名、地址、错误原文 `overflow-wrap:anywhere`；不用固定高度裁切文本；行高用无单位/固定行高但高度自适应；320px 宽度与 200% 缩放不丢内容。 |
+| UX **Hover States** + **Active States** | **采用** | 所有可点元素有 hover 背景变化（120ms 仅 `background-color`）与按下态；`cursor: pointer`；不位移、不缩放。 |
+| UX **Focus States** + **Focus Appearance** | **采用** | 全局 `outline: 2px solid var(--focus); outline-offset: 2px`（分段按钮/侧栏项 `-2px`）；焦点色 `#E03A66` 对 `--bg` 4.05:1 ≥3:1，2px 宽度。 |
+| UX **Keyboard Navigation** + **Skip Links** | **采用** | 首个 Tab 是「跳到主要内容」skip link；Tab 顺序与视觉顺序一致；抽屉打开时焦点进入并限制在抽屉内，Esc 关闭还焦点。 |
+| UX **Compact Control Semantics** + **ARIA Labels** | **采用** | 导航用原生 `<a>` + `aria-current`；筛选用原生 `<button aria-pressed>` / `<input type=checkbox>`；复制按钮补 `aria-label`；抽屉按钮 `aria-expanded` + `aria-controls`。 |
+| UX **Contextual Live Badge Updates** | **采用** | 筛选计数、复制反馈、云上状态用 `role="status"` / `aria-live="polite"` + `aria-atomic="true"`，文案是完整短句（「显示 8 / 8 个账号」「已复制账号 ID」），不播裸数字。 |
+| UX **Loading Indicators** + **Error Messages** | **采用** | SSR 首屏无需骨架屏；按钮请求期间禁用并保留布局，云上/健康加载态 `role=status aria-busy=true`，错误 `role=alert`；不闪烁 spinner。 |
+| UX **Empty States** | **采用** | 每个视图与筛选组合都有空态文案 + 下一步动作（清除筛选 / 切到另一视图），不是空白。 |
+| UX **Table Handling** | **采用（卡片化而非横向滚动）** | ≥1024 表格；<1024 同一张表经 CSS 转为卡片行（v1 已实现），并补显式 ARIA table/row/cell 角色；全程不出现横向滚动。 |
+| UX **Color Only** + **Color Contrast** | **采用** | 状态/撤销/告警都有文字，不单靠颜色；沿用 v1 已验证的对比度（正文 ≥4.5:1、焦点 ≥3:1）。 |
+| UX **Reduced Motion** + **Excessive Motion** | **采用** | 仅 120ms 背景色过渡；`prefers-reduced-motion: reduce` 全部关闭；无入场/位移动画。 |
+| UX **Mobile First** + **Breakpoint Testing** | **采用（以现有断点收敛）** | 验收宽度 320/375/768/1024/1280/1440；实现仍以 `max-width` 断点覆盖现有 CSS 结构（避免整仓重写），设计按 4 档描述。 |
+| 技能通用建议「用 SVG 图标库（Heroicons/Lucide）」「cursor-pointer」「150–300ms 过渡」 | **不采用** | 无外部依赖/图标库/内联 SVG 约束；过渡统一 120ms 背景色；不引入任何图标文件。 |
+| UX **Input Labels** + **No Results** + **Autocomplete**（v3 搜索） | **采用** | 搜索框有可见 label（不只 placeholder），`maxlength=100`，`aria-label` 完整；250ms debounce 后更新结果，Enter 立即触发；clear 按钮有文字与 aria-label；无结果空态显示「没有匹配『q』的账号」+ 清除搜索/筛选动作，不只显示 0。落点 §8.3.6、§8.5、§8.7。 |
+| UX **Contextual Live Badge Updates** + **Active State** + **Deep Linking**（v3 搜索/排序/分页） | **采用** | 搜索/筛选结果只用一个 live region（`#filter-count`，`role=status aria-live=polite aria-atomic=true`）播报完整短句；分页摘要静态显示「第 X–Y 个，共 Z 个」；当前页 `aria-current=page`，排序/页码/搜索词全进 URL，前进后退与刷新可还原。 |
+| UX **Table Handling** + **Compact Label Semantics**（v3 折叠列表） | **采用** | 不再渲染每个账号重复的 8 列表头；默认折叠摘要行，展开后节点/设备用紧凑两行列表（非宽表），<1024 自然纵向堆叠，无横向滚动。环境用静态标签而非可点 pill；只有异常/待处理使用彩色文字或状态 chip。 |
+| UX **ARIA Labels** + **Keyboard Navigation** + **Focus States** + **Focus Not Obscured**（v3 折叠） | **采用** | 展开按钮 `aria-expanded` + `aria-controls`，同一时间只展开一个账号；Tab 顺序与视觉顺序一致；焦点环 2px `--focus`；展开后健康面板按钮、收起按钮、details summary 均可键盘操作；不自动把焦点移走，除非用户主动展开/收起。 |
+| data-dense-dashboard（v3 列表密度） | **采用并收敛** | 采用左侧 232px 导航、4px 网格、紧凑摘要行（桌面 60–72px）、搜索/排序/分页工具条；**不采用**多色图表、KPI 卡、每账号重复表头、sticky 表头、装饰性徽章。 |
+
+### 8.3 信息架构、导航与 URL/状态契约（v3）
+
+#### 8.3.1 视图与 URL 契约
+
+| 参数 | 取值 | 默认 | 语义 |
+|---|---|---|---|
+| `view` | `all` / `paid` / `unpaid` / `cloud` | `all` | 当前主视图：全部账号 / 已充值账号 / 未充值账号 / 云上对账；非法值回退 `all` |
+| `env` | `all` / `prod` / `dev` | `all` | 账号视图的环境范围；不影响顶部问题横幅；非法值回退 `all` |
+| `attention` | `1` / 缺省 | 关 | 仅看待处理（只对账号视图生效，无节点账号不参与）；其他值视为关 |
+| `q` | 搜索词（trim 后最长 100 字符） | 空 | 大小写不敏感子串搜索；空串 = 无搜索；匹配规则见 §8.3.6 |
+| `sort` | `attention` / `title` | `attention` | `attention` 待处理优先（默认）；`title` 账号名 A–Z；非法值回退 `attention` |
+| `page` | 正整数（从 1 开始） | `1` | 当前页；非整数/小于 1 回退 `1`；超过总页数时夹到最后一页（无结果时按第 1 页处理）；`page=1` 不出现在规范 URL |
+
+- **规范 URL**：`view=all`、`env=all`、`attention` 关、`q` 空、`sort=attention`、`page=1` 时省略对应参数；示例：`/?view=paid&env=prod&q=alice&sort=title&page=2`、`/?view=unpaid&attention=1`、`/?view=cloud`。
+- **重置规则**：`view`、`env`、`attention`、`q`、`sort` 任一变化都重置 `page=1`；只有翻页改变 `page`。切到 `cloud` 时 URL 只保留 `view=cloud`，清空 `env`/`attention`/`q`/`sort`/`page`；从 `cloud` 回账号视图回到 `view=all`、`env=all`、`attention=off`、`q=""`、`sort=attention`、`page=1`。
+- **无 JS 回退**：侧栏视图是真实 `<a href="?view=…">`；分页是真实 `<a href="?…&page=N">`；工具条是 `<form method="get" action="/">`（隐藏 `view/env/attention`，`q`、`sort` 作为字段，提交按钮仅在无 JS 时可见/可用）；无 JS 整页刷新后 SSR 直出正确页面、选中态、展开态（默认全折叠）与计数。
+- **有 JS 增强**：视图/环境/搜索/排序/分页变化更新 URL（`view/env/sort/page` 用 `pushState`，`attention` 与搜索输入用 `replaceState`），同源 `fetch` 目标 URL（`Accept: text/html`，带 Access cookie）取回当前页 HTML，只替换账号列表面板/页面头/侧栏计数等动态区域；不整页刷新、不丢搜索框焦点；`popstate` 从 `location.search` 重新解析并拉取对应页。云上对账面板的 DOM/状态保留在页面内，切到 `cloud` 只做 `hidden` 切换；切回账号视图再拉取账号页。
+- **SSR 真正分页**：Worker 只输出当前页账号摘要行及其展开内容所需数据（设备只查当前页无节点账号，见 §8.3.7），不再全量渲染所有账号卡；HTML 大小与响应时间不随总账号数线性增长。
+- **保留状态**：账号手风琴展开状态与健康面板都不进 URL；任何搜索/筛选/排序/分页/视图变化都关闭当前展开账号与健康面板并 abort 在途请求；刷新后一律折叠。切换 `view=cloud` 时云上对账已核对结果/孤儿列表保留。
+- **健康面板展开不入 URL**：展开会触发 `POST /ticket` 并写审计，深链自动展开会产生意外请求与审计。
+
+#### 8.3.2 侧栏结构（桌面 ≥1280 持久显示；<1280 抽屉）
+
+```
+┌────────────────────────┐
+│ Veyl 运维               │  ← 品牌区（不是 h1；h1 留给页面视图标题）
+│ 运营控制台              │
+│                        │
+│ 账号                    │  ← 分组标签（12/16 600 --text-2）
+│ █ 全部账号          26  │  ← 当前视图：--action-bg 底、白字 600、aria-current="page"
+│   已充值账号        14  │
+│   未充值账号        12  │
+│                        │
+│ 运维                    │
+│   云上对账              │
+│   （未来：审计日志…）    │  ← 可扩展；设计稿不渲染未实现入口
+│                        │
+│ ────────────────────   │
+│ 已登录 ops@…      退出  │  ← Access 身份 + /cdn-cgi/access/logout
+└────────────────────────┘
+```
+
+- 侧栏宽度 `232px`；背景 `--surface`，右侧 1px `--border`；主内容区背景 `--bg`。桌面 `display:grid; grid-template-columns: 232px minmax(0,1fr)`，侧栏 `position: sticky; top:0; height:100vh; overflow-y:auto`。
+- 导航项高度 36px（触控/抽屉内 44px），左右 padding 12px，圆角 6px，项间距 2px；右侧计数 `font-variant-numeric: tabular-nums`，未激活 `--text-3`，激活白字 82% 不透明度（仍 ≥ 4.5:1）。
+- 分组之间用 12px 间距 + 分组标签（不画分割线，保持安静）；品牌区下留 20px。
+- 底部身份区 `margin-top:auto`：`已登录` 12/16 `--text-2`、邮箱 `--text-1` 500（单行省略 + `title` 完整邮箱）、退出是真实 `<a href="/cdn-cgi/access/logout">`。
+- **数据驱动**：`NAV_GROUPS` 数组渲染，不写死项；新增运维入口 = 加一项 + 页面加对应 `data-view-panel` 区块 + SSR 数据；未实现入口不渲染死链。
+- **侧栏计数**：`全部 = 已充值 + 未充值`（所有 `status='active' AND merged_into IS NULL` 账号，prod+dev，**不受 env/attention/q/sort/page 影响**）；读库失败时 unknown 不伪装成 0（显示 `—` 或明确未知，不并入未充值）。
+
+#### 8.3.3 视图内容、范围与计数口径
+
+| 视图 | 内容 | 侧栏计数 | 顶部问题横幅 |
+|---|---|---|---|
+| `all` 全部账号（默认） | 单一面板内的全部在管账号摘要行（有节点 + 无节点统一列表，默认按待处理优先排序） | 全部账号数（prod+dev） | 始终全量服务器问题计数（不受视图/环境/搜索/排序/分页影响），保留库内台数与「云上对账 →」入口 |
+| `paid` 已充值账号 | 同上，仅已充值账号 | 已充值账号数（prod+dev） | 同上 |
+| `unpaid` 未充值账号 | 同上，仅未充值账号（可能只有无节点账号） | 未充值账号数（prod+dev） | 同上 |
+| `cloud` 云上对账 | 库内台数、`核对云上`、`找差异`、状态、孤儿列表；隐藏工具条与账号列表 | 不显示账号计数 | 同上（保留入口链接） |
+
+- **已充值判定（Cora 2026-12-31 确认口径）**：
+  ```sql
+  EXISTS (SELECT 1 FROM topups t WHERE t.account_id = a.id AND t.status = 'paid')
+  OR EXISTS (
+    SELECT 1 FROM wallet_ledger w
+    WHERE w.account_id = a.id
+      AND w.kind = 'topup'
+      AND w.amount_cents > 0
+      AND w.ref_type IN ('stripe_payment', 'dodo_payment')
+  )
+  ```
+  - 不能看 `balance_cents`；邀请奖励（`kind='topup'` 且 `ref_type='referral'`）不算已充值，归未充值但余额照常显示。
+- **主列表范围**：只列 `status='active' AND merged_into IS NULL` 的账号；disabled/已合并/账号行缺失名下的未销毁 server 不进主列表，但横幅仍按全量 server 计数，notes 区显示一行非敏感提示（「另有 N 台节点属于已禁用、已合并或缺失账号，未在账号列表展示」）。
+- **读库失败**：沿用 notes；读库失败不能把账号误判成未充值、不能显示 `$0.00` 或 0 台假象；侧栏计数标注未知/不计算（或仅显示已成功读取环境），notes 明示失败环境。无节点账号设备查询失败时 `devicesUnknown=true`、`deviceCount=null`、活动/刷新为 `—`，展开显示「设备读取失败」，绝不显示「0 台 / 暂无设备记录」。
+- **数据现状（Cora 2026-12-31 快照）**：prod 无在管节点账号 6 个（已充值 1 / 未充值 5；有设备 5、无设备 1）；dev 无在管节点账号 1 个（已充值 1，有设备 0）。
+- **计数关系**：侧栏计数为全量视图总数；工具条环境分段计数 = 当前 `view + q` 下该环境的账号数（不应用 `env` 与 `attention`）；`#filter-count` 文案「显示 X / Y 个账号」中 `X = view+env+attention+q` 匹配总数（即分页总数 Z），`Y = 当前 view 账号总数`（不受 env/attention/q 影响）；分页摘要「第 X–Y 个，共 Z 个」中 `Z = X`，`X–Y` 为当前页切片；顶部横幅始终为全量 server 快照。
+
+#### 8.3.4 顶部问题横幅（保留并瘦身）
+
+- 位置：主内容列最上方（侧栏右侧），横跨内容宽度；仍是页面唯一允许整条变色的区域（warn / danger / 中性，规则沿用 v1 §8）。
+- 左侧：`待处理 N 台` + 分项计数（`云服务商已删除 / 失败 / 证书 / 失联 / 无版本`，0 项不显示），写数字不写形容词。
+- 右侧：`库内 prod P · dev D`（常驻）+ 真实链接「云上对账 →」（`href="?view=cloud"`，无 JS 也可达）；核对云上/找差异/状态/孤儿列表移入 `cloud` 视图，横幅不再塞交互控件。
+- 云上对账协议不变：`/cloud/count`、`/cloud/diff`、错误文案、`not_configured` 禁用、`truncated` 提示全部保留；只是宿主从横幅移到 `cloud` 视图面板。
+
+#### 8.3.5 v1 → v2 → v3 决策变更
+
+| 主题 | v1 | v2 | v3（当前设计） |
+|---|---|---|---|
+| 账号呈现 | 每个账号一张卡 + 每卡 8 列表头 | 账号卡 + 节点表 + 无节点卡 | **单一面板 + 默认折叠摘要行**；展开后紧凑节点/设备列表，不再重复表头/卡片墙 |
+| 分区 | 无 | 在管节点账号 / 无在管节点账号两段 | 不再拆两段；统一列表默认排序：有节点且待处理（严重度）→ 其他有节点（标题）→ 无节点（最后 App 活动倒序 → 标题） |
+| 排序 | 固定 | 固定 | `sort=attention`（默认）/ `title`（账号名 A–Z）；不提供「最近 App 活动」给有节点账号，避免口径混淆 |
+| 搜索/分页 | 无 | 无 | `q` 搜索（邮箱/账号 ID/节点名/IP/地址/地区）、每页 20、`page` URL、SSR 只输出当前页 |
+| 折叠状态 | 无 | 健康面板单开 | 账号摘要行默认折叠；同一时间只展开一个账号；展开状态与健康面板都不进 URL；任何筛选/搜索/排序/分页变化收起并关闭健康 |
+| 标题层级 | h1 页面 → h2 账号 → h3 健康 | h1 视图 → h2 分区 → h3 账号 → h4 健康 | h1 视图 → h2 列表（可选 sr-only/标题「账号列表」）→ h3 账号标题 → h4 健康/设备信息标题；不跳级 |
+| 视觉噪声 | 多底色卡片 | 减少底色 | 单一面板最多一层边框；行间 hairline；环境 subtle 标签；无 active 绿色 chip；只有异常/待处理使用彩色文字或状态 chip |
+
+#### 8.3.6 搜索、排序、分页契约（v3 新增）
+
+**搜索 `q`**
+- 归一化：`q = trim(q).slice(0, 100)`；比较时 `toLowerCase()`；空串 = 不搜索；不做分词/正则，纯子串匹配。
+- 匹配字段（任一命中）：账号邮箱（无邮箱时设备账户回退标题）、账号 ID、节点名称、节点 ID、节点 IP / IPv6 / 格式化节点服务地址（`ip:node_port` 或 `[ipv6]:node_port`）、节点地区（中文名与原始 slug）。不匹配余额、状态、版本、设备 ID、任何哈希、`platform/app_version`（避免把敏感/无关字段变成搜索面；设备信息仅在展开可见）。
+- 作用范围：对当前 `view + env + attention` 过滤后的账号集合再过滤；搜索变化重置 `page=1`；环境分段计数按 `view + q` 重算。
+- 输入交互：输入后 250ms debounce 更新 URL（`replaceState`）与结果；Enter 立即触发（清除 pending timer）；clear 按钮立即清空并重置 `page=1`；输入框有可见 `<label>`、`aria-label="搜索账号、节点或 IP"`、`maxlength=100`、`autocomplete="off"`；clear 按钮有文字「清除」与 `aria-label="清除搜索"`，空串时隐藏。
+- 结果播报：`#filter-count` 为唯一 live region：`role="status" aria-live="polite" aria-atomic="true"`，完整短句「显示 X / Y 个账号」；不在每个卡片上设 live region。
+
+**排序 `sort`**
+- `attention`（默认，待处理优先）：
+  1. 有节点且待处理账号：最高严重度降序（已删除 > 失败 > 证书 > 失联 > 无版本）→ 标题 → 账号 ID → prod 先于 dev → key；
+  2. 其他有节点账号：标题 → 账号 ID → prod 先于 dev → key；
+  3. 无节点账号：最后 App 活动降序（无活动排后）→ 标题 → 账号 ID → prod 先于 dev → key。
+- `title`（账号名 A–Z）：标题大小写不敏感 A–Z → 原始标题 → 账号 ID → prod 先于 dev → key。
+- 排序必须先作用于**全部匹配账号**，再分页切片；不能只在当前页内排序。排序变化重置 `page=1`，更新 URL（`pushState`）并重新拉取当前页。排序选择器放在工具条，带可见 label「排序」与 `aria-label="排序"`。
+
+**分页 `page`**
+- 每页固定 `PAGE_SIZE = 20`（写进设计/测试；不提供每页条数切换，避免 URL 与测试矩阵膨胀；25 仅作为未来可选项记录，不实现）。
+- 统一账号列表分页：合并有节点/无节点账号为一个过滤+排序后的列表，按 `(page-1)*20 .. page*20` 切片；**页内再按账号类型渲染摘要行顺序**（有节点/无节点不再拆成两个独立分页区）。无节点账号仍按有节点在前、无节点在后的默认排序自然排列；不额外渲染分区标题。
+- 分页条位于列表上方和下方（同一组数据，两处控件同步）：左侧「第 X–Y 个，共 Z 个」（`tabular-nums`；无结果不显示分页条），右侧紧凑控件「首页 / 上一页 / 第 P / T 页 / 下一页 / 末页」；1000 页级规模不渲染页码列表。边界按钮 `disabled`；当前页文本 `aria-current="page"`；翻页使用 `pushState`，不重置搜索/筛选/排序；无 JS 时是真实 `<a href="?…&page=N">`。
+- 非法/超界 `page`：解析失败或 <1 → 1；大于总页数 → 夹到总页数（无结果按 1）；夹取后规范 URL 用 `replaceState` 修正（或 SSR 直接输出夹取后的页）。
+- 无结果空态：不显示分页条；`#filter-empty` 显示「没有匹配『q』的账号。」（有搜索词）或「当前筛选下没有账号。」（无搜索词），提供「清除搜索」/「清除筛选」动作；空态使用 `role="status"` 或可见提示，不只显示 0。
+
+#### 8.3.7 1000 用户规模与数据读取
+
+- **推荐**：Worker 内存过滤/排序/分页，HTML 只输出当前页。理由：账号规模在 1000 量级时，每环境一次读账号行（id/kind/email/status/merged_into/balance_cents）+ 一次读 servers 行（含账号状态/余额/充值标记）仅几千行，Worker 内存按 `q`/`view`/`env`/`attention` 过滤、全局排序后切片成本低；避免为多字段 OR 搜索 + 跨表标题排序写复杂动态 SQL，且保留 prod/dev 隔离与确定性排序。
+- **侧栏计数 SQL 聚合**：每环境一条聚合查询即可得到 `all/paid/unpaid`（例如 `SELECT COUNT(*) AS total, SUM(CASE WHEN ${PAID_SQL} THEN 1 ELSE 0 END) AS paid FROM accounts a WHERE a.status='active' AND a.merged_into IS NULL`）；聚合失败时该环境计数为 unknown（显示 `—`，不并入未充值）。若实现选择 Worker 内存计算计数，也必须基于完整账号集合而非当前页。
+- **当前页设备批量查询**：无节点账号设备/refresh 聚合只对**当前页**无节点账号按 `IN (?,…)` 分块（≤50/块）查询，每环境每页一次，不按账号 N+1，不查历史页账号；当前页无无节点账号时跳过查询。设备查询失败只影响当前页对应账号 `devicesUnknown=true`。
+- **查询次数与响应预期**：2 次 servers/账号读取 + 2 次计数聚合（或复用读取结果）+ ≤2 次 funding + ≤2 次当前页设备聚合 ≈ 6–10 条 D1 查询；当前页 20 条摘要行 HTML 约 60–150 KB（含内联 CSS/JS），Worker CPU 几毫秒，p95 目标 <100ms（不含 Access JWT 验签与网络）。不引入外部搜索服务、构建链或 CSP 变化；若未来账号 >10k 或搜索需要前缀/模糊匹配，再评估 D1 索引/FTS，不在本轮范围。
+
+### 8.4 页面结构与区域划分（v3）
+
+#### 8.4.1 桌面（≥1280，基准 1280 / 1440）
+
+```
+┌──────────────┬────────────────────────────────────────────────────────────────┐
+│ Veyl 运维     │ ┌ 问题横幅 ─────────────────────────────────────────────────┐  │
+│ 运营控制台    │ │ 待处理 3 台 · 失败 2 · 证书 1   库内 prod 12 · dev 3  云上对账 → │  │
+│              │ └───────────────────────────────────────────────────────────┘  │
+│ 账号          │                                                                │
+│ █ 全部账号 26 │ 全部账号                                     ← h1 22/30 600     │
+│   已充值账号14│ 全部在管账号，共 26 个                         ← 13/20 --text-2 │
+│   未充值账号12│ ┌ 工具条（≤2 行）──────────────────────────────────────────┐  │
+│ 运维          │ │ [搜索 邮箱/账号 ID/节点名/IP        ][清除]  排序 [待处理优先▾] │  │
+│   云上对账    │ │ [全部 26][prod 20][dev 6] ☐ 仅看待处理      显示 26 / 26 个账号 │  │
+│              │ └───────────────────────────────────────────────────────────┘  │
+│              │ ┌ 账号列表面板（单一面板，仅一层边框，行间 hairline）───────────┐  │
+│              │ │ 账号                 环境   摘要                余额     操作    │  │
+│              │ │ alice@example.com    prod   2 台节点 · 1 待处理（证书） $12.34 展开节点（2） │
+│              │ │ acct_abc123 [复制]                                                  │  │
+│              │ ├───────────────────────────────────────────────────────────┤  │
+│              │ │ bob@example.com      prod   1 台节点 · 正常      $0.00  展开节点（1） │  │
+│              │ │ ...（每页 20 条摘要行；默认全部折叠）                          │  │
+│              │ └───────────────────────────────────────────────────────────┘  │
+│              │ 第 1–20 个，共 26 个       [首页][上一页] 第 1 / 2 页 [下一页][末页] │
+│ ──────────── │                                                                │
+│ ops@…   退出  │ notes / 读库失败说明（有才显示，role=alert 若为错误）             │
+└──────────────┴────────────────────────────────────────────────────────────────┘
+```
+
+- 主内容列：`max-width: 1120px; margin: 0 auto; padding: 24px 32px 48px`；1280 宽下可用内容宽度 = `1280 - 232 - 64 = 984px`。
+- 页面头不做卡片：h1 + 一行描述 + 工具条直接放在 `--bg` 上；列表是页面唯一大面板。
+- 区块间距：横幅下 20px；页面头下 20px；工具条与列表之间 12px；分页条上下 12px。
+
+#### 8.4.2 展开态（同一页面内，无第二层卡片）
+
+有节点账号展开：
+```
+│ alice@example.com    prod   2 台节点 · 1 待处理（证书） $12.34  收起 │
+│ ├ 节点列表（行间细线，无内嵌卡片边框）                              │
+│ │ 东京 1  [active]  证书 3 天后到期             [查看健康]          │
+│ │ 1 核 · 512 MB · 新加坡 1 (sgp1) · 203.0.113.7:8443 · 0.1.9 · 证书 2027-01-02 · 最后上报 12 分钟前 │
+│ │ （失败行仅该行淡 danger 底；健康面板在节点下方内联展开，h4 标题 + 收起） │
+│ └ 巴黎 1  [active]  ...                                   [查看健康] │
+```
+
+无节点账号展开：
+```
+│ erin@example.com     prod   无在管节点 · 6 台设备 · 最后 App 活动 3 天前 $0.00 收起 │
+│ ├ 活动摘要：最后 App 活动 3 天前（2026-12-28 14:05 UTC） · 设备数 6 台 · 最近刷新 3 天前（…）│
+│ ├ 设备列表（两行紧凑列表，非 6 列表格）                                  │
+│ │ macOS  2.1.0  未撤销                                                │
+│ │ 创建 2026-09-18 · 最后活动 3 天前 · 最近刷新 3 天前                  │
+│ │ Windows 2.1.0 未撤销                                                 │
+│ │ 创建 2026-08-01 · 最后活动 6 天前 · 最近刷新 6 天前                  │
+│ └ ▸ 还有 4 台设备（原生 details）                                      │
+```
+
+- 展开/收起按钮统一在摘要行右侧，文字「展开节点（N）」/「展开设备（N）」/「收起」，`aria-expanded` + `aria-controls`；默认全部折叠，同一时间只展开一个账号。
+- 无节点账号无设备：展开后显示「暂无设备记录」；`devicesUnknown=true` 时活动摘要设备数显示 `—`，展开显示「设备读取失败」，不显示 0 台/暂无设备记录。
+
+#### 8.4.3 平板（768–1023）与手机（<768）
+
+```
+平板/手机：
+[菜单] Veyl 运维      ops@…     退出       ← sticky 52px app bar
+问题横幅（自然换行）
+全部账号 / 描述
+[搜索输入框（整行）] [清除]
+[排序下拉] [全部 26][prod 19][dev 7]       ← 换行，不横向滚动
+☐ 仅看待处理      显示 26 / 26 个账号
+┌ 账号列表面板（单一面板）──────────────┐
+│ alice@example.com                     │
+│ acct_abc123 [复制]                    │
+│ prod · 2 台节点 · 1 待处理（证书）      │
+│ 余额 $12.34                 [展开节点（2）] │ ← 44px
+│ （展开后节点/设备两行列表纵向堆叠）        │
+└───────────────────────────────────────┘
+第 1–20 个，共 26 个
+[首页][上一页] 第 1 / 2 页 [下一页][末页]   ← 44px 触控
+```
+
+- <1280 侧栏为左侧抽屉 280px（手机 `min(320px, 100vw - 48px)`），app bar 含菜单按钮 `#nav-toggle`（`aria-expanded`/`aria-controls="sidebar"`/`aria-label="打开导航"`）、品牌、身份邮箱（省略 + `title`）、退出；抽屉内焦点陷阱/Esc/遮罩关闭由 B4 接 JS。
+- <1024 列表一次性表头隐藏，摘要行纵向堆叠；<768 主内容 padding 16px，所有按钮/输入框/分页按钮/展开按钮最小 44px，相邻触控目标间距 ≥8px；工具条自然换行，页面任何宽度 `scrollWidth <= clientWidth`。
+
+### 8.5 组件与字段（v3）
+
+| 组件 | 职责与结构要点 |
+|---|---|
+| App Shell | 桌面 `grid 232px + 1fr`；<1280 单列 + sticky app bar + 抽屉/遮罩；skip link 为 DOM 首元素指向 `#main` |
+| Sidebar | `<nav aria-label="主导航">`；品牌区、数据驱动 `NAV_GROUPS`、`<a aria-current="page">`、底部 Access 身份 + 退出；计数 tabular 右对齐 |
+| App Bar（<1280） | 菜单按钮、品牌、Access 邮箱（省略 + `title`）、退出链接 |
+| Page Header | `<h1>` 视图标题（22/30 600，≤767 20/28）+ 一行描述（13/20 `--text-2`，含账号数）+ 工具条 |
+| Issue Banner | 全量问题计数 + 库内台数 + 「云上对账 →」真实链接 `?view=cloud`；warn/danger/neutral 三态沿用 v1；不放交互控件 |
+| Toolbar | ≤2 行：搜索（可见 label + input + clear）、排序下拉（可见 label）、环境分段（`role=group`、`aria-pressed`、计数）、仅看待处理 checkbox、`#filter-count`（`role=status aria-live=polite aria-atomic=true`）、全量说明；cloud 视图隐藏 |
+| Account List Panel | 单一面板：`--surface` + 1px `--border` + `--radius-card`；顶部一次性列头（桌面显示，<1024 隐藏）；行间 1px `--border` hairline；无阴影、无卡片套卡片 |
+| Account Summary Row | 桌面 grid 列对齐：账号（邮箱 h3 14–16/600 + 账号 ID mono + 紧凑复制按钮）→ 环境 subtle 标签 → 摘要一句话（有节点「N 台节点 · 待处理（原因）」；无节点「无在管节点 · N 台设备 · 最后 App 活动 …」）→ 余额（label 小字 + 16–18/600 tabular）→ 展开按钮（`aria-expanded`、`aria-controls`、44px 触控）；不再显示 active 绿色 chip；只有异常/待处理用彩色文字或状态 chip |
+| Expanded Node List | 展开后紧凑列表（非 8 列表格）：每节点两行；第一行节点名 + 状态（healthy 用中性文字/轻 chip，失败/已删除才用状态色）+ 待处理原因 + 「查看健康」按钮；第二行 muted mono 元信息「档位 · 地区 · 节点服务地址 · agent 版本 · 证书到期 (UTC) · 最后上报」；失败行只染该行 `--surface-danger`；行间 hairline；不嵌套卡片边框 |
+| Expanded Device List | 展开后活动摘要一行 3 项（最后 App 活动 / 设备数 / 最近刷新，含相对时间 + UTC 绝对时间）；设备紧凑两行列表：第一行 平台 + App 版本 + 状态（未撤销/已撤销），第二行 muted mono「创建 UTC · 最后活动 · 最近刷新」；默认前 2 台，超过用原生 `<details>`「还有 N 台设备」；无设备「暂无设备记录」；读取失败「设备读取失败」；不显示设备 ID 与任何哈希 |
+| Health Panel | 沿用 v1：`section[role=region][aria-labelledby]`、h4 标题、收起按钮、加载/错误/成功 KV；全局单开；展开时挂在节点下方内联，不占账号列表行；收起/Esc 还焦点；票只在内存与 Authorization 头 |
+| Pagination | 列表上/下两处同步；`第 X–Y 个，共 Z 个` + 首页/上一页/第 P / T 页/下一页/末页；无结果不显示；当前页 `aria-current="page"`；边界禁用；无 JS 真实链接 |
+| Empty State | 无匹配文案 + 清除搜索/清除筛选动作；读库失败 notes 不伪装成空数据；`#filter-empty` 保留 |
+| Cloud Panel | 库内台数、核对云上/找差异、`#cloud-status`、`#cloud-list`、truncated 提示；`data-view-panel="cloud"` 内，`view=cloud` 显示 |
+| Notes / Error | 内容区底部；读库失败/未绑定说明；错误用 `role="alert"` 或明显错误块；不显示假 0 台/假 `$0.00` |
+| Copy Button | 文本按钮「复制」→「已复制/复制失败」1.5s 还原；隐藏 live region `#copy-status` 播报；不触发健康检查 |
+
+### 8.6 视觉规范 v3
+
+#### 8.6.1 颜色：沿用暖白 token，不新增色相
+
+- 全部沿用 `cloudflare/admin/ui-tokens.md` §1 色值（`--bg #FAFAF8`、`--surface #FFFFFF`、`--surface-sunken #F4F4F1`、`--surface-danger #F4ECEA`、三级文字、状态色、`--action-bg #14161C`、`--focus #E03A66`）；**品牌粉 `#F6537B` 仍不出现**。
+- 侧栏 `--surface` + 右边框 `--border`；主内容 `--bg`；账号列表面板 `--surface` + 1px `--border`；列表行间 `--border` hairline；展开详情背景仍 `--surface`（或极轻 `--surface-sunken` 仅用于活动摘要/节点列表内边距，不嵌套边框）。
+- 环境 subtle 标签：`prod` 用 `rgba(20,22,28,.10)` 浅墨底 + `--text-1`；`dev` 用透明底 + `--text-2` + 1px `--border`；不用绿色 chip。
+- 状态色只给异常/待处理：失败/已删除行 `--surface-danger` + danger 文字/chip；待处理原因 warn/danger 文字；healthy 节点用中性文字/轻 chip；每屏彩色只出现在问题横幅、状态 chip、失败行、错误文字与焦点环。
+- 抽屉遮罩 `rgba(20,22,28,.40)`；无阴影、无渐变、无毛玻璃、无图表、无图标库/emoji。
+
+#### 8.6.2 排版层级
+
+| 角色 | 规格 | 颜色 |
+|---|---|---|
+| 页面标题 h1 | 22px / 30px，600（≤767：20/28） | `--text-1` |
+| 页面描述 | 13px / 20px，400 | `--text-2` |
+| 账号摘要标题 h3 | 14–16px / 22px，600；长邮箱换行不省略 | `--text-1` |
+| 余额数字 | 16–18px / 24px，600，tabular-nums（不做大 KPI） | `--text-1` |
+| 摘要句/正文 | 13px / 20px，400/500 | `--text-1` / `--text-2` |
+| 节点名/设备名 | 13px / 20px，500 | `--text-1` |
+| 元信息/表头/label | 12px / 16px，500 | `--text-2` / `--text-3` |
+| 等宽字段 | 12px / 18px，400 | `--text-2` / `--text-3` |
+| 侧栏分组标签 | 12px / 16px，600 | `--text-2` |
+| 侧栏导航项 | 14px / 20px，500（激活 600，触控 44px） | `--text-1`；激活白字 |
+| 健康/设备信息标题 h4 | 12px / 16px，600 | `--text-2` |
+
+#### 8.6.3 间距、密度与几何 token
+
+| Token | 值 | 用途 |
+|---|---|---|
+| `--space-1…8` | `4 / 8 / 12 / 16 / 20 / 24 / 32` | 统一 4px 网格；页面 padding 32（≥1280）/24（768–1023）/16（<768） |
+| `--sidebar-w` | `232px` | 桌面侧栏；抽屉 280px（手机 `min(320px, 100vw - 48px)`） |
+| `--content-max` | `1120px` | 主内容最大宽（1280 下可用 984px） |
+| `--topbar-h` | `52px` | <1280 sticky app bar；`scroll-padding-top: 60px` |
+| `--radius-card` | `8px` | 账号列表面板、空态、云上结果块 |
+| `--radius-inner` | `6px` | 输入框、下拉、按钮、分页按钮、健康面板、导航项 |
+| 摘要行高 | 桌面 `60–72px`（min-height 64px；padding `12px 16px`） | 单一面板内摘要行 |
+| 列表列头 | 高 `34px`，仅一次；`--surface-sunken`、`--border-strong` 下边线 | 桌面显示，<1024 隐藏 |
+| 展开节点行 | 第一行 padding `8px 0`，第二行 `2px 0 8px`，行间 1px `--border` | 紧凑两行列表 |
+| 展开设备行 | 同上；活动摘要 padding `10px 0`；details summary min-height 36px（触控 44px） | 紧凑两行列表 |
+| 工具条 | 两行以内，gap `8px 12px`；输入框/下拉高 30px（触控 44px） | 搜索 + 筛选 + 排序 |
+| 卡间距 / 分区间距 | 12px / 20–28px | 工具条→列表、分页条 |
+
+#### 8.6.4 视觉噪声压缩（v3）
+
+1. **单一列表**：去掉每账号重复卡片与重复 8 列表头；单一面板、一次列头、行间 hairline，列表是唯一大块白面。
+2. **默认折叠**：摘要行只保留「谁（邮箱/账号 ID）+ 环境 + 一句话摘要 + 余额 + 展开按钮」；节点/设备细节按需展开，默认页面高度可控。
+3. **环境/状态降噪**：环境 subtle 标签，不抢余额和待处理；列表只含 active/未合并账号，不再显示无意义 active 绿 chip；只有待处理/失败才出现彩色文字/状态 chip。
+4. **展开详情不嵌套卡片**：节点/设备两行列表用细线和留白分组，不再套第二层边框/表格；健康面板是唯一内嵌描边块。
+5. **工具条两行以内**：搜索与排序一行，环境/仅看待处理/计数一行；小字只保留必要标签，不堆叠重复说明。
+6. **颜色预算**：每屏彩色只允许出现在问题横幅、状态 chip、失败行、错误文字与焦点环；其余靠字号/字重/留白/底线建立层级。
+7. **视觉验收**：第一眼能分辨「侧栏 → 视图标题 → 单一列表 → 折叠详情」四层；1280×800 首屏至少看到 8–10 条摘要行；任意宽度无横向滚动。
+
+### 8.7 交互、状态与键盘（v3）
+
+#### 8.7.1 折叠/展开与健康面板
+
+- 账号摘要行默认全部折叠；点击/Enter/Space 展开按钮打开当前账号详情，同时收起上一个展开账号并关闭其健康面板（全局手风琴单开）；再次点击当前按钮收起。
+- 展开状态与健康面板都不进 URL；切换 `view`/`env`/`attention`/`q`/`sort`/`page` 时：收起当前展开账号、关闭健康面板、abort 在途请求，再拉取/渲染新结果。
+- 健康面板仍遵循 v1 状态机：全局单开、AbortController + 请求序号、7 秒超时、Esc/收起还焦点、加载 `role=status aria-busy=true`、错误 `role=alert`、票只在内存与 Authorization 头。
+- 展开/收起不重新请求 Worker（详情数据已随当前页 SSR 输出；健康数据点击「查看健康」才请求 `/ticket` + 节点 MCP）。
+
+#### 8.7.2 搜索、排序、分页与 URL 同步
+
+- 搜索输入：输入后 250ms debounce；Enter 立即触发；clear 立即清空；每次触发重置 `page=1`，URL 用 `replaceState` 更新 `q`，同源 fetch 目标 URL 并替换账号列表面板/页面头/侧栏计数，保持搜索框焦点与光标。
+- 排序：`change` 立即更新 `sort`、重置 `page=1`、`pushState`、fetch 新页；排序选择器保留焦点。
+- 环境/视图/仅看待处理：变化重置 `page=1`；`view`/`env` 用 `pushState`，`attention` 用 `replaceState`；视图切换保留当前 `env`/`attention`/`q`/`sort`（`cloud` 除外，清空全部账号筛选）。
+- 翻页：`pushState` 更新 `page`，fetch 新页；保留 `view/env/attention/q/sort`；滚动到列表顶部（或页面头），不重置搜索框。
+- `popstate`：从 `location.search` 重新解析白名单、夹取 `page`、fetch 并渲染；非法参数回退默认；搜索框值同步为 URL 的 `q`。
+- 清除筛选：`env=all`、`attention=off`、`q=""`、`page=1`（保留 `view` 与 `sort`），URL `replaceState`，焦点回到「全部」环境按钮；清除搜索只清 `q` 与 `page`，焦点回到搜索框。
+- 无 JS：表单 GET 提交搜索/排序；侧栏/分页是真实链接；整页刷新后 SSR 输出正确页与选中态。
+
+#### 8.7.3 窄屏抽屉、复制与云上对账
+
+- 抽屉触发按钮 `<button type="button" id="nav-toggle" aria-expanded="false" aria-controls="sidebar" aria-label="打开导航">菜单</button>`；打开时焦点进入抽屉并限制，Esc/遮罩/关闭按钮关闭并还焦点；≥1280 无抽屉按钮。
+- 复制账号 ID：文本按钮 `aria-label="复制账号 ID {id}"`，成功/失败 1.5s 还原，`#copy-status` 播报，不触发健康检查。
+- 云上对账：`view=cloud` 显示 `data-view-panel="cloud"`，保留 `#cloud-lib`/`#cloud-check`/`#cloud-diff`/`#cloud-status`/`#cloud-list` 与 v1 协议/文案；切走再切回保留 DOM 状态；`view=cloud` 时隐藏工具条/账号列表/分页。
+
+### 8.8 响应式汇总（v3）
+
+| 断点 | 侧栏 | 顶栏 | 内容 | 账号列表 | 展开详情 | 触控 |
+|---|---|---|---|---|---|---|
+| ≥1280 桌面 | 持久 232px sticky | 无 app bar；身份在侧栏底部 | padding 32，max 1120 | 一次性列头 + 摘要行 grid 对齐，行高 60–72 | 节点/设备两行紧凑列表 | 按钮 30px；焦点环 2px |
+| 1024–1279 紧凑桌面 | 抽屉 280px + 遮罩 | sticky 52px app bar | padding 24–32 | 列头 + 摘要行；可换行 | 同上 | 同桌面 |
+| 768–1023 平板 | 抽屉 280px | sticky 52px app bar | padding 24 | 隐藏列头；摘要行纵向堆叠 | 两行列表 label/value | 关键按钮 ≥44px |
+| <768 手机 | 抽屉 `min(320px, 100vw-48px)` | sticky 52px app bar | padding 16；摘要单列；工具条换行 | 摘要单列；展开按钮整宽 44px | 节点/设备单列；details summary 44px | 所有可点控件 ≥44px，间距 ≥8px |
+
+- 验收宽度 320/375/768/1024/1280/1440；每档 `scrollWidth <= clientWidth`；长邮箱/账号 ID/节点名/地址/错误 `overflow-wrap:anywhere`；200% 缩放与 320px 下不裁切不重叠。
+- 打印（可选）：隐藏侧栏、app bar、工具条、分页、按钮与健康面板交互控件，保留摘要行与展开详情。
+
+### 8.9 可访问性与键盘焦点顺序（v3）
+
+- **Landmarks**：skip link（DOM 首元素，`:focus` 可见，指向 `#main`）→ `<nav aria-label="主导航">` → `<main id="main" tabindex="-1">` → 问题横幅 `<section aria-label="问题概览">` → 账号列表面板 `<section aria-label="账号列表">`；列表用 `<ul>/<li>` 或等效语义，不伪造表格。
+- **标题层级**：h1 视图标题 → h2 列表标题（可为 sr-only「账号列表」）→ h3 账号标题 → h4 健康面板/设备信息标题；不跳级；侧栏分组标签用 `<p>` + `<ul aria-labelledby>`，不占标题。
+- **折叠控件**：展开按钮为原生 `<button type="button">`，`aria-expanded="true|false"`、`aria-controls` 指向详情容器 id，文字包含数量（展开节点（2）/展开设备（2）/收起）；详情容器 `hidden` 与 `aria-expanded` 同步；同一时间只展开一个。
+- **焦点顺序（桌面）**：skip link → 侧栏导航 → 退出 → 横幅「云上对账 →」→ 工具条（搜索输入 → 清除 → 排序 → 环境分段 3 个 → 仅看待处理）→ 分页（上）→ 账号摘要行（复制 → 展开/收起）→ 展开详情（查看健康/收起/健康面板收起）→ 分页（下）→ 空态/清除/notes。与视觉顺序一致。
+- **焦点可见**：`outline: 2px solid var(--focus); outline-offset: 2px`（分段/导航/分页按钮 `-2px`）；`scroll-padding-top: 60px`；`prefers-reduced-motion` 关闭抽屉/按钮过渡；展开/收起不抢焦点（除非用户触发按钮）。
+- **ARIA 契约**：
+  - 侧栏当前视图 `aria-current="page"`；环境分段 `aria-pressed`；仅看待处理原生 checkbox；抽屉 `aria-expanded` + `aria-controls`。
+  - 搜索框可见 `<label>` + `aria-label`；clear 按钮文字 + `aria-label`；`#filter-count` 为唯一结果 live region（`role=status aria-live=polite aria-atomic=true`，完整短句）；分页摘要静态 `tabular-nums`，当前页 `aria-current="page"`；边界按钮 `disabled`。
+  - 账号摘要行 `<article>` 或 `<li>`，标题 id 与 `aria-labelledby` 关联；复制按钮 `aria-label="复制账号 ID {id}"`；`#copy-status` `role=status aria-live=polite aria-atomic=true`。
+  - 健康面板 `section[role=region][aria-labelledby]` 指向 h4；触发按钮 `aria-expanded`/`aria-controls`/`aria-label`；加载 `role=status aria-live=polite aria-busy=true`；错误 `role=alert`。
+  - 状态不单靠颜色：待处理原因/失败 chip/撤销状态都有文字。
+- **触控**：<768 所有可点目标 ≥44px，相邻目标间距 ≥8px；不依赖 hover 才能发现操作。
+- **对比度**：沿用 v1 已验证组合；侧栏激活白字 on `#14161C` 18.1:1；焦点 `#E03A66` ≥3:1；禁用文字 `--text-3`。
+
+### 8.10 实现约束与新增约束（v3）
+
+- 不改 Cloudflare Access、CSP（仍 `default-src 'none'` + nonce + `connect-src 'self' https://*:32100`）、`wrangler.jsonc`、`cloud.ts`、`ticket.ts` 协议；不引入外部服务、构建链、外部字体/CDN/图标/图片；不新增依赖。
+- `client.ts` 仍通过 `consoleClient.toString()` 内联，必须自包含；无构建步骤；`keep_names:false` 不变。
+- 搜索/排序/分页的数据契约由 B1.5 定，页面结构由 B2/B3 定，客户端交互由 B4 定；B2/B3 改 `render.ts` 必须串行评审，不并行派给两个会话。
+- SSR 只输出当前页账号；不得在 HTML 中输出全部账号数据或设备 ID/哈希；不得因分页改变 prod/dev 隔离、金额/档位/地区/地址/健康/云上协议。
+- 读库失败不伪装成未充值、`$0.00`、0 台或空列表；unknown 计数不并入未充值。
+
+### 8.11 实现拆批建议（v3，每批 2–4 文件）
+
+> 按 CLAUDE.md 派活约定：一次一批、按文件边界切，每批交付 → review → 按 review 改 → 再开下一批。均不 commit、不跑构建/整树测试、不启动 App；B2 实现仍暂停等待用户确认原型。
+
+| 批次 | 文件（2–4 个） | 交付内容 | 验收口径 | 不要动 |
+|---|---|---|---|---|
+| B1 数据与视图模型（已完成，需 B1.5 增量） | `cloudflare/admin/src/views.ts`、`index.ts`、`test/views.test.ts` | SSR 解析 `view/env/attention`；已充值/未充值口径；主列表过滤 disabled/合并；无节点设备批量查询；时间/平台/撤销纯函数；视图/环境计数模型 | 现有 128 个 admin 测试全绿；口径见 §8.3.3 | 不改 CSS/页面结构、client/cloud/ticket/wrangler |
+| **B1.5 搜索/排序/分页数据层增量** | `cloudflare/admin/src/views.ts`、`index.ts`、`test/views.test.ts` | `parseViewQuery` 增加 `q/sort/page` 白名单与夹取；统一账号列表（有节点+无节点）过滤/搜索/默认排序/标题排序/全局排序后分页（PAGE_SIZE=20）；侧栏计数聚合（unknown 不并入 unpaid）；当前页无节点设备聚合（只查当前页账号）；空结果与非法 page 回退；测试 | URL 契约、搜索字段/大小写/trim、默认排序与 title 排序、全局排序再分页、1000 用户查询次数、读库失败 unknown、当前页设备不 N+1、无敏感字段/设备 ID | 不改 `render.ts`/`client.ts`/云上/健康协议 |
+| **B2 页面壳与单一列表面板（v3 增量）** | `cloudflare/admin/src/render.ts`、`ui-tokens.md`、`test/console.test.ts` | v2/v3 CSS token；App Shell、侧栏、<1280 app bar、Page Header、瘦身横幅、两行工具条（搜索/排序/环境/attention/计数）、单一面板 + 一次列头 + 默认折叠摘要行、展开按钮 aria、SSR 只输出当前页、分页条（上/下）、无结果空态、cloud 面板保留 ID 并可切换显示；skip link；h1/h2/h3 层级；无外部资源/无阴影渐变 | 1280/768/375 无横向滚动；侧栏 active；搜索/排序/分页 DOM 与 URL 初始态；SSR 只渲染当前页；摘要行默认折叠；无重复 8 列表头；banner 计数与库内台数保留；cloud 面板 ID/行为保留；测试 | 不改 `index.ts`/`views.ts`/`client.ts`/`cloud.ts`/`ticket.ts`/`wrangler.jsonc` |
+| **B3 折叠详情、节点/设备列表与健康面板** | `cloudflare/admin/src/render.ts`、`test/console.test.ts`、`test/health-panel.test.ts` | 展开详情 DOM/CSS：有节点两行紧凑节点列表（名称/状态/待处理原因/查看健康 + mono 元信息行）、失败行淡 danger 底；无节点活动摘要 + 两行设备列表（前 2 台 + details「还有 N 台设备」、无设备「暂无设备记录」、devicesUnknown「设备读取失败」）；健康面板 h4/ARIA；不展示设备 ID/哈希；金额/档位/地区/地址/转义规则保持 | 展开/收起单开（B4 接 JS 前 SSR/结构正确）；节点/设备字段完整；1280/768/375 无横向滚动；健康面板/票安全语义回归；不出现重复表头/卡片墙 | 不改 `index.ts`/`views.ts`/`client.ts` 状态机、云上协议 |
+| **B4 客户端交互与深链（v3 增量）** | `cloudflare/admin/src/client.ts`、`test/health-panel.test.ts`、`test/console.test.ts` | 账号手风琴单开与切换时收起/关闭健康/abort；搜索 250ms debounce/Enter/clear、结果 live region、保持焦点；排序/分页/视图/环境/attention URL 同步（push/replace/popstate）与同源 fetch 局部替换；重置 page=1；抽屉开关/焦点陷阱/Esc/遮罩/滚动锁；复制 live region；清除筛选焦点；健康面板 h4 兼容；无 JS 表单/链接 | 搜索/排序/分页/视图/环境/attention 深链、刷新、前进后退还原；切换收起展开项并关闭健康；fetch 不整页刷新、不丢焦点；非法/超界 page 回退；抽屉焦点不逃逸；复制播报；健康手风琴/取消/焦点回归全部回归通过 | 不改 `index.ts`/`views.ts`、不改云上协议、不改 `render.ts` 结构（DOM 契约先对齐） |
+| **B5 云上对账独立视图** | `cloudflare/admin/src/render.ts`（Cloud Panel 结构/样式）、`client.ts`（云上状态 live region/按钮恢复）、`test/cloud-panel.test.ts`、`test/console.test.ts` | `?view=cloud` 视图与 Cloud Panel；横幅只留库内台数 + 链接；`#cloud-status` 改 `role=status aria-live=polite aria-atomic=true`；保留全部错误/truncated/not_configured 行为；切走再切回保留对账 DOM 状态 | `/cloud/count`、`/cloud/diff` 协议与文案不变；核对中禁用/恢复；未配置保持禁用；孤儿字段不变；状态可被读屏播报 | 不改 `cloud.ts`、不改 `index.ts` 路由 |
+
+- 批次关系：B1.5 是 B2/B3/B4 的前置数据契约；B2 与 B3 都改 `render.ts`，必须串行评审；搜索/排序/分页不单开 B2.5，避免与 B2 改同一批文件、同一批测试造成并行冲突。B1.5 可先于 B2 评审/实现，B2 等原型确认后再开工。
+
+### 8.12 v3 验收清单
+
+**功能保留（逐条验收）**
+- [ ] Cloudflare Access 验签拒绝缺失/伪造 JWT；页面显示 Access 邮箱；退出仍为 `/cdn-cgi/access/logout`。
+- [ ] 顶部问题横幅计数口径不变（待处理/已删除/失败/证书/失联/无版本），全量不受视图/筛选/搜索/排序/分页影响；库内 prod/dev 台数保留；「云上对账 →」真实链接 `?view=cloud`。
+- [ ] 云上对账：`/cloud/count`、`/cloud/diff`、错误文案、`not_configured` 禁用、孤儿字段、`truncated` 提示全部保留；入口在 `?view=cloud`；切走再切回不丢对账状态。
+- [ ] 签只读票与健康手风琴：全局单开、Esc/收起还焦点、请求取消/竞态、加载/错误态、票不入 DOM/URL/storage/console、每次展开签票写审计；切换展开账号/视图/筛选/搜索/排序/分页时关闭健康并 abort。
+- [ ] 环境筛选、仅看待处理、复制账号 ID、金额/档位/地区/地址展示、prod/dev 隔离、缺失值中性色、HTML 转义、CSP、`keep_names:false`、`client.toString()` 自包含全部保留。
+- [ ] 已充值判定：`topups.status='paid'` 为主，`wallet_ledger.kind='topup' AND amount_cents>0 AND ref_type IN ('stripe_payment','dodo_payment')` 兜底；不看 `balance_cents`；邀请奖励归未充值但余额照常显示；disabled/已合并账号不进主列表（其服务器问题仍计入横幅并在 notes 提示）。
+- [ ] 无节点账号：最后 App 活动（设备级 `MAX(devices.last_seen_at, refresh MAX(used_at), refresh MAX(created_at))` 取账号最大，refresh 30 天裁剪后 `devices.last_seen_at`/`created_at` 兜底，不用 `accounts.created_at`，不计 `mobile_tokens.last_used_at`）；设备数/最近刷新；平台/App 版本（含 unknown）/创建 UTC/最后活动/最近刷新/状态；前 2 台 + details「还有 N 台设备」；无设备「暂无设备记录」；读取失败「设备读取失败」；不展示设备 ID/哈希。
+
+**v3 布局、折叠、搜索、排序、分页与响应式**
+- [ ] 单一面板账号列表：不再每账号一张卡/重复 8 列表头；桌面一次性列头仅出现一次；行间 hairline；默认全部折叠；摘要行显示邮箱/账号 ID/环境 subtle 标签/一句话摘要/余额/展开按钮；不显示 active 绿 chip；只有待处理/失败才用彩色文字或状态 chip。
+- [ ] 展开手风琴：同一时间只展开一个账号；展开/收起按钮 `aria-expanded`/`aria-controls`，文字「展开节点（N）」/「展开设备（N）」/「收起」；展开状态与健康面板不进 URL；切换 view/env/attention/q/sort/page 收起并关闭健康。
+- [ ] 有节点展开：紧凑两行节点列表（名称/状态/待处理原因/查看健康 + 档位·地区·地址·版本·证书 UTC·最后上报）；失败行只染该行淡 danger 底；不嵌套卡片边框；健康面板内联展开（单开/收起/加载错误/票安全）。
+- [ ] 无节点展开：活动摘要 3 项（相对 + UTC）；设备两行紧凑列表；默认前 2 台 + details；无设备/读取失败态正确；不显示设备 ID/哈希。
+- [ ] 搜索 `q`：邮箱/账号 ID/节点名/节点 ID/IP/地址/地区，大小写不敏感、trim、空串无搜索；250ms debounce、Enter 立即、clear 按钮、可见 label/aria-label、`#filter-count` live region；搜索对当前 view+env+attention 生效并重算环境计数；重置 page=1。
+- [ ] 排序 `sort`：`attention`（默认：待处理严重度→其他有节点标题→无节点活动倒序→标题）与 `title`（账号名 A–Z）；工具条可见 label/aria-label；排序作用于全部匹配账号再分页；排序变化重置 page=1 并同步 URL。
+- [ ] 分页 `page`：每页 20 固定；统一列表分页；`第 X–Y 个，共 Z 个` + 首页/上一页/第 P / T 页/下一页/末页；1000 页级不渲染页码列表；边界禁用；非法/超界 page 回退/夹取；无结果不显示分页并显示空态动作；无 JS 链接/表单可用。
+- [ ] URL/状态：`view/env/attention/q/sort/page` 白名单、规范 URL 省略默认值；深链/刷新/前进后退还原；切 cloud 清空账号参数；有 JS 同源 fetch 局部更新、保持搜索焦点；无 JS 整页可用。
+- [ ] 1000 用户规模：侧栏计数 SQL 聚合（或全量内存计数，不基于当前页）；搜索/过滤/排序在 Worker 内存执行后分页；HTML 只输出当前页；设备只查当前页无节点账号；查询次数约 6–10 条；无外部服务/构建链/CSP 变化。
+- [ ] 响应式：1280/1024/768/375/320 无横向滚动；<1024 隐藏列头、摘要行纵向堆叠；<768 单列、所有可点控件 ≥44px、间距 ≥8px；工具条 ≤2 行；长邮箱/ID/地址/错误换行不撑破。
+- [ ] 可访问性：skip link；h1→h2→h3→h4 不跳级；焦点顺序与视觉一致；焦点环 2px `--focus`；分页当前页 `aria-current`；空态有动作；状态不单靠颜色；`prefers-reduced-motion` 无动画；读库失败不伪装成未充值/`$0.00`/0 台/空列表。
+- [ ] 视觉约束：暖白 token；无阴影、无渐变、无毛玻璃、无图标库/emoji/外链资源；品牌粉不出现；单一面板最多一层边框；展开详情不嵌套卡片。
+
+---
+
+## 附录 A：关键 DOM 语义草图（v1 历史，v2 以 §8 为准）
 
 ```html
 <main>

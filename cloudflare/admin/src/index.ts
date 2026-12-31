@@ -7,6 +7,8 @@
 import type { D1Database } from "@cloudflare/workers-types";
 
 import {
+  groupServersByAccount,
+  issuesOf,
   renderPage,
   type EnvName,
   type IdleAccount,
@@ -14,6 +16,19 @@ import {
   type LabelledServer,
   type ServerRow,
 } from "./render";
+import {
+  buildAdminViewModel,
+  fundingFromFlag,
+  highestIssue,
+  parseViewQuery,
+  PAID_SQL,
+  type AdminViewModel,
+  type DeviceRow,
+  type Funding,
+  type IdleAccountInput,
+  type NodeAccountInput,
+  type ViewQuery,
+} from "./views";
 import { countDroplets, diffDroplets, listDroplets, type KnownServer } from "./cloud";
 import { signOpsTicket } from "./ticket";
 
@@ -44,7 +59,8 @@ const SERVER_COLUMNS =
   "s.plan, s.region, " +
   "s.account_id AS account_id, a.email AS account_email, a.kind AS account_kind, " +
   "a.status AS account_status, a.balance_cents AS account_balance_cents, " +
-  "a.merged_into AS account_merged_into";
+  "a.merged_into AS account_merged_into, " +
+  `${PAID_SQL} AS account_paid`;
 
 interface AccessClaims {
   aud?: unknown;
@@ -194,7 +210,7 @@ function htmlHeaders(nonce: string): Record<string, string> {
     "content-security-policy":
       "default-src 'none'; style-src 'unsafe-inline'; " +
       `script-src 'nonce-${nonce}'; connect-src 'self' https://*:32100; ` +
-      "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   };
 }
 
@@ -217,32 +233,53 @@ function nonce(): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-interface LoadedData {
+export interface LoadedData {
   rows: LabelledServer[];
   idleAccounts: LabelledIdleAccount[];
+  idleFunding: Map<string, Funding>;
+  /** 仅当前页无节点账号的设备明细（key: env:id）。 */
+  idleDevices: Map<string, DeviceRow[]>;
+  /** 当前页设备明细查询失败的环境：该环境当前页无节点账号设备数未知，不能显示为 0 台。 */
+  idleDevicesFailed: Set<EnvName>;
+  /** 每环境一条轻量活动聚合结果（key: env:id），用于全局排序。 */
+  idleActivity: Map<string, number | null>;
+  /** 任一基础读取（未绑定数据库 / servers / 无节点账号）失败的环境：其数据整体不可用，不参与列表与计数。 */
+  unavailableEnvs: EnvName[];
   notes: string[];
+}
+
+interface LoadResult<T> {
+  rows: T[];
+  failed: boolean;
 }
 
 async function loadServers(
   db: D1Database | undefined,
   envName: EnvName,
   notes: string[],
-): Promise<LabelledServer[]> {
+): Promise<LoadResult<LabelledServer>> {
   if (!db) {
     notes.push(`${envName} 未绑定数据库`);
-    return [];
+    return { rows: [], failed: true };
   }
   try {
     const result = await db
       .prepare(
         `SELECT ${SERVER_COLUMNS} FROM servers s LEFT JOIN accounts a ON a.id = s.account_id WHERE s.destroyed_at IS NULL`,
       )
-      .all<ServerRow>();
+      .all<ServerRow & { account_paid?: unknown }>();
     const rows = Array.isArray(result.results) ? result.results : [];
-    return rows.map((row) => ({ ...row, env: envName }));
+    return {
+      rows: rows.map((row) => ({
+        ...row,
+        env: envName,
+        account_funding: fundingFromFlag(row.account_paid),
+      })),
+      failed: false,
+    };
   } catch (error) {
     notes.push(`${envName} 读库失败：${errorText(error)}`);
-    return [];
+    return { rows: [], failed: true };
   }
 }
 
@@ -250,8 +287,8 @@ async function loadIdleAccounts(
   db: D1Database | undefined,
   envName: EnvName,
   notes: string[],
-): Promise<LabelledIdleAccount[]> {
-  if (!db) return [];
+): Promise<LoadResult<LabelledIdleAccount>> {
+  if (!db) return { rows: [], failed: true };
   try {
     const result = await db
       .prepare(
@@ -261,10 +298,10 @@ async function loadIdleAccounts(
       )
       .all<IdleAccount>();
     const rows = Array.isArray(result.results) ? result.results : [];
-    return rows.map((row) => ({ ...row, env: envName }));
+    return { rows: rows.map((row) => ({ ...row, env: envName })), failed: false };
   } catch (error) {
     notes.push(`${envName} 读无节点账号失败：${errorText(error)}`);
-    return [];
+    return { rows: [], failed: true };
   }
 }
 
@@ -278,19 +315,273 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
-async function loadAll(env: Env): Promise<LoadedData> {
+const IN_CHUNK = 50;
+
+function chunkItems<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    out.push(items.slice(index, index + size));
+  }
+  return out;
+}
+
+/** 无节点账号的已充值标记：每环境一条无参数查询，返回全部 active 未合并账号后在 Worker 里按需取 key；
+ *  不按账号 ID 分块/不拼 IN 列表，1000 账号规模下每环境仍固定 1 条。失败时独立记 note 并全部标 unknown，
+ *  绝不把读库失败误判成未充值。 */
+async function loadIdleFunding(
+  db: D1Database | undefined,
+  envName: EnvName,
+  accountIds: string[],
+  notes: string[],
+): Promise<Map<string, Funding>> {
+  const out = new Map<string, Funding>();
+  if (!db || accountIds.length === 0) return out;
+  const wanted = new Set(accountIds);
+  try {
+    const sql =
+      "SELECT a.id AS account_id, " +
+      `${PAID_SQL} AS paid FROM accounts a ` +
+      "WHERE a.status = 'active' AND a.merged_into IS NULL";
+    const result = await db.prepare(sql).all<{ account_id: string; paid: unknown }>();
+    const rows = Array.isArray(result.results) ? result.results : [];
+    for (const row of rows) {
+      if (!wanted.has(row.account_id)) continue;
+      out.set(`${envName}:${row.account_id}`, fundingFromFlag(row.paid));
+    }
+  } catch (error) {
+    out.clear();
+    notes.push(`${envName} 读取无节点账号充值标记失败：${errorText(error)}`);
+  }
+  return out;
+}
+
+/** 每环境一条轻量活动聚合：只返回 account_id + 最近活动时间，用于全局排序。
+ *  语义同 deviceActivity：max(last_seen_at, refresh MAX(used_at), refresh MAX(created_at))，
+ *  全部缺失时退回 devices.created_at；不取设备明细/id/敏感列，不读 mobile_tokens。 */
+const IDLE_ACTIVITY_SQL =
+  "SELECT t.account_id AS account_id, MAX(t.activity_at) AS last_activity_at FROM (" +
+  "SELECT d.account_id AS account_id, COALESCE(NULLIF(MAX(" +
+  "CASE WHEN d.last_seen_at > 0 THEN d.last_seen_at ELSE 0 END, " +
+  "COALESCE(CASE WHEN MAX(r.used_at) > 0 THEN MAX(r.used_at) END, 0), " +
+  "COALESCE(CASE WHEN MAX(r.created_at) > 0 THEN MAX(r.created_at) END, 0)), 0), " +
+  "CASE WHEN d.created_at > 0 THEN d.created_at END) AS activity_at " +
+  "FROM devices d LEFT JOIN refresh_tokens r ON r.device_id = d.id " +
+  "GROUP BY d.id, d.account_id, d.last_seen_at, d.created_at) t GROUP BY t.account_id";
+
+async function loadIdleActivity(
+  db: D1Database | undefined,
+  envName: EnvName,
+  accountIds: string[],
+  notes: string[],
+): Promise<Map<string, number | null>> {
+  const out = new Map<string, number | null>();
+  if (!db || accountIds.length === 0) return out;
+  const wanted = new Set(accountIds);
+  try {
+    const result = await db
+      .prepare(IDLE_ACTIVITY_SQL)
+      .all<{ account_id: string; last_activity_at: number | null }>();
+    const rows = Array.isArray(result.results) ? result.results : [];
+    for (const row of rows) {
+      if (!wanted.has(row.account_id)) continue;
+      const value = row.last_activity_at;
+      const at =
+        typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+      out.set(`${envName}:${row.account_id}`, at);
+    }
+  } catch (error) {
+    notes.push(`${envName} 读取无节点账号活动失败：${errorText(error)}`);
+  }
+  return out;
+}
+
+/** 无节点账号的设备与最近 refresh 活动：每环境一次 LEFT JOIN 聚合查询（分块），不 N+1；
+ *  不查询/不返回 secret_hash、refresh hash、设备 ID；不读 mobile_tokens。 */
+async function loadIdleDevices(
+  db: D1Database | undefined,
+  envName: EnvName,
+  accountIds: string[],
+  notes: string[],
+): Promise<{ devices: Map<string, DeviceRow[]>; failed: boolean }> {
+  const out = new Map<string, DeviceRow[]>();
+  if (!db || accountIds.length === 0) return { devices: out, failed: false };
+  const ids = [...new Set(accountIds)];
+  try {
+    for (const part of chunkItems(ids, IN_CHUNK)) {
+      const placeholders = part.map(() => "?").join(", ");
+      const sql =
+        "SELECT d.account_id AS account_id, d.platform AS platform, d.app_version AS app_version, " +
+        "d.created_at AS created_at, d.last_seen_at AS last_seen_at, d.revoked_at AS revoked_at, " +
+        "MAX(r.used_at) AS last_refresh_used_at, MAX(r.created_at) AS last_refresh_created_at " +
+        "FROM devices d LEFT JOIN refresh_tokens r ON r.device_id = d.id " +
+        `WHERE d.account_id IN (${placeholders}) ` +
+        "GROUP BY d.id, d.account_id, d.platform, d.app_version, d.created_at, d.last_seen_at, d.revoked_at " +
+        "ORDER BY d.last_seen_at DESC, d.id";
+      const result = await db.prepare(sql).bind(...part).all<DeviceRow>();
+      const rows = Array.isArray(result.results) ? result.results : [];
+      for (const row of rows) {
+        const key = `${envName}:${row.account_id}`;
+        const list = out.get(key) ?? [];
+        list.push({
+          account_id: row.account_id,
+          platform: row.platform,
+          app_version: row.app_version,
+          created_at: row.created_at,
+          last_seen_at: row.last_seen_at,
+          revoked_at: row.revoked_at,
+          last_refresh_used_at: row.last_refresh_used_at,
+          last_refresh_created_at: row.last_refresh_created_at,
+        });
+        out.set(key, list);
+      }
+    }
+  } catch (error) {
+    out.clear();
+    notes.push(`${envName} 读取无节点账号设备活动失败：${errorText(error)}`);
+    return { devices: out, failed: true };
+  }
+  return { devices: out, failed: false };
+}
+
+export async function loadAll(
+  env: Env,
+  query: ViewQuery = parseViewQuery(""),
+  now: number = Date.now(),
+): Promise<LoadedData> {
   const notes: string[] = [];
-  const [prod, dev, prodIdle, devIdle] = await Promise.all([
-    loadServers(env.DB_PROD, "prod", notes),
-    loadServers(env.DB_DEV, "dev", notes),
-    loadIdleAccounts(env.DB_PROD, "prod", notes),
-    loadIdleAccounts(env.DB_DEV, "dev", notes),
+  const serverNotes = { prod: [] as string[], dev: [] as string[] };
+  const idleNotes = { prod: [] as string[], dev: [] as string[] };
+  const [prodServers, devServers, prodIdle, devIdle] = await Promise.all([
+    loadServers(env.DB_PROD, "prod", serverNotes.prod),
+    loadServers(env.DB_DEV, "dev", serverNotes.dev),
+    loadIdleAccounts(env.DB_PROD, "prod", idleNotes.prod),
+    loadIdleAccounts(env.DB_DEV, "dev", idleNotes.dev),
   ]);
-  return {
+  notes.push(
+    ...serverNotes.prod,
+    ...serverNotes.dev,
+    ...idleNotes.prod,
+    ...idleNotes.dev,
+  );
+  const unavailableEnvs: EnvName[] = [];
+  if (prodServers.failed || prodIdle.failed) unavailableEnvs.push("prod");
+  if (devServers.failed || devIdle.failed) unavailableEnvs.push("dev");
+  const unavailable = new Set<EnvName>(unavailableEnvs);
+  // 任一基础读取失败的环境整体丢弃：半成功数据不能冒充完整列表/计数。
+  const prod = unavailable.has("prod") ? [] : prodServers.rows;
+  const dev = unavailable.has("dev") ? [] : devServers.rows;
+  const prodIdleRows = unavailable.has("prod") ? [] : prodIdle.rows;
+  const devIdleRows = unavailable.has("dev") ? [] : devIdle.rows;
+  const prodIds = prodIdleRows.map((account) => account.id);
+  const devIds = devIdleRows.map((account) => account.id);
+  // funding 与活动聚合并发，notes 按固定顺序合并，保证失败提示稳定。
+  const fundingNotes = { prod: [] as string[], dev: [] as string[] };
+  const activityNotes = { prod: [] as string[], dev: [] as string[] };
+  const [prodFunding, devFunding, prodActivity, devActivity] = await Promise.all([
+    loadIdleFunding(env.DB_PROD, "prod", prodIds, fundingNotes.prod),
+    loadIdleFunding(env.DB_DEV, "dev", devIds, fundingNotes.dev),
+    loadIdleActivity(env.DB_PROD, "prod", prodIds, activityNotes.prod),
+    loadIdleActivity(env.DB_DEV, "dev", devIds, activityNotes.dev),
+  ]);
+  notes.push(
+    ...fundingNotes.prod,
+    ...fundingNotes.dev,
+    ...activityNotes.prod,
+    ...activityNotes.dev,
+  );
+  const base: LoadedData = {
     rows: [...prod, ...dev],
-    idleAccounts: [...prodIdle, ...devIdle],
+    idleAccounts: [...prodIdleRows, ...devIdleRows],
+    idleFunding: new Map([...prodFunding, ...devFunding]),
+    idleDevices: new Map(),
+    idleDevicesFailed: new Set(),
+    idleActivity: new Map([...prodActivity, ...devActivity]),
+    unavailableEnvs,
     notes,
   };
+  // 先按全量活动聚合完成过滤/全局排序/分页，再只查当前页无节点账号的设备明细。
+  const pageModel = buildViewModelFromLoaded(base, query, now);
+  const pageIdleIds: Record<EnvName, string[]> = { prod: [], dev: [] };
+  for (const account of pageModel.accounts) {
+    if (account.type === "idle") pageIdleIds[account.env].push(account.accountId);
+  }
+  const deviceNotes = { prod: [] as string[], dev: [] as string[] };
+  const [prodDevices, devDevices] = await Promise.all([
+    loadIdleDevices(env.DB_PROD, "prod", pageIdleIds.prod, deviceNotes.prod),
+    loadIdleDevices(env.DB_DEV, "dev", pageIdleIds.dev, deviceNotes.dev),
+  ]);
+  notes.push(...deviceNotes.prod, ...deviceNotes.dev);
+  const idleDevicesFailed = new Set<EnvName>();
+  if (prodDevices.failed) idleDevicesFailed.add("prod");
+  if (devDevices.failed) idleDevicesFailed.add("dev");
+  return {
+    ...base,
+    idleDevices: new Map([...prodDevices.devices, ...devDevices.devices]),
+    idleDevicesFailed,
+  };
+}
+
+/** 把查询结果组装成 v2 视图模型：主列表只含 active 且未合并账号；充值标记来自 SQL；设备活动来自聚合。 */
+export function buildViewModelFromLoaded(
+  data: LoadedData,
+  query: ViewQuery,
+  now: number,
+): AdminViewModel {
+  const unavailable = new Set<EnvName>(data.unavailableEnvs);
+  const rows = data.rows.filter((row) => !unavailable.has(row.env));
+  const idleRows = data.idleAccounts.filter((account) => !unavailable.has(account.env));
+  const groups = groupServersByAccount(rows, now);
+  const nodeAccounts: NodeAccountInput[] = groups.map((group) => {
+    const first = group.servers[0];
+    return {
+      env: group.env,
+      key: group.key,
+      accountId: group.accountId,
+      title: group.title,
+      email: first?.account_email ?? null,
+      kind: first?.account_kind ?? null,
+      accountStatus: group.accountStatus,
+      mergedInto: group.accountMergedInto,
+      funding: first?.account_funding ?? "unknown",
+      balanceCents: group.accountBalanceCents,
+      servers: group.servers.map((server) => ({
+        id: server.id,
+        name: server.name,
+        ip: server.ip,
+        ipv6: server.ipv6,
+        nodePort: server.node_port,
+        region: server.region,
+        topIssue: highestIssue(issuesOf(server, now)),
+      })),
+    };
+  });
+  const idleAccounts: IdleAccountInput[] = idleRows.map((account) => {
+    const key = `${account.env}:${account.id}`;
+    return {
+      env: account.env,
+      id: account.id,
+      kind: account.kind,
+      email: account.email,
+      status: account.status,
+      mergedInto: account.merged_into,
+      balanceCents: account.balance_cents,
+      funding: data.idleFunding.get(key) ?? "unknown",
+      devices: data.idleDevices.get(key) ?? [],
+      devicesUnknown: data.idleDevicesFailed.has(account.env),
+      lastActivityAt: data.idleActivity.has(key) ? (data.idleActivity.get(key) ?? null) : null,
+    };
+  });
+  return buildAdminViewModel({
+    view: query.view,
+    env: query.env,
+    attention: query.attention,
+    q: query.q,
+    sort: query.sort,
+    page: query.page,
+    nodeAccounts,
+    idleAccounts,
+    now,
+  });
 }
 
 interface TicketRow {
@@ -450,23 +741,37 @@ export default {
     // Access 在边缘就拦下了未登录请求，能走到这里还验不过的只可能是绕过或伪造。
     if (!email) return new Response("Unauthorized", { status: 401, headers: baseHeaders() });
 
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
     const method = request.method.toUpperCase();
 
     if (pathname === "/" && method === "GET") {
-      const { rows, idleAccounts, notes } = await loadAll(env);
+      const query = parseViewQuery(url.search);
+      const now = Date.now();
+      const data = await loadAll(env, query, now);
+      const viewModel = buildViewModelFromLoaded(data, query, now);
+      const unavailableEnvs = data.unavailableEnvs;
       const pageNonce = nonce();
       const html = renderPage({
         email,
-        servers: rows,
-        idleAccounts,
-        now: Date.now(),
+        servers: data.rows,
+        idleAccounts: data.idleAccounts,
+        now,
         nonce: pageNonce,
-        notes,
+        notes: data.notes,
         library: {
-          prod: rows.filter((row) => row.env === "prod").length,
-          dev: rows.filter((row) => row.env === "dev").length,
+          prod: unavailableEnvs.includes("prod")
+            ? null
+            : data.rows.filter((row) => row.env === "prod").length,
+          dev: unavailableEnvs.includes("dev")
+            ? null
+            : data.rows.filter((row) => row.env === "dev").length,
         },
+        unavailableEnvs,
+        view: query.view,
+        env: query.env,
+        attention: query.attention,
+        viewModel,
       });
       return new Response(html, { status: 200, headers: htmlHeaders(pageNonce) });
     }

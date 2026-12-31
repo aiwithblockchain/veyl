@@ -4,6 +4,19 @@
 // 视觉规范见 cloudflare/admin/ui-tokens.md，色值一律取自那里的 token，不新增颜色。
 
 import { consoleClient } from "./client";
+import {
+  buildViewSearch,
+  ISSUE_RANK,
+  PAGE_SIZE,
+  type AccountListItem,
+  type AdminViewModel,
+  type DeviceView,
+  type EnvFilter,
+  type Funding,
+  type IdleAccountView,
+  type NodeAccountView,
+  type ViewId,
+} from "./views";
 
 /** 控制面 servers 表的字段。单位以 cloudflare/control-plane/src/servers.ts 为准：
  *  cert_not_after 是 unix 秒（certs.ts:224），last_seen_at 是毫秒（servers.ts:1713 Date.now()）。 */
@@ -31,6 +44,8 @@ export interface ServerRow {
   account_status: string | null;
   account_balance_cents: number | null;
   account_merged_into: string | null;
+  /** v2 视图模型的充值标记（B1 由 index 填充；v1 渲染暂不使用）。 */
+  account_funding?: Funding;
 }
 
 export type EnvName = "prod" | "dev";
@@ -447,8 +462,7 @@ function regionHtml(region: string | null): string {
   return `<span class="mono">${escapeHtml(formatted.text)}</span>`;
 }
 
-const CSS = `
-:root{
+const CSS = `:root{
   --bg:#FAFAF8; --surface:#FFFFFF; --surface-sunken:#F4F4F1; --surface-danger:#F4ECEA;
   --border:rgba(20,22,28,.10); --border-strong:rgba(20,22,28,.18);
   --text-1:#14161C; --text-2:#5B5850; --text-3:#6E6A62; --text-missing:#6E6A62;
@@ -459,76 +473,156 @@ const CSS = `
   --state-danger-bg:#F4ECEA; --state-danger-text:#8F2F26;
   --font-sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
   --font-mono:"SF Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --radius-card:10px; --radius-inner:6px;
+  --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-5:20px; --space-6:24px; --space-7:28px; --space-8:32px;
+  --sidebar-w:232px; --topbar-h:52px; --content-max:1120px;
+  --radius-card:8px; --radius-inner:6px;
 }
 *,*::before,*::after{box-sizing:border-box}
+html{scroll-padding-top:60px}
 html,body{margin:0;padding:0}
 body{background:var(--bg);color:var(--text-1);font:400 14px/22px var(--font-sans);-webkit-font-smoothing:antialiased}
-main{max-width:1240px;margin:0 auto;padding:32px}
-h1{margin:0;font-size:18px;line-height:26px;font-weight:600}
+[hidden]{display:none!important}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.topbar{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:16px}
-.who{display:flex;align-items:center;gap:12px;margin:0;font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
-.who strong{color:var(--text-1);font-weight:500}
-.who a{color:var(--text-2);text-decoration:none}
-.who a:hover{text-decoration:underline}
-.banner{min-height:40px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 0;padding:6px 2px;font-size:14px;line-height:22px;
-  color:var(--text-2);background:transparent;border-bottom:1px solid var(--border)}
+.skip-link{position:absolute;left:12px;top:-60px;z-index:100;background:var(--action-bg);color:#fff;padding:8px 12px;border-radius:var(--radius-inner);font-size:13px;line-height:20px;text-decoration:none}
+.skip-link:focus{top:8px}
+
+/* ---------- shell ---------- */
+.app-shell{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-height:100vh}
+.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:16px 8px 12px}
+.brand{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:4px 12px 12px}
+.brand-name{font-size:16px;line-height:24px;font-weight:600}
+.brand-sub{font-size:12px;line-height:16px;color:var(--text-3);margin-top:2px}
+.sidebar-close{display:none;height:36px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:500 13px/34px var(--font-sans);cursor:pointer}
+.sidebar-close:hover{background:var(--surface-sunken)}
+.sidebar-close:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.nav-group{margin-top:12px}
+.nav-label{margin:0 12px 4px;font-size:12px;line-height:16px;font-weight:600;color:var(--text-2)}
+.nav-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.nav-item{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;padding:6px 12px;border-radius:var(--radius-inner);text-decoration:none;font-size:14px;line-height:20px;font-weight:500;color:var(--text-1)}
+.nav-item:hover{background:var(--surface-sunken)}
+.nav-item[aria-current="page"]{background:var(--action-bg);color:#fff;font-weight:600}
+.nav-item:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.nav-count{font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-3)}
+.nav-item[aria-current="page"] .nav-count{color:rgba(255,255,255,.82)}
+.sidebar-foot{margin-top:auto;padding:12px 12px 0;border-top:1px solid var(--border);font-size:12px;line-height:16px;color:var(--text-2)}
+.who-email{display:block;margin-top:2px;color:var(--text-1);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.logout-link{display:inline-flex;align-items:center;min-height:28px;margin-top:4px;color:var(--text-2);font-size:12px;text-decoration:underline;text-underline-offset:2px}
+.logout-link:hover{color:var(--text-1)}
+.logout-link:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:2px}
+.appbar{display:none;position:sticky;top:0;z-index:30;height:var(--topbar-h);align-items:center;gap:10px;padding:0 12px;background:var(--surface);border-bottom:1px solid var(--border)}
+.menu-btn{height:36px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:500 13px/34px var(--font-sans);cursor:pointer;white-space:nowrap}
+.menu-btn:hover{background:var(--surface-sunken)}
+.menu-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.appbar-brand{font-size:14px;line-height:20px;font-weight:600;white-space:nowrap}
+.appbar-who{margin-left:auto;display:flex;align-items:center;gap:10px;min-width:0;font-size:12px;line-height:16px;color:var(--text-2)}
+.appbar-email{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-1);font-weight:500}
+.backdrop{position:fixed;inset:0;z-index:40;background:rgba(20,22,28,.40);display:none}
+.backdrop.open{display:block}
+.workspace{min-width:0}
+.main{max-width:var(--content-max);margin:0 auto;padding:24px 32px 48px}
+.main:focus{outline:none}
+
+/* ---------- banner ---------- */
+.banner{display:flex;align-items:center;flex-wrap:wrap;gap:4px 0;min-height:40px;padding:6px 12px;margin:0 0 20px;font-size:13px;line-height:20px;color:var(--text-2);background:transparent;border-bottom:1px solid var(--border)}
 .banner.warn{background:var(--state-warn-bg);color:var(--state-warn-text);border-bottom-color:var(--border-strong)}
 .banner.danger{background:var(--surface-danger);color:var(--state-danger-text);border-bottom-color:var(--border-strong)}
 .banner .sep{margin:0 8px;opacity:.55}
-.banner .cloud{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12px;
-  color:var(--text-2);white-space:nowrap}
-.cloud-list{margin:12px 0}
-.account-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;margin-top:16px;font-size:13px;line-height:20px}
-.toolbar-title{font-weight:600}
-.filter-env{display:inline-flex;align-items:center;border:1px solid var(--border-strong);border-radius:var(--radius-inner);overflow:hidden}
-.seg-btn{height:30px;padding:0 12px;border:0;border-right:1px solid var(--border-strong);background:var(--surface);
-  color:var(--text-2);font:500 13px/28px var(--font-sans);cursor:pointer}
+.banner .cloud{margin-left:auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;line-height:16px;color:var(--text-2);white-space:nowrap}
+.banner.warn .cloud,.banner.danger .cloud{color:inherit}
+.banner-link{color:inherit;font-weight:500;text-decoration:underline;text-underline-offset:2px;display:inline-flex;align-items:center;min-height:28px}
+.banner-link:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:2px}
+
+/* ---------- page head + toolbar ---------- */
+.page-head{margin:0 0 20px}
+.page-head h1{margin:0;font-size:22px;line-height:30px;font-weight:600}
+.page-desc{margin:4px 0 0;font-size:13px;line-height:20px;color:var(--text-2)}
+.toolbar{display:flex;flex-direction:column;gap:8px 12px;margin-top:14px;font-size:13px;line-height:20px}
+.toolbar-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.toolbar-row-main{gap:8px 16px}
+.field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--text-2);white-space:nowrap}
+.search-wrap{display:flex;align-items:center;gap:6px;flex:1 1 320px;min-width:0}
+.search-input{height:30px;flex:1 1 200px;min-width:0;max-width:360px;padding:0 8px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:400 13px/28px var(--font-sans)}
+.search-input::placeholder{color:var(--text-3)}
+.search-input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.search-clear{height:30px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-2);font:500 12px/28px var(--font-sans);cursor:pointer;white-space:nowrap}
+.search-clear:hover{background:var(--surface-sunken)}
+.search-clear:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.sort-wrap{display:flex;align-items:center;gap:6px}
+.sort-select{height:30px;padding:0 8px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:500 13px/28px var(--font-sans);cursor:pointer}
+.sort-select:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.filter-env{display:inline-flex;border:1px solid var(--border-strong);border-radius:var(--radius-inner);overflow:hidden;background:var(--surface)}
+.seg-btn{height:30px;padding:0 12px;border:0;border-right:1px solid var(--border-strong);background:var(--surface);color:var(--text-2);font:500 13px/28px var(--font-sans);cursor:pointer}
 .seg-btn:last-child{border-right:0}
 .seg-btn[aria-pressed="true"]{background:var(--action-bg);color:#fff}
-.seg-btn[aria-pressed="false"]:hover{background:var(--surface-sunken)}
+.seg-btn:hover:not([aria-pressed="true"]){background:var(--surface-sunken)}
 .seg-btn:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 .seg-count{margin-left:4px;font-variant-numeric:tabular-nums}
-.filter-attention{display:inline-flex;align-items:center;gap:6px;color:var(--text-2);cursor:pointer}
-.filter-count{color:var(--text-2);font-size:12px;line-height:16px}
-.filter-note{color:var(--text-2);font-size:12px;line-height:16px}
-.empty.filter-empty{margin-top:16px}
-#accounts{display:flex;flex-direction:column;gap:16px;margin-top:16px}
-.account-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);overflow:hidden}
-.account-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;
-  padding:18px 24px;background:var(--surface-sunken);border-bottom:1px solid var(--border)}
-.account-id{flex:1 1 320px;min-width:0}
-.account-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.account-title-row h2{margin:0;font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere}
-.account-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 0;color:var(--text-2);
-  font-size:12px;line-height:16px;font-weight:500}
+.filter-attention{display:inline-flex;align-items:center;gap:6px;color:var(--text-2);cursor:pointer;min-height:30px}
+.filter-attention input{width:16px;height:16px;margin:0;accent-color:var(--action-bg)}
+.filter-attention input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.filter-count{margin-left:auto;font-size:12px;line-height:16px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.filter-note{font-size:12px;line-height:16px;color:var(--text-2)}
+
+/* ---------- single account list panel ---------- */
+.account-panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);overflow:hidden}
+.list-head{display:grid;grid-template-columns:minmax(0,1.35fr) 56px minmax(0,1.45fr) 112px auto;gap:12px;align-items:center;height:34px;padding:0 16px;background:var(--surface-sunken);border-bottom:1px solid var(--border-strong);font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
+.list-head .head-right{text-align:right}
+.account-list{list-style:none;margin:0;padding:0}
+.account-row + .account-row{border-top:1px solid var(--border)}
+.account-summary{display:grid;grid-template-columns:minmax(0,1.35fr) 56px minmax(0,1.45fr) 112px auto;gap:12px;align-items:center;min-height:64px;padding:12px 16px}
+.col-account{min-width:0}
+.account-title{margin:0;font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere}
+.account-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 0;font-size:12px;line-height:16px;font-weight:500;color:var(--text-2);min-width:0}
 .account-meta code{overflow-wrap:anywhere}
-.account-balance{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex:0 0 auto;text-align:right}
-.balance-label{color:var(--text-2);font-size:12px;line-height:16px;font-weight:500}
-.balance-value{font-size:20px;line-height:28px;font-weight:600;font-variant-numeric:tabular-nums}
-.balance-meta{color:var(--text-2);font-size:12px;line-height:16px;overflow-wrap:anywhere}
-.node-table-wrap{width:100%}
-.node-table{width:100%;border-collapse:collapse;font-size:13px;line-height:20px;table-layout:auto}
-.node-table th{height:36px;padding:0 12px;text-align:left;font-size:12px;line-height:16px;font-weight:500;
-  color:var(--text-2);background:var(--surface-sunken);border-bottom:1px solid var(--border-strong);white-space:nowrap}
-.node-table td{height:44px;padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top;white-space:normal}
-.node-table tbody tr:last-child td{border-bottom:0}
-.node-table tr.is-failed td{background:var(--surface-danger)}
-.node-name{color:var(--text-1);font-size:13px;line-height:20px;font-weight:500;overflow-wrap:anywhere}
-.node-meta{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin-top:2px;color:var(--text-3);
-  font-size:12px;line-height:18px;min-width:0}
-.node-meta .mono{font-size:12px;line-height:18px;overflow-wrap:anywhere}
-.node-meta .id{overflow-wrap:anywhere}
-.node-meta .plan{color:var(--text-2);overflow-wrap:anywhere}
-.node-meta .region{color:var(--text-2);overflow-wrap:anywhere}
-.node-meta .failnote{margin-top:0}
-.node-meta .sep{opacity:.55}
-.cell-address{overflow-wrap:anywhere}
-.addr-main{min-width:0}
-.addr-secondary{margin-top:2px;color:var(--text-3);overflow-wrap:anywhere}
-.cell-action{white-space:nowrap}
-.name{color:var(--text-1);font-weight:500}
+.col-env{min-width:0}
+.env-tag{display:inline-block;height:20px;line-height:18px;padding:0 6px;border-radius:4px;font-size:12px;font-weight:500;white-space:nowrap;border:1px solid transparent}
+.env-prod{background:rgba(20,22,28,.10);color:var(--text-1)}
+.env-dev{background:transparent;color:var(--text-2);border-color:var(--border)}
+.col-summary{min-width:0}
+.summary-text{margin:0;font-size:13px;line-height:20px;color:var(--text-2);overflow-wrap:anywhere}
+.summary-text .attention{font-weight:500}
+.col-balance{display:flex;flex-direction:column;align-items:flex-end;gap:1px;text-align:right}
+.balance-label{font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
+.balance-value{font-size:17px;line-height:24px;font-weight:600;font-variant-numeric:tabular-nums}
+.col-action{display:flex;justify-content:flex-end}
+.expand-btn{min-width:112px}
+.account-detail{border-top:1px solid var(--border);padding:0 16px 12px;background:var(--surface)}
+.node-list,.device-list{list-style:none;margin:0;padding:0}
+.node-item{padding:10px 0}
+.node-item + .node-item{border-top:1px solid var(--border)}
+.node-item.is-failed{background:var(--surface-danger);margin:0 -16px;padding-left:16px;padding-right:16px}
+.node-line1,.device-line1{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;line-height:20px}
+.node-name,.device-platform{color:var(--text-1);font-weight:500;overflow-wrap:anywhere}
+.node-line2,.device-line2{margin-top:2px;color:var(--text-3);font-size:12px;line-height:18px;overflow-wrap:anywhere;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px}
+.node-line2 > *,.device-line2 > *{min-width:0;overflow-wrap:anywhere}
+.node-line2 .sep,.device-line2 .sep{color:var(--text-3);opacity:.6}
+.node-line1 .btn{margin-left:auto;flex:none}
+.node-issue{font-size:12px;line-height:18px;font-weight:500;overflow-wrap:anywhere}
+.node-address{display:inline-flex;flex-wrap:wrap;gap:0 6px;min-width:0}
+.addr-secondary{color:var(--text-3);overflow-wrap:anywhere}
+.node-line2 .failnote{margin-top:0}
+.account-detail[hidden]{display:none}
+.account-detail .mono{overflow-wrap:anywhere}
+.detail-title{margin:10px 0 0;font-size:12px;line-height:16px;font-weight:600;color:var(--text-2)}
+.detail-title + .activity-summary{border-top:0;padding-top:6px}
+.device-more .device-list{padding:0}
+.state-tag{display:inline-block;height:20px;line-height:18px;padding:0 6px;border-radius:4px;font-size:12px;font-weight:500;white-space:nowrap;border:1px solid var(--border);color:var(--text-2);background:transparent}
+.state-tag-danger{background:var(--state-danger-bg);color:var(--state-danger-text);border-color:transparent}
+.state-tag-warn{background:var(--state-warn-bg);color:var(--state-warn-text);border-color:transparent}
+.activity-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 16px;padding:10px 0;border-top:1px solid var(--border)}
+.activity-item{min-width:0}
+.activity-k{display:block;font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
+.activity-v{display:block;margin-top:1px;font-size:13px;line-height:20px;font-weight:500;color:var(--text-1);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.activity-sub{display:block;margin-top:1px;font-size:12px;line-height:16px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.device-item{padding:8px 0;border-top:1px solid var(--border)}
+.device-list > .device-item:first-child{border-top:0}
+.device-more{margin-top:4px;border-top:1px solid var(--border);padding-top:4px}
+.device-more summary{display:flex;align-items:center;min-height:36px;padding:0 2px;font-size:13px;line-height:20px;font-weight:500;color:var(--text-2);cursor:pointer}
+.device-more summary:hover{color:var(--text-1)}
+.device-more summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.device-empty{margin:0;padding:10px 0 2px;border-top:1px solid var(--border);font-size:13px;line-height:20px;color:var(--text-missing)}
+
+/* ---------- primitives ---------- */
 .mono{font-family:var(--font-mono);font-size:12px;line-height:18px}
 .id{color:var(--text-3)}
 .dim{color:var(--text-2)}
@@ -537,267 +631,804 @@ h1{margin:0;font-size:18px;line-height:26px;font-weight:600}
 .num{font-variant-numeric:tabular-nums}
 .warntext{color:var(--state-warn-text)}
 .dangertext{color:var(--state-danger-text)}
-.failnote{font-family:var(--font-mono);font-size:12px;line-height:18px;color:var(--text-3);margin-top:2px}
-.chip{display:inline-block;height:20px;line-height:18px;padding:0 6px;border-radius:4px;font-size:12px;font-weight:500;
-  border:1px solid transparent;white-space:nowrap}
-.chip-ok{background:var(--state-ok-bg);color:var(--state-ok-text)}
-.chip-warn{background:var(--state-warn-bg);color:var(--state-warn-text)}
+.chip{display:inline-block;height:20px;line-height:18px;padding:0 6px;border-radius:4px;font-size:12px;font-weight:500;border:1px solid transparent;white-space:nowrap}
 .chip-danger{background:var(--state-danger-bg);color:var(--state-danger-text)}
 .chip-neutral{background:transparent;color:var(--text-2);border-color:var(--border)}
-.chip-prod{background:rgba(20,22,28,.10);color:var(--text-1)}
-.chip-dev{background:transparent;color:var(--text-2);border-color:var(--border)}
-.btn{height:30px;padding:0 12px;border-radius:var(--radius-inner);background:var(--surface);border:1px solid var(--border-strong);
-  color:var(--text-1);font:500 13px/28px var(--font-sans);cursor:pointer;transition:background-color 120ms;white-space:nowrap}
+.btn{height:30px;padding:0 12px;border-radius:var(--radius-inner);background:var(--surface);border:1px solid var(--border-strong);color:var(--text-1);font:500 13px/28px var(--font-sans);cursor:pointer;transition:background-color 120ms;white-space:nowrap}
 .btn:hover:not(:disabled){background:var(--surface-sunken)}
+.btn:active:not(:disabled){background:var(--surface-sunken)}
 .btn:disabled{background:rgba(20,22,28,.06);color:var(--text-3);cursor:default}
 .btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .btn-text{height:24px;padding:0 8px;border-radius:4px;font-size:12px;line-height:22px}
-.btn-primary{background:var(--action-bg);border-color:var(--action-bg);color:#fff}
-.btn-primary:hover:not(:disabled){background:var(--action-bg-hover);border-color:var(--action-bg-hover)}
-.btn-primary:disabled{background:rgba(20,22,28,.06);border-color:rgba(20,22,28,.06);color:var(--text-3)}
-.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.btn-text:focus-visible{outline-offset:2px}
+
+/* ---------- pagination ---------- */
+.pagination{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin:12px 0 0;font-size:12px;line-height:16px;color:var(--text-2)}
+.pagination-bottom{margin:12px 0 0}
+.page-summary{font-variant-numeric:tabular-nums}
+.page-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.page-btn{height:30px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:500 12px/28px var(--font-sans);cursor:pointer;white-space:nowrap}
+.page-btn:hover:not(:disabled){background:var(--surface-sunken)}
+.page-btn:disabled{background:rgba(20,22,28,.06);color:var(--text-3);cursor:default}
+.page-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.page-current{font-variant-numeric:tabular-nums;color:var(--text-2);padding:0 4px;white-space:nowrap}
+
+/* ---------- health ---------- */
+.health-panel{margin-top:8px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-inner);padding:12px 14px}
+.health-panel .panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.health-panel h4{margin:0;font-size:12px;line-height:16px;font-weight:600;color:var(--text-2)}
 .kv{display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);gap:2px 16px;font-size:12px;line-height:20px}
 .kv .k{color:var(--text-2)}
 .kv .v{color:var(--text-1);font-family:var(--font-mono);word-break:break-all}
 .kv .v.missing{color:var(--text-missing)}
 .kv .v.warntext{color:var(--state-warn-text)}
 .kv .v.dangertext{color:var(--state-danger-text)}
-.causes{margin:6px 0 0;padding-left:18px;color:var(--text-2);font-size:12px;line-height:20px}
-.note{margin:12px 0 0;color:var(--text-2);font-size:13px;line-height:20px}
-.empty{margin:0;padding:20px 24px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card)}
-.ticket{background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-inner);padding:12px 14px}
-.ticket h2,.ticket h3{margin:0;font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
-.ticket .label{margin:10px 0 6px;font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
-.ticket .row{display:flex;align-items:flex-start;gap:8px}
-.ticket textarea{flex:1;display:block;font-family:var(--font-mono);font-size:12px;line-height:18px;word-break:break-all;
-  resize:none;background:var(--surface-sunken);border:1px solid var(--border);padding:10px;min-height:76px;
-  color:var(--text-1);user-select:text}
-.ticket .err{color:var(--state-danger-text);background:var(--state-danger-bg);font-size:13px;line-height:20px;padding:6px 10px;border-radius:4px}
-.health-row td{padding:10px 12px 12px;background:var(--surface)}
-.health-panel{background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-inner);padding:12px 14px}
-.health-panel .panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
-.health-panel h3{margin:0;font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
-.health-panel .panel-error h4{margin:0 0 6px;font-size:12px;line-height:16px;font-weight:600;color:var(--text-1)}
-.health-panel .err{color:var(--state-danger-text);background:var(--state-danger-bg);font-size:13px;line-height:20px;padding:6px 10px;border-radius:4px;margin:0}
-.health-panel .note{margin:6px 0 0}
-[hidden]{display:none!important}
-.idle-accounts{margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card)}
-.idle-accounts summary{display:flex;align-items:center;min-height:44px;padding:10px 16px;cursor:pointer;
-  color:var(--text-1);font-size:13px;line-height:20px;font-weight:500}
-.idle-list{display:flex;flex-direction:column;padding:0 16px 8px}
-.idle-row{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--border);
-  font-size:13px;line-height:20px}
-.idle-title{color:var(--text-1);font-weight:500;overflow-wrap:anywhere}
-.idle-balance{color:var(--text-2);margin-left:auto;white-space:nowrap}
-@media (max-width:1023px){
-  main{padding:24px}
-  .account-toolbar{gap:8px 12px}
-  .account-head{padding:16px}
-  .account-balance{align-items:flex-start;text-align:left;flex-basis:100%}
-  .node-table,.node-table tbody,.node-table tr,.node-table td{display:block;width:100%}
-  .node-table thead{display:none}
-  .node-table tbody{display:flex;flex-direction:column}
-  .node-table tr.node-row{padding:12px 16px;border-bottom:1px solid var(--border)}
-  .node-table tr.node-row:last-child{border-bottom:0}
-  .node-table tr.is-failed{background:var(--surface-danger)}
-  .node-table tr.is-failed td{background:transparent}
-  .node-table tr.node-row td{display:grid;grid-template-columns:88px minmax(0,1fr);gap:8px;align-items:start;
-    height:auto;padding:3px 0;border:0;white-space:normal}
-  .node-table tr.node-row td::before{content:attr(data-label);font-family:var(--font-sans);color:var(--text-2);font-size:12px;line-height:18px;font-weight:500}
-  .node-table tr.node-row td.cell-node{display:block;padding:0 0 8px}
-  .node-table tr.node-row td.cell-node::before{display:none}
-  .node-table tr.node-row td.cell-action{display:block;padding-top:10px}
-  .node-table tr.node-row td.cell-action::before{display:none}
-  .node-table tr.node-row td.cell-action .btn{width:100%;height:44px;min-height:44px;line-height:42px}
-  .node-table tr.health-row{padding:0 16px 12px;border-bottom:1px solid var(--border);background:var(--surface)}
-  .node-table tr.health-row td{display:block;padding:0;border:0;background:transparent}
-  .node-table tr:last-child td{border-bottom:0}
-  .idle-row{align-items:flex-start}
-  .idle-balance{margin-left:0}
+.panel-status{margin:0;color:var(--text-2);font-size:13px;line-height:20px}
+
+/* ---------- cloud ---------- */
+.cloud-panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);padding:16px}
+.cloud-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.cloud-lib{font-size:13px;line-height:20px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.cloud-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cloud-status{font-size:13px;line-height:20px;color:var(--text-2)}
+.cloud-list{margin-top:12px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-inner);padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.cloud-list .mono{overflow-wrap:anywhere}
+.cloud-note{margin:12px 0 0;font-size:12px;line-height:16px;color:var(--text-2)}
+
+/* ---------- empty / notes ---------- */
+.empty{margin:12px 0 0;padding:16px 18px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);font-size:13px;line-height:20px;color:var(--text-2)}
+.empty .btn-text{margin-left:6px}
+.notes{margin:20px 0 0;font-size:13px;line-height:20px;color:var(--text-2)}
+
+/* ---------- responsive ---------- */
+@media (max-width:1279px){
+  .app-shell{display:block}
+  .appbar{display:flex}
+  .sidebar{position:fixed;top:0;left:0;bottom:0;z-index:50;width:280px;max-width:calc(100vw - 48px);height:100vh;transform:translateX(-100%);visibility:hidden;transition:transform 160ms ease, visibility 0s linear 160ms;border-right:1px solid var(--border-strong)}
+  .sidebar.open{transform:none;visibility:visible;transition:transform 160ms ease, visibility 0s linear 0s}
+  .sidebar-close{display:inline-flex;align-items:center}
+  .nav-item{min-height:44px}
+  .logout-link{min-height:44px}
 }
-@media (max-width:639px){
-  main{padding:16px}
-  .btn,.seg-btn{min-height:44px}
+@media (max-width:1023px){
+  .main{padding:24px}
+  .list-head{display:none}
+  .account-summary{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:12px 14px}
+  .col-balance{flex-direction:row;align-items:baseline;gap:8px;text-align:left}
+  .col-action{width:100%;margin-top:6px}
+  .expand-btn{width:100%;height:44px;line-height:42px}
+  .account-detail{padding:0 14px 12px}
+  .node-item.is-failed{margin:0 -14px;padding-left:14px;padding-right:14px}
+  .activity-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (max-width:767px){
+  .main{padding:16px 16px 40px}
+  .appbar-email{max-width:110px}
+  .search-wrap{flex:1 1 100%;flex-wrap:wrap}
+  .search-input{max-width:none;flex:1 1 180px}
+  .sort-wrap{flex:1 1 100%}
+  .sort-select{flex:1 1 auto}
+  .filter-env{max-width:100%}
+  .btn,.seg-btn,.search-input,.search-clear,.sort-select,.page-btn,.menu-btn{min-height:44px}
   .seg-btn{height:44px;line-height:42px}
+  .search-input,.search-clear,.sort-select,.page-btn{height:44px;line-height:42px}
   .btn-text{height:auto;min-height:44px;padding:0 12px}
   .filter-attention{min-height:44px}
-  .account-head{padding:16px}
-  .idle-row{padding:10px 0}
+  .filter-count{margin-left:0}
+  .device-more summary{min-height:44px}
+  .activity-summary{grid-template-columns:1fr;gap:8px}
+  .sidebar{width:min(320px,calc(100vw - 48px))}
+  .banner{padding:8px 10px}
+  .banner .cloud{margin-left:0;white-space:normal}
+  .cloud-head{align-items:flex-start}
+  .cloud-actions .btn{width:100%}
+  .pagination{align-items:flex-start}
 }
 @media (prefers-reduced-motion:reduce){
-  .btn{transition:none}
+  .btn,.sidebar,.sidebar.open{transition:none}
 }
+@media print{
+  .sidebar,.appbar,.toolbar,.banner-link,.btn,.backdrop,.pagination{display:none!important}
+  .app-shell{display:block}
+  .main{max-width:none;padding:0}
+}
+/* ---------- compatibility primitives (health panel / cloud / text) ---------- */
+.toolbar-form{display:contents}
+a.page-btn{display:inline-flex;align-items:center;text-decoration:none}
+.btn-primary{background:var(--action-bg);border-color:var(--action-bg);color:#fff}
+.btn-primary:hover:not(:disabled){background:var(--action-bg-hover);border-color:var(--action-bg-hover)}
+.failnote{font-family:var(--font-mono);font-size:12px;line-height:18px;color:var(--text-3);margin-top:2px}
+.panel-error h4{margin:0 0 6px;font-size:12px;line-height:16px;font-weight:600;color:var(--text-1)}
+.panel-error .err{color:var(--state-danger-text);background:var(--state-danger-bg);font-size:13px;line-height:20px;padding:6px 10px;border-radius:4px;margin:0}
+.panel-error .note{margin:6px 0 0;color:var(--text-2);font-size:12px;line-height:20px}
+.health-panel h3{margin:0;font-size:12px;line-height:16px;font-weight:600;color:var(--text-2)}
+.health-row td{padding:10px 12px 12px;background:var(--surface)}
+.ticket{background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-inner);padding:12px 14px}
+.notes[role="alert"]{color:var(--state-danger-text)}
 `;
 
 export interface LibraryCounts {
-  prod: number;
-  dev: number;
+  /** null 表示该环境读库失败/未绑定，台数未知，不能当成 0。 */
+  prod: number | null;
+  dev: number | null;
 }
 
-function toolbarHtml(groups: AccountGroup[]): string {
-  const all = groups.length;
-  const prod = groups.filter((group) => group.env === "prod").length;
-  const dev = groups.filter((group) => group.env === "dev").length;
-  return `<section class="account-toolbar" aria-label="账号总览筛选">
-  <span class="toolbar-title">账号总览</span>
-  <div class="filter-env" role="group" aria-label="环境">
-    <button type="button" class="seg-btn" id="filter-all" data-filter-env="all" aria-pressed="true">全部<span class="seg-count num">${all}</span></button>
-    <button type="button" class="seg-btn" id="filter-prod" data-filter-env="prod" aria-pressed="false">prod<span class="seg-count num">${prod}</span></button>
-    <button type="button" class="seg-btn" id="filter-dev" data-filter-env="dev" aria-pressed="false">dev<span class="seg-count num">${dev}</span></button>
-  </div>
-  <label class="filter-attention"><input type="checkbox" id="filter-attention"> 仅看待处理</label>
-  <span class="filter-count num" id="filter-count" aria-live="polite">显示 ${all} / ${all} 个账号</span>
-  <span class="filter-note">顶部统计为渲染时全量</span>
-</section>
-<p class="empty note filter-empty" id="filter-empty" hidden>当前筛选下没有账号。<button type="button" class="btn btn-text" id="filter-clear">清除筛选</button></p>`;
+interface NavItem {
+  view: ViewId;
+  label: string;
 }
 
-function bannerHtml(counts: Counts, library: LibraryCounts): string {
-  const parts = [`待处理 ${counts.attention} 台`];
+interface NavGroup {
+  id: string;
+  label: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    id: "accounts",
+    label: "账号",
+    items: [
+      { view: "all", label: "全部账号" },
+      { view: "paid", label: "已充值账号" },
+      { view: "unpaid", label: "未充值账号" },
+    ],
+  },
+  {
+    id: "ops",
+    label: "运维",
+    items: [{ view: "cloud", label: "云上对账" }],
+  },
+];
+
+const VIEW_TITLES: Record<ViewId, string> = {
+  all: "全部账号",
+  paid: "已充值账号",
+  unpaid: "未充值账号",
+  cloud: "云上对账",
+};
+
+function emptyFundingCounts(): { all: number; paid: number; unpaid: number; unknown: number } {
+  return { all: 0, paid: 0, unpaid: 0, unknown: 0 };
+}
+
+function emptyViewModel(options: PageOptions): AdminViewModel {
+  const view = options.view ?? "all";
+  const env = options.env ?? "all";
+  const attention = options.attention === true;
+  return {
+    view,
+    env,
+    attention,
+    q: "",
+    sort: "attention",
+    counts: {
+      ...emptyFundingCounts(),
+      byEnv: { all: emptyFundingCounts(), prod: emptyFundingCounts(), dev: emptyFundingCounts() },
+    },
+    envCounts: { all: 0, prod: 0, dev: 0 },
+    accounts: [],
+    pageInfo: {
+      page: 1,
+      pageSize: PAGE_SIZE,
+      total: 0,
+      totalPages: 1,
+      start: 0,
+      end: 0,
+    },
+    excludedServerCount: 0,
+    excludedByEnv: { prod: 0, dev: 0 },
+  };
+}
+
+function unavailableEnvSet(envs: EnvName[] | undefined): Set<EnvName> {
+  const set = new Set<EnvName>();
+  for (const env of envs ?? []) {
+    if (env === "prod" || env === "dev") set.add(env);
+  }
+  return set;
+}
+
+function libraryCountFor(
+  value: number | null,
+  env: EnvName,
+  unavailable: Set<EnvName>,
+): number | null {
+  return value === null || unavailable.has(env) ? null : value;
+}
+
+function countText(value: number | null): string {
+  return value === null ? "—" : String(value);
+}
+
+function navCountText(view: ViewId, counts: AdminViewModel["counts"], partial: boolean): string {
+  if (view === "cloud") return "";
+  if (partial) return "—";
+  if (view === "all") return String(counts.all);
+  if (view === "paid") return String(counts.paid);
+  if (view === "unpaid") {
+    // unknown 不并入未充值：明确标出未知数量，不伪装成 0。
+    return counts.unknown > 0 ? `${counts.unpaid}（未知 ${counts.unknown}）` : String(counts.unpaid);
+  }
+  return "";
+}
+
+function sidebarHtml(vm: AdminViewModel, email: string, partial: boolean): string {
+  const groups = NAV_GROUPS.map((group) => {
+    const items = group.items
+      .map((item) => {
+        const current = item.view === vm.view;
+        const count =
+          item.view === "cloud"
+            ? ""
+            : `<span class="nav-count num" data-nav-count="${item.view}">${escapeHtml(
+                navCountText(item.view, vm.counts, partial),
+              )}</span>`;
+        return `<li><a class="nav-item" href="?view=${item.view}" data-view="${item.view}"${
+          current ? ' aria-current="page"' : ""
+        }>${escapeHtml(item.label)}${count}</a></li>`;
+      })
+      .join("\n          ");
+    return `<div class="nav-group">
+        <p class="nav-label" id="nav-${group.id}-label">${escapeHtml(group.label)}</p>
+        <ul class="nav-list" aria-labelledby="nav-${group.id}-label">
+          ${items}
+        </ul>
+      </div>`;
+  }).join("\n      ");
+  return `<aside class="sidebar" id="sidebar" aria-label="侧栏">
+    <div class="brand">
+      <div>
+        <div class="brand-name">Veyl 运维</div>
+        <div class="brand-sub">运营控制台</div>
+      </div>
+      <button type="button" class="sidebar-close" id="sidebar-close">关闭</button>
+    </div>
+    <nav aria-label="主导航">
+      ${groups}
+    </nav>
+    <div class="sidebar-foot">
+      <span>已登录</span>
+      <strong class="who-email" title="${escapeHtml(email)}">${escapeHtml(email)}</strong>
+      <a class="logout-link" href="/cdn-cgi/access/logout">退出</a>
+    </div>
+  </aside>`;
+}
+
+function appbarHtml(email: string): string {
+  return `<header class="appbar">
+      <button type="button" class="menu-btn" id="nav-toggle" aria-expanded="false" aria-controls="sidebar" aria-label="打开导航">菜单</button>
+      <span class="appbar-brand">Veyl 运维</span>
+      <div class="appbar-who">
+        <span class="appbar-email" title="${escapeHtml(email)}">${escapeHtml(email)}</span>
+        <a class="logout-link" href="/cdn-cgi/access/logout">退出</a>
+      </div>
+    </header>`;
+}
+
+function bannerHtml(
+  counts: Counts,
+  library: LibraryCounts,
+  unavailable: Set<EnvName>,
+): string {
+  const partial = unavailable.size > 0;
+  const prod = libraryCountFor(library.prod, "prod", unavailable);
+  const dev = libraryCountFor(library.dev, "dev", unavailable);
+  const parts = [partial ? "待处理 — 台" : `待处理 ${counts.attention} 台`];
+  if (partial) parts.push("部分环境读取失败");
   if (counts.gone > 0) parts.push(`云服务商已删除 ${counts.gone}`);
   if (counts.failed > 0) parts.push(`失败 ${counts.failed}`);
   if (counts.cert > 0) parts.push(`证书 ${counts.cert}`);
   if (counts.stale > 0) parts.push(`失联 ${counts.stale}`);
   if (counts.noVersion > 0) parts.push(`无版本 ${counts.noVersion}`);
   const kind =
-    counts.attention === 0 ? "" : counts.gone > 0 || counts.failed > 0 ? " danger" : " warn";
-  // 右侧是云上对账：库内台数免费常驻，核对按钮点了才调 DO。
+    counts.gone > 0 || counts.failed > 0
+      ? " danger"
+      : counts.attention > 0 || partial
+        ? " warn"
+        : "";
   const cloud =
     `<span class="cloud">` +
-    `<span id="cloud-lib" data-total="${library.prod + library.dev}">库内 prod ${library.prod} · dev ${library.dev}</span>` +
-    `<span id="cloud-status"></span>` +
-    `<button type="button" class="btn" id="cloud-check">核对云上</button>` +
-    `<button type="button" class="btn" id="cloud-diff" hidden>找差异</button>` +
+    `<span class="banner-lib num">库内 prod ${countText(prod)} · dev ${countText(dev)}</span>` +
+    `<a class="banner-link" href="?view=cloud" data-view="cloud">云上对账 →</a>` +
     `</span>`;
   return `<section class="banner${kind}" aria-label="问题概览">${parts
     .map((part, index) => (index === 0 ? part : `<span class="sep">·</span>${part}`))
     .join("")}${cloud}</section>`;
 }
 
-function rowHtml(server: LabelledServer, now: number): string {
+function cloudPanelHtml(
+  library: LibraryCounts,
+  hidden: boolean,
+  unavailable: Set<EnvName>,
+): string {
+  const partial = unavailable.size > 0;
+  const prod = libraryCountFor(library.prod, "prod", unavailable);
+  const dev = libraryCountFor(library.dev, "dev", unavailable);
+  const totalKnown = !partial && prod !== null && dev !== null;
+  const totalAttr = totalKnown ? ` data-total="${prod + dev}"` : "";
+  const note = partial
+    ? "库内台数是页面渲染时的快照；核对只读 DigitalOcean，不修改任何机器。 部分环境读取失败，库内台数不完整，无法作为核对基准。"
+    : "库内台数是页面渲染时的快照；核对只读 DigitalOcean，不修改任何机器。";
+  return `<section data-view-panel="cloud" aria-labelledby="view-title-cloud"${hidden ? " hidden" : ""}>
+        <header class="page-head">
+          <h1 id="view-title-cloud">云上对账</h1>
+          <p class="page-desc">比对 DigitalOcean 云上机器与库内 prod / dev 记录</p>
+        </header>
+        <div class="cloud-panel">
+          <div class="cloud-head">
+            <span class="cloud-lib num" id="cloud-lib"${totalAttr}>库内 prod ${countText(prod)} · dev ${countText(dev)}</span>
+            <div class="cloud-actions">
+              <button type="button" class="btn" id="cloud-check">核对云上</button>
+              <button type="button" class="btn" id="cloud-diff" hidden>找差异</button>
+            </div>
+          </div>
+          <p class="cloud-status" id="cloud-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="cloud-list" class="cloud-list" hidden></div>
+          <p class="cloud-note">${note}</p>
+        </div>
+      </section>`;
+}
+
+function hiddenField(name: string, value: string): string {
+  return `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`;
+}
+
+function toolbarHidden(vm: AdminViewModel, omit: "q" | "sort"): string {
+  const fields: string[] = [];
+  if (vm.view !== "all") fields.push(hiddenField("view", vm.view));
+  if (vm.env !== "all") fields.push(hiddenField("env", vm.env));
+  if (vm.attention) fields.push(hiddenField("attention", "1"));
+  if (omit !== "sort" && vm.sort !== "attention") fields.push(hiddenField("sort", vm.sort));
+  if (omit !== "q" && vm.q !== "") fields.push(hiddenField("q", vm.q));
+  return fields.join("");
+}
+
+function viewTotalForCount(vm: AdminViewModel): number {
+  if (vm.view === "paid") return vm.counts.paid;
+  if (vm.view === "unpaid") return vm.counts.unpaid;
+  return vm.counts.all;
+}
+
+function pageDescription(
+  view: ViewId,
+  counts: AdminViewModel["counts"],
+  unavailable: Set<EnvName>,
+): string {
+  if (view === "cloud") return "比对 DigitalOcean 云上机器与库内 prod / dev 记录";
+  if (unavailable.size > 0) {
+    return unavailable.size === 2
+      ? "部分环境读取失败，无法判断是否有账号"
+      : "部分环境读取失败，当前仅展示可用环境账号";
+  }
+  if (view === "all") return `全部在管账号，共 ${counts.all} 个`;
+  if (view === "paid") return `已充值账号，共 ${counts.paid} 个`;
+  if (view === "unpaid") return `未充值账号，共 ${counts.unpaid} 个`;
+  return "";
+}
+
+function toolbarHtml(vm: AdminViewModel, unavailable: Set<EnvName>): string {
+  const env = vm.env;
+  const pressed = (value: EnvFilter): string => (env === value ? "true" : "false");
+  const partial = unavailable.size > 0;
+  const allCount = partial ? "—" : String(vm.envCounts.all);
+  const prodCount = unavailable.has("prod") ? "—" : String(vm.envCounts.prod);
+  const devCount = unavailable.has("dev") ? "—" : String(vm.envCounts.dev);
+  const filterCountText = partial
+    ? "部分环境读取失败"
+    : `显示 ${vm.pageInfo.total} / ${viewTotalForCount(vm)} 个账号`;
+  const noteText = partial ? "仅统计可用环境" : "顶部统计为渲染时全量";
+  return `<div class="toolbar" data-toolbar>
+            <div class="toolbar-row toolbar-row-main">
+              <form class="toolbar-form" method="get" action="/">
+                <div class="search-wrap" role="search" aria-label="账号搜索">
+                  <label class="field-label" for="filter-search">搜索</label>
+                  <input class="search-input" id="filter-search" type="search" name="q" maxlength="100" placeholder="邮箱 / 账号 ID / 节点名 / IP" aria-label="搜索账号、节点或 IP" autocomplete="off" value="${escapeHtml(vm.q)}">
+                  <button type="button" class="search-clear" id="filter-search-clear" data-search-clear aria-label="清除搜索"${vm.q ? "" : " hidden"}>清除</button>
+                </div>
+                ${toolbarHidden(vm, "q")}
+                <noscript><button type="submit" class="btn">搜索</button></noscript>
+              </form>
+              <form class="toolbar-form" method="get" action="/">
+                <div class="sort-wrap">
+                  <label class="field-label" for="filter-sort">排序</label>
+                  <select class="sort-select" id="filter-sort" name="sort" aria-label="排序">
+                    <option value="attention"${vm.sort === "attention" ? " selected" : ""}>待处理优先（默认）</option>
+                    <option value="title"${vm.sort === "title" ? " selected" : ""}>账号名 A–Z</option>
+                  </select>
+                </div>
+                ${toolbarHidden(vm, "sort")}
+                <noscript><button type="submit" class="btn">应用</button></noscript>
+              </form>
+            </div>
+            <div class="toolbar-row toolbar-row-filters">
+              <div class="filter-env" role="group" aria-label="环境">
+                <button type="button" class="seg-btn" id="filter-all" data-filter-env="all" aria-pressed="${pressed("all")}">全部<span class="seg-count num">${allCount}</span></button>
+                <button type="button" class="seg-btn" id="filter-prod" data-filter-env="prod" aria-pressed="${pressed("prod")}">prod<span class="seg-count num">${prodCount}</span></button>
+                <button type="button" class="seg-btn" id="filter-dev" data-filter-env="dev" aria-pressed="${pressed("dev")}">dev<span class="seg-count num">${devCount}</span></button>
+              </div>
+              <label class="filter-attention"><input type="checkbox" id="filter-attention"${vm.attention ? " checked" : ""}> 仅看待处理</label>
+              <span class="filter-count num" id="filter-count" role="status" aria-live="polite" aria-atomic="true">${filterCountText}</span>
+              <span class="filter-note">${noteText}</span>
+            </div>
+          </div>`;
+}
+
+function emptyStateHtml(vm: AdminViewModel, unavailable: Set<EnvName>): string {
+  const hasResults = vm.pageInfo.total > 0;
+  const partial = unavailable.size > 0;
+  const noAvailableEnv = unavailable.size === 2;
+  const message = partial
+    ? "读取失败，无法判断是否有账号。"
+    : vm.q
+      ? `没有匹配「${escapeHtml(vm.q)}」的账号。`
+      : "当前筛选下没有账号。";
+  if (noAvailableEnv) {
+    return `<div class="empty" id="filter-empty" role="status"${hasResults ? " hidden" : ""}><span>${message}</span></div>`;
+  }
+  const clearSearch = vm.q
+    ? `<button type="button" class="btn btn-text" data-search-clear aria-label="清除搜索">清除搜索</button> `
+    : "";
+  return `<div class="empty" id="filter-empty" role="status"${hasResults ? " hidden" : ""}><span>${message}</span> ${clearSearch}<button type="button" class="btn btn-text" id="filter-clear">清除筛选</button></div>`;
+}
+
+function pageHref(vm: AdminViewModel, page: number): string {
+  const search = buildViewSearch(
+    {
+      view: vm.view,
+      env: vm.env,
+      attention: vm.attention,
+      q: vm.q,
+      sort: vm.sort,
+      page,
+    },
+    vm.pageInfo.totalPages,
+  );
+  return `/${search}`;
+}
+
+function paginationHtml(
+  vm: AdminViewModel,
+  position: "top" | "bottom",
+  partial: boolean,
+): string {
+  const info = vm.pageInfo;
+  const hidden = info.total === 0 ? " hidden" : "";
+  const page = info.page;
+  const totalPages = info.totalPages;
+  const totalText = partial ? "—" : String(info.total);
+  const totalPagesText = partial ? "—" : String(totalPages);
+  const atFirst = page <= 1;
+  const atLast = page >= totalPages;
+  const linkOrButton = (
+    target: number,
+    label: string,
+    ariaLabel: string,
+    disabled: boolean,
+  ): string => {
+    if (disabled) {
+      return `<button type="button" class="page-btn" disabled aria-label="${ariaLabel}">${label}</button>`;
+    }
+    return `<a class="page-btn" href="${escapeHtml(pageHref(vm, target))}" aria-label="${ariaLabel}">${label}</a>`;
+  };
+  const controls =
+    linkOrButton(1, "首页", "首页", atFirst) +
+    linkOrButton(Math.max(1, page - 1), "上一页", "上一页", atFirst) +
+    `<span class="page-current num" aria-current="page">第 ${page} / ${totalPagesText} 页</span>` +
+    linkOrButton(Math.min(totalPages, page + 1), "下一页", "下一页", atLast) +
+    linkOrButton(totalPages, "末页", "末页", atLast);
+  const label = position === "top" ? "分页（顶部）" : "分页（底部）";
+  const cls = position === "bottom" ? "pagination pagination-bottom" : "pagination";
+  return `<nav class="${cls}" aria-label="${label}" data-pagination${hidden}>
+          <span class="page-summary num" data-page-summary>第 ${info.start}–${info.end} 个，共 ${totalText} 个</span>
+          <div class="page-controls">${controls}</div>
+        </nav>`;
+}
+
+function summaryTextHtml(account: AccountListItem): string {
+  if (account.type === "node") {
+    if (account.attentionCount > 0 && account.topIssue !== null) {
+      const severe =
+        ISSUE_RANK[account.topIssue] >= ISSUE_RANK.failed ? "dangertext" : "warntext";
+      return `${account.serverCount} 台节点 · <span class="attention ${severe}">${account.attentionCount} 台待处理（${escapeHtml(
+        ISSUE_SHORT[account.topIssue],
+      )}）</span>`;
+    }
+    return `${account.serverCount} 台节点 · 正常`;
+  }
+  const devices = account.devicesUnknown
+    ? "设备读取失败"
+    : `${account.deviceCount ?? 0} 台设备`;
+  return `无在管节点 · ${devices} · 最后 App 活动 ${escapeHtml(account.lastActivityText)}`;
+}
+
+function expandLabel(account: AccountListItem): string {
+  if (account.type === "node") return `展开节点（${account.serverCount}）`;
+  return account.devicesUnknown ? "展开设备（—）" : `展开设备（${account.deviceCount ?? 0}）`;
+}
+
+function nodeIssueLabel(issue: Issue, server: LabelledServer, now: number): string {
+  if (issue === "gone") return "云服务商已删除";
+  if (issue === "failed") return "失败";
+  if (issue === "cert") {
+    const cert = formatCertExpiry(server.cert_not_after, now);
+    if (cert.expired) return "证书已到期";
+    if (cert.days !== null) return `证书 ${cert.days} 天后到期`;
+    return "证书";
+  }
+  if (issue === "stale") return "失联";
+  return "无版本";
+}
+
+function nodeStateTagHtml(server: LabelledServer): string {
+  const chip =
+    server.provider_gone_at !== null
+      ? { label: "云服务商已删除", kind: "danger" as ChipKind }
+      : stateChip(server.state);
+  const cls =
+    chip.kind === "danger"
+      ? "state-tag state-tag-danger"
+      : chip.kind === "warn"
+        ? "state-tag state-tag-warn"
+        : "state-tag";
+  return `<span class="${cls}">${escapeHtml(chip.label)}</span>`;
+}
+
+function nodeAddressHtml(server: LabelledServer): string {
+  const address = formatNodeAddress(server);
+  if (address.missing) return `<span class="mono missing">—</span>`;
+  const main = `<span class="mono dim">${escapeHtml(address.text)}</span>`;
+  if (!address.secondary) return main;
+  return `<span class="node-address"><span class="addr-main">${main}</span><span class="addr-secondary mono">${escapeHtml(
+    address.secondary,
+  )}</span></span>`;
+}
+
+function nodeItemHtml(server: LabelledServer, now: number): string {
   const issues = issuesOf(server, now);
   const primary = primaryIssue(issues);
   const failed = issues.includes("failed");
   const cert = formatCertExpiry(server.cert_not_after, now);
   const seen = formatLastSeen(server.last_seen_at, now);
-  const address = formatNodeAddress(server);
-  const chip =
-    server.provider_gone_at !== null
-      ? { label: "云服务商已删除", kind: "danger" as ChipKind }
-      : stateChip(server.state);
   const version = server.agent_version?.trim() ? server.agent_version.trim() : null;
 
-  // 一行最多一个彩色元素；失败行整行变底，其余单元格一律中性。
-  const certClass = !failed && primary === "cert" ? (cert.expired ? " dangertext" : " warntext") : "";
-  const seenClass = !failed && primary === "stale" ? " warntext" : "";
+  const severe =
+    issues.some((issue) => issue === "gone" || issue === "failed") ||
+    (issues.includes("cert") && cert.expired);
+  const reasonHtml =
+    issues.length > 0
+      ? `<span class="node-issue attention ${severe ? "dangertext" : "warntext"}">${escapeHtml(
+          issues.map((issue) => nodeIssueLabel(issue, server, now)).join("、"),
+        )}</span>`
+      : "";
 
-  const envChip = server.env === "prod" ? "chip-prod" : "chip-dev";
-  const failText =
+  const certClass = cert.missing
+    ? "missing"
+    : !failed && primary === "cert"
+      ? cert.expired
+        ? "dangertext"
+        : "warntext"
+      : "text3";
+  const seenClass = seen.missing
+    ? "missing"
+    : !failed && primary === "stale"
+      ? "warntext"
+      : "text3";
+  const versionHtml = version
+    ? `<span class="text3">${escapeHtml(version)}</span>`
+    : `<span class="missing">—</span>`;
+  const failHtml =
     failed && (server.failure_code || server.failure_stage)
-      ? `<span class="sep">·</span><span class="failnote">${escapeHtml(server.failure_code ?? "")}${
+      ? `<span class="failnote">${escapeHtml(server.failure_code ?? "")}${
           server.failure_stage ? ` · ${escapeHtml(server.failure_stage)}` : ""
         }</span>`
       : "";
+  const meta = [
+    planHtml(server.plan),
+    regionHtml(server.region),
+    nodeAddressHtml(server),
+    `<span>agent ${versionHtml}</span>`,
+    `<span>证书 <span class="${certClass}">${escapeHtml(cert.text)}</span></span>`,
+    `<span>最后上报 <span class="${seenClass}">${escapeHtml(seen.text)}</span></span>`,
+  ];
+  if (failHtml) meta.push(failHtml);
 
   const ip = server.ip?.trim() ?? "";
   const canTicket = Boolean(ip) && server.control_port !== null;
   const target = canTicket ? `https://${ip}:${server.control_port}/mcp` : "";
   const buttonDisabled = canTicket ? "" : ' disabled title="没有 IP 或控制端口，连不上节点"';
-  const certCellClass = cert.missing ? "missing" : `text3${certClass}`;
-  const seenCellClass = seen.missing ? "missing" : `dim${seenClass}`;
-  const addressClass = address.missing ? "mono missing" : "mono dim";
+  const healthButton =
+    `<button type="button" class="btn btn-text" data-health data-env="${server.env}" data-server="${escapeHtml(
+      server.id,
+    )}" data-url="${escapeHtml(target)}" data-name="${escapeHtml(
+      server.name,
+    )}" aria-expanded="false" aria-label="查看 ${escapeHtml(server.name)} 的健康"${buttonDisabled}>查看健康</button>`;
 
-  return `<tr class="node-row${failed ? " is-failed" : ""}">
-  <td class="cell-node" data-label="节点"><div class="node-name">${escapeHtml(server.name)}</div><div class="node-meta"><span class="mono id">${escapeHtml(server.id)}</span><span class="sep">·</span>${planHtml(server.plan)}<span class="sep">·</span>${regionHtml(server.region)}${failText}</div></td>
-  <td data-label="环境"><span class="chip ${envChip}">${server.env}</span></td>
-  <td data-label="状态"><span class="chip chip-${chip.kind}">${escapeHtml(chip.label)}</span></td>
-  <td data-label="agent 版本" class="mono ${version ? "dim" : "missing"}">${version ? escapeHtml(version) : "—"}</td>
-  <td data-label="节点服务地址" class="${addressClass} cell-address"><div class="addr-main"><span${address.missing ? ' class="missing"' : ""}>${escapeHtml(address.text)}</span>${address.secondary ? `<div class="addr-secondary mono">${escapeHtml(address.secondary)}</div>` : ""}</div></td>
-  <td data-label="证书到期 (UTC)" class="num ${certCellClass}">${escapeHtml(cert.text)}</td>
-  <td data-label="最后上报" class="num ${seenCellClass}">${escapeHtml(seen.text)}</td>
-  <td class="cell-action"><button type="button" class="btn" data-health data-env="${server.env}" data-server="${escapeHtml(
-    server.id,
-  )}" data-url="${escapeHtml(target)}" data-name="${escapeHtml(server.name)}" aria-expanded="false" aria-label="查看 ${escapeHtml(server.name)} 的健康"${buttonDisabled}>查看健康</button></td>
-</tr>`;
+  return `<li class="node-item${failed ? " is-failed" : ""}" data-node-key="${escapeHtml(
+    `${server.env}:${server.id}`,
+  )}" data-node-id="${escapeHtml(server.id)}" data-env="${server.env}">
+                <div class="node-line1"><span class="node-name">${escapeHtml(
+                  server.name,
+                )}</span>${nodeStateTagHtml(server)}${reasonHtml}${healthButton}</div>
+                <div class="node-line2 mono">${meta.join(`<span class="sep">·</span>`)}</div>
+              </li>`;
 }
 
-function accountCardHtml(group: AccountGroup, now: number, index: number): string {
-  const status = accountStatusInfo(group.accountStatus, group.accountMergedInto);
-  const balance = formatBalance(group.accountBalanceCents);
-  const envChip = group.env === "prod" ? "chip-prod" : "chip-dev";
+function nodeDetailHtml(
+  account: NodeAccountView,
+  allServers: LabelledServer[],
+  now: number,
+): string {
+  const servers = sortServers(
+    allServers.filter(
+      (server) =>
+        server.env === account.env &&
+        `${server.env}:${server.account_id?.trim() ?? ""}` === account.key,
+    ),
+    now,
+  );
+  if (servers.length === 0) return `<p class="device-empty">暂无节点记录</p>`;
+  return `<ol class="node-list">${servers.map((server) => nodeItemHtml(server, now)).join("")}</ol>`;
+}
+
+function activitySummaryHtml(account: IdleAccountView): string {
+  if (account.devicesUnknown) {
+    return `<div class="activity-summary">
+                <div class="activity-item"><span class="activity-k">最后 App 活动</span><span class="activity-v missing">—</span></div>
+                <div class="activity-item"><span class="activity-k">设备数</span><span class="activity-v missing">—</span></div>
+                <div class="activity-item"><span class="activity-k">最近刷新</span><span class="activity-v missing">—</span></div>
+              </div>`;
+  }
+  const count = account.deviceCount ?? account.devices.length;
+  return `<div class="activity-summary">
+                <div class="activity-item"><span class="activity-k">最后 App 活动</span><span class="activity-v${
+                  account.lastActivityAt === null ? " missing" : ""
+                }">${escapeHtml(account.lastActivityText)}</span><span class="activity-sub">${escapeHtml(
+                  account.lastActivityUtc,
+                )}</span></div>
+                <div class="activity-item"><span class="activity-k">设备数</span><span class="activity-v num">${count} 台</span></div>
+                <div class="activity-item"><span class="activity-k">最近刷新</span><span class="activity-v${
+                  account.lastRefreshAt === null ? " missing" : ""
+                }">${escapeHtml(account.lastRefreshText)}</span><span class="activity-sub">${escapeHtml(
+                  account.lastRefreshUtc,
+                )}</span></div>
+              </div>`;
+}
+
+function deviceItemHtml(device: DeviceView): string {
+  const platformClass = device.platformMissing ? "device-platform missing" : "device-platform";
+  const versionClass = device.appVersionMissing
+    ? "mono missing"
+    : device.appVersionUnknown
+      ? "mono text3"
+      : "mono dim";
+  const versionTitle = device.appVersionUnknown ? ' title="App 上报版本为 unknown"' : "";
+  const statusClass = "state-tag";
+  const statusText =
+    device.revoked && device.revokedUtc
+      ? `${device.revokedText} · ${device.revokedUtc}`
+      : device.revokedText;
+  const seenTitle = device.lastSeenAt !== null ? ` title="${escapeHtml(device.lastSeenUtc)}"` : "";
+  const refreshTitle =
+    device.lastRefreshAt !== null ? ` title="${escapeHtml(device.lastRefreshUtc)}"` : "";
+  return `<li class="device-item">
+                  <div class="device-line1"><span class="${platformClass}">${escapeHtml(
+                    device.platform,
+                  )}</span><span class="${versionClass}"${versionTitle}>${escapeHtml(
+                    device.appVersion,
+                  )}</span><span class="${statusClass}">${escapeHtml(statusText)}</span></div>
+                  <div class="device-line2 mono"><span>创建 ${escapeHtml(
+                    device.createdUtc,
+                  )}</span><span class="sep">·</span><span${seenTitle}>最后活动 ${escapeHtml(
+                    device.lastSeenText,
+                  )}</span><span class="sep">·</span><span${refreshTitle}>最近刷新 ${escapeHtml(
+                    device.lastRefreshText,
+                  )}</span></div>
+                </li>`;
+}
+
+function idleDetailHtml(account: IdleAccountView): string {
+  const title = `<h4 class="detail-title">设备信息</h4>`;
+  const summary = activitySummaryHtml(account);
+  if (account.devicesUnknown) {
+    return `${title}${summary}<p class="device-empty">设备读取失败</p>`;
+  }
+  if (account.devices.length === 0) {
+    return `${title}${summary}<p class="device-empty">暂无设备记录</p>`;
+  }
+  const first = account.devices.slice(0, 2).map(deviceItemHtml).join("");
+  const rest = account.devices.slice(2);
+  const more =
+    rest.length > 0
+      ? `<details class="device-more"><summary>还有 ${rest.length} 台设备</summary><ul class="device-list">${rest
+          .map(deviceItemHtml)
+          .join("")}</ul></details>`
+      : "";
+  return `${title}${summary}<ul class="device-list">${first}</ul>${more}`;
+}
+
+function detailHtml(account: AccountListItem, servers: LabelledServer[], now: number): string {
+  if (account.type === "node") return nodeDetailHtml(account, servers, now);
+  return idleDetailHtml(account);
+}
+
+function accountRowHtml(
+  account: AccountListItem,
+  index: number,
+  servers: LabelledServer[],
+  now: number,
+): string {
   const titleId = `account-title-${index}`;
-  const idHtml =
-    group.accountId !== null
-      ? `<code class="mono id">${escapeHtml(group.accountId)}</code>`
+  const detailId = `account-detail-${index}`;
+  const balance = formatBalance(account.balanceCents);
+  const balanceTitle = balance.invalid
+    ? ` title="余额数据异常（${escapeHtml(String(account.balanceCents))}）"`
+    : "";
+  const accountIdHtml =
+    account.accountId !== null
+      ? `<code class="mono id">${escapeHtml(account.accountId)}</code>`
       : `<span class="mono missing">—</span>`;
   const copyButton =
-    group.accountId !== null
-      ? ` <button type="button" class="btn btn-text copy-btn" data-copy="${escapeHtml(group.accountId)}">复制</button>`
+    account.accountId !== null
+      ? ` <button type="button" class="btn btn-text copy-btn" data-copy="${escapeHtml(
+          account.accountId,
+        )}" aria-label="复制账号 ID ${escapeHtml(account.accountId)}">复制</button>`
       : "";
-  const statusHtml = status.missing
-    ? `<span class="mono missing">—</span>`
-    : `<span class="chip chip-${status.kind ?? "neutral"}"${status.title ? ` title="${escapeHtml(status.title)}"` : ""}>${escapeHtml(status.label)}</span>`;
-  const attentionCount = group.servers.filter((server) => issuesOf(server, now).length > 0).length;
-  const attention =
-    attentionCount > 0 && group.topIssue !== null
-      ? `<span class="attention ${group.maxRank >= RANK.failed ? "dangertext" : "warntext"}">· ${attentionCount} 台待处理（${escapeHtml(ISSUE_SHORT[group.topIssue])}）</span>`
-      : "";
-  const balanceTitle = balance.invalid
-    ? ` title="余额数据异常（${escapeHtml(String(group.accountBalanceCents))}）"`
-    : "";
-  const nodeRows = group.servers.map((server) => rowHtml(server, now)).join("\n");
-
-  return `<article class="account-card" data-env="${group.env}" data-account-key="${escapeHtml(group.key)}" data-attention="${group.needsAttention ? "1" : "0"}" aria-labelledby="${titleId}">
-  <header class="account-head">
-    <div class="account-id">
-      <div class="account-title-row"><h2 id="${titleId}">${escapeHtml(group.title)}</h2><span class="chip ${envChip}">${group.env}</span>${statusHtml}</div>
-      <p class="account-meta">账号 ID ${idHtml}${copyButton}</p>
-    </div>
-    <div class="account-balance">
-      <span class="balance-label">余额</span>
-      <strong class="balance-value num${balance.missing ? " missing" : ""}"${balanceTitle}>${escapeHtml(balance.text)}</strong>
-      <span class="balance-meta"><span>${group.servers.length} 台节点</span>${attention ? ` ${attention}` : ""}</span>
-    </div>
-  </header>
-  <div class="node-table-wrap">
-    <table class="node-table">
-      <caption class="sr-only">${escapeHtml(group.title)} 的节点</caption>
-      <thead><tr><th scope="col">节点</th><th scope="col">环境</th><th scope="col">状态</th><th scope="col">agent 版本</th><th scope="col">节点服务地址</th><th scope="col">证书到期 (UTC)</th><th scope="col">最后上报</th><th scope="col">操作</th></tr></thead>
-      <tbody>
-${nodeRows}
-      </tbody>
-    </table>
-  </div>
-</article>`;
+  const attention = account.type === "node" && account.needsAttention ? "1" : "0";
+  return `<li class="account-row" data-account-key="${escapeHtml(account.key)}" data-account-id="${escapeHtml(
+    account.accountId ?? "",
+  )}" data-env="${account.env}" data-funding="${account.funding}" data-account-type="${
+    account.type
+  }" data-attention="${attention}">
+              <div class="account-summary">
+                <div class="col-account">
+                  <h3 class="account-title" id="${titleId}">${escapeHtml(account.title)}</h3>
+                  <p class="account-meta">账号 ID ${accountIdHtml}${copyButton}</p>
+                </div>
+                <div class="col-env"><span class="env-tag env-${account.env}">${account.env}</span></div>
+                <div class="col-summary"><p class="summary-text">${summaryTextHtml(account)}</p></div>
+                <div class="col-balance"><span class="balance-label">余额</span><strong class="balance-value num${
+                  balance.missing ? " missing" : ""
+                }"${balanceTitle}>${escapeHtml(balance.text)}</strong></div>
+                <div class="col-action"><button type="button" class="btn expand-btn" data-expand aria-expanded="false" aria-controls="${detailId}">${expandLabel(
+                  account,
+                )}</button></div>
+              </div>
+              <div id="${detailId}" class="account-detail" hidden>${detailHtml(
+                account,
+                servers,
+                now,
+              )}</div>
+            </li>`;
 }
 
-function idleAccountStatusHtml(account: LabelledIdleAccount): string {
-  const status = accountStatusInfo(account.status, account.merged_into);
-  if (status.missing) return `<span class="mono missing">—</span>`;
-  return `<span class="chip chip-${status.kind ?? "neutral"}"${status.title ? ` title="${escapeHtml(status.title)}"` : ""}>${escapeHtml(status.label)}</span>`;
+function accountsPanelHtml(vm: AdminViewModel, servers: LabelledServer[], now: number): string {
+  const rows = vm.accounts
+    .map((account, index) => accountRowHtml(account, index, servers, now))
+    .join("\n            ");
+  return `<h2 class="sr-only" id="account-list-title">账号列表</h2>
+        <section class="account-panel" id="accounts" aria-labelledby="account-list-title">
+          <div class="list-head" aria-hidden="true">
+            <span>账号</span><span>环境</span><span>摘要</span><span class="head-right">余额</span><span class="head-right">操作</span>
+          </div>
+          <ul class="account-list" id="account-list">
+            ${rows}
+          </ul>
+        </section>`;
 }
 
-function idleAccountsHtml(accounts: LabelledIdleAccount[]): string {
-  if (accounts.length === 0) return "";
-  const sorted = [...accounts].sort((a, b) => {
-    if (a.env !== b.env) return a.env === "prod" ? -1 : 1;
-    const aTitle = accountDisplayTitle(a.email, a.kind);
-    const bTitle = accountDisplayTitle(b.email, b.kind);
-    if (aTitle !== bTitle) return aTitle < bTitle ? -1 : 1;
-    if (a.id !== b.id) return a.id < b.id ? -1 : 1;
-    return 0;
-  });
-  const rows = sorted
-    .map((account) => {
-      const balance = formatBalance(account.balance_cents);
-      const envChip = account.env === "prod" ? "chip-prod" : "chip-dev";
-      const balanceTitle = balance.invalid
-        ? ` title="余额数据异常（${escapeHtml(String(account.balance_cents))}）"`
-        : "";
-      return `<div class="idle-row"><span class="idle-title">${escapeHtml(accountDisplayTitle(account.email, account.kind))}</span><span class="chip ${envChip}">${account.env}</span>${idleAccountStatusHtml(account)}<code class="mono id">${escapeHtml(account.id)}</code><span class="idle-balance num${balance.missing ? " missing" : ""}"${balanceTitle}>余额 ${escapeHtml(balance.text)}</span></div>`;
-    })
-    .join("\n");
-  return `<details class="idle-accounts"><summary>无在管节点账号 ${sorted.length} 个</summary><div class="idle-list">${rows}</div></details>`;
+function notesHtml(options: PageOptions, vm: AdminViewModel): string {
+  const errorNotes = options.notes.filter((note) => typeof note === "string" && note.trim() !== "");
+  const parts: string[] = [];
+  if (errorNotes.length > 0) {
+    parts.push(`<p class="notes" role="alert">${errorNotes.map(escapeHtml).join(" ")}</p>`);
+  }
+  if (vm.excludedServerCount > 0) {
+    parts.push(
+      `<p class="notes">另有 ${vm.excludedServerCount} 台节点属于已禁用、已合并或缺失账号，未在账号列表展示</p>`,
+    );
+  }
+  return parts.join("\n      ");
 }
 
 export interface PageOptions {
@@ -808,23 +1439,30 @@ export interface PageOptions {
   nonce: string;
   /** 读库失败或未绑定时的说明，按环境列一条。 */
   notes: string[];
-  /** 库内未销毁的台数，按环境分开；页面常驻显示，不需要任何外部调用。 */
+  /** 库内未销毁的台数，按环境分开；页面常驻显示，不需要任何外部调用。null 表示该环境读取失败未知。 */
   library: LibraryCounts;
+  /** 基础读取失败的环境：其数据不参与列表/计数，SSR 显示未知态。 */
+  unavailableEnvs?: EnvName[];
+  /** v3 视图参数；SSR 直接按 URL 输出。 */
+  view?: ViewId;
+  env?: EnvFilter;
+  attention?: boolean;
+  /** v3 统一账号视图模型；缺失时回退空模型（仅脚本提取等测试场景）。 */
+  viewModel?: AdminViewModel;
 }
 
 export function renderPage(options: PageOptions): string {
+  const vm = options.viewModel ?? emptyViewModel(options);
+  const view = vm.view;
+  const env = vm.env;
+  const attention = vm.attention;
   const counts = countIssues(options.servers, options.now);
-  const groups = groupServersByAccount(options.servers, options.now);
-  const cards = groups.length
-    ? groups
-        .map((group, index) => accountCardHtml(group, options.now, index))
-        .join("\n")
-    : `<p class="empty note">还没有在管节点。</p>`;
-  const idle = idleAccountsHtml(options.idleAccounts);
-  const notes = options.notes.length
-    ? `<p class="note">${options.notes.map((note) => escapeHtml(note)).join(" ")}</p>`
-    : "";
-
+  const unavailable = unavailableEnvSet(options.unavailableEnvs);
+  const partial = unavailable.size > 0;
+  const noAvailableEnv = unavailable.size === 2;
+  const isCloud = view === "cloud";
+  const accountsTitle = isCloud ? "全部账号" : VIEW_TITLES[view];
+  const notes = notesHtml(options, vm);
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -834,20 +1472,43 @@ export function renderPage(options: PageOptions): string {
 <style>${CSS}</style>
 </head>
 <body>
-<main>
-  <div class="topbar">
-    <h1>Veyl 运维</h1>
-    <p class="who"><span>已登录 <strong>${escapeHtml(options.email)}</strong></span><a href="/cdn-cgi/access/logout">退出</a></p>
+<a class="skip-link" href="#main">跳到主要内容</a>
+<div class="app-shell">
+  ${sidebarHtml(vm, options.email, partial)}
+
+  <div class="backdrop" id="backdrop"></div>
+
+  <div class="workspace">
+    ${appbarHtml(options.email)}
+
+    <main id="main" class="main" tabindex="-1" data-view="${escapeHtml(view)}" data-env="${escapeHtml(env)}" data-attention-filter="${attention ? "1" : "0"}">
+      ${bannerHtml(counts, options.library, unavailable)}
+
+      <section data-view-panel="accounts" aria-labelledby="accounts-title"${isCloud ? " hidden" : ""}>
+        <header class="page-head">
+          <h1 id="accounts-title" tabindex="-1">${escapeHtml(accountsTitle)}</h1>
+          <p class="page-desc" id="accounts-desc">${escapeHtml(
+            isCloud ? pageDescription("all", vm.counts, unavailable) : pageDescription(view, vm.counts, unavailable),
+          )}</p>
+          ${noAvailableEnv ? "" : toolbarHtml(vm, unavailable)}
+        </header>
+
+        ${emptyStateHtml(vm, unavailable)}
+
+        ${noAvailableEnv ? "" : paginationHtml(vm, "top", partial)}
+
+        ${accountsPanelHtml(vm, options.servers, options.now)}
+
+        ${noAvailableEnv ? "" : paginationHtml(vm, "bottom", partial)}
+      </section>
+
+      ${cloudPanelHtml(options.library, !isCloud, unavailable)}
+
+      ${notes}
+      <div class="sr-only" id="copy-status" role="status" aria-live="polite" aria-atomic="true"></div>
+    </main>
   </div>
-  ${bannerHtml(counts, options.library)}
-  <div id="cloud-list" class="ticket cloud-list" hidden></div>
-  ${toolbarHtml(groups)}
-  <section id="accounts" aria-label="账号总览">
-${cards}
-  </section>
-  ${idle}
-  ${notes}
-</main>
+</div>
 <script nonce="${options.nonce}">
 (${consoleClient.toString()})(document, function (url, init) { return fetch(url, init); });
 </script>

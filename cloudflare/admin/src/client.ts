@@ -12,13 +12,16 @@ export interface ClientElement {
   tagName: string;
   className: string;
   textContent: string;
+  innerHTML: string;
   parentNode: ClientElement | null;
   children: ArrayLike<ClientElement>;
   disabled: boolean;
   checked: boolean;
+  value: string;
   type: string;
   colSpan: number;
   title: string;
+  style?: { overflow: string };
   appendChild(node: ClientElement): unknown;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
@@ -32,6 +35,12 @@ export interface ClientElement {
 export interface ClientEvent {
   target: ClientElement | null;
   key?: string;
+  button?: number;
+  shiftKey?: boolean;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  defaultPrevented?: boolean;
   preventDefault?: () => void;
   stopPropagation?: () => void;
 }
@@ -39,13 +48,16 @@ export interface ClientEvent {
 export interface ClientDocument {
   getElementById(id: string): ClientElement | null;
   createElement(tag: string): ClientElement;
+  body?: ClientElement | null;
 }
 
 export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
-  const root = doc.getElementById("accounts");
-  if (!root) return;
+  const mainRoot = doc.getElementById("main");
+  const accountsRoot = doc.getElementById("accounts");
+  const root = mainRoot || accountsRoot;
 
   const TIMEOUT_MS = 7000;
+  const PAGINATION_ATTR = ["data", "pagination"].join("-");
   const BODY =
     '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status","arguments":{}}}';
 
@@ -65,11 +77,29 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
 
   let active: PanelState | null = null;
   let requestSeq = 0;
+  let expandedButton: El | null = null;
 
   function make(tag: string, cls?: string): El {
     const node = doc.createElement(tag) as El;
     if (cls) node.className = cls;
     return node;
+  }
+
+  function hasClass(el: El, name: string): boolean {
+    return (" " + (el.className || "") + " ").indexOf(" " + name + " ") >= 0;
+  }
+
+  function addClass(el: El, name: string): void {
+    if (!hasClass(el, name)) el.className = el.className ? el.className + " " + name : name;
+  }
+
+  function removeClass(el: El, name: string): void {
+    const parts = (el.className || "").split(/\s+/);
+    const kept: string[] = [];
+    for (const part of parts) {
+      if (part && part !== name) kept.push(part);
+    }
+    el.className = kept.join(" ");
   }
 
   function pad(value: number): string {
@@ -545,20 +575,15 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     const panelId = `health-panel-${env}-${id}`;
     const titleId = `health-title-${env}-${id}`;
 
-    const row = make("tr", "health-row");
-    const cell = make("td");
-    cell.colSpan = 8;
-    row.appendChild(cell);
-    owner.after(row);
+    const row = make("li", "health-item health-row");
 
     const panel = make("section", "health-panel");
     panel.setAttribute("id", panelId);
     panel.setAttribute("role", "region");
     panel.setAttribute("aria-labelledby", titleId);
-    cell.appendChild(panel);
 
     const head = make("div", "panel-head");
-    const heading = make("h3");
+    const heading = make("h4");
     heading.setAttribute("id", titleId);
     heading.textContent = name ? `节点健康 · ${name}` : "节点健康";
     head.appendChild(heading);
@@ -571,6 +596,8 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     panel.appendChild(head);
     const body = make("div", "panel-body");
     panel.appendChild(body);
+    row.appendChild(panel);
+    owner.after(row);
 
     trigger.textContent = "收起健康";
     trigger.setAttribute("aria-expanded", "true");
@@ -698,6 +725,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   function copyText(button: El): void {
     const text = button.getAttribute("data-copy") ?? "";
     if (!text) return;
+    const copyStatus = doc.getElementById("copy-status");
     const nav = (
       globalThis as unknown as {
         navigator?: { clipboard?: { writeText?: (value: string) => Promise<void> } };
@@ -705,6 +733,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     ).navigator;
     const finish = (ok: boolean): void => {
       button.textContent = ok ? "已复制" : "复制失败";
+      if (copyStatus) copyStatus.textContent = ok ? "已复制账号 ID" : "复制账号 ID 失败";
       if (button._copyTimer !== undefined) clearTimeout(button._copyTimer);
       button._copyTimer = setTimeout(() => {
         button.textContent = "复制";
@@ -721,139 +750,981 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     finish(false);
   }
 
-  root.addEventListener("click", (event) => {
-    const copyButton = walk(event.target, (el) => el.getAttribute("data-copy") !== null);
-    if (copyButton) {
-      copyText(copyButton);
-      return;
-    }
-
-    const closeButton = walk(event.target, (el) => el.getAttribute("data-health-close") !== null);
-    if (closeButton) {
-      if (active && isInside(closeButton, active.panel)) closeActive(true);
-      return;
-    }
-
-    const button = walk(event.target, (el) => el.getAttribute("data-health") !== null);
-    if (!button || button.disabled) return;
-    if (active && active.trigger === button) {
-      closeActive(false);
-      return;
-    }
-    const owner = walk(button, (el) => el.tagName === "TR");
-    if (!owner) return;
-
-    const env = button.getAttribute("data-env") ?? "";
-    const id = button.getAttribute("data-server") ?? "";
-    const target = button.getAttribute("data-url") ?? "";
-    if (!env || !id || !target) return;
-    load(button, owner, env, id, target);
-  });
-
-  root.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !active) return;
-    const target = event.target;
-    if (!target) return;
-    if (target !== active.trigger && !isInside(target, active.panel)) return;
-    if (typeof event.preventDefault === "function") event.preventDefault();
-    if (typeof event.stopPropagation === "function") event.stopPropagation();
-    closeActive(true);
-  });
-
-  // ---- 账号总览筛选：只在浏览器里隐藏/显示账号卡，不改顺序、不改顶部全局统计 ----
-  const filterButtons: El[] = [];
-  for (const id of ["filter-all", "filter-prod", "filter-dev"]) {
-    const button = doc.getElementById(id) as El | null;
-    if (button) filterButtons.push(button);
+  // ---- 账号手风琴：单开；切换/收起时一并关闭健康面板并中止请求 ----
+  function collapseExpanded(): void {
+    const button = expandedButton;
+    if (!button) return;
+    const detailId = button.getAttribute("aria-controls") ?? "";
+    const detail = detailId ? doc.getElementById(detailId) : null;
+    if (detail) detail.setAttribute("hidden", "");
+    button.setAttribute("aria-expanded", "false");
+    const original = button.getAttribute("data-expand-label");
+    button.textContent = original !== null ? original : "展开";
+    expandedButton = null;
   }
-  const attentionToggle = doc.getElementById("filter-attention") as El | null;
-  const filterCount = doc.getElementById("filter-count") as El | null;
-  const filterEmpty = doc.getElementById("filter-empty") as El | null;
-  const filterClear = doc.getElementById("filter-clear") as El | null;
-  let filterEnv = "all";
-  let filterAttention = false;
 
-  function cardElements(): El[] {
-    const out: El[] = [];
-    const children = (root as El).children;
-    for (let i = 0; i < children.length; i += 1) {
-      const child = children[i] as El;
-      if (
-        child &&
-        child.tagName === "ARTICLE" &&
-        child.getAttribute("data-account-key") !== null
-      ) {
-        out.push(child);
+  function toggleExpand(button: El): void {
+    const detailId = button.getAttribute("aria-controls") ?? "";
+    const detail = detailId ? doc.getElementById(detailId) : null;
+    if (!detail) return;
+    if (button === expandedButton) {
+      closeActive(false);
+      collapseExpanded();
+      return;
+    }
+    closeActive(false);
+    if (expandedButton) collapseExpanded();
+    if (button.getAttribute("data-expand-label") === null) {
+      button.setAttribute("data-expand-label", button.textContent);
+    }
+    detail.removeAttribute("hidden");
+    button.setAttribute("aria-expanded", "true");
+    button.textContent = "收起";
+    expandedButton = button;
+  }
+
+  // ---- B4b 视图状态、同源局部刷新与 History ----
+  interface QueryState {
+    view: string;
+    env: string;
+    attention: boolean;
+    q: string;
+    sort: string;
+    page: number;
+  }
+
+  interface LocationLike {
+    pathname?: string;
+    search?: string;
+    href?: string;
+    assign?: (url: string) => void;
+  }
+
+  interface HistoryLike {
+    pushState?: (state: unknown, title: string, url?: string) => void;
+    replaceState?: (state: unknown, title: string, url?: string) => void;
+  }
+
+  interface ParsedDocumentLike {
+    body?: El | null;
+    documentElement?: El | null;
+  }
+
+  const searchInput = doc.getElementById("filter-search") as El | null;
+  const attentionToggle = doc.getElementById("filter-attention") as El | null;
+  const sortSelect = doc.getElementById("filter-sort") as El | null;
+  const searchClear = doc.getElementById("filter-search-clear") as El | null;
+  const filterAll = doc.getElementById("filter-all") as El | null;
+  const pageRoot = mainRoot || accountsRoot || doc.body || null;
+
+  function readLocation(): LocationLike | null {
+    const loc = (globalThis as unknown as { location?: LocationLike }).location;
+    return loc ?? null;
+  }
+
+  function normalizeSearchValue(raw: unknown): string {
+    return typeof raw === "string" ? raw.trim().slice(0, 100) : "";
+  }
+
+  function normalizePageValue(raw: unknown): number {
+    if (typeof raw === "number") {
+      return Number.isSafeInteger(raw) && raw >= 1 ? raw : 1;
+    }
+    if (typeof raw !== "string") return 1;
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return 1;
+    const value = Number(trimmed);
+    return Number.isSafeInteger(value) && value >= 1 ? value : 1;
+  }
+
+  function normalizeQuery(q: QueryState): QueryState {
+    const view = q.view === "paid" || q.view === "unpaid" || q.view === "cloud" ? q.view : "all";
+    if (view === "cloud") {
+      return { view, env: "all", attention: false, q: "", sort: "attention", page: 1 };
+    }
+    const env = q.env === "prod" || q.env === "dev" ? q.env : "all";
+    return {
+      view,
+      env,
+      attention: q.attention === true,
+      q: normalizeSearchValue(q.q),
+      sort: q.sort === "title" ? "title" : "attention",
+      page: normalizePageValue(q.page),
+    };
+  }
+
+  function queryFromSearch(search: string): QueryState {
+    const params = new URLSearchParams(search || "");
+    return normalizeQuery({
+      view: params.get("view") ?? "all",
+      env: params.get("env") ?? "all",
+      attention: params.get("attention") === "1",
+      q: params.get("q") ?? "",
+      sort: params.get("sort") ?? "attention",
+      page: normalizePageValue(params.get("page")),
+    });
+  }
+
+  function queryFromHref(href: string): QueryState {
+    const index = href.indexOf("?");
+    return queryFromSearch(index >= 0 ? href.slice(index) : "");
+  }
+
+  function cloneQuery(q: QueryState): QueryState {
+    return { view: q.view, env: q.env, attention: q.attention, q: q.q, sort: q.sort, page: q.page };
+  }
+
+  function buildQueryUrl(raw: QueryState): string {
+    const q = normalizeQuery(raw);
+    if (q.view === "cloud") return "/?view=cloud";
+    const params = new URLSearchParams();
+    if (q.view !== "all") params.set("view", q.view);
+    if (q.env !== "all") params.set("env", q.env);
+    if (q.attention) params.set("attention", "1");
+    if (q.q !== "") params.set("q", q.q);
+    if (q.sort !== "attention") params.set("sort", q.sort);
+    if (q.page > 1) params.set("page", String(q.page));
+    const qs = params.toString();
+    return qs ? `/?${qs}` : "/";
+  }
+
+  function readCurrentQuery(): QueryState {
+    const loc = readLocation();
+    return queryFromSearch(loc && typeof loc.search === "string" ? loc.search : "");
+  }
+
+  function writeHistory(mode: "push" | "replace", url: string): void {
+    const history = (globalThis as unknown as { history?: HistoryLike }).history;
+    if (!history) return;
+    try {
+      if (mode === "push" && typeof history.pushState === "function") {
+        history.pushState(null, "", url);
+      } else if (mode === "replace" && typeof history.replaceState === "function") {
+        history.replaceState(null, "", url);
       }
+    } catch {
+      // 测试/沙箱环境没有可写 history：忽略，fetch 局部刷新仍可继续。
+    }
+  }
+
+  function fallbackNavigate(url: string): void {
+    const loc = readLocation();
+    if (!loc) return;
+    if (typeof loc.assign === "function") {
+      try {
+        loc.assign(url);
+        return;
+      } catch {
+        // 继续尝试 href。
+      }
+    }
+    try {
+      loc.href = url;
+    } catch {
+      // 只读 location：无法整页回退。
+    }
+  }
+
+  function childrenOf(node: El): El[] {
+    const out: El[] = [];
+    const children = node.children;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i] as El | undefined;
+      if (child) out.push(child);
     }
     return out;
   }
 
-  function syncFilterButtons(): void {
-    for (const button of filterButtons) {
-      const value = button.getAttribute("data-filter-env") ?? "all";
-      button.setAttribute("aria-pressed", value === filterEnv ? "true" : "false");
+  function findById(node: El | null, id: string): El | null {
+    if (!node) return null;
+    if (node.getAttribute("id") === id) return node;
+    const children = childrenOf(node);
+    for (const child of children) {
+      const found = findById(child, id);
+      if (found) return found;
     }
+    return null;
   }
 
-  function applyFilters(): void {
-    const cards = cardElements();
-    let visible = 0;
-    for (const card of cards) {
-      const env = card.getAttribute("data-env") ?? "";
-      const attention = card.getAttribute("data-attention") === "1";
-      const match =
-        (filterEnv === "all" || env === filterEnv) && (!filterAttention || attention);
-      if (match) {
-        card.removeAttribute("hidden");
-        visible += 1;
-      } else {
-        card.setAttribute("hidden", "");
-      }
+  function findAll(node: El | null, pred: (el: El) => boolean): El[] {
+    const out: El[] = [];
+    if (!node) return out;
+    if (pred(node)) out.push(node);
+    for (const child of childrenOf(node)) {
+      const found = findAll(child, pred);
+      for (const el of found) out.push(el);
     }
-
-    if (active) {
-      const card = walk(active.trigger, (el) => el.tagName === "ARTICLE");
-      if (card && card.getAttribute("hidden") !== null) closeActive(false);
-    }
-
-    if (filterCount) filterCount.textContent = `显示 ${visible} / ${cards.length} 个账号`;
-    if (filterEmpty) {
-      if (cards.length > 0 && visible === 0) filterEmpty.removeAttribute("hidden");
-      else filterEmpty.setAttribute("hidden", "");
-    }
+    return out;
   }
 
-  for (const button of filterButtons) {
-    button.addEventListener("click", () => {
-      const value = button.getAttribute("data-filter-env") ?? "all";
-      filterEnv = value === "prod" || value === "dev" ? value : "all";
-      syncFilterButtons();
-      applyFilters();
+  function findAllByAttr(node: El | null, attr: string, value?: string): El[] {
+    return findAll(node, (el) => {
+      const actual = el.getAttribute(attr);
+      return actual !== null && (value === undefined || actual === value);
     });
   }
+
+  function findByAttr(node: El | null, attr: string, value?: string): El | null {
+    return findAllByAttr(node, attr, value)[0] ?? null;
+  }
+
+  function findDescendant(node: El | null, pred: (el: El) => boolean): El | null {
+    if (!node) return null;
+    const children = childrenOf(node);
+    for (const child of children) {
+      if (pred(child)) return child;
+      const nested = findDescendant(child, pred);
+      if (nested) return nested;
+    }
+    return null;
+  }
+
+  function hasAncestorWithAttr(el: El, attr: string, stop: El | null): boolean {
+    let current: El | null = el;
+    while (current && current !== stop) {
+      if (current.getAttribute(attr) !== null) return true;
+      current = current.parentNode as El | null;
+    }
+    return false;
+  }
+
+  function walkUp(
+    node: ClientEvent["target"],
+    stop: El | null,
+    hit: (el: El) => boolean,
+  ): El | null {
+    let current = (node as El | null) ?? null;
+    while (current && current !== stop) {
+      if (typeof current.getAttribute === "function" && hit(current)) return current;
+      current = current.parentNode as El | null;
+    }
+    return null;
+  }
+
+  function syncHidden(el: El, hidden: boolean): void {
+    if (hidden) el.setAttribute("hidden", "");
+    else el.removeAttribute("hidden");
+  }
+
+  function syncHiddenFrom(oldEl: El, newEl: El): void {
+    syncHidden(oldEl, newEl.getAttribute("hidden") !== null);
+  }
+
+  function selectedOptionValue(select: El | null): string | null {
+    if (!select) return null;
+    const options = findAll(select, (el) => el.tagName === "OPTION");
+    let first: string | null = null;
+    for (const option of options) {
+      const value = option.getAttribute("value") ?? option.textContent.trim();
+      if (first === null) first = value;
+      if (option.getAttribute("selected") !== null) return value;
+    }
+    return first;
+  }
+
+  function pageFromParsed(parsedRoot: El): number {
+    const current = findAll(parsedRoot, (el) => hasClass(el, "page-current"))[0] ?? null;
+    if (!current) return 1;
+    const match = /第\s*(\d+)\s*\/\s*(?:\d+|—)\s*页/.exec(current.textContent || "");
+    if (!match) return 1;
+    return normalizePageValue(match[1]);
+  }
+
+  function canonicalFromParsed(parsedRoot: El, fallback: QueryState): QueryState {
+    const parsedMain = findById(parsedRoot, "main");
+    const parsedSearch = findById(parsedRoot, "filter-search");
+    const parsedSort = findById(parsedRoot, "filter-sort");
+    return normalizeQuery({
+      view: parsedMain?.getAttribute("data-view") ?? fallback.view,
+      env: parsedMain?.getAttribute("data-env") ?? fallback.env,
+      attention: parsedMain
+        ? parsedMain.getAttribute("data-attention-filter") === "1"
+        : fallback.attention,
+      q: parsedSearch?.getAttribute("value") ?? fallback.q,
+      sort: selectedOptionValue(parsedSort) ?? fallback.sort,
+      page: pageFromParsed(parsedRoot),
+    });
+  }
+
+  function parseHtmlDocument(html: string): El {
+    const ParserCtor = (
+      globalThis as unknown as {
+        DOMParser?: new () => {
+          parseFromString: (source: string, type: string) => ParsedDocumentLike;
+        };
+      }
+    ).DOMParser;
+    if (typeof ParserCtor !== "function") throw new Error("DOMParser unavailable");
+    const parsed = new ParserCtor().parseFromString(html, "text/html");
+    const parsedRoot = parsed.body || parsed.documentElement || (parsed as unknown as El);
+    if (!parsedRoot || typeof parsedRoot.getAttribute !== "function") {
+      throw new Error("parsed document missing root");
+    }
+    return parsedRoot;
+  }
+
+  function syncChromeFromQuery(query: QueryState, syncSearchValue: boolean): void {
+    const q = normalizeQuery(query);
+    if (mainRoot) {
+      mainRoot.setAttribute("data-view", q.view);
+      mainRoot.setAttribute("data-env", q.env);
+      mainRoot.setAttribute("data-attention-filter", q.attention ? "1" : "0");
+    }
+    if (pageRoot) {
+      const accountsPanel = findByAttr(pageRoot, "data-view-panel", "accounts");
+      const cloudPanel = findByAttr(pageRoot, "data-view-panel", "cloud");
+      if (accountsPanel) syncHidden(accountsPanel, q.view === "cloud");
+      if (cloudPanel) syncHidden(cloudPanel, q.view !== "cloud");
+    }
+    const sidebarEl = doc.getElementById("sidebar");
+    if (sidebarEl) {
+      const links = findAllByAttr(sidebarEl, "data-view");
+      for (const link of links) {
+        if (link.getAttribute("data-view") === q.view) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+      }
+    }
+    for (const id of ["filter-all", "filter-prod", "filter-dev"]) {
+      const button = doc.getElementById(id);
+      if (button) {
+        const active = (button.getAttribute("data-filter-env") ?? "all") === q.env;
+        button.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    }
+    if (attentionToggle) attentionToggle.checked = q.attention;
+    if (sortSelect) sortSelect.value = q.sort;
+    if (syncSearchValue && searchInput) searchInput.value = q.q;
+  }
+
+  function applyPage(parsedRoot: El, canonical: QueryState, syncSearchValue: boolean): void {
+    const parsedMain = findById(parsedRoot, "main");
+    const newAccounts = findById(parsedRoot, "accounts");
+    const newEmpty = findById(parsedRoot, "filter-empty");
+    const newPages = findAllByAttr(parsedRoot, PAGINATION_ATTR);
+    const newTitle = findById(parsedRoot, "accounts-title");
+    const newDesc = findById(parsedRoot, "accounts-desc");
+    const newCount = findById(parsedRoot, "filter-count");
+    const newAttention = findById(parsedRoot, "filter-attention");
+    const newSort = findById(parsedRoot, "filter-sort");
+    const newSearchClear = findById(parsedRoot, "filter-search-clear");
+    const newSidebar = findById(parsedRoot, "sidebar");
+    const newAccountsPanel = findByAttr(parsedRoot, "data-view-panel", "accounts");
+    const newCloudPanel = findByAttr(parsedRoot, "data-view-panel", "cloud");
+    const newCloudLib = findById(parsedRoot, "cloud-lib");
+    const newCloudNote = findDescendant(newCloudPanel, (el) => hasClass(el, "cloud-note"));
+    const envIds = ["filter-all", "filter-prod", "filter-dev"];
+    const newEnv: Record<string, El> = {};
+    for (const id of envIds) {
+      const el = findById(parsedRoot, id);
+      if (!el) throw new Error(`missing ${id}`);
+      newEnv[id] = el;
+    }
+    if (
+      !parsedMain ||
+      !newAccounts ||
+      !newEmpty ||
+      newPages.length < 2 ||
+      !newTitle ||
+      !newDesc ||
+      !newCount ||
+      !newAttention ||
+      !newSort ||
+      !newSearchClear ||
+      !newSidebar ||
+      !newAccountsPanel ||
+      !newCloudPanel
+    ) {
+      throw new Error("incomplete page fragment");
+    }
+    if (childrenOf(newCloudPanel).length > 0 && (!newCloudLib || !newCloudNote)) {
+      throw new Error("incomplete cloud panel");
+    }
+
+    const oldAccounts = doc.getElementById("accounts");
+    const oldEmpty = doc.getElementById("filter-empty");
+    const oldTitle = doc.getElementById("accounts-title");
+    const oldDesc = doc.getElementById("accounts-desc");
+    const oldCount = doc.getElementById("filter-count");
+    const oldSearchClear = doc.getElementById("filter-search-clear");
+    const oldSidebar = doc.getElementById("sidebar");
+    const oldAccountsPanel = pageRoot ? findByAttr(pageRoot, "data-view-panel", "accounts") : null;
+    const oldCloudPanel = pageRoot ? findByAttr(pageRoot, "data-view-panel", "cloud") : null;
+    const oldCloudLib = doc.getElementById("cloud-lib");
+    const oldCloudNote = oldCloudPanel
+      ? findDescendant(oldCloudPanel, (el) => hasClass(el, "cloud-note"))
+      : null;
+    const oldPages = pageRoot ? findAllByAttr(pageRoot, PAGINATION_ATTR) : [];
+    if (
+      !oldAccounts ||
+      !oldEmpty ||
+      oldPages.length < 2 ||
+      !oldTitle ||
+      !oldDesc ||
+      !oldCount ||
+      !oldSearchClear ||
+      !oldSidebar ||
+      !oldAccountsPanel ||
+      !oldCloudPanel
+    ) {
+      throw new Error("page targets missing");
+    }
+    if (newCloudLib && !oldCloudLib) throw new Error("cloud library target missing");
+    if (newCloudNote && !oldCloudNote) throw new Error("cloud note target missing");
+
+    oldAccounts.innerHTML = newAccounts.innerHTML;
+    syncHiddenFrom(oldEmpty, newEmpty);
+    oldEmpty.innerHTML = newEmpty.innerHTML;
+    for (let i = 0; i < 2; i += 1) {
+      syncHiddenFrom(oldPages[i], newPages[i]);
+      oldPages[i].innerHTML = newPages[i].innerHTML;
+    }
+    oldTitle.textContent = newTitle.textContent;
+    oldDesc.textContent = newDesc.textContent;
+    oldCount.textContent = newCount.textContent;
+
+    for (const id of envIds) {
+      const oldButton = doc.getElementById(id);
+      if (!oldButton) continue;
+      const pressed = newEnv[id].getAttribute("aria-pressed") ?? "false";
+      oldButton.setAttribute("aria-pressed", pressed);
+      const oldSeg = findDescendant(oldButton, (el) => hasClass(el, "seg-count"));
+      const newSeg = findDescendant(newEnv[id], (el) => hasClass(el, "seg-count"));
+      if (oldSeg && newSeg) oldSeg.textContent = newSeg.textContent;
+    }
+
+    if (attentionToggle) attentionToggle.checked = newAttention.getAttribute("checked") !== null;
+    if (sortSelect) {
+      const sortValue = selectedOptionValue(newSort);
+      if (sortValue) sortSelect.value = sortValue;
+    }
+    syncHiddenFrom(oldSearchClear, newSearchClear);
+
+    const oldNavLinks = findAllByAttr(oldSidebar, "data-view");
+    const newNavLinks = findAllByAttr(newSidebar, "data-view");
+    for (const oldLink of oldNavLinks) {
+      const view = oldLink.getAttribute("data-view") ?? "";
+      const newLink = newNavLinks.find((el) => el.getAttribute("data-view") === view) ?? null;
+      if (!newLink) continue;
+      const current = newLink.getAttribute("aria-current");
+      if (current !== null) oldLink.setAttribute("aria-current", current);
+      else oldLink.removeAttribute("aria-current");
+      const oldCountEl = findDescendant(oldLink, (el) => el.getAttribute("data-nav-count") !== null);
+      const newCountEl = findDescendant(newLink, (el) => el.getAttribute("data-nav-count") !== null);
+      if (oldCountEl && newCountEl) oldCountEl.textContent = newCountEl.textContent;
+    }
+
+    syncHiddenFrom(oldAccountsPanel, newAccountsPanel);
+    syncHiddenFrom(oldCloudPanel, newCloudPanel);
+    if (newCloudLib && oldCloudLib) {
+      oldCloudLib.textContent = newCloudLib.textContent;
+      const total = newCloudLib.getAttribute("data-total");
+      if (total === null) oldCloudLib.removeAttribute("data-total");
+      else oldCloudLib.setAttribute("data-total", total);
+    }
+    if (newCloudNote && oldCloudNote) oldCloudNote.textContent = newCloudNote.textContent;
+    if (mainRoot) {
+      const view = parsedMain.getAttribute("data-view");
+      const env = parsedMain.getAttribute("data-env");
+      const attention = parsedMain.getAttribute("data-attention-filter");
+      if (view !== null) mainRoot.setAttribute("data-view", view);
+      if (env !== null) mainRoot.setAttribute("data-env", env);
+      if (attention !== null) mainRoot.setAttribute("data-attention-filter", attention);
+    }
+    if (syncSearchValue && searchInput) searchInput.value = canonical.q;
+  }
+
+  let currentState: QueryState = readCurrentQuery();
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let navAbort: AbortController | null = null;
+  let navSeq = 0;
+
+  function cancelSearchTimer(): void {
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+  }
+
+  function queryFromControls(): QueryState {
+    const q = cloneQuery(currentState);
+    if (searchInput && typeof searchInput.value === "string") {
+      q.q = normalizeSearchValue(searchInput.value);
+    }
+    return normalizeQuery(q);
+  }
+
+  function scrollPageTop(): void {
+    const win = globalThis as unknown as { scrollTo?: (x: number, y: number) => void };
+    if (typeof win.scrollTo === "function") {
+      try {
+        win.scrollTo(0, 0);
+      } catch {
+        // 滚动失败不影响页面更新。
+      }
+    }
+  }
+
+  interface NavigateOptions {
+    history: "push" | "replace" | "none";
+    syncSearchInput?: boolean;
+    scrollTop?: boolean;
+    focus?: El | null;
+    /** 仅在局部刷新成功应用后聚焦（分页用）；失败回退整页导航时不聚焦。 */
+    focusAfter?: El | null;
+  }
+
+  function navigateToQuery(rawQuery: QueryState, options: NavigateOptions): void {
+    const query = normalizeQuery(rawQuery);
+    cancelSearchTimer();
+    const seq = ++navSeq;
+    if (navAbort) {
+      try {
+        navAbort.abort();
+      } catch {
+        // 已中止或不支持：忽略。
+      }
+      navAbort = null;
+    }
+    closeActive(false);
+    collapseExpanded();
+    const url = buildQueryUrl(query);
+    if (options.history === "push") writeHistory("push", url);
+    else if (options.history === "replace") writeHistory("replace", url);
+    currentState = query;
+    const syncSearch = options.syncSearchInput === true || query.view === "cloud";
+    syncChromeFromQuery(query, syncSearch);
+    if (options.focus && typeof options.focus.focus === "function") options.focus.focus();
+
+    // 云上对账面板只在页面内显隐，DOM/核对结果原样保留，切过去不拉账号页。
+    if (query.view === "cloud") return;
+
+    const ParserCtor = (
+      globalThis as unknown as { DOMParser?: unknown }
+    ).DOMParser;
+    if (typeof ParserCtor !== "function") {
+      fallbackNavigate(url);
+      return;
+    }
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    navAbort = controller;
+    const init: RequestInit = { method: "GET", headers: { accept: "text/html" } };
+    if (controller) init.signal = controller.signal;
+
+    let request: Promise<Response>;
+    try {
+      request = Promise.resolve(fetchImpl(url, init));
+    } catch {
+      request = Promise.reject(new Error("fetch failed"));
+    }
+
+    request
+      .then((response) => {
+        if (seq !== navSeq) return null;
+        const status = typeof response.status === "number" ? response.status : 200;
+        if (!response || status < 200 || status >= 300) return null;
+        return response.text().then(
+          (text) => ({ text }),
+          () => null,
+        );
+      })
+      .then(
+        (result) => {
+          if (seq !== navSeq) return;
+          if (!result) {
+            fallbackNavigate(url);
+            return;
+          }
+          let parsedRoot: El;
+          let canonical: QueryState;
+          try {
+            parsedRoot = parseHtmlDocument(result.text);
+            canonical = canonicalFromParsed(parsedRoot, query);
+          } catch {
+            fallbackNavigate(url);
+            return;
+          }
+          try {
+            closeActive(false);
+            collapseExpanded();
+            const shouldSyncSearch = syncSearch || canonical.view === "cloud";
+            applyPage(parsedRoot, canonical, shouldSyncSearch);
+            currentState = canonical;
+            syncChromeFromQuery(canonical, shouldSyncSearch);
+            const canonicalUrl = buildQueryUrl(canonical);
+            const loc = readLocation();
+            const pathname = loc && typeof loc.pathname === "string" && loc.pathname ? loc.pathname : "/";
+            const currentUrl = pathname + (loc && typeof loc.search === "string" ? loc.search : "");
+            if (canonicalUrl !== currentUrl) writeHistory("replace", canonicalUrl);
+            if (options.scrollTop) scrollPageTop();
+            if (options.focusAfter && typeof options.focusAfter.focus === "function") {
+              options.focusAfter.focus();
+            }
+            navAbort = null;
+          } catch {
+            fallbackNavigate(url);
+          }
+        },
+        () => {
+          if (seq !== navSeq) return;
+          fallbackNavigate(url);
+        },
+      );
+  }
+
+  function scheduleSearch(): void {
+    cancelSearchTimer();
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      const q = queryFromControls();
+      q.page = 1;
+      const normalized = normalizeQuery(q);
+      if (normalized.q === currentState.q && currentState.page === 1) return;
+      navigateToQuery(normalized, { history: "replace" });
+    }, 250);
+  }
+
+  function submitSearch(): void {
+    cancelSearchTimer();
+    const q = queryFromControls();
+    q.page = 1;
+    navigateToQuery(q, { history: "replace" });
+  }
+
+  function clearSearchAndNavigate(): void {
+    cancelSearchTimer();
+    if (searchInput) searchInput.value = "";
+    const q = cloneQuery(currentState);
+    q.q = "";
+    q.page = 1;
+    navigateToQuery(q, { history: "replace", syncSearchInput: true, focus: searchInput });
+  }
+
+  function clearFiltersAndNavigate(): void {
+    cancelSearchTimer();
+    if (searchInput) searchInput.value = "";
+    if (attentionToggle) attentionToggle.checked = false;
+    const q = cloneQuery(currentState);
+    q.env = "all";
+    q.attention = false;
+    q.q = "";
+    q.page = 1;
+    navigateToQuery(q, { history: "replace", syncSearchInput: true, focus: filterAll });
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      scheduleSearch();
+    });
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof event.stopPropagation === "function") event.stopPropagation();
+      submitSearch();
+    });
+    const searchForm = walk(searchInput, (el) => el.tagName === "FORM");
+    if (searchForm) {
+      searchForm.addEventListener("submit", (event) => {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        submitSearch();
+      });
+    }
+  }
+
   if (attentionToggle) {
     attentionToggle.addEventListener("change", () => {
-      filterAttention = attentionToggle.checked === true;
-      applyFilters();
+      const q = queryFromControls();
+      q.attention = attentionToggle.checked === true;
+      q.page = 1;
+      navigateToQuery(q, { history: "replace" });
     });
   }
-  if (filterClear) {
-    filterClear.addEventListener("click", () => {
-      filterEnv = "all";
-      filterAttention = false;
-      if (attentionToggle) attentionToggle.checked = false;
-      syncFilterButtons();
-      applyFilters();
-      const allButton = doc.getElementById("filter-all") as El | null;
-      if (allButton && typeof allButton.focus === "function") allButton.focus();
-      else if (attentionToggle && typeof attentionToggle.focus === "function") {
-        attentionToggle.focus();
+
+  if (sortSelect) {
+    sortSelect.addEventListener("change", () => {
+      const q = queryFromControls();
+      q.sort = sortSelect.value === "title" ? "title" : "attention";
+      q.page = 1;
+      navigateToQuery(q, { history: "push" });
+    });
+  }
+
+  for (const id of ["filter-all", "filter-prod", "filter-dev"]) {
+    const button = doc.getElementById(id) as El | null;
+    if (!button) continue;
+    button.addEventListener("click", () => {
+      const q = queryFromControls();
+      const value = button.getAttribute("data-filter-env") ?? "all";
+      q.env = value === "prod" || value === "dev" ? value : "all";
+      q.page = 1;
+      navigateToQuery(q, { history: "push" });
+    });
+  }
+
+  function isPlainLeftClick(event: ClientEvent): boolean {
+    if (event.defaultPrevented === true) return false;
+    if (typeof event.button === "number" && event.button !== 0) return false;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+    return true;
+  }
+
+  // ---- 窄屏抽屉：焦点陷阱、Esc/遮罩关闭、滚动锁与主内容 aria-hidden ----
+  const navToggle = doc.getElementById("nav-toggle") as El | null;
+  const sidebar = doc.getElementById("sidebar") as El | null;
+  const backdrop = doc.getElementById("backdrop") as El | null;
+  const sidebarClose = doc.getElementById("sidebar-close") as El | null;
+  let drawerOpen = false;
+  let bodyOverflow: string | null = null;
+
+  function isWideViewport(): boolean {
+    const width = (globalThis as unknown as { innerWidth?: unknown }).innerWidth;
+    return typeof width === "number" && width >= 1280;
+  }
+
+  function setScrollLock(locked: boolean): void {
+    const body = doc.body;
+    if (!body || !body.style) return;
+    if (locked) {
+      if (bodyOverflow === null) bodyOverflow = body.style.overflow;
+      body.style.overflow = "hidden";
+    } else if (bodyOverflow !== null) {
+      body.style.overflow = bodyOverflow;
+      bodyOverflow = null;
+    }
+  }
+
+  function focusablesInSidebar(): El[] {
+    const out: El[] = [];
+    if (!sidebar) return out;
+    const visit = (node: El): void => {
+      for (const child of childrenOf(node)) {
+        if (child.getAttribute("hidden") !== null) continue;
+        if (child.getAttribute("aria-hidden") === "true") continue;
+        const tag = child.tagName;
+        const tabIndex = child.getAttribute("tabindex");
+        const focusable =
+          tag === "A" ||
+          tag === "BUTTON" ||
+          tag === "INPUT" ||
+          tag === "SELECT" ||
+          tag === "TEXTAREA" ||
+          (tabIndex !== null && Number(tabIndex) >= 0);
+        if (focusable && !child.disabled && tabIndex !== "-1") out.push(child);
+        visit(child);
+      }
+    };
+    visit(sidebar);
+    return out;
+  }
+
+  function openDrawer(): void {
+    if (drawerOpen || isWideViewport()) return;
+    if (!navToggle || !sidebar || !backdrop || !sidebarClose) return;
+    drawerOpen = true;
+    addClass(sidebar, "open");
+    addClass(backdrop, "open");
+    navToggle.setAttribute("aria-expanded", "true");
+    navToggle.setAttribute("aria-label", "关闭导航");
+    if (mainRoot) mainRoot.setAttribute("aria-hidden", "true");
+    setScrollLock(true);
+    if (typeof sidebarClose.focus === "function") sidebarClose.focus();
+  }
+
+  function closeDrawer(restoreFocus: boolean): void {
+    if (!drawerOpen) return;
+    drawerOpen = false;
+    if (sidebar) removeClass(sidebar, "open");
+    if (backdrop) removeClass(backdrop, "open");
+    if (navToggle) {
+      navToggle.setAttribute("aria-expanded", "false");
+      navToggle.setAttribute("aria-label", "打开导航");
+    }
+    if (mainRoot) mainRoot.removeAttribute("aria-hidden");
+    setScrollLock(false);
+    if (restoreFocus && navToggle && typeof navToggle.focus === "function") navToggle.focus();
+  }
+
+  function handleViewLink(link: El, event: ClientEvent): boolean {
+    if (!isPlainLeftClick(event)) return false;
+    const rawView = link.getAttribute("data-view") ?? "all";
+    const view = rawView === "paid" || rawView === "unpaid" || rawView === "cloud" ? rawView : "all";
+    let q: QueryState;
+    if (view === "cloud") {
+      q = { view: "cloud", env: "all", attention: false, q: "", sort: "attention", page: 1 };
+    } else {
+      q = queryFromControls();
+      q.view = view;
+      q.page = 1;
+    }
+    const wasDrawerOpen = drawerOpen;
+    if (wasDrawerOpen) closeDrawer(false);
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    navigateToQuery(q, {
+      history: "push",
+      syncSearchInput: true,
+      focus: wasDrawerOpen ? mainRoot : null,
+    });
+    return true;
+  }
+
+  if (sidebar) {
+    sidebar.addEventListener("click", (event) => {
+      const link = walkUp(
+        event.target,
+        sidebar,
+        (el) => el.tagName === "A" && el.getAttribute("data-view") !== null,
+      );
+      if (!link) return;
+      handleViewLink(link, event);
+    });
+  }
+
+  if (navToggle && sidebar && backdrop && sidebarClose) {
+    navToggle.addEventListener("click", () => {
+      if (drawerOpen) closeDrawer(true);
+      else openDrawer();
+    });
+    sidebarClose.addEventListener("click", () => closeDrawer(true));
+    backdrop.addEventListener("click", () => closeDrawer(true));
+    sidebar.addEventListener("keydown", (event) => {
+      if (!drawerOpen) return;
+      if (isWideViewport()) {
+        closeDrawer(false);
+        return;
+      }
+      if (event.key === "Escape") {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        if (typeof event.stopPropagation === "function") event.stopPropagation();
+        closeDrawer(true);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusables = focusablesInSidebar();
+      if (focusables.length === 0) return;
+      let index = -1;
+      let current = (event.target as El | null) ?? null;
+      while (current) {
+        const found = focusables.indexOf(current);
+        if (found >= 0) {
+          index = found;
+          break;
+        }
+        if (current === sidebar) break;
+        current = (current.parentNode as El | null) ?? null;
+      }
+      const shift = event.shiftKey === true;
+      if (index === -1) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        (shift ? focusables[focusables.length - 1] : focusables[0]).focus();
+        return;
+      }
+      if (!shift && index === focusables.length - 1) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        focusables[0].focus();
+      } else if (shift && index === 0) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        focusables[focusables.length - 1].focus();
       }
     });
   }
-  if (filterButtons.length > 0 || attentionToggle || filterCount || filterEmpty) {
-    applyFilters();
+
+  if (root) {
+    root.addEventListener("click", (event) => {
+      const viewLink = walk(
+        event.target,
+        (el) => el.tagName === "A" && el.getAttribute("data-view") !== null,
+      );
+      if (viewLink) {
+        handleViewLink(viewLink, event);
+        return;
+      }
+
+      const paginationLink = walk(
+        event.target,
+        (el) =>
+          el.tagName === "A" &&
+          el.getAttribute("href") !== null &&
+          hasAncestorWithAttr(el, PAGINATION_ATTR, root),
+      );
+      if (paginationLink) {
+        if (isPlainLeftClick(event)) {
+          const href = paginationLink.getAttribute("href") ?? "";
+          if (href) {
+            if (typeof event.preventDefault === "function") event.preventDefault();
+            navigateToQuery(queryFromHref(href), {
+              history: "push",
+              scrollTop: true,
+              focusAfter: doc.getElementById("accounts-title"),
+            });
+          }
+        }
+        return;
+      }
+
+      const searchClearButton = walk(
+        event.target,
+        (el) => el.getAttribute("data-search-clear") !== null,
+      );
+      if (searchClearButton) {
+        clearSearchAndNavigate();
+        return;
+      }
+
+      const clearFiltersButton = walk(
+        event.target,
+        (el) => el.getAttribute("id") === "filter-clear",
+      );
+      if (clearFiltersButton) {
+        clearFiltersAndNavigate();
+        return;
+      }
+
+      const copyButton = walk(event.target, (el) => el.getAttribute("data-copy") !== null);
+      if (copyButton) {
+        copyText(copyButton);
+        return;
+      }
+
+      const closeButton = walk(event.target, (el) => el.getAttribute("data-health-close") !== null);
+      if (closeButton) {
+        if (active && isInside(closeButton, active.panel)) closeActive(true);
+        return;
+      }
+
+      const expandButton = walk(event.target, (el) => el.getAttribute("data-expand") !== null);
+      if (expandButton) {
+        toggleExpand(expandButton);
+        return;
+      }
+
+      const button = walk(event.target, (el) => el.getAttribute("data-health") !== null);
+      if (!button || button.disabled) return;
+      if (active && active.trigger === button) {
+        closeActive(false);
+        return;
+      }
+      const owner = walk(
+        button,
+        (el) => el.tagName === "LI" && hasClass(el, "node-item"),
+      );
+      if (!owner) return;
+
+      const env = button.getAttribute("data-env") ?? "";
+      const id = button.getAttribute("data-server") ?? "";
+      const target = button.getAttribute("data-url") ?? "";
+      if (!env || !id || !target) return;
+      load(button, owner, env, id, target);
+    });
+
+    root.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !active) return;
+      const target = event.target;
+      if (!target) return;
+      if (target !== active.trigger && !isInside(target, active.panel)) return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof event.stopPropagation === "function") event.stopPropagation();
+      closeActive(true);
+    });
   }
 
   const win = globalThis as unknown as {
@@ -861,7 +1732,24 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   };
   if (win && typeof win.addEventListener === "function") {
     win.addEventListener("pagehide", () => {
+      cancelSearchTimer();
+      navSeq += 1;
+      if (navAbort) {
+        try {
+          navAbort.abort();
+        } catch {
+          // 忽略中止异常。
+        }
+        navAbort = null;
+      }
       closeActive(false);
+      closeDrawer(false);
+    });
+    win.addEventListener("resize", () => {
+      if (drawerOpen && isWideViewport()) closeDrawer(false);
+    });
+    win.addEventListener("popstate", () => {
+      navigateToQuery(readCurrentQuery(), { history: "none", syncSearchInput: true });
     });
   }
 
@@ -877,11 +1765,18 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   const statusLink: ClientElement = cloudStatus;
   const diffButton: ClientElement = cloudDiff;
   const listBox: ClientElement = cloudList;
-  const libraryTotal = Number(cloudLib.getAttribute("data-total") ?? "0") || 0;
+  const libNode: ClientElement = cloudLib;
+
+  function readLibraryTotal(): number | null {
+    const raw = libNode.getAttribute("data-total");
+    if (raw === null || raw.trim() === "") return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
 
   function say(text: string, cls: string): void {
     statusLink.textContent = text;
-    statusLink.className = cls;
+    statusLink.className = cls ? `cloud-status ${cls}` : "cloud-status";
   }
 
   function showDiff(show: boolean): void {
@@ -931,6 +1826,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   }
 
   cloudCheck.addEventListener("click", () => {
+    if (cloudCheck.disabled) return;
     cloudCheck.disabled = true;
     say("核对中…", "dim");
     cloudGet("/cloud/count").then((reply) => {
@@ -947,8 +1843,13 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
         if (code !== "not_configured") cloudCheck.disabled = false;
         return;
       }
-      const same = body.total === libraryTotal;
-      say(`云上 ${body.total} 台 · 库内 ${libraryTotal} 台`, same ? "dim" : "warntext");
+      const libraryTotal = readLibraryTotal();
+      if (libraryTotal === null) {
+        say(`云上 ${body.total} 台 · 库内未知`, "warntext");
+      } else {
+        const same = body.total === libraryTotal;
+        say(`云上 ${body.total} 台 · 库内 ${libraryTotal} 台`, same ? "dim" : "warntext");
+      }
       // 库内台数是页面渲染那一刻的快照：数量相等也可能两边各有一台异常，
       // 所以只要核对成功就给「找差异」。
       showDiff(true);
@@ -957,6 +1858,7 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
   });
 
   cloudDiff.addEventListener("click", () => {
+    if (cloudDiff.disabled) return;
     cloudDiff.disabled = true;
     say("正在拉取云上列表…", "dim");
     cloudGet("/cloud/diff").then((reply) => {
@@ -967,8 +1869,9 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
       }
       const body = reply.body as { orphans?: unknown; truncated?: unknown } | null;
       if (reply.status !== 200 || !body || !Array.isArray(body.orphans)) {
-        say(cloudError(replyCode(reply.status, reply.body)), "dangertext");
-        cloudDiff.disabled = false;
+        const code = replyCode(reply.status, reply.body);
+        say(cloudError(code), "dangertext");
+        if (code !== "not_configured") cloudDiff.disabled = false;
         return;
       }
       const truncated = body.truncated === true;

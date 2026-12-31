@@ -1,17 +1,18 @@
-# veyl-admin 第一屏：配色与视觉规范
+# veyl-admin 运维控制台：配色与视觉规范（v3）
 
-> 日期：2026-11-28（2026-12-31 更新：同步账号总览/健康面板实际实现的几何 token 与组件样式约束；颜色表未改）
+> 日期：2026-11-28（2026-12-31 更新：v3 信息架构、几何 token、侧栏/列表/分页约束；颜色表未改）
 > 适用：`cloudflare/admin` 这个 Worker 服务端直出的 HTML（无前端框架、无构建步骤）。
-> 定位：一张**体检表**，不是仪表盘。一屏看完所有机器，只关心「谁不正常」。
-> 依据：`ui-ux-pro-max` 的 `typography` 命中 **Minimal Swiss（Inter 单字族）**，与本页目标一致；`color` 命中的中性浅色系只作参考，最终色值**全部取自 Veyl 客户端 `src/styles/app.css` 已有 token**，不引入第二套色板。
+> 定位：内部运维控制台——**单一面板账号列表 + 默认折叠摘要行 + 搜索/排序/分页**，一屏看清谁待处理；云上对账独立成 `?view=cloud` 视图。
+> 设计依据：`docs/design/admin-dashboard-redesign.md` §8 与静态原型 `docs/design/admin-dashboard-v2-prototype.html`。
+> 配色依据：`ui-ux-pro-max` 的 `typography` 命中 **Minimal Swiss（Inter 单字族）**；色值全部取自 Veyl 客户端 `src/styles/app.css` 已有 token，不引入第二套色板。
 
 ---
 
 ## 0. 被否掉的建议与原因
 
-`--design-system` 对本查询返回的是 **Dark + Glassmorphism**（背景 `#0F172A`、毛玻璃、Z 轴层次）。它违反了三条硬约束：浅色、不要卡片墙、不要阴影堆叠，所以**不采用**。本页保持浅色、无阴影、无大面积色块，以账号卡/节点表与一条横幅为主。
-
-同理不采用状态页那套「大面积绿底」：整页彩色会让真正的告警淹没在色彩里。
+- `--design-system` 返回 **Dark + Glassmorphism**（深色、毛玻璃、Z 轴层次）：违反浅色、无阴影、无装饰的硬约束，**不采用**。
+- 不采用状态页的大面积绿底、KPI 卡、多色图表、粘性表头、图标库、emoji、外部字体/CDN。
+- v1 的「每账号一张卡 + 每卡重复 8 列表头」已废弃；v3 收敛为单一列表面板（见 §3）。
 
 ---
 
@@ -23,246 +24,222 @@
 
 | Token | 值 | 用途 | 说明 |
 |---|---|---|---|
-| `--bg` | `#FAFAF8` | 页面底色 | 与客户端 `--canvas` 相同 |
-| `--surface` | `#FFFFFF` | 表格纸面、签票结果块 | 表格是本页唯一的大面积白色 |
-| `--surface-sunken` | `#F4F4F1` | 表头行底 | |
-| `--surface-danger` | `#F4ECEA` | 失败行整行底色 | `--red` 7% 叠在 `--bg` 上 |
-| `--border` | `rgba(20,22,28,.10)`（实心约 `#E8E8E8`） | 表格行分隔线 | 与客户端 `--hair` 相同 |
-| `--border-strong` | `rgba(20,22,28,.18)`（实心约 `#D5D5D6`） | 表头下边线、按钮描边、结果块描边 | 与客户端 `--hair-strong` 相同 |
+| `--bg` | `#FAFAF8` | 页面底色 / 主内容区 | 与客户端 `--canvas` 相同 |
+| `--surface` | `#FFFFFF` | 侧栏、账号列表面板、展开详情、云上面板 | 面板是页面唯一的大面积白色 |
+| `--surface-sunken` | `#F4F4F1` | 列表列头底、hover 底 | |
+| `--surface-danger` | `#F4ECEA` | 失败行/失败节点行底色 | `--red` 7% 叠在 `--bg` 上 |
+| `--border` | `rgba(20,22,28,.10)`（实心约 `#E8E8E8`） | 行分隔线、侧栏右边框、面板描边 | 与客户端 `--hair` 相同 |
+| `--border-strong` | `rgba(20,22,28,.18)`（实心约 `#D5D5D6`） | 列头下边线、按钮/输入框描边 | 与客户端 `--hair-strong` 相同 |
 
 ### 1.2 文字（三级 + 缺失）
 
 | Token | 值 | 对比度 | 用途 |
 |---|---|---|---|
-| `--text-1` | `#14161C` | 17.3:1 / `--bg` | 机器名称、按钮文字、正文重点 |
-| `--text-2` | `#5B5850` | 6.8:1 / `--bg` | 列头、次要数值、说明文字 |
+| `--text-1` | `#14161C` | 17.3:1 / `--bg` | 账号标题、按钮文字、正文重点 |
+| `--text-2` | `#5B5850` | 6.8:1 / `--bg` | 列头、摘要句、说明文字 |
 | `--text-3` | `#6E6A62` | 5.15:1 / `--bg`；5.38:1 / 白 | 元信息、ID、时间戳 |
 | `--text-missing` | `#6E6A62` | 同上 | **仅用于缺失值**，见 §6 |
 
-三级之外**不再有第四级灰**。再淡就过不了 4.5:1，也会让「缺失」和「次要」混为一谈。
+三级之外**不再有第四级灰**。
 
-### 1.3 主色、链接与状态
+### 1.3 主色、焦点与状态
 
 | Token | 值 | 对比度 | 用途 |
 |---|---|---|---|
-| `--action-bg` | `#14161C` | 白字 18.1:1 | 主按钮底（墨色，不是品牌粉） |
+| `--action-bg` | `#14161C` | 白字 18.1:1 | 激活导航项、激活分段按钮、主按钮底（墨色，不是品牌粉） |
 | `--action-bg-hover` | `#2A2D36` | 白字 13.75:1 | 主按钮悬停 |
-| `--action-text` | `#FFFFFF` | — | 主按钮文字 |
-| `--link` | `#C2185B` | 5.62:1 / `--bg` | **只用于真正的链接**（如节点 ID 可跳转时） |
 | `--focus` | `#E03A66` | 4.05:1 / `--bg` | 焦点环（非文本对比需 ≥3:1，通过） |
-| `--state-ok-bg` | `#E6EEE9` | 文字 6.33:1 | 正常状态 chip 底 |
+| `--state-ok-bg` | `#E6EEE9` | 文字 6.33:1 | 仅节点健康态（v3 账号摘要行不再显示 active 绿 chip） |
 | `--state-ok-text` | `#14613D` | — | 正常状态文字 |
-| `--state-warn-bg` | `#F2EEE4` | 文字 6.03:1 | 待处理状态 chip 底 / 横幅底 |
+| `--state-warn-bg` | `#F2EEE4` | 文字 6.03:1 | 待处理横幅底 / 警告 chip 底 |
 | `--state-warn-text` | `#7A5100` | — | 待处理文字 |
-| `--state-danger-bg` | `#F4ECEA` | 文字 6.93:1 | 失败状态 chip 底 / 失败行底 |
+| `--state-danger-bg` | `#F4ECEA` | 文字 6.93:1 | 失败横幅底 / 失败行底 / 错误块 |
 | `--state-danger-text` | `#8F2F26` | — | 失败文字 |
 
-**品牌粉 `#F6537B` 在本页完全不出现。** 客户端里它只做装饰；体检表上任何非语义的颜色都会稀释告警信号。
+**品牌粉 `#F6537B` 在本页完全不出现。**
 
 ---
 
 ## 2. 排版
 
-| Token | 字体与字号 | 用途 |
+| 角色 | 规格 | 颜色 |
 |---|---|---|
-| `--font-sans` | `Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif` | 全页正文 |
-| `--font-mono` | `"SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` | 节点/账号 ID、agent 版本、IP:port、节点服务地址、健康面板值 |
-| `--text-title` | 15px / 22px，600 | 账号标题（页面 h1 实际为 18px/26px 600，见下方补充） |
-| `--text-body` | 14px / 22px，400 | 横幅、按钮、说明 |
-| `--text-cell` | 13px / 20px，400 | 表格数值 |
-| `--text-meta` | 12px / 16px，500 | 列头、chip 文字、时间 |
-| `--text-mono` | 12px / 18px，400 | ID / 版本 / 地址 / 健康面板值 |
+| 页面标题 `h1` | `22px / 30px`，600（≤767：`20px / 28px`） | `--text-1` |
+| 页面描述 | `13px / 20px`，400 | `--text-2` |
+| 侧栏品牌名 | `16px / 24px`，600 | `--text-1` |
+| 侧栏副标题 / 分组标签 | `12px / 16px`，600 | `--text-3` / `--text-2` |
+| 侧栏导航项 | `14px / 20px`，500（激活 600、白字） | `--text-1` |
+| 账号摘要标题 `h3` | `15px / 22px`，600；长邮箱换行不省略 | `--text-1` |
+| 余额数字 | `17px / 24px`，600，`tabular-nums`（不做大 KPI） | `--text-1` |
+| 摘要句 / 正文 | `13px / 20px`，400/500 | `--text-1` / `--text-2` |
+| 节点名/设备名 | `13px / 20px`，500 | `--text-1` |
+| 元信息 / 列头 / label | `12px / 16px`，500 | `--text-2` / `--text-3` |
+| 等宽字段 | `12px / 18px`，400 | `--text-2` / `--text-3` |
+| 健康/设备信息标题 `h4` | `12px / 16px`，600 | `--text-2` |
 
 规则：
 
-- 13px 是**数据的最低字号**；12px 只给列头与元信息，绝不用于必须读准的值。
-- 证书到期日、最后上报时间加 `font-variant-numeric: tabular-nums`，数字列上下对齐。
-- mono 列不加 `letter-spacing`，等宽字本身已有字距。
-- Inter 建议自托管 woff2，不从第三方 CDN 取：这是 Access 后面的管理页，少一个外部请求少一处依赖。
+- `--font-sans`：`Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`；`--font-mono`：`"SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`。
+- 13px 是数据最低字号；12px 只给列头/元信息/label。
+- 时间、数量、余额、分页摘要加 `font-variant-numeric: tabular-nums`。
+- mono 列不加 `letter-spacing`。不引入外部字体/CDN。
 
-**2026-12-31 实际实现补充**：页面 `h1` 为 18px/26px 600；账号标题 `h2` 为 15px/22px 600（对应 `--text-title`）；余额 `.balance-value` 为 20px/28px 600、`tabular-nums`。JWT 不进入页面，`--font-mono` 用于节点/账号 ID、版本、地址与健康面板值。
-
----
-
-### 2.1 几何 token（实际实现）
+### 2.1 几何 token（v3 实际实现）
 
 | Token | 值 | 用途 |
 |---|---|---|
-| `--radius-card` | `10px` | 账号卡 `.account-card`、空态 `.empty`、无节点账号折叠区 `.idle-accounts` |
-| `--radius-inner` | `6px` | 按钮 `.btn`、环境分段容器 `.filter-env`、健康面板 `.health-panel`、结果块 `.ticket` |
+| `--space-1…8` | `4 / 8 / 12 / 16 / 20 / 24 / 28 / 32px` | 4px 网格间距 |
+| `--sidebar-w` | `232px` | 桌面持久侧栏宽；<1280 抽屉 `280px`（手机 `min(320px, 100vw - 48px)`） |
+| `--content-max` | `1120px` | 主内容最大宽 |
+| `--topbar-h` | `52px` | <1280 sticky app bar 高；`html { scroll-padding-top: 60px }` |
+| `--radius-card` | `8px` | 账号列表面板、空态、云上面板 |
+| `--radius-inner` | `6px` | 输入框、下拉、按钮、分页按钮、健康面板、导航项 |
 
-- 未新增 `--space-*` CSS 变量：间距直接使用 4px 网格上的字面量 px（常见 `4 / 6 / 8 / 10 / 12 / 14 / 16 / 18 / 20 / 24 / 32`，按组件取值）；设计稿中的 `--space-1..8` 未落地。
-- chip 与 `.btn-text` 文本按钮保持 `4px` 圆角；不引入更大圆角。
+- 桌面主内容 `padding: 24px 32px 48px`；`≤1023px` `24px`；`≤767px` `16px 16px 40px`。
+- 不新增圆角、阴影、渐变、毛玻璃。
 
 ---
 
-## 3. 表格规格
+## 3. 页面骨架、侧栏与单一账号列表面板
 
-| 项 | 值 |
+### 3.1 App Shell 与侧栏
+
+| 区域 | 规格 |
 |---|---|
-| 行高 | `44px`（`td` 设 `height: 44px`、`vertical-align: top`；行内按钮 30px，窄屏操作按钮 44px） |
-| 单元格内边距 | `10px 12px`（窄屏响应式行内改为 `3px 0`，见 §3.2） |
-| 表头高度 | `36px`，`background: var(--surface-sunken)`，`padding: 0 12px` |
-| 表头文字 | `--text-meta`、`--text-2`、`border-bottom: 1px solid var(--border-strong)`、`white-space: nowrap` |
-| 行分隔 | `border-bottom: 1px solid var(--border)`；最后一行不加 |
-| 斑马纹 | **不用**。44px 行高 + 分隔线已经够扫读，斑马纹会与失败行底色打架 |
-| 表格容器 | 放在账号卡 `.account-card` 内（`.node-table-wrap`）；表格本身**不要**外框、阴影、圆角，边框与圆角由账号卡承担 |
-| 横向溢出 | 桌面不横向滚动，单元格内换行优先；`<1024px` 用同一张表经 CSS 转为响应式行卡片（见 §3.2），**不用** `overflow-x: auto` |
+| skip link | DOM 首元素 `<a class="skip-link" href="#main">跳到主要内容</a>`，聚焦时贴顶显示 |
+| 桌面 ≥1280 | `.app-shell` grid `232px minmax(0,1fr)`；侧栏 `position: sticky; top: 0; height: 100vh; overflow-y: auto`，`--surface` 底 + 右侧 1px `--border` |
+| `<1280` | 单列 + sticky app bar `52px`（`#nav-toggle`、品牌、身份邮箱、退出）；侧栏改固定抽屉（`#sidebar-close`、`#backdrop`），CSS/DOM 就位，交互由客户端批次接 |
+| 侧栏导航 | `NAV_GROUPS` 数据驱动：账号（全部/已充值/未充值）、运维（云上对账）；真实 `<a href="?view=…">`，`min-height: 36px`（触控 44px）、圆角 6px；当前项 `aria-current="page"` + `--action-bg` 白字 600；计数 `tabular-nums` |
+| 侧栏计数 | 来自全量 `viewModel.counts`，不受 env/attention/q/sort/page 影响；unknown 明确显示「（未知 N）」，**绝不并入未充值** |
+| 侧栏底部 | `已登录` + 邮箱（单行省略 + `title`）+ 退出 `<a href="/cdn-cgi/access/logout">` |
 
-列与字体的对应（桌面 8 列，`th scope="col"`）：
+### 3.2 页面头、横幅与工具条
 
-| 列 | 字体 / 颜色 |
-|---|---|
-| 节点（名称 + 节点 ID/档位/地区 meta） | `--text-cell` / `--text-1` / 500；meta 用 `--text-mono` / `--text-3` 或 `--text-2` |
-| 环境 | chip（§4） |
-| 状态 | chip（§4）；`云服务商已删除` 用 danger |
-| agent 版本 | `--text-mono` / `--text-2`；缺失 `--text-missing` |
-| 节点服务地址 | `--text-mono` / `--text-2`；缺失 `--text-missing` |
-| 证书到期 (UTC) | `--text-cell` / tabular-nums；临近或已过按 §7 上色 |
-| 最后上报 | `--text-cell` / tabular-nums；超时按 §7 上色 |
-| 操作 | 次按钮 `.btn`（§5）；无 IP/控制端口时禁用 |
+- `h1` 按视图输出：全部账号 / 已充值账号 / 未充值账号 / 云上对账；描述一行含账号数。
+- 顶部问题横幅：全量待处理计数 + 分项 + 库内 prod/dev 台数 + 「云上对账 →」真实链接 `?view=cloud`；`min-height: 40px`、`padding: 6px 12px`、`margin-bottom: 20px`、无圆角；warn/danger 底色规则同 §8。横幅**不放交互按钮**。
+- 工具条 ≤2 行：
+  - 搜索表单 `method="get" action="/"`，可见 `<label for="filter-search">搜索</label>`、`#filter-search`（`maxlength=100`、`aria-label="搜索账号、节点或 IP"`、`autocomplete="off"`）、清除按钮 `#filter-search-clear`（无 q 时 hidden）、隐藏 `view/env/attention/sort` 字段；无 JS 提交按钮只在 `<noscript>` 显示。
+  - 排序 `<select id="filter-sort" name="sort" aria-label="排序">`：`attention` 待处理优先（默认）/ `title` 账号名 A–Z。
+  - 环境分段保留 `#filter-all` / `#filter-prod` / `#filter-dev`、`data-filter-env`、`aria-pressed`，计数来自 `viewModel.envCounts`（view+q，忽略 env/attention）。
+  - `#filter-attention` 仅看待处理；`#filter-count` 是唯一 live region（`role=status aria-live=polite aria-atomic=true`），完整短句「显示 X / Y 个账号」。
+  - 输入框/下拉/分段高 `30px`（触控 44px），圆角 `--radius-inner`，focus 2px `--focus`。
 
-### 3.1 账号卡与节点表样式约束（实际实现）
+### 3.3 单一账号列表面板（v3）
 
 | 元素 | 规格 |
 |---|---|
-| 账号卡 `.account-card` | `background: var(--surface)`、`border: 1px solid var(--border)`、`border-radius: var(--radius-card)`、`overflow: hidden`；卡间垂直间距 16px（`#accounts` flex column gap）；无阴影、不整卡上色 |
-| 账号头 `.account-head` | `background: var(--surface-sunken)`、`padding: 18px 24px`（≤1023px 16px）、`border-bottom: 1px solid var(--border)`、flex wrap、`gap: 16px`、两端对齐 |
-| 账号标题/元信息 | 标题 `h2` 15/22 600、`overflow-wrap:anywhere`；`.account-meta` 12/16 500 `--text-2`；账号 ID `.mono.id` 用 `--text-3`；复制按钮 `.btn.btn-text.copy-btn` 高 24px，成功「已复制」/失败「复制失败」1.5s 后还原「复制」，无 toast |
-| 余额块 `.account-balance` | 右对齐纵向 flex、gap 2px；标签与摘要 12/16 500 `--text-2`；数值 `.balance-value` 20/28 600 tabular-nums；窄屏改为左对齐并占满一行 |
-| 节点表 `.node-table` | 宽 100%、`border-collapse: collapse`、13/20；`th` 高 36px、padding `0 12px`、`--surface-sunken` 底、`--border-strong` 下边线；`td` 高 44px、padding `10px 12px`、`vertical-align: top`、`--border` 下边线；失败行 `tr.is-failed td` 背景 `--surface-danger` |
-| 工具条 `.account-toolbar` | 13/20、flex wrap、gap `10px 16px`、margin-top 16px；环境分段容器 `.filter-env` 用 `--radius-inner`、1px `--border-strong` 描边；`.seg-btn` 高 30px、padding `0 12px`、`aria-pressed="true"` 用 `--action-bg` 白字；计数/说明 12/16 `--text-2` |
-| 无节点账号 `.idle-accounts` | 造型同账号卡（`--surface` + 1px `--border` + `--radius-card`）；`summary` `min-height: 44px`、padding `10px 16px`、13/20 500；`.idle-row` flex wrap、padding `10px 0`、顶部 1px `--border` 分隔；余额 `.idle-balance` 13/20 `--text-2`、靠右、nowrap，窄屏取消 `margin-left:auto` |
-| 焦点/过渡 | `.btn:focus-visible` 用 `outline: 2px solid var(--focus); outline-offset: 2px`；`.seg-btn:focus-visible` 同样 outline 但 `outline-offset: -2px`；`.btn` 只过渡 `background-color 120ms`，`prefers-reduced-motion` 下关闭过渡 |
+| 面板 `.account-panel` | `#accounts` 作为客户端兼容根容器；`--surface` + 1px `--border` + `--radius-card`；**只有一层边框、无阴影、无卡片套卡片** |
+| 列头 `.list-head` | 高 `34px`、`--surface-sunken` 底、`--border-strong` 下边线、12/16 500 `--text-2`；**整个面板只出现一次**；grid 列 `minmax(0,1.35fr) 56px minmax(0,1.45fr) 112px auto`；`aria-hidden="true"`（列表用 `<ul>/<li>`，不伪造 table 角色） |
+| 账号行 `.account-row` | `<li>`，行间 1px `--border` hairline；摘要 `.account-summary` 同列 grid、`min-height: 64px`、`padding: 12px 16px`；默认全部折叠 |
+| 账号列 | `<h3>` 标题 15/22 600 + 账号 ID mono + 复制按钮（`data-copy`、`aria-label="复制账号 ID {id}"`） |
+| 环境列 | subtle `env-tag`：prod 浅墨底 + `--text-1`；dev 透明底 + `--text-2` + 1px `--border`；**不用绿色 chip** |
+| 摘要列 | 有节点：`N 台节点 · M 台待处理（原因）` 或 `N 台节点 · 正常`；无节点：`无在管节点 · N 台设备 · 最后 App 活动 …`；设备读取失败用「设备读取失败」，不显示 0 台；只有待处理/失败用彩色文字 |
+| 余额列 | label 12/16 + 数值 17/24 600 tabular-nums；缺失 `—` 用 `--text-missing`，异常带 title |
+| 操作列 | 展开按钮文本「展开节点（N）」/「展开设备（N）」/「收起」，`aria-expanded`、`aria-controls="account-detail-N"`；默认折叠 |
+| 折叠占位 | `<div id="account-detail-N" class="account-detail" hidden>`；展开后内容由后续批次填充（节点/设备两行紧凑列表、活动摘要、健康面板内联） |
+| 展开详情（设计约束） | 不嵌套卡片边框；节点/设备用两行紧凑列表 + 行间 hairline；失败节点行只染该行 `--surface-danger`；活动摘要 3 列；设备默认前 2 台 + `<details>`；不显示设备 ID/哈希 |
 
-### 3.2 响应式约束（单套表格 DOM + CSS 卡片）
+响应式：
 
-- 断点：`@media (max-width: 1023px)` 与 `@media (max-width: 639px)`；只输出一套 `<table class="node-table">` DOM，不渲染 `<article class="node-card">` / `<dl>` 第二套结构，不出现横向滚动条。
-- `≤1023px`：`main padding: 24px`；工具条 gap `8px 12px`；`.account-head padding: 16px`；余额块 `align-items: flex-start; text-align: left; flex-basis: 100%`。
-  - `.node-table, tbody, tr, td` 变 `display: block; width: 100%`，`thead` 隐藏；
-  - `tr.node-row` 作为卡片：`padding: 12px 16px`、底部 1px `--border`（最后一行不加）；失败行 `background: var(--surface-danger)`、内部 `td` 背景透明；
-  - `tr.node-row td` 用 grid `88px minmax(0, 1fr)`、gap 8px、padding `3px 0`、无边框；`td::before { content: attr(data-label) }` 输出 12/18 500 `--text-2` 标签；
-  - `td.cell-node` 与 `td.cell-action` 取消标签并改 block；节点格 `padding: 0 0 8px`，操作格 `padding-top: 10px`，操作按钮整宽高 44px、`line-height: 42px`；
-  - `tr.health-row` 为 block、`padding: 0 16px 12px`、底部 1px `--border`、`--surface` 底；其 `td` padding/边框/底色归零；
-  - `.idle-row` 顶对齐，`.idle-balance` 取消靠右。
-- `≤639px`：`main padding: 16px`；`.btn, .seg-btn { min-height: 44px }`，`.seg-btn` 高 44px / 行高 42px；`.btn-text { height: auto; min-height: 44px; padding: 0 12px }`；`.filter-attention { min-height: 44px }`；`.account-head` padding 16px。
+- `≤1023px`：隐藏 `.list-head`；`.account-summary` 改纵向 flex；余额横向；展开按钮整宽 44px。
+- `≤767px`：所有可点控件 `min-height: 44px`，间距 ≥8px；工具条自然换行；无横向滚动。
+- `≤1279px`：`.appbar` 显示，侧栏抽屉化。
 
-### 3.3 健康面板样式约束（实际实现）
+### 3.4 分页与空态
+
+- 上下两处 `.pagination` 同步（`data-pagination`）：左「第 X–Y 个，共 Z 个」tabular，右「首页 / 上一页 / 第 P / T 页 / 下一页 / 末页」。
+- 有 href 的用真实 `<a class="page-btn" href="?…&page=N">`（保留 view/env/attention/q/sort）；边界用 `<button disabled>`；当前页 `aria-current="page"`；不渲染页码列表；无结果时两处分页条 `hidden`。
+- 空态 `#filter-empty`：有 q 显示「没有匹配「q」的账号。」+ 清除搜索；无 q 显示「当前筛选下没有账号。」+ `#filter-clear` 清除筛选。
+
+### 3.5 健康面板样式约束（沿用并适配 v3）
 
 | 元素 | 规格 |
 |---|---|
-| 面板行 `.health-row td` | 面板挂在节点行后同一张表内；桌面 padding `10px 12px 12px`、背景 `--surface`；窄屏 `.health-row` 为 block 且 `padding: 0 16px 12px`，内部 `td` 无 padding/边框/底色 |
-| 面板容器 `.health-panel` | `background: var(--surface)`、`border: 1px solid var(--border-strong)`、`border-radius: var(--radius-inner)`、`padding: 12px 14px`；无阴影 |
-| 标题行 `.panel-head` | flex 两端对齐、gap 12px、margin-bottom 8px；`h3` 12/16 500 `--text-2`（「节点健康 · {name}」）；右侧 `.btn.btn-text` 收起按钮（窄屏触控 ≥44px） |
-| 加载/错误 | 加载 `.note.panel-status`：13/20 `--text-2`、`role=status aria-live=polite aria-busy=true`；错误 `.panel-error`：`role=alert`，`h4` 12/16 600 `--text-1`，`.err` 13/20 `--state-danger-text` on `--state-danger-bg`、padding `6px 10px`、圆角 4px；补充 `.note` 12/20 |
-| 成功 KV | `.kv` grid `minmax(96px, max-content) minmax(0, 1fr)`、gap `2px 16px`、12/20；`.k` `--text-2`；`.v` `--text-1`、等宽、`word-break: break-all`；缺失用 `.missing`，告警/危险沿用状态文字色 |
-| 交互约束 | 全局同一时间只展开一个面板；收起即移除 `tr.health-row`；`section[role=region][aria-labelledby]` 指向 `h3`；触发按钮维护 `aria-expanded` / `aria-controls`；JWT 只在内存与 Authorization 头，不进入面板 DOM，不提供 JWT 复制按钮 |
+| 面板容器 `.health-panel` | `--surface`、1px `--border-strong`、`--radius-inner`、`padding: 12px 14px`；无阴影；挂在展开的节点下方内联 |
+| 标题行 `.panel-head` | flex 两端对齐、gap 12px、margin-bottom 8px；`h4` 12/16 600 `--text-2`；右侧 `.btn.btn-text` 收起按钮（触控 ≥44px） |
+| 加载/错误 | `.panel-status`：13/20 `--text-2`、`role=status aria-live=polite aria-busy=true`；`.panel-error`：`role=alert`，`h4` 12/16 600 `--text-1`，`.err` 13/20 `--state-danger-text` on `--state-danger-bg`、padding `6px 10px`、圆角 4px |
+| 成功 KV | `.kv` grid `minmax(96px, max-content) minmax(0, 1fr)`、gap `2px 16px`、12/20；`.k` `--text-2`；`.v` `--text-1`、等宽、`word-break: break-all`；缺失 `.missing`，告警/危险沿用状态文字色 |
+| 交互约束 | 全局同一时间只展开一个面板；`section[role=region][aria-labelledby]`；触发按钮维护 `aria-expanded`/`aria-controls`；JWT 只在内存与 Authorization 头，不进 DOM/storage/URL |
 
 ---
 
-## 4. 环境标签与状态：只用底色 + 文字色
+## 4. 环境标签与状态
 
-统一 chip：`height 20px`、`padding 0 6px`、`border-radius 4px`、`font: var(--text-meta)`、`line-height: 20px`、无图标、无边框（danger 行内除外）。
-
-| 标签 | 底色 | 文字色 | 说明 |
-|---|---|---|---|
-| `prod` | `rgba(20,22,28,.10)`（约 `#E3E3E2`，`--text-1` 对比 14.08:1） | `--text-1` | 底色更实：出错代价最高的一类，视觉上「更重」 |
-| `dev` | `transparent` | `--text-2`，加 `1px solid var(--border)` 描边 | 描边而不是底色，保持轻 |
-| `active` | `--state-ok-bg` | `--state-ok-text` | |
-| `installing` | `--state-warn-bg` | `--state-warn-text` | |
-| `failed` | `--state-danger-bg` | `--state-danger-text` | |
-
-全部靠色相 + 明度区分，不引入第三种维度（不加图标、不加圆点、不加左侧色条）。当前账号/节点状态：`active`→ok；`disabled`、`已合并`、未知原值→neutral；`云服务商已删除`→danger；颜色全部取自 §1。
+- 账号列表环境用 `env-tag`：`prod` = `rgba(20,22,28,.10)` 底 + `--text-1`；`dev` = 透明底 + `--text-2` + 1px `--border` 描边。**不再显示 active 绿色 chip**。
+- 节点状态（展开详情）：healthy 用中性文字/轻 chip；`failed`/云服务商已删除用 danger；`booting` 等过程态 neutral。
+- 颜色只出现在：问题横幅、待处理/失败文字或状态 chip、失败节点行、错误文字、焦点环。状态不单靠颜色，必须带文字。
 
 ---
 
-## 5. 按钮与焦点
+## 5. 按钮、输入与焦点
 
 | 类型 | 规格 |
 |---|---|
-| 主按钮 `.btn-primary` | `height 30px`、`padding 0 12px`、`border-radius var(--radius-inner)`、`background var(--action-bg)`、`color #FFF`、`font 13px/30px 500`；hover `--action-bg-hover`；当前页面未使用主按钮 |
-| 次按钮 `.btn` | `height 30px`、`padding 0 12px`、`border-radius var(--radius-inner)`、`background var(--surface)`、`border 1px solid var(--border-strong)`、`color var(--text-1)`、`font 500 13px/28px`；hover 底色 `--surface-sunken`；用于查看/收起健康、核对云上、找差异 |
-| 文本按钮 `.btn-text` | 叠加在 `.btn` 上：`height 24px`、`padding 0 8px`、`border-radius 4px`、`font-size 12px`、`line-height 22px`；用于账号 ID 复制与面板内「收起」；≤639px `height: auto; min-height: 44px; padding: 0 12px` |
-| 环境分段 `.seg-btn` | 高 30px、padding `0 12px`、`font 500 13px/28px`、`background var(--surface)`、`color var(--text-2)`、右侧 1px `--border-strong` 分隔；`aria-pressed="true"` 用 `--action-bg` 白字；≤639px 高 44px / 行高 42px |
-| 禁用 | 底色 `rgba(20,22,28,.06)`、文字 `--text-3`、`cursor: default`，不加透明度动画 |
-| 焦点 | `.btn` 用 `outline: 2px solid var(--focus); outline-offset: 2px`；`.seg-btn` 同 outline 但 `outline-offset: -2px`；**不移除默认焦点环** |
-| 过渡 | `.btn` 只过渡 `background-color 120ms`，不位移、不缩放；`prefers-reduced-motion` 下关闭过渡 |
-
-本页当前没有主按钮；签票是内部机制（旧版可视签票结果/JWT 复制说明已废弃，见 §9），「查看健康/收起健康」「核对云上」「找差异」都是次按钮，账号 ID 复制与面板「收起」用文本按钮。
+| 主按钮 `.btn-primary` | 高 30px、`padding 0 12px`、`--radius-inner`、`--action-bg` 白字；hover `--action-bg-hover`（当前页未使用） |
+| 次按钮 `.btn` | 高 30px、`padding 0 12px`、`--radius-inner`、`--surface` + 1px `--border-strong`、`--text-1`；hover `--surface-sunken`；用于展开、核对云上、找差异、健康 |
+| 文本按钮 `.btn-text` | 高 24px、`padding 0 8px`、圆角 4px、12px；用于复制账号 ID、面板收起、清除搜索/筛选；≤767px `min-height: 44px` |
+| 搜索/排序/清除 | 高 30px、`--radius-inner`、1px `--border-strong`、`--surface`；focus 2px `--focus`；≤767px 44px |
+| 分页 `.page-btn` | 高 30px、`padding 0 10px`、`--radius-inner`、1px `--border-strong`；链接与按钮同款；禁用 `rgba(20,22,28,.06)` 底 + `--text-3` |
+| 焦点 | 全局 `outline: 2px solid var(--focus); outline-offset: 2px`（分段/导航项 `-2px`）；不依赖 hover 发现操作 |
+| 过渡 | 只过渡 `background-color 120ms`；`prefers-reduced-motion` 全部关闭；不位移、不缩放 |
 
 ---
 
 ## 6. 缺失值：中性、明确、不像正常
 
-缺失值必须一眼看出「这里没有数据」，但**不能**借用状态色——否则会变成假告警。
-
 | 场景 | 渲染 |
 |---|---|
-| 没有上报时间 | `—`（U+2014） |
+| 没有上报时间 / 无版本 / 任何空单元格 | `—`（U+2014） |
 | 无证书 / 未签发 | `未签发` |
-| 无版本 / 任何空单元格 | `—` |
+| 设备读取失败 | `设备读取失败`（不显示 0 台/暂无设备） |
+| 余额缺失/异常 | `—`（异常带 title） |
 
-统一规则：
-
-- 一律 `color: var(--text-missing)`，即 `#6E6A62`。
-- **禁止**用 `--text-1` 显示缺失值：那是「有数据」的颜色。
-- **禁止**用任何 `--state-*` 颜色显示缺失值：缺失不是故障，是没查过。
-- 不加斜体、不加删除线、不加问号图标。
+- 一律 `color: var(--text-missing)`；禁止用 `--text-1` 或 `--state-*` 显示缺失值；不加斜体/删除线/图标。
+- 读库失败不伪装成未充值、`$0.00`、0 台或空列表；notes 用 `role="alert"` 提示失败环境。
 
 ---
 
-## 7. 使用规则：颜色只出现在该出现的地方
+## 7. 颜色使用规则
 
-1. `--state-warn-*` 与 `--state-danger-*` **只允许**出现在满足以下任一条件的行或某几个单元格上：
-   - `state = failed`；
-   - 证书已过期，或 7 天内到期；
-   - 最后上报超过 24 小时；
-   - agent 版本缺失。
-2. **失败行**是唯一允许整行变底色的地方（`--surface-danger`），且每屏最多这样处理真正失败的行。
-3. `--state-ok-*` 只出现在 `active` 的 chip 里；页面上**没有别的地方**可以是绿色。
-4. `--link` 只给真正的 `<a>`；普通文字即使可点也不要染成链接色。
-5. 时间戳与证书日期的「临近/超时」只染**文字**不染底，避免和状态 chip 抢注意力。
-6. 任何一行最多一个彩色元素。如果一行既失败又超时，只保留失败（danger）那一处，其余用 `--text-2`。
-7. 汇总横幅（§8）是页面上唯一允许整条变色的横条。
+1. `--state-warn-*` / `--state-danger-*` 只用于待处理/失败相关元素与横幅。
+2. 失败节点行是唯一允许整行变底色的地方（`--surface-danger`）。
+3. 账号摘要行不出现 `active` 绿色 chip；绿色只用于节点健康态。
+4. 任何一行最多一个彩色元素；失败行只保留失败色。
+5. 横幅是唯一允许整条变色的横条。
+6. 无阴影、无渐变、无毛玻璃、无品牌粉、无外链资源、无图标库/emoji。
 
 ---
 
 ## 8. 汇总横幅
 
-问题横幅位于账号总览工具条上方：`min-height: 40px`、`padding: 6px 2px`、无圆角、无卡片，只用一条底边与下方内容分隔。
+问题横幅位于主内容列最上方：`min-height: 40px`、`padding: 6px 12px`、无圆角、只用底边分隔。
 
 | 情况 | 样式 |
 |---|---|
-| 待处理 0 台 | 文字 `待处理 0 台`，`--text-2`，底色透明，底线 `--border` |
-| 有待处理 | `--state-warn-bg` 底 + `--state-warn-text` 字，底线 `--border-strong` |
-| 有 failed | `--state-danger-bg` 底 + `--state-danger-text` 字 |
+| 待处理 0 台 | `待处理 0 台`，`--text-2`，透明底，`--border` 底线 |
+| 有待处理 | `--state-warn-bg` + `--state-warn-text`，`--border-strong` 底线 |
+| 有 failed/gone | `--surface-danger` + `--state-danger-text` |
 
-文案写数字，不写形容词：`待处理 3 台`，不写「有异常需要关注」。
+文案写数字不写形容词；右侧常驻「库内 prod P · dev D」与「云上对账 →」链接，核对/找差异按钮在 cloud 视图面板内。
 
 ---
 
-## 9. 签票结果（已废弃）
+## 9. 云上对账视图
 
-> 2026-12-31 注：旧版「只读票 · 有效期 1 小时」+ `<textarea readonly>` 展示 JWT + 复制按钮的样式说明与当前实现不符，已废弃并清理，不再作为实现约束。
-
-当前实现中：
-
-- 签票只作为健康读取的内部步骤：JWT 只存在于内存变量与 `Authorization: Bearer` 请求头，不进入页面 DOM、`textContent`、storage、URL 或 console/log；页面不提供 JWT 文本或复制按钮。
-- 健康结果在节点行后的 `tr.health-row` 内就地展开（`.health-panel`，`role="region"` + `aria-labelledby` 指向 `h3`），样式约束见 §3.3；加载/错误分别使用 `.panel-status`（`role=status`）与 `.panel-error`（`role=alert`）。
-- `.ticket` 类保留为描边容器（`--surface` + `--border-strong` + `--radius-inner` + `padding 12px 14px`），当前复用于云上差异列表 `#cloud-list`（`div#cloud-list.ticket.cloud-list`）；不要再按旧 `textarea`/复制 JWT 方案实现。
-- 账号 ID 的「复制」按钮是 `.btn.btn-text`，成功/失败显示「已复制」/「复制失败」1.5s 后还原，无 toast。
+- `?view=cloud` 显示 `data-view-panel="cloud"`，隐藏账号面板；`#cloud-lib`（`data-total`）、`#cloud-check`、`#cloud-diff`、`#cloud-status`、`#cloud-list` 保留且 ID 唯一。
+- `.cloud-panel`：`--surface` + 1px `--border` + `--radius-card` + `padding 16px`；`.cloud-list` 描边容器 `--border-strong` + `--radius-inner`，差异行等宽换行。
+- 签票/健康票安全语义不变：JWT 只在内存与 Authorization 头，不进入 DOM、storage、URL、日志。
 
 ---
 
 ## 10. 落地与自查
 
-CSS 变量直接写进页面的 `<style>`（或一个 `admin.css`），无构建步骤。落地后逐条核对：
-
-- [ ] 全页无 `box-shadow`、无 `backdrop-filter`、无渐变。
-- [ ] 除失败行与状态 chip 外，没有任何彩色像素。
+- [ ] 全页无 `box-shadow`、无 `backdrop-filter`、无渐变、无 `url(`、无外链资源/图标库/emoji。
+- [ ] 品牌粉 `#F6537B` 不出现；色值全部来自 §1。
 - [ ] 所有文字对比度 ≥ 4.5:1；焦点环 ≥ 3:1。
-- [ ] 缺失值全部是 `—` 或「未签发」，颜色为 `--text-missing`。
-- [ ] 一屏 1280×800 能看见全部列，无需横向滚动。
-- [ ] 焦点可以用 Tab 走完：账号 ID 复制按钮 → 工具条筛选（环境/仅看待处理）→ 节点行「查看健康」→ 展开后健康面板的「收起」；Esc 在面板内收起并把焦点还给触发按钮。
+- [ ] 缺失值全部是 `—`/`未签发`/`设备读取失败`，颜色 `--text-missing`。
+- [ ] 1280/1024/768/375/320 无横向滚动；<1024 隐藏列头；<768 触控 ≥44px。
+- [ ] 侧栏当前视图 `aria-current="page"`；skip link 首元素指向 `#main`；标题 h1→h2→h3→h4 不跳级。
+- [ ] 单一面板只出现一次列头；账号摘要行默认折叠、`aria-expanded`/`aria-controls` 有效；无 active 绿色 chip。
+- [ ] 搜索/排序/分页/空态/云上面板 ID 与文案符合 §3.2–§3.4、§9。
 - [ ] 页面 DOM 不出现 JWT 文本框或 JWT 复制按钮；账号 ID 复制按钮与健康面板收起按钮可键盘操作。
-- [ ] 没有任何 emoji 与图标库引用。

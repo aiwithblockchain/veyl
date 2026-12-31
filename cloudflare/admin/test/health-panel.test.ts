@@ -6,6 +6,7 @@ import { renderPage } from "../src/render";
 interface FakeEvent {
   target: FakeEl;
   key?: string;
+  shiftKey?: boolean;
   preventDefault?: () => void;
   stopPropagation?: () => void;
 }
@@ -20,9 +21,11 @@ class FakeEl {
   className = "";
   disabled = false;
   checked = false;
+  value = "";
   type = "";
   colSpan = 1;
   title = "";
+  style = { overflow: "" };
   focusCount = 0;
   private text = "";
   private listeners: Record<string, Array<(event: FakeEvent) => void>> = {};
@@ -98,11 +101,12 @@ class FakeEl {
     this.dispatch("click", target);
   }
 
-  keydownOn(target: FakeEl, key: string): { prevented: boolean; stopped: boolean } {
+  keydownOn(target: FakeEl, key: string, shiftKey = false): { prevented: boolean; stopped: boolean } {
     let prevented = false;
     let stopped = false;
     this.dispatch("keydown", target, {
       key,
+      shiftKey,
       preventDefault: () => {
         prevented = true;
       },
@@ -145,32 +149,80 @@ function page(options: PageOptions = {}) {
     },
   ];
   const byId = new Map<string, FakeEl>();
-  const root = new FakeEl("section");
-  root.setAttribute("id", "accounts");
-  byId.set("accounts", root);
+  const body = new FakeEl("body");
+
+  const main = new FakeEl("main");
+  main.className = "main";
+  main.setAttribute("id", "main");
+  body.appendChild(main);
+  byId.set("main", main);
+  const root = main;
+
+  const accounts = new FakeEl("section");
+  accounts.className = "account-panel";
+  accounts.setAttribute("id", "accounts");
+  main.appendChild(accounts);
+  byId.set("accounts", accounts);
+  const accountList = new FakeEl("ul");
+  accountList.className = "account-list";
+  accountList.setAttribute("id", "account-list");
+  accounts.appendChild(accountList);
 
   const cards: FakeEl[] = [];
   const rows: Record<string, FakeEl> = {};
   const buttons: Record<string, FakeEl> = {};
-  for (const spec of cardSpecs) {
-    const card = new FakeEl("article");
-    card.className = "account-card";
+  const expandButtons: FakeEl[] = [];
+  const details: Record<string, FakeEl> = {};
+  const nodeLists: Record<string, FakeEl> = {};
+  for (let index = 0; index < cardSpecs.length; index += 1) {
+    const spec = cardSpecs[index];
+    const card = new FakeEl("li");
+    card.className = "account-row";
     card.setAttribute("data-env", spec.env);
     card.setAttribute("data-account-key", spec.key);
     card.setAttribute("data-attention", spec.attention ? "1" : "0");
-    root.appendChild(card);
+    card.setAttribute("data-account-type", spec.nodes.length > 0 ? "node" : "idle");
+    accountList.appendChild(card);
     cards.push(card);
-    const table = new FakeEl("table");
-    table.className = "node-table";
-    card.appendChild(table);
-    const tbody = new FakeEl("tbody");
-    table.appendChild(tbody);
+
+    const summary = new FakeEl("div");
+    summary.className = "account-summary";
+    card.appendChild(summary);
+    const expand = new FakeEl("button");
+    expand.className = "btn expand-btn";
+    expand.setAttribute("data-expand", "");
+    expand.setAttribute("aria-expanded", "false");
+    expand.setAttribute("aria-controls", `account-detail-${index}`);
+    expand.textContent = `展开节点（${spec.nodes.length}）`;
+    summary.appendChild(expand);
+    expandButtons.push(expand);
+
+    const detail = new FakeEl("div");
+    detail.className = "account-detail";
+    detail.setAttribute("id", `account-detail-${index}`);
+    detail.setAttribute("hidden", "");
+    card.appendChild(detail);
+    details[spec.key] = detail;
+    byId.set(`account-detail-${index}`, detail);
+
+    const nodeList = new FakeEl("ol");
+    nodeList.className = "node-list";
+    detail.appendChild(nodeList);
+    nodeLists[spec.key] = nodeList;
     for (const node of spec.nodes) {
-      const row = new FakeEl("tr");
-      row.className = "node-row";
-      tbody.appendChild(row);
-      const cell = new FakeEl("td");
-      row.appendChild(cell);
+      const row = new FakeEl("li");
+      row.className = "node-item";
+      row.setAttribute("data-node-key", `${spec.env}:${node.id}`);
+      row.setAttribute("data-node-id", node.id);
+      row.setAttribute("data-env", spec.env);
+      nodeList.appendChild(row);
+      const line = new FakeEl("div");
+      line.className = "node-line1";
+      row.appendChild(line);
+      const nameSpan = new FakeEl("span");
+      nameSpan.className = "node-name";
+      nameSpan.textContent = node.name ?? node.id;
+      line.appendChild(nameSpan);
       const button = new FakeEl("button");
       const name = node.name ?? node.id;
       button.setAttribute("data-health", "");
@@ -185,7 +237,7 @@ function page(options: PageOptions = {}) {
         button.disabled = true;
         button.setAttribute("title", "没有 IP 或控制端口，连不上节点");
       }
-      cell.appendChild(button);
+      line.appendChild(button);
       rows[node.id] = row;
       buttons[node.id] = button;
     }
@@ -198,6 +250,9 @@ function page(options: PageOptions = {}) {
   let filterCount: FakeEl | null = null;
   let filterEmpty: FakeEl | null = null;
   let filterClear: FakeEl | null = null;
+  let filterSort: FakeEl | null = null;
+  let searchClear: FakeEl | null = null;
+  let emptySearchClear: FakeEl | null = null;
   if (options.toolbar !== false) {
     const makeFilter = (tag: string, id: string): FakeEl => {
       const el = new FakeEl(tag);
@@ -218,13 +273,46 @@ function page(options: PageOptions = {}) {
     attentionToggle.checked = false;
     filterCount = makeFilter("span", "filter-count");
     filterCount.textContent = `显示 ${cards.length} / ${cards.length} 个账号`;
+    filterSort = makeFilter("select", "filter-sort");
+    filterSort.value = "attention";
+    searchClear = makeFilter("button", "filter-search-clear");
+    searchClear.setAttribute("data-search-clear", "");
+    searchClear.setAttribute("aria-label", "清除搜索");
+    searchClear.textContent = "清除";
+    searchClear.setAttribute("hidden", "");
     filterEmpty = makeFilter("p", "filter-empty");
     filterEmpty.setAttribute("hidden", "");
     filterEmpty.textContent = "当前筛选下没有账号。 ";
+    emptySearchClear = new FakeEl("button");
+    emptySearchClear.setAttribute("data-search-clear", "");
+    emptySearchClear.setAttribute("aria-label", "清除搜索");
+    emptySearchClear.textContent = "清除搜索";
+    filterEmpty.appendChild(emptySearchClear);
     filterClear = makeFilter("button", "filter-clear");
     filterClear.textContent = "清除筛选";
     filterEmpty.appendChild(filterClear);
+    for (const el of [
+      filterAll,
+      filterProd,
+      filterDev,
+      attentionToggle,
+      filterCount,
+      filterSort,
+      searchClear,
+      filterEmpty,
+    ]) {
+      main.appendChild(el);
+    }
   }
+
+  const copyStatus = new FakeEl("div");
+  copyStatus.className = "sr-only";
+  copyStatus.setAttribute("id", "copy-status");
+  copyStatus.setAttribute("role", "status");
+  copyStatus.setAttribute("aria-live", "polite");
+  copyStatus.setAttribute("aria-atomic", "true");
+  main.appendChild(copyStatus);
+  byId.set("copy-status", copyStatus);
 
   let banner: FakeEl | null = null;
   let cloudLib: FakeEl | null = null;
@@ -253,21 +341,83 @@ function page(options: PageOptions = {}) {
     for (const el of [cloudLib, cloudStatus, cloudCheck, cloudDiff, cloudList]) {
       const id = el.getAttribute("id");
       if (id) byId.set(id, el);
+      main.appendChild(el);
     }
+    main.appendChild(banner);
   }
+
+  const sidebar = new FakeEl("aside");
+  sidebar.className = "sidebar";
+  sidebar.setAttribute("id", "sidebar");
+  body.appendChild(sidebar);
+  byId.set("sidebar", sidebar);
+  const sidebarClose = new FakeEl("button");
+  sidebarClose.className = "sidebar-close";
+  sidebarClose.setAttribute("id", "sidebar-close");
+  sidebarClose.textContent = "关闭";
+  sidebar.appendChild(sidebarClose);
+  byId.set("sidebar-close", sidebarClose);
+  const nav = new FakeEl("nav");
+  nav.setAttribute("aria-label", "主导航");
+  sidebar.appendChild(nav);
+  const navItems: FakeEl[] = [];
+  const navLabels: Array<[string, string]> = [
+    ["all", "全部账号"],
+    ["paid", "已充值账号"],
+    ["unpaid", "未充值账号"],
+    ["cloud", "云上对账"],
+  ];
+  for (const [view, label] of navLabels) {
+    const link = new FakeEl("a");
+    link.className = "nav-item";
+    link.setAttribute("href", view === "all" ? "/" : `/?view=${view}`);
+    link.setAttribute("data-view", view);
+    if (view === "all") link.setAttribute("aria-current", "page");
+    link.textContent = label;
+    nav.appendChild(link);
+    navItems.push(link);
+  }
+  const logout = new FakeEl("a");
+  logout.className = "logout-link";
+  logout.setAttribute("href", "/cdn-cgi/access/logout");
+  logout.textContent = "退出";
+  sidebar.appendChild(logout);
+
+  const navToggle = new FakeEl("button");
+  navToggle.className = "menu-btn";
+  navToggle.setAttribute("id", "nav-toggle");
+  navToggle.setAttribute("aria-expanded", "false");
+  navToggle.setAttribute("aria-controls", "sidebar");
+  navToggle.setAttribute("aria-label", "打开导航");
+  navToggle.textContent = "菜单";
+  body.appendChild(navToggle);
+  byId.set("nav-toggle", navToggle);
+  const backdrop = new FakeEl("div");
+  backdrop.className = "backdrop";
+  backdrop.setAttribute("id", "backdrop");
+  body.appendChild(backdrop);
+  byId.set("backdrop", backdrop);
 
   const doc = {
     getElementById: (id: string) => byId.get(id) ?? null,
     createElement: (tag: string) => new FakeEl(tag),
+    body,
   } as unknown as ClientDocument;
 
   const firstNodeId = cardSpecs[0]?.nodes[0]?.id ?? "";
   return {
     doc,
     root,
+    main,
+    body,
+    accounts,
+    accountList,
     cards,
     rows,
     buttons,
+    expandButtons,
+    details,
+    nodeLists,
     button: buttons[firstNodeId] as FakeEl,
     filterAll,
     filterProd,
@@ -276,12 +426,22 @@ function page(options: PageOptions = {}) {
     filterCount,
     filterEmpty,
     filterClear,
+    filterSort,
+    searchClear,
+    emptySearchClear,
+    copyStatus,
     banner,
     cloudLib,
     cloudStatus,
     cloudCheck,
     cloudDiff,
     cloudList,
+    sidebar,
+    sidebarClose,
+    navToggle,
+    backdrop,
+    navItems,
+    logout,
   };
 }
 
@@ -982,8 +1142,10 @@ describe("健康手风琴：单开、收起、焦点与请求清理", () => {
 
     const rows = byClass(p.root, "health-row");
     expect(rows).toHaveLength(1);
-    const tbody = p.rows.srv_alpha.parentNode as FakeEl;
-    expect(tbody.children.indexOf(rows[0])).toBe(tbody.children.indexOf(p.rows.srv_alpha) + 1);
+    expect(rows[0].tagName).toBe("LI");
+    const nodeList = p.rows.srv_alpha.parentNode as FakeEl;
+    expect(nodeList.className).toContain("node-list");
+    expect(nodeList.children.indexOf(rows[0])).toBe(nodeList.children.indexOf(p.rows.srv_alpha) + 1);
 
     const panels = healthPanels(p.root);
     expect(panels).toHaveLength(1);
@@ -991,7 +1153,7 @@ describe("健康手风琴：单开、收起、焦点与请求清理", () => {
     expect(panel.getAttribute("id")).toBe("health-panel-prod-srv_alpha");
     expect(panel.getAttribute("role")).toBe("region");
     expect(panel.getAttribute("aria-labelledby")).toBe("health-title-prod-srv_alpha");
-    const title = findAll(panel, (el) => el.tagName === "H3")[0];
+    const title = findAll(panel, (el) => el.tagName === "H4")[0];
     expect(title.getAttribute("id")).toBe("health-title-prod-srv_alpha");
     expect(title.textContent).toBe("节点健康 · alpha");
     const close = closeButtonOf(panel);
@@ -1082,7 +1244,7 @@ describe("健康手风琴：单开、收起、焦点与请求清理", () => {
 
     p.root.clickOn(p.buttons.srv_alpha);
     await flush();
-    const heading = findAll(healthPanels(p.root)[0], (el) => el.tagName === "H3")[0];
+    const heading = findAll(healthPanels(p.root)[0], (el) => el.tagName === "H4")[0];
     flags = p.root.keydownOn(heading, "Escape");
     expect(flags).toEqual({ prevented: true, stopped: true });
     expect(healthPanels(p.root)).toHaveLength(0);
@@ -1096,7 +1258,7 @@ describe("健康手风琴：单开、收起、焦点与请求清理", () => {
     expect(healthPanels(p.root)).toHaveLength(1);
     expect(p.buttons.srv_alpha.focusCount).toBe(2);
 
-    const openHeading = findAll(healthPanels(p.root)[0], (el) => el.tagName === "H3")[0];
+    const openHeading = findAll(healthPanels(p.root)[0], (el) => el.tagName === "H4")[0];
     p.root.keydownOn(openHeading, "Enter");
     expect(healthPanels(p.root)).toHaveLength(1);
   });
@@ -1363,8 +1525,23 @@ describe("健康手风琴：单开、收起、焦点与请求清理", () => {
   });
 });
 
-describe("账号总览工具条筛选", () => {
-  function filterPage(options: PageOptions = {}) {
+describe("B4a 筛选/排序/清除：整页导航与旧筛选无副作用", () => {
+  function withLocation<T>(search: string, fn: (urls: string[]) => Promise<T> | T): Promise<T> {
+    const urls: string[] = [];
+    vi.stubGlobal("location", {
+      search,
+      assign: (url: string) => {
+        urls.push(url);
+      },
+    });
+    return Promise.resolve()
+      .then(() => fn(urls))
+      .finally(() => {
+        vi.unstubAllGlobals();
+      });
+  }
+
+  function filterPage(): ReturnType<typeof page> {
     return page({
       cards: [
         {
@@ -1386,143 +1563,335 @@ describe("账号总览工具条筛选", () => {
           nodes: [{ id: "srv_c", name: "C" }],
         },
       ],
-      ...options,
     });
   }
 
-  function visibleCards(cards: FakeEl[]): FakeEl[] {
-    return cards.filter((card) => card.getAttribute("hidden") === null);
-  }
-
-  function pressed(p: ReturnType<typeof page>): [string | null, string | null, string | null] {
-    return [
-      p.filterAll!.getAttribute("aria-pressed"),
-      p.filterProd!.getAttribute("aria-pressed"),
-      p.filterDev!.getAttribute("aria-pressed"),
-    ];
-  }
-
-  it("环境分段筛选：隐藏不匹配账号卡、更新 aria-pressed 与计数，不改顺序", async () => {
+  it("环境分段点击：整页导航保留 view/attention/q/sort 并重置 page=1，不隐藏旧卡片/不改计数", async () => {
     const p = filterPage();
-    installOn(p, async () => response(TICKET));
+    const legacy = new FakeEl("article");
+    legacy.className = "account-card";
+    legacy.setAttribute("data-env", "prod");
+    legacy.setAttribute("data-attention", "0");
+    p.root.appendChild(legacy);
+    const countBefore = p.filterCount!.textContent;
+    let fetchCalls = 0;
 
-    expect(visibleCards(p.cards)).toHaveLength(3);
-    expect(p.filterCount!.textContent).toBe("显示 3 / 3 个账号");
-    expect(p.filterEmpty!.getAttribute("hidden")).not.toBeNull();
-    expect(pressed(p)).toEqual(["true", "false", "false"]);
+    await withLocation(
+      "?view=paid&env=prod&attention=1&q=alice&sort=title&page=2",
+      async (urls) => {
+        installOn(p, async () => {
+          fetchCalls += 1;
+          return response(TICKET);
+        });
 
-    p.filterProd!.click();
-    expect(visibleCards(p.cards)).toEqual([p.cards[0], p.cards[1]]);
-    expect(p.filterCount!.textContent).toBe("显示 2 / 3 个账号");
-    expect(pressed(p)).toEqual(["false", "true", "false"]);
+        p.filterDev!.click();
+        expect(urls).toEqual(["/?view=paid&env=dev&attention=1&q=alice&sort=title"]);
 
-    p.filterDev!.click();
-    expect(visibleCards(p.cards)).toEqual([p.cards[2]]);
-    expect(p.filterCount!.textContent).toBe("显示 1 / 3 个账号");
-    expect(pressed(p)).toEqual(["false", "false", "true"]);
+        p.filterAll!.click();
+        expect(urls[1]).toBe("/?view=paid&attention=1&q=alice&sort=title");
 
-    p.filterAll!.click();
-    expect(visibleCards(p.cards)).toEqual(p.cards);
-    expect(p.filterCount!.textContent).toBe("显示 3 / 3 个账号");
-    expect(pressed(p)).toEqual(["true", "false", "false"]);
-    for (const card of p.cards) expect(card.getAttribute("hidden")).toBeNull();
-    // 顺序不变：DOM 里仍然是原来的三张卡。
-    expect(p.root.children).toEqual(p.cards);
+        p.filterProd!.click();
+        expect(urls[2]).toBe("/?view=paid&env=prod&attention=1&q=alice&sort=title");
+
+        // 旧 .account-card 筛选逻辑已移除：不隐藏卡片、不改计数、不请求 Worker。
+        for (const card of p.cards) expect(card.getAttribute("hidden")).toBeNull();
+        expect(legacy.getAttribute("hidden")).toBeNull();
+        expect(p.filterCount!.textContent).toBe(countBefore);
+        expect(fetchCalls).toBe(0);
+      },
+    );
   });
 
-  it("仅看待处理可与环境组合；无匹配时显示空状态，清除筛选恢复全量", async () => {
+  it("仅看待处理 change：URL 增加/移除 attention=1 并重置 page，不隐藏旧卡片", async () => {
     const p = filterPage();
-    installOn(p, async () => response(TICKET));
+    const countBefore = p.filterCount!.textContent;
+    await withLocation(
+      "?view=unpaid&env=dev&q=alice&sort=title&page=3",
+      async (urls) => {
+        installOn(p, async () => response(TICKET));
 
-    p.attentionToggle!.checked = true;
-    p.attentionToggle!.dispatch("change");
+        p.attentionToggle!.checked = true;
+        p.attentionToggle!.dispatch("change");
+        expect(urls[0]).toBe("/?view=unpaid&env=dev&attention=1&q=alice&sort=title");
 
-    expect(visibleCards(p.cards)).toEqual([p.cards[0]]);
-    expect(p.filterCount!.textContent).toBe("显示 1 / 3 个账号");
-    expect(p.filterEmpty!.getAttribute("hidden")).not.toBeNull();
+        p.attentionToggle!.checked = false;
+        p.attentionToggle!.dispatch("change");
+        expect(urls[1]).toBe("/?view=unpaid&env=dev&q=alice&sort=title");
 
-    // dev 账号没有待处理节点：组合后无匹配。
-    p.filterDev!.click();
-    expect(visibleCards(p.cards)).toHaveLength(0);
-    expect(p.filterCount!.textContent).toBe("显示 0 / 3 个账号");
-    expect(p.filterEmpty!.getAttribute("hidden")).toBeNull();
-    expect(p.filterEmpty!.textContent).toContain("当前筛选下没有账号。");
-    expect(p.filterClear!.tagName).toBe("BUTTON");
-    expect(p.filterClear!.textContent).toBe("清除筛选");
-
-    p.filterClear!.click();
-    expect(visibleCards(p.cards)).toEqual(p.cards);
-    expect(p.filterCount!.textContent).toBe("显示 3 / 3 个账号");
-    expect(p.attentionToggle!.checked).toBe(false);
-    expect(pressed(p)).toEqual(["true", "false", "false"]);
-    expect(p.filterEmpty!.getAttribute("hidden")).not.toBeNull();
-    // 清除筛选后空态按钮随容器隐藏，焦点回到「全部」。
-    expect(p.filterAll!.focusCount).toBe(1);
+        for (const card of p.cards) expect(card.getAttribute("hidden")).toBeNull();
+        expect(p.filterCount!.textContent).toBe(countBefore);
+      },
+    );
   });
 
-  it("筛选把活动健康面板所在的账号卡隐藏时，关闭面板并取消进行中的请求", async () => {
+  it("排序 change 与清除搜索：只改 sort/q，保留其它参数并重置 page", async () => {
     const p = filterPage();
-    const ticketGate = deferred<Response>();
-    let ticketSignal: unknown;
+    await withLocation(
+      "?view=paid&env=prod&attention=1&q=alice&sort=attention&page=2",
+      async (urls) => {
+        installOn(p, async () => response(TICKET));
+
+        p.filterSort!.value = "title";
+        p.filterSort!.dispatch("change");
+        expect(urls[0]).toBe("/?view=paid&env=prod&attention=1&q=alice&sort=title");
+
+        // 整页导航在真实浏览器会刷新 location；测试桩里手动同步当前 URL。
+        vi.stubGlobal("location", {
+          search: "?view=paid&env=prod&attention=1&q=alice&sort=title",
+          assign: (url: string) => {
+            urls.push(url);
+          },
+        });
+        p.root.clickOn(p.searchClear!);
+        expect(urls[1]).toBe("/?view=paid&env=prod&attention=1&sort=title");
+
+        p.root.clickOn(p.emptySearchClear!);
+        expect(urls[2]).toBe("/?view=paid&env=prod&attention=1&sort=title");
+
+        p.filterSort!.value = "attention";
+        p.filterSort!.dispatch("change");
+        expect(urls[3]).toBe("/?view=paid&env=prod&attention=1");
+      },
+    );
+  });
+
+  it("清除筛选重置 env/attention/q 保留 view/sort；cloud 视图只保留 view=cloud", async () => {
+    const p = filterPage();
+    await withLocation(
+      "?view=paid&env=prod&attention=1&q=alice&sort=title&page=2",
+      async (urls) => {
+        installOn(p, async () => response(TICKET));
+        p.root.clickOn(p.filterClear!);
+        expect(urls).toEqual(["/?view=paid&sort=title"]);
+      },
+    );
+
+    const cloudPage = filterPage();
+    await withLocation(
+      "?view=cloud&env=prod&attention=1&q=alice&sort=title&page=2",
+      async (urls) => {
+        let fetchCalls = 0;
+        installOn(cloudPage, async () => {
+          fetchCalls += 1;
+          return response(TICKET);
+        });
+        cloudPage.filterProd!.click();
+        expect(urls).toEqual([]);
+        expect(fetchCalls).toBe(0);
+      },
+    );
+  });
+});
+
+describe("B4a 账号手风琴、复制播报与抽屉", () => {
+  it("账号手风琴单开：切换收起上一个，收起恢复原展开文案，不抢焦点、不请求 Worker", async () => {
+    const p = page({
+      cards: [
+        { env: "prod", key: "prod:acct_a", nodes: [{ id: "srv_a", name: "A" }] },
+        { env: "dev", key: "dev:acct_b", nodes: [{ id: "srv_b", name: "B" }] },
+      ],
+    });
+    let fetchCalls = 0;
+    installOn(p, async () => {
+      fetchCalls += 1;
+      return response(TICKET);
+    });
+    const [a, b] = p.expandButtons;
+    expect(p.details["prod:acct_a"].getAttribute("hidden")).not.toBeNull();
+    expect(p.details["dev:acct_b"].getAttribute("hidden")).not.toBeNull();
+
+    p.root.clickOn(a);
+    expect(p.details["prod:acct_a"].getAttribute("hidden")).toBeNull();
+    expect(a.getAttribute("aria-expanded")).toBe("true");
+    expect(a.textContent).toBe("收起");
+    expect(a.getAttribute("data-expand-label")).toBe("展开节点（1）");
+    expect(a.focusCount).toBe(0);
+
+    p.root.clickOn(b);
+    expect(p.details["prod:acct_a"].getAttribute("hidden")).not.toBeNull();
+    expect(a.getAttribute("aria-expanded")).toBe("false");
+    expect(a.textContent).toBe("展开节点（1）");
+    expect(p.details["dev:acct_b"].getAttribute("hidden")).toBeNull();
+    expect(b.textContent).toBe("收起");
+
+    p.root.clickOn(b);
+    expect(p.details["dev:acct_b"].getAttribute("hidden")).not.toBeNull();
+    expect(b.getAttribute("aria-expanded")).toBe("false");
+    expect(b.textContent).toBe("展开节点（1）");
+    expect(a.focusCount).toBe(0);
+    expect(b.focusCount).toBe(0);
+    expect(fetchCalls).toBe(0);
+  });
+
+  it("收起或切换展开账号时关闭该账号健康面板、abort 请求，迟到票不触发节点请求", async () => {
+    const p = page({
+      cards: [
+        { env: "prod", key: "prod:acct_a", nodes: [{ id: "srv_a", name: "A" }] },
+        { env: "dev", key: "dev:acct_b", nodes: [{ id: "srv_b", name: "B" }] },
+      ],
+    });
+    const gates = [deferred<Response>(), deferred<Response>()];
+    const signals: unknown[] = [];
     const calls: string[] = [];
+    let ticketCall = 0;
     installOn(p, async (url, init) => {
       calls.push(url);
       if (url === "/ticket") {
-        ticketSignal = init.signal;
-        return ticketGate.promise;
+        const index = ticketCall;
+        ticketCall += 1;
+        signals[index] = init.signal;
+        return gates[index].promise;
       }
       return nodeResponse(STATUS);
     });
+    const [a, b] = p.expandButtons;
 
-    const button = p.buttons.srv_a;
-    p.root.clickOn(button);
+    p.root.clickOn(a);
+    p.root.clickOn(p.buttons.srv_a);
     expect(healthPanels(p.root)).toHaveLength(1);
+    expect(aborted(signals[0])).toBe(false);
 
-    // 切到 prod：a 仍在显示，面板保留。
-    p.filterProd!.click();
-    expect(healthPanels(p.root)).toHaveLength(1);
-    expect(aborted(ticketSignal)).toBe(false);
-
-    // 切到 dev：a 的账号卡被隐藏，面板关闭并 abort。
-    p.filterDev!.click();
+    // 收起账号 A：面板移除、按钮恢复、请求 abort。
+    p.root.clickOn(a);
+    expect(p.details["prod:acct_a"].getAttribute("hidden")).not.toBeNull();
     expect(healthPanels(p.root)).toHaveLength(0);
-    expect(button.textContent).toBe("查看健康");
-    expect(button.getAttribute("aria-expanded")).toBe("false");
-    expect(button.getAttribute("aria-controls")).toBeNull();
-    expect(aborted(ticketSignal)).toBe(true);
-
-    ticketGate.resolve(response(TICKET));
+    expect(aborted(signals[0])).toBe(true);
+    expect(p.buttons.srv_a.textContent).toBe("查看健康");
+    expect(p.buttons.srv_a.getAttribute("aria-expanded")).toBe("false");
+    expect(p.buttons.srv_a.getAttribute("aria-controls")).toBeNull();
+    gates[0].resolve(response(TICKET));
     await flush();
     expect(calls).toEqual(["/ticket"]);
     expect(healthPanels(p.root)).toHaveLength(0);
+
+    // 再展开 A 并打开健康，然后切到账号 B：A 的面板关闭并 abort。
+    p.root.clickOn(a);
+    p.root.clickOn(p.buttons.srv_a);
+    expect(healthPanels(p.root)).toHaveLength(1);
+    expect(calls).toEqual(["/ticket", "/ticket"]);
+    expect(aborted(signals[1])).toBe(false);
+
+    p.root.clickOn(b);
+    expect(p.details["prod:acct_a"].getAttribute("hidden")).not.toBeNull();
+    expect(p.details["dev:acct_b"].getAttribute("hidden")).toBeNull();
+    expect(healthPanels(p.root)).toHaveLength(0);
+    expect(aborted(signals[1])).toBe(true);
+    expect(p.buttons.srv_a.textContent).toBe("查看健康");
+    expect(p.buttons.srv_a.getAttribute("aria-expanded")).toBe("false");
+    gates[1].resolve(response(TICKET));
+    await flush();
+    expect(calls).toEqual(["/ticket", "/ticket"]);
+    expect(healthPanels(p.root)).toHaveLength(0);
   });
 
-  it("筛选不改顶部问题横幅与云上对账 DOM，之后云上核对仍可用", async () => {
-    const p = filterPage({ banner: true });
-    const calls: string[] = [];
-    installOn(p, async (url) => {
-      calls.push(url);
-      if (url === "/cloud/count") return response({ total: 3 });
-      return response(TICKET);
-    });
-    const bannerText = p.banner!.textContent;
-    const libTotal = p.cloudLib!.getAttribute("data-total");
-    const libText = p.cloudLib!.textContent;
+  it("复制账号 ID：live region 播报成功/失败，1.5s 恢复按钮文字且不触发健康检查", async () => {
+    const p = page();
+    const copy = new FakeEl("button");
+    copy.setAttribute("data-copy", "acct_ops");
+    copy.textContent = "复制";
+    p.root.appendChild(copy);
+    let fetchCalls = 0;
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("navigator", {
+        clipboard: {
+          writeText: async () => {},
+        },
+      });
+      installOn(p, async () => {
+        fetchCalls += 1;
+        return response(TICKET);
+      });
 
-    p.attentionToggle!.checked = true;
-    p.attentionToggle!.dispatch("change");
-    p.filterProd!.click();
+      p.root.clickOn(copy);
+      await flush();
+      expect(copy.textContent).toBe("已复制");
+      expect(p.copyStatus!.textContent).toBe("已复制账号 ID");
+      expect(fetchCalls).toBe(0);
+      vi.advanceTimersByTime(1500);
+      expect(copy.textContent).toBe("复制");
 
-    expect(p.banner!.textContent).toBe(bannerText);
-    expect(p.cloudLib!.getAttribute("data-total")).toBe(libTotal);
-    expect(p.cloudLib!.textContent).toBe(libText);
-    expect(p.cloudStatus!.textContent).toBe("");
-    expect(p.cloudList!.getAttribute("hidden")).not.toBeNull();
+      vi.stubGlobal("navigator", {
+        clipboard: {
+          writeText: async () => {
+            throw new Error("denied");
+          },
+        },
+      });
+      p.root.clickOn(copy);
+      await flush();
+      expect(copy.textContent).toBe("复制失败");
+      expect(p.copyStatus!.textContent).toBe("复制账号 ID 失败");
+      expect(fetchCalls).toBe(0);
+      vi.advanceTimersByTime(1500);
+      expect(copy.textContent).toBe("复制");
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
 
-    p.cloudCheck!.click();
-    await flush();
-    expect(calls).toEqual(["/cloud/count"]);
-    expect(p.cloudStatus!.textContent).toBe("云上 3 台 · 库内 3 台");
-    expect(p.banner!.textContent).toBe(bannerText);
+  it("抽屉：焦点进入、Tab 循环、Esc/遮罩/关闭按钮关闭并还焦点，滚动锁与主内容 aria-hidden", async () => {
+    const p = page();
+    installOn(p, async () => response(TICKET));
+
+    p.navToggle!.click();
+    expect(p.sidebar!.className).toContain("open");
+    expect(p.backdrop!.className).toContain("open");
+    expect(p.navToggle!.getAttribute("aria-expanded")).toBe("true");
+    expect(p.navToggle!.getAttribute("aria-label")).toBe("关闭导航");
+    expect(p.body.style.overflow).toBe("hidden");
+    expect(p.main.getAttribute("aria-hidden")).toBe("true");
+    expect(p.sidebarClose!.focusCount).toBe(1);
+
+    // Tab 在最后一个可聚焦元素上回绕到第一个；Shift+Tab 从第一个回绕到最后一个。
+    let flags = p.sidebar!.keydownOn(p.logout, "Tab");
+    expect(flags.prevented).toBe(true);
+    expect(p.sidebarClose!.focusCount).toBe(2);
+    flags = p.sidebar!.keydownOn(p.sidebarClose!, "Tab", true);
+    expect(flags.prevented).toBe(true);
+    expect(p.logout.focusCount).toBe(1);
+
+    // Esc 关闭并还焦点给菜单按钮。
+    flags = p.sidebar!.keydownOn(p.sidebarClose!, "Escape");
+    expect(flags.prevented).toBe(true);
+    expect(flags.stopped).toBe(true);
+    expect(p.sidebar!.className).not.toContain("open");
+    expect(p.backdrop!.className).not.toContain("open");
+    expect(p.navToggle!.getAttribute("aria-expanded")).toBe("false");
+    expect(p.navToggle!.getAttribute("aria-label")).toBe("打开导航");
+    expect(p.body.style.overflow).toBe("");
+    expect(p.main.getAttribute("aria-hidden")).toBeNull();
+    expect(p.navToggle!.focusCount).toBe(1);
+
+    // 遮罩点击关闭并还焦点。
+    p.navToggle!.click();
+    expect(p.sidebarClose!.focusCount).toBe(3);
+    p.backdrop!.click();
+    expect(p.sidebar!.className).not.toContain("open");
+    expect(p.navToggle!.focusCount).toBe(2);
+
+    // 抽屉关闭按钮关闭并还焦点。
+    p.navToggle!.click();
+    p.sidebarClose!.click();
+    expect(p.sidebar!.className).not.toContain("open");
+    expect(p.navToggle!.focusCount).toBe(3);
+  });
+
+  it("≥1280 不启动抽屉与焦点陷阱（菜单按钮由 CSS 隐藏）", async () => {
+    const p = page();
+    vi.stubGlobal("innerWidth", 1280);
+    try {
+      installOn(p, async () => response(TICKET));
+      p.navToggle!.click();
+      expect(p.sidebar!.className).not.toContain("open");
+      expect(p.backdrop!.className).not.toContain("open");
+      expect(p.navToggle!.getAttribute("aria-expanded")).toBe("false");
+      expect(p.sidebarClose!.focusCount).toBe(0);
+      expect(p.body.style.overflow).toBe("");
+      expect(p.main.getAttribute("aria-hidden")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

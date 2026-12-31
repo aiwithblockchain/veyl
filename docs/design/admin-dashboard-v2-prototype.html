@@ -1,0 +1,1192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veyl 运维 · v3 设计原型</title>
+<style>
+:root{
+  --bg:#FAFAF8; --surface:#FFFFFF; --surface-sunken:#F4F4F1; --surface-danger:#F4ECEA;
+  --border:rgba(20,22,28,.10); --border-strong:rgba(20,22,28,.18);
+  --text-1:#14161C; --text-2:#5B5850; --text-3:#6E6A62; --text-missing:#6E6A62;
+  --action-bg:#14161C; --action-bg-hover:#2A2D36;
+  --focus:#E03A66;
+  --state-ok-bg:#E6EEE9; --state-ok-text:#14613D;
+  --state-warn-bg:#F2EEE4; --state-warn-text:#7A5100;
+  --state-danger-bg:#F4ECEA; --state-danger-text:#8F2F26;
+  --font-sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --font-mono:"SF Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-5:20px; --space-6:24px; --space-8:32px;
+  --sidebar-w:232px; --topbar-h:52px; --content-max:1120px;
+  --radius-card:8px; --radius-inner:6px;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-padding-top:60px}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--text-1);font:400 14px/22px var(--font-sans);-webkit-font-smoothing:antialiased}
+[hidden]{display:none!important}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.skip-link{position:absolute;left:12px;top:-60px;z-index:100;background:var(--action-bg);color:#fff;padding:8px 12px;border-radius:var(--radius-inner);font-size:13px;line-height:20px;text-decoration:none}
+.skip-link:focus{top:8px}
+
+/* ---------- shell ---------- */
+.app-shell{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-height:100vh}
+.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:16px 8px 12px}
+.brand{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:4px 12px 12px}
+.brand-name{font-size:16px;line-height:24px;font-weight:600}
+.brand-sub{font-size:12px;line-height:16px;color:var(--text-3);margin-top:2px}
+.sidebar-close{display:none;height:36px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:500 13px/34px var(--font-sans);cursor:pointer}
+.sidebar-close:hover{background:var(--surface-sunken)}
+.sidebar-close:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.nav-group{margin-top:12px}
+.nav-label{margin:0 12px 4px;font-size:12px;line-height:16px;font-weight:600;color:var(--text-2)}
+.nav-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.nav-item{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;padding:6px 12px;border-radius:var(--radius-inner);text-decoration:none;font-size:14px;line-height:20px;font-weight:500;color:var(--text-1)}
+.nav-item:hover{background:var(--surface-sunken)}
+.nav-item[aria-current="page"]{background:var(--action-bg);color:#fff;font-weight:600}
+.nav-item:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.nav-count{font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-3)}
+.nav-item[aria-current="page"] .nav-count{color:rgba(255,255,255,.82)}
+.sidebar-foot{margin-top:auto;padding:12px 12px 0;border-top:1px solid var(--border);font-size:12px;line-height:16px;color:var(--text-2)}
+.who-email{display:block;margin-top:2px;color:var(--text-1);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.logout-link{display:inline-flex;align-items:center;min-height:28px;margin-top:4px;color:var(--text-2);font-size:12px;text-decoration:underline;text-underline-offset:2px}
+.logout-link:hover{color:var(--text-1)}
+.logout-link:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:2px}
+.appbar{display:none;position:sticky;top:0;z-index:30;height:var(--topbar-h);align-items:center;gap:10px;padding:0 12px;background:var(--surface);border-bottom:1px solid var(--border)}
+.menu-btn{height:36px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:500 13px/34px var(--font-sans);cursor:pointer;white-space:nowrap}
+.menu-btn:hover{background:var(--surface-sunken)}
+.menu-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.appbar-brand{font-size:14px;line-height:20px;font-weight:600;white-space:nowrap}
+.appbar-who{margin-left:auto;display:flex;align-items:center;gap:10px;min-width:0;font-size:12px;line-height:16px;color:var(--text-2)}
+.appbar-email{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-1);font-weight:500}
+.backdrop{position:fixed;inset:0;z-index:40;background:rgba(20,22,28,.40);display:none}
+.backdrop.open{display:block}
+.workspace{min-width:0}
+.main{max-width:var(--content-max);margin:0 auto;padding:24px 32px 48px}
+.main:focus{outline:none}
+
+/* ---------- banner ---------- */
+.banner{display:flex;align-items:center;flex-wrap:wrap;gap:4px 0;min-height:40px;padding:6px 12px;margin:0 0 20px;font-size:13px;line-height:20px;color:var(--text-2);background:transparent;border-bottom:1px solid var(--border)}
+.banner.warn{background:var(--state-warn-bg);color:var(--state-warn-text);border-bottom-color:var(--border-strong)}
+.banner.danger{background:var(--surface-danger);color:var(--state-danger-text);border-bottom-color:var(--border-strong)}
+.banner .sep{margin:0 8px;opacity:.55}
+.banner .cloud{margin-left:auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;line-height:16px;color:var(--text-2);white-space:nowrap}
+.banner.warn .cloud,.banner.danger .cloud{color:inherit}
+.banner-link{color:inherit;font-weight:500;text-decoration:underline;text-underline-offset:2px;display:inline-flex;align-items:center;min-height:28px}
+.banner-link:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:2px}
+
+/* ---------- page head + toolbar ---------- */
+.page-head{margin:0 0 20px}
+.page-head h1{margin:0;font-size:22px;line-height:30px;font-weight:600}
+.page-desc{margin:4px 0 0;font-size:13px;line-height:20px;color:var(--text-2)}
+.toolbar{display:flex;flex-direction:column;gap:8px 12px;margin-top:14px;font-size:13px;line-height:20px}
+.toolbar-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.toolbar-row-main{gap:8px 16px}
+.field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--text-2);white-space:nowrap}
+.search-wrap{display:flex;align-items:center;gap:6px;flex:1 1 320px;min-width:0}
+.search-input{height:30px;flex:1 1 200px;min-width:0;max-width:360px;padding:0 8px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:400 13px/28px var(--font-sans)}
+.search-input::placeholder{color:var(--text-3)}
+.search-input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.search-clear{height:30px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-2);font:500 12px/28px var(--font-sans);cursor:pointer;white-space:nowrap}
+.search-clear:hover{background:var(--surface-sunken)}
+.search-clear:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.sort-wrap{display:flex;align-items:center;gap:6px}
+.sort-select{height:30px;padding:0 8px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:500 13px/28px var(--font-sans);cursor:pointer}
+.sort-select:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.filter-env{display:inline-flex;border:1px solid var(--border-strong);border-radius:var(--radius-inner);overflow:hidden;background:var(--surface)}
+.seg-btn{height:30px;padding:0 12px;border:0;border-right:1px solid var(--border-strong);background:var(--surface);color:var(--text-2);font:500 13px/28px var(--font-sans);cursor:pointer}
+.seg-btn:last-child{border-right:0}
+.seg-btn[aria-pressed="true"]{background:var(--action-bg);color:#fff}
+.seg-btn:hover:not([aria-pressed="true"]){background:var(--surface-sunken)}
+.seg-btn:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.seg-count{margin-left:4px;font-variant-numeric:tabular-nums}
+.filter-attention{display:inline-flex;align-items:center;gap:6px;color:var(--text-2);cursor:pointer;min-height:30px}
+.filter-attention input{width:16px;height:16px;margin:0;accent-color:var(--action-bg)}
+.filter-attention input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.filter-count{margin-left:auto;font-size:12px;line-height:16px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.filter-note{font-size:12px;line-height:16px;color:var(--text-2)}
+
+/* ---------- single account list panel ---------- */
+.account-panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);overflow:hidden}
+.list-head{display:grid;grid-template-columns:minmax(0,1.35fr) 56px minmax(0,1.45fr) 112px auto;gap:12px;align-items:center;height:34px;padding:0 16px;background:var(--surface-sunken);border-bottom:1px solid var(--border-strong);font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
+.list-head .head-right{text-align:right}
+.account-list{list-style:none;margin:0;padding:0}
+.account-row + .account-row{border-top:1px solid var(--border)}
+.account-summary{display:grid;grid-template-columns:minmax(0,1.35fr) 56px minmax(0,1.45fr) 112px auto;gap:12px;align-items:center;min-height:64px;padding:12px 16px}
+.col-account{min-width:0}
+.account-title{margin:0;font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere}
+.account-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 0;font-size:12px;line-height:16px;font-weight:500;color:var(--text-2);min-width:0}
+.account-meta code{overflow-wrap:anywhere}
+.col-env{min-width:0}
+.env-tag{display:inline-block;height:20px;line-height:18px;padding:0 6px;border-radius:4px;font-size:12px;font-weight:500;white-space:nowrap;border:1px solid transparent}
+.env-prod{background:rgba(20,22,28,.10);color:var(--text-1)}
+.env-dev{background:transparent;color:var(--text-2);border-color:var(--border)}
+.col-summary{min-width:0}
+.summary-text{margin:0;font-size:13px;line-height:20px;color:var(--text-2);overflow-wrap:anywhere}
+.summary-text .attention{font-weight:500}
+.col-balance{display:flex;flex-direction:column;align-items:flex-end;gap:1px;text-align:right}
+.balance-label{font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
+.balance-value{font-size:17px;line-height:24px;font-weight:600;font-variant-numeric:tabular-nums}
+.col-action{display:flex;justify-content:flex-end}
+.expand-btn{min-width:112px}
+.account-detail{border-top:1px solid var(--border);padding:0 16px 12px;background:var(--surface)}
+.node-list,.device-list{list-style:none;margin:0;padding:0}
+.node-item{padding:10px 0}
+.node-item + .node-item{border-top:1px solid var(--border)}
+.node-item.is-failed{background:var(--surface-danger);margin:0 -16px;padding-left:16px;padding-right:16px}
+.node-line1,.device-line1{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;line-height:20px}
+.node-name,.device-platform{color:var(--text-1);font-weight:500;overflow-wrap:anywhere}
+.node-line2,.device-line2{margin-top:2px;color:var(--text-3);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.state-tag{display:inline-block;height:20px;line-height:18px;padding:0 6px;border-radius:4px;font-size:12px;font-weight:500;white-space:nowrap;border:1px solid var(--border);color:var(--text-2);background:transparent}
+.state-tag-danger{background:var(--state-danger-bg);color:var(--state-danger-text);border-color:transparent}
+.state-tag-warn{background:var(--state-warn-bg);color:var(--state-warn-text);border-color:transparent}
+.activity-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 16px;padding:10px 0;border-top:1px solid var(--border)}
+.activity-item{min-width:0}
+.activity-k{display:block;font-size:12px;line-height:16px;font-weight:500;color:var(--text-2)}
+.activity-v{display:block;margin-top:1px;font-size:13px;line-height:20px;font-weight:500;color:var(--text-1);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.activity-sub{display:block;margin-top:1px;font-size:12px;line-height:16px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.device-item{padding:8px 0;border-top:1px solid var(--border)}
+.device-list > .device-item:first-child{border-top:0}
+.device-more{margin-top:4px;border-top:1px solid var(--border);padding-top:4px}
+.device-more summary{display:flex;align-items:center;min-height:36px;padding:0 2px;font-size:13px;line-height:20px;font-weight:500;color:var(--text-2);cursor:pointer}
+.device-more summary:hover{color:var(--text-1)}
+.device-more summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.device-empty{margin:0;padding:10px 0 2px;border-top:1px solid var(--border);font-size:13px;line-height:20px;color:var(--text-missing)}
+
+/* ---------- primitives ---------- */
+.mono{font-family:var(--font-mono);font-size:12px;line-height:18px}
+.id{color:var(--text-3)}
+.dim{color:var(--text-2)}
+.text3{color:var(--text-3)}
+.missing{color:var(--text-missing)}
+.num{font-variant-numeric:tabular-nums}
+.warntext{color:var(--state-warn-text)}
+.dangertext{color:var(--state-danger-text)}
+.chip{display:inline-block;height:20px;line-height:18px;padding:0 6px;border-radius:4px;font-size:12px;font-weight:500;border:1px solid transparent;white-space:nowrap}
+.chip-danger{background:var(--state-danger-bg);color:var(--state-danger-text)}
+.chip-neutral{background:transparent;color:var(--text-2);border-color:var(--border)}
+.btn{height:30px;padding:0 12px;border-radius:var(--radius-inner);background:var(--surface);border:1px solid var(--border-strong);color:var(--text-1);font:500 13px/28px var(--font-sans);cursor:pointer;transition:background-color 120ms;white-space:nowrap}
+.btn:hover:not(:disabled){background:var(--surface-sunken)}
+.btn:active:not(:disabled){background:var(--surface-sunken)}
+.btn:disabled{background:rgba(20,22,28,.06);color:var(--text-3);cursor:default}
+.btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.btn-text{height:24px;padding:0 8px;border-radius:4px;font-size:12px;line-height:22px}
+.btn-text:focus-visible{outline-offset:2px}
+
+/* ---------- pagination ---------- */
+.pagination{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin:12px 0 0;font-size:12px;line-height:16px;color:var(--text-2)}
+.pagination-bottom{margin:12px 0 0}
+.page-summary{font-variant-numeric:tabular-nums}
+.page-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.page-btn{height:30px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-inner);background:var(--surface);color:var(--text-1);font:500 12px/28px var(--font-sans);cursor:pointer;white-space:nowrap}
+.page-btn:hover:not(:disabled){background:var(--surface-sunken)}
+.page-btn:disabled{background:rgba(20,22,28,.06);color:var(--text-3);cursor:default}
+.page-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.page-current{font-variant-numeric:tabular-nums;color:var(--text-2);padding:0 4px;white-space:nowrap}
+
+/* ---------- health ---------- */
+.health-panel{margin-top:8px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-inner);padding:12px 14px}
+.health-panel .panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.health-panel h4{margin:0;font-size:12px;line-height:16px;font-weight:600;color:var(--text-2)}
+.kv{display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);gap:2px 16px;font-size:12px;line-height:20px}
+.kv .k{color:var(--text-2)}
+.kv .v{color:var(--text-1);font-family:var(--font-mono);word-break:break-all}
+.kv .v.missing{color:var(--text-missing)}
+.kv .v.warntext{color:var(--state-warn-text)}
+.kv .v.dangertext{color:var(--state-danger-text)}
+.panel-status{margin:0;color:var(--text-2);font-size:13px;line-height:20px}
+
+/* ---------- cloud ---------- */
+.cloud-panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);padding:16px}
+.cloud-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.cloud-lib{font-size:13px;line-height:20px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.cloud-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cloud-status{font-size:13px;line-height:20px;color:var(--text-2)}
+.cloud-list{margin-top:12px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-inner);padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.cloud-list .mono{overflow-wrap:anywhere}
+.cloud-note{margin:12px 0 0;font-size:12px;line-height:16px;color:var(--text-2)}
+
+/* ---------- empty / notes ---------- */
+.empty{margin:12px 0 0;padding:16px 18px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);font-size:13px;line-height:20px;color:var(--text-2)}
+.empty .btn-text{margin-left:6px}
+.notes{margin:20px 0 0;font-size:13px;line-height:20px;color:var(--text-2)}
+
+/* ---------- responsive ---------- */
+@media (max-width:1279px){
+  .app-shell{display:block}
+  .appbar{display:flex}
+  .sidebar{position:fixed;top:0;left:0;bottom:0;z-index:50;width:280px;max-width:calc(100vw - 48px);height:100vh;transform:translateX(-100%);transition:transform 160ms ease;border-right:1px solid var(--border-strong)}
+  .sidebar.open{transform:none}
+  .sidebar-close{display:inline-flex;align-items:center}
+  .nav-item{min-height:44px}
+  .logout-link{min-height:44px}
+}
+@media (max-width:1023px){
+  .main{padding:24px}
+  .list-head{display:none}
+  .account-summary{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:12px 14px}
+  .col-balance{flex-direction:row;align-items:baseline;gap:8px;text-align:left}
+  .col-action{width:100%;margin-top:6px}
+  .expand-btn{width:100%;height:44px;line-height:42px}
+  .account-detail{padding:0 14px 12px}
+  .node-item.is-failed{margin:0 -14px;padding-left:14px;padding-right:14px}
+  .activity-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (max-width:767px){
+  .main{padding:16px 16px 40px}
+  .appbar-email{max-width:110px}
+  .search-wrap{flex:1 1 100%;flex-wrap:wrap}
+  .search-input{max-width:none;flex:1 1 180px}
+  .sort-wrap{flex:1 1 100%}
+  .sort-select{flex:1 1 auto}
+  .filter-env{max-width:100%}
+  .btn,.seg-btn,.search-input,.search-clear,.sort-select,.page-btn,.menu-btn{min-height:44px}
+  .seg-btn{height:44px;line-height:42px}
+  .search-input,.search-clear,.sort-select,.page-btn{height:44px;line-height:42px}
+  .btn-text{height:auto;min-height:44px;padding:0 12px}
+  .filter-attention{min-height:44px}
+  .filter-count{margin-left:0}
+  .device-more summary{min-height:44px}
+  .activity-summary{grid-template-columns:1fr;gap:8px}
+  .sidebar{width:min(320px,calc(100vw - 48px))}
+  .banner{padding:8px 10px}
+  .banner .cloud{margin-left:0;white-space:normal}
+  .cloud-head{align-items:flex-start}
+  .cloud-actions .btn{width:100%}
+  .pagination{align-items:flex-start}
+}
+@media (prefers-reduced-motion:reduce){
+  .btn,.sidebar{transition:none}
+}
+@media print{
+  .sidebar,.appbar,.toolbar,.banner-link,.btn,.backdrop,.pagination{display:none!important}
+  .app-shell{display:block}
+  .main{max-width:none;padding:0}
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">跳到主要内容</a>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar" aria-label="侧栏">
+    <div class="brand">
+      <div>
+        <div class="brand-name">Veyl 运维</div>
+        <div class="brand-sub">运营控制台</div>
+      </div>
+      <button type="button" class="sidebar-close" id="sidebar-close">关闭</button>
+    </div>
+
+    <nav aria-label="主导航">
+      <div class="nav-group">
+        <p class="nav-label" id="nav-accounts-label">账号</p>
+        <ul class="nav-list" aria-labelledby="nav-accounts-label">
+          <li><a class="nav-item" href="?view=all" data-view="all" aria-current="page">全部账号<span class="nav-count" data-nav-count="all">26</span></a></li>
+          <li><a class="nav-item" href="?view=paid" data-view="paid">已充值账号<span class="nav-count" data-nav-count="paid">14</span></a></li>
+          <li><a class="nav-item" href="?view=unpaid" data-view="unpaid">未充值账号<span class="nav-count" data-nav-count="unpaid">12</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-label" id="nav-ops-label">运维</p>
+        <ul class="nav-list" aria-labelledby="nav-ops-label">
+          <li><a class="nav-item" href="?view=cloud" data-view="cloud">云上对账</a></li>
+        </ul>
+      </div>
+    </nav>
+
+    <div class="sidebar-foot">
+      <span>已登录</span>
+      <strong class="who-email" title="ops@veyl.example">ops@veyl.example</strong>
+      <a class="logout-link" href="/cdn-cgi/access/logout">退出</a>
+    </div>
+  </aside>
+
+  <div class="backdrop" id="backdrop"></div>
+
+  <div class="workspace">
+    <header class="appbar">
+      <button type="button" class="menu-btn" id="nav-toggle" aria-expanded="false" aria-controls="sidebar" aria-label="打开导航">菜单</button>
+      <span class="appbar-brand">Veyl 运维</span>
+      <div class="appbar-who">
+        <span class="appbar-email" title="ops@veyl.example">ops@veyl.example</span>
+        <a class="logout-link" href="/cdn-cgi/access/logout">退出</a>
+      </div>
+    </header>
+
+    <main id="main" class="main" tabindex="-1">
+      <section class="banner danger" aria-label="问题概览">
+        <span>待处理 3 台</span><span class="sep">·</span><span>失败 2</span><span class="sep">·</span><span>证书 1</span>
+        <span class="cloud">
+          <span id="cloud-lib" data-total="5">库内 prod 4 · dev 1</span>
+          <a class="banner-link" href="?view=cloud" data-view="cloud">云上对账 →</a>
+        </span>
+      </section>
+
+      <!-- ================= 账号视图（all / paid / unpaid 共用） ================= -->
+      <section data-view-panel="accounts" aria-labelledby="accounts-title">
+        <header class="page-head">
+          <h1 id="accounts-title">全部账号</h1>
+          <p class="page-desc" id="accounts-desc">全部在管账号，共 26 个</p>
+          <div class="toolbar" data-toolbar>
+            <div class="toolbar-row toolbar-row-main">
+              <div class="search-wrap" role="search" aria-label="账号搜索">
+                <label class="field-label" for="filter-search">搜索</label>
+                <input class="search-input" id="filter-search" type="search" name="q" maxlength="100" placeholder="邮箱 / 账号 ID / 节点名 / IP" aria-label="搜索账号、节点或 IP" autocomplete="off">
+                <button type="button" class="search-clear" id="filter-search-clear" data-search-clear aria-label="清除搜索" hidden>清除</button>
+              </div>
+              <div class="sort-wrap">
+                <label class="field-label" for="filter-sort">排序</label>
+                <select class="sort-select" id="filter-sort" name="sort" aria-label="排序">
+                  <option value="attention">待处理优先（默认）</option>
+                  <option value="title">账号名 A–Z</option>
+                </select>
+              </div>
+            </div>
+            <div class="toolbar-row toolbar-row-filters">
+              <div class="filter-env" role="group" aria-label="环境">
+                <button type="button" class="seg-btn" data-filter-env="all" aria-pressed="true">全部<span class="seg-count num" data-env-count>26</span></button>
+                <button type="button" class="seg-btn" data-filter-env="prod" aria-pressed="false">prod<span class="seg-count num" data-env-count>19</span></button>
+                <button type="button" class="seg-btn" data-filter-env="dev" aria-pressed="false">dev<span class="seg-count num" data-env-count>7</span></button>
+              </div>
+              <label class="filter-attention"><input type="checkbox" class="attention-toggle"> 仅看待处理</label>
+              <span class="filter-count num" data-filter-count role="status" aria-live="polite" aria-atomic="true">显示 26 / 26 个账号</span>
+              <span class="filter-note">顶部统计为渲染时全量</span>
+            </div>
+          </div>
+        </header>
+
+        <div class="empty" data-filter-empty hidden><span data-empty-text>当前筛选下没有账号。</span> <button type="button" class="btn btn-text" data-search-clear hidden>清除搜索</button> <button type="button" class="btn btn-text" data-filter-clear>清除筛选</button></div>
+
+        <nav class="pagination" aria-label="分页（顶部）" data-pagination>
+          <span class="page-summary num" data-page-summary>第 1–20 个，共 26 个</span>
+          <div class="page-controls">
+            <button type="button" class="page-btn" data-page="first" aria-label="首页">首页</button>
+            <button type="button" class="page-btn" data-page="prev" aria-label="上一页">上一页</button>
+            <span class="page-current num" data-page-current aria-current="page">第 1 / 2 页</span>
+            <button type="button" class="page-btn" data-page="next" aria-label="下一页">下一页</button>
+            <button type="button" class="page-btn" data-page="last" aria-label="末页">末页</button>
+          </div>
+        </nav>
+
+        <h2 class="sr-only">账号列表</h2>
+        <section class="account-panel" aria-label="账号列表">
+          <div class="list-head" aria-hidden="true">
+            <span>账号</span><span>环境</span><span>摘要</span><span class="head-right">余额</span><span class="head-right">操作</span>
+          </div>
+          <ul class="account-list" id="account-list"></ul>
+        </section>
+
+        <nav class="pagination pagination-bottom" aria-label="分页（底部）" data-pagination>
+          <span class="page-summary num" data-page-summary>第 1–20 个，共 26 个</span>
+          <div class="page-controls">
+            <button type="button" class="page-btn" data-page="first" aria-label="首页">首页</button>
+            <button type="button" class="page-btn" data-page="prev" aria-label="上一页">上一页</button>
+            <span class="page-current num" data-page-current aria-current="page">第 1 / 2 页</span>
+            <button type="button" class="page-btn" data-page="next" aria-label="下一页">下一页</button>
+            <button type="button" class="page-btn" data-page="last" aria-label="末页">末页</button>
+          </div>
+        </nav>
+      </section>
+
+      <!-- ================= 云上对账 ================= -->
+      <section data-view-panel="cloud" aria-labelledby="view-title-cloud" hidden>
+        <header class="page-head">
+          <h1 id="view-title-cloud">云上对账</h1>
+          <p class="page-desc">比对 DigitalOcean 云上机器与库内 prod / dev 记录</p>
+        </header>
+        <div class="cloud-panel">
+          <div class="cloud-head">
+            <span class="cloud-lib" id="cloud-lib-view">库内 prod 4 · dev 1</span>
+            <div class="cloud-actions">
+              <button type="button" class="btn" id="cloud-check">核对云上</button>
+              <button type="button" class="btn" id="cloud-diff" hidden>找差异</button>
+            </div>
+          </div>
+          <p class="cloud-status" id="cloud-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="cloud-list" class="cloud-list" hidden></div>
+          <p class="cloud-note">库内台数是页面渲染时的快照；核对只读 DigitalOcean，不修改任何机器。</p>
+        </div>
+      </section>
+
+      <p class="notes" hidden>notes（读库失败或未绑定时显示在这里）</p>
+      <div class="sr-only" id="copy-status" role="status" aria-live="polite" aria-atomic="true"></div>
+    </main>
+  </div>
+</div>
+
+<script>
+(function () {
+  var doc = document;
+  var NOW = Date.parse("2026-12-31T11:14:00Z");
+  var PAGE_SIZE = 20;
+  var MIN = 60000, HOUR = 3600000, DAY = 86400000;
+
+  var main = doc.getElementById("main");
+  var sidebar = doc.getElementById("sidebar");
+  var backdrop = doc.getElementById("backdrop");
+  var navToggle = doc.getElementById("nav-toggle");
+  var sidebarClose = doc.getElementById("sidebar-close");
+  var copyStatus = doc.getElementById("copy-status");
+  var accountsTitle = doc.getElementById("accounts-title");
+  var accountsDesc = doc.getElementById("accounts-desc");
+  var accountsPanel = doc.querySelector('[data-view-panel="accounts"]');
+  var listEl = doc.getElementById("account-list");
+  var searchInput = doc.getElementById("filter-search");
+  var searchClear = doc.getElementById("filter-search-clear");
+  var sortSelect = doc.getElementById("filter-sort");
+  var emptyEl = accountsPanel ? accountsPanel.querySelector("[data-filter-empty]") : null;
+  var emptyText = emptyEl ? emptyEl.querySelector("[data-empty-text]") : null;
+
+  function esc(value) {
+    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function pad2(n) { return n < 10 ? "0" + n : String(n); }
+  function fmtUtc(ms) {
+    if (!ms) return "—";
+    var d = new Date(ms);
+    return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + " UTC";
+  }
+  function fmtDateUtc(ms) {
+    if (!ms) return "—";
+    var d = new Date(ms);
+    return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
+  }
+  function rel(ms) {
+    if (!ms) return "—";
+    var diff = NOW - ms;
+    if (diff < MIN) return "刚刚";
+    var m = Math.floor(diff / MIN);
+    if (m < 60) return m + " 分钟前";
+    var h = Math.floor(m / 60);
+    if (h < 24) return h + " 小时前";
+    return Math.floor(h / 24) + " 天前";
+  }
+  function money(cents) {
+    if (cents === null || cents === undefined || cents < 0 || Math.floor(cents) !== cents) return "—";
+    return "$" + Math.floor(cents / 100) + "." + String(cents % 100).padStart(2, "0");
+  }
+
+  var managed = function (id, title, env, funding, cents, nodes) {
+    return { id: id, title: title, kind: "managed", env: env, funding: funding, balanceCents: cents, nodes: nodes, devices: [], devicesUnknown: false, lastActivityMs: null, lastRefreshMs: null };
+  };
+  var idle = function (id, title, env, funding, cents, devices, lastActivityMs, lastRefreshMs, unknown) {
+    return { id: id, title: title, kind: "idle", env: env, funding: funding, balanceCents: cents, nodes: [], devices: devices || [], devicesUnknown: !!unknown, lastActivityMs: lastActivityMs || null, lastRefreshMs: lastRefreshMs || null };
+  };
+  var node = function (id, name, state, issue, plan, region, address, version, cert, lastSeen) {
+    return { id: id, name: name, state: state, issue: issue, plan: plan, region: region, address: address, version: version, cert: cert, lastSeen: lastSeen };
+  };
+  var dev = function (platform, version, createdMs, lastActivityMs, lastRefreshMs, revoked) {
+    return { platform: platform, version: version, createdMs: createdMs, lastActivityMs: lastActivityMs, lastRefreshMs: lastRefreshMs, revoked: !!revoked };
+  };
+
+  var accounts = [
+    managed("acct_abc123", "alice@example.com", "prod", "paid", 1234, [
+      node("srv_a1", "东京 1", "active", { label: "证书 3 天后到期", kind: "warn", rank: 2 }, "1 核 · 512 MB", "新加坡 1 (sgp1)", "203.0.113.7:8443", "0.1.9", "2027-01-03 · 剩余 3 天 · 即将过期", "12 分钟前"),
+      node("srv_a2", "巴黎 1", "active", null, "1 核 · 1 GB", "法兰克福 1 (fra1)", "203.0.113.8:8443", "0.1.9", "2027-02-20 · 剩余 51 天", "8 分钟前")
+    ]),
+    managed("acct_def456", "bob@example.com", "prod", "paid", 0, [
+      node("srv_b1", "新加坡 2", "active", null, "1 核 · 512 MB", "新加坡 1 (sgp1)", "203.0.113.21:8443", "0.1.9", "2027-03-01 · 剩余 60 天", "3 分钟前")
+    ]),
+    managed("acct_ghi789", "carol@example.com", "dev", "paid", 500, [
+      node("srv_c1", "测试节点", "error", { label: "失败 · build_failed", kind: "danger", rank: 3 }, "1 核 · 512 MB", "纽约 1 (nyc1)", "203.0.113.31:8443", "—", "未签发", "2 小时前")
+    ]),
+    managed("acct_jkl012", "very.long.account.name+operations@example-domain.test", "prod", "paid", 0, [
+      node("srv_l1", "长名称节点", "active", null, "1 核 · 2 GB", "伦敦 1 (lon1)", "203.0.113.41:8443", "0.1.9", "2027-04-12 · 剩余 102 天", "1 分钟前")
+    ]),
+    managed("acct_gen001", "grace@example.com", "prod", "paid", 2100, [
+      node("srv_g1", "grace-sgp", "error", { label: "失败 · provisioning_failed", kind: "danger", rank: 3 }, "1 核 · 1 GB", "新加坡 1 (sgp1)", "203.0.113.51:8443", "—", "未签发", "5 小时前")
+    ]),
+    managed("acct_gen002", "heidi@example.com", "dev", "unpaid", 0, [
+      node("srv_h1", "heidi-fra", "active", null, "1 核 · 512 MB", "法兰克福 1 (fra1)", "203.0.113.61:8443", "0.1.9", "2027-05-01 · 剩余 121 天", "4 分钟前")
+    ]),
+    idle("acct_idle001", "dave@example.com", "prod", "paid", 0, [
+      dev("macOS", "2.1.0", NOW - 80 * DAY, NOW - 2 * HOUR, NOW - 2 * HOUR, false),
+      dev("Windows", "2.0.3", NOW - 150 * DAY, NOW - 6 * DAY, NOW - 6 * DAY, false)
+    ], NOW - 2 * HOUR, NOW - 2 * HOUR),
+    idle("acct_idle003", "frank@example.com", "dev", "paid", 0, [], null, null),
+    idle("acct_new001", "newuser@example.com", "prod", "unpaid", 0, [
+      dev("macOS", "2.1.0", NOW - DAY, NOW - 5 * MIN, NOW - 5 * MIN, false)
+    ], NOW - 5 * MIN, NOW - 5 * MIN),
+    idle("acct_idle002", "erin@example.com", "prod", "unpaid", 0, [
+      dev("macOS", "2.1.0", NOW - 104 * DAY, NOW - 3 * DAY, NOW - 3 * DAY, false),
+      dev("Windows", "2.1.0", NOW - 152 * DAY, NOW - 6 * DAY, NOW - 6 * DAY, false),
+      dev("macOS", "2.0.3", NOW - 200 * DAY, NOW - 12 * DAY, NOW - 12 * DAY, false),
+      dev("Windows", "2.0.3", NOW - 240 * DAY, NOW - 20 * DAY, NOW - 20 * DAY, true),
+      dev("macOS", "2.1.0", NOW - 280 * DAY, NOW - 30 * DAY, NOW - 30 * DAY, false),
+      dev("Windows", "2.1.0", NOW - 310 * DAY, NOW - 40 * DAY, NOW - 40 * DAY, true)
+    ], NOW - 3 * DAY, NOW - 3 * DAY),
+    idle("acct_new003", "old-trial@example.com", "prod", "unpaid", 0, [], null, null),
+    idle("acct_new004", "guest@example.com", "prod", "unpaid", 0, [
+      dev("Windows", "2.0.3", NOW - 30 * DAY, NOW - 14 * MIN, NOW - 14 * MIN, false)
+    ], NOW - 14 * MIN, NOW - 14 * MIN),
+    idle("acct_idle004", "very-long-idle-email-with-a-very-long-local-part-for-layout-testing@subdomain.example-domain.test", "prod", "unpaid", 0, [], null, null),
+    idle("acct_gen003", "ivan@example.com", "prod", "paid", 300, [
+      dev("macOS", "2.1.0", NOW - 20 * DAY, NOW - HOUR, NOW - HOUR, false)
+    ], NOW - HOUR, NOW - HOUR),
+    idle("acct_gen004", "judy@example.com", "prod", "unpaid", 0, [], NOW - 2 * DAY, NOW - 2 * DAY),
+    idle("acct_gen005", "ken@example.com", "dev", "paid", 0, [
+      dev("Windows", "2.1.0", NOW - 10 * DAY, NOW - 30 * MIN, NOW - 30 * MIN, false)
+    ], NOW - 30 * MIN, NOW - 30 * MIN),
+    idle("acct_gen006", "liam@example.com", "prod", "unpaid", 0, [], null, null),
+    idle("acct_gen007", "mia@example.com", "prod", "paid", 800, [
+      dev("macOS", "2.1.0", NOW - 60 * DAY, NOW - 5 * HOUR, NOW - 5 * HOUR, false),
+      dev("Windows", "2.1.0", NOW - 90 * DAY, NOW - 2 * DAY, NOW - 2 * DAY, false)
+    ], NOW - 5 * HOUR, NOW - 5 * HOUR),
+    idle("acct_gen008", "noah@example.com", "dev", "unpaid", 0, [], NOW - 4 * DAY, NOW - 4 * DAY),
+    idle("acct_gen009", "olivia@example.com", "prod", "paid", 1500, [
+      dev("macOS", "2.1.0", NOW - 40 * DAY, NOW - 12 * HOUR, NOW - 12 * HOUR, false)
+    ], NOW - 12 * HOUR, NOW - 12 * HOUR),
+    idle("acct_gen010", "peter@example.com", "prod", "unpaid", 0, [], null, null),
+    idle("acct_gen011", "quinn@example.com", "prod", "paid", 0, [
+      dev("macOS", "2.1.0", NOW - 15 * DAY, NOW - DAY, NOW - DAY, false),
+      dev("Windows", "2.0.3", NOW - 50 * DAY, NOW - 5 * DAY, NOW - 5 * DAY, false),
+      dev("macOS", "2.1.0", NOW - 70 * DAY, NOW - 9 * DAY, NOW - 9 * DAY, true)
+    ], NOW - DAY, NOW - DAY),
+    idle("acct_gen012", "ruth@example.com", "prod", "unpaid", 0, [], NOW - 7 * DAY, NOW - 7 * DAY),
+    idle("acct_gen013", "sam@example.com", "dev", "paid", 200, [
+      dev("Windows", "2.1.0", NOW - 25 * DAY, NOW - 3 * HOUR, NOW - 3 * HOUR, false)
+    ], NOW - 3 * HOUR, NOW - 3 * HOUR),
+    idle("acct_gen014", "tina@example.com", "prod", "paid", 420, [
+      dev("macOS", "2.1.0", NOW - 18 * DAY, NOW - 45 * MIN, NOW - 45 * MIN, false)
+    ], NOW - 45 * MIN, NOW - 45 * MIN),
+    idle("acct_gen015", "zoe@example.com", "dev", "unpaid", 0, [], null, null, true)
+  ];
+
+  var state = { view: "all", env: "all", attention: false, q: "", sort: "attention", page: 1, totalPages: 1 };
+  var activeHealth = null;
+  var expandedId = null;
+  var searchTimer = null;
+
+  function readLocation() {
+    var params = new URLSearchParams(location.search);
+    var v = params.get("view");
+    state.view = v === "paid" || v === "unpaid" || v === "cloud" ? v : "all";
+    var e = params.get("env");
+    state.env = e === "prod" || e === "dev" || e === "all" ? e : "all";
+    state.attention = params.get("attention") === "1";
+    var q = params.get("q");
+    state.q = q ? q.trim().slice(0, 100) : "";
+    var s = params.get("sort");
+    state.sort = s === "title" ? "title" : "attention";
+    var p = parseInt(params.get("page") || "1", 10);
+    state.page = Number.isFinite(p) && p >= 1 ? Math.floor(p) : 1;
+    if (state.view === "cloud") { state.env = "all"; state.attention = false; state.q = ""; state.sort = "attention"; state.page = 1; }
+  }
+
+  function buildUrl() {
+    var p = new URLSearchParams();
+    if (state.view !== "all") p.set("view", state.view);
+    if (state.view !== "cloud") {
+      if (state.env !== "all") p.set("env", state.env);
+      if (state.attention) p.set("attention", "1");
+      if (state.q) p.set("q", state.q);
+      if (state.sort !== "attention") p.set("sort", state.sort);
+      if (state.page > 1) p.set("page", String(state.page));
+    }
+    var q = p.toString();
+    return q ? "?" + q : location.pathname;
+  }
+  function syncUrl(mode) {
+    var url = buildUrl();
+    if (mode === "push") history.pushState({}, "", url);
+    else if (mode === "replace") history.replaceState({}, "", url);
+  }
+
+  function accountSearchText(a) {
+    var parts = [a.title, a.id];
+    for (var i = 0; i < a.nodes.length; i += 1) {
+      var n = a.nodes[i];
+      parts.push(n.name, n.id, n.address, n.region);
+    }
+    return parts.join(" ").toLowerCase();
+  }
+  function primaryIssue(a) {
+    var best = null;
+    for (var i = 0; i < a.nodes.length; i += 1) {
+      var issue = a.nodes[i].issue;
+      if (issue && (!best || issue.rank > best.rank)) best = issue;
+    }
+    return best;
+  }
+  function issueCount(a) {
+    var count = 0;
+    for (var i = 0; i < a.nodes.length; i += 1) if (a.nodes[i].issue) count += 1;
+    return count;
+  }
+  function cmpTitle(a, b) {
+    var al = a.title.toLowerCase(), bl = b.title.toLowerCase();
+    if (al !== bl) return al < bl ? -1 : 1;
+    if (a.title !== b.title) return a.title < b.title ? -1 : 1;
+    if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+    if (a.env !== b.env) return a.env === "prod" ? -1 : 1;
+    return 0;
+  }
+  function cmpActivity(a, b) {
+    var aa = a.lastActivityMs, ba = b.lastActivityMs;
+    if (aa !== ba) {
+      if (aa === null) return 1;
+      if (ba === null) return -1;
+      return ba - aa;
+    }
+    return cmpTitle(a, b);
+  }
+  function compareAccounts(a, b) {
+    if (state.sort === "title") return cmpTitle(a, b);
+    var ab = a.nodes.length > 0 ? (primaryIssue(a) ? 1 : 2) : 3;
+    var bb = b.nodes.length > 0 ? (primaryIssue(b) ? 1 : 2) : 3;
+    if (ab !== bb) return ab - bb;
+    if (ab === 1) {
+      var ar = primaryIssue(a).rank, br = primaryIssue(b).rank;
+      if (ar !== br) return br - ar;
+      return cmpTitle(a, b);
+    }
+    if (ab === 2) return cmpTitle(a, b);
+    return cmpActivity(a, b);
+  }
+
+  function matchesView(a) { return state.view === "all" || a.funding === state.view; }
+  function matchesEnv(a) { return state.env === "all" || a.env === state.env; }
+  function matchesAttention(a) { return !state.attention || primaryIssue(a) !== null; }
+  function matchesQuery(a, q) { return !q || accountSearchText(a).indexOf(q) >= 0; }
+
+  function summaryHtml(a) {
+    if (a.nodes.length > 0) {
+      var count = issueCount(a);
+      var issue = primaryIssue(a);
+      var html = esc(a.nodes.length + " 台节点");
+      if (count > 0 && issue) {
+        html += ' <span class="attention ' + (issue.kind === "danger" ? "dangertext" : "warntext") + '">· ' + esc(count + " 台待处理（" + issue.label.split(" · ")[0] + "）") + "</span>";
+      } else {
+        html += " · 正常";
+      }
+      return html;
+    }
+    if (a.devicesUnknown) return "无在管节点 · 设备读取失败 · 最后 App 活动 —";
+    return esc("无在管节点 · " + a.devices.length + " 台设备 · 最后 App 活动 " + rel(a.lastActivityMs));
+  }
+
+  function expandLabel(a, expanded) {
+    if (expanded) return "收起";
+    if (a.nodes.length > 0) return "展开节点（" + a.nodes.length + "）";
+    return "展开设备（" + (a.devicesUnknown ? "—" : a.devices.length) + "）";
+  }
+
+  function nodeHtml(a, n) {
+    var issue = n.issue;
+    var stateClass = issue && issue.kind === "danger" ? " state-tag-danger" : (issue ? " state-tag-warn" : "");
+    var reason = issue ? ' <span class="attention ' + (issue.kind === "danger" ? "dangertext" : "warntext") + '">' + esc(issue.label) + "</span>" : "";
+    return '<li class="node-item' + (n.state === "error" || n.state === "failed" ? " is-failed" : "") + '">' +
+      '<div class="node-line1"><span class="node-name">' + esc(n.name) + '</span><span class="state-tag' + stateClass + '">' + esc(n.state) + "</span>" + reason +
+      '<button type="button" class="btn btn-text" data-health data-env="' + esc(a.env) + '" data-server="' + esc(n.id) + '" data-name="' + esc(n.name) + '" aria-expanded="false" aria-label="查看 ' + esc(n.name) + ' 的健康">查看健康</button></div>' +
+      '<div class="node-line2 mono">' + esc(n.plan + " · " + n.region + " · " + n.address + " · agent " + n.version + " · 证书 " + n.cert + " · 最后上报 " + n.lastSeen) + "</div>" +
+      "</li>";
+  }
+  function deviceItemHtml(d) {
+    return '<li class="device-item"><div class="device-line1"><span class="device-platform">' + esc(d.platform) + '</span><span class="mono">' + esc(d.version) + '</span><span class="state-tag">' + (d.revoked ? "已撤销" : "未撤销") + "</span></div>" +
+      '<div class="device-line2 mono">创建 ' + esc(fmtDateUtc(d.createdMs)) + " UTC · 最后活动 " + esc(rel(d.lastActivityMs)) + " · 最近刷新 " + esc(rel(d.lastRefreshMs)) + "</div></li>";
+  }
+  function idleDetailHtml(a) {
+    if (a.devicesUnknown) {
+      return '<div class="activity-summary"><div class="activity-item"><span class="activity-k">最后 App 活动</span><span class="activity-v missing">—</span></div><div class="activity-item"><span class="activity-k">设备数</span><span class="activity-v missing">—</span></div><div class="activity-item"><span class="activity-k">最近刷新</span><span class="activity-v missing">—</span></div></div><p class="device-empty">设备读取失败</p>';
+    }
+    var summary = '<div class="activity-summary">' +
+      '<div class="activity-item"><span class="activity-k">最后 App 活动</span><span class="activity-v">' + esc(rel(a.lastActivityMs)) + '</span><span class="activity-sub">' + esc(fmtUtc(a.lastActivityMs)) + "</span></div>" +
+      '<div class="activity-item"><span class="activity-k">设备数</span><span class="activity-v num">' + a.devices.length + " 台</span></div>" +
+      '<div class="activity-item"><span class="activity-k">最近刷新</span><span class="activity-v">' + esc(rel(a.lastRefreshMs)) + '</span><span class="activity-sub">' + esc(fmtUtc(a.lastRefreshMs)) + "</span></div></div>";
+    if (a.devices.length === 0) return summary + '<p class="device-empty">暂无设备记录</p>';
+    var first = a.devices.slice(0, 2).map(deviceItemHtml).join("");
+    var rest = a.devices.slice(2);
+    var more = rest.length ? '<details class="device-more"><summary>还有 ' + rest.length + ' 台设备</summary><ul class="device-list">' + rest.map(deviceItemHtml).join("") + "</ul></details>" : "";
+    return summary + '<ul class="device-list">' + first + "</ul>" + more;
+  }
+  function detailHtml(a, index) {
+    var inner = a.nodes.length > 0
+      ? '<ul class="node-list">' + a.nodes.map(function (n) { return nodeHtml(a, n); }).join("") + "</ul>"
+      : idleDetailHtml(a);
+    return '<div class="account-detail" id="account-detail-' + index + '" hidden>' + inner + "</div>";
+  }
+  function rowHtml(a, index) {
+    var expanded = expandedId === a.id;
+    return '<li class="account-row" data-account-id="' + esc(a.id) + '" data-account-key="' + esc(a.env + ":" + a.id) + '">' +
+      '<div class="account-summary">' +
+      '<div class="col-account"><h3 class="account-title" id="account-title-' + index + '">' + esc(a.title) + "</h3>" +
+      '<p class="account-meta">账号 ID <code class="mono id">' + esc(a.id) + '</code><button type="button" class="btn btn-text copy-btn" data-copy="' + esc(a.id) + '" aria-label="复制账号 ID ' + esc(a.id) + '">复制</button></p></div>' +
+      '<div class="col-env"><span class="env-tag env-' + esc(a.env) + '">' + esc(a.env) + "</span></div>" +
+      '<div class="col-summary"><p class="summary-text">' + summaryHtml(a) + "</p></div>" +
+      '<div class="col-balance"><span class="balance-label">余额</span><strong class="balance-value num">' + esc(money(a.balanceCents)) + "</strong></div>" +
+      '<div class="col-action"><button type="button" class="btn expand-btn" data-expand="' + esc(a.id) + '" aria-expanded="' + (expanded ? "true" : "false") + '" aria-controls="account-detail-' + index + '">' + esc(expandLabel(a, expanded)) + "</button></div>" +
+      "</div>" + detailHtml(a, index) + "</li>";
+  }
+
+  function closeHealth(restoreFocus) {
+    if (!activeHealth) return;
+    var entry = activeHealth;
+    activeHealth = null;
+    if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+    if (entry.panel && entry.panel.parentNode) entry.panel.parentNode.removeChild(entry.panel);
+    var trigger = entry.trigger;
+    if (trigger) {
+      trigger.textContent = "查看健康";
+      trigger.setAttribute("aria-expanded", "false");
+      trigger.removeAttribute("aria-controls");
+      trigger.setAttribute("aria-label", "查看 " + entry.name + " 的健康");
+      if (restoreFocus && typeof trigger.focus === "function") trigger.focus();
+    }
+  }
+  function closeExpanded() {
+    expandedId = null;
+    closeHealth(false);
+  }
+
+  function paginationUpdate(total, page, totalPages, start, end) {
+    var bars = accountsPanel.querySelectorAll("[data-pagination]");
+    for (var i = 0; i < bars.length; i += 1) {
+      var bar = bars[i];
+      bar.hidden = total === 0;
+      var summary = bar.querySelector("[data-page-summary]");
+      if (summary) summary.textContent = total === 0 ? "第 0–0 个，共 0 个" : "第 " + (start + 1) + "–" + end + " 个，共 " + total + " 个";
+      var current = bar.querySelector("[data-page-current]");
+      if (current) current.textContent = "第 " + page + " / " + totalPages + " 页";
+      var btns = bar.querySelectorAll("[data-page]");
+      for (var j = 0; j < btns.length; j += 1) {
+        var kind = btns[j].getAttribute("data-page");
+        btns[j].disabled = (kind === "first" || kind === "prev") ? page <= 1 : page >= totalPages;
+      }
+    }
+  }
+
+  function apply() {
+    var isCloud = state.view === "cloud";
+    var panels = doc.querySelectorAll("[data-view-panel]");
+    for (var i = 0; i < panels.length; i += 1) {
+      var name = panels[i].getAttribute("data-view-panel");
+      panels[i].hidden = isCloud ? name !== "cloud" : name !== "accounts";
+    }
+    var navItems = doc.querySelectorAll(".nav-item[data-view]");
+    for (var j = 0; j < navItems.length; j += 1) {
+      if (navItems[j].getAttribute("data-view") === state.view) navItems[j].setAttribute("aria-current", "page");
+      else navItems[j].removeAttribute("aria-current");
+    }
+    var totals = { all: 0, paid: 0, unpaid: 0 };
+    for (var a = 0; a < accounts.length; a += 1) {
+      totals.all += 1;
+      totals[accounts[a].funding] += 1;
+    }
+    var navCounts = doc.querySelectorAll("[data-nav-count]");
+    for (var n = 0; n < navCounts.length; n += 1) {
+      var key = navCounts[n].getAttribute("data-nav-count");
+      navCounts[n].textContent = String(totals[key] || 0);
+    }
+    if (!accountsPanel) return;
+    if (isCloud) {
+      closeExpanded();
+      return;
+    }
+    var viewTotal = totals[state.view] || 0;
+    var q = state.q.trim().toLowerCase();
+    var envTotals = { all: 0, prod: 0, dev: 0 };
+    for (var e = 0; e < accounts.length; e += 1) {
+      var ae = accounts[e];
+      if (matchesView(ae) && matchesQuery(ae, q)) {
+        envTotals.all += 1;
+        if (ae.env === "prod") envTotals.prod += 1;
+        if (ae.env === "dev") envTotals.dev += 1;
+      }
+    }
+    var matched = accounts.filter(function (acct) {
+      return matchesView(acct) && matchesEnv(acct) && matchesAttention(acct) && matchesQuery(acct, q);
+    });
+    matched.sort(compareAccounts);
+    var total = matched.length;
+    var totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    state.totalPages = totalPages;
+    var clamped = false;
+    if (state.page > totalPages) { state.page = totalPages; clamped = true; }
+    if (total === 0 && state.page !== 1) { state.page = 1; clamped = true; }
+    var start = (state.page - 1) * PAGE_SIZE;
+    var pageAccounts = matched.slice(start, start + PAGE_SIZE);
+    var end = start + pageAccounts.length;
+    if (clamped) syncUrl("replace");
+
+    var titles = { all: "全部账号", paid: "已充值账号", unpaid: "未充值账号" };
+    var descs = {
+      all: "全部在管账号，共 " + viewTotal + " 个",
+      paid: "有充值记录的账号，共 " + viewTotal + " 个",
+      unpaid: "没有充值记录的账号，共 " + viewTotal + " 个"
+    };
+    if (accountsTitle) accountsTitle.textContent = titles[state.view] || "全部账号";
+    if (accountsDesc) accountsDesc.textContent = descs[state.view] || "";
+
+    var envButtons = accountsPanel.querySelectorAll("button[data-filter-env]");
+    for (var k = 0; k < envButtons.length; k += 1) {
+      var btn = envButtons[k];
+      var val = btn.getAttribute("data-filter-env");
+      btn.setAttribute("aria-pressed", val === state.env ? "true" : "false");
+      var countSpan = btn.querySelector("[data-env-count]");
+      if (countSpan) countSpan.textContent = String(envTotals[val] || 0);
+    }
+    var toggles = doc.querySelectorAll(".attention-toggle");
+    for (var t = 0; t < toggles.length; t += 1) toggles[t].checked = state.attention;
+    if (searchInput && searchInput.value !== state.q) searchInput.value = state.q;
+    if (searchClear) searchClear.hidden = state.q === "";
+    if (sortSelect) sortSelect.value = state.sort;
+
+    if (listEl) listEl.innerHTML = pageAccounts.map(function (acct, idx) { return rowHtml(acct, start + idx); }).join("");
+    var countEl = accountsPanel.querySelector("[data-filter-count]");
+    if (countEl) countEl.textContent = "显示 " + total + " / " + viewTotal + " 个账号";
+    if (emptyEl) {
+      emptyEl.hidden = total > 0;
+      if (emptyText) {
+        if (q) emptyText.textContent = "没有匹配「" + state.q.trim() + "」的账号。";
+        else if (viewTotal === 0) emptyText.textContent = "当前视图下没有账号。";
+        else emptyText.textContent = "当前筛选下没有账号。";
+      }
+      var clearSearchBtn = emptyEl.querySelector("[data-search-clear]");
+      if (clearSearchBtn) clearSearchBtn.hidden = !q;
+    }
+    paginationUpdate(total, state.page, totalPages, start, end);
+  }
+
+  // ---- search / sort / filters / pagination / deep links ----
+  function applySearch(immediate) {
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    var next = searchInput ? searchInput.value.trim().slice(0, 100) : "";
+    if (next === state.q && !immediate) return;
+    state.q = next;
+    state.page = 1;
+    closeExpanded();
+    syncUrl("replace");
+    apply();
+  }
+  if (searchInput) {
+    searchInput.addEventListener("input", function () {
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () { applySearch(false); }, 250);
+    });
+    searchInput.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") { event.preventDefault(); applySearch(true); }
+    });
+  }
+  if (sortSelect) {
+    sortSelect.addEventListener("change", function () {
+      state.sort = sortSelect.value === "title" ? "title" : "attention";
+      state.page = 1;
+      closeExpanded();
+      syncUrl("push");
+      apply();
+    });
+  }
+
+  doc.addEventListener("click", function (event) {
+    var link = event.target.closest ? event.target.closest("a[data-view]") : null;
+    if (link) {
+      event.preventDefault();
+      var view = link.getAttribute("data-view");
+      if (view === "cloud") { state.view = "cloud"; state.env = "all"; state.attention = false; state.q = ""; state.sort = "attention"; state.page = 1; }
+      else { state.view = view; state.page = 1; }
+      closeExpanded();
+      closeDrawer(false);
+      syncUrl("push");
+      apply();
+      if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+      return;
+    }
+    var envBtn = event.target.closest ? event.target.closest("button[data-filter-env]") : null;
+    if (envBtn) {
+      state.env = envBtn.getAttribute("data-filter-env");
+      state.page = 1;
+      closeExpanded();
+      syncUrl("push");
+      apply();
+      return;
+    }
+    var clearSearchBtn = event.target.closest ? event.target.closest("[data-search-clear]") : null;
+    if (clearSearchBtn) {
+      state.q = "";
+      state.page = 1;
+      if (searchInput) searchInput.value = "";
+      closeExpanded();
+      syncUrl("replace");
+      apply();
+      if (searchInput) searchInput.focus();
+      return;
+    }
+    var clearBtn = event.target.closest ? event.target.closest("[data-filter-clear]") : null;
+    if (clearBtn) {
+      state.env = "all";
+      state.attention = false;
+      state.q = "";
+      state.page = 1;
+      if (searchInput) searchInput.value = "";
+      closeExpanded();
+      syncUrl("replace");
+      apply();
+      var allBtn = accountsPanel ? accountsPanel.querySelector('button[data-filter-env="all"]') : null;
+      if (allBtn) allBtn.focus();
+      return;
+    }
+    var pageBtn = event.target.closest ? event.target.closest("button[data-page]") : null;
+    if (pageBtn && !pageBtn.disabled) {
+      var kind = pageBtn.getAttribute("data-page");
+      var target = state.page;
+      if (kind === "first") target = 1;
+      else if (kind === "prev") target = Math.max(1, state.page - 1);
+      else if (kind === "next") target = Math.min(state.totalPages, state.page + 1);
+      else if (kind === "last") target = state.totalPages;
+      if (target !== state.page) {
+        state.page = target;
+        closeExpanded();
+        syncUrl("push");
+        apply();
+        if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+      }
+      return;
+    }
+    var expandBtn = event.target.closest ? event.target.closest("[data-expand]") : null;
+    if (expandBtn) {
+      var id = expandBtn.getAttribute("data-expand");
+      var row = expandBtn.closest(".account-row");
+      if (!row) return;
+      if (expandedId === id) {
+        closeExpanded();
+        row.classList.remove("expanded");
+        var detail = row.querySelector(".account-detail");
+        if (detail) detail.hidden = true;
+        expandBtn.setAttribute("aria-expanded", "false");
+        var acct = accounts.find(function (x) { return x.id === id; });
+        expandBtn.textContent = acct ? expandLabel(acct, false) : "展开";
+        return;
+      }
+      var prev = listEl ? listEl.querySelector('.account-row.expanded') : null;
+      if (prev) {
+        closeHealth(false);
+        prev.classList.remove("expanded");
+        var prevDetail = prev.querySelector(".account-detail");
+        if (prevDetail) prevDetail.hidden = true;
+        var prevBtn = prev.querySelector("[data-expand]");
+        if (prevBtn) {
+          prevBtn.setAttribute("aria-expanded", "false");
+          var prevId = prevBtn.getAttribute("data-expand");
+          var prevAcct = accounts.find(function (x) { return x.id === prevId; });
+          prevBtn.textContent = prevAcct ? expandLabel(prevAcct, false) : "展开";
+        }
+      }
+      closeHealth(false);
+      expandedId = id;
+      row.classList.add("expanded");
+      var d = row.querySelector(".account-detail");
+      if (d) d.hidden = false;
+      expandBtn.setAttribute("aria-expanded", "true");
+      expandBtn.textContent = "收起";
+      return;
+    }
+  });
+
+  doc.addEventListener("change", function (event) {
+    if (event.target && event.target.classList && event.target.classList.contains("attention-toggle")) {
+      state.attention = event.target.checked === true;
+      state.page = 1;
+      closeExpanded();
+      syncUrl("replace");
+      apply();
+    }
+  });
+
+  window.addEventListener("popstate", function () {
+    readLocation();
+    closeExpanded();
+    apply();
+  });
+
+  // ---- copy account id ----
+  doc.addEventListener("click", function (event) {
+    var btn = event.target.closest ? event.target.closest("[data-copy]") : null;
+    if (!btn) return;
+    var text = btn.getAttribute("data-copy") || "";
+    if (!text) return;
+    var finish = function (ok) {
+      btn.textContent = ok ? "已复制" : "复制失败";
+      if (copyStatus) copyStatus.textContent = ok ? "已复制账号 ID" : "复制账号 ID 失败";
+      if (btn._copyTimer) clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(function () {
+        btn.textContent = "复制";
+        btn._copyTimer = null;
+      }, 1500);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).then(function () { finish(true); }, function () { finish(false); });
+    } else {
+      finish(false);
+    }
+  });
+
+  // ---- drawer navigation (<1280) ----
+  var lastFocus = null;
+  function drawerOpen() { return sidebar.classList.contains("open"); }
+  function openDrawer() {
+    if (window.matchMedia && window.matchMedia("(min-width: 1280px)").matches) return;
+    lastFocus = doc.activeElement;
+    sidebar.classList.add("open");
+    backdrop.classList.add("open");
+    navToggle.setAttribute("aria-expanded", "true");
+    navToggle.setAttribute("aria-label", "关闭导航");
+    doc.body.style.overflow = "hidden";
+    if (main && main.setAttribute) main.setAttribute("inert", "");
+    var target = sidebarClose || sidebar.querySelector('a[aria-current="page"]') || sidebar.querySelector("a");
+    if (target) target.focus();
+  }
+  function closeDrawer(restoreFocus) {
+    if (!drawerOpen()) return;
+    sidebar.classList.remove("open");
+    backdrop.classList.remove("open");
+    navToggle.setAttribute("aria-expanded", "false");
+    navToggle.setAttribute("aria-label", "打开导航");
+    doc.body.style.overflow = "";
+    if (main && main.removeAttribute) main.removeAttribute("inert");
+    if (restoreFocus && lastFocus && typeof lastFocus.focus === "function") lastFocus.focus();
+  }
+  navToggle.addEventListener("click", function () {
+    if (drawerOpen()) closeDrawer(true); else openDrawer();
+  });
+  sidebarClose.addEventListener("click", function () { closeDrawer(true); });
+  backdrop.addEventListener("click", function () { closeDrawer(true); });
+  sidebar.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && drawerOpen()) { event.preventDefault(); closeDrawer(true); return; }
+    if (event.key !== "Tab" || !drawerOpen()) return;
+    var focusables = sidebar.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), summary');
+    var list = [];
+    for (var i = 0; i < focusables.length; i += 1) {
+      if (focusables[i].offsetParent !== null) list.push(focusables[i]);
+    }
+    if (!list.length) return;
+    var first = list[0];
+    var last = list[list.length - 1];
+    if (event.shiftKey && doc.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && doc.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
+  window.addEventListener("resize", function () {
+    if (window.matchMedia && window.matchMedia("(min-width: 1280px)").matches) closeDrawer(false);
+  });
+
+  // ---- health accordion (single open, Esc / close returns focus) ----
+  function kv(parent, label, value, cls) {
+    var k = doc.createElement("div"); k.className = "k"; k.textContent = label;
+    var v = doc.createElement("div"); v.className = "v" + (cls ? " " + cls : ""); v.textContent = value;
+    parent.appendChild(k); parent.appendChild(v);
+  }
+  function renderMockHealth(body, trigger) {
+    body.textContent = "";
+    var grid = doc.createElement("div"); grid.className = "kv";
+    var certWarn = trigger.getAttribute("data-cert") === "warn";
+    kv(grid, "agent 版本", "0.1.9");
+    kv(grid, "uptime", "3 天 4 小时");
+    kv(grid, "证书状态", "正常（统一根签发）");
+    kv(grid, "证书到期", certWarn ? "2027-01-03 · 剩余 3 天 · 即将过期" : "2027-02-20 · 剩余 51 天", certWarn ? "dangertext" : "");
+    kv(grid, "配置来源", "控制面实时");
+    kv(grid, "计量", "已接入");
+    kv(grid, "最后一次成功读取", "12 秒前");
+    kv(grid, "待上报（含在途批次）", "0 B（0 字节）");
+    kv(grid, "期望配置", "正常 · 8 秒前");
+    kv(grid, "上报控制面", "正常 · 8 秒前");
+    kv(grid, "配置应用", "正常 · 1 分钟前");
+    body.appendChild(grid);
+  }
+  function openHealth(trigger) {
+    closeHealth(false);
+    var item = trigger.closest ? trigger.closest(".node-item") : null;
+    if (!item) return;
+    var name = trigger.getAttribute("data-name") || "";
+    var env = trigger.getAttribute("data-env") || "";
+    var server = trigger.getAttribute("data-server") || "";
+    var panelId = "health-panel-" + env + "-" + server;
+    var titleId = panelId + "-title";
+    var panel = doc.createElement("section"); panel.className = "health-panel"; panel.id = panelId;
+    panel.setAttribute("role", "region"); panel.setAttribute("aria-labelledby", titleId);
+    var head = doc.createElement("div"); head.className = "panel-head";
+    var h4 = doc.createElement("h4"); h4.id = titleId; h4.textContent = name ? "节点健康 · " + name : "节点健康";
+    var closeBtn = doc.createElement("button"); closeBtn.type = "button"; closeBtn.className = "btn btn-text";
+    closeBtn.setAttribute("data-health-close", ""); closeBtn.textContent = "收起";
+    closeBtn.setAttribute("aria-label", name ? "收起 " + name + " 的健康信息" : "收起健康信息");
+    head.appendChild(h4); head.appendChild(closeBtn); panel.appendChild(head);
+    var body = doc.createElement("div"); body.className = "panel-body"; panel.appendChild(body);
+    item.appendChild(panel);
+    var loading = doc.createElement("p"); loading.className = "panel-status";
+    loading.setAttribute("role", "status"); loading.setAttribute("aria-live", "polite"); loading.setAttribute("aria-busy", "true");
+    loading.textContent = "正在签只读票…"; body.appendChild(loading);
+    trigger.textContent = "收起健康";
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.setAttribute("aria-controls", panelId);
+    var entry = { trigger: trigger, panel: panel, body: body, name: name, timer: null };
+    activeHealth = entry;
+    entry.timer = setTimeout(function () {
+      if (activeHealth !== entry) return;
+      loading.textContent = "正在读取节点健康…";
+      entry.timer = setTimeout(function () {
+        if (activeHealth !== entry) return;
+        loading.removeAttribute("aria-busy");
+        renderMockHealth(body, trigger);
+      }, 350);
+    }, 350);
+  }
+  doc.addEventListener("click", function (event) {
+    var closeBtn = event.target.closest ? event.target.closest("[data-health-close]") : null;
+    if (closeBtn) {
+      if (activeHealth && activeHealth.panel.contains(closeBtn)) closeHealth(true);
+      return;
+    }
+    var trigger = event.target.closest ? event.target.closest("[data-health]") : null;
+    if (!trigger || trigger.disabled) return;
+    if (activeHealth && activeHealth.trigger === trigger) { closeHealth(false); return; }
+    openHealth(trigger);
+  });
+  doc.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape" || !activeHealth) return;
+    var target = event.target;
+    if (target !== activeHealth.trigger && !activeHealth.panel.contains(target)) return;
+    event.preventDefault();
+    closeHealth(true);
+  });
+
+  // ---- cloud reconciliation ----
+  var cloudCheck = doc.getElementById("cloud-check");
+  var cloudDiff = doc.getElementById("cloud-diff");
+  var cloudStatus = doc.getElementById("cloud-status");
+  var cloudList = doc.getElementById("cloud-list");
+  var cloudLib = doc.getElementById("cloud-lib");
+  var libraryTotal = Number((cloudLib && cloudLib.getAttribute("data-total")) || "0");
+  function setCloudStatus(text, cls) {
+    if (!cloudStatus) return;
+    cloudStatus.textContent = text;
+    cloudStatus.className = "cloud-status" + (cls ? " " + cls : "");
+  }
+  if (cloudCheck && cloudDiff && cloudStatus && cloudList) {
+    cloudCheck.addEventListener("click", function () {
+      cloudCheck.disabled = true;
+      setCloudStatus("核对中…", "dim");
+      setTimeout(function () {
+        setCloudStatus("云上 " + libraryTotal + " 台 · 库内 " + libraryTotal + " 台", "dim");
+        cloudDiff.removeAttribute("hidden");
+        cloudCheck.disabled = false;
+      }, 500);
+    });
+    cloudDiff.addEventListener("click", function () {
+      cloudDiff.disabled = true;
+      setCloudStatus("正在拉取云上列表…", "dim");
+      setTimeout(function () {
+        cloudList.textContent = "";
+        var line = doc.createElement("div"); line.className = "mono";
+        line.textContent = "srv_orphan_01 · 203.0.113.99 · 账号 acct_unknown · prod · 创建于 2026-12-28";
+        cloudList.appendChild(line);
+        cloudList.removeAttribute("hidden");
+        setCloudStatus("云上多出 1 台", "warntext");
+        cloudDiff.disabled = false;
+      }, 500);
+    });
+  }
+
+  readLocation();
+  apply();
+})();
+</script>
+</body>
+</html>
