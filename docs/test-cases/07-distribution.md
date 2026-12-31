@@ -90,5 +90,10 @@ Windows 签名一旦启用，本文件 §3 的用例从 P2 升级为 P0。
 1.1.9 发版期间 GitHub 上传曾严重缓慢。下次版本发布、上传安装包时，记录文件大小、耗时、出口节点和平均速度；若明显异常，先排查当前节点与线路，不要只看 Speedtest 或下载测速结果。
 
 - 2026-12-24 新加坡 DO + BBR 基线：50 MB × 2，分别 14.28 / 14.42 秒，约 29.37 / 29.09 Mbps（3.67 / 3.64 MB/s）。
+- 2026-12-31 Veyl 1.1.10 实测（纽约 DO 节点 `198.199.90.118`，`tcp_congestion_control=bbr`、`default_qdisc=fq_codel`，出口 IP `198.199.90.118`）：
+  - 真实 Release 上传（Draft `v1.1.10`）：`Veyl-1.1.10.dmg` 107,407,134 字节 / 39.57 秒 = 2.71 MB/s（21.7 Mbps），与 2026-12-24 BBR 基线同量级。
+  - `Veyl_1.1.10_aarch64.app.tar.gz` 85,124,314 字节 / 168.77 秒 = 0.50 MB/s（4.03 Mbps）；`Veyl_1.1.10_x64.app.tar.gz` 86,878,626 字节 / 282.2 秒 = 0.31 MB/s（2.46 Mbps）。
+  - 18:02 临时 Draft 复测 10 MiB / 10.77 秒 = 0.97 MB/s（7.79 Mbps），测后已删除临时 Release 与临时文件。
+  - 备注：首包正常；后续上传期间跨境链路抖动（直连 ping 节点 RTT 250–1468 ms、经隧道 HTTPS 出现 TLS 成功但无数据、GitHub 曾以 `HTTP 408 Upload body timed out due to inactivity` 中断），同时间节点本机测速仍正常（Cloudflare 下行 92 MB/s、GitHub 下载 35 MB/s、Cloudflare 上行 28.7 MB/s、负载 0）；更改连接密码轮换端口（30135 → 30810）未立即改善。节点→GitHub 上行未单独测。
 - 复测使用独立的临时 Draft Release；结束后删除 Release、对应 tag 和本地临时文件，不向正式 Release 上传测试资产。
 - 不同时段、节点和 GitHub 上传入口可能波动，该数值只作同方法参考。Apple 公证流量已走直连例外，不与本项混算。
