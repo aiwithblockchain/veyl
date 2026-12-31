@@ -1,10 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ClientDocument, FetchLike } from "../src/client";
 import { renderPage } from "../src/render";
 
-// 一个够用的假 DOM：客户端只用 createElement / appendChild / after / remove /
-// getAttribute / textContent / addEventListener，所以这里只实现这些。
+interface FakeEvent {
+  target: FakeEl;
+  key?: string;
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
+}
+
+// 一个够用的假 DOM：客户端用到的 createElement / appendChild / after / remove /
+// getAttribute / textContent / addEventListener / focus / checked 都在这里实现。
 class FakeEl {
   tagName: string;
   attributes: Record<string, string> = {};
@@ -12,18 +19,22 @@ class FakeEl {
   parentNode: FakeEl | null = null;
   className = "";
   disabled = false;
+  checked = false;
   type = "";
   colSpan = 1;
   title = "";
+  focusCount = 0;
   private text = "";
-  private listeners: Array<(event: { target: FakeEl }) => void> = [];
+  private listeners: Record<string, Array<(event: FakeEvent) => void>> = {};
 
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
   }
 
   get textContent(): string {
-    if (this.children.length) return this.children.map((child) => child.textContent).join("");
+    if (this.children.length) {
+      return this.text + this.children.map((child) => child.textContent).join("");
+    }
     return this.text;
   }
 
@@ -46,8 +57,13 @@ class FakeEl {
     return name in this.attributes ? this.attributes[name] : null;
   }
 
-  addEventListener(_type: string, listener: (event: { target: FakeEl }) => void): void {
-    this.listeners.push(listener);
+  removeAttribute(name: string): void {
+    delete this.attributes[name];
+  }
+
+  addEventListener(type: string, listener: (event: FakeEvent) => void): void {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(listener);
   }
 
   remove(): void {
@@ -65,38 +81,208 @@ class FakeEl {
     node.parentNode = parent;
   }
 
-  click(): void {
-    for (const listener of this.listeners) listener({ target: this });
+  focus(): void {
+    this.focusCount += 1;
   }
 
-  /** 事件委托挂在 table 上：在它这里派发，target 是被点的那颗按钮。 */
+  dispatch(type: string, target: FakeEl = this, extra: Partial<FakeEvent> = {}): void {
+    for (const listener of this.listeners[type] ?? []) listener({ target, ...extra });
+  }
+
+  click(): void {
+    this.dispatch("click", this);
+  }
+
+  /** 事件委托挂在 root 上：在它这里派发，target 是被点的那颗按钮。 */
   clickOn(target: FakeEl): void {
-    for (const listener of this.listeners) listener({ target });
+    this.dispatch("click", target);
+  }
+
+  keydownOn(target: FakeEl, key: string): { prevented: boolean; stopped: boolean } {
+    let prevented = false;
+    let stopped = false;
+    this.dispatch("keydown", target, {
+      key,
+      preventDefault: () => {
+        prevented = true;
+      },
+      stopPropagation: () => {
+        stopped = true;
+      },
+    });
+    return { prevented, stopped };
   }
 }
 
-function page() {
-  const table = new FakeEl("table");
-  table.setAttribute("id", "servers");
-  const tbody = new FakeEl("tbody");
-  table.appendChild(tbody);
-  const row = new FakeEl("tr");
-  tbody.appendChild(row);
-  const cell = new FakeEl("td");
-  row.appendChild(cell);
-  const button = new FakeEl("button");
-  button.setAttribute("data-health", "");
-  button.setAttribute("data-env", "prod");
-  button.setAttribute("data-server", "srv_alpha");
-  button.setAttribute("data-url", "https://203.0.113.7:32100/mcp");
-  cell.appendChild(button);
+interface NodeSpec {
+  id: string;
+  name?: string;
+  env?: string;
+  url?: string;
+  disabled?: boolean;
+}
+
+interface CardSpec {
+  env: string;
+  key: string;
+  attention?: boolean;
+  nodes: NodeSpec[];
+}
+
+interface PageOptions {
+  cards?: CardSpec[];
+  toolbar?: boolean;
+  banner?: boolean;
+}
+
+function page(options: PageOptions = {}) {
+  const cardSpecs: CardSpec[] = options.cards ?? [
+    {
+      env: "prod",
+      key: "prod:acct_ops",
+      attention: false,
+      nodes: [{ id: "srv_alpha", name: "alpha" }],
+    },
+  ];
+  const byId = new Map<string, FakeEl>();
+  const root = new FakeEl("section");
+  root.setAttribute("id", "accounts");
+  byId.set("accounts", root);
+
+  const cards: FakeEl[] = [];
+  const rows: Record<string, FakeEl> = {};
+  const buttons: Record<string, FakeEl> = {};
+  for (const spec of cardSpecs) {
+    const card = new FakeEl("article");
+    card.className = "account-card";
+    card.setAttribute("data-env", spec.env);
+    card.setAttribute("data-account-key", spec.key);
+    card.setAttribute("data-attention", spec.attention ? "1" : "0");
+    root.appendChild(card);
+    cards.push(card);
+    const table = new FakeEl("table");
+    table.className = "node-table";
+    card.appendChild(table);
+    const tbody = new FakeEl("tbody");
+    table.appendChild(tbody);
+    for (const node of spec.nodes) {
+      const row = new FakeEl("tr");
+      row.className = "node-row";
+      tbody.appendChild(row);
+      const cell = new FakeEl("td");
+      row.appendChild(cell);
+      const button = new FakeEl("button");
+      const name = node.name ?? node.id;
+      button.setAttribute("data-health", "");
+      button.setAttribute("data-env", node.env ?? spec.env);
+      button.setAttribute("data-server", node.id);
+      button.setAttribute("data-url", node.url ?? "https://203.0.113.7:32100/mcp");
+      button.setAttribute("data-name", name);
+      button.setAttribute("aria-expanded", "false");
+      button.setAttribute("aria-label", `查看 ${name} 的健康`);
+      button.textContent = "查看健康";
+      if (node.disabled) {
+        button.disabled = true;
+        button.setAttribute("title", "没有 IP 或控制端口，连不上节点");
+      }
+      cell.appendChild(button);
+      rows[node.id] = row;
+      buttons[node.id] = button;
+    }
+  }
+
+  let filterAll: FakeEl | null = null;
+  let filterProd: FakeEl | null = null;
+  let filterDev: FakeEl | null = null;
+  let attentionToggle: FakeEl | null = null;
+  let filterCount: FakeEl | null = null;
+  let filterEmpty: FakeEl | null = null;
+  let filterClear: FakeEl | null = null;
+  if (options.toolbar !== false) {
+    const makeFilter = (tag: string, id: string): FakeEl => {
+      const el = new FakeEl(tag);
+      el.setAttribute("id", id);
+      byId.set(id, el);
+      return el;
+    };
+    filterAll = makeFilter("button", "filter-all");
+    filterAll.setAttribute("data-filter-env", "all");
+    filterAll.setAttribute("aria-pressed", "true");
+    filterProd = makeFilter("button", "filter-prod");
+    filterProd.setAttribute("data-filter-env", "prod");
+    filterProd.setAttribute("aria-pressed", "false");
+    filterDev = makeFilter("button", "filter-dev");
+    filterDev.setAttribute("data-filter-env", "dev");
+    filterDev.setAttribute("aria-pressed", "false");
+    attentionToggle = makeFilter("input", "filter-attention");
+    attentionToggle.checked = false;
+    filterCount = makeFilter("span", "filter-count");
+    filterCount.textContent = `显示 ${cards.length} / ${cards.length} 个账号`;
+    filterEmpty = makeFilter("p", "filter-empty");
+    filterEmpty.setAttribute("hidden", "");
+    filterEmpty.textContent = "当前筛选下没有账号。 ";
+    filterClear = makeFilter("button", "filter-clear");
+    filterClear.textContent = "清除筛选";
+    filterEmpty.appendChild(filterClear);
+  }
+
+  let banner: FakeEl | null = null;
+  let cloudLib: FakeEl | null = null;
+  let cloudStatus: FakeEl | null = null;
+  let cloudCheck: FakeEl | null = null;
+  let cloudDiff: FakeEl | null = null;
+  let cloudList: FakeEl | null = null;
+  if (options.banner) {
+    banner = new FakeEl("section");
+    banner.className = "banner warn";
+    banner.textContent = "待处理 1 台";
+    cloudLib = new FakeEl("span");
+    cloudLib.setAttribute("id", "cloud-lib");
+    cloudLib.setAttribute("data-total", "3");
+    cloudLib.textContent = "库内 prod 2 · dev 1";
+    cloudStatus = new FakeEl("span");
+    cloudStatus.setAttribute("id", "cloud-status");
+    cloudCheck = new FakeEl("button");
+    cloudCheck.setAttribute("id", "cloud-check");
+    cloudDiff = new FakeEl("button");
+    cloudDiff.setAttribute("id", "cloud-diff");
+    cloudDiff.setAttribute("hidden", "");
+    cloudList = new FakeEl("div");
+    cloudList.setAttribute("id", "cloud-list");
+    cloudList.setAttribute("hidden", "");
+    for (const el of [cloudLib, cloudStatus, cloudCheck, cloudDiff, cloudList]) {
+      const id = el.getAttribute("id");
+      if (id) byId.set(id, el);
+    }
+  }
 
   const doc = {
-    getElementById: (id: string) => (id === "servers" ? table : null),
+    getElementById: (id: string) => byId.get(id) ?? null,
     createElement: (tag: string) => new FakeEl(tag),
   } as unknown as ClientDocument;
 
-  return { doc, table, button };
+  const firstNodeId = cardSpecs[0]?.nodes[0]?.id ?? "";
+  return {
+    doc,
+    root,
+    cards,
+    rows,
+    buttons,
+    button: buttons[firstNodeId] as FakeEl,
+    filterAll,
+    filterProd,
+    filterDev,
+    attentionToggle,
+    filterCount,
+    filterEmpty,
+    filterClear,
+    banner,
+    cloudLib,
+    cloudStatus,
+    cloudCheck,
+    cloudDiff,
+    cloudList,
+  };
 }
 
 function response(body: unknown, status = 200): Response {
@@ -106,6 +292,58 @@ function response(body: unknown, status = 200): Response {
     json: async () => body,
     text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
   } as unknown as Response;
+}
+
+function nodeResponse(status: unknown): Response {
+  return response({
+    jsonrpc: "2.0",
+    id: 1,
+    result: { content: [{ type: "text", text: JSON.stringify(status) }] },
+  });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function findAll(root: FakeEl, pred: (el: FakeEl) => boolean): FakeEl[] {
+  const out: FakeEl[] = [];
+  if (pred(root)) out.push(root);
+  for (const child of root.children) out.push(...findAll(child, pred));
+  return out;
+}
+
+function byClass(root: FakeEl, cls: string): FakeEl[] {
+  return findAll(root, (el) => el.className.split(/\s+/).includes(cls));
+}
+
+function healthPanels(root: FakeEl): FakeEl[] {
+  return byClass(root, "health-panel");
+}
+
+function closeButtonOf(root: FakeEl): FakeEl | undefined {
+  return findAll(root, (el) => el.getAttribute("data-health-close") !== null)[0];
+}
+
+function installOn(
+  pageObj: ReturnType<typeof page>,
+  fakeFetch: FetchLike,
+): void {
+  const install = new Function("document", "fetch", clientScript()) as (
+    doc: ClientDocument,
+    fetchImpl: FetchLike,
+  ) => void;
+  install(pageObj.doc, fakeFetch);
+}
+
+function aborted(signal: unknown): boolean {
+  return (signal as { aborted?: boolean } | null | undefined)?.aborted === true;
 }
 
 const TICKET = { jwt: "tkt_value" };
@@ -142,18 +380,26 @@ function clientScript(): string {
         state: "active",
         agent_version: "0.1.7",
         ip: "203.0.113.7",
+        ipv6: null,
+        node_port: 8443,
         control_port: 32100,
         cert_not_after: null,
         last_seen_at: null,
         provider_gone_at: null,
         failure_code: null,
         failure_stage: null,
+        plan: "s-1vcpu-1gb",
+        region: "sgp1",
         account_id: "acct_ops",
         account_email: "ops@veyl.example",
         account_kind: "email",
+        account_status: "active",
+        account_balance_cents: 0,
+        account_merged_into: null,
         env: "prod",
       },
     ],
+    idleAccounts: [],
     now: Date.now(),
     nonce: "test-nonce",
     notes: [],
@@ -164,15 +410,15 @@ function clientScript(): string {
 }
 
 async function run(fakeFetch: FetchLike): Promise<{ text: string; table: FakeEl }> {
-  const { doc, table, button } = page();
+  const { doc, root, button } = page();
   const install = new Function("document", "fetch", clientScript()) as (
     doc: ClientDocument,
     fetchImpl: FetchLike,
   ) => void;
   install(doc, fakeFetch);
-  table.clickOn(button);
+  root.clickOn(button);
   await flush();
-  return { text: table.textContent, table };
+  return { text: root.textContent, table: root };
 }
 
 function collectByClass(root: FakeEl, cls: string): FakeEl[] {
@@ -647,7 +893,8 @@ describe("查看健康面板", () => {
     );
 
     expect(text).toContain("返回格式异常");
-    expect(text).not.toContain("节点健康");
+    expect(text).not.toContain("agent 版本");
+    expect(text).not.toContain("uptime");
   });
 
   it("签不到票时报「无法签票」，不显示 CORS 那些猜测", async () => {
@@ -658,5 +905,624 @@ describe("查看健康面板", () => {
     expect(text).toContain("无法签票");
     expect(text).toContain("signing_key_missing");
     expect(text).not.toContain("根证书");
+  });
+
+  it("账号 ID 复制按钮：写入剪贴板并临时显示已复制，不触发健康检查", async () => {
+    const { doc, root } = page();
+    const copy = new FakeEl("button");
+    copy.setAttribute("data-copy", "acct_ops");
+    copy.textContent = "复制";
+    root.appendChild(copy);
+
+    const writes: string[] = [];
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        writeText: async (value: string) => {
+          writes.push(value);
+        },
+      },
+    });
+    let fetchCalls = 0;
+    vi.useFakeTimers();
+    try {
+      const install = new Function("document", "fetch", clientScript()) as (
+        doc: ClientDocument,
+        fetchImpl: FetchLike,
+      ) => void;
+      install(doc, async () => {
+        fetchCalls += 1;
+        return response(TICKET);
+      });
+
+      root.clickOn(copy);
+      await flush();
+
+      expect(writes).toEqual(["acct_ops"]);
+      expect(copy.textContent).toBe("已复制");
+      expect(fetchCalls).toBe(0);
+
+      // 连点会重置 1.5s 定时器：第二次点击后旧定时器不能提前把按钮恢复到「复制」。
+      vi.advanceTimersByTime(1000);
+      root.clickOn(copy);
+      await flush();
+      expect(writes).toEqual(["acct_ops", "acct_ops"]);
+      expect(copy.textContent).toBe("已复制");
+      vi.advanceTimersByTime(1000);
+      expect(copy.textContent).toBe("已复制");
+      vi.advanceTimersByTime(500);
+      expect(copy.textContent).toBe("复制");
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("健康手风琴：单开、收起、焦点与请求清理", () => {
+  it("展开：按钮变收起健康并带 aria，面板紧跟节点行，加载态有 status/aria-busy，不自动抢焦点", async () => {
+    const p = page();
+    const ticketGate = deferred<Response>();
+    const nodeGate = deferred<Response>();
+    const calls: string[] = [];
+    installOn(p, async (url) => {
+      calls.push(url);
+      if (url === "/ticket") return ticketGate.promise;
+      return nodeGate.promise;
+    });
+
+    p.root.clickOn(p.button);
+
+    expect(p.button.textContent).toBe("收起健康");
+    expect(p.button.getAttribute("aria-expanded")).toBe("true");
+    expect(p.button.getAttribute("aria-controls")).toBe("health-panel-prod-srv_alpha");
+    expect(p.button.getAttribute("aria-label")).toBe("收起 alpha 的健康");
+    expect(p.button.disabled).toBe(false);
+    expect(p.button.focusCount).toBe(0);
+    expect(calls).toEqual(["/ticket"]);
+
+    const rows = byClass(p.root, "health-row");
+    expect(rows).toHaveLength(1);
+    const tbody = p.rows.srv_alpha.parentNode as FakeEl;
+    expect(tbody.children.indexOf(rows[0])).toBe(tbody.children.indexOf(p.rows.srv_alpha) + 1);
+
+    const panels = healthPanels(p.root);
+    expect(panels).toHaveLength(1);
+    const panel = panels[0];
+    expect(panel.getAttribute("id")).toBe("health-panel-prod-srv_alpha");
+    expect(panel.getAttribute("role")).toBe("region");
+    expect(panel.getAttribute("aria-labelledby")).toBe("health-title-prod-srv_alpha");
+    const title = findAll(panel, (el) => el.tagName === "H3")[0];
+    expect(title.getAttribute("id")).toBe("health-title-prod-srv_alpha");
+    expect(title.textContent).toBe("节点健康 · alpha");
+    const close = closeButtonOf(panel);
+    expect(close?.tagName).toBe("BUTTON");
+    expect(close?.textContent).toBe("收起");
+    expect(close?.getAttribute("aria-label")).toBe("收起 alpha 的健康信息");
+
+    const loading = findAll(panel, (el) => el.getAttribute("role") === "status")[0];
+    expect(loading?.textContent).toBe("正在签只读票…");
+    expect(loading?.getAttribute("aria-live")).toBe("polite");
+    expect(loading?.getAttribute("aria-busy")).toBe("true");
+
+    ticketGate.resolve(response(TICKET));
+    await flush();
+
+    const nodeLoading = findAll(healthPanels(p.root)[0], (el) => el.getAttribute("role") === "status")[0];
+    expect(nodeLoading?.textContent).toBe("正在读取节点健康…");
+    expect(nodeLoading?.getAttribute("aria-busy")).toBe("true");
+    expect(calls).toEqual(["/ticket", "https://203.0.113.7:32100/mcp"]);
+
+    nodeGate.resolve(nodeResponse(STATUS));
+    await flush();
+
+    const openPanel = healthPanels(p.root)[0];
+    expect(openPanel.textContent).toContain("0.1.9");
+    expect(openPanel.textContent).toContain("节点健康 · alpha");
+    expect(findAll(openPanel, (el) => el.getAttribute("role") === "status")).toHaveLength(0);
+    expect(byClass(openPanel, "kv")).toHaveLength(1);
+    // 成功渲染不会自动移动焦点。
+    expect(p.button.focusCount).toBe(0);
+  });
+
+  it("收起：面板按钮关闭并还焦点；再次点同一触发按钮收起；关闭后 DOM 不保留旧数据", async () => {
+    const p = page();
+    installOn(p, async (url) => (url === "/ticket" ? response(TICKET) : nodeResponse(STATUS)));
+
+    p.root.clickOn(p.button);
+    await flush();
+    expect(healthPanels(p.root)).toHaveLength(1);
+
+    const close = closeButtonOf(p.root)!;
+    p.root.clickOn(close);
+
+    expect(healthPanels(p.root)).toHaveLength(0);
+    expect(byClass(p.root, "health-row")).toHaveLength(0);
+    expect(p.root.textContent).not.toContain("0.1.9");
+    expect(p.root.textContent).not.toContain("正在读取节点健康");
+    expect(p.button.textContent).toBe("查看健康");
+    expect(p.button.getAttribute("aria-expanded")).toBe("false");
+    expect(p.button.getAttribute("aria-controls")).toBeNull();
+    expect(p.button.getAttribute("aria-label")).toBe("查看 alpha 的健康");
+    expect(p.button.focusCount).toBe(1);
+
+    // 重新展开后再点同一个触发按钮收起；点击本身不额外移动焦点。
+    p.root.clickOn(p.button);
+    await flush();
+    expect(healthPanels(p.root)).toHaveLength(1);
+    p.root.clickOn(p.button);
+    expect(healthPanels(p.root)).toHaveLength(0);
+    expect(p.button.textContent).toBe("查看健康");
+    expect(p.button.getAttribute("aria-expanded")).toBe("false");
+    expect(p.button.focusCount).toBe(1);
+  });
+
+  it("Esc：焦点在触发按钮或面板内时收起并还焦点；面板外或非 Esc 不处理", async () => {
+    const p = page({
+      cards: [
+        {
+          env: "prod",
+          key: "prod:acct_ops",
+          nodes: [
+            { id: "srv_alpha", name: "Alpha" },
+            { id: "srv_beta", name: "Beta", url: "https://203.0.113.8:32100/mcp" },
+          ],
+        },
+      ],
+    });
+    installOn(p, async (url) => (url === "/ticket" ? response(TICKET) : nodeResponse(STATUS)));
+
+    p.root.clickOn(p.buttons.srv_alpha);
+    await flush();
+
+    let flags = p.root.keydownOn(p.buttons.srv_alpha, "Escape");
+    expect(flags).toEqual({ prevented: true, stopped: true });
+    expect(healthPanels(p.root)).toHaveLength(0);
+    expect(p.buttons.srv_alpha.textContent).toBe("查看健康");
+    expect(p.buttons.srv_alpha.focusCount).toBe(1);
+
+    p.root.clickOn(p.buttons.srv_alpha);
+    await flush();
+    const heading = findAll(healthPanels(p.root)[0], (el) => el.tagName === "H3")[0];
+    flags = p.root.keydownOn(heading, "Escape");
+    expect(flags).toEqual({ prevented: true, stopped: true });
+    expect(healthPanels(p.root)).toHaveLength(0);
+    expect(p.buttons.srv_alpha.focusCount).toBe(2);
+
+    // 面板开着时，Esc 在别的节点按钮上不抢着关闭。
+    p.root.clickOn(p.buttons.srv_alpha);
+    await flush();
+    flags = p.root.keydownOn(p.buttons.srv_beta, "Escape");
+    expect(flags).toEqual({ prevented: false, stopped: false });
+    expect(healthPanels(p.root)).toHaveLength(1);
+    expect(p.buttons.srv_alpha.focusCount).toBe(2);
+
+    const openHeading = findAll(healthPanels(p.root)[0], (el) => el.tagName === "H3")[0];
+    p.root.keydownOn(openHeading, "Enter");
+    expect(healthPanels(p.root)).toHaveLength(1);
+  });
+
+  it("全局单开：打开 B 自动收起 A；切换时 abort A 的请求，A 迟到响应不落到 B", async () => {
+    const p = page({
+      cards: [
+        {
+          env: "prod",
+          key: "prod:acct_ops",
+          nodes: [
+            { id: "srv_alpha", name: "Alpha", url: "https://203.0.113.7:32100/mcp" },
+            { id: "srv_beta", name: "Beta", url: "https://203.0.113.8:32100/mcp" },
+          ],
+        },
+      ],
+    });
+    const alphaNode = deferred<Response>();
+    const betaNode = deferred<Response>();
+    let alphaSignal: unknown;
+    let betaSignal: unknown;
+    installOn(p, async (url, init) => {
+      if (url === "/ticket") {
+        const body = JSON.parse(String(init.body)) as { server_id: string };
+        return response({ jwt: body.server_id === "srv_alpha" ? "jwt-alpha" : "jwt-beta" });
+      }
+      if (url === "https://203.0.113.7:32100/mcp") {
+        alphaSignal = init.signal;
+        return alphaNode.promise;
+      }
+      if (url === "https://203.0.113.8:32100/mcp") {
+        betaSignal = init.signal;
+        return betaNode.promise;
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+
+    p.root.clickOn(p.buttons.srv_alpha);
+    await flush();
+    expect(healthPanels(p.root)[0].getAttribute("id")).toBe("health-panel-prod-srv_alpha");
+    expect(aborted(alphaSignal)).toBe(false);
+
+    p.root.clickOn(p.buttons.srv_beta);
+
+    expect(aborted(alphaSignal)).toBe(true);
+    expect(p.buttons.srv_alpha.textContent).toBe("查看健康");
+    expect(p.buttons.srv_alpha.getAttribute("aria-expanded")).toBe("false");
+    expect(p.buttons.srv_alpha.getAttribute("aria-controls")).toBeNull();
+    expect(p.buttons.srv_beta.textContent).toBe("收起健康");
+    expect(healthPanels(p.root)).toHaveLength(1);
+    expect(healthPanels(p.root)[0].getAttribute("id")).toBe("health-panel-prod-srv_beta");
+
+    await flush();
+    const panelB = healthPanels(p.root)[0];
+    expect(panelB.getAttribute("id")).toBe("health-panel-prod-srv_beta");
+    expect(panelB.textContent).toContain("节点健康 · Beta");
+    expect(panelB.textContent).toContain("正在读取节点健康…");
+    expect(aborted(betaSignal)).toBe(false);
+
+    alphaNode.resolve(nodeResponse({ ...STATUS, version: "0.1.9-A-LATE" }));
+    await flush();
+    expect(healthPanels(p.root)).toHaveLength(1);
+    expect(healthPanels(p.root)[0].getAttribute("id")).toBe("health-panel-prod-srv_beta");
+    expect(p.root.textContent).not.toContain("A-LATE");
+    expect(healthPanels(p.root)[0].textContent).toContain("正在读取节点健康…");
+
+    betaNode.resolve(nodeResponse({ ...STATUS, version: "0.1.9-B-OK" }));
+    await flush();
+    expect(p.root.textContent).toContain("B-OK");
+    expect(p.root.textContent).not.toContain("A-LATE");
+    expect(healthPanels(p.root)).toHaveLength(1);
+    expect(byClass(p.root, "health-row")).toHaveLength(1);
+  });
+
+  it("签票加载中可以收起：按钮不禁用，收起后 abort 且迟到响应不再发节点请求", async () => {
+    const p = page();
+    const ticketGate = deferred<Response>();
+    const calls: string[] = [];
+    let ticketSignal: unknown;
+    installOn(p, async (url, init) => {
+      calls.push(url);
+      if (url === "/ticket") {
+        ticketSignal = init.signal;
+        return ticketGate.promise;
+      }
+      return nodeResponse(STATUS);
+    });
+
+    p.root.clickOn(p.button);
+    expect(p.button.disabled).toBe(false);
+    expect(p.root.textContent).toContain("正在签只读票…");
+
+    p.root.clickOn(closeButtonOf(p.root)!);
+
+    expect(healthPanels(p.root)).toHaveLength(0);
+    expect(p.button.textContent).toBe("查看健康");
+    expect(p.button.getAttribute("aria-expanded")).toBe("false");
+    expect(p.button.focusCount).toBe(1);
+    expect(aborted(ticketSignal)).toBe(true);
+
+    ticketGate.resolve(response(TICKET));
+    await flush();
+    expect(calls).toEqual(["/ticket"]);
+    expect(healthPanels(p.root)).toHaveLength(0);
+    expect(p.root.textContent).not.toContain("无法签票");
+  });
+
+  it("读取节点时收起：abort 进行中的请求并清掉 7 秒超时定时器", async () => {
+    const p = page();
+    const nodeGate = deferred<Response>();
+    let nodeSignal: unknown;
+    let nodeCalls = 0;
+    installOn(p, async (url, init) => {
+      if (url === "/ticket") return response(TICKET);
+      nodeCalls += 1;
+      nodeSignal = init.signal;
+      return nodeGate.promise;
+    });
+
+    vi.useFakeTimers();
+    try {
+      p.root.clickOn(p.button);
+      await flush();
+      expect(nodeCalls).toBe(1);
+      expect(aborted(nodeSignal)).toBe(false);
+      expect(vi.getTimerCount()).toBe(1);
+
+      p.root.clickOn(p.button);
+
+      expect(aborted(nodeSignal)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(healthPanels(p.root)).toHaveLength(0);
+
+      vi.advanceTimersByTime(10_000);
+      nodeGate.resolve(nodeResponse(STATUS));
+      await flush();
+      expect(healthPanels(p.root)).toHaveLength(0);
+      expect(p.root.textContent).not.toContain("7 秒");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("页面卸载：abort 进行中的请求、清 timer，且不产生额外请求", async () => {
+    const pageListeners: Record<string, Array<() => void>> = {};
+    vi.stubGlobal("addEventListener", (type: string, listener: () => void) => {
+      if (!pageListeners[type]) pageListeners[type] = [];
+      pageListeners[type].push(listener);
+    });
+    vi.useFakeTimers();
+    try {
+      const p = page();
+      const nodeGate = deferred<Response>();
+      const calls: string[] = [];
+      let nodeSignal: unknown;
+      installOn(p, async (url, init) => {
+        calls.push(url);
+        if (url === "/ticket") return response(TICKET);
+        nodeSignal = init.signal;
+        return nodeGate.promise;
+      });
+
+      p.root.clickOn(p.button);
+      await flush();
+      expect(calls).toEqual(["/ticket", "https://203.0.113.7:32100/mcp"]);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(pageListeners.pagehide).toHaveLength(1);
+
+      for (const listener of pageListeners.pagehide ?? []) listener();
+
+      expect(aborted(nodeSignal)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(healthPanels(p.root)).toHaveLength(0);
+      expect(p.button.textContent).toBe("查看健康");
+      expect(p.button.getAttribute("aria-expanded")).toBe("false");
+
+      nodeGate.resolve(nodeResponse(STATUS));
+      await flush();
+      expect(healthPanels(p.root)).toHaveLength(0);
+      expect(calls).toEqual(["/ticket", "https://203.0.113.7:32100/mcp"]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("无 IP 或控制端口的禁用按钮不发起签票、不建面板", async () => {
+    const p = page({
+      cards: [
+        {
+          env: "prod",
+          key: "prod:acct_ops",
+          nodes: [{ id: "srv_alpha", name: "alpha", disabled: true }],
+        },
+      ],
+    });
+    let calls = 0;
+    installOn(p, async () => {
+      calls += 1;
+      return response(TICKET);
+    });
+
+    p.root.clickOn(p.button);
+    await flush();
+
+    expect(calls).toBe(0);
+    expect(healthPanels(p.root)).toHaveLength(0);
+    expect(p.button.disabled).toBe(true);
+    expect(p.button.getAttribute("title")).toBe("没有 IP 或控制端口，连不上节点");
+    expect(p.button.textContent).toBe("查看健康");
+  });
+
+  it("请求链路：/ticket 带 env 与 server_id，节点请求带 Bearer 票；票不进 DOM 文本与属性", async () => {
+    const p = page();
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    installOn(p, async (url, init) => {
+      calls.push({ url, init });
+      if (url === "/ticket") return response(TICKET);
+      return nodeResponse(STATUS);
+    });
+
+    p.root.clickOn(p.button);
+    await flush();
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe("/ticket");
+    expect(calls[0].init.method).toBe("POST");
+    expect(calls[0].init.headers).toMatchObject({ "content-type": "application/json" });
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      env: "prod",
+      server_id: "srv_alpha",
+    });
+    expect(calls[1].url).toBe("https://203.0.113.7:32100/mcp");
+    expect(calls[1].init.method).toBe("POST");
+    expect((calls[1].init.headers as Record<string, string>).authorization).toBe("Bearer tkt_value");
+    expect(String(calls[1].init.body)).toContain("get_status");
+
+    expect(p.root.textContent).not.toContain("tkt_value");
+    const attributes = findAll(p.root, () => true)
+      .flatMap((el) => Object.values(el.attributes))
+      .join(" ");
+    expect(attributes).not.toContain("tkt_value");
+    expect(healthPanels(p.root)[0].textContent).toContain("节点健康 · alpha");
+  });
+
+  it("错误态用 role=alert，不留 loading 的 role=status", async () => {
+    const p = page();
+    installOn(p, async (url) =>
+      url === "/ticket"
+        ? response({ error: "未配置", code: "signing_key_missing" }, 503)
+        : nodeResponse(STATUS),
+    );
+
+    p.root.clickOn(p.button);
+    await flush();
+
+    const panel = healthPanels(p.root)[0];
+    const alerts = findAll(panel, (el) => el.getAttribute("role") === "alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].textContent).toContain("无法签票");
+    expect(alerts[0].textContent).toContain("signing_key_missing");
+    expect(findAll(panel, (el) => el.getAttribute("role") === "status")).toHaveLength(0);
+    expect(p.button.textContent).toBe("收起健康");
+  });
+});
+
+describe("账号总览工具条筛选", () => {
+  function filterPage(options: PageOptions = {}) {
+    return page({
+      cards: [
+        {
+          env: "prod",
+          key: "prod:acct_a",
+          attention: true,
+          nodes: [{ id: "srv_a", name: "A" }],
+        },
+        {
+          env: "prod",
+          key: "prod:acct_b",
+          attention: false,
+          nodes: [{ id: "srv_b", name: "B" }],
+        },
+        {
+          env: "dev",
+          key: "dev:acct_c",
+          attention: false,
+          nodes: [{ id: "srv_c", name: "C" }],
+        },
+      ],
+      ...options,
+    });
+  }
+
+  function visibleCards(cards: FakeEl[]): FakeEl[] {
+    return cards.filter((card) => card.getAttribute("hidden") === null);
+  }
+
+  function pressed(p: ReturnType<typeof page>): [string | null, string | null, string | null] {
+    return [
+      p.filterAll!.getAttribute("aria-pressed"),
+      p.filterProd!.getAttribute("aria-pressed"),
+      p.filterDev!.getAttribute("aria-pressed"),
+    ];
+  }
+
+  it("环境分段筛选：隐藏不匹配账号卡、更新 aria-pressed 与计数，不改顺序", async () => {
+    const p = filterPage();
+    installOn(p, async () => response(TICKET));
+
+    expect(visibleCards(p.cards)).toHaveLength(3);
+    expect(p.filterCount!.textContent).toBe("显示 3 / 3 个账号");
+    expect(p.filterEmpty!.getAttribute("hidden")).not.toBeNull();
+    expect(pressed(p)).toEqual(["true", "false", "false"]);
+
+    p.filterProd!.click();
+    expect(visibleCards(p.cards)).toEqual([p.cards[0], p.cards[1]]);
+    expect(p.filterCount!.textContent).toBe("显示 2 / 3 个账号");
+    expect(pressed(p)).toEqual(["false", "true", "false"]);
+
+    p.filterDev!.click();
+    expect(visibleCards(p.cards)).toEqual([p.cards[2]]);
+    expect(p.filterCount!.textContent).toBe("显示 1 / 3 个账号");
+    expect(pressed(p)).toEqual(["false", "false", "true"]);
+
+    p.filterAll!.click();
+    expect(visibleCards(p.cards)).toEqual(p.cards);
+    expect(p.filterCount!.textContent).toBe("显示 3 / 3 个账号");
+    expect(pressed(p)).toEqual(["true", "false", "false"]);
+    for (const card of p.cards) expect(card.getAttribute("hidden")).toBeNull();
+    // 顺序不变：DOM 里仍然是原来的三张卡。
+    expect(p.root.children).toEqual(p.cards);
+  });
+
+  it("仅看待处理可与环境组合；无匹配时显示空状态，清除筛选恢复全量", async () => {
+    const p = filterPage();
+    installOn(p, async () => response(TICKET));
+
+    p.attentionToggle!.checked = true;
+    p.attentionToggle!.dispatch("change");
+
+    expect(visibleCards(p.cards)).toEqual([p.cards[0]]);
+    expect(p.filterCount!.textContent).toBe("显示 1 / 3 个账号");
+    expect(p.filterEmpty!.getAttribute("hidden")).not.toBeNull();
+
+    // dev 账号没有待处理节点：组合后无匹配。
+    p.filterDev!.click();
+    expect(visibleCards(p.cards)).toHaveLength(0);
+    expect(p.filterCount!.textContent).toBe("显示 0 / 3 个账号");
+    expect(p.filterEmpty!.getAttribute("hidden")).toBeNull();
+    expect(p.filterEmpty!.textContent).toContain("当前筛选下没有账号。");
+    expect(p.filterClear!.tagName).toBe("BUTTON");
+    expect(p.filterClear!.textContent).toBe("清除筛选");
+
+    p.filterClear!.click();
+    expect(visibleCards(p.cards)).toEqual(p.cards);
+    expect(p.filterCount!.textContent).toBe("显示 3 / 3 个账号");
+    expect(p.attentionToggle!.checked).toBe(false);
+    expect(pressed(p)).toEqual(["true", "false", "false"]);
+    expect(p.filterEmpty!.getAttribute("hidden")).not.toBeNull();
+    // 清除筛选后空态按钮随容器隐藏，焦点回到「全部」。
+    expect(p.filterAll!.focusCount).toBe(1);
+  });
+
+  it("筛选把活动健康面板所在的账号卡隐藏时，关闭面板并取消进行中的请求", async () => {
+    const p = filterPage();
+    const ticketGate = deferred<Response>();
+    let ticketSignal: unknown;
+    const calls: string[] = [];
+    installOn(p, async (url, init) => {
+      calls.push(url);
+      if (url === "/ticket") {
+        ticketSignal = init.signal;
+        return ticketGate.promise;
+      }
+      return nodeResponse(STATUS);
+    });
+
+    const button = p.buttons.srv_a;
+    p.root.clickOn(button);
+    expect(healthPanels(p.root)).toHaveLength(1);
+
+    // 切到 prod：a 仍在显示，面板保留。
+    p.filterProd!.click();
+    expect(healthPanels(p.root)).toHaveLength(1);
+    expect(aborted(ticketSignal)).toBe(false);
+
+    // 切到 dev：a 的账号卡被隐藏，面板关闭并 abort。
+    p.filterDev!.click();
+    expect(healthPanels(p.root)).toHaveLength(0);
+    expect(button.textContent).toBe("查看健康");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.getAttribute("aria-controls")).toBeNull();
+    expect(aborted(ticketSignal)).toBe(true);
+
+    ticketGate.resolve(response(TICKET));
+    await flush();
+    expect(calls).toEqual(["/ticket"]);
+    expect(healthPanels(p.root)).toHaveLength(0);
+  });
+
+  it("筛选不改顶部问题横幅与云上对账 DOM，之后云上核对仍可用", async () => {
+    const p = filterPage({ banner: true });
+    const calls: string[] = [];
+    installOn(p, async (url) => {
+      calls.push(url);
+      if (url === "/cloud/count") return response({ total: 3 });
+      return response(TICKET);
+    });
+    const bannerText = p.banner!.textContent;
+    const libTotal = p.cloudLib!.getAttribute("data-total");
+    const libText = p.cloudLib!.textContent;
+
+    p.attentionToggle!.checked = true;
+    p.attentionToggle!.dispatch("change");
+    p.filterProd!.click();
+
+    expect(p.banner!.textContent).toBe(bannerText);
+    expect(p.cloudLib!.getAttribute("data-total")).toBe(libTotal);
+    expect(p.cloudLib!.textContent).toBe(libText);
+    expect(p.cloudStatus!.textContent).toBe("");
+    expect(p.cloudList!.getAttribute("hidden")).not.toBeNull();
+
+    p.cloudCheck!.click();
+    await flush();
+    expect(calls).toEqual(["/cloud/count"]);
+    expect(p.cloudStatus!.textContent).toBe("云上 3 台 · 库内 3 台");
+    expect(p.banner!.textContent).toBe(bannerText);
   });
 });

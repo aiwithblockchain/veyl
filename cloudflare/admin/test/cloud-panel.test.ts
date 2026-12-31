@@ -3,6 +3,13 @@ import { describe, expect, it } from "vitest";
 import type { ClientDocument, FetchLike } from "../src/client";
 import { renderPage } from "../src/render";
 
+interface FakeEvent {
+  target: FakeEl;
+  key?: string;
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
+}
+
 // 只实现客户端真正用到的那几个成员；云上对账的三条状态都靠它断言。
 class FakeEl {
   tagName: string;
@@ -11,18 +18,22 @@ class FakeEl {
   parentNode: FakeEl | null = null;
   className = "";
   disabled = false;
+  checked = false;
   type = "";
   colSpan = 1;
   title = "";
+  focusCount = 0;
   private text = "";
-  private listeners: Array<() => void> = [];
+  private listeners: Record<string, Array<(event: FakeEvent) => void>> = {};
 
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
   }
 
   get textContent(): string {
-    if (this.children.length) return this.children.map((child) => child.textContent).join("");
+    if (this.children.length) {
+      return this.text + this.children.map((child) => child.textContent).join("");
+    }
     return this.text;
   }
 
@@ -49,8 +60,9 @@ class FakeEl {
     delete this.attributes[name];
   }
 
-  addEventListener(_type: string, listener: () => void): void {
-    this.listeners.push(listener);
+  addEventListener(type: string, listener: (event: FakeEvent) => void): void {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(listener);
   }
 
   remove(): void {
@@ -68,8 +80,16 @@ class FakeEl {
     node.parentNode = parent;
   }
 
+  focus(): void {
+    this.focusCount += 1;
+  }
+
+  dispatch(type: string, target: FakeEl = this, extra: Partial<FakeEvent> = {}): void {
+    for (const listener of this.listeners[type] ?? []) listener({ target, ...extra });
+  }
+
   click(): void {
-    for (const listener of this.listeners) listener();
+    this.dispatch("click", this);
   }
 }
 
@@ -82,10 +102,20 @@ function page() {
     return element;
   };
 
-  const table = make("table", "servers");
+  const accounts = make("section", "accounts");
+  const card = new FakeEl("article");
+  card.className = "account-card";
+  card.setAttribute("data-env", "prod");
+  card.setAttribute("data-account-key", "prod:acct_ops");
+  card.setAttribute("data-attention", "0");
+  accounts.appendChild(card);
+  const table = new FakeEl("table");
+  table.className = "node-table";
+  card.appendChild(table);
   const tbody = new FakeEl("tbody");
   table.appendChild(tbody);
   const row = new FakeEl("tr");
+  row.className = "node-row";
   tbody.appendChild(row);
   const cell = new FakeEl("td");
   row.appendChild(cell);
@@ -94,7 +124,27 @@ function page() {
   health.setAttribute("data-env", "prod");
   health.setAttribute("data-server", "srv_alpha");
   health.setAttribute("data-url", "https://203.0.113.7:32100/mcp");
+  health.setAttribute("data-name", "alpha");
   cell.appendChild(health);
+
+  const filterAll = make("button", "filter-all");
+  filterAll.setAttribute("data-filter-env", "all");
+  filterAll.setAttribute("aria-pressed", "true");
+  const filterProd = make("button", "filter-prod");
+  filterProd.setAttribute("data-filter-env", "prod");
+  filterProd.setAttribute("aria-pressed", "false");
+  const filterDev = make("button", "filter-dev");
+  filterDev.setAttribute("data-filter-env", "dev");
+  filterDev.setAttribute("aria-pressed", "false");
+  const attentionToggle = make("input", "filter-attention");
+  attentionToggle.checked = false;
+  const filterCount = make("span", "filter-count");
+  filterCount.textContent = "显示 1 / 1 个账号";
+  const filterEmpty = make("p", "filter-empty");
+  filterEmpty.setAttribute("hidden", "");
+  const filterClear = make("button", "filter-clear");
+  filterClear.textContent = "清除筛选";
+  filterEmpty.appendChild(filterClear);
 
   const lib = make("span", "cloud-lib");
   lib.setAttribute("data-total", "3");
@@ -111,7 +161,22 @@ function page() {
     createElement: (tag: string) => new FakeEl(tag),
   } as unknown as ClientDocument;
 
-  return { doc, table, lib, status, check, diff, list };
+  return {
+    doc,
+    accounts,
+    card,
+    table,
+    lib,
+    status,
+    check,
+    diff,
+    list,
+    filterProd,
+    filterDev,
+    attentionToggle,
+    filterCount,
+    filterEmpty,
+  };
 }
 
 function clientScript(): string {
@@ -124,18 +189,26 @@ function clientScript(): string {
         state: "active",
         agent_version: "0.1.9",
         ip: "203.0.113.7",
+        ipv6: null,
+        node_port: 8443,
         control_port: 32100,
         cert_not_after: null,
         last_seen_at: null,
         provider_gone_at: null,
         failure_code: null,
         failure_stage: null,
+        plan: "s-1vcpu-1gb",
+        region: "sgp1",
         account_id: "acct_ops",
         account_email: "ops@veyl.example",
         account_kind: "email",
+        account_status: "active",
+        account_balance_cents: 0,
+        account_merged_into: null,
         env: "prod",
       },
     ],
+    idleAccounts: [],
     now: Date.now(),
     nonce: "test-nonce",
     notes: [],
@@ -261,5 +334,26 @@ describe("云上对账", () => {
     expect(dom.status.textContent).toBe("未配置 DO 只读密钥");
     expect(dom.check.disabled).toBe(true);
     expect(dom.diff.getAttribute("hidden")).not.toBeNull();
+  });
+
+  it("工具条筛选只隐藏账号卡，不改变库内台数与云上核对", async () => {
+    const dom = install(async (url) =>
+      url === "/cloud/count" ? response({ total: 3 }) : response({ orphans: [] }),
+    );
+
+    dom.filterProd.click();
+    expect(dom.card.getAttribute("hidden")).toBeNull();
+    dom.attentionToggle.checked = true;
+    dom.attentionToggle.dispatch("change");
+    expect(dom.card.getAttribute("hidden")).not.toBeNull();
+    expect(dom.filterCount.textContent).toBe("显示 0 / 1 个账号");
+    expect(dom.filterEmpty.getAttribute("hidden")).toBeNull();
+
+    // 顶部库内台数与云上接口都不受筛选影响。
+    expect(dom.lib.getAttribute("data-total")).toBe("3");
+    expect(dom.lib.textContent).toBe("库内 prod 2 · dev 1");
+    dom.check.click();
+    await flush();
+    expect(dom.status.textContent).toBe("云上 3 台 · 库内 3 台");
   });
 });

@@ -13,7 +13,9 @@ export interface ClientElement {
   className: string;
   textContent: string;
   parentNode: ClientElement | null;
+  children: ArrayLike<ClientElement>;
   disabled: boolean;
+  checked: boolean;
   type: string;
   colSpan: number;
   title: string;
@@ -22,12 +24,16 @@ export interface ClientElement {
   getAttribute(name: string): string | null;
   removeAttribute(name: string): void;
   addEventListener(type: string, listener: (event: ClientEvent) => void): void;
+  focus(): void;
   after(node: ClientElement): void;
   remove(): void;
 }
 
 export interface ClientEvent {
   target: ClientElement | null;
+  key?: string;
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
 }
 
 export interface ClientDocument {
@@ -36,16 +42,29 @@ export interface ClientDocument {
 }
 
 export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
-  const table = doc.getElementById("servers");
-  if (!table) return;
+  const root = doc.getElementById("accounts");
+  if (!root) return;
 
   const TIMEOUT_MS = 7000;
   const BODY =
     '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status","arguments":{}}}';
 
   type El = ClientElement & {
-    _veylPanel?: El;
+    _copyTimer?: ReturnType<typeof setTimeout>;
   };
+
+  interface PanelState {
+    seq: number;
+    trigger: El;
+    panel: El;
+    row: El;
+    body: El;
+    timer: ReturnType<typeof setTimeout> | null;
+    abort: AbortController | null;
+  }
+
+  let active: PanelState | null = null;
+  let requestSeq = 0;
 
   function make(tag: string, cls?: string): El {
     const node = doc.createElement(tag) as El;
@@ -57,10 +76,10 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     return value < 10 ? `0${value}` : String(value);
   }
 
-  /** 从 target 往上找第一个满足条件的祖先（含自身），到 table 为止。 */
+  /** 从 target 往上找第一个满足条件的祖先（含自身），到账号列表根节点为止。 */
   function walk(node: ClientEvent["target"], hit: (el: El) => boolean): El | null {
     let current = (node as El | null) ?? null;
-    while (current && current !== (table as El)) {
+    while (current && current !== (root as El)) {
       if (typeof current.getAttribute === "function" && hit(current)) return current;
       current = (current.parentNode as El | null) ?? null;
     }
@@ -165,14 +184,15 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
 
   function fail(box: El, title: string, detail: string): void {
     box.textContent = "";
-    const head = make("div", "panel-head");
-    const heading = make("h2");
+    const wrap = make("div", "panel-error");
+    wrap.setAttribute("role", "alert");
+    const heading = make("h4");
     heading.textContent = title;
-    head.appendChild(heading);
-    box.appendChild(head);
+    wrap.appendChild(heading);
     const line = make("p", "err");
     line.textContent = detail;
-    box.appendChild(line);
+    wrap.appendChild(line);
+    box.appendChild(wrap);
   }
 
   /**
@@ -181,20 +201,21 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
    */
   function failCauses(box: El, status: string): void {
     box.textContent = "";
-    const head = make("div", "panel-head");
-    const heading = make("h2");
+    const wrap = make("div", "panel-error");
+    wrap.setAttribute("role", "alert");
+    const heading = make("h4");
     heading.textContent = "连不上节点";
-    head.appendChild(heading);
-    box.appendChild(head);
+    wrap.appendChild(heading);
 
     const line = make("p", "err");
     line.textContent = status;
-    box.appendChild(line);
+    wrap.appendChild(line);
 
     const lead = make("p", "note");
     lead.textContent =
       "常见原因是浏览器还不信任这台节点的根证书，或节点版本低于 0.1.9（没有跨域）。也可能是节点暂时不可达，可以稍后重试。";
-    box.appendChild(lead);
+    wrap.appendChild(lead);
+    box.appendChild(wrap);
   }
 
   interface StatusPayload {
@@ -216,12 +237,6 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
 
   function renderStatus(box: El, payload: StatusPayload): void {
     box.textContent = "";
-    const head = make("div", "panel-head");
-    const heading = make("h2");
-    heading.textContent = "节点健康";
-    head.appendChild(heading);
-    box.appendChild(head);
-
     const unixNow = typeof payload.now === "number" ? payload.now : Math.floor(Date.now() / 1000);
     const grid = make("div", "kv");
 
@@ -468,128 +483,263 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     return fetchImpl(url, init);
   }
 
-  function load(owner: El, button: El, env: string, id: string, target: string): void {
-    if (owner._veylPanel) {
-      owner._veylPanel.remove();
-      owner._veylPanel = undefined;
+  function isCurrent(state: PanelState): boolean {
+    return active === state && state.seq === requestSeq;
+  }
+
+  function clearTimer(state: PanelState): void {
+    if (state.timer !== null) {
+      clearTimeout(state.timer);
+      state.timer = null;
     }
-    const row = make("tr");
+  }
+
+  function isInside(node: ClientEvent["target"], container: El): boolean {
+    let current = (node as El | null) ?? null;
+    while (current) {
+      if (current === container) return true;
+      current = (current.parentNode as El | null) ?? null;
+    }
+    return false;
+  }
+
+  function closeActive(restoreFocus: boolean): void {
+    const state = active;
+    if (!state) return;
+    active = null;
+    requestSeq += 1;
+    clearTimer(state);
+    if (state.abort) {
+      try {
+        state.abort.abort();
+      } catch {
+        // 不支持或已中止：忽略，迟到响应仍按 seq 丢弃。
+      }
+      state.abort = null;
+    }
+    state.row.remove();
+
+    const trigger = state.trigger;
+    const name = trigger.getAttribute("data-name") ?? "";
+    trigger.textContent = "查看健康";
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.removeAttribute("aria-controls");
+    trigger.setAttribute("aria-label", name ? `查看 ${name} 的健康` : "查看健康");
+    if (restoreFocus && typeof trigger.focus === "function") trigger.focus();
+  }
+
+  function showLoading(state: PanelState, text: string): void {
+    state.body.textContent = "";
+    const status = make("div", "note panel-status");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    status.setAttribute("aria-busy", "true");
+    status.textContent = text;
+    state.body.appendChild(status);
+  }
+
+  function load(trigger: El, owner: El, env: string, id: string, target: string): void {
+    closeActive(false);
+    const seq = ++requestSeq;
+    const name = trigger.getAttribute("data-name") ?? "";
+    const panelId = `health-panel-${env}-${id}`;
+    const titleId = `health-title-${env}-${id}`;
+
+    const row = make("tr", "health-row");
     const cell = make("td");
-    cell.colSpan = 9;
+    cell.colSpan = 8;
     row.appendChild(cell);
     owner.after(row);
-    owner._veylPanel = row;
 
-    const box = make("div", "ticket");
-    cell.appendChild(box);
-    box.textContent = "连接中…";
-    button.disabled = true;
+    const panel = make("section", "health-panel");
+    panel.setAttribute("id", panelId);
+    panel.setAttribute("role", "region");
+    panel.setAttribute("aria-labelledby", titleId);
+    cell.appendChild(panel);
 
-    const ticket = post("/ticket", {
+    const head = make("div", "panel-head");
+    const heading = make("h3");
+    heading.setAttribute("id", titleId);
+    heading.textContent = name ? `节点健康 · ${name}` : "节点健康";
+    head.appendChild(heading);
+    const closeButton = make("button", "btn btn-text");
+    closeButton.setAttribute("type", "button");
+    closeButton.setAttribute("data-health-close", "");
+    closeButton.setAttribute("aria-label", name ? `收起 ${name} 的健康信息` : "收起健康信息");
+    closeButton.textContent = "收起";
+    head.appendChild(closeButton);
+    panel.appendChild(head);
+    const body = make("div", "panel-body");
+    panel.appendChild(body);
+
+    trigger.textContent = "收起健康";
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.setAttribute("aria-controls", panelId);
+    trigger.setAttribute("aria-label", name ? `收起 ${name} 的健康` : "收起健康");
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const state: PanelState = {
+      seq,
+      trigger,
+      panel,
+      row,
+      body,
+      timer: null,
+      abort: controller,
+    };
+    active = state;
+    showLoading(state, "正在签只读票…");
+
+    const ticketInit: RequestInit = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ env, server_id: id }),
-    })
+    };
+    if (controller) ticketInit.signal = controller.signal;
+
+    const ticket = post("/ticket", ticketInit)
       .then((response) =>
         response
           .json()
           .then(
-            (body: unknown) => ({ status: response.status, ok: response.ok, body }),
+            (payload: unknown) => ({ status: response.status, ok: response.ok, body: payload }),
             () => ({ status: response.status, ok: response.ok, body: null }),
           ),
       )
       .catch(() => null);
 
-    ticket
-      .then((issued) => {
-        if (!issued) {
-          fail(box, "无法签票", "签票请求没有完成，稍后重试。");
-          return;
-        }
-        if (!issued.ok) {
-          const code =
-            issued.body && typeof (issued.body as { code?: unknown }).code === "string"
-              ? (issued.body as { code: string }).code
-              : `HTTP ${issued.status}`;
-          fail(box, "无法签票", `签票接口返回 ${code}。`);
-          return;
-        }
-        const jwt = (issued.body as { jwt?: unknown } | null)?.jwt;
-        if (typeof jwt !== "string" || !jwt) {
-          fail(box, "无法签票", "签票接口没有返回票。");
-          return;
-        }
+    ticket.then((issued) => {
+      if (!isCurrent(state)) return;
+      if (!issued) {
+        fail(body, "无法签票", "签票请求没有完成，稍后重试。");
+        return;
+      }
+      if (!issued.ok) {
+        const code =
+          issued.body && typeof (issued.body as { code?: unknown }).code === "string"
+            ? (issued.body as { code: string }).code
+            : `HTTP ${issued.status}`;
+        fail(body, "无法签票", `签票接口返回 ${code}。`);
+        return;
+      }
+      const jwt = (issued.body as { jwt?: unknown } | null)?.jwt;
+      if (typeof jwt !== "string" || !jwt) {
+        fail(body, "无法签票", "签票接口没有返回票。");
+        return;
+      }
 
-        const controller = typeof AbortController === "function" ? new AbortController() : null;
-        let timedOut = false;
-        const timer = setTimeout(() => {
-          timedOut = true;
-          if (controller) controller.abort();
-        }, TIMEOUT_MS);
+      showLoading(state, "正在读取节点健康…");
+      let timedOut = false;
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        if (!isCurrent(state)) return;
+        timedOut = true;
+        if (controller) controller.abort();
+      }, TIMEOUT_MS);
 
-        const init: RequestInit = {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json, text/event-stream",
-            authorization: `Bearer ${jwt}`,
-          },
-          body: BODY,
-        };
-        if (controller) init.signal = controller.signal;
+      const init: RequestInit = {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${jwt}`,
+        },
+        body: BODY,
+      };
+      if (controller) init.signal = controller.signal;
 
-        return post(target, init)
-          .then(
-            (response) => {
-              clearTimeout(timer);
-              return response.text().then((body) => ({ status: response.status, body }));
-            },
-            () => {
-              clearTimeout(timer);
-              return null;
-            },
-          )
-          .then((reply) => {
-            if (!reply) {
-              failCauses(
-                box,
-                timedOut
-                  ? `请求在 ${TIMEOUT_MS / 1000} 秒内没有完成。`
-                  : "浏览器没有拿到响应（连接被拒绝或证书不被信任）。",
+      return post(target, init)
+        .then(
+          (response) => {
+            clearTimer(state);
+            return response
+              .text()
+              .then(
+                (text) => ({ status: response.status, body: text }),
+                () => null,
               );
-              return;
-            }
-            if (reply.status === 401) {
-              fail(box, "票被拒绝", "节点不认这张票：多半是它还没有拿到运维公钥，或票已过期。");
-              return;
-            }
-            if (reply.status !== 200) {
-              fail(box, "节点返回异常", `节点返回 HTTP ${reply.status}，稍后重试。`);
-              return;
-            }
-            let payload: StatusPayload;
-            try {
-              payload = parseStatus(reply.body);
-            } catch {
-              fail(box, "返回格式异常", "节点回了 200，但内容不是 get_status 的结构。");
-              return;
-            }
-            renderStatus(box, payload);
-          });
-      })
-      .then(
-        () => {
-          button.disabled = false;
-        },
-        () => {
-          button.disabled = false;
-        },
-      );
+          },
+          () => {
+            clearTimer(state);
+            return null;
+          },
+        )
+        .then((reply) => {
+          if (!isCurrent(state)) return;
+          if (!reply) {
+            failCauses(
+              body,
+              timedOut
+                ? `请求在 ${TIMEOUT_MS / 1000} 秒内没有完成。`
+                : "浏览器没有拿到响应（连接被拒绝或证书不被信任）。",
+            );
+            return;
+          }
+          if (reply.status === 401) {
+            fail(body, "票被拒绝", "节点不认这张票：多半是它还没有拿到运维公钥，或票已过期。");
+            return;
+          }
+          if (reply.status !== 200) {
+            fail(body, "节点返回异常", `节点返回 HTTP ${reply.status}，稍后重试。`);
+            return;
+          }
+          let payload: StatusPayload;
+          try {
+            payload = parseStatus(reply.body);
+          } catch {
+            fail(body, "返回格式异常", "节点回了 200，但内容不是 get_status 的结构。");
+            return;
+          }
+          renderStatus(body, payload);
+        });
+    });
   }
 
-  table.addEventListener("click", (event) => {
+  function copyText(button: El): void {
+    const text = button.getAttribute("data-copy") ?? "";
+    if (!text) return;
+    const nav = (
+      globalThis as unknown as {
+        navigator?: { clipboard?: { writeText?: (value: string) => Promise<void> } };
+      }
+    ).navigator;
+    const finish = (ok: boolean): void => {
+      button.textContent = ok ? "已复制" : "复制失败";
+      if (button._copyTimer !== undefined) clearTimeout(button._copyTimer);
+      button._copyTimer = setTimeout(() => {
+        button.textContent = "复制";
+        button._copyTimer = undefined;
+      }, 1500);
+    };
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+      nav.clipboard.writeText(text).then(
+        () => finish(true),
+        () => finish(false),
+      );
+      return;
+    }
+    finish(false);
+  }
+
+  root.addEventListener("click", (event) => {
+    const copyButton = walk(event.target, (el) => el.getAttribute("data-copy") !== null);
+    if (copyButton) {
+      copyText(copyButton);
+      return;
+    }
+
+    const closeButton = walk(event.target, (el) => el.getAttribute("data-health-close") !== null);
+    if (closeButton) {
+      if (active && isInside(closeButton, active.panel)) closeActive(true);
+      return;
+    }
+
     const button = walk(event.target, (el) => el.getAttribute("data-health") !== null);
     if (!button || button.disabled) return;
+    if (active && active.trigger === button) {
+      closeActive(false);
+      return;
+    }
     const owner = walk(button, (el) => el.tagName === "TR");
     if (!owner) return;
 
@@ -597,8 +747,123 @@ export function consoleClient(doc: ClientDocument, fetchImpl: FetchLike): void {
     const id = button.getAttribute("data-server") ?? "";
     const target = button.getAttribute("data-url") ?? "";
     if (!env || !id || !target) return;
-    load(owner, button, env, id, target);
+    load(button, owner, env, id, target);
   });
+
+  root.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !active) return;
+    const target = event.target;
+    if (!target) return;
+    if (target !== active.trigger && !isInside(target, active.panel)) return;
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    if (typeof event.stopPropagation === "function") event.stopPropagation();
+    closeActive(true);
+  });
+
+  // ---- 账号总览筛选：只在浏览器里隐藏/显示账号卡，不改顺序、不改顶部全局统计 ----
+  const filterButtons: El[] = [];
+  for (const id of ["filter-all", "filter-prod", "filter-dev"]) {
+    const button = doc.getElementById(id) as El | null;
+    if (button) filterButtons.push(button);
+  }
+  const attentionToggle = doc.getElementById("filter-attention") as El | null;
+  const filterCount = doc.getElementById("filter-count") as El | null;
+  const filterEmpty = doc.getElementById("filter-empty") as El | null;
+  const filterClear = doc.getElementById("filter-clear") as El | null;
+  let filterEnv = "all";
+  let filterAttention = false;
+
+  function cardElements(): El[] {
+    const out: El[] = [];
+    const children = (root as El).children;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i] as El;
+      if (
+        child &&
+        child.tagName === "ARTICLE" &&
+        child.getAttribute("data-account-key") !== null
+      ) {
+        out.push(child);
+      }
+    }
+    return out;
+  }
+
+  function syncFilterButtons(): void {
+    for (const button of filterButtons) {
+      const value = button.getAttribute("data-filter-env") ?? "all";
+      button.setAttribute("aria-pressed", value === filterEnv ? "true" : "false");
+    }
+  }
+
+  function applyFilters(): void {
+    const cards = cardElements();
+    let visible = 0;
+    for (const card of cards) {
+      const env = card.getAttribute("data-env") ?? "";
+      const attention = card.getAttribute("data-attention") === "1";
+      const match =
+        (filterEnv === "all" || env === filterEnv) && (!filterAttention || attention);
+      if (match) {
+        card.removeAttribute("hidden");
+        visible += 1;
+      } else {
+        card.setAttribute("hidden", "");
+      }
+    }
+
+    if (active) {
+      const card = walk(active.trigger, (el) => el.tagName === "ARTICLE");
+      if (card && card.getAttribute("hidden") !== null) closeActive(false);
+    }
+
+    if (filterCount) filterCount.textContent = `显示 ${visible} / ${cards.length} 个账号`;
+    if (filterEmpty) {
+      if (cards.length > 0 && visible === 0) filterEmpty.removeAttribute("hidden");
+      else filterEmpty.setAttribute("hidden", "");
+    }
+  }
+
+  for (const button of filterButtons) {
+    button.addEventListener("click", () => {
+      const value = button.getAttribute("data-filter-env") ?? "all";
+      filterEnv = value === "prod" || value === "dev" ? value : "all";
+      syncFilterButtons();
+      applyFilters();
+    });
+  }
+  if (attentionToggle) {
+    attentionToggle.addEventListener("change", () => {
+      filterAttention = attentionToggle.checked === true;
+      applyFilters();
+    });
+  }
+  if (filterClear) {
+    filterClear.addEventListener("click", () => {
+      filterEnv = "all";
+      filterAttention = false;
+      if (attentionToggle) attentionToggle.checked = false;
+      syncFilterButtons();
+      applyFilters();
+      const allButton = doc.getElementById("filter-all") as El | null;
+      if (allButton && typeof allButton.focus === "function") allButton.focus();
+      else if (attentionToggle && typeof attentionToggle.focus === "function") {
+        attentionToggle.focus();
+      }
+    });
+  }
+  if (filterButtons.length > 0 || attentionToggle || filterCount || filterEmpty) {
+    applyFilters();
+  }
+
+  const win = globalThis as unknown as {
+    addEventListener?: (type: string, listener: () => void) => void;
+  };
+  if (win && typeof win.addEventListener === "function") {
+    win.addEventListener("pagehide", () => {
+      closeActive(false);
+    });
+  }
 
   // ---- 云上对账：库内台数常驻，核对按钮点了才调 DO ----
   const cloudCheck = doc.getElementById("cloud-check");

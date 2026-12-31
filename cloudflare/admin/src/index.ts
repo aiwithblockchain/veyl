@@ -9,6 +9,8 @@ import type { D1Database } from "@cloudflare/workers-types";
 import {
   renderPage,
   type EnvName,
+  type IdleAccount,
+  type LabelledIdleAccount,
   type LabelledServer,
   type ServerRow,
 } from "./render";
@@ -35,11 +37,14 @@ const CLOCK_SKEW_MS = 30_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** 只取体检表需要的列；少了任何一列渲染就少一格。账号列来自同库 accounts 的 LEFT JOIN。 */
+/** 只取账号总览需要的列；少了任何一列渲染就少一格。账号列来自同库 accounts 的 LEFT JOIN。 */
 const SERVER_COLUMNS =
-  "s.id, s.name, s.state, s.agent_version, s.ip, s.control_port, s.cert_not_after, s.last_seen_at, " +
-  "s.provider_gone_at, s.failure_code, s.failure_stage, " +
-  "s.account_id AS account_id, a.email AS account_email, a.kind AS account_kind";
+  "s.id, s.name, s.state, s.agent_version, s.ip, s.ipv6, s.node_port, s.control_port, " +
+  "s.cert_not_after, s.last_seen_at, s.provider_gone_at, s.failure_code, s.failure_stage, " +
+  "s.plan, s.region, " +
+  "s.account_id AS account_id, a.email AS account_email, a.kind AS account_kind, " +
+  "a.status AS account_status, a.balance_cents AS account_balance_cents, " +
+  "a.merged_into AS account_merged_into";
 
 interface AccessClaims {
   aud?: unknown;
@@ -212,8 +217,9 @@ function nonce(): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-interface LoadedServers {
+interface LoadedData {
   rows: LabelledServer[];
+  idleAccounts: LabelledIdleAccount[];
   notes: string[];
 }
 
@@ -240,6 +246,28 @@ async function loadServers(
   }
 }
 
+async function loadIdleAccounts(
+  db: D1Database | undefined,
+  envName: EnvName,
+  notes: string[],
+): Promise<LabelledIdleAccount[]> {
+  if (!db) return [];
+  try {
+    const result = await db
+      .prepare(
+        "SELECT a.id, a.kind, a.email, a.status, a.merged_into, a.balance_cents FROM accounts a " +
+          "WHERE a.status = 'active' AND a.merged_into IS NULL " +
+          "AND NOT EXISTS (SELECT 1 FROM servers s WHERE s.account_id = a.id AND s.destroyed_at IS NULL)",
+      )
+      .all<IdleAccount>();
+    const rows = Array.isArray(result.results) ? result.results : [];
+    return rows.map((row) => ({ ...row, env: envName }));
+  } catch (error) {
+    notes.push(`${envName} 读无节点账号失败：${errorText(error)}`);
+    return [];
+  }
+}
+
 function errorText(error: unknown): string {
   // 只取 message，不要把整个 D1 异常对象带进页面。
   return error instanceof Error ? error.message : String(error);
@@ -250,13 +278,19 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
-async function loadAll(env: Env): Promise<LoadedServers> {
+async function loadAll(env: Env): Promise<LoadedData> {
   const notes: string[] = [];
-  const [prod, dev] = await Promise.all([
+  const [prod, dev, prodIdle, devIdle] = await Promise.all([
     loadServers(env.DB_PROD, "prod", notes),
     loadServers(env.DB_DEV, "dev", notes),
+    loadIdleAccounts(env.DB_PROD, "prod", notes),
+    loadIdleAccounts(env.DB_DEV, "dev", notes),
   ]);
-  return { rows: [...prod, ...dev], notes };
+  return {
+    rows: [...prod, ...dev],
+    idleAccounts: [...prodIdle, ...devIdle],
+    notes,
+  };
 }
 
 interface TicketRow {
@@ -420,11 +454,12 @@ export default {
     const method = request.method.toUpperCase();
 
     if (pathname === "/" && method === "GET") {
-      const { rows, notes } = await loadAll(env);
+      const { rows, idleAccounts, notes } = await loadAll(env);
       const pageNonce = nonce();
       const html = renderPage({
         email,
         servers: rows,
+        idleAccounts,
         now: Date.now(),
         nonce: pageNonce,
         notes,

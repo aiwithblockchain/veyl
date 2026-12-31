@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { D1Database } from "@cloudflare/workers-types";
 
 import type { Env } from "../src/index";
-import type { ServerRow } from "../src/render";
+import {
+  formatBalance,
+  formatNodeAddress,
+  formatPlan,
+  formatRegion,
+  type ServerRow,
+} from "../src/render";
 
 const TEAM_DOMAIN = "https://veyl-test.cloudflareaccess.com";
 const CERTS_URL = `${TEAM_DOMAIN}/cdn-cgi/access/certs`;
@@ -67,10 +73,19 @@ interface AuditRow {
   detail: Record<string, unknown>;
 }
 
-/** 只实现这个 worker 会发的那三条语句；遇到别的语句直接抛，避免测试悄悄走错分支。 */
+interface FakeAccount {
+  id: string;
+  email: string | null;
+  kind: string;
+  status?: string;
+  merged_into?: string | null;
+  balance_cents?: number | null;
+}
+
+/** 只实现这个 worker 会发的那几条语句；遇到别的语句直接抛，避免测试悄悄走错分支。 */
 class FakeDb {
   servers: Array<ServerRow & { account_id: string | null; destroyed_at: number | null }> = [];
-  accounts: Array<{ id: string; email: string | null; kind: string }> = [];
+  accounts: FakeAccount[] = [];
   audit: AuditRow[] = [];
 
   prepare(sql: string) {
@@ -96,8 +111,42 @@ class FakeDb {
                   ...row,
                   account_email: account ? account.email : null,
                   account_kind: account ? account.kind : null,
+                  account_status: account ? (account.status ?? "active") : null,
+                  account_balance_cents: account
+                    ? account.balance_cents === undefined
+                      ? 0
+                      : account.balance_cents
+                    : null,
+                  account_merged_into: account ? (account.merged_into ?? null) : null,
                 };
               }),
+          };
+        }
+        if (
+          norm.startsWith(
+            "select a.id, a.kind, a.email, a.status, a.merged_into, a.balance_cents from accounts a",
+          ) &&
+          norm.includes("not exists")
+        ) {
+          return {
+            results: db.accounts
+              .filter((account) => (account.status ?? "active") === "active")
+              .filter((account) => !account.merged_into)
+              .filter(
+                (account) =>
+                  !db.servers.some(
+                    (row) => row.account_id === account.id && row.destroyed_at === null,
+                  ),
+              )
+              .map((account) => ({
+                id: account.id,
+                kind: account.kind,
+                email: account.email,
+                status: account.status ?? "active",
+                merged_into: account.merged_into ?? null,
+                balance_cents:
+                  account.balance_cents === undefined ? 0 : account.balance_cents,
+              })),
           };
         }
         throw new Error(`unexpected all(): ${norm}`);
@@ -148,15 +197,22 @@ function server(overrides: Partial<ServerRow> = {}): ServerRow {
     state: "active",
     agent_version: "0.1.7",
     ip: "203.0.113.7",
+    ipv6: null,
+    node_port: 8443,
     control_port: 32100,
     cert_not_after: Math.floor((Date.now() + 100 * DAY) / 1000),
     last_seen_at: Date.now() - HOUR,
     provider_gone_at: null,
     failure_code: null,
     failure_stage: null,
+    plan: "s-1vcpu-512mb-10gb",
+    region: "sgp1",
     account_id: "acct_1",
     account_email: null,
     account_kind: null,
+    account_status: "active",
+    account_balance_cents: 0,
+    account_merged_into: null,
     ...overrides,
   };
 }
@@ -366,7 +422,7 @@ describe("第一屏", () => {
     expect(body).toContain("无版本 1");
     expect(body).not.toContain("失联 1");
     // 样式表里本来就有 .warntext，这里断言的是没有任何单元格用上它。
-    expect(body).not.toMatch(/class="[^"]*warntext/);
+    expect(body).not.toMatch(/<td[^>]*class="[^"]*warntext/);
 
     // 有问题的 active 行排在建机中的行前面，即使名字排序相反。
     expect(body.indexOf("B-live")).toBeLessThan(body.indexOf("A-building"));
@@ -427,14 +483,14 @@ describe("第一屏", () => {
     expect(body).toContain("失联 1");
     expect(body).toContain("无版本 1");
     // 失败行是唯一整行变色的地方。
-    expect(body).toContain('class="is-failed"');
+    expect(body).toContain('class="node-row is-failed"');
   });
 });
 
-describe("服务器表按账号分组", () => {
-  it("同一账号多台聚合成一组，组内沿用排序，组头显示邮箱/账号 ID/台数", async () => {
+describe("账号总览：账号卡按账号分组", () => {
+  it("同一账号多台聚合成一张账号卡，显示邮箱/账号 ID/节点数/余额", async () => {
     const db = new FakeDb();
-    db.accounts.push({ id: "acct_1", email: "buyer@example.com", kind: "email" });
+    db.accounts.push({ id: "acct_1", email: "buyer@example.com", kind: "email", balance_cents: 300 });
     db.servers.push(
       { ...server({ id: "srv_b", name: "B-two" }), destroyed_at: null },
       { ...server({ id: "srv_a", name: "A-one" }), destroyed_at: null },
@@ -443,14 +499,17 @@ describe("服务器表按账号分组", () => {
     const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
     const body = await res.text();
 
-    expect(body.match(/class="group-row"/g)).toHaveLength(1);
-    expect(body).toContain('<span class="group-title">buyer@example.com</span>');
-    expect(body).toContain('<span class="mono id">acct_1</span>');
-    expect(body).toContain('<span class="group-count num">2 台</span>');
+    expect(body.match(/class="account-card"/g)).toHaveLength(1);
+    expect(body).toContain('<h2 id="account-title-0">buyer@example.com</h2>');
+    expect(body).toContain('<code class="mono id">acct_1</code>');
+    expect(body).toContain('data-copy="acct_1"');
+    expect(body).toContain('<span class="chip chip-ok">active</span>');
+    expect(body).toContain("2 台节点");
+    expect(body).toContain("$3.00");
     expect(body.indexOf("A-one")).toBeLessThan(body.indexOf("B-two"));
   });
 
-  it("不同账号分开成组，正常组按邮箱稳定排序", async () => {
+  it("不同账号分开成卡，正常账号按邮箱稳定排序", async () => {
     const db = new FakeDb();
     db.accounts.push(
       { id: "acct_b", email: "b@example.com", kind: "email" },
@@ -464,12 +523,12 @@ describe("服务器表按账号分组", () => {
     const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
     const body = await res.text();
 
-    expect(body.match(/class="group-row"/g)).toHaveLength(2);
-    expect(body.match(/<span class="group-count num">1 台<\/span>/g)).toHaveLength(2);
+    expect(body.match(/class="account-card"/g)).toHaveLength(2);
+    expect(body.match(/<span>1 台节点<\/span>/g)).toHaveLength(2);
     expect(body.indexOf("a@example.com")).toBeLessThan(body.indexOf("b@example.com"));
   });
 
-  it("prod 与 dev 不混组：同一账号各自成组", async () => {
+  it("prod 与 dev 不混卡：同一账号各自成卡", async () => {
     const prod = new FakeDb();
     const dev = new FakeDb();
     prod.accounts.push({ id: "acct_1", email: "same@example.com", kind: "email" });
@@ -480,13 +539,16 @@ describe("服务器表按账号分组", () => {
     const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(prod, dev));
     const body = await res.text();
 
-    expect(body.match(/class="group-row"/g)).toHaveLength(2);
-    expect(body.match(/same@example\.com/g)).toHaveLength(2);
-    expect(body.match(/<span class="group-count num">1 台<\/span>/g)).toHaveLength(2);
+    expect(body.match(/class="account-card"/g)).toHaveLength(2);
+    expect(body.match(/<h2 id="account-title-\d+">same@example\.com<\/h2>/g)).toHaveLength(2);
+    expect(body.match(/<caption class="sr-only">same@example\.com 的节点<\/caption>/g)).toHaveLength(2);
+    expect(body.match(/<span>1 台节点<\/span>/g)).toHaveLength(2);
+    expect(body).toContain('data-account-key="prod:acct_1"');
+    expect(body).toContain('data-account-key="dev:acct_1"');
     expect(body.indexOf("P-one")).toBeLessThan(body.indexOf("D-one"));
   });
 
-  it("问题组优先：有需要处理节点的组排在健康组前，组间按最高严重度降序", async () => {
+  it("问题账号优先：有需要处理节点的账号排在健康账号前，按最高严重度降序", async () => {
     const db = new FakeDb();
     db.accounts.push(
       { id: "acct_ok", email: "aaa@example.com", kind: "email" },
@@ -506,6 +568,8 @@ describe("服务器表按账号分组", () => {
 
     expect(body.indexOf("zzz@example.com")).toBeLessThan(body.indexOf("mmm@example.com"));
     expect(body.indexOf("mmm@example.com")).toBeLessThan(body.indexOf("aaa@example.com"));
+    expect(body).toContain("1 台待处理（失败）");
+    expect(body).toContain("1 台待处理（证书）");
   });
 
   it("无邮箱按 kind 回退：device 显示设备账户，账号行缺失显示未知账户并保留账号 ID", async () => {
@@ -520,15 +584,15 @@ describe("服务器表按账号分组", () => {
     const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
     const body = await res.text();
 
-    expect(body.match(/class="group-row"/g)).toHaveLength(3);
-    expect(body).toContain('<span class="group-title">设备账户</span>');
-    expect(body).toContain('<span class="mono id">acct_dev</span>');
-    expect(body).toContain('<span class="group-title">未知账户</span>');
-    expect(body).toContain('<span class="mono id">acct_ghost</span>');
+    expect(body.match(/class="account-card"/g)).toHaveLength(3);
+    expect(body).toMatch(/<h2 id="account-title-\d+">设备账户<\/h2>/);
+    expect(body).toContain('<code class="mono id">acct_dev</code>');
+    expect(body.match(/<h2 id="account-title-\d+">未知账户<\/h2>/g)).toHaveLength(2);
+    expect(body).toContain('<code class="mono id">acct_ghost</code>');
     expect(body).toContain('<span class="mono missing">—</span>');
   });
 
-  it("账号邮箱与账号 ID 都做 HTML 转义", async () => {
+  it("账号邮箱、账号 ID 与复制按钮属性都做 HTML 转义", async () => {
     const db = new FakeDb();
     db.accounts.push({ id: "acct_<b>", email: "<img src=x onerror=1>@example.com", kind: "email" });
     db.servers.push({ ...server({ id: "srv_x", name: "X", account_id: "acct_<b>" }), destroyed_at: null });
@@ -540,9 +604,13 @@ describe("服务器表按账号分组", () => {
     expect(body).not.toContain("<img src=x onerror=1>");
     expect(body).toContain("acct_&lt;b&gt;");
     expect(body).not.toContain("acct_<b>");
+    expect(body).toContain('data-copy="acct_&lt;b&gt;"');
+    expect(body).toContain(
+      '<caption class="sr-only">&lt;img src=x onerror=1&gt;@example.com 的节点</caption>',
+    );
   });
 
-  it("分组后表结构与健康按钮 data 属性保持不变", async () => {
+  it("账号卡内桌面表 8 列，caption/aria 指向账号标题，健康按钮 data 属性保持不变", async () => {
     const db = new FakeDb();
     db.accounts.push({ id: "acct_1", email: "buyer@example.com", kind: "email" });
     db.servers.push({ ...server({ id: "srv_health", name: "H" }), destroyed_at: null });
@@ -550,12 +618,284 @@ describe("服务器表按账号分组", () => {
     const res = await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db));
     const body = await res.text();
 
-    expect(body).toContain('<table id="servers">');
-    expect(body.match(/<th>/g)).toHaveLength(9);
+    expect(body).toContain('<section id="accounts"');
+    expect(body).toContain('<table class="node-table">');
+    expect(body.match(/<th scope="col">/g)).toHaveLength(8);
+    expect(body).toContain('aria-labelledby="account-title-0"');
+    expect(body).toContain('<h2 id="account-title-0">buyer@example.com</h2>');
+    expect(body).toContain('<caption class="sr-only">buyer@example.com 的节点</caption>');
     expect(body).toContain(
       'data-health data-env="prod" data-server="srv_health" data-url="https://203.0.113.7:32100/mcp"',
     );
+    expect(body).toContain('data-name="H" aria-expanded="false" aria-label="查看 H 的健康"');
     expect(body).toContain("查看健康");
+    expect(body).not.toContain('<table id="servers">');
+  });
+
+  it("工具条：环境分段按钮带计数与 aria-pressed，仅看待处理默认关闭，账号卡带 data-attention", async () => {
+    const prod = new FakeDb();
+    const dev = new FakeDb();
+    prod.accounts.push(
+      { id: "acct_pending", email: "pending@example.com", kind: "email" },
+      { id: "acct_ok", email: "ok@example.com", kind: "email" },
+    );
+    dev.accounts.push({ id: "acct_dev", email: "dev@example.com", kind: "email" });
+    // active 缺版本算待处理；其余节点健康。
+    prod.servers.push(
+      {
+        ...server({ id: "srv_attention", name: "Attention", account_id: "acct_pending", agent_version: null }),
+        destroyed_at: null,
+      },
+      { ...server({ id: "srv_ok", name: "OK", account_id: "acct_ok" }), destroyed_at: null },
+    );
+    dev.servers.push({ ...server({ id: "srv_dev", name: "Dev", account_id: "acct_dev" }), destroyed_at: null });
+
+    const body = await (
+      await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(prod, dev))
+    ).text();
+
+    expect(body).toContain('<section class="account-toolbar" aria-label="账号总览筛选">');
+    expect(body).toContain(
+      '<button type="button" class="seg-btn" id="filter-all" data-filter-env="all" aria-pressed="true">全部<span class="seg-count num">3</span></button>',
+    );
+    expect(body).toContain(
+      '<button type="button" class="seg-btn" id="filter-prod" data-filter-env="prod" aria-pressed="false">prod<span class="seg-count num">2</span></button>',
+    );
+    expect(body).toContain(
+      '<button type="button" class="seg-btn" id="filter-dev" data-filter-env="dev" aria-pressed="false">dev<span class="seg-count num">1</span></button>',
+    );
+    expect(body).toContain('<label class="filter-attention"><input type="checkbox" id="filter-attention"> 仅看待处理</label>');
+    expect(body).toContain('<span class="filter-count num" id="filter-count" aria-live="polite">显示 3 / 3 个账号</span>');
+    expect(body).toContain("顶部统计为渲染时全量");
+    expect(body).toContain('id="filter-empty" hidden>当前筛选下没有账号。<button');
+    expect(body).toContain('id="filter-clear">清除筛选</button>');
+
+    // 全局统计仍是全量，工具条位于横幅与账号列表之间。
+    expect(body).toContain("待处理 1 台");
+    expect(body).toContain('id="cloud-lib" data-total="3"');
+    expect(body.indexOf('<section class="account-toolbar"')).toBeGreaterThan(
+      body.indexOf('id="cloud-list"'),
+    );
+    expect(body.indexOf('<section class="account-toolbar"')).toBeLessThan(
+      body.indexOf('<section id="accounts"'),
+    );
+
+    expect(body.match(/data-attention="1"/g)).toHaveLength(1);
+    expect(body.match(/data-attention="0"/g)).toHaveLength(2);
+  });
+});
+
+describe("账号总览：余额、状态、档位地区与地址", () => {
+  it("余额换算：0/5/300/12345 分，null 显示缺失而不是 $0.00", async () => {
+    expect(formatBalance(0)).toEqual({ text: "$0.00", missing: false, invalid: false });
+    expect(formatBalance(5)).toEqual({ text: "$0.05", missing: false, invalid: false });
+    expect(formatBalance(300)).toEqual({ text: "$3.00", missing: false, invalid: false });
+    expect(formatBalance(12345)).toEqual({ text: "$123.45", missing: false, invalid: false });
+    expect(formatBalance(null)).toEqual({ text: "—", missing: true, invalid: false });
+    expect(formatBalance(-1)).toEqual({ text: "—", missing: true, invalid: true });
+    expect(formatBalance(12.5)).toEqual({ text: "—", missing: true, invalid: true });
+
+    const db = new FakeDb();
+    db.accounts.push({ id: "acct_1", email: "buyer@example.com", kind: "email", balance_cents: null });
+    db.servers.push({ ...server({ id: "srv_1", name: "N", account_id: "acct_1" }), destroyed_at: null });
+    const body = await (
+      await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db))
+    ).text();
+    expect(body).toMatch(/class="balance-value num missing">—</);
+    expect(body).not.toContain("$0.00");
+  });
+
+  it("账号状态：disabled 用中性 chip，已合并显示「已合并」并标明并入账号", async () => {
+    const db = new FakeDb();
+    db.accounts.push(
+      { id: "acct_dis", email: "dis@example.com", kind: "email", status: "disabled" },
+      {
+        id: "acct_merged",
+        email: "old@example.com",
+        kind: "device",
+        status: "disabled",
+        merged_into: "acct_target",
+      },
+    );
+    db.servers.push(
+      { ...server({ id: "srv_dis", name: "DIS", account_id: "acct_dis" }), destroyed_at: null },
+      { ...server({ id: "srv_merged", name: "OLD", account_id: "acct_merged" }), destroyed_at: null },
+    );
+
+    const body = await (
+      await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db))
+    ).text();
+
+    expect(body).toContain('class="chip chip-neutral">disabled</span>');
+    expect(body).toContain('title="并入 acct_target">已合并</span>');
+  });
+
+  it("档位与地区映射：三档可读名、未命中回退原始 slug、地区中文名 (slug)", async () => {
+    expect(formatPlan("s-1vcpu-512mb-10gb")).toEqual({ text: "1 核 · 512 MB", known: true, missing: false });
+    expect(formatPlan("s-1vcpu-1gb")).toEqual({ text: "1 核 · 1 GB", known: true, missing: false });
+    expect(formatPlan("s-1vcpu-2gb")).toEqual({ text: "1 核 · 2 GB", known: true, missing: false });
+    expect(formatPlan("s-2vcpu-4gb")).toEqual({ text: "s-2vcpu-4gb", known: false, missing: false });
+    expect(formatPlan(null)).toEqual({ text: "—", known: false, missing: true });
+    expect(formatRegion("sgp1")).toEqual({ text: "新加坡 1 (sgp1)", known: true, missing: false });
+    expect(formatRegion("xyz9")).toEqual({ text: "xyz9", known: false, missing: false });
+    expect(formatRegion("")).toEqual({ text: "—", known: false, missing: true });
+
+    const db = new FakeDb();
+    db.accounts.push({ id: "acct_1", email: "buyer@example.com", kind: "email" });
+    db.servers.push(
+      {
+        ...server({
+          id: "srv_known",
+          name: "Known",
+          plan: "s-1vcpu-1gb",
+          region: "sgp1",
+        }),
+        destroyed_at: null,
+      },
+      {
+        ...server({
+          id: "srv_unknown",
+          name: "Unknown",
+          plan: "s-2vcpu-4gb",
+          region: "xyz9",
+        }),
+        destroyed_at: null,
+      },
+    );
+
+    const body = await (
+      await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db))
+    ).text();
+
+    expect(body).toContain('<span class="plan" title="s-1vcpu-1gb">1 核 · 1 GB</span>');
+    expect(body).toContain('<span class="region">新加坡 1 (sgp1)</span>');
+    expect(body).toContain('<span class="mono plan-raw">s-2vcpu-4gb</span>');
+    expect(body).toContain('<span class="mono">xyz9</span>');
+  });
+
+  it("节点服务地址用 node_port，IPv6-only 回退方括号格式，健康端点仍要 IPv4", async () => {
+    const base = server();
+    expect(formatNodeAddress({ ...base, ip: "203.0.113.7", ipv6: null, node_port: 8443 })).toEqual({
+      text: "203.0.113.7:8443",
+      missing: false,
+      secondary: null,
+    });
+    expect(
+      formatNodeAddress({ ...base, ip: "203.0.113.7", ipv6: "2001:db8::1", node_port: 8443 }),
+    ).toEqual({
+      text: "203.0.113.7:8443",
+      missing: false,
+      secondary: "[2001:db8::1]:8443",
+    });
+    expect(formatNodeAddress({ ...base, ip: null, ipv6: "2001:db8::1", node_port: 8443 })).toEqual({
+      text: "[2001:db8::1]:8443",
+      missing: false,
+      secondary: null,
+    });
+    expect(formatNodeAddress({ ...base, ip: null, ipv6: null, node_port: 8443 })).toEqual({
+      text: "—",
+      missing: true,
+      secondary: null,
+    });
+
+    const db = new FakeDb();
+    db.accounts.push({ id: "acct_1", email: "buyer@example.com", kind: "email" });
+    db.servers.push(
+      {
+        ...server({
+          id: "srv_v4",
+          name: "V4",
+          ip: "  203.0.113.7  ",
+          ipv6: "2001:db8::1",
+          node_port: 8443,
+          control_port: 32100,
+        }),
+        destroyed_at: null,
+      },
+      {
+        ...server({
+          id: "srv_v6",
+          name: "V6",
+          ip: null,
+          ipv6: "2001:db8::2",
+          node_port: 9443,
+          control_port: 32100,
+        }),
+        destroyed_at: null,
+      },
+    );
+
+    const body = await (
+      await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db))
+    ).text();
+
+    expect(body).toContain(
+      '<td data-label="节点服务地址" class="mono dim cell-address"><div class="addr-main"><span>203.0.113.7:8443</span><div class="addr-secondary mono">[2001:db8::1]:8443</div></div></td>',
+    );
+    expect(body).toContain(
+      '<td data-label="节点服务地址" class="mono dim cell-address"><div class="addr-main"><span>[2001:db8::2]:9443</span></div></td>',
+    );
+    expect(body).toContain('data-url="https://203.0.113.7:32100/mcp"');
+    expect(body).toContain('disabled title="没有 IP 或控制端口，连不上节点"');
+
+    // 窄屏卡片的地址单元格只有一个直接包裹元素，IPv6 次级行必须在包裹内。
+    const cells = [...body.matchAll(/<td data-label="节点服务地址"[^>]*>([\s\S]*?)<\/td>/g)].map(
+      (match) => match[1],
+    );
+    expect(cells).toHaveLength(2);
+    for (const cell of cells) {
+      expect(cell.startsWith('<div class="addr-main">')).toBe(true);
+      expect(cell.endsWith("</div>")).toBe(true);
+    }
+    expect(cells[0]).toContain(
+      '<div class="addr-main"><span>203.0.113.7:8443</span><div class="addr-secondary mono">[2001:db8::1]:8443</div></div>',
+    );
+  });
+
+  it("无在管节点账号区默认收起，只列 active 且未合并的无节点账号", async () => {
+    const db = new FakeDb();
+    db.accounts.push(
+      { id: "acct_live", email: "live@example.com", kind: "email", balance_cents: 100 },
+      { id: "acct_idle", email: "idle@example.com", kind: "email", balance_cents: 12345 },
+      { id: "acct_merged", email: "merged@example.com", kind: "email", status: "active", merged_into: "acct_live" },
+      { id: "acct_disabled", email: "disabled@example.com", kind: "email", status: "disabled" },
+      { id: "acct_old", email: null, kind: "device", balance_cents: 5 },
+    );
+    db.servers.push(
+      { ...server({ id: "srv_live", name: "Live", account_id: "acct_live" }), destroyed_at: null },
+      { ...server({ id: "srv_destroyed", name: "Gone", account_id: "acct_old" }), destroyed_at: Date.now() },
+    );
+
+    const body = await (
+      await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db))
+    ).text();
+
+    expect(body).toContain('<details class="idle-accounts">');
+    expect(body).toContain("<summary>无在管节点账号 2 个</summary>");
+    expect(body).not.toContain('<details class="idle-accounts" open');
+    expect(body).toContain('<span class="idle-title">idle@example.com</span>');
+    expect(body).toContain('<span class="idle-title">设备账户</span>');
+    expect(body).toContain("余额 $123.45");
+    expect(body).toContain("余额 $0.05");
+    expect(body).not.toContain("merged@example.com");
+    expect(body).not.toContain("disabled@example.com");
+    expect(body.match(/class="idle-row"/g)).toHaveLength(2);
+    // 有节点账号只在主列表，不再进入无节点区。
+    expect(body).toContain("live@example.com");
+    expect(body).not.toContain('<span class="idle-title">live@example.com</span>');
+  });
+
+  it("空态保留说明，不渲染假账号卡", async () => {
+    const db = new FakeDb();
+    const body = await (
+      await worker.fetch(request("/", { jwt: await signAccessJwt() }), envWith(db))
+    ).text();
+
+    expect(body).toContain("还没有在管节点。");
+    expect(body.match(/class="account-card"/g)).toBeNull();
+    expect(body).toContain('全部<span class="seg-count num">0</span>');
+    expect(body).toContain('<span class="filter-count num" id="filter-count" aria-live="polite">显示 0 / 0 个账号</span>');
+    expect(body).toContain('id="filter-empty" hidden');
   });
 });
 
