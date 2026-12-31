@@ -270,6 +270,17 @@ fn registration_body(device: &StoredDevice) -> serde_json::Value {
     })
 }
 
+fn email_verify_body(email: &str, code: &str, device: &StoredDevice) -> serde_json::Value {
+    json!({
+        "email": email,
+        "code": code,
+        "device_id": device.device_id,
+        "secret_hash": secret_hash(&device.device_secret),
+        "platform": std::env::consts::OS,
+        "app_version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
 fn endpoint(base_url: &str, path: &str) -> String {
     format!("{}{}", base_url.trim_end_matches('/'), path)
 }
@@ -659,12 +670,7 @@ pub async fn login_verify(email: &str, code: &str) -> Result<AccountState, CpErr
     let base_url = crate::control_plane::env::current().base_url;
     let http = super::client::http_client(Duration::from_secs(10))?;
     let path = "/v1/auth/email/verify";
-    let body = json!({
-        "email": email,
-        "code": code,
-        "device_id": device.device_id,
-        "secret_hash": secret_hash(&device.device_secret),
-    });
+    let body = email_verify_body(email, code, &device);
     let (status, text) = send_json(&http, &endpoint(&base_url, path), path, &body).await?;
     if !(200..=299).contains(&status) {
         let error = error::from_response(status, &text);
@@ -1216,6 +1222,24 @@ mod tests {
         let body = registration_body(&device);
         assert_eq!(body["device_id"], "dev_abc");
         assert_eq!(body["secret_hash"], secret_hash("super-secret"));
+        assert!(body.get("device_secret").is_none());
+        assert!(body.get("secret").is_none());
+    }
+
+    #[test]
+    fn the_email_verify_body_sends_platform_version_and_only_the_hash() {
+        let device = StoredDevice {
+            device_id: "dev_abc".into(),
+            device_secret: "super-secret".into(), // secret-scan:allow 测试夹具
+            account_id: String::new(),
+        };
+        let body = email_verify_body("a@example.com", "123456", &device);
+        assert_eq!(body["email"], "a@example.com");
+        assert_eq!(body["code"], "123456");
+        assert_eq!(body["device_id"], "dev_abc");
+        assert_eq!(body["secret_hash"], secret_hash("super-secret"));
+        assert_eq!(body["platform"], std::env::consts::OS);
+        assert_eq!(body["app_version"], env!("CARGO_PKG_VERSION"));
         assert!(body.get("device_secret").is_none());
         assert!(body.get("secret").is_none());
     }

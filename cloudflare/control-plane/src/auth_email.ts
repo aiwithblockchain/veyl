@@ -29,6 +29,16 @@ function normaliseEmail(value: unknown): string | null {
   return EMAIL_RE.test(email) ? email : null;
 }
 
+function normalisePlatform(value: unknown): "windows" | "macos" | null {
+  return value === "windows" || value === "macos" ? value : null;
+}
+
+function normaliseAppVersion(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const version = value.trim();
+  return version ? version : null;
+}
+
 function generateCode(): string {
   const buffer = new Uint32Array(1);
   crypto.getRandomValues(buffer);
@@ -189,6 +199,8 @@ async function verify(request: Request, env: EmailAuthEnv): Promise<Response> {
   }
 
   const now = Date.now();
+  const requestedPlatform = normalisePlatform(body.platform);
+  const requestedAppVersion = normaliseAppVersion(body.app_version);
 
   // ── 设备证明（必须在消费验证码之前）────────────────────────────────────
   // 设备被停用或用错凭据时，如果先消费验证码，用户会被白烧一个码并卡 60 秒重发。
@@ -267,8 +279,8 @@ async function verify(request: Request, env: EmailAuthEnv): Promise<Response> {
     }
   } else if (!previousAccountId) {
     // 设备还没注册过：登录顺带完成注册，直接落到邮箱账户，不制造一个立刻作废的匿名账户。
-    const platform = body.platform === "windows" ? "windows" : "macos";
-    const appVersion = typeof body.app_version === "string" && body.app_version.trim() ? body.app_version.trim() : "unknown";
+    const platform = requestedPlatform ?? "macos";
+    const appVersion = requestedAppVersion ?? "unknown";
     statements.push(
       db
         .prepare(
@@ -276,6 +288,17 @@ async function verify(request: Request, env: EmailAuthEnv): Promise<Response> {
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(deviceId, emailAccountId, secretHash, platform, appVersion, randomId("rf_"), now, now),
+    );
+  }
+
+  if (device) {
+    statements.push(
+      db
+        .prepare(
+          "UPDATE devices SET last_seen_at = ?, app_version = COALESCE(?, app_version), " +
+            "platform = COALESCE(?, platform) WHERE id = ?",
+        )
+        .bind(now, requestedAppVersion, requestedPlatform, deviceId),
     );
   }
 

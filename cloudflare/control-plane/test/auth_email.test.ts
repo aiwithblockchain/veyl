@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { handleEmailAuth } from "../src/auth_email";
 import { FakeD1 } from "./helpers/fakeD1";
+import { assertSqlMatchesSchema } from "./helpers/schemaGuard";
 
 const EMAIL = "buyer@example.com";
 const DEVICE = "dev_signin000000000000";
@@ -26,7 +27,43 @@ interface SentEmail {
 
 let lastEmail: SentEmail | null = null;
 
+const DEVICE_PROFILE_UPDATE_SQL =
+  "update devices set last_seen_at = ?, app_version = coalesce(?, app_version), platform = coalesce(?, platform) where id = ?";
+
+/** FakeD1 只覆盖旧的设备更新形态；这里按同一 SQL 语义补上平台/版本的可选更新。 */
+function patchDeviceProfileUpdates(db: FakeD1): void {
+  const prepare = db.prepare.bind(db);
+  db.prepare = ((sql: string) => {
+    const normalised = sql.replace(/\s+/g, " ").trim().toLowerCase();
+    if (normalised !== DEVICE_PROFILE_UPDATE_SQL) return prepare(sql);
+    let args: unknown[] = [];
+    const statement = {
+      bind(...bound: unknown[]) {
+        args = bound;
+        return statement;
+      },
+      async run() {
+        assertSqlMatchesSchema(normalised, args);
+        const device = db.rows("devices").find((row) => row.id === args[3]);
+        if (!device) return { success: true, meta: { changes: 0 } };
+        device.last_seen_at = args[0];
+        if (args[1] != null) device.app_version = args[1];
+        if (args[2] != null) device.platform = args[2];
+        return { success: true, meta: { changes: 1 } };
+      },
+      async first() {
+        return null;
+      },
+      async all() {
+        return { results: [] };
+      },
+    };
+    return statement as unknown as ReturnType<FakeD1["prepare"]>;
+  }) as FakeD1["prepare"];
+}
+
 async function makeEnv(db: FakeD1, ip = "203.0.113.1") {
+  patchDeviceProfileUpdates(db);
   return {
     DB: db as unknown as D1Database,
     TOKEN_SIGNING_JWK: await signingJwk(),
@@ -131,7 +168,10 @@ describe("校验验证码", () => {
     db.rows("orders").push({ id: "ord_old", account_id: "acct_anon" });
 
     await handleEmailAuth(startRequest(env), env as never);
-    const res = await handleEmailAuth(verifyRequest(env, mail.code()), env as never);
+    const res = await handleEmailAuth(
+      verifyRequest(env, mail.code(), { platform: "windows", app_version: "1.2.3" }),
+      env as never,
+    );
     expect(res?.status).toBe(200);
     const tokens = (await res!.json()) as {
       account_id: string;
@@ -145,10 +185,137 @@ describe("校验验证码", () => {
 
     const emailAccount = db.rows("accounts").find((row) => row.kind === "email")!;
     expect(tokens.account_id).toBe(emailAccount.id);
-    // 设备与订单都搬到了邮箱账户下，旧匿名账户作废。
+    // 设备与订单都搬到了邮箱账户下，旧匿名账户作废；同时更新活跃时间与版本/平台。
     expect(db.rows("devices")[0].account_id).toBe(emailAccount.id);
+    expect(db.rows("devices")[0].platform).toBe("windows");
+    expect(db.rows("devices")[0].app_version).toBe("1.2.3");
+    expect(Number(db.rows("devices")[0].last_seen_at)).toBeGreaterThan(0);
     expect(db.rows("orders")[0].account_id).toBe(emailAccount.id);
     expect(db.rows("accounts").find((row) => row.id === "acct_anon")!.merged_into).toBe(emailAccount.id);
+  });
+
+  it("已有设备再次登录：更新 last_seen_at、platform 与 app_version", async () => {
+    const db = new FakeD1();
+    const env = await makeEnv(db);
+    const mail = stubEmail();
+    db.rows("accounts").push({
+      id: "acct_email",
+      kind: "email",
+      email: EMAIL,
+      status: "active",
+      merged_into: null,
+      created_at: 0,
+    });
+    db.rows("devices").push({
+      id: DEVICE,
+      account_id: "acct_email",
+      secret_hash: DEVICE_HASH,
+      platform: "macos",
+      app_version: "1.0.0",
+      refresh_family: "rf",
+      created_at: 0,
+      last_seen_at: 1000,
+      revoked_at: null,
+    });
+
+    await handleEmailAuth(startRequest(env), env as never);
+    const before = Date.now();
+    const res = await handleEmailAuth(
+      verifyRequest(env, mail.code(), { platform: "windows", app_version: " 1.2.3 " }),
+      env as never,
+    );
+    expect(res?.status).toBe(200);
+    const device = db.rows("devices")[0];
+    expect(device.platform).toBe("windows");
+    expect(device.app_version).toBe("1.2.3");
+    expect(Number(device.last_seen_at)).toBeGreaterThan(1000);
+    expect(Number(device.last_seen_at)).toBeGreaterThanOrEqual(before);
+  });
+
+  it("已有设备不带或带非法版本/平台：保留原值并更新 last_seen_at", async () => {
+    const db = new FakeD1();
+    const env = await makeEnv(db);
+    const mail = stubEmail();
+    db.rows("accounts").push({
+      id: "acct_email",
+      kind: "email",
+      email: EMAIL,
+      status: "active",
+      merged_into: null,
+      created_at: 0,
+    });
+    db.rows("devices").push({
+      id: DEVICE,
+      account_id: "acct_email",
+      secret_hash: DEVICE_HASH,
+      platform: "windows",
+      app_version: "1.0.0",
+      refresh_family: "rf",
+      created_at: 0,
+      last_seen_at: 1000,
+      revoked_at: null,
+    });
+
+    await handleEmailAuth(startRequest(env), env as never);
+    const before = Date.now();
+    const first = await handleEmailAuth(
+      verifyRequest(env, mail.code(), { platform: undefined, app_version: undefined }),
+      env as never,
+    );
+    expect(first?.status).toBe(200);
+    const device = db.rows("devices")[0];
+    expect(device.app_version).toBe("1.0.0");
+    expect(device.platform).toBe("windows");
+    expect(Number(device.last_seen_at)).toBeGreaterThan(1000);
+    expect(Number(device.last_seen_at)).toBeGreaterThanOrEqual(before);
+
+    db.rows("email_codes").forEach((row) => {
+      row.created_at = Number(row.created_at) - 120_000;
+    });
+    await handleEmailAuth(startRequest(env), env as never);
+    const second = await handleEmailAuth(
+      verifyRequest(env, mail.code(), { platform: "linux", app_version: "   " }),
+      env as never,
+    );
+    expect(second?.status).toBe(200);
+    expect(device.app_version).toBe("1.0.0");
+    expect(device.platform).toBe("windows");
+  });
+
+  it("新设备登录：写入请求带的 platform 与 app_version", async () => {
+    const db = new FakeD1();
+    const env = await makeEnv(db);
+    const mail = stubEmail();
+
+    await handleEmailAuth(startRequest(env), env as never);
+    const before = Date.now();
+    const res = await handleEmailAuth(
+      verifyRequest(env, mail.code(), { platform: "windows", app_version: "2.0.0" }),
+      env as never,
+    );
+    expect(res?.status).toBe(200);
+    expect(db.rows("devices")).toHaveLength(1);
+    const device = db.rows("devices")[0];
+    expect(device.platform).toBe("windows");
+    expect(device.app_version).toBe("2.0.0");
+    expect(Number(device.last_seen_at)).toBeGreaterThanOrEqual(before);
+  });
+
+  it("新设备不带 platform/app_version：兜底 macos/unknown", async () => {
+    const db = new FakeD1();
+    const env = await makeEnv(db);
+    const mail = stubEmail();
+
+    await handleEmailAuth(startRequest(env), env as never);
+    const res = await handleEmailAuth(
+      verifyRequest(env, mail.code(), { platform: undefined, app_version: undefined }),
+      env as never,
+    );
+    expect(res?.status).toBe(200);
+    const device = db.rows("devices")[0];
+    expect(device.platform).toBe("macos");
+    expect(device.app_version).toBe("unknown");
+    expect(Number(device.last_seen_at)).toBeGreaterThan(0);
   });
 
   it("设备校验失败不消费验证码：换对凭据后同一个码还能用", async () => {
