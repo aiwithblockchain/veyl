@@ -1,19 +1,19 @@
 {
-  "version": "1.1.9",
-  "pub_date": "2026-12-23T15:18:58Z",
-  "notes": "Veyl 1.1.9（macOS 已签名并公证，Windows 未签名构建）\n\n## 本次更新\n\n- 包标识迁移到 `org.dessage`：桌面端基础标识为 `org.dessage.veyl`（macOS `org.dessage.veyl.macos`，Windows `org.dessage.veyl.windows`）。\n- 手动节点：编辑手动节点弹窗新增「查看密码 / 隐藏密码」，只读展示已保存的密码，不回填输入框，关闭或隐藏后清除；订阅、托管与免费节点不提供该入口。\n- 设置 › AI 服务：切换按钮改为更直观的「使用这个服务」并做为主按钮，当前项徽标改为「使用中」；切换提示、首个服务保存、删除与首启引导文案同步更新。\n- 保存、切换或删除 AI 服务后立即刷新 AI 就绪态，设置打开期间右栏不再停留在「未连接 AI」；设置打开时助手浮层不再抢占键盘焦点，并扩大服务卡片操作按钮的命中区。\n- 修复断网冷启动时账户读取失败被误判为没有自有服务器的问题，避免连接页错误显示试用到期卡或新建节点引导。\n\n## 下载\n\n- macOS：`Veyl-1.1.9.dmg`（Apple Silicon 与 Intel 通用）\n- Windows：`Veyl-1.1.9-x64-setup.zip`（内含 `Veyl_1.1.9_x64-setup.exe`）、`Veyl_1.1.9_x64-setup.exe`\n- 校验：`SHA256SUMS.txt`（Windows zip 与 exe 的 SHA-256）\n\n## 安装\n\nWindows：\n\n1. 解压 zip（或直接运行 exe）。\n2. 运行安装程序；按当前用户安装，装文件不弹 UAC。\n3. 首次切换到「全部流量（Tun）」时，Windows 会请求一次管理员权限以安装后台服务。\n\nmacOS：打开 DMG，把 Veyl 拖入「应用程序」。\n\n## 升级注意\n\n- 数据目录 `~/.veyl` 不变；通过应用内自动更新升级后无需重新登录，自建节点保留。\n- Windows 从 1.1.8 升级后首次切换到「全部流量（Tun）」时，可能提示「需要更新并连接」并请求一次管理员权限，用于更新后台服务与客户端校验值；授权一次后即恢复。\n- macOS 版已签名并公证；Windows 包未做代码签名，SmartScreen 可能提示「未知发布者」；请先核对 SHA-256，再选择「仍要运行」。\n- 更新清单在 Windows 资产上传齐、Release 发布之后再生成并部署。",
+  "version": "1.1.10",
+  "pub_date": "2026-12-31T10:43:31Z",
+  "notes": "Veyl 1.1.10（macOS 已签名并公证，Windows 未签名构建）\n\n## 本次更新\n\n- 免费节点批量测速：修复长连接或运行配置过期、缺少节点时，一批节点里出现大量「未测」的问题。测速改为基于当前节点库启动临时探针运行时完成整批探测，不打断现有连接。\n- 设备信息上报：邮箱登录验证与刷新登录时补报设备平台与 App 版本，管理后台可正确显示设备类型与版本。\n- 「其它设备」下载入口改为「下载客户端」按钮，点击后展开下载链接。\n- 新建节点默认启用 BBR，提升节点出站上传速度（仅对新建节点生效）。\n- 官网下载区区分 Veyl 与 veyl-cli。\n\n## 下载\n\n- macOS：`Veyl-1.1.10.dmg`（Apple Silicon 与 Intel 通用）\n- Windows：`Veyl-1.1.10-x64-setup.zip`（内含 `Veyl_1.1.10_x64-setup.exe`）、`Veyl_1.1.10_x64-setup.exe`\n- 校验：`SHA256SUMS.txt`（Windows zip 与 exe 的 SHA-256）\n\n## 安装\n\nWindows：\n\n1. 解压 zip（或直接运行 exe）。\n2. 运行安装程序；按当前用户安装，装文件不弹 UAC。\n3. 首次切换到「全部流量（Tun）」时，Windows 会请求一次管理员权限以安装后台服务。\n\nmacOS：打开 DMG，把 Veyl 拖入「应用程序」。\n\n## 升级注意\n\n- 数据目录 `~/.veyl` 不变；通过应用内自动更新升级后无需重新登录，自建节点保留。\n- macOS 版已签名并公证；Windows 包未做代码签名，SmartScreen 可能提示「未知发布者」；请先核对 SHA-256，再选择「仍要运行」。\n- 更新清单在 Windows 资产上传齐、Release 发布之后再生成并部署。",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ29EVEtLTTB2c3hZNkwzQ1NpWlVnb3V1U0tKbWtBYnVnOUZ6OWFpenVaM3V2L0V2Zzc1aGg5cVVRTUE3TjROSXRjWjFURkJhMEt5KzZTa2dRWFB1UGdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDM1NDk4CWZpbGU6VmV5bF8xLjEuOV9hYXJjaDY0LmFwcC50YXIuZ3oKWVJRTUltQTg3VWVwWXI4Z2UyUzMzYzN3RHorM3E0d3BNbE54SlpVc3RYK2drSFZFWFhsUmI1UUl0Z2VnQlZSbEhhTHh0c1cxRlY1Rk1FUXZjOHJVQ3c9PQo=",
-      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.9_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3BuQ0Njbm14TE10V0FObkdFb0xsY1JrNVhWM0JjTm9FdmVpUmJyK0tmODIrdHVFV0s5Q2d4dlBVeVNqTk1TV0x3eE00eFVyeDJ6VWRyd0tLcmZqRXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAxNzU4CWZpbGU6VmV5bF8xLjEuMTBfYWFyY2g2NC5hcHAudGFyLmd6ClBYRnlwbFp2Zk1hZ2p0UzZzZEJjNGlrcmJQdno4MXhVZ3JTKzREczNZUm1DWEtGbzJTRGgxSVFnSUdiUDJNQ245WnZ0V3VzbmdsNDY4RXpRWG56QUR3PT0K",
+      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.10_aarch64.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ29yWGtCVzJ5dS80YWxRSTNTOVFVWFhGSlREQXlJMTBCS2tRV0EwNGNkQ1BFTG9LdVNhWVF4WUlVT2xWcHZEb2JXRjJZQ3BuUmVLU20vK1R2dEp3V2d3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDM2MTExCWZpbGU6VmV5bF8xLjEuOV94NjQuYXBwLnRhci5negpFdG1mOWc3aXgraXVMOXU3M3dMajVEWEs0cHg1bE1LYU4zUEo5MzJyQ3RjWFdoYUxWL0JBQlo0RFJIdm1DcWMwR0xKKzdSUXdTQkp1eGsvY1M4SytCQT09Cg==",
-      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.9_x64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ294OGtLdGRVR21GRnRrcWl1LzJ5aFlGb05ZT01PdnNmZ3liMWxISUY5bUhRVlhzcDlsdGxkaXZQYnNISy9KV1lFVHdteFZqVWNoamdJQnY4dnVIWHdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA1NTI1CWZpbGU6VmV5bF8xLjEuMTBfeDY0LmFwcC50YXIuZ3oKc1J1dWhQSlpkK2htYnMrd2E1NUxYd3ByUUNxSmdSZ1kxZTFNQzZhU1lDenNabUdHWFpUa3I1NU5pNGlLbXJBek5NcnVtdm50MnR0UHhTTjU0QkdDRFE9PQo=",
+      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.10_x64.app.tar.gz"
     },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ2tZYmdDTHBUMVZZNVduMEx0UjFSWXpkNmI5ZjVWK2V0MnBCbCtqK0JXd2J2bk8xTTVLZDlnTjdUZW9SSEVQNHZCYitzb1lpUkF3R0s2a1hITmEzRnc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDI4MjU5CWZpbGU6VmV5bF8xLjEuOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4xLjkKMkIvUUsxWjhsQkt1QXNHaVczU3FrbDNROE52RzIvZSsvM3hYVW1vcGdtcVpHbFR3SUdRZWtnUmlGRFdVYXVmcWlMdDNJOGg4Z0dOVUpVUkVQS21oREE9PQo=",
-      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.9_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTmovTnRCcVJHZ3J2Z0lsK3VLRldpMTRrVXNoZGJiaFI5c0xJQ0ZvdUcraTlKdWVvbDg5U3Q4N2Z4RmRoaFJhVkoxYndsQlVORFptc1AydzhFODc4YnVEVWhUY2IydkFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAwNzAzCWZpbGU6VmV5bF8xLjEuMTBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjEuMS4xMApibm5ZZ0xpZitmcXBQaGsxdWlCTWRzdUptWHBpUjVOT2JycFMrZ29pVkxkaDdFMFhVRktJdWx0akdlS3RkRVppazJIbXFCdU9jcmJ1MElxV1JyWkpEdz09Cg==",
+      "url": "https://veyl-api.dessage.org/v1/update/download/Veyl_1.1.10_x64-setup.exe"
     }
   }
 }
