@@ -4118,6 +4118,22 @@ impl RunningConfigSnapshot {
             _ => false,
         }
     }
+
+    /// 运行配置是否包含该节点且凭据与库一致。
+    /// 缺节点、端口不同、密码对不上或缺当前凭据都算不覆盖。
+    fn covers(&self, node_id: &str, port: u16, current_secret: Option<&str>) -> bool {
+        let Some(running) = self.nodes.get(node_id) else {
+            return false;
+        };
+        if running.port != port {
+            return false;
+        }
+        match (running.password.as_deref(), current_secret) {
+            (Some(old), Some(new)) => old == new,
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 /// 从渲染好的 sing-box 配置里提取每个节点的端口与密码。
@@ -4162,6 +4178,20 @@ fn running_credentials_stale_in(
         .ok()
         .flatten();
     snapshot.is_stale_for(&node.id, node.port, secret.as_deref())
+}
+
+/// 运行配置快照是否覆盖本批全部节点且凭据未过期。
+/// 只要有一个节点不在快照里或凭据已变，批量测速就改用新鲜临时探针运行时。
+fn running_snapshot_covers_nodes(
+    snapshot: &RunningConfigSnapshot,
+    nodes: &[configs::Node],
+) -> bool {
+    nodes.iter().all(|node| {
+        let secret = crate::secrets::get_secret(&node.password_ref)
+            .ok()
+            .flatten();
+        snapshot.covers(&node.id, node.port, secret.as_deref())
+    })
 }
 
 pub struct WiredServices {
@@ -4245,6 +4275,9 @@ pub struct WiredServices {
     /// 测试用：切 Tun 预检的就绪结论覆盖（None = 走真实查询）。
     #[cfg(test)]
     helper_readiness_for_test: std::sync::Mutex<Option<&'static str>>,
+    /// 测试用：强制批量测速的临时探针运行时视为不可用（模拟无运行时环境）。
+    #[cfg(test)]
+    probe_runtime_missing_for_test: std::sync::atomic::AtomicBool,
 }
 
 /// 切换接管方式的在途闸门。持有 guard 期间同配置的第二次调用会被拒绝。
@@ -4327,6 +4360,8 @@ impl WiredServices {
             rebuild_lock_acquired: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             start_body_without_lock: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            probe_runtime_missing_for_test: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             rebuild_pause_after_start: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -5017,6 +5052,24 @@ impl WiredServices {
             None
         };
         choose_available_runtime(active, bundled)
+    }
+
+    /// 批量测速要用的临时探针运行时；测试可强制视为不存在，覆盖无运行时环境。
+    async fn probe_runtime_for_batch(&self) -> Option<crate::runtime::InstalledRuntime> {
+        #[cfg(test)]
+        if self
+            .probe_runtime_missing_for_test
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        self.ensure_runtime().await.ok()
+    }
+
+    #[cfg(test)]
+    fn force_probe_runtime_missing_for_test(&self) {
+        self.probe_runtime_missing_for_test
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// 连接前取运行时：已安装且校验通过优先，否则用随包那份。
@@ -8512,8 +8565,8 @@ impl VpnToolServices for WiredServices {
             ));
         }
 
-        // 一批只用一种方式，而且只有两种：已连接本配置用当前 Clash 延迟；
-        // 完全空闲时起一次临时探针运行时。不起第二个运行时、也不降级 TCP。
+        // 一批只用一种方式：已连接且运行配置快照覆盖本批时用当前 Clash 延迟；
+        // 空闲、快照缺失或快照覆盖不足时起一次临时探针运行时。不降级 TCP。
         let connection = self.connection_state().await;
         let runtime_state = self.manager.status().await.state;
         let launching = connection.launching
@@ -8524,21 +8577,39 @@ impl VpnToolServices for WiredServices {
                     | crate::runtime::RuntimeState::Stopping
             );
 
+        // 运行配置可能仍是旧凭据或没有新节点：批量先比一次快照；快照缺失时也不能
+        // 假定当前 Clash 就是新的，同样走临时探针运行时。
+        let running_snapshot = if connection.connected {
+            self.running_credentials_for(connection.config_id.as_deref())
+        } else {
+            None
+        };
+
         enum BatchRoute {
             Clash(probe_batch::ClashTarget),
             Untested(&'static str),
-            Idle(Option<crate::runtime::InstalledRuntime>),
+            ProbeRuntime(Option<crate::runtime::InstalledRuntime>),
         }
 
         let route = if launching {
             BatchRoute::Untested("connection_busy")
         } else if connection.connected {
-            // 单配置下连接配置恒等于全局配置：批次的节点都已在本配置里，直接用当前 Clash。
-            match self.clash_endpoint(connection.tun).await {
-                Some((addr, secret)) => {
-                    BatchRoute::Clash(probe_batch::ClashTarget { addr, secret })
+            let snapshot_fresh = running_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| running_snapshot_covers_nodes(snapshot, &nodes));
+            if !snapshot_fresh {
+                // 快照缺失（重启后接手 TUN）、没覆盖本批节点（定时刷新只写库）
+                // 或凭据已过期：用当前库里的节点起临时探针运行时，不打断现有连接，
+                // 也不把这些节点判成未测。
+                BatchRoute::ProbeRuntime(self.probe_runtime_for_batch().await)
+            } else {
+                // 单配置下连接配置恒等于全局配置：批次的节点都已在本配置里，直接用当前 Clash。
+                match self.clash_endpoint(connection.tun).await {
+                    Some((addr, secret)) => {
+                        BatchRoute::Clash(probe_batch::ClashTarget { addr, secret })
+                    }
+                    None => BatchRoute::Untested("clash_unavailable"),
                 }
-                None => BatchRoute::Untested("clash_unavailable"),
             }
         } else if !matches!(
             runtime_state,
@@ -8546,21 +8617,16 @@ impl VpnToolServices for WiredServices {
         ) {
             BatchRoute::Untested("connection_busy")
         } else {
-            BatchRoute::Idle(self.ensure_runtime().await.ok())
+            BatchRoute::ProbeRuntime(self.ensure_runtime().await.ok())
         };
 
-        // 运行配置可能仍是旧凭据：批量也先比一次，别拿过期配置测出假「连不通」。
-        let running_snapshot = Arc::new(if connection.connected {
-            self.running_credentials_for(connection.config_id.as_deref())
-        } else {
-            None
-        });
+        let running_snapshot = Arc::new(running_snapshot);
 
         let method = match &route {
             BatchRoute::Clash(_) => "clash",
             BatchRoute::Untested(_) => "none",
-            BatchRoute::Idle(Some(_)) => "clash",
-            BatchRoute::Idle(None) => "none",
+            BatchRoute::ProbeRuntime(Some(_)) => "clash",
+            BatchRoute::ProbeRuntime(None) => "none",
         };
 
         let started = match self.probes.start(&config.id, nodes.len(), method) {
@@ -8606,7 +8672,7 @@ impl VpnToolServices for WiredServices {
                     };
                     let _ = probe_batch::run_batch(state, meta, nodes, probe).await;
                 }
-                BatchRoute::Idle(installed) => {
+                BatchRoute::ProbeRuntime(installed) => {
                     // 批次开始：空闲探针的复用资格立即作废，进程交给这一批。
                     state.cancel_idle();
                     probe_batch::emit_preparing(&meta);
@@ -15664,6 +15730,31 @@ mod config_service_tests {
         assert!(rendered.is_stale_for("nd_2", 444, Some("whatever")));
     }
 
+    /// 批量覆盖判断：缺节点、端口或密码变化都不算覆盖；全部匹配才算。
+    #[test]
+    fn a_running_snapshot_covers_only_nodes_with_matching_credentials() {
+        let rendered = snapshot_running_credentials(
+            Some("cfg_1".to_string()),
+            &json!({
+                "outbounds": [
+                    {
+                        "tag": "node-nd_1",
+                        "server_port": 30482,
+                        "password": "pw" // secret-scan:allow 测试夹具
+                    },
+                    { "tag": "node-nd_2", "server_port": 443 }
+                ]
+            }),
+        );
+
+        assert!(rendered.covers("nd_1", 30482, Some("pw")));
+        assert!(!rendered.covers("nd_1", 30482, Some("other")));
+        assert!(!rendered.covers("nd_1", 30902, Some("pw")));
+        assert!(!rendered.covers("nd_missing", 30482, Some("pw")));
+        assert!(!rendered.covers("nd_1", 30482, None));
+        assert!(rendered.covers("nd_2", 443, None));
+    }
+
     /// 运行配置里还是轮换前的端口/密码：探测必须报「未测」而不是「连不通」。
     #[tokio::test]
     async fn a_probe_through_a_stale_running_config_is_untested_not_unreachable() {
@@ -15767,14 +15858,16 @@ mod config_service_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 运行配置过期时批量测速同样报未测，不能整批显示「连不通」。
+    /// 运行配置快照没有本批节点（定时刷新只写库）：批量改走新鲜探针运行时，
+    /// 不能拿旧 Clash 判成 `running_config_stale` / `node_not_in_running_config`。
     #[tokio::test]
-    async fn a_batch_probe_through_a_stale_running_config_is_untested() {
+    async fn a_batch_probe_with_a_missing_running_node_uses_a_fresh_probe_runtime() {
         crate::test_support::install_test_secrets();
         let dir = temp_dir();
         let services = services(&dir);
+        services.force_probe_runtime_missing_for_test();
         let created = services
-            .config_create(create_input("批量过期运行配置"))
+            .config_create(create_input("批量缺少运行节点"))
             .await
             .unwrap();
         let config_id = created["config_id"].as_str().unwrap().to_string();
@@ -15791,9 +15884,10 @@ mod config_service_tests {
             .unwrap();
         let node_id = node["node_id"].as_str().unwrap().to_string();
 
+        // 运行中的配置只有旧社区的节点，没有这个新 id。
         let rendered = json!({
             "outbounds": [{
-                "tag": format!("node-{node_id}"),
+                "tag": "node-nd_old",
                 "server_port": 30482,
                 "password": "old-secret" // secret-scan:allow 测试夹具
             }]
@@ -15830,21 +15924,239 @@ mod config_service_tests {
         assert!(snapshot["run"].is_null(), "批次没有结束：{snapshot}");
         let results = snapshot["results"].as_array().unwrap();
         assert_eq!(results.len(), 1, "{snapshot}");
+        assert_eq!(results[0]["node_id"], node_id.as_str(), "{snapshot}");
         assert_eq!(results[0]["status"], "untested", "{snapshot}");
-        assert_eq!(
-            results[0]["error"]["reason"], "running_config_stale",
-            "{snapshot}"
-        );
+        assert_eq!(results[0]["error"]["reason"], "runtime_missing", "{snapshot}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 已连接且 `config_id` 是残留值：批量不再拿它比较，直接用当前 Clash 测。
+    /// 运行配置同一 id 但端口/密码还是旧值：批量同样改走新鲜探针运行时。
+    #[tokio::test]
+    async fn a_batch_probe_with_stale_running_credentials_uses_a_fresh_probe_runtime() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        services.force_probe_runtime_missing_for_test();
+        let created = services
+            .config_create(create_input("批量旧凭据运行配置"))
+            .await
+            .unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        let node = services
+            .node_create(NodeCreateInput {
+                config_id: Some(config_id.clone()),
+                name: "纽约".into(),
+                server: "203.0.113.24".into(),
+                port: 30902,
+                password: "new-secret".into(),
+                method: "aes-256-gcm".into(),
+            })
+            .await
+            .unwrap();
+        let node_id = node["node_id"].as_str().unwrap().to_string();
+
+        let rendered = json!({
+            "outbounds": [{
+                "tag": format!("node-{node_id}"),
+                "server_port": 30482,
+                "password": "old-secret" // secret-scan:allow 测试夹具
+            }]
+        });
+        services.remember_running_credentials(Some(config_id.clone()), &rendered);
+
+        let addr = spawn_delay_api("200 OK", r#"{"delay": 120}"#);
+        services.tun.force_running_with_clash_for_test(
+            4350,
+            &config_id,
+            None,
+            &addr,
+            "tun-secret",
+        );
+
+        services
+            .node_probe_all(Some(config_id.clone()), None)
+            .await
+            .unwrap();
+        let mut snapshot = services
+            .node_probe_snapshot(Some(config_id.clone()))
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            if snapshot["run"].is_null() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            snapshot = services
+                .node_probe_snapshot(Some(config_id.clone()))
+                .await
+                .unwrap();
+        }
+        assert!(snapshot["run"].is_null(), "批次没有结束：{snapshot}");
+        let results = snapshot["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1, "{snapshot}");
+        assert_eq!(results[0]["status"], "untested", "{snapshot}");
+        assert_eq!(results[0]["error"]["reason"], "runtime_missing", "{snapshot}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 部分节点被快照覆盖、部分缺失：整批走临时探针运行时，不能一半走旧 Clash。
+    #[tokio::test]
+    async fn a_batch_probe_with_partial_snapshot_coverage_uses_a_fresh_probe_runtime() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        services.force_probe_runtime_missing_for_test();
+        let created = services
+            .config_create(create_input("批量部分覆盖"))
+            .await
+            .unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        let mut node_ids = Vec::new();
+        for name in ["甲", "乙"] {
+            let node = services
+                .node_create(NodeCreateInput {
+                    config_id: Some(config_id.clone()),
+                    name: name.into(),
+                    server: "203.0.113.25".into(),
+                    port: 443,
+                    password: "pw".into(), // secret-scan:allow 测试夹具
+                    method: "aes-256-gcm".into(),
+                })
+                .await
+                .unwrap();
+            node_ids.push(node["node_id"].as_str().unwrap().to_string());
+        }
+
+        // 快照只含第一个节点：第二个是刷新后新增的。
+        let rendered = json!({
+            "outbounds": [{
+                "tag": format!("node-{}", node_ids[0]),
+                "server_port": 443,
+                "password": "pw" // secret-scan:allow 测试夹具
+            }]
+        });
+        services.remember_running_credentials(Some(config_id.clone()), &rendered);
+
+        let addr = spawn_delay_api("200 OK", r#"{"delay": 120}"#);
+        services.tun.force_running_with_clash_for_test(
+            4351,
+            &config_id,
+            None,
+            &addr,
+            "tun-secret",
+        );
+
+        services
+            .node_probe_all(Some(config_id.clone()), None)
+            .await
+            .unwrap();
+        let mut snapshot = services
+            .node_probe_snapshot(Some(config_id.clone()))
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            if snapshot["run"].is_null() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            snapshot = services
+                .node_probe_snapshot(Some(config_id.clone()))
+                .await
+                .unwrap();
+        }
+        assert!(snapshot["run"].is_null(), "批次没有结束：{snapshot}");
+        let results = snapshot["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2, "{snapshot}");
+        for result in results {
+            assert_eq!(result["status"], "untested", "{result}");
+            assert_eq!(result["error"]["reason"], "runtime_missing", "{result}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 运行配置快照覆盖本批且凭据一致：批量仍走当前 Clash 延迟。
+    #[tokio::test]
+    async fn a_batch_probe_covered_by_a_fresh_snapshot_uses_the_current_clash() {
+        crate::test_support::install_test_secrets();
+        let dir = temp_dir();
+        let services = services(&dir);
+        let created = services
+            .config_create(create_input("批量最新运行配置"))
+            .await
+            .unwrap();
+        let config_id = created["config_id"].as_str().unwrap().to_string();
+        let node = services
+            .node_create(NodeCreateInput {
+                config_id: Some(config_id.clone()),
+                name: "纽约".into(),
+                server: "203.0.113.23".into(),
+                port: 30902,
+                password: "same-secret".into(), // secret-scan:allow 测试夹具
+                method: "aes-256-gcm".into(),
+            })
+            .await
+            .unwrap();
+        let node_id = node["node_id"].as_str().unwrap().to_string();
+
+        let rendered = json!({
+            "outbounds": [{
+                "tag": format!("node-{node_id}"),
+                "type": "shadowsocks",
+                "server": "203.0.113.23",
+                "server_port": 30902,
+                "password": "same-secret" // secret-scan:allow 测试夹具
+            }]
+        });
+        services.remember_running_credentials(Some(config_id.clone()), &rendered);
+
+        let addr = spawn_delay_api("200 OK", r#"{"delay": 120}"#);
+        services.tun.force_running_with_clash_for_test(
+            4349,
+            &config_id,
+            None,
+            &addr,
+            "tun-secret",
+        );
+
+        services
+            .node_probe_all(Some(config_id.clone()), None)
+            .await
+            .unwrap();
+        let mut snapshot = services
+            .node_probe_snapshot(Some(config_id.clone()))
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            if snapshot["run"].is_null() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            snapshot = services
+                .node_probe_snapshot(Some(config_id.clone()))
+                .await
+                .unwrap();
+        }
+        assert!(snapshot["run"].is_null(), "批次没有结束：{snapshot}");
+        let results = snapshot["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1, "{snapshot}");
+        assert_eq!(results[0]["status"], "ok", "{snapshot}");
+        assert_eq!(results[0]["latency_ms"], 120, "{snapshot}");
+        assert_eq!(results[0]["probe_method"], "clash_delay", "{snapshot}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 已连接但运行配置快照缺失（重启后接手 TUN）：批量不能依赖旧 Clash 的 404，
+    /// 应走新鲜探针运行时；残留的 `config_id` 也不能把节点判成未入池。
     #[tokio::test]
     async fn a_connected_batch_ignores_a_stale_config_id() {
         crate::test_support::install_test_secrets();
         let dir = temp_dir();
         let services = services(&dir);
+        services.force_probe_runtime_missing_for_test();
         let created = services
             .config_create(create_input("批量残留 id"))
             .await
@@ -15893,15 +16205,12 @@ mod config_service_tests {
         }
         assert!(snapshot["run"].is_null(), "批次没有结束：{snapshot}");
 
-        // 这个 reason 只可能来自 Clash 的 404：说明批量真的走了当前连接。
+        // 快照缺失时必须走新鲜探针运行时，不能拿旧 Clash 404 判未测或未入池。
         let results = snapshot["results"].as_array().unwrap();
         assert_eq!(results.len(), 2);
         for result in results {
             assert_eq!(result["status"], "untested", "{result}");
-            assert_eq!(
-                result["error"]["reason"], "node_not_in_running_config",
-                "{result}"
-            );
+            assert_eq!(result["error"]["reason"], "runtime_missing", "{result}");
         }
 
         let _ = std::fs::remove_dir_all(&dir);

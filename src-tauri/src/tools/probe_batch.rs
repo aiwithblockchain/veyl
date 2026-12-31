@@ -28,7 +28,8 @@ pub const CONCURRENCY: usize = 16;
 /// 单节点测速留下的空闲运行时：60 秒内再点测直接复用，不冷启动。
 pub const IDLE_TTL: Duration = Duration::from_secs(60);
 
-/// 一批测速只选一种方式：已连接本配置走当前 Clash 延迟，其余需要临时运行时。
+/// 一批测速只选一种方式：已连接且运行配置快照覆盖本批才走当前 Clash 延迟；
+/// 空闲、快照缺失或快照缺少节点/凭据过期时起临时探针运行时。
 #[derive(Clone)]
 pub struct ClashTarget {
     pub addr: String,

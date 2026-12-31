@@ -4,7 +4,7 @@
 > `src/agent/bridge.ts`（节点与订阅命令）、`src/config/useNodeProbes.ts`、`src/config/useSubscriptions.ts`、
 > `src/components/ConnectionStage.tsx`、`src/components/NodeImportDialog.tsx`、`src/myservers/pendingServerNodes.ts`、`src/myservers/tombstones.ts`；
 > Rust：`nodes.rs`（解析）、`subscriptions.rs`、`community_nodes.rs`、`seed.rs`、`node_refresh.rs`、`tools/probe_batch.rs`；
-> 契约：`commands.md 2.123.0`（§4.0–§4.8、§7.19、§7.38–§7.41、§7.44）、`events.md 2.32.0`（§4.10、§4.11、§4.19、§4.20、§4.24、§4.32、§4.33）、`runtime.md 2.8.0`。
+> 契约：`commands.md 2.124.0`（§4.0–§4.8、§7.19、§7.38–§7.41、§7.44）、`events.md 2.32.0`（§4.10、§4.11、§4.19、§4.20、§4.24、§4.32、§4.33）、`runtime.md 2.8.0`。
 
 ## 1. 数据模型
 
@@ -76,6 +76,7 @@
 - 批量 `node_probe_all`（§4.6）：并发 16，全局单批次；关闭面板不取消，
   只有 `node_probe_cancel`（§4.7）或进程退出会结束。
 - 进度与结束事件：`node-probe-progress`（`events.md` §4.19）、`node-probe-finished`（§4.20）。
+- 已连接时若批量测速的运行配置快照缺少本批任一节点、凭据已过期或没有运行配置快照（例如定时公开节点刷新只写库、重启后接手 TUN），整批改走基于当前库渲染的临时探针运行时，不打断现有连接；快照覆盖本批仍用当前 Clash。已连接 TUN 时探针出站仍按系统路由（可能经当前 TUN 转发），结果代表当前路由下的真实 Clash delay。
 - 取消原因：用户取消；或用户发起连接（`reason = connected`）。批次结果带 `config_id`，不串配置。
 - `untested` 不并入 `unreachable`；`reachable === true` 但没有延迟按测不通处理，避免冒称可用。
 - 批量入口隐藏条件：Host 不支持批量命令（`available = false`）。

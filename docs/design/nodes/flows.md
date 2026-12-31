@@ -2,7 +2,7 @@
 
 > 依据：`src/components/ConnectionStage.tsx`、`src/components/NodeImportDialog.tsx`、`src/config/useNodeProbes.ts`、
 > `src/config/useSubscriptions.ts`、`src/App.tsx`、`src/myservers/pendingServerNodes.ts`、`src/myservers/tombstones.ts`；
-> 契约：`commands.md 2.123.0`、`events.md 2.32.0`。
+> 契约：`commands.md 2.124.0`、`events.md 2.32.0`。
 
 ## 1. 空态
 
@@ -77,6 +77,7 @@
 3. 结束：可用显示延迟；不可达显示「测不通」；没测成显示「没测成」。
 4. 全部没测成：提示「这次没测成」，不说「都连不通」。
 5. 公开免费组勾了「只显示可用」时，测速仍覆盖整组。
+6. 已连接但运行配置缺节点、凭据过期或没有运行配置快照（定时刷新只写库、重启接手 TUN）时，仍以当前库里的节点起临时探针运行时测完整批，不断开现有连接。
 
 ## 10. 取消测速与连接打断
 
